@@ -69,6 +69,7 @@ struct Palette {
     warn: Color,
     err: Color,
     tir: Color,
+    banner: [Color; 6],
 }
 
 impl TuiTheme {
@@ -119,6 +120,14 @@ impl TuiTheme {
                 warn: Color::Rgb(234, 179, 103),
                 err: Color::Rgb(232, 107, 102),
                 tir: Color::Rgb(138, 188, 230),
+                banner: [
+                    Color::Rgb(248, 211, 138),
+                    Color::Rgb(238, 184, 106),
+                    Color::Rgb(224, 155, 82),
+                    Color::Rgb(204, 126, 70),
+                    Color::Rgb(172, 100, 62),
+                    Color::Rgb(122, 82, 64),
+                ],
             },
             Self::Obsidian => Palette {
                 accent: Color::Rgb(244, 244, 245),
@@ -137,6 +146,14 @@ impl TuiTheme {
                 warn: Color::Rgb(251, 191, 36),
                 err: Color::Rgb(248, 113, 113),
                 tir: Color::Rgb(147, 197, 253),
+                banner: [
+                    Color::Rgb(250, 250, 252),
+                    Color::Rgb(224, 224, 230),
+                    Color::Rgb(192, 194, 204),
+                    Color::Rgb(156, 158, 170),
+                    Color::Rgb(118, 120, 132),
+                    Color::Rgb(84, 86, 98),
+                ],
             },
             Self::Matcha => Palette {
                 accent: Color::Rgb(140, 194, 155),
@@ -155,6 +172,14 @@ impl TuiTheme {
                 warn: Color::Rgb(223, 192, 116),
                 err: Color::Rgb(230, 116, 116),
                 tir: Color::Rgb(138, 201, 198),
+                banner: [
+                    Color::Rgb(198, 236, 206),
+                    Color::Rgb(166, 214, 179),
+                    Color::Rgb(140, 194, 155),
+                    Color::Rgb(112, 166, 132),
+                    Color::Rgb(86, 134, 108),
+                    Color::Rgb(66, 102, 84),
+                ],
             },
             Self::Twilight => Palette {
                 accent: Color::Rgb(166, 153, 237),
@@ -173,12 +198,35 @@ impl TuiTheme {
                 warn: Color::Rgb(230, 190, 120),
                 err: Color::Rgb(235, 114, 126),
                 tir: Color::Rgb(147, 197, 253),
+                banner: [
+                    Color::Rgb(218, 208, 255),
+                    Color::Rgb(192, 180, 248),
+                    Color::Rgb(166, 153, 237),
+                    Color::Rgb(138, 126, 212),
+                    Color::Rgb(110, 100, 178),
+                    Color::Rgb(82, 76, 138),
+                ],
             },
         }
     }
 }
 
 const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+const EMBLEM_ART: &[&str] = &[
+    "   ╭─╮   ",
+    " ╭─┤◆├─╮ ",
+    "   ╰─╯   ",
+];
+
+const BANNER_ART: [&str; 6] = [
+    "███╗  ███╗ █████╗ ██████╗ ███████╗ ███████╗ ████████╗ ██╗  ██╗",
+    "████╗████║██╔══██╗██╔══██╗██╔════╝ ██╔════╝ ╚══██╔══╝ ╚██╗██╔╝",
+    "██╔███╔██║██║  ██║██║  ██║█████╗   ███████╗    ██║     ╚███╔╝ ",
+    "██║╚█╔╝██║██║  ██║██║  ██║██╔══╝   ╚════██║    ██║      ╚██╔╝ ",
+    "██║ ╚╝ ██║╚█████╔╝██████╔╝███████╗ ███████║    ██║       ██║  ",
+    "╚═╝    ╚═╝ ╚════╝ ╚═════╝ ╚══════╝ ╚══════╝    ╚═╝       ╚═╝  ",
+];
 
 const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/model", "Open model picker or switch (/model <id>)"),
@@ -1664,18 +1712,47 @@ fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppState) {
     if state.messages.is_empty() {
         let inner = block.inner(area);
         f.render_widget(block, area);
-        let top_pad = inner.height.saturating_sub(9) / 2;
-        let mut welcome = vec![Line::from(""); top_pad as usize];
-        welcome.extend([
-            Line::from(Span::styled(
-                "◆  MODESTY",
-                Style::default()
-                    .fg(pal.accent)
-                    .add_modifier(Modifier::BOLD),
-            )),
+
+        let show_big_banner = inner.width >= 62 && inner.height >= 15;
+        let show_emblem = show_big_banner && inner.height >= 19;
+
+        let mut content: Vec<Line<'static>> = Vec::new();
+        if show_emblem {
+            for (i, row) in EMBLEM_ART.iter().enumerate() {
+                let color = if i == 1 { pal.banner[0] } else { pal.dim };
+                content.push(Line::from(Span::styled(
+                    (*row).to_string(),
+                    Style::default().fg(color).add_modifier(Modifier::BOLD),
+                )));
+            }
+        }
+        if show_big_banner {
+            for (i, row) in BANNER_ART.iter().enumerate() {
+                content.push(Line::from(Span::styled(
+                    (*row).to_string(),
+                    Style::default()
+                        .fg(pal.banner[i])
+                        .add_modifier(Modifier::BOLD),
+                )));
+            }
+        } else {
+            content.push(Line::from(vec![
+                Span::styled("╭─┤ ", Style::default().fg(pal.dim)),
+                Span::styled(
+                    "◆ M O D E S T Y",
+                    Style::default()
+                        .fg(pal.accent)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(" ├─╮", Style::default().fg(pal.dim)),
+            ]));
+        }
+
+        content.extend([
+            Line::from(""),
             Line::from(Span::styled(
                 format!(
-                    "{}  ·  thinking: {}  ·  Basalt TIR v4",
+                    "✦ {}  ·  ◈ think:{}  ·  Basalt TIR v4",
                     state.active_model, state.thinking_level
                 ),
                 Style::default().fg(pal.muted),
@@ -1704,9 +1781,17 @@ fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppState) {
                 Span::styled("/help", Style::default().fg(pal.accent)),
                 Span::styled(" commands   ", Style::default().fg(pal.dim)),
                 Span::styled("/theme", Style::default().fg(pal.accent)),
-                Span::styled(format!(" ({})", state.theme.as_str()), Style::default().fg(pal.dim)),
+                Span::styled(
+                    format!(" ({})", state.theme.as_str()),
+                    Style::default().fg(pal.dim),
+                ),
             ]),
         ]);
+
+        let top_pad = inner.height.saturating_sub(content.len() as u16) / 2;
+        let mut welcome = vec![Line::from(""); top_pad as usize];
+        welcome.extend(content);
+
         let p = Paragraph::new(welcome).alignment(Alignment::Center);
         f.render_widget(p, inner);
         state.max_scroll = 0;
@@ -2196,9 +2281,16 @@ mod tests {
             ..Default::default()
         };
 
-        // 1. Wide welcome screen with sidebar
+        // 1. Wide welcome screen with full gradient ASCII banner + sidebar
+        for row in BANNER_ART {
+            assert_eq!(row.chars().count(), 62);
+        }
         let mut wide = Terminal::new(TestBackend::new(120, 36)).unwrap();
         wide.draw(|f| render(f, &mut state)).unwrap();
+
+        // Compact terminal welcome screen fallback
+        let mut tiny = Terminal::new(TestBackend::new(50, 14)).unwrap();
+        tiny.draw(|f| render(f, &mut state)).unwrap();
 
         // 2. Narrow streaming screen + markdown + slash hints
         state.push_user("Explain TIR");

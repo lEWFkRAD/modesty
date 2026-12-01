@@ -633,11 +633,11 @@ fn main() -> Result<()> {
 
     match cli.command.clone() {
         None => current_thread_rt()?.block_on(async {
-            let (runtime, _dir) = build_runtime(&cli, true, false).await?;
+            let (runtime, _dir) = build_runtime(&cli, true, true).await?;
             run_tui(runtime, None).await
         }),
         Some(Command::Tui { session }) => current_thread_rt()?.block_on(async {
-            let (runtime, _dir) = build_runtime(&cli, true, false).await?;
+            let (runtime, _dir) = build_runtime(&cli, true, true).await?;
             run_tui(runtime, session).await
         }),
         Some(Command::Ask {

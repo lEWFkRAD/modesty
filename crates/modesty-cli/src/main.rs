@@ -1,0 +1,657 @@
+use std::fmt::Write as _;
+use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+
+use modesty_core::{BasaltClient, ModestyConfig, ModestyRuntime, StreamEvent};
+use modesty_effects::AuditLog;
+use modesty_gateways::{run_telegram_gateway, serve_web};
+use modesty_plugins::PluginRegistry;
+use modesty_rsi::{RsiStore, RsiTrainConfig};
+use modesty_secrets::SecretVault;
+use modesty_tui::run_tui;
+
+// Lightweight zero-dependency stderr subscriber (replaces tracing-subscriber + regex/matchers)
+struct StderrLogger {
+    max_level: tracing::Level,
+}
+
+struct FieldFmt(String);
+
+impl tracing::field::Visit for FieldFmt {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            let _ = write!(&mut self.0, "{value:?}");
+        } else {
+            let _ = write!(&mut self.0, " {}={value:?}", field.name());
+        }
+    }
+}
+
+impl tracing::Subscriber for StderrLogger {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() <= self.max_level
+    }
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        if !self.enabled(event.metadata()) {
+            return;
+        }
+        let mut msg = FieldFmt(String::new());
+        event.record(&mut msg);
+        let _ = writeln!(
+            io::stderr(),
+            "[{} {}] {}",
+            event.metadata().level(),
+            event.metadata().target(),
+            msg.0
+        );
+    }
+    fn enter(&self, _span: &tracing::span::Id) {}
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+fn init_logging() {
+    let max_level = match std::env::var("RUST_LOG")
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        s if s.contains("trace") => tracing::Level::TRACE,
+        s if s.contains("debug") => tracing::Level::DEBUG,
+        s if s.contains("info") => tracing::Level::INFO,
+        s if s.contains("error") => tracing::Level::ERROR,
+        _ => tracing::Level::WARN,
+    };
+    let _ = tracing::subscriber::set_global_default(StderrLogger { max_level });
+}
+
+#[derive(Parser)]
+#[command(
+    name = "modesty",
+    version,
+    about = "Modesty — lightweight Rust harness for Inkling-2-Mini + Basalt TIR v4 + RSI"
+)]
+struct Cli {
+    /// Path to TOML config file
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
+    /// Working directory passed to Basalt TIR
+    #[arg(long, global = true)]
+    cwd: Option<PathBuf>,
+    /// Env var holding optional vault passphrase
+    #[arg(long, global = true, default_value = "MODESTY_VAULT_PASSPHRASE")]
+    passphrase_env: String,
+    /// Auto-approve non-denied writes and commands (YOLO / AUTO-EXEC mode)
+    #[arg(long, alias = "yolo", global = true)]
+    auto_approve: bool,
+    /// Built-in persona to use (e.g. coder, researcher, security-reviewer, accountant)
+    #[arg(long, global = true)]
+    persona: Option<String>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Clone, Subcommand)]
+enum Command {
+    /// Launch the native Rust TUI cockpit
+    Tui {
+        #[arg(long)]
+        session: Option<String>,
+    },
+    /// Run a single streaming turn against Basalt TIR
+    Ask {
+        #[arg(required = true)]
+        prompt: Vec<String>,
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        show_thinking: bool,
+        /// Skip spawning MCP plugin subprocesses for fastest one-shot turns
+        #[arg(long)]
+        no_plugins: bool,
+    },
+    /// Start the embedded Web UI + HTTP/SSE API (+ optional Telegram gateway)
+    Serve {
+        #[arg(long)]
+        bind: Option<String>,
+        #[arg(long)]
+        telegram: bool,
+    },
+    /// Show live Basalt status, active plugins, and RSI scorecard
+    Status,
+    /// Manage encrypted secrets vault (~/.modesty/vault.enc)
+    Secret {
+        #[command(subcommand)]
+        action: SecretAction,
+    },
+    /// RSI telemetry, JSONL export, and closed-loop trainer
+    Rsi {
+        #[command(subcommand)]
+        action: RsiAction,
+    },
+    /// Show recent append-only audit log entries
+    Audit {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// List discovered plugin manifests and active MCP tools
+    Plugins,
+    /// List built-in personas (mirroring Hermes profiles)
+    Personas,
+}
+
+#[derive(Clone, Subcommand)]
+enum SecretAction {
+    Set { scope: String, name: String, value: String },
+    List,
+    Rm { scope: String, name: String },
+}
+
+#[derive(Clone, Subcommand)]
+enum RsiAction {
+    Status {
+        #[arg(long, default_value_t = 500)]
+        last: usize,
+    },
+    Export {
+        out_path: PathBuf,
+        #[arg(long, default_value_t = 1000)]
+        limit: usize,
+    },
+    Train {
+        /// Actually run training (default is dry-run since live Basalt is paused during training)
+        #[arg(long)]
+        execute: bool,
+        #[arg(long)]
+        out_dir: Option<PathBuf>,
+    },
+}
+
+fn passphrase(cli: &Cli) -> Option<String> {
+    std::env::var(&cli.passphrase_env)
+        .ok()
+        .filter(|s| !s.is_empty())
+}
+
+fn load_config(cli: &Cli) -> ModestyConfig {
+    let mut cfg = ModestyConfig::load_or_default(cli.config.as_deref());
+    if let Some(cwd) = &cli.cwd {
+        cfg.cwd = cwd.to_string_lossy().to_string();
+    }
+    if cli.auto_approve {
+        cfg.auto_approve = true;
+    }
+    if let Some(p) = &cli.persona {
+        cfg.persona = Some(p.clone());
+    }
+    cfg
+}
+
+async fn build_runtime(
+    cli: &Cli,
+    load_plugins: bool,
+    plugins_in_background: bool,
+) -> Result<(Arc<ModestyRuntime>, PathBuf)> {
+    let cfg = load_config(cli);
+    let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
+    std::fs::create_dir_all(&data_dir).context("failed to create modesty data dir")?;
+
+    let vault = SecretVault::open_or_create_auto(&data_dir, passphrase(cli).as_deref())
+        .context("failed to open secrets vault")?;
+    let runtime = ModestyRuntime::init(cfg, vault).context("failed to initialize runtime")?;
+
+    // Auto-load plugins from <data_dir>/plugins
+    if load_plugins {
+        let plugins_dir = data_dir.join("plugins");
+        if plugins_dir.exists() {
+            let manifests = PluginRegistry::load_manifests_from_dir(&plugins_dir)
+                .context("failed to load plugin manifests")?;
+            if !manifests.is_empty() {
+                {
+                    let mut reg = runtime.plugins.lock().await;
+                    for m in manifests {
+                        reg.register_manifest(m);
+                    }
+                }
+                if plugins_in_background {
+                    let rt_bg = runtime.clone();
+                    tokio::spawn(async move {
+                        let mut reg = rt_bg.plugins.lock().await;
+                        let vault_guard = rt_bg.vault.read().await;
+                        let results = reg.start_all(&vault_guard).await;
+                        for (name, res) in results {
+                            if let Err(err) = res {
+                                tracing::warn!("plugin '{}' failed to start: {}", name, err);
+                            }
+                        }
+                    });
+                } else {
+                    let mut reg = runtime.plugins.lock().await;
+                    let vault_guard = runtime.vault.read().await;
+                    let results = reg.start_all(&vault_guard).await;
+                    for (name, res) in results {
+                        if let Err(err) = res {
+                            tracing::warn!("plugin '{}' failed to start: {}", name, err);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok((runtime, data_dir))
+}
+
+fn cmd_personas() -> Result<()> {
+    println!("Built-in personas (mirroring Hermes profiles):");
+    for p in modesty_core::personas::BUILTIN_PERSONAS {
+        println!("  {:<20} {}", p.name, p.description);
+    }
+    println!();
+    println!("Select with: modesty --persona <name> ...");
+    Ok(())
+}
+
+async fn cmd_ask(
+    cli: &Cli,
+    prompt: Vec<String>,
+    session: Option<String>,
+    show_thinking: bool,
+    no_plugins: bool,
+) -> Result<()> {
+    let (runtime, _dir) = build_runtime(cli, !no_plugins, false).await?;
+    let sid = match session {
+        Some(id) if !id.is_empty() => id,
+        _ => runtime.create_session().await,
+    };
+    let prompt_text = prompt.join(" ");
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
+    let rt_task = runtime.clone();
+    let sid_task = sid.clone();
+    let tx_task = tx.clone();
+
+    let handle = tokio::spawn(async move {
+        if let Err(e) = rt_task.run_turn(&sid_task, &prompt_text, tx_task.clone()).await {
+            let _ = tx_task.send(StreamEvent::Error {
+                message: e.to_string(),
+            });
+        }
+    });
+    drop(tx);
+
+    let mut stdout = io::stdout();
+    let mut pending_ids = Vec::new();
+    while let Some(ev) = rx.recv().await {
+        match ev {
+            StreamEvent::ContentDelta { text } => {
+                stdout.write_all(text.as_bytes())?;
+                stdout.flush()?;
+            }
+            StreamEvent::ReasoningDelta { text } => {
+                if show_thinking {
+                    eprint!("{}", text);
+                }
+            }
+            StreamEvent::TirHop {
+                tool,
+                summary,
+                latency_ms,
+                ok,
+                ..
+            } => {
+                let mark = if ok { "⚡" } else { "⚠" };
+                eprintln!("\n[TIR {mark} {tool} {latency_ms:.1}ms] {summary}");
+            }
+            StreamEvent::KvRollback {
+                tokens_reclaimed,
+                tool,
+            } => {
+                eprintln!("\n[KV-ROLLBACK -{tokens_reclaimed} tok after {tool}]");
+            }
+            StreamEvent::KvFold {
+                hops_compressed,
+                tokens_saved,
+            } => {
+                eprintln!("\n[KV-FOLD {hops_compressed} hops, -{tokens_saved} tok]");
+            }
+            StreamEvent::ToolCallProgress { .. } => {}
+            StreamEvent::ToolCallPending { approval } => {
+                eprintln!(
+                    "\n[APPROVAL REQUIRED {:?}] {} — {}",
+                    approval.risk,
+                    approval.request.kind_name(),
+                    approval.summary
+                );
+                pending_ids.push(approval.id);
+            }
+            StreamEvent::ToolExecuted { tool, outcome } => {
+                eprintln!("\n[EFFECT {tool} -> {}] {}", outcome.status, outcome.output);
+            }
+            StreamEvent::Done { trace } => {
+                eprintln!(
+                    "\n--- session={} tir_hops={} rollbacks={} decode={:.1} tok/s ---",
+                    sid,
+                    trace.tir_hops.len(),
+                    trace.kv_rollbacks,
+                    trace.decode_tok_s
+                );
+            }
+            StreamEvent::Error { message } => {
+                eprintln!("\n[ERROR] {message}");
+            }
+        }
+    }
+    let _ = handle.await;
+    stdout.write_all(b"\n")?;
+    stdout.flush()?;
+
+    while !pending_ids.is_empty() {
+        let batch = std::mem::take(&mut pending_ids);
+        let mut any_decided = false;
+        for pid in batch {
+            eprint!("Approve pending effect {pid}? [y/N]: ");
+            io::stderr().flush()?;
+            let mut line = String::new();
+            io::stdin().lock().read_line(&mut line)?;
+            let approve = matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+            let (dtx, _drx) = tokio::sync::mpsc::unbounded_channel();
+            let out = runtime.decide_approval(&pid, approve, dtx).await?;
+            eprintln!("[EFFECT {}] {}", out.status, out.output);
+            any_decided = true;
+        }
+        if any_decided && !runtime.effects.has_pending_for_session(&sid) {
+            let (ctx, mut crx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
+            let rt_c = runtime.clone();
+            let sid_c = sid.clone();
+            let ctx_c = ctx.clone();
+            let ch = tokio::spawn(async move {
+                if let Err(e) = rt_c.continue_turn(&sid_c, ctx_c.clone()).await {
+                    let _ = ctx_c.send(StreamEvent::Error {
+                        message: e.to_string(),
+                    });
+                }
+            });
+            drop(ctx);
+            while let Some(ev) = crx.recv().await {
+                match ev {
+                    StreamEvent::ContentDelta { text } => {
+                        stdout.write_all(text.as_bytes())?;
+                        stdout.flush()?;
+                    }
+                    StreamEvent::ToolCallProgress { .. } => {}
+            StreamEvent::ToolCallPending { approval } => {
+                        eprintln!(
+                            "\n[APPROVAL REQUIRED {:?}] {} — {}",
+                            approval.risk,
+                            approval.request.kind_name(),
+                            approval.summary
+                        );
+                        pending_ids.push(approval.id);
+                    }
+                    StreamEvent::Done { trace } => {
+                        eprintln!(
+                            "\n--- continued session={} tir_hops={} rollbacks={} decode={:.1} tok/s ---",
+                            sid,
+                            trace.tir_hops.len(),
+                            trace.kv_rollbacks,
+                            trace.decode_tok_s
+                        );
+                    }
+                    StreamEvent::Error { message } => {
+                        eprintln!("\n[ERROR] {message}");
+                    }
+                    _ => {}
+                }
+            }
+            let _ = ch.await;
+            stdout.write_all(b"\n")?;
+            stdout.flush()?;
+        }
+    }
+
+    Ok(())
+}
+
+async fn cmd_status(cli: &Cli) -> Result<()> {
+    let cfg = load_config(cli);
+    let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
+    let basalt = BasaltClient::new(&cfg);
+    let st = basalt.fetch_status().await;
+    let tok_ok = cfg.load_kernel_token().is_some();
+    println!("Modesty Status");
+    println!("  endpoint:     {}", cfg.base_url);
+    println!("  tir_mode:     {}", cfg.tir_mode);
+    println!(
+        "  kernel_token: {}",
+        if tok_ok { "loaded" } else { "missing" }
+    );
+    if st.reachable {
+        println!(
+            "  basalt:       {} (loaded={}, ctx={})",
+            st.model, st.loaded, st.ctx
+        );
+        println!(
+            "  gpu_vram:     {:.1} / {:.1} MiB ({:.0}°C)",
+            st.vram_used_mib, st.vram_total_mib, st.temp_c
+        );
+    } else {
+        println!("  basalt:       unreachable");
+    }
+    let manifests = PluginRegistry::load_manifests_from_dir(data_dir.join("plugins"))
+        .unwrap_or_default();
+    let enabled = manifests.iter().filter(|m| m.enabled).count();
+    println!("  plugins:      {} configured plugin(s)", enabled);
+    let rsi_path = data_dir.join("rsi.db");
+    if rsi_path.exists() {
+        let rsi = RsiStore::open(&rsi_path)?;
+        let sc = rsi.scorecard(500)?;
+        println!("\n{}", RsiStore::format_scorecard(&sc));
+    }
+    Ok(())
+}
+
+fn cmd_secret(cli: &Cli, action: SecretAction) -> Result<()> {
+    let cfg = load_config(cli);
+    let dir = ModestyConfig::expand_path(&cfg.data_dir);
+    std::fs::create_dir_all(&dir)?;
+    let mut vault = SecretVault::open_or_create_auto(&dir, passphrase(cli).as_deref())
+        .context("failed to open vault")?;
+    match action {
+        SecretAction::Set { scope, name, value } => {
+            vault.set(&scope, &name, &value)?;
+            println!("stored secret://{scope}/{name}");
+        }
+        SecretAction::List => {
+            let handles = vault.list_handles();
+            if handles.is_empty() {
+                println!("(vault empty)");
+            } else {
+                for h in handles {
+                    println!("{h}");
+                }
+            }
+        }
+        SecretAction::Rm { scope, name } => {
+            let removed = vault.remove(&scope, &name)?;
+            println!(
+                "{}",
+                if removed {
+                    format!("removed secret://{scope}/{name}")
+                } else {
+                    format!("not found: secret://{scope}/{name}")
+                }
+            );
+        }
+    }
+    Ok(())
+}
+
+fn cmd_rsi(cli: &Cli, action: RsiAction) -> Result<()> {
+    let cfg = load_config(cli);
+    let dir = ModestyConfig::expand_path(&cfg.data_dir);
+    std::fs::create_dir_all(&dir)?;
+    let store = RsiStore::open(dir.join("rsi.db")).context("failed to open RSI store")?;
+    match action {
+        RsiAction::Status { last } => {
+            let sc = store.scorecard(last)?;
+            print!("{}", RsiStore::format_scorecard(&sc));
+        }
+        RsiAction::Export { out_path, limit } => {
+            let n = store.export_jsonl(&out_path, limit)?;
+            println!("exported {n} zero-PII traces -> {}", out_path.display());
+        }
+        RsiAction::Train { execute, out_dir } => {
+            let mut tcfg = RsiTrainConfig::default();
+            if let Some(d) = out_dir {
+                tcfg.out_dir = d;
+            }
+            let res = RsiStore::run_train(&tcfg, !execute)?;
+            println!("{}", res.summary);
+            println!("command: {}", res.command);
+            if let Some(w) = res.winner_json {
+                println!("winner: {}", serde_json::to_string_pretty(&w)?);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cmd_audit(cli: &Cli, limit: usize) -> Result<()> {
+    let cfg = load_config(cli);
+    let dir = ModestyConfig::expand_path(&cfg.data_dir);
+    let audit_path = dir.join("audit.db");
+    if !audit_path.exists() {
+        println!("(no audit records yet)");
+        return Ok(());
+    }
+    let audit = AuditLog::open(&audit_path).context("failed to open audit log")?;
+    let rows = audit.recent(limit)?;
+    if rows.is_empty() {
+        println!("(no audit records yet)");
+    } else {
+        for r in rows {
+            println!(
+                "{} [{}] {} ({}) {}",
+                r.ts,
+                r.decision,
+                r.kind,
+                if r.ok { "ok" } else { "err" },
+                r.summary
+            );
+        }
+    }
+    Ok(())
+}
+
+async fn cmd_plugins(runtime: &Arc<ModestyRuntime>) -> Result<()> {
+    let reg = runtime.plugins.lock().await;
+    let manifests = reg.list_manifests();
+    println!("Manifests ({}):", manifests.len());
+    for m in manifests {
+        println!(
+            "  {} [{:?}] enabled={} scopes={:?}",
+            m.name, m.transport, m.enabled, m.secret_scopes
+        );
+    }
+    let tools = reg.list_tools();
+    println!("Active MCP tools ({}):", tools.len());
+    for t in tools {
+        println!("  {} — {}", t.qualified_name, t.description);
+    }
+    Ok(())
+}
+
+fn current_thread_rt() -> Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("failed to build async runtime")
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+
+    // Pure synchronous subcommands: zero Tokio threads, zero TLS/plugin overhead
+    match cli.command.clone() {
+        Some(Command::Personas) => return cmd_personas(),
+        Some(Command::Secret { action }) => return cmd_secret(&cli, action),
+        Some(Command::Rsi { action }) => return cmd_rsi(&cli, action),
+        Some(Command::Audit { limit }) => return cmd_audit(&cli, limit),
+        _ => {}
+    }
+
+    init_logging();
+
+    match cli.command.clone() {
+        None => current_thread_rt()?.block_on(async {
+            let (runtime, _dir) = build_runtime(&cli, true, false).await?;
+            run_tui(runtime, None).await
+        }),
+        Some(Command::Tui { session }) => current_thread_rt()?.block_on(async {
+            let (runtime, _dir) = build_runtime(&cli, true, false).await?;
+            run_tui(runtime, session).await
+        }),
+        Some(Command::Ask {
+            prompt,
+            session,
+            show_thinking,
+            no_plugins,
+        }) => current_thread_rt()?.block_on(cmd_ask(
+            &cli,
+            prompt,
+            session,
+            show_thinking,
+            no_plugins,
+        )),
+        Some(Command::Serve { bind, telegram }) => {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .context("failed to build server runtime")?;
+            rt.block_on(async {
+                // Start MCP plugins in background so HTTP binds and passes health check immediately
+                let (runtime, _dir) = build_runtime(&cli, true, true).await?;
+                let bind_addr = bind.unwrap_or_else(|| runtime.config.bind_addr.clone());
+                if telegram {
+                    let token = {
+                        let v = runtime.vault.read().await;
+                        v.get_unscoped("telegram", "bot_token")
+                            .map(|s| s.to_string())
+                    }
+                    .or_else(|| std::env::var("TELEGRAM_BOT_TOKEN").ok());
+                    if let Some(tok) = token {
+                        let rt_tg = runtime.clone();
+                        let allowed = runtime.config.telegram_allowed_chat_ids.clone();
+                        tokio::spawn(async move {
+                            if let Err(e) = run_telegram_gateway(rt_tg, tok, allowed).await {
+                                tracing::error!("telegram gateway stopped: {e}");
+                            }
+                        });
+                    } else {
+                        eprintln!(
+                            "warning: no telegram bot token (set via `modesty secret set telegram bot_token ...` or TELEGRAM_BOT_TOKEN)"
+                        );
+                    }
+                }
+                serve_web(runtime, &bind_addr).await
+            })
+        }
+        Some(Command::Status) => current_thread_rt()?.block_on(cmd_status(&cli)),
+        Some(Command::Plugins) => current_thread_rt()?.block_on(async {
+            let (runtime, _dir) = build_runtime(&cli, true, false).await?;
+            cmd_plugins(&runtime).await
+        }),
+        Some(Command::Personas | Command::Secret { .. } | Command::Rsi { .. } | Command::Audit { .. }) => {
+            unreachable!()
+        }
+    }
+}

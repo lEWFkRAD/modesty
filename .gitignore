@@ -1,0 +1,7 @@
+/target/
+/desktop/node_modules/
+**/*.last-good
+*.log
+*.tmp
+__pycache__/
+.DS_Store

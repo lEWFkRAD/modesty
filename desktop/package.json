@@ -1,0 +1,14 @@
+{
+  "name": "modesty-desktop",
+  "version": "0.1.0",
+  "description": "Modesty Desktop — Electron UI for Inkling-2-Mini + Basalt TIR v4 + RSI",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron --no-sandbox .",
+    "check": "node --check main.js && node --check preload.js && node --check renderer/app.js"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "electron": "^35.0.0"
+  }
+}

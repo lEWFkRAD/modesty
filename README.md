@@ -94,7 +94,7 @@ flowchart LR
 | [`modesty-plugins`](crates/modesty-plugins) | Parallel MCP client (**stdio** + **Streamable HTTP**) loading manifests from `~/.modesty/plugins/` with scoped secret injection |
 | [`modesty-core`](crates/modesty-core) | Typed SSE client (`X-Basalt-TIR: kernel_merge`), zero-regex `TirEventParser`, SQLite WAL+FTS5 `SessionStore`, outer KV-fold, built-in personas, Hindsight & Markdown memory |
 | [`modesty-gateways`](crates/modesty-gateways) | Axum HTTP/SSE API, embedded fallback Web UI, OpenAI-compatible `/v1/models` & `/v1/chat/completions`, Telegram, Discord, and Twilio SMS gateways |
-| [`modesty-tui`](crates/modesty-tui) | Native Ratatui terminal cockpit with live GPU telemetry bar, scrollable markdown/TIR stream, and inline `y`/`n` approval modal |
+| [`modesty-tui`](crates/modesty-tui) | Native Ratatui terminal cockpit with 4 true-color themes, Model/Session pickers, Thinking cycler, collapsible GPU/TIR sidebar, multiline editor, and `y`/`a`/`n` approval modal |
 | [`modesty-cli`](crates/modesty-cli) | Single `modesty` binary with lazy Tokio initialization (`tui`, `ask`, `serve`, `status`, `secret`, `rsi`, `audit`, `plugins`, `personas`) |
 | [`desktop/`](desktop) | Lightweight, zero-build Electron desktop GUI with 5 cozy/crisp themes, collapsible `ReasoningPanel`, inline HTML/SVG previews, and full harness controls |
 
@@ -169,8 +169,13 @@ Highlights:
 
 ### Native TUI (`modesty tui`)
 
-- **Keys:** `Enter` send · `Tab` toggle thinking · `PgUp`/`PgDn` or mouse wheel scroll · `y`/`n` approve/deny modal · `Ctrl+C` quit
-- **Slash Commands:** `/model` · `/think` · `/new` · `/auto` · `/rsi` · `/good` · `/bad` · `/audit` · `/plugins` · `/thinking` · `/quit`
+A responsive, keyboard-first terminal cockpit built directly into the single Rust binary:
+
+- **4 True-Color Themes** (`/theme [fireside|obsidian|matcha|twilight]`) matching the desktop app.
+- **Live Modals & Telemetry** — Interactive **Model Picker** (`Ctrl+M`), **Session Switcher** (`Ctrl+S`, with saved `reasoning_content` replay), instant **Thinking Level** cycler (`Ctrl+T`: `off` → `low` → `medium` → `high` → `max`), and collapsible **Telemetry Sidebar** (`Ctrl+B`, auto-hides on narrow terminals) showing VRAM & KV bar meters, decode tok/s, rollbacks/folds, and recent TIR hops.
+- **Multiline Cursor Editor** — `Shift+Enter`/`Alt+Enter`/`Ctrl+J` for multiline prompts (auto-expands 1–5 lines), `Left`/`Right`/`Home`/`End`/`Ctrl+W`, `↑`/`↓` & `Alt+↑`/`Alt+↓` command history, `Tab` slash-command autocomplete (with live popover hints) or reasoning trace toggle, and instant `Esc`/`Ctrl+C` stream cancellation.
+- **Rich Terminal Output** — Markdown headings, fenced code blocks with language headers, inline code, bold, blockquotes, live Braille spinner with elapsed timer, collapsible `▸ Thought` / `▾ Reasoning` drawer, and `y` (Approve) / `a` (Approve + Auto) / `n` (Deny) approval modal.
+- **Slash Commands:** `/model` · `/think` · `/theme` · `/sessions` · `/new` · `/clear` · `/auto` · `/rsi` · `/good` · `/bad` · `/audit` · `/plugins` · `/thinking` · `/help` · `/quit`
 
 ---
 

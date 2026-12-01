@@ -119,15 +119,16 @@ cd modesty
 # Build the 5.3 MiB optimized release binary
 cargo build --release
 
-# Inspect status & built-in personas
+# Inspect status, models & built-in personas
 ./target/release/modesty personas
+./target/release/modesty models
 ./target/release/modesty status
 
 # Launch the native terminal cockpit
 ./target/release/modesty tui
 
-# One-shot streaming CLI turn (--no-plugins skips MCP spawn for lowest latency)
-./target/release/modesty ask --no-plugins "Inspect crates/ and summarize the workspace."
+# One-shot streaming CLI turn with explicit model & thinking level
+./target/release/modesty --model inkling2-mini --thinking medium ask --no-plugins "Inspect crates/ and summarize the workspace."
 
 # Start the persistent HTTP/SSE daemon + embedded Web UI
 ./target/release/modesty serve --bind 127.0.0.1:8790
@@ -162,14 +163,14 @@ npm start
 Highlights:
 - **5 Themes** with 1-click sidebar dots: **Fireside** (warm espresso), **Obsidian** (crisp monochrome dark), **Matcha** (deep sage), **Twilight** (soft dusk), and **Daylight** (warm paper).
 - **Live & Replayed `ReasoningPanel`** — Expands cleanly while thinking (with live elapsed timer and TIR hop pills), collapses when the final answer arrives, and replays saved `reasoning_content` when reopening past threads.
-- **Floating Composer** — Embedded model/TIR badge, Thinking toggle, Auto-approve toggle, and instant Stop/Cancel (`Esc`).
+- **Floating Composer** — Live model selector (auto-discovered from `/v1/models`), 1-click **Thinking Level** segmented bar (`Off` / `Low` / `Med` / `High` / `Max`), Show Trace toggle, Auto-approve pill, and instant Stop/Cancel (`Esc`).
 - **Inline Artifacts** — Sandboxed HTML & SVG preview cards, syntax-highlighted code blocks with Copy, and click-to-zoom image lightbox (`/preview ~/path/to/report.html`).
 - **Full Harness Cockpit** — Thread search/rename/delete, `SOUL.md`/`USER.md`/`MEMORY.md` editor, Approvals queue, Active RSI scorecard & dataset exporter, Gateways manager, Vault handle manager, and Append-Only Audit viewer.
 
 ### Native TUI (`modesty tui`)
 
 - **Keys:** `Enter` send · `Tab` toggle thinking · `PgUp`/`PgDn` or mouse wheel scroll · `y`/`n` approve/deny modal · `Ctrl+C` quit
-- **Slash Commands:** `/new` · `/auto` · `/rsi` · `/good` · `/bad` · `/audit` · `/plugins` · `/thinking` · `/quit`
+- **Slash Commands:** `/model` · `/think` · `/new` · `/auto` · `/rsi` · `/good` · `/bad` · `/audit` · `/plugins` · `/thinking` · `/quit`
 
 ---
 

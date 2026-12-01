@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
-use modesty_core::{BasaltClient, ModestyConfig, ModestyRuntime, StreamEvent};
+use modesty_core::{BasaltClient, ModestyConfig, ModestyRuntime, StreamEvent, ThinkingLevel};
 use modesty_effects::AuditLog;
 use modesty_gateways::{run_telegram_gateway, serve_web};
 use modesty_plugins::PluginRegistry;
@@ -95,6 +95,12 @@ struct Cli {
     /// Built-in persona to use (e.g. coder, researcher, security-reviewer, accountant)
     #[arg(long, global = true)]
     persona: Option<String>,
+    /// Override active model ID (e.g. inkling2-mini, qwen3.8-flash-next)
+    #[arg(long, global = true)]
+    model: Option<String>,
+    /// Thinking / reasoning effort level (off, low, medium, high, max)
+    #[arg(long, global = true)]
+    thinking: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -146,6 +152,8 @@ enum Command {
     Plugins,
     /// List built-in personas (mirroring Hermes profiles)
     Personas,
+    /// List available backend models and active thinking level
+    Models,
 }
 
 #[derive(Clone, Subcommand)]
@@ -191,6 +199,19 @@ fn load_config(cli: &Cli) -> ModestyConfig {
     }
     if let Some(p) = &cli.persona {
         cfg.persona = Some(p.clone());
+    }
+    if let Some(m) = &cli.model {
+        let trimmed = m.trim();
+        if !trimmed.is_empty() {
+            cfg.model = trimmed.to_string();
+        }
+    }
+    if let Some(raw) = &cli.thinking {
+        if let Some(lvl) = ThinkingLevel::parse_str(raw) {
+            cfg.thinking_level = lvl;
+        } else {
+            eprintln!("warning: unknown --thinking '{raw}' (use off, low, medium, high, or max)");
+        }
     }
     cfg
 }
@@ -428,6 +449,7 @@ async fn cmd_status(cli: &Cli) -> Result<()> {
     let tok_ok = cfg.load_kernel_token().is_some();
     println!("Modesty Status");
     println!("  endpoint:     {}", cfg.base_url);
+    println!("  model:        {} (thinking={})", cfg.model, cfg.thinking_level);
     println!("  tir_mode:     {}", cfg.tir_mode);
     println!(
         "  kernel_token: {}",
@@ -454,6 +476,25 @@ async fn cmd_status(cli: &Cli) -> Result<()> {
         let rsi = RsiStore::open(&rsi_path)?;
         let sc = rsi.scorecard(500)?;
         println!("\n{}", RsiStore::format_scorecard(&sc));
+    }
+    Ok(())
+}
+
+async fn cmd_models(cli: &Cli) -> Result<()> {
+    let cfg = load_config(cli);
+    let basalt = BasaltClient::new(&cfg);
+    let models = basalt.fetch_models(&cfg.model).await;
+    println!("Active model:    {}", cfg.model);
+    println!("Thinking level:  {} (options: off, low, medium, high, max)", cfg.thinking_level);
+    println!("\nAvailable models ({}):", models.len());
+    for m in models {
+        let mark = if m.id == cfg.model { "*" } else { " " };
+        let loaded = if m.loaded { " [loaded]" } else { "" };
+        let ctx = m
+            .max_model_len
+            .map(|c| format!(" ({}K ctx)", c / 1024))
+            .unwrap_or_default();
+        println!(" {mark} {:<24} {}{}{}", m.id, m.owned_by, ctx, loaded);
     }
     Ok(())
 }
@@ -646,6 +687,7 @@ fn main() -> Result<()> {
             })
         }
         Some(Command::Status) => current_thread_rt()?.block_on(cmd_status(&cli)),
+        Some(Command::Models) => current_thread_rt()?.block_on(cmd_models(&cli)),
         Some(Command::Plugins) => current_thread_rt()?.block_on(async {
             let (runtime, _dir) = build_runtime(&cli, true, false).await?;
             cmd_plugins(&runtime).await

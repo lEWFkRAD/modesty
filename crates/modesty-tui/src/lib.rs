@@ -445,9 +445,41 @@ async fn handle_command(state: &mut AppState, cmd: &str, runtime: &Arc<ModestyRu
         "/thinking" => {
             state.thinking_visible = !state.thinking_visible;
             state.push_system(format!(
-                "Thinking {}",
+                "Thinking display {}",
                 if state.thinking_visible { "on" } else { "off" }
             ));
+        }
+        "/think" => {
+            if let Some(arg) = parts.get(1) {
+                if let Some(lvl) = modesty_core::ThinkingLevel::parse_str(arg) {
+                    runtime.set_thinking_level(lvl).await;
+                    state.push_system(format!("Thinking level set to: {}", lvl));
+                } else {
+                    state.push_system("Usage: /think <off|low|medium|high|max>");
+                }
+            } else {
+                let cur = runtime.active_thinking_level().await;
+                state.push_system(format!(
+                    "Current thinking level: {} (set via /think off|low|medium|high|max)",
+                    cur
+                ));
+            }
+        }
+        "/model" => {
+            if let Some(arg) = parts.get(1) {
+                runtime.set_model(arg).await;
+                state.push_system(format!("Switched active model to: {}", arg));
+            } else {
+                let active = runtime.active_model().await;
+                let models = runtime.list_models().await;
+                let mut text = format!("── Models (active: {}) ──", active);
+                for m in models {
+                    let loaded = if m.loaded { " [loaded]" } else { "" };
+                    text.push_str(&format!("\n• {}{}", m.id, loaded));
+                }
+                text.push_str("\nSwitch with: /model <id>");
+                state.push_system(text);
+            }
         }
         "/auto" | "/yolo" => {
             let next = match parts.get(1).map(|s| s.trim().to_lowercase()).as_deref() {
@@ -742,7 +774,7 @@ fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
         items.push(ListItem::from(Line::from(Span::raw(format!("  {}", h)))));
     }
     items.push(ListItem::from(Line::from(Span::styled("── Commands ──", Style::default().fg(Color::Cyan)))));
-    for c in ["/auto", "/new", "/rsi", "/good", "/bad", "/audit", "/plugins", "/thinking", "/quit"] {
+    for c in ["/model", "/think", "/auto", "/new", "/rsi", "/good", "/bad", "/audit", "/plugins", "/thinking", "/quit"] {
         items.push(ListItem::from(Line::from(Span::styled(format!("  {}", c), Style::default().fg(Color::Yellow)))));
     }
 

@@ -48,17 +48,38 @@ pub struct TurnTrace {
     pub anomaly_tags: Vec<String>,
 }
 
+fn is_non_tir_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    if lower.starts_with("openrouter/")
+        || lower.starts_with("nous/")
+        || lower.starts_with("gemini/")
+        || lower == "slash-command"
+    {
+        return true;
+    }
+    lower.contains("qwen")
+        || lower.contains("llama")
+        || lower.contains("glm")
+        || lower.contains("deepseek")
+        || lower.contains("gemma")
+        || lower.contains("mistral")
+        || lower.contains("claude")
+        || lower.contains("gpt-")
+        || lower.contains("gemini")
+}
+
 /// Automatically tag high-value diagnostic / regression turns for active closed-loop RSI.
 pub fn classify_anomalies(trace: &TurnTrace) -> Vec<String> {
     let mut tags = Vec::new();
-    if trace.tir_hops.is_empty() && trace.client_tool_calls >= 8 {
+    let non_tir = is_non_tir_model(&trace.model);
+    if !non_tir && trace.tir_hops.is_empty() && trace.client_tool_calls >= 8 {
         tags.push("tir_bypass_burst".to_string());
     }
     let tir_errors = trace.tir_hops.iter().filter(|h| !h.ok).count();
     if tir_errors >= 2 {
         tags.push("tir_error_retry".to_string());
     }
-    if trace.decode_tok_s > 0.0 && trace.decode_tok_s < 120.0 {
+    if !non_tir && trace.decode_tok_s > 0.0 && trace.decode_tok_s < 120.0 {
         tags.push("low_decode_tps".to_string());
     }
     if trace.kv_rollbacks >= 2 {
@@ -213,7 +234,7 @@ impl RsiStore {
         }
         let hops_json = serde_json::to_string(&t.tir_hops)?;
         let tags_json = serde_json::to_string(&t.anomaly_tags)?;
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare_cached(
             "INSERT OR REPLACE INTO turns (id, ts, session_id, model, prompt_preview, response_preview,
                 prompt_tokens, completion_tokens, cached_prompt_tokens, cache_tracked, reasoning_tokens, decode_tok_s,
@@ -234,7 +255,7 @@ impl RsiStore {
     }
 
     pub fn set_feedback(&self, trace_id: &str, feedback: &str) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let n = conn.execute(
             "UPDATE turns SET feedback = ?1 WHERE id = ?2",
             params![feedback, trace_id],
@@ -247,7 +268,7 @@ impl RsiStore {
         session_id: &str,
         feedback: &str,
     ) -> Result<Option<String>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let row: Option<String> = conn
             .query_row(
                 "SELECT id FROM turns WHERE session_id = ?1 ORDER BY ts DESC, rowid DESC LIMIT 1",
@@ -264,7 +285,7 @@ impl RsiStore {
     }
 
     fn load_traces_with_cache_flag(&self, limit: usize) -> Result<Vec<(TurnTrace, bool)>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare_cached(
             "SELECT id, ts, session_id, model, prompt_preview, response_preview, prompt_tokens,
                     completion_tokens, cached_prompt_tokens, reasoning_tokens, decode_tok_s,
@@ -324,6 +345,81 @@ impl RsiStore {
 
     pub fn recent(&self, limit: usize) -> Result<Vec<TurnTrace>> {
         self.load_traces(limit)
+    }
+
+    /// Return up to `limit` turns for a session (exact `session_id`, or prefix match if no
+    /// exact rows exist and `session_id` has >= 6 chars), ordered chronologically (oldest first).
+    pub fn session_turns(&self, session_id: &str, limit: usize) -> Result<Vec<TurnTrace>> {
+        let sid = session_id.trim();
+        if sid.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<TurnTrace> {
+            let hops_raw: String = r.get(11)?;
+            let hops: Vec<TirHopRecord> = serde_json::from_str(&hops_raw).unwrap_or_default();
+            let verified: i64 = r.get(17)?;
+            let tags_raw: String = r
+                .get::<_, Option<String>>(19)?
+                .unwrap_or_else(|| "[]".to_string());
+            let mut anomaly_tags: Vec<String> =
+                serde_json::from_str(&tags_raw).unwrap_or_default();
+            let mut trace = TurnTrace {
+                id: r.get(0)?,
+                ts: r.get(1)?,
+                session_id: r.get(2)?,
+                model: r.get(3)?,
+                prompt_preview: r.get(4)?,
+                response_preview: r.get(5)?,
+                prompt_tokens: r.get::<_, i64>(6)? as u64,
+                completion_tokens: r.get::<_, i64>(7)? as u64,
+                cached_prompt_tokens: r.get::<_, i64>(8)? as u64,
+                reasoning_tokens: r.get::<_, i64>(9)? as u64,
+                decode_tok_s: r.get(10)?,
+                tir_hops: hops,
+                kv_rollbacks: r.get::<_, i64>(12)? as u32,
+                kv_tokens_reclaimed: r.get::<_, i64>(13)? as u64,
+                kv_folds: r.get::<_, i64>(14)? as u32,
+                kv_tokens_saved: r.get::<_, i64>(15)? as u64,
+                client_tool_calls: r.get::<_, i64>(16)? as u32,
+                verified_diff_applied: verified != 0,
+                user_feedback: r.get(18)?,
+                anomaly_tags: Vec::new(),
+            };
+            if anomaly_tags.is_empty() {
+                anomaly_tags = classify_anomalies(&trace);
+            }
+            trace.anomaly_tags = anomaly_tags;
+            Ok(trace)
+        };
+
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, ts, session_id, model, prompt_preview, response_preview, prompt_tokens,
+                    completion_tokens, cached_prompt_tokens, reasoning_tokens, decode_tok_s,
+                    tir_hops, kv_rollbacks, kv_tokens_reclaimed, kv_folds, kv_tokens_saved,
+                    client_tool_calls, verified_diff_applied, feedback, anomaly_tags
+             FROM turns WHERE session_id = ?1 ORDER BY ts DESC, rowid DESC LIMIT ?2",
+        )?;
+        let mut out: Vec<TurnTrace> = stmt
+            .query_map(params![sid, limit as i64], map_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        if out.is_empty() && sid.len() >= 6 {
+            let like_pat = format!("{sid}%");
+            let mut p_stmt = conn.prepare_cached(
+                "SELECT id, ts, session_id, model, prompt_preview, response_preview, prompt_tokens,
+                        completion_tokens, cached_prompt_tokens, reasoning_tokens, decode_tok_s,
+                        tir_hops, kv_rollbacks, kv_tokens_reclaimed, kv_folds, kv_tokens_saved,
+                        client_tool_calls, verified_diff_applied, feedback, anomaly_tags
+                 FROM turns WHERE session_id LIKE ?1 ORDER BY ts DESC, rowid DESC LIMIT ?2",
+            )?;
+            out = p_stmt
+                .query_map(params![like_pat, limit as i64], map_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+        }
+
+        out.reverse();
+        Ok(out)
     }
 
     pub fn scorecard(&self, last_n: usize) -> Result<RsiScorecard> {
@@ -586,6 +682,27 @@ mod tests {
     }
 
     #[test]
+    fn cloud_and_non_tir_models_skip_tir_bypass_and_decode_tps_anomalies() {
+        for model in [
+            "nous/anthropic/claude-sonnet-4.6",
+            "openrouter/openai/gpt-4.1",
+            "gemini/gemini-2.5-pro",
+            "qwen4-35b-a3b",
+        ] {
+            let mut t = sample_trace("cloud", "s", 14);
+            t.model = model.to_string();
+            t.tir_hops.clear();
+            t.decode_tok_s = 45.0;
+            t.kv_rollbacks = 0;
+            let tags = classify_anomalies(&t);
+            assert!(
+                tags.is_empty(),
+                "expected no false TIR anomalies for {model}, got {tags:?}"
+            );
+        }
+    }
+
+    #[test]
     fn redaction_scrubs_previews() {
         let store = RsiStore::in_memory().unwrap();
         let mut t = sample_trace("t1", "s1", 3);
@@ -710,5 +827,61 @@ mod tests {
         assert!(res.dry_run);
         assert!(res.command.contains("/tmp/script.py"));
         assert!(res.command.contains("--foo"));
+    }
+
+    #[test]
+    fn session_turns_returns_chronological_traces_with_prefix_fallback() {
+        let store = RsiStore::in_memory().unwrap();
+        let red = modesty_secrets::SecretRedactor::default_patterns();
+        let mk = |id: &str, ts: &str, sid: &str, hops: usize, outer: u32| TurnTrace {
+            id: id.into(),
+            ts: ts.into(),
+            session_id: sid.into(),
+            model: "inkling2-mini".into(),
+            prompt_preview: format!("prompt {id}"),
+            response_preview: "ok".into(),
+            prompt_tokens: 1000,
+            completion_tokens: 100,
+            cached_prompt_tokens: 800,
+            reasoning_tokens: 50,
+            decode_tok_s: 250.0,
+            tir_hops: (0..hops)
+                .map(|i| TirHopRecord {
+                    tool: "fs_inspect".into(),
+                    summary: format!("hop {i}"),
+                    ok: true,
+                    latency_ms: 2.0,
+                })
+                .collect(),
+            kv_rollbacks: 0,
+            kv_tokens_reclaimed: 0,
+            kv_folds: 0,
+            kv_tokens_saved: 0,
+            client_tool_calls: outer,
+            verified_diff_applied: false,
+            user_feedback: None,
+            anomaly_tags: Vec::new(),
+        };
+
+        store
+            .record_turn(&mk("t1", "2026-12-04T12:00:00Z", "f0a044e9-1111", 3, 2), &red)
+            .unwrap();
+        store
+            .record_turn(&mk("t2", "2026-12-04T12:01:00Z", "other-sess", 9, 9), &red)
+            .unwrap();
+        store
+            .record_turn(&mk("t3", "2026-12-04T12:02:00Z", "f0a044e9-1111", 1, 5), &red)
+            .unwrap();
+
+        let exact = store.session_turns("f0a044e9-1111", 10).unwrap();
+        assert_eq!(exact.len(), 2);
+        assert_eq!(exact[0].id, "t1");
+        assert_eq!(exact[0].tir_hops.len(), 3);
+        assert_eq!(exact[1].id, "t3");
+        assert_eq!(exact[1].client_tool_calls, 5);
+
+        let by_prefix = store.session_turns("f0a044e9", 10).unwrap();
+        assert_eq!(by_prefix.len(), 2);
+        assert_eq!(by_prefix[1].id, "t3");
     }
 }

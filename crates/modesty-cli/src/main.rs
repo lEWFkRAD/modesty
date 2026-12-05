@@ -3,12 +3,57 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+// Teenage Engineering / Braun Instrument true-color ANSI palette for interactive stderr.
+mod te_ansi {
+    use std::io::{self, IsTerminal};
+
+    fn enabled() -> bool {
+        io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none()
+    }
+
+    fn paint(code: &str, s: &str) -> String {
+        if enabled() {
+            format!("\x1b[{code}m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
+    }
+
+    pub fn orange(s: &str) -> String { paint("1;38;2;240;84;40", s) }   // #F05428 Signal Orange
+    pub fn cobalt(s: &str) -> String { paint("38;2;64;134;245", s) }    // #4086F5 Encoder Cobalt
+    pub fn mint(s: &str) -> String   { paint("38;2;27;158;104", s) }    // #1B9E68 Encoder Mint
+    pub fn ochre(s: &str) -> String  { paint("38;2;212;150;26", s) }    // #D4961A Encoder Ochre
+    pub fn red(s: &str) -> String    { paint("1;38;2;212;53;44", s) }   // #D4352C Signal Red
+    pub fn dim(s: &str) -> String    { paint("38;2;138;135;126", s) }   // Silkscreen Stone
+    pub fn stone(s: &str) -> String  { paint("1;38;2;236;234;227", s) } // Warm Stone
+
+    pub fn kv_led(used: u64, ctx: u64, width: usize) -> String {
+        let cap = ctx.max(1);
+        let pct = ((used.saturating_mul(100)) / cap).min(100) as usize;
+        let filled = if used > 0 { ((pct * width + 50) / 100).max(1).min(width) } else { 0 };
+        let empty = width.saturating_sub(filled);
+        let lit = "▪".repeat(filled);
+        let off = "▫".repeat(empty);
+        let lit_colored = if pct >= 90 {
+            red(&lit)
+        } else if pct >= 75 {
+            ochre(&lit)
+        } else {
+            cobalt(&lit)
+        };
+        format!("{lit_colored}{}", dim(&off))
+    }
+}
+
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
-use modesty_core::{BasaltClient, ModestyConfig, ModestyRuntime, StreamEvent, ThinkingLevel};
+use modesty_core::{
+    BasaltClient, CheckpointManager, ModestyConfig, ModestyRuntime, ScopesFile, StreamEvent,
+    ThinkingLevel,
+};
 use modesty_effects::AuditLog;
-use modesty_gateways::{run_telegram_gateway, serve_web};
+use modesty_gateways::serve_web;
 use modesty_plugins::PluginRegistry;
 use modesty_rsi::{RsiStore, RsiTrainConfig};
 use modesty_secrets::SecretVault;
@@ -95,12 +140,20 @@ struct Cli {
     /// Built-in persona to use (e.g. coder, researcher, security-reviewer, accountant)
     #[arg(long, global = true)]
     persona: Option<String>,
-    /// Override active model ID (e.g. inkling2-mini, qwen3.8-flash-next)
+    /// Override active model ID (e.g. inkling2-mini)
     #[arg(long, global = true)]
     model: Option<String>,
     /// Thinking / reasoning effort level (off, low, medium, high, max)
     #[arg(long, global = true)]
     thinking: Option<String>,
+    /// Override data directory (portable mode, per-drive state).
+    /// Wins over MODESTY_DATA_DIR and any config.toml data_dir.
+    #[arg(long, global = true)]
+    data_dir: Option<PathBuf>,
+    /// Override Basalt base URL (e.g. a cloudflare tunnel).
+    /// Wins over MODESTY_BASE_URL and any config.toml base_url.
+    #[arg(long, global = true)]
+    base_url: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -143,10 +196,34 @@ enum Command {
         #[command(subcommand)]
         action: RsiAction,
     },
-    /// Show recent append-only audit log entries
+    /// Show recent append-only audit log entries or verify the SHA-256 hash chain
     Audit {
         #[arg(long, default_value_t = 20)]
         limit: usize,
+        #[command(subcommand)]
+        action: Option<AuditAction>,
+    },
+    /// Inspect Sovereign compartmented scopes (~/.modesty/scopes.toml)
+    Scope {
+        #[command(subcommand)]
+        action: ScopeAction,
+    },
+    /// List or restore git tree workspace checkpoints for a session
+    Checkpoint {
+        #[command(subcommand)]
+        action: CheckpointAction,
+    },
+    /// Durable long-running jobs: journal-backed, resumable multi-hour tasks
+    Jobs {
+        #[command(subcommand)]
+        action: JobsAction,
+    },
+    /// Launch the Sovereign Studio Electron desktop UI
+    #[command(alias = "gui", alias = "desktop")]
+    Ui {
+        /// Optional extra arguments forwarded to desktop/launch.sh
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
     /// List discovered plugin manifests and active MCP tools
     Plugins,
@@ -154,6 +231,21 @@ enum Command {
     Personas,
     /// List available backend models and active thinking level
     Models,
+    /// Prepare a portable drive layout: binary + data dir + launcher
+    Portable {
+        /// Target directory on the drive (e.g. /mnt/usb/modesty)
+        dir: PathBuf,
+        /// Basalt base URL to bake into the drive config (e.g. tunnel URL)
+        #[arg(long)]
+        base_url: Option<String>,
+        /// Also stamp a .desktop icon launcher for file-manager double-click
+        #[arg(long)]
+        desktop: bool,
+        /// Copy a specific binary onto the drive instead of the running one
+        /// (e.g. a Windows .exe built on another machine)
+        #[arg(long)]
+        binary: Option<PathBuf>,
+    },
 }
 
 #[derive(Clone, Subcommand)]
@@ -181,6 +273,85 @@ enum RsiAction {
         #[arg(long)]
         out_dir: Option<PathBuf>,
     },
+    /// Run the Pillar 4 Co-Evolution Router to classify anomalies into Harness, RLVR, and Drafter queues
+    Triage {
+        /// Dry-run without writing proposal/queue files
+        #[arg(long)]
+        dry_run: bool,
+        /// Optional input JSONL trace export path
+        #[arg(long)]
+        input: Option<PathBuf>,
+    },
+}
+
+#[derive(Clone, Subcommand)]
+enum AuditAction {
+    /// Verify the SHA-256 hash chain over ~/.modesty/audit.db
+    Verify {
+        /// Emit machine-readable JSON report
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Clone, Subcommand)]
+enum ScopeAction {
+    /// List configured scopes with isolation, Hindsight bank, and export flags
+    List {
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Clone, Subcommand)]
+enum JobsAction {
+    /// Create a job from a plan JSON file (does not run it)
+    Create {
+        /// Path to the plan JSON
+        plan: PathBuf,
+    },
+    /// Run or continue a job in the foreground
+    Run { job_id: String },
+    /// Resume a job with scope revalidation and version pin checks
+    Resume {
+        job_id: String,
+        /// Accept a changed version pin and re-pin the job
+        #[arg(long)]
+        accept_new_version: bool,
+    },
+    /// Show the journal-derived state of a job
+    Status { job_id: String },
+    /// List all jobs and their states
+    List,
+    /// Approve a confirm-first step (human action)
+    Approve { job_id: String, step: String },
+    /// Deny a confirm-first step (human action)
+    Deny { job_id: String, step: String },
+    /// Set the control flag: run | pause | stop | kill
+    Control { job_id: String, value: String },
+    /// Run the independent verifier for a job parked at its verify step
+    Verify { job_id: String },
+    /// One scheduler tick: heartbeat, then resume resumable jobs
+    Tick,
+    /// Step summaries and the completion report for a job
+    Reports { job_id: String },
+}
+
+#[derive(Clone, Subcommand)]
+enum CheckpointAction {
+    /// List saved git tree checkpoints for a session
+    List {
+        session: String,
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Restore workspace files to a saved session checkpoint (saves a safety backup ref first)
+    Restore {
+        session: String,
+        turn: String,
+    },
 }
 
 fn passphrase(cli: &Cli) -> Option<String> {
@@ -190,7 +361,34 @@ fn passphrase(cli: &Cli) -> Option<String> {
 }
 
 fn load_config(cli: &Cli) -> ModestyConfig {
-    let mut cfg = ModestyConfig::load_or_default(cli.config.as_deref());
+    // Resolve the data dir first: --data-dir flag > MODESTY_DATA_DIR env >
+    // <data-dir>/config.toml > default (~/.modesty). This is what makes a
+    // portable drive launcher work, since run.sh only sets MODESTY_DATA_DIR.
+    let data_dir_override = cli.data_dir.clone().or_else(|| {
+        std::env::var("MODESTY_DATA_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+    });
+
+    let config_path: Option<PathBuf> = cli.config.clone().or_else(|| {
+        data_dir_override.as_ref().map(|d| d.join("config.toml"))
+    });
+
+    let mut cfg = ModestyConfig::load_or_default(config_path.as_deref());
+
+    if let Some(d) = data_dir_override {
+        cfg.data_dir = d.to_string_lossy().to_string();
+    }
+
+    if let Some(b) = cli.base_url.clone().or_else(|| {
+        std::env::var("MODESTY_BASE_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+    }) {
+        cfg.base_url = b;
+    }
+
     if let Some(cwd) = &cli.cwd {
         cfg.cwd = cwd.to_string_lossy().to_string();
     }
@@ -225,9 +423,11 @@ async fn build_runtime(
     let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
     std::fs::create_dir_all(&data_dir).context("failed to create modesty data dir")?;
 
-    let vault = SecretVault::open_or_create_auto(&data_dir, passphrase(cli).as_deref())
+    let pw = passphrase(cli);
+    let vault = SecretVault::open_or_create_auto(&data_dir, pw.as_deref())
         .context("failed to open secrets vault")?;
-    let runtime = ModestyRuntime::init(cfg, vault).context("failed to initialize runtime")?;
+    let runtime = ModestyRuntime::init_with_passphrase(cfg, vault, pw)
+        .context("failed to initialize runtime")?;
 
     // Auto-load plugins from <data_dir>/plugins
     if load_plugins {
@@ -281,6 +481,170 @@ fn cmd_personas() -> Result<()> {
     Ok(())
 }
 
+/// Prepare a portable drive layout: copy the binary, create the data dir,
+/// write a launcher, and (optionally) a .desktop icon.
+///
+/// Layout produced:
+///   <dir>/modesty        (binary)
+///   <dir>/data/          (sessions, vault, memory, backups, plugins)
+///   <dir>/run.sh         (Linux/macOS launcher)
+///   <dir>/run.bat        (Windows launcher)
+///   <dir>/modesty.desktop (optional icon launcher)
+/// Best-effort chmod +x, Unix only. Windows ignores file modes so this is a no-op there.
+fn chmod_755(#[allow(unused_variables)] path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+fn cmd_portable(dir: PathBuf, base_url: Option<&str>, desktop: bool, binary: Option<&std::path::Path>) -> Result<()> {
+    std::fs::create_dir_all(&dir).context("failed to create portable target dir")?;
+    let dir = dir.canonicalize().context("failed to resolve portable target dir")?;
+
+    let data_dir = dir.join("data");
+    std::fs::create_dir_all(&data_dir).context("failed to create portable data dir")?;
+
+    // Copy the target binary so the drive is self-contained. Defaults to the
+    // running binary; --binary lets you stamp a build made elsewhere.
+    let exe = match binary {
+        Some(p) => p.to_path_buf(),
+        None => std::env::current_exe().context("failed to locate current modesty binary")?,
+    };
+    let bin_name = exe
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "modesty".to_string());
+    let dest_bin = dir.join(&bin_name);
+    std::fs::copy(&exe, &dest_bin).context("failed to copy modesty binary to drive")?;
+    chmod_755(&dest_bin);
+
+    // Write (or refresh) the drive config, baking in the tunnel URL if given.
+    let cfg_path = data_dir.join("config.toml");
+    if base_url.is_some() || !cfg_path.exists() {
+        let mut cfg = ModestyConfig::load_or_default(Some(&cfg_path));
+        cfg.data_dir = data_dir.to_string_lossy().to_string();
+        if let Some(b) = base_url {
+            cfg.base_url = b.to_string();
+        }
+        cfg.save_to(&cfg_path).context("failed to write drive config")?;
+    }
+
+    // Launchers: run.sh for Unix, run.bat for Windows.
+    let run_sh = dir.join("run.sh");
+    std::fs::write(
+        &run_sh,
+        format!(
+            "#!/bin/sh\nDIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\nexport MODESTY_DATA_DIR=\"$DIR/data\"\nexec \"$DIR/{bin}\" \"$@\"\n",
+            bin = bin_name
+        ),
+    )
+    .context("failed to write run.sh launcher")?;
+    chmod_755(&run_sh);
+
+    let run_bat = dir.join("run.bat");
+    std::fs::write(
+        &run_bat,
+        format!(
+            "@echo off\r\nset \"MODESTY_DATA_DIR=%~dp0data\"\r\n\"%~dp0{bin}\" %*\r\n",
+            bin = bin_name
+        ),
+    )
+    .context("failed to write run.bat launcher")?;
+
+    if desktop {
+        let desktop_path = dir.join("modesty.desktop");
+        std::fs::write(
+            &desktop_path,
+            format!(
+                "[Desktop Entry]\nType=Application\nName=Modesty\nComment=Portable Modesty on a drive\nExec=\"{run_sh}\"\nTerminal=true\nCategories=Utility;\n",
+                run_sh = run_sh.display()
+            ),
+        )
+        .context("failed to write .desktop launcher")?;
+    }
+
+    println!("Portable Modesty ready:");
+    println!("  drive:    {}", dir.display());
+    println!("  binary:   {}", dest_bin.display());
+    println!("  data:     {}", data_dir.display());
+    println!("  launch:   {}", run_sh.display());
+    if desktop {
+        println!("  icon:     {}", dir.join("modesty.desktop").display());
+    }
+    println!();
+    println!("Plug the drive in, then double-click run.sh (Linux), run.bat (Windows),");
+    println!("or modesty.desktop (icon). The brain stays home; the drive holds local state.");
+    println!();
+    println!("Note: the drive carries a copy of the binary, so re-run `modesty portable`");
+    println!("after a rebuild to refresh it. The drive also holds the vault key,");
+    println!("so treat it as a small keyring. Set MODESTY_VAULT_PASSPHRASE to force");
+    println!("passphrase-only mode instead of master.key.");
+    Ok(())
+}
+
+async fn prompt_ask_user_stdin(
+    question: String,
+    options: Vec<String>,
+    multi_select: bool,
+) -> Result<(String, Vec<String>)> {
+    tokio::task::spawn_blocking(move || {
+        eprintln!("\n[QUESTION] {question}");
+        for (idx, opt) in options.iter().enumerate() {
+            eprintln!("  {}. {opt}", idx + 1);
+        }
+        if multi_select && !options.is_empty() {
+            eprint!("Answer (comma-separated numbers or text): ");
+        } else {
+            eprint!("Answer: ");
+        }
+        io::stderr().flush()?;
+        let mut line = String::new();
+        io::stdin().lock().read_line(&mut line)?;
+        let trimmed = line.trim().to_string();
+        let selected: Vec<String> = if multi_select && !options.is_empty() {
+            trimmed
+                .split(',')
+                .filter_map(|part| part.trim().parse::<usize>().ok())
+                .filter(|&n| n >= 1 && n <= options.len())
+                .map(|n| options[n - 1].clone())
+                .collect()
+        } else if let Ok(n) = trimmed.parse::<usize>() {
+            if n >= 1 && n <= options.len() {
+                vec![options[n - 1].clone()]
+            } else {
+                vec![]
+            }
+        } else {
+            vec![]
+        };
+        let answer = if !selected.is_empty() {
+            selected.join(", ")
+        } else {
+            trimmed
+        };
+        Ok::<(String, Vec<String>), anyhow::Error>((answer, selected))
+    })
+    .await
+    .context("stdin reader task failed")?
+}
+
+async fn prompt_approve_stdin(pid: String) -> Result<bool> {
+    tokio::task::spawn_blocking(move || {
+        eprint!("Approve pending effect {pid}? [y/N]: ");
+        io::stderr().flush()?;
+        let mut line = String::new();
+        io::stdin().lock().read_line(&mut line)?;
+        Ok::<bool, anyhow::Error>(matches!(
+            line.trim().to_ascii_lowercase().as_str(),
+            "y" | "yes"
+        ))
+    })
+    .await
+    .context("approval stdin task failed")?
+}
+
 async fn cmd_ask(
     cli: &Cli,
     prompt: Vec<String>,
@@ -328,45 +692,116 @@ async fn cmd_ask(
                 ok,
                 ..
             } => {
-                let mark = if ok { "⚡" } else { "⚠" };
-                eprintln!("\n[TIR {mark} {tool} {latency_ms:.1}ms] {summary}");
+                let tag = if ok {
+                    te_ansi::cobalt(&format!("▪ STEP {tool}"))
+                } else {
+                    te_ansi::ochre(&format!("▪ STEP {tool}"))
+                };
+                eprintln!("\n{tag} {} {}", te_ansi::dim(&format!("{latency_ms:.1}ms")), summary);
             }
             StreamEvent::KvRollback {
                 tokens_reclaimed,
                 tool,
             } => {
-                eprintln!("\n[KV-ROLLBACK -{tokens_reclaimed} tok after {tool}]");
+                eprintln!("\n{} {}", te_ansi::ochre("▪ KV ROLLBACK"), te_ansi::dim(&format!("-{tokens_reclaimed} tok after {tool}")));
             }
             StreamEvent::KvFold {
                 hops_compressed,
                 tokens_saved,
             } => {
-                eprintln!("\n[KV-FOLD {hops_compressed} hops, -{tokens_saved} tok]");
+                eprintln!("\n{} {}", te_ansi::ochre("▪ KV FOLD"), te_ansi::dim(&format!("{hops_compressed} steps · -{tokens_saved} tok")));
             }
             StreamEvent::ToolCallProgress { .. } => {}
             StreamEvent::ToolCallPending { approval } => {
                 eprintln!(
-                    "\n[APPROVAL REQUIRED {:?}] {} — {}",
-                    approval.risk,
-                    approval.request.kind_name(),
+                    "\n{} {} — {}",
+                    te_ansi::orange(&format!("▲ APPROVAL {:?}", approval.risk)),
+                    te_ansi::stone(approval.request.kind_name()),
                     approval.summary
                 );
                 pending_ids.push(approval.id);
             }
             StreamEvent::ToolExecuted { tool, outcome } => {
-                eprintln!("\n[EFFECT {tool} -> {}] {}", outcome.status, outcome.output);
+                eprintln!("\n{} {}", te_ansi::mint(&format!("▪ {tool} · {}", outcome.status)), outcome.output);
+            }
+            StreamEvent::FileAttached { name, size, label, .. } => {
+                let l = label.as_deref().unwrap_or(name.as_str());
+                eprintln!("\n{} {} {}", te_ansi::cobalt("▪ FILE"), l, te_ansi::dim(&format!("({size})")));
+            }
+            StreamEvent::TodoUpdated { items } => {
+                let done = items.iter().filter(|i| i.status == "done").count();
+                eprintln!("\n{} {}", te_ansi::mint("▪ TASKS"), te_ansi::dim(&format!("{done}/{}", items.len())));
+            }
+            StreamEvent::AskUser {
+                id,
+                question,
+                options,
+                multi_select,
+            } => {
+                let (answer, selected) =
+                    prompt_ask_user_stdin(question, options, multi_select).await?;
+                let _ = runtime.resolve_ask_user(&id, answer, selected).await;
+            }
+            StreamEvent::SubagentStart {
+                id,
+                role,
+                persona,
+                prompt_preview,
+            } => {
+                eprintln!("\n{} {}", te_ansi::cobalt(&format!("▪ AGENT {id} {role}/{persona}")), prompt_preview);
+            }
+            StreamEvent::SubagentDone {
+                id,
+                role,
+                status,
+                elapsed_ms,
+                tir_hops,
+                ..
+            } => {
+                eprintln!(
+                    "\n{} {}",
+                    te_ansi::mint(&format!("▪ AGENT DONE {id} {role}")),
+                    te_ansi::dim(&format!("{status} · {tir_hops} steps · {elapsed_ms}ms"))
+                );
+            }
+            StreamEvent::CheckpointCreated {
+                turn_id,
+                tree_hash,
+                ..
+            } => {
+                let end = tree_hash.floor_char_boundary(tree_hash.len().min(10));
+                let short = &tree_hash[..end];
+                eprintln!("\n{} {}", te_ansi::mint("▪ CHECKPOINT"), te_ansi::dim(&format!("turn={turn_id} tree={short}")));
             }
             StreamEvent::Done { trace } => {
+                let kv_tok = trace.prompt_tokens + trace.completion_tokens;
+                let kv_bar = te_ansi::kv_led(kv_tok, 262_144, 12);
                 eprintln!(
-                    "\n--- session={} tir_hops={} rollbacks={} decode={:.1} tok/s ---",
-                    sid,
-                    trace.tir_hops.len(),
-                    trace.kv_rollbacks,
-                    trace.decode_tok_s
+                    "\n{} {} {} {} {}",
+                    te_ansi::orange("▲"),
+                    te_ansi::dim(&format!("{} steps · {:.0} tok/s", trace.tir_hops.len(), trace.decode_tok_s)),
+                    te_ansi::dim("· KV"),
+                    kv_bar,
+                    te_ansi::dim(&format!("{} tok", kv_tok))
+                );
+            }
+            StreamEvent::SubagentProgress {
+                id,
+                role,
+                step,
+                max_steps,
+                activity,
+                ..
+            } => {
+                eprintln!(
+                    "\n{} {} {}",
+                    te_ansi::orange("▸ SUBAGENT"),
+                    te_ansi::dim(&format!("{role} ({id}) {step}/{max_steps}")),
+                    te_ansi::dim(&activity)
                 );
             }
             StreamEvent::Error { message } => {
-                eprintln!("\n[ERROR] {message}");
+                eprintln!("\n{} {message}", te_ansi::red("✕ ERROR"));
             }
         }
     }
@@ -378,11 +813,7 @@ async fn cmd_ask(
         let batch = std::mem::take(&mut pending_ids);
         let mut any_decided = false;
         for pid in batch {
-            eprint!("Approve pending effect {pid}? [y/N]: ");
-            io::stderr().flush()?;
-            let mut line = String::new();
-            io::stdin().lock().read_line(&mut line)?;
-            let approve = matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+            let approve = prompt_approve_stdin(pid.clone()).await?;
             let (dtx, _drx) = tokio::sync::mpsc::unbounded_channel();
             let out = runtime.decide_approval(&pid, approve, dtx).await?;
             eprintln!("[EFFECT {}] {}", out.status, out.output);
@@ -407,8 +838,35 @@ async fn cmd_ask(
                         stdout.write_all(text.as_bytes())?;
                         stdout.flush()?;
                     }
+                    StreamEvent::ReasoningDelta { text } => {
+                        if show_thinking {
+                            eprint!("{}", text);
+                        }
+                    }
+                    StreamEvent::TirHop {
+                        tool,
+                        summary,
+                        latency_ms,
+                        ok,
+                        ..
+                    } => {
+                        let mark = if ok { "⚡" } else { "⚠" };
+                        eprintln!("\n[TIR {mark} {tool} {latency_ms:.1}ms] {summary}");
+                    }
+                    StreamEvent::KvRollback {
+                        tokens_reclaimed,
+                        tool,
+                    } => {
+                        eprintln!("\n[KV-ROLLBACK -{tokens_reclaimed} tok after {tool}]");
+                    }
+                    StreamEvent::KvFold {
+                        hops_compressed,
+                        tokens_saved,
+                    } => {
+                        eprintln!("\n[KV-FOLD {hops_compressed} hops, -{tokens_saved} tok]");
+                    }
                     StreamEvent::ToolCallProgress { .. } => {}
-            StreamEvent::ToolCallPending { approval } => {
+                    StreamEvent::ToolCallPending { approval } => {
                         eprintln!(
                             "\n[APPROVAL REQUIRED {:?}] {} — {}",
                             approval.risk,
@@ -416,6 +874,56 @@ async fn cmd_ask(
                             approval.summary
                         );
                         pending_ids.push(approval.id);
+                    }
+                    StreamEvent::ToolExecuted { tool, outcome } => {
+                        eprintln!("\n[EFFECT {tool} -> {}] {}", outcome.status, outcome.output);
+                    }
+                    StreamEvent::FileAttached { name, size, label, .. } => {
+                        let l = label.as_deref().unwrap_or(name.as_str());
+                        eprintln!("\n[ATTACHED] {} ({})", l, size);
+                    }
+                    StreamEvent::TodoUpdated { items } => {
+                        let done = items.iter().filter(|i| i.status == "done").count();
+                        eprintln!("\n[CHECKLIST] {done}/{} items", items.len());
+                    }
+                    StreamEvent::AskUser {
+                        id,
+                        question,
+                        options,
+                        multi_select,
+                    } => {
+                        let (answer, selected) =
+                            prompt_ask_user_stdin(question, options, multi_select).await?;
+                        let _ = runtime.resolve_ask_user(&id, answer, selected).await;
+                    }
+                    StreamEvent::SubagentStart {
+                        id,
+                        role,
+                        persona,
+                        prompt_preview,
+                    } => {
+                        eprintln!("\n[SUBAGENT START {id} {role}/{persona}] {prompt_preview}");
+                    }
+                    StreamEvent::SubagentDone {
+                        id,
+                        role,
+                        status,
+                        elapsed_ms,
+                        tir_hops,
+                        ..
+                    } => {
+                        eprintln!(
+                            "\n[SUBAGENT DONE {id} {role}] status={status} tir_hops={tir_hops} elapsed={elapsed_ms}ms"
+                        );
+                    }
+                    StreamEvent::CheckpointCreated {
+                        turn_id,
+                        tree_hash,
+                        ..
+                    } => {
+                        let end = tree_hash.floor_char_boundary(tree_hash.len().min(10));
+                        let short = &tree_hash[..end];
+                        eprintln!("\n[CHECKPOINT] turn={turn_id} tree={short}");
                     }
                     StreamEvent::Done { trace } => {
                         eprintln!(
@@ -426,10 +934,19 @@ async fn cmd_ask(
                             trace.decode_tok_s
                         );
                     }
+                    StreamEvent::SubagentProgress {
+                        id,
+                        role,
+                        step,
+                        max_steps,
+                        activity,
+                        ..
+                    } => {
+                        eprintln!("\n[SUBAGENT] {role} ({id}) {step}/{max_steps} · {activity}");
+                    }
                     StreamEvent::Error { message } => {
                         eprintln!("\n[ERROR] {message}");
                     }
-                    _ => {}
                 }
             }
             let _ = ch.await;
@@ -561,14 +1078,79 @@ fn cmd_rsi(cli: &Cli, action: RsiAction) -> Result<()> {
                 println!("winner: {}", serde_json::to_string_pretty(&w)?);
             }
         }
+        RsiAction::Triage { dry_run, input } => {
+            let repo_dir = std::env::var("MODESTY_REPO_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| PathBuf::from("/home/jeffrey-watts/modesty"));
+            let mut script = repo_dir.join("scripts/coevolution_router.py");
+            if !script.exists() {
+                let fallback = PathBuf::from("/home/jeffrey-watts/modesty/scripts/coevolution_router.py");
+                if fallback.exists() {
+                    script = fallback;
+                }
+            }
+            if !script.exists() {
+                eprintln!(
+                    "Co-evolution router script not found at {}.",
+                    script.display()
+                );
+                std::process::exit(1);
+            }
+            let mut cmd = std::process::Command::new("python3");
+            cmd.arg(&script);
+            if dry_run {
+                cmd.arg("--dry-run");
+            }
+            if let Some(inp) = input {
+                cmd.arg("--input").arg(inp);
+            }
+            let status = cmd
+                .status()
+                .with_context(|| format!("failed to run {}", script.display()))?;
+            if !status.success() {
+                anyhow::bail!("coevolution_router.py exited with {}", status);
+            }
+        }
     }
     Ok(())
 }
 
-fn cmd_audit(cli: &Cli, limit: usize) -> Result<()> {
+fn cmd_audit(cli: &Cli, limit: usize, action: Option<AuditAction>) -> Result<()> {
     let cfg = load_config(cli);
     let dir = ModestyConfig::expand_path(&cfg.data_dir);
     let audit_path = dir.join("audit.db");
+    if let Some(AuditAction::Verify { json }) = action {
+        let report = if audit_path.exists() {
+            let audit = AuditLog::open(&audit_path).context("failed to open audit log")?;
+            audit.verify_chain()?
+        } else {
+            let audit = AuditLog::in_memory()?;
+            audit.verify_chain()?
+        };
+        if json {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        } else {
+            println!("Audit Chain Verification");
+            println!("  status:          {}", if report.ok { "OK" } else { "TAMPERED / BROKEN" });
+            println!("  total_records:   {}", report.total);
+            println!("  verified_chain:  {}", report.verified);
+            println!("  legacy_unhashed: {}", report.legacy_unhashed);
+            println!("  head_hash:       {}", report.head_hash);
+            if let Some(rowid) = report.broken_rowid {
+                println!(
+                    "  broken_row:      rowid={} id={}",
+                    rowid,
+                    report.broken_id.as_deref().unwrap_or("?")
+                );
+            }
+            println!("  message:         {}", report.message);
+        }
+        if !report.ok {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     if !audit_path.exists() {
         println!("(no audit records yet)");
         return Ok(());
@@ -589,6 +1171,209 @@ fn cmd_audit(cli: &Cli, limit: usize) -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+fn cmd_scope(cli: &Cli, action: ScopeAction) -> Result<()> {
+    let cfg = load_config(cli);
+    let dir = ModestyConfig::expand_path(&cfg.data_dir);
+    let scopes = ScopesFile::load_or_default(&dir);
+    match action {
+        ScopeAction::List { json } => {
+            let list = scopes.list();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            } else {
+                println!(
+                    "{:<14} {:<20} {:<14} {:<16} ROOTS",
+                    "SCOPE", "HINDSIGHT_BANK", "NO_RSI_EXPORT", "ENCRYPT_MELANGE"
+                );
+                for s in list {
+                    let roots = if s.allowed_roots.is_empty() {
+                        "(none / default)".to_string()
+                    } else {
+                        s.allowed_roots.join(", ")
+                    };
+                    println!(
+                        "{:<14} {:<20} {:<14} {:<16} {}",
+                        s.name,
+                        s.hindsight_bank,
+                        s.no_rsi_export,
+                        s.encrypt_melange_timeline,
+                        roots
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cmd_checkpoint(cli: &Cli, action: CheckpointAction) -> Result<()> {
+    let cfg = load_config(cli);
+    match action {
+        CheckpointAction::List { session, json } => {
+            let mgr = CheckpointManager::new(PathBuf::from(&cfg.cwd));
+            let items = mgr.list_checkpoints(&session)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&items)?);
+            } else if items.is_empty() {
+                println!("(no checkpoints for session '{session}')");
+            } else {
+                println!("{:<28} {:<12} REF", "TURN_ID", "TREE");
+                for cp in items {
+                    let end = cp.tree_hash.floor_char_boundary(cp.tree_hash.len().min(10));
+                    let short = &cp.tree_hash[..end];
+                    println!("{:<28} {:<12} {}", cp.turn_id, short, cp.ref_name);
+                }
+            }
+        }
+        CheckpointAction::Restore { session, turn } => {
+            let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
+            std::fs::create_dir_all(&data_dir)?;
+            let vault = SecretVault::open_or_create_auto(&data_dir, passphrase(cli).as_deref())
+                .context("failed to open secrets vault")?;
+            let runtime = ModestyRuntime::init(cfg, vault)?;
+            let res = runtime.restore_checkpoint(&session, &turn)?;
+            println!("{}", res.message);
+            if let Some(ref backup) = res.backup_ref {
+                println!("  safety_backup: {backup}");
+            }
+            println!("  tree_hash:     {}", res.tree_hash);
+        }
+    }
+    Ok(())
+}
+
+/// Durable long-running jobs (modesty_core::jobs). Pure synchronous path:
+/// opens only <data-dir>/jobs.db and never builds the runtime, so it is
+/// safe to run while the gateway is up. Job workdir: <data-dir>/job-work.
+fn cmd_jobs(cli: &Cli, action: JobsAction) -> Result<()> {
+    use modesty_core::jobs::*;
+    let cfg = load_config(cli);
+    let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
+    std::fs::create_dir_all(&data_dir).context("failed to create modesty data dir")?;
+    let store = JobStore::open(&data_dir.join("jobs.db"))?;
+    let workdir = data_dir.join("job-work");
+    let system = Actor::new("modesty-cli", ActorRole::System);
+    let human = Actor::new("operator", ActorRole::Human);
+    let effector = FsEffector;
+    let print = |v: serde_json::Value| -> Result<()> {
+        println!("{}", serde_json::to_string_pretty(&v)?);
+        Ok(())
+    };
+    let current_pin = probe_status_pin(&cfg.base_url, env!("CARGO_PKG_VERSION")).unwrap_or_else(|_| {
+        let model = if cfg.model.trim().is_empty() {
+            "inkling2-mini-rsi-v7"
+        } else {
+            cfg.model.as_str()
+        };
+        VersionPin::current(
+            env!("CARGO_PKG_VERSION"),
+            model,
+            "core6-18/passes3",
+            "nvfp4",
+        )
+    });
+    match action {
+        JobsAction::Create { plan } => {
+            let text = std::fs::read_to_string(&plan)
+                .with_context(|| format!("failed to read plan {}", plan.display()))?;
+            let plan: JobPlan = serde_json::from_str(&text).context("plan is not valid JSON")?;
+            let job_id = store.create_job(&plan, &system)?;
+            print(serde_json::json!({ "job_id": job_id }))
+        }
+        JobsAction::Run { job_id } => {
+            let opts = RunOptions::new(unique_owner("modesty-cli"), workdir);
+            let outcome = run_job(&store, &job_id, &effector, &opts)?;
+            print(serde_json::to_value(&outcome)?)
+        }
+        JobsAction::Resume {
+            job_id,
+            accept_new_version,
+        } => {
+            let opts = ResumeOptions {
+                run: RunOptions::new(unique_owner("modesty-cli"), workdir),
+                data_dir: data_dir.clone(),
+                current_pin,
+                accept_new_version,
+            };
+            let outcome = resume_job(&store, &job_id, &effector, &opts)?;
+            print(serde_json::to_value(&outcome)?)
+        }
+        JobsAction::Status { job_id } => {
+            print(serde_json::to_value(store.get_state(&job_id)?)?)
+        }
+        JobsAction::List => print(serde_json::to_value(list_jobs(&store)?)?),
+        JobsAction::Approve { job_id, step } => {
+            approve_step(&store, &job_id, &step, &human)?;
+            print(serde_json::json!({ "ok": true }))
+        }
+        JobsAction::Deny { job_id, step } => {
+            deny_step(&store, &job_id, &step, &human)?;
+            print(serde_json::json!({ "ok": true }))
+        }
+        JobsAction::Control { job_id, value } => {
+            let control = Control::parse(&value)
+                .ok_or_else(|| anyhow::anyhow!("unknown control '{value}' (run|pause|stop|kill)"))?;
+            set_control(&store, &job_id, &human, control)?;
+            print(serde_json::json!({ "ok": true }))
+        }
+        JobsAction::Verify { job_id } => {
+            let verifier = Actor::new("verifier", ActorRole::Verifier);
+            let passes = verify_job(&store, &job_id, &verifier, &workdir)?;
+            print(serde_json::json!({ "passes": passes }))
+        }
+        JobsAction::Tick => {
+            let opts = ResumeOptions {
+                run: RunOptions::new(unique_owner("scheduler"), workdir),
+                data_dir: data_dir.clone(),
+                current_pin,
+                accept_new_version: false,
+            };
+            let report = scheduler_tick(&store, "modesty-cli", &effector, &opts)?;
+            print(serde_json::to_value(&report)?)
+        }
+        JobsAction::Reports { job_id } => {
+            print(serde_json::to_value(collect_reports(&store, &job_id)?)?)
+        }
+    }
+}
+
+fn cmd_ui(args: &[String]) -> Result<()> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(repo) = std::env::var("MODESTY_REPO_DIR") {
+        let trimmed = repo.trim();
+        if !trimmed.is_empty() {
+            candidates.push(PathBuf::from(trimmed).join("desktop/launch.sh"));
+        }
+    }
+    if let Some(home) = dirs::home_dir() {
+        candidates.push(home.join("modesty/desktop/launch.sh"));
+    }
+    candidates.push(PathBuf::from("/home/jeffrey-watts/modesty/desktop/launch.sh"));
+
+    let launcher = candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Modesty desktop launcher not found (checked $MODESTY_REPO_DIR/desktop/launch.sh and ~/modesty/desktop/launch.sh)"
+            )
+        })?;
+
+    let child = std::process::Command::new(&launcher)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .with_context(|| format!("failed to spawn {}", launcher.display()))?;
+    println!(
+        "Launched Sovereign Studio UI (pid={}) via {}",
+        child.id(),
+        launcher.display()
+    );
     Ok(())
 }
 
@@ -625,7 +1410,14 @@ fn main() -> Result<()> {
         Some(Command::Personas) => return cmd_personas(),
         Some(Command::Secret { action }) => return cmd_secret(&cli, action),
         Some(Command::Rsi { action }) => return cmd_rsi(&cli, action),
-        Some(Command::Audit { limit }) => return cmd_audit(&cli, limit),
+        Some(Command::Audit { limit, action }) => return cmd_audit(&cli, limit, action),
+        Some(Command::Scope { action }) => return cmd_scope(&cli, action),
+        Some(Command::Checkpoint { action }) => return cmd_checkpoint(&cli, action),
+        Some(Command::Jobs { action }) => return cmd_jobs(&cli, action),
+        Some(Command::Ui { args }) => return cmd_ui(&args),
+        Some(Command::Portable { dir, base_url, desktop, binary }) => {
+            return cmd_portable(dir, base_url.as_deref(), desktop, binary.as_deref());
+        }
         _ => {}
     }
 
@@ -663,21 +1455,13 @@ fn main() -> Result<()> {
                 let (runtime, _dir) = build_runtime(&cli, true, true).await?;
                 let bind_addr = bind.unwrap_or_else(|| runtime.config.bind_addr.clone());
                 if telegram {
-                    let token = {
+                    // Telegram is started by serve_web's autostart (single gateway loop).
+                    // Just warn here if no token is available at all.
+                    let has_token = {
                         let v = runtime.vault.read().await;
-                        v.get_unscoped("telegram", "bot_token")
-                            .map(|s| s.to_string())
-                    }
-                    .or_else(|| std::env::var("TELEGRAM_BOT_TOKEN").ok());
-                    if let Some(tok) = token {
-                        let rt_tg = runtime.clone();
-                        let allowed = runtime.config.telegram_allowed_chat_ids.clone();
-                        tokio::spawn(async move {
-                            if let Err(e) = run_telegram_gateway(rt_tg, tok, allowed).await {
-                                tracing::error!("telegram gateway stopped: {e}");
-                            }
-                        });
-                    } else {
+                        v.get_unscoped("telegram", "bot_token").is_some()
+                    } || std::env::var("TELEGRAM_BOT_TOKEN").is_ok();
+                    if !has_token {
                         eprintln!(
                             "warning: no telegram bot token (set via `modesty secret set telegram bot_token ...` or TELEGRAM_BOT_TOKEN)"
                         );
@@ -692,8 +1476,86 @@ fn main() -> Result<()> {
             let (runtime, _dir) = build_runtime(&cli, true, false).await?;
             cmd_plugins(&runtime).await
         }),
-        Some(Command::Personas | Command::Secret { .. } | Command::Rsi { .. } | Command::Audit { .. }) => {
+        Some(
+            Command::Personas
+            | Command::Secret { .. }
+            | Command::Rsi { .. }
+            | Command::Audit { .. }
+            | Command::Scope { .. }
+            | Command::Checkpoint { .. }
+            | Command::Jobs { .. }
+            | Command::Ui { .. }
+            | Command::Portable { .. },
+        ) => {
             unreachable!()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn cli_parses_five_pillar_subcommands() {
+        let c1 = Cli::try_parse_from(["modesty", "audit", "verify", "--json"]).unwrap();
+        assert!(matches!(
+            c1.command,
+            Some(Command::Audit {
+                action: Some(AuditAction::Verify { json: true }),
+                ..
+            })
+        ));
+
+        let c2 = Cli::try_parse_from(["modesty", "scope", "list"]).unwrap();
+        assert!(matches!(
+            c2.command,
+            Some(Command::Scope {
+                action: ScopeAction::List { json: false }
+            })
+        ));
+
+        let c3 = Cli::try_parse_from(["modesty", "rsi", "triage", "--dry-run"]).unwrap();
+        assert!(matches!(
+            c3.command,
+            Some(Command::Rsi {
+                action: RsiAction::Triage { dry_run: true, .. }
+            })
+        ));
+
+        let c4 = Cli::try_parse_from(["modesty", "audit", "--limit", "5"]).unwrap();
+        assert!(matches!(
+            c4.command,
+            Some(Command::Audit {
+                limit: 5,
+                action: None
+            })
+        ));
+
+        let c5 = Cli::try_parse_from(["modesty", "checkpoint", "list", "sess-1", "--json"]).unwrap();
+        assert!(matches!(
+            c5.command,
+            Some(Command::Checkpoint {
+                action: CheckpointAction::List { ref session, json: true }
+            }) if session == "sess-1"
+        ));
+
+        let c6 = Cli::try_parse_from(["modesty", "checkpoint", "restore", "sess-1", "turn-2"]).unwrap();
+        assert!(matches!(
+            c6.command,
+            Some(Command::Checkpoint {
+                action: CheckpointAction::Restore { ref session, ref turn }
+            }) if session == "sess-1" && turn == "turn-2"
+        ));
+
+        let c7 = Cli::try_parse_from(["modesty", "ui"]).unwrap();
+        assert!(matches!(c7.command, Some(Command::Ui { .. })));
+
+        let c8 = Cli::try_parse_from(["modesty", "gui"]).unwrap();
+        assert!(matches!(c8.command, Some(Command::Ui { .. })));
+
+        let c9 = Cli::try_parse_from(["modesty", "desktop"]).unwrap();
+        assert!(matches!(c9.command, Some(Command::Ui { .. })));
     }
 }

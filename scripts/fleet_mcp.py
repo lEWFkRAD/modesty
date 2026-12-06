@@ -29,7 +29,7 @@ RELAY_TOKEN = os.environ.get("FLEET_RELAY_TOKEN", "").strip()
 LOCAL_HERMES_URL = os.environ.get("LOCAL_HERMES_URL", "http://127.0.0.1:8642").rstrip("/")
 LOCAL_BASALT_URL = os.environ.get("LOCAL_BASALT_URL", "http://127.0.0.1:8010").rstrip("/")
 MAC_MINI_URL = os.environ.get("MAC_MINI_URL", "http://100.64.0.25:18080").rstrip("/")
-ZVEC_GREP_URL = os.environ.get("ZVEC_GREP_URL", "https://winhost.tail0a1b2c.ts.net:8093/zvec").rstrip("/")
+ZVEC_GREP_URL = os.environ.get("ZVEC_GREP_URL", "http://100.64.0.21:8093/mcp").rstrip("/")
 ANYDOC_MCP_URL = os.environ.get("ANYDOC_MCP_URL", "https://winhost.tail0a1b2c.ts.net:8091/mcp").rstrip("/")
 MAX_HTTP_BYTES = 2 * 1024 * 1024
 

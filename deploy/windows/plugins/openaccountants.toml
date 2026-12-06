@@ -1,0 +1,7 @@
+name = "openaccountants"
+transport = "http"
+url = "https://winhost.tail0a1b2c.ts.net:8092/mcp"
+secret_scopes = []
+description = "OpenAccountants tax and accounting reference guides (256 jurisdictions) on WINHOST"
+enabled = true
+eager = true

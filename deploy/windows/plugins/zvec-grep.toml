@@ -1,0 +1,7 @@
+name = "zvec-grep"
+transport = "http"
+url = "https://winhost.tail0a1b2c.ts.net:8093/zvec"
+secret_scopes = []
+description = "Shared firm semantic and vector search MCP server on WINHOST"
+enabled = true
+eager = false

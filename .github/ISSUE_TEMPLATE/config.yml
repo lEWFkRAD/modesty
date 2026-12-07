@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Modesty v0.1.0 Public Beta Release
+    url: https://github.com/lEWFkRAD/modesty/releases/tag/v0.1.0
+    about: Prebuilt binaries for Linux x86_64, macOS Apple Silicon, and Windows x64

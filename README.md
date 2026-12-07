@@ -7,14 +7,16 @@
 </p>
 
 <p align="center">
+  <img src="https://img.shields.io/badge/Release-v0.1.0_Beta-FF6556?style=flat-square&labelColor=1B1B1F" alt="v0.1.0 Public Beta" />
   <img src="https://img.shields.io/badge/Rust-8_Crates-26262A?style=flat-square&logo=rust&logoColor=E9E6DD&labelColor=1B1B1F" alt="Rust 8 Crates" />
-  <img src="https://img.shields.io/badge/Tests-196_Passing-3FBDB6?style=flat-square&labelColor=1B1B1F" alt="196 Passing Tests" />
+  <img src="https://img.shields.io/badge/Tests-265_Passing-3FBDB6?style=flat-square&labelColor=1B1B1F" alt="265 Passing Tests" />
   <img src="https://img.shields.io/badge/Engine-Barbatos_TIR_%2B_OpenAI-FF6556?style=flat-square&labelColor=1B1B1F" alt="Barbatos TIR + OpenAI" />
   <img src="https://img.shields.io/badge/Clients-Desktop_%C2%B7_TUI_%C2%B7_iOS_%C2%B7_PWA-26262A?style=flat-square&labelColor=1B1B1F" alt="Desktop, TUI, iOS, PWA" />
   <img src="https://img.shields.io/badge/License-MIT-82868B?style=flat-square&labelColor=1B1B1F" alt="MIT License" />
 </p>
 
 <p align="center">
+  <a href="#public-beta-v010">Beta Install</a> •
   <a href="#why-modesty">Why Modesty</a> •
   <a href="#subagents-build-watch--modular-cockpit">Subagents &amp; Build Watch</a> •
   <a href="#benchmarks--footprint">Benchmarks</a> •
@@ -23,6 +25,65 @@
   <a href="#desktop-tui--ios">Desktop, TUI &amp; iOS</a> •
   <a href="#security-model">Security</a>
 </p>
+
+---
+
+## Public Beta (v0.1.0)
+
+Prebuilt single binaries are available on the [v0.1.0 release page](https://github.com/lEWFkRAD/modesty/releases/tag/v0.1.0) for **Linux x86_64** (12.6 MB), **macOS Apple Silicon** (11.3 MB), and **Windows x64** (16.3 MB). No Python or Node runtime is needed for the core CLI, TUI, or daemon.
+
+### Quick Install (Linux x86_64 & macOS Apple Silicon)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/lEWFkRAD/modesty/v0.1.0/install.sh | bash
+```
+
+This installs the binary to `~/.local/bin/modesty`. Make sure `~/.local/bin` is on your `PATH`.
+
+**Windows x64:** Download `modesty-Windows-X64.exe` from the [v0.1.0 release assets](https://github.com/lEWFkRAD/modesty/releases/tag/v0.1.0) and run it directly. No toolchain required.
+
+**macOS Intel:** Build from source below (prebuilt Apple Silicon binary is included).
+
+### First Run (5 Minutes with Any OpenAI-Compatible Backend)
+
+Modesty defaults to a local Barbatos server on `http://127.0.0.1:8010/v1`, and works with any OpenAI-compatible chat completions endpoint (Ollama, llama.cpp, vLLM, LM Studio, OpenRouter, or Barbatos) with `tir_mode = "off"`.
+
+Create `~/.modesty/config.toml` using one of these starter configs:
+
+**Ollama (local):**
+```toml
+base_url = "http://127.0.0.1:11434/v1"
+model = "qwen2.5-coder:14b"
+tir_mode = "off"
+```
+
+**llama.cpp (`llama-server`) / vLLM / LM Studio:**
+```toml
+base_url = "http://127.0.0.1:8080/v1"
+model = "your-loaded-model-id"
+tir_mode = "off"
+```
+
+**OpenRouter (cloud):**
+```toml
+model = "openrouter/anthropic/claude-sonnet-4"
+tir_mode = "off"
+```
+Then store your key in the encrypted vault (never plaintext in config):
+```bash
+modesty secret set routers openrouter_api_key "<YOUR_OPENROUTER_KEY>"
+# or export OPENROUTER_API_KEY in your shell
+```
+
+Launch the TUI or run a one-shot turn:
+```bash
+modesty --version
+modesty tui
+# or one-shot CLI:
+modesty ask --no-plugins "List the files in this directory and summarize the project."
+```
+
+Hit a snag or rough edge in the first five minutes? [Open an onboarding friction or bug issue](https://github.com/lEWFkRAD/modesty/issues/new/choose).
 
 ---
 
@@ -72,8 +133,8 @@ Modesty natively embeds **Promarchus Build Watch** as a first-class, authenticat
 
 | Metric | Modesty (`v0.1`) | Notes |
 | --- | ---: | --- |
-| **Workspace test suite** | **196 tests** | `cargo test --offline` across all 8 Rust crates (`0` failures) |
-| **Release binary size** | **~9.7 MiB** | Single static-SQLite stripped binary (`lto = "fat"`, `panic = "abort"`, zero `regex` crates) with full TUI, Gateways, Subagents, Durable Jobs, PWA & Build Watch proxy |
+| **Workspace test suite** | **265 tests** | `cargo test --offline` across all 8 Rust crates (`0` failures) |
+| **Release binary size** | **~12.6 MB** | Single static-SQLite stripped Linux binary (11.3 MB macOS ARM64, 16.3 MB Windows x64; `lto = "fat"`, `panic = "abort"`, zero `regex` crates) with full TUI, Gateways, Subagents, Durable Jobs, PWA & Build Watch proxy |
 | **`modesty serve` cold-to-ready** | **11.1 ms** | Binds HTTP/SSE on `:8790` + async background MCP startup |
 | **`modesty serve` idle RSS** | **7.45 MiB** | Lean 2-worker Tokio runtime (**3 OS threads** total) |
 | **`/api/sessions` p95 latency** | **0.29 ms** | SQLite WAL + covering indexes + `prepare_cached` |
@@ -150,7 +211,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) and [desktop/BRAND.md](desktop/BRAND.md) 
 git clone https://github.com/lEWFkRAD/modesty.git
 cd modesty
 
-# Run all 196 workspace tests offline
+# Run all 265 workspace tests offline
 cargo test --offline
 
 # Build the optimized single-binary release
@@ -294,5 +355,11 @@ Modesty enforces **hard, fail-closed safety invariants** (detailed in [SECURITY.
 ## Contributing & License
 
 Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md) before opening a pull request.
+
+## Credits
+
+- **Modesty**: built by Jeffrey A. Watts of Onyx Intelligence Systems LLC, with Nicho and Glizzy.
+- **Barbatos**: the Onyx native-TIR inference engine Modesty runs on, built by Jeffrey A. Watts.
+- **TurboFit**: adaptive local-inference runtime and Hermes Agent provider by Christopher Hardwick (SouthpawIN); Jeffrey A. Watts is a contributor.
 
 Licensed under the [MIT License](LICENSE).

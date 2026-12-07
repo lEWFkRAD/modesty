@@ -2028,12 +2028,17 @@ async fn api_create_session(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<SessionCreated>, (StatusCode, String)> {
+    // Lenient by design: the pre-origin handler ignored the request body
+    // entirely, so a non-empty body that does not parse as a
+    // CreateSessionReq is treated as an empty create request instead of
+    // failing session creation with a 400. Only a body that parses
+    // contributes its origin field.
     let body_origin = if body.iter().all(|b| b.is_ascii_whitespace()) {
         None
     } else {
-        let req: CreateSessionReq = serde_json::from_slice(&body)
-            .map_err(|_| (StatusCode::BAD_REQUEST, "invalid JSON body".to_string()))?;
-        req.origin
+        serde_json::from_slice::<CreateSessionReq>(&body)
+            .ok()
+            .and_then(|req| req.origin)
     };
     let origin = extract_session_origin(body_origin.as_deref(), &headers);
     let id = rt.create_session_with_origin(origin.as_deref()).await;
@@ -9059,6 +9064,62 @@ mod tests {
         assert_eq!(file.message_index, 2);
     }
 
+    #[tokio::test]
+    async fn create_session_accepts_empty_valid_and_non_json_bodies() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("modesty-gw-test-{}", uuid::Uuid::new_v4()));
+        let data_dir = tmp_dir.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
+        let rt = ModestyRuntime::init(cfg, vault).unwrap();
+        let app = build_router(rt);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}/api/sessions");
+
+        // Empty body: the historical create call.
+        let resp = client.post(&url).send().await.unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let created: Value = resp.json().await.unwrap();
+        assert!(created["id"].as_str().is_some_and(|s| !s.is_empty()));
+
+        // Valid JSON body: the origin field is honored.
+        let resp = client
+            .post(&url)
+            .json(&json!({"origin": "TestBox"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let created: Value = resp.json().await.unwrap();
+        assert_eq!(created["origin"], "TestBox");
+
+        // Non-JSON body: must not 400. The pre-origin handler ignored the
+        // body entirely, and existing clients may post form/plain bodies.
+        let resp = client
+            .post(&url)
+            .header("content-type", "text/plain")
+            .body("not json")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let created: Value = resp.json().await.unwrap();
+        assert!(created["id"].as_str().is_some_and(|s| !s.is_empty()));
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
     #[test]
     fn build_router_creates() {
         // Router construction must not panic; runtime is opaque here.
@@ -11015,15 +11076,22 @@ mod tests {
         let id_fallback = r_fallback["id"].as_str().unwrap().to_string();
         assert_eq!(r_fallback["origin"].as_str(), Some("fallback-host"));
 
-        // 6. Malformed non-empty JSON fails with 400 instead of silently dropping origin
-        let r_bad = client
+        // 6. Malformed non-empty JSON no longer fails with 400: the body
+        // is treated as an empty create request (the pre-origin handler
+        // ignored bodies entirely), so origin falls back to the header.
+        let r_bad: Value = client
             .post(format!("{base}/api/sessions"))
             .header("Content-Type", "application/json")
+            .header("X-Modesty-Client", "lenient-host")
             .body("{not-json")
             .send()
             .await
+            .unwrap()
+            .json()
+            .await
             .unwrap();
-        assert_eq!(r_bad.status(), StatusCode::BAD_REQUEST);
+        let id_bad = r_bad["id"].as_str().unwrap().to_string();
+        assert_eq!(r_bad["origin"].as_str(), Some("lenient-host"));
 
         // 7. GET /api/sessions returns each session's origin accurately
         let list: Vec<SessionSummary> = client
@@ -11040,6 +11108,7 @@ mod tests {
         assert_eq!(origin_of(&id_body).as_deref(), Some("Jeff\u{2019}s iPhone"));
         assert_eq!(origin_of(&id_both).as_deref(), Some("body-host"));
         assert_eq!(origin_of(&id_fallback).as_deref(), Some("fallback-host"));
+        assert_eq!(origin_of(&id_bad).as_deref(), Some("lenient-host"));
 
         // 8. Survives runtime restart (re-read from sessions.db on disk)
         server.abort();

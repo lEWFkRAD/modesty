@@ -1191,6 +1191,7 @@ impl ModestyRuntime {
                             proof: summary.clone(),
                             repo_path: None,
                             diff: None,
+                            melange_recording: None,
                             severity: Some("critical".to_string()),
                         })
                         .await;
@@ -1792,6 +1793,7 @@ impl ModestyRuntime {
                     proof: top.proof.clone(),
                     repo_path: top.repo_path.clone(),
                     diff: None,
+                    melange_recording: None,
                     severity: Some(top.severity.clone()),
                 })
                 .await?;
@@ -2260,6 +2262,7 @@ impl ModestyRuntime {
                         proof: proof.clone(),
                         repo_path: Some(target_repo.to_string_lossy().to_string()),
                         diff: staged_diff.clone(),
+                        melange_recording: None,
                         severity: Some("warn".to_string()),
                     })
                     .await?;

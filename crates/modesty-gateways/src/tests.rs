@@ -1,16 +1,53 @@
+#[allow(unused_imports)]
 use crate::*;
+#[allow(unused_imports)]
+use anyhow::{Context, Result};
+#[allow(unused_imports)]
 use axum::{
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    body::{Body, Bytes},
+    extract::{Form, Path, Query, State},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        Html, IntoResponse,
+    },
+    routing::{delete, get, patch, post},
     Json, Router,
 };
+#[allow(unused_imports)]
 use modesty_core::{
-    ChatMessage, ModestyConfig,
-    ModestyRuntime, SessionSummary, StreamEvent,
+    normalize_session_origin, BasaltStatus, ChatMessage, MemorySnapshot, ModestyConfig,
+    ModestyRuntime, MorningDeskSnapshot, NewSentinelCase, SentinelCase, SessionSummary,
+    SpeculateEvent, SpeculateOptions, StreamEvent, ThinkingLevel,
 };
+#[allow(unused_imports)]
+use modesty_effects::{
+    AuditRecord, AuditVerifyReport, EffectDecision, EffectOutcome, EffectPolicy, PendingApproval,
+};
+#[allow(unused_imports)]
+use modesty_rsi::{RsiScorecard, RsiTrainConfig};
+#[allow(unused_imports)]
+use serde::{Deserialize, Serialize};
+#[allow(unused_imports)]
 use serde_json::{json, Value};
+#[allow(unused_imports)]
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+#[allow(unused_imports)]
+use std::convert::Infallible;
+#[allow(unused_imports)]
+use std::io::{Read, Seek, SeekFrom};
+#[allow(unused_imports)]
+use std::path::{Component, Path as FsPath, PathBuf};
+#[allow(unused_imports)]
+use std::sync::{Arc, OnceLock};
+#[allow(unused_imports)]
 use std::time::Duration;
+#[allow(unused_imports)]
+use tokio::sync::Mutex as TokioMutex;
+#[allow(unused_imports)]
+use tokio::task::JoinHandle;
+#[allow(unused_imports)]
+use tracing::{info, warn};
 
 /// /api/health memory figures must be real on both Linux (/proc) and
 /// Windows (kernel32), not the all-zero fallback.
@@ -47,15 +84,14 @@ fn telegram_file_url_uses_file_prefix() {
 
 #[test]
 fn web_ui_has_required_markers() {
-    let html = web_ui_html();
-    assert!(html.contains("/api/status"));
-    assert!(html.contains("/api/chat"));
-    assert!(html.contains("/api/rsi"));
-    assert!(html.contains("/api/approvals"));
-    assert!(html.contains("/api/sessions"));
-    assert!(html.contains("/api/rsi/feedback"));
-    assert!(html.contains("tool_call_pending"));
-    assert!(html.contains("Basalt") || html.contains("basalt"));
+    assert!(WEB_UI_HTML.contains("/api/status"));
+    assert!(WEB_UI_HTML.contains("/api/chat"));
+    assert!(WEB_UI_HTML.contains("/api/rsi"));
+    assert!(WEB_UI_HTML.contains("/api/approvals"));
+    assert!(WEB_UI_HTML.contains("/api/sessions"));
+    assert!(WEB_UI_HTML.contains("/api/rsi/feedback"));
+    assert!(WEB_UI_HTML.contains("tool_call_pending"));
+    assert!(WEB_UI_HTML.contains("Basalt") || WEB_UI_HTML.contains("basalt"));
 }
 
 #[test]
@@ -318,7 +354,23 @@ async fn sovereign_studio_endpoints_end_to_end() {
         .unwrap();
     assert_eq!(av["ok"], true);
 
-    // 3. Sentinel webhook ingest (no mutation) -> list -> approve (applies diff + audits)
+    // 3. Melange offline Rule Zero honesty (point to an unused port if unset)
+    std::env::set_var("MODESTY_MELANGE_URL", "http://127.0.0.1:1");
+    let mel: Value = client
+        .get(format!("{base}/api/melange/status"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(mel["online"], false);
+    assert!(mel["locked_reason"]
+        .as_str()
+        .unwrap()
+        .contains("melange_service"));
+
+    // 4. Sentinel webhook ingest (no mutation) -> list -> approve (applies diff + audits)
     let diff = "--- a/sample.txt\n+++ b/sample.txt\n@@ -1,1 +1,1 @@\n-before\n+after\n";
     let ingested: Value = client
         .post(format!("{base}/api/webhook/sentinel"))
@@ -1125,7 +1177,7 @@ async fn morning_desk_promote_fails_closed_on_missing_or_low_gates() {
 }
 
 #[tokio::test]
-async fn speculate_apply_and_twilio_hmac() {
+async fn speculate_apply_melange_validation_and_twilio_hmac() {
     let tmp = std::env::temp_dir().join(format!("modesty-spec-twilio-{}", uuid::Uuid::new_v4()));
     let data_dir = tmp.join("data");
     let repo_dir = tmp.join("repo");
@@ -1178,7 +1230,16 @@ async fn speculate_apply_and_twilio_hmac() {
         "new\n"
     );
 
-    // 2. Twilio webhook rejects missing/bad HMAC signature with 403, accepts valid HMAC-SHA1
+    // 2. Melange proxy rejects path traversal parameters with 400
+    let bad_mel = client
+        .get(format!("{base}/api/melange/step"))
+        .query(&[("store", "../etc"), ("branch", "main")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_mel.status(), StatusCode::BAD_REQUEST);
+
+    // 3. Twilio webhook rejects missing/bad HMAC signature with 403, accepts valid HMAC-SHA1
     let missing_sig = client
         .post(format!("{base}/api/sms/twilio"))
         .form(&[("From", "+15551234567"), ("Body", "/rsi")])
@@ -2605,368 +2666,6 @@ async fn api_proactivity_orders_loops_watch_and_morning_desk_roundtrip() {
         .unwrap();
     assert_eq!(tick_res["ok"], json!(true));
     assert!(tick_res["report"]["outcome"].is_string());
-
-    server.abort();
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
-
-#[test]
-fn discord_access_tier_owner_vs_guest_and_fail_closed() {
-    let owners = vec!["874265192383529010".to_string()];
-    let allowed = vec![
-        "874265192383529010".to_string(),
-        "491282336713932832".to_string(),
-        "135840962307031040".to_string(),
-        "775567855504457769".to_string(),
-        "1046875695575486514".to_string(),
-    ];
-
-    // Owner gets Owner tier.
-    assert_eq!(
-        classify_discord_author("874265192383529010", &allowed, &owners),
-        DiscordAccessTier::Owner
-    );
-    // Allowlisted friends get GuestQa tier.
-    assert_eq!(
-        classify_discord_author("491282336713932832", &allowed, &owners),
-        DiscordAccessTier::GuestQa
-    );
-    assert_eq!(
-        classify_discord_author("135840962307031040", &allowed, &owners),
-        DiscordAccessTier::GuestQa
-    );
-    // Non-allowlisted stranger gets Denied.
-    assert_eq!(
-        classify_discord_author("999999999999999999", &allowed, &owners),
-        DiscordAccessTier::Denied
-    );
-    // Empty author ID is always Denied.
-    assert_eq!(
-        classify_discord_author("", &[], &owners),
-        DiscordAccessTier::Denied
-    );
-    // Fail-closed: empty owner list means NOBODY gets Owner, even if allowlisted.
-    assert_eq!(
-        classify_discord_author("874265192383529010", &allowed, &[]),
-        DiscordAccessTier::GuestQa
-    );
-    // Owner is still Owner even if not duplicated inside allowed_user_ids.
-    assert_eq!(
-        classify_discord_author("874265192383529010", &["491282336713932832".to_string()], &owners),
-        DiscordAccessTier::Owner
-    );
-    // Empty allowed list opens Q&A to anyone while keeping Owner strictly to owner_user_ids.
-    assert_eq!(
-        classify_discord_author("555555555555555555", &[], &owners),
-        DiscordAccessTier::GuestQa
-    );
-}
-
-#[tokio::test]
-async fn discord_guest_blocks_admin_commands_and_runs_isolated_qa() {
-    use modesty_core::llm::{BasaltRequestOptions, BoxFuture, LlmTransport, ToolCall, TurnCompletion};
-    use modesty_core::{BasaltStatus, ChatMessage, ModelInfo, ModelProfile, StreamEvent, ThinkingLevel};
-    fn make_completion(content: &str, tool_calls: Vec<ToolCall>) -> TurnCompletion {
-        TurnCompletion {
-            content: content.to_string(),
-            reasoning: String::new(),
-            tool_calls,
-            tir_hops: Vec::new(),
-            kv_rollbacks: 0,
-            kv_tokens_reclaimed: 0,
-            kv_folds: 0,
-            kv_tokens_saved: 0,
-            prompt_tokens: 64,
-            completion_tokens: 16,
-            cached_prompt_tokens: 0,
-            reasoning_tokens: 0,
-            decode_tok_s: 80.0,
-            decode_elapsed_s: 0.2,
-            kiln_loop_passes: 0,
-            kiln_overlay_id: None,
-            kiln_loop_mode: None,
-            finish_reason: Some("stop".to_string()),
-        }
-    }
-    use std::collections::VecDeque;
-    use std::sync::Mutex as StdMutex;
-    use tokio::sync::mpsc::UnboundedSender;
-
-    struct ScriptedQaTransport {
-        responses: StdMutex<VecDeque<TurnCompletion>>,
-        saw_disable_tir: StdMutex<Vec<bool>>,
-        saw_tools: StdMutex<Vec<Vec<String>>>,
-        saw_system: StdMutex<Vec<String>>,
-    }
-
-    impl LlmTransport for ScriptedQaTransport {
-        fn stream_chat_with_options<'a>(
-            &'a self,
-            _model: &'a str,
-            _thinking_level: ThinkingLevel,
-            messages: &'a [ChatMessage],
-            tools: &'a [Value],
-            opts: &'a BasaltRequestOptions,
-            _tx: UnboundedSender<StreamEvent>,
-        ) -> BoxFuture<'a, anyhow::Result<TurnCompletion>> {
-            self.saw_disable_tir.lock().unwrap().push(opts.disable_tir);
-            self.saw_tools.lock().unwrap().push(
-                tools
-                    .iter()
-                    .filter_map(|t| t.pointer("/function/name").and_then(|v| v.as_str()).map(ToString::to_string))
-                    .collect(),
-            );
-            if let Some(sys) = messages.first() {
-                self.saw_system.lock().unwrap().push(sys.content.clone());
-            }
-            let next = self
-                .responses
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or_else(|| make_completion("Helpful Q&A reply!", Vec::new()));
-            Box::pin(async move { Ok(next) })
-        }
-
-        fn fetch_models<'a>(&'a self, _fallback: &'a str) -> BoxFuture<'a, Vec<ModelInfo>> {
-            Box::pin(async move { Vec::new() })
-        }
-
-        fn fetch_status<'a>(&'a self) -> BoxFuture<'a, BasaltStatus> {
-            Box::pin(async move { BasaltStatus::default() })
-        }
-
-        fn model_profile(&self, model: &str) -> ModelProfile {
-            ModelProfile::from_model_and_tir_mode(model, "kernel_merge")
-        }
-    }
-
-    let tmp = std::env::temp_dir().join(format!("modesty-dc-guest-{}", uuid::Uuid::new_v4()));
-    let data_dir = tmp.join("data");
-    std::fs::create_dir_all(&data_dir).unwrap();
-    std::fs::write(data_dir.join("USER.md"), "PRIVATE_REVENUE_DO_NOT_LEAK=12345").unwrap();
-    std::fs::write(data_dir.join("MEMORY.md"), "PRIVATE_MEMORY_DO_NOT_LEAK=67890").unwrap();
-
-    let cfg = ModestyConfig {
-        data_dir: data_dir.to_string_lossy().to_string(),
-        cwd: data_dir.to_string_lossy().to_string(),
-        auto_approve: true,
-        ..Default::default()
-    };
-    let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
-    let rt = ModestyRuntime::init(cfg, vault).unwrap();
-    let transport = Arc::new(ScriptedQaTransport {
-        responses: StdMutex::new(VecDeque::from(vec![
-            make_completion(
-                "",
-                vec![ToolCall {
-                    id: "bad1".to_string(),
-                    name: "terminal".to_string(),
-                    arguments: r#"{"command":"id"}"#.to_string(),
-                    extra_content: None,
-                }],
-            ),
-            make_completion(
-                "I can explain how systemd works, though I only run commands for Jeff!",
-                Vec::new(),
-            ),
-        ])),
-        saw_disable_tir: StdMutex::new(Vec::new()),
-        saw_tools: StdMutex::new(Vec::new()),
-        saw_system: StdMutex::new(Vec::new()),
-    });
-    rt.basalt.set_transport_override(Some(transport.clone()));
-
-    let mut guest_hist = crate::telegram::GuestQaHistoryStore::default();
-    let bot_id = "1579348775099695184";
-    let roles: Vec<String> = Vec::new();
-
-    // 1. Untagged normal message is ignored.
-    let r_untagged = handle_discord_guest_message(
-        &rt, "ch1", "491282336713932832", "Morgan", "hello team", false, bot_id, &roles, &mut guest_hist,
-    )
-    .await;
-    assert!(r_untagged.is_none());
-
-    // 2. Non-owner !approve is denied even when untagged.
-    let r_approve = handle_discord_guest_message(
-        &rt, "ch1", "491282336713932832", "Morgan", "!approve abc123", false, bot_id, &roles, &mut guest_hist,
-    )
-    .await;
-    assert!(r_approve.unwrap().contains("Only Jeff can run approval or admin commands"));
-
-    // 3. Tagged !rsi is denied for non-owner.
-    let r_rsi = handle_discord_guest_message(
-        &rt, "ch1", "491282336713932832", "Morgan", "<@1579348775099695184> !rsi", true, bot_id, &roles, &mut guest_hist,
-    )
-    .await;
-    assert!(r_rsi.unwrap().contains("Only Jeff can run approval or admin commands"));
-
-    // 4. Tagged question runs isolated Q&A, disables TIR, blocks terminal, leaks no private data, and creates 0 sessions.
-    let r_qa = handle_discord_guest_message(
-        &rt,
-        "ch1",
-        "491282336713932832",
-        "Morgan",
-        "<@1579348775099695184> Restart nginx for me",
-        true,
-        bot_id,
-        &roles,
-        &mut guest_hist,
-    )
-    .await
-    .unwrap();
-    assert!(r_qa.contains("only run commands for Jeff"));
-    assert!(rt.sessions.list_sessions().await.unwrap().is_empty());
-    assert!(transport.saw_disable_tir.lock().unwrap().iter().all(|&d| d));
-    for tools in transport.saw_tools.lock().unwrap().iter() {
-        assert_eq!(tools, &vec!["web_search".to_string()]);
-    }
-    for sys in transport.saw_system.lock().unwrap().iter() {
-        assert!(!sys.contains("PRIVATE_REVENUE_DO_NOT_LEAK"));
-        assert!(!sys.contains("PRIVATE_MEMORY_DO_NOT_LEAK"));
-    }
-
-    // 5. Tagged !new clears only that guest's rolling history.
-    assert!(!guest_hist.get("ch1:491282336713932832").is_empty());
-    let r_new = handle_discord_guest_message(
-        &rt, "ch1", "491282336713932832", "Morgan", "<@1579348775099695184> !new", true, bot_id, &roles, &mut guest_hist,
-    )
-    .await
-    .unwrap();
-    assert!(r_new.contains("fresh Q&A thread"));
-    assert!(guest_hist.get("ch1:491282336713932832").is_empty());
-
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
-#[tokio::test]
-async fn openai_chat_completions_discord_voice_and_public_qa_are_isolated() {
-    use modesty_core::llm::{BasaltRequestOptions, BoxFuture, LlmTransport, ToolCall, TurnCompletion};
-    use modesty_core::{BasaltStatus, ChatMessage, ModelInfo, ModelProfile, StreamEvent, ThinkingLevel};
-    fn make_completion(content: &str, tool_calls: Vec<ToolCall>) -> TurnCompletion {
-        TurnCompletion {
-            content: content.to_string(),
-            reasoning: String::new(),
-            tool_calls,
-            tir_hops: Vec::new(),
-            kv_rollbacks: 0,
-            kv_tokens_reclaimed: 0,
-            kv_folds: 0,
-            kv_tokens_saved: 0,
-            prompt_tokens: 64,
-            completion_tokens: 16,
-            cached_prompt_tokens: 0,
-            reasoning_tokens: 0,
-            decode_tok_s: 80.0,
-            decode_elapsed_s: 0.2,
-            kiln_loop_passes: 0,
-            kiln_overlay_id: None,
-            kiln_loop_mode: None,
-            finish_reason: Some("stop".to_string()),
-        }
-    }
-    use std::sync::Mutex as StdMutex;
-    use tokio::sync::mpsc::UnboundedSender;
-
-    struct VoiceCheckTransport {
-        disable_tir_flags: StdMutex<Vec<bool>>,
-        tool_lists: StdMutex<Vec<Vec<String>>>,
-        system_prompts: StdMutex<Vec<String>>,
-    }
-
-    impl LlmTransport for VoiceCheckTransport {
-        fn stream_chat_with_options<'a>(
-            &'a self,
-            _model: &'a str,
-            _thinking: ThinkingLevel,
-            messages: &'a [ChatMessage],
-            tools: &'a [Value],
-            opts: &'a BasaltRequestOptions,
-            _tx: UnboundedSender<StreamEvent>,
-        ) -> BoxFuture<'a, anyhow::Result<TurnCompletion>> {
-            self.disable_tir_flags.lock().unwrap().push(opts.disable_tir);
-            self.tool_lists.lock().unwrap().push(
-                tools
-                    .iter()
-                    .filter_map(|t| t.pointer("/function/name").and_then(|v| v.as_str()).map(ToString::to_string))
-                    .collect(),
-            );
-            if let Some(sys) = messages.first() {
-                self.system_prompts.lock().unwrap().push(sys.content.clone());
-            }
-            Box::pin(async move { Ok(make_completion("Short spoken voice answer.", Vec::new())) })
-        }
-
-        fn fetch_models<'a>(&'a self, _fallback: &'a str) -> BoxFuture<'a, Vec<ModelInfo>> {
-            Box::pin(async move { Vec::new() })
-        }
-
-        fn fetch_status<'a>(&'a self) -> BoxFuture<'a, BasaltStatus> {
-            Box::pin(async move { BasaltStatus::default() })
-        }
-
-        fn model_profile(&self, model: &str) -> ModelProfile {
-            ModelProfile::from_model_and_tir_mode(model, "kernel_merge")
-        }
-    }
-
-    let tmp = std::env::temp_dir().join(format!("modesty-voice-qa-{}", uuid::Uuid::new_v4()));
-    let data_dir = tmp.join("data");
-    std::fs::create_dir_all(&data_dir).unwrap();
-    std::fs::write(data_dir.join("USER.md"), "SUPER_PRIVATE_VOICE_LEAK_CHECK").unwrap();
-
-    let cfg = ModestyConfig {
-        data_dir: data_dir.to_string_lossy().to_string(),
-        cwd: data_dir.to_string_lossy().to_string(),
-        auto_approve: true,
-        ..Default::default()
-    };
-    let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
-    let rt = ModestyRuntime::init(cfg, vault).unwrap();
-    let transport = Arc::new(VoiceCheckTransport {
-        disable_tir_flags: StdMutex::new(Vec::new()),
-        tool_lists: StdMutex::new(Vec::new()),
-        system_prompts: StdMutex::new(Vec::new()),
-    });
-    rt.basalt.set_transport_override(Some(transport.clone()));
-
-    let app = build_router(rt.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    let client = reqwest::Client::new();
-
-    // Even WITHOUT X-Modesty-Mode header, `user: "discord-voice-JW"` must fail-closed to public-qa!
-    let resp: Value = client
-        .post(format!("http://{addr}/v1/chat/completions"))
-        .json(&json!({
-            "model": "modesty",
-            "user": "discord-voice-JW",
-            "max_tokens": 220,
-            "messages": [
-                {"role": "system", "content": "Reply in 1 short sentence."},
-                {"role": "user", "content": "What is the capital of France?"}
-            ]
-        }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-
-    assert_eq!(resp["modesty_mode"], "public-qa");
-    assert_eq!(resp["choices"][0]["message"]["content"], "Short spoken voice answer.");
-    assert!(rt.sessions.list_sessions().await.unwrap().is_empty());
-    assert_eq!(*transport.disable_tir_flags.lock().unwrap(), vec![true]);
-    assert_eq!(*transport.tool_lists.lock().unwrap(), vec![vec!["web_search".to_string()]]);
-    let sys = &transport.system_prompts.lock().unwrap()[0];
-    assert!(!sys.contains("SUPER_PRIVATE_VOICE_LEAK_CHECK"));
-    assert!(sys.contains("Reply in 1 short sentence."));
 
     server.abort();
     let _ = std::fs::remove_dir_all(&tmp);

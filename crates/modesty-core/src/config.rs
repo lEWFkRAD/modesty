@@ -124,15 +124,12 @@ impl HarnessMode {
     }
 
     /// Resolve whether minimal (Freehand) mode should be active for `profile`.
-    /// Local TIR models always run `Standard` so Basalt in-GPU TIR stays intact.
+    /// Explicit `Minimal` applies to all models; `Auto` enables `Minimal` on frontier cloud models.
     pub fn is_minimal_for(self, profile: &crate::tool_adapt::ModelProfile) -> bool {
-        if profile.is_tir {
-            return false;
-        }
         match self {
             HarnessMode::Standard => false,
             HarnessMode::Minimal => true,
-            HarnessMode::Auto => profile.is_frontier_cloud(),
+            HarnessMode::Auto => !profile.is_tir && profile.is_frontier_cloud(),
         }
     }
 }

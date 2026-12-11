@@ -289,8 +289,18 @@ uniform float uWarmth;
 uniform float uNight;
 uniform float uHappy;
 uniform float uGlitch;
+uniform float uFog;
 uniform vec3 uEyeMood;
 out vec4 outColor;
+
+vec3 applyRainforestFog(vec3 col, vec3 wp) {
+  if (uFog <= 0.0) return col;
+  float dist = length(uEyePos - wp);
+  float fogF = clamp((dist - 7.5) / 24.0, 0.0, 0.88);
+  fogF = fogF * fogF * (3.0 - 2.0 * fogF);
+  vec3 fogCol = vec3(0.015, 0.055, 0.065);
+  return mix(col, fogCol, fogF * uFog);
+}
 
 float ggxSpec(vec3 N, vec3 V, vec3 L, float rough) {
   vec3 H = normalize(V + L);
@@ -302,9 +312,11 @@ float ggxSpec(vec3 N, vec3 V, vec3 L, float rough) {
 }
 
 void main() {
-  vec3 V = normalize(uEyePos - vWorldPos);
-  // Crisp hardware flat-facet normal via screen-space derivatives (zero CPU normal work!)
-  vec3 N = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
+  vec3 rawV = uEyePos - vWorldPos;
+  vec3 V = rawV * inversesqrt(max(dot(rawV, rawV), 1e-10));
+  // Crisp hardware flat-facet normal via screen-space derivatives (zero CPU normal work, NaN-safe!)
+  vec3 rawN = cross(dFdx(vWorldPos), dFdy(vWorldPos));
+  vec3 N = rawN * inversesqrt(max(dot(rawN, rawN), 1e-10));
   if (dot(N, V) < 0.0) N = -N;
 
   float ndv = clamp(abs(dot(N, V)), 0.0, 1.0);
@@ -339,7 +351,7 @@ void main() {
     float sp = ggxSpec(N, V, Lkey, 0.09) * 1.10 + ggxSpec(N, V, Ltop, 0.14) * 0.48;
     vec3 rimCol = mix(vec3(0.32, 1.0, 0.80), vec3(1.0, 0.90, 0.38), fresnel);
     vec3 col = cBase + vec3(1.0, 0.98, 0.88) * sp + rimCol * (fresnel * 0.95 + edgeBevel * 0.52);
-    col *= scan;
+    col = applyRainforestFog(col * scan, vWorldPos);
     outColor = vec4(col, (uBackPass > 0.5) ? 0.30 : clamp(0.76 + fresnel * 0.22, 0.68, 0.96));
     return;
   }
@@ -351,7 +363,7 @@ void main() {
     float sp = ggxSpec(N, V, Lkey, 0.11) * 0.88;
     vec3 rimCol = mix(vec3(0.45, 1.0, 1.0), vec3(1.0, 0.52, 1.0), 1.0 - shift);
     vec3 col = bioBase + vec3(0.95, 0.98, 1.0) * sp + rimCol * (fresnel * 1.05 + edgeBevel * 0.48) * bioPulse;
-    col *= scan;
+    col = applyRainforestFog(col * scan, vWorldPos);
     outColor = vec4(col, (uBackPass > 0.5) ? 0.30 : clamp(0.68 + fresnel * 0.26, 0.58, 0.94));
     return;
   }
@@ -361,7 +373,7 @@ void main() {
     vec3 jadeBase = mix(vec3(0.06, 0.52, 0.36), vec3(0.14, 0.92, 0.66), 0.35 + 0.65 * diffKey);
     float sp = ggxSpec(N, V, Lkey, 0.12) * 0.88 + ggxSpec(N, V, Lrim, 0.18) * 0.38;
     vec3 col = jadeBase + vec3(0.68, 1.0, 0.90) * sp + vec3(0.24, 1.0, 0.76) * (fresnel * 0.86 + edgeBevel * 0.46 + pow(vein, 4.0) * 0.24);
-    col *= scan;
+    col = applyRainforestFog(col * scan, vWorldPos);
     outColor = vec4(col, (uBackPass > 0.5) ? 0.28 : clamp(0.60 + fresnel * 0.28, 0.50, 0.90));
     return;
   }
@@ -371,7 +383,7 @@ void main() {
     float sp = ggxSpec(N, V, Lkey, 0.10) * 0.92 + ggxSpec(N, V, Lrim, 0.16) * 0.36;
     vec3 mossRim = mix(vec3(0.16, 0.78, 0.52), vec3(0.42, 0.92, 0.46), diffWarm * 0.6 + 0.2);
     vec3 col = obsBase + vec3(0.74, 0.96, 0.86) * sp + mossRim * (fresnel * 0.85 + fresnelTight * 0.45 + edgeBevel * 0.34);
-    col *= scan;
+    col = applyRainforestFog(col * scan, vWorldPos);
     outColor = vec4(col, (uBackPass > 0.5) ? 0.32 : clamp(0.84 + fresnel * 0.14, 0.78, 0.97));
     return;
   }
@@ -380,7 +392,7 @@ void main() {
     vec3 vBase = vec3(0.66, 0.38, 1.0) * (0.40 + 0.58 * diffKey);
     float sp = ggxSpec(N, V, Lkey, 0.14) * 0.72;
     vec3 col = vBase + vec3(0.96, 0.88, 1.0) * sp + vec3(0.90, 0.48, 1.0) * (fresnel * 0.82 + edgeBevel * 0.38);
-    col *= scan;
+    col = applyRainforestFog(col * scan, vWorldPos);
     outColor = vec4(col, (uBackPass > 0.5) ? 0.28 : clamp(0.58 + fresnel * 0.28, 0.50, 0.88));
     return;
   }
@@ -389,7 +401,7 @@ void main() {
     vec3 gBase = vec3(1.0, 0.76, 0.20) * (0.45 + 0.55 * diffKey + 0.20 * diffWarm);
     float sp = ggxSpec(N, V, Lkey, 0.12) * 0.82;
     vec3 col = gBase + vec3(1.0, 0.98, 0.86) * sp + vec3(1.0, 0.85, 0.38) * (fresnel * 0.78 + edgeBevel * 0.42);
-    col *= scan;
+    col = applyRainforestFog(col * scan, vWorldPos);
     outColor = vec4(col, (uBackPass > 0.5) ? 0.30 : clamp(0.66 + fresnel * 0.26, 0.58, 0.94));
     return;
   }
@@ -444,7 +456,7 @@ void main() {
     + vec3(1.0, 0.44, 0.30) * (specWarm + diffWarm * (0.06 + uWarmth * 0.14))
     + holoCyan * (edgeBevel * (0.18 + uBusy * 0.14 + uPulse * 0.26 + uHappy * 0.18) + energyBoost * 0.34);
 
-  col *= scan;
+  col = applyRainforestFog(col * scan, vWorldPos);
   if (uBackPass > 0.5) {
     outColor = vec4(col * 0.46 + holoCyan * (0.05 + fresnel * 0.16), 0.32);
   } else {
@@ -921,6 +933,14 @@ pub struct GlRenderer {
     stat_tri_vao: u32,
     stat_line_vao: u32,
     stat_pt_vao: u32,
+    // Static GPU-resident baked Obsidian Rainforest VAOs/VBOs (uploaded lazily ONCE -> 0 bytes/frame!)
+    forest_tri_vao: u32,
+    forest_tri_vbo: u32,
+    forest_tri_verts: c_int,
+    forest_line_vao: u32,
+    forest_line_vbo: u32,
+    forest_line_verts: c_int,
+    forest_uploaded: bool,
     // Tiny dynamic VAOs ONLY for active props/rings/whiskers/particles & 2D HUD
     dyn_tri_vao: u32,
     dyn_tri_vbo: u32,
@@ -943,7 +963,7 @@ pub struct GlRenderer {
     // Uniforms
     uf_mvp: c_int, uf_eye: c_int, uf_time: c_int, uf_busy: c_int, uf_alert: c_int,
     uf_pulse: c_int, uf_back: c_int, uf_warmth: c_int, uf_night: c_int, uf_happy: c_int,
-    uf_glitch: c_int, uf_eyemood: c_int, uf_bones: c_int, uf_skin: c_int, uf_emorph: c_int, uf_mmorph: c_int,
+    uf_glitch: c_int, uf_fog: c_int, uf_eyemood: c_int, uf_bones: c_int, uf_skin: c_int, uf_emorph: c_int, uf_mmorph: c_int,
     ul_mvp: c_int, ul_eye: c_int, ul_time: c_int, ul_busy: c_int, ul_alert: c_int,
     ul_pulse: c_int, ul_warmth: c_int, ul_night: c_int, ul_happy: c_int, ul_alpha: c_int,
     ul_bones: c_int, ul_skin: c_int, ul_emorph: c_int, ul_mmorph: c_int, ul_glitch: c_int,
@@ -1160,6 +1180,7 @@ impl GlRenderer {
                 uf_night: uloc(&gl, prog_facet, "uNight"),
                 uf_happy: uloc(&gl, prog_facet, "uHappy"),
                 uf_glitch: uloc(&gl, prog_facet, "uGlitch"),
+                uf_fog: uloc(&gl, prog_facet, "uFog"),
                 uf_eyemood: uloc(&gl, prog_facet, "uEyeMood"),
                 uf_bones: uloc(&gl, prog_facet, "uBones[0]"),
                 uf_skin: uloc(&gl, prog_facet, "uUseSkin"),
@@ -1224,6 +1245,13 @@ impl GlRenderer {
                 stat_tri_vao,
                 stat_line_vao,
                 stat_pt_vao,
+                forest_tri_vao: 0,
+                forest_tri_vbo: 0,
+                forest_tri_verts: 0,
+                forest_line_vao: 0,
+                forest_line_vbo: 0,
+                forest_line_verts: 0,
+                forest_uploaded: false,
                 dyn_tri_vao,
                 dyn_tri_vbo,
                 dyn_line_vao,
@@ -1430,6 +1458,7 @@ impl GlRenderer {
             (gl.uniform1f)(self.uf_night, pose.night_glow);
             (gl.uniform1f)(self.uf_happy, pose.happy_glow);
             (gl.uniform1f)(self.uf_glitch, pose.glitch);
+            (gl.uniform1f)(self.uf_fog, 0.0);
             (gl.uniform3fv)(self.uf_eyemood, 1, pose.eye_mood.as_ptr());
             (gl.uniform_matrix4fv)(self.uf_bones, 15, GL_FALSE, bones.as_ptr() as *const f32);
             (gl.uniform4f)(self.uf_emorph, pose.eye_open_l, pose.eye_open_r, pose.eye_happy, pose.eye_focus);
@@ -1567,7 +1596,54 @@ impl GlRenderer {
             return;
         }
 
-        // Build volumetric file-node pillars, host portal arches/tiles, floor grid, and data filaments
+        // Lazy one-time upload of the massive baked static Obsidian Rainforest into GL_STATIC_DRAW VBOs
+        if !self.forest_uploaded {
+            let (raw_tris, raw_lines) = crate::swarm::build_static_rainforest();
+            let mut f_tri_gpu = Vec::with_capacity((raw_tris.len() / 10) * 9);
+            for v in raw_tris.chunks_exact(10) {
+                f_tri_gpu.extend_from_slice(&[v[0], v[1], v[2], 0.0, 0.0, v[6], v[7], v[8], v[9]]);
+            }
+            let mut f_line_gpu = Vec::with_capacity((raw_lines.len() / 5) * 7);
+            for v in raw_lines.chunks_exact(5) {
+                f_line_gpu.extend_from_slice(&[v[0], v[1], v[2], 0.0, 0.0, v[3], v[4]]);
+            }
+            let gl = &self.gl;
+            unsafe {
+                let (mut f_tri_vao, mut f_tri_vbo) = (0u32, 0u32);
+                (gl.gen_vertex_arrays)(1, &mut f_tri_vao);
+                (gl.gen_buffers)(1, &mut f_tri_vbo);
+                (gl.bind_buffer)(GL_ARRAY_BUFFER, f_tri_vbo);
+                (gl.buffer_data)(
+                    GL_ARRAY_BUFFER,
+                    (f_tri_gpu.len() * 4) as isize,
+                    f_tri_gpu.as_ptr() as *const c_void,
+                    GL_STATIC_DRAW,
+                );
+                setup_facet_vao(gl, self.prog_facet, f_tri_vao, f_tri_vbo);
+
+                let (mut f_line_vao, mut f_line_vbo) = (0u32, 0u32);
+                (gl.gen_vertex_arrays)(1, &mut f_line_vao);
+                (gl.gen_buffers)(1, &mut f_line_vbo);
+                (gl.bind_buffer)(GL_ARRAY_BUFFER, f_line_vbo);
+                (gl.buffer_data)(
+                    GL_ARRAY_BUFFER,
+                    (f_line_gpu.len() * 4) as isize,
+                    f_line_gpu.as_ptr() as *const c_void,
+                    GL_STATIC_DRAW,
+                );
+                setup_line_vao(gl, self.prog_line, f_line_vao, f_line_vbo);
+
+                self.forest_tri_vao = f_tri_vao;
+                self.forest_tri_vbo = f_tri_vbo;
+                self.forest_tri_verts = (f_tri_gpu.len() / 9) as c_int;
+                self.forest_line_vao = f_line_vao;
+                self.forest_line_vbo = f_line_vbo;
+                self.forest_line_verts = (f_line_gpu.len() / 7) as c_int;
+                self.forest_uploaded = true;
+            }
+        }
+
+        // Build dynamic animated creatures, active file trees, fireflies, and data filaments
         self.prop_raw_tris.clear();
         self.prop_raw_lines.clear();
         let mut sink = GeometrySink {
@@ -1591,19 +1667,19 @@ impl GlRenderer {
             self.dyn_line_gpu.extend_from_slice(&[v[0], v[1], v[2], 0.0, 0.0, v[3], v[4]]);
         }
 
-        // Camera: Mouse-POV override OR gentle orbital overview of the war room
+        // Camera: Mouse-POV override OR dramatic cathedral clearing orbital overview
         let (eye_pos, look_target) = cam_override.unwrap_or_else(|| {
             let orbit = t * 0.14;
-            ([orbit.sin() * 6.4, 3.85, orbit.cos() * 6.4], [0.0, 0.25, 0.0])
+            ([orbit.sin() * 5.2, 2.45, orbit.cos() * 5.2], [0.0, 1.1, 0.0])
         });
-        let proj = mat4_perspective(0.78, (full_w.max(1) as f32) / (full_h.max(1) as f32), 0.12, 48.0);
+        let proj = mat4_perspective(0.92, (full_w.max(1) as f32) / (full_h.max(1) as f32), 0.12, 68.0);
         let view = mat4_look_at(eye_pos, look_target, [0.0, 1.0, 0.0]);
         let mvp = mat4_mul(&proj, &view);
 
         let gl = &self.gl;
         unsafe {
             (gl.viewport)(0, 0, full_w, full_h);
-            (gl.clear_color)(0.02, 0.03, 0.06, 0.92);
+            (gl.clear_color)(0.015, 0.055, 0.065, 1.0);
             (gl.clear)(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
             if !self.dyn_tri_gpu.is_empty() {
@@ -1629,8 +1705,8 @@ impl GlRenderer {
             (gl.depth_func)(GL_LEQUAL);
             (gl.enable)(GL_BLEND);
 
-            // ── PASS 1: World Props (File-Node Pillars & Host Portal Tiles) ──
-            if dyn_tri_count > 0 {
+            // ── PASS 1: Baked Static Obsidian Rainforest + Dynamic World Props ──
+            if self.forest_tri_verts > 0 || dyn_tri_count > 0 {
                 (gl.use_program)(self.prog_facet);
                 (gl.uniform_matrix4fv)(self.uf_mvp, 1, GL_FALSE, mvp.as_ptr());
                 (gl.uniform3fv)(self.uf_eye, 1, eye_pos.as_ptr());
@@ -1642,6 +1718,7 @@ impl GlRenderer {
                 (gl.uniform1f)(self.uf_night, 0.0);
                 (gl.uniform1f)(self.uf_happy, 0.0);
                 (gl.uniform1f)(self.uf_glitch, 0.0);
+                (gl.uniform1f)(self.uf_fog, 1.0);
                 let default_eye = [0.2_f32, 0.9, 1.0];
                 (gl.uniform3fv)(self.uf_eyemood, 1, default_eye.as_ptr());
                 (gl.uniform4f)(self.uf_emorph, 1.0, 1.0, 0.0, 0.0);
@@ -1651,12 +1728,18 @@ impl GlRenderer {
                 (gl.blend_func_separate)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
                 (gl.disable)(GL_CULL_FACE);
                 (gl.depth_mask)(GL_TRUE);
-                (gl.bind_vertex_array)(self.dyn_tri_vao);
-                (gl.draw_arrays)(GL_TRIANGLES, 0, dyn_tri_count * 3);
+                if self.forest_tri_verts > 0 {
+                    (gl.bind_vertex_array)(self.forest_tri_vao);
+                    (gl.draw_arrays)(GL_TRIANGLES, 0, self.forest_tri_verts);
+                }
+                if dyn_tri_count > 0 {
+                    (gl.bind_vertex_array)(self.dyn_tri_vao);
+                    (gl.draw_arrays)(GL_TRIANGLES, 0, dyn_tri_count * 3);
+                }
             }
 
-            // ── PASS 2: World Wireframe Lines (Grid, Pillar Accents, Portal Arches, Filaments) ──
-            if dyn_line_count > 0 {
+            // ── PASS 2: Static Rainforest Veins/Vines + Dynamic Wireframe Lines ──
+            if self.forest_line_verts > 0 || dyn_line_count > 0 {
                 (gl.use_program)(self.prog_line);
                 (gl.uniform_matrix4fv)(self.ul_mvp, 1, GL_FALSE, mvp.as_ptr());
                 (gl.uniform3fv)(self.ul_eye, 1, eye_pos.as_ptr());
@@ -1675,8 +1758,14 @@ impl GlRenderer {
                 (gl.depth_mask)(GL_FALSE);
                 (gl.uniform1f)(self.ul_alpha, 0.85);
                 (gl.uniform1f)(self.ul_skin, 0.0);
-                (gl.bind_vertex_array)(self.dyn_line_vao);
-                (gl.draw_arrays)(GL_LINES, 0, dyn_line_count * 2);
+                if self.forest_line_verts > 0 {
+                    (gl.bind_vertex_array)(self.forest_line_vao);
+                    (gl.draw_arrays)(GL_LINES, 0, self.forest_line_verts);
+                }
+                if dyn_line_count > 0 {
+                    (gl.bind_vertex_array)(self.dyn_line_vao);
+                    (gl.draw_arrays)(GL_LINES, 0, dyn_line_count * 2);
+                }
             }
 
             // ── PASS 3: Render Each SwarmMouse (reusing static mouse VAO + per-mouse uBones[15]) ──
@@ -1699,6 +1788,7 @@ impl GlRenderer {
                 (gl.uniform1f)(self.uf_night, 0.0);
                 (gl.uniform1f)(self.uf_happy, 0.0);
                 (gl.uniform1f)(self.uf_glitch, 0.0);
+                (gl.uniform1f)(self.uf_fog, 1.0);
                 (gl.uniform3fv)(self.uf_eyemood, 1, eye_rgb.as_ptr());
                 (gl.uniform_matrix4fv)(self.uf_bones, 15, GL_FALSE, m.bone_mats.as_ptr() as *const f32);
                 (gl.uniform4f)(self.uf_emorph, 1.0, 1.0, 0.0, 0.4);
@@ -2020,10 +2110,10 @@ impl Drop for GlRenderer {
                 self.tex_remote_uv,
             ];
             (gl.delete_textures)(4, texs.as_ptr());
-            let vaos = [self.portal_vao];
-            (gl.delete_vertex_arrays)(1, vaos.as_ptr());
-            let vbos = [self.portal_vbo];
-            (gl.delete_buffers)(1, vbos.as_ptr());
+            let vaos = [self.portal_vao, self.forest_tri_vao, self.forest_line_vao];
+            (gl.delete_vertex_arrays)(3, vaos.as_ptr());
+            let vbos = [self.portal_vbo, self.forest_tri_vbo, self.forest_line_vbo];
+            (gl.delete_buffers)(3, vbos.as_ptr());
             if self.prog_portal != 0 {
                 (gl.delete_program)(self.prog_portal);
             }

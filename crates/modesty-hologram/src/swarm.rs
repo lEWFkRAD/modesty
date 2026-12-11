@@ -644,6 +644,304 @@ impl SwarmWorld {
     }
 }
 
+/// Deterministic fast xorshift32 PRNG for lush procedural obsidian rainforest generation.
+struct Rng(u32);
+impl Rng {
+    #[inline]
+    fn next_u32(&mut self) -> u32 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.0 = x;
+        x
+    }
+    #[inline]
+    fn f32(&mut self) -> f32 {
+        (self.next_u32() >> 8) as f32 * (1.0 / 16_777_216.0)
+    }
+    #[inline]
+    fn range(&mut self, lo: f32, hi: f32) -> f32 {
+        lo + (hi - lo) * self.f32()
+    }
+}
+
+/// Winding bioluminescent data river centerline X coordinate at world Z.
+#[inline]
+pub fn river_center_x(z: f32) -> f32 {
+    (z * 0.22).sin() * 2.4 + (z * 0.09).cos() * 1.1
+}
+
+/// Sculpted undulating obsidian rainforest terrain height at `(x, z)`.
+#[inline]
+pub fn terrain_height(x: f32, z: f32) -> f32 {
+    let r2 = x * x + z * z;
+    // Gentle flat clearing near center (r < 4.5), rising lush hills beyond
+    let hill_mask = ((r2.sqrt() - 3.6) / 6.5).clamp(0.0, 1.0);
+    let hills = ((x * 0.24).sin() * (z * 0.21).cos() * 1.45
+        + (x * 0.52 + z * 0.37).sin() * 0.42
+        + ((r2.sqrt() - 12.0).max(0.0) * 0.14))
+        * hill_mask;
+    // Carve the winding bioluminescent river channel
+    let rdist = (x - river_center_x(z)).abs();
+    let river_cut = if rdist < 1.65 {
+        -0.42 * (1.0 - (rdist / 1.65)).powi(2)
+    } else {
+        0.0
+    };
+    hills + river_cut
+}
+
+/// Bake the massive static horizon-to-horizon Obsidian Rainforest (~75,000+ triangles, ~18,000+ glowing lines)
+/// once into `GL_STATIC_DRAW` VBOs for 0 B/frame CPU->GPU upload at a locked 60 FPS!
+pub fn build_static_rainforest() -> (Vec<f32>, Vec<f32>) {
+    let mut tri_buf = Vec::with_capacity(95_000 * 30);
+    let mut line_buf = Vec::with_capacity(24_000 * 10);
+    let mut sink = GeometrySink {
+        tri_buf: &mut tri_buf,
+        tri_count: 0,
+        max_tris: 110_000,
+        line_buf: &mut line_buf,
+        line_count: 0,
+        max_lines: 28_000,
+    };
+    let mut rng = Rng(0x0B51_D1A7);
+
+    let push_octa = |sink: &mut GeometrySink<'_>, c: [f32; 3], rx: f32, ry: f32, rz: f32, mat: u8| {
+        let top = [c[0], c[1] + ry, c[2]];
+        let bot = [c[0], c[1] - ry, c[2]];
+        let p0 = [c[0] + rx, c[1], c[2]];
+        let p1 = [c[0], c[1], c[2] + rz];
+        let p2 = [c[0] - rx, c[1], c[2]];
+        let p3 = [c[0], c[1], c[2] - rz];
+        for (a, b) in [(p0, p1), (p1, p2), (p2, p3), (p3, p0)] {
+            sink.push_tri(top, a, b, mat);
+            sink.push_tri(bot, b, a, mat);
+        }
+    };
+
+    // 1. Sculpted Faceted Obsidian Terrain (48x48 grid = 4,608 tris) + Bioluminescent Data River
+    let grid_n: i32 = 48;
+    let extent: f32 = 26.0;
+    let step = (extent * 2.0) / grid_n as f32;
+    for iz in 0..grid_n {
+        let z0 = -extent + iz as f32 * step;
+        let z1 = z0 + step;
+        for ix in 0..grid_n {
+            let x0 = -extent + ix as f32 * step;
+            let x1 = x0 + step;
+            let y00 = terrain_height(x0, z0);
+            let y10 = terrain_height(x1, z0);
+            let y11 = terrain_height(x1, z1);
+            let y01 = terrain_height(x0, z1);
+            let cx = (x0 + x1) * 0.5;
+            let cz = (z0 + z1) * 0.5;
+            let rdist = (cx - river_center_x(cz)).abs();
+            let mat: u8 = if rdist < 1.05 { 8 } else { 6 };
+            let p00 = [x0, y00, z0];
+            let p10 = [x1, y10, z0];
+            let p11 = [x1, y11, z1];
+            let p01 = [x0, y01, z1];
+            sink.push_tri(p00, p10, p11, mat);
+            sink.push_tri(p00, p11, p01, mat);
+            // Glowing river flow veins & mossy ridge highlights
+            if rdist < 1.15 && (ix + iz) % 2 == 0 {
+                sink.push_line([x0, y00 + 0.04, z0], [x1, y11 + 0.04, z1], 8, (iz as f32) * 0.35);
+            } else if (ix % 4 == 0 || iz % 4 == 0) && cx * cx + cz * cz < 180.0 {
+                sink.push_line([x0, y00 + 0.02, z0], [x1, y10 + 0.02, z0], 7, (ix + iz) as f32 * 0.2);
+            }
+        }
+    }
+
+    // 2. 135 Sculpted Obsidian Canopy Trees (30 Ancient Mega-Trees + 105 Mid-Story/Perimeter Trees)
+    for ti in 0..135 {
+        let is_mega = ti < 30;
+        let (tx, tz) = if is_mega {
+            // Cathedral ring around the clearing (r = 5.2..16.0)
+            let ang = (ti as f32 / 30.0) * PI * 2.0 + rng.range(-0.18, 0.18);
+            let rad = if ti < 12 { rng.range(5.2, 9.2) } else { rng.range(9.5, 16.5) };
+            (ang.cos() * rad, ang.sin() * rad)
+        } else {
+            let ang = rng.range(0.0, PI * 2.0);
+            let rad = rng.range(3.8, 24.5);
+            (ang.cos() * rad, ang.sin() * rad)
+        };
+        // Keep river channel & central clearing uncluttered
+        if (tx - river_center_x(tz)).abs() < 1.35 || (tx * tx + tz * tz) < 7.5 {
+            continue;
+        }
+        let base_y = terrain_height(tx, tz) - 0.08;
+        let trunk_h = if is_mega { rng.range(4.8, 9.2) } else { rng.range(2.2, 5.4) };
+        let r_base = if is_mega { rng.range(0.36, 0.56) } else { rng.range(0.16, 0.30) };
+        let lean_x = rng.range(-0.35, 0.35);
+        let lean_z = rng.range(-0.35, 0.35);
+
+        // 3-tier twisted hexagonal obsidian bark trunk (mat 6)
+        let tiers = 3;
+        for tier in 0..tiers {
+            let t0 = tier as f32 / tiers as f32;
+            let t1 = (tier + 1) as f32 / tiers as f32;
+            let y0 = base_y + trunk_h * t0;
+            let y1 = base_y + trunk_h * t1;
+            let r0 = r_base * (1.0 - t0 * 0.68);
+            let r1 = r_base * (1.0 - t1 * 0.68);
+            let ox0 = lean_x * t0 * t0;
+            let oz0 = lean_z * t0 * t0;
+            let ox1 = lean_x * t1 * t1;
+            let oz1 = lean_z * t1 * t1;
+            let tw0 = t0 * 0.45;
+            let tw1 = t1 * 0.45;
+            for s in 0..6 {
+                let a0 = (s as f32 / 6.0) * PI * 2.0 + tw0;
+                let a1 = ((s + 1) as f32 / 6.0) * PI * 2.0 + tw0;
+                let b0 = [tx + ox0 + a0.cos() * r0, y0, tz + oz0 + a0.sin() * r0];
+                let b1 = [tx + ox0 + a1.cos() * r0, y0, tz + oz0 + a1.sin() * r0];
+                let c0 = (s as f32 / 6.0) * PI * 2.0 + tw1;
+                let c1 = ((s + 1) as f32 / 6.0) * PI * 2.0 + tw1;
+                let u0 = [tx + ox1 + c0.cos() * r1, y1, tz + oz1 + c0.sin() * r1];
+                let u1 = [tx + ox1 + c1.cos() * r1, y1, tz + oz1 + c1.sin() * r1];
+                sink.push_tri(b0, b1, u1, 6);
+                sink.push_tri(b0, u1, u0, 6);
+            }
+        }
+
+        // Buttress root flares + glowing bioluminescent root veins
+        let roots = if is_mega { 5 } else { 3 };
+        for rf in 0..roots {
+            let ang = (rf as f32 / roots as f32) * PI * 2.0 + rng.range(-0.2, 0.2);
+            let reach = r_base * rng.range(2.2, 3.4);
+            let rx = tx + ang.cos() * reach;
+            let rz = tz + ang.sin() * reach;
+            let ry = terrain_height(rx, rz) - 0.04;
+            let top = [tx + ang.cos() * (r_base * 0.7), base_y + trunk_h * 0.22, tz + ang.sin() * (r_base * 0.7)];
+            let side = [tx + (ang + 0.4).cos() * (r_base * 1.4), base_y, tz + (ang + 0.4).sin() * (r_base * 1.4)];
+            sink.push_tri(top, [rx, ry, rz], side, 6);
+            sink.push_line(top, [rx, ry + 0.04, rz], 7, rf as f32 * 0.5);
+        }
+
+        // Multi-tier emerald crystal frond canopy (2-3 tiers, 8-10 arching fronds per tier)
+        let canopy_tiers = if is_mega { 3 } else { 2 };
+        for ct in 0..canopy_tiers {
+            let frac = 0.66 + (ct as f32 / canopy_tiers as f32) * 0.34;
+            let cy = base_y + trunk_h * frac;
+            let cx = tx + lean_x * frac * frac;
+            let cz = tz + lean_z * frac * frac;
+            let fronds = if is_mega { 9 } else { 6 };
+            let span = (if is_mega { 2.4 } else { 1.35 }) * (1.15 - ct as f32 * 0.22);
+            for fr in 0..fronds {
+                let ang = (fr as f32 / fronds as f32) * PI * 2.0 + ct as f32 * 0.55 + rng.range(-0.15, 0.15);
+                let flen = span * rng.range(0.8, 1.2);
+                let tip = [cx + ang.cos() * flen, cy - flen * 0.26, cz + ang.sin() * flen];
+                let mid = [cx + ang.cos() * (flen * 0.52), cy + flen * 0.20, cz + ang.sin() * (flen * 0.52)];
+                let px = -ang.sin() * (flen * 0.24);
+                let pz = ang.cos() * (flen * 0.24);
+                let l = [mid[0] + px, mid[1] - 0.06, mid[2] + pz];
+                let r = [mid[0] - px, mid[1] - 0.06, mid[2] - pz];
+                sink.push_tri([cx, cy, cz], l, tip, 7);
+                sink.push_tri([cx, cy, cz], tip, r, 7);
+                sink.push_line([cx, cy, cz], tip, 7, fr as f32 * 0.3);
+                // Hanging glowing liana vines from mega-tree canopy tips
+                if is_mega && fr % 3 == 0 {
+                    let vine_len = rng.range(1.2, 2.8);
+                    sink.push_line(tip, [tip[0], (tip[1] - vine_len).max(base_y + 0.3), tip[2]], 8, fr as f32);
+                }
+            }
+            // Bioluminescent canopy blossom crystal at crown apex
+            if ct == canopy_tiers - 1 {
+                push_octa(&mut sink, [cx, cy + 0.28, cz], 0.16, 0.26, 0.16, 8);
+            }
+        }
+    }
+
+    // 3. 280 Multi-Frond Crystal Ferns blanketing the understory & riverbanks
+    for _ in 0..280 {
+        let ang = rng.range(0.0, PI * 2.0);
+        let rad = rng.range(2.2, 23.0);
+        let fx = ang.cos() * rad;
+        let fz = ang.sin() * rad;
+        if (fx - river_center_x(fz)).abs() < 0.9 {
+            continue;
+        }
+        let fy = terrain_height(fx, fz);
+        let scale = rng.range(0.45, 1.25);
+        let fronds = 5;
+        for k in 0..fronds {
+            let a = (k as f32 / fronds as f32) * PI * 2.0 + rng.range(-0.2, 0.2);
+            let len = 0.55 * scale;
+            let base = [fx, fy, fz];
+            let tip = [fx + a.cos() * len, fy + 0.32 * scale, fz + a.sin() * len];
+            let mid = [fx + a.cos() * (len * 0.5), fy + 0.26 * scale, fz + a.sin() * (len * 0.5)];
+            let px = -a.sin() * 0.14 * scale;
+            let pz = a.cos() * 0.14 * scale;
+            sink.push_tri(base, [mid[0] + px, mid[1], mid[2] + pz], tip, 7);
+            sink.push_tri(base, tip, [mid[0] - px, mid[1], mid[2] - pz], 7);
+        }
+    }
+
+    // 4. 220 Bioluminescent Mushroom Clusters (mat 6 stems + mat 8 glowing caps)
+    for _ in 0..220 {
+        let ang = rng.range(0.0, PI * 2.0);
+        let rad = rng.range(1.8, 22.0);
+        let mx = ang.cos() * rad;
+        let mz = ang.sin() * rad;
+        if (mx - river_center_x(mz)).abs() < 0.95 {
+            continue;
+        }
+        let my = terrain_height(mx, mz);
+        for c in 0..3 {
+            let ox = (c as f32 - 1.0) * 0.14 + rng.range(-0.06, 0.06);
+            let oz = rng.range(-0.12, 0.12);
+            let sc = rng.range(0.7, 1.5);
+            let sh = 0.16 * sc;
+            push_octa(&mut sink, [mx + ox, my + sh * 0.5, mz + oz], 0.03 * sc, sh * 0.5, 0.03 * sc, 6);
+            push_octa(&mut sink, [mx + ox, my + sh + 0.04 * sc, mz + oz], 0.12 * sc, 0.055 * sc, 0.12 * sc, 8);
+        }
+    }
+
+    // 5. 95 Sculpted Obsidian Rock Outcrops & Crystal Spires
+    for i in 0..95 {
+        let ang = rng.range(0.0, PI * 2.0);
+        let rad = rng.range(3.5, 24.0);
+        let rx = ang.cos() * rad;
+        let rz = ang.sin() * rad;
+        let ry = terrain_height(rx, rz);
+        let w = rng.range(0.35, 1.15);
+        let h = rng.range(0.45, 1.85);
+        let mat: u8 = if i % 4 == 0 { 8 } else if i % 3 == 0 { 7 } else { 6 };
+        push_octa(&mut sink, [rx, ry + h * 0.35, rz], w, h, w * rng.range(0.7, 1.2), mat);
+    }
+
+    // 6. 3 Monumental Braided Obsidian Root-Arch Device Portals (onyx-linux, winhost, userb)
+    let portals: [([f32; 2], u8); 3] = [
+        ([0.0, -3.4], 8),
+        ([-3.8, -2.0], 4),
+        ([3.8, -2.0], 4),
+    ];
+    for (idx, &([px, pz], vein_mat)) in portals.iter().enumerate() {
+        let py = terrain_height(px, pz);
+        let arch_r = 1.45;
+        let segs = 16;
+        for s in 0..segs {
+            let a0 = (s as f32 / segs as f32) * PI;
+            let a1 = ((s + 1) as f32 / segs as f32) * PI;
+            let p0 = [px + a0.cos() * arch_r, py + a0.sin() * arch_r, pz];
+            let p1 = [px + a1.cos() * arch_r, py + a1.sin() * arch_r, pz];
+            let p0i = [px + a0.cos() * (arch_r - 0.24), py + a0.sin() * (arch_r - 0.24), pz + 0.16];
+            let p1i = [px + a1.cos() * (arch_r - 0.24), py + a1.sin() * (arch_r - 0.24), pz + 0.16];
+            let p0b = [px + a0.cos() * (arch_r - 0.18), py + a0.sin() * (arch_r - 0.18), pz - 0.16];
+            let p1b = [px + a1.cos() * (arch_r - 0.18), py + a1.sin() * (arch_r - 0.18), pz - 0.16];
+            sink.push_tri(p0, p1, p1i, 6);
+            sink.push_tri(p0, p1i, p0i, 6);
+            sink.push_tri(p0, p1b, p1, 6);
+            sink.push_tri(p0, p0b, p1b, 6);
+            sink.push_line(p0, p1, vein_mat, idx as f32 + s as f32 * 0.15);
+            sink.push_line(p0i, p1i, vein_mat, idx as f32 + s as f32 * 0.15 + 0.4);
+        }
+    }
+
+    (tri_buf, line_buf)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

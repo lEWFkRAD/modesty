@@ -1751,6 +1751,164 @@ impl EffectEngine {
         id
     }
 
+    /// Public, keyless web search routed strictly through the configured local SearXNG
+    /// instance. Never falls back to owner Brave/Tavily/Exa API keys or external scrapers.
+    /// Designed for isolated guest/public Q&A sessions (e.g., non-owner Discord users).
+    pub async fn web_search_searxng_only(
+        &self,
+        session_id: &str,
+        query: &str,
+        count: u32,
+        domain: Option<&str>,
+        recency: Option<&str>,
+    ) -> EffectOutcome {
+        let q: String = query.trim().chars().take(300).collect();
+        let q = q.trim();
+        if q.is_empty() {
+            let aid = self.record_custom_audit(
+                session_id,
+                "public_qa_web_search",
+                "web_search(empty)",
+                "denied",
+                false,
+                "query must not be empty",
+            );
+            return EffectOutcome {
+                ok: false,
+                status: "error".to_string(),
+                output: "web_search failed: query must not be empty".to_string(),
+                audit_id: aid,
+            };
+        }
+        let n = count.clamp(1, 5) as usize;
+        let norm_dom = domain.map(str::trim).filter(|d| !d.is_empty());
+        let norm_rec = normalize_recency(recency);
+        let summary = format!("public web_search(searxng-only): {}", q.chars().take(120).collect::<String>());
+
+        let sx_url = {
+            let keys = self.search_keys.read().unwrap_or_else(|e| e.into_inner());
+            keys.effective_searxng_url()
+        };
+        let Some(sx_url) = sx_url else {
+            let msg = "Public web search is unavailable (local SearXNG is disabled).";
+            let aid = self.record_custom_audit(
+                session_id,
+                "public_qa_web_search",
+                &summary,
+                "error",
+                false,
+                msg,
+            );
+            return EffectOutcome {
+                ok: false,
+                status: "error".to_string(),
+                output: msg.to_string(),
+                audit_id: aid,
+            };
+        };
+
+        let cache_key = format!(
+            "searxng_public:v1:{}:{}:{}:{}",
+            q.to_ascii_lowercase(),
+            n,
+            norm_dom.unwrap_or("").to_ascii_lowercase(),
+            norm_rec.unwrap_or("")
+        );
+        if let Some(cached) = self.web_cache.get(&cache_key, WEB_CACHE_TTL_SECS) {
+            let scrubbed = self.redact(&cached);
+            let aid = self.record_custom_audit(
+                session_id,
+                "public_qa_web_search",
+                &summary,
+                "allowed",
+                true,
+                "cache hit",
+            );
+            return EffectOutcome {
+                ok: true,
+                status: "ok".to_string(),
+                output: scrubbed,
+                audit_id: aid,
+            };
+        }
+
+        let _permit = match shared_web_search_semaphore().acquire().await {
+            Ok(p) => p,
+            Err(_) => {
+                let msg = "Public web search limiter closed.";
+                let aid = self.record_custom_audit(
+                    session_id,
+                    "public_qa_web_search",
+                    &summary,
+                    "error",
+                    false,
+                    msg,
+                );
+                return EffectOutcome {
+                    ok: false,
+                    status: "error".to_string(),
+                    output: msg.to_string(),
+                    audit_id: aid,
+                };
+            }
+        };
+
+        let mut last_err: Option<String> = None;
+        for attempt in 0..2 {
+            match search_searxng(&sx_url, q, n, norm_dom, norm_rec).await {
+                Ok(hits) if !hits.is_empty() => {
+                    let formatted = format_search_results(q, "SearXNG", &hits);
+                    let _ = self.web_cache.put(&cache_key, "search", &formatted);
+                    let scrubbed = self.redact(&formatted);
+                    let aid = self.record_custom_audit(
+                        session_id,
+                        "public_qa_web_search",
+                        &summary,
+                        "allowed",
+                        true,
+                        &format!("{} hit(s)", hits.len()),
+                    );
+                    return EffectOutcome {
+                        ok: true,
+                        status: "ok".to_string(),
+                        output: scrubbed,
+                        audit_id: aid,
+                    };
+                }
+                Ok(_) => {
+                    last_err = Some("SearXNG returned 0 results".to_string());
+                }
+                Err(e) => {
+                    let retryable = is_retryable_searxng_error(&e);
+                    last_err = Some(format!("SearXNG error: {e}"));
+                    if !retryable {
+                        break;
+                    }
+                }
+            }
+            if attempt == 0 {
+                tokio::time::sleep(Duration::from_millis(SEARXNG_RETRY_BACKOFF_MS)).await;
+            }
+        }
+
+        let err_msg = last_err.unwrap_or_else(|| "SearXNG returned no results".to_string());
+        let scrubbed_err = self.redact(&err_msg);
+        let aid = self.record_custom_audit(
+            session_id,
+            "public_qa_web_search",
+            &summary,
+            "error",
+            false,
+            &scrubbed_err,
+        );
+        EffectOutcome {
+            ok: false,
+            status: "error".to_string(),
+            output: format!("Public web search returned no results ({scrubbed_err})."),
+            audit_id: aid,
+        }
+    }
+
     pub fn record_external_audit(
         &self,
         session_id: &str,

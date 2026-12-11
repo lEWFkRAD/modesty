@@ -4,8 +4,8 @@
 use crate::brain::{lerp, Pose, PropKind, Toy};
 use std::f32::consts::PI;
 
-pub const MAX_PROP_TRIS: usize = 260;
-pub const MAX_EXTRA_LINES: usize = 360;
+pub const MAX_PROP_TRIS: usize = 3200;
+pub const MAX_EXTRA_LINES: usize = 2000;
 const RING_SEGS: usize = 36;
 
 pub struct GeometrySink<'a> {
@@ -537,5 +537,283 @@ pub fn build_scene_extras(
             add_ring(sink, [pose.body_x, 0.45 + pose.hover_y, 0.0], 0.68 * sc, 20, tt * 2.4, 0.52, tt * 1.2, 0.0, 4);
             add_ring(sink, [pose.body_x, 0.45 + pose.hover_y, 0.0], 0.54 * sc, 16, -tt * 3.1, -0.64, -tt * 1.5, 0.0, 2);
         }
+        PropKind::Toy(Toy::Wheel) => {
+            // 3D Glowing Spoked Holographic Exercise Wheel + Sleek A-Frame Stand!
+            let wc = [pose.body_x, 0.04, -0.02];
+            let r = 0.96 * sc;
+            let hw = 0.24 * sc; // half-width in Z
+            let segs = 20usize;
+            let spin = -tt * 8.2; // bottom rungs rush backward right under his feet!
+            let (mut prev_f, mut prev_b) = ([0.0_f32; 3], [0.0_f32; 3]);
+            for i in 0..=segs {
+                let a = (i as f32 / segs as f32) * PI * 2.0 + spin;
+                let (ca, sa) = (a.cos() * r, a.sin() * r);
+                let pf = [wc[0] + ca, wc[1] + sa, wc[2] + hw];
+                let pb = [wc[0] + ca, wc[1] + sa, wc[2] - hw];
+                if i > 0 {
+                    let rim_mat = if i % 2 == 0 { 0 } else { 4 };
+                    sink.push_line(prev_f, pf, rim_mat, i as f32 * 0.25);
+                    sink.push_line(prev_b, pb, rim_mat, i as f32 * 0.25 + 0.5);
+                    // Subtle translucent tread strip facets on every other segment
+                    if i % 2 == 0 {
+                        sink.push_tri(prev_f, pf, pb, 0);
+                        sink.push_tri(prev_f, pb, prev_b, 0);
+                    }
+                    // Rotating cross-rungs & back spokes!
+                    if i % 2 == 0 {
+                        sink.push_line(pf, pb, 4, i as f32 * 0.4);
+                    }
+                    if i % 4 == 0 {
+                        sink.push_line([wc[0], wc[1], wc[2] - hw], pb, 6, i as f32 * 0.3);
+                    }
+                }
+                prev_f = pf;
+                prev_b = pb;
+            }
+            // Glowing emerald/gold axle hub behind him
+            let hub = [wc[0], wc[1], wc[2] - hw - 0.04];
+            add_octahedron(sink, hub, 0.11 * sc, 0.0, 0.0, spin, 6, Some(4));
+            // Sleek A-frame holographic stand anchored to the floor below the wheel!
+            let fl = [wc[0] - 0.56 * sc, wc[1] - r - 0.04, wc[2] - hw - 0.10];
+            let fr = [wc[0] + 0.56 * sc, wc[1] - r - 0.04, wc[2] - hw - 0.10];
+            let f_front_l = [wc[0] - 0.56 * sc, wc[1] - r - 0.04, wc[2] + hw + 0.06];
+            let f_front_r = [wc[0] + 0.56 * sc, wc[1] - r - 0.04, wc[2] + hw + 0.06];
+            sink.push_line(hub, fl, 0, 0.0);
+            sink.push_line(hub, fr, 0, 0.5);
+            sink.push_line(fl, fr, 6, 1.0);
+            sink.push_line(fl, f_front_l, 0, 1.5);
+            sink.push_line(fr, f_front_r, 0, 2.0);
+            sink.push_line(f_front_l, f_front_r, 6, 2.5);
+        }
+        PropKind::Toy(Toy::HamsterBall) => {
+            // 3D Translucent Crystal Geodesic Hamster Ball enclosing the mouse & rolling physically!
+            let bc = [pose.body_x, 0.04, 0.0];
+            let r = 1.06 * sc;
+            let rz = pose.ball_spin[0];
+            let rx = pose.ball_spin[1];
+            let rot_ball = |p: [f32; 3]| -> [f32; 3] {
+                // Rotate around Z (horizontal rolling), then X (vertical rolling)
+                let (cz, sz) = (rz.cos(), rz.sin());
+                let x1 = p[0] * cz - p[1] * sz;
+                let y1 = p[0] * sz + p[1] * cz;
+                let z1 = p[2];
+                let (cx, sx) = (rx.cos(), rx.sin());
+                let y2 = y1 * cx - z1 * sx;
+                let z2 = y1 * sx + z1 * cx;
+                [bc[0] + x1, bc[1] + y2, bc[2] + z2]
+            };
+
+            let segs = 22usize;
+            // 1. Equatorial amber-gold latch seam ring (XZ plane)
+            let mut prev = rot_ball([r, 0.0, 0.0]);
+            for i in 1..=segs {
+                let a = (i as f32 / segs as f32) * PI * 2.0;
+                let cur = rot_ball([a.cos() * r, 0.0, a.sin() * r]);
+                sink.push_line(prev, cur, 4, i as f32 * 0.2);
+                prev = cur;
+            }
+            // 2. Two orthogonal glowing cyan/emerald meridian rings (XY & YZ planes)
+            let mut prev_xy = rot_ball([r, 0.0, 0.0]);
+            let mut prev_yz = rot_ball([0.0, r, 0.0]);
+            for i in 1..=segs {
+                let a = (i as f32 / segs as f32) * PI * 2.0;
+                let cur_xy = rot_ball([a.cos() * r, a.sin() * r, 0.0]);
+                let cur_yz = rot_ball([0.0, a.cos() * r, a.sin() * r]);
+                sink.push_line(prev_xy, cur_xy, 0, i as f32 * 0.25);
+                sink.push_line(prev_yz, cur_yz, 6, i as f32 * 0.25 + 0.5);
+                prev_xy = cur_xy;
+                prev_yz = cur_yz;
+            }
+            // 3. Diagonal geodesic ribs + air-vent latitude rings (north & south)
+            for lat_sign in [-1.0_f32, 1.0_f32] {
+                let y_lat = lat_sign * r * 0.56;
+                let r_lat = (r * r - y_lat * y_lat).sqrt();
+                let mut pl = rot_ball([r_lat, y_lat, 0.0]);
+                for i in 1..=14 {
+                    let a = (i as f32 / 14.0) * PI * 2.0;
+                    let cl = rot_ball([a.cos() * r_lat, y_lat, a.sin() * r_lat]);
+                    sink.push_line(pl, cl, 0, i as f32 * 0.35);
+                    // Subtle crystal vent facets (only 14 tiny triangles per hemisphere -> ultra-transparent!)
+                    if i % 2 == 0 {
+                        let pole = rot_ball([0.0, lat_sign * r, 0.0]);
+                        sink.push_tri(pole, pl, cl, 6);
+                    }
+                    pl = cl;
+                }
+            }
+        }
+    }
+}
+
+pub fn build_burrow_rim(sink: &mut GeometrySink<'_>, open_t: f32, now_t: f32) {
+    let open = open_t.clamp(0.0, 1.0);
+    if open <= 0.001 {
+        return;
+    }
+    let s = open * open * (3.0 - 2.0 * open);
+    let ground_y = -0.78_f32;
+    let pulse = 0.5 + 0.5 * (now_t * 4.5).sin();
+    let rim_rad = (0.64 + pulse * 0.035) * s;
+
+    // 12 outward-tilted faceted obsidian shards around the crater rim (2-3 amber accent shards)
+    const SHARDS: usize = 12;
+    for i in 0..SHARDS {
+        let a = (i as f32 / SHARDS as f32) * PI * 2.0 + 0.14 * (i as f32 * 1.7).sin();
+        let is_amber = i % 4 == 1; // 3 amber accent shards (indices 1, 5, 9)
+        let shard_rad = rim_rad * (0.94 + 0.12 * ((i as f32 * 2.3).cos()));
+        let sz = (0.105 + 0.032 * (i as f32 * 1.9).sin().abs()) * s;
+        let lift = sz * 0.42;
+        let center = [a.cos() * shard_rad, ground_y + lift, a.sin() * shard_rad];
+
+        let yaw = -a + PI * 0.5;
+        let pitch = 0.46 + 0.14 * (i as f32 * 2.1).sin();
+        let roll = 0.18 * (i as f32 * 3.1).cos();
+        let mat = if is_amber { 4 } else { 1 };
+        let wire_mat = if is_amber { 4 } else { 0 };
+        add_octahedron(sink, center, sz, yaw, pitch, roll, mat, Some(wire_mat));
+    }
+
+    // Glowing cyan/obsidian rim rings scaled by open_t
+    add_ring(
+        sink,
+        [0.0, ground_y + 0.015, 0.0],
+        rim_rad * 1.04,
+        24,
+        0.0,
+        0.0,
+        0.0,
+        now_t * 0.55,
+        0,
+    );
+    add_ring(
+        sink,
+        [0.0, ground_y + 0.004, 0.0],
+        rim_rad * 0.72,
+        18,
+        0.0,
+        0.0,
+        0.0,
+        -now_t * 0.85,
+        if pulse > 0.65 { 4 } else { 1 },
+    );
+
+    // Pulsing radial fissure lines around the crater lip
+    for i in 0..12 {
+        let a = (i as f32 / 12.0) * PI * 2.0 + 0.26;
+        let r0 = rim_rad * 0.74;
+        let r1 = rim_rad * (1.22 + 0.14 * ((now_t * 3.2 + i as f32).sin().abs()));
+        let p0 = [a.cos() * r0, ground_y + 0.008, a.sin() * r0];
+        let p1 = [a.cos() * r1, ground_y + 0.002, a.sin() * r1];
+        let mat = if i % 4 == 0 { 4 } else if i % 2 == 0 { 0 } else { 1 };
+        sink.push_line(p0, p1, mat, now_t * 2.8 + i as f32 * 0.45);
+    }
+}
+
+pub fn build_tunnel_geometry(
+    sink: &mut GeometrySink<'_>,
+    tunnel_t: f32,
+    speed: f32,
+    iris_progress: f32,
+    is_ssh_tint: bool,
+) {
+    let iris = iris_progress.clamp(0.0, 1.0);
+    if iris <= 0.001 {
+        return;
+    }
+    let iris_ease = iris * iris * (3.0 - 2.0 * iris);
+
+    const NUM_RINGS: usize = 18;
+    const RING_SIDES: usize = 8; // octagonal tunnel ribs
+    const RAIL_COUNT: usize = 4;
+    let spacing = 0.85_f32;
+    let total_depth = NUM_RINGS as f32 * spacing;
+    let travel = tunnel_t * speed;
+    let base_idx = (travel / spacing).floor();
+    let frac = travel.rem_euclid(spacing);
+
+    let ring_center = |world_idx: f32, z: f32| -> [f32; 3] {
+        let depth_u = ((0.85 - z) / total_depth).clamp(0.0, 1.0);
+        let wobble = (0.10 + depth_u * 0.44) * iris_ease;
+        let cx = (world_idx * 0.42 + tunnel_t * 0.35).sin() * wobble
+            + (z * 0.28).cos() * 0.08 * depth_u;
+        let cy = -0.06
+            + (world_idx * 0.31 - tunnel_t * 0.25).cos() * wobble * 0.72
+            + (z * 0.22).sin() * 0.05 * depth_u;
+        [cx, cy, z]
+    };
+
+    let mut rail_pts = [[[0.0_f32; 3]; RAIL_COUNT]; NUM_RINGS];
+
+    // 18 receding octagonal tunnel rib rings along -Z scrolling continuously toward camera
+    for i in 0..NUM_RINGS {
+        let z = 0.85 - (i as f32) * spacing + frac;
+        let world_idx = base_idx + i as f32;
+        let c = ring_center(world_idx, z);
+        let rad = (1.16 + (world_idx * 0.65).sin() * 0.085) * (0.26 + 0.74 * iris_ease);
+        let spin = world_idx * 0.13 + tunnel_t * 0.22;
+
+        let ring_idx_i = world_idx.rem_euclid(4.0) as i32;
+        let rib_mat = if is_ssh_tint {
+            match ring_idx_i {
+                0 | 2 => 4,
+                _ => 6,
+            }
+        } else {
+            match ring_idx_i {
+                0 => 4,
+                2 => 6,
+                _ => 0,
+            }
+        };
+
+        let mut verts = [[0.0_f32; 3]; RING_SIDES];
+        for s in 0..RING_SIDES {
+            let a = spin + (s as f32 / RING_SIDES as f32) * PI * 2.0;
+            verts[s] = [c[0] + a.cos() * rad, c[1] + a.sin() * rad, c[2]];
+        }
+        for s in 0..RING_SIDES {
+            let p0 = verts[s];
+            let p1 = verts[(s + 1) % RING_SIDES];
+            let ph = world_idx * 0.55 - tunnel_t * 4.0 + s as f32 * 0.25;
+            sink.push_line(p0, p1, rib_mat, ph);
+        }
+        for r in 0..RAIL_COUNT {
+            rail_pts[i][r] = verts[r * 2];
+        }
+    }
+
+    // 4 longitudinal tunnel guide rails following the curved burrow walls
+    let rail_mat_a = if is_ssh_tint { 4 } else { 0 };
+    let rail_mat_b = if is_ssh_tint { 6 } else { 4 };
+    for i in 0..(NUM_RINGS - 1) {
+        let world_idx = base_idx + i as f32;
+        for r in 0..RAIL_COUNT {
+            let mat = if r % 2 == 0 { rail_mat_a } else { rail_mat_b };
+            let ph = world_idx * 0.45 - tunnel_t * 5.2 + r as f32 * 0.7;
+            sink.push_line(rail_pts[i][r], rail_pts[i + 1][r], mat, ph);
+        }
+    }
+
+    // 3 amber/cyan host-marker beacon octahedra gliding past along the tunnel walls
+    for b in 0..3 {
+        let b_travel = (tunnel_t * speed * 1.15 + (b as f32 / 3.0) * total_depth)
+            .rem_euclid(total_depth);
+        let z = 0.85 - total_depth + b_travel;
+        let world_idx = base_idx + ((0.85 - z + frac) / spacing);
+        let c = ring_center(world_idx, z);
+        let wall_rad = (1.16 + (world_idx * 0.65).sin() * 0.085) * (0.26 + 0.74 * iris_ease) * 0.80;
+        let ang = (b as f32) * (PI * 2.0 / 3.0) + 0.62 + world_idx * 0.13 + tunnel_t * 0.22;
+        let pos = [c[0] + ang.cos() * wall_rad, c[1] + ang.sin() * wall_rad, z];
+
+        let (mat, wire_mat) = if is_ssh_tint {
+            if b % 2 == 0 { (4, 6) } else { (6, 4) }
+        } else if b % 2 == 0 {
+            (4, 0)
+        } else {
+            (0, 4)
+        };
+        let sz = 0.115 * (0.35 + 0.65 * iris_ease);
+        let rot = tunnel_t * 2.4 + b as f32 * 1.7;
+        add_octahedron(sink, pos, sz, rot, rot * 0.7, rot * 0.45, mat, Some(wire_mat));
     }
 }

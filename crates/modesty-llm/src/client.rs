@@ -51,6 +51,9 @@ pub struct BasaltClient {
     config: LlmClientConfig,
     http: reqwest::Client,
     external_http: reqwest::Client,
+    kernel_token_header: Option<reqwest::header::HeaderValue>,
+    default_tir_header: Option<reqwest::header::HeaderValue>,
+    default_cwd_header: Option<reqwest::header::HeaderValue>,
     router_keys: Arc<std::sync::RwLock<RouterApiKeys>>,
     local_api_key: Arc<std::sync::RwLock<Option<String>>>,
     transport_override: Arc<std::sync::RwLock<Option<Arc<dyn LlmTransport>>>>,
@@ -67,6 +70,9 @@ impl Clone for BasaltClient {
             config: self.config.clone(),
             http: self.http.clone(),
             external_http: self.external_http.clone(),
+            kernel_token_header: self.kernel_token_header.clone(),
+            default_tir_header: self.default_tir_header.clone(),
+            default_cwd_header: self.default_cwd_header.clone(),
             router_keys: self.router_keys.clone(),
             local_api_key: self.local_api_key.clone(),
             transport_override: self.transport_override.clone(),
@@ -82,13 +88,12 @@ impl Clone for BasaltClient {
 impl BasaltClient {
     pub fn new(config: impl Into<LlmClientConfig>) -> Self {
         let config = config.into();
-        let mut headers = reqwest::header::HeaderMap::new();
-        if let Some(token) = config.load_kernel_token() {
-            if let Ok(mut v) = reqwest::header::HeaderValue::from_str(&token) {
+        let kernel_token_header = config.load_kernel_token().and_then(|token| {
+            reqwest::header::HeaderValue::from_str(&token).ok().map(|mut v| {
                 v.set_sensitive(true);
-                headers.insert("X-Basalt-Kernel-Token", v);
-            }
-        }
+                v
+            })
+        });
         // Never send an unresolved `secret://...` vault handle verbatim as a raw bearer token.
         let initial_local_key = config
             .api_key
@@ -96,17 +101,12 @@ impl BasaltClient {
             .map(str::trim)
             .filter(|k| !k.is_empty() && !k.starts_with("secret://"))
             .map(ToString::to_string);
-        if let Ok(v) = reqwest::header::HeaderValue::from_str(&config.tir_mode) {
-            headers.insert("X-Basalt-TIR", v);
-        }
-        if let Ok(v) = reqwest::header::HeaderValue::from_str(&config.cwd) {
-            headers.insert("X-Basalt-Cwd", v);
-        }
+        let default_tir_header = reqwest::header::HeaderValue::from_str(&config.tir_mode).ok();
+        let default_cwd_header = reqwest::header::HeaderValue::from_str(&config.cwd).ok();
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .tcp_nodelay(true)
             .pool_max_idle_per_host(16)
-            .default_headers(headers)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         let external_http = reqwest::Client::builder()
@@ -123,6 +123,9 @@ impl BasaltClient {
             config,
             http,
             external_http,
+            kernel_token_header,
+            default_tir_header,
+            default_cwd_header,
             router_keys: Arc::new(std::sync::RwLock::new(RouterApiKeys::default())),
             local_api_key: Arc::new(std::sync::RwLock::new(initial_local_key)),
             transport_override: Arc::new(std::sync::RwLock::new(None)),
@@ -162,7 +165,28 @@ impl BasaltClient {
         }
     }
 
-    fn apply_local_auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    fn apply_local_auth(&self, mut req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        if let Some(ref kt) = self.kernel_token_header {
+            req = req.header("X-Basalt-Kernel-Token", kt.clone());
+        }
+        if let Some(ref tir) = self.default_tir_header {
+            req = req.header("X-Basalt-TIR", tir.clone());
+        }
+        if let Some(ref cwd) = self.default_cwd_header {
+            req = req.header("X-Basalt-Cwd", cwd.clone());
+        }
+        let token = self.local_api_key.read().ok().and_then(|g| g.clone());
+        if let Some(tok) = token {
+            req.header(reqwest::header::AUTHORIZATION, bearer_auth_header(&tok))
+        } else {
+            req
+        }
+    }
+
+    /// Attach only Bearer auth + `X-Basalt-TIR: off`, omitting `X-Basalt-Kernel-Token`
+    /// and `X-Basalt-Cwd` so TIR-disabled/guest requests never carry Tier-1 kernel auth.
+    fn apply_local_auth_no_tir(&self, mut req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        req = req.header("X-Basalt-TIR", "off");
         let token = self.local_api_key.read().ok().and_then(|g| g.clone());
         if let Some(tok) = token {
             req.header(reqwest::header::AUTHORIZATION, bearer_auth_header(&tok))
@@ -236,6 +260,9 @@ impl BasaltClient {
             config: self.config.clone(),
             http: self.http.clone(),
             external_http: self.external_http.clone(),
+            kernel_token_header: self.kernel_token_header.clone(),
+            default_tir_header: self.default_tir_header.clone(),
+            default_cwd_header: self.default_cwd_header.clone(),
             router_keys: Arc::clone(&self.router_keys),
             local_api_key: Arc::clone(&self.local_api_key),
             transport_override: Arc::clone(&self.transport_override),
@@ -940,8 +967,7 @@ impl BasaltClient {
                     opts,
                 );
                 let mut req = self
-                    .apply_local_auth(self.http.post(&self.chat_url))
-                    .header("X-Basalt-TIR", "off")
+                    .apply_local_auth_no_tir(self.http.post(&self.chat_url))
                     .json(&body);
                 if let Some(scope) = opts
                     .scope
@@ -1011,12 +1037,12 @@ impl BasaltClient {
                     reasoning_budget_tokens: thinking_level
                         .budget_tokens(self.config.reasoning_budget_tokens),
                 };
-                let mut req = self
-                    .apply_local_auth(self.http.post(&self.chat_url))
-                    .json(&payload);
-                if opts.disable_tir {
-                    req = req.header("X-Basalt-Tir", "off");
+                let mut req = if opts.disable_tir {
+                    self.apply_local_auth_no_tir(self.http.post(&self.chat_url))
+                } else {
+                    self.apply_local_auth(self.http.post(&self.chat_url))
                 }
+                .json(&payload);
                 if let Some(scope) = opts
                     .scope
                     .as_deref()

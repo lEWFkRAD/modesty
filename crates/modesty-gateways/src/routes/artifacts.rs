@@ -8,7 +8,7 @@ use axum::{
 };
 use modesty_core::{
     ChatMessage, MemorySnapshot, ModestyConfig,
-    ModestyRuntime, SessionSummary, StreamEvent, ThinkingLevel,
+    ModestyRuntime, PublicQaOptions, SessionSummary, StreamEvent, ThinkingLevel,
 };
 use modesty_effects::{
     EffectDecision, EffectPolicy,
@@ -670,6 +670,46 @@ pub(crate) struct OpenAiChatReq {
     model: Option<String>,
     messages: Vec<OpenAiChatMessage>,
     user: Option<String>,
+    #[serde(default)]
+    max_tokens: Option<u32>,
+}
+
+fn openai_public_qa_histories() -> &'static tokio::sync::Mutex<crate::telegram::GuestQaHistoryStore> {
+    static STORE: std::sync::OnceLock<tokio::sync::Mutex<crate::telegram::GuestQaHistoryStore>> =
+        std::sync::OnceLock::new();
+    STORE.get_or_init(|| tokio::sync::Mutex::new(crate::telegram::GuestQaHistoryStore::default()))
+}
+
+/// Decide whether a `/v1/chat/completions` request must run in isolated public Q&A mode.
+/// Returns `(is_public_qa, allow_web_search)`.
+///
+/// Triggered explicitly by `X-Modesty-Mode: public-qa` (or `qa-only` / `guest-qa`),
+/// AND fail-closed automatically for any `discord-voice-*` session key as defense-in-depth.
+pub(crate) fn should_use_public_qa_mode(headers: &HeaderMap, session_key: &str) -> (bool, bool) {
+    let header_mode = headers
+        .get("x-modesty-mode")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase());
+    let explicit_qa = matches!(
+        header_mode.as_deref(),
+        Some("public-qa" | "qa-only" | "guest-qa")
+    );
+    let voice_bridge_key = session_key
+        .trim()
+        .to_ascii_lowercase()
+        .starts_with("discord-voice-");
+    let is_qa = explicit_qa || voice_bridge_key;
+    let allow_web_search = headers
+        .get("x-modesty-web-search")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| {
+            !matches!(
+                s.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "off" | "no"
+            )
+        })
+        .unwrap_or(true);
+    (is_qa, allow_web_search)
 }
 
 pub(crate) fn resolve_openai_scope_and_persona(
@@ -889,6 +929,128 @@ pub(crate) async fn api_openai_chat_completions(
         .filter(|s| !s.is_empty())
         .or_else(|| req.user.clone().filter(|s| !s.trim().is_empty()))
         .unwrap_or_else(|| "openai-default".to_string());
+
+    let (is_public_qa, allow_web_search) = should_use_public_qa_mode(&headers, &session_key);
+    if is_public_qa {
+        let style_hint = req
+            .messages
+            .iter()
+            .filter(|m| m.role == "system")
+            .map(|m| extract_openai_text(&m.content))
+            .filter(|s| !s.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("
+");
+        let style_hint_opt = (!style_hint.trim().is_empty()).then_some(style_hint);
+
+        let speaker_opt = headers
+            .get("x-modesty-speaker")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| {
+                session_key
+                    .trim()
+                    .strip_prefix("discord-voice-")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != "room")
+                    .map(ToString::to_string)
+            });
+
+        // Collect prior user/assistant turns from the request if caller sent a multi-turn array;
+        // otherwise use our bounded in-memory rolling history keyed by `session_key`.
+        let last_user_idx = req.messages.iter().rposition(|m| m.role == "user");
+        let mut req_history: Vec<ChatMessage> = Vec::new();
+        for (i, m) in req.messages.iter().enumerate() {
+            if Some(i) == last_user_idx {
+                continue;
+            }
+            if m.role == "user" || m.role == "assistant" {
+                let text = extract_openai_text(&m.content);
+                if !text.trim().is_empty() {
+                    req_history.push(ChatMessage {
+                        role: m.role.clone(),
+                        content: text,
+                        reasoning_content: None,
+                        tool_call_id: None,
+                        name: None,
+                        tool_calls: None,
+                        images: None,
+                        tir_hops: None,
+                    });
+                }
+            }
+        }
+        let caller_supplied_history = !req_history.is_empty();
+        let history = if caller_supplied_history {
+            req_history
+        } else {
+            openai_public_qa_histories().lock().await.get(&session_key)
+        };
+
+        let is_voice = session_key
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("discord-voice-");
+        let qa = rt
+            .run_public_qa_turn(
+                effective_text,
+                PublicQaOptions {
+                    allow_web_search,
+                    surface: if is_voice {
+                        "Discord Voice".to_string()
+                    } else {
+                        "Public Q&A".to_string()
+                    },
+                    speaker: speaker_opt,
+                    style_hint: style_hint_opt,
+                    max_tokens: req.max_tokens.or(Some(1024)),
+                    history,
+                    audit_session_id: format!("public-qa:{session_key}"),
+                },
+            )
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+        if !caller_supplied_history {
+            openai_public_qa_histories()
+                .lock()
+                .await
+                .push_turn(&session_key, effective_text, &qa.content);
+        }
+
+        let model = match req
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(m) => m.to_string(),
+            None => qa.model.clone(),
+        };
+        return Ok(Json(json!({
+            "id": format!("chatcmpl-qa-{}", uuid::Uuid::new_v4().simple()),
+            "object": "chat.completion",
+            "created": chrono::Utc::now().timestamp(),
+            "model": model,
+            "modesty_mode": "public-qa",
+            "modesty_web_searches": qa.web_search_calls,
+            "choices": [{
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": qa.content,
+                },
+                "finish_reason": "stop",
+            }],
+            "usage": {
+                "prompt_tokens": qa.prompt_tokens,
+                "completion_tokens": qa.completion_tokens,
+                "total_tokens": qa.prompt_tokens + qa.completion_tokens,
+            }
+        })));
+    }
 
     let (req_scope, req_persona) = resolve_openai_scope_and_persona(&headers, &session_key, &rt)?;
 

@@ -7,7 +7,7 @@ use axum::{
     Json,
 };
 use modesty_core::{
-    ModestyRuntime, StreamEvent,
+    ChatMessage, ModestyRuntime, PublicQaOptions, StreamEvent,
 };
 use modesty_effects::PendingApproval;
 use serde::Deserialize;
@@ -86,6 +86,8 @@ pub(crate) struct DiscordConfigReq {
     channel_ids: String,
     #[serde(default)]
     allowed_user_ids: String,
+    #[serde(default)]
+    owner_user_ids: Option<String>,
     #[serde(default = "default_true_gw")]
     enable: bool,
 }
@@ -144,6 +146,10 @@ pub(crate) async fn api_gateways_status(State(rt): State<Arc<ModestyRuntime>>) -
         .get_unscoped("discord", "allowed_users")
         .unwrap_or("")
         .to_string();
+    let dc_owners = vault
+        .get_unscoped("discord", "owner_users")
+        .unwrap_or("")
+        .to_string();
     let sms_configured = vault.get_unscoped("sms", "account_sid").is_some()
         || vault.get_unscoped("sms", "allowed_from").is_some();
     let sms_from = vault
@@ -174,6 +180,7 @@ pub(crate) async fn api_gateways_status(State(rt): State<Arc<ModestyRuntime>>) -
             "running": dc_running,
             "channel_ids": dc_channels,
             "allowed_user_ids": dc_users,
+            "owner_user_ids": dc_owners,
         },
         "sms": {
             "configured": sms_configured,
@@ -340,7 +347,7 @@ pub(crate) async fn api_configure_discord(
     State(rt): State<Arc<ModestyRuntime>>,
     Json(req): Json<DiscordConfigReq>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let token = {
+    let (token, owner_users_raw) = {
         let mut vault = rt.vault.write().await;
         if !req.bot_token.trim().is_empty() {
             vault
@@ -353,9 +360,19 @@ pub(crate) async fn api_configure_discord(
         vault
             .set("discord", "allowed_users", req.allowed_user_ids.trim())
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        vault
+        if let Some(ref owners) = req.owner_user_ids {
+            vault
+                .set("discord", "owner_users", owners.trim())
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        }
+        let tok = vault
             .get_unscoped("discord", "bot_token")
-            .map(|s| s.to_string())
+            .map(|s| s.to_string());
+        let owners = vault
+            .get_unscoped("discord", "owner_users")
+            .unwrap_or("")
+            .to_string();
+        (tok, owners)
     };
     rt.sync_redactor().await;
 
@@ -369,10 +386,12 @@ pub(crate) async fn api_configure_discord(
         if let Some(tok) = token {
             if !channels.is_empty() {
                 let allowed_users = parse_str_csv(&req.allowed_user_ids);
+                let owner_users = parse_str_csv(&owner_users_raw);
                 let rt_clone = rt.clone();
                 g.discord = Some(tokio::spawn(async move {
                     if let Err(e) =
-                        run_discord_gateway(rt_clone, tok, channels, allowed_users).await
+                        run_discord_gateway(rt_clone, tok, channels, allowed_users, owner_users)
+                            .await
                     {
                         warn!("discord gateway exited: {e}");
                     }
@@ -646,12 +665,116 @@ pub(crate) async fn api_sms_twilio(
     ([(header::CONTENT_TYPE, "application/xml")], xml).into_response()
 }
 
-/// Discord Bot REST channel poller (zero extra WS crates, supports `!approve`, `!deny`, `!good`, `!bad`, `!rsi`, `!new`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DiscordAccessTier {
+    /// Explicitly configured owner: full Modesty agent, tools, TIR, files, approvals, commands.
+    Owner,
+    /// Non-owner allowed user: helpful Q&A + public SearXNG web search ONLY; zero host tools/TIR/private memory.
+    GuestQa,
+    /// Not permitted to interact with the bot.
+    Denied,
+}
+
+/// Fail-closed Discord author classifier.
+///
+/// - Only Discord user IDs explicitly listed in `owner_user_ids` receive `Owner` access
+///   (an empty `owner_user_ids` list means NOBODY gets owner/real-work access on Discord).
+/// - Owners are always permitted even if omitted from `allowed_user_ids`.
+/// - Non-owners receive `GuestQa` if `allowed_user_ids` is empty (open channel) or includes them.
+pub(crate) fn classify_discord_author(
+    author_id: &str,
+    allowed_user_ids: &[String],
+    owner_user_ids: &[String],
+) -> DiscordAccessTier {
+    let trimmed = author_id.trim();
+    if trimmed.is_empty() {
+        return DiscordAccessTier::Denied;
+    }
+    if owner_user_ids.iter().any(|u| u == trimmed) {
+        return DiscordAccessTier::Owner;
+    }
+    if allowed_user_ids.is_empty() || allowed_user_ids.iter().any(|u| u == trimmed) {
+        return DiscordAccessTier::GuestQa;
+    }
+    DiscordAccessTier::Denied
+}
+
+const MAX_GUEST_QA_THREADS: usize = 128;
+const MAX_GUEST_QA_HISTORY: usize = 12;
+
+#[derive(Default)]
+pub(crate) struct GuestQaHistoryStore {
+    threads: HashMap<String, (Vec<ChatMessage>, std::time::Instant)>,
+}
+
+impl GuestQaHistoryStore {
+    pub(crate) fn get(&mut self, key: &str) -> Vec<ChatMessage> {
+        if let Some((msgs, ts)) = self.threads.get_mut(key) {
+            *ts = std::time::Instant::now();
+            return msgs.clone();
+        }
+        Vec::new()
+    }
+
+    pub(crate) fn push_turn(&mut self, key: &str, user_text: &str, assistant_text: &str) {
+        if !self.threads.contains_key(key) && self.threads.len() >= MAX_GUEST_QA_THREADS {
+            if let Some(oldest) = self
+                .threads
+                .iter()
+                .min_by_key(|(_, (_, ts))| *ts)
+                .map(|(k, _)| k.clone())
+            {
+                self.threads.remove(&oldest);
+            }
+        }
+        let entry = self
+            .threads
+            .entry(key.to_string())
+            .or_insert_with(|| (Vec::new(), std::time::Instant::now()));
+        entry.1 = std::time::Instant::now();
+        entry.0.push(ChatMessage {
+            role: "user".to_string(),
+            content: user_text.to_string(),
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+            images: None,
+            tir_hops: None,
+        });
+        entry.0.push(ChatMessage {
+            role: "assistant".to_string(),
+            content: assistant_text.to_string(),
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+            images: None,
+            tir_hops: None,
+        });
+        if entry.0.len() > MAX_GUEST_QA_HISTORY {
+            let drain_n = entry.0.len() - MAX_GUEST_QA_HISTORY;
+            entry.0.drain(0..drain_n);
+        }
+    }
+
+    pub(crate) fn clear(&mut self, key: &str) {
+        self.threads.remove(key);
+    }
+}
+
+/// Discord Bot REST channel poller with strict Owner vs Guest Q&A separation.
+///
+/// - Owners (`owner_user_ids`): full Modesty agent + `!approve`, `!deny`, `!good`, `!bad`, `!rsi`, `!new`.
+/// - Guests (other `allowed_user_ids`, or anyone when `allowed_user_ids` is empty): isolated Q&A +
+///   local SearXNG web search ONLY â€” zero host tools, zero TIR, zero private memory, zero admin commands,
+///   and completely separate rolling conversation history from the owner's sessions.
 pub async fn run_discord_gateway(
     runtime: Arc<ModestyRuntime>,
     bot_token: String,
     channel_ids: Vec<String>,
     allowed_user_ids: Vec<String>,
+    owner_user_ids: Vec<String>,
 ) -> Result<()> {
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
@@ -721,7 +844,8 @@ pub async fn run_discord_gateway(
     }
 
     let mut last_msg_ids: HashMap<String, String> = HashMap::new();
-    let mut channel_sessions: HashMap<String, String> = HashMap::new();
+    let mut owner_sessions: HashMap<String, String> = HashMap::new();
+    let mut guest_histories = GuestQaHistoryStore::default();
 
     // Seed each channel with its latest message ID so we don't replay history on startup.
     for ch in &channel_ids {
@@ -735,7 +859,12 @@ pub async fn run_discord_gateway(
         }
     }
 
-    info!("Discord gateway started ({} channel(s))", channel_ids.len());
+    info!(
+        "Discord gateway started ({} channel(s), {} owner(s), {} allowed Q&A user(s))",
+        channel_ids.len(),
+        owner_user_ids.len(),
+        allowed_user_ids.len()
+    );
 
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
@@ -766,47 +895,70 @@ pub async fn run_discord_gateway(
                 if is_bot || (!bot_user_id.is_empty() && author_id == bot_user_id) {
                     continue;
                 }
-                if !allowed_user_ids.is_empty() && !allowed_user_ids.iter().any(|u| u == author_id)
-                {
+                let tier = classify_discord_author(author_id, &allowed_user_ids, &owner_user_ids);
+                if tier == DiscordAccessTier::Denied {
                     continue;
                 }
                 let content = m["content"].as_str().unwrap_or("").trim().to_string();
-                let is_command = content.starts_with("!approve ")
-                    || content.starts_with("!deny ")
-                    || matches!(content.as_str(), "!new" | "!good" | "!bad" | "!rsi");
-
-                // Only reply in guild channels when explicitly tagged (user mention,
-                // bot role mention, or direct reply to one of our messages), plus
-                // explicit `!` gateway commands.
-                if !is_command && !discord_message_tags_bot(&m, &bot_user_id, &bot_role_ids) {
-                    continue;
-                }
-
-                let cleaned = strip_discord_bot_mentions(&content, &bot_user_id, &bot_role_ids);
                 let author_name = m["author"]["global_name"]
                     .as_str()
                     .filter(|s| !s.trim().is_empty())
                     .or_else(|| m["author"]["username"].as_str())
                     .unwrap_or("user");
-                let prompt = if is_command {
-                    content.clone()
-                } else if cleaned.is_empty() {
-                    format!("[Discord from {author_name}]: (tagged you with no extra text)")
-                } else {
-                    format!("[Discord from {author_name}]: {cleaned}")
+                let tagged = discord_message_tags_bot(&m, &bot_user_id, &bot_role_ids);
+
+                let reply_opt = match tier {
+                    DiscordAccessTier::Owner => {
+                        let is_command = content.starts_with("!approve ")
+                            || content.starts_with("!deny ")
+                            || matches!(content.as_str(), "!new" | "!good" | "!bad" | "!rsi");
+                        if !is_command && !tagged {
+                            None
+                        } else {
+                            let cleaned =
+                                strip_discord_bot_mentions(&content, &bot_user_id, &bot_role_ids);
+                            let prompt = if is_command {
+                                content.clone()
+                            } else if cleaned.is_empty() {
+                                format!("[Discord from {author_name}]: (tagged you with no extra text)")
+                            } else {
+                                format!("[Discord from {author_name}]: {cleaned}")
+                            };
+                            Some(
+                                handle_discord_message(&runtime, ch, &prompt, &mut owner_sessions)
+                                    .await,
+                            )
+                        }
+                    }
+                    DiscordAccessTier::GuestQa => {
+                        handle_discord_guest_message(
+                            &runtime,
+                            ch,
+                            author_id,
+                            author_name,
+                            &content,
+                            tagged,
+                            &bot_user_id,
+                            &bot_role_ids,
+                            &mut guest_histories,
+                        )
+                        .await
+                    }
+                    DiscordAccessTier::Denied => None,
                 };
 
-                let reply =
-                    handle_discord_message(&runtime, ch, &prompt, &mut channel_sessions).await;
-                let clipped: String = reply.chars().take(1950).collect();
-                let _ = client
-                    .post(format!(
-                        "https://discord.com/api/v10/channels/{ch}/messages"
-                    ))
-                    .header("Authorization", &auth)
-                    .json(&json!({"content": clipped}))
-                    .send()
-                    .await;
+                if let Some(reply) = reply_opt {
+                    let scrubbed = runtime.scrub(&reply);
+                    let clipped: String = scrubbed.chars().take(1950).collect();
+                    let _ = client
+                        .post(format!(
+                            "https://discord.com/api/v10/channels/{ch}/messages"
+                        ))
+                        .header("Authorization", &auth)
+                        .json(&json!({"content": clipped}))
+                        .send()
+                        .await;
+                }
             }
         }
     }
@@ -874,6 +1026,92 @@ pub(crate) fn strip_discord_bot_mentions(
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Handle a message from a non-owner Discord user strictly in isolated Q&A + public SearXNG mode.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn handle_discord_guest_message(
+    runtime: &Arc<ModestyRuntime>,
+    channel_id: &str,
+    author_id: &str,
+    author_name: &str,
+    raw_content: &str,
+    tagged: bool,
+    bot_user_id: &str,
+    bot_role_ids: &[String],
+    guest_histories: &mut GuestQaHistoryStore,
+) -> Option<String> {
+    let trimmed = raw_content.trim();
+    let cleaned = strip_discord_bot_mentions(trimmed, bot_user_id, bot_role_ids);
+    let cleaned_trim = cleaned.trim();
+    let audit_sid = format!("discord-guest:{channel_id}:{author_id}");
+
+    let is_approval_cmd = trimmed.starts_with("!approve ")
+        || trimmed.starts_with("!deny ")
+        || cleaned_trim.starts_with("!approve ")
+        || cleaned_trim.starts_with("!deny ");
+    let is_owner_admin_cmd = is_approval_cmd
+        || (tagged && matches!(cleaned_trim, "!good" | "!bad" | "!rsi"));
+
+    if is_owner_admin_cmd {
+        let _ = runtime.effects.record_custom_audit(
+            &audit_sid,
+            "discord_guest_admin_cmd_denied",
+            &format!(
+                "non-owner Discord user {author_name} ({author_id}) attempted admin command"
+            ),
+            "denied",
+            false,
+            trimmed,
+        );
+        return Some(
+            "Only Jeff can run approval or admin commands here. Tag me with a question anytime and I'm happy to help!"
+                .to_string(),
+        );
+    }
+
+    if !tagged {
+        return None;
+    }
+
+    let thread_key = format!("{channel_id}:{author_id}");
+    if cleaned_trim == "!new" {
+        guest_histories.clear(&thread_key);
+        return Some("ðŸ†• Started a fresh Q&A thread for you.".to_string());
+    }
+
+    let question = if cleaned_trim.is_empty() {
+        "(tagged you with no extra text)".to_string()
+    } else {
+        cleaned_trim.to_string()
+    };
+
+    let history = guest_histories.get(&thread_key);
+    let opts = PublicQaOptions {
+        allow_web_search: true,
+        surface: "Discord".to_string(),
+        speaker: Some(author_name.to_string()),
+        style_hint: None,
+        max_tokens: Some(1024),
+        history,
+        audit_session_id: audit_sid,
+    };
+
+    match runtime.run_public_qa_turn(&question, opts).await {
+        Ok(qa) => {
+            guest_histories.push_turn(&thread_key, &question, &qa.content);
+            if qa.web_search_calls > 0 {
+                let suffix = if qa.web_search_calls == 1 { "" } else { "es" };
+                Some(format!(
+                    "{}\n-# Q&A mode Â· {} web search{}",
+                    qa.content, qa.web_search_calls, suffix
+                ))
+            } else {
+                Some(qa.content)
+            }
+        }
+        Err(e) => Some(format!("âš ï¸ Error: {}", runtime.scrub(&e.to_string()))),
+    }
+}
+
 pub(crate) async fn handle_discord_message(
     runtime: &Arc<ModestyRuntime>,
     channel_id: &str,
@@ -883,21 +1121,21 @@ pub(crate) async fn handle_discord_message(
     if let Some(id) = text.strip_prefix("!approve ").map(str::trim) {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         return match runtime.decide_approval(id, true, tx).await {
-            Ok(out) => format!("✅ Approved: {}", out.output),
-            Err(e) => format!("⚠️ Approve failed: {}", runtime.scrub(&e.to_string())),
+            Ok(out) => format!("âœ… Approved: {}", out.output),
+            Err(e) => format!("âš ï¸ Approve failed: {}", runtime.scrub(&e.to_string())),
         };
     }
     if let Some(id) = text.strip_prefix("!deny ").map(str::trim) {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         return match runtime.decide_approval(id, false, tx).await {
-            Ok(_) => "❌ Denied.".to_string(),
-            Err(e) => format!("⚠️ Deny failed: {}", runtime.scrub(&e.to_string())),
+            Ok(_) => "âŒ Denied.".to_string(),
+            Err(e) => format!("âš ï¸ Deny failed: {}", runtime.scrub(&e.to_string())),
         };
     }
     if text == "!new" {
         let sid = runtime.create_session().await;
         sessions.insert(channel_id.to_string(), sid.clone());
-        return format!("🆕 New Modesty session: `{}`", &sid[..sid.len().min(8)]);
+        return format!("ðŸ†• New Modesty session: `{}`", &sid[..sid.len().min(8)]);
     }
     if text == "!good" || text == "!bad" {
         let fb = if text == "!good" { "good" } else { "bad" };
@@ -938,14 +1176,14 @@ pub(crate) async fn handle_discord_message(
                 )
             } else {
                 format!(
-                    "{reply}\n-# TIR: {} hops · {} rollbacks · {:.1} tok/s",
+                    "{reply}\n-# TIR: {} hops Â· {} rollbacks Â· {:.1} tok/s",
                     trace.tir_hops.len(),
                     trace.kv_rollbacks,
                     trace.decode_tok_s
                 )
             }
         }
-        Err(e) => format!("⚠️ Error: {e}"),
+        Err(e) => format!("âš ï¸ Error: {e}"),
     }
 }
 
@@ -987,6 +1225,7 @@ pub async fn autostart_configured_gateways_with_state(state: AppState) {
                 t.to_string(),
                 parse_str_csv(vault.get_unscoped("discord", "channel_ids").unwrap_or("")),
                 parse_str_csv(vault.get_unscoped("discord", "allowed_users").unwrap_or("")),
+                parse_str_csv(vault.get_unscoped("discord", "owner_users").unwrap_or("")),
             )
         });
         (tg, dc)
@@ -1002,11 +1241,11 @@ pub async fn autostart_configured_gateways_with_state(state: AppState) {
             }));
         }
     }
-    if let Some((tok, channels, users)) = dc {
+    if let Some((tok, channels, users, owners)) = dc {
         if !channels.is_empty() && g.discord.as_ref().is_none_or(|h| h.is_finished()) {
             let rt = runtime.clone();
             g.discord = Some(tokio::spawn(async move {
-                if let Err(e) = run_discord_gateway(rt, tok, channels, users).await {
+                if let Err(e) = run_discord_gateway(rt, tok, channels, users, owners).await {
                     warn!("discord gateway exited: {e}");
                 }
             }));

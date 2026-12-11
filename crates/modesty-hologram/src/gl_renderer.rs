@@ -41,9 +41,50 @@ const GL_FRONT: u32 = 0x0404;
 const GL_BACK: u32 = 0x0405;
 const GL_PROGRAM_POINT_SIZE: u32 = 0x8642;
 const GL_MULTISAMPLE: u32 = 0x809D;
+const GL_LINE_SMOOTH: u32 = 0x0B20;
+const GL_LINE_SMOOTH_HINT: u32 = 0x0C52;
+const GL_NICEST: u32 = 0x1102;
+const GL_UNSIGNED_BYTE: u32 = 0x1401;
+const GL_TEXTURE_2D: u32 = 0x0DE1;
+const GL_TEXTURE0: u32 = 0x84C0;
+const GL_TEXTURE1: u32 = 0x84C1;
+const GL_TEXTURE2: u32 = 0x84C2;
+const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
+const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
+const GL_TEXTURE_WRAP_S: u32 = 0x2802;
+const GL_TEXTURE_WRAP_T: u32 = 0x2803;
+const GL_LINEAR: c_int = 0x2601;
+const GL_CLAMP_TO_EDGE: c_int = 0x812F;
+const GL_RED: u32 = 0x1903;
+const GL_RG: u32 = 0x8227;
+const GL_RGBA: u32 = 0x1908;
+const GL_R8: c_int = 0x8229;
+const GL_RG8: c_int = 0x822B;
+const GL_RGBA8: c_int = 0x8058;
+const GL_UNPACK_ROW_LENGTH: u32 = 0x0CF2;
+const GL_UNPACK_ALIGNMENT: u32 = 0x0CF5;
 
 const AMBIENT_MOTES: usize = 12;
-const MAX_HUD_VERTS: usize = 24_000; // Plenty for rounded glass panel + pills + crisp bitmap text
+const MAX_HUD_VERTS: usize = 32_000; // Plenty for desktop stardust trails + glass HUD + crisp bitmap text
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortalBackdropMode {
+    None,
+    FreezeBurrow, // renders tex_freeze with expanding faceted obsidian hole centered at center_uv
+    TunnelVeil,   // renders dark atmospheric obsidian backdrop with growing remote iris at center
+    LiveRemote,   // renders full-viewport live remote desktop (alpha=1.0)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PortalBackdrop {
+    pub mode: PortalBackdropMode,
+    pub iris_open: f32,      // 0.0..1.0
+    pub tunnel_alpha: f32,   // 0.0..1.0 opaque obsidian tunnel veil
+    pub center_uv: [f32; 2], // normalized burrow center (0..1, 0..1)
+    pub time: f32,
+    pub is_ssh_tint: bool,
+    pub use_nv12: bool,
+}
 
 struct GlFns {
     viewport: unsafe extern "C" fn(c_int, c_int, c_int, c_int),
@@ -53,8 +94,10 @@ struct GlFns {
     disable: unsafe extern "C" fn(u32),
     depth_func: unsafe extern "C" fn(u32),
     depth_mask: unsafe extern "C" fn(u8),
-    blend_func: unsafe extern "C" fn(u32, u32),
+    blend_func_separate: unsafe extern "C" fn(u32, u32, u32, u32),
     cull_face: unsafe extern "C" fn(u32),
+    hint: Option<unsafe extern "C" fn(u32, u32)>,
+    line_width: Option<unsafe extern "C" fn(c_float)>,
     draw_arrays: unsafe extern "C" fn(u32, c_int, c_int),
     create_shader: unsafe extern "C" fn(u32) -> u32,
     shader_source: unsafe extern "C" fn(u32, c_int, *const *const c_char, *const c_int),
@@ -69,19 +112,30 @@ struct GlFns {
     use_program: unsafe extern "C" fn(u32),
     get_attrib_location: unsafe extern "C" fn(u32, *const c_char) -> c_int,
     get_uniform_location: unsafe extern "C" fn(u32, *const c_char) -> c_int,
+    uniform1i: unsafe extern "C" fn(c_int, c_int),
     uniform1f: unsafe extern "C" fn(c_int, c_float),
     uniform2f: unsafe extern "C" fn(c_int, c_float, c_float),
     uniform3fv: unsafe extern "C" fn(c_int, c_int, *const c_float),
     uniform4f: unsafe extern "C" fn(c_int, c_float, c_float, c_float, c_float),
     uniform_matrix4fv: unsafe extern "C" fn(c_int, c_int, u8, *const c_float),
     gen_vertex_arrays: unsafe extern "C" fn(c_int, *mut u32),
+    delete_vertex_arrays: unsafe extern "C" fn(c_int, *const u32),
     bind_vertex_array: unsafe extern "C" fn(u32),
     gen_buffers: unsafe extern "C" fn(c_int, *mut u32),
+    delete_buffers: unsafe extern "C" fn(c_int, *const u32),
     bind_buffer: unsafe extern "C" fn(u32, u32),
     buffer_data: unsafe extern "C" fn(u32, isize, *const c_void, u32),
     buffer_sub_data: unsafe extern "C" fn(u32, isize, isize, *const c_void),
     enable_vertex_attrib_array: unsafe extern "C" fn(c_uint),
     vertex_attrib_pointer: unsafe extern "C" fn(c_uint, c_int, u32, u8, c_int, *const c_void),
+    gen_textures: unsafe extern "C" fn(c_int, *mut u32),
+    delete_textures: unsafe extern "C" fn(c_int, *const u32),
+    bind_texture: unsafe extern "C" fn(u32, u32),
+    tex_parameter_i: unsafe extern "C" fn(u32, u32, c_int),
+    tex_image_2d: unsafe extern "C" fn(u32, c_int, c_int, c_int, c_int, c_int, u32, u32, *const c_void),
+    tex_sub_image_2d: unsafe extern "C" fn(u32, c_int, c_int, c_int, c_int, c_int, u32, u32, *const c_void),
+    active_texture: unsafe extern "C" fn(u32),
+    pixel_store_i: unsafe extern "C" fn(u32, c_int),
 }
 
 unsafe fn gl_sym<T>(sdl: &Sdl3, name: &str) -> Result<T, String> {
@@ -104,8 +158,10 @@ impl GlFns {
                 disable: gl_sym(sdl, "glDisable")?,
                 depth_func: gl_sym(sdl, "glDepthFunc")?,
                 depth_mask: gl_sym(sdl, "glDepthMask")?,
-                blend_func: gl_sym(sdl, "glBlendFunc")?,
+                blend_func_separate: gl_sym(sdl, "glBlendFuncSeparate")?,
                 cull_face: gl_sym(sdl, "glCullFace")?,
+                hint: gl_sym(sdl, "glHint").ok(),
+                line_width: gl_sym(sdl, "glLineWidth").ok(),
                 draw_arrays: gl_sym(sdl, "glDrawArrays")?,
                 create_shader: gl_sym(sdl, "glCreateShader")?,
                 shader_source: gl_sym(sdl, "glShaderSource")?,
@@ -120,19 +176,30 @@ impl GlFns {
                 use_program: gl_sym(sdl, "glUseProgram")?,
                 get_attrib_location: gl_sym(sdl, "glGetAttribLocation")?,
                 get_uniform_location: gl_sym(sdl, "glGetUniformLocation")?,
+                uniform1i: gl_sym(sdl, "glUniform1i")?,
                 uniform1f: gl_sym(sdl, "glUniform1f")?,
                 uniform2f: gl_sym(sdl, "glUniform2f")?,
                 uniform3fv: gl_sym(sdl, "glUniform3fv")?,
                 uniform4f: gl_sym(sdl, "glUniform4f")?,
                 uniform_matrix4fv: gl_sym(sdl, "glUniformMatrix4fv")?,
                 gen_vertex_arrays: gl_sym(sdl, "glGenVertexArrays")?,
+                delete_vertex_arrays: gl_sym(sdl, "glDeleteVertexArrays")?,
                 bind_vertex_array: gl_sym(sdl, "glBindVertexArray")?,
                 gen_buffers: gl_sym(sdl, "glGenBuffers")?,
+                delete_buffers: gl_sym(sdl, "glDeleteBuffers")?,
                 bind_buffer: gl_sym(sdl, "glBindBuffer")?,
                 buffer_data: gl_sym(sdl, "glBufferData")?,
                 buffer_sub_data: gl_sym(sdl, "glBufferSubData")?,
                 enable_vertex_attrib_array: gl_sym(sdl, "glEnableVertexAttribArray")?,
                 vertex_attrib_pointer: gl_sym(sdl, "glVertexAttribPointer")?,
+                gen_textures: gl_sym(sdl, "glGenTextures")?,
+                delete_textures: gl_sym(sdl, "glDeleteTextures")?,
+                bind_texture: gl_sym(sdl, "glBindTexture")?,
+                tex_parameter_i: gl_sym(sdl, "glTexParameteri")?,
+                tex_image_2d: gl_sym(sdl, "glTexImage2D")?,
+                tex_sub_image_2d: gl_sym(sdl, "glTexSubImage2D")?,
+                active_texture: gl_sym(sdl, "glActiveTexture")?,
+                pixel_store_i: gl_sym(sdl, "glPixelStorei")?,
             })
         }
     }
@@ -235,16 +302,6 @@ float ggxSpec(vec3 N, vec3 V, vec3 L, float rough) {
 }
 
 void main() {
-  // Material 7: Soft dark-cyan grounding projection disc (boosts visibility on bright wallpapers!)
-  if (vMat > 6.5) {
-    float r = length(vWorldPos.xz) / 0.74;
-    float disc = exp(-r * r * 2.8);
-    float ring = smoothstep(0.68, 0.90, r) * (1.0 - smoothstep(0.90, 1.02, r));
-    vec3 col = mix(vec3(0.02, 0.05, 0.09), vec3(0.24, 0.94, 1.0), ring * 0.85);
-    outColor = vec4(col, clamp(disc * 0.34 + ring * 0.32, 0.0, 0.52));
-    return;
-  }
-
   vec3 V = normalize(uEyePos - vWorldPos);
   // Crisp hardware flat-facet normal via screen-space derivatives (zero CPU normal work!)
   vec3 N = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
@@ -275,13 +332,47 @@ void main() {
   baseCyan = mix(baseCyan, vec3(1.0, 0.80, 0.36), uHappy * 0.32 + uWarmth * 0.22);
   vec3 holoCyan = mix(baseCyan, vec3(1.0, 0.38, 0.32), max(uAlert * 0.80, uGlitch * 0.65));
 
-  // Mat 6: Emerald-Mint Crystal (Tail Finial, Radar, Drone, Build Pass)
-  if (vMat > 5.5) {
-    vec3 emBase = vec3(0.18, 0.98, 0.72) * (0.42 + 0.56 * diffKey);
-    float sp = ggxSpec(N, V, Lkey, 0.13) * 0.75;
-    vec3 col = emBase + vec3(0.88, 1.0, 0.96) * sp + vec3(0.28, 1.0, 0.78) * (fresnel * 0.80 + edgeBevel * 0.40);
+  // Mat 9: Living Program Creature (iridescent gold-emerald faceted carapace)
+  if (vMat > 8.5) {
+    float iri = 0.5 + 0.5 * sin(ndv * 6.283 + uTime * 2.8 + vWorldPos.x * 3.5);
+    vec3 cBase = mix(vec3(0.14, 0.92, 0.62), vec3(1.0, 0.80, 0.22), iri) * (0.42 + 0.58 * diffKey + 0.22 * diffWarm);
+    float sp = ggxSpec(N, V, Lkey, 0.09) * 1.10 + ggxSpec(N, V, Ltop, 0.14) * 0.48;
+    vec3 rimCol = mix(vec3(0.32, 1.0, 0.80), vec3(1.0, 0.90, 0.38), fresnel);
+    vec3 col = cBase + vec3(1.0, 0.98, 0.88) * sp + rimCol * (fresnel * 0.95 + edgeBevel * 0.52);
     col *= scan;
-    outColor = vec4(col, (uBackPass > 0.5) ? 0.28 : clamp(0.56 + fresnel * 0.28, 0.48, 0.86));
+    outColor = vec4(col, (uBackPass > 0.5) ? 0.30 : clamp(0.76 + fresnel * 0.22, 0.68, 0.96));
+    return;
+  }
+  // Mat 8: Bioluminescent Mushroom / Blossom (glowing electric-cyan / magenta-violet crystal caps)
+  if (vMat > 7.5) {
+    float bioPulse = 0.68 + 0.32 * sin(uTime * 3.0 + vWorldPos.x * 2.4 + vWorldPos.z * 2.1);
+    float shift = 0.5 + 0.5 * sin(vWorldPos.y * 5.0 - uTime * 1.8 + vWorldPos.x * 1.7);
+    vec3 bioBase = mix(vec3(0.16, 0.95, 1.0), vec3(0.92, 0.34, 1.0), shift) * (0.48 + 0.52 * diffKey) * bioPulse;
+    float sp = ggxSpec(N, V, Lkey, 0.11) * 0.88;
+    vec3 rimCol = mix(vec3(0.45, 1.0, 1.0), vec3(1.0, 0.52, 1.0), 1.0 - shift);
+    vec3 col = bioBase + vec3(0.95, 0.98, 1.0) * sp + rimCol * (fresnel * 1.05 + edgeBevel * 0.48) * bioPulse;
+    col *= scan;
+    outColor = vec4(col, (uBackPass > 0.5) ? 0.30 : clamp(0.68 + fresnel * 0.26, 0.58, 0.94));
+    return;
+  }
+  // Mat 7: Emerald Crystal Canopy / Fern Fronds (translucent emerald-jade glass with teal-green highlights & veins)
+  if (vMat > 6.5) {
+    float vein = 0.5 + 0.5 * sin(vWorldPos.x * 16.0 + vWorldPos.y * 12.0 + vWorldPos.z * 14.0 - uTime * 1.5);
+    vec3 jadeBase = mix(vec3(0.06, 0.52, 0.36), vec3(0.14, 0.92, 0.66), 0.35 + 0.65 * diffKey);
+    float sp = ggxSpec(N, V, Lkey, 0.12) * 0.88 + ggxSpec(N, V, Lrim, 0.18) * 0.38;
+    vec3 col = jadeBase + vec3(0.68, 1.0, 0.90) * sp + vec3(0.24, 1.0, 0.76) * (fresnel * 0.86 + edgeBevel * 0.46 + pow(vein, 4.0) * 0.24);
+    col *= scan;
+    outColor = vec4(col, (uBackPass > 0.5) ? 0.28 : clamp(0.60 + fresnel * 0.28, 0.50, 0.90));
+    return;
+  }
+  // Mat 6: Deep Obsidian Bark / Root (glossy dark volcanic glass with subtle warm moss/emerald Fresnel rim)
+  if (vMat > 5.5) {
+    vec3 obsBase = vec3(0.035, 0.055, 0.052) * (0.45 + 0.55 * diffKey) * microGrain;
+    float sp = ggxSpec(N, V, Lkey, 0.10) * 0.92 + ggxSpec(N, V, Lrim, 0.16) * 0.36;
+    vec3 mossRim = mix(vec3(0.16, 0.78, 0.52), vec3(0.42, 0.92, 0.46), diffWarm * 0.6 + 0.2);
+    vec3 col = obsBase + vec3(0.74, 0.96, 0.86) * sp + mossRim * (fresnel * 0.85 + fresnelTight * 0.45 + edgeBevel * 0.34);
+    col *= scan;
+    outColor = vec4(col, (uBackPass > 0.5) ? 0.32 : clamp(0.84 + fresnel * 0.14, 0.78, 0.97));
     return;
   }
   // Mat 5: Ethereal Violet-Magenta Neural Crystal (Thinking, Cube, Synth)
@@ -405,7 +496,10 @@ void main() {
   vec3 baseCyan = mix(vec3(0.32, 0.96, 1.0), vec3(0.62, 0.54, 1.0), uNight * 0.40);
   vec3 cyan = mix(baseCyan, vec3(1.0, 0.42, 0.34), uAlert * 0.78);
   vec3 col;
-  if (vMat > 5.5) col = vec3(0.28, 1.0, 0.76);
+  if (vMat > 8.5) col = mix(vec3(1.0, 0.86, 0.30), vec3(0.28, 1.0, 0.74), shimmer * 0.5);
+  else if (vMat > 7.5) col = mix(vec3(0.22, 0.96, 1.0), vec3(0.95, 0.42, 1.0), shimmer * 0.55);
+  else if (vMat > 6.5) col = vec3(0.24, 1.0, 0.72);
+  else if (vMat > 5.5) col = vec3(0.28, 0.88, 0.58);
   else if (vMat > 4.5) col = vec3(0.88, 0.48, 1.0);
   else if (vMat > 3.5) col = vec3(1.0, 0.84, 0.32);
   else if (vMat > 1.5 && vMat < 2.5) col = mix(vec3(1.0, 0.46, 0.36), vec3(1.0, 0.82, 0.62), shimmer * 0.48);
@@ -501,6 +595,152 @@ in vec4 vCol;
 out vec4 outColor;
 void main() {
   outColor = vCol;
+}
+"#;
+
+const VS_PORTAL: &str = r#"#version 330 core
+in vec2 aPos;
+in vec2 aUv;
+out vec2 vUv;
+void main() {
+  vUv = aUv;
+  gl_Position = vec4(aPos, 0.0, 1.0);
+}
+"#;
+
+const FS_PORTAL: &str = r#"#version 330 core
+in vec2 vUv;
+out vec4 outColor;
+
+uniform sampler2D uTexFreeze;
+uniform sampler2D uTexRemoteRgba;
+uniform sampler2D uTexRemoteY;
+uniform sampler2D uTexRemoteUv;
+
+uniform int uMode;          // 1 = FreezeBurrow, 2 = TunnelVeil, 3 = LiveRemote
+uniform int uUseNv12;       // 0 = RGBA, 1 = NV12 (BT.709 limited/video range)
+uniform int uHasRemote;     // 0 = no frame yet, 1 = valid remote frame
+uniform int uHasFreeze;     // 0 = no freeze texture yet, 1 = valid freeze texture
+uniform float uIrisOpen;    // 0.0..1.0
+uniform float uTunnelAlpha; // 0.0..1.0
+uniform vec2 uCenterUv;     // normalized burrow center (0..1, 0..1), OpenGL bottom-left origin
+uniform float uTime;
+uniform float uSshTint;     // 1.0 = amber/teal SSH tint, 0.0 = obsidian/violet stream tint
+uniform vec2 uViewportSize; // (win_w, win_h)
+uniform vec2 uRemoteSize;   // (remote_w, remote_h)
+
+vec3 sampleRemote(vec2 uv) {
+  if (uHasRemote == 0) {
+    return vec3(0.03, 0.025, 0.055);
+  }
+  // Flip Y because decoded video frames have row 0 at top while GL UV 0 is bottom
+  vec2 fuv = vec2(uv.x, 1.0 - uv.y);
+  if (uUseNv12 != 0) {
+    float y_raw = texture(uTexRemoteY, fuv).r;
+    vec2 uv_raw = texture(uTexRemoteUv, fuv).rg;
+    // BT.709 limited-range YCbCr -> RGB
+    float y = (y_raw - 0.0627451) * 1.1643835;
+    float cb = uv_raw.x - 0.5;
+    float cr = uv_raw.y - 0.5;
+    vec3 rgb;
+    rgb.r = y + 1.792741 * cr;
+    rgb.g = y - 0.213249 * cb - 0.532909 * cr;
+    rgb.b = y + 2.112402 * cb;
+    return clamp(rgb, 0.0, 1.0);
+  } else {
+    return texture(uTexRemoteRgba, fuv).rgb;
+  }
+}
+
+vec4 sampleRemoteLetterboxed(vec2 screenUv) {
+  if (uRemoteSize.x <= 1.0 || uRemoteSize.y <= 1.0 || uViewportSize.x <= 1.0 || uViewportSize.y <= 1.0) {
+    return vec4(sampleRemote(screenUv), 1.0);
+  }
+  float winAspect = uViewportSize.x / uViewportSize.y;
+  float remAspect = uRemoteSize.x / uRemoteSize.y;
+  vec2 uv = screenUv;
+  if (winAspect > remAspect) {
+    float scale = remAspect / winAspect;
+    uv.x = (screenUv.x - 0.5) / scale + 0.5;
+  } else {
+    float scale = winAspect / remAspect;
+    uv.y = (screenUv.y - 0.5) / scale + 0.5;
+  }
+  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+    return vec4(0.015, 0.014, 0.024, 1.0);
+  }
+  return vec4(sampleRemote(uv), 1.0);
+}
+
+void main() {
+  float aspect = uViewportSize.x / max(uViewportSize.y, 1.0);
+  vec2 d = vUv - uCenterUv;
+  vec2 da = vec2(d.x * aspect, d.y);
+  float dist = length(da);
+  float ang = atan(da.y, da.x);
+
+  vec3 accent = mix(vec3(0.42, 0.78, 1.0), vec3(0.96, 0.68, 0.28), uSshTint);
+  vec3 deepBg = mix(vec3(0.025, 0.022, 0.048), vec3(0.032, 0.026, 0.020), uSshTint);
+
+  if (uMode == 1) {
+    // FreezeBurrow: frozen desktop outside expanding faceted obsidian hole, dark tunnel inside
+    float maxR = length(vec2(aspect, 1.0)) * 0.92;
+    float facet = 1.0 + 0.055 * cos(ang * 7.0 + uTime * 1.4) + 0.028 * sin(ang * 13.0 - uTime * 2.1);
+    float holeR = uIrisOpen * maxR * facet;
+    float edgeW = 0.018 + 0.012 * uIrisOpen;
+
+    vec3 freezeCol = (uHasFreeze != 0)
+      ? texture(uTexFreeze, vUv).rgb
+      : vec3(0.06, 0.06, 0.09);
+
+    // Subtle radial warp & cooling near the rim
+    float rim = exp(-pow((dist - holeR) / max(edgeW, 0.004), 2.0));
+    float inside = 1.0 - smoothstep(holeR - edgeW * 0.6, holeR + edgeW * 0.6, dist);
+
+    // Dark faceted obsidian tunnel interior
+    float tunnelRings = 0.5 + 0.5 * sin(dist * 42.0 - uTime * 5.0 + cos(ang * 6.0));
+    vec3 tunnelCol = deepBg + accent * (0.07 * tunnelRings * smoothstep(0.0, max(holeR, 0.02), dist));
+
+    vec3 col = mix(freezeCol, tunnelCol, inside);
+    col += accent * rim * (0.65 + 0.25 * sin(uTime * 6.0 + ang * 5.0));
+
+    float alpha = clamp(max(uTunnelAlpha, inside * 0.96 + rim * 0.8), 0.0, 1.0);
+    // When freeze texture is present, render fully opaque so desktop stays frozen cleanly
+    if (uHasFreeze != 0) {
+      alpha = 1.0;
+    }
+    outColor = vec4(col, alpha);
+    return;
+  }
+
+  if (uMode == 2) {
+    // TunnelVeil: deep atmospheric obsidian vignette + growing circular iris showing remote frame
+    float vignette = smoothstep(0.15, 1.15, dist);
+    float swirl = 0.5 + 0.5 * sin(ang * 8.0 + dist * 24.0 - uTime * 3.2);
+    vec3 veilCol = deepBg * (1.15 - 0.35 * vignette) + accent * (0.045 * swirl * (1.0 - 0.5 * vignette));
+
+    float maxR = length(vec2(aspect, 1.0)) * 0.95;
+    float irisR = clamp(uIrisOpen, 0.0, 1.0) * maxR;
+    float feather = 0.016;
+    float inIris = (uIrisOpen > 0.001) ? (1.0 - smoothstep(irisR - feather, irisR + feather, dist)) : 0.0;
+    float ringGlow = (uIrisOpen > 0.001 && uIrisOpen < 0.995)
+      ? exp(-pow((dist - irisR) / 0.014, 2.0))
+      : 0.0;
+
+    vec3 remCol = sampleRemoteLetterboxed(vUv).rgb;
+    vec3 col = mix(veilCol, remCol, inIris) + accent * ringGlow * 0.72;
+    float alpha = clamp(max(uTunnelAlpha, inIris), 0.0, 1.0);
+    outColor = vec4(col, alpha);
+    return;
+  }
+
+  if (uMode == 3) {
+    // LiveRemote: crisp fullscreen remote desktop with aspect-preserving letterboxing
+    outColor = sampleRemoteLetterboxed(vUv);
+    return;
+  }
+
+  outColor = vec4(0.0);
 }
 "#;
 
@@ -676,13 +916,11 @@ pub struct GlRenderer {
     prog_line: u32,
     prog_point: u32,
     prog_hud: u32,
+    prog_portal: u32,
     // Static GPU-resident mouse mesh VAOs (uploaded ONCE at startup -> 0 bytes/frame!)
     stat_tri_vao: u32,
     stat_line_vao: u32,
     stat_pt_vao: u32,
-    // Grounding halo disc VAO (uploaded ONCE at startup!)
-    disc_vao: u32,
-    disc_verts: c_int,
     // Tiny dynamic VAOs ONLY for active props/rings/whiskers/particles & 2D HUD
     dyn_tri_vao: u32,
     dyn_tri_vbo: u32,
@@ -692,6 +930,16 @@ pub struct GlRenderer {
     dyn_pt_vbo: u32,
     hud_vao: u32,
     hud_vbo: u32,
+    // Portal fullscreen quad + textures (freeze desktop, remote RGBA, remote NV12 Y/UV)
+    portal_vao: u32,
+    portal_vbo: u32,
+    tex_freeze: u32,
+    tex_remote_rgba: u32,
+    tex_remote_y: u32,
+    tex_remote_uv: u32,
+    freeze_size: (u32, u32),
+    remote_rgba_size: (u32, u32),
+    remote_nv12_size: (u32, u32),
     // Uniforms
     uf_mvp: c_int, uf_eye: c_int, uf_time: c_int, uf_busy: c_int, uf_alert: c_int,
     uf_pulse: c_int, uf_back: c_int, uf_warmth: c_int, uf_night: c_int, uf_happy: c_int,
@@ -703,6 +951,22 @@ pub struct GlRenderer {
     up_alert: c_int, up_pulse: c_int, up_alpha: c_int, up_eyemood: c_int,
     up_bones: c_int, up_skin: c_int, up_emorph: c_int, up_mmorph: c_int, up_glitch: c_int,
     uh_screen: c_int,
+    // Portal shader uniforms
+    upt_tex_freeze: c_int,
+    upt_tex_remote_rgba: c_int,
+    upt_tex_remote_y: c_int,
+    upt_tex_remote_uv: c_int,
+    upt_mode: c_int,
+    upt_use_nv12: c_int,
+    upt_has_remote: c_int,
+    upt_has_freeze: c_int,
+    upt_iris_open: c_int,
+    upt_tunnel_alpha: c_int,
+    upt_center_uv: c_int,
+    upt_time: c_int,
+    upt_ssh_tint: c_int,
+    upt_viewport_size: c_int,
+    upt_remote_size: c_int,
     // Pre-allocated tiny dynamic scratch buffers
     prop_raw_tris: Vec<f32>,
     prop_raw_lines: Vec<f32>,
@@ -738,6 +1002,7 @@ impl GlRenderer {
             let prog_line = create_program(&gl, &vs_line, FS_LINE)?;
             let prog_point = create_program(&gl, &vs_point, FS_POINT)?;
             let prog_hud = create_program(&gl, VS_HUD, FS_HUD)?;
+            let prog_portal = create_program(&gl, VS_PORTAL, FS_PORTAL)?;
 
             // 1. Pack & upload STATIC sculpted mouse triangles ONCE!
             let mut stat_tris = Vec::with_capacity(T_COUNT * 3 * 9);
@@ -795,28 +1060,7 @@ impl GlRenderer {
             (gl.buffer_data)(GL_ARRAY_BUFFER, (stat_pts.len() * 4) as isize, stat_pts.as_ptr() as *const c_void, GL_STATIC_DRAW);
             setup_point_vao(&gl, prog_point, stat_pt_vao, stat_pt_vbo);
 
-            // 4. Static grounding contrast halo disc (uploaded ONCE!)
-            let segs = 28;
-            let mut disc = Vec::with_capacity(segs * 3 * 9);
-            let r_disc = 0.74_f32;
-            let y_disc = -0.80_f32;
-            for i in 0..segs {
-                let a0 = (i as f32 / segs as f32) * PI * 2.0;
-                let a1 = ((i + 1) as f32 / segs as f32) * PI * 2.0;
-                disc.extend_from_slice(&[
-                    0.0, y_disc, 0.0, 0.0, 0.0, 7.0, 1.0, 0.0, 0.0,
-                    a0.cos() * r_disc, y_disc, a0.sin() * r_disc, 0.0, 0.0, 7.0, 0.0, 1.0, 0.0,
-                    a1.cos() * r_disc, y_disc, a1.sin() * r_disc, 0.0, 0.0, 7.0, 0.0, 0.0, 1.0,
-                ]);
-            }
-            let (mut disc_vao, mut disc_vbo) = (0u32, 0u32);
-            (gl.gen_vertex_arrays)(1, &mut disc_vao);
-            (gl.gen_buffers)(1, &mut disc_vbo);
-            (gl.bind_buffer)(GL_ARRAY_BUFFER, disc_vbo);
-            (gl.buffer_data)(GL_ARRAY_BUFFER, (disc.len() * 4) as isize, disc.as_ptr() as *const c_void, GL_STATIC_DRAW);
-            setup_facet_vao(&gl, prog_facet, disc_vao, disc_vbo);
-
-            // 5. Tiny dynamic buffers ONLY for active props/rings/whiskers/particles
+            // 4. Tiny dynamic buffers ONLY for active props/rings/whiskers/particles
             let (mut dyn_tri_vao, mut dyn_tri_vbo) = (0u32, 0u32);
             (gl.gen_vertex_arrays)(1, &mut dyn_tri_vao);
             (gl.gen_buffers)(1, &mut dyn_tri_vbo);
@@ -852,9 +1096,57 @@ impl GlRenderer {
             (gl.enable_vertex_attrib_array)(h_col);
             (gl.vertex_attrib_pointer)(h_col, 4, GL_FLOAT, GL_FALSE, 24, 8 as *const c_void);
 
+            // 7. Portal fullscreen quad VAO/VBO (pos2 + uv2 = 4 floats/vert, 2 triangles)
+            #[rustfmt::skip]
+            let portal_quad: [f32; 24] = [
+                -1.0, -1.0, 0.0, 0.0,
+                 1.0, -1.0, 1.0, 0.0,
+                 1.0,  1.0, 1.0, 1.0,
+                -1.0, -1.0, 0.0, 0.0,
+                 1.0,  1.0, 1.0, 1.0,
+                -1.0,  1.0, 0.0, 1.0,
+            ];
+            let (mut portal_vao, mut portal_vbo) = (0u32, 0u32);
+            (gl.gen_vertex_arrays)(1, &mut portal_vao);
+            (gl.gen_buffers)(1, &mut portal_vbo);
+            (gl.bind_vertex_array)(portal_vao);
+            (gl.bind_buffer)(GL_ARRAY_BUFFER, portal_vbo);
+            (gl.buffer_data)(
+                GL_ARRAY_BUFFER,
+                (portal_quad.len() * 4) as isize,
+                portal_quad.as_ptr() as *const c_void,
+                GL_STATIC_DRAW,
+            );
+            let p_pos = aloc(&gl, prog_portal, "aPos");
+            let p_uv = aloc(&gl, prog_portal, "aUv");
+            (gl.enable_vertex_attrib_array)(p_pos);
+            (gl.vertex_attrib_pointer)(p_pos, 2, GL_FLOAT, GL_FALSE, 16, ptr::null());
+            (gl.enable_vertex_attrib_array)(p_uv);
+            (gl.vertex_attrib_pointer)(p_uv, 2, GL_FLOAT, GL_FALSE, 16, 8 as *const c_void);
+
+            // 8. Portal textures (freeze desktop, remote RGBA, remote NV12 Y & UV)
+            let mut tex_ids = [0u32; 4];
+            (gl.gen_textures)(4, tex_ids.as_mut_ptr());
+            for &tid in &tex_ids {
+                (gl.bind_texture)(GL_TEXTURE_2D, tid);
+                (gl.tex_parameter_i)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                (gl.tex_parameter_i)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                (gl.tex_parameter_i)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                (gl.tex_parameter_i)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            }
+            (gl.bind_texture)(GL_TEXTURE_2D, 0);
+            let [tex_freeze, tex_remote_rgba, tex_remote_y, tex_remote_uv] = tex_ids;
+
             (gl.bind_vertex_array)(0);
             (gl.enable)(GL_PROGRAM_POINT_SIZE);
-            (gl.enable)(GL_MULTISAMPLE);
+            // Silky anti-aliased holographic wireframe & whiskers on NVIDIA OpenGL!
+            (gl.enable)(GL_LINE_SMOOTH);
+            if let Some(hint_fn) = gl.hint {
+                hint_fn(GL_LINE_SMOOTH_HINT, GL_NICEST);
+            }
+            if let Some(lw_fn) = gl.line_width {
+                lw_fn(1.35);
+            }
 
             Ok(Self {
                 uf_mvp: uloc(&gl, prog_facet, "uMVP"),
@@ -907,16 +1199,31 @@ impl GlRenderer {
 
                 uh_screen: uloc(&gl, prog_hud, "uScreen"),
 
+                upt_tex_freeze: uloc(&gl, prog_portal, "uTexFreeze"),
+                upt_tex_remote_rgba: uloc(&gl, prog_portal, "uTexRemoteRgba"),
+                upt_tex_remote_y: uloc(&gl, prog_portal, "uTexRemoteY"),
+                upt_tex_remote_uv: uloc(&gl, prog_portal, "uTexRemoteUv"),
+                upt_mode: uloc(&gl, prog_portal, "uMode"),
+                upt_use_nv12: uloc(&gl, prog_portal, "uUseNv12"),
+                upt_has_remote: uloc(&gl, prog_portal, "uHasRemote"),
+                upt_has_freeze: uloc(&gl, prog_portal, "uHasFreeze"),
+                upt_iris_open: uloc(&gl, prog_portal, "uIrisOpen"),
+                upt_tunnel_alpha: uloc(&gl, prog_portal, "uTunnelAlpha"),
+                upt_center_uv: uloc(&gl, prog_portal, "uCenterUv"),
+                upt_time: uloc(&gl, prog_portal, "uTime"),
+                upt_ssh_tint: uloc(&gl, prog_portal, "uSshTint"),
+                upt_viewport_size: uloc(&gl, prog_portal, "uViewportSize"),
+                upt_remote_size: uloc(&gl, prog_portal, "uRemoteSize"),
+
                 gl,
                 prog_facet,
                 prog_line,
                 prog_point,
                 prog_hud,
+                prog_portal,
                 stat_tri_vao,
                 stat_line_vao,
                 stat_pt_vao,
-                disc_vao,
-                disc_verts: (segs * 3) as c_int,
                 dyn_tri_vao,
                 dyn_tri_vbo,
                 dyn_line_vao,
@@ -925,6 +1232,15 @@ impl GlRenderer {
                 dyn_pt_vbo,
                 hud_vao,
                 hud_vbo,
+                portal_vao,
+                portal_vbo,
+                tex_freeze,
+                tex_remote_rgba,
+                tex_remote_y,
+                tex_remote_uv,
+                freeze_size: (0, 0),
+                remote_rgba_size: (0, 0),
+                remote_nv12_size: (0, 0),
                 prop_raw_tris: Vec::with_capacity(MAX_PROP_TRIS * 3 * 10),
                 prop_raw_lines: Vec::with_capacity(MAX_EXTRA_LINES * 2 * 5),
                 dyn_tri_gpu: Vec::with_capacity(MAX_PROP_TRIS * 3 * 9),
@@ -937,16 +1253,22 @@ impl GlRenderer {
     }
 
     /// Render the GPU-skinned 3D mouse + active props/particles inside viewport `(vx, vy, vw, vh)`
-    /// and then optionally draw the crisp 2D holographic HUD overlay across `(full_w, full_h)`.
+    /// with sub-pixel offset `sub_px` (`[0..1)` px) for silky-smooth gliding,
+    /// `under_verts` drawn BEHIND Modsy (soft grounded shadow & stardust trails),
+    /// and `hud_verts` drawn IN FRONT of Modsy (floating Talk/Job HUD).
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
         full_w: i32,
         full_h: i32,
-        mouse_vp: [i32; 4], // [x, y, w, h] in GL bottom-left pixels
+        mouse_vp: [i32; 4], // [x, y, w, h] in GL bottom-left integer pixels
+        sub_px: [f32; 2],   // [frac_x, frac_y] in [0..1) GL pixels for sub-pixel smooth movement
         t: f32,
         mode: WorkMode,
         brain: &CharacterBrain,
+        under_verts: &[f32],
         hud_verts: &[f32],
+        portal_backdrop: Option<&PortalBackdrop>,
     ) {
         if full_w < 2 || full_h < 2 {
             return;
@@ -973,6 +1295,27 @@ impl GlRenderer {
             max_lines: MAX_EXTRA_LINES,
         };
         build_scene_extras(&mut sink, [nose_pos, cheek_r, cheek_l], pose, t, busy_val, brain.pulse);
+        if let Some(pphase) = brain.portal_phase() {
+            let pe = brain.portal_phase_elapsed(t);
+            match pphase {
+                crate::brain::PortalPhase::BurrowDive => {
+                    let open_t = (pe / 0.55).clamp(0.0, 1.0);
+                    crate::props::build_burrow_rim(&mut sink, open_t, t);
+                }
+                crate::brain::PortalPhase::BreachEmerge => {
+                    let open_t = (1.0 - pe / 0.60).clamp(0.0, 1.0);
+                    crate::props::build_burrow_rim(&mut sink, open_t, t);
+                }
+                crate::brain::PortalPhase::TunnelCrawl => {
+                    let iris = (pe / 2.2).clamp(0.08, 1.0);
+                    crate::props::build_tunnel_geometry(&mut sink, pe, 3.8, iris, false);
+                }
+                crate::brain::PortalPhase::AbortBonk => {
+                    let open_t = (1.0 - pe / 0.45).clamp(0.0, 1.0);
+                    crate::props::build_burrow_rim(&mut sink, open_t, t);
+                }
+            }
+        }
         let dyn_tri_count = sink.tri_count as c_int;
         let dyn_line_count = sink.line_count as c_int;
 
@@ -1022,10 +1365,13 @@ impl GlRenderer {
             dyn_pt_count += 1;
         }
 
-        // Tighter hero framing for superior visibility!
+        // Generous full-body hero framing so crown, hops, tail, whiskers & toys NEVER clip!
+        // Apply sub-pixel NDC offset into proj[8], proj[9] so gliding across desktop has zero 1-px stair-stepping!
         let [mvx, mvy, mvw, mvh] = mouse_vp;
-        let eye_pos = [0.0_f32, 0.14, 2.58];
-        let proj = mat4_perspective(0.73, (mvw.max(1) as f32) / (mvh.max(1) as f32), 0.2, 20.0);
+        let eye_pos = [0.0_f32, 0.14, 3.45];
+        let mut proj = mat4_perspective(0.74, (mvw.max(1) as f32) / (mvh.max(1) as f32), 0.2, 20.0);
+        proj[8] -= (2.0 * sub_px[0]) / (mvw.max(1) as f32);
+        proj[9] -= (2.0 * sub_px[1]) / (mvh.max(1) as f32);
         let view = mat4_look_at(eye_pos, [0.0, 0.08, 0.0], [0.0, 1.0, 0.0]);
         let mvp = mat4_mul(&proj, &view);
 
@@ -1034,6 +1380,26 @@ impl GlRenderer {
             (gl.viewport)(0, 0, full_w, full_h);
             (gl.clear_color)(0.0, 0.0, 0.0, 0.0);
             (gl.clear)(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+            // ── PASS -1: 3D Burrow Portal Backdrop (Freeze-Frame / Tunnel Veil / Live Remote Desktop) ──
+            if let Some(pb) = portal_backdrop {
+                self.render_portal_backdrop(full_w, full_h, pb);
+            }
+
+            // ── PASS 0: Grounded Soft Contact Shadow + Desktop Stardust Trails (BEHIND Modsy!) ──
+            if !under_verts.is_empty() {
+                let count = (under_verts.len() / 6).min(MAX_HUD_VERTS);
+                (gl.disable)(GL_DEPTH_TEST);
+                (gl.disable)(GL_CULL_FACE);
+                (gl.enable)(GL_BLEND);
+                (gl.blend_func_separate)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                (gl.use_program)(self.prog_hud);
+                (gl.uniform2f)(self.uh_screen, full_w as f32, full_h as f32);
+                (gl.bind_vertex_array)(self.hud_vao);
+                (gl.bind_buffer)(GL_ARRAY_BUFFER, self.hud_vbo);
+                (gl.buffer_sub_data)(GL_ARRAY_BUFFER, 0, (count * 6 * 4) as isize, under_verts.as_ptr() as *const c_void);
+                (gl.draw_arrays)(GL_TRIANGLES, 0, count as c_int);
+            }
 
             // Upload ONLY tiny dynamic props/lines/particles (0 bytes uploaded for the 319-vert mouse!)
             if !self.dyn_tri_gpu.is_empty() {
@@ -1052,7 +1418,7 @@ impl GlRenderer {
             (gl.depth_func)(GL_LEQUAL);
             (gl.enable)(GL_BLEND);
 
-            // ── PASS 0: Subtle Grounding Contrast Disc (makes mouse pop over white wallpapers!) ──
+            // ── PASS 1: Translucent Back Faces (exact premultiplied alpha for 100% transparent desktop!) ──
             (gl.use_program)(self.prog_facet);
             (gl.uniform_matrix4fv)(self.uf_mvp, 1, GL_FALSE, mvp.as_ptr());
             (gl.uniform3fv)(self.uf_eye, 1, eye_pos.as_ptr());
@@ -1069,15 +1435,9 @@ impl GlRenderer {
             (gl.uniform4f)(self.uf_emorph, pose.eye_open_l, pose.eye_open_r, pose.eye_happy, pose.eye_focus);
             (gl.uniform4f)(self.uf_mmorph, pose.eye_gaze[0], pose.eye_gaze[1], pose.sniff, pose.breath);
 
-            (gl.blend_func)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-            (gl.disable)(GL_CULL_FACE);
+            // ── PASS 1: Translucent Back Faces (exact premultiplied alpha for 100% transparent desktop!) ──
+            (gl.blend_func_separate)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             (gl.depth_mask)(GL_FALSE);
-            (gl.uniform1f)(self.uf_skin, 0.0);
-            (gl.uniform1f)(self.uf_back, 0.0);
-            (gl.bind_vertex_array)(self.disc_vao);
-            (gl.draw_arrays)(GL_TRIANGLES, 0, self.disc_verts);
-
-            // ── PASS 1: Translucent Back Faces (Static GPU-Skinned Mouse + Dynamic Props) ──
             (gl.enable)(GL_CULL_FACE);
             (gl.cull_face)(GL_FRONT);
             (gl.uniform1f)(self.uf_back, 1.0);
@@ -1105,7 +1465,7 @@ impl GlRenderer {
             (gl.uniform_matrix4fv)(self.ul_bones, 15, GL_FALSE, bones.as_ptr() as *const f32);
             (gl.uniform4f)(self.ul_emorph, pose.eye_open_l, pose.eye_open_r, pose.eye_happy, pose.eye_focus);
             (gl.uniform4f)(self.ul_mmorph, pose.eye_gaze[0], pose.eye_gaze[1], pose.sniff, pose.breath);
-            (gl.blend_func)(GL_SRC_ALPHA, GL_ONE);
+            (gl.blend_func_separate)(GL_SRC_ALPHA, GL_ONE, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             (gl.uniform1f)(self.ul_alpha, 0.40);
             (gl.uniform1f)(self.ul_skin, 1.0);
             (gl.bind_vertex_array)(self.stat_line_vao);
@@ -1113,7 +1473,7 @@ impl GlRenderer {
 
             // ── PASS 3: Front Translucent Obsidian & Crystal Faces ──
             (gl.use_program)(self.prog_facet);
-            (gl.blend_func)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            (gl.blend_func_separate)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             (gl.cull_face)(GL_BACK);
             (gl.depth_mask)(GL_TRUE);
             (gl.uniform1f)(self.uf_back, 0.0);
@@ -1130,7 +1490,7 @@ impl GlRenderer {
             (gl.use_program)(self.prog_line);
             (gl.disable)(GL_CULL_FACE);
             (gl.depth_mask)(GL_FALSE);
-            (gl.blend_func)(GL_SRC_ALPHA, GL_ONE);
+            (gl.blend_func_separate)(GL_SRC_ALPHA, GL_ONE, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             (gl.uniform1f)(self.ul_alpha, 0.90);
             (gl.uniform1f)(self.ul_skin, 1.0);
             (gl.bind_vertex_array)(self.stat_line_vao);
@@ -1157,7 +1517,7 @@ impl GlRenderer {
             (gl.uniform4f)(self.up_mmorph, pose.eye_gaze[0], pose.eye_gaze[1], pose.sniff, pose.breath);
 
             (gl.disable)(GL_DEPTH_TEST);
-            (gl.blend_func)(GL_ONE, GL_ONE);
+            (gl.blend_func_separate)(GL_ONE, GL_ONE, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             (gl.uniform1f)(self.up_alpha, 0.30);
             (gl.uniform1f)(self.up_skin, 1.0);
             (gl.bind_vertex_array)(self.stat_pt_vao);
@@ -1177,7 +1537,7 @@ impl GlRenderer {
                 (gl.viewport)(0, 0, full_w, full_h);
                 (gl.disable)(GL_DEPTH_TEST);
                 (gl.disable)(GL_CULL_FACE);
-                (gl.blend_func)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                (gl.blend_func_separate)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
                 (gl.use_program)(self.prog_hud);
                 (gl.uniform2f)(self.uh_screen, full_w as f32, full_h as f32);
                 (gl.bind_vertex_array)(self.hud_vao);
@@ -1188,6 +1548,485 @@ impl GlRenderer {
 
             (gl.depth_mask)(GL_TRUE);
             (gl.bind_vertex_array)(0);
+        }
+    }
+
+    /// Render the full 3D Multi-Mouse Swarm War-Room + Multi-Surface Wall + optional Mouse-POV camera.
+    /// Reuses the exact same static 283-vertex obsidian mouse VAO for every `SwarmMouse`,
+    /// binding each mouse's precomputed world-space `bone_mats` (`uBones[15]`).
+    pub fn render_swarm(
+        &mut self,
+        full_w: i32,
+        full_h: i32,
+        t: f32,
+        world: &crate::swarm::SwarmWorld,
+        cam_override: Option<([f32; 3], [f32; 3])>,
+        hud_verts: &[f32],
+    ) {
+        if full_w < 2 || full_h < 2 {
+            return;
+        }
+
+        // Build volumetric file-node pillars, host portal arches/tiles, floor grid, and data filaments
+        self.prop_raw_tris.clear();
+        self.prop_raw_lines.clear();
+        let mut sink = GeometrySink {
+            tri_buf: &mut self.prop_raw_tris,
+            tri_count: 0,
+            max_tris: MAX_PROP_TRIS,
+            line_buf: &mut self.prop_raw_lines,
+            line_count: 0,
+            max_lines: MAX_EXTRA_LINES,
+        };
+        world.build_props(&mut sink, t);
+        let dyn_tri_count = sink.tri_count as c_int;
+        let dyn_line_count = sink.line_count as c_int;
+
+        self.dyn_tri_gpu.clear();
+        for v in self.prop_raw_tris.chunks_exact(10) {
+            self.dyn_tri_gpu.extend_from_slice(&[v[0], v[1], v[2], 0.0, 0.0, v[6], v[7], v[8], v[9]]);
+        }
+        self.dyn_line_gpu.clear();
+        for v in self.prop_raw_lines.chunks_exact(5) {
+            self.dyn_line_gpu.extend_from_slice(&[v[0], v[1], v[2], 0.0, 0.0, v[3], v[4]]);
+        }
+
+        // Camera: Mouse-POV override OR gentle orbital overview of the war room
+        let (eye_pos, look_target) = cam_override.unwrap_or_else(|| {
+            let orbit = t * 0.14;
+            ([orbit.sin() * 6.4, 3.85, orbit.cos() * 6.4], [0.0, 0.25, 0.0])
+        });
+        let proj = mat4_perspective(0.78, (full_w.max(1) as f32) / (full_h.max(1) as f32), 0.12, 48.0);
+        let view = mat4_look_at(eye_pos, look_target, [0.0, 1.0, 0.0]);
+        let mvp = mat4_mul(&proj, &view);
+
+        let gl = &self.gl;
+        unsafe {
+            (gl.viewport)(0, 0, full_w, full_h);
+            (gl.clear_color)(0.02, 0.03, 0.06, 0.92);
+            (gl.clear)(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+            if !self.dyn_tri_gpu.is_empty() {
+                (gl.bind_buffer)(GL_ARRAY_BUFFER, self.dyn_tri_vbo);
+                (gl.buffer_sub_data)(
+                    GL_ARRAY_BUFFER,
+                    0,
+                    (self.dyn_tri_gpu.len() * 4) as isize,
+                    self.dyn_tri_gpu.as_ptr() as *const c_void,
+                );
+            }
+            if !self.dyn_line_gpu.is_empty() {
+                (gl.bind_buffer)(GL_ARRAY_BUFFER, self.dyn_line_vbo);
+                (gl.buffer_sub_data)(
+                    GL_ARRAY_BUFFER,
+                    0,
+                    (self.dyn_line_gpu.len() * 4) as isize,
+                    self.dyn_line_gpu.as_ptr() as *const c_void,
+                );
+            }
+
+            (gl.enable)(GL_DEPTH_TEST);
+            (gl.depth_func)(GL_LEQUAL);
+            (gl.enable)(GL_BLEND);
+
+            // ── PASS 1: World Props (File-Node Pillars & Host Portal Tiles) ──
+            if dyn_tri_count > 0 {
+                (gl.use_program)(self.prog_facet);
+                (gl.uniform_matrix4fv)(self.uf_mvp, 1, GL_FALSE, mvp.as_ptr());
+                (gl.uniform3fv)(self.uf_eye, 1, eye_pos.as_ptr());
+                (gl.uniform1f)(self.uf_time, t);
+                (gl.uniform1f)(self.uf_busy, 1.0);
+                (gl.uniform1f)(self.uf_alert, 0.0);
+                (gl.uniform1f)(self.uf_pulse, 0.5);
+                (gl.uniform1f)(self.uf_warmth, 0.0);
+                (gl.uniform1f)(self.uf_night, 0.0);
+                (gl.uniform1f)(self.uf_happy, 0.0);
+                (gl.uniform1f)(self.uf_glitch, 0.0);
+                let default_eye = [0.2_f32, 0.9, 1.0];
+                (gl.uniform3fv)(self.uf_eyemood, 1, default_eye.as_ptr());
+                (gl.uniform4f)(self.uf_emorph, 1.0, 1.0, 0.0, 0.0);
+                (gl.uniform4f)(self.uf_mmorph, 0.0, 0.0, 0.0, 0.0);
+                (gl.uniform1f)(self.uf_back, 0.0);
+                (gl.uniform1f)(self.uf_skin, 0.0);
+                (gl.blend_func_separate)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                (gl.disable)(GL_CULL_FACE);
+                (gl.depth_mask)(GL_TRUE);
+                (gl.bind_vertex_array)(self.dyn_tri_vao);
+                (gl.draw_arrays)(GL_TRIANGLES, 0, dyn_tri_count * 3);
+            }
+
+            // ── PASS 2: World Wireframe Lines (Grid, Pillar Accents, Portal Arches, Filaments) ──
+            if dyn_line_count > 0 {
+                (gl.use_program)(self.prog_line);
+                (gl.uniform_matrix4fv)(self.ul_mvp, 1, GL_FALSE, mvp.as_ptr());
+                (gl.uniform3fv)(self.ul_eye, 1, eye_pos.as_ptr());
+                (gl.uniform1f)(self.ul_time, t);
+                (gl.uniform1f)(self.ul_busy, 1.0);
+                (gl.uniform1f)(self.ul_alert, 0.0);
+                (gl.uniform1f)(self.ul_pulse, 0.5);
+                (gl.uniform1f)(self.ul_warmth, 0.0);
+                (gl.uniform1f)(self.ul_night, 0.0);
+                (gl.uniform1f)(self.ul_happy, 0.0);
+                (gl.uniform1f)(self.ul_glitch, 0.0);
+                (gl.uniform4f)(self.ul_emorph, 1.0, 1.0, 0.0, 0.0);
+                (gl.uniform4f)(self.ul_mmorph, 0.0, 0.0, 0.0, 0.0);
+                (gl.blend_func_separate)(GL_SRC_ALPHA, GL_ONE, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                (gl.disable)(GL_CULL_FACE);
+                (gl.depth_mask)(GL_FALSE);
+                (gl.uniform1f)(self.ul_alpha, 0.85);
+                (gl.uniform1f)(self.ul_skin, 0.0);
+                (gl.bind_vertex_array)(self.dyn_line_vao);
+                (gl.draw_arrays)(GL_LINES, 0, dyn_line_count * 2);
+            }
+
+            // ── PASS 3: Render Each SwarmMouse (reusing static mouse VAO + per-mouse uBones[15]) ──
+            for m in &world.mice {
+                let (warmth, eye_rgb) = match m.role_mat {
+                    4 => (0.85_f32, [1.0_f32, 0.65, 0.15]), // amber/SSH
+                    5 => (0.0_f32, [0.15_f32, 0.95, 1.0]),  // cyan/researcher
+                    _ => (0.15_f32, [0.55_f32, 0.85, 1.0]), // obsidian/local
+                };
+
+                // Facets
+                (gl.use_program)(self.prog_facet);
+                (gl.uniform_matrix4fv)(self.uf_mvp, 1, GL_FALSE, mvp.as_ptr());
+                (gl.uniform3fv)(self.uf_eye, 1, eye_pos.as_ptr());
+                (gl.uniform1f)(self.uf_time, t);
+                (gl.uniform1f)(self.uf_busy, 1.0);
+                (gl.uniform1f)(self.uf_alert, 0.0);
+                (gl.uniform1f)(self.uf_pulse, 0.65);
+                (gl.uniform1f)(self.uf_warmth, warmth);
+                (gl.uniform1f)(self.uf_night, 0.0);
+                (gl.uniform1f)(self.uf_happy, 0.0);
+                (gl.uniform1f)(self.uf_glitch, 0.0);
+                (gl.uniform3fv)(self.uf_eyemood, 1, eye_rgb.as_ptr());
+                (gl.uniform_matrix4fv)(self.uf_bones, 15, GL_FALSE, m.bone_mats.as_ptr() as *const f32);
+                (gl.uniform4f)(self.uf_emorph, 1.0, 1.0, 0.0, 0.4);
+                (gl.uniform4f)(self.uf_mmorph, 0.0, 0.0, 0.0, 0.0);
+                (gl.blend_func_separate)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                (gl.enable)(GL_CULL_FACE);
+                (gl.cull_face)(GL_BACK);
+                (gl.depth_mask)(GL_TRUE);
+                (gl.uniform1f)(self.uf_back, 0.0);
+                (gl.uniform1f)(self.uf_skin, 1.0);
+                (gl.bind_vertex_array)(self.stat_tri_vao);
+                (gl.draw_arrays)(GL_TRIANGLES, 0, (T_COUNT * 3) as c_int);
+
+                // Wireframe
+                (gl.use_program)(self.prog_line);
+                (gl.uniform_matrix4fv)(self.ul_mvp, 1, GL_FALSE, mvp.as_ptr());
+                (gl.uniform3fv)(self.ul_eye, 1, eye_pos.as_ptr());
+                (gl.uniform1f)(self.ul_time, t);
+                (gl.uniform1f)(self.ul_busy, 1.0);
+                (gl.uniform1f)(self.ul_alert, 0.0);
+                (gl.uniform1f)(self.ul_pulse, 0.65);
+                (gl.uniform1f)(self.ul_warmth, warmth);
+                (gl.uniform1f)(self.ul_night, 0.0);
+                (gl.uniform1f)(self.ul_happy, 0.0);
+                (gl.uniform1f)(self.ul_glitch, 0.0);
+                (gl.uniform_matrix4fv)(self.ul_bones, 15, GL_FALSE, m.bone_mats.as_ptr() as *const f32);
+                (gl.uniform4f)(self.ul_emorph, 1.0, 1.0, 0.0, 0.4);
+                (gl.uniform4f)(self.ul_mmorph, 0.0, 0.0, 0.0, 0.0);
+                (gl.disable)(GL_CULL_FACE);
+                (gl.depth_mask)(GL_FALSE);
+                (gl.blend_func_separate)(GL_SRC_ALPHA, GL_ONE, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                (gl.uniform1f)(self.ul_alpha, 0.90);
+                (gl.uniform1f)(self.ul_skin, 1.0);
+                (gl.bind_vertex_array)(self.stat_line_vao);
+                (gl.draw_arrays)(GL_LINES, 0, (E_COUNT * 2) as c_int);
+            }
+
+            // ── PASS 4: Optional 2D HUD Overlay ──
+            if !hud_verts.is_empty() {
+                let count = (hud_verts.len() / 6).min(MAX_HUD_VERTS);
+                (gl.viewport)(0, 0, full_w, full_h);
+                (gl.disable)(GL_DEPTH_TEST);
+                (gl.disable)(GL_CULL_FACE);
+                (gl.blend_func_separate)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                (gl.use_program)(self.prog_hud);
+                (gl.uniform2f)(self.uh_screen, full_w as f32, full_h as f32);
+                (gl.bind_vertex_array)(self.hud_vao);
+                (gl.bind_buffer)(GL_ARRAY_BUFFER, self.hud_vbo);
+                (gl.buffer_sub_data)(GL_ARRAY_BUFFER, 0, (count * 6 * 4) as isize, hud_verts.as_ptr() as *const c_void);
+                (gl.draw_arrays)(GL_TRIANGLES, 0, count as c_int);
+            }
+
+            (gl.depth_mask)(GL_TRUE);
+            (gl.bind_vertex_array)(0);
+        }
+    }
+
+    /// Upload an RGBA8 freeze-frame of the local desktop into `tex_freeze`.
+    pub fn upload_freeze_rgba(&mut self, w: u32, h: u32, rgba: &[u8]) {
+        let needed = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+        if w == 0 || h == 0 || rgba.len() < needed {
+            return;
+        }
+        unsafe {
+            let gl = &self.gl;
+            (gl.bind_texture)(GL_TEXTURE_2D, self.tex_freeze);
+            (gl.pixel_store_i)(GL_UNPACK_ALIGNMENT, 4);
+            (gl.pixel_store_i)(GL_UNPACK_ROW_LENGTH, 0);
+            if self.freeze_size != (w, h) {
+                (gl.tex_image_2d)(
+                    GL_TEXTURE_2D,
+                    0,
+                    GL_RGBA8,
+                    w as c_int,
+                    h as c_int,
+                    0,
+                    GL_RGBA,
+                    GL_UNSIGNED_BYTE,
+                    rgba.as_ptr() as *const c_void,
+                );
+                self.freeze_size = (w, h);
+            } else {
+                (gl.tex_sub_image_2d)(
+                    GL_TEXTURE_2D,
+                    0,
+                    0,
+                    0,
+                    w as c_int,
+                    h as c_int,
+                    GL_RGBA,
+                    GL_UNSIGNED_BYTE,
+                    rgba.as_ptr() as *const c_void,
+                );
+            }
+            (gl.bind_texture)(GL_TEXTURE_2D, 0);
+        }
+    }
+
+    /// Upload an RGBA8 remote desktop frame into `tex_remote_rgba`.
+    pub fn upload_remote_rgba(&mut self, w: u32, h: u32, rgba: &[u8]) {
+        let needed = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+        if w == 0 || h == 0 || rgba.len() < needed {
+            return;
+        }
+        unsafe {
+            let gl = &self.gl;
+            (gl.bind_texture)(GL_TEXTURE_2D, self.tex_remote_rgba);
+            (gl.pixel_store_i)(GL_UNPACK_ALIGNMENT, 4);
+            (gl.pixel_store_i)(GL_UNPACK_ROW_LENGTH, 0);
+            if self.remote_rgba_size != (w, h) {
+                (gl.tex_image_2d)(
+                    GL_TEXTURE_2D,
+                    0,
+                    GL_RGBA8,
+                    w as c_int,
+                    h as c_int,
+                    0,
+                    GL_RGBA,
+                    GL_UNSIGNED_BYTE,
+                    rgba.as_ptr() as *const c_void,
+                );
+                self.remote_rgba_size = (w, h);
+            } else {
+                (gl.tex_sub_image_2d)(
+                    GL_TEXTURE_2D,
+                    0,
+                    0,
+                    0,
+                    w as c_int,
+                    h as c_int,
+                    GL_RGBA,
+                    GL_UNSIGNED_BYTE,
+                    rgba.as_ptr() as *const c_void,
+                );
+            }
+            (gl.bind_texture)(GL_TEXTURE_2D, 0);
+        }
+    }
+
+    /// Upload an NV12 remote desktop frame into `tex_remote_y` (`GL_R8`) and `tex_remote_uv` (`GL_RG8`).
+    pub fn upload_remote_nv12(
+        &mut self,
+        w: u32,
+        h: u32,
+        y_plane: &[u8],
+        stride_y: u32,
+        uv_plane: &[u8],
+        stride_uv: u32,
+    ) {
+        if w == 0 || h == 0 {
+            return;
+        }
+        let sy = stride_y.max(w);
+        let uv_w = (w + 1) / 2;
+        let uv_h = (h + 1) / 2;
+        let suv = stride_uv.max(uv_w * 2);
+        let y_needed = (sy as usize).saturating_mul(h as usize);
+        let uv_needed = (suv as usize).saturating_mul(uv_h as usize);
+        if y_plane.len() < y_needed || uv_plane.len() < uv_needed {
+            return;
+        }
+
+        let realloc = self.remote_nv12_size != (w, h);
+        unsafe {
+            let gl = &self.gl;
+            (gl.pixel_store_i)(GL_UNPACK_ALIGNMENT, 1);
+
+            // Luma (Y) plane: GL_R8
+            (gl.bind_texture)(GL_TEXTURE_2D, self.tex_remote_y);
+            (gl.pixel_store_i)(GL_UNPACK_ROW_LENGTH, if sy == w { 0 } else { sy as c_int });
+            if realloc {
+                (gl.tex_image_2d)(
+                    GL_TEXTURE_2D,
+                    0,
+                    GL_R8,
+                    w as c_int,
+                    h as c_int,
+                    0,
+                    GL_RED,
+                    GL_UNSIGNED_BYTE,
+                    y_plane.as_ptr() as *const c_void,
+                );
+            } else {
+                (gl.tex_sub_image_2d)(
+                    GL_TEXTURE_2D,
+                    0,
+                    0,
+                    0,
+                    w as c_int,
+                    h as c_int,
+                    GL_RED,
+                    GL_UNSIGNED_BYTE,
+                    y_plane.as_ptr() as *const c_void,
+                );
+            }
+
+            // Interleaved chroma (UV) plane: GL_RG8 (2 bytes per texel)
+            (gl.bind_texture)(GL_TEXTURE_2D, self.tex_remote_uv);
+            let uv_row_texels = (suv / 2) as c_int;
+            (gl.pixel_store_i)(
+                GL_UNPACK_ROW_LENGTH,
+                if uv_row_texels == uv_w as c_int { 0 } else { uv_row_texels },
+            );
+            if realloc {
+                (gl.tex_image_2d)(
+                    GL_TEXTURE_2D,
+                    0,
+                    GL_RG8,
+                    uv_w as c_int,
+                    uv_h as c_int,
+                    0,
+                    GL_RG,
+                    GL_UNSIGNED_BYTE,
+                    uv_plane.as_ptr() as *const c_void,
+                );
+                self.remote_nv12_size = (w, h);
+            } else {
+                (gl.tex_sub_image_2d)(
+                    GL_TEXTURE_2D,
+                    0,
+                    0,
+                    0,
+                    uv_w as c_int,
+                    uv_h as c_int,
+                    GL_RG,
+                    GL_UNSIGNED_BYTE,
+                    uv_plane.as_ptr() as *const c_void,
+                );
+            }
+
+            (gl.pixel_store_i)(GL_UNPACK_ROW_LENGTH, 0);
+            (gl.pixel_store_i)(GL_UNPACK_ALIGNMENT, 4);
+            (gl.bind_texture)(GL_TEXTURE_2D, 0);
+        }
+    }
+
+    /// Render the portal backdrop pass (FreezeBurrow, TunnelVeil, or LiveRemote)
+    /// across the full window `(win_w, win_h)`.
+    pub fn render_portal_backdrop(&self, win_w: i32, win_h: i32, cfg: &PortalBackdrop) {
+        let mode_i = match cfg.mode {
+            PortalBackdropMode::None => return,
+            PortalBackdropMode::FreezeBurrow => 1,
+            PortalBackdropMode::TunnelVeil => 2,
+            PortalBackdropMode::LiveRemote => 3,
+        };
+        if win_w <= 0 || win_h <= 0 {
+            return;
+        }
+        let rem_size = if cfg.use_nv12 {
+            self.remote_nv12_size
+        } else {
+            self.remote_rgba_size
+        };
+        let has_remote = if rem_size.0 > 0 && rem_size.1 > 0 { 1 } else { 0 };
+        let has_freeze = if self.freeze_size.0 > 0 && self.freeze_size.1 > 0 { 1 } else { 0 };
+
+        unsafe {
+            let gl = &self.gl;
+            (gl.viewport)(0, 0, win_w, win_h);
+            (gl.disable)(GL_DEPTH_TEST);
+            (gl.disable)(GL_CULL_FACE);
+            (gl.depth_mask)(GL_FALSE);
+            (gl.enable)(GL_BLEND);
+            (gl.blend_func_separate)(
+                GL_SRC_ALPHA,
+                GL_ONE_MINUS_SRC_ALPHA,
+                GL_ONE,
+                GL_ONE_MINUS_SRC_ALPHA,
+            );
+
+            (gl.use_program)(self.prog_portal);
+
+            (gl.active_texture)(GL_TEXTURE0);
+            (gl.bind_texture)(GL_TEXTURE_2D, self.tex_freeze);
+            (gl.uniform1i)(self.upt_tex_freeze, 0);
+
+            (gl.active_texture)(GL_TEXTURE1);
+            if cfg.use_nv12 {
+                (gl.bind_texture)(GL_TEXTURE_2D, self.tex_remote_y);
+                (gl.uniform1i)(self.upt_tex_remote_y, 1);
+                (gl.active_texture)(GL_TEXTURE2);
+                (gl.bind_texture)(GL_TEXTURE_2D, self.tex_remote_uv);
+                (gl.uniform1i)(self.upt_tex_remote_uv, 2);
+            } else {
+                (gl.bind_texture)(GL_TEXTURE_2D, self.tex_remote_rgba);
+                (gl.uniform1i)(self.upt_tex_remote_rgba, 1);
+            }
+
+            (gl.uniform1i)(self.upt_mode, mode_i);
+            (gl.uniform1i)(self.upt_use_nv12, if cfg.use_nv12 { 1 } else { 0 });
+            (gl.uniform1i)(self.upt_has_remote, has_remote);
+            (gl.uniform1i)(self.upt_has_freeze, has_freeze);
+            (gl.uniform1f)(self.upt_iris_open, cfg.iris_open.clamp(0.0, 1.0));
+            (gl.uniform1f)(self.upt_tunnel_alpha, cfg.tunnel_alpha.clamp(0.0, 1.0));
+            (gl.uniform2f)(self.upt_center_uv, cfg.center_uv[0], cfg.center_uv[1]);
+            (gl.uniform1f)(self.upt_time, cfg.time);
+            (gl.uniform1f)(self.upt_ssh_tint, if cfg.is_ssh_tint { 1.0 } else { 0.0 });
+            (gl.uniform2f)(self.upt_viewport_size, win_w as f32, win_h as f32);
+            (gl.uniform2f)(self.upt_remote_size, rem_size.0 as f32, rem_size.1 as f32);
+
+            (gl.bind_vertex_array)(self.portal_vao);
+            (gl.draw_arrays)(GL_TRIANGLES, 0, 6);
+            (gl.bind_vertex_array)(0);
+            (gl.active_texture)(GL_TEXTURE0);
+            (gl.bind_texture)(GL_TEXTURE_2D, 0);
+            (gl.depth_mask)(GL_TRUE);
+        }
+    }
+}
+
+impl Drop for GlRenderer {
+    fn drop(&mut self) {
+        unsafe {
+            let gl = &self.gl;
+            let texs = [
+                self.tex_freeze,
+                self.tex_remote_rgba,
+                self.tex_remote_y,
+                self.tex_remote_uv,
+            ];
+            (gl.delete_textures)(4, texs.as_ptr());
+            let vaos = [self.portal_vao];
+            (gl.delete_vertex_arrays)(1, vaos.as_ptr());
+            let vbos = [self.portal_vbo];
+            (gl.delete_buffers)(1, vbos.as_ptr());
+            if self.prog_portal != 0 {
+                (gl.delete_program)(self.prog_portal);
+            }
         }
     }
 }

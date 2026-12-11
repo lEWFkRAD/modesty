@@ -4126,6 +4126,7 @@ async function loadGateways() {
     }
     if (g.discord?.channel_ids != null) $('#dc-channels').value = g.discord.channel_ids;
     if (g.discord?.allowed_user_ids != null) $('#dc-users').value = g.discord.allowed_user_ids;
+    if (g.discord?.owner_user_ids != null && $('#dc-owners')) $('#dc-owners').value = g.discord.owner_user_ids;
 
     const smsPill = $('#sms-state');
     if (g.sms?.configured) {
@@ -4185,6 +4186,7 @@ async function saveDiscord(enable) {
         bot_token: $('#dc-token').value,
         channel_ids: $('#dc-channels').value,
         allowed_user_ids: $('#dc-users').value,
+        owner_user_ids: $('#dc-owners') ? $('#dc-owners').value : '',
         enable,
       }),
     });

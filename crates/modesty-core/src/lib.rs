@@ -78,7 +78,7 @@ pub use parallel_tools::{
     ToolMutability,
 };
 pub use personas::{persona_by_name, persona_names, Persona};
-pub use runtime::{annotate_plugin_tool_read_only, ModestyRuntime, RuntimeMilestoneEffector};
+pub use runtime::{annotate_plugin_tool_read_only, ModestyRuntime, PublicQaOptions, PublicQaReply, RuntimeMilestoneEffector};
 pub(crate) use scopes::resolve_tool_path;
 pub use scopes::{
     enforce_scope_path_for_def, enforce_scope_plugin_for_def, extract_diff_target_paths,

@@ -40,7 +40,7 @@ pub(crate) use attachments::*;
 #[allow(unused_imports)]
 pub(crate) use auth::*;
 #[allow(unused_imports)]
-pub(crate) use routes::{artifacts::*, harness::*, preview::*, sites::*, studio::*, updates::*};
+pub(crate) use routes::{artifacts::*, burrow::*, harness::*, preview::*, sites::*, studio::*, updates::*};
 #[allow(unused_imports)]
 pub(crate) use telegram::*;
 #[allow(unused_imports)]
@@ -352,6 +352,9 @@ pub fn build_router_with_state(state: AppState) -> Router {
             "/api/peers/messages/{msg_id}/reject",
             post(peers::api_peers_message_reject),
         )
+        .route("/api/burrow/targets", get(api_burrow_targets))
+        .route("/api/burrow/jump", post(api_burrow_jump))
+        .route("/api/burrow/home", post(api_burrow_home))
         .layer(axum::middleware::from_fn_with_state(
             runtime.clone(),
             csrf_origin_guard,

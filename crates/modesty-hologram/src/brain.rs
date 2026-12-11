@@ -114,10 +114,12 @@ pub enum Toy {
     Drone,
     Juggle,
     Party,
+    Wheel,
+    HamsterBall,
 }
 
 impl Toy {
-    pub const ALL: [Toy; 10] = [
+    pub const ALL: [Toy; 12] = [
         Toy::Cheese,
         Toy::Yarn,
         Toy::Laser,
@@ -128,6 +130,8 @@ impl Toy {
         Toy::Drone,
         Toy::Juggle,
         Toy::Party,
+        Toy::Wheel,
+        Toy::HamsterBall,
     ];
 
     pub fn from_str(s: &str) -> Option<Self> {
@@ -142,6 +146,8 @@ impl Toy {
             "drone" | "glider" => Some(Self::Drone),
             "juggle" => Some(Self::Juggle),
             "party" | "fireworks" => Some(Self::Party),
+            "wheel" | "run" | "exercise" => Some(Self::Wheel),
+            "ball" | "hamster" | "hamsterball" | "hamster-ball" | "roll" => Some(Self::HamsterBall),
             _ => None,
         }
     }
@@ -158,6 +164,8 @@ impl Toy {
             Self::Drone => "Holo-Drone Glider",
             Self::Juggle => "Crown Juggle",
             Self::Party => "Fireworks Party",
+            Self::Wheel => "Holo-Wheel Sprint",
+            Self::HamsterBall => "Hamster Ball Roll",
         }
     }
 }
@@ -306,10 +314,23 @@ impl Spring {
     }
     #[inline]
     pub fn step(&mut self, target: f32, stiffness: f32, damping: f32, dt: f32) -> f32 {
-        let f = (target - self.v) * stiffness - self.vel * damping;
-        self.vel += f * dt;
-        self.v += self.vel * dt;
+        // Sub-step whenever dt > 12ms so stiff springs (k=120..180) are 100% jitter-free!
+        let steps = if dt > 0.024 { 3 } else if dt > 0.012 { 2 } else { 1 };
+        let h = dt / steps as f32;
+        for _ in 0..steps {
+            let f = (target - self.v) * stiffness - self.vel * damping;
+            self.vel += f * h;
+            self.v += self.vel * h;
+        }
         self.v
+    }
+
+    /// Wrap an angular spring value cleanly into `[-PI, PI]` so multi-turn spins
+    /// (`TailChase`, `Celebrate`, `Somersault`, `Party`) never violently unwind backwards!
+    #[inline]
+    pub fn wrap_angle(&mut self) {
+        let tau = std::f32::consts::TAU;
+        self.v = (self.v + PI).rem_euclid(tau) - PI;
     }
 }
 
@@ -342,6 +363,20 @@ impl Default for Particle {
             spiral: 0.0,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortalPhase {
+    BurrowDive,
+    TunnelCrawl,
+    BreachEmerge,
+    AbortBonk,
+}
+
+#[derive(Copy, Clone, Debug)]
+struct ActivePortal {
+    phase: PortalPhase,
+    start_t: f32,
 }
 
 #[derive(Copy, Clone)]
@@ -405,6 +440,7 @@ pub struct Pose {
     pub prop_intensity: f32,
     pub subagent_count: u32,
     pub laser_pos: [f32; 2],
+    pub ball_spin: [f32; 2],
 }
 
 impl Default for Pose {
@@ -460,6 +496,7 @@ impl Default for Pose {
             prop_intensity: 0.0,
             subagent_count: 3,
             laser_pos: [0.0, 0.55],
+            ball_spin: [0.0, 0.0],
         }
     }
 }
@@ -572,6 +609,13 @@ pub struct CharacterBrain {
     pet_decay_timer: f32,
     pub is_dragging: bool,
     drag_vel: [f32; 2],
+    walk_vel: [f32; 2],
+    smooth_walk_vel: [f32; 2],
+    walk_phase: f32,
+    roam_crouch: f32,
+    roam_jump: f32,
+    active_portal: Option<ActivePortal>,
+    ball_spin: [f32; 2],
     click_combo: u8,
     last_click_t: f32,
     prev_look: [f32; 2],
@@ -649,6 +693,13 @@ impl CharacterBrain {
             pet_decay_timer: 0.0,
             is_dragging: false,
             drag_vel: [0.0; 2],
+            walk_vel: [0.0; 2],
+            smooth_walk_vel: [0.0; 2],
+            walk_phase: 0.0,
+            roam_crouch: 0.0,
+            roam_jump: 0.0,
+            active_portal: None,
+            ball_spin: [0.0; 2],
             click_combo: 0,
             last_click_t: -10.0,
             prev_look: [0.0; 2],
@@ -722,6 +773,88 @@ impl CharacterBrain {
         self.sp_squash_y.vel += 1.1 * strength;
     }
 
+    pub fn set_portal_phase(&mut self, phase: Option<PortalPhase>, now_t: f32) {
+        match phase {
+            Some(p) => {
+                self.active_portal = Some(ActivePortal {
+                    phase: p,
+                    start_t: now_t,
+                });
+                self.napping = false;
+                match p {
+                    PortalPhase::BurrowDive => {
+                        self.burst_particles(
+                            14,
+                            [0.0, -0.58, 0.12],
+                            1.15,
+                            &[0, 4, 6],
+                            6.4,
+                            0.85,
+                            -0.75,
+                        );
+                        self.sp_body_pitch.vel += 2.2;
+                        self.sp_hover_y.vel -= 1.4;
+                        self.sp_squash_y.vel -= 1.2;
+                        self.sp_crown_lift.vel += 0.9;
+                    }
+                    PortalPhase::TunnelCrawl => {
+                        self.sp_body_pitch.vel += 0.8;
+                    }
+                    PortalPhase::BreachEmerge => {
+                        self.sp_hover_y.vel += 2.2;
+                        self.sp_crown_lift.vel += 1.4;
+                        self.sp_squash_y.vel += 1.4;
+                        self.trigger_pulse(1.0);
+                        self.burst_particles(
+                            14,
+                            [0.0, -0.42, 0.08],
+                            1.25,
+                            &[0, 4, 6],
+                            6.6,
+                            0.95,
+                            -0.6,
+                        );
+                    }
+                    PortalPhase::AbortBonk => {
+                        self.sp_glitch.v = 1.0;
+                        self.sp_glitch.vel += 2.0;
+                        self.sp_body_pitch.vel -= 2.6;
+                        self.sp_head_pitch.vel -= 2.2;
+                        self.sp_hover_y.vel += 0.85;
+                        self.sp_squash_y.vel -= 1.4;
+                        self.burst_particles(
+                            10,
+                            [0.0, 0.25, 0.25],
+                            0.95,
+                            &[2, 4, 0],
+                            5.8,
+                            0.65,
+                            -0.2,
+                        );
+                    }
+                }
+            }
+            None => {
+                self.active_portal = None;
+                self.sp_body_yaw.wrap_angle();
+                self.sp_body_pitch.wrap_angle();
+                self.sp_body_roll.wrap_angle();
+                self.sp_crown_yaw.wrap_angle();
+            }
+        }
+    }
+
+    pub fn portal_phase(&self) -> Option<PortalPhase> {
+        self.active_portal.map(|ap| ap.phase)
+    }
+
+    pub fn portal_phase_elapsed(&self, now_t: f32) -> f32 {
+        match self.active_portal {
+            Some(ap) => (now_t - ap.start_t).max(0.0),
+            None => 0.0,
+        }
+    }
+
     pub fn clear_toy(&mut self) {
         self.active_toy = None;
     }
@@ -732,6 +865,8 @@ impl CharacterBrain {
         let duration = duration_opt.unwrap_or(match toy {
             Toy::Party => 7.5,
             Toy::Coffee => 9.5,
+            Toy::Wheel => 13.0,
+            Toy::HamsterBall => 18.0,
             _ => 13.0,
         });
         self.active_toy = Some(ActiveToy { toy, start_t: t, duration });
@@ -742,6 +877,8 @@ impl CharacterBrain {
             Toy::Cheese => self.burst_particles(10, [0.0, 0.05, 0.48], 0.55, &[4], 6.4, 0.9, -0.3),
             Toy::Cube => self.burst_particles(12, [0.0, 0.0, 0.52], 0.65, &[5, 0], 6.0, 1.0, 0.15),
             Toy::Laser => self.burst_particles(8, [0.25, -0.68, 0.45], 0.6, &[2, 4], 5.6, 0.6, 0.0),
+            Toy::Wheel => self.burst_particles(14, [0.0, -0.55, 0.0], 0.85, &[4, 0, 6], 5.8, 0.85, -0.25),
+            Toy::HamsterBall => self.burst_particles(18, [0.0, 0.10, 0.0], 1.05, &[0, 6, 4], 6.0, 1.0, 0.05),
             _ => {}
         }
     }
@@ -878,13 +1015,56 @@ impl CharacterBrain {
         self.last_user_act_t = t;
     }
 
-    /// Adaptive frame-rate hint: 60 FPS when active/interacting, 30 FPS calm idle, 15 FPS nap.
+    /// Feed real desktop roaming velocity (pixels/sec), pounce crouch [0..1], and jump arc [0..1]
+    /// so the 3D mouse turns, scurries, crouches with a butt-wiggle, leaps, and trails sparks!
+    pub fn set_locomotion(&mut self, vx_px_s: f32, vy_px_s: f32) {
+        self.walk_vel = [vx_px_s, vy_px_s];
+        self.roam_crouch = 0.0;
+        self.roam_jump = 0.0;
+    }
+
+    pub fn set_roam_motion(&mut self, vx_px_s: f32, vy_px_s: f32, crouch: f32, jump_arc: f32) {
+        self.walk_vel = [vx_px_s, vy_px_s];
+        self.roam_crouch = crouch.clamp(0.0, 1.0);
+        self.roam_jump = jump_arc.clamp(0.0, 1.0);
+    }
+
+    pub fn on_land_bounce(&mut self) {
+        self.sp_squash_y.vel -= 2.6;
+        self.sp_hover_y.vel -= 0.7;
+        self.sp_crown_lift.vel += 1.4;
+        self.burst_particles(10, [0.0, -0.66, 0.08], 0.65, &[0, 4, 6], 5.4, 0.72, -0.3);
+    }
+
+    pub fn is_napping(&self) -> bool {
+        self.napping
+    }
+
+    pub fn has_active_toy_or_emote(&self) -> bool {
+        self.active_toy.is_some() || self.active_emote.is_some()
+    }
+
+    pub fn is_zoomies(&self) -> bool {
+        matches!(self.active_emote, Some(ActiveEmote { emote: Emote::Zoomies, .. }))
+    }
+
+    pub fn is_hamster_ball(&self) -> bool {
+        matches!(self.active_toy, Some(ActiveToy { toy: Toy::HamsterBall, .. }))
+    }
+
+    pub fn set_ball_spin(&mut self, roll_z: f32, pitch_x: f32) {
+        self.ball_spin = [roll_z, pitch_x];
+    }
+
+    /// Adaptive frame-rate hint: 60 FPS when active/roaming/interacting, 30 FPS calm idle, 15 FPS nap.
     pub fn target_fps(&self, mode: WorkMode, hovered: bool, hud_open: bool) -> u64 {
-        if self.napping && !hovered && !hud_open && mode == WorkMode::Idle {
+        let walking = self.walk_vel[0].hypot(self.walk_vel[1]) > 8.0 || self.roam_crouch > 0.05 || self.roam_jump > 0.02;
+        if self.napping && !hovered && !hud_open && !walking && mode == WorkMode::Idle {
             return 15;
         }
         if hovered
             || hud_open
+            || walking
             || self.is_dragging
             || self.pet_level > 0.04
             || self.pulse > 0.05
@@ -907,23 +1087,23 @@ impl CharacterBrain {
                 return;
             }
         }
-        // Encoded choices: 0..9 => Toy, 10..22 => Emote
+        // Encoded choices: 0..11 => Toy (10=Wheel, 11=HamsterBall), 12..24 => Emote
         let pool: &[u8] = match circ.period {
-            "morning" => &[3, 14, 13, 0, 18, 4],
-            "evening" => &[6, 13, 0, 8, 18, 7, 14],
-            "night" => &[14, 13, 4, 5, 16, 7],
-            _ => &[0, 1, 4, 7, 13, 15, 18, 19, 8, 2],
+            "morning" => &[10, 11, 3, 16, 15, 0, 20, 4],
+            "evening" => &[11, 10, 6, 15, 0, 8, 20, 7, 16],
+            "night" => &[16, 15, 10, 4, 5, 18, 7],
+            _ => &[10, 11, 0, 1, 4, 7, 15, 17, 20, 21, 8, 2],
         };
         let mut pick = pool[(self.rng.next_u32() as usize) % pool.len()];
         if pick == self.last_quirk_id {
             pick = pool[((self.rng.next_u32() as usize) + 1) % pool.len()];
         }
         self.last_quirk_id = pick;
-        let dur = 7.5 + self.rng.f01() * 4.5;
+        let dur = if pick == 11 { 15.0 + self.rng.f01() * 5.0 } else { 8.5 + self.rng.f01() * 4.5 };
         if (pick as usize) < Toy::ALL.len() {
             self.play_toy(Toy::ALL[pick as usize], t, Some(dur));
         } else {
-            let eidx = (pick as usize) - 10;
+            let eidx = (pick as usize) - Toy::ALL.len();
             if eidx < Emote::ALL.len() {
                 self.trigger_emote(Emote::ALL[eidx], t);
             }
@@ -940,7 +1120,7 @@ impl CharacterBrain {
         look_y: f32,
         env: &EnvTelemetry,
     ) -> Pose {
-        let safe_dt = dt.clamp(0.008, 0.066);
+        let safe_dt = dt.clamp(0.004, 0.033);
         let circ = circadian_profile(env.circadian_override_hour);
 
         if self.pulse > 0.001 {
@@ -958,7 +1138,7 @@ impl CharacterBrain {
         }
 
         // Cursor velocity startle
-        if !self.is_dragging {
+        if !self.is_dragging && self.active_portal.is_none() {
             let dl = ((look_x - self.prev_look[0]).hypot(look_y - self.prev_look[1])) / safe_dt;
             if dl > 14.5 && t > self.startle_cooldown && is_idle && self.active_emote.is_none() {
                 self.startle_cooldown = t + 4.5;
@@ -979,9 +1159,11 @@ impl CharacterBrain {
             self.drag_vel[1] *= decay;
         }
 
-        // Expire finished toys / emotes
+        // Expire finished toys / emotes (and wrap angular springs so spins never snap-unwind!)
         if let Some(at) = self.active_toy {
             if t - at.start_t >= at.duration {
+                self.sp_body_yaw.wrap_angle();
+                self.sp_crown_yaw.wrap_angle();
                 if at.toy == Toy::Coffee {
                     self.caffeine_until = t + 4.5;
                     self.trigger_emote(Emote::Zoomies, t);
@@ -991,6 +1173,10 @@ impl CharacterBrain {
         }
         if let Some(ae) = self.active_emote {
             if t - ae.start_t >= ae.duration {
+                self.sp_body_yaw.wrap_angle();
+                self.sp_body_pitch.wrap_angle();
+                self.sp_body_roll.wrap_angle();
+                self.sp_crown_yaw.wrap_angle();
                 if ae.emote == Emote::Nap {
                     self.napping = false;
                 }
@@ -998,10 +1184,16 @@ impl CharacterBrain {
             }
         }
 
+        // Smoothly low-pass roaming velocity so edge bounces and turns glide without yaw snap
+        let wv_k = 1.0 - (-10.0 * safe_dt).exp();
+        self.smooth_walk_vel[0] += (self.walk_vel[0] - self.smooth_walk_vel[0]) * wv_k;
+        self.smooth_walk_vel[1] += (self.walk_vel[1] - self.smooth_walk_vel[1]) * wv_k;
+
         // Autonomous idle quirk scheduler
         if is_idle
             && env.quirks_enabled
             && !self.is_dragging
+            && self.active_portal.is_none()
             && self.active_toy.is_none()
             && self.active_emote.is_none()
             && self.pet_level < 0.1
@@ -1009,7 +1201,7 @@ impl CharacterBrain {
             if t >= self.next_quirk_at {
                 self.pick_autonomous_quirk(t, circ);
             }
-        } else if !is_idle {
+        } else if !is_idle || self.active_portal.is_some() {
             self.next_quirk_at = self.next_quirk_at.max(t + 6.5);
         }
 
@@ -1090,7 +1282,7 @@ impl CharacterBrain {
 
         let mut t_paw_l = [0.0_f32; 3];
         let mut t_paw_l_pitch = 0.0_f32;
-        let t_paw_l_roll = 0.0_f32;
+        let mut t_paw_l_roll = 0.0_f32;
         let mut t_paw_r = [0.0_f32; 3];
         let mut t_paw_r_pitch = 0.0_f32;
         let mut t_paw_r_roll = 0.0_f32;
@@ -1413,8 +1605,8 @@ impl CharacterBrain {
                 }
                 Toy::Laser => {
                     label = "CHASING LASER DOT".into();
-                    let lx = (tt * 3.1).sin() * 0.48 + (tt * 7.3).cos() * 0.14;
-                    let lz = 0.52 + (tt * 2.5).cos() * 0.22;
+                    let lx = (look_x * 0.54 + (tt * 2.9).sin() * 0.22 + (tt * 7.1).cos() * 0.08).clamp(-0.62, 0.62);
+                    let lz = (0.56 + look_y * 0.22 + (tt * 2.4).cos() * 0.14).clamp(0.30, 0.82);
                     self.pose.laser_pos = [lx, lz];
                     let pc = (tt * 0.95) % 1.0;
                     let crouch = if pc < 0.65 { smoothstep(0.15, 0.6, pc) } else { 0.0 };
@@ -1580,6 +1772,89 @@ impl CharacterBrain {
                     if t - self.last_particle_t > 0.14 {
                         self.last_particle_t = t;
                         self.burst_particles(5, [0.0, 0.98, 0.08], 1.15, &[0, 2, 4, 5, 6], 6.8, 1.25, -0.78);
+                    }
+                }
+                Toy::Wheel => {
+                    // Full turbo sprint inside the glowing 3D exercise wheel!
+                    let ramp_in = (tt / 1.4).clamp(0.25, 1.0);
+                    let ramp_out = ((at.duration - tt) / 1.4).clamp(0.15, 1.0);
+                    let surge = 0.85 + 0.25 * (tt * 1.9).sin();
+                    let spd = ramp_in * ramp_out * surge;
+                    label = if spd > 0.85 { "TURBO WHEEL SPRINT!".into() } else { "RUNNING ON HOLO-WHEEL".into() };
+                    let phase = tt * (14.0 + spd * 11.0);
+                    let stride = phase.sin();
+                    let hop = stride.abs();
+                    t_body_yaw = 1.16; // Side profile inside the wheel!
+                    t_body_pitch = 0.22 + spd * 0.16;
+                    t_body_roll = stride * 0.065 * spd;
+                    t_hover_y = -0.10 + hop * 0.075 * spd;
+                    t_squash_y = 0.92 + hop * 0.14 * spd;
+                    t_head_yaw = 0.12 + look_x * 0.14;
+                    t_head_pitch = -0.08 + hop * 0.05;
+                    t_ear_l = 0.18 * spd + stride * 0.07; // ears streamlined in the wind!
+                    t_ear_r = 0.18 * spd - stride * 0.07;
+                    t_crown_lift += 0.02 + hop * 0.03 * spd;
+                    t_eye_happy = 0.58 * spd;
+                    t_eye_focus = 0.45 * spd;
+                    t_sniff = (phase * 1.3).sin().abs() * 0.4;
+                    t_foot_l_pitch = stride * 0.72 * spd;
+                    t_foot_r_pitch = -stride * 0.72 * spd;
+                    t_foot_l_y = stride.max(0.0) * 0.08 * spd;
+                    t_foot_r_y = (-stride).max(0.0) * 0.08 * spd;
+                    t_paw_l = [0.0, (-stride).max(0.0) * 0.11 * spd, 0.12 + (-stride) * 0.09 * spd];
+                    t_paw_l_pitch = -0.38 - (-stride) * 0.55 * spd;
+                    t_paw_r = [0.0, stride.max(0.0) * 0.11 * spd, 0.12 + stride * 0.09 * spd];
+                    t_paw_r_pitch = -0.38 - stride * 0.55 * spd;
+                    t_tail_speed = 9.0 + spd * 6.0;
+                    t_tail_wag = 1.35 + spd * 0.45;
+                    t_happy = t_happy.max(0.62 * spd);
+                    eye_mood = [1.0, 0.84, 0.34];
+                    if t - self.last_particle_t > 0.075 {
+                        self.last_particle_t = t;
+                        let mat = if self.rng.f01() < 0.55 { 4 } else { 0 };
+                        let vz = (self.rng.f01() - 0.5) * 0.25;
+                        self.spawn_particle([-0.24, -0.76, 0.0], [-1.15 * spd, 0.42, vz], mat, 4.8, 0.52, -0.45, 0.0, 0.94);
+                    }
+                }
+                Toy::HamsterBall => {
+                    // Rolling all around the desktop inside a glowing crystal 3D hamster ball!
+                    let walk_spd = self.smooth_walk_vel[0].hypot(self.smooth_walk_vel[1]);
+                    let w = (walk_spd / 220.0).clamp(0.32, 1.55);
+                    label = "ROLLING IN HAMSTER BALL!".into();
+                    let dir_x = if walk_spd > 8.0 {
+                        (self.smooth_walk_vel[0] / walk_spd).clamp(-1.0, 1.0)
+                    } else {
+                        (tt * 0.8).sin()
+                    };
+                    self.walk_phase += safe_dt * (12.0 + w * 11.0);
+                    let stride = self.walk_phase.sin();
+                    let hop = stride.abs();
+                    t_body_yaw = dir_x * 1.08;
+                    t_body_pitch = 0.18 + w * 0.12;
+                    t_body_roll = -dir_x * 0.10 * w + stride * 0.05 * w;
+                    t_hover_y = -0.14 + hop * 0.06 * w;
+                    t_squash_y = 0.94 + hop * 0.11 * w;
+                    t_head_yaw = dir_x * 0.20 + look_x * 0.15;
+                    t_head_pitch = -0.08;
+                    t_ear_l = -0.14 + stride * 0.08;
+                    t_ear_r = -0.14 - stride * 0.08;
+                    t_eye_happy = 0.72;
+                    t_foot_l_pitch = stride * 0.64 * w;
+                    t_foot_r_pitch = -stride * 0.64 * w;
+                    t_foot_l_y = stride.max(0.0) * 0.07 * w;
+                    t_foot_r_y = (-stride).max(0.0) * 0.07 * w;
+                    t_paw_l = [0.0, (-stride).max(0.0) * 0.10 * w, 0.13 + (-stride) * 0.08 * w];
+                    t_paw_l_pitch = -0.35 - (-stride) * 0.48 * w;
+                    t_paw_r = [0.0, stride.max(0.0) * 0.10 * w, 0.13 + stride * 0.08 * w];
+                    t_paw_r_pitch = -0.35 - stride * 0.48 * w;
+                    t_tail_speed = 8.5 + w * 4.5;
+                    t_tail_wag = 1.45;
+                    t_happy = t_happy.max(0.75);
+                    eye_mood = [0.34, 1.0, 0.84];
+                    if t - self.last_particle_t > 0.09 {
+                        self.last_particle_t = t;
+                        let mat = if self.rng.f01() < 0.5 { 6 } else { 0 };
+                        self.spawn_particle([-dir_x * 0.35, -0.82, 0.0], [-dir_x * 0.65, 0.25, 0.0], mat, 4.6, 0.55, -0.25, 0.0, 0.94);
                     }
                 }
             }
@@ -1800,6 +2075,92 @@ impl CharacterBrain {
             eye_mood[2] = lerp(eye_mood[2], 0.58, p * 0.55);
         }
 
+        // ── 4.5. Free-Roaming Desktop Scurry, Pounce Crouch & Arc Leap ──
+        let walk_spd_px = self.smooth_walk_vel[0].hypot(self.smooth_walk_vel[1]);
+        if !self.is_dragging && (self.active_emote.is_none() || self.is_zoomies()) && self.active_toy.is_none() {
+            if self.roam_crouch > 0.05 {
+                // Playful predator pounce crouch + rump wiggle!
+                let c = self.roam_crouch;
+                let wig = (t * 28.0).sin();
+                t_squash_y = lerp(t_squash_y, 0.79, c);
+                t_hover_y = lerp(t_hover_y, -0.09, c);
+                t_body_pitch = lerp(t_body_pitch, 0.28, c);
+                t_body_roll += wig * 0.11 * c;
+                t_ear_l = lerp(t_ear_l, -0.22, c);
+                t_ear_r = lerp(t_ear_r, -0.22, c);
+                t_eye_focus = t_eye_focus.max(0.75 * c);
+                t_paw_l = [0.0, -0.06 * c, 0.14 * c];
+                t_paw_r = [0.0, -0.06 * c, 0.14 * c];
+                t_paw_l_pitch = -0.35 * c;
+                t_paw_r_pitch = -0.35 * c;
+                t_tail_speed = 11.0;
+                t_tail_wag = 1.65;
+            } else if self.roam_jump > 0.02 {
+                // Springy parabolic leap through the air!
+                let j = self.roam_jump;
+                let dir_x = if walk_spd_px > 5.0 { (self.smooth_walk_vel[0] / walk_spd_px).clamp(-1.0, 1.0) } else { 0.0 };
+                t_body_yaw = lerp(t_body_yaw, dir_x * 1.02, j.min(0.85));
+                t_body_pitch = -0.24 + (1.0 - j) * 0.44;
+                t_body_roll = -dir_x * 0.12;
+                t_hover_y = j * 0.28;
+                t_squash_y = 1.06 + j * 0.14;
+                t_crown_lift += j * 0.08;
+                t_ear_l = 0.24 * j;
+                t_ear_r = 0.24 * j;
+                t_paw_l = [0.0, 0.14 * j, 0.22 * j];
+                t_paw_r = [0.0, 0.14 * j, 0.22 * j];
+                t_paw_l_pitch = -0.72 * j;
+                t_paw_r_pitch = -0.72 * j;
+                t_foot_l_pitch = 0.58 * j;
+                t_foot_r_pitch = 0.58 * j;
+                t_tail_speed = 8.5;
+                t_tail_wag = 1.3;
+                if t - self.last_particle_t > 0.055 {
+                    self.last_particle_t = t;
+                    let mat = if self.rng.f01() < 0.45 { 4 } else { 0 };
+                    self.spawn_particle([-dir_x * 0.25, -0.42, 0.0], [-dir_x * 0.65, -0.15, 0.0], mat, 5.2, 0.55, -0.15, 0.0, 0.92);
+                }
+            } else if walk_spd_px > 3.0 {
+                // Smoothly cross-fade between idle and scurry gait so starts, stops, and turns never snap!
+                let wb_raw = ((walk_spd_px - 3.0) / 55.0).clamp(0.0, 1.0);
+                let wb = wb_raw * wb_raw * (3.0 - 2.0 * wb_raw);
+                let w = (walk_spd_px / 230.0).clamp(0.0, 1.55);
+                self.walk_phase += safe_dt * (10.5 + w * 11.5);
+                let stride = self.walk_phase.sin();
+                let hop = stride.abs();
+                // Turn 3D body smoothly toward travel direction so he genuinely runs across the screen!
+                let dir_x = (self.smooth_walk_vel[0] / walk_spd_px).clamp(-1.0, 1.0);
+                t_body_yaw = lerp(t_body_yaw, dir_x * 1.02, wb);
+                t_body_pitch = lerp(t_body_pitch, 0.15 + w * 0.11 + (self.smooth_walk_vel[1] / 340.0).clamp(-0.18, 0.18), wb);
+                t_body_roll = lerp(t_body_roll, -dir_x * 0.08 * w + stride * 0.055 * w, wb);
+                t_hover_y = lerp(t_hover_y, hop * 0.080 * w, wb);
+                t_squash_y = lerp(t_squash_y, 0.94 + hop * 0.13 * w, wb);
+                // Head looks eagerly forward in travel direction with curious bounce
+                t_head_yaw = lerp(t_head_yaw, dir_x * 0.24 + look_x * 0.16, wb);
+                t_head_pitch = lerp(t_head_pitch, -0.06 + hop * 0.045, wb);
+                t_ear_l = lerp(t_ear_l, -0.14 + stride * 0.08 * w, wb);
+                t_ear_r = lerp(t_ear_r, -0.14 - stride * 0.08 * w, wb);
+                t_sniff = t_sniff.max((self.walk_phase * 1.4).sin().abs() * 0.45 * w * wb);
+                // Alternating scamper gait on hind feet & front paws!
+                t_foot_l_pitch = stride * 0.56 * w * wb;
+                t_foot_r_pitch = -stride * 0.56 * w * wb;
+                t_foot_l_y = stride.max(0.0) * 0.062 * w * wb;
+                t_foot_r_y = (-stride).max(0.0) * 0.062 * w * wb;
+                t_paw_l = [0.0, (-stride).max(0.0) * 0.085 * w * wb, (0.10 + (-stride) * 0.065 * w) * wb];
+                t_paw_l_pitch = (-0.30 - (-stride) * 0.44 * w) * wb;
+                t_paw_r = [0.0, stride.max(0.0) * 0.085 * w * wb, (0.10 + stride * 0.065 * w) * wb];
+                t_paw_r_pitch = (-0.30 - stride * 0.44 * w) * wb;
+                // Streaming energetic tail + subtle cyan footstep sparks!
+                t_tail_speed = lerp(t_tail_speed, 6.8 + w * 5.2, wb);
+                t_tail_wag = lerp(t_tail_wag, 1.28 + w * 0.38, wb);
+                if wb > 0.35 && t - self.last_particle_t > 0.11 {
+                    self.last_particle_t = t;
+                    let mat = if self.rng.f01() < 0.28 { 6 } else { 0 };
+                    self.spawn_particle([-dir_x * 0.24, -0.66, 0.0], [-dir_x * 0.50, 0.24, 0.0], mat, 4.4, 0.48, -0.32, 0.0, 0.94);
+                }
+            }
+        }
+
         // ── 5. Drag-Dangle Physics ──
         if self.is_dragging {
             label = "WHEEE!".into();
@@ -1817,6 +2178,260 @@ impl CharacterBrain {
             t_crown_lift += 0.06;
             t_eye_open_l = 1.24;
             t_eye_open_r = 1.24;
+        }
+
+        // ── 5b. 3D Burrow Portal Override ──
+        if let Some(ap) = self.active_portal {
+            let pt = (t - ap.start_t).max(0.0);
+            prop = PropKind::None;
+            match ap.phase {
+                PortalPhase::BurrowDive => {
+                    let u = (pt / 0.9).clamp(0.0, 1.0);
+                    let dive = smoothstep(0.05, 0.85, u);
+                    let sink = smoothstep(0.12, 0.95, u);
+                    self.walk_phase += safe_dt * 24.0;
+                    let dig_l = self.walk_phase.sin();
+                    let dig_r = (self.walk_phase + PI).sin();
+
+                    t_body_yaw = (pt * 9.0).sin() * 0.08 * (1.0 - 0.5 * sink);
+                    t_body_pitch = lerp(0.18, 0.90, dive);
+                    t_body_roll = (self.walk_phase).sin() * 0.07;
+                    t_body_x = 0.0;
+                    t_hover_y = lerp(0.06, -0.58, sink);
+                    t_squash_y = lerp(1.04, 0.82, smoothstep(0.10, 0.85, u));
+
+                    t_head_yaw = (pt * 11.0).sin() * 0.07;
+                    t_head_pitch = lerp(0.12, 0.36, dive);
+                    t_head_roll = (self.walk_phase).cos() * 0.06;
+
+                    t_ear_l = -0.68 * dive;
+                    t_ear_r = -0.68 * dive;
+                    t_ear_yaw_l = -0.34 * dive;
+                    t_ear_yaw_r = 0.34 * dive;
+
+                    t_crown_lift = 0.02 + (1.0 - sink) * 0.05;
+                    t_crown_pitch = -0.25 * dive;
+                    t_crown_roll = 0.0;
+                    t_crown_yaw = 0.0;
+                    t_crown_x = 0.0;
+                    t_crown_z = -0.04 * dive;
+
+                    t_paw_l = [-0.04, -0.06 + dig_l.max(0.0) * 0.14, 0.18 + dig_l * 0.12];
+                    t_paw_r = [0.04, -0.06 + dig_r.max(0.0) * 0.14, 0.18 + dig_r * 0.12];
+                    t_paw_l_pitch = -0.75 + dig_l * 0.58;
+                    t_paw_r_pitch = -0.75 + dig_r * 0.58;
+                    t_paw_l_roll = -0.18 * dig_l;
+                    t_paw_r_roll = 0.18 * dig_r;
+
+                    t_foot_l_pitch = 0.35 + dig_r * 0.32;
+                    t_foot_r_pitch = 0.35 + dig_l * 0.32;
+                    t_foot_l_y = dig_r.max(0.0) * 0.04;
+                    t_foot_r_y = dig_l.max(0.0) * 0.04;
+
+                    t_tail_curl = lerp(0.15, 0.92, dive);
+                    t_tail_wag = 0.35;
+                    t_tail_speed = 6.0;
+
+                    t_eye_open_l = lerp(1.12, 0.72, dive);
+                    t_eye_open_r = lerp(1.12, 0.72, dive);
+                    t_eye_happy = 0.0;
+                    t_eye_focus = 0.85;
+                    t_eye_gaze_x = 0.0;
+                    t_eye_gaze_y = -0.55;
+                    eye_mood = [0.26, 0.93, 1.0];
+                    label = "BURROWING".into();
+
+                    if u < 0.82 && self.rng.f01() < safe_dt * 18.0 {
+                        let side = if self.rng.f01() < 0.5 { -1.0 } else { 1.0 };
+                        let mat = if self.rng.f01() < 0.35 { 4 } else { 0 };
+                        let vx = side * (0.45 + self.rng.f01() * 0.55);
+                        let vy = 0.75 + self.rng.f01() * 0.5;
+                        self.spawn_particle(
+                            [side * 0.22, -0.52, 0.16],
+                            [vx, vy, -0.35],
+                            mat,
+                            5.2,
+                            0.55,
+                            -1.2,
+                            0.0,
+                            0.92,
+                        );
+                    }
+                }
+                PortalPhase::TunnelCrawl => {
+                    self.walk_phase += 14.0 * safe_dt;
+                    let ph_l = self.walk_phase;
+                    let ph_r = self.walk_phase + PI;
+                    let bob = (self.walk_phase * 2.0).sin();
+
+                    t_body_yaw = (pt * 1.9).sin() * 0.09;
+                    t_body_pitch = 0.34 + bob * 0.04;
+                    t_body_roll = ph_l.sin() * 0.075 + (pt * 2.3).sin() * 0.04;
+                    t_body_x = (pt * 2.3).sin() * 0.075;
+                    t_hover_y = -0.04 + bob * 0.05;
+                    t_squash_y = 0.96 + bob * 0.035;
+
+                    t_head_yaw = -(pt * 1.9).sin() * 0.06;
+                    t_head_pitch = -0.16 - bob * 0.03;
+                    t_head_roll = -t_body_roll * 0.5;
+
+                    let tw_l = (pt * 5.7 + 0.3).sin().max(0.0).powi(10);
+                    let tw_r = (pt * 4.9 + 2.1).sin().max(0.0).powi(10);
+                    t_ear_l = -0.34 + tw_l * 0.26;
+                    t_ear_r = -0.34 + tw_r * 0.26;
+                    t_ear_yaw_l = -0.18;
+                    t_ear_yaw_r = 0.18;
+
+                    t_crown_lift = 0.02 + bob.abs() * 0.015;
+                    t_crown_pitch = -0.14;
+                    t_crown_roll = -t_body_roll * 0.4;
+                    t_crown_yaw = 0.0;
+                    t_crown_x = 0.0;
+                    t_crown_z = -0.05;
+
+                    t_paw_l = [0.0, -0.02 + ph_l.sin().max(0.0) * 0.11, 0.14 + ph_l.cos() * 0.14];
+                    t_paw_r = [0.0, -0.02 + ph_r.sin().max(0.0) * 0.11, 0.14 + ph_r.cos() * 0.14];
+                    t_paw_l_pitch = -0.52 + ph_l.sin() * 0.48;
+                    t_paw_r_pitch = -0.52 + ph_r.sin() * 0.48;
+                    t_paw_l_roll = -0.08 * ph_l.cos();
+                    t_paw_r_roll = 0.08 * ph_r.cos();
+
+                    t_foot_l_pitch = ph_r.sin() * 0.55;
+                    t_foot_r_pitch = ph_l.sin() * 0.55;
+                    t_foot_l_y = ph_r.sin().max(0.0) * 0.065;
+                    t_foot_r_y = ph_l.sin().max(0.0) * 0.065;
+
+                    t_tail_curl = -0.32;
+                    t_tail_wag = 0.65;
+                    t_tail_speed = 9.5;
+
+                    t_eye_open_l = 1.06;
+                    t_eye_open_r = 1.06;
+                    t_eye_happy = 0.18;
+                    t_eye_focus = 0.72;
+                    t_eye_gaze_x = (pt * 1.9).sin() * 0.22;
+                    t_eye_gaze_y = 0.08;
+                    eye_mood = [0.26, 0.96, 1.0];
+                    label = "TUNNELING".into();
+                }
+                PortalPhase::BreachEmerge => {
+                    let u = (pt / 0.85).clamp(0.0, 1.0);
+                    let rise = smoothstep(0.0, 0.52, u);
+                    let overshoot = smoothstep(0.16, 0.48, u) * (1.0 - smoothstep(0.48, 0.92, u));
+                    let settle = smoothstep(0.55, 1.0, u);
+
+                    t_body_yaw = (1.0 - settle) * (pt * 5.2).sin() * 0.12;
+                    t_body_pitch = lerp(-0.28, 0.06, smoothstep(0.22, 0.92, u));
+                    t_body_roll = (1.0 - settle) * (pt * 6.0).cos() * 0.06;
+                    t_body_x = 0.0;
+                    t_hover_y = lerp(-0.56, 0.0, rise) + overshoot * 0.24;
+                    t_squash_y = lerp(1.18, 1.0, smoothstep(0.14, 0.92, u));
+
+                    t_head_yaw = 0.0;
+                    t_head_pitch = lerp(-0.22, 0.0, settle);
+                    t_head_roll = (1.0 - settle) * 0.08;
+
+                    t_ear_l = 0.24 * (1.0 - settle);
+                    t_ear_r = 0.24 * (1.0 - settle);
+                    t_ear_yaw_l = 0.0;
+                    t_ear_yaw_r = 0.0;
+
+                    t_crown_lift = 0.014 + (1.0 - settle) * 0.11;
+                    t_crown_pitch = -0.10 * (1.0 - settle);
+                    t_crown_roll = 0.0;
+                    t_crown_yaw = (1.0 - settle) * 0.35;
+                    t_crown_x = 0.0;
+                    t_crown_z = 0.0;
+
+                    let cheer = 1.0 - settle;
+                    t_paw_l = [-0.06 * cheer, 0.18 * cheer, 0.06 * cheer];
+                    t_paw_r = [0.06 * cheer, 0.18 * cheer, 0.06 * cheer];
+                    t_paw_l_pitch = -0.78 * cheer;
+                    t_paw_r_pitch = -0.78 * cheer;
+                    t_paw_l_roll = -0.22 * cheer;
+                    t_paw_r_roll = 0.22 * cheer;
+
+                    t_foot_l_pitch = -0.18 * overshoot;
+                    t_foot_r_pitch = -0.18 * overshoot;
+                    t_foot_l_y = 0.04 * overshoot;
+                    t_foot_r_y = 0.04 * overshoot;
+
+                    t_tail_curl = 0.12 * cheer;
+                    t_tail_wag = lerp(1.75, 1.0, settle);
+                    t_tail_speed = lerp(11.0, 4.5, settle);
+
+                    t_eye_open_l = 1.18;
+                    t_eye_open_r = 1.18;
+                    t_eye_happy = 0.90 * (1.0 - 0.55 * settle);
+                    t_eye_focus = 0.0;
+                    t_eye_gaze_x = 0.0;
+                    t_eye_gaze_y = 0.05;
+                    t_happy = (1.0 - 0.5 * settle).clamp(0.0, 1.0);
+                    eye_mood = [0.34, 1.0, 0.82];
+                    label = "EMERGING".into();
+                }
+                PortalPhase::AbortBonk => {
+                    let u = (pt / 1.2).clamp(0.0, 1.0);
+                    let lunge = smoothstep(0.0, 0.14, u) * (1.0 - smoothstep(0.14, 0.28, u));
+                    let recoil = smoothstep(0.16, 0.34, u) * (1.0 - smoothstep(0.58, 0.94, u));
+                    let shake_env = smoothstep(0.22, 0.32, u) * (1.0 - smoothstep(0.68, 0.96, u));
+                    let shake = (pt * 28.0).sin() * shake_env;
+                    let recover = smoothstep(0.70, 1.0, u);
+
+                    t_body_yaw = shake * 0.12;
+                    t_body_pitch = lunge * 0.48 - recoil * 0.36 + 0.06 * recover;
+                    t_body_roll = shake * 0.14;
+                    t_body_x = shake * 0.04;
+                    t_hover_y = -lunge * 0.14 + recoil * 0.16;
+                    t_squash_y = 1.0 - lunge * 0.14 + recoil * 0.08;
+
+                    t_head_yaw = shake * 0.48;
+                    t_head_pitch = lunge * 0.22 - recoil * 0.28;
+                    t_head_roll = shake * 0.26;
+
+                    t_ear_l = -0.48 * recoil + shake * 0.16;
+                    t_ear_r = -0.48 * recoil - shake * 0.16;
+                    t_ear_yaw_l = -0.25 * recoil;
+                    t_ear_yaw_r = 0.25 * recoil;
+
+                    t_crown_lift = 0.014 + recoil * 0.12;
+                    t_crown_pitch = -0.22 * recoil;
+                    t_crown_roll = shake * 0.32;
+                    t_crown_yaw = shake * 0.25;
+                    t_crown_x = shake * 0.04;
+                    t_crown_z = -0.04 * recoil;
+
+                    t_paw_l = [-0.05 * recoil, 0.14 * recoil, 0.10 * (lunge + recoil)];
+                    t_paw_r = [0.05 * recoil, 0.14 * recoil, 0.10 * (lunge + recoil)];
+                    t_paw_l_pitch = -0.62 * recoil + 0.25 * lunge;
+                    t_paw_r_pitch = -0.62 * recoil + 0.25 * lunge;
+                    t_paw_l_roll = -0.18 * recoil;
+                    t_paw_r_roll = 0.18 * recoil;
+
+                    t_foot_l_pitch = 0.24 * recoil;
+                    t_foot_r_pitch = 0.24 * recoil;
+                    t_foot_l_y = 0.03 * recoil;
+                    t_foot_r_y = 0.03 * recoil;
+
+                    t_tail_curl = 0.45 * recoil;
+                    t_tail_wag = 0.35 + 0.65 * recover;
+                    t_tail_speed = 4.5;
+
+                    t_eye_open_l = (1.0 - 0.68 * recoil).clamp(0.18, 1.1);
+                    t_eye_open_r = (1.0 - 0.42 * recoil).clamp(0.25, 1.1);
+                    t_eye_happy = 0.0;
+                    t_eye_focus = 0.0;
+                    t_eye_gaze_x = shake * 0.35;
+                    t_eye_gaze_y = 0.18 * recoil;
+                    t_glitch = (1.0 - smoothstep(0.08, 0.54, u)) * 0.95;
+                    eye_mood = [
+                        lerp(1.0, 0.26, recover),
+                        lerp(0.46, 0.93, recover),
+                        lerp(0.36, 1.0, recover),
+                    ];
+                    label = "PORTAL ABORTED".into();
+                }
+            }
         }
 
         // ── 6. Step All Springs ──
@@ -1884,6 +2499,7 @@ impl CharacterBrain {
         p.prop_t = prop_t;
         p.prop_intensity = prop_intensity;
         p.subagent_count = env.subagents.clamp(2, 6);
+        p.ball_spin = self.ball_spin;
         self.activity_label = label;
 
         // ── 7. Step 3D Particle Pool ──

@@ -406,8 +406,12 @@
                     <input type="text" id="dc-channels" placeholder="Comma-separated channel IDs" />
                   </label>
                   <label>
-                    <span>Allowed User IDs (optional)</span>
-                    <input type="text" id="dc-users" placeholder="Blank allows anyone in the channel" />
+                    <span>Owner User IDs (full work access)</span>
+                    <input type="text" id="dc-owners" placeholder="Only these IDs can run tools/work (blank = nobody)" />
+                  </label>
+                  <label>
+                    <span>Allowed Q&amp;A User IDs (optional)</span>
+                    <input type="text" id="dc-users" placeholder="Q&amp;A + web search only (blank = anyone in channel)" />
                   </label>
                 </div>
                 <div class="card-actions">

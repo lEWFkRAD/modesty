@@ -1,4 +1,5 @@
 pub(crate) mod artifacts;
+pub mod burrow;
 pub(crate) mod harness;
 pub(crate) mod preview;
 pub(crate) mod sites;

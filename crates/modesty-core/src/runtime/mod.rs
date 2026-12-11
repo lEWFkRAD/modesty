@@ -1,6 +1,7 @@
 pub(crate) mod commands;
 pub mod milestone;
 pub(crate) mod prompts;
+pub mod public_qa;
 pub(crate) mod tool_dispatch;
 pub(crate) mod tools_spec;
 pub(crate) mod turn_loop;
@@ -54,6 +55,7 @@ use crate::subagents::{
 use crate::tool_adapt;
 
 pub use milestone::RuntimeMilestoneEffector;
+pub use public_qa::{build_public_qa_system_prompt, extract_public_soul_voice, PublicQaOptions, PublicQaReply};
 
 pub(crate) fn plan_steps_to_todos(steps: &[PlanStep]) -> Vec<TodoItem> {
     steps

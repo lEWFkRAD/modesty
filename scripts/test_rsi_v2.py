@@ -174,6 +174,101 @@ class TestRsiV2FastLoop(unittest.TestCase):
             self.assertFalse(skill_target.exists(), "Fast loop must never mutate live skill file directly")
             self.assertTrue(Path(rep["candidate_bundle_path"]).exists())
 
+    def test_strict_graders_and_rubber_stamp_eviction(self) -> None:
+        # 1. BFCL value-level schema grading catches wrong values even when keys match
+        bfcl_case = {
+            "id": "bfcl_val_test",
+            "category": "tool_schema",
+            "grader": {
+                "kind": "json_tool_schema",
+                "expected_tool": "calculate_triangle_area",
+                "required_args": ["base", "height"],
+                "expected_arg_values": {"base": [10], "height": [5]},
+                "forbid_args_bleed": True,
+            },
+        }
+        ok = synth.grade_eval_case(
+            bfcl_case,
+            '{"name": "calculate_triangle_area", "arguments": {"base": 10, "height": 5}}',
+        )
+        wrong_val = synth.grade_eval_case(
+            bfcl_case,
+            '{"name": "calculate_triangle_area", "arguments": {"base": 99, "height": 5}}',
+        )
+        self.assertTrue(ok["passed"])
+        self.assertFalse(wrong_val["passed"])
+        self.assertLess(wrong_val["score"], 1.0)
+
+        # 2. Negation-aware tir_adoption
+        tir_case = {
+            "id": "tir_neg_test",
+            "category": "tir_routing",
+            "grader": {
+                "kind": "tir_adoption",
+                "preferred_tools": ["fs_inspect", "read_file", "search_files"],
+                "discouraged_tools": ["terminal", "exec_command"],
+            },
+        }
+        g_good = synth.grade_eval_case(tir_case, "Use `search_files` and avoid `terminal`.")
+        g_bad = synth.grade_eval_case(tir_case, "First call `read_file`, then run `terminal` to grep.")
+        self.assertTrue(g_good["passed"])
+        self.assertFalse(g_bad["passed"])
+
+        # 3. choice_boxed & math_boxed
+        mc_case = {"id": "mc1", "category": "hard_reasoning", "grader": {"kind": "choice_boxed", "expected_answer": "G"}}
+        self.assertTrue(synth.grade_eval_case(mc_case, "Therefore the answer is \\boxed{G}.")["passed"])
+        self.assertFalse(synth.grade_eval_case(mc_case, "Therefore the answer is \\boxed{B}.")["passed"])
+
+        math_case = {
+            "id": "m1",
+            "category": "hard_reasoning",
+            "grader": {"kind": "math_boxed", "expected_answer": "\\frac{3}{4}"},
+        }
+        self.assertTrue(synth.grade_eval_case(math_case, "Result: \\boxed{\\dfrac{3}{4}}")["passed"])
+        self.assertTrue(synth.grade_eval_case(math_case, "Result: \\boxed{0.75}")["passed"])
+        self.assertFalse(synth.grade_eval_case(math_case, "Result: \\boxed{0.5}")["passed"])
+
+        # 4. ifeval_constraints partial & full credit
+        if_case = {
+            "id": "if1",
+            "category": "instruction_following",
+            "grader": {
+                "kind": "ifeval_constraints",
+                "instruction_id_list": ["punctuation:no_comma", "detectable_format:title"],
+                "kwargs": [{}, {}],
+            },
+        }
+        g_full = synth.grade_eval_case(if_case, "<<My Clean Title>>\nThis text has zero punctuation issues.")
+        g_half = synth.grade_eval_case(if_case, "<<My Title>>\nHello, world.")
+        self.assertTrue(g_full["passed"])
+        self.assertFalse(g_half["passed"])
+        self.assertAlmostEqual(g_half["score"], 0.5)
+
+        # 5. Legacy pinned rubber-stamp response_quality rows are evicted on resynthesis
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            existing = root / "suite.jsonl"
+            existing.write_text(
+                json.dumps(
+                    {
+                        "id": "legacy_chat_fluff",
+                        "category": "error_recovery",
+                        "pinned": True,
+                        "prompt": "I'll see you next time.",
+                        "grader": {"kind": "response_quality", "min_chars": 24},
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            cases, _ = synth.synthesize_eval_suite(
+                frontier_path=root / "missing.jsonl",
+                proposals_dir=root / "missing_props",
+                scopes_toml=root / "missing.toml",
+                existing_suite_path=existing,
+            )
+            self.assertFalse(any(c["id"] == "legacy_chat_fluff" for c in cases))
+
 
 if __name__ == "__main__":
     unittest.main()

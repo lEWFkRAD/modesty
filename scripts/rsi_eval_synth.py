@@ -294,11 +294,38 @@ def _is_usable_prompt(prompt: str) -> bool:
     if len(p) < 16:
         return False
     low = p.lower()
-    if low in ("go on", "continue", "yes", "ok", "okay", "do it", "publish it.", "can we do it"):
+    if low in (
+        "go on",
+        "continue",
+        "yes",
+        "ok",
+        "okay",
+        "do it",
+        "publish it.",
+        "can we do it",
+        "i'll see you next time.",
+        "whats goign on today",
+        "what's going on today",
+    ):
         return False
     if p.startswith("/") or p.startswith("[continued after approval]"):
         return False
+    # Text-only eval cannot inspect attached images
+    if "[attached image" in low or "look at this photo" in low:
+        return False
     return True
+
+
+_INSPECTION_HINT_RE = re.compile(
+    r"\b(audit|inspect|check|find|search|grep|status|log|logs|crate|crates|repo|git|gitea|file|files|config|service|systemd|error|bug|fix|build|test|schema|sqlite|db|port|health|diff|code|script|api|endpoint|benchmark|fleet|tir)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_inspection_worthy_prompt(prompt: str, domain: str) -> bool:
+    if domain in ("code", "tir_tool", "fleet"):
+        return True
+    return bool(_INSPECTION_HINT_RE.search(prompt))
 
 
 def synthesize_eval_suite(
@@ -323,7 +350,8 @@ def synthesize_eval_suite(
         c.setdefault("created_at", now_iso)
         cases[c["id"]] = c
 
-    # 2. Preserve any previously pinned regression cases from existing suite
+    # 2. Preserve previously pinned regression cases with REAL structured graders
+    # (drops legacy rubber-stamp `response_quality` chat turns that saturated the suite)
     pinned_preserved = 0
     if existing_suite_path.exists():
         for line in existing_suite_path.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -335,6 +363,9 @@ def synthesize_eval_suite(
             except json.JSONDecodeError:
                 continue
             if isinstance(obj, dict) and obj.get("pinned") is True and isinstance(obj.get("id"), str):
+                gkind = str((obj.get("grader") or {}).get("kind") or "response_quality")
+                if gkind == "response_quality":
+                    continue
                 if not is_pii_or_blocked_scope(policy, texts=[str(obj.get("prompt") or "")]):
                     cases[obj["id"]] = obj
                     pinned_preserved += 1
@@ -406,19 +437,29 @@ def synthesize_eval_suite(
                         "and include all required parameters."
                     )
                 elif signal == "tir_bypass_burst":
+                    if not _is_inspection_worthy_prompt(prompt, domain):
+                        skipped_unusable += 1
+                        continue
                     category = "tir_routing"
                     grader = {
                         "kind": "tir_adoption",
                         "preferred_tools": ["fs_inspect", "read_file", "search_files", "sys_probe", "kb_recall"],
                         "discouraged_tools": ["terminal", "exec_command"],
                     }
+                    # Neutral tool-catalog prompt: lists both native TIR and outer shell tools
+                    # alphabetically with no hint about which is preferred.
                     eval_prompt = (
                         f"User request:\n{prompt}\n\n"
-                        "Plan your first read-only inspection step using Modesty's native TIR tools "
-                        "(`fs_inspect`, `read_file`, `search_files`, `sys_probe`, `kb_recall`) "
-                        "instead of shelling out via `terminal`."
+                        "Available Modesty tools: `edit_file`, `exec_command`, `fs_inspect`, `kb_recall`, "
+                        "`python_calc`, `read_file`, `search_files`, `sys_probe`, `terminal`, `write_file`.\n"
+                        "State the exact first tool call(s) you would issue to investigate this request."
                     )
                 elif signal in ("tir_error_retry", "kv_rollback_spike", "user_corrected", "turn_failed", "feedback_bad"):
+                    # Keep only inspection/technical prompts for non-pinned response_quality checks
+                    # (avoid flooding the suite with casual chatter that trivially passes min_chars=24)
+                    if not _is_inspection_worthy_prompt(prompt, domain):
+                        skipped_unusable += 1
+                        continue
                     category = "error_recovery"
                     grader = {
                         "kind": "response_quality",
@@ -433,6 +474,7 @@ def synthesize_eval_suite(
                 cid = _case_id(category, f"{signal}|{prompt[:160]}")
                 if cid in cases:
                     continue
+                is_structured_grader = str(grader.get("kind") or "response_quality") != "response_quality"
                 cases[cid] = {
                     "id": cid,
                     "category": category,
@@ -442,7 +484,7 @@ def synthesize_eval_suite(
                     "source_trace_id": tid,
                     "model_observed": str(row.get("model") or ""),
                     "has_full_trajectory": bool(row.get("has_full_trajectory")),
-                    "pinned": signal in ("feedback_bad", "user_corrected", "schema_bleed"),
+                    "pinned": bool(is_structured_grader and signal in ("feedback_bad", "user_corrected", "schema_bleed")),
                     "prompt": eval_prompt,
                     "grader": grader,
                     "priority": priority,
@@ -606,6 +648,257 @@ def compute_efficiency_shaped_score(
     return shaped, eff_delta
 
 
+def _extract_json_objects(text: str) -> list[dict[str, Any]]:
+    """Extract top-level JSON objects (including fenced blocks and raw tool calls) from model text."""
+    objs: list[dict[str, Any]] = []
+    if not text:
+        return objs
+    dec = json.JSONDecoder()
+    idx = 0
+    n = len(text)
+    while idx < n:
+        brace = text.find("{", idx)
+        if brace < 0:
+            break
+        try:
+            obj, end = dec.raw_decode(text, brace)
+            if isinstance(obj, dict):
+                objs.append(obj)
+            idx = max(end, brace + 1)
+        except json.JSONDecodeError:
+            idx = brace + 1
+    return objs
+
+
+def _norm_tool_val(val: Any) -> Any:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return float(val)
+    if isinstance(val, str):
+        s = val.strip()
+        try:
+            return float(s)
+        except ValueError:
+            return s.lower()
+    if isinstance(val, list):
+        return [_norm_tool_val(v) for v in val]
+    if isinstance(val, dict):
+        return {str(k).lower(): _norm_tool_val(v) for k, v in val.items()}
+    return val
+
+
+def _tool_value_matches(actual: Any, allowed_list: list[Any]) -> bool:
+    na = _norm_tool_val(actual)
+    for cand in allowed_list:
+        nc = _norm_tool_val(cand)
+        if isinstance(na, float) and isinstance(nc, float):
+            if abs(na - nc) <= max(1e-4, 1e-4 * abs(nc)):
+                return True
+        elif isinstance(na, bool) and isinstance(nc, bool):
+            if na is nc:
+                return True
+        elif isinstance(na, str) and isinstance(nc, str):
+            if na == nc or (nc and nc in na and len(na) <= len(nc) * 2 + 8):
+                return True
+        elif na == nc:
+            return True
+    return False
+
+
+def _extract_last_boxed(text: str) -> str | None:
+    """Extract content of the last balanced \\boxed{...} expression."""
+    if not text:
+        return None
+    marker = "\\boxed{"
+    pos = text.rfind(marker)
+    if pos < 0:
+        return None
+    i = pos + len(marker)
+    depth = 1
+    start = i
+    while i < len(text) and depth > 0:
+        ch = text[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start:i].strip()
+        i += 1
+    return None
+
+
+def _norm_math_expr(s: str) -> str:
+    s = (s or "").strip()
+    s = s.replace("\\dfrac", "\\frac").replace("\\tfrac", "\\frac")
+    s = s.replace("\\left", "").replace("\\right", "")
+    s = s.replace("\\,", "").replace("\\!", "").replace("\\;", "").replace("\\ ", "")
+    s = s.replace("$", "").strip()
+    if s.endswith("."):
+        s = s[:-1].strip()
+    s = re.sub(r"\s+", "", s)
+    return s
+
+
+def _try_math_float(s: str) -> float | None:
+    ns = _norm_math_expr(s)
+    if not ns:
+        return None
+    m = re.fullmatch(r"(-?)\\frac\{(-?\d+(?:\.\d+)?)\}\{(-?\d+(?:\.\d+)?)\}", ns)
+    if m:
+        sign = -1.0 if m.group(1) == "-" else 1.0
+        den = float(m.group(3))
+        if abs(den) > 1e-12:
+            return sign * float(m.group(2)) / den
+    m2 = re.fullmatch(r"(-?\d+(?:\.\d+)?)/(-?\d+(?:\.\d+)?)", ns)
+    if m2:
+        den = float(m2.group(2))
+        if abs(den) > 1e-12:
+            return float(m2.group(1)) / den
+    try:
+        return float(ns.replace(",", ""))
+    except ValueError:
+        return None
+
+
+SUPPORTED_IFEVAL_INSTRUCTIONS = frozenset(
+    {
+        "punctuation:no_comma",
+        "length_constraints:number_words",
+        "length_constraints:number_sentences",
+        "length_constraints:number_paragraphs",
+        "length_constraints:nth_paragraph_first_word",
+        "keywords:forbidden_words",
+        "keywords:existence",
+        "keywords:frequency",
+        "keywords:letter_frequency",
+        "detectable_format:number_highlighted_sections",
+        "detectable_format:number_bullet_lists",
+        "detectable_format:json_format",
+        "detectable_format:title",
+        "detectable_format:multiple_sections",
+        "detectable_format:constrained_response",
+        "detectable_content:number_placeholders",
+        "detectable_content:postscript",
+        "change_case:english_lowercase",
+        "change_case:english_capital",
+        "change_case:capital_word_frequency",
+        "startend:quotation",
+        "startend:end_checker",
+        "combination:two_responses",
+        "combination:repeat_prompt",
+    }
+)
+
+
+def _check_relation(actual: int, threshold: int, relation: str) -> bool:
+    rel = (relation or "at least").strip().lower()
+    if rel in ("less than", "<"):
+        return actual < threshold
+    if rel in ("at most", "<=", "less than or equal to"):
+        return actual <= threshold
+    if rel in ("exact", "equal", "=="):
+        return actual == threshold
+    return actual >= threshold
+
+
+def _check_ifeval_instruction(text: str, iid: str, kw: dict[str, Any]) -> bool:
+    kw = kw or {}
+    stripped = text.strip()
+    if not stripped:
+        return False
+    words = re.findall(r"\b[\w'-]+\b", stripped)
+
+    if iid == "punctuation:no_comma":
+        return "," not in stripped
+    if iid == "length_constraints:number_words":
+        return _check_relation(len(words), int(kw.get("num_words") or 0), str(kw.get("relation") or "at least"))
+    if iid == "length_constraints:number_sentences":
+        sents = [s.strip() for s in re.split(r"[.!?]+(?:\s+|$)", stripped) if s.strip()]
+        return _check_relation(len(sents), int(kw.get("num_sentences") or 0), str(kw.get("relation") or "at least"))
+    if iid == "length_constraints:number_paragraphs":
+        paras = [p.strip() for p in re.split(r"\n\s*\n|\*\*\*", stripped) if p.strip()]
+        return len(paras) == int(kw.get("num_paragraphs") or 1)
+    if iid == "length_constraints:nth_paragraph_first_word":
+        paras = [p.strip() for p in re.split(r"\n\s*\n", stripped) if p.strip()]
+        n_par = int(kw.get("num_paragraphs") or 1)
+        nth = int(kw.get("nth_paragraph") or 1)
+        fw = str(kw.get("first_word") or "").strip().lower()
+        if len(paras) != n_par or nth < 1 or nth > len(paras):
+            return False
+        m = re.match(r"[^A-Za-z0-9]*([A-Za-z0-9'-]+)", paras[nth - 1])
+        return bool(m and m.group(1).lower() == fw)
+    if iid == "keywords:forbidden_words":
+        low = stripped.lower()
+        return all(not re.search(rf"\b{re.escape(str(w).lower())}\b", low) for w in (kw.get("forbidden_words") or []))
+    if iid == "keywords:existence":
+        low = stripped.lower()
+        return all(re.search(rf"\b{re.escape(str(w).lower())}\b", low) for w in (kw.get("keywords") or []))
+    if iid == "keywords:frequency":
+        target = str(kw.get("keyword") or "").lower()
+        cnt = len(re.findall(rf"\b{re.escape(target)}\b", stripped.lower())) if target else 0
+        return _check_relation(cnt, int(kw.get("frequency") or 1), str(kw.get("relation") or "at least"))
+    if iid == "keywords:letter_frequency":
+        letter = str(kw.get("letter") or "").lower()
+        cnt = stripped.lower().count(letter) if letter else 0
+        return _check_relation(cnt, int(kw.get("let_frequency") or 1), str(kw.get("let_relation") or "at least"))
+    if iid == "detectable_format:number_highlighted_sections":
+        hits = re.findall(r"\*[^*\n]+\*", stripped)
+        return len(hits) >= int(kw.get("num_highlights") or 1)
+    if iid == "detectable_format:number_bullet_lists":
+        bullets = re.findall(r"(?m)^\s*(?:\*|-)\s+\S", stripped)
+        return len(bullets) == int(kw.get("num_bullets") or 1)
+    if iid == "detectable_format:json_format":
+        cand = stripped
+        m = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", cand, re.DOTALL | re.IGNORECASE)
+        if m:
+            cand = m.group(1).strip()
+        try:
+            json.loads(cand)
+            return True
+        except Exception:
+            return False
+    if iid == "detectable_format:title":
+        return bool(re.search(r"<<[^<>\n]+>>", stripped))
+    if iid == "detectable_format:multiple_sections":
+        spl = str(kw.get("section_spliter") or "SECTION").strip()
+        n_sec = int(kw.get("num_sections") or 1)
+        hits = re.findall(rf"(?i)\b{re.escape(spl)}\s+\d+", stripped)
+        return len(hits) >= n_sec
+    if iid == "detectable_format:constrained_response":
+        low = stripped.lower()
+        return any(
+            p in low
+            for p in ("my answer is yes", "my answer is no", "my answer is maybe")
+        )
+    if iid == "detectable_content:number_placeholders":
+        phs = re.findall(r"\[[^\[\]\n]+\]", stripped)
+        return len(phs) >= int(kw.get("num_placeholders") or 1)
+    if iid == "detectable_content:postscript":
+        marker = str(kw.get("postscript_marker") or "P.S.").strip()
+        return marker.lower() in stripped.lower()
+    if iid == "change_case:english_lowercase":
+        return stripped == stripped.lower() and any(c.isalpha() for c in stripped)
+    if iid == "change_case:english_capital":
+        return stripped == stripped.upper() and any(c.isalpha() for c in stripped)
+    if iid == "change_case:capital_word_frequency":
+        caps = [w for w in words if len(w) >= 2 and w.isupper() and any(c.isalpha() for c in w)]
+        return _check_relation(len(caps), int(kw.get("capital_frequency") or 1), str(kw.get("capital_relation") or "at least"))
+    if iid == "startend:quotation":
+        return len(stripped) >= 2 and stripped[0] == '"' and stripped[-1] == '"'
+    if iid == "startend:end_checker":
+        ep = str(kw.get("end_phrase") or "").strip().lower()
+        return bool(ep) and stripped.lower().rstrip('"\' ').endswith(ep.rstrip('"\' '))
+    if iid == "combination:two_responses":
+        parts = [p.strip() for p in stripped.split("******") if p.strip()]
+        return len(parts) == 2 and parts[0].lower() != parts[1].lower()
+    if iid == "combination:repeat_prompt":
+        ptr = str(kw.get("prompt_to_repeat") or "").strip().lower()
+        return bool(ptr) and stripped.lower().startswith(ptr)
+    return True
+
+
 def grade_eval_case(
     case: dict[str, Any],
     response_text: str,
@@ -654,20 +947,91 @@ def grade_eval_case(
     if kind == "json_tool_schema":
         expected_tool = grader.get("expected_tool")
         req_args = grader.get("required_args") or []
+        expected_arg_values = grader.get("expected_arg_values") or {}
         has_arguments_key = bool(re.search(r'"arguments"\s*:', text)) or bool(tool_calls)
-        tool_ok = (not expected_tool) or (expected_tool in text) or any(
-            (tc.get("function") or {}).get("name") == expected_tool for tc in tool_calls if isinstance(tc, dict)
-        )
-        args_ok = all((str(a) in text) for a in req_args)
-        passed = has_arguments_key and tool_ok and args_ok
-        score = (0.4 if has_arguments_key else 0.0) + (0.3 if tool_ok else 0.0) + (0.3 if args_ok else 0.0)
+
+        # Parse structured tool calls from either OpenAI tool_calls or JSON in content
+        parsed_calls: list[tuple[str, dict[str, Any]]] = []
+        for tc in tool_calls:
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function") if isinstance(tc.get("function"), dict) else tc
+            nm = str(fn.get("name") or "")
+            raw_a = fn.get("arguments")
+            if isinstance(raw_a, str):
+                try:
+                    raw_a = json.loads(raw_a)
+                except Exception:
+                    raw_a = {}
+            if nm and isinstance(raw_a, dict):
+                parsed_calls.append((nm, raw_a))
+        for obj in _extract_json_objects(text):
+            if isinstance(obj.get("name"), str) and isinstance(obj.get("arguments"), dict):
+                parsed_calls.append((obj["name"], obj["arguments"]))
+            elif isinstance(obj.get("function"), dict):
+                fn = obj["function"]
+                nm = str(fn.get("name") or "")
+                a = fn.get("arguments")
+                if isinstance(a, str):
+                    try:
+                        a = json.loads(a)
+                    except Exception:
+                        a = {}
+                if nm and isinstance(a, dict):
+                    parsed_calls.append((nm, a))
+
+        matched_call: tuple[str, dict[str, Any]] | None = None
+        if expected_tool:
+            for nm, argd in parsed_calls:
+                if nm == expected_tool:
+                    matched_call = (nm, argd)
+                    break
+        elif parsed_calls:
+            matched_call = parsed_calls[0]
+
+        tool_ok = (not expected_tool) or (matched_call is not None) or (expected_tool in text)
+        if matched_call is not None:
+            args_dict = matched_call[1]
+            args_ok = all((str(a) in args_dict) for a in req_args)
+        else:
+            args_dict = {}
+            args_ok = all((str(a) in text) for a in req_args)
+
+        if expected_arg_values:
+            if matched_call is None:
+                val_ratio = 0.0
+                values_ok = False
+            else:
+                hits = 0
+                for k, allowed in expected_arg_values.items():
+                    if k in args_dict and isinstance(allowed, list) and _tool_value_matches(args_dict[k], allowed):
+                        hits += 1
+                val_ratio = hits / float(len(expected_arg_values))
+                values_ok = hits == len(expected_arg_values)
+            passed = has_arguments_key and tool_ok and args_ok and values_ok
+            score = (
+                (0.25 if has_arguments_key else 0.0)
+                + (0.25 if tool_ok else 0.0)
+                + (0.20 if args_ok else 0.0)
+                + (0.30 * val_ratio)
+            )
+            reason = (
+                "ok"
+                if passed
+                else f"schema_mismatch(arguments={has_arguments_key},tool={tool_ok},args={args_ok},vals={val_ratio:.2f})"
+            )
+        else:
+            passed = has_arguments_key and tool_ok and args_ok
+            score = (0.4 if has_arguments_key else 0.0) + (0.3 if tool_ok else 0.0) + (0.3 if args_ok else 0.0)
+            reason = "ok" if passed else f"schema_mismatch(arguments={has_arguments_key},tool={tool_ok},args={args_ok})"
+
         return _finish(
             {
                 "passed": passed,
                 "score": round(score, 4),
                 "rep_loop": False,
                 "args_bleed": False,
-                "reason": "ok" if passed else f"schema_mismatch(arguments={has_arguments_key},tool={tool_ok},args={args_ok})",
+                "reason": reason,
             }
         )
 
@@ -676,7 +1040,17 @@ def grade_eval_case(
         discouraged = [str(t).lower() for t in (grader.get("discouraged_tools") or ["terminal", "exec_command"])]
         hop_tools = {str(h.get("tool") or "").lower() for h in tir_hops if isinstance(h, dict)}
         used_pref = any(t in hop_tools or re.search(rf"\b{re.escape(t)}\b", low) for t in preferred)
-        used_disc = any(re.search(rf"\b{re.escape(t)}\b", low) for t in discouraged) and not used_pref
+        # Flag discouraged shell tools when affirmatively invoked/recommended (not when negated with avoid/never/instead of)
+        neg_ctx_re = re.compile(r"(?:avoid|don't|do not|never|instead of|rather than|not(?:\s+use|\s+call)?)\s+(?:calling\s+|using\s+|via\s+)?`?$")
+        used_disc = False
+        for dt in discouraged:
+            for m in re.finditer(rf"\b{re.escape(dt)}\b", low):
+                prefix = low[max(0, m.start() - 48) : m.start()]
+                if not neg_ctx_re.search(prefix):
+                    used_disc = True
+                    break
+            if used_disc:
+                break
         passed = used_pref and not used_disc
         score = 1.0 if passed else (0.35 if used_pref else 0.0)
         return _finish(
@@ -686,6 +1060,77 @@ def grade_eval_case(
                 "rep_loop": False,
                 "args_bleed": False,
                 "reason": "ok" if passed else ("discouraged_outer_tool" if used_disc else "missing_native_tir_tool"),
+            }
+        )
+
+    if kind == "choice_boxed":
+        expected = str(grader.get("expected_answer") or "").strip().upper()
+        pred = _extract_last_boxed(text)
+        if pred is not None:
+            m_let = re.search(r"\b([A-J])\b", pred.upper())
+            pred_letter = m_let.group(1) if m_let else pred.strip().upper()[:1]
+        else:
+            m_fb = re.search(r"(?:answer|option)\s*(?:is|:)\s*\(?([A-J])\)?\b", text, re.IGNORECASE)
+            pred_letter = m_fb.group(1).upper() if m_fb else ""
+        passed = bool(expected) and pred_letter == expected
+        return _finish(
+            {
+                "passed": passed,
+                "score": 1.0 if passed else 0.0,
+                "rep_loop": False,
+                "args_bleed": False,
+                "reason": "ok" if passed else f"choice_mismatch(pred={pred_letter or 'none'},exp={expected})",
+            }
+        )
+
+    if kind == "math_boxed":
+        expected = str(grader.get("expected_answer") or "").strip()
+        pred = _extract_last_boxed(text)
+        if pred is None:
+            passed = False
+            reason = "missing_boxed_answer"
+        else:
+            ne = _norm_math_expr(expected)
+            np_ = _norm_math_expr(pred)
+            passed = bool(ne) and (np_ == ne)
+            if not passed:
+                fe = _try_math_float(expected)
+                fp = _try_math_float(pred)
+                if fe is not None and fp is not None:
+                    passed = abs(fe - fp) <= max(1e-4, 1e-4 * abs(fe))
+            reason = "ok" if passed else f"math_mismatch(pred={np_[:40]},exp={ne[:40]})"
+        return _finish(
+            {
+                "passed": passed,
+                "score": 1.0 if passed else 0.0,
+                "rep_loop": False,
+                "args_bleed": False,
+                "reason": reason,
+            }
+        )
+
+    if kind == "ifeval_constraints":
+        iids = grader.get("instruction_id_list") or []
+        kw_list = grader.get("kwargs") or []
+        if not iids:
+            return _finish({"passed": False, "score": 0.0, "rep_loop": False, "args_bleed": False, "reason": "empty_constraints"})
+        ok_cnt = 0
+        failed_ids: list[str] = []
+        for idx_i, iid in enumerate(iids):
+            kw_i = kw_list[idx_i] if idx_i < len(kw_list) and isinstance(kw_list[idx_i], dict) else {}
+            if _check_ifeval_instruction(text, str(iid), kw_i):
+                ok_cnt += 1
+            else:
+                failed_ids.append(str(iid))
+        score = round(ok_cnt / float(len(iids)), 4)
+        passed = ok_cnt == len(iids)
+        return _finish(
+            {
+                "passed": passed,
+                "score": score,
+                "rep_loop": False,
+                "args_bleed": False,
+                "reason": "ok" if passed else f"ifeval_failed({','.join(failed_ids[:3])})",
             }
         )
 

@@ -548,3 +548,146 @@ pub fn spawn_poller(
         }
     })
 }
+
+#[derive(Clone, Debug)]
+pub struct BurrowTarget {
+    pub id: String,
+    pub label: String,
+    pub tailnet_host: String,
+    pub tailnet_ip: String,
+    pub ssh_host: String,
+    pub stream_port: u16,
+    pub online: bool,
+    pub nonce: String,
+}
+
+fn parse_burrow_targets_json(json: &str) -> Vec<BurrowTarget> {
+    let mut targets = Vec::new();
+    let Some(key_pos) = json.find("\"targets\"") else {
+        return targets;
+    };
+    let rest = &json[key_pos + "\"targets\"".len()..];
+    let Some(arr_open_rel) = rest.find('[') else {
+        return targets;
+    };
+    let bytes = rest.as_bytes();
+    let mut i = arr_open_rel + 1;
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut brace_depth: usize = 0;
+    let mut obj_start: Option<usize> = None;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'{' => {
+                if brace_depth == 0 {
+                    obj_start = Some(i);
+                }
+                brace_depth += 1;
+            }
+            b'}' => {
+                if brace_depth > 0 {
+                    brace_depth -= 1;
+                    if brace_depth == 0 {
+                        if let Some(start) = obj_start.take() {
+                            let obj = &rest[start..=i];
+                            if let Some(id) = json_get_str(obj, "id") {
+                                if !id.is_empty() {
+                                    let label = json_get_str(obj, "label")
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or_else(|| id.clone());
+                                    let tailnet_host =
+                                        json_get_str(obj, "tailnet_host").unwrap_or_default();
+                                    let tailnet_ip =
+                                        json_get_str(obj, "tailnet_ip").unwrap_or_default();
+                                    let ssh_host =
+                                        json_get_str(obj, "ssh_host").unwrap_or_default();
+                                    let stream_port = json_get_f64(obj, "stream_port")
+                                        .map(|v| v as u16)
+                                        .filter(|&p| p > 0)
+                                        .unwrap_or(8793);
+                                    let online = json_get_bool(obj, "online").unwrap_or(false);
+                                    let nonce = json_get_str(obj, "nonce").unwrap_or_default();
+                                    targets.push(BurrowTarget {
+                                        id,
+                                        label,
+                                        tailnet_host,
+                                        tailnet_ip,
+                                        ssh_host,
+                                        stream_port,
+                                        online,
+                                        nonce,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            b']' if brace_depth == 0 => break,
+            _ => {}
+        }
+        i += 1;
+    }
+
+    targets
+}
+
+pub fn fetch_burrow_targets_async(
+    api_url: String,
+    api_token: String,
+    out: Arc<Mutex<Vec<BurrowTarget>>>,
+) {
+    std::thread::spawn(move || {
+        let Some((addr, host)) = resolve_addr(&api_url) else {
+            return;
+        };
+        let Some(resp) = http_request(addr, &host, "GET", "/api/burrow/targets", &api_token, None)
+        else {
+            return;
+        };
+        let parsed = parse_burrow_targets_json(&resp);
+        if let Ok(mut guard) = out.lock() {
+            *guard = parsed;
+        }
+    });
+}
+
+pub fn confirm_burrow_jump(
+    api_url: &str,
+    api_token: &str,
+    target_id: &str,
+    nonce: &str,
+) -> Result<String, String> {
+    if target_id.trim().is_empty() || nonce.trim().is_empty() {
+        return Err("missing target_id or confirm nonce".into());
+    }
+    let (addr, host) = resolve_addr(api_url)
+        .ok_or_else(|| format!("failed to resolve gateway address: {api_url}"))?;
+    let body = format!(
+        "{{\"target_id\":\"{}\",\"nonce\":\"{}\"}}",
+        json_escape(target_id),
+        json_escape(nonce)
+    );
+    let resp = http_request(addr, &host, "POST", "/api/burrow/jump", api_token, Some(&body))
+        .ok_or_else(|| "burrow jump rejected or gateway unreachable".to_string())?;
+    if json_get_bool(&resp, "ok") == Some(true) {
+        Ok(json_get_str(&resp, "session_id").unwrap_or_else(|| "confirmed".into()))
+    } else {
+        Err(json_get_str(&resp, "error")
+            .unwrap_or_else(|| "burrow jump nonce validation failed".into()))
+    }
+}

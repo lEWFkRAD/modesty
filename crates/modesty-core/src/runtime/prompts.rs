@@ -833,7 +833,10 @@ fn parse_owner_first_name(user_md: &str) -> Option<String> {
             if let (Some(open), Some(close)) = (t.rfind('('), t.rfind(')')) {
                 if close > open + 1 {
                     if let Some(first) = t[open + 1..close].split_whitespace().next() {
-                        return Some(first.to_string());
+                        let cleaned = first.trim_matches(|c: char| !c.is_alphabetic() && c != '-' && c != '\'');
+                        if cleaned.chars().next().is_some_and(|c| c.is_alphabetic()) {
+                            return Some(cleaned.to_string());
+                        }
                     }
                 }
             }

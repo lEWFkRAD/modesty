@@ -271,15 +271,14 @@ if (location.pathname === '/modesty') {
   }
   @keyframes fade-in { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:none; } }
   .empty-emblem {
-    width:68px; height:68px; border-radius:20px; display:grid; place-items:center;
-    background:color-mix(in srgb, var(--accent) 12%, transparent);
-    border:1px solid color-mix(in srgb, var(--accent) 28%, transparent);
-    box-shadow:var(--glass-rim), var(--shadow);
-    animation:emblemFloat 5s ease-in-out infinite;
+    width:136px; height:136px; border-radius:28px; display:grid; place-items:center;
+    background:transparent; border:none; box-shadow:none; cursor:pointer;
+    filter:drop-shadow(0 10px 24px rgba(56,238,255,.16));
   }
+  .empty-emblem canvas { display:block; width:136px; height:136px; pointer-events:none; }
   html[data-theme="synthwave"] .empty-emblem {
-    background:radial-gradient(circle at 50% 45%, rgba(56,242,255,.16), rgba(255,62,165,.08) 72%, transparent);
-    border-color:rgba(56,242,255,.34); box-shadow:0 0 32px rgba(56,242,255,.18);
+    background:transparent; border:none; box-shadow:none;
+    filter:drop-shadow(0 0 28px rgba(56,242,255,.26));
   }
   @keyframes emblemFloat { 0%,100% { transform:translateY(0); } 50% { transform:translateY(-3px); } }
   .empty-title {
@@ -1103,14 +1102,6 @@ function applyTheme(t) {
 applyTheme(localStorage.getItem('modesty_mob_theme') || 'glassos');
 
 const EMPTY_HTML = `<div class="empty-hint">
-  <div class="empty-emblem">
-    <svg viewBox="0 0 256 256" width="42" height="42" fill="none" aria-hidden="true">
-      <path d="M 106 85 L 101 55 L 117 69 L 128 45 L 139 69 L 155 55 L 150 85 Q 128 90 106 85 Z" stroke="#ffd25a" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
-      <path d="M 100 107 A 36 36 0 1 0 69 142 C 69 184 95 212 128 212 C 161 212 187 184 187 142 A 36 36 0 1 0 156 107 Q 128 100 100 107 Z" stroke="var(--accent)" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
-      <circle cx="104" cy="152" r="10.5" fill="#d7fdff"/><circle cx="152" cy="152" r="10.5" fill="#d7fdff"/>
-      <path d="M 116 171 Q 128 166 140 171 Q 137 184 128 189 Q 119 184 116 171 Z" fill="var(--secondary)"/>
-    </svg>
-  </div>
   <div class="empty-title">modesty</div>
   <div class="synth-horizon"><span>◈</span></div>
   <div class="empty-sub">type, speak, or drop a file to begin</div>
@@ -1446,7 +1437,9 @@ syncViewport();
 
 function showEmpty() {
   const inner = $('#chat-inner');
-  if (inner && !inner.querySelector('.msg')) inner.innerHTML = EMPTY_HTML;
+  if (inner && !inner.querySelector('.msg')) {
+    inner.innerHTML = EMPTY_HTML;
+  }
 }
 
 /* Live Todo Strip */
@@ -2778,6 +2771,8 @@ async function ingestFiles(fileList) {
 function setBusyUi(flag) {
   isBusy = flag;
   document.body.classList.toggle('busy', flag);
+  document.body.dataset.sysState = flag ? 'busy' : 'idle';
+  document.body.dataset.workMode = flag ? 'coding' : 'idle';
   const btn = $('#send');
   btn.classList.toggle('streaming', flag);
   btn.textContent = flag ? '■' : '↑';

@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; object-src 'none'; base-uri 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:* https:;"
+      content="default-src 'self' modesty:; object-src 'none'; base-uri 'none'; img-src 'self' modesty: data:; style-src 'self' modesty: 'unsafe-inline'; script-src 'self' modesty:; font-src 'self' modesty: data:; connect-src 'self' modesty: http://127.0.0.1:* http://localhost:* http://[::1]:* https:;"
     />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Modesty M-01 Widget</title>
@@ -29,6 +29,14 @@
         </div>
 
         <div class="header-actions">
+          <button
+            class="key-btn"
+            id="btn-hologram"
+            title="Launch native Rust desktop hologram"
+            aria-label="Launch native desktop hologram"
+          >
+            <span class="holo-key-dot"></span>
+          </button>
           <button
             class="key-btn"
             id="btn-theme"
@@ -172,6 +180,7 @@
       </div>
     </div>
 
+    <script src="../renderer/modules/utils.js"></script>
     <script src="widget.js"></script>
   </body>
 </html>

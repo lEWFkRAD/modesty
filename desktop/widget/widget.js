@@ -1,9 +1,10 @@
 (() => {
-  const THEMES = ['rack', 'instrument', 'fireside', 'matcha', 'twilight'];
+  const THEMES = ['rack', 'instrument'];
   const MAX_SSE_BUFFER_CHARS = 4 * 1024 * 1024;
   const STREAM_FRAME_MS = 33; // ~30 Hz markdown render cadence
 
   const $ = (id) => document.getElementById(id);
+  const escHtml = window.ModestyUtils.escHtml;
 
   let apiBase = 'http://127.0.0.1:8790';
   let apiToken = '';
@@ -84,29 +85,14 @@
     if (hideBtn) hideBtn.title = `Stow to tray (${scLabel})`;
   }
 
-  function apiHeaders(extra = {}) {
-    const h = { ...extra };
-    if (apiToken) h.Authorization = `Bearer ${apiToken}`;
-    if (clientOrigin && /^[\x20-\x7e]+$/.test(clientOrigin) && !h['X-Modesty-Client']) {
-      h['X-Modesty-Client'] = clientOrigin;
-    }
-    return h;
-  }
-
-  async function apiFetch(route, opts = {}) {
-    const url = `${apiBase.replace(/\/+$/, '')}${route}`;
-    const headers = apiHeaders(opts.headers || {});
-    return fetch(url, { ...opts, headers });
-  }
-
-  function escHtml(s) {
-    return String(s ?? '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
+  const apiFetch = window.ModestyUtils.createApiFetch({
+    getBase: () => apiBase,
+    getToken: () => apiToken,
+    getHeaders: () =>
+      clientOrigin && /^[\x20-\x7e]+$/.test(clientOrigin)
+        ? { 'X-Modesty-Client': clientOrigin }
+        : {},
+  });
 
   function formatInline(raw) {
     const clean = String(raw ?? '').replace(/\u0001/g, '');
@@ -307,6 +293,13 @@
       }
 
       const pendingApprovals = Number(health.pending_approvals || 0);
+      const activeSubagents = Number(health.active_subagents || 0);
+      if (document.body && document.body.dataset) {
+        if (pendingApprovals > 0) document.body.dataset.workMode = 'alert';
+        else if (activeSubagents > 0) document.body.dataset.workMode = 'swarm';
+        else if (isStreaming || activeJobs > 0) document.body.dataset.workMode = 'coding';
+        else document.body.dataset.workMode = 'idle';
+      }
       const statWork = $('stat-work');
       if (statWork) {
         if (pendingApprovals > 0) {
@@ -461,6 +454,10 @@
 
   function setStreaming(active) {
     isStreaming = active;
+    if (document.body && document.body.dataset) {
+      document.body.dataset.sysState = active ? 'busy' : 'idle';
+      document.body.dataset.workMode = active ? 'coding' : 'idle';
+    }
     const sendBtn = $('btn-send');
     const compactSend = $('compact-send');
     const stopBtn = $('btn-stop');
@@ -715,6 +712,10 @@
         { passive: true }
       );
     }
+
+    $('btn-hologram')?.addEventListener('click', () => {
+      window.modestyWidget?.launchHologram?.();
+    });
 
     $('btn-theme').addEventListener('click', async () => {
       const idx = THEMES.indexOf(prefs.theme);

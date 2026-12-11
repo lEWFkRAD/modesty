@@ -827,31 +827,7 @@ fn handle_ipc(
 }
 
 fn main() -> wry::Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("modesty-desktop {APP_VERSION} (Native Rust WebView Shell)\nUsage: modesty-desktop [--widget] [--version] [--help]");
-        return Ok(());
-    }
-    if args.iter().any(|a| a == "-V" || a == "--version") {
-        println!("modesty-desktop {APP_VERSION}");
-        return Ok(());
-    }
-    let widget_mode = args.iter().any(|a| a == "--widget");
-
-    #[cfg(target_os = "linux")]
-    {
-        // Bypass ibus-gtk3 <-> WebKitGTK 2.52 <-> wry preedit keyboard lockups on X11/Wayland.
-        if std::env::var_os("MODESTY_KEEP_IM_MODULE").is_none()
-            && std::env::var_os("GTK_IM_MODULE").is_none()
-        {
-            std::env::set_var("GTK_IM_MODULE", "gtk-im-context-simple");
-        }
-        // Avoid NVIDIA WebKitGTK DMABUF repaint/input stalls on Linux.
-        if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
-            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-        }
-    }
-
+    let widget_mode = std::env::args().any(|a| a == "--widget");
     let desktop_dir = resolve_desktop_dir();
     let saved = read_json_map(&desktop_prefs_path());
 
@@ -972,8 +948,6 @@ fn main() -> wry::Result<()> {
     let builder = WebViewBuilder::new()
         .with_user_agent(format!("ModestyDesktop/{APP_VERSION}"))
         .with_transparent(widget_mode || glass_window)
-        .with_clipboard(true)
-        .with_focused(true)
         .with_initialization_script(BRIDGE_JS)
         .with_custom_protocol("modesty".into(), move |_id, req| {
             serve_protocol_asset(&proto_dir, req.uri().path()).map(Into::into)
@@ -1027,12 +1001,6 @@ fn main() -> wry::Result<()> {
             }
             Event::UserEvent(UserEvent::OpenExternal(url)) => {
                 let _ = handle_open_path(&url);
-            }
-            Event::WindowEvent {
-                event: WindowEvent::Focused(true),
-                ..
-            } => {
-                let _ = webview.focus();
             }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,

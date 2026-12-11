@@ -263,12 +263,8 @@ pub(crate) async fn handle_key(
                     return;
                 }
                 KeyCode::Char('r') | KeyCode::Char('R') => {
-                    let rt = runtime.clone();
-                    if let Ok(fresh) =
-                        tokio::task::spawn_blocking(move || rt.morning_desk_snapshot()).await
-                    {
-                        *snapshot = fresh;
-                    }
+                    let fresh = runtime.morning_desk_snapshot_full().await;
+                    **snapshot = fresh;
                     *scroll = 0;
                     state.modal = Some(modal);
                     return;
@@ -1549,13 +1545,11 @@ pub(crate) async fn open_sentinel_drawer(state: &mut AppState, runtime: &Arc<Mod
 }
 
 pub(crate) async fn open_morning_desk(state: &mut AppState, runtime: &Arc<ModestyRuntime>) {
-    let rt = runtime.clone();
-    if let Ok(snapshot) = tokio::task::spawn_blocking(move || rt.morning_desk_snapshot()).await {
-        state.modal = Some(ActiveModal::MorningDesk {
-            snapshot,
-            scroll: 0,
-        });
-    }
+    let snapshot = runtime.morning_desk_snapshot_full().await;
+    state.modal = Some(ActiveModal::MorningDesk {
+        snapshot: Box::new(snapshot),
+        scroll: 0,
+    });
 }
 
 pub(crate) async fn open_sites_modal(state: &mut AppState, runtime: &Arc<ModestyRuntime>) {
@@ -1763,7 +1757,7 @@ pub(crate) async fn handle_undo_command(
 
 /// Returns true if a slash command should be forwarded directly to `ModestyRuntime::run_turn`.
 pub(crate) fn is_runtime_forwarded_command(head: &str) -> bool {
-    matches!(head, "/goal" | "/goals" | "/plan")
+    matches!(head, "/goal" | "/goals" | "/plan" | "/orders")
 }
 
 pub(crate) async fn handle_command(

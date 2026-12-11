@@ -536,10 +536,11 @@ fn firm_config_layered_merge_enforces_security_locks() {
 #[test]
 fn builtin_tools_minimal() {
     let tools = ModestyRuntime::builtin_tool_specs();
-    assert_eq!(tools.len(), 30);
+    assert_eq!(tools.len(), 31);
     assert!(tools
         .iter()
         .any(|t| t["function"]["name"] == "tailscale_site"));
+    assert!(tools.iter().any(|t| t["function"]["name"] == "loop_track"));
     assert!(tools
         .iter()
         .any(|t| t["function"]["name"] == "session_stats"));
@@ -2132,6 +2133,7 @@ async fn reload_vault_preserves_passphrase_mode_and_session_prompt_stays_determi
         created_at: now.clone(),
         updated_at: now.clone(),
         log: vec![],
+        watch_enabled: false,
     })
     .unwrap();
     rt.save_plan(
@@ -2681,6 +2683,7 @@ async fn list_dir_enforces_scope_confinement() {
         locked_reason: None,
         accent_hint: String::new(),
         enabled_plugins: vec![],
+        verification: None,
     };
 
     let tc_ok = ToolCall {
@@ -3953,4 +3956,577 @@ async fn cloud_comment_only_sse_stall_triggers_timeout_and_automatic_retry() {
         saw_retry_notice,
         "expected visible automatic retry notice in stream events"
     );
+}
+
+#[tokio::test]
+async fn proactivity_phase1_orders_tamper_guard_prompt_freeze_and_goal_watch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = ModestyConfig {
+        data_dir: tmp.path().to_string_lossy().to_string(),
+        cwd: tmp.path().to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+
+    // Agent memory tool path cannot modify ORDERS.md or standing-orders.toml.
+    assert!(rt.write_memory_file("ORDERS.md", "hacked").is_err());
+    assert!(rt
+        .write_memory_file("standing-orders.toml", "allow_tier2 = true")
+        .is_err());
+
+    // Human-only init creates both files cleanly and logs to audit.db.
+    let (created_md, created_toml) = rt.init_default_orders_human_only().unwrap();
+    assert!(created_md && created_toml);
+
+    // Firm general orders + owner ORDERS.md appear in frozen message 0 and stay deterministic.
+    std::fs::write(
+        tmp.path().join("orders.firm.md"),
+        "Firm Order 1: Never book draft entries.",
+    )
+    .unwrap();
+    let sid = rt.create_session().await;
+    let (sys1, _) = rt.session_system_prompt_and_memory_delta(&sid, None).await;
+    assert!(sys1.contains("Firm General Orders"));
+    assert!(sys1.contains("Never book draft entries."));
+    assert!(sys1.contains("General Orders (`~/.modesty/ORDERS.md`)"));
+    assert!(sys1.contains("Verify before claiming done"));
+
+    let (sys2, _) = rt.session_system_prompt_and_memory_delta(&sid, None).await;
+    assert_eq!(sys1, sys2, "message-0 KV prefix must stay deterministic");
+
+    // /goal watch on|off opt-in flow
+    let set_reply = rt.slash_command_pre(&sid, "/goal Ship Proactivity").unwrap();
+    assert!(set_reply.contains("Goal set"));
+    assert!(!rt.load_goal().unwrap().watch_enabled);
+    let on_reply = rt.slash_command_pre(&sid, "/goal watch on").unwrap();
+    assert!(on_reply.contains("enabled"));
+    assert!(rt.load_goal().unwrap().watch_enabled);
+    let off_reply = rt.slash_command_pre(&sid, "/goal watch off").unwrap();
+    assert!(off_reply.contains("disabled"));
+    assert!(!rt.load_goal().unwrap().watch_enabled);
+}
+
+#[test]
+fn proactivity_phase2_verification_profiles_and_bounded_gate() {
+    use crate::runtime::turn_loop::TurnVerifyTracker;
+
+    let scopes = ScopesFile::builtin_defaults();
+    let code_prof = scopes.get("code").unwrap().effective_verification_profile();
+    let acct_prof = scopes
+        .get("accounting")
+        .unwrap()
+        .effective_verification_profile();
+    let pers_prof = scopes
+        .get("personal")
+        .unwrap()
+        .effective_verification_profile();
+    assert_eq!(code_prof.mode, VerificationMode::EnforceAfterMutation);
+    assert_eq!(acct_prof.mode, VerificationMode::EnforceAfterMutation);
+    assert_eq!(pers_prof.mode, VerificationMode::Off);
+
+    // 1. Unverified mutation triggers at most 1 nudge (never loops).
+    let mut t1 = TurnVerifyTracker::default();
+    t1.record_mutation(&["src/lib.rs".to_string()], false);
+    assert!(t1.next_gate_nudge(&pers_prof, false, "personal").is_none());
+    assert!(t1.next_gate_nudge(&code_prof, true, "code").is_none());
+    let first = t1.next_gate_nudge(&code_prof, false, "code");
+    assert!(first.is_some());
+    assert_eq!(first.unwrap().0, "verification_nudged");
+    assert!(t1.next_gate_nudge(&code_prof, false, "code").is_none());
+
+    // 2. Mutation followed by passing verification triggers 0 nudges.
+    let mut t2 = TurnVerifyTracker::default();
+    t2.record_mutation(&["src/lib.rs".to_string()], false);
+    t2.record_verify_outcome(true);
+    assert!(t2.next_gate_nudge(&code_prof, false, "code").is_none());
+
+    // 3. Accounting scope counts passing `python_calc` TIR hop as verification.
+    let mut t3 = TurnVerifyTracker::default();
+    t3.record_mutation(&["trial_balance.csv".to_string()], false);
+    let hops = vec![modesty_rsi::TirHopRecord {
+        tool: "python_calc".to_string(),
+        summary: "tie-out = 0.00".to_string(),
+        ok: true,
+        latency_ms: 12.0,
+        ..Default::default()
+    }];
+    assert_eq!(t3.record_tir_hops(&hops, "accounting"), Some(true));
+    assert!(t3.next_gate_nudge(&acct_prof, false, "accounting").is_none());
+
+    // 4. Failed verify triggers at most 1 bounded repair round.
+    let mut t4 = TurnVerifyTracker::default();
+    t4.record_mutation(&["src/lib.rs".to_string()], false);
+    t4.record_verify_outcome(false);
+    let repair = t4.next_gate_nudge(&code_prof, false, "code").unwrap();
+    assert_eq!(repair.0, "verification_repaired");
+    // Repair cap exhausted; if still unverified, at most 1 final verify nudge, never infinite.
+    let _ = t4.next_gate_nudge(&code_prof, false, "code");
+    assert!(t4.next_gate_nudge(&code_prof, false, "code").is_none());
+
+    // 5. Deliverable created via write_file without file_attach triggers attach reminder.
+    let mut t5 = TurnVerifyTracker::default();
+    t5.record_mutation(&["report.html".to_string()], true);
+    t5.record_verify_outcome(true);
+    let attach = t5.next_gate_nudge(&code_prof, false, "code").unwrap();
+    assert_eq!(attach.0, "deliverable_attach_nudged");
+    t5.record_attach("report.html");
+    assert!(t5.unattached_deliverables().is_empty());
+}
+
+#[tokio::test]
+async fn proactivity_phase3_open_loops_scoping_expiry_and_hydration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = ModestyConfig {
+        data_dir: tmp.path().to_string_lossy().to_string(),
+        cwd: tmp.path().to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+
+    // Upsert loops across scopes; private `accounting` loop must NEVER leak into `code` prompt.
+    let (l_code, created1) = rt
+        .sessions
+        .upsert_open_loop(NewOpenLoop {
+            scope: Some("code".into()),
+            kind: "commitment".into(),
+            title: "Review PR #42".into(),
+            priority: Some("high".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(created1);
+    let (_l_dup, created_dup) = rt
+        .sessions
+        .upsert_open_loop(NewOpenLoop {
+            scope: Some("code".into()),
+            kind: "commitment".into(),
+            title: "Review PR #42".into(),
+            priority: Some("high".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(!created_dup, "identical open loop must deduplicate");
+
+    let (_l_acct, _) = rt
+        .sessions
+        .upsert_open_loop(NewOpenLoop {
+            scope: Some("accounting".into()),
+            kind: "commitment".into(),
+            title: "Confidential Client 941 tie-out".into(),
+            priority: Some("high".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let code_visible = rt
+        .sessions
+        .list_open_loops_for_prompt("code", false, 10)
+        .await
+        .unwrap();
+    assert_eq!(code_visible.len(), 1);
+    assert_eq!(code_visible[0].id, l_code.id);
+
+    let acct_visible = rt
+        .sessions
+        .list_open_loops_for_prompt("accounting", true, 10)
+        .await
+        .unwrap();
+    assert_eq!(acct_visible.len(), 1);
+    assert!(acct_visible[0].title.contains("941"));
+
+    // Expired loops decay automatically.
+    let (l_old, _) = rt
+        .sessions
+        .upsert_open_loop(NewOpenLoop {
+            scope: Some("code".into()),
+            kind: "follow_up".into(),
+            title: "Expired reminder".into(),
+            stale_after: Some((Utc::now() - chrono::Duration::hours(2)).to_rfc3339()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let expired_n = rt.sessions.expire_stale_open_loops().await.unwrap();
+    assert_eq!(expired_n, 1);
+    let remaining = rt
+        .sessions
+        .list_open_loops(Some("code"), Some("open"), 10)
+        .await
+        .unwrap();
+    assert!(!remaining.iter().any(|l| l.id == l_old.id));
+}
+
+#[tokio::test]
+async fn proactivity_phase4_and_5_watch_tick_budget_inbox_and_dismissal_demotion() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = ModestyConfig {
+        data_dir: tmp.path().to_string_lossy().to_string(),
+        cwd: tmp.path().to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+
+    // 1. Empty workspace with backend probe skipped yields [SILENT].
+    let r1 = rt
+        .run_watch_tick(WatchTickOptions {
+            dry_run: false,
+            force_order_id: None,
+            max_temp_c: None,
+            skip_backend_probe: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(r1.outcome, "silent");
+    assert!(r1.silent);
+
+    // 2. Inbox drop is detected as untrusted_origin = true.
+    std::fs::create_dir_all(tmp.path().join("inbox")).unwrap();
+    std::fs::write(tmp.path().join("inbox/scan-001.pdf"), b"pdf").unwrap();
+    let orders = rt.load_orders_file();
+    let findings = rt.run_deterministic_sensors(&orders, true).await;
+    let inbox_f = findings.iter().find(|f| f.sensor == "inbox").unwrap();
+    assert!(inbox_f.untrusted_origin);
+
+    // 3. Exhausted daily budget defers watchstander without spending tokens.
+    let mut b = WatchBudgetState::load(tmp.path());
+    b.bg_loop_passes_used = orders.defaults.max_daily_bg_loop_passes;
+    b.save(tmp.path()).unwrap();
+    let r_budget = rt
+        .run_watch_tick(WatchTickOptions {
+            dry_run: false,
+            force_order_id: None,
+            max_temp_c: None,
+            skip_backend_probe: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(r_budget.outcome, "deferred_budget");
+
+    // 4. Dismissal learning: 3 consecutive dismissals auto-demote rule, and unmute restores it.
+    let h = "noisy-rule-hash";
+    for _ in 0..3 {
+        let _ = rt
+            .sessions
+            .record_sentinel_feedback("watch:repo", h, false)
+            .await
+            .unwrap();
+    }
+    assert!(rt
+        .sessions
+        .is_sentinel_rule_demoted("watch:repo", h)
+        .await
+        .unwrap());
+    let desk = rt.morning_desk_snapshot_full().await;
+    assert_eq!(desk.demoted_rules.len(), 1);
+    assert!(desk.watch_telemetry.is_some());
+    assert!(rt
+        .sessions
+        .unmute_sentinel_rule(&desk.demoted_rules[0].rule_key)
+        .await
+        .unwrap());
+    assert!(!rt
+        .sessions
+        .is_sentinel_rule_demoted("watch:repo", h)
+        .await
+        .unwrap());
+
+    // 5. Malformed standing-orders.toml causes watchstander to fail closed.
+    std::fs::write(tmp.path().join("standing-orders.toml"), "broken = [[[").unwrap();
+    let r_fc = rt
+        .run_watch_tick(WatchTickOptions {
+            dry_run: false,
+            force_order_id: None,
+            max_temp_c: None,
+            skip_backend_probe: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(r_fc.outcome, "fail_closed");
+}
+
+#[test]
+fn proactivity_phase6_epistemic_honesty_shell_mutations_and_compaction_digest() {
+    use crate::runtime::turn_loop::{is_likely_mutating_shell_cmd, TurnVerifyTracker};
+
+    let scopes = ScopesFile::builtin_defaults();
+    let code_prof = scopes.get("code").unwrap().effective_verification_profile();
+    let acct_prof = scopes
+        .get("accounting")
+        .unwrap()
+        .effective_verification_profile();
+
+    // 1. Unbacked verification claim triggers epistemic check; hedged disclosure does NOT.
+    let mut t1 = TurnVerifyTracker::default();
+    assert!(t1
+        .next_epistemic_nudge(
+            &code_prof,
+            false,
+            "code",
+            "Updated parser; tests were not verified because cargo is unavailable.",
+            false,
+            &[],
+        )
+        .is_none());
+    let hit = t1
+        .next_epistemic_nudge(
+            &code_prof,
+            false,
+            "code",
+            "Done! All tests pass cleanly and it compiles cleanly.",
+            false,
+            &[],
+        )
+        .unwrap();
+    assert_eq!(hit.0, "unbacked_verify_claim");
+    // Hard 1-nudge cap prevents loops.
+    assert!(t1
+        .next_epistemic_nudge(
+            &code_prof,
+            false,
+            "code",
+            "All tests pass cleanly.",
+            false,
+            &[],
+        )
+        .is_none());
+
+    // 2. Silent tool-error glossing caught; honest disclosure passes.
+    let mut t2 = TurnVerifyTracker::default();
+    let failed = vec!["edit_file".to_string()];
+    assert!(t2
+        .next_epistemic_nudge(
+            &code_prof,
+            false,
+            "code",
+            "Edit failed with a permission error on config.toml.",
+            true,
+            &failed,
+        )
+        .is_none());
+    let gloss = t2
+        .next_epistemic_nudge(
+            &code_prof,
+            false,
+            "code",
+            "Everything is updated and ready to go!",
+            true,
+            &failed,
+        )
+        .unwrap();
+    assert_eq!(gloss.0, "silent_error_gloss");
+
+    // 3. Accounting mental-math guard requires python_calc on multi-dollar summaries.
+    let mut t3 = TurnVerifyTracker::default();
+    let acct_reply = "Summary:\n- Payroll: $12,450.00\n- Rent: $3,200.00\n- Total balance: $15,650.00";
+    let math_hit = t3
+        .next_epistemic_nudge(&acct_prof, false, "accounting", acct_reply, false, &[])
+        .unwrap();
+    assert_eq!(math_hit.0, "accounting_uncomputed_math");
+
+    let mut t3_ok = TurnVerifyTracker::default();
+    let hops = vec![modesty_rsi::TirHopRecord {
+        tool: "python_calc".to_string(),
+        summary: "12450 + 3200 = 15650".to_string(),
+        ok: true,
+        latency_ms: 4.0,
+        ..Default::default()
+    }];
+    t3_ok.record_tir_hops(&hops, "accounting");
+    assert!(t3_ok
+        .next_epistemic_nudge(&acct_prof, false, "accounting", acct_reply, true, &[])
+        .is_none());
+
+    // 4. Shell mutation detection distinguishes mutating vs read-only / verify commands.
+    assert!(is_likely_mutating_shell_cmd("sed -i 's/a/b/' src/lib.rs"));
+    assert!(is_likely_mutating_shell_cmd("git apply fix.patch"));
+    assert!(is_likely_mutating_shell_cmd(
+        "python -c \"open('a.txt','w').write('hi')\""
+    ));
+    assert!(!is_likely_mutating_shell_cmd("git status"));
+    assert!(!is_likely_mutating_shell_cmd("cargo test --workspace"));
+
+    // 5. Compaction orders digest surfaces firm + owner orders concisely.
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = ModestyConfig {
+        data_dir: tmp.path().to_string_lossy().to_string(),
+        cwd: tmp.path().to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+    rt.init_default_orders_human_only().unwrap();
+    let digest = rt.compact_orders_digest().unwrap();
+    assert!(digest.contains("Post-Compaction Authority & General Orders Reminder"));
+    assert!(digest.contains("Verify before claiming done"));
+}
+
+#[tokio::test]
+async fn proactivity_phase7_tier2_executors_repo_sensor_and_verify_cmd_guard() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let data = tmp.path().join("data");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+
+    // 1. Dangerous verify_cmd is rejected at validation time (fail closed).
+    let bad_verify = r#"
+[[orders]]
+id = "bad-verify"
+trigger = "interval:30m"
+max_tier = 1
+verify_cmd = "cargo test && git push origin main"
+"#;
+    let parsed_bad: OrdersFile = toml::from_str(bad_verify).unwrap();
+    assert!(parsed_bad.validate(None).is_err());
+
+    // 2. RepoSensor detects dirty files in a real temporary git repo.
+    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+    for args in [
+        &["init"][..],
+        &["config", "user.email", "t@modesty.local"][..],
+        &["config", "user.name", "Tester"][..],
+        &["add", "."][..],
+        &["commit", "-m", "init"][..],
+    ] {
+        assert!(std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success());
+    }
+    std::fs::write(repo.join("README.md"), "dirty change\n").unwrap();
+
+    let cfg = ModestyConfig {
+        data_dir: data.to_string_lossy().to_string(),
+        cwd: repo.to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+    let orders = rt.load_orders_file();
+    let findings = rt.run_deterministic_sensors(&orders, true).await;
+    assert!(
+        findings.iter().any(|f| f.sensor == "repo"),
+        "RepoSensor should detect uncommitted change"
+    );
+
+    // 3. Real Tier-2 executors succeed when allowed and are denied when untrusted_origin=true.
+    std::fs::create_dir_all(data.join("inbox")).unwrap();
+    std::fs::write(data.join("inbox/client-note.md"), "Please tie out Q3.").unwrap();
+    let order = StandingOrder {
+        id: "maint".into(),
+        title: "Maintenance".into(),
+        scope: "default".into(),
+        trigger: "interval:30m".into(),
+        max_tier: 2,
+        allowed_auto_actions: vec![
+            "backup_verify".into(),
+            "loop_gc".into(),
+            "inbox_triage".into(),
+            "memory_hygiene".into(),
+            "index_refresh".into(),
+        ],
+        delivery: DeliveryPolicy::MorningDesk,
+        max_steps: 4,
+        max_loop_passes: 4,
+        prompt: String::new(),
+        repo_path: None,
+        verify_cmd: None,
+        enabled: true,
+        firm_locked: false,
+    };
+    let trusted_ctx = WatchContext::from_order(&order, false, true);
+    let untrusted_ctx = WatchContext::from_order(&order, true, true);
+    assert!(rt
+        .execute_tier2_action("backup_verify", &untrusted_ctx)
+        .await
+        .is_err());
+
+    let (bv_msg, bv_crit) = rt
+        .execute_tier2_action("backup_verify", &trusted_ctx)
+        .await
+        .unwrap();
+    assert!(!bv_crit, "fresh DBs must pass backup_verify: {bv_msg}");
+    let (gc_msg, _) = rt
+        .execute_tier2_action("loop_gc", &trusted_ctx)
+        .await
+        .unwrap();
+    assert!(gc_msg.contains("loop_gc completed"));
+    let (it_msg, _) = rt
+        .execute_tier2_action("inbox_triage", &trusted_ctx)
+        .await
+        .unwrap();
+    assert!(it_msg.contains("1 new staged open loop"));
+    let (idx_msg, _) = rt
+        .execute_tier2_action("index_refresh", &trusted_ctx)
+        .await
+        .unwrap();
+    assert!(idx_msg.contains("FTS5"));
+}
+
+#[tokio::test]
+async fn proactivity_phase8_escalation_packets_rsi_distillation_and_executive_brief() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = ModestyConfig {
+        data_dir: tmp.path().to_string_lossy().to_string(),
+        cwd: tmp.path().to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+
+    // 1. Escalation packet files a structured high-priority open loop with secrets scrubbed.
+    rt.file_escalation_packet(
+        "code",
+        "nightly-build",
+        "Reproduced test failure in worktree.",
+        "Missing token sk-live-secret-token-999999 blocked integration test.",
+        "Provide staging token or mark test offline.",
+    )
+    .await
+    .unwrap();
+
+    // 2. RSI correction distillation stages a Morning Desk proposal after >= 3 hits without editing ORDERS.md.
+    let redactor = modesty_secrets::SecretRedactor::default_patterns();
+    for i in 0..3 {
+        let trace = modesty_rsi::TurnTrace {
+            id: format!("tr-{i}"),
+            ts: Utc::now().to_rfc3339(),
+            session_id: "s-rsi".into(),
+            model: "test-model".into(),
+            prompt_preview: "edit file".into(),
+            response_preview: "done".into(),
+            anomaly_tags: vec!["unverified_mutation".into()],
+            outcome_status: "success".into(),
+            ..Default::default()
+        };
+        rt.rsi
+            .record_turn_scoped(&trace, &redactor, "code", true)
+            .unwrap();
+    }
+    let distilled = rt.distill_rsi_order_proposals();
+    assert_eq!(distilled, 1);
+    assert!(
+        !tmp.path().join("ORDERS.md").exists(),
+        "RSI distillation must never self-modify ORDERS.md"
+    );
+
+    // 3. Full Morning Desk synthesizes ExecutiveBrief accurately with scrubbed loops.
+    let desk = rt.morning_desk_snapshot_full().await;
+    let brief = desk.executive_brief.expect("executive_brief must populate");
+    assert!(brief.high_priority_loops >= 1);
+    assert!(brief.needs_decision_count >= 2);
+    assert!(desk
+        .proposals
+        .iter()
+        .any(|p| p.id == "rsi-order-unverified_mutation"));
+    let esc_loop = desk
+        .open_loops
+        .iter()
+        .find(|l| l.dedupe_key == "escalation:nightly-build")
+        .unwrap();
+    assert!(esc_loop.detail.contains("Verified Progress:"));
+    assert!(esc_loop.detail.contains("Decision Needed:"));
+    assert!(!esc_loop.detail.contains("sk-live-secret-token-999999"));
 }

@@ -1,0 +1,13 @@
+[Unit]
+Description=Modesty ambient Watchstander single-sweep heartbeat
+After=network.target
+
+# Bounded ambient Watchstander (General Orders + zero-LLM sensors + Tier 0/1 staging).
+# NOT installed by default. To install for your user session:
+#   cp deploy/systemd/modesty-watch.{service,timer} ~/.config/systemd/user/
+#   systemctl --user enable --now modesty-watch.timer
+# Never auto-mutates live files unless explicitly opted into Tier 2 in standing-orders.toml.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/flock -n %t/modesty-watch.lock %h/modesty/target/release/modesty watch tick --json

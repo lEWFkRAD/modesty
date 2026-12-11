@@ -685,7 +685,7 @@ fn scope_sentinel_and_morning_desk_modals_render_cleanly() {
 
     // 3. Morning Desk modal
     state.modal = Some(ActiveModal::MorningDesk {
-        snapshot: MorningDeskSnapshot {
+        snapshot: Box::new(MorningDeskSnapshot {
             dream_journal: "## Dream 8\nConsolidated 14 verified pairs.".into(),
             dream_entries: vec!["## Dream 8\nConsolidated 14 verified pairs.".into()],
             staged_pack: Some(serde_json::json!({
@@ -721,7 +721,8 @@ fn scope_sentinel_and_morning_desk_modals_render_cleanly() {
                 "reason": "Healthy decode speed."
             })),
             data_dir: "/tmp".into(),
-        },
+            ..Default::default()
+        }),
         scroll: 0,
     });
     term.draw(|f| render(f, &mut state)).unwrap();
@@ -1171,7 +1172,7 @@ fn modals_and_layout_do_not_panic_on_tiny_and_huge_terminals() {
                 selected: 0,
             },
             ActiveModal::MorningDesk {
-                snapshot: MorningDeskSnapshot {
+                snapshot: Box::new(MorningDeskSnapshot {
                     dream_journal: String::new(),
                     dream_entries: vec![],
                     staged_pack: None,
@@ -1179,7 +1180,8 @@ fn modals_and_layout_do_not_panic_on_tiny_and_huge_terminals() {
                     frontier_queue: vec![],
                     drafter_queue: None,
                     data_dir: "/tmp".into(),
-                },
+                    ..Default::default()
+                }),
                 scroll: 999,
             },
             ActiveModal::AskUser {
@@ -1358,6 +1360,7 @@ fn runtime_forwarded_commands_include_goal_and_plan() {
     assert!(is_runtime_forwarded_command("/goal"));
     assert!(is_runtime_forwarded_command("/goals"));
     assert!(is_runtime_forwarded_command("/plan"));
+    assert!(is_runtime_forwarded_command("/orders"));
     assert!(!is_runtime_forwarded_command("/unknown"));
 }
 

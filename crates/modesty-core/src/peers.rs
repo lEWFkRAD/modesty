@@ -660,6 +660,7 @@ mod tests {
             locked_reason: None,
             accent_hint: String::new(),
             enabled_plugins: Vec::new(),
+            verification: None,
         }
     }
 

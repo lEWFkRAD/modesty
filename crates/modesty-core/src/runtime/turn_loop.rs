@@ -15,6 +15,7 @@ use modesty_secrets::SecretRedactor;
 use crate::checkpoints::CheckpointInfo;
 use crate::config::{ModestyConfig, ThinkingLevel};
 use crate::decision::TurnRouteVerdict;
+use crate::desk::is_verification_tir_hop;
 use crate::events::StreamEvent;
 use crate::history::{
     clean_generated_session_title, compact_intra_turn_messages, compact_messages_on_overflow,
@@ -28,8 +29,8 @@ use crate::llm::{
 use crate::memory::offload_large_tool_output;
 use crate::parallel_tools::{self, BatchCallDescriptor, CallSlotOutcome, ToolMutability};
 use crate::scopes::{
-    enforce_scope_for_effect, enforce_scope_path_for_def, is_verification_command,
-    should_record_rsi_for_scope,
+    enforce_scope_for_effect, enforce_scope_path_for_def, extract_diff_target_paths,
+    is_verification_command, should_record_rsi_for_scope, VerificationMode, VerificationProfile,
 };
 use crate::store::ChatMessage;
 use crate::tool_adapt;
@@ -37,6 +38,370 @@ use crate::tool_adapt;
 use super::{
     annotate_plugin_tool_read_only, extract_file_attach_path, wait_turn_cancelled, ModestyRuntime,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum VerifyStateUpdate {
+    Mutated(Vec<String>),
+    VerifyPassed,
+    VerifyFailed,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct TurnVerifyTracker {
+    pub mutated_paths: Vec<String>,
+    pub mutations_since_verify: usize,
+    pub last_verify_failed: bool,
+    pub created_deliverables: Vec<String>,
+    pub attached_paths: std::collections::HashSet<String>,
+    pub auto_verify_nudges_used: u8,
+    pub auto_repair_nudges_used: u8,
+    pub critic_nudges_used: u8,
+    pub saw_python_calc: bool,
+}
+
+impl TurnVerifyTracker {
+    pub fn record_mutation(&mut self, paths: &[String], is_write_file: bool) {
+        self.mutations_since_verify = self.mutations_since_verify.saturating_add(1);
+        self.last_verify_failed = false;
+        for p in paths {
+            let trimmed = p.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if !self.mutated_paths.iter().any(|x| x == trimmed) {
+                self.mutated_paths.push(trimmed.to_string());
+            }
+            if is_write_file && is_deliverable_path(trimmed)
+                && !self.created_deliverables.iter().any(|x| x == trimmed)
+            {
+                self.created_deliverables.push(trimmed.to_string());
+            }
+        }
+    }
+
+    pub fn record_attach(&mut self, path: &str) {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            self.attached_paths.insert(trimmed.to_string());
+            if let Some(name) = std::path::Path::new(trimmed)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+            {
+                self.attached_paths.insert(name);
+            }
+        }
+    }
+
+    pub fn record_verify_outcome(&mut self, passed: bool) {
+        if passed {
+            self.mutations_since_verify = 0;
+            self.last_verify_failed = false;
+        } else {
+            self.last_verify_failed = true;
+        }
+    }
+
+    pub fn record_tir_hops(&mut self, hops: &[TirHopRecord], scope_name: &str) -> Option<bool> {
+        let is_accounting = scope_name.eq_ignore_ascii_case("accounting");
+        let mut last_result: Option<bool> = None;
+        for hop in hops {
+            let tool = hop.tool.trim().to_ascii_lowercase();
+            if tool == "python_calc" && hop.ok {
+                self.saw_python_calc = true;
+            }
+            let counts_as_verify = is_verification_tir_hop(hop)
+                || (is_accounting && matches!(tool.as_str(), "python_calc" | "tax_lookup"));
+            if counts_as_verify {
+                self.record_verify_outcome(hop.ok);
+                last_result = Some(hop.ok);
+            }
+        }
+        last_result
+    }
+
+    pub fn unattached_deliverables(&self) -> Vec<String> {
+        self.created_deliverables
+            .iter()
+            .filter(|p| {
+                if self.attached_paths.contains(p.as_str()) {
+                    return false;
+                }
+                let fname = std::path::Path::new(p)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string());
+                !fname.is_some_and(|n| self.attached_paths.contains(&n))
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Decide whether the bounded in-turn verification/repair/deliverable gate should fire.
+    /// Guarantees at most 1 verify nudge and at most `max_repair_rounds.min(1)` repair nudge per turn.
+    pub fn next_gate_nudge(
+        &mut self,
+        profile: &VerificationProfile,
+        route_fast_direct: bool,
+        scope_name: &str,
+    ) -> Option<(&'static str, String)> {
+        if route_fast_direct || profile.mode == VerificationMode::Off {
+            return None;
+        }
+        // 1. Bounded repair round if a verification check failed after a mutation (max 1).
+        let repair_cap = profile.max_repair_rounds.min(1);
+        if profile.mode == VerificationMode::EnforceAfterMutation
+            && self.last_verify_failed
+            && self.auto_repair_nudges_used < repair_cap
+        {
+            self.auto_repair_nudges_used = self.auto_repair_nudges_used.saturating_add(1);
+            return Some((
+                "verification_repaired",
+                "[Harness verification gate: your last verification check failed. Spend at most one focused repair pass to fix the root cause and re-run the check; if it still fails, stop and report the exact failure transparently.]".to_string(),
+            ));
+        }
+        // 2. Bounded post-mutation verification nudge (max 1 per turn).
+        if profile.mode == VerificationMode::EnforceAfterMutation
+            && self.mutations_since_verify > 0
+            && self.auto_verify_nudges_used == 0
+        {
+            self.auto_verify_nudges_used = 1;
+            let touched = if self.mutated_paths.is_empty() {
+                "workspace files".to_string()
+            } else {
+                self.mutated_paths
+                    .iter()
+                    .take(6)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let hint = if scope_name.eq_ignore_ascii_case("accounting") {
+                "re-verify totals/tie-out with `python_calc` (must tie at $0.00 or flag explicitly) and ensure outputs remain draft-tier"
+            } else if !profile.required_verify_tools.is_empty() {
+                "run the relevant test, syntax, or build check (e.g. `sandbox_test`, `cargo check`/`cargo test`, `pytest`, `node --check`)"
+            } else {
+                "verify your edits with concrete tool evidence"
+            };
+            return Some((
+                "verification_nudged",
+                format!(
+                    "[Harness verification gate: before finalizing, you modified {touched} without a passing verification check afterward. Please {hint} now, or explicitly disclose what could not be verified and why.]"
+                ),
+            ));
+        }
+        // 3. Deliverable attachment reminder (shares the 1-nudge cap).
+        if profile.check_deliverable_attach && self.auto_verify_nudges_used == 0 {
+            let missing = self.unattached_deliverables();
+            if !missing.is_empty() {
+                self.auto_verify_nudges_used = 1;
+                let list = missing.into_iter().take(4).collect::<Vec<_>>().join(", ");
+                return Some((
+                    "deliverable_attach_nudged",
+                    format!(
+                        "[Harness check: you created deliverable file(s) ({list}) without calling `file_attach`. Call `file_attach` now if the user should see or keep them, or finish concisely if they are intermediate scratch files.]"
+                    ),
+                ));
+            }
+        }
+        None
+    }
+
+    /// Epistemic honesty gate (zero-LLM deterministic check) verifying correspondence between
+    /// claims in the candidate reply and tool evidence observed during this turn:
+    /// 1. Unbacked verification claims when no verification tool passed.
+    /// 2. Silent tool-error glossing when unresolved tool failures exist without disclosure.
+    /// 3. Accounting mental-math guard when multi-figure dollar totals appear without `python_calc`.
+    ///
+    /// Shares the hard `auto_verify_nudges_used <= 1` cap so a turn can never loop.
+    pub fn next_epistemic_nudge(
+        &mut self,
+        profile: &VerificationProfile,
+        route_fast_direct: bool,
+        scope_name: &str,
+        reply_text: &str,
+        saw_verify_cmd: bool,
+        unresolved_failed_tools: &[String],
+    ) -> Option<(&'static str, String)> {
+        if route_fast_direct
+            || profile.mode != VerificationMode::EnforceAfterMutation
+            || self.auto_verify_nudges_used > 0
+        {
+            return None;
+        }
+        let lower = reply_text.to_ascii_lowercase();
+
+        // 1. Unbacked verification claims (never trust prose claims of passing tests/tie-outs).
+        if !saw_verify_cmd && claims_unbacked_verification(&lower) {
+            self.auto_verify_nudges_used = 1;
+            return Some((
+                "unbacked_verify_claim",
+                "[Harness epistemic check: your draft reply claims tests, builds, or tie-out verification passed, but no passing verification tool ran during this turn. Run the actual verification check now, or remove the unbacked claim and explicitly disclose what was not verified.]".to_string(),
+            ));
+        }
+
+        // 2. Unresolved tool failures silently glossed over.
+        if !unresolved_failed_tools.is_empty() && !reply_discloses_error(&lower) {
+            self.auto_verify_nudges_used = 1;
+            let list = unresolved_failed_tools
+                .iter()
+                .take(4)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Some((
+                "silent_error_gloss",
+                format!(
+                    "[Harness epistemic check: tool(s) ({list}) failed during this turn without recovery, yet your draft reply does not mention any failure or caveat. Either resolve the error now or honestly disclose what failed and what remains open.]"
+                ),
+            ));
+        }
+
+        // 3. Accounting mental-math guard: require `python_calc` for multi-figure dollar totals.
+        if scope_name.eq_ignore_ascii_case("accounting")
+            && profile.mode == VerificationMode::EnforceAfterMutation
+            && !self.saw_python_calc
+            && looks_like_uncomputed_accounting_totals(reply_text, &lower)
+        {
+            self.auto_verify_nudges_used = 1;
+            return Some((
+                "accounting_uncomputed_math",
+                "[Harness accounting check: your draft reply presents calculated dollar totals or reconciliations without calling `python_calc` during this turn. Recompute and verify the arithmetic with `python_calc` (must tie at $0.00 or flag explicitly) before finalizing.]".to_string(),
+            ));
+        }
+
+        None
+    }
+}
+
+pub(crate) fn claims_unbacked_verification(lower: &str) -> bool {
+    const HEDGES: &[&str] = &[
+        "not verified",
+        "unverified",
+        "did not run",
+        "didn't run",
+        "could not verify",
+        "unable to verify",
+        "not tested",
+        "untested",
+        "without running",
+    ];
+    if HEDGES.iter().any(|h| lower.contains(h)) {
+        return false;
+    }
+    const CLAIMS: &[&str] = &[
+        "all tests pass",
+        "all tests passed",
+        "tests pass cleanly",
+        "tests passed cleanly",
+        "cargo test passed",
+        "pytest passed",
+        "node --check passed",
+        "compiles cleanly",
+        "build succeeded",
+        "verified pass",
+        "ties at $0.00",
+        "ties to $0.00",
+        "reconciles to $0.00",
+    ];
+    CLAIMS.iter().any(|c| lower.contains(c))
+}
+
+pub(crate) fn reply_discloses_error(lower: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "error",
+        "fail",
+        "failed",
+        "failing",
+        "could not",
+        "couldn't",
+        "unable to",
+        "blocked",
+        "denied",
+        "timeout",
+        "timed out",
+        "warning",
+        "caveat",
+        "unverified",
+        "missing",
+        "not found",
+        "issue",
+    ];
+    MARKERS.iter().any(|m| lower.contains(m))
+}
+
+pub(crate) fn looks_like_uncomputed_accounting_totals(raw: &str, lower: &str) -> bool {
+    const SUMMARY_WORDS: &[&str] = &[
+        "total",
+        "subtotal",
+        "net ",
+        "balance",
+        "difference",
+        "variance",
+        "reconcil",
+        "tie-out",
+        "tie out",
+        "tax due",
+        "941",
+        "sum ",
+    ];
+    if !SUMMARY_WORDS.iter().any(|w| lower.contains(w)) {
+        return false;
+    }
+    // Count distinct dollar-formatted numbers (`$<digit>`).
+    let bytes = raw.as_bytes();
+    let mut dollar_nums = 0usize;
+    for i in 0..bytes.len().saturating_sub(1) {
+        if bytes[i] == b'$' && bytes[i + 1].is_ascii_digit() {
+            dollar_nums += 1;
+            if dollar_nums >= 3 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Fast zero-allocation detector for shell commands that likely mutate workspace files
+/// outside `edit_file`/`write_file`/`apply_verified_diff`.
+pub(crate) fn is_likely_mutating_shell_cmd(command: &str) -> bool {
+    let lower = command.trim().to_ascii_lowercase();
+    if lower.is_empty() || is_verification_command(&lower) {
+        return false;
+    }
+    const PATTERNS: &[&str] = &[
+        "sed -i",
+        "git apply",
+        "patch ",
+        "tee ",
+        "set-content",
+        "add-content",
+        "out-file",
+        "cargo fix",
+        "rustfmt",
+        " > ",
+        " >> ",
+        "mv ",
+        "cp ",
+        "rm ",
+        "touch ",
+    ];
+    if PATTERNS.iter().any(|p| lower.contains(p)) {
+        return true;
+    }
+    (lower.contains("python") || lower.contains("node -e"))
+        && (lower.contains("write_text")
+            || lower.contains("write_bytes")
+            || lower.contains("writefilesync")
+            || lower.contains(".write("))
+}
+
+fn is_deliverable_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    [
+        ".html", ".htm", ".pdf", ".svg", ".png", ".jpg", ".jpeg", ".csv", ".xlsx", ".docx",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
+}
 
 impl ModestyRuntime {
     pub async fn run_turn(
@@ -250,6 +615,7 @@ impl ModestyRuntime {
         // `<think>` blocks; other short text/image prompts consult the decision router and fail
         // safe upward on abstention.
         let has_images = images.as_ref().map(|v| !v.is_empty()).unwrap_or(false);
+        let mut route_fast_direct = false;
         if model_override.is_none()
             && thinking_override.is_none()
             && active_model.eq_ignore_ascii_case("qwen4-35b-a3b")
@@ -263,6 +629,7 @@ impl ModestyRuntime {
                 );
                 active_model = "qwen4-35b-a3b-fast".to_string();
                 active_thinking = ThinkingLevel::Off;
+                route_fast_direct = true;
             } else if self.config.decision_routing_enabled
                 && self.decision.is_enabled()
                 // Never downgrade an active multi-turn tool/coding session to `qwen4-35b-a3b-fast`
@@ -283,6 +650,7 @@ impl ModestyRuntime {
                     );
                     active_model = "qwen4-35b-a3b-fast".to_string();
                     active_thinking = ThinkingLevel::Off;
+                    route_fast_direct = true;
                 }
             }
         }
@@ -322,10 +690,21 @@ impl ModestyRuntime {
                 &model_profile,
             )
             .await;
-        let dynamic_tail_note = self.build_dynamic_tail_context_for_profile(
+        let _ = self.sessions.expire_stale_open_loops().await;
+        let prompt_open_loops = self
+            .sessions
+            .list_open_loops_for_prompt(
+                active_scope.as_ref().map(|s| s.name.as_str()).unwrap_or("default"),
+                active_scope.as_ref().is_some_and(|s| s.no_rsi_export),
+                3,
+            )
+            .await
+            .unwrap_or_default();
+        let dynamic_tail_note = self.build_dynamic_tail_context_with_loops(
             session_id,
             memory_delta.as_deref(),
             model_profile.is_tir,
+            &prompt_open_loops,
         );
         let outer_kv_tokens_saved = strip_completed_turns_ephemera(&mut history);
         let insert_idx =
@@ -529,6 +908,22 @@ impl ModestyRuntime {
             std::collections::HashSet::new();
         // Runtime-verified test/check state for this turn: NEVER trusted from LLM args.
         let mut last_verify_passed = false;
+        let verify_profile: VerificationProfile = active_scope
+            .as_ref()
+            .map(|s| s.effective_verification_profile())
+            .unwrap_or_else(|| VerificationProfile {
+                mode: VerificationMode::Advisory,
+                required_verify_tools: vec![],
+                check_deliverable_attach: true,
+                run_critic_on_deep_loop: false,
+                max_repair_rounds: 1,
+            });
+        let scope_name_str = active_scope
+            .as_ref()
+            .map(|s| s.name.as_str())
+            .unwrap_or("default");
+        let mut verify_tracker = TurnVerifyTracker::default();
+        let mut extra_anomaly_tags: Vec<String> = Vec::new();
 
         let data_dir = self.data_dir_path();
         let turn_id = format!(
@@ -576,6 +971,11 @@ impl ModestyRuntime {
                             saved / 4
                         ),
                     });
+                    if pending_tir_nudge.is_none() {
+                        if let Some(digest) = self.compact_orders_digest() {
+                            pending_tir_nudge = Some(digest);
+                        }
+                    }
                 }
             }
             let mut base_len = messages.len();
@@ -768,6 +1168,18 @@ impl ModestyRuntime {
                                         saved / 4
                                     ),
                                 });
+                                if let Some(digest) = self.compact_orders_digest() {
+                                    messages.push(ChatMessage {
+                                        role: "user".to_string(),
+                                        content: digest,
+                                        reasoning_content: None,
+                                        tool_call_id: None,
+                                        name: None,
+                                        tool_calls: None,
+                                        images: None,
+                                        tir_hops: None,
+                                    });
+                                }
                                 continue;
                             }
                         }
@@ -867,6 +1279,11 @@ impl ModestyRuntime {
             total_kv_folds += completion.kv_folds;
             total_kv_saved += completion.kv_tokens_saved;
             all_tir_hops.extend(completion.tir_hops.iter().cloned());
+            if let Some(tir_ok) = verify_tracker.record_tir_hops(&completion.tir_hops, scope_name_str)
+            {
+                saw_verify_cmd = true;
+                last_verify_passed = tir_ok;
+            }
             if completion.completion_tokens > 0 && completion.decode_elapsed_s > 0.0 {
                 total_decode_tokens += completion.completion_tokens;
                 total_decode_elapsed_s += completion.decode_elapsed_s;
@@ -1063,11 +1480,13 @@ impl ModestyRuntime {
                     Some(completion.tir_hops.clone())
                 },
             };
-            self.sessions.append_message(session_id, &assistant).await?;
-            messages.push(assistant);
-
+            // For final text-only rounds, check verification/epistemic gates BEFORE committing
+            // the premature draft to `sessions.db` so permanent session history stays clean
+            // when a self-check round fires.
             if completion.tool_calls.is_empty() {
                 if hit_tir_cap && tir_continuations < 2 && round + 1 < max_rounds {
+                    self.sessions.append_message(session_id, &assistant).await?;
+                    messages.push(assistant);
                     tir_continuations += 1;
                     let _ = tx.send(StreamEvent::ReasoningDelta {
                         text: format!(
@@ -1080,8 +1499,102 @@ impl ModestyRuntime {
                     );
                     continue;
                 }
+                if !cancelled && round + 1 < max_rounds && !final_content.trim().is_empty() {
+                    let failed_vec: Vec<String> = failed_tool_names.iter().cloned().collect();
+                    let gate_hit = verify_tracker
+                        .next_gate_nudge(&verify_profile, route_fast_direct, scope_name_str)
+                        .or_else(|| {
+                            verify_tracker.next_epistemic_nudge(
+                                &verify_profile,
+                                route_fast_direct,
+                                scope_name_str,
+                                &final_content,
+                                saw_verify_cmd && last_verify_passed,
+                                &failed_vec,
+                            )
+                        });
+                    if let Some((tag, gate_nudge)) = gate_hit {
+                        if !extra_anomaly_tags.iter().any(|t| t == tag) {
+                            extra_anomaly_tags.push(tag.to_string());
+                        }
+                        self.effects.record_custom_audit(
+                            session_id,
+                            "turn_verify_gate",
+                            &format!(
+                                "Triggered bounded verification gate ({tag}) in scope '{scope_name_str}'"
+                            ),
+                            "auto",
+                            true,
+                            &format!(
+                                "mutated_paths={} mutations_since_verify={} failed_tools={}",
+                                verify_tracker.mutated_paths.len(),
+                                verify_tracker.mutations_since_verify,
+                                failed_vec.len()
+                            ),
+                        );
+                        let _ = tx.send(StreamEvent::ReasoningDelta {
+                            text: format!(
+                                "\n[Harness: double-checking work before finalizing ({tag})]\n"
+                            ),
+                        });
+                        // Keep draft in in-memory context for the check round without polluting permanent sessions.db.
+                        messages.push(assistant);
+                        pending_tir_nudge = Some(gate_nudge);
+                        continue;
+                    }
+                    // Independent fresh-eyes completeness critic for high-stakes / multi-round turns
+                    // (strictly fail-closed; skipped on FastDirect or disabled adapter).
+                    if verify_profile.run_critic_on_deep_loop
+                        && !route_fast_direct
+                        && verify_tracker.critic_nudges_used == 0
+                        && verify_tracker.auto_verify_nudges_used == 0
+                        && (round >= 2 || verify_tracker.mutated_paths.len() >= 3)
+                        && self.decision.is_enabled()
+                    {
+                        if let Some((false, decision_id)) = self
+                            .decision
+                            .audit_turn_completeness(
+                                prompt_label,
+                                &final_content,
+                                &verify_tracker.mutated_paths,
+                                &failed_vec,
+                                session_id,
+                            )
+                            .await
+                        {
+                            verify_tracker.critic_nudges_used = 1;
+                            verify_tracker.auto_verify_nudges_used = 1;
+                            if !extra_anomaly_tags.iter().any(|t| t == "critic_nudged") {
+                                extra_anomaly_tags.push("critic_nudged".to_string());
+                            }
+                            self.effects.record_custom_audit(
+                                session_id,
+                                "turn_completeness_critic",
+                                &format!(
+                                    "Independent critic flagged incomplete reply (decision_id={decision_id})"
+                                ),
+                                "auto",
+                                true,
+                                "bounded 1-round completeness check triggered",
+                            );
+                            let _ = tx.send(StreamEvent::ReasoningDelta {
+                                text: "\n[Harness: independent completeness review requested a quick double-check]\n"
+                                    .to_string(),
+                            });
+                            messages.push(assistant);
+                            pending_tir_nudge = Some(
+                                "[Harness completeness check: review every part of the user's request, any tool errors, and modified files. Fill any missed requirement or clearly disclose what remains open before concluding.]".to_string(),
+                            );
+                            continue;
+                        }
+                    }
+                }
+                self.sessions.append_message(session_id, &assistant).await?;
+                messages.push(assistant);
                 break;
             }
+            self.sessions.append_message(session_id, &assistant).await?;
+            messages.push(assistant);
 
             // Execute independent outer tool calls concurrently via join_all while
             // preserving exact original tool_call ordering for StreamEvents and SQLite.
@@ -1091,7 +1604,7 @@ impl ModestyRuntime {
                     wire_name: String,
                     outcome: EffectOutcome,
                     verified_diff: bool,
-                    verify_state_update: Option<bool>,
+                    verify_state_update: Option<VerifyStateUpdate>,
                 },
                 Denied {
                     tc: ToolCall,
@@ -1485,13 +1998,43 @@ impl ModestyRuntime {
                                     }
 
                                     let verify_state_update = match &eff {
-                                        EffectRequest::WriteFile { .. }
-                                        | EffectRequest::EditFile { .. }
-                                        | EffectRequest::ApplyVerifiedDiff { .. } => Some(false),
+                                        EffectRequest::WriteFile { path, .. }
+                                        | EffectRequest::EditFile { path, .. } => {
+                                            if outcome.ok {
+                                                Some(VerifyStateUpdate::Mutated(vec![path.clone()]))
+                                            } else {
+                                                None
+                                            }
+                                        }
+                                        EffectRequest::ApplyVerifiedDiff { diff, .. } => {
+                                            if outcome.ok {
+                                                Some(VerifyStateUpdate::Mutated(
+                                                    extract_diff_target_paths(diff)
+                                                        .into_iter()
+                                                        .map(|p| p.to_string_lossy().to_string())
+                                                        .collect(),
+                                                ))
+                                            } else {
+                                                None
+                                            }
+                                        }
                                         EffectRequest::ExecCommand { command, .. }
                                             if is_verification_command(command) =>
                                         {
-                                            Some(outcome.ok)
+                                            if outcome.ok {
+                                                Some(VerifyStateUpdate::VerifyPassed)
+                                            } else {
+                                                Some(VerifyStateUpdate::VerifyFailed)
+                                            }
+                                        }
+                                        EffectRequest::ExecCommand { command, .. }
+                                            if outcome.ok && is_likely_mutating_shell_cmd(command) =>
+                                        {
+                                            let preview: String =
+                                                command.trim().chars().take(48).collect();
+                                            Some(VerifyStateUpdate::Mutated(vec![format!(
+                                                "shell:{preview}"
+                                            )]))
                                         }
                                         _ => None,
                                     };
@@ -1598,15 +2141,33 @@ impl ModestyRuntime {
                                 verify_state_update,
                             } => {
                                 if let Some(v) = verify_state_update {
-                                    if !v {
-                                        round_had_mutation = true;
-                                        any_mutation_applied = true;
-                                        last_verify_passed = false;
-                                    } else {
-                                        saw_verify_cmd = true;
-                                        if !round_had_mutation {
-                                            last_verify_passed = true;
+                                    match v {
+                                        VerifyStateUpdate::Mutated(paths) => {
+                                            round_had_mutation = true;
+                                            any_mutation_applied = true;
+                                            last_verify_passed = false;
+                                            verify_tracker.record_mutation(
+                                                &paths,
+                                                tc.name == "write_file",
+                                            );
                                         }
+                                        VerifyStateUpdate::VerifyPassed => {
+                                            saw_verify_cmd = true;
+                                            if !round_had_mutation {
+                                                last_verify_passed = true;
+                                                verify_tracker.record_verify_outcome(true);
+                                            }
+                                        }
+                                        VerifyStateUpdate::VerifyFailed => {
+                                            saw_verify_cmd = true;
+                                            last_verify_passed = false;
+                                            verify_tracker.record_verify_outcome(false);
+                                        }
+                                    }
+                                }
+                                if outcome.ok && tc.name == "file_attach" {
+                                    if let Some((p, _)) = extract_file_attach_path(&tc) {
+                                        verify_tracker.record_attach(&p);
                                     }
                                 }
                                 if outcome.ok
@@ -1772,20 +2333,22 @@ impl ModestyRuntime {
                 }
             }
 
-            if !exec_report.cancelled && !paused_for_approval && self.config.resource_meter_enabled {
-                if messages.last().is_some_and(|m| m.role == "tool") {
-                    let est_ctx = estimate_messages_tokens(&messages);
-                    let meter = format_turn_resource_meter(
-                        round + 1,
-                        max_rounds,
-                        turn_started_at.elapsed(),
-                        last_round_context_tokens,
-                        est_ctx,
-                        compact_threshold,
-                    );
-                    if let Some(last_tool_msg) = messages.last_mut() {
-                        last_tool_msg.content.push_str(&meter);
-                    }
+            if !exec_report.cancelled
+                && !paused_for_approval
+                && self.config.resource_meter_enabled
+                && messages.last().is_some_and(|m| m.role == "tool")
+            {
+                let est_ctx = estimate_messages_tokens(&messages);
+                let meter = format_turn_resource_meter(
+                    round + 1,
+                    max_rounds,
+                    turn_started_at.elapsed(),
+                    last_round_context_tokens,
+                    est_ctx,
+                    compact_threshold,
+                );
+                if let Some(last_tool_msg) = messages.last_mut() {
+                    last_tool_msg.content.push_str(&meter);
                 }
             }
 
@@ -1828,10 +2391,10 @@ impl ModestyRuntime {
         // right after a tool call so the user never sees a silent mid-task stop.
         if (hit_round_cap || hit_loop_guard) && !cancelled {
             let wrap_note = if hit_loop_guard {
-                "[Harness note: tool loop guard stopped repeated stuck tool calls for this turn. Do not call more tools; give a clear, honest answer using what you have so far and explain if anything still needs to be checked.]".to_string()
+                "[Harness escalation packet: tool loop guard stopped repeated stuck tool calls for this turn. Do not call more tools. Structure your reply cleanly with three brief headings: (1) **Verified Progress** (only tool-proven facts), (2) **Blocker & What Was Tried**, and (3) **Decision Needed** from the owner.]".to_string()
             } else {
                 format!(
-                    "[Harness note: reached {max_rounds}-round tool cap for this turn. Do not call more tools; concisely report what you completed, what you found, and what remains so the user can tell you to continue.]"
+                    "[Harness escalation packet: reached {max_rounds}-round tool cap for this turn. Do not call more tools. Structure your reply cleanly with three brief headings: (1) **Verified Progress** (only tool-proven facts), (2) **Blocker / Remaining Work**, and (3) **Decision Needed** to continue.]"
                 )
             };
             messages.push(ChatMessage {
@@ -1995,6 +2558,17 @@ impl ModestyRuntime {
             turn_wall_ms,
         };
         trace.anomaly_tags = modesty_rsi::classify_anomalies(&trace);
+        for tag in extra_anomaly_tags {
+            if !trace.anomaly_tags.iter().any(|t| t == &tag) {
+                trace.anomaly_tags.push(tag);
+            }
+        }
+        if any_mutation_applied
+            && verify_tracker.mutations_since_verify > 0
+            && !trace.anomaly_tags.iter().any(|t| t == "unverified_mutation")
+        {
+            trace.anomaly_tags.push("unverified_mutation".to_string());
+        }
 
         let redactor_snap = self
             .redactor

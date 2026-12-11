@@ -12,6 +12,7 @@ use modesty_core::ModestyRuntime;
 use tracing::info;
 
 mod attachments;
+pub mod attention;
 mod auth;
 mod connectors;
 mod doc_reader;
@@ -122,6 +123,17 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/file", get(api_file))
         .route("/api/raw/{*rest}", get(api_raw))
         .route("/api/goal", get(api_goal).post(api_goal_action))
+        .route("/api/orders", get(api_orders).put(api_orders_update))
+        .route("/api/orders/init", post(api_orders_init))
+        .route("/api/watch/status", get(api_watch_status))
+        .route("/api/watch/tick", post(api_watch_tick))
+        .route("/api/loops", get(api_open_loops).post(api_open_loop_create))
+        .route("/api/loops/{id}/resolve", post(api_open_loop_resolve))
+        .route("/api/loops/{id}/dismiss", post(api_open_loop_dismiss))
+        .route(
+            "/api/sentinels/rules/{rule_key}/unmute",
+            post(api_sentinel_rule_unmute),
+        )
         .route("/api/sessions/{id}/plan", get(api_session_plan))
         .route("/api/sessions/{id}/plan/step", post(api_session_plan_step))
         .route("/api/voice/stt", post(api_voice_stt))
@@ -386,6 +398,57 @@ pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<
         loop {
             ticker.tick().await;
             let _ = oauth::refresh_expiring_oauth_plugins(&oauth_rt, true).await;
+        }
+    });
+    // Opt-in in-daemon Watchstander loop: inactive unless `defaults.daemon_watch_enabled = true`
+    // in `standing-orders.toml`. Uses the same fenced `watch.lease`, interactive yield, GPU
+    // thermal guard, daily budget cap, and Attention Router as `modesty watch tick`.
+    let watch_rt = runtime.clone();
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(60));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        ticker.tick().await; // skip immediate boot tick
+        loop {
+            ticker.tick().await;
+            let orders = watch_rt.load_orders_file();
+            if orders.load_error.is_some() || !orders.defaults.daemon_watch_enabled {
+                continue;
+            }
+            let interval_mins = orders.defaults.daemon_watch_interval_mins.clamp(5, 1440) as i64;
+            let st = modesty_core::WatchBudgetState::load(&watch_rt.data_dir_path());
+            let due = st
+                .last_tick_at
+                .as_deref()
+                .and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok())
+                .map(|dt| {
+                    (chrono::Utc::now() - dt.with_timezone(&chrono::Utc))
+                        >= chrono::Duration::minutes(interval_mins)
+                })
+                .unwrap_or(true);
+            if !due {
+                continue;
+            }
+            if let Ok(report) = watch_rt
+                .run_watch_tick(modesty_core::WatchTickOptions::default())
+                .await
+            {
+                if report.urgent_recommended {
+                    let hash = report
+                        .sentinel_case_id
+                        .as_deref()
+                        .or(report.order_id.as_deref())
+                        .unwrap_or("daemon-watch");
+                    let _ = attention::dispatch_proactive_alert(
+                        &watch_rt,
+                        "critical",
+                        modesty_core::DeliveryPolicy::UrgentIfCritical,
+                        &report.outcome,
+                        &report.detail,
+                        hash,
+                    )
+                    .await;
+                }
+            }
         }
     });
     let app = build_router_with_state(state);

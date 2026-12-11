@@ -43,9 +43,19 @@
         <button type="button" class="search-kbd-btn" id="omnibox-trigger" title="Open Command Palette (Ctrl+K)">Ctrl+K</button>
       </div>
 
-      <div class="sessions-wrap">
-        <div class="section-label">Threads</div>
+      <div class="sessions-wrap" id="sessions-wrap">
+        <div class="sessions-head">
+          <div class="sessions-seg" role="tablist" aria-label="Sessions panel">
+            <button type="button" class="sessions-seg-btn active" id="sessions-tab-threads" data-sessions-tab="threads" role="tab" aria-selected="true">Threads</button>
+            <button type="button" class="sessions-seg-btn" id="sessions-tab-watch" data-sessions-tab="watch" role="tab" aria-selected="false">
+              <span>Watch</span>
+              <span class="sessions-watch-badge hidden" id="sessions-watch-badge">0</span>
+            </button>
+          </div>
+          <button type="button" class="sessions-orders-btn" id="sessions-orders-btn" title="General Orders (ORDERS.md &amp; standing-orders.toml)" aria-label="Edit General Orders">Orders</button>
+        </div>
         <div class="sessions" id="sessions"></div>
+        <div class="sessions-watch-pane hidden" id="sessions-watch-pane" role="tabpanel" aria-labelledby="sessions-tab-watch"></div>
       </div>
 
       <div class="sidebar-bottom">
@@ -1022,6 +1032,7 @@
   <script src="modules/jobs-panel.js"></script>
   <script src="modules/peers-panel.js"></script>
   <script src="modules/sites-panel.js"></script>
+  <script src="modules/sessions-watch.js"></script>
   <script src="modules/connectors-panel.js"></script>
   <script src="modules/split-chat.js"></script>
   <script src="app.js"></script>

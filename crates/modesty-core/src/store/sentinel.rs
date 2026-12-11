@@ -1,8 +1,9 @@
 //! Sentinel cases persistence repository over [`SessionStore`].
 
 use anyhow::Result;
-use chrono::Utc;
+use chrono::{Duration, Utc};
 use rusqlite::params;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use modesty_effects::sha256_hex;
@@ -10,6 +11,32 @@ use modesty_effects::sha256_hex;
 use crate::desk::{NewSentinelCase, SentinelCase};
 
 use super::SessionStore;
+
+/// Dismissal / approval feedback state for a sentinel rule class (`source:issue_hash`).
+/// After `DISMISSAL_DEMOTE_THRESHOLD` consecutive dismissals without approvals within 30 days,
+/// the rule is automatically demoted / muted to stop alert fatigue.
+pub const DISMISSAL_DEMOTE_THRESHOLD: u32 = 3;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SentinelSuppressionRule {
+    pub rule_key: String,
+    pub source: String,
+    pub dismiss_count: u32,
+    pub approve_count: u32,
+    pub last_dismissed_at: Option<String>,
+    pub last_approved_at: Option<String>,
+    pub muted_until: Option<String>,
+    pub auto_demoted: bool,
+    pub updated_at: String,
+}
+
+pub fn sentinel_rule_key(source: &str, issue_hash: &str) -> String {
+    format!(
+        "{}:{}",
+        source.trim().to_ascii_lowercase(),
+        issue_hash.trim().to_ascii_lowercase()
+    )
+}
 
 impl SessionStore {
     pub async fn upsert_sentinel_case(
@@ -229,5 +256,178 @@ impl SessionStore {
             updated_at: r.get(11)?,
             resolution_note: r.get(12)?,
         })
+    }
+
+    fn row_to_suppression(r: &rusqlite::Row<'_>) -> rusqlite::Result<SentinelSuppressionRule> {
+        Ok(SentinelSuppressionRule {
+            rule_key: r.get(0)?,
+            source: r.get(1)?,
+            dismiss_count: r.get::<_, i64>(2)?.max(0) as u32,
+            approve_count: r.get::<_, i64>(3)?.max(0) as u32,
+            last_dismissed_at: r.get(4)?,
+            last_approved_at: r.get(5)?,
+            muted_until: r.get(6)?,
+            auto_demoted: r.get::<_, i64>(7)? != 0,
+            updated_at: r.get(8)?,
+        })
+    }
+
+    /// Record a human approval or dismissal for a sentinel case's rule class.
+    /// After 3 dismissals with 0 approvals inside 30 days, sets `auto_demoted = true`
+    /// and `muted_until = now + 30d` so noisy rules automatically step down.
+    pub async fn record_sentinel_feedback(
+        &self,
+        source: &str,
+        issue_hash: &str,
+        approved: bool,
+    ) -> Result<SentinelSuppressionRule> {
+        let key = sentinel_rule_key(source, issue_hash);
+        let src = source.trim().to_ascii_lowercase();
+        self.with_conn(move |conn| {
+            let now = Utc::now();
+            let now_str = now.to_rfc3339();
+            let existing: Option<SentinelSuppressionRule> = conn
+                .query_row(
+                    "SELECT rule_key, source, dismiss_count, approve_count, last_dismissed_at,
+                            last_approved_at, muted_until, auto_demoted, updated_at
+                     FROM sentinel_suppression WHERE rule_key = ?1",
+                    params![&key],
+                    Self::row_to_suppression,
+                )
+                .ok();
+
+            let (mut dismiss_count, mut approve_count, mut last_dis, mut last_app) = match existing
+            {
+                Some(prev) => {
+                    // Reset stale dismissal window older than 30 days.
+                    let stale_dismiss = prev
+                        .last_dismissed_at
+                        .as_deref()
+                        .and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok())
+                        .is_some_and(|dt| (now - dt.with_timezone(&Utc)) > Duration::days(30));
+                    let dc = if stale_dismiss { 0 } else { prev.dismiss_count };
+                    (
+                        dc,
+                        prev.approve_count,
+                        prev.last_dismissed_at,
+                        prev.last_approved_at,
+                    )
+                }
+                None => (0u32, 0u32, None, None),
+            };
+
+            let (auto_demoted, muted_until) = if approved {
+                approve_count = approve_count.saturating_add(1);
+                dismiss_count = 0;
+                last_app = Some(now_str.clone());
+                (false, None)
+            } else {
+                dismiss_count = dismiss_count.saturating_add(1);
+                last_dis = Some(now_str.clone());
+                if dismiss_count >= DISMISSAL_DEMOTE_THRESHOLD && approve_count == 0 {
+                    (true, Some((now + Duration::days(30)).to_rfc3339()))
+                } else {
+                    (false, None)
+                }
+            };
+
+            conn.execute(
+                "INSERT INTO sentinel_suppression (
+                    rule_key, source, dismiss_count, approve_count, last_dismissed_at,
+                    last_approved_at, muted_until, auto_demoted, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(rule_key) DO UPDATE SET
+                    dismiss_count = excluded.dismiss_count,
+                    approve_count = excluded.approve_count,
+                    last_dismissed_at = excluded.last_dismissed_at,
+                    last_approved_at = excluded.last_approved_at,
+                    muted_until = excluded.muted_until,
+                    auto_demoted = excluded.auto_demoted,
+                    updated_at = excluded.updated_at",
+                params![
+                    &key,
+                    &src,
+                    dismiss_count as i64,
+                    approve_count as i64,
+                    &last_dis,
+                    &last_app,
+                    &muted_until,
+                    if auto_demoted { 1i64 } else { 0i64 },
+                    &now_str,
+                ],
+            )?;
+
+            Ok(SentinelSuppressionRule {
+                rule_key: key,
+                source: src,
+                dismiss_count,
+                approve_count,
+                last_dismissed_at: last_dis,
+                last_approved_at: last_app,
+                muted_until,
+                auto_demoted,
+                updated_at: now_str,
+            })
+        })
+        .await
+    }
+
+    pub async fn is_sentinel_rule_demoted(&self, source: &str, issue_hash: &str) -> Result<bool> {
+        let key = sentinel_rule_key(source, issue_hash);
+        self.with_conn(move |conn| {
+            let row: Option<(i64, Option<String>)> = conn
+                .query_row(
+                    "SELECT auto_demoted, muted_until FROM sentinel_suppression WHERE rule_key = ?1",
+                    params![key],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .ok();
+            let Some((demoted, muted_until)) = row else {
+                return Ok(false);
+            };
+            if demoted == 0 {
+                return Ok(false);
+            }
+            if let Some(until) = muted_until {
+                if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&until) {
+                    return Ok(Utc::now() < dt.with_timezone(&Utc));
+                }
+            }
+            Ok(true)
+        })
+        .await
+    }
+
+    pub async fn list_demoted_sentinel_rules(&self) -> Result<Vec<SentinelSuppressionRule>> {
+        self.with_conn(move |conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT rule_key, source, dismiss_count, approve_count, last_dismissed_at,
+                        last_approved_at, muted_until, auto_demoted, updated_at
+                 FROM sentinel_suppression
+                 WHERE auto_demoted = 1
+                 ORDER BY updated_at DESC LIMIT 50",
+            )?;
+            let mut out = Vec::new();
+            for r in stmt.query_map([], Self::row_to_suppression)? {
+                out.push(r?);
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    pub async fn unmute_sentinel_rule(&self, rule_key: &str) -> Result<bool> {
+        let key = rule_key.trim().to_ascii_lowercase();
+        let now_str = Utc::now().to_rfc3339();
+        self.with_conn(move |conn| {
+            let n = conn.execute(
+                "UPDATE sentinel_suppression
+                 SET auto_demoted = 0, dismiss_count = 0, muted_until = NULL, updated_at = ?1
+                 WHERE rule_key = ?2",
+                params![now_str, key],
+            )?;
+            Ok(n > 0)
+        })
+        .await
     }
 }

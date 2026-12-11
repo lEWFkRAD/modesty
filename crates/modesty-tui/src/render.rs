@@ -2281,6 +2281,25 @@ pub(crate) fn render_morning_desk_modal(
 
     let mut lines: Vec<Line<'static>> = Vec::new();
 
+    // 0. Chief-of-Staff Executive Brief
+    if let Some(ref brief) = snapshot.executive_brief {
+        lines.push(Line::from(Span::styled(
+            " ✦ Executive Brief",
+            Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
+        )));
+        lines.push(Line::from(Span::styled(
+            format!("   {}", sanitize_single_line(&brief.headline)),
+            Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
+        )));
+        for b in brief.bullets.iter().take(4) {
+            lines.push(Line::from(Span::styled(
+                format!("   • {}", sanitize_single_line(b)),
+                Style::default().fg(pal.muted),
+            )));
+        }
+        lines.push(Line::from(""));
+    }
+
     // 1. Dream Journal / Staged Pack Gate Summary
     lines.push(Line::from(Span::styled(
         " ✦ Dream Journal & Staged Pack",
@@ -2453,6 +2472,65 @@ pub(crate) fn render_morning_desk_modal(
     } else {
         lines.push(Line::from(Span::styled(
             "   No drafter telemetry yet (~/.modesty/drafter_queue.json).",
+            Style::default().fg(pal.dim),
+        )));
+    }
+
+    lines.push(Line::from(""));
+    lines.push(Line::from(vec![
+        Span::styled(
+            " ✦ Watchstander, Goal & Open Loops ",
+            Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!(
+                "({} open loop(s) · {} pending approval(s))",
+                snapshot.open_loops.len(),
+                snapshot.pending_approvals_count
+            ),
+            Style::default().fg(pal.muted),
+        ),
+    ]));
+    if let Some(ref wt) = snapshot.watch_telemetry {
+        lines.push(Line::from(vec![
+            Span::styled("   Watch: ", Style::default().fg(pal.dim)),
+            Span::styled(
+                format!(
+                    "{} · BG budget {}/{} · {} active order(s)",
+                    sanitize_single_line(&wt.last_tick_outcome),
+                    wt.bg_loop_passes_used,
+                    wt.bg_loop_passes_cap,
+                    wt.active_orders_count
+                ),
+                Style::default().fg(pal.text),
+            ),
+        ]));
+    }
+    if let Some(ref g) = snapshot.active_goal {
+        if g.status == "active" {
+            let watch_tag = if g.watch_enabled { "watch:on" } else { "watch:off" };
+            lines.push(Line::from(vec![
+                Span::styled(format!("   Goal ({watch_tag}): "), Style::default().fg(pal.dim)),
+                Span::styled(sanitize_single_line(&g.text), Style::default().fg(pal.ok)),
+            ]));
+        }
+    }
+    for l in snapshot.open_loops.iter().take(4) {
+        let title: String = sanitize_single_line(&l.title).chars().take(60).collect();
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("   • [{}] ", sanitize_single_line(&l.priority)),
+                Style::default().fg(if l.priority == "high" { pal.warn } else { pal.dim }),
+            ),
+            Span::styled(title, Style::default().fg(pal.muted)),
+        ]));
+    }
+    if !snapshot.demoted_rules.is_empty() {
+        lines.push(Line::from(Span::styled(
+            format!(
+                "   Auto-muted noisy rule(s): {}",
+                snapshot.demoted_rules.len()
+            ),
             Style::default().fg(pal.dim),
         )));
     }

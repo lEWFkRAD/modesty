@@ -321,6 +321,31 @@ async fn apns_jwt(cfg: &ApnsConfig) -> Option<String> {
 /// concurrency. Prunes HTTP 410 Unregistered tokens automatically. Best effort:
 /// any failure is logged and swallowed so a push problem can never disturb a turn.
 pub async fn notify_turn_done(data_dir: PathBuf, session_id: String) {
+    let payload = serde_json::json!({
+        "aps": {
+            "alert": {"title": "Modesty", "body": "Your turn finished."},
+            "sound": "default"
+        },
+        "session_id": session_id
+    });
+    send_apns_alert_payload(data_dir, payload).await;
+}
+
+/// Send an urgent Watchstander / Sentinel alert to registered APNs devices (best effort,
+/// strictly gated upstream by `attention::dispatch_proactive_alert`).
+pub async fn notify_urgent_alert(data_dir: PathBuf, title: String, body: String) {
+    let payload = serde_json::json!({
+        "aps": {
+            "alert": {"title": title, "body": body},
+            "sound": "default",
+            "interruption-level": "time-sensitive"
+        },
+        "kind": "urgent_alert"
+    });
+    send_apns_alert_payload(data_dir, payload).await;
+}
+
+async fn send_apns_alert_payload(data_dir: PathBuf, payload_val: serde_json::Value) {
     let dir_for_load = data_dir.clone();
     let Ok((cfg_opt, records)) = tokio::task::spawn_blocking(move || {
         let cfg = load_config(&dir_for_load);
@@ -348,13 +373,7 @@ pub async fn notify_turn_done(data_dir: PathBuf, session_id: String) {
         tracing::warn!("push: could not build the APNs JWT");
         return;
     };
-    let payload = std::sync::Arc::new(serde_json::json!({
-        "aps": {
-            "alert": {"title": "Modesty", "body": "Your turn finished."},
-            "sound": "default"
-        },
-        "session_id": session_id
-    }));
+    let payload = std::sync::Arc::new(payload_val);
     let host = apns_host();
     let client = push_client();
     let jwt_ref = &jwt;

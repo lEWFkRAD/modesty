@@ -289,6 +289,16 @@ enum Command {
         #[command(subcommand)]
         action: JobsAction,
     },
+    /// Inspect or initialize General Orders (`ORDERS.md` & `standing-orders.toml`)
+    Orders {
+        #[command(subcommand)]
+        action: OrdersAction,
+    },
+    /// Run or inspect the bounded ambient Watchstander heartbeat
+    Watch {
+        #[command(subcommand)]
+        action: WatchAction,
+    },
     /// Launch the Sovereign Studio Electron desktop UI
     #[command(alias = "gui", alias = "desktop")]
     Ui {
@@ -326,6 +336,38 @@ enum Command {
         /// (e.g. a Windows .exe built on another machine)
         #[arg(long)]
         binary: Option<PathBuf>,
+    },
+}
+
+#[derive(Clone, Subcommand)]
+enum OrdersAction {
+    /// Display General Orders, firm lock posture, and operational standing orders
+    Show {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create starter `ORDERS.md` and `standing-orders.toml` if not yet present
+    Init,
+}
+
+#[derive(Clone, Subcommand)]
+enum WatchAction {
+    /// Execute a single fenced Watchstander sweep (at most 1 work item, returns [SILENT] if idle)
+    Tick {
+        /// Run deterministic preflight and sensors without executing model calls or ingesting cases
+        #[arg(long)]
+        dry_run: bool,
+        /// Force a specific enabled standing order ID for this tick
+        #[arg(long)]
+        order: Option<String>,
+        /// Output machine-readable JSON report
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show Watchstander telemetry, daily background budget, and quiet-hours posture
+    Status {
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -1507,6 +1549,155 @@ fn cmd_audit(cli: &Cli, limit: usize, action: Option<AuditAction>) -> Result<()>
     Ok(())
 }
 
+fn cmd_orders(cli: &Cli, action: OrdersAction) -> Result<()> {
+    let cfg = load_config(cli)?;
+    let dir = ModestyConfig::expand_path(&cfg.data_dir);
+    match action {
+        OrdersAction::Show { json } => {
+            let loaded = modesty_core::OrdersFile::load_or_default(&dir, Some(&cfg.policy));
+            let orders_md = modesty_core::orders::read_orders_md_capped(
+                &modesty_core::orders::orders_md_path(&dir),
+            );
+            let firm_md = modesty_core::orders::read_orders_md_capped(
+                &modesty_core::orders::firm_orders_md_path(&dir),
+            );
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "data_dir": dir.to_string_lossy(),
+                        "firm_orders_active": loaded.firm_orders_active,
+                        "load_error": loaded.load_error,
+                        "defaults": loaded.defaults,
+                        "orders": loaded.orders,
+                        "has_firm_orders_md": !firm_md.is_empty(),
+                        "has_orders_md": !orders_md.is_empty(),
+                    }))?
+                );
+            } else {
+                println!("Modesty General Orders ({})", dir.display());
+                if let Some(ref err) = loaded.load_error {
+                    eprintln!("FAIL-CLOSED: {err}");
+                }
+                println!(
+                    "  quiet_hours={}  daily_bg_cap={}  urgent_cap={}/hr  allow_tier2={}  firm_locked={}",
+                    loaded.defaults.quiet_hours.as_deref().unwrap_or("none"),
+                    loaded.defaults.max_daily_bg_loop_passes,
+                    loaded.defaults.max_urgent_alerts_per_hour,
+                    loaded.defaults.allow_tier2,
+                    loaded.firm_orders_active,
+                );
+                if !orders_md.is_empty() {
+                    println!("\n{}", orders_md);
+                } else {
+                    println!("\n(no ORDERS.md yet — run `modesty orders init`)");
+                }
+                if !loaded.orders.is_empty() {
+                    println!("\nOperational Standing Orders:");
+                    for o in &loaded.orders {
+                        println!(
+                            "  - {:<24} tier={} {:<16} {:<18} enabled={}{}",
+                            o.id,
+                            o.max_tier,
+                            o.trigger,
+                            o.delivery.as_str(),
+                            o.enabled,
+                            if o.firm_locked { " [firm]" } else { "" }
+                        );
+                    }
+                }
+            }
+            Ok(())
+        }
+        OrdersAction::Init => {
+            std::fs::create_dir_all(&dir)?;
+            let md_path = modesty_core::orders::orders_md_path(&dir);
+            let toml_path = modesty_core::orders::standing_orders_toml_path(&dir);
+            let mut created_md = false;
+            let mut created_toml = false;
+            if !md_path.exists() {
+                modesty_core::orders::write_text_atomic(&md_path, modesty_core::DEFAULT_ORDERS_MD)?;
+                created_md = true;
+            }
+            if !toml_path.exists() {
+                modesty_core::orders::write_text_atomic(
+                    &toml_path,
+                    modesty_core::DEFAULT_STANDING_ORDERS_TOML,
+                )?;
+                created_toml = true;
+            }
+            println!(
+                "Orders initialized in {} (ORDERS.md created={}, standing-orders.toml created={})",
+                dir.display(),
+                created_md,
+                created_toml
+            );
+            Ok(())
+        }
+    }
+}
+
+async fn cmd_watch(cli: &Cli, action: WatchAction) -> Result<()> {
+    let (runtime, _dir) = build_runtime(cli, false, false).await?;
+    match action {
+        WatchAction::Status { json } => {
+            let snap = runtime.watch_telemetry_snapshot();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&snap)?);
+            } else {
+                println!("Modesty Watchstander Status:");
+                println!(
+                    "  last_tick={}  outcome={}",
+                    snap.last_tick_at.as_deref().unwrap_or("never"),
+                    snap.last_tick_outcome
+                );
+                println!(
+                    "  bg_loop_passes={}/{}  ticks_today={}  silent={}  thermal_defers={}  interactive_defers={}",
+                    snap.bg_loop_passes_used,
+                    snap.bg_loop_passes_cap,
+                    snap.ticks_run_today,
+                    snap.silent_ticks_today,
+                    snap.thermal_defers_today,
+                    snap.interactive_defers_today
+                );
+                println!(
+                    "  active_orders={}  allow_tier2={}  quiet_hours={} (active={})",
+                    snap.active_orders_count,
+                    snap.allow_tier2,
+                    snap.quiet_hours.as_deref().unwrap_or("none"),
+                    snap.quiet_hours_active
+                );
+                if let Some(ref err) = snap.orders_load_error {
+                    eprintln!("  FAIL-CLOSED: {err}");
+                }
+            }
+            Ok(())
+        }
+        WatchAction::Tick {
+            dry_run,
+            order,
+            json,
+        } => {
+            let report = runtime
+                .run_watch_tick(modesty_core::WatchTickOptions {
+                    dry_run,
+                    force_order_id: order,
+                    max_temp_c: None,
+                    skip_backend_probe: false,
+                })
+                .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else if report.silent {
+                println!("[SILENT] {} — {}", report.outcome, report.detail);
+            } else {
+                println!("[{}] {}", report.outcome, report.detail);
+            }
+            Ok(())
+        }
+    }
+}
+
 fn cmd_scope(cli: &Cli, action: ScopeAction) -> Result<()> {
     let cfg = load_config(cli)?;
     let dir = ModestyConfig::expand_path(&cfg.data_dir);
@@ -1875,6 +2066,7 @@ fn main() -> Result<()> {
         Some(Command::Scope { action }) => return cmd_scope(&cli, action),
         Some(Command::Checkpoint { action }) => return cmd_checkpoint(&cli, action),
         Some(Command::Jobs { action }) => return cmd_jobs(&cli, action),
+        Some(Command::Orders { action }) => return cmd_orders(&cli, action),
         Some(Command::Ui { args }) => return cmd_ui(&args),
         Some(Command::Update { action }) => {
             let cfg = load_config(&cli)?;
@@ -1947,6 +2139,7 @@ fn main() -> Result<()> {
             let (runtime, _dir) = build_runtime(&cli, true, false).await?;
             cmd_plugins(&runtime).await
         }),
+        Some(Command::Watch { action }) => current_thread_rt()?.block_on(cmd_watch(&cli, action)),
         Some(
             Command::Personas
             | Command::Secret { .. }
@@ -1955,6 +2148,7 @@ fn main() -> Result<()> {
             | Command::Scope { .. }
             | Command::Checkpoint { .. }
             | Command::Jobs { .. }
+            | Command::Orders { .. }
             | Command::Ui { .. }
             | Command::Update { .. }
             | Command::Sites { .. }
@@ -2052,6 +2246,42 @@ mod tests {
                     stdin: true
                 }
             }) if scope == "telegram" && name == "bot_token"
+        ));
+
+        let c11 = Cli::try_parse_from(["modesty", "orders", "show", "--json"]).unwrap();
+        assert!(matches!(
+            c11.command,
+            Some(Command::Orders {
+                action: OrdersAction::Show { json: true }
+            })
+        ));
+
+        let c12 = Cli::try_parse_from(["modesty", "orders", "init"]).unwrap();
+        assert!(matches!(
+            c12.command,
+            Some(Command::Orders {
+                action: OrdersAction::Init
+            })
+        ));
+
+        let c13 = Cli::try_parse_from(["modesty", "watch", "tick", "--dry-run", "--json"]).unwrap();
+        assert!(matches!(
+            c13.command,
+            Some(Command::Watch {
+                action: WatchAction::Tick {
+                    dry_run: true,
+                    order: None,
+                    json: true
+                }
+            })
+        ));
+
+        let c14 = Cli::try_parse_from(["modesty", "watch", "status", "--json"]).unwrap();
+        assert!(matches!(
+            c14.command,
+            Some(Command::Watch {
+                action: WatchAction::Status { json: true }
+            })
         ));
     }
 

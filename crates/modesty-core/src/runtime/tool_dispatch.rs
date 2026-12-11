@@ -2090,6 +2090,189 @@ impl ModestyRuntime {
                     }
                 }
             }
+            "loop_track" => {
+                let action = args
+                    .get("action")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("list")
+                    .trim()
+                    .to_ascii_lowercase();
+                let active_scope_name = scope
+                    .map(|s| s.name.as_str())
+                    .unwrap_or("default")
+                    .to_string();
+                let is_private_scope = scope.is_some_and(|s| s.no_rsi_export);
+                match action.as_str() {
+                    "list" => {
+                        let _ = self.sessions.expire_stale_open_loops().await;
+                        match self
+                            .sessions
+                            .list_open_loops_for_prompt(&active_scope_name, is_private_scope, 20)
+                            .await
+                        {
+                            Ok(loops) if loops.is_empty() => Some(EffectOutcome {
+                                ok: true,
+                                status: "ok".to_string(),
+                                output: format!("No open loops in scope '{active_scope_name}'."),
+                                audit_id: Uuid::new_v4().to_string(),
+                            }),
+                            Ok(loops) => {
+                                let lines: Vec<String> = loops
+                                    .iter()
+                                    .map(|l| {
+                                        let due = l
+                                            .due_at
+                                            .as_deref()
+                                            .map(|d| format!(" (due {d})"))
+                                            .unwrap_or_default();
+                                        format!(
+                                            "- [{}] `{}` ({}, {}){}: {}",
+                                            l.priority, l.id, l.kind, l.scope, due, l.title
+                                        )
+                                    })
+                                    .collect();
+                                Some(EffectOutcome {
+                                    ok: true,
+                                    status: "ok".to_string(),
+                                    output: lines.join("\n"),
+                                    audit_id: Uuid::new_v4().to_string(),
+                                })
+                            }
+                            Err(e) => Some(EffectOutcome {
+                                ok: false,
+                                status: "error".to_string(),
+                                output: format!("loop_track list failed: {e}"),
+                                audit_id: Uuid::new_v4().to_string(),
+                            }),
+                        }
+                    }
+                    "add" => {
+                        let raw_title = args
+                            .get("title")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim();
+                        let raw_detail = args
+                            .get("detail")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim();
+                        if raw_title.is_empty() {
+                            return Some(EffectOutcome {
+                                ok: false,
+                                status: "error".to_string(),
+                                output: "loop_track add requires a non-empty title.".to_string(),
+                                audit_id: Uuid::new_v4().to_string(),
+                            });
+                        }
+                        let title = self.scrub(raw_title);
+                        let detail = self.scrub(raw_detail);
+                        let kind = args
+                            .get("kind")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("follow_up")
+                            .to_string();
+                        let priority = args
+                            .get("priority")
+                            .and_then(|v| v.as_str())
+                            .map(ToString::to_string);
+                        let due_at = args
+                            .get("due_at")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty());
+                        let stale_hours = args
+                            .get("stale_after_hours")
+                            .and_then(|v| v.as_i64())
+                            .map(|h| h.clamp(1, 2160))
+                            .unwrap_or(336);
+                        let stale_after =
+                            Some((Utc::now() + chrono::Duration::hours(stale_hours)).to_rfc3339());
+                        let owner = self.owner_first_name();
+                        match self
+                            .sessions
+                            .upsert_open_loop(crate::store::NewOpenLoop {
+                                dedupe_key: None,
+                                owner,
+                                scope: Some(active_scope_name.clone()),
+                                kind,
+                                title,
+                                detail,
+                                source_session_id: Some(session_id.to_string()),
+                                priority,
+                                due_at,
+                                stale_after,
+                            })
+                            .await
+                        {
+                            Ok((rec, created)) => Some(EffectOutcome {
+                                ok: true,
+                                status: "ok".to_string(),
+                                output: format!(
+                                    "{} open loop `{}` in scope '{}': {}",
+                                    if created { "Tracked" } else { "Updated" },
+                                    rec.id,
+                                    rec.scope,
+                                    rec.title
+                                ),
+                                audit_id: Uuid::new_v4().to_string(),
+                            }),
+                            Err(e) => Some(EffectOutcome {
+                                ok: false,
+                                status: "error".to_string(),
+                                output: format!("loop_track add failed: {e}"),
+                                audit_id: Uuid::new_v4().to_string(),
+                            }),
+                        }
+                    }
+                    "resolve" | "dismiss" => {
+                        let id = args
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim();
+                        if id.is_empty() {
+                            return Some(EffectOutcome {
+                                ok: false,
+                                status: "error".to_string(),
+                                output: format!("loop_track {action} requires an id."),
+                                audit_id: Uuid::new_v4().to_string(),
+                            });
+                        }
+                        let target_status = if action == "resolve" {
+                            "resolved"
+                        } else {
+                            "dismissed"
+                        };
+                        match self.sessions.update_open_loop_status(id, target_status).await {
+                            Ok(Some(rec)) => Some(EffectOutcome {
+                                ok: true,
+                                status: "ok".to_string(),
+                                output: format!("Open loop `{}` marked {target_status}: {}", rec.id, rec.title),
+                                audit_id: Uuid::new_v4().to_string(),
+                            }),
+                            Ok(None) => Some(EffectOutcome {
+                                ok: false,
+                                status: "error".to_string(),
+                                output: format!("Open loop not found: {id}"),
+                                audit_id: Uuid::new_v4().to_string(),
+                            }),
+                            Err(e) => Some(EffectOutcome {
+                                ok: false,
+                                status: "error".to_string(),
+                                output: format!("loop_track {action} failed: {e}"),
+                                audit_id: Uuid::new_v4().to_string(),
+                            }),
+                        }
+                    }
+                    _ => Some(EffectOutcome {
+                        ok: false,
+                        status: "error".to_string(),
+                        output: "loop_track action must be add, list, resolve, or dismiss.".to_string(),
+                        audit_id: Uuid::new_v4().to_string(),
+                    }),
+                }
+            }
             "memory_update" => {
                 if scope.is_some_and(|s| s.no_rsi_export) {
                     let sname = scope.map(|s| s.name.as_str()).unwrap_or("private");

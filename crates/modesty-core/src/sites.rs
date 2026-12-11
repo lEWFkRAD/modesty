@@ -627,12 +627,12 @@ pub fn is_sensitive_static_dir(
     if normalized.parent().is_none() {
         return true;
     }
-    let lower = normalized.to_string_lossy().to_ascii_lowercase();
-    for forbidden_prefix in ["/etc", "/proc", "/sys", "/dev", "/root/.ssh", "c:\\windows"] {
-        if lower == forbidden_prefix
-            || lower.starts_with(&format!("{forbidden_prefix}/"))
-            || lower.starts_with(&format!("{forbidden_prefix}\\"))
-        {
+    let lower = normalized
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    for forbidden_prefix in ["/etc", "/proc", "/sys", "/dev", "/root/.ssh", "c:/windows"] {
+        if lower == forbidden_prefix || lower.starts_with(&format!("{forbidden_prefix}/")) {
             return true;
         }
     }
@@ -1954,11 +1954,17 @@ impl TailscaleSitesManager {
         }
         if delete_files && rec.kind == SiteKind::Static {
             // ONLY auto-delete if the directory is strictly inside <data_dir>/sites/<slug>
-            let managed_dir = modesty_effects::normalize_lexical(&self.sites_root.join(&rec.id));
+            let raw_managed = self.sites_root.join(&rec.id);
+            let managed_norm = modesty_effects::normalize_lexical(&raw_managed);
+            let managed_canon = std::fs::canonicalize(&raw_managed).ok();
             if let Some(ref src) = rec.source_dir {
-                let src_norm = modesty_effects::normalize_lexical(Path::new(src));
-                if src_norm == managed_dir && managed_dir.exists() {
-                    let _ = std::fs::remove_dir_all(&managed_dir);
+                let src_path = Path::new(src);
+                let src_norm = modesty_effects::normalize_lexical(src_path);
+                let src_canon = std::fs::canonicalize(src_path).ok();
+                let matches_managed = src_norm == managed_norm
+                    || (src_canon.is_some() && src_canon == managed_canon);
+                if matches_managed && raw_managed.exists() {
+                    let _ = std::fs::remove_dir_all(&raw_managed);
                 }
             }
         }

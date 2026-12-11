@@ -260,10 +260,26 @@ pub(crate) async fn api_webhook_sentinel(
         .ingest_sentinel_case(payload)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let attention = if created && case.severity.eq_ignore_ascii_case("critical") {
+        Some(
+            crate::attention::dispatch_proactive_alert(
+                &rt,
+                &case.severity,
+                modesty_core::DeliveryPolicy::UrgentIfCritical,
+                &case.title,
+                &case.summary,
+                &case.issue_hash,
+            )
+            .await,
+        )
+    } else {
+        None
+    };
     Ok(Json(json!({
         "ok": true,
         "created": created,
         "case": case,
+        "attention": attention,
     })))
 }
 
@@ -339,7 +355,7 @@ pub(crate) async fn api_sentinel_dismiss(
 pub(crate) async fn api_morning_desk(
     State(rt): State<Arc<ModestyRuntime>>,
 ) -> Json<MorningDeskSnapshot> {
-    Json(rt.morning_desk_snapshot())
+    Json(rt.morning_desk_snapshot_full().await)
 }
 
 pub(crate) async fn api_proposals(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
@@ -712,9 +728,8 @@ pub(crate) async fn api_goal(State(rt): State<Arc<ModestyRuntime>>) -> Json<Valu
     Json(json!({ "goal": rt.load_goal() }))
 }
 
-/// POST /api/goal {action: "done" | "clear"} — close or remove the
-/// standing goal without going through a chat session (the mobile app
-/// has no session-independent way to reach the /goal chat command).
+/// POST /api/goal {action: "done" | "clear" | "watch_on" | "watch_off"} — close,
+/// remove, or toggle watchstanding on the standing goal without going through a chat session.
 pub(crate) async fn api_goal_action(
     State(rt): State<Arc<ModestyRuntime>>,
     Json(body): Json<Value>,
@@ -725,8 +740,199 @@ pub(crate) async fn api_goal_action(
             rt.clear_goal();
             Json(json!({ "goal": null }))
         }
-        _ => Json(json!({ "error": "expected action: done | clear" })),
+        Some("watch_on") => Json(json!({ "goal": rt.set_goal_watch(true) })),
+        Some("watch_off") => Json(json!({ "goal": rt.set_goal_watch(false) })),
+        _ => Json(json!({ "error": "expected action: done | clear | watch_on | watch_off" })),
     }
+}
+
+pub(crate) async fn api_orders(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
+    Json(json!(rt.orders_snapshot()))
+}
+
+pub(crate) async fn api_orders_init(
+    State(rt): State<Arc<ModestyRuntime>>,
+) -> (StatusCode, Json<Value>) {
+    match rt.init_default_orders_human_only() {
+        Ok((created_md, created_toml)) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "created_md": created_md,
+                "created_toml": created_toml,
+                "orders": rt.orders_snapshot(),
+            })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        ),
+    }
+}
+
+pub(crate) async fn api_orders_update(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Json(body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    if let Some(md) = body.get("orders_md").and_then(|v| v.as_str()) {
+        if let Err(e) = rt.write_orders_md_human_only(md) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": e.to_string() })),
+            );
+        }
+    }
+    if let Some(toml_text) = body.get("standing_orders_toml").and_then(|v| v.as_str()) {
+        if let Err(e) = rt.write_standing_orders_human_only(toml_text) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": e.to_string() })),
+            );
+        }
+    }
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "orders": rt.orders_snapshot() })),
+    )
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub(crate) struct OpenLoopsQuery {
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    sync: Option<bool>,
+}
+
+pub(crate) async fn api_open_loops(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Query(q): Query<OpenLoopsQuery>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    if q.sync.unwrap_or(false) {
+        let _ = rt.sync_deterministic_open_loops().await;
+    }
+    let _ = rt.sessions.expire_stale_open_loops().await;
+    let loops = rt
+        .sessions
+        .list_open_loops(q.scope.as_deref(), q.status.as_deref(), 100)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let open_count = loops.iter().filter(|l| l.status == "open").count();
+    Ok(Json(json!({
+        "loops": loops,
+        "open_count": open_count,
+    })))
+}
+
+pub(crate) async fn api_open_loop_create(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Json(payload): Json<modesty_core::NewOpenLoop>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let (rec, created) = rt
+        .sessions
+        .upsert_open_loop(payload)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({
+        "ok": true,
+        "created": created,
+        "loop": rec,
+    })))
+}
+
+pub(crate) async fn api_open_loop_resolve(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let updated = rt
+        .sessions
+        .update_open_loop_status(&id, "resolved")
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or_else(|| (StatusCode::NOT_FOUND, format!("open loop not found: {id}")))?;
+    Ok(Json(json!({ "ok": true, "loop": updated })))
+}
+
+pub(crate) async fn api_open_loop_dismiss(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let updated = rt
+        .sessions
+        .update_open_loop_status(&id, "dismissed")
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or_else(|| (StatusCode::NOT_FOUND, format!("open loop not found: {id}")))?;
+    Ok(Json(json!({ "ok": true, "loop": updated })))
+}
+
+pub(crate) async fn api_sentinel_rule_unmute(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(rule_key): Path<String>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let ok = rt
+        .sessions
+        .unmute_sentinel_rule(&rule_key)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "ok": ok, "rule_key": rule_key })))
+}
+
+pub(crate) async fn api_watch_status(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
+    Json(json!(rt.watch_telemetry_snapshot()))
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub(crate) struct WatchTickReq {
+    #[serde(default)]
+    dry_run: bool,
+    #[serde(default)]
+    order_id: Option<String>,
+    #[serde(default)]
+    skip_backend_probe: bool,
+}
+
+pub(crate) async fn api_watch_tick(
+    State(rt): State<Arc<ModestyRuntime>>,
+    body: Option<Json<WatchTickReq>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let req = body.map(|b| b.0).unwrap_or_default();
+    let report = rt
+        .run_watch_tick(modesty_core::WatchTickOptions {
+            dry_run: req.dry_run,
+            force_order_id: req.order_id,
+            max_temp_c: None,
+            skip_backend_probe: req.skip_backend_probe,
+        })
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let attention = if report.urgent_recommended && !req.dry_run {
+        let hash = report
+            .sentinel_case_id
+            .as_deref()
+            .or(report.order_id.as_deref())
+            .unwrap_or("watch-tick");
+        Some(
+            crate::attention::dispatch_proactive_alert(
+                &rt,
+                "critical",
+                modesty_core::DeliveryPolicy::UrgentIfCritical,
+                &report.outcome,
+                &report.detail,
+                hash,
+            )
+            .await,
+        )
+    } else {
+        None
+    };
+    Ok(Json(json!({
+        "ok": true,
+        "report": report,
+        "attention": attention,
+    })))
 }
 
 pub(crate) async fn api_session_plan(

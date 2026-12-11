@@ -1,6 +1,7 @@
 //! Async-safe SQLite + FTS5 session store organized into logical repositories:
 //! - [`sessions`]: session lifecycle, messages, FTS5 search, scope/persona/external_key
-//! - [`sentinel`]: ambient sentinel cases & deduplication
+//! - [`sentinel`]: ambient sentinel cases, deduplication, and dismissal suppression
+//! - [`loops`]: scoped open loops, commitments, and automatic staleness decay
 //! - [`todos`]: per-session todo checklist persistence
 //! - [`subagents`]: durable subagent run trace & restart reconciliation
 //!
@@ -8,10 +9,14 @@
 //! [`SessionStore::with_conn`] so async worker threads are never blocked by WAL
 //! checkpoints or `busy_timeout`.
 
+mod loops;
 mod sentinel;
 mod sessions;
 mod subagents;
 mod todos;
+
+pub use loops::{NewOpenLoop, OpenLoop};
+pub use sentinel::SentinelSuppressionRule;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -247,7 +252,36 @@ impl SessionStore {
                 updated_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_subagent_runs_session ON subagent_runs(parent_session_id, updated_at DESC);
-            CREATE INDEX IF NOT EXISTS idx_subagent_runs_updated ON subagent_runs(updated_at DESC);",
+            CREATE INDEX IF NOT EXISTS idx_subagent_runs_updated ON subagent_runs(updated_at DESC);
+            CREATE TABLE IF NOT EXISTS open_loops (
+                id TEXT PRIMARY KEY,
+                dedupe_key TEXT NOT NULL,
+                owner TEXT,
+                scope TEXT NOT NULL DEFAULT 'default',
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                detail TEXT NOT NULL,
+                source_session_id TEXT,
+                priority TEXT NOT NULL DEFAULT 'normal',
+                status TEXT NOT NULL DEFAULT 'open',
+                due_at TEXT,
+                stale_after TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_open_loops_status ON open_loops(status, scope, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_open_loops_dedupe ON open_loops(dedupe_key, status);
+            CREATE TABLE IF NOT EXISTS sentinel_suppression (
+                rule_key TEXT PRIMARY KEY,
+                source TEXT NOT NULL,
+                dismiss_count INTEGER NOT NULL DEFAULT 0,
+                approve_count INTEGER NOT NULL DEFAULT 0,
+                last_dismissed_at TEXT,
+                last_approved_at TEXT,
+                muted_until TEXT,
+                auto_demoted INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );",
         )?;
         let _ = conn.execute("ALTER TABLE messages ADD COLUMN reasoning_content TEXT", []);
         let _ = conn.execute("ALTER TABLE messages ADD COLUMN images TEXT", []);

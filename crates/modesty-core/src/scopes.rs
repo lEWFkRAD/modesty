@@ -12,6 +12,36 @@ use crate::config::{default_hindsight_bank, ModestyConfig, DEFAULT_HINDSIGHT_BAN
 // Pillar 5: Compartmented Scopes (~/.modesty/scopes.toml)
 // ---------------------------------------------------------------------------
 
+fn default_max_repair_rounds() -> u8 {
+    1
+}
+
+/// Controls how aggressively the turn loop enforces post-mutation double-checking.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum VerificationMode {
+    #[default]
+    Off,
+    Advisory,
+    EnforceAfterMutation,
+}
+
+/// Scope-specific verification profile for in-turn self-checking.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct VerificationProfile {
+    #[serde(default)]
+    pub mode: VerificationMode,
+    #[serde(default)]
+    pub required_verify_tools: Vec<String>,
+    #[serde(default)]
+    pub check_deliverable_attach: bool,
+    #[serde(default)]
+    pub run_critic_on_deep_loop: bool,
+    /// Bounded automatic repair attempts if verification fails after a mutation (clamped 0..=1).
+    #[serde(default = "default_max_repair_rounds")]
+    pub max_repair_rounds: u8,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ScopeDefinition {
     #[serde(default)]
@@ -35,6 +65,64 @@ pub struct ScopeDefinition {
     /// Optional allow-list of MCP plugin names active in this scope (empty = all plugins pass).
     #[serde(default)]
     pub enabled_plugins: Vec<String>,
+    /// Optional scope-specific verification profile (defaults by scope kind when omitted).
+    #[serde(default)]
+    pub verification: Option<VerificationProfile>,
+}
+
+impl ScopeDefinition {
+    pub fn effective_verification_profile(&self) -> VerificationProfile {
+        if let Some(ref v) = self.verification {
+            return v.clone();
+        }
+        match self.name.trim().to_ascii_lowercase().as_str() {
+            "code" => VerificationProfile {
+                mode: VerificationMode::EnforceAfterMutation,
+                required_verify_tools: vec![
+                    "sandbox_test".to_string(),
+                    "cargo test".to_string(),
+                    "cargo check".to_string(),
+                    "pytest".to_string(),
+                    "npm test".to_string(),
+                    "node --check".to_string(),
+                ],
+                check_deliverable_attach: true,
+                run_critic_on_deep_loop: true,
+                max_repair_rounds: 1,
+            },
+            "accounting" => VerificationProfile {
+                mode: VerificationMode::EnforceAfterMutation,
+                required_verify_tools: vec![
+                    "python_calc".to_string(),
+                    "sandbox_test".to_string(),
+                ],
+                check_deliverable_attach: true,
+                run_critic_on_deep_loop: true,
+                max_repair_rounds: 1,
+            },
+            "fleet" => VerificationProfile {
+                mode: VerificationMode::Advisory,
+                required_verify_tools: vec!["sys_probe".to_string()],
+                check_deliverable_attach: false,
+                run_critic_on_deep_loop: false,
+                max_repair_rounds: 0,
+            },
+            "personal" => VerificationProfile {
+                mode: VerificationMode::Off,
+                required_verify_tools: vec![],
+                check_deliverable_attach: false,
+                run_critic_on_deep_loop: false,
+                max_repair_rounds: 0,
+            },
+            _ => VerificationProfile {
+                mode: VerificationMode::Advisory,
+                required_verify_tools: vec![],
+                check_deliverable_attach: true,
+                run_critic_on_deep_loop: false,
+                max_repair_rounds: 1,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -69,6 +157,7 @@ impl ScopesFile {
                 locked_reason: None,
                 accent_hint: "amber".to_string(),
                 enabled_plugins: vec![],
+                verification: None,
             },
         );
         scopes.insert(
@@ -90,6 +179,7 @@ impl ScopesFile {
                 ),
                 accent_hint: "gold".to_string(),
                 enabled_plugins: vec![],
+                verification: None,
             },
         );
         scopes.insert(
@@ -108,6 +198,7 @@ impl ScopesFile {
                 ),
                 accent_hint: "slate".to_string(),
                 enabled_plugins: vec!["fleet".to_string()],
+                verification: None,
             },
         );
         scopes.insert(
@@ -129,6 +220,7 @@ impl ScopesFile {
                 ),
                 accent_hint: "sage".to_string(),
                 enabled_plugins: vec!["kindle-pages".to_string()],
+                verification: None,
             },
         );
         scopes.insert(
@@ -144,6 +236,7 @@ impl ScopesFile {
                 locked_reason: None,
                 accent_hint: "default".to_string(),
                 enabled_plugins: vec![],
+                verification: None,
             },
         );
         Self {
@@ -210,6 +303,11 @@ impl ScopesFile {
                             ));
                         } else if let Some(e) = &existing {
                             def.locked_reason = e.locked_reason.clone();
+                        }
+                    }
+                    if def.verification.is_none() {
+                        if let Some(e) = &existing {
+                            def.verification = e.verification.clone();
                         }
                     }
                     merged.scopes.insert(norm, def);

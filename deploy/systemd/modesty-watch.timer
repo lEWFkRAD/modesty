@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodic Modesty ambient Watchstander sweep (every 15 minutes)
+
+[Timer]
+OnCalendar=*:0/15
+RandomizedDelaySec=30s
+Persistent=true
+Unit=modesty-watch.service
+
+[Install]
+WantedBy=timers.target

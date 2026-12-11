@@ -1352,6 +1352,46 @@ impl ModestyRuntime {
                 }
             }
         }
+        // Dismissal learning loop: auto-demote noisy rules that the owner repeatedly dismissed
+        // (unless severity is explicitly critical).
+        let probe_source = if input.source.trim().is_empty() {
+            "code"
+        } else {
+            input.source.trim()
+        };
+        let probe_hash = input
+            .issue_hash
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| {
+                let basis = format!(
+                    "{}|{}|{}",
+                    probe_source.to_ascii_lowercase(),
+                    input.title.trim(),
+                    input.repo_path.as_deref().unwrap_or("")
+                );
+                modesty_effects::sha256_hex(basis.as_bytes())[..16].to_string()
+            });
+        let sev_is_critical = input
+            .severity
+            .as_deref()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("critical"));
+        if !sev_is_critical
+            && self
+                .sessions
+                .is_sentinel_rule_demoted(probe_source, &probe_hash)
+                .await
+                .unwrap_or(false)
+        {
+            input.severity = Some("info".to_string());
+            tracing::info!(
+                source = %probe_source,
+                issue_hash = %probe_hash,
+                "sentinel rule auto-demoted due to prior dismissals"
+            );
+        }
         let (case, created) = self.sessions.upsert_sentinel_case(input).await?;
         if created || case.status == "open" {
             let _ = self.sentinel_tx.send(case.clone());
@@ -1436,12 +1476,221 @@ impl ModestyRuntime {
             .update_sentinel_case_status(id, &norm, Some(&note))
             .await?
             .ok_or_else(|| anyhow::anyhow!("sentinel case not found: {}", id))?;
+        let _ = self
+            .sessions
+            .record_sentinel_feedback(&updated.source, &updated.issue_hash, norm == "approved")
+            .await;
         let _ = self.sentinel_tx.send(updated.clone());
         Ok(updated)
     }
 
+    /// Zero-LLM deterministic sync of open loops from live runtime state:
+    /// aging pending approvals, parked/blocked durable jobs, stalled session plans,
+    /// and automatic staleness expiration.
+    pub async fn sync_deterministic_open_loops(&self) -> Result<(usize, usize)> {
+        let now = Utc::now();
+        let owner = self.owner_first_name();
+        let mut upserted = 0usize;
+
+        // 1. Aging pending approvals (> 15 min old).
+        let pending = self.effects.list_pending();
+        let mut active_approval_keys = Vec::new();
+        for p in &pending {
+            let age_mins = chrono::DateTime::parse_from_rfc3339(&p.created_at)
+                .map(|dt| (now - dt.with_timezone(&Utc)).num_minutes())
+                .unwrap_or(0);
+            if age_mins >= 15 {
+                let dk = format!("approval:{}", p.id);
+                active_approval_keys.push(dk.clone());
+                let scope = self
+                    .sessions
+                    .get_session_scope(&p.session_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| "default".to_string());
+                let (_, created) = self
+                    .sessions
+                    .upsert_open_loop(crate::store::NewOpenLoop {
+                        dedupe_key: Some(dk),
+                        owner: owner.clone(),
+                        scope: Some(scope),
+                        kind: "stale_approval".to_string(),
+                        title: format!("Pending approval ({}m): {}", age_mins, p.summary),
+                        detail: format!(
+                            "Approval {} (risk={:?}) waiting in session {}",
+                            p.id, p.risk, p.session_id
+                        ),
+                        source_session_id: Some(p.session_id.clone()),
+                        priority: Some("high".to_string()),
+                        due_at: None,
+                        stale_after: Some((now + chrono::Duration::days(7)).to_rfc3339()),
+                    })
+                    .await?;
+                if created {
+                    upserted += 1;
+                }
+            }
+        }
+        let mut resolved = self
+            .sessions
+            .resolve_cleared_loops_for_kind("stale_approval", &active_approval_keys)
+            .await
+            .unwrap_or(0);
+
+        // 2. Parked / attention-needing durable jobs.
+        let mut active_job_keys = Vec::new();
+        if let Ok(all_jobs) = crate::jobs::list_jobs(&self.jobs) {
+            for j in all_jobs {
+                let needs_human = matches!(
+                    j.status,
+                    crate::jobs::JobStatus::AwaitingApproval
+                        | crate::jobs::JobStatus::Blocked
+                        | crate::jobs::JobStatus::BudgetParked
+                        | crate::jobs::JobStatus::NeedsAttention
+                        | crate::jobs::JobStatus::Failed
+                );
+                if needs_human {
+                    let dk = format!("job:{}", j.job_id);
+                    active_job_keys.push(dk.clone());
+                    let scope = if j.plan.scope.trim().is_empty() {
+                        "default".to_string()
+                    } else {
+                        j.plan.scope.clone()
+                    };
+                    let (_, created) = self
+                        .sessions
+                        .upsert_open_loop(crate::store::NewOpenLoop {
+                            dedupe_key: Some(dk),
+                            owner: owner.clone(),
+                            scope: Some(scope),
+                            kind: "blocked_job".to_string(),
+                            title: format!("Job {:?}: {}", j.status, j.plan.goal),
+                            detail: format!(
+                                "Durable job {} is {:?} (steps_done={}, loop_passes={})",
+                                j.job_id, j.status, j.steps_done, j.loop_passes_used
+                            ),
+                            source_session_id: None,
+                            priority: Some("high".to_string()),
+                            due_at: None,
+                            stale_after: Some((now + chrono::Duration::days(14)).to_rfc3339()),
+                        })
+                        .await?;
+                    if created {
+                        upserted += 1;
+                    }
+                }
+            }
+        }
+        resolved += self
+            .sessions
+            .resolve_cleared_loops_for_kind("blocked_job", &active_job_keys)
+            .await
+            .unwrap_or(0);
+
+        // 3. Stalled session plans untouched > 24h while still drafting or executing.
+        let mut active_plan_keys = Vec::new();
+        let plans_dir = self.data_dir_path().join("plans");
+        if let Ok(entries) = std::fs::read_dir(&plans_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                    continue;
+                }
+                let Ok(raw) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                let Ok(plan) = serde_json::from_str::<crate::events::PlanState>(&raw) else {
+                    continue;
+                };
+                if !matches!(plan.mode.as_str(), "drafting" | "executing") {
+                    continue;
+                }
+                let age_hours = chrono::DateTime::parse_from_rfc3339(&plan.updated_at)
+                    .map(|dt| (now - dt.with_timezone(&Utc)).num_hours())
+                    .unwrap_or(0);
+                if age_hours >= 24 {
+                    let sid = path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    let dk = format!("plan:{sid}");
+                    active_plan_keys.push(dk.clone());
+                    let scope = self
+                        .sessions
+                        .get_session_scope(&sid)
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or_else(|| "default".to_string());
+                    let (_, created) = self
+                        .sessions
+                        .upsert_open_loop(crate::store::NewOpenLoop {
+                            dedupe_key: Some(dk),
+                            owner: owner.clone(),
+                            scope: Some(scope),
+                            kind: "stalled_plan".to_string(),
+                            title: format!("Stalled plan ({}h): {}", age_hours, plan.task),
+                            detail: format!(
+                                "Session {sid} plan is still '{}' ({} step(s)).",
+                                plan.mode,
+                                plan.steps.len()
+                            ),
+                            source_session_id: Some(sid),
+                            priority: Some("normal".to_string()),
+                            due_at: None,
+                            stale_after: Some((now + chrono::Duration::days(14)).to_rfc3339()),
+                        })
+                        .await?;
+                    if created {
+                        upserted += 1;
+                    }
+                }
+            }
+        }
+        resolved += self
+            .sessions
+            .resolve_cleared_loops_for_kind("stalled_plan", &active_plan_keys)
+            .await
+            .unwrap_or(0);
+
+        resolved += self.sessions.expire_stale_open_loops().await.unwrap_or(0);
+        Ok((upserted, resolved))
+    }
+
     pub fn morning_desk_snapshot(&self) -> MorningDeskSnapshot {
-        load_morning_desk(&self.data_dir_path())
+        let mut snap = load_morning_desk(&self.data_dir_path());
+        snap.watch_telemetry = Some(self.watch_telemetry_snapshot());
+        snap.active_goal = self.load_goal();
+        snap.pending_approvals_count = self.effects.pending_count();
+        snap.executive_brief = Some(crate::desk::synthesize_executive_brief(&snap));
+        snap
+    }
+
+    /// Full async 4-lane Morning Desk snapshot including synced open loops,
+    /// auto-demoted sentinel rules, active goal, pending approvals count,
+    /// watchstander budget telemetry, and synthesized Executive Brief (scrubbed).
+    pub async fn morning_desk_snapshot_full(&self) -> MorningDeskSnapshot {
+        let _ = self.sync_deterministic_open_loops().await;
+        let _ = self.distill_rsi_order_proposals();
+        let mut snap = self.morning_desk_snapshot();
+        let mut loops = self
+            .sessions
+            .list_open_loops(None, Some("open"), 50)
+            .await
+            .unwrap_or_default();
+        for l in &mut loops {
+            l.title = self.scrub(&l.title);
+            l.detail = self.scrub(&l.detail);
+        }
+        snap.open_loops = loops;
+        snap.demoted_rules = self
+            .sessions
+            .list_demoted_sentinel_rules()
+            .await
+            .unwrap_or_default();
+        snap.executive_brief = Some(crate::desk::synthesize_executive_brief(&snap));
+        snap
     }
 
     pub fn toggle_frontier_queue_item(

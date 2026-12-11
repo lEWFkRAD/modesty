@@ -249,6 +249,20 @@ pub struct FrontierQueueItem {
     pub raw: Value,
 }
 
+/// Synthesized zero-LLM Chief-of-Staff summary surfaced at the top of Morning Desk.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ExecutiveBrief {
+    pub headline: String,
+    pub needs_decision_count: usize,
+    pub verified_diffs_ready: usize,
+    pub high_priority_loops: usize,
+    pub open_loops_total: usize,
+    pub goal_status: Option<String>,
+    pub watch_health: String,
+    #[serde(default)]
+    pub bullets: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct MorningDeskSnapshot {
     pub dream_journal: String,
@@ -258,6 +272,127 @@ pub struct MorningDeskSnapshot {
     pub frontier_queue: Vec<FrontierQueueItem>,
     pub drafter_queue: Option<Value>,
     pub data_dir: String,
+    #[serde(default)]
+    pub open_loops: Vec<crate::store::OpenLoop>,
+    #[serde(default)]
+    pub demoted_rules: Vec<crate::store::SentinelSuppressionRule>,
+    #[serde(default)]
+    pub watch_telemetry: Option<crate::watchstander::WatchTelemetrySnapshot>,
+    #[serde(default)]
+    pub active_goal: Option<crate::events::GoalState>,
+    #[serde(default)]
+    pub pending_approvals_count: usize,
+    #[serde(default)]
+    pub executive_brief: Option<ExecutiveBrief>,
+}
+
+/// Deterministically synthesize a concise Chief-of-Staff Executive Brief for Morning Desk.
+pub fn synthesize_executive_brief(snap: &MorningDeskSnapshot) -> ExecutiveBrief {
+    let verified_diffs_ready = snap
+        .proposals
+        .iter()
+        .filter(|p| {
+            p.status != "applied"
+                && p.diff.as_deref().is_some_and(|d| !d.trim().is_empty())
+                && p.raw
+                    .get("verified")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+        })
+        .count();
+    let pending_proposals = snap
+        .proposals
+        .iter()
+        .filter(|p| p.status.is_empty() || p.status.eq_ignore_ascii_case("pending"))
+        .count();
+    let open_loops_total = snap
+        .open_loops
+        .iter()
+        .filter(|l| l.status == "open")
+        .count();
+    let high_priority_loops = snap
+        .open_loops
+        .iter()
+        .filter(|l| l.status == "open" && l.priority == "high")
+        .count();
+    let needs_decision_count =
+        snap.pending_approvals_count + pending_proposals + high_priority_loops;
+
+    let goal_status = snap.active_goal.as_ref().and_then(|g| {
+        if g.status == "active" {
+            Some(format!(
+                "{} ({} logged note(s), watch={})",
+                g.text.chars().take(72).collect::<String>(),
+                g.log.len(),
+                if g.watch_enabled { "on" } else { "off" }
+            ))
+        } else {
+            None
+        }
+    });
+
+    let watch_health = match &snap.watch_telemetry {
+        Some(wt) if wt.orders_load_error.is_some() => {
+            "FAIL-CLOSED (standing-orders.toml needs repair)".to_string()
+        }
+        Some(wt) => format!(
+            "{} · BG budget {}/{} · {} quiet sweep(s) today",
+            wt.last_tick_outcome,
+            wt.bg_loop_passes_used,
+            wt.bg_loop_passes_cap,
+            wt.silent_ticks_today
+        ),
+        None => "idle".to_string(),
+    };
+
+    let headline = if needs_decision_count == 0 && open_loops_total == 0 {
+        "All clear — no blockers, pending approvals, or open loops.".to_string()
+    } else {
+        format!(
+            "{} item(s) need attention · {} verified diff(s) ready · {} open loop(s)",
+            needs_decision_count, verified_diffs_ready, open_loops_total
+        )
+    };
+
+    let mut bullets = Vec::new();
+    if snap.pending_approvals_count > 0 {
+        bullets.push(format!(
+            "{} pending approval(s) waiting for human sign-off.",
+            snap.pending_approvals_count
+        ));
+    }
+    if verified_diffs_ready > 0 {
+        bullets.push(format!(
+            "{} isolated-worktree diff proposal(s) passed verification and await 1-click review.",
+            verified_diffs_ready
+        ));
+    }
+    if high_priority_loops > 0 {
+        bullets.push(format!(
+            "{} high-priority open loop(s) (blocked jobs, escalations, or aging commitments).",
+            high_priority_loops
+        ));
+    }
+    if let Some(ref gs) = goal_status {
+        bullets.push(format!("Active goal: {gs}"));
+    }
+    if !snap.demoted_rules.is_empty() {
+        bullets.push(format!(
+            "{} noisy sentinel rule(s) auto-muted after repeated dismissals.",
+            snap.demoted_rules.len()
+        ));
+    }
+
+    ExecutiveBrief {
+        headline,
+        needs_decision_count,
+        verified_diffs_ready,
+        high_priority_loops,
+        open_loops_total,
+        goal_status,
+        watch_health,
+        bullets,
+    }
 }
 
 pub fn load_morning_desk(data_dir: &Path) -> MorningDeskSnapshot {
@@ -390,6 +525,12 @@ pub fn load_morning_desk(data_dir: &Path) -> MorningDeskSnapshot {
         frontier_queue,
         drafter_queue,
         data_dir: data_dir.to_string_lossy().to_string(),
+        open_loops: Vec::new(),
+        demoted_rules: Vec::new(),
+        watch_telemetry: None,
+        active_goal: None,
+        pending_approvals_count: 0,
+        executive_brief: None,
     }
 }
 

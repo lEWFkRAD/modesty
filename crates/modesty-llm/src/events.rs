@@ -40,6 +40,9 @@ pub struct GoalState {
     pub updated_at: String,
     #[serde(default)]
     pub log: Vec<GoalLogEntry>,
+    /// Explicit opt-in allowing idle watchstanding to stage Tier 0/1 progress toward this goal.
+    #[serde(default)]
+    pub watch_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

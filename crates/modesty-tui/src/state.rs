@@ -276,7 +276,7 @@ pub(crate) enum ActiveModal {
         selected: usize,
     },
     MorningDesk {
-        snapshot: MorningDeskSnapshot,
+        snapshot: Box<MorningDeskSnapshot>,
         scroll: usize,
     },
     AskUser {

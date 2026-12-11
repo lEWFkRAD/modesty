@@ -2414,7 +2414,6 @@ async fn senses_endpoint_and_settings_live_update() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-
 #[tokio::test]
 async fn sites_api_pin_update_list_delete_and_guard_funnel() {
     let tmp = std::env::temp_dir().join(format!("modesty-sites-api-{}", uuid::Uuid::new_v4()));
@@ -2503,6 +2502,109 @@ async fn sites_api_pin_update_list_delete_and_guard_funnel() {
         .await
         .unwrap();
     assert_eq!(del.status(), StatusCode::OK);
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn api_proactivity_orders_loops_watch_and_morning_desk_roundtrip() {
+    let tmp = std::env::temp_dir().join(format!("modesty-proact-gw-{}", uuid::Uuid::new_v4()));
+    let data_dir = tmp.join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+
+    let cfg = ModestyConfig {
+        data_dir: data_dir.to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
+    let rt = ModestyRuntime::init(cfg, vault).unwrap();
+    let app = build_router(rt);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+
+    // 1. Initialize and update General Orders via human API.
+    let init_res: Value = client
+        .post(format!("{base}/api/orders/init"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(init_res["ok"], json!(true));
+    assert_eq!(init_res["created_md"], json!(true));
+
+    // Reject invalid Tier-3 standing-orders.toml via PUT /api/orders.
+    let bad_put = client
+        .put(format!("{base}/api/orders"))
+        .json(&json!({
+            "standing_orders_toml": "[[orders]]\nid = \"bad\"\ntrigger = \"interval:30m\"\nmax_tier = 3\n"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_put.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // 2. Create and resolve an open loop via /api/loops.
+    let loop_res: Value = client
+        .post(format!("{base}/api/loops"))
+        .json(&json!({
+            "scope": "code",
+            "kind": "commitment",
+            "title": "Verify release notes before tag",
+            "priority": "high"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(loop_res["ok"], json!(true));
+    let loop_id = loop_res["loop"]["id"].as_str().unwrap().to_string();
+
+    // 3. Morning Desk returns all 4 lanes including open_loops + watch_telemetry.
+    let desk: Value = client
+        .get(format!("{base}/api/morning-desk"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(desk["watch_telemetry"].is_object());
+    assert_eq!(desk["open_loops"].as_array().unwrap().len(), 1);
+
+    // Resolve open loop.
+    let res_ok: Value = client
+        .post(format!("{base}/api/loops/{loop_id}/resolve"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(res_ok["loop"]["status"], json!("resolved"));
+
+    // 4. Watchstander tick endpoint runs cleanly with skip_backend_probe.
+    let tick_res: Value = client
+        .post(format!("{base}/api/watch/tick"))
+        .json(&json!({ "dry_run": true, "skip_backend_probe": true }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(tick_res["ok"], json!(true));
+    assert!(tick_res["report"]["outcome"].is_string());
 
     server.abort();
     let _ = std::fs::remove_dir_all(&tmp);

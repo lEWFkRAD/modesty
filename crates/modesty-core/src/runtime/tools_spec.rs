@@ -220,6 +220,38 @@ impl ModestyRuntime {
                 json!({
                     "type": "function",
                     "function": {
+                        "name": "loop_track",
+                        "description": "Track, list, resolve, or dismiss scoped open loops (owner commitments, follow-ups, or reminders) so important threads are not dropped across sessions. Strictly scoped to the active compartment.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "action": {
+                                    "type": "string",
+                                    "enum": ["add", "list", "resolve", "dismiss"]
+                                },
+                                "id": {"type": "string", "description": "Loop ID for resolve/dismiss"},
+                                "title": {"type": "string", "description": "Short title when adding a loop"},
+                                "detail": {"type": "string", "description": "Context or next action when adding a loop"},
+                                "kind": {
+                                    "type": "string",
+                                    "enum": ["commitment", "follow_up"],
+                                    "description": "Default: follow_up"
+                                },
+                                "priority": {
+                                    "type": "string",
+                                    "enum": ["low", "normal", "high"],
+                                    "description": "Default: normal"
+                                },
+                                "due_at": {"type": "string", "description": "Optional RFC3339 due timestamp"},
+                                "stale_after_hours": {"type": "integer", "description": "Hours before automatic expiry decay (default 336 = 14 days, max 2160)"}
+                            },
+                            "required": ["action"]
+                        }
+                    }
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
                         "name": "session_stats",
                         "description": "Inspect verified kernel-recorded telemetry from rsi.db for this session (default) or recent sessions: exact native TIR hop counts/tools/latencies, outer harness tool call counts, KV cache hit rates, context occupancy (context_tokens / peak_prompt_tokens — note prompt_tokens is cumulative summed across all outer tool rounds in a turn), KV rollbacks/folds, and decode tok/s. Always call this when asked about TIR hops, tool usage counts, context usage, or KV/speed telemetry instead of guessing from memory.",
                         "parameters": {

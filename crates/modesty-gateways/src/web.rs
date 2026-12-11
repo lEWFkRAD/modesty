@@ -594,7 +594,7 @@ pub(crate) fn read_system_memory_mib() -> (f64, f64, f64, f64) {
 /// Minimal kernel32 bindings for the Windows memory stats below; avoids a
 /// windows-sys dependency for three calls.
 #[cfg(windows)]
-mod win_mem {
+pub(crate) mod win_mem {
     #[repr(C)]
     #[derive(Default)]
     pub struct ProcessMemoryCounters {

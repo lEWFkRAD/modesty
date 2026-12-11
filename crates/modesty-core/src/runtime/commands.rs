@@ -39,6 +39,15 @@ impl ModestyRuntime {
         Some(g)
     }
 
+    /// Toggle idle watchstanding opt-in on the standing goal (`/goal watch on|off`).
+    pub fn set_goal_watch(&self, enabled: bool) -> Option<GoalState> {
+        let mut g = self.load_goal()?;
+        g.watch_enabled = enabled;
+        g.updated_at = Utc::now().to_rfc3339();
+        let _ = self.save_goal(&g);
+        Some(g)
+    }
+
     /// Remove the standing goal entirely (same effect as `/goal clear`).
     pub fn clear_goal(&self) {
         let _ = std::fs::remove_file(self.goal_path());
@@ -100,9 +109,14 @@ impl ModestyRuntime {
             None => "No goal set. Set one with /goal <text>.".to_string(),
             Some(g) => {
                 let day: String = g.created_at.chars().take(10).collect();
+                let watch_label = if g.watch_enabled {
+                    "watch: on"
+                } else {
+                    "watch: off"
+                };
                 let mut out = format!(
-                    "\u{1F3AF} **Goal** ({}) \u{2014} set {}\n\n{}",
-                    g.status, day, g.text
+                    "\u{1F3AF} **Goal** ({}, {}) \u{2014} set {}\n\n{}",
+                    g.status, watch_label, day, g.text
                 );
                 if !g.log.is_empty() {
                     out.push_str("\n\nProgress:");
@@ -154,6 +168,20 @@ impl ModestyRuntime {
             let _ = std::fs::remove_file(self.goal_path());
             return "\u{1F3AF} Goal cleared.".to_string();
         }
+        if lower == "watch on" || lower == "watch off" {
+            let enable = lower == "watch on";
+            if let Some(g) = self.set_goal_watch(enable) {
+                return if enable {
+                    format!(
+                        "\u{1F3AF} Idle watchstanding enabled for goal: {} (Tier 0/1 bounds & budgets apply).",
+                        g.text
+                    )
+                } else {
+                    format!("\u{1F3AF} Idle watchstanding disabled for goal: {}", g.text)
+                };
+            }
+            return "No active goal set. Set one with /goal <text> first.".to_string();
+        }
         if lower.starts_with("log ") {
             let note = rest[4..].trim().to_string();
             if let Some(mut g) = self.load_goal() {
@@ -174,6 +202,7 @@ impl ModestyRuntime {
             created_at: now.clone(),
             updated_at: now,
             log: Vec::new(),
+            watch_enabled: false,
         };
         match self.save_goal(&g) {
             Ok(()) => format!(
@@ -242,7 +271,95 @@ impl ModestyRuntime {
         None
     }
 
-    /// Handle /goal and /plan. Returns Some(reply) when the command is fully
+    pub fn render_orders(&self) -> String {
+        let snap = self.orders_snapshot();
+        let mut out = String::from("**General Orders & Watchstander Posture**\n");
+        if let Some(ref err) = snap.load_error {
+            out.push_str(&format!(
+                "- **Status:** FAIL-CLOSED (watchstanding disabled): `{err}`\n"
+            ));
+        } else {
+            out.push_str(&format!(
+                "- **Quiet hours:** {} · **Daily BG loop cap:** {} · **Urgent cap:** {}/hr\n",
+                snap.defaults
+                    .quiet_hours
+                    .as_deref()
+                    .unwrap_or("none"),
+                snap.defaults.max_daily_bg_loop_passes,
+                snap.defaults.max_urgent_alerts_per_hour
+            ));
+            out.push_str(&format!(
+                "- **Tier 2 maintenance:** {} · **Idle `/goal` watch:** {} · **Firm orders:** {}\n",
+                if snap.defaults.allow_tier2 {
+                    "enabled"
+                } else {
+                    "disabled (Tier 0/1 only)"
+                },
+                if snap.defaults.allow_idle_goal_watch {
+                    "enabled"
+                } else {
+                    "opt-in per goal"
+                },
+                if snap.firm_orders_active {
+                    "active (locked)"
+                } else {
+                    "none"
+                }
+            ));
+        }
+        if !snap.firm_orders_md.is_empty() {
+            out.push_str("\n**Firm General Orders (`orders.firm.md`):** loaded\n");
+        }
+        if snap.orders_md.is_empty() {
+            out.push_str(
+                "\n*No `ORDERS.md` yet — run `/orders init` to create starter General Orders and `standing-orders.toml`.*\n",
+            );
+        } else {
+            out.push_str(&format!("\n{}", snap.orders_md));
+        }
+        if !snap.orders.is_empty() {
+            out.push_str("\n\n**Operational Standing Orders:**\n");
+            for o in &snap.orders {
+                let state = if o.enabled { "on" } else { "off" };
+                let lock = if o.firm_locked { " [firm]" } else { "" };
+                out.push_str(&format!(
+                    "- `{}` ({}, tier {}, {}, {}){} — {}\n",
+                    o.id,
+                    state,
+                    o.max_tier,
+                    o.trigger,
+                    o.delivery.as_str(),
+                    lock,
+                    if o.title.is_empty() { &o.scope } else { &o.title }
+                ));
+            }
+        }
+        out.trim_end().to_string()
+    }
+
+    fn orders_command(&self, rest: &str) -> String {
+        let trimmed = rest.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if trimmed.is_empty() || lower == "status" || lower == "show" {
+            return self.render_orders();
+        }
+        if lower == "init" {
+            return match self.init_default_orders_human_only() {
+                Ok((md, toml)) => format!(
+                    "Initialized General Orders in `{}` (ORDERS.md created={}, standing-orders.toml created={}).\n\n{}",
+                    self.data_dir_path().display(),
+                    md,
+                    toml,
+                    self.render_orders()
+                ),
+                Err(e) => format!("Could not initialize General Orders: {e}"),
+            };
+        }
+        "Usage: `/orders` · `/orders status` · `/orders init` (edit `~/.modesty/ORDERS.md` or `standing-orders.toml` via UI or API)."
+            .to_string()
+    }
+
+    /// Handle /goal, /plan, and /orders. Returns Some(reply) when the command is fully
     /// handled and the turn should short-circuit; None for non-commands and for
     /// mode-setting commands (/plan <task>, /plan go) that continue as a
     /// normal model turn with the new state injected.
@@ -254,6 +371,7 @@ impl ModestyRuntime {
         match cmd.as_str() {
             "/goal" => Some(self.goal_command(&rest)),
             "/plan" => self.plan_command(session_id, &rest),
+            "/orders" => Some(self.orders_command(&rest)),
             _ => None,
         }
     }

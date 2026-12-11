@@ -332,3 +332,33 @@ test('Lightweight SVG spiral idle spinner wiring and API', () => {
   api.setPalette('gilded');
   assert.equal(attrs['data-spiral-palette'], 'gilded');
 });
+
+test('Sessions Watch, Open Loops, and General Orders live inside .sessions-wrap with native framing', () => {
+  const html = read('renderer/index.html');
+  const app = read('renderer/app.js');
+  const css = read('renderer/styles.css');
+  const mod = read('renderer/modules/sessions-watch.js');
+  const omni = read('renderer/modules/omnibox.js');
+
+  assert.match(html, /class="sessions-wrap"[\s\S]{0,650}id="sessions-tab-threads"[\s\S]{0,400}id="sessions-tab-watch"[\s\S]{0,400}id="sessions-orders-btn"[\s\S]{0,300}id="sessions"[\s\S]{0,200}id="sessions-watch-pane"/, 'Watch tab, Orders button, and Watch pane must mount inside .sessions-wrap');
+  assert.match(html, /<script src="modules\/sessions-watch\.js"><\/script>/, 'index.html must load modules/sessions-watch.js');
+  assert.match(app, /StudioModules\?\.SessionsWatch\?\.init\?\.\(studioHost\)/, 'app.js must initialize SessionsWatch');
+  assert.match(app, /StudioModules\?\.SessionsWatch\?\.isOrdersOpen\?\.\(\)/, 'app.js Escape handler must close Orders modal');
+
+  assert.match(mod, /nocturne-modal-backdrop/, 'Orders modal must use native .nocturne-modal-backdrop');
+  assert.match(mod, /aria-modal="true"/, 'Orders modal must set aria-modal="true"');
+  assert.match(mod, /ModalManager\?\.open/, 'Orders modal must register with ModalManager');
+  assert.doesNotMatch(mod, /createElement\(\s*['"]style['"]\s*\)/, 'sessions-watch.js must not inject runtime <style> tags');
+  assert.match(mod, /\/api\/morning-desk/, 'sessions-watch.js must fetch /api/morning-desk');
+  assert.match(mod, /\/api\/orders/, 'sessions-watch.js must read and save /api/orders');
+  assert.match(mod, /\/api\/orders\/init/, 'sessions-watch.js must support /api/orders/init');
+  assert.match(mod, /\/api\/loops/, 'sessions-watch.js must create and update /api/loops');
+  assert.match(mod, /\/api\/watch\/tick/, 'sessions-watch.js must trigger /api/watch/tick');
+  assert.match(mod, /\/api\/goal/, 'sessions-watch.js must toggle Goal idle watch via /api/goal');
+  assert.match(mod, /\/api\/sentinels\/rules\//, 'sessions-watch.js must unmute auto-demoted sentinel rules');
+
+  assert.match(omni, /SessionsWatch\?\.openWatch/, 'Omnibox must register Open Sessions Watch action');
+  assert.match(omni, /SessionsWatch\?\.openOrdersModal/, 'Omnibox must register Edit General Orders action');
+  assert.match(css, /\.sessions-watch-pane\s*\{/, 'styles.css must style .sessions-watch-pane');
+  assert.match(css, /\.sw-orders-modal/, 'styles.css must style General Orders modal');
+});

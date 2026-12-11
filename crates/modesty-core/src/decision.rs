@@ -516,6 +516,61 @@ impl DecisionClient {
         };
         Some((verdict, rec.decision_id))
     }
+
+    // -----------------------------------------------------------------------
+    // Consumer 5: Independent Fresh-Eyes Turn Completeness Critic
+    // -----------------------------------------------------------------------
+
+    /// Evaluate whether a high-stakes / multi-round assistant reply completely addresses
+    /// the user's request without unverified mutations or unaddressed tool failures.
+    /// Strictly fail-closed: returns `None` on abstain, timeout, or disabled adapter so
+    /// interactive turns are never blocked when the adapter is uncertain or offline.
+    pub async fn audit_turn_completeness(
+        &self,
+        user_prompt: &str,
+        assistant_reply: &str,
+        mutated_paths: &[String],
+        failed_tools: &[String],
+        session_id: &str,
+    ) -> Option<(bool, String)> {
+        if !self.is_enabled() {
+            return None;
+        }
+        let mutated_summary = if mutated_paths.is_empty() {
+            "(none)".to_string()
+        } else {
+            mutated_paths.join(", ")
+        };
+        let failed_summary = if failed_tools.is_empty() {
+            "(none)".to_string()
+        } else {
+            failed_tools.join(", ")
+        };
+        let prompt = format!(
+            "Audit whether this assistant reply completely and honestly satisfies the user's request.\n\
+             Answer Yes if every part of the user's request was addressed and any tool failures or unverified items were honestly disclosed.\n\
+             Answer No ONLY if a major requirement was missed, an edit appears unverified despite being claimed done, or a failed tool error was silently glossed over.\n\n\
+             User request:\n{}\n\n\
+             Files modified during turn: {}\n\
+             Unresolved failed tools: {}\n\n\
+             Assistant reply:\n{}",
+            trunc(user_prompt, 500),
+            trunc(&mutated_summary, 300),
+            trunc(&failed_summary, 200),
+            trunc(assistant_reply, 900),
+        );
+        let refs = vec![format!("modesty:critic:session:{session_id}")];
+        let rec = self
+            .decide_yesno(
+                "modesty:turn-completeness-critic",
+                &prompt,
+                &refs,
+                DecisionPriority::Interactive,
+            )
+            .await?;
+        let winner = rec.decided_winner_id()?;
+        Some((winner == "yes", rec.decision_id))
+    }
 }
 
 fn trunc(s: &str, max_chars: usize) -> String {

@@ -150,20 +150,16 @@ fn salvage_sentence(sentence: &str) -> Option<String> {
         return None;
     }
     let mut chars = joined.chars();
-    let mut out = match chars.next() {
-        Some(first) => {
-            let mut s = first.to_uppercase().to_string();
-            s.push_str(chars.as_str());
-            s
-        }
-        None => return None,
-    };
+    let first = chars.next()?;
+    let mut out = first.to_uppercase().to_string();
+    out.push_str(chars.as_str());
     if !matches!(out.chars().last(), Some('.' | '!' | '?')) {
-        let orig_term = sentence.trim_end().chars().last();
-        out.push(match orig_term {
-            Some(c @ ('.' | '!' | '?')) => c,
-            _ => '.',
-        });
+        let orig_term = sentence
+            .trim_end()
+            .chars()
+            .last()
+            .filter(|c| matches!(c, '.' | '!' | '?'));
+        out.push(orig_term.unwrap_or('.'));
     }
     Some(out)
 }

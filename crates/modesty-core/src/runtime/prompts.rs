@@ -5,6 +5,11 @@ use anyhow::Result;
 use crate::checkpoints::MAX_COMPLETED_RECORDS;
 use crate::events::GoalLogEntry;
 use crate::memory::{load_repo_rules, MemorySnapshot, SkillRegistry};
+use crate::orders::{
+    firm_orders_md_path, orders_md_path, read_orders_md_capped, standing_orders_toml_path,
+    validate_standing_orders_candidate, write_text_atomic, OrdersFile, OrdersSnapshot,
+    DEFAULT_ORDERS_MD, DEFAULT_STANDING_ORDERS_TOML, MAX_ORDERS_MD_BYTES,
+};
 use crate::personas::persona_by_name;
 use crate::scopes::ScopeDefinition;
 use crate::tool_adapt::{self, ModelProfile};
@@ -51,6 +56,137 @@ impl ModestyRuntime {
             data_dir: self.data_dir_path().to_string_lossy().to_string(),
             hindsight: self.hindsight.status().await,
         }
+    }
+
+    pub fn load_orders_file(&self) -> OrdersFile {
+        OrdersFile::load_or_default(&self.data_dir_path(), Some(&self.config.policy))
+    }
+
+    pub fn orders_snapshot(&self) -> OrdersSnapshot {
+        let dir = self.data_dir_path();
+        let loaded = self.load_orders_file();
+        let standing_toml =
+            std::fs::read_to_string(standing_orders_toml_path(&dir)).unwrap_or_default();
+        OrdersSnapshot {
+            firm_orders_md: read_orders_md_capped(&firm_orders_md_path(&dir)),
+            orders_md: read_orders_md_capped(&orders_md_path(&dir)),
+            standing_orders_toml: standing_toml,
+            defaults: loaded.defaults,
+            orders: loaded.orders,
+            firm_orders_active: loaded.firm_orders_active,
+            load_error: loaded.load_error,
+            data_dir: dir.to_string_lossy().to_string(),
+        }
+    }
+
+    /// Human-authenticated update for `~/.modesty/ORDERS.md`.
+    /// Never exposed as an autonomous LLM tool; every edit is logged to `audit.db`.
+    pub fn write_orders_md_human_only(&self, content: &str) -> Result<PathBuf> {
+        if content.len() > MAX_ORDERS_MD_BYTES {
+            anyhow::bail!("ORDERS.md exceeds {} byte limit", MAX_ORDERS_MD_BYTES);
+        }
+        let path = orders_md_path(&self.data_dir_path());
+        write_text_atomic(&path, content)?;
+        self.effects.record_custom_audit(
+            "orders-human",
+            "orders_md_update",
+            &format!("Updated {} ({} bytes)", path.display(), content.len()),
+            "human_approved",
+            true,
+            "human-authenticated ORDERS.md update",
+        );
+        Ok(path)
+    }
+
+    /// Human-authenticated update for `~/.modesty/standing-orders.toml`.
+    /// Validates syntax, tier ceilings, allow-lists, and firm locks BEFORE writing atomically.
+    pub fn write_standing_orders_human_only(&self, toml_text: &str) -> Result<OrdersFile> {
+        let dir = self.data_dir_path();
+        let merged = validate_standing_orders_candidate(&dir, toml_text, Some(&self.config.policy))?;
+        let path = standing_orders_toml_path(&dir);
+        write_text_atomic(&path, toml_text)?;
+        self.effects.record_custom_audit(
+            "orders-human",
+            "standing_orders_update",
+            &format!(
+                "Updated {} ({} orders, allow_tier2={})",
+                path.display(),
+                merged.orders.len(),
+                merged.defaults.allow_tier2
+            ),
+            "human_approved",
+            true,
+            "human-authenticated standing-orders.toml update",
+        );
+        Ok(merged)
+    }
+
+    /// Initialize starter `ORDERS.md` and `standing-orders.toml` if not yet present.
+    pub fn init_default_orders_human_only(&self) -> Result<(bool, bool)> {
+        let dir = self.data_dir_path();
+        std::fs::create_dir_all(&dir)?;
+        let mut created_md = false;
+        let mut created_toml = false;
+        let md_path = orders_md_path(&dir);
+        if !md_path.exists() {
+            write_text_atomic(&md_path, DEFAULT_ORDERS_MD)?;
+            created_md = true;
+        }
+        let toml_path = standing_orders_toml_path(&dir);
+        if !toml_path.exists() {
+            write_text_atomic(&toml_path, DEFAULT_STANDING_ORDERS_TOML)?;
+            created_toml = true;
+        }
+        if created_md || created_toml {
+            self.effects.record_custom_audit(
+                "orders-human",
+                "orders_init",
+                &format!(
+                    "Initialized default General Orders (ORDERS.md={}, standing-orders.toml={})",
+                    created_md, created_toml
+                ),
+                "human_approved",
+                true,
+                "human-authenticated orders init",
+            );
+        }
+        Ok((created_md, created_toml))
+    }
+
+    /// Build a compact (<= 6 line) General Orders reinforcement digest injected only after
+    /// intra-turn / overflow compaction so long sessions resist governance decay without
+    /// churning the message-0 KV prefix.
+    pub fn compact_orders_digest(&self) -> Option<String> {
+        let dir = self.data_dir_path();
+        let firm_md = read_orders_md_capped(&firm_orders_md_path(&dir));
+        let owner_md = read_orders_md_capped(&orders_md_path(&dir));
+        let mut items: Vec<String> = Vec::new();
+        for src in [&firm_md, &owner_md] {
+            for line in src.lines() {
+                let t = line.trim();
+                let is_order_line = t
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_digit() || c == '-' || c == '*');
+                if is_order_line && t.len() >= 6 {
+                    items.push(t.chars().take(140).collect());
+                    if items.len() >= 5 {
+                        break;
+                    }
+                }
+            }
+            if items.len() >= 5 {
+                break;
+            }
+        }
+        if items.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "[Post-Compaction Authority & General Orders Reminder]\n\
+             Precedence: Hard Safety Invariants > Current Direct Turn/Plan > General Orders > Standing Goal.\n{}",
+            items.join("\n")
+        ))
     }
 
     /// Build the full system prompt hot-loaded with SOUL.md, USER.md, and MEMORY.md.
@@ -110,6 +246,21 @@ impl ModestyRuntime {
             sections.push(format!(
                 "## User Profile (`~/.modesty/USER.md`)\n{}",
                 user.trim()
+            ));
+        }
+        let data_dir = self.data_dir_path();
+        let firm_orders_md = read_orders_md_capped(&firm_orders_md_path(&data_dir));
+        if !firm_orders_md.is_empty() {
+            sections.push(format!(
+                "## Firm General Orders (`orders.firm.md` — immutable)\n{}",
+                firm_orders_md
+            ));
+        }
+        let owner_orders_md = read_orders_md_capped(&orders_md_path(&data_dir));
+        if !owner_orders_md.is_empty() {
+            sections.push(format!(
+                "## General Orders (`~/.modesty/ORDERS.md`)\n{}",
+                owner_orders_md
             ));
         }
         let memory = self.read_memory_file("MEMORY.md");
@@ -416,11 +567,22 @@ impl ModestyRuntime {
         self.build_dynamic_tail_context_for_profile(session_id, memory_delta, true)
     }
 
+    #[cfg(test)]
     pub(crate) fn build_dynamic_tail_context_for_profile(
         &self,
         session_id: &str,
         memory_delta: Option<&str>,
         is_tir_model: bool,
+    ) -> Option<String> {
+        self.build_dynamic_tail_context_with_loops(session_id, memory_delta, is_tir_model, &[])
+    }
+
+    pub(crate) fn build_dynamic_tail_context_with_loops(
+        &self,
+        session_id: &str,
+        memory_delta: Option<&str>,
+        is_tir_model: bool,
+        open_loops: &[crate::store::OpenLoop],
     ) -> Option<String> {
         let mut sections: Vec<String> = Vec::new();
         // Owner name for the goal/plan surfaces below: read from USER.md,
@@ -459,6 +621,22 @@ impl ModestyRuntime {
                     Self::render_plan_checklist(&p)
                 ));
             }
+        }
+        if !open_loops.is_empty() {
+            let mut loop_sec =
+                String::from("## Open Loops (scoped — check before closing or use `loop_track`)");
+            for l in open_loops.iter().take(3) {
+                let due = l
+                    .due_at
+                    .as_deref()
+                    .map(|d| format!(" · due {}", &d[..d.len().min(10)]))
+                    .unwrap_or_default();
+                loop_sec.push_str(&format!(
+                    "\n- [{}] {} ({}{})",
+                    l.priority, l.title, l.kind, due
+                ));
+            }
+            sections.push(loop_sec);
         }
         if is_tir_model {
             if let Some(tir_warning) = self.format_tir_bypass_warning_tail(session_id) {

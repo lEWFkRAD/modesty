@@ -300,6 +300,7 @@ mod subagent_audit_tests {
             no_rsi_export: false,
             locked_reason: None,
             accent_hint: String::new(),
+            verification: None,
         };
         let ctx = SubagentWorkerCtx {
             basalt: BasaltClient::new(&cfg),

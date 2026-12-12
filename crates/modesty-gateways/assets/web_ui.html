@@ -984,6 +984,14 @@ if (location.pathname === '/modesty') {
   </div>
 
   <div class="sheet-group">
+    <div class="sheet-lbl">Spoken Voice</div>
+    <div style="display:flex;gap:8px;align-items:center">
+      <select id="sheet-voice" class="sheet-select" style="flex:1"></select>
+      <button type="button" class="seg-btn" id="sheet-voice-preview" title="Preview selected voice">▶ Test</button>
+    </div>
+  </div>
+
+  <div class="sheet-group">
     <label class="toggle-line">
       <span>Auto-Approve Effects<small>Hard-deny safety rules always stay active</small></span>
       <input type="checkbox" id="sheet-auto"/>
@@ -1011,6 +1019,7 @@ let isBusy = false;
 let authPromptOpen = false;
 let autoSpeak = localStorage.getItem('modesty_mob_autospeak') === '1';
 let autoSendVoice = localStorage.getItem('modesty_mob_autosend_voice') !== '0';
+let activeTtsVoice = localStorage.getItem('modesty_mob_tts_voice') || 'joi';
 const API_PREFIX = location.pathname.startsWith('/modesty') ? '/modesty' : '';
 const IS_TOUCH = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
 const SILENT_WAV_URL = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
@@ -1864,6 +1873,64 @@ $('#sheet-voice-send').onchange = e => { autoSendVoice = e.target.checked; local
 $('#sheet-voice-speak').checked = autoSpeak;
 $('#sheet-voice-speak').onchange = e => { autoSpeak = e.target.checked; localStorage.setItem('modesty_mob_autospeak', autoSpeak ? '1' : '0'); };
 
+async function loadSheetVoices() {
+  const sel = $('#sheet-voice');
+  if (!sel) return;
+  try {
+    const r = await apiFetch('/api/voice/voices');
+    if (!r.ok) return;
+    const data = await r.json();
+    const list = Array.isArray(data.voices) ? data.voices : [];
+    if (!list.length) return;
+    if (!localStorage.getItem('modesty_mob_tts_voice') && data.default) {
+      activeTtsVoice = data.default;
+    }
+    const groups = new Map();
+    for (const v of list) {
+      const g = v.group || 'Voices';
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(v);
+    }
+    sel.innerHTML = '';
+    for (const [gName, items] of groups.entries()) {
+      const og = document.createElement('optgroup');
+      og.label = gName;
+      for (const v of items) {
+        const opt = document.createElement('option');
+        opt.value = v.id;
+        opt.textContent = v.label || v.id;
+        if (v.id === activeTtsVoice) opt.selected = true;
+        og.appendChild(opt);
+      }
+      sel.appendChild(og);
+    }
+    if (sel.value && sel.value !== activeTtsVoice && !list.some(v => v.id === activeTtsVoice)) {
+      activeTtsVoice = sel.value;
+    } else {
+      sel.value = activeTtsVoice;
+    }
+  } catch (e) {}
+}
+if ($('#sheet-voice')) {
+  $('#sheet-voice').onchange = e => {
+    activeTtsVoice = e.target.value || 'joi';
+    localStorage.setItem('modesty_mob_tts_voice', activeTtsVoice);
+    haptic(8);
+  };
+}
+if ($('#sheet-voice-preview')) {
+  $('#sheet-voice-preview').onclick = () => {
+    const sample = activeTtsVoice === 'gandalf'
+      ? 'A wizard is never late, nor is he early. He arrives precisely when he means to.'
+      : activeTtsVoice === 'ocean'
+        ? 'Look, we have a simple plan and zero room for panic. Stay calm and follow the timing.'
+        : activeTtsVoice === 'bob'
+          ? 'Oh my god, please tell me nobody touched the fryer again. Everything is fine.'
+          : 'Hello! I am Modesty, ready whenever you are.';
+    speakText(sample, $('#sheet-voice-preview'));
+  };
+}
+
 /* Voice Input (Local GPU Whisper STT + Web Speech Fallback) & Spoken Replies (iOS-Unlocked TTS) */
 let mediaRec = null, recChunks = [], recStream = null, speechRec = null;
 let ttsUnlocked = false, activeAudioUrl = null;
@@ -1903,7 +1970,7 @@ async function speakText(text, btn) {
   try {
     const r = await apiFetch('/api/voice/tts', {
       method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ text })
+      body: JSON.stringify({ text, voice: activeTtsVoice })
     });
     if (r.ok && ttsPlayer) {
       const blob = await r.blob();
@@ -3031,6 +3098,7 @@ document.addEventListener('keydown', e => {
 });
 showEmpty();
 loadSheetScopes();
+loadSheetVoices();
 refresh();
 </script>
 </body>

@@ -459,6 +459,93 @@ pub(crate) fn strip_markdown_for_tts(raw: &str) -> String {
     out
 }
 
+pub(crate) fn is_kokoro_voice(voice: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "af_", "am_", "bf_", "bm_", "ef_", "em_", "ff_", "hf_", "hm_", "if_", "im_", "jf_", "jm_",
+        "pf_", "pm_", "zf_", "zm_",
+    ];
+    let lower = voice.trim().to_ascii_lowercase();
+    PREFIXES.iter().any(|p| lower.starts_with(p))
+}
+
+fn fallback_qwen_voices() -> Vec<Value> {
+    vec![
+        json!({"id": "joi", "label": "Joi · Soft warm companion", "group": "Featured", "engine": "qwen3-tts", "description": "Warm, intimate female voice with a subtle Cuban Spanish lilt"}),
+        json!({"id": "gandalf", "label": "Gandalf · Ian McKellen", "group": "Characters", "engine": "qwen3-tts", "description": "Resonant, noble theatrical British baritone (Ian McKellen)"}),
+        json!({"id": "ocean", "label": "Danny Ocean · George Clooney", "group": "Characters", "engine": "qwen3-tts", "description": "Smooth, effortlessly cool baritone charm (George Clooney)"}),
+        json!({"id": "bob", "label": "Bob Belcher · Bob's Burgers", "group": "Characters", "engine": "qwen3-tts", "description": "Dry, deadpan everyday baritone (H. Jon Benjamin)"}),
+        json!({"id": "coolidge", "label": "Coolidge · Jennifer Coolidge", "group": "Characters", "engine": "qwen3-tts", "description": "Expressive, breathy comedic delivery (Jennifer Coolidge)"}),
+        json!({"id": "clara", "label": "Clara · Warm narrator (US F)", "group": "Studio", "engine": "qwen3-tts", "description": "Calm, steady American female audiobook narrator"}),
+        json!({"id": "elena", "label": "Elena · Crisp broadcast (US F)", "group": "Studio", "engine": "qwen3-tts", "description": "Composed, articulate American female anchor"}),
+        json!({"id": "sable", "label": "Sable · Velvety alto (US F)", "group": "Studio", "engine": "qwen3-tts", "description": "Low, smooth late-night radio alto"}),
+        json!({"id": "victoria", "label": "Victoria · Polished British (UK F)", "group": "Studio", "engine": "qwen3-tts", "description": "Refined, crisp British RP documentary narrator"}),
+        json!({"id": "atlas", "label": "Atlas · Deep baritone (US M)", "group": "Studio", "engine": "qwen3-tts", "description": "Resonant, calm authoritative American male"}),
+        json!({"id": "gravel", "label": "Gravel · Raspy storyteller (US M)", "group": "Studio", "engine": "qwen3-tts", "description": "Weathered, low gravelly American male storyteller"}),
+    ]
+}
+
+fn kokoro_voice_catalog() -> Vec<Value> {
+    vec![
+        json!({"id": "af_heart", "label": "Heart · US female (Kokoro)", "group": "Kokoro (Fast)", "engine": "kokoro"}),
+        json!({"id": "af_bella", "label": "Bella · US female (Kokoro)", "group": "Kokoro (Fast)", "engine": "kokoro"}),
+        json!({"id": "af_nova", "label": "Nova · US female (Kokoro)", "group": "Kokoro (Fast)", "engine": "kokoro"}),
+        json!({"id": "af_sarah", "label": "Sarah · US female (Kokoro)", "group": "Kokoro (Fast)", "engine": "kokoro"}),
+        json!({"id": "am_adam", "label": "Adam · US male (Kokoro)", "group": "Kokoro (Fast)", "engine": "kokoro"}),
+        json!({"id": "am_michael", "label": "Michael · US male (Kokoro)", "group": "Kokoro (Fast)", "engine": "kokoro"}),
+        json!({"id": "bf_emma", "label": "Emma · UK female (Kokoro)", "group": "Kokoro (Fast)", "engine": "kokoro"}),
+        json!({"id": "bf_isabella", "label": "Isabella · UK female (Kokoro)", "group": "Kokoro (Fast)", "engine": "kokoro"}),
+        json!({"id": "bm_george", "label": "George · UK male (Kokoro)", "group": "Kokoro (Fast)", "engine": "kokoro"}),
+        json!({"id": "bm_lewis", "label": "Lewis · UK male (Kokoro)", "group": "Kokoro (Fast)", "engine": "kokoro"}),
+    ]
+}
+
+pub(crate) async fn api_voice_voices() -> Json<Value> {
+    let targets = resolve_voice_targets(
+        "MODESTY_TTS_URL",
+        "MODESTY_TTS_FALLBACK_URL",
+        "http://127.0.0.1:8880/tts",
+        "/tts",
+    );
+    let mut default_voice = "joi".to_string();
+    let mut qwen_voices: Option<Vec<Value>> = None;
+
+    if let Some((_, primary_url)) = targets.first() {
+        let voices_url = primary_url
+            .strip_suffix("/tts")
+            .map(|base| format!("{base}/voices"))
+            .unwrap_or_else(|| format!("{}/voices", primary_url.trim_end_matches('/')));
+        if let Ok(resp) = voice_http()
+            .get(&voices_url)
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(v) = resp.json::<Value>().await {
+                    if let Some(d) = v.get("default").and_then(|x| x.as_str()) {
+                        if !d.trim().is_empty() {
+                            default_voice = d.trim().to_string();
+                        }
+                    }
+                    if let Some(arr) = v.get("voices").and_then(|x| x.as_array()) {
+                        if !arr.is_empty() {
+                            qwen_voices = Some(arr.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut voices = qwen_voices.unwrap_or_else(fallback_qwen_voices);
+    voices.extend(kokoro_voice_catalog());
+    Json(json!({
+        "ok": true,
+        "default": default_voice,
+        "voices": voices,
+    }))
+}
+
 pub(crate) async fn api_voice_tts(
     Json(req): Json<VoiceTtsReq>,
 ) -> Result<axum::response::Response, (StatusCode, String)> {
@@ -468,39 +555,32 @@ pub(crate) async fn api_voice_tts(
     }
     let requested_voice = req
         .voice
-        .clone()
-        .unwrap_or_else(|| "af_heart".to_string());
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("joi")
+        .to_ascii_lowercase();
     let speed = req.speed.unwrap_or(1.0).clamp(0.7, 1.4);
-    let targets = resolve_voice_targets(
+    let mut targets = resolve_voice_targets(
         "MODESTY_TTS_URL",
         "MODESTY_TTS_FALLBACK_URL",
         "http://127.0.0.1:8880/tts",
         "/tts",
     );
+    // Route explicit Kokoro voices (af_*, am_*, bf_*, bm_*, ...) to the
+    // Kokoro sidecar target first when configured, and route all Qwen3-TTS
+    // voices (joi, gandalf, ocean, bob, coolidge, clara, ...) directly to the
+    // Qwen3-TTS primary target without rewriting them to "joi".
+    if is_kokoro_voice(&requested_voice) && targets.len() > 1 {
+        targets.sort_by_key(|(label, _)| if *label == "fallback-voice" { 0 } else { 1 });
+    }
     let client = voice_http();
 
-    for (label, url) in targets {
-        // Per-backend voice mapping (2026-12-11 voice fix): the primary target
-        // is the Qwen3-TTS clone server, which only registers "joi" and
-        // "coolidge". Passing it a Kokoro name (the historical default
-        // "af_heart", or any picker voice like "af_bella") made it 400, and
-        // the per-chunk fallback to Kokoro then switched voices mid-message.
-        // The primary always gets a Qwen voice; fallback targets (the GPU
-        // sidecar, which routes both Qwen and Kokoro names itself) get the
-        // originally requested voice.
-        let voice_for_target = if label == "local-voice" {
-            if requested_voice == "coolidge" {
-                "coolidge".to_string()
-            } else {
-                "joi".to_string()
-            }
-        } else {
-            requested_voice.clone()
-        };
+    for (_label, url) in targets {
         let payload = json!({
             "text": spoken,
             "input": spoken,
-            "voice": voice_for_target,
+            "voice": requested_voice,
             "speed": speed,
             "apply_eq": true,
         });

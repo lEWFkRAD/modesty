@@ -138,6 +138,7 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/sessions/{id}/plan/step", post(api_session_plan_step))
         .route("/api/voice/stt", post(api_voice_stt))
         .route("/api/voice/tts", post(api_voice_tts))
+        .route("/api/voice/voices", get(api_voice_voices))
         .route("/api/personas", get(api_personas))
         .route("/api/models", get(api_models))
         .route("/api/models/favorite", post(api_toggle_favorite_model))

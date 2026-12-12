@@ -287,6 +287,10 @@ pub struct BasaltRequestOptions {
     pub scope: Option<String>,
     pub session_header: Option<String>,
     pub temperature: Option<f32>,
+    /// Optional explicit presence_penalty override (overrides family/tool-aware defaults).
+    pub presence_penalty: Option<f32>,
+    /// Optional per-request reasoning budget cap override (e.g. adaptive round-0/follow-up budgets).
+    pub reasoning_budget_tokens_override: Option<u32>,
     /// Optional Kiln overlay tag (`X-Kiln-Overlay`), pinning a job to its
     /// creation overlay across zero-restart RSI promotions.
     pub kiln_overlay: Option<String>,

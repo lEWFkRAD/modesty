@@ -294,8 +294,19 @@ pub(crate) async fn run_subagent_worker(
             Some("running"),
         );
 
-        if estimate_messages_tokens(&messages) > 180_000 {
-            let _ = compact_intra_turn_messages(&mut messages, 6);
+        let sub_ctx = ctx
+            .basalt
+            .cached_status()
+            .map(|(_, s)| s.ctx as usize)
+            .filter(|&c| c >= 16_384)
+            .unwrap_or(ctx.config.proprioception.context_window);
+        let sub_compact_threshold = sub_ctx
+            .saturating_mul(82)
+            .saturating_div(100)
+            .clamp(16_000, 1_000_000);
+        if estimate_messages_tokens(&messages) > sub_compact_threshold {
+            let keep_tail = if messages.len() > 8 { 4 } else { 6 };
+            let _ = compact_intra_turn_messages(&mut messages, keep_tail);
         }
 
         let base_len = messages.len();

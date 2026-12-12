@@ -58,7 +58,7 @@ fn default_timeout_seconds() -> f64 {
     1.5
 }
 fn default_context_window() -> usize {
-    131_072
+    262_144
 }
 fn default_proprio_max_chars() -> usize {
     700

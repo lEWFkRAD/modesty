@@ -1013,7 +1013,19 @@ impl BasaltClient {
                     .max_tokens_override
                     .or_else(|| (self.config.max_tokens > 0).then_some(self.config.max_tokens));
                 let is_qwen_model = trimmed_model.to_ascii_lowercase().contains("qwen");
-                let eff_temp = opts.temperature.or_else(|| is_qwen_model.then_some(0.7));
+                let (eff_temp, eff_pp) = if is_qwen_model {
+                    let (t, pp) = crate::request::qwen_sampling_defaults(
+                        !tools.is_empty(),
+                        opts.temperature,
+                        opts.presence_penalty,
+                    );
+                    (Some(t), (pp != 0.0).then_some(pp))
+                } else {
+                    (opts.temperature, opts.presence_penalty)
+                };
+                let eff_budget_cap = opts
+                    .reasoning_budget_tokens_override
+                    .unwrap_or(self.config.reasoning_budget_tokens);
                 // MOD-50 Correction 6 + MOD-76: strip Gemini `extra_content`/`thought_signature`
                 // and harness-only `tir_hops` metadata before replaying to Barbatos.
                 let wire_messages = tool_adapt::strip_extra_content_for_replay(messages);
@@ -1030,12 +1042,10 @@ impl BasaltClient {
                     top_p: is_qwen_model.then_some(0.95),
                     top_k: is_qwen_model.then_some(20),
                     min_p: is_qwen_model.then_some(0.0),
-                    presence_penalty: (is_qwen_model && eff_temp.unwrap_or(0.0) > 0.0)
-                        .then_some(1.0),
+                    presence_penalty: eff_pp,
                     reasoning_effort: Some(thinking_level.reasoning_effort()),
                     reasoning_budget: thinking_level.reasoning_budget_flag(),
-                    reasoning_budget_tokens: thinking_level
-                        .budget_tokens(self.config.reasoning_budget_tokens),
+                    reasoning_budget_tokens: thinking_level.budget_tokens(eff_budget_cap),
                 };
                 let mut req = if opts.disable_tir {
                     self.apply_local_auth_no_tir(self.http.post(&self.chat_url))

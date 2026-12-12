@@ -1561,6 +1561,7 @@ impl ModestyRuntime {
                 | "load_skill"
                 | "ask_user"
                 | "mcp_plugin"
+                | "describe_tool"
         ) {
             return None;
         }
@@ -2002,6 +2003,73 @@ impl ModestyRuntime {
                 }
             }
             "load_skill" => Some(BuiltinToolExecutor::execute_load_skill(&tctx, &args)),
+            "describe_tool" => {
+                let proprio_enabled = self.senses.proprio_config().enabled;
+                let mut requested: Vec<String> = Vec::new();
+                if let Some(n) = args.get("name").and_then(|v| v.as_str()) {
+                    let t = n.trim();
+                    if !t.is_empty() {
+                        requested.push(t.to_string());
+                    }
+                }
+                if let Some(arr) = args.get("names").and_then(|v| v.as_array()) {
+                    for v in arr {
+                        if let Some(n) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                            if !requested.iter().any(|r| r == n) {
+                                requested.push(n.to_string());
+                            }
+                        }
+                    }
+                }
+                let mut found: Vec<Value> = Vec::new();
+                let mut missing: Vec<String> = Vec::new();
+                if requested.is_empty() {
+                    let available: Vec<&str> = Self::EXTENDED_BUILTIN_TOOL_NAMES
+                        .iter()
+                        .copied()
+                        .filter(|n| proprio_enabled || *n != "body_state")
+                        .collect();
+                    let out = json!({
+                        "extended_tools": available,
+                        "hint": "Pass name or names:[...] to retrieve exact parameter schemas, or invoke any extended tool directly."
+                    });
+                    Some(EffectOutcome {
+                        ok: true,
+                        status: "ok".to_string(),
+                        output: serde_json::to_string_pretty(&out).unwrap_or_default(),
+                        audit_id: Uuid::new_v4().to_string(),
+                    })
+                } else {
+                    for req_name in &requested {
+                        if req_name == "body_state" && !proprio_enabled {
+                            missing.push(req_name.clone());
+                            continue;
+                        }
+                        if let Some(spec) = Self::builtin_tool_specs_ref().iter().find(|s| {
+                            s.pointer("/function/name").and_then(|v| v.as_str())
+                                == Some(req_name.as_str())
+                        }) {
+                            found.push(spec.clone());
+                        } else {
+                            missing.push(req_name.clone());
+                        }
+                    }
+                    let out = json!({
+                        "schemas": found,
+                        "unknown": missing,
+                    });
+                    Some(EffectOutcome {
+                        ok: !found.is_empty() || missing.is_empty(),
+                        status: if found.is_empty() && !missing.is_empty() {
+                            "error".to_string()
+                        } else {
+                            "ok".to_string()
+                        },
+                        output: serde_json::to_string_pretty(&out).unwrap_or_default(),
+                        audit_id: Uuid::new_v4().to_string(),
+                    })
+                }
+            }
             "mcp_plugin" => BuiltinToolExecutor::execute_mcp_plugin_meta(&tctx, &args).await,
             "ask_user" => {
                 let question = args

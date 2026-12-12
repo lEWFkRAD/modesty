@@ -615,6 +615,61 @@ impl ModestyRuntime {
         })
     }
 
+    /// Compact read-only schema-discovery tool for extended built-in tools kept out of the
+    /// hot cold-start `<tools>` block to cut prompt tokens and TTFT without losing any capability.
+    pub fn describe_tool_spec() -> Value {
+        json!({
+            "type": "function",
+            "function": {
+                "name": "describe_tool",
+                "description": "Return exact JSON parameter schemas for one or more extended built-in Modesty tools listed in the prompt catalog (read-only).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "description": "Single extended tool name to inspect"},
+                        "names": {"type": "array", "items": {"type": "string"}, "description": "List of extended tool names to inspect"}
+                    }
+                }
+            }
+        })
+    }
+
+    /// Everyday core outer primitives always exposed in the lean turn tool surface.
+    pub const CORE_TURN_TOOL_NAMES: &'static [&'static str] = &[
+        "read_file",
+        "search_files",
+        "edit_file",
+        "write_file",
+        "terminal",
+        "file_attach",
+        "web_search",
+        "web_fetch",
+        "memory_update",
+        "hindsight_recall",
+        "load_skill",
+        "ask_user",
+    ];
+
+    /// Extended built-in tools callable directly or discoverable via `describe_tool`
+    /// without paying ~3,500 cold-start schema tokens on every turn.
+    pub const EXTENDED_BUILTIN_TOOL_NAMES: &'static [&'static str] = &[
+        "subagent",
+        "bg_task",
+        "job",
+        "tailscale_site",
+        "self_rebuild",
+        "search_session",
+        "read_session",
+        "hindsight_retain",
+        "hindsight_reflect",
+        "session_stats",
+        "body_state",
+        "loop_track",
+        "apply_verified_diff",
+        "peer_list",
+        "peer_message",
+    ];
+
     pub fn builtin_tool_specs() -> Vec<Value> {
         Self::builtin_tool_specs_ref().to_vec()
     }
@@ -722,6 +777,69 @@ impl ModestyRuntime {
             specs.extend(filtered);
             Cow::Owned(specs)
         }
+    }
+
+    /// Build the lean, KV-cache-friendly tool surface for an interactive turn:
+    /// - Always exposes the 12 everyday core primitives (`CORE_TURN_TOOL_NAMES`).
+    /// - Includes situational tools (`plan_set`/`plan_step`, `goal_update`, `loop_track`) only
+    ///   when active in this session/scope, and `mcp_plugin` only when deferred plugins exist.
+    /// - Adds `describe_tool` so any extended built-in tool (`subagent`, `bg_task`, `job`,
+    ///   `tailscale_site`, `self_rebuild`, `search_session`, `read_session`, `hindsight_retain`,
+    ///   `hindsight_reflect`, `session_stats`, `body_state`, `apply_verified_diff`, `peer_*`)
+    ///   can be inspected in 1 read-only call (or invoked directly) without mutating message 0.
+    /// - Honors `MODESTY_EAGER_BUILTIN_TOOLS=1` to restore sending all 31 built-in schemas eagerly.
+    pub(crate) async fn turn_tool_specs_for_session(
+        &self,
+        scope: Option<&ScopeDefinition>,
+        has_active_plan: bool,
+        has_active_goal: bool,
+        has_open_loops: bool,
+    ) -> Cow<'static, [Value]> {
+        let eager_all = std::env::var("MODESTY_EAGER_BUILTIN_TOOLS")
+            .ok()
+            .is_some_and(|v| {
+                let t = v.trim();
+                t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("on")
+            });
+        if eager_all {
+            return self.all_tool_specs_cow_for_scope(scope).await;
+        }
+
+        let eager = self.effective_eager_plugins_for_scope(scope);
+        let allowed_plugins = scope
+            .filter(|s| !s.enabled_plugins.is_empty())
+            .map(|s| s.enabled_plugins.as_slice());
+        let (plugin_specs, has_deferred_plugins) = {
+            let plugins = self.plugins.lock().await;
+            let specs = plugins.openai_tool_specs_compact(Some(&eager));
+            let has_def = !plugins
+                .deferred_plugin_catalog(allowed_plugins, &eager)
+                .trim()
+                .is_empty();
+            (specs, has_def)
+        };
+        let filtered_plugins = Self::filter_plugin_specs_for_scope(plugin_specs, scope);
+
+        let mut specs: Vec<Value> = Vec::with_capacity(
+            Self::CORE_TURN_TOOL_NAMES.len() + 6 + filtered_plugins.len(),
+        );
+        for spec in Self::builtin_tool_specs_ref() {
+            let name = spec
+                .pointer("/function/name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let include = Self::CORE_TURN_TOOL_NAMES.contains(&name)
+                || (has_active_plan && matches!(name, "plan_set" | "plan_step"))
+                || (has_active_goal && name == "goal_update")
+                || (has_open_loops && name == "loop_track")
+                || (has_deferred_plugins && name == "mcp_plugin");
+            if include {
+                specs.push(spec.clone());
+            }
+        }
+        specs.push(Self::describe_tool_spec());
+        specs.extend(filtered_plugins);
+        Cow::Owned(specs)
     }
 
     pub fn inject_kindle_page_origin(

@@ -35,6 +35,70 @@ use crate::scopes::{
 use crate::store::ChatMessage;
 use crate::tool_adapt;
 
+/// Scale intra-turn compaction trigger to 82% of the active context window (e.g. ~215K on
+/// 256K Barbatos instead of a hardcoded 180K), clamped safely to `[16_000, 1_000_000]`.
+pub(crate) fn effective_compact_threshold(context_window: usize) -> usize {
+    let ctx = if context_window >= 16_384 {
+        context_window
+    } else {
+        262_144
+    };
+    ctx.saturating_mul(82).saturating_div(100).clamp(16_000, 1_000_000)
+}
+
+/// Adaptive per-round reasoning token budget for local TIR (`ThinkingLevel::High`):
+/// - Short direct questions on round 0 cap at `min(base, 3072)` to avoid over-thinking simple
+///   lookups.
+/// - Deeper tool follow-up rounds (`round >= 2`) cap at `min(base, 6144)` since Barbatos
+///   preserves intra-turn `<think>` across rounds.
+/// - Leaves `Off`/`Low`/`Medium`/`Max` and active `/plan` or `/goal` turns untouched.
+/// - Disable with `MODESTY_ADAPTIVE_REASONING_BUDGET=0`.
+pub(crate) fn adaptive_reasoning_budget_cap(
+    base_cap: u32,
+    thinking: ThinkingLevel,
+    round: usize,
+    prompt: &str,
+    prior_has_tool_activity: bool,
+    has_active_goal_or_plan: bool,
+) -> Option<u32> {
+    if thinking != ThinkingLevel::High || has_active_goal_or_plan {
+        return None;
+    }
+    let disabled = std::env::var("MODESTY_ADAPTIVE_REASONING_BUDGET")
+        .ok()
+        .is_some_and(|v| {
+            let t = v.trim();
+            t == "0" || t.eq_ignore_ascii_case("false") || t.eq_ignore_ascii_case("off")
+        });
+    if disabled {
+        return None;
+    }
+    let effective_base = if base_cap > 0 {
+        base_cap
+    } else {
+        crate::config::DEFAULT_REASONING_BUDGET_TOKENS
+    };
+    if round == 0 && !prior_has_tool_activity {
+        let trimmed = prompt.trim();
+        let looks_complex = trimmed.len() >= 160
+            || trimmed.contains("```")
+            || trimmed.contains('\n')
+            || trimmed.contains('/')
+            || trimmed.contains(".rs")
+            || trimmed.contains(".py")
+            || trimmed.contains(".ts")
+            || trimmed.contains(".swift")
+            || trimmed.contains(".kt");
+        if !looks_complex {
+            return Some(effective_base.min(3072));
+        }
+    }
+    if round >= 2 {
+        return Some(effective_base.min(6144));
+    }
+    None
+}
+
 use super::{
     annotate_plugin_tool_read_only, extract_file_attach_path, wait_turn_cancelled, ModestyRuntime,
 };
@@ -656,8 +720,25 @@ impl ModestyRuntime {
         }
         let model_profile = self.basalt.model_profile(&active_model);
         let minimal_mode = self.is_minimal_harness_for(&model_profile).await;
+        let _ = self.sessions.expire_stale_open_loops().await;
+        let prompt_open_loops = self
+            .sessions
+            .list_open_loops_for_prompt(
+                active_scope.as_ref().map(|s| s.name.as_str()).unwrap_or("default"),
+                active_scope.as_ref().is_some_and(|s| s.no_rsi_export),
+                3,
+            )
+            .await
+            .unwrap_or_default();
+        let has_active_plan = self.load_plan(session_id).is_some();
+        let has_active_goal = self.load_goal().is_some_and(|g| g.status == "active");
         let base_tools = self
-            .all_tool_specs_cow_for_scope(active_scope.as_ref())
+            .turn_tool_specs_for_session(
+                active_scope.as_ref(),
+                has_active_plan,
+                has_active_goal,
+                !prompt_open_loops.is_empty(),
+            )
             .await;
         let tools: Cow<'static, [Value]> = if model_profile.is_tir {
             base_tools
@@ -690,16 +771,6 @@ impl ModestyRuntime {
                 &model_profile,
             )
             .await;
-        let _ = self.sessions.expire_stale_open_loops().await;
-        let prompt_open_loops = self
-            .sessions
-            .list_open_loops_for_prompt(
-                active_scope.as_ref().map(|s| s.name.as_str()).unwrap_or("default"),
-                active_scope.as_ref().is_some_and(|s| s.no_rsi_export),
-                3,
-            )
-            .await
-            .unwrap_or_default();
         let dynamic_tail_note = self.build_dynamic_tail_context_with_loops(
             session_id,
             memory_delta.as_deref(),
@@ -950,17 +1021,25 @@ impl ModestyRuntime {
                 cancelled = true;
                 break;
             }
-            // Proactive intra-turn compaction before hitting model context ceiling (default ~180K
-            // est. tokens; configurable via MODESTY_INTRA_TURN_COMPACT_TOKENS, clamped to 8K..1M).
-            // Runs on round 0 as well: a new turn can load a history that is already at the ceiling
-            // (e.g. "continue" on a long session), and skipping round 0 sends it into an overflow.
+            // Proactive intra-turn compaction scaled to the live context window (82% of engine
+            // ctx or configured context_window, e.g. ~215K on 256K Barbatos; overridable via
+            // MODESTY_INTRA_TURN_COMPACT_TOKENS, clamped to 8K..1M). Compacts with keep_tail=4
+            // when history has headroom so we open a generous buffer instead of re-compacting
+            // (and invalidating Barbatos's radix KV prefix) on every subsequent round.
+            let live_ctx_window = self
+                .basalt
+                .cached_status()
+                .map(|(_, s)| s.ctx as usize)
+                .filter(|&c| c >= 16_384)
+                .unwrap_or_else(|| self.senses.proprio_config().context_window);
             let compact_threshold: usize = std::env::var("MODESTY_INTRA_TURN_COMPACT_TOKENS")
                 .ok()
                 .and_then(|v| v.trim().parse::<usize>().ok())
                 .map(|n| n.clamp(8_000, 1_000_000))
-                .unwrap_or(180_000);
+                .unwrap_or_else(|| effective_compact_threshold(live_ctx_window));
             if estimate_messages_tokens(&messages) > compact_threshold {
-                let saved = compact_intra_turn_messages(&mut messages, 6);
+                let keep_tail = if messages.len() > 8 { 4 } else { 6 };
+                let saved = compact_intra_turn_messages(&mut messages, keep_tail);
                 if saved > 0 {
                     total_outer_compactions = total_outer_compactions.saturating_add(1);
                     total_outer_compaction_saved =
@@ -1024,6 +1103,16 @@ impl ModestyRuntime {
                 .and_then(|d| d.thinking_override)
                 .unwrap_or(active_thinking);
             let mut round_opts = basalt_opts.clone();
+            if model_profile.is_tir && round_opts.reasoning_budget_tokens_override.is_none() {
+                round_opts.reasoning_budget_tokens_override = adaptive_reasoning_budget_cap(
+                    self.config.reasoning_budget_tokens,
+                    round_thinking,
+                    round,
+                    prompt_label,
+                    prior_has_tool_activity,
+                    has_active_plan || has_active_goal,
+                );
+            }
             if let Some(ref retry) = active_empty_retry {
                 if let Some(t) = retry.temperature_override {
                     round_opts.temperature = Some(t);
@@ -1542,9 +1631,19 @@ impl ModestyRuntime {
                         pending_tir_nudge = Some(gate_nudge);
                         continue;
                     }
-                    // Independent fresh-eyes completeness critic for high-stakes / multi-round turns
-                    // (strictly fail-closed; skipped on FastDirect or disabled adapter).
+                    // Independent fresh-eyes completeness critic: run on active /goal or /plan
+                    // executions, large unverified multi-file edits (3+ files with no verify cmd),
+                    // or when MODESTY_CRITIC_ALWAYS=1 — avoiding an extra uncached LLM round on
+                    // routine interactive local turns while keeping deterministic verify gates on.
+                    let critic_always = std::env::var("MODESTY_CRITIC_ALWAYS")
+                        .ok()
+                        .is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"));
+                    let critic_warranted = critic_always
+                        || has_active_goal
+                        || has_active_plan
+                        || (verify_tracker.mutated_paths.len() >= 3 && !saw_verify_cmd);
                     if verify_profile.run_critic_on_deep_loop
+                        && critic_warranted
                         && !route_fast_direct
                         && verify_tracker.critic_nudges_used == 0
                         && verify_tracker.auto_verify_nudges_used == 0

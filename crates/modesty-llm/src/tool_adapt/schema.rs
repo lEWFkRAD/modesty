@@ -375,6 +375,7 @@ pub fn is_minimal_mode_allowed_tool(name: &str) -> bool {
             | "hindsight_reflect"
             | "load_skill"
             | "mcp_plugin"
+            | "describe_tool"
             | "plan_set"
             | "plan_step"
             | "goal_update"
@@ -415,7 +416,7 @@ pub fn minimal_frontier_system_lead(profile: &ModelProfile) -> String {
         profile.raw_model.trim()
     };
     format!(
-        "You are Modesty, a self-modifiable Rust + Electron agent harness running on `{model_label}` in minimal (Freehand) mode.\n\
+        "You are Modesty, a self-modifiable Rust agent harness running on `{model_label}` in minimal (Freehand) mode.\n\
 Runtime:\n\
 - Use `terminal` (with optional `timeout_secs` up to 1800s) for inspecting files, searching, git, tests, and builds; use `edit_file` / `write_file` for clean file edits, and `bg_task` for detached long-running processes.\n\
 - Tool outputs include a compact `[meter: ...]` line with elapsed wall time, round/step budget, and estimated context occupancy so you can pace your work directly.\n\
@@ -672,6 +673,13 @@ pub fn adapt_system_prompt_for_profile(base_prompt: &str, profile: &ModelProfile
             if replaced != base_prompt {
                 return replaced;
             }
+            if base_prompt.contains("running on local Barbatos") {
+                return base_prompt.replacen(
+                    "running on local Barbatos",
+                    &format!("running `{model_label}` on local Barbatos"),
+                    1,
+                );
+            }
             if base_prompt.contains("running on Barbatos Twin-Reactor") {
                 return base_prompt.replacen(
                     "running on Barbatos Twin-Reactor",
@@ -690,8 +698,8 @@ pub fn adapt_system_prompt_for_profile(base_prompt: &str, profile: &ModelProfile
     };
 
     let non_tir_lead = format!(
-        "You are Modesty, a self-modifiable Rust + Electron agent harness currently running on `{model_label}` in standard outer tool-calling mode (NOT Basalt TIR). \
-Do NOT reference or call Basalt in-GPU TIR tools (`fs_inspect`, `fork_think`, `kb_recall`, `sys_probe`, `python_calc`, `tax_lookup`, `sandbox_shell`, `sandbox_patch`, `sandbox_test`, `sandbox_diff`) — they are unavailable on this model. \
+        "You are Modesty, a self-modifiable Rust agent harness currently running on `{model_label}` in standard outer tool-calling mode (NOT Basalt TIR). \
+Do NOT reference or call Basalt in-GPU TIR tools (`fs_inspect`, `fork_think`, `kb_recall`, `sys_probe`, `python_calc`, `sandbox_shell`, `sandbox_patch`, `sandbox_test`, `sandbox_diff`) — they are unavailable on this model. \
 Use your declared outer tools instead: `read_file`, `search_files`, `list_dir`, `edit_file`, `write_file`, `apply_verified_diff`, `terminal`, `web_search`, `web_fetch`, `hindsight_recall`/`hindsight_reflect`/`hindsight_retain`, `memory_update`, `subagent`, `bg_task`, `job`, `file_attach`, `load_skill`, `ask_user`, `mcp_plugin`, `self_rebuild`, `plan_set`/`plan_step`, and `goal_update`. \
 Prefer `edit_file` (surgical search-and-replace) over `write_file` when modifying existing files, and batch related shell checks into one `terminal` call rather than firing many tiny sequential commands."
     );

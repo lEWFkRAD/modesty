@@ -5,6 +5,29 @@ use serde_json::{json, Value};
 use crate::tool_adapt::{self, ModelFamily, ModelProfile, ProviderKind};
 use crate::types::{BasaltRequestOptions, ChatMessage, LlmClientConfig, ThinkingLevel};
 
+/// Tool-aware sampling defaults for Qwen models (including Qwen4-35B-A3B on Barbatos).
+///
+/// High `presence_penalty` (1.0) and high temperature (0.7) degrade structured XML/JSON tool
+/// calls, code diffs, and DFlash2 speculative acceptance (~+21-23% decode throughput when
+/// lowered to 0.35 / 0.15 on tool-active turns). Pure chat-only turns keep lively defaults.
+pub(crate) fn qwen_sampling_defaults(
+    has_tools: bool,
+    explicit_temp: Option<f32>,
+    explicit_pp: Option<f32>,
+) -> (f32, f32) {
+    let temp = explicit_temp.unwrap_or(if has_tools { 0.35 } else { 0.7 });
+    let pp = explicit_pp.unwrap_or_else(|| {
+        if temp <= 0.0 {
+            0.0
+        } else if has_tools {
+            0.15
+        } else {
+            0.5
+        }
+    });
+    (temp, pp)
+}
+
 /// Resolve the wire model identifier (stripping provider routing prefixes when present).
 pub(crate) fn wire_model_name(trimmed_model: &str, provider: ProviderKind) -> &str {
     match provider {
@@ -168,16 +191,23 @@ pub(crate) fn build_openai_body(
         }
         ProviderKind::LocalOpenAi | ProviderKind::BasaltTir => {
             let is_qwen_model = trimmed_model.to_ascii_lowercase().contains("qwen");
-            let eff_temp = opts.temperature.or_else(|| is_qwen_model.then_some(0.7));
-            if let Some(t) = eff_temp {
-                body["temperature"] = json!(t);
-            }
+            let has_tools = !adapted_tools.is_empty();
             if is_qwen_model {
+                let (eff_temp, eff_pp) =
+                    qwen_sampling_defaults(has_tools, opts.temperature, opts.presence_penalty);
+                body["temperature"] = json!(eff_temp);
                 body["top_p"] = json!(0.95);
                 body["top_k"] = json!(20);
                 body["min_p"] = json!(0.0);
-                if eff_temp.unwrap_or(0.0) > 0.0 {
-                    body["presence_penalty"] = json!(1.0);
+                if eff_pp != 0.0 {
+                    body["presence_penalty"] = json!(eff_pp);
+                }
+            } else {
+                if let Some(t) = opts.temperature {
+                    body["temperature"] = json!(t);
+                }
+                if let Some(pp) = opts.presence_penalty {
+                    body["presence_penalty"] = json!(pp);
                 }
             }
             if let Some(effort) = profile.cloud_reasoning_effort(thinking_level) {
@@ -227,7 +257,7 @@ mod tests {
         assert_eq!(or_body["reasoning"]["effort"], "high");
         assert!(or_body.get("top_k").is_none());
 
-        // LocalOpenAi Qwen applies Qwen sampling knobs.
+        // LocalOpenAi Qwen applies tool-aware Qwen sampling knobs (chat-only vs tool-active).
         let qwen_profile = ModelProfile::from_model_and_tir_mode("qwen4-35b-a3b", "off");
         let qwen_body = build_openai_body(
             &cfg,
@@ -240,8 +270,29 @@ mod tests {
         );
         assert_eq!(qwen_body["model"], "qwen4-35b-a3b");
         assert_eq!(qwen_body["top_k"], 20);
-        assert_eq!(qwen_body["presence_penalty"], 1.0);
+        assert!((qwen_body["temperature"].as_f64().unwrap() - 0.7).abs() < 1e-4);
+        assert!((qwen_body["presence_penalty"].as_f64().unwrap() - 0.5).abs() < 1e-4);
         assert_eq!(qwen_body["reasoning_effort"], "medium");
+
+        let sample_tools = [json!({
+            "type": "function",
+            "function": {
+                "name": "read_file",
+                "description": "Read a file",
+                "parameters": { "type": "object", "properties": {} }
+            }
+        })];
+        let qwen_tool_body = build_openai_body(
+            &cfg,
+            "qwen4-35b-a3b",
+            &qwen_profile,
+            ThinkingLevel::High,
+            &msgs,
+            &sample_tools,
+            &opts,
+        );
+        assert!((qwen_tool_body["temperature"].as_f64().unwrap() - 0.35).abs() < 1e-4);
+        assert!((qwen_tool_body["presence_penalty"].as_f64().unwrap() - 0.15).abs() < 1e-4);
 
         // Gemini omits Qwen sampling knobs and maps reasoning_effort cleanly.
         let gem_profile = ModelProfile::from_model_and_tir_mode("gemini/gemini-2.5-pro", "off");

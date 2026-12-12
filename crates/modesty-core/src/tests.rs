@@ -2492,11 +2492,11 @@ async fn cloud_model_multi_round_tool_call_over_http_sends_openai_wire_format() 
         assert!(!sys0.contains("running Inkling-2-Mini on Basalt TIR v4"));
         let tools0 = req0["tools"].as_array().unwrap();
         assert!(tools0.iter().any(|t| t["function"]["name"] == "list_dir"));
-        let job_spec = tools0
+        let desc_spec = tools0
             .iter()
-            .find(|t| t["function"]["name"] == "job")
+            .find(|t| t["function"]["name"] == "describe_tool")
             .unwrap();
-        assert!(job_spec["function"]["parameters"]["properties"]["steps"]
+        assert!(desc_spec["function"]["parameters"]["properties"]["names"]
             .get("items")
             .is_some());
 
@@ -2638,7 +2638,7 @@ async fn local_non_tir_model_disables_basalt_tir_header_and_refreshes_prompt_cac
     let (sys_tir, _) = rt
         .session_system_prompt_and_memory_delta_for_profile(&sid, None, &tir_profile)
         .await;
-    assert!(sys_tir.contains("Barbatos Twin-Reactor"));
+    assert!(sys_tir.contains("local Barbatos"));
 
     // Switch active model to local non-TIR llama3-70b: prompt cache MUST refresh!
     rt.set_model("llama3-70b").await;
@@ -2960,8 +2960,8 @@ async fn reasoning_only_after_tool_error_escalates_strips_prior_reasoning_and_au
         let req1: Value = serde_json::from_str(&b1).unwrap();
         assert_eq!(req1["reasoning_effort"], "high");
         assert!(
-            (req1["temperature"].as_f64().unwrap() - 0.7).abs() < 0.01,
-            "expected qwen4 default temp 0.7, got {:?}",
+            (req1["temperature"].as_f64().unwrap() - 0.35).abs() < 0.01,
+            "expected qwen4 tool-active default temp 0.35, got {:?}",
             req1["temperature"]
         );
         assert!(
@@ -3752,7 +3752,7 @@ fn freehand_minimal_mode_and_resource_meter_and_timeout_bounds() {
     assert!(!HarnessMode::Standard.is_minimal_for(&frontier));
     assert!(HarnessMode::Minimal.is_minimal_for(&frontier));
     assert!(HarnessMode::Minimal.is_minimal_for(&local_non_tir));
-    assert!(!HarnessMode::Minimal.is_minimal_for(&tir)); // TIR stays standard
+    assert!(HarnessMode::Minimal.is_minimal_for(&tir)); // Explicit Minimal applies to all models
     assert!(HarnessMode::Auto.is_minimal_for(&frontier));
     assert!(!HarnessMode::Auto.is_minimal_for(&local_non_tir));
     assert!(!HarnessMode::Auto.is_minimal_for(&tir));
@@ -3778,6 +3778,125 @@ fn freehand_minimal_mode_and_resource_meter_and_timeout_bounds() {
     assert!(lead.contains("minimal (Freehand) mode"));
     assert!(lead.contains("timeout_secs"));
     assert!(!lead.contains("Basalt TIR"));
+}
+
+#[tokio::test]
+async fn lean_qwen4_harness_gates_tools_and_scales_context_and_budgets() {
+    // 1. De-staled, slim SYSTEM_PROMPT.
+    let sys = ModestyConfig::default_system_prompt();
+    assert!(sys.len() < 2_200, "SYSTEM_PROMPT should stay compact, got {} bytes", sys.len());
+    assert!(!sys.contains("Electron"), "stale Electron mention removed");
+    assert!(!sys.contains("Twin-Reactor"), "stale Twin-Reactor mention removed");
+    assert!(!sys.contains("tax_lookup"), "ghost tool tax_lookup removed");
+    assert!(sys.contains("SELF-MODIFICATION:"));
+    assert!(sys.contains("ATTACHMENTS"));
+    assert!(sys.contains("AUTHORITY:"));
+
+    // 2. Default context window matches 256K Barbatos, compaction scales to 82%.
+    let cfg = ModestyConfig::default();
+    assert_eq!(cfg.proprioception.context_window, 262_144);
+    assert!(cfg.eager_plugins.is_empty());
+    assert_eq!(
+        crate::runtime::turn_loop::effective_compact_threshold(262_144),
+        214_958
+    );
+
+    // 3. Adaptive reasoning budget caps short round-0 questions and deep follow-ups.
+    assert_eq!(
+        crate::runtime::turn_loop::adaptive_reasoning_budget_cap(
+            12_288,
+            ThinkingLevel::High,
+            0,
+            "what port is barbatos on?",
+            false,
+            false,
+        ),
+        Some(3072)
+    );
+    assert_eq!(
+        crate::runtime::turn_loop::adaptive_reasoning_budget_cap(
+            12_288,
+            ThinkingLevel::High,
+            0,
+            "Refactor crates/modesty-core/src/runtime/turn_loop.rs to fix compaction",
+            false,
+            false,
+        ),
+        None
+    );
+    assert_eq!(
+        crate::runtime::turn_loop::adaptive_reasoning_budget_cap(
+            12_288,
+            ThinkingLevel::High,
+            2,
+            "continue",
+            true,
+            false,
+        ),
+        Some(6144)
+    );
+    assert_eq!(
+        crate::runtime::turn_loop::adaptive_reasoning_budget_cap(
+            12_288,
+            ThinkingLevel::Max,
+            0,
+            "hi",
+            false,
+            false,
+        ),
+        None
+    );
+
+    // 4. Lean turn tool surface gates situational tools & exposes describe_tool.
+    let dir = std::env::temp_dir().join(format!("modesty_lean_tools_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut rt_cfg = ModestyConfig::default();
+    rt_cfg.data_dir = dir.to_string_lossy().to_string();
+    rt_cfg.cwd = dir.to_string_lossy().to_string();
+    let rt = ModestyRuntime::init(rt_cfg, SecretVault::in_memory()).unwrap();
+
+    let lean = rt.turn_tool_specs_for_session(None, false, false, false).await;
+    let lean_names: Vec<&str> = lean
+        .iter()
+        .filter_map(|s| s.pointer("/function/name").and_then(|v| v.as_str()))
+        .collect();
+    assert_eq!(lean_names.len(), ModestyRuntime::CORE_TURN_TOOL_NAMES.len() + 1);
+    assert!(lean_names.contains(&"read_file"));
+    assert!(lean_names.contains(&"edit_file"));
+    assert!(lean_names.contains(&"describe_tool"));
+    assert!(!lean_names.contains(&"plan_set"));
+    assert!(!lean_names.contains(&"goal_update"));
+    assert!(!lean_names.contains(&"tailscale_site"));
+    assert!(!lean_names.contains(&"subagent"));
+
+    let with_plan_goal = rt.turn_tool_specs_for_session(None, true, true, true).await;
+    let pg_names: Vec<&str> = with_plan_goal
+        .iter()
+        .filter_map(|s| s.pointer("/function/name").and_then(|v| v.as_str()))
+        .collect();
+    assert!(pg_names.contains(&"plan_set"));
+    assert!(pg_names.contains(&"plan_step"));
+    assert!(pg_names.contains(&"goal_update"));
+    assert!(pg_names.contains(&"loop_track"));
+
+    // 5. describe_tool returns exact schemas for extended tools on demand.
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let tc = ToolCall {
+        id: "call_desc".to_string(),
+        name: "describe_tool".to_string(),
+        arguments: r#"{"names":["tailscale_site","subagent"]}"#.to_string(),
+        extra_content: None,
+    };
+    let desc = rt
+        .try_execute_memory_tool("sess_lean", &tc, None, &tx)
+        .await
+        .expect("describe_tool must be handled read-only");
+    assert!(desc.ok);
+    assert!(desc.output.contains("tailscale_site"));
+    assert!(desc.output.contains("subagent"));
+    assert!(desc.output.contains("parameters"));
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]

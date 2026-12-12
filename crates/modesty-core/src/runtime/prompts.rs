@@ -328,26 +328,21 @@ impl ModestyRuntime {
             sections.push(scope_note);
         }
         if !minimal_mode {
-            let recall_hint = if profile.is_tir {
-                "use Basalt native `kb_recall` or `hindsight_recall` / `hindsight_reflect`"
-            } else {
-                "use `hindsight_recall` / `hindsight_reflect`"
-            };
+            let proprio_enabled = self.senses.proprio_config().enabled;
+            let ext_list: Vec<&str> = Self::EXTENDED_BUILTIN_TOOL_NAMES
+                .iter()
+                .copied()
+                .filter(|n| proprio_enabled || *n != "body_state")
+                .collect();
             sections.push(format!(
-                "## Memory & Device Integrations\n\
-                 - Hindsight long-term memory is active on `{}` (bank `{}`): {} to look up past facts, and `hindsight_retain` or `memory_update` to save durable facts.\n\
-                 - Eager `mcp__*` tools are exposed directly; deferred MCP plugins in Available MCP Plugins are inspected/invoked via `mcp_plugin`.",
-                self.hindsight.base_url, hs_bank, recall_hint
+                "## Extended Tools & Memory\n\
+                 - Hindsight long-term memory is active on `{}` (bank `{}`): use `hindsight_recall` to retrieve past facts and `memory_update` / `hindsight_retain` to save durable facts.\n\
+                 - Extended built-in tools (call `describe_tool` for exact parameters, or invoke directly): {}.\n\
+                 - Use `subagent` for parallel specialist subtasks, `bg_task`/`job` for long-running processes, and `tailscale_site` (tailnet-only unless Funnel is requested) to host or proxy local web apps.",
+                self.hindsight.base_url,
+                hs_bank,
+                ext_list.join(", ")
             ));
-            sections.push(
-                "## Subagent Delegation & Background Execution\n\
-                 - Use `subagent` to delegate focused subtasks to concurrent specialists (up to 4 slots): call `spawn` with `wait=false` across multiple independent subtasks in one turn, then `wait` to gather all results in parallel.\n\
-                 - Give every subagent a self-contained `prompt` (plus optional `context`, `model`, `thinking_level`, or `tools` allowlist). Prefer `read_only=true` for research, audits, and reviews.\n\
-                 - Track & steer active or completed subagents with `inspect` (live steps/tools/output), `steer` (redirect mid-run with optional `interrupt=true`, or follow up on a finished subagent without losing its context), `pause`/`resume`, `stop` (graceful wrap-up), and `kill`.\n\
-                 - Use `bg_task` for long-lived shell processes (servers, watchers, builds) and `job` for crash-resumable multi-hour workflows.
-                 - Use `tailscale_site` to host static folders/HTML bundles or proxy local web apps (with optional auto-restarting command supervision) on Tailscale HTTPS (`https://<host>.ts.net:<port>`). Hosted and pinned sites automatically appear in the Sites panel across Desktop, PWA, TUI, iOS, and Android. Always keep sites tailnet-only unless the user explicitly asks for public Funnel."
-                    .to_string(),
-            );
         }
         sections.join("\n\n")
     }
@@ -807,6 +802,7 @@ fn strip_generated_prompt_sections(raw: &str) -> String {
         "## Available MCP Plugins (",
         "## Memory & Device Integrations",
         "## Subagent Delegation & Background Execution",
+        "## Extended Tools & Memory",
     ];
     let mut out: Vec<&str> = Vec::new();
     let mut skipping = false;

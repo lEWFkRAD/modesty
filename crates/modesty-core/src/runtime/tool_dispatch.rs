@@ -1554,6 +1554,7 @@ impl ModestyRuntime {
                 | "plan_set"
                 | "plan_step"
                 | "goal_update"
+                | "loop_track"
                 | "session_stats"
                 | "body_state"
                 | "search_session"

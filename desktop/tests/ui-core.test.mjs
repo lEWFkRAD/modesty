@@ -363,165 +363,30 @@ test('Sessions Watch, Open Loops, and General Orders live inside .sessions-wrap 
   assert.match(css, /\.sw-orders-modal/, 'styles.css must style General Orders modal');
 });
 
-test('3D Obsidian Mouse Hologram (30 fps) wiring, styling, and headless 3D canvas simulation', () => {
-  const html = read('renderer/index.html');
+test('Session origin (MOD-41): hostname IPC, safe header/body propagation, and muted panel sub-label', () => {
+  const main = read('main.js');
+  const wm = read('widget-main.js');
+  const app = read('renderer/app.js');
+  const sc = read('renderer/modules/split-chat.js');
+  const widget = read('widget/widget.js');
   const css = read('renderer/styles.css');
-  const widgetHtml = read('widget/widget.html');
-  const webUi = fs.readFileSync(path.join(REPO, 'crates', 'modesty-gateways', 'assets', 'web_ui.html'), 'utf8');
-  const mod = read('renderer/modules/obsidian-mouse-hologram.js');
 
-  assert.match(html, /id="hologram-empty-vessel"/, 'index.html must mount empty-state obsidian mouse hologram');
-  assert.match(html, /id="hologram-topbar-orb"/, 'index.html must mount topbar obsidian mouse hologram');
-  assert.match(html, /id="hologram-companion"/, 'index.html must mount floating hologram companion');
-  assert.match(html, /id="set-hologram-mode"/, 'Settings must expose hologram centerpiece mode selector');
-  assert.match(html, /id="set-hologram-companion"/, 'Settings must expose floating companion toggle');
-  assert.match(html, /<script src="modules\/obsidian-mouse-hologram\.js"><\/script>/, 'index.html must load obsidian-mouse-hologram.js');
-  assert.match(widgetHtml, /obsidian-mouse-hologram\.js/, 'widget.html must load obsidian-mouse-hologram.js');
-  assert.match(widgetHtml, /id="widget-hologram-hero"/, 'widget.html must mount hero hologram');
-  assert.match(widgetHtml, /id="widget-hologram-companion"/, 'widget.html must mount floating companion');
-  assert.match(webUi, /obsidian-mouse-hologram\.js/, 'web_ui.html must load obsidian-mouse-hologram.js');
-  assert.match(webUi, /id="web-hologram-companion"/, 'web_ui.html must mount floating companion');
-  assert.match(mod, /TARGET_FPS\s*=\s*30\b/, 'hologram engine must target 30 FPS');
-  assert.match(mod, /prefers-reduced-motion:\s*reduce/, 'hologram engine must respect prefers-reduced-motion');
-  assert.match(css, /\.hologram-hero-vessel\s*\{/, 'styles.css must style .hologram-hero-vessel');
-  assert.match(css, /\.hologram-companion\s*\{/, 'styles.css must style .hologram-companion');
+  assert.match(main, /clientOrigin\s*:\s*getClientOrigin\(\)/, 'main.js get-config must expose clientOrigin');
+  assert.match(main, /os\.hostname\(\)/, 'main.js must read os.hostname() for default clientOrigin');
+  assert.match(main, /'x-modesty-client'/, 'main.js stream proxy must allow X-Modesty-Client header');
+  assert.match(wm, /os\.hostname\(\)/, 'widget-main.js must read os.hostname() for clientOrigin');
+  assert.match(wm, /clientOrigin/, 'widget-main.js get-config must expose clientOrigin');
 
-  // Headless simulation exercising Canvas2D 3D fallback across idle/busy/alert & pulse
-  let drawCalls = 0;
-  const makeCtx2D = () => ({
-    fillStyle: '',
-    strokeStyle: '',
-    lineWidth: 1,
-    globalCompositeOperation: 'source-over',
-    clearRect() {},
-    save() {},
-    restore() {},
-    beginPath() {},
-    closePath() {},
-    moveTo() {},
-    lineTo() {},
-    arc() { drawCalls++; },
-    ellipse() { drawCalls++; },
-    fill() { drawCalls++; },
-    stroke() { drawCalls++; },
-  });
-  const makeCanvas = (w, h) => ({
-    width: w,
-    height: h,
-    isConnected: true,
-    getContext: (kind) => (kind === '2d' ? makeCtx2D() : null),
-    getBoundingClientRect: () => ({ width: w, height: h, right: w, bottom: h }),
-    addEventListener() {},
-  });
-  const makeEl = (extra = {}) => ({
-    value: 'hologram',
-    checked: true,
-    style: {},
-    offsetWidth: 118,
-    offsetHeight: 118,
-    classList: {
-      set: new Set(),
-      toggle(c, f) { if (f === undefined) { this.set.has(c) ? this.set.delete(c) : this.set.add(c); } else if (f) this.set.add(c); else this.set.delete(c); },
-      add(c) { this.set.add(c); },
-      remove(c) { this.set.delete(c); },
-      contains(c) { return this.set.has(c); },
-    },
-    getBoundingClientRect: () => ({ width: 118, height: 118, right: 1200, bottom: 700 }),
-    querySelector: () => null,
-    addEventListener() {},
-    setAttribute() {},
-    ...extra,
-  });
+  assert.match(app, /isAsciiHeaderValue\(CLIENT_ORIGIN\)[\s\S]{0,80}X-Modesty-Client/, 'app.js must guard X-Modesty-Client to printable ASCII');
+  assert.match(app, /JSON\.stringify\(\{\s*origin:\s*CLIENT_ORIGIN\s*\}\)/, 'app.js must send UTF-8 origin in POST /api/sessions body');
+  assert.match(app, /if\s*\(\s*!streamSessionId\s*&&\s*CLIENT_ORIGIN\s*\)/, 'app.js must include origin on auto-created /api/chat sessions');
+  assert.match(app, /s\.origin\s*\|\|\s*''/, 'refreshSessions signature must include s.origin');
+  assert.match(app, /originSpan\.className\s*=\s*'session-origin'/, 'refreshSessions must render .session-origin when origin is set');
+  assert.match(app, /originSpan\.textContent\s*=\s*origin/, 'refreshSessions must assign origin via textContent (no innerHTML)');
+  assert.match(sc, /JSON\.stringify\(\{\s*origin:\s*clientOrigin\s*\}\)/, 'split-chat must send origin when creating pane session');
+  assert.match(widget, /X-Modesty-Client/, 'widget.js must attach X-Modesty-Client when ASCII-safe');
+  assert.match(widget, /JSON\.stringify\(\{\s*origin:\s*clientOrigin\s*\}\)/, 'widget.js must send origin in POST /api/sessions body');
 
-  const ids = {
-    'hologram-hero-canvas': makeCanvas(148, 148),
-    'hologram-topbar-canvas': makeCanvas(28, 28),
-    'hologram-companion-canvas': makeCanvas(118, 118),
-    'hologram-empty-vessel': makeEl(),
-    'hologram-topbar-orb': makeEl(),
-    'hologram-companion': makeEl(),
-    'set-hologram-mode': makeEl({ value: 'hologram' }),
-    'set-hologram-companion': makeEl({ checked: true }),
-  };
-
-  let rafCb = null;
-  const store = new Map();
-  const sandbox = {
-    window: {
-      devicePixelRatio: 1,
-      innerWidth: 1280,
-      innerHeight: 800,
-      matchMedia: () => ({ matches: false, addEventListener() {} }),
-      getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
-      addEventListener() {},
-      StudioModules: {},
-    },
-    localStorage: {
-      getItem: (k) => store.get(k) ?? null,
-      setItem: (k, v) => store.set(k, String(v)),
-    },
-    document: {
-      readyState: 'complete',
-      hidden: false,
-      body: { dataset: { sysState: 'idle', theme: 'rack' } },
-      getElementById: (id) => ids[id] || null,
-      querySelectorAll: () => [],
-      addEventListener() {},
-    },
-    performance: { now: () => 1000 },
-    MutationObserver: class { observe() {} },
-    requestAnimationFrame: (cb) => { rafCb = cb; return 1; },
-    cancelAnimationFrame() { rafCb = null; },
-    Float32Array, Uint8Array, Math, Number, Set, WeakMap, JSON, Date,
-  };
-  vm.runInNewContext(mod, sandbox);
-  const api = sandbox.window.StudioModules.ObsidianMouseHologram;
-  assert.ok(api && api.TARGET_FPS === 30, 'ObsidianMouseHologram must register with TARGET_FPS=30');
-  assert.ok(api.VERTEX_COUNT >= 200 && api.TRIANGLE_COUNT >= 400 && api.EDGE_COUNT >= 400, '3D mesh must be populated');
-
-  api.pulse(1.0);
-  api.setExternalLook(0.4, -0.2);
-  api.setEnvironment({ gpuTempC: 76, gpuUtil: 84, cpuLoad: 3.5, subagents: 4 });
-  assert.ok(Array.isArray(api.TOYS) && api.TOYS.length >= 10, 'Must expose >= 10 interactive 3D toys');
-  assert.ok(Array.isArray(api.EMOTES) && api.EMOTES.length >= 12, 'Must expose >= 12 emotes & quirks');
-  assert.equal(api.classifyToolMode('edit_file'), 'coding');
-  assert.equal(api.classifyToolMode('run_command'), 'building');
-  assert.equal(api.classifyToolMode('grep_search'), 'searching');
-  assert.equal(api.classifyToolMode('read_file'), 'reading');
-  assert.equal(api.classifyToolMode('invoke_subagent'), 'swarm');
-
-  let t = 1000;
-  for (const st of ['idle', 'thinking', 'coding', 'building', 'searching', 'reading', 'writing', 'swarm', 'listening', 'alert', 'error']) {
-    api.setWorkMode(st, { tool: 'edit_file', subagents: 3 });
-    sandbox.document.body.dataset.sysState = st === 'idle' ? 'idle' : (st === 'alert' ? 'alert' : 'busy');
-    t += 34;
-    if (rafCb) rafCb(t);
-  }
-  for (const toy of api.TOYS) {
-    api.playToy(toy, 2.0);
-    t += 34;
-    if (rafCb) rafCb(t);
-  }
-  for (const em of ['wave', 'groom', 'stretch', 'tail_chase', 'nap', 'startle', 'tip_crown', 'somersault', 'zoomies', 'peekaboo', 'boop', 'celebrate']) {
-    api.triggerEmote(em);
-    t += 34;
-    if (rafCb) rafCb(t);
-  }
-  api.celebrate();
-  assert.ok(drawCalls > 4000, `Expected full 3D mesh polygon + edge + vertex draw calls, got ${drawCalls}`);
-  api.setCompanionEnabled(false);
-  assert.equal(sandbox.document.body.dataset.hologramCompanion, 'off');
-  api.setHeroMode('spiral');
-  assert.equal(sandbox.document.body.dataset.hologramMode, 'spiral');
-
-  // Verify standalone independent desktop hologram app files exist and stay transparent
-  const holoMain = read('hologram-main.js');
-  const holoHtml = read('hologram/hologram.html');
-  const launchSh = read('launch-hologram.sh');
-  assert.match(holoMain, /transparent:\s*true/, 'Standalone hologram window must be transparent');
-  assert.match(holoMain, /frame:\s*false/, 'Standalone hologram window must be frameless');
-  assert.match(holoMain, /getCursorScreenPoint/, 'Standalone hologram must track OS cursor');
-  assert.match(holoMain, /3D Toy Box/, 'Standalone hologram menu must expose 3D Toy Box');
-  assert.match(holoHtml, /obsidian-mouse-hologram\.js/, 'Standalone hologram must load 3D engine');
-  assert.match(launchSh, /modesty-hologram/, 'Launcher should prefer ultra-lightweight native Rust binary');
+  assert.match(css, /\.session-origin\s*\{[\s\S]*?color:\s*var\(--text-dim\)/, '.session-origin must use WCAG-checked --text-dim token');
+  assert.match(css, /\.session-origin\s*\{[\s\S]*?font-weight:\s*400/, '.session-origin must stay unbolded on active session items');
 });

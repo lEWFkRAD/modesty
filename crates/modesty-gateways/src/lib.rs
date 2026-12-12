@@ -152,6 +152,8 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/artifacts", get(api_artifacts))
         .route("/api/sdoc", get(routes::sdoc::api_sdoc_list))
         .route("/api/sdoc/render", post(routes::sdoc::api_sdoc_render))
+        .route("/api/sdoc/query", get(routes::sdoc::api_sdoc_query))
+        .route("/api/sdoc/digest", post(routes::sdoc::api_sdoc_digest))
         .route("/api/scopes", get(api_scopes))
         .route("/api/scopes/active", post(api_set_scope_active))
         .route("/api/sessions", get(api_sessions).post(api_create_session))

@@ -693,6 +693,23 @@ if (location.pathname === '/modesty') {
   .sdoc-doc a { color:var(--accent); }
   #docs-sheet { max-width:740px; max-height:88dvh; }
   .doc-row-summary { font-size:.8rem; color:var(--muted); margin:4px 0 8px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .sdoc-metrics { display:grid; grid-template-columns:repeat(auto-fit, minmax(128px, 1fr)); gap:8px; }
+  .sdoc-metric { background:var(--panel-2); border:1px solid var(--border); border-top:3px solid var(--secondary); border-radius:10px; padding:9px 11px; }
+  .sdoc-metric.lvl-ok { border-top-color:var(--green); } .sdoc-metric.lvl-warn { border-top-color:var(--amber); } .sdoc-metric.lvl-error { border-top-color:var(--red); }
+  .sdoc-metric-lbl { font-size:.66rem; font-family:var(--mono); color:var(--muted); text-transform:uppercase; }
+  .sdoc-metric-val { font-size:1.18rem; font-weight:700; margin-top:2px; }
+  .sdoc-metric-delta { font-size:.68rem; font-family:var(--mono); color:var(--dim); }
+  .sdoc-chart, .sdoc-timeline, .sdoc-tasks { background:var(--panel-2); border:1px solid var(--border); border-radius:10px; padding:10px 12px; display:flex; flex-direction:column; gap:7px; }
+  .sdoc-chart h3, .sdoc-timeline h3, .sdoc-tasks h3 { margin:0; font-size:.86rem; }
+  .sdoc-bar-row { display:grid; grid-template-columns:96px 1fr 48px; align-items:center; gap:8px; font-size:.78rem; }
+  .sdoc-bar-track { height:8px; border-radius:999px; background:var(--bg-deep); overflow:hidden; }
+  .sdoc-bar-fill { height:100%; border-radius:999px; background:var(--secondary); }
+  .sdoc-bar-fill.lvl-ok { background:var(--green); } .sdoc-bar-fill.lvl-warn { background:var(--amber); } .sdoc-bar-fill.lvl-error { background:var(--red); }
+  .sdoc-tl-row { display:flex; gap:8px; font-size:.82rem; border-left:2px solid var(--border-strong); padding-left:10px; }
+  .sdoc-tl-row time { font-family:var(--mono); font-size:.72rem; color:var(--dim); flex-shrink:0; }
+  .sdoc-task-item { display:flex; gap:8px; align-items:flex-start; font-size:.84rem; }
+  .sdoc-action-card { border-left:3px solid var(--amber); }
+  .sdoc-action-card.risk-low { border-left-color:var(--green); } .sdoc-action-card.risk-high { border-left-color:var(--red); }
   .site-card { border:1px solid var(--border); border-radius:14px; padding:11px 12px; margin-bottom:9px; background:color-mix(in srgb, var(--panel) 84%, transparent); }
   .site-top { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px; }
   .site-name { font-weight:600; font-size:.92rem; color:var(--text); }
@@ -1520,6 +1537,57 @@ function renderStructDocHtml(raw) {
       const rawLvl = (sdocAttr(b, 'level') || 'info').toLowerCase();
       const lvl = ['ok', 'warn', 'error', 'info'].includes(rawLvl) ? rawLvl : 'info';
       out += `<div class="sdoc-status sdoc-status-${lvl}"><span class="sdoc-status-badge">${lvl.toUpperCase()}</span><span>${renderSdocInline(body)}</span></div>`;
+    } else if (b.type === 'metric') {
+      out += '<div class="sdoc-metrics">';
+      for (const l of b.lines) {
+        const p = l.split('|').map(x => x.trim());
+        if (p.length >= 2) {
+          const lvl = (p[3] || 'info').toLowerCase();
+          out += `<div class="sdoc-metric lvl-${esc(lvl)}"><div class="sdoc-metric-lbl">${esc(p[0])}</div><div class="sdoc-metric-val">${esc(p[1])}</div>${p[2] ? `<div class="sdoc-metric-delta">${esc(p[2])}</div>` : ''}</div>`;
+        }
+      }
+      out += '</div>';
+    } else if (b.type === 'chart') {
+      const title = sdocAttr(b, 'title') || 'Chart';
+      const unit = sdocAttr(b, 'unit') || '';
+      const rows = b.lines.map(l => { const p = l.split('|').map(x => x.trim()); const n = Number(p[1]); return (p.length >= 2 && !Number.isNaN(n)) ? { lbl: p[0], val: n, lvl: (p[2] || 'info').toLowerCase() } : null; }).filter(Boolean);
+      const maxV = Math.max(...rows.map(r => r.val), 1);
+      out += `<div class="sdoc-chart"><h3>${esc(title)}</h3>`;
+      for (const r of rows) {
+        const pct = Math.max(3, Math.min(100, (r.val / maxV) * 100));
+        out += `<div class="sdoc-bar-row"><span>${esc(r.lbl)}</span><div class="sdoc-bar-track"><div class="sdoc-bar-fill lvl-${esc(r.lvl)}" style="width:${pct.toFixed(1)}%"></div></div><strong style="text-align:right;font-family:var(--mono)">${esc(r.val + unit)}</strong></div>`;
+      }
+      out += '</div>';
+    } else if (b.type === 'timeline') {
+      const title = sdocAttr(b, 'title') || 'Timeline';
+      out += `<div class="sdoc-timeline"><h3>${esc(title)}</h3>`;
+      for (const l of b.lines) {
+        const p = l.split('|').map(x => x.trim());
+        if (p.length >= 2) out += `<div class="sdoc-tl-row"><time>${esc(p[0])}</time><span>${renderSdocInline(p.length >= 3 ? p.slice(2).join(' | ') : p[1])}</span></div>`;
+      }
+      out += '</div>';
+    } else if (b.type === 'tasks') {
+      const title = sdocAttr(b, 'title') || 'Tasks';
+      out += `<div class="sdoc-tasks"><h3>${esc(title)}</h3>`;
+      for (const l of b.lines) {
+        const tr = l.trim();
+        if (!tr) continue;
+        const done = tr.startsWith('[x]') || tr.startsWith('[X]');
+        const mark = done ? '✓' : tr.startsWith('[~]') ? '◐' : tr.startsWith('[-]') ? '✕' : '☐';
+        const txt = tr.replace(/^\[.\]\s*/, '').split('|')[0].trim();
+        out += `<div class="sdoc-task-item" style="${done ? 'opacity:.6;text-decoration:line-through' : ''}"><span>${mark}</span><span>${renderSdocInline(txt)}</span></div>`;
+      }
+      out += '</div>';
+    } else if (b.type === 'action') {
+      const title = sdocField(b, 'title') || 'Action';
+      const target = sdocAttr(b, 'target') || 'local';
+      const risk = (sdocAttr(b, 'risk') || 'med').toLowerCase();
+      const cmd = sdocField(b, 'cmd') || body;
+      out += `<aside class="sdoc-callout sdoc-action-card risk-${esc(risk)}"><div class="sdoc-eyebrow">ACTION · ${esc(target)} · RISK ${esc(risk.toUpperCase())}</div><h3>${renderSdocInline(title)}</h3><pre style="margin:6px 0 0;padding:8px;border-radius:8px;background:var(--bg-deep);overflow-x:auto;font-family:var(--mono);font-size:.76rem"><code>${esc(cmd)}</code></pre></aside>`;
+    } else if (b.type === 'answer') {
+      const by = sdocAttr(b, 'by') || 'Jeff';
+      const ref = sdocAttr(b, 'ref') || '';
+      out += `<div class="sdoc-status sdoc-status-ok"><span class="sdoc-status-badge">ANSWER · ${esc(by)}${ref ? ' · ' + esc(ref) : ''}</span><span>${renderSdocInline(body)}</span></div>`;
     } else {
       out += `<section class="sdoc-section"><div class="sdoc-eyebrow">${esc(b.type)}</div><p>${renderSdocInline(body)}</p></section>`;
     }

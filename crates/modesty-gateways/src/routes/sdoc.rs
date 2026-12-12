@@ -837,6 +837,136 @@ pub(crate) fn render_sdoc_fragment(doc: &SdocDoc) -> String {
                 out.push_str(&render_inline_html(&block.body_text()));
                 out.push_str("</span></div>");
             }
+            "metric" => {
+                out.push_str("<div class=\"sdoc-metrics\">");
+                for line in &block.lines {
+                    let parts: Vec<&str> = line.split('|').map(str::trim).collect();
+                    if parts.len() >= 2 {
+                        let lvl = parts.get(3).copied().unwrap_or("info").to_ascii_lowercase();
+                        let safe_lvl = match lvl.as_str() { "ok" | "warn" | "error" => lvl.as_str(), _ => "info" };
+                        out.push_str("<div class=\"sdoc-metric sdoc-lvl-");
+                        out.push_str(safe_lvl);
+                        out.push_str("\"><div class=\"sdoc-metric-lbl\">");
+                        out.push_str(&escape_html(parts[0]));
+                        out.push_str("</div><div class=\"sdoc-metric-val\">");
+                        out.push_str(&escape_html(parts[1]));
+                        out.push_str("</div>");
+                        if let Some(delta) = parts.get(2).filter(|s| !s.is_empty()) {
+                            out.push_str("<div class=\"sdoc-metric-delta\">");
+                            out.push_str(&escape_html(delta));
+                            out.push_str("</div>");
+                        }
+                        out.push_str("</div>");
+                    }
+                }
+                out.push_str("</div>");
+            }
+            "chart" => {
+                let title = block.attr("title").unwrap_or("Chart");
+                let unit = block.attr("unit").unwrap_or("");
+                let mut rows: Vec<(&str, f64, &str)> = Vec::new();
+                let mut max_v: f64 = 0.0;
+                for line in &block.lines {
+                    let parts: Vec<&str> = line.split('|').map(str::trim).collect();
+                    if parts.len() >= 2 {
+                        if let Ok(v) = parts[1].parse::<f64>() {
+                            if v > max_v { max_v = v; }
+                            let lvl = parts.get(2).copied().unwrap_or("info");
+                            rows.push((parts[0], v, lvl));
+                        }
+                    }
+                }
+                out.push_str("<div class=\"sdoc-chart\"><h3>");
+                out.push_str(&escape_html(title));
+                out.push_str("</h3>");
+                for (lbl, v, lvl) in rows {
+                    let pct = if max_v > 0.0 { (v / max_v * 100.0).clamp(3.0, 100.0) } else { 3.0 };
+                    let safe_lvl = match lvl.to_ascii_lowercase().as_str() { "ok" => "ok", "warn" => "warn", "error" => "error", _ => "info" };
+                    out.push_str("<div class=\"sdoc-bar-row\"><span>");
+                    out.push_str(&escape_html(lbl));
+                    out.push_str("</span><div class=\"sdoc-bar-track\"><div class=\"sdoc-bar-fill sdoc-lvl-");
+                    out.push_str(safe_lvl);
+                    out.push_str(&format!("\" style=\"width:{pct:.1}%\"></div></div><strong>{v}"));
+                    out.push_str(&escape_html(unit));
+                    out.push_str("</strong></div>");
+                }
+                out.push_str("</div>");
+            }
+            "timeline" => {
+                out.push_str("<div class=\"sdoc-timeline\">");
+                if let Some(title) = block.attr("title") {
+                    out.push_str("<h3>");
+                    out.push_str(&escape_html(title));
+                    out.push_str("</h3>");
+                }
+                for line in &block.lines {
+                    let parts: Vec<&str> = line.split('|').map(str::trim).collect();
+                    if parts.len() >= 3 {
+                        out.push_str("<div class=\"sdoc-tl-item\"><time>");
+                        out.push_str(&escape_html(parts[0]));
+                        out.push_str("</time><span>");
+                        out.push_str(&render_inline_html(&parts[2..].join(" | ")));
+                        out.push_str("</span></div>");
+                    } else if parts.len() == 2 {
+                        out.push_str("<div class=\"sdoc-tl-item\"><time>");
+                        out.push_str(&escape_html(parts[0]));
+                        out.push_str("</time><span>");
+                        out.push_str(&render_inline_html(parts[1]));
+                        out.push_str("</span></div>");
+                    }
+                }
+                out.push_str("</div>");
+            }
+            "tasks" => {
+                out.push_str("<div class=\"sdoc-tasks\">");
+                if let Some(title) = block.attr("title") {
+                    out.push_str("<h3>");
+                    out.push_str(&escape_html(title));
+                    out.push_str("</h3>");
+                }
+                out.push_str("<ul>");
+                for line in &block.lines {
+                    let t = line.trim();
+                    if !t.is_empty() {
+                        out.push_str("<li>");
+                        out.push_str(&render_inline_html(t));
+                        out.push_str("</li>");
+                    }
+                }
+                out.push_str("</ul></div>");
+            }
+            "action" => {
+                let title = block.field("title").unwrap_or("Action");
+                let target = block.attr("target").unwrap_or("local");
+                let risk = block.attr("risk").unwrap_or("med");
+                let cmd = block.field("cmd").unwrap_or("");
+                out.push_str("<aside class=\"sdoc-callout sdoc-action\"><div class=\"sdoc-eyebrow\">ACTION · ");
+                out.push_str(&escape_html(target));
+                out.push_str(" · RISK ");
+                out.push_str(&escape_html(&risk.to_ascii_uppercase()));
+                out.push_str("</div><h3>");
+                out.push_str(&render_inline_html(title));
+                out.push_str("</h3>");
+                if !cmd.is_empty() {
+                    out.push_str("<pre><code>");
+                    out.push_str(&escape_html(cmd));
+                    out.push_str("</code></pre>");
+                }
+                out.push_str("</aside>");
+            }
+            "answer" => {
+                let by = block.attr("by").unwrap_or("user");
+                let r = block.attr("ref").unwrap_or("");
+                out.push_str("<div class=\"sdoc-status sdoc-status-ok\"><span class=\"sdoc-status-badge\">ANSWER · ");
+                out.push_str(&escape_html(by));
+                if !r.is_empty() {
+                    out.push_str(" · ");
+                    out.push_str(&escape_html(r));
+                }
+                out.push_str("</span><span>");
+                out.push_str(&render_inline_html(&block.body_text()));
+                out.push_str("</span></div>");
+            }
             other => {
                 out.push_str("<section class=\"sdoc-section\"><div class=\"sdoc-eyebrow\">");
                 out.push_str(&escape_html(other));
@@ -1066,6 +1196,255 @@ pub(crate) async fn api_sdoc_render(
         }))
         .into_response()
     }
+}
+
+
+pub(crate) fn build_sdoc_digest(doc: &SdocDoc, public_only: bool) -> String {
+    let mut out = String::new();
+    let answered: HashSet<&str> = doc
+        .blocks
+        .iter()
+        .filter(|b| b.block_type == "answer")
+        .filter_map(|b| b.attr("ref"))
+        .collect();
+    let visible: Vec<&SdocBlock> = doc
+        .blocks
+        .iter()
+        .filter(|b| {
+            !public_only
+                || b.block_type == "doc"
+                || !b
+                    .attr("visibility")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("internal"))
+        })
+        .collect();
+
+    if let Some(hdr) = visible.first() {
+        out.push_str("# ");
+        out.push_str(hdr.field("title").unwrap_or("Structured Doc"));
+        out.push('\n');
+    }
+    if let Some(st) = visible.iter().rev().find(|b| b.block_type == "status") {
+        let lvl = st.attr("level").unwrap_or("info").to_ascii_uppercase();
+        out.push_str(&format!("status [{lvl}]: {}\n", st.body_text()));
+    }
+    if let Some(sum) = visible.iter().find(|b| b.block_type == "summary") {
+        out.push_str(&format!("summary: {}\n", sum.body_text()));
+    }
+    let mut metrics = Vec::new();
+    for b in visible.iter().filter(|b| b.block_type == "metric") {
+        for line in &b.lines {
+            let p: Vec<&str> = line.split('|').map(str::trim).collect();
+            if p.len() >= 2 {
+                metrics.push(format!("{}={}", p[0], p[1]));
+            }
+        }
+    }
+    if !metrics.is_empty() {
+        out.push_str(&format!("metrics: {}\n", metrics.join(" | ")));
+    }
+    for q in visible.iter().filter(|b| b.block_type == "question") {
+        let qid = q.attr("id");
+        if qid.is_some_and(|id| answered.contains(id)) {
+            continue;
+        }
+        let title = q.attr("title").unwrap_or("Question");
+        let opts = q.attr("options").map(|o| format!(" (options: {o})")).unwrap_or_default();
+        out.push_str(&format!("open_question: {title}{opts}\n"));
+    }
+    out
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct SdocDigestRequest {
+    pub(crate) content: String,
+    #[serde(default)]
+    pub(crate) public_only: bool,
+}
+
+/// `POST /api/sdoc/digest` — Compact L0/L1 AI digest projection of any `.sdoc`.
+pub(crate) async fn api_sdoc_digest(Json(req): Json<SdocDigestRequest>) -> axum::response::Response {
+    if req.content.len() > MAX_SDOC_FILE_BYTES as usize {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "ok": false, "error": "document exceeds 512 KiB limit" })),
+        )
+            .into_response();
+    }
+    let Some(doc) = parse_sdoc_lenient(&req.content) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "input must start with a @doc block" })),
+        )
+            .into_response();
+    };
+    let digest = build_sdoc_digest(&doc, req.public_only);
+    Json(json!({
+        "ok": true,
+        "est_tokens": (digest.len() / 4).max(1),
+        "digest": digest,
+    }))
+    .into_response()
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct SdocQueryParams {
+    pub(crate) metric: Option<String>,
+}
+
+/// `GET /api/sdoc/query` — Cross-document query over disk + chat `.sdoc` files
+/// returning open questions, open tasks, decisions, actions, and metrics.
+pub(crate) async fn api_sdoc_query(
+    State(rt): State<Arc<ModestyRuntime>>,
+    axum::extract::Query(params): axum::extract::Query<SdocQueryParams>,
+) -> Json<Value> {
+    let sessions = rt.sessions.list_sessions().await.unwrap_or_default();
+    let mut pairs: Vec<(SessionSummary, Vec<ChatMessage>)> = Vec::with_capacity(sessions.len());
+    for session in sessions {
+        let messages = rt
+            .sessions
+            .get_messages(&session.id)
+            .await
+            .unwrap_or_default();
+        pairs.push((session, messages));
+    }
+
+    let metric_filter = params.metric.map(|m| m.trim().to_ascii_lowercase()).filter(|m| !m.is_empty());
+
+    let result = tokio::task::spawn_blocking(move || {
+        let mut docs: Vec<(String, String, String)> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for d in discover_disk_sdocs() {
+            if seen.insert(d.id.clone()) {
+                docs.push((d.id, d.meta.title, d.content));
+            }
+        }
+        for art in collect_artifacts(&pairs) {
+            if art.kind == "sdoc" && seen.insert(art.id.clone()) {
+                docs.push((art.id, art.title, art.content));
+            }
+        }
+
+        let mut open_questions: Vec<Value> = Vec::new();
+        let mut open_tasks: Vec<Value> = Vec::new();
+        let mut decisions: Vec<Value> = Vec::new();
+        let mut actions: Vec<Value> = Vec::new();
+        let mut metrics: Vec<Value> = Vec::new();
+
+        for (doc_id, doc_title, raw) in &docs {
+            let Some(parsed) = parse_sdoc_lenient(raw) else { continue };
+            let answered: HashSet<&str> = parsed
+                .blocks
+                .iter()
+                .filter(|b| b.block_type == "answer")
+                .filter_map(|b| b.attr("ref"))
+                .collect();
+
+            for b in &parsed.blocks {
+                match b.block_type.as_str() {
+                    "question" => {
+                        let qid = b.attr("id");
+                        let closed = b.attr("status").is_some_and(|s| s.eq_ignore_ascii_case("answered") || s.eq_ignore_ascii_case("closed"));
+                        if closed || qid.is_some_and(|id| answered.contains(id)) {
+                            continue;
+                        }
+                        let opts: Vec<&str> = b.attr("options").map(|o| o.split(',').map(str::trim).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
+                        open_questions.push(json!({
+                            "doc_id": doc_id,
+                            "doc_title": doc_title,
+                            "id": qid,
+                            "title": b.attr("title").unwrap_or("Question"),
+                            "body": b.body_text(),
+                            "options": opts,
+                        }));
+                    }
+                    "tasks" => {
+                        for line in &b.lines {
+                            let t = line.trim();
+                            let state = if t.starts_with("[ ]") { Some("todo") } else if t.starts_with("[~]") { Some("doing") } else if t.starts_with("[-]") { Some("blocked") } else { None };
+                            if let Some(st) = state {
+                                let text = t[3..].split('|').next().unwrap_or("").trim();
+                                open_tasks.push(json!({
+                                    "doc_id": doc_id,
+                                    "doc_title": doc_title,
+                                    "state": st,
+                                    "text": text,
+                                }));
+                            }
+                        }
+                    }
+                    "decision" => {
+                        decisions.push(json!({
+                            "doc_id": doc_id,
+                            "doc_title": doc_title,
+                            "title": b.attr("title").unwrap_or("Decision"),
+                            "body": b.body_text(),
+                        }));
+                    }
+                    "action" => {
+                        actions.push(json!({
+                            "doc_id": doc_id,
+                            "doc_title": doc_title,
+                            "id": b.attr("id"),
+                            "title": b.field("title").unwrap_or("Action"),
+                            "target": b.attr("target").unwrap_or("local"),
+                            "risk": b.attr("risk").unwrap_or("med"),
+                            "cmd": b.field("cmd"),
+                        }));
+                    }
+                    "metric" => {
+                        for line in &b.lines {
+                            let p: Vec<&str> = line.split('|').map(str::trim).collect();
+                            if p.len() >= 2 && metric_filter.as_ref().is_none_or(|f| p[0].to_ascii_lowercase().contains(f)) {
+                                metrics.push(json!({
+                                    "doc_id": doc_id,
+                                    "doc_title": doc_title,
+                                    "key": p[0],
+                                    "value": p[1],
+                                    "delta": p.get(2).copied().unwrap_or(""),
+                                }));
+                            }
+                        }
+                    }
+                    "facts" => {
+                        for line in &b.lines {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if metric_filter.as_ref().is_none_or(|f| k.trim().to_ascii_lowercase().contains(f)) {
+                                    metrics.push(json!({
+                                        "doc_id": doc_id,
+                                        "doc_title": doc_title,
+                                        "key": k.trim(),
+                                        "value": v.trim(),
+                                    }));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        json!({
+            "ok": true,
+            "counts": {
+                "docs": docs.len(),
+                "open_questions": open_questions.len(),
+                "open_tasks": open_tasks.len(),
+                "decisions": decisions.len(),
+                "actions": actions.len(),
+            },
+            "open_questions": open_questions,
+            "open_tasks": open_tasks,
+            "decisions": decisions,
+            "actions": actions,
+            "metrics": metrics,
+        })
+    })
+    .await
+    .unwrap_or_else(|_| json!({"ok": false}));
+
+    Json(result)
 }
 
 #[cfg(test)]

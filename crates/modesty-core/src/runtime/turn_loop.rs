@@ -823,16 +823,37 @@ impl ModestyRuntime {
         } else {
             crate::senses::TurnSensePrologue::default()
         };
-        let pinned_user_stamps = if sense_prologue.pin_chrono {
-            self.resolve_pinned_user_stamps(
-                session_id,
-                history.len(),
-                insert_idx,
-                sense_prologue.chrono_block.clone(),
-            )
+        // Pin `<turn-clock>` (when `pin_in_prefix` is on) AND `<host-telemetry>` (`proprio_block`)
+        // onto `insert_idx` in `session_prompt_cache` so the prefix stays strictly append-only across
+        // turns (protecting Barbatos's radix KV cache without persisting synthetic tags to `sessions.db`).
+        let can_pin_last_user = insert_idx < history.len();
+        let mut pinned_stamp_parts: Vec<&str> = Vec::with_capacity(2);
+        if can_pin_last_user && sense_prologue.pin_chrono {
+            if let Some(ref clock_block) = sense_prologue.chrono_block {
+                if !clock_block.is_empty() {
+                    pinned_stamp_parts.push(clock_block.as_str());
+                }
+            }
+        }
+        let proprio_pinned = can_pin_last_user && sense_prologue.proprio_block.is_some();
+        if proprio_pinned {
+            if let Some(ref proprio_block) = sense_prologue.proprio_block {
+                if !proprio_block.is_empty() {
+                    pinned_stamp_parts.push(proprio_block.as_str());
+                }
+            }
+        }
+        let combined_pinned_stamp = if pinned_stamp_parts.is_empty() {
+            None
         } else {
-            self.resolve_pinned_user_stamps(session_id, history.len(), insert_idx, None)
+            Some(pinned_stamp_parts.join("\n\n"))
         };
+        let pinned_user_stamps = self.resolve_pinned_user_stamps(
+            session_id,
+            history.len(),
+            insert_idx,
+            combined_pinned_stamp,
+        );
         let firewall_active = sense_prologue.proprio_signal_fired
             && self.senses.proprio_config().firewall_enabled;
         let mut messages = Vec::with_capacity(history.len() + pinned_tail_notes.len() + 16);
@@ -889,10 +910,10 @@ impl ModestyRuntime {
                 tir_hops: None,
             });
         }
-        // Attach ephemeral turn-prologue senses (unpinned chronoception or delta proprioception
-        // heartbeat) onto the current turn's user message only — never persisted to `sessions.db`.
+        // Attach ephemeral turn-prologue senses (unpinned chronoception, or proprioception only if
+        // there was no user message at `insert_idx` to pin onto) — never persisted to `sessions.db`.
         if let Some(last_user) = messages.iter_mut().rev().find(|m| m.role == "user") {
-            if !sense_prologue.pin_chrono {
+            if !sense_prologue.pin_chrono || !can_pin_last_user {
                 if let Some(ref clock_block) = sense_prologue.chrono_block {
                     if !last_user.content.is_empty() {
                         last_user.content.push_str("\n\n");
@@ -900,11 +921,13 @@ impl ModestyRuntime {
                     last_user.content.push_str(clock_block);
                 }
             }
-            if let Some(ref proprio_block) = sense_prologue.proprio_block {
-                if !last_user.content.is_empty() {
-                    last_user.content.push_str("\n\n");
+            if !proprio_pinned {
+                if let Some(ref proprio_block) = sense_prologue.proprio_block {
+                    if !last_user.content.is_empty() {
+                        last_user.content.push_str("\n\n");
+                    }
+                    last_user.content.push_str(proprio_block);
                 }
-                last_user.content.push_str(proprio_block);
             }
         }
         // Attach this turn's image attachments to the last user message. The image

@@ -415,10 +415,15 @@ pub fn minimal_frontier_system_lead(profile: &ModelProfile) -> String {
     } else {
         profile.raw_model.trim()
     };
+    let tool_line = if profile.is_tir {
+        "- Prefer native in-GPU TIR tools (`fs_inspect`, `python_calc`, `sys_probe`, `sandbox_shell`, `sandbox_test`) for file reads, code search, math, and read-only checks (zero HTTP round-trips); use `edit_file` / `write_file` for clean edits, `terminal` (with optional `timeout_secs` up to 1800s) for builds/git/mutating commands, and `bg_task` for detached long-running processes."
+    } else {
+        "- Use `terminal` (with optional `timeout_secs` up to 1800s) for inspecting files, searching, git, tests, and builds; use `edit_file` / `write_file` for clean file edits, and `bg_task` for detached long-running processes."
+    };
     format!(
         "You are Modesty, a self-modifiable Rust agent harness running on `{model_label}` in minimal (Freehand) mode.\n\
 Runtime:\n\
-- Use `terminal` (with optional `timeout_secs` up to 1800s) for inspecting files, searching, git, tests, and builds; use `edit_file` / `write_file` for clean file edits, and `bg_task` for detached long-running processes.\n\
+{tool_line}\n\
 - Tool outputs include a compact `[meter: ...]` line with elapsed wall time, round/step budget, and estimated context occupancy so you can pace your work directly.\n\
 - Deliver user-facing files/pages via `file_attach` (never paste raw `/api/file` or localhost links). Use `web_search`/`web_fetch` for external facts.\n\
 - Your own harness source is in `~/modesty` (`SELF_MAP.md`); apply verified self-changes with `self_rebuild`. Never weaken hard-deny safety patterns, secret redaction, or audit triggers.\n\

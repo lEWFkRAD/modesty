@@ -560,8 +560,9 @@ async fn turn_loop_injects_pinned_turn_clock_and_scrubs_signalled_leak() {
         "Your quarterly report is ready and verified."
     );
 
-    // Turn 2: switch proprioception back to quiet delta mode; Turn 1's <turn-clock> must remain
-    // prefix-pinned in history while Turn 1's ephemeral <host-telemetry> is gone!
+    // Turn 2: switch proprioception back to quiet delta mode; Turn 1's <turn-clock> AND
+    // <host-telemetry> must remain prefix-pinned (byte-identical) in history so Barbatos's
+    // radix KV cache stays 100% warm, while `sessions.db` remains clean.
     let mut p_cfg = rt.senses.proprio_config();
     p_cfg.heartbeat = HeartbeatMode::Off;
     rt.senses.set_proprio_config(p_cfg);
@@ -577,11 +578,10 @@ async fn turn_loop_injects_pinned_turn_clock_and_scrubs_signalled_leak() {
     assert!(t1_user.contains("<turn-clock>"));
     assert!(t1_user.contains("<host-telemetry>"));
 
-    // On Turn 2: messages[1] still has Turn 1's pinned <turn-clock>, does NOT have <host-telemetry>,
-    // and messages[3] has Turn 2's own <turn-clock> with elapsed delta!
+    // On Turn 2: messages[1] stays byte-identical to Turn 1 (100% KV prefix hit),
+    // and messages[3] has Turn 2's own <turn-clock> without <host-telemetry>.
     let t2_prior_user = req2["messages"][1]["content"].as_str().unwrap();
-    assert!(t2_prior_user.contains("<turn-clock>"));
-    assert!(!t2_prior_user.contains("<host-telemetry>"));
+    assert_eq!(t2_prior_user, t1_user);
 
     let t2_cur_user = req2["messages"][3]["content"].as_str().unwrap();
     assert!(t2_cur_user.contains("<turn-clock>"));

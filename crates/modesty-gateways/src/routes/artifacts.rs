@@ -7,12 +7,10 @@ use axum::{
     Json,
 };
 use modesty_core::{
-    ChatMessage, MemorySnapshot, ModestyConfig,
-    ModestyRuntime, SessionSummary, StreamEvent, ThinkingLevel,
+    ChatMessage, MemorySnapshot, ModestyConfig, ModestyRuntime, SessionSummary, StreamEvent,
+    ThinkingLevel,
 };
-use modesty_effects::{
-    EffectDecision, EffectPolicy,
-};
+use modesty_effects::{EffectDecision, EffectPolicy};
 use modesty_rsi::RsiTrainConfig;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -206,6 +204,27 @@ pub(crate) fn extract_session_artifacts(
             let trimmed = line.trim();
             let lower = trimmed.to_lowercase();
 
+            if crate::routes::sdoc::is_sdoc_doc_header(trimmed) {
+                if let Some((raw_sdoc, end_idx)) =
+                    crate::routes::sdoc::extract_raw_sdoc_span(&lines, i)
+                {
+                    let meta = crate::routes::sdoc::extract_sdoc_meta(&raw_sdoc, None);
+                    let subtitle = crate::routes::sdoc::format_sdoc_subtitle(&meta, None);
+                    push(
+                        &mut found,
+                        &mut seen,
+                        "sdoc",
+                        meta.title,
+                        subtitle,
+                        raw_sdoc,
+                        Some("sdoc".to_string()),
+                        msg_idx,
+                    );
+                    i = end_idx + 1;
+                    continue;
+                }
+            }
+
             if lower.starts_with("<!doctype html") || lower.starts_with("<html") {
                 let mut html_lines: Vec<&str> = vec![line];
                 let mut closed = lower.contains("</html>");
@@ -282,6 +301,23 @@ pub(crate) fn extract_session_artifacts(
                         Some("svg".to_string()),
                         msg_idx,
                     );
+                } else if lower_lang == "sdoc"
+                    || lower_lang == "structdoc"
+                    || (lower_lang.is_empty()
+                        && crate::routes::sdoc::parse_sdoc_lenient(&code).is_some())
+                {
+                    let meta = crate::routes::sdoc::extract_sdoc_meta(&code, None);
+                    let subtitle = crate::routes::sdoc::format_sdoc_subtitle(&meta, None);
+                    push(
+                        &mut found,
+                        &mut seen,
+                        "sdoc",
+                        meta.title,
+                        subtitle,
+                        code,
+                        Some("sdoc".to_string()),
+                        msg_idx,
+                    );
                 } else if block.len() >= 4 {
                     let first_meaningful = block
                         .iter()
@@ -354,9 +390,19 @@ pub(crate) async fn api_artifacts(
             .unwrap_or_default();
         pairs.push((session, messages));
     }
-    let all = tokio::task::spawn_blocking(move || collect_artifacts(&pairs))
-        .await
-        .unwrap_or_default();
+    let all = tokio::task::spawn_blocking(move || {
+        let mut merged = crate::routes::sdoc::discover_disk_sdoc_artifacts();
+        let mut seen: std::collections::HashSet<String> =
+            merged.iter().map(|a| a.id.clone()).collect();
+        for rec in collect_artifacts(&pairs) {
+            if seen.insert(rec.id.clone()) {
+                merged.push(rec);
+            }
+        }
+        merged
+    })
+    .await
+    .unwrap_or_default();
     let total = all.len();
     let offset = params.offset.unwrap_or(0);
     let page: Vec<&ArtifactRecord> = all

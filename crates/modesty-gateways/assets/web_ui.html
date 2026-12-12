@@ -638,7 +638,7 @@ if (location.pathname === '/modesty') {
     background:rgba(4,8,18,.58); backdrop-filter:blur(5px); -webkit-backdrop-filter:blur(5px);
   }
   #sheet-scrim.show { display:block; }
-  #control-sheet, #gp-sheet, #sites-sheet {
+  #control-sheet, #gp-sheet, #sites-sheet, #docs-sheet {
     position:fixed; left:0; right:0; bottom:0; z-index:55; max-width:560px; margin:0 auto;
     border-radius:24px 24px 0 0; border:1px solid var(--border-strong); border-bottom:none;
     background:linear-gradient(180deg, var(--panel-2) 0%, var(--bg-deep) 100%);
@@ -648,7 +648,51 @@ if (location.pathname === '/modesty') {
     transform:translateY(105%); transition:transform .28s cubic-bezier(.22,1,.36,1);
     max-height:82dvh; overflow-y:auto;
   }
-  #control-sheet.open, #gp-sheet.open, #sites-sheet.open { transform:translateY(0); }
+  #control-sheet.open, #gp-sheet.open, #sites-sheet.open, #docs-sheet.open { transform:translateY(0); }
+  /* Structured Document (.sdoc) cards & Docs Sheet */
+  .sdoc-card { border:1px solid var(--border-strong); border-radius:14px; overflow:hidden; margin:10px 0; background:color-mix(in srgb, var(--panel) 92%, transparent); }
+  .sdoc-card .sdoc-body { padding:14px 15px; display:flex; flex-direction:column; gap:12px; }
+  .sdoc-card.collapsed .sdoc-body, .sdoc-card.collapsed .sdoc-source { display:none; }
+  .sdoc-doc { display:flex; flex-direction:column; gap:12px; color:var(--text); font-size:.92rem; line-height:1.58; }
+  .sdoc-header { padding-bottom:10px; border-bottom:1px solid var(--border); }
+  .sdoc-header h1 { margin:0 0 6px; font-size:1.18rem; line-height:1.25; color:var(--text); }
+  .sdoc-meta { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  .sdoc-author { font-size:.78rem; color:var(--muted); margin-right:4px; }
+  .sdoc-tag { font-size:.7rem; font-family:var(--mono); padding:2px 8px; border-radius:999px; background:var(--panel-2); border:1px solid var(--border); color:var(--secondary); }
+  .sdoc-summary { background:var(--panel-2); border:1px solid var(--border); border-left:3px solid var(--accent); border-radius:10px; padding:10px 12px; }
+  .sdoc-summary p, .sdoc-section p, .sdoc-callout p, .sdoc-quote p { margin:0; }
+  .sdoc-section h2 { margin:0 0 5px; font-size:.98rem; color:var(--text); }
+  .sdoc-facts { margin:0; background:var(--bg-deep); border:1px solid var(--border); border-radius:10px; overflow:hidden; }
+  .sdoc-fact { display:flex; justify-content:space-between; gap:12px; padding:7px 11px; border-bottom:1px solid var(--border); font-size:.84rem; }
+  .sdoc-fact:last-child { border-bottom:none; }
+  .sdoc-fact dt { font-family:var(--mono); font-size:.76rem; color:var(--muted); }
+  .sdoc-fact dd { margin:0; font-weight:600; text-align:right; color:var(--text); }
+  .sdoc-table-wrap { overflow-x:auto; border:1px solid var(--border); border-radius:10px; background:var(--bg-deep); }
+  .sdoc-table { width:100%; border-collapse:collapse; font-size:.82rem; }
+  .sdoc-table th, .sdoc-table td { padding:7px 9px; text-align:left; border-bottom:1px solid var(--border); }
+  .sdoc-table th { font-size:.72rem; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); background:var(--panel-2); }
+  .sdoc-table tr:last-child td { border-bottom:none; }
+  .sdoc-code, .sdoc-diagram { border:1px solid var(--border); border-radius:10px; background:var(--code-bg, var(--bg-deep)); overflow:hidden; }
+  .sdoc-code-lang { padding:4px 10px; font-size:.7rem; font-family:var(--mono); color:var(--muted); border-bottom:1px solid var(--border); }
+  .sdoc-code pre, pre.sdoc-diagram { margin:0; padding:10px 12px; overflow-x:auto; font-family:var(--mono); font-size:.79rem; line-height:1.45; }
+  .sdoc-list { margin:0; padding-left:20px; display:flex; flex-direction:column; gap:4px; }
+  .sdoc-quote { margin:0; padding:8px 12px; border-left:3px solid var(--secondary); color:var(--muted); font-style:italic; }
+  .sdoc-quote cite { display:block; margin-top:4px; font-style:normal; font-size:.76rem; color:var(--dim); }
+  .sdoc-callout { padding:10px 12px; border-radius:10px; border:1px solid var(--border); background:var(--panel-2); }
+  .sdoc-decision { border-left:3px solid var(--accent); }
+  .sdoc-question { border-left:3px solid var(--amber); }
+  .sdoc-eyebrow { font-size:.66rem; font-weight:700; letter-spacing:.08em; color:var(--muted); margin-bottom:3px; text-transform:uppercase; }
+  .sdoc-callout h3 { margin:0 0 4px; font-size:.92rem; color:var(--text); }
+  .sdoc-status { display:flex; align-items:flex-start; gap:8px; padding:9px 11px; border-radius:10px; border:1px solid var(--border); background:var(--panel-2); font-size:.86rem; }
+  .sdoc-status-badge { font-size:.66rem; font-weight:700; padding:2px 7px; border-radius:6px; font-family:var(--mono); flex-shrink:0; text-transform:uppercase; }
+  .sdoc-status-ok .sdoc-status-badge { background:color-mix(in srgb, var(--green) 20%, transparent); color:var(--green); }
+  .sdoc-status-warn .sdoc-status-badge { background:color-mix(in srgb, var(--amber) 22%, transparent); color:var(--amber); }
+  .sdoc-status-error .sdoc-status-badge { background:color-mix(in srgb, var(--red) 22%, transparent); color:var(--red); }
+  .sdoc-status-info .sdoc-status-badge { background:var(--panel); color:var(--secondary); }
+  .sdoc-doc code { font-family:var(--mono); font-size:.85em; padding:1px 5px; border-radius:5px; background:var(--panel-2); color:var(--secondary); }
+  .sdoc-doc a { color:var(--accent); }
+  #docs-sheet { max-width:740px; max-height:88dvh; }
+  .doc-row-summary { font-size:.8rem; color:var(--muted); margin:4px 0 8px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
   .site-card { border:1px solid var(--border); border-radius:14px; padding:11px 12px; margin-bottom:9px; background:color-mix(in srgb, var(--panel) 84%, transparent); }
   .site-top { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px; }
   .site-name { font-weight:600; font-size:.92rem; color:var(--text); }
@@ -852,6 +896,7 @@ if (location.pathname === '/modesty') {
     <span class="spacer"></span>
     <button type="button" class="pill btn hbtn" id="goal-pill" title="Standing goal" style="display:none">🎯</button>
     <button type="button" class="pill btn hbtn" id="plan-pill" title="Session plan" style="display:none">📋</button>
+    <button type="button" class="pill btn hbtn" id="docs-btn" title="Structured Docs (.sdoc)" aria-label="Structured Docs">📄</button>
     <button type="button" class="pill btn hbtn" id="sites-btn" title="Tailscale Hosted Sites" aria-label="Tailscale Sites">🌐</button>
     <button type="button" id="ctrl-btn" title="Controls &amp; Settings" aria-label="Controls">⚙</button>
   </header>
@@ -896,6 +941,28 @@ if (location.pathname === '/modesty') {
     <div id="gp-steps"></div>
     <button type="button" class="seg-btn" id="gp-go" style="display:none;margin-top:10px;width:100%">▶ Execute plan (/plan go)</button>
     <div class="gp-hint">Tap a step to cycle its status: pending → active → done → skipped.</div>
+  </div>
+</section>
+
+<section id="docs-sheet" role="dialog" aria-modal="true" aria-label="Structured Docs">
+  <div class="sheet-handle"></div>
+  <div class="sheet-head">
+    <span class="sheet-title">📄 Structured Docs</span>
+    <div style="display:flex;gap:6px;align-items:center">
+      <button type="button" class="seg-btn" id="pwa-docs-back" style="display:none">← List</button>
+      <button type="button" class="seg-btn" id="pwa-docs-mode" style="display:none">Source</button>
+      <button type="button" class="seg-btn" id="pwa-docs-copy" style="display:none">Copy</button>
+      <button type="button" class="seg-btn" id="pwa-docs-refresh">↻</button>
+      <button type="button" class="sheet-close" id="docs-close" aria-label="Close">×</button>
+    </div>
+  </div>
+  <div id="pwa-docs-list-wrap">
+    <input id="pwa-docs-search" class="site-form-in" placeholder="Search structured docs…" />
+    <div id="pwa-docs-list"></div>
+  </div>
+  <div id="pwa-docs-reader" style="display:none">
+    <div id="pwa-docs-rendered"></div>
+    <pre id="pwa-docs-raw" style="display:none;margin:0;padding:12px;border-radius:10px;background:var(--bg-deep);border:1px solid var(--border);overflow-x:auto;font-family:var(--mono);font-size:.78rem"></pre>
   </div>
 </section>
 
@@ -1225,8 +1292,288 @@ function fallbackCopy(val, onOk) {
   } catch {}
 }
 
+
+/* Structured Document (.sdoc / structdoc v0.2) Parser & Renderer */
+function isSdocBlockHeader(trimmed) {
+  return /^@[a-z][a-z0-9_-]*(?:\s|$)/.test(trimmed) && trimmed !== '@end';
+}
+function isSdocDocHeader(trimmed) {
+  return trimmed === '@doc' || /^@doc\s/.test(trimmed);
+}
+function parseSdocHeader(trimmed) {
+  const m = trimmed.match(/^@([a-z][a-z0-9_-]*)(?:\s+(.*))?$/);
+  if (!m || m[1] === 'end') return null;
+  const blockType = m[1];
+  const attrs = [];
+  const rest = (m[2] || '').trim();
+  let i = 0;
+  while (i < rest.length) {
+    while (i < rest.length && /\s/.test(rest[i])) i++;
+    if (i >= rest.length) break;
+    const ks = i;
+    while (i < rest.length && rest[i] !== '=' && !/\s/.test(rest[i])) i++;
+    if (i >= rest.length || rest[i] !== '=') {
+      while (i < rest.length && !/\s/.test(rest[i])) i++;
+      continue;
+    }
+    const key = rest.slice(ks, i);
+    i++;
+    let val = '';
+    if (i < rest.length && rest[i] === '"') {
+      i++;
+      while (i < rest.length) {
+        if (rest[i] === '\\' && i + 1 < rest.length) {
+          const n = rest[i + 1];
+          val += n === 'n' ? '\n' : n === 't' ? '\t' : (n === '"' || n === '\\') ? n : ('\\' + n);
+          i += 2;
+        } else if (rest[i] === '"') {
+          i++;
+          break;
+        } else {
+          val += rest[i++];
+        }
+      }
+    } else {
+      const vs = i;
+      while (i < rest.length && !/\s/.test(rest[i])) i++;
+      val = rest.slice(vs, i);
+    }
+    if (key) attrs.push([key, val]);
+  }
+  return { type: blockType, attrs, lines: [] };
+}
+function parseStructDoc(raw) {
+  const blocks = [];
+  let cur = null;
+  const lines = String(raw || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (cur) {
+      if (trimmed === '@end') {
+        blocks.push(cur);
+        cur = null;
+      } else if (cur.type === 'code' || cur.type === 'diagram') {
+        cur.lines.push(line);
+      } else {
+        cur.lines.push(trimmed);
+      }
+    } else {
+      if (!trimmed) continue;
+      const hdr = parseSdocHeader(trimmed);
+      if (!hdr) break;
+      if (!blocks.length && hdr.type !== 'doc') return null;
+      cur = hdr;
+    }
+  }
+  if (cur) blocks.push(cur);
+  if (!blocks.length || blocks[0].type !== 'doc') return null;
+  return blocks;
+}
+function sdocAttr(blk, key) {
+  const hit = blk.attrs.find(a => a[0] === key);
+  return hit ? hit[1] : null;
+}
+function sdocField(blk, key) {
+  const a = sdocAttr(blk, key);
+  if (a) return a;
+  for (const l of blk.lines) {
+    const idx = l.indexOf(':');
+    if (idx > 0 && l.slice(0, idx).trim() === key) {
+      const v = l.slice(idx + 1).trim();
+      if (v) return v;
+    }
+  }
+  return null;
+}
+function sdocTags(blk) {
+  const out = [];
+  for (const [k, v] of blk.attrs) { if (k === 'tag' && v) out.push(v); }
+  for (const l of blk.lines) {
+    const t = l.trim();
+    if (t.startsWith('tag=')) {
+      const v = t.slice(4).trim().replace(/^"|"$/g, '');
+      if (v) out.push(v);
+    }
+  }
+  return out;
+}
+function renderSdocInline(text) {
+  const s = String(text || '');
+  let out = '';
+  let i = 0;
+  const isWord = (c) => !!c && /[\p{L}\p{N}]/u.test(c);
+  while (i < s.length) {
+    const ch = s[i];
+    if (ch === '\\' && i + 1 < s.length && '*_`[]\\'.includes(s[i + 1])) {
+      out += esc(s[i + 1]);
+      i += 2;
+      continue;
+    }
+    if (ch === '`') {
+      const end = s.indexOf('`', i + 1);
+      if (end > i + 1) {
+        out += `<code>${esc(s.slice(i + 1, end))}</code>`;
+        i = end + 1;
+        continue;
+      }
+    }
+    if (ch === '[') {
+      const cb = s.indexOf(']', i + 1);
+      if (cb > i + 1 && s[cb + 1] === '(') {
+        let depth = 0, cp = -1;
+        for (let j = cb + 1; j < s.length; j++) {
+          if (s[j] === '(') depth++;
+          else if (s[j] === ')') { depth--; if (depth === 0) { cp = j; break; } }
+        }
+        if (cp > cb + 2) {
+          const label = s.slice(i + 1, cb);
+          const href = s.slice(cb + 2, cp).trim();
+          const safe = safeHref(href);
+          out += safe
+            ? `<a href="${safe}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>`
+            : esc(label);
+          i = cp + 1;
+          continue;
+        }
+      }
+    }
+    if (ch === '*' && i + 1 < s.length && !/\s/.test(s[i + 1]) && s[i + 1] !== '*') {
+      let end = -1;
+      for (let j = i + 1; j < s.length; j++) {
+        if (s[j] === '*' && !/\s/.test(s[j - 1])) { end = j; break; }
+      }
+      if (end > i + 1) {
+        out += `<strong>${esc(s.slice(i + 1, end))}</strong>`;
+        i = end + 1;
+        continue;
+      }
+    }
+    if (ch === '_' && !(i > 0 && isWord(s[i - 1])) && i + 1 < s.length && !/\s/.test(s[i + 1]) && s[i + 1] !== '_') {
+      let end = -1;
+      for (let j = i + 1; j < s.length; j++) {
+        if (s[j] === '_' && !/\s/.test(s[j - 1]) && !(j + 1 < s.length && isWord(s[j + 1]))) { end = j; break; }
+      }
+      if (end > i + 1) {
+        out += `<em>${esc(s.slice(i + 1, end))}</em>`;
+        i = end + 1;
+        continue;
+      }
+    }
+    out += esc(ch);
+    i++;
+  }
+  return out;
+}
+function renderStructDocHtml(raw) {
+  const blocks = parseStructDoc(raw);
+  if (!blocks) return `<pre><code>${esc(raw)}</code></pre>`;
+  let out = '<article class="sdoc-doc">';
+  for (const b of blocks) {
+    const body = b.lines.join('\n').trim();
+    if (b.type === 'doc') {
+      const title = sdocField(b, 'title') || 'Structured Doc';
+      const author = sdocField(b, 'author');
+      const tags = sdocTags(b);
+      out += `<header class="sdoc-header"><h1>${renderSdocInline(title)}</h1>`;
+      if (author || tags.length) {
+        out += '<div class="sdoc-meta">';
+        if (author) out += `<span class="sdoc-author">${esc(author)}</span>`;
+        for (const t of tags) out += `<span class="sdoc-tag">#${esc(t)}</span>`;
+        out += '</div>';
+      }
+      out += '</header>';
+    } else if (b.type === 'summary') {
+      out += `<section class="sdoc-summary"><p>${renderSdocInline(body)}</p></section>`;
+    } else if (b.type === 'section') {
+      const t = sdocAttr(b, 'title');
+      out += `<section class="sdoc-section">${t ? `<h2>${renderSdocInline(t)}</h2>` : ''}<p>${renderSdocInline(body)}</p></section>`;
+    } else if (b.type === 'facts') {
+      out += '<dl class="sdoc-facts">';
+      for (const l of b.lines) {
+        const idx = l.indexOf(':');
+        if (idx > 0) out += `<div class="sdoc-fact"><dt>${esc(l.slice(0, idx).trim())}</dt><dd>${renderSdocInline(l.slice(idx + 1).trim())}</dd></div>`;
+      }
+      out += '</dl>';
+    } else if (b.type === 'table') {
+      const rows = b.lines.filter(l => l.trim()).map(l => l.split('|').map(c => c.trim()));
+      if (rows.length) {
+        out += '<div class="sdoc-table-wrap"><table class="sdoc-table"><thead><tr>' + rows[0].map(c => `<th>${renderSdocInline(c)}</th>`).join('') + '</tr></thead><tbody>';
+        for (const r of rows.slice(1)) {
+          out += '<tr>' + r.map(c => `<td>${renderSdocInline(c)}</td>`).join('') + '</tr>';
+        }
+        out += '</tbody></table></div>';
+      }
+    } else if (b.type === 'code') {
+      const lang = sdocAttr(b, 'lang') || 'text';
+      out += `<div class="sdoc-code"><div class="sdoc-code-lang">${esc(lang)}</div><pre><code>${esc(b.lines.join('\n'))}</code></pre></div>`;
+    } else if (b.type === 'list') {
+      out += '<ul class="sdoc-list">' + b.lines.map(l => l.trim().replace(/^[-*]\s+/, '')).filter(Boolean).map(item => `<li>${renderSdocInline(item)}</li>`).join('') + '</ul>';
+    } else if (b.type === 'quote') {
+      const src = sdocAttr(b, 'source');
+      out += `<blockquote class="sdoc-quote"><p>${renderSdocInline(body)}</p>${src ? `<cite>— ${esc(src)}</cite>` : ''}</blockquote>`;
+    } else if (b.type === 'decision' || b.type === 'question') {
+      const t = sdocAttr(b, 'title');
+      out += `<aside class="sdoc-callout sdoc-${b.type}"><div class="sdoc-eyebrow">${b.type.toUpperCase()}</div>${t ? `<h3>${renderSdocInline(t)}</h3>` : ''}<p>${renderSdocInline(body)}</p></aside>`;
+    } else if (b.type === 'diagram') {
+      out += `<pre class="sdoc-diagram">${esc(b.lines.join('\n'))}</pre>`;
+    } else if (b.type === 'status') {
+      const rawLvl = (sdocAttr(b, 'level') || 'info').toLowerCase();
+      const lvl = ['ok', 'warn', 'error', 'info'].includes(rawLvl) ? rawLvl : 'info';
+      out += `<div class="sdoc-status sdoc-status-${lvl}"><span class="sdoc-status-badge">${lvl.toUpperCase()}</span><span>${renderSdocInline(body)}</span></div>`;
+    } else {
+      out += `<section class="sdoc-section"><div class="sdoc-eyebrow">${esc(b.type)}</div><p>${renderSdocInline(body)}</p></section>`;
+    }
+  }
+  return out + '</article>';
+}
+function renderStructDocCard(code) {
+  return `<div class="code-block html-card sdoc-card"><div class="code-head"><span>SDOC</span><span class="html-tabs"><button type="button" class="html-tab active" data-mode="preview">Rendered</button><button type="button" class="html-tab" data-mode="source">Source</button><button type="button" class="code-copy">Copy</button><button type="button" class="html-close" title="Collapse document">✕</button></span></div><div class="html-preview sdoc-body">${renderStructDocHtml(code)}</div><div class="html-source sdoc-source hidden"><pre><code>${esc(code)}</code></pre></div></div>`;
+}
+function liftRawSdocs(text, blocks) {
+  const lines = text.split('\n');
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (isSdocDocHeader(lines[i].trim())) {
+      const start = i;
+      let inBlk = false;
+      let lastEnd = -1;
+      let j = i;
+      while (j < lines.length) {
+        const tr = lines[j].trim();
+        if (inBlk) {
+          if (tr === '@end') { inBlk = false; lastEnd = j; }
+          j++;
+        } else if (!tr) {
+          j++;
+        } else if (isSdocBlockHeader(tr)) {
+          inBlk = true;
+          j++;
+        } else {
+          break;
+        }
+      }
+      if (lastEnd >= start || (livePaint && j > start)) {
+        const endIdx = lastEnd >= start ? lastEnd : (j - 1);
+        const docText = lines.slice(start, endIdx + 1).join('\n');
+        const id = blocks.length;
+        blocks.push(renderStructDocCard(docText));
+        out.push(`\u0000B${id}\u0000`);
+        i = endIdx + 1;
+        continue;
+      }
+    }
+    out.push(lines[i]);
+    i++;
+  }
+  return out.join('\n');
+}
+
 function renderCodeBlock(lang, code, closed) {
   const l = (lang || '').trim().toLowerCase();
+  if (l === 'sdoc' || l === 'structdoc' || (!l && parseStructDoc(code))) {
+    return renderStructDocCard(code);
+  }
   if ((l === 'html' || l === 'htm') && closed !== false) {
     const preview = livePaint
       ? `<div class="html-wait">Preview renders when the reply finishes…</div>`
@@ -1280,6 +1627,7 @@ function renderMd(raw) {
   };
   text = text.replace(/<!DOCTYPE html[\s\S]*?<\/html>/gi, liftDoc);
   text = text.replace(/<html[\s\S]*?<\/html>/gi, liftDoc);
+  text = liftRawSdocs(text, blocks);
   const openFence = text.match(/```([^\n]*)\n([\s\S]*)$/);
   if (openFence) {
     const lang = String(openFence[1] || '').trim().split(/\s+/)[0] || '';
@@ -1351,7 +1699,7 @@ function wireCodeCopies(root) {
     if (btn.dataset.wired) return;
     btn.dataset.wired = '1';
     btn.onclick = () => {
-      const code = btn.closest('.code-block')?.querySelector('code')?.textContent || '';
+      const cb = btn.closest('.code-block'); const code = (cb?.querySelector('.html-source code') || cb?.querySelector('code'))?.textContent || '';
       copyTextSafe(code, () => {
         haptic(8);
         btn.textContent = 'Copied ✓';
@@ -1515,7 +1863,7 @@ function toggleSheet(force) {
 $('#basalt-pill').onclick = () => toggleSheet(true);
 $('#ctrl-btn').onclick = () => toggleSheet(true);
 $('#sheet-close').onclick = () => toggleSheet(false);
-$('#sheet-scrim').onclick = () => { toggleSheet(false); toggleGpSheet(false); toggleSitesSheet(false); };
+$('#sheet-scrim').onclick = () => { toggleSheet(false); toggleGpSheet(false); toggleSitesSheet(false); toggleDocsSheet(false); };
 
 /* Tailscale Hosted Sites Sheet */
 let pwaSitesCache = [];
@@ -1523,7 +1871,7 @@ function toggleSitesSheet(force) {
   const sheet = $('#sites-sheet'), scrim = $('#sheet-scrim');
   if (!sheet) return;
   const open = force !== undefined ? force : !sheet.classList.contains('open');
-  if (open) { toggleSheet(false); toggleGpSheet(false); }
+  if (open) { toggleSheet(false); toggleGpSheet(false); toggleDocsSheet(false); }
   sheet.classList.toggle('open', open);
   scrim.classList.toggle('show', open);
   if (open) loadPwaSites();
@@ -1556,6 +1904,104 @@ async function loadPwaSites() {
   }
 }
 $('#sites-btn').onclick = () => toggleSitesSheet(true);
+
+/* Structured Docs (.sdoc) Sheet */
+let pwaDocsCache = [];
+let pwaActiveDoc = null;
+let pwaDocsSourceMode = false;
+function toggleDocsSheet(force) {
+  const sheet = $('#docs-sheet'), scrim = $('#sheet-scrim');
+  if (!sheet) return;
+  const open = force !== undefined ? force : !sheet.classList.contains('open');
+  if (open) { toggleSheet(false); toggleGpSheet(false); toggleSitesSheet(false); }
+  sheet.classList.toggle('open', open);
+  scrim.classList.toggle('show', open);
+  if (open) { showPwaDocsList(); loadPwaDocs(); }
+}
+function showPwaDocsList() {
+  pwaActiveDoc = null;
+  pwaDocsSourceMode = false;
+  $('#pwa-docs-list-wrap').style.display = 'block';
+  $('#pwa-docs-reader').style.display = 'none';
+  $('#pwa-docs-back').style.display = 'none';
+  $('#pwa-docs-mode').style.display = 'none';
+  $('#pwa-docs-copy').style.display = 'none';
+  $('#pwa-docs-refresh').style.display = 'inline-block';
+}
+function openPwaDoc(doc) {
+  pwaActiveDoc = doc;
+  pwaDocsSourceMode = false;
+  $('#pwa-docs-list-wrap').style.display = 'none';
+  $('#pwa-docs-reader').style.display = 'block';
+  $('#pwa-docs-back').style.display = 'inline-block';
+  $('#pwa-docs-mode').style.display = 'inline-block';
+  $('#pwa-docs-mode').textContent = 'Source';
+  $('#pwa-docs-copy').style.display = 'inline-block';
+  $('#pwa-docs-refresh').style.display = 'none';
+  $('#pwa-docs-rendered').innerHTML = renderStructDocHtml(doc.content);
+  $('#pwa-docs-rendered').style.display = 'block';
+  $('#pwa-docs-raw').textContent = doc.content;
+  $('#pwa-docs-raw').style.display = 'none';
+}
+function renderPwaDocsList() {
+  const listEl = $('#pwa-docs-list');
+  const q = ($('#pwa-docs-search')?.value || '').trim().toLowerCase();
+  const rows = pwaDocsCache.filter(d => {
+    if (!q) return true;
+    return (d.title || '').toLowerCase().includes(q)
+      || (d.subtitle || '').toLowerCase().includes(q)
+      || (d.summary || '').toLowerCase().includes(q)
+      || (d.content || '').toLowerCase().includes(q);
+  });
+  if (!rows.length) {
+    listEl.innerHTML = '<div style="font-size:.82rem;color:var(--muted);padding:12px 0">No structured docs found yet. Save .sdoc files to ~/.modesty/docs or ask Modesty to write a @doc report.</div>';
+    return;
+  }
+  listEl.innerHTML = rows.map(d => {
+    const statusBadge = d.status_level ? `<span class="site-badge ${d.status_level === 'ok' ? 'live' : d.status_level === 'warn' ? 'funnel' : ''}">${esc(d.status_level)}</span>` : '';
+    const srcBadge = `<span class="site-badge">${esc(d.source || 'doc')}</span>`;
+    return `<div class="site-card" data-doc-id="${escAttr(d.id)}" style="cursor:pointer"><div class="site-top"><span class="site-name">${esc(d.title || 'Structured Doc')}</span><div style="display:flex;gap:4px">${statusBadge}${srcBadge}</div></div><div style="font-size:.74rem;color:var(--dim);font-family:var(--mono)">${esc(d.subtitle || '')}</div>${d.summary ? `<div class="doc-row-summary">${esc(d.summary)}</div>` : ''}</div>`;
+  }).join('');
+}
+async function loadPwaDocs() {
+  const listEl = $('#pwa-docs-list');
+  listEl.innerHTML = '<div style="font-size:.82rem;color:var(--muted);padding:10px 0">Loading structured docs…</div>';
+  try {
+    const r = await apiFetch('/api/sdoc');
+    const d = await r.json();
+    pwaDocsCache = Array.isArray(d.docs) ? d.docs : [];
+    renderPwaDocsList();
+  } catch (e) {
+    listEl.innerHTML = '<div style="font-size:.82rem;color:var(--red);padding:10px 0">Failed to load structured docs.</div>';
+  }
+}
+$('#docs-btn').onclick = () => toggleDocsSheet(true);
+$('#docs-close').onclick = () => toggleDocsSheet(false);
+$('#pwa-docs-refresh').onclick = () => loadPwaDocs();
+$('#pwa-docs-back').onclick = () => showPwaDocsList();
+$('#pwa-docs-search').oninput = () => renderPwaDocsList();
+$('#pwa-docs-mode').onclick = () => {
+  if (!pwaActiveDoc) return;
+  pwaDocsSourceMode = !pwaDocsSourceMode;
+  $('#pwa-docs-mode').textContent = pwaDocsSourceMode ? 'Rendered' : 'Source';
+  $('#pwa-docs-rendered').style.display = pwaDocsSourceMode ? 'none' : 'block';
+  $('#pwa-docs-raw').style.display = pwaDocsSourceMode ? 'block' : 'none';
+};
+$('#pwa-docs-copy').onclick = () => {
+  if (!pwaActiveDoc) return;
+  copyTextSafe(pwaActiveDoc.content, () => {
+    const btn = $('#pwa-docs-copy');
+    btn.textContent = 'Copied ✓';
+    setTimeout(() => { btn.textContent = 'Copy'; }, 1200);
+  });
+};
+$('#pwa-docs-list').onclick = (ev) => {
+  const card = ev.target.closest('[data-doc-id]');
+  if (!card) return;
+  const doc = pwaDocsCache.find(d => d.id === card.dataset.docId);
+  if (doc) openPwaDoc(doc);
+};
+
 $('#sites-close').onclick = () => toggleSitesSheet(false);
 $('#pwa-sites-refresh').onclick = () => loadPwaSites();
 $('#pwa-sites-add-btn').onclick = () => {

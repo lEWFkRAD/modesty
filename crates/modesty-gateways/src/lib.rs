@@ -40,7 +40,9 @@ pub(crate) use attachments::*;
 #[allow(unused_imports)]
 pub(crate) use auth::*;
 #[allow(unused_imports)]
-pub(crate) use routes::{artifacts::*, burrow::*, harness::*, preview::*, sites::*, studio::*, updates::*};
+pub(crate) use routes::{
+    artifacts::*, burrow::*, harness::*, preview::*, sites::*, studio::*, updates::*,
+};
 #[allow(unused_imports)]
 pub(crate) use telegram::*;
 #[allow(unused_imports)]
@@ -148,6 +150,8 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/senses", get(api_senses))
         .route("/api/nous/usage", get(api_nous_usage))
         .route("/api/artifacts", get(api_artifacts))
+        .route("/api/sdoc", get(routes::sdoc::api_sdoc_list))
+        .route("/api/sdoc/render", post(routes::sdoc::api_sdoc_render))
         .route("/api/scopes", get(api_scopes))
         .route("/api/scopes/active", post(api_set_scope_active))
         .route("/api/sessions", get(api_sessions).post(api_create_session))

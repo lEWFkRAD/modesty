@@ -10,10 +10,7 @@ use axum::{
     },
     Json,
 };
-use modesty_core::{
-    ModestyConfig,
-    ModestyRuntime, StreamEvent,
-};
+use modesty_core::{ModestyConfig, ModestyRuntime, StreamEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -1261,7 +1258,7 @@ pub(crate) async fn serve_file(
         "svg" => "image/svg+xml",
         "webp" => "image/webp",
         "pdf" => "application/pdf",
-        "txt" | "md" | "markdown" | "log" => "text/plain; charset=utf-8",
+        "txt" | "md" | "markdown" | "log" | "sdoc" => "text/plain; charset=utf-8",
         "csv" => "text/csv; charset=utf-8",
         "xml" => "application/xml",
         "zip" => "application/zip",

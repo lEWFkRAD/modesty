@@ -112,26 +112,10 @@ pub struct SDL_TextInputEvent {
 
 #[repr(C)]
 #[derive(Copy, Clone)]
-pub struct SDL_MouseWheelEvent {
-    pub r#type: u32,
-    pub reserved: u32,
-    pub timestamp: u64,
-    pub window_id: u32,
-    pub which: u32,
-    pub x: c_float,
-    pub y: c_float,
-    pub direction: u32,
-    pub mouse_x: c_float,
-    pub mouse_y: c_float,
-}
-
-#[repr(C)]
-#[derive(Copy, Clone)]
 pub union SDL_Event {
     pub r#type: u32,
     pub motion: SDL_MouseMotionEvent,
     pub button: SDL_MouseButtonEvent,
-    pub wheel: SDL_MouseWheelEvent,
     pub key: SDL_KeyboardEvent,
     pub text: SDL_TextInputEvent,
     pub padding: [u8; 128],
@@ -426,10 +410,9 @@ pub fn pick_x11_argb_glx_visual_id() -> Option<u64> {
     None
 }
 
-/// Native X11 Shape Extension (`ShapeInput`) + Override-Redirect click-through overlay helper.
-/// Completely removes the OS window frame, Mutter drop shadow, dark backdrop, Alt-Tab/Overview
-/// entry, and workspace lock, while keeping the entire desktop 100% click-through EXCEPT
-/// Modsy's tight hitbox (and open Talk/Job HUD)!
+/// Native X11 Shape Extension (`ShapeInput`) click-through overlay helper.
+/// Makes the entire full-desktop transparent canvas 100% click-through EXCEPT
+/// the tight hitbox around the living 3D mouse (and open Talk/Job HUD)!
 #[cfg(unix)]
 pub struct X11OverlayHelper {
     dpy: *mut c_void,
@@ -459,10 +442,6 @@ pub struct X11OverlayHelper {
             c_int,
         ) -> c_int,
     >,
-    x_move_window: Option<unsafe extern "C" fn(*mut c_void, libc::c_ulong, c_int, c_int) -> c_int>,
-    x_raise_window: Option<unsafe extern "C" fn(*mut c_void, libc::c_ulong) -> c_int>,
-    x_set_input_focus: Option<unsafe extern "C" fn(*mut c_void, libc::c_ulong, c_int, libc::c_ulong) -> c_int>,
-    x_set_window_background: Option<unsafe extern "C" fn(*mut c_void, libc::c_ulong, libc::c_ulong) -> c_int>,
 }
 
 #[repr(C)]
@@ -513,10 +492,6 @@ impl X11OverlayHelper {
             let x_flush = load_opt_sym(x11, "XFlush")?;
             let x_intern_atom = load_opt_sym(x11, "XInternAtom");
             let x_change_property = load_opt_sym(x11, "XChangeProperty");
-            let x_move_window = load_opt_sym(x11, "XMoveWindow");
-            let x_raise_window = load_opt_sym(x11, "XRaiseWindow");
-            let x_set_input_focus = load_opt_sym(x11, "XSetInputFocus");
-            let x_set_window_background = load_opt_sym(x11, "XSetWindowBackground");
 
             Some(Self {
                 dpy,
@@ -525,98 +500,34 @@ impl X11OverlayHelper {
                 x_flush,
                 x_intern_atom,
                 x_change_property,
-                x_move_window,
-                x_raise_window,
-                x_set_input_focus,
-                x_set_window_background,
             })
         }
     }
 
-    /// Configure the override-redirect X11 overlay:
-    /// - `_NET_WM_BYPASS_COMPOSITOR = 2`: forbid Mutter from unredirecting the transparent canvas
-    /// - `_NET_WM_DESKTOP = 0xFFFFFFFF`: pin across all workspaces
-    /// - `XSetWindowBackground(0)`: transparent backing pixel (zero flash)
-    /// - Position cleanly at `(x, y)` and raise into the top overlay layer.
-    pub fn configure_desktop_overlay(&self, x: i32, y: i32) {
+    /// Pin overlay to all workspaces (`_NET_WM_DESKTOP = 0xFFFFFFFF`) and remove any shadow/taskbar entry.
+    pub fn configure_desktop_overlay(&self) {
+        let (Some(intern), Some(change_prop)) = (self.x_intern_atom, self.x_change_property) else {
+            return;
+        };
         unsafe {
-            if let Some(set_bg) = self.x_set_window_background {
-                set_bg(self.dpy, self.win, 0);
-            }
-            if let (Some(intern), Some(change_prop)) = (self.x_intern_atom, self.x_change_property) {
-                let atom_cardinal = CString::new("CARDINAL").unwrap();
-                let a_card = intern(self.dpy, atom_cardinal.as_ptr(), 0);
-                if a_card != 0 {
-                    let prop_bypass = CString::new("_NET_WM_BYPASS_COMPOSITOR").unwrap();
-                    let a_bypass = intern(self.dpy, prop_bypass.as_ptr(), 0);
-                    if a_bypass != 0 {
-                        let never_bypass: libc::c_ulong = 2;
-                        change_prop(
-                            self.dpy,
-                            self.win,
-                            a_bypass,
-                            a_card,
-                            32,
-                            0, // PropModeReplace
-                            (&never_bypass as *const libc::c_ulong) as *const u8,
-                            1,
-                        );
-                    }
-                    let prop_desktop = CString::new("_NET_WM_DESKTOP").unwrap();
-                    let a_desktop = intern(self.dpy, prop_desktop.as_ptr(), 0);
-                    if a_desktop != 0 {
-                        let all_desktops: libc::c_ulong = 0xFFFF_FFFF;
-                        change_prop(
-                            self.dpy,
-                            self.win,
-                            a_desktop,
-                            a_card,
-                            32,
-                            0, // PropModeReplace
-                            (&all_desktops as *const libc::c_ulong) as *const u8,
-                            1,
-                        );
-                    }
-                }
-            }
-            if let Some(move_win) = self.x_move_window {
-                move_win(self.dpy, self.win, x, y);
-            }
-            if let Some(raise_win) = self.x_raise_window {
-                raise_win(self.dpy, self.win);
+            let prop_desktop = CString::new("_NET_WM_DESKTOP").unwrap();
+            let atom_cardinal = CString::new("CARDINAL").unwrap();
+            let a_desktop = intern(self.dpy, prop_desktop.as_ptr(), 0);
+            let a_card = intern(self.dpy, atom_cardinal.as_ptr(), 0);
+            if a_desktop != 0 && a_card != 0 {
+                let all_desktops: libc::c_ulong = 0xFFFF_FFFF;
+                change_prop(
+                    self.dpy,
+                    self.win,
+                    a_desktop,
+                    a_card,
+                    32,
+                    0, // PropModeReplace
+                    (&all_desktops as *const libc::c_ulong) as *const u8,
+                    1,
+                );
             }
             (self.x_flush)(self.dpy);
-        }
-    }
-
-    pub fn raise_overlay(&self) {
-        unsafe {
-            if let Some(raise_win) = self.x_raise_window {
-                raise_win(self.dpy, self.win);
-                (self.x_flush)(self.dpy);
-            }
-        }
-    }
-
-    /// Explicitly route X11 keyboard focus to our override-redirect overlay while the Talk/Job HUD is open.
-    pub fn focus_for_hud(&self) {
-        unsafe {
-            if let Some(set_focus) = self.x_set_input_focus {
-                // RevertToPointerRoot = 1, CurrentTime = 0
-                set_focus(self.dpy, self.win, 1, 0);
-                (self.x_flush)(self.dpy);
-            }
-        }
-    }
-
-    /// Release keyboard focus cleanly back to the desktop when the Talk/Job HUD closes.
-    pub fn release_hud_focus(&self) {
-        unsafe {
-            if let Some(set_focus) = self.x_set_input_focus {
-                // PointerRoot = 1, RevertToPointerRoot = 1, CurrentTime = 0
-                set_focus(self.dpy, 1, 1, 0);
-                (self.x_flush)(self.dpy);
-            }
         }
     }
 
@@ -649,216 +560,7 @@ impl X11OverlayHelper {
             (self.x_flush)(self.dpy);
         }
     }
-
-    /// Toggle portal interactive mode:
-    /// - `true`: covers the full window with an XShape input rect and focuses for input
-    /// - `false`: releases focus (caller restores normal roam input rects)
-    pub fn set_portal_mode(&self, interactive: bool, win_w: i32, win_h: i32) {
-        if interactive {
-            let w = win_w.clamp(1, u16::MAX as i32) as u16;
-            let h = win_h.clamp(1, u16::MAX as i32) as u16;
-            self.set_input_rects(&[(0, 0, w, h)]);
-            self.focus_for_hud();
-        } else {
-            self.release_hud_focus();
-        }
-    }
-
-    /// Capture the X11 root window as an RGBA8 buffer (swizzled BGRA->RGBA,
-    /// vertically flipped for OpenGL origin, and downscaled to `<= max_w` wide).
-    /// Returns `None` cleanly if X11 capture is unavailable or fails.
-    pub fn grab_desktop_rgba(&self, max_w: u32) -> Option<(u32, u32, Vec<u8>)> {
-        #[repr(C)]
-        struct XImage {
-            width: c_int,
-            height: c_int,
-            xoffset: c_int,
-            format: c_int,
-            data: *mut u8,
-            byte_order: c_int,
-            bitmap_unit: c_int,
-            bitmap_bit_order: c_int,
-            bitmap_pad: c_int,
-            depth: c_int,
-            bytes_per_line: c_int,
-            bits_per_pixel: c_int,
-            red_mask: libc::c_ulong,
-            green_mask: libc::c_ulong,
-            blue_mask: libc::c_ulong,
-        }
-
-        type FnDefaultRootWindow = unsafe extern "C" fn(*mut c_void) -> libc::c_ulong;
-        type FnDefaultScreen = unsafe extern "C" fn(*mut c_void) -> c_int;
-        type FnDisplayWidth = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
-        type FnDisplayHeight = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
-        type FnGetImage = unsafe extern "C" fn(
-            *mut c_void,
-            libc::c_ulong,
-            c_int,
-            c_int,
-            libc::c_uint,
-            libc::c_uint,
-            libc::c_ulong,
-            c_int,
-        ) -> *mut XImage;
-        type FnDestroyImage = unsafe extern "C" fn(*mut XImage) -> c_int;
-        type FnSync = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
-
-        if self.dpy.is_null() {
-            return None;
-        }
-
-        unsafe {
-            let mut handle = libc::dlopen(
-                b"libX11.so.6\0".as_ptr() as *const libc::c_char,
-                libc::RTLD_LAZY | libc::RTLD_NOLOAD,
-            );
-            let mut should_close = false;
-            if handle.is_null() {
-                handle = libc::dlopen(
-                    b"libX11.so.6\0".as_ptr() as *const libc::c_char,
-                    libc::RTLD_LAZY,
-                );
-                if handle.is_null() {
-                    return None;
-                }
-                should_close = true;
-            }
-
-            let load = |name: &[u8]| -> *mut c_void {
-                libc::dlsym(handle, name.as_ptr() as *const libc::c_char)
-            };
-
-            let p_root = load(b"XDefaultRootWindow\0");
-            let p_screen = load(b"XDefaultScreen\0");
-            let p_w = load(b"XDisplayWidth\0");
-            let p_h = load(b"XDisplayHeight\0");
-            let p_get = load(b"XGetImage\0");
-            let p_destroy = load(b"XDestroyImage\0");
-            let p_sync = load(b"XSync\0");
-
-            if p_root.is_null()
-                || p_screen.is_null()
-                || p_w.is_null()
-                || p_h.is_null()
-                || p_get.is_null()
-                || p_destroy.is_null()
-                || p_sync.is_null()
-            {
-                if should_close {
-                    libc::dlclose(handle);
-                }
-                return None;
-            }
-
-            let x_default_root_window: FnDefaultRootWindow = std::mem::transmute(p_root);
-            let x_default_screen: FnDefaultScreen = std::mem::transmute(p_screen);
-            let x_display_width: FnDisplayWidth = std::mem::transmute(p_w);
-            let x_display_height: FnDisplayHeight = std::mem::transmute(p_h);
-            let x_get_image: FnGetImage = std::mem::transmute(p_get);
-            let x_destroy_image: FnDestroyImage = std::mem::transmute(p_destroy);
-            let x_sync: FnSync = std::mem::transmute(p_sync);
-
-            x_sync(self.dpy, 0);
-            let root = x_default_root_window(self.dpy);
-            let screen = x_default_screen(self.dpy);
-            let scr_w = x_display_width(self.dpy, screen);
-            let scr_h = x_display_height(self.dpy, screen);
-            if root == 0 || scr_w <= 0 || scr_h <= 0 {
-                if should_close {
-                    libc::dlclose(handle);
-                }
-                return None;
-            }
-
-            // ZPixmap = 2, AllPlanes = !0
-            let img = x_get_image(
-                self.dpy,
-                root,
-                0,
-                0,
-                scr_w as libc::c_uint,
-                scr_h as libc::c_uint,
-                !0 as libc::c_ulong,
-                2,
-            );
-            if img.is_null() {
-                if should_close {
-                    libc::dlclose(handle);
-                }
-                return None;
-            }
-
-            let res = (|| -> Option<(u32, u32, Vec<u8>)> {
-                let im = &*img;
-                if im.data.is_null() || im.width <= 0 || im.height <= 0 || im.bytes_per_line <= 0 {
-                    return None;
-                }
-                let bpp = im.bits_per_pixel;
-                if bpp != 32 && bpp != 24 {
-                    return None;
-                }
-                let src_w = im.width as u32;
-                let src_h = im.height as u32;
-                let stride = im.bytes_per_line as usize;
-                let step = (bpp / 8) as usize;
-                if stride < (src_w as usize).saturating_mul(step) {
-                    return None;
-                }
-
-                let cap_w = max_w.max(1);
-                let (dst_w, dst_h) = if src_w > cap_w {
-                    let dw = cap_w;
-                    let dh = ((src_h as u64 * dw as u64) / src_w as u64).max(1) as u32;
-                    (dw, dh)
-                } else {
-                    (src_w, src_h)
-                };
-
-                let total_src_bytes = stride.checked_mul(src_h as usize)?;
-                let src_slice = std::slice::from_raw_parts(im.data, total_src_bytes);
-                let mut out = vec![0u8; (dst_w as usize) * (dst_h as usize) * 4];
-
-                // Detect channel byte order from masks (default X11 little-endian BGRA)
-                let (r_idx, g_idx, b_idx) = if im.red_mask == 0x0000_00FF
-                    && im.green_mask == 0x0000_FF00
-                    && im.blue_mask == 0x00FF_0000
-                {
-                    (0usize, 1usize, 2usize)
-                } else {
-                    (2usize, 1usize, 0usize)
-                };
-
-                for dy in 0..dst_h {
-                    // Flip vertically so row 0 is bottom (OpenGL texture origin)
-                    let sy = (((dst_h - 1 - dy) as u64) * (src_h as u64) / (dst_h as u64)) as usize;
-                    let src_row = &src_slice[sy * stride..];
-                    let dst_row = &mut out[(dy as usize) * (dst_w as usize) * 4..];
-                    for dx in 0..dst_w {
-                        let sx = ((dx as u64) * (src_w as u64) / (dst_w as u64)) as usize;
-                        let sp = sx * step;
-                        let dp = (dx as usize) * 4;
-                        dst_row[dp] = src_row[sp + r_idx];
-                        dst_row[dp + 1] = src_row[sp + g_idx];
-                        dst_row[dp + 2] = src_row[sp + b_idx];
-                        dst_row[dp + 3] = 255;
-                    }
-                }
-                Some((dst_w, dst_h, out))
-            })();
-
-            x_destroy_image(img);
-            if should_close {
-                libc::dlclose(handle);
-            }
-            res
-        }
-    }
 }
-
-pub const SDL_EVENT_KEY_UP: u32 = 0x301;
-pub const SDL_KMOD_CTRL: u16 = 0x00C0;
-pub const SDL_KMOD_ALT: u16 = 0x0300;
 
 #[cfg(not(unix))]
 pub struct X11OverlayHelper;
@@ -868,13 +570,6 @@ impl X11OverlayHelper {
     pub fn from_sdl_window(_sdl: &Sdl3, _window: *mut c_void) -> Option<Self> {
         None
     }
-    pub fn configure_desktop_overlay(&self, _x: i32, _y: i32) {}
-    pub fn raise_overlay(&self) {}
-    pub fn focus_for_hud(&self) {}
-    pub fn release_hud_focus(&self) {}
+    pub fn configure_desktop_overlay(&self) {}
     pub fn set_input_rects(&self, _rects: &[(i16, i16, u16, u16)]) {}
-    pub fn set_portal_mode(&self, _interactive: bool, _win_w: i32, _win_h: i32) {}
-    pub fn grab_desktop_rgba(&self, _max_w: u32) -> Option<(u32, u32, Vec<u8>)> {
-        None
-    }
 }

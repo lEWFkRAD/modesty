@@ -1,19 +1,21 @@
 /* M-01 Exploding Pill Experimental Theme Controller (Desktop GUI)
  * Active only when document.documentElement.dataset.theme === 'm01-pill'.
- * Turns almost the entire chrome (sessions, navigation modes, GPU/engine
- * telemetry, panels/sidecars, inspector tabs, composer rig, and theme switcher)
- * into machined Teenage Engineering / M-01 exploding keycap pills.
+ * Streamlined, zero-redundancy Teenage Engineering / M-01 hardware deck:
+ *   Topbar Left  : [TH · SESSIONS]  [01 · MODE]
+ *   Topbar Right : [HW · ENGINE]    [FX · DECK] (panels + chassis theme strip)
+ *   Composer     : [RIG · THINK]    (upward-exploding effort, attach, trace, commands)
+ *   Inspector    : [01 · SIDECAR]   (5 inspector lenses)
  */
 (() => {
   'use strict';
 
   const MODE_ITEMS = [
     { id: 'chat', idx: '01', label: 'CHAT', sub: 'Main thread', tone: 'coral', clickSel: '.nav-item[data-view="chat"]' },
-    { id: 'settings', idx: '02', label: 'GENERAL', sub: 'Model & theme', tone: 'teal', clickSel: '.subnav-tab[data-subview="settings"]', parentView: 'settings' },
+    { id: 'settings', idx: '02', label: 'GENERAL', sub: 'Prefs & host', tone: 'teal', clickSel: '.subnav-tab[data-subview="settings"]', parentView: 'settings' },
     { id: 'memory', idx: '03', label: 'MEMORY', sub: 'Recall & notes', tone: 'sky', clickSel: '.subnav-tab[data-subview="memory"]', parentView: 'settings' },
     { id: 'gateways', idx: '04', label: 'CHANNELS', sub: 'Gateways & bots', tone: 'teal', clickSel: '.subnav-tab[data-subview="gateways"]', parentView: 'settings' },
     { id: 'plugins', idx: '05', label: 'CONNECTORS', sub: 'MCP & keys', tone: 'amber', clickSel: '.subnav-tab[data-subview="plugins"]', parentView: 'settings' },
-    { id: 'approvals', idx: '06', label: 'APPROVALS', sub: 'Safety gates', tone: 'coral', clickSel: '.subnav-tab[data-subview="approvals"]', parentView: 'settings', badgeSel: '#approval-count' },
+    { id: 'approvals', idx: '06', label: 'APPROVALS', sub: 'Safety gates', tone: 'coral', clickSel: '.subnav-tab[data-subview="approvals"]', parentView: 'settings' },
     { id: 'audit', idx: '07', label: 'ACTIVITY', sub: 'SHA-256 log', tone: 'violet', clickSel: '.subnav-tab[data-subview="audit"]', parentView: 'settings' },
     { id: 'rsi', idx: '08', label: 'TELEMETRY', sub: 'Engine & RSI', tone: 'teal', clickSel: '.subnav-tab[data-subview="rsi"]', parentView: 'settings' },
   ];
@@ -36,21 +38,21 @@
   ];
 
   const THEME_CHOICES = [
-    { id: 'm01-pill', idx: '01', label: 'M-01 PILL', sub: 'Experimental · Active', tone: 'coral', swatch: ['#1e1d1c', '#ff5442', '#6cf2ea'] },
-    { id: 'nocturne', idx: '02', label: 'NOCTURNE', sub: 'CNC Charcoal', tone: 'teal', swatch: ['#272524', '#ff5442', '#6cf2ea'] },
-    { id: 'rack', idx: '03', label: 'RACK', sub: 'Studio dark', tone: 'coral', swatch: ['#26262a', '#ff6556', '#3fbdb6'] },
-    { id: 'instrument', idx: '04', label: 'INSTRUMENT', sub: 'Anodized alum', tone: 'amber', swatch: ['#f2efe9', '#e85d2a', '#1d1d1b'] },
-    { id: 'nocturne-paper', idx: '05', label: 'PAPER', sub: 'Warm off-white', tone: 'amber', swatch: ['#f8f5ef', '#b4741d', '#1c1a17'] },
-    { id: 'daylight', idx: '06', label: 'DAYLIGHT', sub: 'Clean light', tone: 'teal', swatch: ['#fdfcfa', '#0f766e', '#e6dfd3'] },
-    { id: 'oled', idx: '07', label: 'OLED', sub: 'True black', tone: 'sky', swatch: ['#000000', '#0a84ff', '#1c1c1e'] },
+    { id: 'm01-pill', label: 'M-01', swatch: ['#1e1d1c', '#ff5442', '#6cf2ea'] },
+    { id: 'nocturne', label: 'NOCT', swatch: ['#272524', '#ff5442', '#6cf2ea'] },
+    { id: 'rack', label: 'RACK', swatch: ['#26262a', '#ff6556', '#3fbdb6'] },
+    { id: 'instrument', label: 'INST', swatch: ['#f2efe9', '#e85d2a', '#1d1d1b'] },
+    { id: 'nocturne-paper', label: 'PAPR', swatch: ['#f8f5ef', '#b4741d', '#1c1a17'] },
+    { id: 'daylight', label: 'DAY', swatch: ['#fdfcfa', '#0f766e', '#e6dfd3'] },
+    { id: 'oled', label: 'OLED', swatch: ['#000000', '#0a84ff', '#1c1c1e'] },
   ];
 
   const EFFORT_ITEMS = [
-    { id: 'off', idx: '0', label: 'OFF', sub: 'Direct' },
-    { id: 'low', idx: '1', label: 'LOW', sub: '2K' },
-    { id: 'medium', idx: '2', label: 'MED', sub: '6K' },
-    { id: 'high', idx: '3', label: 'HIGH', sub: '12K' },
-    { id: 'max', idx: '4', label: 'MAX', sub: 'Full' },
+    { id: 'off', label: 'OFF', sub: 'Direct' },
+    { id: 'low', label: 'LOW', sub: '2K' },
+    { id: 'medium', label: 'MED', sub: '6K' },
+    { id: 'high', label: 'HIGH', sub: '12K' },
+    { id: 'max', label: 'MAX', sub: 'Full' },
   ];
 
   let mounted = false;
@@ -81,13 +83,6 @@
     return base.length > max ? `${base.slice(0, max - 1)}…` : base;
   }
 
-  function updateScrim() {
-    const scrim = document.getElementById('m01-exp-scrim');
-    if (!scrim) return;
-    const anyOpen = Boolean(document.querySelector('.m01-exp-pill.is-expanded'));
-    scrim.classList.toggle('is-open', anyOpen && isPillTheme());
-  }
-
   function closeAllPills(exceptEl = null) {
     document.querySelectorAll('.m01-exp-pill.is-expanded').forEach((p) => {
       if (p !== exceptEl) {
@@ -96,7 +91,6 @@
         if (tr) tr.setAttribute('aria-expanded', 'false');
       }
     });
-    updateScrim();
   }
 
   function togglePill(pillEl) {
@@ -111,7 +105,6 @@
       const focusTarget = pillEl.querySelector('.m01-sess-search-input');
       if (focusTarget) setTimeout(() => focusTarget.focus(), 60);
     }
-    updateScrim();
   }
 
   function createPillShell(id, deckTitle, deckHint, opts = {}) {
@@ -119,7 +112,6 @@
     const classes = ['m01-exp-pill'];
     if (opts.alignRight) classes.push('align-right');
     if (opts.dropUp) classes.push('drop-up');
-    if (opts.compact) classes.push('is-compact');
     if (opts.wide) classes.push('is-wide');
     wrap.className = classes.join(' ');
     wrap.id = id;
@@ -127,7 +119,7 @@
       <button type="button" class="m01-exp-trigger" aria-expanded="false" aria-haspopup="true">
         <span class="m01-exp-led" aria-hidden="true"></span>
         <span class="m01-exp-idx">${esc(opts.idx || '01')}</span>
-        <span class="m01-exp-name">${esc(opts.name || 'PILL')}</span>
+        <span class="m01-exp-name">${esc(opts.name || 'DECK')}</span>
         <span class="m01-exp-badge hidden"></span>
         <span class="m01-exp-sep" aria-hidden="true"></span>
         <span class="m01-exp-dots" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
@@ -140,6 +132,7 @@
         </div>
         <div class="m01-exp-extra"></div>
         <div class="m01-exp-grid"></div>
+        <div class="m01-exp-foot"></div>
       </div>
     `;
     const trig = wrap.querySelector('.m01-exp-trigger');
@@ -188,36 +181,25 @@
     if (mounted) return;
     mounted = true;
 
-    // Subtle dimming scrim behind any exploded pill cartridge
-    if (!document.getElementById('m01-exp-scrim')) {
-      const scrim = document.createElement('div');
-      scrim.id = 'm01-exp-scrim';
-      scrim.className = 'm01-exp-scrim';
-      scrim.addEventListener('click', () => closeAllPills());
-      document.body.appendChild(scrim);
-    }
-
     const topLeft = document.querySelector('.topbar-left');
     const topRight = document.querySelector('.topbar-right');
 
-    // 1. SESSIONS EXPLODING PILL (Full thread switcher, search, +New, split/rename/delete)
+    // 1. SESSIONS CARTRIDGE (Topbar Left #1)
     if (topLeft && !document.getElementById('m01-desk-sessions-pill')) {
-      const sessPill = createPillShell('m01-desk-sessions-pill', 'M-01 // SESSIONS CARTRIDGE', 'CTRL+B · SCROLL', {
+      const sessPill = createPillShell('m01-desk-sessions-pill', 'M-01 // SESSIONS', 'CTRL+B · SCROLL', {
         idx: 'TH',
         name: 'SESSIONS',
         wide: true,
       });
-      sessPill.setAttribute('data-tone', 'coral');
+      sessPill.setAttribute('data-tone', 'teal');
 
       const extra = sessPill.querySelector('.m01-exp-extra');
       extra.innerHTML = `
         <div class="m01-sess-toolbar">
           <button type="button" class="m01-sess-cta" data-m01-new-chat="1">
-            <span class="m01-sess-cta-plus">+</span>
-            <span>NEW CHAT</span>
+            <span>+ NEW CHAT</span>
           </button>
           <input type="text" class="m01-sess-search-input" placeholder="Filter threads…" aria-label="Filter threads" />
-          <button type="button" class="m01-sess-cmd" data-m01-cmd="1" title="Command Palette (Ctrl+K)">⌘K</button>
         </div>
       `;
 
@@ -244,9 +226,6 @@
           if (chatNav && !chatNav.classList.contains('active')) chatNav.click();
           document.getElementById('new-session')?.click();
           setTimeout(scheduleSync, 80);
-        } else if (e.target.closest('[data-m01-cmd]')) {
-          closeAllPills();
-          document.getElementById('omnibox-trigger')?.click();
         }
       });
 
@@ -291,7 +270,7 @@
       topLeft.insertBefore(sessPill, topLeft.firstChild);
     }
 
-    // 2. WORKSPACE MODE EXPLODING PILL (Chat + all Settings views)
+    // 2. WORKSPACE MODE CARTRIDGE (Topbar Left #2)
     if (topLeft && !document.getElementById('m01-desk-mode-pill')) {
       const modePill = createPillShell('m01-desk-mode-pill', 'M-01 // WORKSPACE MODE', 'SCROLL · ESC', {
         idx: '01',
@@ -332,9 +311,9 @@
       }
     }
 
-    // 3. HARDWARE / ENGINE EXPLODING PILL (VRAM/KV/Temp + Live Model Switcher)
+    // 3. HARDWARE & ENGINE CARTRIDGE (Topbar Right #1 — Canonical Model Switcher + OLED GPU Readout)
     if (topRight && !document.getElementById('m01-desk-hw-pill')) {
-      const hwPill = createPillShell('m01-desk-hw-pill', 'M-01 // ENGINE & HARDWARE', 'LIVE TELEMETRY', {
+      const hwPill = createPillShell('m01-desk-hw-pill', 'M-01 // ENGINE & HARDWARE', 'VRAM · KV · MODEL', {
         idx: 'HW',
         name: 'ENGINE',
         alignRight: true,
@@ -358,14 +337,10 @@
           </div>
           <div class="m01-hw-foot">
             <span id="m01-hw-mcp">0 MCP</span>
-            <button type="button" class="m01-hw-link" data-m01-open-telemetry="1">OPEN TELEMETRY →</button>
+            <span class="m01-hw-tag">SELECT ACTIVE ENGINE</span>
           </div>
         </div>
       `;
-      hwPill.querySelector('[data-m01-open-telemetry]').addEventListener('click', () => {
-        const tel = MODE_ITEMS.find((x) => x.id === 'rsi');
-        if (tel) activateMode(tel);
-      });
 
       const grid = hwPill.querySelector('.m01-exp-grid');
       grid.classList.add('cols-2');
@@ -384,11 +359,11 @@
       topRight.insertBefore(hwPill, topRight.firstChild);
     }
 
-    // 4. PANELS & SIDECARS EXPLODING PILL
+    // 4. PANELS & CHASSIS DECK (Topbar Right #2 — Sidecars + Theme Swatch Strip, zero redundancy)
     if (topRight && !document.getElementById('m01-desk-panels-pill')) {
-      const panelsPill = createPillShell('m01-desk-panels-pill', 'M-01 // PANELS & SIDECARS', 'QUICK DECK', {
+      const panelsPill = createPillShell('m01-desk-panels-pill', 'M-01 // PANELS & CHASSIS', 'SIDECARS · THEME', {
         idx: 'FX',
-        name: 'PANELS',
+        name: 'DECK',
         alignRight: true,
       });
       panelsPill.setAttribute('data-tone', 'amber');
@@ -414,31 +389,23 @@
         if (real) real.click();
         setTimeout(scheduleSync, 60);
       });
-      topRight.appendChild(panelsPill);
-    }
 
-    // 5. THEME & SYSTEM CHASSIS EXPLODING PILL (instant theme exit / switch without sidebar!)
-    if (topRight && !document.getElementById('m01-desk-theme-pill')) {
-      const themePill = createPillShell('m01-desk-theme-pill', 'M-01 // CHASSIS THEME', 'SWITCH ANYTIME', {
-        idx: 'M1',
-        name: 'SYS',
-        alignRight: true,
-        compact: true,
-      });
-      themePill.setAttribute('data-tone', 'coral');
-      const grid = themePill.querySelector('.m01-exp-grid');
-      grid.classList.add('cols-2');
-      grid.innerHTML = THEME_CHOICES.map((th, i) => `
-        <button type="button" class="m01-exp-key" style="--k-i:${i}" data-m01-theme="${th.id}" data-tone="${th.tone}">
-          <span class="m01-ek-top">
-            <span class="m01-ek-idx">${th.idx}</span>
-            <span class="m01-th-swatch">${th.swatch.map((c) => `<i style="background:${c}"></i>`).join('')}</span>
-          </span>
-          <span class="m01-ek-label">${th.label}</span>
-          <span class="m01-ek-sub">${th.sub}</span>
-        </button>
-      `).join('');
-      grid.addEventListener('click', (e) => {
+      // Integrated compact Chassis Theme Switcher Strip (replaces separate 5th topbar pill)
+      const foot = panelsPill.querySelector('.m01-exp-foot');
+      foot.innerHTML = `
+        <div class="m01-theme-strip">
+          <span class="m01-theme-strip-lbl">CHASSIS</span>
+          <div class="m01-theme-strip-keys">
+            ${THEME_CHOICES.map((th) => `
+              <button type="button" class="m01-th-btn" data-m01-theme="${th.id}" title="Switch theme: ${th.label}">
+                <span class="m01-th-swatch">${th.swatch.map((c) => `<i style="background:${c}"></i>`).join('')}</span>
+                <span>${th.label}</span>
+              </button>
+            `).join('')}
+          </div>
+        </div>
+      `;
+      foot.addEventListener('click', (e) => {
         const btn = e.target.closest('[data-m01-theme]');
         if (!btn) return;
         const realThemeBtn = document.querySelector(`.theme-dot[data-pick-theme="${btn.dataset.m01Theme}"]`);
@@ -446,10 +413,11 @@
         if (realThemeBtn) realThemeBtn.click();
         setTimeout(scheduleSync, 50);
       });
-      topRight.appendChild(themePill);
+
+      topRight.appendChild(panelsPill);
     }
 
-    // 6. INSPECTOR SIDECAR EXPLODING PILL
+    // 5. INSPECTOR SIDECAR CARTRIDGE
     const splitTabs = document.getElementById('split-tabs');
     if (splitTabs && !document.getElementById('m01-desk-sidecar-pill')) {
       const scPill = createPillShell('m01-desk-sidecar-pill', 'M-01 // SIDECAR INSPECTOR', '5 LENSES', {
@@ -479,12 +447,12 @@
       splitTabs.insertBefore(scPill, splitTabs.firstChild);
     }
 
-    // 7. COMPOSER RIG EXPLODING PILL (Explodes UPWARD — Attach, Effort, Trace, Palette, Scope)
+    // 6. COMPOSER RIG CARTRIDGE (Explodes UPWARD — Prompt controls only, zero overlap with topbar)
     const composerLeft = document.querySelector('.composer-left');
     if (composerLeft && !document.getElementById('m01-desk-composer-pill')) {
-      const compPill = createPillShell('m01-desk-composer-pill', 'M-01 // COMPOSER RIG', 'ATTACH · EFFORT · TRACE', {
+      const compPill = createPillShell('m01-desk-composer-pill', 'M-01 // COMPOSER RIG', 'EFFORT · ATTACH · TRACE', {
         idx: 'RIG',
-        name: 'HIGH',
+        name: 'THINK · HIGH',
         dropUp: true,
       });
       compPill.setAttribute('data-tone', 'coral');
@@ -512,27 +480,22 @@
       });
 
       const grid = compPill.querySelector('.m01-exp-grid');
-      grid.classList.add('cols-2');
+      grid.classList.add('cols-3');
       grid.innerHTML = `
         <button type="button" class="m01-exp-key" style="--k-i:0" data-m01-comp="attach" data-tone="coral">
           <span class="m01-ek-top"><span class="m01-ek-idx">01</span><span class="m01-ek-led is-coral"></span></span>
-          <span class="m01-ek-label">+ ATTACH FILE</span>
-          <span class="m01-ek-sub">Images, docs &amp; code</span>
+          <span class="m01-ek-label">+ ATTACH</span>
+          <span class="m01-ek-sub">Files &amp; images</span>
         </button>
         <button type="button" class="m01-exp-key" style="--k-i:1" data-m01-comp="trace" data-tone="teal">
           <span class="m01-ek-top"><span class="m01-ek-idx">02</span><span class="m01-ek-led is-teal"></span></span>
-          <span class="m01-ek-label">REASONING TRACE</span>
-          <span class="m01-ek-sub" id="m01-comp-trace-sub">Auto-expand: ON</span>
+          <span class="m01-ek-label">TRACE</span>
+          <span class="m01-ek-sub" id="m01-comp-trace-sub">Expand: ON</span>
         </button>
         <button type="button" class="m01-exp-key" style="--k-i:2" data-m01-comp="palette" data-tone="sky">
           <span class="m01-ek-top"><span class="m01-ek-idx">03</span><span class="m01-ek-led is-sky"></span></span>
           <span class="m01-ek-label">COMMANDS</span>
-          <span class="m01-ek-sub">Omnibox (Ctrl+K)</span>
-        </button>
-        <button type="button" class="m01-exp-key" style="--k-i:3" data-m01-comp="model" data-tone="amber">
-          <span class="m01-ek-top"><span class="m01-ek-idx">04</span><span class="m01-ek-led is-amber"></span></span>
-          <span class="m01-ek-label">SWITCH ENGINE</span>
-          <span class="m01-ek-sub" id="m01-comp-model-sub">Active model</span>
+          <span class="m01-ek-sub">Palette (Ctrl+K)</span>
         </button>
       `;
       grid.addEventListener('click', (e) => {
@@ -552,16 +515,13 @@
         } else if (act === 'palette') {
           closeAllPills();
           document.getElementById('omnibox-trigger')?.click();
-        } else if (act === 'model') {
-          const hw = document.getElementById('m01-desk-hw-pill');
-          if (hw) togglePill(hw);
         }
       });
 
       composerLeft.insertBefore(compPill, composerLeft.firstChild);
     }
 
-    // Global dismiss + Ctrl+B opens Sessions exploding pill in m01-pill theme
+    // Crisp click-outside & keyboard dismissal (zero whole-window blur scrim)
     document.addEventListener('click', (e) => {
       if (!e.target.closest('.m01-exp-pill')) closeAllPills();
     });
@@ -575,7 +535,6 @@
       }
     }, true);
 
-    // Observe DOM mutations to keep every exploding pill 100% live
     const obs = new MutationObserver(() => {
       if (isPillTheme()) scheduleSync();
     });
@@ -680,7 +639,7 @@
       || document.getElementById('gpu-conn-dot')?.classList.contains('ok');
 
     hwPill.setAttribute('data-tone', online ? 'teal' : 'amber');
-    hwPill.querySelector('.m01-exp-name').textContent = shortModel(modelTxt).toUpperCase();
+    hwPill.querySelector('.m01-exp-name').textContent = shortModel(modelTxt, 16).toUpperCase();
     const badge = hwPill.querySelector('.m01-exp-badge');
     if (badge) {
       badge.textContent = tempTxt;
@@ -702,7 +661,6 @@
     if (elKvL) elKvL.textContent = kvTxt;
     if (elMcp) elMcp.textContent = mcpTxt;
 
-    // Populate live model switcher keys from #composer-model-select
     const sel = document.getElementById('composer-model-select');
     const grid = hwPill.querySelector('.m01-exp-grid');
     if (sel && grid) {
@@ -716,7 +674,7 @@
               <span class="m01-ek-idx">${String(i + 1).padStart(2, '0')}</span>
               <span class="m01-ek-led is-${active ? 'teal' : 'sky'}"></span>
             </span>
-            <span class="m01-ek-label">${esc(shortModel(opt.textContent || opt.value))}</span>
+            <span class="m01-ek-label">${esc(shortModel(opt.textContent || opt.value, 18))}</span>
             <span class="m01-ek-sub">${active ? 'Active engine' : 'Tap to switch'}</span>
           </button>
         `;
@@ -735,9 +693,8 @@
       || document.querySelector('.effort-menu-item.active')?.dataset.effortPick
       || effortLbl.toLowerCase();
     const traceOn = Boolean(document.getElementById('show-thinking')?.checked);
-    const modelVal = document.getElementById('composer-model-select')?.value || 'qwen4';
 
-    compPill.querySelector('.m01-exp-name').textContent = `${shortModel(modelVal, 12).toUpperCase()} · ${effortLbl.toUpperCase()}`;
+    compPill.querySelector('.m01-exp-name').textContent = `THINK · ${effortLbl.toUpperCase()}`;
     compPill.setAttribute('data-tone', activeEffortKey === 'off' ? 'teal' : 'coral');
 
     compPill.querySelectorAll('[data-m01-effort]').forEach((b) => {
@@ -746,9 +703,7 @@
     const traceKey = compPill.querySelector('[data-m01-comp="trace"]');
     if (traceKey) traceKey.classList.toggle('is-active', traceOn);
     const traceSub = document.getElementById('m01-comp-trace-sub');
-    if (traceSub) traceSub.textContent = `Auto-expand: ${traceOn ? 'ON' : 'OFF'}`;
-    const modelSub = document.getElementById('m01-comp-model-sub');
-    if (modelSub) modelSub.textContent = shortModel(modelVal);
+    if (traceSub) traceSub.textContent = `Expand: ${traceOn ? 'ON' : 'OFF'}`;
   }
 
   function syncAllPills() {
@@ -776,7 +731,7 @@
       });
     }
 
-    // Sync Panels Pill active states
+    // Sync Panels & Chassis Deck
     const panelsPill = document.getElementById('m01-desk-panels-pill');
     if (panelsPill) {
       const splitOpen = document.getElementById('split-toggle-btn')?.getAttribute('aria-pressed') === 'true';
@@ -794,13 +749,8 @@
         badge.textContent = String(activeCount);
         badge.classList.toggle('hidden', activeCount === 0);
       }
-    }
-
-    // Sync Theme Pill active key
-    const themePill = document.getElementById('m01-desk-theme-pill');
-    if (themePill) {
       const curTheme = document.documentElement.dataset.theme || 'm01-pill';
-      themePill.querySelectorAll('[data-m01-theme]').forEach((k) => {
+      panelsPill.querySelectorAll('[data-m01-theme]').forEach((k) => {
         k.classList.toggle('is-active', k.dataset.m01Theme === curTheme);
       });
     }

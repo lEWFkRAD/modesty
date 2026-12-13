@@ -662,7 +662,11 @@ body[data-sys-state="alert"] .condition-pill { background: var(--red-dim); color
 
 /* ── Centered Hero Layout on Empty Thread ─────────────────────────────────── */
 .chat-pane.is-empty { justify-content: center; }
-.chat-pane.is-empty .chat-scroll { flex: 0 1 auto; padding-bottom: 12px; }
+/* overflow:hidden while empty: under WebKitGTK's software rendering, a
+   transform animation inside an overflow:auto pane repaints the whole scroll
+   viewport every frame (~99% of a core at idle). The empty state has nothing
+   to scroll, so clipping costs nothing and the idle spin stays cheap (~17%). */
+.chat-pane.is-empty .chat-scroll { flex: 0 1 auto; padding-bottom: 12px; overflow: hidden; }
 .chat-pane.is-empty .empty-state { margin: 0 auto 6px; }
 .chat-pane.is-empty .composer-dock { background: transparent; padding-top: 4px; }
 .chat-pane:not(.is-empty) .empty-starters-slot, .chat-pane:not(.is-empty) .composer-foot { display: none; }

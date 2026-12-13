@@ -3,7 +3,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 export MODESTY_DESKTOP_DIR="$SCRIPT_DIR"
 export GTK_IM_MODULE="${GTK_IM_MODULE:-gtk-im-context-simple}"
-export WEBKIT_DISABLE_DMABUF_RENDERER="${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"
+# WebKitGTK renders on GPU by default; the DMABUF renderer is opt-out only.
+# WEBKIT_DISABLE_DMABUF_RENDERER=1 restores the old software-rendering path
+# (escape hatch for historical NVIDIA repaint/input stalls on some Linux setups).
+export WEBKIT_DISABLE_DMABUF_RENDERER="${WEBKIT_DISABLE_DMABUF_RENDERER:-0}"
 
 for cand in \
   "$SCRIPT_DIR/../target/release/modesty-desktop" \

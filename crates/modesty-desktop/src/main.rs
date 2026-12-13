@@ -846,9 +846,11 @@ fn main() -> wry::Result<()> {
         {
             std::env::set_var("GTK_IM_MODULE", "gtk-im-context-simple");
         }
-        // Avoid NVIDIA WebKitGTK DMABUF repaint/input stalls on Linux.
+        // WebKitGTK renders on GPU by default; the DMABUF renderer is opt-out only.
+        // WEBKIT_DISABLE_DMABUF_RENDERER=1 restores the old software-rendering path
+        // (escape hatch for historical NVIDIA repaint/input stalls on some Linux setups).
         if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
-            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "0");
         }
     }
 

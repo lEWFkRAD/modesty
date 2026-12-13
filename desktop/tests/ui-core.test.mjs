@@ -292,43 +292,10 @@ test('Session origin (MOD-41): safe header/body propagation and muted panel sub-
   assert.match(css, /\.session-origin\s*\{[\s\S]*?font-weight:\s*400/, '.session-origin must stay unbolded on active session items');
 });
 
-test('Lightweight SVG spiral idle spinner wiring and API', () => {
+test('Spiral idle spinner removed from empty state and topbar', () => {
   const html = read('renderer/index.html');
-  const css = read('renderer/styles.css');
-  const mod = read('renderer/modules/spiral-idle-icon.js');
-
-  assert.ok(mod.trim().split('\n').length < 40, 'spiral-idle-icon.js must stay under 40 LOC');
-  assert.match(html, /id="spiral-topbar-orb"/, 'index.html must mount topbar spiral orb');
-  assert.match(html, /id="spiral-empty-vessel"/, 'index.html must mount empty-state spiral vessel');
-  assert.match(css, /\.spiral-svg\s*\{/, 'styles.css must style lightweight .spiral-svg');
-
-  const attrs = {};
-  const els = {
-    'spiral-empty-vessel': { innerHTML: '', addEventListener() {} },
-    'spiral-topbar-orb': { innerHTML: '', addEventListener() {} },
-  };
-  const store = new Map();
-  const sandbox = {
-    window: { StudioModules: {} },
-    localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) },
-    document: {
-      readyState: 'complete',
-      body: {
-        setAttribute: (k, v) => { attrs[k] = v; },
-        classList: { add() {}, remove() {} },
-        offsetWidth: 1,
-      },
-      getElementById: (id) => els[id] || null,
-      addEventListener() {},
-    },
-    Set,
-  };
-  vm.runInNewContext(mod, sandbox);
-  const api = sandbox.window.StudioModules.SpiralIdleIcon;
-  assert.ok(api && typeof api.pulse === 'function');
-  assert.match(els['spiral-empty-vessel'].innerHTML, /<svg class="spiral-svg"/);
-  api.setStyle('off');
-  assert.equal(attrs['data-spiral-style'], 'off');
-  api.setPalette('gilded');
-  assert.equal(attrs['data-spiral-palette'], 'gilded');
+  assert.ok(!html.includes('spiral-topbar-orb'), 'topbar spiral orb must stay removed');
+  assert.ok(!html.includes('spiral-empty-vessel'), 'empty-state spiral vessel must stay removed');
+  assert.ok(!html.includes('spiral-idle-icon.js'), 'spiral idle icon module must stay unmounted');
+  assert.ok(!fs.existsSync(path.join(DESKTOP, 'renderer/modules/spiral-idle-icon.js')), 'spiral idle icon module file must stay deleted');
 });

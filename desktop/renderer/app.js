@@ -128,7 +128,7 @@ function parseSseDataPayload(frame) {
   return dataLines.length ? dataLines.join('\n') : null;
 }
 
-const VALID_THEMES = ['rack', 'nocturne', 'nocturne-paper', 'instrument', 'daylight', 'oled'];
+const VALID_THEMES = ['rack', 'nocturne', 'nocturne-paper', 'instrument', 'daylight', 'oled', 'm01-pill'];
 
 const VIEW_TITLES = {
   chat: 'Chat',

@@ -3,7 +3,7 @@
  * Streamlined, zero-redundancy Teenage Engineering / M-01 hardware deck:
  *   Topbar Left  : [TH · SESSIONS]  [01 · MENU]
  *   Topbar Right : [FX · DECK]      (panels + chassis theme strip)
- *   Composer     : [MD · MODEL]     [RIG · THINK] (both explode upward)
+ *   Composer     : [+] left  ···  [compact MODEL] [SEND] right (explodes upward)
  *   Inspector    : [01 · SIDECAR]   (5 inspector lenses)
  */
 (() => {
@@ -398,14 +398,16 @@
       splitTabs.insertBefore(scPill, splitTabs.firstChild);
     }
 
-    // 5. COMPOSER MODEL & ENGINE CARTRIDGE (Explodes UPWARD right in the composer)
-    const composerLeft = document.querySelector('.composer-left');
-    if (composerLeft && !document.getElementById('m01-desk-hw-pill')) {
-      const hwPill = createPillShell('m01-desk-hw-pill', 'M-01 // MODEL & ENGINE', 'VRAM · KV · SWITCH', {
-        idx: 'MD',
+    // 5. COMPACT COMPOSER MODEL SELECTOR (Composer Right beside Send — explodes upward)
+    const composerRight = document.querySelector('.composer-right');
+    if (composerRight && !document.getElementById('m01-desk-hw-pill')) {
+      const hwPill = createPillShell('m01-desk-hw-pill', 'M-01 // MODEL & ENGINE', 'VRAM · KV · EFFORT', {
+        idx: '',
         name: 'MODEL',
+        alignRight: true,
         dropUp: true,
       });
+      hwPill.classList.add('is-compact');
       hwPill.setAttribute('data-tone', 'teal');
       hwPill.querySelector('.m01-exp-extra').innerHTML = `
         <div class="m01-hw-telemetry">
@@ -444,20 +446,8 @@
         setTimeout(scheduleSync, 50);
       });
 
-      composerLeft.insertBefore(hwPill, composerLeft.firstChild);
-    }
-
-    // 6. COMPOSER RIG CARTRIDGE (Explodes UPWARD — Effort, Attach, Trace, Commands)
-    if (composerLeft && !document.getElementById('m01-desk-composer-pill')) {
-      const compPill = createPillShell('m01-desk-composer-pill', 'M-01 // COMPOSER RIG', 'EFFORT · ATTACH · TRACE', {
-        idx: 'RIG',
-        name: 'THINK · HIGH',
-        dropUp: true,
-      });
-      compPill.setAttribute('data-tone', 'coral');
-
-      const extra = compPill.querySelector('.m01-exp-extra');
-      extra.innerHTML = `
+      const foot = hwPill.querySelector('.m01-exp-foot');
+      foot.innerHTML = `
         <div class="m01-effort-strip">
           ${EFFORT_ITEMS.map((ef) => `
             <button type="button" class="m01-eff-key" data-m01-effort="${ef.id}">
@@ -467,7 +457,7 @@
           `).join('')}
         </div>
       `;
-      extra.addEventListener('click', (e) => {
+      foot.addEventListener('click', (e) => {
         const btn = e.target.closest('[data-m01-effort]');
         if (!btn) return;
         const val = btn.dataset.m01Effort;
@@ -478,50 +468,11 @@
         setTimeout(scheduleSync, 50);
       });
 
-      const grid = compPill.querySelector('.m01-exp-grid');
-      grid.classList.add('cols-3');
-      grid.innerHTML = `
-        <button type="button" class="m01-exp-key" style="--k-i:0" data-m01-comp="attach" data-tone="coral">
-          <span class="m01-ek-top"><span class="m01-ek-idx">01</span><span class="m01-ek-led is-coral"></span></span>
-          <span class="m01-ek-label">+ ATTACH</span>
-          <span class="m01-ek-sub">Files &amp; images</span>
-        </button>
-        <button type="button" class="m01-exp-key" style="--k-i:1" data-m01-comp="trace" data-tone="teal">
-          <span class="m01-ek-top"><span class="m01-ek-idx">02</span><span class="m01-ek-led is-teal"></span></span>
-          <span class="m01-ek-label">TRACE</span>
-          <span class="m01-ek-sub" id="m01-comp-trace-sub">Expand: ON</span>
-        </button>
-        <button type="button" class="m01-exp-key" style="--k-i:2" data-m01-comp="palette" data-tone="sky">
-          <span class="m01-ek-top"><span class="m01-ek-idx">03</span><span class="m01-ek-led is-sky"></span></span>
-          <span class="m01-ek-label">COMMANDS</span>
-          <span class="m01-ek-sub">Palette (Ctrl+K)</span>
-        </button>
-      `;
-      grid.addEventListener('click', (e) => {
-        const btn = e.target.closest('[data-m01-comp]');
-        if (!btn) return;
-        const act = btn.dataset.m01Comp;
-        if (act === 'attach') {
-          closeAllPills();
-          document.getElementById('attach-btn')?.click();
-        } else if (act === 'trace') {
-          const cb = document.getElementById('show-thinking');
-          if (cb) {
-            cb.checked = !cb.checked;
-            cb.dispatchEvent(new Event('change', { bubbles: true }));
-          }
-          scheduleSync();
-        } else if (act === 'palette') {
-          closeAllPills();
-          document.getElementById('omnibox-trigger')?.click();
-        }
-      });
-
-      const hwPill = document.getElementById('m01-desk-hw-pill');
-      if (hwPill && hwPill.nextSibling) {
-        composerLeft.insertBefore(compPill, hwPill.nextSibling);
+      const sendBtn = document.getElementById('send');
+      if (sendBtn && sendBtn.parentElement === composerRight) {
+        composerRight.insertBefore(hwPill, sendBtn);
       } else {
-        composerLeft.appendChild(compPill);
+        composerRight.insertBefore(hwPill, composerRight.firstChild);
       }
     }
 
@@ -643,12 +594,18 @@
       || document.getElementById('gpu-conn-dot')?.classList.contains('ok');
 
     hwPill.setAttribute('data-tone', online ? 'teal' : 'amber');
-    hwPill.querySelector('.m01-exp-name').textContent = shortModel(modelTxt, 16).toUpperCase();
+    hwPill.querySelector('.m01-exp-name').textContent = shortModel(modelTxt, 14).toUpperCase();
     const badge = hwPill.querySelector('.m01-exp-badge');
     if (badge) {
-      badge.textContent = tempTxt;
-      badge.classList.toggle('hidden', !tempTxt || tempTxt === '—°C');
+      badge.classList.add('hidden');
     }
+
+    const activeEffortKey = document.querySelector('.think-opt.active')?.dataset.think
+      || document.querySelector('.effort-menu-item.active')?.dataset.effortPick
+      || 'high';
+    hwPill.querySelectorAll('[data-m01-effort]').forEach((b) => {
+      b.classList.toggle('is-active', b.dataset.m01Effort === activeEffortKey);
+    });
 
     const elModel = document.getElementById('m01-hw-model');
     const elStats = document.getElementById('m01-hw-stats');
@@ -686,34 +643,9 @@
     }
   }
 
-  function syncComposerPill() {
-    const compPill = document.getElementById('m01-desk-composer-pill');
-    if (!compPill) return;
-
-    const effortLbl = document.getElementById('composer-effort-label')?.textContent?.trim()
-      || document.querySelector('.think-opt.active')?.textContent?.trim()
-      || 'High';
-    const activeEffortKey = document.querySelector('.think-opt.active')?.dataset.think
-      || document.querySelector('.effort-menu-item.active')?.dataset.effortPick
-      || effortLbl.toLowerCase();
-    const traceOn = Boolean(document.getElementById('show-thinking')?.checked);
-
-    compPill.querySelector('.m01-exp-name').textContent = `THINK · ${effortLbl.toUpperCase()}`;
-    compPill.setAttribute('data-tone', activeEffortKey === 'off' ? 'teal' : 'coral');
-
-    compPill.querySelectorAll('[data-m01-effort]').forEach((b) => {
-      b.classList.toggle('is-active', b.dataset.m01Effort === activeEffortKey);
-    });
-    const traceKey = compPill.querySelector('[data-m01-comp="trace"]');
-    if (traceKey) traceKey.classList.toggle('is-active', traceOn);
-    const traceSub = document.getElementById('m01-comp-trace-sub');
-    if (traceSub) traceSub.textContent = `Expand: ${traceOn ? 'ON' : 'OFF'}`;
-  }
-
   function syncAllPills() {
     syncSessionsDeck();
     syncHardwarePill();
-    syncComposerPill();
 
     // Sync Mode Pill
     const modePill = document.getElementById('m01-desk-mode-pill');

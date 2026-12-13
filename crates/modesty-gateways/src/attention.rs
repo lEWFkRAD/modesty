@@ -94,6 +94,13 @@ pub async fn dispatch_proactive_alert(
     body: &str,
     issue_hash: &str,
 ) -> AttentionDecision {
+    if !rt.config.extension_controls.proactivity_enabled {
+        return AttentionDecision {
+            channel: AttentionChannel::SilentLog,
+            delivered: false,
+            suppressed_reason: Some("proactivity disabled".into()),
+        };
+    }
     let dir = rt.data_dir_path();
     let orders = rt.load_orders_file();
     let mut state = WatchBudgetState::load(&dir);

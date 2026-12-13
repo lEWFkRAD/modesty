@@ -118,6 +118,13 @@ impl ModestyRuntime {
         };
 
         let policy = self.effects.policy();
+        // MOD-262: hard-deny the sites domain at dispatch when disabled by config.
+        if !self.config.extension_controls.sites_enabled {
+            return err_out(
+                "DENIED: sites extension is disabled (config [extension_controls].sites_enabled = false)".to_string(),
+            );
+        }
+
         let slug = args
             .get("slug")
             .or_else(|| args.get("id"))
@@ -572,6 +579,13 @@ impl ModestyRuntime {
             output: format!("DENIED: {msg}"),
             audit_id: Uuid::new_v4().to_string(),
         };
+        // MOD-262: hard-deny the peers domain at dispatch when disabled by config.
+        if !self.config.extension_controls.peers_enabled {
+            return err(
+                "peers extension is disabled (config [extension_controls].peers_enabled = false)"
+                    .to_string(),
+            );
+        }
         let read_only = tc.name == "peer_list";
         let eff = EffectRequest::PluginTool {
             plugin: "peer".to_string(),
@@ -2028,7 +2042,11 @@ impl ModestyRuntime {
                     let available: Vec<&str> = Self::EXTENDED_BUILTIN_TOOL_NAMES
                         .iter()
                         .copied()
-                        .filter(|n| proprio_enabled || *n != "body_state")
+                        // MOD-262: hide disabled extension-domain tools from describe_tool too.
+                        .filter(|n| {
+                            (proprio_enabled || *n != "body_state")
+                                && self.extended_tool_enabled_for_controls(n)
+                        })
                         .collect();
                     let out = json!({
                         "extended_tools": available,
@@ -2042,7 +2060,10 @@ impl ModestyRuntime {
                     })
                 } else {
                     for req_name in &requested {
-                        if req_name == "body_state" && !proprio_enabled {
+                        // MOD-262: disabled extension-domain tools are unknown to describe_tool.
+                        if (req_name == "body_state" && !proprio_enabled)
+                            || !self.extended_tool_enabled_for_controls(req_name)
+                        {
                             missing.push(req_name.clone());
                             continue;
                         }
@@ -2160,6 +2181,15 @@ impl ModestyRuntime {
                 }
             }
             "loop_track" => {
+                // MOD-262: hard-deny the proactivity domain at dispatch when disabled by config.
+                if !self.config.extension_controls.proactivity_enabled {
+                    return Some(EffectOutcome {
+                        ok: false,
+                        status: "error".to_string(),
+                        output: "DENIED: proactivity extension is disabled (config [extension_controls].proactivity_enabled = false)".to_string(),
+                        audit_id: Uuid::new_v4().to_string(),
+                    });
+                }
                 let action = args
                     .get("action")
                     .and_then(|v| v.as_str())

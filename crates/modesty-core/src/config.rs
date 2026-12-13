@@ -234,6 +234,61 @@ pub struct ModestyConfig {
     /// and runs the scoped output honesty firewall on signalled turns.
     #[serde(default)]
     pub proprioception: ProprioceptionConfig,
+    /// MOD-262: independent on/off switches for the trusted native extension
+    /// domains (sites / peers / proactivity). Each disabled domain is hard-denied at
+    /// every reachable entry point — agent tool dispatch, gateway HTTP routes, CLI
+    /// subcommands, and background worker/daemon startup — and its tools are hidden
+    /// from the turn catalog and `describe_tool`. Defaults to all enabled; see
+    /// `docs/mod262-extension-controls.md` for restart semantics and limits.
+    #[serde(default)]
+    pub extension_controls: ExtensionControlsConfig,
+}
+
+/// MOD-262: independent on/off switches for Modesty's trusted native
+/// extension domains. Mirrors the `[chronoception]` / `[proprioception]` `enabled`
+/// switches: each domain defaults to `true` (preserved behavior) and can be
+/// turned off independently in `config.toml` / `config.firm.toml`.
+///
+/// A disabled domain is denied everywhere its operations are reachable:
+/// - agent tools (`tailscale_site`, `peer_list`, `peer_message`, `loop_track`)
+///   are hidden from the turn tool catalog and `describe_tool`, and dispatch
+///   returns a `DENIED:` outcome;
+/// - gateway HTTP routes under the domain's prefix return `403 Forbidden`;
+/// - CLI subcommands (`modesty sites`, `modesty orders`, `modesty watch`) fail
+///   closed with an error;
+/// - background workers never start (peer relay SSE worker, supervised-site
+///   auto-revival, daemon watch loop).
+///
+/// Restart semantics: `ModestyConfig` is loaded once at process start, so a
+/// switch flip takes effect only after restarting the gateway/daemon or the
+/// next CLI invocation. Disabling a domain does not delete its stored state
+/// (site definitions, peer contacts and drafts, orders/loops files); it only
+/// stops the domain from operating.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtensionControlsConfig {
+    /// Tailscale site hosting/supervision domain (`tailscale_site` tool,
+    /// `/api/sites*` routes, `modesty sites` CLI, supervised-site auto-revival).
+    #[serde(default = "default_true")]
+    pub sites_enabled: bool,
+    /// Peer-to-peer agent messaging domain (`peer_list`/`peer_message` tools,
+    /// `/api/peers*` routes, peer relay SSE worker startup).
+    #[serde(default = "default_true")]
+    pub peers_enabled: bool,
+    /// Proactivity authority-stack domain (watchstander ticks, daemon watch loop,
+    /// `/api/orders*`, `/api/watch*`, `/api/loops*`, `/api/sentinels*`, `/api/proposals`
+    /// routes, `loop_track` tool, proactive alert dispatch).
+    #[serde(default = "default_true")]
+    pub proactivity_enabled: bool,
+}
+
+impl Default for ExtensionControlsConfig {
+    fn default() -> Self {
+        Self {
+            sites_enabled: true,
+            peers_enabled: true,
+            proactivity_enabled: true,
+        }
+    }
 }
 
 fn default_update_channel() -> String {
@@ -282,6 +337,7 @@ impl Default for ModestyConfig {
             resource_meter_enabled: true,
             chronoception: ChronoceptionConfig::default(),
             proprioception: ProprioceptionConfig::default(),
+            extension_controls: ExtensionControlsConfig::default(),
         }
     }
 }
@@ -424,6 +480,10 @@ impl ModestyConfig {
         merged.resource_meter_enabled = user.resource_meter_enabled;
         merged.chronoception = user.chronoception;
         merged.proprioception = user.proprioception;
+        merged.extension_controls.sites_enabled &= user.extension_controls.sites_enabled;
+        merged.extension_controls.peers_enabled &= user.extension_controls.peers_enabled;
+        merged.extension_controls.proactivity_enabled &=
+            user.extension_controls.proactivity_enabled;
         if user.persona.is_some() {
             merged.persona = user.persona;
         }

@@ -789,16 +789,22 @@ impl ModestyRuntime {
             }
         }
         let model_profile = self.basalt.model_profile(&active_model);
-        let _ = self.sessions.expire_stale_open_loops().await;
-        let prompt_open_loops = self
-            .sessions
-            .list_open_loops_for_prompt(
-                active_scope.as_ref().map(|s| s.name.as_str()).unwrap_or("default"),
-                active_scope.as_ref().is_some_and(|s| s.no_rsi_export),
-                3,
-            )
-            .await
-            .unwrap_or_default();
+        let prompt_open_loops = if self.config.extension_controls.proactivity_enabled {
+            let _ = self.sessions.expire_stale_open_loops().await;
+            self.sessions
+                .list_open_loops_for_prompt(
+                    active_scope
+                        .as_ref()
+                        .map(|s| s.name.as_str())
+                        .unwrap_or("default"),
+                    active_scope.as_ref().is_some_and(|s| s.no_rsi_export),
+                    3,
+                )
+                .await
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let has_active_plan = self.load_plan(session_id).is_some();
         let has_active_goal = self.load_goal().is_some_and(|g| g.status == "active");
         let tools = self

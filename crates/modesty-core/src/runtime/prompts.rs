@@ -329,19 +329,24 @@ impl ModestyRuntime {
         }
         if !minimal_mode {
             let proprio_enabled = self.senses.proprio_config().enabled;
+            // MOD-262: hide extended tools whose extension domain is disabled.
             let ext_list: Vec<&str> = Self::EXTENDED_BUILTIN_TOOL_NAMES
                 .iter()
                 .copied()
-                .filter(|n| proprio_enabled || *n != "body_state")
+                .filter(|n| {
+                    (proprio_enabled || *n != "body_state")
+                        && self.extended_tool_enabled_for_controls(n)
+                })
                 .collect();
             sections.push(format!(
                 "## Extended Tools & Memory\n\
                  - Hindsight long-term memory is active on `{}` (bank `{}`): use `hindsight_recall` to retrieve past facts and `memory_update` / `hindsight_retain` to save durable facts.\n\
                  - Extended built-in tools (call `describe_tool` for exact parameters, or invoke directly): {}.\n\
-                 - Use `subagent` for parallel specialist subtasks, `bg_task`/`job` for long-running processes, and `tailscale_site` (tailnet-only unless Funnel is requested) to host or proxy local web apps.",
+                 - Use `subagent` for parallel specialist subtasks, `bg_task`/`job` for long-running processes{}.",
                 self.hindsight.base_url,
                 hs_bank,
-                ext_list.join(", ")
+                ext_list.join(", "),
+                if self.config.extension_controls.sites_enabled { ", and `tailscale_site` (tailnet-only unless Funnel is requested) to host or proxy local web apps" } else { "" }
             ));
         }
         sections.join("\n\n")

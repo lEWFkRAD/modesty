@@ -1538,6 +1538,9 @@ impl ModestyRuntime {
     /// aging pending approvals, parked/blocked durable jobs, stalled session plans,
     /// and automatic staleness expiration.
     pub async fn sync_deterministic_open_loops(&self) -> Result<(usize, usize)> {
+        if !self.config.extension_controls.proactivity_enabled {
+            return Ok((0, 0));
+        }
         let now = Utc::now();
         let owner = self.owner_first_name();
         let mut upserted = 0usize;

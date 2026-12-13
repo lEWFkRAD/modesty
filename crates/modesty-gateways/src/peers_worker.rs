@@ -827,6 +827,10 @@ impl PeerWorkerRegistry {
 
     pub async fn ensure_peer_worker_started(&self, rt: Arc<ModestyRuntime>) {
         let data_dir = rt.data_dir_path();
+        if !rt.config.extension_controls.peers_enabled {
+            self.stop_peer_worker(&data_dir).await;
+            return;
+        }
         let cfg = load_peer_config(&data_dir);
 
         if !cfg.enabled || cfg.relay_url.trim().is_empty() {

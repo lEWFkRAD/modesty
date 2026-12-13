@@ -1572,6 +1572,10 @@ fn cmd_audit(cli: &Cli, limit: usize, action: Option<AuditAction>) -> Result<()>
 
 fn cmd_orders(cli: &Cli, action: OrdersAction) -> Result<()> {
     let cfg = load_config(cli)?;
+    anyhow::ensure!(
+        cfg.extension_controls.proactivity_enabled,
+        "proactivity disabled"
+    );
     let dir = ModestyConfig::expand_path(&cfg.data_dir);
     match action {
         OrdersAction::Show { json } => {
@@ -1659,6 +1663,10 @@ fn cmd_orders(cli: &Cli, action: OrdersAction) -> Result<()> {
 }
 
 async fn cmd_watch(cli: &Cli, action: WatchAction) -> Result<()> {
+    anyhow::ensure!(
+        load_config(cli)?.extension_controls.proactivity_enabled,
+        "proactivity disabled"
+    );
     let (runtime, _dir) = build_runtime(cli, false, false).await?;
     match action {
         WatchAction::Status { json } => {

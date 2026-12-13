@@ -169,6 +169,9 @@ impl ModestyRuntime {
             return "\u{1F3AF} Goal cleared.".to_string();
         }
         if lower == "watch on" || lower == "watch off" {
+            if !self.config.extension_controls.proactivity_enabled {
+                return "Proactivity disabled".into();
+            }
             let enable = lower == "watch on";
             if let Some(g) = self.set_goal_watch(enable) {
                 return if enable {
@@ -338,6 +341,9 @@ impl ModestyRuntime {
     }
 
     fn orders_command(&self, rest: &str) -> String {
+        if !self.config.extension_controls.proactivity_enabled {
+            return "Proactivity disabled".into();
+        }
         let trimmed = rest.trim();
         let lower = trimmed.to_ascii_lowercase();
         if trimmed.is_empty() || lower == "status" || lower == "show" {

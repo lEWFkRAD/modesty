@@ -55,25 +55,42 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Build optimized release binary
-        run: cargo build --release
+      - name: Install Linux WebView build dependencies (for modesty-desktop)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev pkg-config
+
+      - name: Build optimized release binaries (CLI/TUI + Desktop GUI)
+        run: cargo build --release -p modesty-cli -p modesty-desktop
 
       - name: Smoke test
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
             ./target/release/modesty.exe --version
+            ./target/release/modesty-desktop.exe --version
           else
             ./target/release/modesty --version
+            ./target/release/modesty-desktop --version
           fi
 
-      - name: Upload binary artifact
+      - name: Upload CLI/TUI binary artifact
         uses: actions/upload-artifact@v7
         with:
           name: modesty-${{ runner.os }}-${{ runner.arch }}
           path: |
             target/release/modesty
             target/release/modesty.exe
+          if-no-files-found: error
+
+      - name: Upload Desktop GUI binary artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: modesty-desktop-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            target/release/modesty-desktop
+            target/release/modesty-desktop.exe
           if-no-files-found: error
 
   release:
@@ -90,12 +107,20 @@ jobs:
         with:
           path: dist/
 
+      - name: Package Desktop GUI frontend assets
+        run: |
+          tar -czf modesty-desktop-assets.tar.gz -C desktop renderer widget icon.png icon-light.png
+
       - name: Rename binaries with platform suffix
         run: |
           cd dist
           for dir in */; do
             name="${dir%/}"
-            if [ -f "${dir}modesty.exe" ]; then
+            if [ -f "${dir}modesty-desktop.exe" ]; then
+              cp "${dir}modesty-desktop.exe" "../${name}.exe"
+            elif [ -f "${dir}modesty-desktop" ]; then
+              cp "${dir}modesty-desktop" "../${name}"
+            elif [ -f "${dir}modesty.exe" ]; then
               cp "${dir}modesty.exe" "../${name}.exe"
             elif [ -f "${dir}modesty" ]; then
               cp "${dir}modesty" "../${name}"
@@ -113,6 +138,6 @@ jobs:
             echo "Release for $TAG already exists; uploading binaries to it."
           else
             gh release create "$TAG" --draft --title "Modesty $TAG" \
-              --notes "DRAFT — unpublished. Built from tag $TAG for Linux, macOS, and Windows. Jeff: review, edit notes, then publish. Publishing does NOT deploy to onyx; onyx is a manual pull."
+              --notes "DRAFT — unpublished. Built from tag $TAG for Linux, macOS, and Windows (CLI/TUI + Desktop GUI + desktop UI assets). Jeff: review, edit notes, then publish. Publishing does NOT deploy to onyx; onyx is a manual pull."
           fi
           gh release upload "$TAG" modesty-* --clobber

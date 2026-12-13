@@ -33,7 +33,9 @@ use ratatui::{backend::CrosstermBackend, Terminal};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use modesty_core::{BasaltStatus, ModestyRuntime, SentinelCase, SpeculateEvent, StreamEvent};
+use modesty_core::{
+    BasaltStatus, ModestyRuntime, SentinelCase, SpeculateEvent, StreamEvent, UpdateProgressEvent,
+};
 
 pub(crate) static TERMINAL_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(crate) static PANIC_HOOK_INSTALLED: Once = Once::new();
@@ -290,6 +292,8 @@ pub async fn run_tui(
 
     let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
     let (spec_tx, mut spec_rx) = tokio::sync::mpsc::unbounded_channel::<SpeculateEvent>();
+    let (update_tx, mut update_rx) = tokio::sync::mpsc::unbounded_channel::<UpdateProgressEvent>();
+    state.update_tx = Some(update_tx);
     let mut sentinel_rx = runtime.sentinel_tx.subscribe();
 
     // Spawn keyboard + mouse + paste reader thread (exits cleanly on EOF/error).
@@ -406,10 +410,16 @@ pub async fn run_tui(
                                 | (ActiveModal::BackgroundTasks { output_scroll: scroll, .. }, MouseEventKind::ScrollUp) => {
                                     *scroll = scroll.saturating_sub(3);
                                 }
+                                (ActiveModal::Update(upd), MouseEventKind::ScrollUp) => {
+                                    upd.scroll = upd.scroll.saturating_sub(3);
+                                }
                                 (ActiveModal::MorningDesk { scroll, .. }, MouseEventKind::ScrollDown)
                                 | (ActiveModal::Subagents { scroll, .. }, MouseEventKind::ScrollDown)
                                 | (ActiveModal::BackgroundTasks { output_scroll: scroll, .. }, MouseEventKind::ScrollDown) => {
                                     *scroll = scroll.saturating_add(3);
+                                }
+                                (ActiveModal::Update(upd), MouseEventKind::ScrollDown) => {
+                                    upd.scroll = upd.scroll.saturating_add(3);
                                 }
                                 _ => {}
                             }
@@ -448,6 +458,21 @@ pub async fn run_tui(
                 for _ in 0..16 {
                     match spec_rx.try_recv() {
                         Ok(more) => state.apply_speculate_event(&more),
+                        Err(_) => break,
+                    }
+                }
+            }
+            Some(uev) = update_rx.recv() => {
+                if let Some((check, force)) = state.apply_update_event(uev) {
+                    spawn_github_install_task(&state, &runtime, check, force).await;
+                }
+                for _ in 0..16 {
+                    match update_rx.try_recv() {
+                        Ok(more) => {
+                            if let Some((check, force)) = state.apply_update_event(more) {
+                                spawn_github_install_task(&state, &runtime, check, force).await;
+                            }
+                        }
                         Err(_) => break,
                     }
                 }
@@ -566,8 +591,69 @@ pub async fn run_tui(
     };
 
     state.cancel_active_turn(Some(&runtime));
+    let restart_exe = state.restart_after_exit.take();
+    let resume_sid = state.session_id.clone();
     drop(terminal);
     drop(_restore_guard);
 
+    if result.is_ok() {
+        if let Some(exe) = restart_exe {
+            restart_into_updated_binary(&exe, resume_sid.as_deref())?;
+        }
+    }
+
     result
+}
+
+pub(crate) fn build_restart_args(
+    original_args: &[std::ffi::OsString],
+    session_id: Option<&str>,
+) -> Vec<std::ffi::OsString> {
+    let mut out = Vec::new();
+    let mut skip_next = false;
+    for arg in original_args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if let Some(s) = arg.to_str() {
+            if s == "tui" {
+                continue;
+            }
+            if s == "--session" {
+                skip_next = true;
+                continue;
+            }
+            if s.starts_with("--session=") {
+                continue;
+            }
+        }
+        out.push(arg.clone());
+    }
+    out.push(std::ffi::OsString::from("tui"));
+    if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
+        out.push(std::ffi::OsString::from("--session"));
+        out.push(std::ffi::OsString::from(sid));
+    }
+    out
+}
+
+fn restart_into_updated_binary(exe: &std::path::Path, session_id: Option<&str>) -> Result<()> {
+    let orig: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let args = build_restart_args(&orig, session_id);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let err = std::process::Command::new(exe).args(&args).exec();
+        anyhow::bail!("failed to exec updated Modesty binary {}: {err}", exe.display());
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = args;
+        eprintln!(
+            "Modesty updated at {}. Re-run `modesty` to start the new build.",
+            exe.display()
+        );
+        Ok(())
+    }
 }

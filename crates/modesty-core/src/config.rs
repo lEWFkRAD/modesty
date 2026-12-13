@@ -212,6 +212,10 @@ pub struct ModestyConfig {
     /// Preferred update release channel (`stable` or `canary`).
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
+    /// Optional GitHub repository (`owner/repo`) used for GitHub Releases self-updates
+    /// (defaults to `lEWFkRAD/modesty`, overridable via `MODESTY_GITHUB_REPO`).
+    #[serde(default)]
+    pub github_repo: Option<String>,
     /// Harness scaffolding mode (`standard` default, `minimal` / Freehand-style, or `auto`
     /// which uses `minimal` on frontier cloud models and `standard` on local/TIR models).
     #[serde(default)]
@@ -273,6 +277,7 @@ impl Default for ModestyConfig {
             updates_dir: None,
             updates_feed_url: None,
             update_channel: default_update_channel(),
+            github_repo: None,
             harness_mode: HarnessMode::default(),
             resource_meter_enabled: true,
             chronoception: ChronoceptionConfig::default(),
@@ -352,6 +357,21 @@ impl ModestyConfig {
             }
         }
         crate::updates::normalize_channel(Some(&self.update_channel))
+    }
+
+    pub fn resolved_github_repo(&self) -> String {
+        if let Ok(env_repo) = std::env::var("MODESTY_GITHUB_REPO") {
+            let trimmed = env_repo.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        self.github_repo
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| crate::github_update::DEFAULT_GITHUB_REPO.to_string())
     }
 
     pub fn save_to(&self, path: &Path) -> Result<()> {

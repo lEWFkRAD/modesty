@@ -1,8 +1,10 @@
 use crate::*;
 use modesty_core::{
-    BackgroundTaskInfo, BackgroundTaskOutput, SiteLogsResult, SitesSnapshot, BasaltStatus, ModelInfo, ModestyConfig,
-    ModestyRuntime, MorningDeskSnapshot, ScopeDefinition, SentinelCase, SessionSummary,
-    SpeculateEvent, SpeculateLaneResult, StreamEvent, SubagentDetail, SubagentInfo, ThinkingLevel, TodoItem,
+    BackgroundTaskInfo, BackgroundTaskOutput, BasaltStatus, GithubInstallResult,
+    GithubReleaseCheck, ModelInfo, ModestyConfig, ModestyRuntime, MorningDeskSnapshot,
+    ScopeDefinition, SentinelCase, SessionSummary, SiteLogsResult, SitesSnapshot, SpeculateEvent,
+    SpeculateLaneResult, StreamEvent, SubagentDetail, SubagentInfo, ThinkingLevel, TodoItem,
+    UpdateProgressEvent,
 };
 use modesty_effects::{AuditVerifyReport, PendingApproval};
 use std::collections::VecDeque;
@@ -310,6 +312,83 @@ pub(crate) enum ActiveModal {
         input_mode: SubagentModalInput,
         input_buf: String,
     },
+    Update(Box<UpdateModalState>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UpdatePhase {
+    Checking,
+    Ready,
+    Downloading {
+        asset_name: String,
+        downloaded_bytes: u64,
+        total_bytes: Option<u64>,
+    },
+    Verifying,
+    SmokeTesting,
+    Installing,
+    Completed,
+    Failed,
+}
+
+impl UpdatePhase {
+    pub(crate) fn is_busy(&self) -> bool {
+        matches!(
+            self,
+            Self::Checking
+                | Self::Downloading { .. }
+                | Self::Verifying
+                | Self::SmokeTesting
+                | Self::Installing
+        )
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct UpdateModalState {
+    pub(crate) repo: String,
+    pub(crate) current_version: String,
+    pub(crate) executable_path: String,
+    pub(crate) phase: UpdatePhase,
+    pub(crate) check: Option<GithubReleaseCheck>,
+    pub(crate) result: Option<GithubInstallResult>,
+    pub(crate) error: Option<String>,
+    pub(crate) log: Vec<String>,
+    pub(crate) scroll: usize,
+    pub(crate) auto_install: bool,
+    pub(crate) force_install: bool,
+    pub(crate) last_logged_download: Option<String>,
+}
+
+impl UpdateModalState {
+    pub(crate) fn new(repo: String, auto_install: bool, force_install: bool) -> Self {
+        let executable_path = std::env::current_exe()
+            .ok()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "<unknown>".to_string());
+        Self {
+            repo: repo.clone(),
+            current_version: env!("CARGO_PKG_VERSION").to_string(),
+            executable_path,
+            phase: UpdatePhase::Checking,
+            check: None,
+            result: None,
+            error: None,
+            log: vec![format!("Checking github.com/{repo} for latest release…")],
+            scroll: 0,
+            auto_install,
+            force_install,
+            last_logged_download: None,
+        }
+    }
+
+    pub(crate) fn push_log(&mut self, line: impl Into<String>) {
+        self.log.push(sanitize_single_line(&line.into()));
+        if self.log.len() > 64 {
+            let excess = self.log.len() - 64;
+            self.log.drain(0..excess);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -389,6 +468,10 @@ pub(crate) struct AppState {
     pub(crate) send_pulse_at: Option<Instant>,
     pub(crate) done_flash_at: Option<Instant>,
     pub(crate) active_turn: Option<JoinHandle<()>>,
+    pub(crate) update_tx: Option<tokio::sync::mpsc::UnboundedSender<UpdateProgressEvent>>,
+    pub(crate) update_in_flight: bool,
+    pub(crate) update_last_state: Option<UpdateModalState>,
+    pub(crate) restart_after_exit: Option<std::path::PathBuf>,
     pub(crate) should_quit: bool,
 }
 
@@ -449,6 +532,10 @@ impl Default for AppState {
             send_pulse_at: None,
             done_flash_at: None,
             active_turn: None,
+            update_tx: None,
+            update_in_flight: false,
+            update_last_state: None,
+            restart_after_exit: None,
             should_quit: false,
         }
     }
@@ -527,6 +614,9 @@ impl AppState {
     }
 
     pub(crate) fn needs_fast_tick(&self) -> bool {
+        if self.update_in_flight {
+            return true;
+        }
         if !self.motion_enabled {
             return self.is_streaming();
         }
@@ -1465,6 +1555,215 @@ impl AppState {
         self.session_subagents.clear();
         self.active_todos.clear();
         self.latest_checkpoint = None;
+    }
+
+    /// Apply a live `UpdateProgressEvent` from the background GitHub updater task.
+    ///
+    /// Returns `Some((check, force))` when `/update now` or `/update force` finished checking
+    /// and should immediately proceed to download & install.
+    pub(crate) fn apply_update_event(
+        &mut self,
+        ev: UpdateProgressEvent,
+    ) -> Option<(GithubReleaseCheck, bool)> {
+        let mut system_notice: Option<String> = None;
+        let mut auto_trigger: Option<(GithubReleaseCheck, bool)> = None;
+
+        let target: Option<&mut UpdateModalState> = match &mut self.modal {
+            Some(ActiveModal::Update(upd)) => Some(upd.as_mut()),
+            _ => self.update_last_state.as_mut(),
+        };
+
+        match ev {
+            UpdateProgressEvent::Checking { repo } => {
+                self.update_in_flight = true;
+                if let Some(upd) = target {
+                    upd.repo = repo.clone();
+                    upd.phase = UpdatePhase::Checking;
+                    upd.error = None;
+                    upd.last_logged_download = None;
+                    upd.push_log(format!("Checking github.com/{repo} for latest release…"));
+                }
+            }
+            UpdateProgressEvent::Checked(check_box) => {
+                let mut check = *check_box;
+                check.release_name = sanitize_single_line(&check.release_name);
+                check.release_notes = sanitize_terminal_text(&check.release_notes);
+                if let Some(upd) = target {
+                    let should_install = upd.auto_install
+                        && (check.update_available || upd.force_install)
+                        && check.asset.is_some();
+                    let force = upd.force_install;
+                    let desktop_summary = match (
+                        check.desktop_binary_asset.as_ref(),
+                        check.desktop_assets_archive.as_ref(),
+                    ) {
+                        (Some(b), Some(a)) => format!(" + desktop ({}, {})", b.name, a.name),
+                        (Some(b), None) => format!(" + desktop ({})", b.name),
+                        (None, Some(a)) => format!(" + desktop UI ({})", a.name),
+                        (None, None) => String::new(),
+                    };
+                    upd.push_log(format!(
+                        "Found {} ({}) · {}{}",
+                        check.tag_name,
+                        if check.update_available {
+                            "update available"
+                        } else {
+                            "up to date"
+                        },
+                        check
+                            .asset
+                            .as_ref()
+                            .map(|a| a.name.as_str())
+                            .unwrap_or("no binary for this platform"),
+                        desktop_summary,
+                    ));
+                    if should_install {
+                        upd.auto_install = false;
+                        upd.check = Some(check.clone());
+                        upd.phase = UpdatePhase::Ready;
+                        auto_trigger = Some((check, force));
+                    } else {
+                        self.update_in_flight = false;
+                        if upd.auto_install && !check.update_available && !upd.force_install {
+                            upd.push_log(format!(
+                                "Already on latest build (v{}). Press [f] to force reinstall.",
+                                check.current_version
+                            ));
+                        } else if upd.auto_install && check.asset.is_none() {
+                            upd.push_log(format!(
+                                "No prebuilt binary for {}-{} in {}.",
+                                check.target_os, check.target_arch, check.tag_name
+                            ));
+                        }
+                        upd.auto_install = false;
+                        upd.check = Some(check);
+                        upd.phase = UpdatePhase::Ready;
+                    }
+                } else {
+                    self.update_in_flight = false;
+                }
+            }
+            UpdateProgressEvent::Downloading {
+                asset_name,
+                downloaded_bytes,
+                total_bytes,
+            } => {
+                self.update_in_flight = true;
+                if let Some(upd) = target {
+                    if upd.last_logged_download.as_deref() != Some(asset_name.as_str()) {
+                        upd.last_logged_download = Some(asset_name.clone());
+                        let size_note = total_bytes
+                            .map(|b| format!(" ({:.1} MB)", b as f64 / (1024.0 * 1024.0)))
+                            .unwrap_or_default();
+                        upd.push_log(format!("Downloading {asset_name}{size_note}…"));
+                    }
+                    upd.phase = UpdatePhase::Downloading {
+                        asset_name,
+                        downloaded_bytes,
+                        total_bytes,
+                    };
+                }
+            }
+            UpdateProgressEvent::Verifying { .. } => {
+                self.update_in_flight = true;
+                if let Some(upd) = target {
+                    upd.phase = UpdatePhase::Verifying;
+                    upd.push_log("Verifying SHA-256 checksum…");
+                }
+            }
+            UpdateProgressEvent::Verified {
+                sha256,
+                matched_expected,
+            } => {
+                if let Some(upd) = target {
+                    let short: String = sha256.chars().take(12).collect();
+                    if matched_expected {
+                        upd.push_log(format!("✓ SHA-256 verified against release ({short}…)"));
+                    } else {
+                        upd.push_log(format!("✓ SHA-256 computed ({short}…)"));
+                    }
+                }
+            }
+            UpdateProgressEvent::SmokeTesting => {
+                self.update_in_flight = true;
+                if let Some(upd) = target {
+                    upd.phase = UpdatePhase::SmokeTesting;
+                    upd.push_log("Running `--version` smoke test…");
+                }
+            }
+            UpdateProgressEvent::Installing { dest_path } => {
+                self.update_in_flight = true;
+                if let Some(upd) = target {
+                    upd.phase = UpdatePhase::Installing;
+                    upd.push_log(format!(
+                        "Swapping binary atomically → {}…",
+                        dest_path.display()
+                    ));
+                }
+            }
+            UpdateProgressEvent::Completed(res_box) => {
+                let res = *res_box;
+                self.update_in_flight = false;
+                let dest_disp = res.dest_path.display().to_string();
+                let backup_disp = res.backup_path.display().to_string();
+                let ver_out = sanitize_single_line(&res.installed_version_output);
+                let tag = res.tag_name.clone();
+                let mut desktop_parts: Vec<String> = Vec::new();
+                if let Some(db) = res.desktop_binary.as_ref() {
+                    desktop_parts.push(format!("desktop shell ({})", db.dest_path.display()));
+                }
+                if let Some(da) = res.desktop_assets.as_ref() {
+                    desktop_parts.push(format!("desktop UI ({})", da.dest_dir.display()));
+                }
+                let desktop_suffix = if !desktop_parts.is_empty() {
+                    format!(" + {}", desktop_parts.join(" + "))
+                } else {
+                    String::new()
+                };
+                if let Some(upd) = target {
+                    upd.phase = UpdatePhase::Completed;
+                    upd.error = None;
+                    upd.push_log(format!("✓ Installed {tag} ({ver_out}) → {dest_disp}"));
+                    upd.push_log(format!("  Backup saved at {backup_disp}"));
+                    if let Some(db) = res.desktop_binary.as_ref() {
+                        upd.push_log(format!(
+                            "✓ Installed Desktop GUI ({}) → {}",
+                            sanitize_single_line(&db.installed_version_output),
+                            db.dest_path.display()
+                        ));
+                    }
+                    if let Some(da) = res.desktop_assets.as_ref() {
+                        upd.push_log(format!(
+                            "✓ Installed Desktop UI assets → {}",
+                            da.dest_dir.display()
+                        ));
+                    }
+                    if let Some(note) = res.desktop_note.as_ref() {
+                        upd.push_log(format!("· Desktop GUI: {note}"));
+                    }
+                    upd.result = Some(res);
+                }
+                system_notice = Some(format!(
+                    "✓ Updated Modesty to {tag} ({ver_out}) at {dest_disp}{desktop_suffix} — press [R] in /update or restart Modesty to activate."
+                ));
+            }
+            UpdateProgressEvent::Failed(raw_err) => {
+                let clean = sanitize_single_line(&raw_err);
+                self.update_in_flight = false;
+                if let Some(upd) = target {
+                    upd.phase = UpdatePhase::Failed;
+                    upd.auto_install = false;
+                    upd.error = Some(clean.clone());
+                    upd.push_log(format!("✗ {clean}"));
+                }
+                system_notice = Some(format!("⚠ Modesty update failed: {clean}"));
+            }
+        }
+
+        if let Some(msg) = system_notice {
+            self.push_system(msg);
+        }
+        auto_trigger
     }
 }
 

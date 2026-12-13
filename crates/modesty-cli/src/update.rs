@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command as StdCommand;
 use std::time::Duration;
 
@@ -10,16 +10,23 @@ use anyhow::{bail, Context, Result};
 use clap::Subcommand;
 use futures_util::StreamExt;
 use modesty_core::{
-    current_server_platform, evaluate_update_check, load_manifest, normalize_channel,
-    publish_release, verify_sha256_file, ModestyConfig, PublishReleaseInput, UpdateCheckRequest,
-    UpdateCheckResponse,
+    check_github_release, current_server_platform, evaluate_update_check, install_github_release,
+    install_staged_binary, load_manifest, normalize_channel, publish_release, resolve_github_token,
+    verify_sha256_file, GithubInstallOptions, ModestyConfig, PublishReleaseInput,
+    UpdateCheckRequest, UpdateCheckResponse,
 };
 use serde_json::json;
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum UpdateAction {
-    /// Check the gateway/relay update feed (or local manifest) for a newer release
+    /// Check the gateway/relay update feed (or GitHub Releases) for a newer release
     Check {
+        /// Check GitHub Releases directly instead of the local/self-hosted gateway feed
+        #[arg(long)]
+        github: bool,
+        /// GitHub repository in owner/repo format (defaults to lEWFkRAD/modesty or MODESTY_GITHUB_REPO)
+        #[arg(long)]
+        repo: Option<String>,
         /// Gateway or relay base URL (defaults to updates_feed_url or http://<bind_addr>)
         #[arg(long)]
         url: Option<String>,
@@ -41,6 +48,12 @@ pub enum UpdateAction {
     },
     /// Download, SHA-256 verify, smoke-test, and atomically install the latest Modesty binary
     Install {
+        /// Pull the latest prebuilt binary directly from GitHub Releases
+        #[arg(long)]
+        github: bool,
+        /// GitHub repository in owner/repo format (defaults to lEWFkRAD/modesty or MODESTY_GITHUB_REPO)
+        #[arg(long)]
+        repo: Option<String>,
         /// Gateway or relay base URL (defaults to updates_feed_url or http://<bind_addr>)
         #[arg(long)]
         url: Option<String>,
@@ -59,6 +72,9 @@ pub enum UpdateAction {
         /// Skip running `--version` smoke check on the downloaded binary before swap
         #[arg(long)]
         skip_smoke: bool,
+        /// Skip updating the Desktop GUI (`modesty-desktop` + desktop UI assets) when using --github
+        #[arg(long)]
+        no_desktop: bool,
     },
     /// Stage a release artifact (binary, APK, desktop archive, or TestFlight URL) into the update feed
     Publish {
@@ -176,6 +192,167 @@ async fn fetch_remote_check(
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("update feed unreachable")))
 }
 
+#[allow(clippy::too_many_arguments)]
+pub async fn run_github_update_cli(
+    cfg: &ModestyConfig,
+    repo_override: Option<String>,
+    dest: Option<PathBuf>,
+    force: bool,
+    check_only: bool,
+    skip_smoke: bool,
+    include_desktop: bool,
+    as_json: bool,
+) -> Result<()> {
+    let repo = repo_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| cfg.resolved_github_repo());
+    let token = resolve_github_token(None);
+    let check = check_github_release(&repo, env!("CARGO_PKG_VERSION"), token.as_deref(), None)
+        .await?;
+
+    if check_only {
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&check)?);
+            return Ok(());
+        }
+        if check.update_available {
+            println!(
+                "Update available from github.com/{}: v{} -> {}",
+                check.repo, check.current_version, check.tag_name
+            );
+        } else {
+            println!(
+                "Up to date with github.com/{} (v{} / latest {})",
+                check.repo, check.current_version, check.tag_name
+            );
+        }
+        if let Some(asset) = &check.asset {
+            println!(
+                "CLI/TUI Asset: {} ({:.1} MB)",
+                asset.name,
+                asset.size as f64 / (1024.0 * 1024.0)
+            );
+            if let Some(sha) = &asset.sha256 {
+                println!("SHA-256      : {sha}");
+            }
+        } else {
+            println!(
+                "CLI/TUI Asset: none for {}-{}",
+                check.target_os, check.target_arch
+            );
+        }
+        match (
+            check.desktop_binary_asset.as_ref(),
+            check.desktop_assets_archive.as_ref(),
+        ) {
+            (Some(b), Some(a)) => {
+                println!(
+                    "Desktop GUI  : {} ({:.1} MB) + {} ({:.1} MB)",
+                    b.name,
+                    b.size as f64 / (1024.0 * 1024.0),
+                    a.name,
+                    a.size as f64 / (1024.0 * 1024.0)
+                );
+            }
+            (Some(b), None) => {
+                println!(
+                    "Desktop GUI  : {} ({:.1} MB)",
+                    b.name,
+                    b.size as f64 / (1024.0 * 1024.0)
+                );
+            }
+            (None, Some(a)) => {
+                println!(
+                    "Desktop GUI  : {} ({:.1} MB)",
+                    a.name,
+                    a.size as f64 / (1024.0 * 1024.0)
+                );
+            }
+            (None, None) => {
+                println!("Desktop GUI  : not included in {}", check.tag_name);
+            }
+        }
+        println!("Release URL  : {}", check.html_url);
+        return Ok(());
+    }
+
+    if !force && !check.update_available {
+        println!(
+            "Already up to date with github.com/{} (v{} == {}). Pass --force to reinstall.",
+            check.repo, check.current_version, check.tag_name
+        );
+        return Ok(());
+    }
+
+    println!(
+        "Pulling Modesty {} from github.com/{} ({})…",
+        check.tag_name,
+        check.repo,
+        check
+            .asset
+            .as_ref()
+            .map(|a| a.name.as_str())
+            .unwrap_or("binary")
+    );
+    let desktop_assets_dir = ModestyConfig::expand_path(&cfg.data_dir).join("desktop");
+    let installed = install_github_release(
+        &check,
+        GithubInstallOptions {
+            dest_path: dest,
+            include_desktop,
+            desktop_dest_path: None,
+            desktop_assets_dir: Some(desktop_assets_dir),
+            force,
+            skip_smoke,
+            token,
+            allow_insecure_localhost: false,
+        },
+        None,
+    )
+    .await?;
+
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&installed)?);
+        return Ok(());
+    }
+
+    let sha_note = if installed.verified_against_release {
+        format!("SHA-256 verified ({})", installed.sha256)
+    } else {
+        format!("SHA-256 ({})", installed.sha256)
+    };
+    println!(
+        "Updated {} to {} ({}) · {}",
+        installed.dest_path.display(),
+        installed.tag_name,
+        installed.installed_version_output,
+        sha_note
+    );
+    println!("Backup saved at {}", installed.backup_path.display());
+    if let Some(db) = &installed.desktop_binary {
+        println!(
+            "Updated Desktop GUI {} ({}) — backup at {}",
+            db.dest_path.display(),
+            db.installed_version_output,
+            db.backup_path.display()
+        );
+    }
+    if let Some(da) = &installed.desktop_assets {
+        println!(
+            "Updated Desktop UI assets {} — backup at {}",
+            da.dest_dir.display(),
+            da.backup_dir.display()
+        );
+    }
+    if let Some(note) = &installed.desktop_note {
+        println!("Desktop GUI: {note}");
+    }
+    Ok(())
+}
+
 pub async fn run_update_cmd(cfg: &ModestyConfig, action: UpdateAction) -> Result<()> {
     match action {
         UpdateAction::Status { json: as_json } => {
@@ -186,6 +363,7 @@ pub async fn run_update_cmd(cfg: &ModestyConfig, action: UpdateAction) -> Result
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "<unknown>".to_string());
             let feed_url = cfg.resolved_updates_feed_url();
+            let github_repo = cfg.resolved_github_repo();
             let channel = cfg.resolved_update_channel();
             let target = current_server_platform();
 
@@ -197,6 +375,7 @@ pub async fn run_update_cmd(cfg: &ModestyConfig, action: UpdateAction) -> Result
                         "platform": target,
                         "executable": exe,
                         "channel": channel,
+                        "github_repo": github_repo,
                         "updates_dir": updates_dir,
                         "updates_feed_url": feed_url,
                         "published_releases": manifest.releases,
@@ -207,6 +386,7 @@ pub async fn run_update_cmd(cfg: &ModestyConfig, action: UpdateAction) -> Result
                 println!("Host target     : {target}");
                 println!("Executable      : {exe}");
                 println!("Channel         : {channel}");
+                println!("GitHub repo     : {github_repo}");
                 println!("Updates dir     : {}", updates_dir.display());
                 println!(
                     "Upstream feed   : {}",
@@ -237,6 +417,8 @@ pub async fn run_update_cmd(cfg: &ModestyConfig, action: UpdateAction) -> Result
         }
 
         UpdateAction::Check {
+            github,
+            repo,
             url,
             platform,
             current_version,
@@ -244,6 +426,10 @@ pub async fn run_update_cmd(cfg: &ModestyConfig, action: UpdateAction) -> Result
             channel,
             json: as_json,
         } => {
+            if github || repo.is_some() {
+                return run_github_update_cli(cfg, repo, None, false, true, false, true, as_json)
+                    .await;
+            }
             let target = platform.unwrap_or_else(current_server_platform);
             let cur_ver = current_version.unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
             let ch = normalize_channel(channel.as_deref().or(Some(&cfg.resolved_update_channel())));
@@ -315,13 +501,29 @@ pub async fn run_update_cmd(cfg: &ModestyConfig, action: UpdateAction) -> Result
         }
 
         UpdateAction::Install {
+            github,
+            repo,
             url,
             channel,
             platform,
             dest,
             force,
             skip_smoke,
+            no_desktop,
         } => {
+            if github || repo.is_some() {
+                return run_github_update_cli(
+                    cfg,
+                    repo,
+                    dest,
+                    force,
+                    false,
+                    skip_smoke,
+                    !no_desktop,
+                    false,
+                )
+                .await;
+            }
             let target = platform.unwrap_or_else(current_server_platform);
             let ch = normalize_channel(channel.as_deref().or(Some(&cfg.resolved_update_channel())));
             let req = UpdateCheckRequest {
@@ -544,50 +746,6 @@ pub async fn run_update_cmd(cfg: &ModestyConfig, action: UpdateAction) -> Result
             Ok(())
         }
     }
-}
-
-/// Atomically replace `dest_bin` with `staged_path`, saving the previous binary to `backup_path`
-/// and rolling back automatically if the final rename fails.
-pub fn install_staged_binary(
-    staged_path: &Path,
-    dest_bin: &Path,
-    backup_path: &Path,
-) -> Result<()> {
-    let had_existing = dest_bin.exists();
-    if had_existing {
-        let _ = fs::remove_file(backup_path);
-        fs::copy(dest_bin, backup_path).with_context(|| {
-            format!(
-                "failed to back up {} -> {}",
-                dest_bin.display(),
-                backup_path.display()
-            )
-        })?;
-    }
-
-    #[cfg(windows)]
-    {
-        if had_existing {
-            let old_swap = PathBuf::from(format!("{}.old", dest_bin.display()));
-            let _ = fs::remove_file(&old_swap);
-            fs::rename(dest_bin, &old_swap)?;
-            if let Err(e) = fs::rename(staged_path, dest_bin) {
-                let _ = fs::rename(&old_swap, dest_bin);
-                return Err(e).context("failed moving new binary into place (rolled back)");
-            }
-            let _ = fs::remove_file(&old_swap);
-            return Ok(());
-        }
-    }
-
-    if let Err(e) = fs::rename(staged_path, dest_bin) {
-        if had_existing && backup_path.exists() {
-            let _ = fs::copy(backup_path, dest_bin);
-        }
-        let _ = fs::remove_file(staged_path);
-        return Err(e).context("failed to replace binary (rolled back)");
-    }
-    Ok(())
 }
 
 #[cfg(test)]

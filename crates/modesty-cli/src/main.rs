@@ -312,10 +312,31 @@ enum Command {
     Personas,
     /// List available backend models and active thinking level
     Models,
-    /// Check for, install, or publish Modesty server and client app updates
+    /// Check for, install, or publish Modesty updates (bare `modesty update` pulls latest build from GitHub)
     Update {
+        /// Re-install even if already on the latest GitHub release
+        #[arg(long)]
+        force: bool,
+        /// Check GitHub for a newer release without installing
+        #[arg(long)]
+        check: bool,
+        /// GitHub repository in owner/repo format (defaults to lEWFkRAD/modesty or MODESTY_GITHUB_REPO)
+        #[arg(long)]
+        repo: Option<String>,
+        /// Destination binary path override (defaults to currently running executable)
+        #[arg(long)]
+        dest: Option<PathBuf>,
+        /// Skip running `--version` smoke check on the downloaded binary before swap
+        #[arg(long)]
+        skip_smoke: bool,
+        /// Skip updating the Desktop GUI (`modesty-desktop` binary + desktop UI assets)
+        #[arg(long)]
+        no_desktop: bool,
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
         #[command(subcommand)]
-        action: update::UpdateAction,
+        action: Option<update::UpdateAction>,
     },
     /// Host, supervise, discover, and manage Tailscale-hosted HTTPS sites
     Sites {
@@ -1954,19 +1975,42 @@ fn desktop_launch_command(desktop_dir: &Path) -> Option<std::process::Command> {
     }
 }
 
+fn desktop_dir_candidates() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(raw) = std::env::var("MODESTY_DESKTOP_DIR") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            out.push(PathBuf::from(trimmed));
+        }
+    }
+    if let Ok(raw) = std::env::var("MODESTY_DATA_DIR") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            out.push(PathBuf::from(trimmed).join("desktop"));
+        }
+    }
+    if let Some(home) = dirs::home_dir() {
+        out.push(home.join(".modesty").join("desktop"));
+    }
+    for repo in repo_dir_candidates() {
+        out.push(repo.join("desktop"));
+    }
+    out
+}
+
 fn cmd_ui(args: &[String]) -> Result<()> {
-    let Some((desktop_dir, mut cmd)) = repo_dir_candidates()
+    let Some((desktop_dir, mut cmd)) = desktop_dir_candidates()
         .into_iter()
-        .map(|repo| repo.join("desktop"))
+        .filter(|dir| dir.join("renderer/index.html").is_file() || dir.join("launch.sh").is_file())
         .find_map(|dir| desktop_launch_command(&dir).map(|cmd| (dir, cmd)))
     else {
         let what = if cfg!(windows) {
-            r"desktop\node_modules\electron\dist\electron.exe (run `npm install` in desktop\ first)"
+            "modesty-desktop.exe and desktop/renderer/index.html"
         } else {
-            "desktop/launch.sh"
+            "modesty-desktop (or desktop/launch.sh)"
         };
         anyhow::bail!(
-            "Modesty desktop launcher not found: looked for {what} under $MODESTY_REPO_DIR, the checkout this binary was built from, and ~/modesty"
+            "Modesty desktop launcher not found: looked for {what} under $MODESTY_DESKTOP_DIR, ~/.modesty/desktop, $MODESTY_REPO_DIR, and ~/modesty/desktop"
         );
     };
     let launcher = PathBuf::from(cmd.get_program());
@@ -2068,9 +2112,30 @@ fn main() -> Result<()> {
         Some(Command::Jobs { action }) => return cmd_jobs(&cli, action),
         Some(Command::Orders { action }) => return cmd_orders(&cli, action),
         Some(Command::Ui { args }) => return cmd_ui(&args),
-        Some(Command::Update { action }) => {
+        Some(Command::Update {
+            force,
+            check,
+            repo,
+            dest,
+            skip_smoke,
+            no_desktop,
+            json,
+            action,
+        }) => {
             let cfg = load_config(&cli)?;
-            return tui_rt()?.block_on(update::run_update_cmd(&cfg, action));
+            return match action {
+                Some(act) => tui_rt()?.block_on(update::run_update_cmd(&cfg, act)),
+                None => tui_rt()?.block_on(update::run_github_update_cli(
+                    &cfg,
+                    repo,
+                    dest,
+                    force,
+                    check,
+                    skip_smoke,
+                    !no_desktop,
+                    json,
+                )),
+            };
         }
         Some(Command::Sites { action }) => {
             let cfg = load_config(&cli)?;
@@ -2281,6 +2346,43 @@ mod tests {
             c14.command,
             Some(Command::Watch {
                 action: WatchAction::Status { json: true }
+            })
+        ));
+
+        let c15 = Cli::try_parse_from(["modesty", "update"]).unwrap();
+        assert!(matches!(
+            c15.command,
+            Some(Command::Update {
+                action: None,
+                force: false,
+                check: false,
+                ..
+            })
+        ));
+
+        let c16 = Cli::try_parse_from(["modesty", "update", "--check", "--repo", "lEWFkRAD/modesty"])
+            .unwrap();
+        assert!(matches!(
+            c16.command,
+            Some(Command::Update {
+                action: None,
+                check: true,
+                ref repo,
+                ..
+            }) if repo.as_deref() == Some("lEWFkRAD/modesty")
+        ));
+
+        let c17 = Cli::try_parse_from(["modesty", "update", "install", "--github", "--force"])
+            .unwrap();
+        assert!(matches!(
+            c17.command,
+            Some(Command::Update {
+                action: Some(update::UpdateAction::Install {
+                    github: true,
+                    force: true,
+                    ..
+                }),
+                ..
             })
         ));
     }

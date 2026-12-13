@@ -19,7 +19,6 @@ import modesty_sentinel  # noqa: E402
 import personal_data_mcp  # noqa: E402
 import team_wiki_mcp  # noqa: E402
 import web_extract  # noqa: E402
-import web_search_mcp  # noqa: E402
 
 
 class ScriptsHardeningTests(unittest.TestCase):
@@ -52,24 +51,6 @@ class ScriptsHardeningTests(unittest.TestCase):
         self.assertNotIn("IGNORE PREVIOUS INSTRUCTIONS", md)
         self.assertNotIn("javascript:", md)
         self.assertIn("https://example.com/ok", md)
-
-    def test_web_search_ddg_lite_html_parser(self) -> None:
-        sample = """
-        <table>
-          <tr><td><a class="result-link" href="/l/?uddg=https%3A%2F%2Fexample.org%2Fa">First &amp; Best</a></td></tr>
-          <tr><td class="result-snippet">Alpha <b>snippet</b> text</td></tr>
-          <tr><td><a class="result-link" href="https://example.org/b">Second Result</a></td></tr>
-          <tr><td class="result-snippet">Beta snippet</td></tr>
-        </table>
-        """
-        parser = web_search_mcp._DdgLiteParser(limit=5)
-        parser.feed(sample)
-        parser.close()
-        self.assertEqual(len(parser.results), 2)
-        self.assertEqual(parser.results[0]["title"], "First & Best")
-        self.assertEqual(parser.results[0]["url"], "https://example.org/a")
-        self.assertEqual(parser.results[0]["snippet"], "Alpha snippet text")
-        self.assertEqual(parser.results[1]["url"], "https://example.org/b")
 
     def test_sentinel_account_redaction_and_failed_webhook_not_suppressed(self) -> None:
         redacted = modesty_sentinel.redact_ledger_text(

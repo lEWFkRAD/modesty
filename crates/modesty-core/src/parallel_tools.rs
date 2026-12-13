@@ -3,8 +3,12 @@
 //!
 //! Safety invariants:
 //! - Only strictly read-only, independent calls are eligible for concurrent execution.
-//! - Writes, terminal/shell commands, destructive operations, and non-read-only MCP plugin
-//!   tools always serialize (`ToolBatchWave::Serial`) and never run concurrently with siblings.
+//! - Writes, terminal/shell commands, and destructive operations always serialize
+//!   (`ToolBatchWave::Serial`) and never run concurrently with siblings.
+//! - Non-read-only MCP plugin calls to *distinct* servers may run concurrently in a
+//!   `ToolBatchWave::PluginLane`; calls to the *same* server are split into successive lanes,
+//!   so per-server ordering is preserved and same-server calls never overlap. A lane is still a
+//!   barrier: it runs after every earlier wave and before every later one.
 //! - Results are always returned in original emitted call order regardless of completion order.
 //! - Mid-batch cancellation records per-call outcome: `Completed`, `Cancelled`, or `NotRun`.
 
@@ -42,8 +46,21 @@ pub struct BatchCallDescriptor {
     pub target_path: Option<PathBuf>,
     /// True if this call targets the filesystem as a read (`read_file`, `search_files`, `list_dir`).
     pub is_file_read: bool,
+    /// MCP server (plugin) name when this call is a plugin tool call resolved from trusted
+    /// registry metadata. Distinct servers may run concurrently; the same server stays ordered.
+    pub plugin: Option<String>,
     /// True if already short-circuited by loop guard or malformed JSON before execution.
     pub loop_blocked: bool,
+}
+
+/// Trusted MCP plugin call target resolved from registry/manifest metadata (never from LLM args).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginCallTarget {
+    /// MCP server (plugin) name that owns the tool.
+    pub plugin: String,
+    /// True only when the server's `annotations.readOnlyHint` or the manifest
+    /// `read_only_tools` list marks the tool read-only.
+    pub read_only: bool,
 }
 
 /// Detected conflict between two calls in the same assistant batch.
@@ -60,6 +77,10 @@ pub enum ToolBatchWave {
     /// Consecutive read-only (or fast-fail loop-blocked) calls that may run concurrently
     /// up to the configured semaphore concurrency cap.
     Parallel(Vec<usize>),
+    /// Non-read-only MCP plugin calls to *distinct* servers that may run concurrently, up to the
+    /// same concurrency cap. Consecutive calls to the same server land in successive lanes, so
+    /// per-server ordering is preserved and same-server calls never overlap.
+    PluginLane(Vec<usize>),
     /// Side-effecting call that runs strictly alone, after all prior waves complete and
     /// before any subsequent wave starts.
     Serial(usize),
@@ -183,15 +204,20 @@ pub fn extract_file_target_path(
 }
 
 /// Build a [`BatchCallDescriptor`] for a single normalized tool call.
+///
+/// `plugin_target` carries the MCP server name and read-only flag resolved from trusted
+/// registry metadata for `mcp__server__tool` / `mcp_plugin(action="call")` calls. It is
+/// `None` for every non-MCP tool, and for MCP calls whose server could not be resolved
+/// (those stay fail-closed on the `Serial` path).
 pub fn describe_batch_call(
     index: usize,
     default_cwd: &str,
     tool_name: &str,
     args: &Value,
-    plugin_read_only: Option<bool>,
+    plugin_target: Option<&PluginCallTarget>,
     loop_blocked: bool,
 ) -> BatchCallDescriptor {
-    let mutability = classify_tool_mutability(tool_name, args, plugin_read_only);
+    let mutability = classify_tool_mutability(tool_name, args, plugin_target.map(|t| t.read_only));
     let is_file_read = matches!(tool_name, "read_file" | "search_files" | "list_dir");
     let target_path = if is_file_read || mutability == ToolMutability::FileWrite {
         extract_file_target_path(default_cwd, tool_name, args)
@@ -204,6 +230,7 @@ pub fn describe_batch_call(
         mutability,
         target_path,
         is_file_read,
+        plugin: plugin_target.map(|t| t.plugin.clone()),
         loop_blocked,
     }
 }
@@ -214,7 +241,7 @@ pub fn detect_batch_conflicts(descriptors: &[BatchCallDescriptor]) -> Vec<BatchC
     let mut conflicts = Vec::new();
     let mut prior_writes: Vec<(usize, Option<&Path>)> = Vec::new();
     let mut prior_reads: Vec<(usize, Option<&Path>)> = Vec::new();
-    let mut prior_globals: Vec<usize> = Vec::new();
+    let mut prior_globals: Vec<(usize, Option<&str>)> = Vec::new();
 
     for d in descriptors {
         if d.loop_blocked {
@@ -255,7 +282,7 @@ pub fn detect_batch_conflicts(descriptors: &[BatchCallDescriptor]) -> Vec<BatchC
                         });
                     }
                 }
-                for &prev_idx in &prior_globals {
+                for &(prev_idx, _) in &prior_globals {
                     conflicts.push(BatchConflict {
                         call_index: d.index,
                         conflicting_with: prev_idx,
@@ -288,7 +315,14 @@ pub fn detect_batch_conflicts(descriptors: &[BatchCallDescriptor]) -> Vec<BatchC
                         ),
                     });
                 }
-                for &prev_idx in &prior_globals {
+                for &(prev_idx, prev_plugin) in &prior_globals {
+                    // MCP calls to two different servers are independent and may share a plugin
+                    // lane; two calls to the same server (or any non-MCP global) still conflict.
+                    if let (Some(a), Some(b)) = (prev_plugin, d.plugin.as_deref()) {
+                        if a != b {
+                            continue;
+                        }
+                    }
                     conflicts.push(BatchConflict {
                         call_index: d.index,
                         conflicting_with: prev_idx,
@@ -298,7 +332,7 @@ pub fn detect_batch_conflicts(descriptors: &[BatchCallDescriptor]) -> Vec<BatchC
                         ),
                     });
                 }
-                prior_globals.push(d.index);
+                prior_globals.push((d.index, d.plugin.as_deref()));
             }
             ToolMutability::ReadOnly => {
                 if d.is_file_read {
@@ -319,7 +353,7 @@ pub fn detect_batch_conflicts(descriptors: &[BatchCallDescriptor]) -> Vec<BatchC
                             });
                         }
                     }
-                    for &prev_idx in &prior_globals {
+                    for &(prev_idx, _) in &prior_globals {
                         conflicts.push(BatchConflict {
                             call_index: d.index,
                             conflicting_with: prev_idx,
@@ -339,15 +373,46 @@ pub fn detect_batch_conflicts(descriptors: &[BatchCallDescriptor]) -> Vec<BatchC
 
 /// Partition an ordered batch of tool calls into ordered execution waves:
 /// - Consecutive read-only (or loop-blocked fast-fail) calls group into `ToolBatchWave::Parallel`.
-/// - Every side-effecting call (`FileWrite` or `GlobalSideEffect`) becomes a `ToolBatchWave::Serial`
-///   barrier, so it never executes concurrently with any sibling and always respects call order
-///   relative to reads/writes before and after it.
+/// - Consecutive non-read-only MCP plugin calls to *distinct* servers group into
+///   `ToolBatchWave::PluginLane` so one slow server cannot queue another server's call. A repeat
+///   call to a server already present in the current lane closes that lane first, so same-server
+///   calls always run strictly ordered and never overlap.
+/// - Every other side-effecting call (`FileWrite`, terminal, unknown tool) stays a
+///   `ToolBatchWave::Serial` barrier that never executes concurrently with any sibling.
+/// - Every wave type is a barrier relative to the others: waves run in emitted order.
 pub fn plan_tool_batch_waves(descriptors: &[BatchCallDescriptor]) -> Vec<ToolBatchWave> {
     let mut waves = Vec::new();
     let mut pending_parallel: Vec<usize> = Vec::new();
+    let mut pending_lane: Vec<usize> = Vec::new();
+    let mut lane_plugins: Vec<&str> = Vec::new();
 
     for d in descriptors {
-        if d.loop_blocked || d.mutability == ToolMutability::ReadOnly {
+        let is_read_only = d.loop_blocked || d.mutability == ToolMutability::ReadOnly;
+        let lane_plugin = if is_read_only { None } else { d.plugin.as_deref() };
+
+        if let Some(plugin) = lane_plugin {
+            if !pending_parallel.is_empty() {
+                waves.push(ToolBatchWave::Parallel(std::mem::take(
+                    &mut pending_parallel,
+                )));
+            }
+            if lane_plugins.contains(&plugin) {
+                // This server already has an earlier in-flight-ordered call in the lane: close the
+                // lane so the new call runs strictly after it.
+                waves.push(ToolBatchWave::PluginLane(std::mem::take(&mut pending_lane)));
+                lane_plugins.clear();
+            }
+            pending_lane.push(d.index);
+            lane_plugins.push(plugin);
+            continue;
+        }
+
+        if !pending_lane.is_empty() {
+            waves.push(ToolBatchWave::PluginLane(std::mem::take(&mut pending_lane)));
+            lane_plugins.clear();
+        }
+
+        if is_read_only {
             pending_parallel.push(d.index);
         } else {
             if !pending_parallel.is_empty() {
@@ -360,6 +425,9 @@ pub fn plan_tool_batch_waves(descriptors: &[BatchCallDescriptor]) -> Vec<ToolBat
     }
     if !pending_parallel.is_empty() {
         waves.push(ToolBatchWave::Parallel(pending_parallel));
+    }
+    if !pending_lane.is_empty() {
+        waves.push(ToolBatchWave::PluginLane(pending_lane));
     }
     waves
 }
@@ -453,12 +521,60 @@ async fn wait_cancelled(rx: &mut watch::Receiver<bool>) {
     std::future::pending::<()>().await;
 }
 
+/// Run `indices` concurrently (bounded by `sem`), recording each completed value in `slots`.
+///
+/// Returns `false` when turn cancellation interrupted the group. Completed siblings keep their
+/// `Completed` slot, in-flight siblings stay `Running` (reported as `Cancelled`), and siblings
+/// that never acquired a permit stay `NotRun`, exactly as the pre-existing parallel wave did.
+async fn run_concurrent_group<T, Fut, MakeFut>(
+    indices: &[usize],
+    sem: &Arc<Semaphore>,
+    slots: &Arc<Mutex<Vec<SlotTrack<T>>>>,
+    cancel_rx: &mut watch::Receiver<bool>,
+    make_future: &mut MakeFut,
+) -> bool
+where
+    MakeFut: FnMut(usize) -> Fut,
+    Fut: Future<Output = T>,
+{
+    let mut futs = Vec::with_capacity(indices.len());
+    for &idx in indices {
+        let fut = make_future(idx);
+        let sem_c = Arc::clone(sem);
+        let slots_c = Arc::clone(slots);
+        let cancel_check = cancel_rx.clone();
+        futs.push(async move {
+            let Ok(_permit) = sem_c.acquire_owned().await else {
+                return;
+            };
+            if *cancel_check.borrow() {
+                // Never started: leave slot as NotRun.
+                return;
+            }
+            {
+                let mut guard = slots_c.lock().await;
+                guard[idx] = SlotTrack::Running;
+            }
+            let res = fut.await;
+            let mut guard = slots_c.lock().await;
+            guard[idx] = SlotTrack::Completed(res);
+        });
+    }
+    tokio::select! {
+        biased;
+        _ = wait_cancelled(cancel_rx) => false,
+        _ = futures_util::future::join_all(futs) => true,
+    }
+}
+
 /// Execute planned waves in order with:
-/// - configurable concurrency cap (`max_concurrency`) on `ToolBatchWave::Parallel` waves,
+/// - configurable concurrency cap (`max_concurrency`) on `ToolBatchWave::Parallel` and
+///   `ToolBatchWave::PluginLane` waves,
 /// - strict serial execution on `ToolBatchWave::Serial` waves,
 /// - deterministic original-call-order output regardless of completion order,
 /// - accurate per-call cancellation accounting (`Completed`, `Cancelled`, `NotRun`), and
-/// - optional callback `on_serial_result` so callers can observe pending approvals between waves.
+/// - optional callback `on_serial_result` so callers can observe pending approvals between waves
+///   (invoked for `Serial` calls and for each finished `PluginLane` member, in emitted order).
 pub async fn execute_waves_cancellable<T, Fut, MakeFut, OnSerial>(
     waves: &[ToolBatchWave],
     total_calls: usize,
@@ -530,36 +646,36 @@ where
                         break;
                     }
                 } else {
-                    let mut futs = Vec::with_capacity(indices.len());
-                    for &idx in indices {
-                        let fut = make_future(idx);
-                        let sem_c = Arc::clone(&sem);
-                        let slots_c = Arc::clone(&slots);
-                        let cancel_check = cancel_rx.clone();
-                        futs.push(async move {
-                            let Ok(_permit) = sem_c.acquire_owned().await else {
-                                return;
-                            };
-                            if *cancel_check.borrow() {
-                                // Never started: leave slot as NotRun.
-                                return;
-                            }
-                            {
-                                let mut guard = slots_c.lock().await;
-                                guard[idx] = SlotTrack::Running;
-                            }
-                            let res = fut.await;
-                            let mut guard = slots_c.lock().await;
-                            guard[idx] = SlotTrack::Completed(res);
-                        });
+                    if !run_concurrent_group(indices, &sem, &slots, cancel_rx, &mut make_future).await
+                    {
+                        cancelled = true;
+                        break;
                     }
-                    tokio::select! {
-                        biased;
-                        _ = wait_cancelled(cancel_rx) => {
-                            cancelled = true;
-                            break;
+                }
+            }
+            ToolBatchWave::PluginLane(indices) => {
+                if !run_concurrent_group(indices, &sem, &slots, cancel_rx, &mut make_future).await {
+                    cancelled = true;
+                    break;
+                }
+                // Per-server ordering is guaranteed by the lane split; surface each finished lane
+                // member in emitted order so a pending approval still defers every later wave.
+                for &idx in indices {
+                    let taken = {
+                        let mut guard = slots.lock().await;
+                        let slot = std::mem::replace(&mut guard[idx], SlotTrack::NotRun);
+                        match slot {
+                            SlotTrack::Completed(v) => Some(v),
+                            other => {
+                                guard[idx] = other;
+                                None
+                            }
                         }
-                        _ = futures_util::future::join_all(futs) => {}
+                    };
+                    if let Some(res) = taken {
+                        on_serial_result(idx, &res);
+                        let mut guard = slots.lock().await;
+                        guard[idx] = SlotTrack::Completed(res);
                     }
                 }
             }
@@ -591,6 +707,14 @@ mod tests {
 
     #[test]
     fn eligibility_and_wave_planning_rules() {
+        let docs_ro = PluginCallTarget {
+            plugin: "docs".into(),
+            read_only: true,
+        };
+        let stripe_rw = PluginCallTarget {
+            plugin: "stripe".into(),
+            read_only: false,
+        };
         let descs = vec![
             describe_batch_call(0, "/ws", "read_file", &json!({"path": "a.rs"}), None, false),
             describe_batch_call(
@@ -606,7 +730,7 @@ mod tests {
                 "/ws",
                 "mcp__docs__get_page",
                 &json!({"id": "1"}),
-                Some(true),
+                Some(&docs_ro),
                 false,
             ),
             describe_batch_call(
@@ -623,7 +747,7 @@ mod tests {
                 "/ws",
                 "mcp__stripe__charge",
                 &json!({"amount": 100}),
-                Some(false),
+                Some(&stripe_rw),
                 false,
             ),
             describe_batch_call(6, "/ws", "unknown_custom_tool", &json!({}), None, false),
@@ -637,6 +761,9 @@ mod tests {
         // Fail-closed: non-read-only MCP and unknown tools are GlobalSideEffect.
         assert_eq!(descs[5].mutability, ToolMutability::GlobalSideEffect);
         assert_eq!(descs[6].mutability, ToolMutability::GlobalSideEffect);
+        // Only resolved MCP calls carry a server name; unknown tools have none.
+        assert_eq!(descs[5].plugin.as_deref(), Some("stripe"));
+        assert!(descs[6].plugin.is_none());
 
         let waves = plan_tool_batch_waves(&descs);
         assert_eq!(
@@ -645,7 +772,7 @@ mod tests {
                 ToolBatchWave::Parallel(vec![0, 1, 2]),
                 ToolBatchWave::Serial(3),
                 ToolBatchWave::Parallel(vec![4]),
-                ToolBatchWave::Serial(5),
+                ToolBatchWave::PluginLane(vec![5]),
                 ToolBatchWave::Serial(6),
             ]
         );
@@ -868,5 +995,343 @@ mod tests {
             conflicts_with_pending_approval(&descs[3], &pending_paths, false).is_none(),
             "disjoint read_file should not be deferred"
         );
+    }
+
+    fn mcp_call(index: usize, server: &PluginCallTarget) -> BatchCallDescriptor {
+        describe_batch_call(
+            index,
+            "/ws",
+            &format!("mcp__{}__write", server.plugin),
+            &json!({"call": index}),
+            Some(server),
+            false,
+        )
+    }
+
+    #[test]
+    fn mcp_plugin_calls_lane_per_server_instead_of_one_global_queue() {
+        let alpha = PluginCallTarget {
+            plugin: "alpha".into(),
+            read_only: false,
+        };
+        let beta = PluginCallTarget {
+            plugin: "beta".into(),
+            read_only: false,
+        };
+
+        // Two separate servers in one batch share a lane: no cross-server queue.
+        let cross_server = vec![mcp_call(0, &alpha), mcp_call(1, &beta)];
+        assert_eq!(
+            plan_tool_batch_waves(&cross_server),
+            vec![ToolBatchWave::PluginLane(vec![0, 1])]
+        );
+
+        // Repeated calls to the same server never share a lane: per-server ordering holds.
+        let same_server = vec![mcp_call(0, &alpha), mcp_call(1, &alpha)];
+        assert_eq!(
+            plan_tool_batch_waves(&same_server),
+            vec![
+                ToolBatchWave::PluginLane(vec![0]),
+                ToolBatchWave::PluginLane(vec![1]),
+            ]
+        );
+
+        // alpha, beta, alpha must not let the second alpha overtake the first.
+        let interleaved = vec![
+            mcp_call(0, &alpha),
+            mcp_call(1, &beta),
+            mcp_call(2, &alpha),
+        ];
+        assert_eq!(
+            plan_tool_batch_waves(&interleaved),
+            vec![
+                ToolBatchWave::PluginLane(vec![0, 1]),
+                ToolBatchWave::PluginLane(vec![2]),
+            ]
+        );
+
+        // Lanes remain barriers: local writes, terminal calls, and reads keep emitted order.
+        let mixed = vec![
+            mcp_call(0, &alpha),
+            describe_batch_call(
+                1,
+                "/ws",
+                "write_file",
+                &json!({"path": "a.rs", "content": "x"}),
+                None,
+                false,
+            ),
+            mcp_call(2, &beta),
+            describe_batch_call(3, "/ws", "read_file", &json!({"path": "a.rs"}), None, false),
+            describe_batch_call(4, "/ws", "terminal", &json!({"command": "cargo test"}), None, false),
+            mcp_call(5, &alpha),
+        ];
+        assert_eq!(
+            plan_tool_batch_waves(&mixed),
+            vec![
+                ToolBatchWave::PluginLane(vec![0]),
+                ToolBatchWave::Serial(1),
+                ToolBatchWave::PluginLane(vec![2]),
+                ToolBatchWave::Parallel(vec![3]),
+                ToolBatchWave::Serial(4),
+                ToolBatchWave::PluginLane(vec![5]),
+            ]
+        );
+    }
+
+    #[test]
+    fn unresolved_mcp_plugin_call_stays_fail_closed_serial() {
+        let ghost = describe_batch_call(0, "/ws", "mcp__ghost__write", &json!({}), None, false);
+        assert!(ghost.plugin.is_none());
+        assert_eq!(ghost.mutability, ToolMutability::GlobalSideEffect);
+        assert_eq!(
+            plan_tool_batch_waves(std::slice::from_ref(&ghost)),
+            vec![ToolBatchWave::Serial(0)]
+        );
+    }
+
+    #[test]
+    fn conflict_detection_skips_independent_plugin_servers_only() {
+        let alpha = PluginCallTarget {
+            plugin: "alpha".into(),
+            read_only: false,
+        };
+        let beta = PluginCallTarget {
+            plugin: "beta".into(),
+            read_only: false,
+        };
+
+        assert!(
+            detect_batch_conflicts(&[mcp_call(0, &alpha), mcp_call(1, &beta)]).is_empty(),
+            "two different MCP servers are independent"
+        );
+
+        let same = detect_batch_conflicts(&[mcp_call(0, &alpha), mcp_call(1, &alpha)]);
+        assert_eq!(same.len(), 1);
+        assert_eq!(same[0].call_index, 1);
+        assert_eq!(same[0].conflicting_with, 0);
+
+        // A plugin call still conflicts with an earlier local write.
+        let after_write = detect_batch_conflicts(&[
+            describe_batch_call(
+                0,
+                "/ws",
+                "write_file",
+                &json!({"path": "a.rs"}),
+                None,
+                false,
+            ),
+            mcp_call(1, &beta),
+        ]);
+        assert_eq!(after_write.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn distinct_servers_in_one_lane_progress_independently() {
+        let waves = vec![ToolBatchWave::PluginLane(vec![0, 1, 2])];
+        let (_tx, mut cancel_rx) = watch::channel(false);
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_seen = Arc::new(AtomicUsize::new(0));
+        // Equal latencies: a serialized queue would need 450ms, a lane needs ~150ms.
+        let delays_ms = [150u64, 150, 150];
+
+        let t0 = Instant::now();
+        let report = execute_waves_cancellable(
+            &waves,
+            3,
+            4,
+            &mut cancel_rx,
+            |idx| {
+                let inf = Arc::clone(&in_flight);
+                let mx = Arc::clone(&max_seen);
+                let d = delays_ms[idx];
+                async move {
+                    let cur = inf.fetch_add(1, Ordering::SeqCst) + 1;
+                    mx.fetch_max(cur, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(d)).await;
+                    inf.fetch_sub(1, Ordering::SeqCst);
+                    format!("server-{idx}")
+                }
+            },
+            |_, _| {},
+        )
+        .await;
+        let elapsed = t0.elapsed();
+
+        assert!(!report.cancelled);
+        assert_eq!(
+            max_seen.load(Ordering::SeqCst),
+            3,
+            "calls to distinct servers must be in flight together"
+        );
+        assert!(
+            elapsed < Duration::from_millis(400),
+            "lane ({elapsed:?}) should beat a serialized 450ms queue"
+        );
+        let vals: Vec<String> = report
+            .outcomes
+            .into_iter()
+            .map(|o| match o {
+                CallSlotOutcome::Completed(v) => v,
+                other => panic!("expected Completed, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(vals, vec!["server-0", "server-1", "server-2"]);
+    }
+
+    #[tokio::test]
+    async fn same_server_calls_stay_strictly_ordered_and_never_overlap() {
+        let alpha = PluginCallTarget {
+            plugin: "alpha".into(),
+            read_only: false,
+        };
+        let descs = vec![mcp_call(0, &alpha), mcp_call(1, &alpha)];
+        let waves = plan_tool_batch_waves(&descs);
+
+        let (_tx, mut cancel_rx) = watch::channel(false);
+        let started = Arc::new(Mutex::new(Vec::<usize>::new()));
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_seen = Arc::new(AtomicUsize::new(0));
+
+        let t0 = Instant::now();
+        let report = execute_waves_cancellable(
+            &waves,
+            2,
+            4,
+            &mut cancel_rx,
+            |idx| {
+                let started_c = Arc::clone(&started);
+                let inf = Arc::clone(&in_flight);
+                let mx = Arc::clone(&max_seen);
+                async move {
+                    let cur = inf.fetch_add(1, Ordering::SeqCst) + 1;
+                    mx.fetch_max(cur, Ordering::SeqCst);
+                    started_c.lock().await.push(idx);
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                    inf.fetch_sub(1, Ordering::SeqCst);
+                    format!("alpha-{idx}")
+                }
+            },
+            |_, _| {},
+        )
+        .await;
+        let elapsed = t0.elapsed();
+
+        assert!(!report.cancelled);
+        assert_eq!(
+            max_seen.load(Ordering::SeqCst),
+            1,
+            "one server must never have two calls in flight"
+        );
+        assert!(
+            elapsed >= Duration::from_millis(155),
+            "same-server calls must serialize ({elapsed:?})"
+        );
+        assert_eq!(*started.lock().await, vec![0usize, 1]);
+    }
+
+    #[tokio::test]
+    async fn lane_member_timeout_does_not_block_or_cancel_its_sibling() {
+        let waves = vec![ToolBatchWave::PluginLane(vec![0, 1])];
+        let (_tx, mut cancel_rx) = watch::channel(false);
+
+        let report = execute_waves_cancellable(
+            &waves,
+            2,
+            4,
+            &mut cancel_rx,
+            |idx| async move {
+                if idx == 0 {
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    "slow-server-ok".to_string()
+                } else {
+                    // Per-call timeout is applied by the caller, exactly as in turn_loop.
+                    "Error: tool call timed out after 1s".to_string()
+                }
+            },
+            |_, _| {},
+        )
+        .await;
+
+        assert!(!report.cancelled, "a single timeout must not cancel the batch");
+        assert!(matches!(
+            &report.outcomes[0],
+            CallSlotOutcome::Completed(v) if v == "slow-server-ok"
+        ));
+        assert!(matches!(
+            &report.outcomes[1],
+            CallSlotOutcome::Completed(v) if v.starts_with("Error: tool call timed out")
+        ));
+    }
+
+    #[tokio::test]
+    async fn plugin_lane_cancellation_records_completed_and_cancelled() {
+        let waves = vec![ToolBatchWave::PluginLane(vec![0, 1, 2])];
+        let (cancel_tx, mut cancel_rx) = watch::channel(false);
+        let tx_clone = cancel_tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            let _ = tx_clone.send(true);
+        });
+
+        let report = execute_waves_cancellable(
+            &waves,
+            3,
+            2,
+            &mut cancel_rx,
+            |idx| async move {
+                if idx == 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    format!("done-{idx}")
+                } else {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    format!("done-{idx}")
+                }
+            },
+            |_, _| {},
+        )
+        .await;
+
+        assert!(report.cancelled);
+        assert!(matches!(
+            &report.outcomes[0],
+            CallSlotOutcome::Completed(v) if v == "done-0"
+        ));
+        assert!(matches!(&report.outcomes[1], CallSlotOutcome::Cancelled));
+        assert!(matches!(&report.outcomes[2], CallSlotOutcome::Cancelled));
+    }
+
+    #[tokio::test]
+    async fn plugin_lane_reports_pending_approvals_in_emitted_order() {
+        let waves = vec![
+            ToolBatchWave::PluginLane(vec![0, 1]),
+            ToolBatchWave::Serial(2),
+        ];
+        let (_tx, mut cancel_rx) = watch::channel(false);
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
+
+        let seen_c = Arc::clone(&seen);
+        let report = execute_waves_cancellable(
+            &waves,
+            3,
+            4,
+            &mut cancel_rx,
+            |idx| async move {
+                if idx == 0 {
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                }
+                format!("res-{idx}")
+            },
+            move |idx, _| {
+                seen_c
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(idx);
+            },
+        )
+        .await;
+
+        assert!(!report.cancelled);
+        assert_eq!(*seen.lock().unwrap_or_else(|e| e.into_inner()), vec![0usize, 1, 2]);
     }
 }

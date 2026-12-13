@@ -698,22 +698,16 @@ pub(crate) async fn run_subagent_worker(
                 format!("{} {}", tc.name, arg_hint)
             };
             let loop_blocked_msg = sub_loop_guard.check_before_exec(&tc.name, &parsed_sub_args);
-            let plugin_read_only = if tc.name.starts_with("mcp__") {
+            let plugin_target = {
                 let reg = ctx.plugins.lock().await;
-                Some(
-                    reg.resolve_qualified(&tc.name)
-                        .map(|(p, t)| reg.is_tool_read_only(&p, &t))
-                        .unwrap_or(false),
-                )
-            } else {
-                None
+                crate::runtime::resolve_plugin_call_target(&reg, &tc.name, &parsed_sub_args)
             };
             sub_descs.push(parallel_tools::describe_batch_call(
                 idx,
                 &ctx.config.cwd,
                 &tc.name,
                 &parsed_sub_args,
-                plugin_read_only,
+                plugin_target.as_ref(),
                 loop_blocked_msg.is_some() || !allowed,
             ));
             prepped.push(SubCallPrep {
@@ -812,7 +806,9 @@ pub(crate) async fn run_subagent_worker(
                     };
                     sub_outputs[idx] = Some(out);
                 }
-                ToolBatchWave::Parallel(indices) => {
+                // A plugin lane is already split per server by the planner, so running its members
+                // concurrently here can never reorder one server's calls relative to each other.
+                ToolBatchWave::PluginLane(indices) | ToolBatchWave::Parallel(indices) => {
                     for &idx in &indices {
                         total_tool_calls += 1;
                         SubagentManager::record_progress(

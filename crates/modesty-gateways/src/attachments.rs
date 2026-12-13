@@ -1,12 +1,15 @@
 use crate::*;
+use crate::sse_coalesce::{sse_payload_stream, TEXT_DELTA_FLUSH_WINDOW};
 use axum::{
     extract::{Path, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{
-        sse::{Event, KeepAlive, Sse}, IntoResponse,
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse,
     },
     Json,
 };
+use futures_util::StreamExt;
 use modesty_core::{
     ModestyConfig,
     ModestyRuntime, StreamEvent, ThinkingLevel,
@@ -511,17 +514,10 @@ pub(crate) async fn api_chat(
             }
         }
     });
-    let stream =
-        futures_util::stream::unfold((rx, stream_sid), |(mut rx, stream_sid)| async move {
-            rx.recv().await.map(|ev| {
-                forward_build_watch_draft(&stream_sid, &ev);
-                let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
-                (
-                    Ok::<Event, Infallible>(Event::default().event("stream").data(data)),
-                    (rx, stream_sid),
-                )
-            })
-        });
+    // Coalesce adjacent text deltas (first one immediate, then batches of up to 16 ms)
+    // while flushing pending text before any control event; see `sse_coalesce`.
+    let stream = sse_payload_stream(rx, stream_sid, TEXT_DELTA_FLUSH_WINDOW)
+        .map(|data| Ok::<Event, Infallible>(Event::default().event("stream").data(data)));
     let sse = Sse::new(stream).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(15))

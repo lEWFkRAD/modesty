@@ -22,6 +22,7 @@ pub mod peers;
 pub mod peers_worker;
 mod push;
 mod routes;
+mod sse_coalesce;
 mod telegram;
 mod web;
 

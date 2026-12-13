@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -61,15 +60,41 @@ pub(crate) fn adaptive_reasoning_budget_cap(
     prior_has_tool_activity: bool,
     has_active_goal_or_plan: bool,
 ) -> Option<u32> {
-    if thinking != ThinkingLevel::High || has_active_goal_or_plan {
-        return None;
-    }
-    let disabled = std::env::var("MODESTY_ADAPTIVE_REASONING_BUDGET")
+    adaptive_reasoning_budget_cap_with(
+        base_cap,
+        thinking,
+        round,
+        prompt,
+        prior_has_tool_activity,
+        has_active_goal_or_plan,
+        adaptive_reasoning_budget_disabled(),
+    )
+}
+
+/// Reads the `MODESTY_ADAPTIVE_REASONING_BUDGET` kill switch (0/false/off disable the cap).
+pub(crate) fn adaptive_reasoning_budget_disabled() -> bool {
+    std::env::var("MODESTY_ADAPTIVE_REASONING_BUDGET")
         .ok()
         .is_some_and(|v| {
             let t = v.trim();
             t == "0" || t.eq_ignore_ascii_case("false") || t.eq_ignore_ascii_case("off")
-        });
+        })
+}
+
+/// Pure form of [`adaptive_reasoning_budget_cap`] with the environment kill switch passed in,
+/// so offline contract tests never mutate process-global env vars.
+pub(crate) fn adaptive_reasoning_budget_cap_with(
+    base_cap: u32,
+    thinking: ThinkingLevel,
+    round: usize,
+    prompt: &str,
+    prior_has_tool_activity: bool,
+    has_active_goal_or_plan: bool,
+    disabled: bool,
+) -> Option<u32> {
+    if thinking != ThinkingLevel::High || has_active_goal_or_plan {
+        return None;
+    }
     if disabled {
         return None;
     }
@@ -99,8 +124,53 @@ pub(crate) fn adaptive_reasoning_budget_cap(
     None
 }
 
+/// Modesty's single-shot intra-turn TIR routing reminder.
+///
+/// Barbatos owns interception: it returns authorized read results inside the same model turn and
+/// dedups overlapping TIR schemas. Modesty's only contract here is to nudge *once* per turn, only
+/// for TIR-capable profiles, only before any native hop has been observed, and only after enough
+/// interception-eligible outer calls accumulated. `pending_nudge_present` keeps a second nudge
+/// from queuing while one is already waiting to be delivered.
+pub(crate) fn should_emit_tir_bypass_nudge(
+    is_tir_model: bool,
+    nudge_already_sent: bool,
+    native_tir_hops: usize,
+    bypass_candidates: u32,
+    pending_nudge_present: bool,
+) -> bool {
+    is_tir_model
+        && !nudge_already_sent
+        && native_tir_hops == 0
+        && bypass_candidates >= 4
+        && !pending_nudge_present
+}
+
+/// True when an empty completion is actually Barbatos reporting that it exhausted the native TIR
+/// hop budget. In that case Modesty must not launch an empty-response retry: the engine already
+/// owns the budget, and a retry would duplicate the intervention.
+pub(crate) fn tir_cap_reached(
+    empty_reply: bool,
+    is_tir_model: bool,
+    hops: &[TirHopRecord],
+    reasoning: &str,
+) -> bool {
+    if !empty_reply || !is_tir_model {
+        return false;
+    }
+    let capped_hop = hops.iter().any(|h| {
+        !h.ok
+            && h.latency_ms == 0.0
+            && (empty_reply
+                || h.summary.to_ascii_lowercase().contains("cap")
+                || h.summary.to_ascii_lowercase().contains("limit")
+                || h.summary.to_ascii_lowercase().contains("budget"))
+    });
+    capped_hop || reasoning.contains("maximum TIR calls reached")
+}
+
 use super::{
-    annotate_plugin_tool_read_only, extract_file_attach_path, wait_turn_cancelled, ModestyRuntime,
+    annotate_plugin_tool_read_only, extract_file_attach_path, resolve_plugin_call_target,
+    wait_turn_cancelled, ModestyRuntime,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -719,7 +789,6 @@ impl ModestyRuntime {
             }
         }
         let model_profile = self.basalt.model_profile(&active_model);
-        let minimal_mode = self.is_minimal_harness_for(&model_profile).await;
         let _ = self.sessions.expire_stale_open_loops().await;
         let prompt_open_loops = self
             .sessions
@@ -732,28 +801,15 @@ impl ModestyRuntime {
             .unwrap_or_default();
         let has_active_plan = self.load_plan(session_id).is_some();
         let has_active_goal = self.load_goal().is_some_and(|g| g.status == "active");
-        let base_tools = self
-            .turn_tool_specs_for_session(
+        let tools = self
+            .turn_tool_specs_for_profile(
                 active_scope.as_ref(),
                 has_active_plan,
                 has_active_goal,
                 !prompt_open_loops.is_empty(),
+                &model_profile,
             )
             .await;
-        let tools: Cow<'static, [Value]> = if model_profile.is_tir {
-            base_tools
-        } else if minimal_mode {
-            Cow::Owned(tool_adapt::adapt_tools_for_profile_minimal(
-                &base_tools,
-                &model_profile,
-            ))
-        } else {
-            Cow::Owned(tool_adapt::adapt_tools_for_profile(
-                &base_tools,
-                &model_profile,
-                true,
-            ))
-        };
         let basalt_opts = BasaltRequestOptions {
             scope: scope_name.clone(),
             session_header: Some(session_id.to_string()),
@@ -1038,6 +1094,8 @@ impl ModestyRuntime {
         let mut pending_tir_nudge: Option<String> = None;
         let mut pending_empty_retry: Option<EmptyRetryDirective> = None;
         let mut loop_guard = ToolLoopGuard::default();
+        // One round only: a tool call can follow already streamed answer text.
+        let mut tool_echo: Option<String> = None;
 
         for round in 0..max_rounds {
             if *cancel_rx.borrow() {
@@ -1167,7 +1225,7 @@ impl ModestyRuntime {
                 // self-signal fired, buffer ContentDelta during this round (while forwarding
                 // ReasoningDelta/TirHop/etc. live) so first-person machine-state narration can be
                 // scrubbed before reaching any user-facing surface. Normal turns pass `tx` directly.
-                let (stream_tx, fw_collector) = if firewall_active {
+                let (stream_tx, fw_collector) = if firewall_active || tool_echo.is_some() {
                     let (ftx, mut frx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
                     let outer_tx = tx.clone();
                     let handle = tokio::spawn(async move {
@@ -1214,7 +1272,17 @@ impl ModestyRuntime {
                 };
                 match res {
                     Ok(mut c) => {
-                        if firewall_active {
+                        let echo = tool_echo.take().is_some_and(|prev| {
+                            c.tool_calls.is_empty() && c.content == prev && buffered_deltas.concat() == prev
+                        });
+                        if echo {
+                            // Already visible before the tool call. Retain the final
+                            // completion for history, verification and accounting.
+                        } else if !firewall_active {
+                            for text in buffered_deltas {
+                                let _ = tx.send(StreamEvent::ContentDelta { text });
+                            }
+                        } else {
                             if c.tool_calls.is_empty() && !c.content.trim().is_empty() {
                                 let (cleaned_opt, note) =
                                     crate::senses::firewall::scrub(&c.content);
@@ -1437,19 +1505,12 @@ impl ModestyRuntime {
 
             let empty_reply =
                 completion.tool_calls.is_empty() && completion.content.trim().is_empty();
-            let actual_tir_cap_hop = completion.tir_hops.iter().any(|h| {
-                !h.ok
-                    && h.latency_ms == 0.0
-                    && (empty_reply
-                        || h.summary.to_ascii_lowercase().contains("cap")
-                        || h.summary.to_ascii_lowercase().contains("limit")
-                        || h.summary.to_ascii_lowercase().contains("budget"))
-            });
-            let hit_tir_cap = completion.tool_calls.is_empty()
-                && empty_reply
-                && model_profile.is_tir
-                && (actual_tir_cap_hop
-                    || completion.reasoning.contains("maximum TIR calls reached"));
+            let hit_tir_cap = tir_cap_reached(
+                empty_reply,
+                model_profile.is_tir,
+                &completion.tir_hops,
+                &completion.reasoning,
+            );
 
             if empty_reply && !hit_tir_cap {
                 let had_reasoning = !completion.reasoning.trim().is_empty();
@@ -1738,6 +1799,12 @@ impl ModestyRuntime {
                 },
             }
 
+            if !completion.content.trim().is_empty()
+                && completion.content.len() <= 256
+                && !completion.tool_calls.is_empty()
+            {
+                tool_echo = Some(completion.content.clone());
+            }
             let pending_tool_calls: Vec<(String, String)> = completion
                 .tool_calls
                 .iter()
@@ -1801,22 +1868,16 @@ impl ModestyRuntime {
                 let norm_tc = tool_adapt::normalize_tool_call(raw_tc);
                 let parsed_args: Value =
                     serde_json::from_str(&norm_tc.arguments).unwrap_or_else(|_| json!({}));
-                let plugin_read_only = if norm_tc.name.starts_with("mcp__") {
+                let plugin_target = {
                     let reg = self.plugins.lock().await;
-                    Some(
-                        reg.resolve_qualified(&norm_tc.name)
-                            .map(|(p, t)| reg.is_tool_read_only(&p, &t))
-                            .unwrap_or(false),
-                    )
-                } else {
-                    None
+                    resolve_plugin_call_target(&reg, &norm_tc.name, &parsed_args)
                 };
                 descriptors.push(parallel_tools::describe_batch_call(
                     idx,
                     &self.config.cwd,
                     &norm_tc.name,
                     &parsed_args,
-                    plugin_read_only,
+                    plugin_target.as_ref(),
                     block_msg.is_some(),
                 ));
             }
@@ -2493,12 +2554,13 @@ impl ModestyRuntime {
                 });
                 break;
             }
-            if model_profile.is_tir
-                && !tir_bypass_nudge_sent
-                && all_tir_hops.is_empty()
-                && total_tir_bypass_candidates >= 4
-                && pending_tir_nudge.is_none()
-            {
+            if should_emit_tir_bypass_nudge(
+                model_profile.is_tir,
+                tir_bypass_nudge_sent,
+                all_tir_hops.len(),
+                total_tir_bypass_candidates,
+                pending_tir_nudge.is_some(),
+            ) {
                 tir_bypass_nudge_sent = true;
                 pending_tir_nudge = Some(
                     "[Harness note: you have made 4+ outer read/shell tool calls in this turn with 0 native TIR hops. Use native TIR / read-only tools (`fs_inspect`, `read_file`, `search_files`, `sys_probe`, `kb_recall`, or `sandbox_shell`) — and avoid chaining `;`/`&&` in `terminal` — so reads stay in-GPU.]".to_string(),
@@ -3348,6 +3410,40 @@ mod turn_loop_transport_tests {
             kiln_overlay_id: None,
             kiln_loop_mode: None,
             finish_reason: Some("stop".to_string()),
+        }
+    }
+
+    #[tokio::test]
+    async fn tool_round_echo_only_suppresses_an_exact_replay() {
+        for (next, expected) in [("blue", "blue"), ("blue sky", "blueblue sky"), ("red", "bluered")] {
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = ModestyConfig {
+                data_dir: dir.path().display().to_string(),
+                cwd: dir.path().display().to_string(),
+                tir_mode: "off".into(),
+                model: "qwen4-35b-a3b".into(),
+                ..ModestyConfig::default()
+            };
+            let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+            let mut first = text_completion("blue", "");
+            first.tool_calls.push(ToolCall {
+                id: "call_mem".into(), name: if next == "blue" { "loop_track" } else { "memory_update" }.into(),
+                arguments: json!({"file":"MEMORY.md","mode":"append","content":"fixture"}).to_string(),
+                extra_content: None,
+            });
+            let transport = Arc::new(InMemoryTransport::new(vec![
+                ScriptedResponse::Ok(first), ScriptedResponse::Ok(text_completion(next, "")),
+            ]));
+            rt.basalt.set_transport_override(Some(transport.clone()));
+            let sid = rt.create_session().await;
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            rt.run_turn(&sid, "Return only the word blue.", tx).await.unwrap();
+            assert_eq!(transport.recorded.lock().unwrap().len(), 2);
+            let mut visible = String::new();
+            while let Ok(ev) = rx.try_recv() {
+                if let StreamEvent::ContentDelta { text } = ev { visible.push_str(&text); }
+            }
+            assert_eq!(visible, expected);
         }
     }
 

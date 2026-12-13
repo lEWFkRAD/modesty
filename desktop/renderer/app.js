@@ -2413,11 +2413,9 @@ async function selectSession(id, label) {
     if (currentSession !== id || myEpoch !== sessionEpoch) return;
     liveStream = getSessionStream(id);
   }
-  const banner = $('#morning-brief-banner');
   const empty = $('#empty-state');
   const chat = $('#chat');
   chat.innerHTML = '';
-  if (banner) chat.appendChild(banner);
   if (empty) {
     empty.classList.add('hidden');
     chat.appendChild(empty);

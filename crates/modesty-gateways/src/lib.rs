@@ -311,16 +311,6 @@ pub fn build_router_with_state(state: AppState) -> Router {
             "/api/sentinels/cases/{id}/dismiss",
             post(api_sentinel_dismiss),
         )
-        .route("/api/morning-desk", get(api_morning_desk))
-        .route("/api/morning-desk/promote", post(api_morning_desk_promote))
-        .route(
-            "/api/morning-desk/queue/toggle",
-            post(api_morning_desk_queue_toggle),
-        )
-        .route(
-            "/api/morning-desk/refresh-bng",
-            post(api_morning_desk_refresh_bng),
-        )
         .route("/api/proposals", get(api_proposals))
         .route("/api/rsi", get(api_rsi))
         .route("/api/rsi/feedback", post(api_feedback))

@@ -381,30 +381,7 @@ async fn sovereign_studio_endpoints_end_to_end() {
     assert_eq!(av2["ok"], true);
     assert_eq!(av2["verified"], 1);
 
-    // 5. Morning Desk + Queue Toggle + Proposals + Promote (no staged pack -> Rule Zero)
-    let md: Value = client
-        .get(format!("{base}/api/morning-desk"))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(md["proposals"].as_array().unwrap().len(), 1);
-    assert_eq!(md["frontier_queue"][0]["included"], true);
-
-    let tog: Value = client
-        .post(format!("{base}/api/morning-desk/queue/toggle"))
-        .json(&json!({"id": "q1"}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(tog["ok"], true);
-    assert_eq!(tog["item"]["included"], false);
-
+    // 5. Proposals (no staged pack -> Rule Zero)
     let props: Value = client
         .get(format!("{base}/api/proposals"))
         .send()
@@ -414,21 +391,6 @@ async fn sovereign_studio_endpoints_end_to_end() {
         .await
         .unwrap();
     assert_eq!(props["count"], 1);
-
-    let prom: Value = client
-        .post(format!("{base}/api/morning-desk/promote"))
-        .json(&json!({"action": "promote"}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(prom["ok"], false);
-    assert!(prom["locked_reason"]
-        .as_str()
-        .unwrap()
-        .contains("staged_pack.json"));
 
     server.abort();
     let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -1044,85 +1006,6 @@ async fn public_host_auth_case_insensitive_cookie_and_csrf_guard() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-#[tokio::test]
-async fn morning_desk_promote_fails_closed_on_missing_or_low_gates() {
-    let tmp = std::env::temp_dir().join(format!("modesty-promote-{}", uuid::Uuid::new_v4()));
-    let data_dir = tmp.join("data");
-    std::fs::create_dir_all(&data_dir).unwrap();
-
-    let cfg = ModestyConfig {
-        data_dir: data_dir.to_string_lossy().to_string(),
-        ..Default::default()
-    };
-    let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
-    let rt = ModestyRuntime::init(cfg, vault).unwrap();
-    let app = build_router(rt);
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
-    let base = format!("http://{addr}");
-
-    // 1. Missing required gates in staged_pack.json -> FAIL-CLOSED (ok: false)
-    std::fs::write(
-        data_dir.join("staged_pack.json"),
-        r#"{"pack_name":"cand.basalt","bfcl_600":95.0}"#,
-    )
-    .unwrap();
-    let missing_res: Value = client
-        .post(format!("{base}/api/morning-desk/promote"))
-        .json(&json!({"action": "promote"}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(missing_res["ok"], false);
-    assert_eq!(missing_res["validated"], false);
-    let failed = missing_res["failed_gates"].as_array().unwrap();
-    assert!(
-        failed.len() >= 3,
-        "expected missing blind192/tir/draft_tok_s failures: {failed:?}"
-    );
-
-    // 2. Nested `gates.{bfcl_600, blind192, tir_v41, draft_tok_s}` all passing -> ok: true
-    std::fs::write(
-        data_dir.join("staged_pack.json"),
-        r#"{
-                "pack_name": "cand.basalt",
-                "gates": {
-                    "bfcl_600": 93.5,
-                    "blind192": 95.2,
-                    "tir_v41": 98.0,
-                    "tir_baseline": 96.0,
-                    "draft_tok_s": 420.0
-                }
-            }"#,
-    )
-    .unwrap();
-    let pass_res: Value = client
-        .post(format!("{base}/api/morning-desk/promote"))
-        .json(&json!({"action": "promote"}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(pass_res["ok"], true);
-    assert_eq!(pass_res["validated"], true);
-
-    server.abort();
-    let _ = std::fs::remove_dir_all(&tmp);
-}
 
 #[tokio::test]
 async fn speculate_apply_and_twilio_hmac() {
@@ -2570,17 +2453,16 @@ async fn api_proactivity_orders_loops_watch_and_morning_desk_roundtrip() {
     assert_eq!(loop_res["ok"], json!(true));
     let loop_id = loop_res["loop"]["id"].as_str().unwrap().to_string();
 
-    // 3. Morning Desk returns all 4 lanes including open_loops + watch_telemetry.
-    let desk: Value = client
-        .get(format!("{base}/api/morning-desk"))
+    // 3. Open loop is visible via /api/loops.
+    let loops: Value = client
+        .get(format!("{base}/api/loops"))
         .send()
         .await
         .unwrap()
         .json()
         .await
         .unwrap();
-    assert!(desk["watch_telemetry"].is_object());
-    assert_eq!(desk["open_loops"].as_array().unwrap().len(), 1);
+    assert_eq!(loops["loops"].as_array().unwrap().len(), 1);
 
     // Resolve open loop.
     let res_ok: Value = client

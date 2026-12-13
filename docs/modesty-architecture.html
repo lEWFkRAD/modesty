@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Modesty — How the Architecture Works</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --panel: #12161f;
+    --panel-2: #171c28;
+    --ink: #d7dde8;
+    --ink-dim: #8b94a7;
+    --amber: #e8a33d;
+    --cyan: #58c4dc;
+    --green: #6fbf73;
+    --red: #e06c75;
+    --line: #232a3a;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    line-height: 1.6;
+    padding: 0 1.2rem 4rem;
+  }
+  .wrap { max-width: 980px; margin: 0 auto; }
+  header {
+    padding: 3.5rem 0 2rem;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 2.5rem;
+  }
+  header .kicker {
+    color: var(--amber);
+    text-transform: uppercase;
+    letter-spacing: 0.2em;
+    font-size: 0.75rem;
+    margin-bottom: 0.6rem;
+  }
+  h1 { font-size: 2.2rem; font-weight: 600; letter-spacing: -0.01em; }
+  header p.sub { color: var(--ink-dim); margin-top: 0.7rem; max-width: 46rem; }
+  h2 {
+    font-size: 1.35rem;
+    margin: 2.8rem 0 1rem;
+    color: var(--ink);
+    border-left: 3px solid var(--amber);
+    padding-left: 0.8rem;
+  }
+  h3 { font-size: 1.02rem; color: var(--cyan); margin-bottom: 0.4rem; font-weight: 600; }
+  p { margin-bottom: 0.9rem; }
+  .dim { color: var(--ink-dim); }
+  code {
+    font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    padding: 0.05rem 0.35rem;
+    font-size: 0.86em;
+    color: var(--amber);
+  }
+  /* ---- diagram ---- */
+  .diagram {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1rem;
+    margin: 1.4rem 0 0.6rem;
+  }
+  .zone {
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 1.2rem 1.3rem;
+    background: var(--panel);
+  }
+  .zone.inner { border-color: rgba(88,196,220,0.45); }
+  .zone.outer { border-color: rgba(232,163,61,0.45); }
+  .zone .tag {
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.18em;
+    margin-bottom: 0.5rem;
+  }
+  .zone.inner .tag { color: var(--cyan); }
+  .zone.outer .tag { color: var(--amber); }
+  .zone ul { list-style: none; margin-top: 0.4rem; }
+  .zone li {
+    padding: 0.28rem 0;
+    border-bottom: 1px dashed var(--line);
+    font-size: 0.9rem;
+    color: var(--ink-dim);
+  }
+  .zone li:last-child { border-bottom: none; }
+  .zone li b { color: var(--ink); font-weight: 600; }
+  .caption { font-size: 0.82rem; color: var(--ink-dim); margin-top: 0.4rem; }
+  /* ---- crate cards ---- */
+  .crates { display: grid; grid-template-columns: 1fr 1fr; gap: 0.9rem; margin-top: 1.2rem; }
+  .crate {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 1.1rem 1.2rem;
+  }
+  .crate .num {
+    font-family: "Cascadia Code", Consolas, monospace;
+    color: var(--amber);
+    font-size: 0.75rem;
+    letter-spacing: 0.1em;
+  }
+  .crate h3 { margin: 0.2rem 0 0.5rem; }
+  .crate p { font-size: 0.88rem; color: var(--ink-dim); margin-bottom: 0; }
+  .crate p b { color: var(--ink); font-weight: 600; }
+  /* ---- clients ---- */
+  .clients { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.9rem; margin-top: 1.2rem; }
+  .client {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 1.1rem 1.2rem;
+  }
+  .client h3 { margin-bottom: 0.5rem; }
+  .client p { font-size: 0.86rem; color: var(--ink-dim); margin-bottom: 0; }
+  /* ---- invariants ---- */
+  .invariants {
+    background: var(--panel);
+    border: 1px solid rgba(224,108,117,0.35);
+    border-radius: 10px;
+    padding: 1.3rem 1.5rem;
+    margin-top: 1.2rem;
+  }
+  .invariants ul { list-style: none; }
+  .invariants li {
+    padding: 0.45rem 0 0.45rem 1.6rem;
+    position: relative;
+    font-size: 0.92rem;
+    border-bottom: 1px dashed var(--line);
+  }
+  .invariants li:last-child { border-bottom: none; }
+  .invariants li::before {
+    content: "✕";
+    position: absolute;
+    left: 0.2rem;
+    color: var(--red);
+    font-weight: 700;
+  }
+  /* ---- rebuild flow ---- */
+  .flow { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; margin-top: 1.2rem; }
+  .step {
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 0.55rem 0.9rem;
+    font-size: 0.85rem;
+    color: var(--ink);
+  }
+  .step small { display: block; color: var(--ink-dim); font-size: 0.72rem; }
+  .arrow { color: var(--amber); font-size: 1.1rem; }
+  footer {
+    margin-top: 3.5rem;
+    padding-top: 1.2rem;
+    border-top: 1px solid var(--line);
+    color: var(--ink-dim);
+    font-size: 0.8rem;
+  }
+  @media (max-width: 760px) {
+    .diagram, .crates, .clients { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <div class="kicker">Onyx-Linux · Agent Harness</div>
+  <h1>Modesty — How the Architecture Works</h1>
+  <p class="sub">A lightweight Rust + Electron agent harness running Qwen4-35B-A3B on the Barbatos Twin-Reactor engine. Eight Rust crates, 240+ offline tests, a zero-build Electron desktop UI, and an embedded iPhone PWA — all governed by one design rule: cognition stays on the GPU, side effects stay behind a deterministic membrane.</p>
+</header>
+
+<h2>The Big Idea: Thin Outer Membrane</h2>
+<p>Traditional agent harnesses implement file reads, code search, math, and test sandboxes as outer HTTP tool-calling loops. Every small read forces a full prompt re-submission and round-trip latency. Modesty separates cognition from side effects into two zones:</p>
+
+<div class="diagram">
+  <div class="zone inner">
+    <div class="tag">Inner Loop — Engine / GPU</div>
+    <b>One streaming turn, no round-trips.</b>
+    <ul>
+      <li><b>Read-only inspection</b> — fs_inspect, kb_recall, sys_probe</li>
+      <li><b>Computation</b> — python_calc</li>
+      <li><b>Shadow testing</b> — sandbox_shell, sandbox_patch, sandbox_test, sandbox_diff</li>
+      <li><b>Transport</b> — Basalt TIR v4 backend, X-Basalt-TIR: kernel_merge</li>
+    </ul>
+  </div>
+  <div class="zone outer">
+    <div class="tag">Outer Membrane — Modesty in Rust</div>
+    <b>Everything that touches persistent state.</b>
+    <ul>
+      <li><b>Policy</b> — every mutating call evaluated Auto / Confirm / Deny</li>
+      <li><b>Isolation</b> — sovereign workspace scopes, per-scope confinement</li>
+      <li><b>Audit</b> — SHA-256 hash-chained append-only SQLite log</li>
+      <li><b>Redaction</b> — zero-regex SecretRedactor on every stream</li>
+      <li><b>Cache</b> — deterministic KV-prefix preservation</li>
+    </ul>
+  </div>
+</div>
+<p class="caption">Fallback: setting <code>tir_mode = "off"</code> runs Modesty cleanly against any standard OpenAI-compatible server (vLLM, llama.cpp, SGLang, cloud APIs) using the built-in outer tools.</p>
+
+<h2>The Eight Crates</h2>
+<div class="crates">
+  <div class="crate">
+    <div class="num">01 · modesty-secrets</div>
+    <h3>Encryption &amp; Memory Hygiene</h3>
+    <p><b>XChaCha20-Poly1305</b> vault with Argon2id passphrase derivation, atomic writes, and volatile zeroization on drop. Plugins reference secrets only via <code>secret://&lt;scope&gt;/&lt;name&gt;</code> handles. A single-pass, zero-regex <b>SecretRedactor</b> scrubs vault literals and credential formats from every stream.</p>
+  </div>
+  <div class="crate">
+    <div class="num">02 · modesty-effects</div>
+    <h3>Policy &amp; Audit</h3>
+    <p>Every mutating tool call becomes an <b>EffectRequest</b> evaluated into Auto, Confirm, or Deny. Hard-deny patterns win before any auto-approve. An SSRF guard blocks loopback, RFC1918, CGNAT, and cloud metadata IPs. The diff applier snapshots originals and rolls back on failure. The audit log is append-only with per-row <b>SHA-256 hash chaining</b>.</p>
+  </div>
+  <div class="crate">
+    <div class="num">03 · modesty-core</div>
+    <h3>The Runtime</h3>
+    <p>Typed streaming client over borrowed payloads, zero-regex TIR event parser, and sovereign workspace scopes (<code>code</code>, <code>accounting</code>, <code>ops</code>, <code>personal</code>). The system prompt is <b>frozen once per turn</b> to keep the KV prefix hot; completed turns are folded while the active turn stays verbatim. Sessions persist in SQLite WAL with FTS5.</p>
+  </div>
+  <div class="crate">
+    <div class="num">04 · modesty-plugins</div>
+    <h3>MCP Registry</h3>
+    <p>Discovers TOML manifests in <code>~/.modesty/plugins/</code> and spawns enabled <b>stdio</b> and <b>Streamable HTTP</b> MCP servers concurrently, resolving only each plugin's authorized secret scopes. Discovered tools surface to the model as <code>mcp__&lt;plugin&gt;__&lt;tool&gt;</code>.</p>
+  </div>
+  <div class="crate">
+    <div class="num">05 · modesty-rsi</div>
+    <h3>Self-Improvement Store</h3>
+    <p>Stores scrubbed, zero-PII turn traces, auto-tagging regressions (<code>tir_bypass_burst</code>, <code>low_decode_tps</code>, <code>kv_rollback_spike</code>). Computes TIR efficiency and KV cache hit scorecards, then streams prioritized JSONL exports for offline training. Scopes with <code>no_rsi_export</code> are skipped entirely.</p>
+  </div>
+  <div class="crate">
+    <div class="num">06 · modesty-gateways</div>
+    <h3>Hardened API</h3>
+    <p>An Axum HTTP/SSE API on <code>127.0.0.1:8790</code> with constant-time token checks, CSRF guards, and cookie auth. Powers the desktop UI, the iPhone PWA, and the native iOS companion. Also exposes an OpenAI-compatible endpoint, a Telegram bot, a Discord poller, and a fail-closed Twilio SMS webhook.</p>
+  </div>
+  <div class="crate">
+    <div class="num">07 · modesty-tui + modesty-cli</div>
+    <h3>Terminal Cockpit</h3>
+    <p>A native Ratatui TUI with seven true-color themes, an interactive model picker, thinking-level cycler, and GPU/TIR telemetry sidebar. The CLI parses arguments <b>before</b> creating any Tokio runtime, so pure sync subcommands spawn zero threads.</p>
+  </div>
+  <div class="crate">
+    <div class="num">08 · desktop/</div>
+    <h3>Electron Desktop</h3>
+    <p>A zero-build Electron wrapper plus modular vanilla HTML/CSS/JS renderer and a floating desktop widget. Ships <b>15 themes</b>, a collapsible reasoning panel, inline tool pills, and sandboxed previews. Runs with <code>contextIsolation</code>, no node integration, and strict CSP.</p>
+  </div>
+</div>
+
+<h2>The Clients</h2>
+<div class="clients">
+  <div class="client">
+    <h3>Electron Desktop</h3>
+    <p>Connects directly to <code>modesty serve</code> on :8790 and auto-spawns the daemon if needed. Visual views for memory, gateways, approvals, RSI, audit, vault, jobs, and subagents.</p>
+  </div>
+  <div class="client">
+    <h3>iPhone PWA</h3>
+    <p>Served straight from the daemon: manifest, service worker, cookie auth, and voice STT/TTS endpoints. No app store required.</p>
+  </div>
+  <div class="client">
+    <h3>Native Apple Companion</h3>
+    <p>SwiftUI iOS/iPadOS/CarPlay app with watchOS companion, widgets, live activities, and APNs/FCM push registration over a shared Rust client-core.</p>
+  </div>
+</div>
+
+<h2>Hard Safety Invariants</h2>
+<div class="invariants">
+  <ul>
+    <li>Never weaken or delete the deny-command patterns or the SSRF IP guard in modesty-effects.</li>
+    <li>Never disable the SecretRedactor, vault zeroization, or expose raw secret values into model context or HTTP responses.</li>
+    <li>Never drop the append-only SQLite triggers or the SHA-256 hash-chain verification on the audit log.</li>
+    <li>Never bypass <code>no_rsi_export</code> scope isolation or let background routers mutate host files without explicit approval.</li>
+  </ul>
+</div>
+
+<h2>The Self-Rebuild Loop</h2>
+<p>Modesty can edit its own source, but every self-change passes through one enforced gate:</p>
+<div class="flow">
+  <div class="step">Read before editing<small>inspect target files</small></div>
+  <span class="arrow">→</span>
+  <div class="step">Targeted edit<small>edit_file / verified diff</small></div>
+  <span class="arrow">→</span>
+  <div class="step">Backup<small>last-known-good binary saved</small></div>
+  <span class="arrow">→</span>
+  <div class="step">240+ tests<small>abort before build if any fail</small></div>
+  <span class="arrow">→</span>
+  <div class="step">Release build<small>commit to git</small></div>
+  <span class="arrow">→</span>
+  <div class="step">Health-checked restart<small>automatic rollback on failure</small></div>
+</div>
+
+<footer>
+  Generated 2026-12-12 from <code>~/modesty/ARCHITECTURE.md</code> and <code>~/modesty/SELF_MAP.md</code>. Modesty runs on Onyx-Linux.
+</footer>
+
+</div>
+</body>
+</html>

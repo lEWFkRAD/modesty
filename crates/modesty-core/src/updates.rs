@@ -387,6 +387,50 @@ pub fn resolve_registered_artifact(
     Ok((target, rel))
 }
 
+/// Atomically replace `dest_bin` with `staged_path`, saving the previous binary to `backup_path`
+/// and rolling back automatically if the final rename fails.
+pub fn install_staged_binary(
+    staged_path: &Path,
+    dest_bin: &Path,
+    backup_path: &Path,
+) -> Result<()> {
+    let had_existing = dest_bin.exists();
+    if had_existing {
+        let _ = fs::remove_file(backup_path);
+        fs::copy(dest_bin, backup_path).with_context(|| {
+            format!(
+                "failed to back up {} -> {}",
+                dest_bin.display(),
+                backup_path.display()
+            )
+        })?;
+    }
+
+    #[cfg(windows)]
+    {
+        if had_existing {
+            let old_swap = PathBuf::from(format!("{}.old", dest_bin.display()));
+            let _ = fs::remove_file(&old_swap);
+            fs::rename(dest_bin, &old_swap)?;
+            if let Err(e) = fs::rename(staged_path, dest_bin) {
+                let _ = fs::rename(&old_swap, dest_bin);
+                return Err(e).context("failed moving new binary into place (rolled back)");
+            }
+            let _ = fs::remove_file(&old_swap);
+            return Ok(());
+        }
+    }
+
+    if let Err(e) = fs::rename(staged_path, dest_bin) {
+        if had_existing && backup_path.exists() {
+            let _ = fs::copy(backup_path, dest_bin);
+        }
+        let _ = fs::remove_file(staged_path);
+        return Err(e).context("failed to replace binary (rolled back)");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

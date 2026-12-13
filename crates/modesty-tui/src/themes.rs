@@ -651,6 +651,10 @@ pub(crate) const SLASH_COMMANDS: &[(&str, &str)] = &[
         "/peers",
         "Show peer contacts (/peers send <peer_id> <msg>, /peers draft <peer_id> <msg>)",
     ),
+    (
+        "/update",
+        "Check & install latest Modesty build from GitHub (/update [now|force|check])",
+    ),
     ("/clear", "Clear screen messages in current view"),
     ("/help", "Show all keyboard shortcuts & commands"),
     ("/quit", "Exit Modesty TUI"),

@@ -3,9 +3,9 @@ use crossterm::event::{
         KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
     };
 use modesty_core::{
-    ModestyRuntime, SentinelCase,
-    SpeculateEvent, StreamEvent,
-    SubagentSpawnRequest, ThinkingLevel,
+    check_github_release, install_github_release, resolve_github_token, validate_github_repo,
+    GithubInstallOptions, GithubReleaseCheck, ModestyRuntime, SentinelCase, SpeculateEvent,
+    StreamEvent, SubagentSpawnRequest, ThinkingLevel, UpdateProgressEvent,
 };
 use modesty_effects::AuditVerifyReport;
 use modesty_rsi::RsiStore;
@@ -982,6 +982,88 @@ pub(crate) async fn handle_key(
                 state.modal = Some(modal);
                 return;
             }
+            ActiveModal::Update(upd) => {
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') => {
+                        state.update_last_state = Some((**upd).clone());
+                        return;
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        upd.scroll = upd.scroll.saturating_sub(1);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        upd.scroll = upd.scroll.saturating_add(1);
+                    }
+                    KeyCode::PageUp => {
+                        upd.scroll = upd.scroll.saturating_sub(6);
+                    }
+                    KeyCode::PageDown => {
+                        upd.scroll = upd.scroll.saturating_add(6);
+                    }
+                    KeyCode::Char('r') => {
+                        if !state.update_in_flight {
+                            let repo = upd.repo.clone();
+                            upd.phase = UpdatePhase::Checking;
+                            upd.error = None;
+                            upd.auto_install = false;
+                            upd.force_install = false;
+                            upd.last_logged_download = None;
+                            upd.push_log(format!("Re-checking github.com/{repo}…"));
+                            state.update_in_flight = true;
+                            spawn_github_check_task(state, runtime, repo).await;
+                        }
+                    }
+                    KeyCode::Enter | KeyCode::Char('i') | KeyCode::Char('I') => {
+                        if !state.update_in_flight {
+                            if let Some(check) = upd.check.clone() {
+                                if check.asset.is_none() {
+                                    upd.push_log(format!(
+                                        "No prebuilt binary for {}-{} in {}.",
+                                        check.target_os, check.target_arch, check.tag_name
+                                    ));
+                                } else if check.update_available {
+                                    upd.error = None;
+                                    upd.last_logged_download = None;
+                                    state.update_in_flight = true;
+                                    spawn_github_install_task(state, runtime, check, false).await;
+                                } else {
+                                    upd.push_log(format!(
+                                        "Already on latest release (v{}). Press [f] to force reinstall.",
+                                        check.current_version
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    KeyCode::Char('f') | KeyCode::Char('F') => {
+                        if !state.update_in_flight {
+                            if let Some(check) = upd.check.clone() {
+                                if check.asset.is_none() {
+                                    upd.push_log(format!(
+                                        "No prebuilt binary for {}-{} in {}.",
+                                        check.target_os, check.target_arch, check.tag_name
+                                    ));
+                                } else {
+                                    upd.error = None;
+                                    upd.last_logged_download = None;
+                                    state.update_in_flight = true;
+                                    spawn_github_install_task(state, runtime, check, true).await;
+                                }
+                            }
+                        }
+                    }
+                    KeyCode::Char('R') if upd.phase == UpdatePhase::Completed => {
+                        if let Some(res) = upd.result.as_ref() {
+                            state.restart_after_exit = Some(res.dest_path.clone());
+                            state.should_quit = true;
+                            return;
+                        }
+                    }
+                    _ => {}
+                }
+                state.modal = Some(modal);
+                return;
+            }
             _ => {}
         }
 
@@ -1572,6 +1654,106 @@ pub(crate) async fn open_bg_tasks_modal(state: &mut AppState, runtime: &Arc<Mode
     });
 }
 
+async fn resolve_runtime_github_token(runtime: &Arc<ModestyRuntime>) -> Option<String> {
+    let vault = runtime.vault.read().await;
+    let vault_tok = modesty_core::resolve_secret_handle(&vault, "secret://github/token");
+    resolve_github_token(vault_tok)
+}
+
+pub(crate) async fn spawn_github_check_task(
+    state: &AppState,
+    runtime: &Arc<ModestyRuntime>,
+    repo: String,
+) {
+    let Some(tx) = state.update_tx.clone() else {
+        return;
+    };
+    let token = resolve_runtime_github_token(runtime).await;
+    let cur_ver = env!("CARGO_PKG_VERSION").to_string();
+    tokio::spawn(async move {
+        match check_github_release(&repo, &cur_ver, token.as_deref(), None).await {
+            Ok(check) => {
+                let _ = tx.send(UpdateProgressEvent::Checked(Box::new(check)));
+            }
+            Err(e) => {
+                let _ = tx.send(UpdateProgressEvent::Failed(e.to_string()));
+            }
+        }
+    });
+}
+
+pub(crate) async fn spawn_github_install_task(
+    state: &AppState,
+    runtime: &Arc<ModestyRuntime>,
+    check: GithubReleaseCheck,
+    force: bool,
+) {
+    let Some(tx) = state.update_tx.clone() else {
+        return;
+    };
+    let token = resolve_runtime_github_token(runtime).await;
+    let desktop_assets_dir = runtime.data_dir_path().join("desktop");
+    tokio::spawn(async move {
+        let res = install_github_release(
+            &check,
+            GithubInstallOptions {
+                dest_path: None,
+                include_desktop: true,
+                desktop_dest_path: None,
+                desktop_assets_dir: Some(desktop_assets_dir),
+                force,
+                skip_smoke: false,
+                token,
+                allow_insecure_localhost: false,
+            },
+            Some(tx.clone()),
+        )
+        .await;
+        if let Err(e) = res {
+            let _ = tx.send(UpdateProgressEvent::Failed(e.to_string()));
+        }
+    });
+}
+
+pub(crate) async fn open_update_modal(
+    state: &mut AppState,
+    runtime: &Arc<ModestyRuntime>,
+    arg: Option<&str>,
+) {
+    if state.update_in_flight {
+        if let Some(prev) = state.update_last_state.clone() {
+            state.modal = Some(ActiveModal::Update(Box::new(prev)));
+            return;
+        }
+    }
+
+    let trimmed = arg.map(str::trim).unwrap_or("");
+    let (repo_raw, auto_install, force_install) = match trimmed.to_ascii_lowercase().as_str() {
+        "" | "check" => (runtime.config.resolved_github_repo(), false, false),
+        "now" | "install" | "run" | "latest" => (runtime.config.resolved_github_repo(), true, false),
+        "force" | "reinstall" => (runtime.config.resolved_github_repo(), true, true),
+        _ if trimmed.contains('/') => (trimmed.to_string(), false, false),
+        _ => {
+            state.push_system("Usage: /update [check|now|install|force|<owner/repo>]");
+            return;
+        }
+    };
+
+    let repo = match validate_github_repo(&repo_raw) {
+        Ok(r) => r,
+        Err(e) => {
+            state.push_system(format!("⚠ /update invalid repository: {e}"));
+            return;
+        }
+    };
+
+    let modal_state = UpdateModalState::new(repo.clone(), auto_install, force_install);
+    state.update_last_state = Some(modal_state.clone());
+    state.modal = Some(ActiveModal::Update(Box::new(modal_state)));
+    state.update_in_flight = true;
+    spawn_github_check_task(state, runtime, repo).await;
+}
+
 pub(crate) async fn open_subagents_modal(
     state: &mut AppState,
     runtime: &Arc<ModestyRuntime>,
@@ -1791,6 +1973,7 @@ pub(crate) async fn handle_command(
         }
         "/tasks" | "/bg" => open_bg_tasks_modal(state, runtime).await,
         "/sites" => open_sites_modal(state, runtime).await,
+        "/update" | "/upgrade" => open_update_modal(state, runtime, parts.get(1).copied()).await,
         "/agents" | "/subagents" | "/fleet" => open_subagents_modal(state, runtime, false).await,
         "/spawn" => {
             let arg = parts.get(1).map(|s| s.trim()).unwrap_or("");

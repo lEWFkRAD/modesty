@@ -117,6 +117,19 @@ fn resolve_desktop_dir() -> PathBuf {
             return p;
         }
     }
+    if let Ok(env_data) = std::env::var("MODESTY_DATA_DIR") {
+        let trimmed = env_data.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed).join("desktop");
+            if p.join("renderer/index.html").is_file() {
+                return p;
+            }
+        }
+    }
+    let installed_cand = modesty_dir().join("desktop");
+    if installed_cand.join("renderer/index.html").is_file() {
+        return installed_cand;
+    }
     if let Ok(exe) = std::env::current_exe() {
         for ancestor in exe.ancestors() {
             let cand = ancestor.join("desktop");

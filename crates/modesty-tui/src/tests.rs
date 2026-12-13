@@ -1630,3 +1630,202 @@ fn multiline_paste_condenses_into_atomic_placeholder_and_expands_on_send() {
     assert_eq!(state.input, "review this: short a\nshort b");
     assert!(state.pasted_chunks.is_empty());
 }
+
+#[test]
+fn update_slash_command_is_registered_and_renders_all_phases() {
+    assert!(
+        SLASH_COMMANDS.iter().any(|(cmd, _)| *cmd == "/update"),
+        "/update must be listed in SLASH_COMMANDS for autocomplete and /help"
+    );
+
+    let backend = ratatui::backend::TestBackend::new(100, 32);
+    let mut term = Terminal::new(backend).unwrap();
+    let mut state = AppState::default();
+
+    let upd = UpdateModalState::new("lEWFkRAD/modesty".to_string(), false, false);
+    state.modal = Some(ActiveModal::Update(Box::new(upd)));
+    state.update_in_flight = true;
+    assert!(state.needs_fast_tick());
+    term.draw(|f| render(f, &mut state)).unwrap();
+
+    let check = modesty_core::GithubReleaseCheck {
+        repo: "lEWFkRAD/modesty".into(),
+        current_version: "0.1.0".into(),
+        latest_version: "0.2.0".into(),
+        tag_name: "v0.2.0".into(),
+        release_name: "Modesty v0.2.0".into(),
+        html_url: "https://github.com/lEWFkRAD/modesty/releases/tag/v0.2.0".into(),
+        published_at: "2026-12-13T12:00:00Z".into(),
+        prerelease: false,
+        release_notes: "## Highlights\n- TUI self-update from GitHub".into(),
+        update_available: true,
+        target_os: "linux".into(),
+        target_arch: "x86_64".into(),
+        asset: Some(modesty_core::GithubReleaseAsset {
+            name: "modesty-Linux-X64".into(),
+            download_url: "https://github.com/lEWFkRAD/modesty/releases/download/v0.2.0/modesty-Linux-X64".into(),
+            size: 12_600_000,
+            sha256: Some("a".repeat(64)),
+        }),
+        checksum_asset_url: None,
+        desktop_binary_asset: Some(modesty_core::GithubReleaseAsset {
+            name: "modesty-desktop-Linux-X64".into(),
+            download_url: "https://github.com/lEWFkRAD/modesty/releases/download/v0.2.0/modesty-desktop-Linux-X64".into(),
+            size: 1_200_000,
+            sha256: Some("b".repeat(64)),
+        }),
+        desktop_checksum_asset_url: None,
+        desktop_assets_archive: Some(modesty_core::GithubReleaseAsset {
+            name: "modesty-desktop-assets.tar.gz".into(),
+            download_url: "https://github.com/lEWFkRAD/modesty/releases/download/v0.2.0/modesty-desktop-assets.tar.gz".into(),
+            size: 400_000,
+            sha256: Some("c".repeat(64)),
+        }),
+        desktop_assets_checksum_url: None,
+        available_assets: vec![
+            "modesty-Linux-X64".into(),
+            "modesty-desktop-Linux-X64".into(),
+            "modesty-desktop-assets.tar.gz".into(),
+        ],
+    };
+    assert!(state
+        .apply_update_event(modesty_core::UpdateProgressEvent::Checked(Box::new(
+            check.clone()
+        )))
+        .is_none());
+    assert!(!state.update_in_flight);
+    term.draw(|f| render(f, &mut state)).unwrap();
+
+    state.apply_update_event(modesty_core::UpdateProgressEvent::Downloading {
+        asset_name: "modesty-Linux-X64".into(),
+        downloaded_bytes: 6_300_000,
+        total_bytes: Some(12_600_000),
+    });
+    assert!(state.update_in_flight);
+    term.draw(|f| render(f, &mut state)).unwrap();
+
+    state.apply_update_event(modesty_core::UpdateProgressEvent::Verifying {
+        expected_sha256: Some("a".repeat(64)),
+    });
+    state.apply_update_event(modesty_core::UpdateProgressEvent::Verified {
+        sha256: "a".repeat(64),
+        matched_expected: true,
+    });
+    state.apply_update_event(modesty_core::UpdateProgressEvent::SmokeTesting);
+    state.apply_update_event(modesty_core::UpdateProgressEvent::Installing {
+        dest_path: std::path::PathBuf::from("/tmp/modesty"),
+    });
+    state.apply_update_event(modesty_core::UpdateProgressEvent::Completed(Box::new(
+        modesty_core::GithubInstallResult {
+            repo: "lEWFkRAD/modesty".into(),
+            tag_name: "v0.2.0".into(),
+            previous_version: "0.1.0".into(),
+            installed_version: "0.2.0".into(),
+            installed_version_output: "modesty 0.2.0".into(),
+            asset_name: "modesty-Linux-X64".into(),
+            sha256: "a".repeat(64),
+            verified_against_release: true,
+            dest_path: std::path::PathBuf::from("/tmp/modesty"),
+            backup_path: std::path::PathBuf::from("/tmp/modesty.prev"),
+            desktop_binary: Some(modesty_core::DesktopBinaryInstallResult {
+                asset_name: "modesty-desktop-Linux-X64".into(),
+                installed_version_output: "modesty-desktop 0.2.0".into(),
+                sha256: "b".repeat(64),
+                verified_against_release: true,
+                dest_path: std::path::PathBuf::from("/tmp/modesty-desktop"),
+                backup_path: std::path::PathBuf::from("/tmp/modesty-desktop.prev"),
+            }),
+            desktop_assets: Some(modesty_core::DesktopAssetsInstallResult {
+                asset_name: "modesty-desktop-assets.tar.gz".into(),
+                sha256: "c".repeat(64),
+                verified_against_release: true,
+                dest_dir: std::path::PathBuf::from("/tmp/desktop"),
+                backup_dir: std::path::PathBuf::from("/tmp/desktop.prev"),
+            }),
+            desktop_note: None,
+        },
+    )));
+    assert!(!state.update_in_flight);
+    assert!(state
+        .messages
+        .iter()
+        .any(|m| m.text.contains("Updated Modesty to v0.2.0") && m.text.contains("desktop shell")));
+    term.draw(|f| render(f, &mut state)).unwrap();
+    let buf_text: String = term
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(buf_text.contains("Updated to v0.2.0"));
+    assert!(buf_text.contains("modesty-desktop-Linux-X64"));
+}
+
+#[test]
+fn update_auto_install_triggers_on_checked_event() {
+    let mut state = AppState::default();
+    let upd = UpdateModalState::new("lEWFkRAD/modesty".to_string(), true, false);
+    state.modal = Some(ActiveModal::Update(Box::new(upd)));
+    state.update_in_flight = true;
+
+    let check = modesty_core::GithubReleaseCheck {
+        repo: "lEWFkRAD/modesty".into(),
+        current_version: "0.1.0".into(),
+        latest_version: "0.2.0".into(),
+        tag_name: "v0.2.0".into(),
+        release_name: "Modesty v0.2.0".into(),
+        html_url: "https://github.com/lEWFkRAD/modesty/releases/tag/v0.2.0".into(),
+        published_at: "2026-12-13T12:00:00Z".into(),
+        prerelease: false,
+        release_notes: String::new(),
+        update_available: true,
+        target_os: "linux".into(),
+        target_arch: "x86_64".into(),
+        asset: Some(modesty_core::GithubReleaseAsset {
+            name: "modesty-Linux-X64".into(),
+            download_url: "https://github.com/lEWFkRAD/modesty/releases/download/v0.2.0/modesty-Linux-X64".into(),
+            size: 1000,
+            sha256: None,
+        }),
+        checksum_asset_url: None,
+        desktop_binary_asset: None,
+        desktop_checksum_asset_url: None,
+        desktop_assets_archive: None,
+        desktop_assets_checksum_url: None,
+        available_assets: vec!["modesty-Linux-X64".into()],
+    };
+    let trigger = state.apply_update_event(modesty_core::UpdateProgressEvent::Checked(Box::new(check)));
+    assert!(trigger.is_some());
+    let (triggered_check, force) = trigger.unwrap();
+    assert_eq!(triggered_check.tag_name, "v0.2.0");
+    assert!(!force);
+}
+
+#[test]
+fn build_restart_args_preserves_global_flags_and_updates_session() {
+    use std::ffi::OsString;
+    let orig: Vec<OsString> = [
+        "--config",
+        "/tmp/c.toml",
+        "--auto-approve",
+        "tui",
+        "--session",
+        "old-sid",
+    ]
+    .iter()
+    .map(OsString::from)
+    .collect();
+    let rebuilt = build_restart_args(&orig, Some("new-sid"));
+    assert_eq!(
+        rebuilt,
+        vec![
+            OsString::from("--config"),
+            OsString::from("/tmp/c.toml"),
+            OsString::from("--auto-approve"),
+            OsString::from("tui"),
+            OsString::from("--session"),
+            OsString::from("new-sid"),
+        ]
+    );
+}

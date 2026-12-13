@@ -8,6 +8,7 @@ pub mod checkpoints;
 pub mod config;
 pub mod decision;
 pub mod desk;
+pub mod github_update;
 pub mod updates;
 pub use modesty_llm::events;
 pub mod history;
@@ -111,13 +112,22 @@ pub use subagents::{
 };
 pub use tool_adapt::{ModelFamily, ModelProfile, ProviderKind};
 pub use tools_builtin::{BuiltinToolExecutor, ToolExecutionContext};
+pub use github_update::{
+    check_github_release, check_github_release_for_target, github_asset_candidates,
+    github_desktop_assets_candidates, github_desktop_binary_candidates, install_github_release,
+    parse_sha256_from_checksum_text, resolve_github_token, validate_github_repo,
+    DesktopAssetsInstallResult, DesktopBinaryInstallResult, GithubInstallOptions,
+    GithubInstallResult, GithubReleaseAsset, GithubReleaseCheck, UpdateProgressEvent,
+    DEFAULT_GITHUB_API_URL, DEFAULT_GITHUB_REPO,
+};
 pub use updates::{
     current_desktop_platform, current_server_platform, evaluate_update_check,
-    find_matching_release, is_newer_version, load_manifest, normalize_channel, normalize_platform,
-    platform_candidates, publish_release, resolve_registered_artifact, save_manifest, sha256_bytes,
-    sha256_file, validate_segment, verify_sha256_file, LatestReleaseInfo, PublishReleaseInput,
-    ReleaseArtifact, UpdateCheckRequest, UpdateCheckResponse, UpdatesManifest,
-    DEFAULT_UPDATE_CHANNEL, UPDATES_SCHEMA_VERSION,
+    find_matching_release, install_staged_binary, is_newer_version, load_manifest,
+    normalize_channel, normalize_platform, platform_candidates, publish_release,
+    resolve_registered_artifact, save_manifest, sha256_bytes, sha256_file, validate_segment,
+    verify_sha256_file, LatestReleaseInfo, PublishReleaseInput, ReleaseArtifact,
+    UpdateCheckRequest, UpdateCheckResponse, UpdatesManifest, DEFAULT_UPDATE_CHANNEL,
+    UPDATES_SCHEMA_VERSION,
 };
 pub use watchstander::{
     acquire_watch_lease, is_order_due, SensorFinding, WatchBudgetState, WatchContext,

@@ -40,6 +40,7 @@ use crate::history::{sanitize_tool_call_history, strip_completed_turns_ephemera}
 use crate::jobs;
 use crate::llm::{BasaltClient, BasaltRequestOptions, ToolCall, TurnCompletion};
 use crate::memory::HindsightClient;
+use crate::parallel_tools::PluginCallTarget;
 use crate::scopes::{
     enforce_scope_path_for_def, enforce_scope_plugin_for_def, extract_diff_target_paths,
     resolve_tool_path, ScopeDefinition, ScopesFile,
@@ -286,6 +287,53 @@ pub async fn annotate_plugin_tool_read_only(
             .unwrap_or_else(|_| (plugin.clone(), tool.clone()));
         *read_only = reg.is_tool_read_only(&res_plugin, &res_tool);
     }
+}
+
+/// Resolve an MCP plugin tool call to its server name and trusted read-only flag.
+///
+/// Handles both the eager qualified form (`mcp__<server>__<tool>`) and the deferred
+/// `mcp_plugin(action = "call", plugin = "...", tool = "...")` form. Returns `None` for non-MCP
+/// tools and for any MCP call whose server or tool cannot be resolved/allowed, so those stay on
+/// the fail-closed `Serial` path instead of being treated as independent.
+pub(crate) fn resolve_plugin_call_target(
+    reg: &PluginRegistry,
+    tool_name: &str,
+    args: &Value,
+) -> Option<PluginCallTarget> {
+    let (plugin, tool) = if tool_name.starts_with("mcp__") {
+        reg.resolve_qualified(tool_name).ok()?
+    } else if tool_name == "mcp_plugin" {
+        let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
+        if !action.trim().eq_ignore_ascii_case("call") {
+            return None;
+        }
+        let plugin = args
+            .get("plugin")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let tool = args
+            .get("tool")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if plugin.is_empty() || tool.is_empty() {
+            return None;
+        }
+        (plugin, tool)
+    } else {
+        return None;
+    };
+
+    if !reg.is_tool_allowed(&plugin, &tool) || !reg.is_connected(&plugin) {
+        return None;
+    }
+    Some(PluginCallTarget {
+        read_only: reg.is_tool_read_only(&plugin, &tool),
+        plugin,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1793,15 +1841,14 @@ impl ModestyRuntime {
             tir_hops: None,
         });
         let shared_messages = Arc::new(base_messages);
-        let raw_spec_tools = self.all_tool_specs_for_scope(active_scope.as_ref()).await;
-        let minimal_spec = self.is_minimal_harness_for(&spec_profile).await;
-        let shared_tools = Arc::new(if spec_profile.is_tir {
-            raw_spec_tools
-        } else if minimal_spec {
-            tool_adapt::adapt_tools_for_profile_minimal(&raw_spec_tools, &spec_profile)
-        } else {
-            tool_adapt::adapt_tools_for_profile(&raw_spec_tools, &spec_profile, true)
-        });
+        let shared_tools = Arc::new(
+            self.turn_tool_specs_for_session_and_profile(
+                active_scope.as_ref(),
+                session_id,
+                &spec_profile,
+            )
+            .await,
+        );
         let t_all = Instant::now();
 
         let mut handles = Vec::with_capacity(lane_count);

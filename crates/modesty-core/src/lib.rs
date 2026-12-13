@@ -35,6 +35,9 @@ mod tests;
 #[path = "harness_tests.rs"]
 mod harness_iteration_tests;
 
+#[cfg(test)]
+mod tir_contract_tests;
+
 pub use bg_tasks::{BackgroundTaskInfo, BackgroundTaskManager, BackgroundTaskOutput};
 pub use checkpoints::{CheckpointInfo, CheckpointManager, CheckpointRestoreResult};
 pub use config::{
@@ -74,8 +77,8 @@ pub use orders::{
     StandingOrder, ALLOWED_TIER2_ACTIONS, DEFAULT_ORDERS_MD, DEFAULT_STANDING_ORDERS_TOML,
 };
 pub use parallel_tools::{
-    BatchCallDescriptor, BatchConflict, BatchExecutionReport, CallSlotOutcome, ToolBatchWave,
-    ToolMutability,
+    BatchCallDescriptor, BatchConflict, BatchExecutionReport, CallSlotOutcome, PluginCallTarget,
+    ToolBatchWave, ToolMutability,
 };
 pub use personas::{persona_by_name, persona_names, Persona};
 pub use runtime::{annotate_plugin_tool_read_only, ModestyRuntime, PublicQaOptions, PublicQaReply, RuntimeMilestoneEffector};

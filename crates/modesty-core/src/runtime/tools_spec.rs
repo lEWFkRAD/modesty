@@ -7,6 +7,7 @@ use modesty_effects::EffectRequest;
 
 use crate::llm::ToolCall;
 use crate::scopes::ScopeDefinition;
+use crate::tool_adapt::{self, ModelProfile};
 
 use super::{tool_call_to_effect_with_cwd, ModestyRuntime};
 
@@ -840,6 +841,75 @@ impl ModestyRuntime {
         specs.push(Self::describe_tool_spec());
         specs.extend(filtered_plugins);
         Cow::Owned(specs)
+    }
+
+    /// Apply harness-mode policy to a lean turn catalog. This is the single selection point
+    /// shared by ordinary turns and speculative branches, so identical scope, task state, and
+    /// model profile always produce the same starting tool list.
+    ///
+    /// `BasaltTir` profiles pass the catalog through untouched to preserve native tool names
+    /// (`fs_inspect`, `python_calc`, `sys_probe`, ...). Minimal (Freehand) trims redundant outer
+    /// read/search helpers; standard mode adds `list_dir` for non-TIR models.
+    pub(crate) async fn select_turn_tool_catalog(
+        &self,
+        base: Cow<'static, [Value]>,
+        profile: &ModelProfile,
+    ) -> Cow<'static, [Value]> {
+        if profile.is_tir {
+            return base;
+        }
+        if self.is_minimal_harness_for(profile).await {
+            Cow::Owned(tool_adapt::adapt_tools_for_profile_minimal(&base, profile))
+        } else {
+            Cow::Owned(tool_adapt::adapt_tools_for_profile(&base, profile, true))
+        }
+    }
+
+    /// Build the lean catalog for an explicit task state and apply harness-mode policy.
+    /// Ordinary turns precompute the plan/goal/open-loop flags for their tail note and call this.
+    pub(crate) async fn turn_tool_specs_for_profile(
+        &self,
+        scope: Option<&ScopeDefinition>,
+        has_active_plan: bool,
+        has_active_goal: bool,
+        has_open_loops: bool,
+        profile: &ModelProfile,
+    ) -> Cow<'static, [Value]> {
+        let base = self
+            .turn_tool_specs_for_session(scope, has_active_plan, has_active_goal, has_open_loops)
+            .await;
+        self.select_turn_tool_catalog(base, profile).await
+    }
+
+    /// Derive the same task-state flags the ordinary turn loop uses, then build the lean
+    /// catalog. Speculative branches call this instead of requesting the full scoped catalog.
+    pub(crate) async fn turn_tool_specs_for_session_and_profile(
+        &self,
+        scope: Option<&ScopeDefinition>,
+        session_id: Option<&str>,
+        profile: &ModelProfile,
+    ) -> Cow<'static, [Value]> {
+        let _ = self.sessions.expire_stale_open_loops().await;
+        let has_active_plan = session_id.is_some_and(|sid| self.load_plan(sid).is_some());
+        let has_active_goal = self.load_goal().is_some_and(|g| g.status == "active");
+        let has_open_loops = !self
+            .sessions
+            .list_open_loops_for_prompt(
+                scope.map(|s| s.name.as_str()).unwrap_or("default"),
+                scope.is_some_and(|s| s.no_rsi_export),
+                1,
+            )
+            .await
+            .unwrap_or_default()
+            .is_empty();
+        self.turn_tool_specs_for_profile(
+            scope,
+            has_active_plan,
+            has_active_goal,
+            has_open_loops,
+            profile,
+        )
+        .await
     }
 
     pub fn inject_kindle_page_origin(

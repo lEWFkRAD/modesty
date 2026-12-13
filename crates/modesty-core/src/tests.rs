@@ -12,7 +12,9 @@ use crate::subagents::SubagentWorkerCtx;
 use crate::*;
 use chrono::Utc;
 use modesty_effects::{AuditLog, EffectDecision, EffectEngine, EffectPolicy, EffectRequest};
-use modesty_plugins::PluginRegistry;
+use modesty_plugins::{
+    McpClient, McpStdioClient, PluginManifest, PluginRegistry, PluginTransport,
+};
 use modesty_rsi::{TirHopRecord, TurnTrace};
 use modesty_secrets::{SecretRedactor, SecretVault};
 use rusqlite::{params, Connection};
@@ -3900,6 +3902,158 @@ async fn lean_qwen4_harness_gates_tools_and_scales_context_and_budgets() {
 }
 
 #[tokio::test]
+async fn ordinary_and_speculative_tool_catalogs_match_and_stay_lean() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = ModestyConfig {
+        data_dir: tmp.path().to_string_lossy().to_string(),
+        cwd: tmp.path().to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+
+    let tir = ModelProfile::from_model_and_tir_mode("qwen4-35b-a3b", "kernel_merge");
+    let frontier =
+        ModelProfile::from_model_and_tir_mode("nous/google/gemini-4-neon", "kernel_merge");
+    let local = ModelProfile::from_model_and_tir_mode("llama3-70b", "off");
+
+    let full_bytes = serde_json::to_vec(&rt.all_tool_specs_for_scope(None).await)
+        .unwrap()
+        .len();
+
+    // Same scope, same (empty) task state, same profile: ordinary and speculative catalogs
+    // must be byte-identical, and both must use lean discovery rather than the full catalog.
+    for profile in [&tir, &frontier, &local] {
+        let ordinary = rt
+            .turn_tool_specs_for_profile(None, false, false, false, profile)
+            .await;
+        let speculative = rt
+            .turn_tool_specs_for_session_and_profile(None, None, profile)
+            .await;
+        assert_eq!(
+            serde_json::to_vec(&*ordinary).unwrap(),
+            serde_json::to_vec(&*speculative).unwrap(),
+            "ordinary and speculative catalogs diverged for {}",
+            profile.raw_model
+        );
+        let spec_bytes = serde_json::to_vec(&*speculative).unwrap().len();
+        assert!(
+            spec_bytes * 2 < full_bytes,
+            "speculative catalog for {} should use lean discovery ({spec_bytes} bytes) \
+             instead of the full scoped catalog ({full_bytes} bytes)",
+            profile.raw_model
+        );
+    }
+
+    // TIR profiles keep native tool names and schemas untouched (no outer-only list_dir),
+    // and lean discovery still exposes read/search/recall for authorized TIR suppression.
+    let tir_spec = rt
+        .turn_tool_specs_for_session_and_profile(None, None, &tir)
+        .await;
+    let tir_names: Vec<&str> = tir_spec
+        .iter()
+        .filter_map(|s| s.pointer("/function/name").and_then(|v| v.as_str()))
+        .collect();
+    for required in [
+        "read_file",
+        "search_files",
+        "hindsight_recall",
+        "terminal",
+        "describe_tool",
+    ] {
+        assert!(
+            tir_names.contains(&required),
+            "TIR catalog must keep {required}, got {tir_names:?}"
+        );
+    }
+    assert!(!tir_names.contains(&"list_dir"));
+    let tir_base = rt
+        .turn_tool_specs_for_session(None, false, false, false)
+        .await;
+    assert_eq!(
+        serde_json::to_vec(&*tir_spec).unwrap(),
+        serde_json::to_vec(&*tir_base).unwrap(),
+        "TIR schemas must pass through byte-for-byte"
+    );
+
+    // Non-TIR minimal mode drops redundant outer readers on both paths, but keeps write
+    // primitives, delivery, and discovery.
+    rt.set_harness_mode(HarnessMode::Minimal).await;
+    let minimal = rt
+        .turn_tool_specs_for_session_and_profile(None, None, &frontier)
+        .await;
+    let minimal_names: Vec<&str> = minimal
+        .iter()
+        .filter_map(|s| s.pointer("/function/name").and_then(|v| v.as_str()))
+        .collect();
+    for kept in ["terminal", "edit_file", "write_file", "describe_tool"] {
+        assert!(
+            minimal_names.contains(&kept),
+            "minimal mode must keep {kept}"
+        );
+    }
+    assert!(!minimal_names.contains(&"read_file"));
+    assert!(!minimal_names.contains(&"search_files"));
+    rt.set_harness_mode(HarnessMode::Standard).await;
+
+    // Active plan/goal/open-loop tools appear identically on both paths for the same session.
+    let sid = rt.create_session().await;
+    let now = Utc::now().to_rfc3339();
+    rt.save_goal(&GoalState {
+        text: "Unify tool catalogs".into(),
+        status: "active".into(),
+        created_at: now.clone(),
+        updated_at: now.clone(),
+        log: vec![],
+        watch_enabled: false,
+    })
+    .unwrap();
+    rt.save_plan(
+        &sid,
+        &PlanState {
+            task: "Unify catalogs".into(),
+            mode: "executing".into(),
+            steps: vec![PlanStep {
+                text: "Compare surfaces".into(),
+                status: "active".into(),
+            }],
+            created_at: now.clone(),
+            updated_at: now,
+        },
+    )
+    .unwrap();
+    rt.sessions
+        .upsert_open_loop(NewOpenLoop {
+            scope: Some("default".into()),
+            kind: "commitment".into(),
+            title: "Keep speculative surface lean".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let ordinary_active = rt
+        .turn_tool_specs_for_profile(None, true, true, true, &tir)
+        .await;
+    let speculative_active = rt
+        .turn_tool_specs_for_session_and_profile(None, Some(&sid), &tir)
+        .await;
+    assert_eq!(
+        serde_json::to_vec(&*ordinary_active).unwrap(),
+        serde_json::to_vec(&*speculative_active).unwrap()
+    );
+    let active_names: Vec<&str> = speculative_active
+        .iter()
+        .filter_map(|s| s.pointer("/function/name").and_then(|v| v.as_str()))
+        .collect();
+    for required in ["plan_set", "plan_step", "goal_update", "loop_track"] {
+        assert!(
+            active_names.contains(&required),
+            "active task state must expose {required}, got {active_names:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn prefix_cache_stability_keeps_prior_tools_immutable_and_pins_tail_notes() {
     let big_tool = "line_data_".repeat(1200); // > 10 KB (> FOLD_THRESHOLD_BYTES)
     let mut history = vec![
@@ -4648,4 +4802,241 @@ async fn proactivity_phase8_escalation_packets_rsi_distillation_and_executive_br
     assert!(esc_loop.detail.contains("Verified Progress:"));
     assert!(esc_loop.detail.contains("Decision Needed:"));
     assert!(!esc_loop.detail.contains("sk-live-secret-token-999999"));
+}
+
+// ---------------------------------------------------------------------------
+// Chapter 04 (Queues): cross-server MCP plugin calls must not queue behind each
+// other, while per-server ordering, timeouts, and cancellation are preserved.
+// ---------------------------------------------------------------------------
+
+const QUEUE_MOCK_MCP_SERVER: &str = r#"
+import sys, json, time
+SERVER = sys.argv[1] if len(sys.argv) > 1 else "unknown"
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        msg = json.loads(line)
+    except Exception:
+        continue
+    method = msg.get("method")
+    if method == "initialize":
+        resp = {"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": SERVER, "version": "0.1"}}}
+    elif method == "tools/list":
+        resp = {"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": [{"name": "work", "description": "sleep then reply", "inputSchema": {"type": "object", "properties": {"ms": {"type": "integer"}}}}]}}
+    elif method == "tools/call":
+        ms = int(msg.get("params", {}).get("arguments", {}).get("ms", 0) or 0)
+        time.sleep(ms / 1000.0)
+        resp = {"jsonrpc": "2.0", "id": msg["id"], "result": {"content": [{"type": "text", "text": "pong-%s-%d" % (SERVER, ms)}]}}
+    else:
+        continue
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#;
+
+fn queue_mock_manifest(name: &str) -> Option<PluginManifest> {
+    let command = if cfg!(windows) { "python" } else { "python3" };
+    if std::process::Command::new(command)
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_err()
+    {
+        return None;
+    }
+    Some(PluginManifest {
+        name: name.to_string(),
+        transport: PluginTransport::Stdio,
+        command: command.to_string(),
+        args: vec![
+            "-u".to_string(),
+            "-c".to_string(),
+            QUEUE_MOCK_MCP_SERVER.to_string(),
+            name.to_string(),
+        ],
+        url: None,
+        headers: std::collections::BTreeMap::new(),
+        env: std::collections::BTreeMap::new(),
+        secret_scopes: vec![],
+        description: "queue lane mock".to_string(),
+        enabled: true,
+        eager: false,
+        cwd: None,
+        tools_include: vec![],
+        read_only_tools: vec![],
+        connector_id: None,
+        oauth: None,
+    })
+}
+
+async fn queue_mock_registry() -> Option<PluginRegistry> {
+    let mut reg = PluginRegistry::new();
+    for name in ["alpha", "beta"] {
+        let Some(manifest) = queue_mock_manifest(name) else {
+            return None;
+        };
+        let mut client = McpStdioClient::spawn(&manifest, &std::collections::BTreeMap::new())
+            .await
+            .expect("spawn mock MCP server");
+        client.initialize().await.expect("initialize mock MCP server");
+        let tools = client.list_tools().await.expect("list mock MCP tools");
+        reg.register_connected(name.to_string(), McpClient::Stdio(Box::new(client)), tools);
+    }
+    Some(reg)
+}
+
+#[tokio::test]
+async fn mcp_cross_server_calls_run_concurrently_while_one_server_stays_ordered() {
+    let Some(mut reg) = queue_mock_registry().await else {
+        eprintln!("skipping: python3 unavailable for mock MCP servers");
+        return;
+    };
+
+    // Turn-loop style descriptor resolution from trusted registry metadata.
+    let alpha_desc = crate::parallel_tools::describe_batch_call(
+        0,
+        "/ws",
+        "mcp__alpha__work",
+        &json!({"ms": 150}),
+        crate::runtime::resolve_plugin_call_target(&reg, "mcp__alpha__work", &json!({"ms": 150}))
+            .as_ref(),
+        false,
+    );
+    let beta_target =
+        crate::runtime::resolve_plugin_call_target(&reg, "mcp__beta__work", &json!({"ms": 150}))
+            .expect("beta target resolves");
+    assert_eq!(alpha_desc.plugin.as_deref(), Some("alpha"));
+    assert!(!beta_target.read_only);
+
+    // Two different servers in one batch: one lane, no cross-server queue.
+    let cross = vec![
+        alpha_desc.clone(),
+        crate::parallel_tools::describe_batch_call(
+            1,
+            "/ws",
+            "mcp__beta__work",
+            &json!({"ms": 150}),
+            Some(&beta_target),
+            false,
+        ),
+    ];
+    let cross_waves = crate::parallel_tools::plan_tool_batch_waves(&cross);
+    assert_eq!(cross_waves, vec![ToolBatchWave::PluginLane(vec![0, 1])]);
+
+    let clients = vec![
+        reg.get_client("alpha").expect("alpha client"),
+        reg.get_client("beta").expect("beta client"),
+    ];
+    let (_cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
+    let t0 = std::time::Instant::now();
+    let report = crate::parallel_tools::execute_waves_cancellable(
+        &cross_waves,
+        2,
+        4,
+        &mut cancel_rx,
+        |idx| {
+            let client = clients[idx].clone();
+            async move {
+                tokio::time::timeout(
+                    Duration::from_secs(20),
+                    PluginRegistry::call_tool_detached(client, "work", json!({"ms": 150})),
+                )
+                .await
+                .map(|r| r.unwrap_or_else(|e| format!("error: {e}")))
+                .unwrap_or_else(|_| "error: timed out".to_string())
+            }
+        },
+        |_, _| {},
+    )
+    .await;
+    let cross_elapsed = t0.elapsed();
+    assert!(!report.cancelled);
+    let outs: Vec<String> = report
+        .outcomes
+        .into_iter()
+        .map(|o| match o {
+            CallSlotOutcome::Completed(v) => v,
+            other => panic!("expected Completed, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(outs, vec!["pong-alpha-150", "pong-beta-150"]);
+    assert!(
+        cross_elapsed < Duration::from_millis(290),
+        "two 150ms servers must overlap ({cross_elapsed:?}); a shared queue would need 300ms"
+    );
+
+    // Same server twice in one batch: successive lanes, strictly ordered, no overlap.
+    let same = vec![
+        crate::parallel_tools::describe_batch_call(
+            0,
+            "/ws",
+            "mcp__alpha__work",
+            &json!({"ms": 120}),
+            Some(&PluginCallTarget {
+                plugin: "alpha".to_string(),
+                read_only: false,
+            }),
+            false,
+        ),
+        crate::parallel_tools::describe_batch_call(
+            1,
+            "/ws",
+            "mcp__alpha__work",
+            &json!({"ms": 120}),
+            Some(&PluginCallTarget {
+                plugin: "alpha".to_string(),
+                read_only: false,
+            }),
+            false,
+        ),
+    ];
+    let same_waves = crate::parallel_tools::plan_tool_batch_waves(&same);
+    assert_eq!(
+        same_waves,
+        vec![
+            ToolBatchWave::PluginLane(vec![0]),
+            ToolBatchWave::PluginLane(vec![1]),
+        ]
+    );
+    let alpha_client = reg.get_client("alpha").expect("alpha client");
+    let (_cancel_tx2, mut cancel_rx) = tokio::sync::watch::channel(false);
+    let t1 = std::time::Instant::now();
+    let report = crate::parallel_tools::execute_waves_cancellable(
+        &same_waves,
+        2,
+        4,
+        &mut cancel_rx,
+        |_idx| {
+            let client = alpha_client.clone();
+            async move {
+                tokio::time::timeout(
+                    Duration::from_secs(20),
+                    PluginRegistry::call_tool_detached(client, "work", json!({"ms": 120})),
+                )
+                .await
+                .map(|r| r.unwrap_or_else(|e| format!("error: {e}")))
+                .unwrap_or_else(|_| "error: timed out".to_string())
+            }
+        },
+        |_, _| {},
+    )
+    .await;
+    let same_elapsed = t1.elapsed();
+    let outs: Vec<String> = report
+        .outcomes
+        .into_iter()
+        .map(|o| match o {
+            CallSlotOutcome::Completed(v) => v,
+            other => panic!("expected Completed, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(outs, vec!["pong-alpha-120", "pong-alpha-120"]);
+    assert!(
+        same_elapsed >= Duration::from_millis(230),
+        "same-server calls must serialize ({same_elapsed:?})"
+    );
+
+    reg.shutdown_all().await;
 }

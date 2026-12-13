@@ -8116,11 +8116,10 @@ body[data-theme="m01-pill"] #audit-seal-wrap,
 body[data-theme="m01-pill"] #build-watch-toggle-btn,
 body[data-theme="m01-pill"] #split-toggle-btn,
 body[data-theme="m01-pill"] #auto-exec-btn,
-body[data-theme="m01-pill"] .composer-left > #attach-btn,
-body[data-theme="m01-pill"] .composer-left > .composer-model-wrap,
-body[data-theme="m01-pill"] .composer-left > #composer-effort-wrap,
-body[data-theme="m01-pill"] .composer-left > #composer-think-seg,
-body[data-theme="m01-pill"] .composer-left > .composer-toggle {
+body[data-theme="m01-pill"] .composer-left > :not(.m01-exp-pill),
+body[data-theme="m01-pill"] #slash-btn,
+body[data-theme="m01-pill"] .slash-trigger-btn,
+body[data-theme="m01-pill"] .doc-reader-trigger-btn {
   display: none !important;
 }
 
@@ -8191,7 +8190,8 @@ body[data-theme="m01-pill"] #composer-card .composer-bar {
   gap: 12px;
   border-top: none;
 }
-body[data-theme="m01-pill"] #m01-desk-composer-pill .m01-exp-trigger {
+body[data-theme="m01-pill"] #m01-desk-composer-pill .m01-exp-trigger,
+body[data-theme="m01-pill"] #m01-desk-hw-pill .m01-exp-trigger {
   height: 34px;
   padding: 0 12px 0 10px;
 }

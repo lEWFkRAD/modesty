@@ -1,9 +1,9 @@
 /* M-01 Exploding Pill Experimental Theme Controller (Desktop GUI)
  * Active only when document.documentElement.dataset.theme === 'm01-pill'.
  * Streamlined, zero-redundancy Teenage Engineering / M-01 hardware deck:
- *   Topbar Left  : [TH · SESSIONS]  [01 · MODE]
- *   Topbar Right : [HW · ENGINE]    [FX · DECK] (panels + chassis theme strip)
- *   Composer     : [RIG · THINK]    (upward-exploding effort, attach, trace, commands)
+ *   Topbar Left  : [TH · SESSIONS]  [01 · MENU]
+ *   Topbar Right : [FX · DECK]      (panels + chassis theme strip)
+ *   Composer     : [MD · MODEL]     [RIG · THINK] (both explode upward)
  *   Inspector    : [01 · SIDECAR]   (5 inspector lenses)
  */
 (() => {
@@ -311,55 +311,7 @@
       }
     }
 
-    // 3. HARDWARE & ENGINE CARTRIDGE (Topbar Right #1 — Canonical Model Switcher + OLED GPU Readout)
-    if (topRight && !document.getElementById('m01-desk-hw-pill')) {
-      const hwPill = createPillShell('m01-desk-hw-pill', 'M-01 // ENGINE & HARDWARE', 'VRAM · KV · MODEL', {
-        idx: 'HW',
-        name: 'ENGINE',
-        alignRight: true,
-      });
-      hwPill.setAttribute('data-tone', 'teal');
-      hwPill.querySelector('.m01-exp-extra').innerHTML = `
-        <div class="m01-hw-telemetry">
-          <div class="m01-hw-top">
-            <span class="m01-hw-model" id="m01-hw-model">qwen4-35b-a3b</span>
-            <span class="m01-hw-stats" id="m01-hw-stats">—°C · 256K</span>
-          </div>
-          <div class="m01-hw-bar-row">
-            <span>VRAM</span>
-            <div class="m01-hw-track"><div class="m01-hw-fill is-coral" id="m01-hw-vram-fill"></div></div>
-            <span id="m01-hw-vram-lbl">…</span>
-          </div>
-          <div class="m01-hw-bar-row">
-            <span>KV</span>
-            <div class="m01-hw-track"><div class="m01-hw-fill is-teal" id="m01-hw-kv-fill"></div></div>
-            <span id="m01-hw-kv-lbl">0%</span>
-          </div>
-          <div class="m01-hw-foot">
-            <span id="m01-hw-mcp">0 MCP</span>
-            <span class="m01-hw-tag">SELECT ACTIVE ENGINE</span>
-          </div>
-        </div>
-      `;
-
-      const grid = hwPill.querySelector('.m01-exp-grid');
-      grid.classList.add('cols-2');
-      grid.addEventListener('click', (e) => {
-        const btn = e.target.closest('[data-m01-model-val]');
-        if (!btn) return;
-        const sel = document.getElementById('composer-model-select');
-        if (sel) {
-          sel.value = btn.dataset.m01ModelVal;
-          sel.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-        closeAllPills();
-        setTimeout(scheduleSync, 50);
-      });
-
-      topRight.insertBefore(hwPill, topRight.firstChild);
-    }
-
-    // 4. PANELS & CHASSIS DECK (Topbar Right #2 — Sidecars + Theme Swatch Strip, zero redundancy)
+    // 3. PANELS & CHASSIS DECK (Topbar Right — Sidecars + Theme Swatch Strip)
     if (topRight && !document.getElementById('m01-desk-panels-pill')) {
       const panelsPill = createPillShell('m01-desk-panels-pill', 'M-01 // PANELS & CHASSIS', 'SIDECARS · THEME', {
         idx: 'FX',
@@ -390,7 +342,6 @@
         setTimeout(scheduleSync, 60);
       });
 
-      // Integrated compact Chassis Theme Switcher Strip (replaces separate 5th topbar pill)
       const foot = panelsPill.querySelector('.m01-exp-foot');
       foot.innerHTML = `
         <div class="m01-theme-strip">
@@ -417,7 +368,7 @@
       topRight.appendChild(panelsPill);
     }
 
-    // 5. INSPECTOR SIDECAR CARTRIDGE
+    // 4. INSPECTOR SIDECAR CARTRIDGE
     const splitTabs = document.getElementById('split-tabs');
     if (splitTabs && !document.getElementById('m01-desk-sidecar-pill')) {
       const scPill = createPillShell('m01-desk-sidecar-pill', 'M-01 // SIDECAR INSPECTOR', '5 LENSES', {
@@ -447,8 +398,56 @@
       splitTabs.insertBefore(scPill, splitTabs.firstChild);
     }
 
-    // 6. COMPOSER RIG CARTRIDGE (Explodes UPWARD — Prompt controls only, zero overlap with topbar)
+    // 5. COMPOSER MODEL & ENGINE CARTRIDGE (Explodes UPWARD right in the composer)
     const composerLeft = document.querySelector('.composer-left');
+    if (composerLeft && !document.getElementById('m01-desk-hw-pill')) {
+      const hwPill = createPillShell('m01-desk-hw-pill', 'M-01 // MODEL & ENGINE', 'VRAM · KV · SWITCH', {
+        idx: 'MD',
+        name: 'MODEL',
+        dropUp: true,
+      });
+      hwPill.setAttribute('data-tone', 'teal');
+      hwPill.querySelector('.m01-exp-extra').innerHTML = `
+        <div class="m01-hw-telemetry">
+          <div class="m01-hw-top">
+            <span class="m01-hw-model" id="m01-hw-model">qwen4-35b-a3b</span>
+            <span class="m01-hw-stats" id="m01-hw-stats">—°C · 256K</span>
+          </div>
+          <div class="m01-hw-bar-row">
+            <span>VRAM</span>
+            <div class="m01-hw-track"><div class="m01-hw-fill is-coral" id="m01-hw-vram-fill"></div></div>
+            <span id="m01-hw-vram-lbl">…</span>
+          </div>
+          <div class="m01-hw-bar-row">
+            <span>KV</span>
+            <div class="m01-hw-track"><div class="m01-hw-fill is-teal" id="m01-hw-kv-fill"></div></div>
+            <span id="m01-hw-kv-lbl">0%</span>
+          </div>
+          <div class="m01-hw-foot">
+            <span id="m01-hw-mcp">0 MCP</span>
+            <span class="m01-hw-tag">SELECT ACTIVE MODEL</span>
+          </div>
+        </div>
+      `;
+
+      const grid = hwPill.querySelector('.m01-exp-grid');
+      grid.classList.add('cols-2');
+      grid.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-m01-model-val]');
+        if (!btn) return;
+        const sel = document.getElementById('composer-model-select');
+        if (sel) {
+          sel.value = btn.dataset.m01ModelVal;
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        closeAllPills();
+        setTimeout(scheduleSync, 50);
+      });
+
+      composerLeft.insertBefore(hwPill, composerLeft.firstChild);
+    }
+
+    // 6. COMPOSER RIG CARTRIDGE (Explodes UPWARD — Effort, Attach, Trace, Commands)
     if (composerLeft && !document.getElementById('m01-desk-composer-pill')) {
       const compPill = createPillShell('m01-desk-composer-pill', 'M-01 // COMPOSER RIG', 'EFFORT · ATTACH · TRACE', {
         idx: 'RIG',
@@ -518,7 +517,12 @@
         }
       });
 
-      composerLeft.insertBefore(compPill, composerLeft.firstChild);
+      const hwPill = document.getElementById('m01-desk-hw-pill');
+      if (hwPill && hwPill.nextSibling) {
+        composerLeft.insertBefore(compPill, hwPill.nextSibling);
+      } else {
+        composerLeft.appendChild(compPill);
+      }
     }
 
     // Crisp click-outside & keyboard dismissal (zero whole-window blur scrim)

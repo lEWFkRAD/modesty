@@ -10,7 +10,7 @@
   'use strict';
 
   const MODE_ITEMS = [
-    { id: 'chat', idx: '01', label: 'CHAT', sub: 'Main thread', tone: 'coral', clickSel: '.nav-item[data-view="chat"]' },
+    { id: 'chat', idx: '01', label: 'CHAT', triggerLabel: 'MENU', sub: 'Main thread', tone: 'coral', clickSel: '.nav-item[data-view="chat"]' },
     { id: 'settings', idx: '02', label: 'GENERAL', sub: 'Prefs & host', tone: 'teal', clickSel: '.subnav-tab[data-subview="settings"]', parentView: 'settings' },
     { id: 'memory', idx: '03', label: 'MEMORY', sub: 'Recall & notes', tone: 'sky', clickSel: '.subnav-tab[data-subview="memory"]', parentView: 'settings' },
     { id: 'gateways', idx: '04', label: 'CHANNELS', sub: 'Gateways & bots', tone: 'teal', clickSel: '.subnav-tab[data-subview="gateways"]', parentView: 'settings' },
@@ -575,9 +575,9 @@
 
     const realNodes = getRealSessionNodes();
     const activeNode = realNodes.find((n) => n.classList.contains('active'));
-    const activeTitle = activeNode?.querySelector('.session-title')?.textContent?.trim()
-      || document.getElementById('header-title')?.textContent?.trim()
-      || 'New chat';
+    const rawTitle = activeNode?.querySelector('.session-title')?.textContent?.trim() || '';
+    const isGeneric = !rawTitle || /^(new chat|new session|chat)$/i.test(rawTitle);
+    const activeTitle = isGeneric ? 'SESSIONS' : rawTitle;
     const anyRunning = realNodes.some((n) => n.classList.contains('running'));
 
     sessPill.setAttribute('data-tone', anyRunning ? 'coral' : 'teal');
@@ -718,7 +718,7 @@
       const meta = MODE_ITEMS.find((x) => x.id === curId) || MODE_ITEMS[0];
       modePill.setAttribute('data-tone', meta.tone);
       modePill.querySelector('.m01-exp-idx').textContent = meta.idx;
-      modePill.querySelector('.m01-exp-name').textContent = meta.label;
+      modePill.querySelector('.m01-exp-name').textContent = meta.triggerLabel || meta.label;
       const appBadge = document.getElementById('approval-count');
       const pillBadge = modePill.querySelector('.m01-exp-badge');
       const appCnt = appBadge && !appBadge.classList.contains('hidden') ? appBadge.textContent.trim() : '';

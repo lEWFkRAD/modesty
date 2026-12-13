@@ -8116,11 +8116,17 @@ body[data-theme="m01-pill"] #audit-seal-wrap,
 body[data-theme="m01-pill"] #build-watch-toggle-btn,
 body[data-theme="m01-pill"] #split-toggle-btn,
 body[data-theme="m01-pill"] #auto-exec-btn,
-body[data-theme="m01-pill"] .composer-left > :not(.m01-exp-pill),
+body[data-theme="m01-pill"] .composer-left > :not(#attach-btn),
 body[data-theme="m01-pill"] #slash-btn,
 body[data-theme="m01-pill"] .slash-trigger-btn,
 body[data-theme="m01-pill"] .doc-reader-trigger-btn {
   display: none !important;
+}
+body[data-theme="m01-pill"] #attach-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  font-size: 16px;
 }
 
 body[data-theme="m01-pill"] .app {
@@ -8190,10 +8196,32 @@ body[data-theme="m01-pill"] #composer-card .composer-bar {
   gap: 12px;
   border-top: none;
 }
-body[data-theme="m01-pill"] #m01-desk-composer-pill .m01-exp-trigger,
-body[data-theme="m01-pill"] #m01-desk-hw-pill .m01-exp-trigger {
-  height: 34px;
-  padding: 0 12px 0 10px;
+body[data-theme="m01-pill"] #m01-desk-hw-pill.is-compact .m01-exp-trigger {
+  height: 28px;
+  padding: 0 8px 0 7px;
+  gap: 6px;
+  border-radius: 7px;
+  background: linear-gradient(180deg, #2d2b29 0%, #211f1e 100%);
+}
+body[data-theme="m01-pill"] #m01-desk-hw-pill.is-compact .m01-exp-idx {
+  display: none;
+}
+body[data-theme="m01-pill"] #m01-desk-hw-pill.is-compact .m01-exp-led {
+  width: 6px;
+  height: 6px;
+}
+body[data-theme="m01-pill"] #m01-desk-hw-pill.is-compact .m01-exp-name {
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  max-width: 120px;
+}
+body[data-theme="m01-pill"] #m01-desk-hw-pill.is-compact .m01-exp-sep {
+  height: 10px;
+}
+body[data-theme="m01-pill"] #m01-desk-hw-pill.is-compact .m01-exp-deck {
+  left: auto;
+  right: 0;
+  transform-origin: calc(100% - 20px) bottom;
 }
 body[data-theme="m01-pill"] #send {
   width: 36px;

@@ -8154,6 +8154,7 @@ body[data-theme="m01-pill"] .composer-dock {
   position: relative;
   z-index: 480;
   padding: 12px 28px 20px;
+  background: linear-gradient(to top, var(--bg) 0%, rgba(34, 33, 32, 0.92) 62%, transparent 100%);
 }
 body[data-theme="m01-pill"] .composer-dock:has(.m01-exp-pill.is-expanded) {
   z-index: 540;
@@ -8161,31 +8162,34 @@ body[data-theme="m01-pill"] .composer-dock:has(.m01-exp-pill.is-expanded) {
 body[data-theme="m01-pill"] .composer-card {
   max-width: min(940px, 100%);
   padding: 18px 20px 14px;
-  border-radius: 12px;
-  gap: 14px;
-  background-image: var(--m01-grain), linear-gradient(180deg, #232221 0%, #181716 100%);
-  background-size: 96px 96px, 100% 100%;
-  border: 1px solid rgba(255, 255, 255, 0.13);
-  box-shadow: 0 0 0 1px #0d0d0e, inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 16px 40px rgba(0, 0, 0, 0.48);
+  border-radius: 14px;
+  gap: 10px;
+  background: #1b1a19;
+  background-image: none;
+  border: 1px solid rgba(236, 232, 224, 0.11);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.34);
+  transition: border-color 0.24s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.28s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.24s ease;
 }
 body[data-theme="m01-pill"] .composer-card:focus-within {
-  border-color: rgba(108, 242, 234, 0.46);
-  box-shadow: 0 0 0 1px #0d0d0e, 0 0 0 3px rgba(108, 242, 234, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 18px 44px rgba(0, 0, 0, 0.54);
+  background: #1e1d1c;
+  border-color: rgba(108, 242, 234, 0.36);
+  box-shadow: 0 0 0 3px rgba(108, 242, 234, 0.08), 0 18px 42px rgba(0, 0, 0, 0.42);
 }
 body[data-theme="m01-pill"] .composer-card textarea,
 body[data-theme="m01-pill"] #msg {
-  min-height: 64px;
+  min-height: 60px;
   max-height: 280px;
   font-family: var(--font-sans);
   font-size: 15.5px;
   line-height: 1.58;
-  padding: 4px 4px 8px;
-  text-shadow: var(--ink-emboss-body);
+  padding: 4px 4px 6px;
+  text-shadow: none;
+  transition: height 0.14s ease-out;
 }
 body[data-theme="m01-pill"] #composer-card .composer-bar {
-  padding-top: 12px;
+  padding-top: 4px;
   gap: 12px;
-  border-top: 1px solid rgba(236, 232, 224, 0.09);
+  border-top: none;
 }
 body[data-theme="m01-pill"] #m01-desk-composer-pill .m01-exp-trigger {
   height: 34px;
@@ -8195,7 +8199,15 @@ body[data-theme="m01-pill"] #send {
   width: 36px;
   height: 36px;
   border-radius: 8px;
-  box-shadow: 0 0 0 1px #0d0d0e, 0 2px 0 #111010, inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  box-shadow: 0 2px 8px rgba(255, 84, 66, 0.28);
+  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), filter 0.16s ease, box-shadow 0.18s ease;
+}
+body[data-theme="m01-pill"] #send:hover {
+  filter: brightness(1.06);
+  box-shadow: 0 4px 12px rgba(255, 84, 66, 0.38);
+}
+body[data-theme="m01-pill"] #send:active {
+  transform: scale(0.96);
 }
 body[data-theme="m01-pill"] .composer-foot {
   margin-top: 8px;

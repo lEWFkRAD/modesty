@@ -675,6 +675,20 @@ impl ModestyRuntime {
         Self::builtin_tool_specs_ref().to_vec()
     }
 
+    /// MOD-262: `true` when the named extended built-in tool belongs to an
+    /// enabled extension domain (sites/peers/proactivity) or to no domain at all.
+    /// Disabled-domain tools are hidden from every advertised catalog and from
+    /// `describe_tool`, and their dispatch is hard-denied.
+    pub(crate) fn extended_tool_enabled_for_controls(&self, name: &str) -> bool {
+        let c = &self.config.extension_controls;
+        match name {
+            "tailscale_site" => c.sites_enabled,
+            "peer_list" | "peer_message" => c.peers_enabled,
+            "loop_track" => c.proactivity_enabled,
+            _ => true,
+        }
+    }
+
     pub async fn all_tool_specs(&self) -> Vec<Value> {
         self.all_tool_specs_for_scope(None).await
     }
@@ -707,14 +721,7 @@ impl ModestyRuntime {
     /// `scope.enabled_plugins`. Deferred plugins are advertised in the system prompt catalog
     /// and invoked on demand via `mcp_plugin`.
     pub async fn all_tool_specs_for_scope(&self, scope: Option<&ScopeDefinition>) -> Vec<Value> {
-        let mut specs = Self::builtin_tool_specs();
-        let eager = self.effective_eager_plugins_for_scope(scope);
-        let plugin_specs = {
-            let plugins = self.plugins.lock().await;
-            plugins.openai_tool_specs_compact(Some(&eager))
-        };
-        specs.extend(Self::filter_plugin_specs_for_scope(plugin_specs, scope));
-        specs
+        self.all_tool_specs_cow_for_scope(scope).await.into_owned()
     }
 
     pub(crate) fn filter_plugin_specs_for_scope(
@@ -761,20 +768,26 @@ impl ModestyRuntime {
         };
         let filtered = Self::filter_plugin_specs_for_scope(plugin_specs, scope);
         let proprio_enabled = self.senses.proprio_config().enabled;
-        if filtered.is_empty() && proprio_enabled {
+        // MOD-262: disabled extension domains hide their tools from the full catalog too.
+        let controls_clean = proprio_enabled
+            && self.extended_tool_enabled_for_controls("tailscale_site")
+            && self.extended_tool_enabled_for_controls("peer_list")
+            && self.extended_tool_enabled_for_controls("loop_track");
+        if filtered.is_empty() && controls_clean {
             Cow::Borrowed(Self::builtin_tool_specs_ref())
         } else {
-            let mut specs: Vec<Value> = if proprio_enabled {
-                Self::builtin_tool_specs_ref().to_vec()
-            } else {
-                Self::builtin_tool_specs_ref()
-                    .iter()
-                    .filter(|s| {
-                        s.pointer("/function/name").and_then(|v| v.as_str()) != Some("body_state")
-                    })
-                    .cloned()
-                    .collect()
-            };
+            let mut specs: Vec<Value> = Self::builtin_tool_specs_ref()
+                .iter()
+                .filter(|s| {
+                    let name = s
+                        .pointer("/function/name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    (proprio_enabled || name != "body_state")
+                        && self.extended_tool_enabled_for_controls(name)
+                })
+                .cloned()
+                .collect();
             specs.extend(filtered);
             Cow::Owned(specs)
         }
@@ -832,7 +845,10 @@ impl ModestyRuntime {
             let include = Self::CORE_TURN_TOOL_NAMES.contains(&name)
                 || (has_active_plan && matches!(name, "plan_set" | "plan_step"))
                 || (has_active_goal && name == "goal_update")
-                || (has_open_loops && name == "loop_track")
+                // MOD-262: loop_track belongs to the proactivity domain; hide it when disabled.
+                || (has_open_loops
+                    && name == "loop_track"
+                    && self.extended_tool_enabled_for_controls(name))
                 || (has_deferred_plugins && name == "mcp_plugin");
             if include {
                 specs.push(spec.clone());
@@ -889,7 +905,9 @@ impl ModestyRuntime {
         session_id: Option<&str>,
         profile: &ModelProfile,
     ) -> Cow<'static, [Value]> {
-        let _ = self.sessions.expire_stale_open_loops().await;
+        if self.config.extension_controls.proactivity_enabled {
+            let _ = self.sessions.expire_stale_open_loops().await;
+        }
         let has_active_plan = session_id.is_some_and(|sid| self.load_plan(sid).is_some());
         let has_active_goal = self.load_goal().is_some_and(|g| g.status == "active");
         let has_open_loops = !self

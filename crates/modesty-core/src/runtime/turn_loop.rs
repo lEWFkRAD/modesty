@@ -750,6 +750,7 @@ impl ModestyRuntime {
         // safe upward on abstention.
         let has_images = images.as_ref().map(|v| !v.is_empty()).unwrap_or(false);
         let mut route_fast_direct = false;
+        let mut phatic_fast_path = false;
         if model_override.is_none()
             && thinking_override.is_none()
             && active_model.eq_ignore_ascii_case("qwen4-35b-a3b")
@@ -764,6 +765,21 @@ impl ModestyRuntime {
                 active_model = "qwen4-35b-a3b-fast".to_string();
                 active_thinking = ThinkingLevel::Off;
                 route_fast_direct = true;
+            } else if !has_images
+                && !prior_has_tool_activity
+                && active_thinking != ThinkingLevel::Off
+                && !phatic_fast_path_disabled()
+                && is_trivial_greeting_or_phatic(&clean_prompt)
+            {
+                // Keep `active_model = qwen4-35b-a3b` and thinking enabled (`Low`, budget=96):
+                // preserves 100% of Barbatos's 11K KV prefix cache while a compact tail note
+                // suppresses spurious `loop_track`/`load_skill` calls and keeps `<think>` tiny.
+                tracing::info!(
+                    session_id,
+                    "phatic greeting fast path -> qwen4-35b-a3b (thinking=low, reasoning_budget=96, prefix-cached)"
+                );
+                active_thinking = ThinkingLevel::Low;
+                phatic_fast_path = true;
             } else if self.config.decision_routing_enabled
                 && self.decision.is_enabled()
                 // Never downgrade an active multi-turn tool/coding session to `qwen4-35b-a3b-fast`
@@ -789,16 +805,22 @@ impl ModestyRuntime {
             }
         }
         let model_profile = self.basalt.model_profile(&active_model);
-        let _ = self.sessions.expire_stale_open_loops().await;
-        let prompt_open_loops = self
-            .sessions
-            .list_open_loops_for_prompt(
-                active_scope.as_ref().map(|s| s.name.as_str()).unwrap_or("default"),
-                active_scope.as_ref().is_some_and(|s| s.no_rsi_export),
-                3,
-            )
-            .await
-            .unwrap_or_default();
+        let prompt_open_loops = if self.config.extension_controls.proactivity_enabled {
+            let _ = self.sessions.expire_stale_open_loops().await;
+            self.sessions
+                .list_open_loops_for_prompt(
+                    active_scope
+                        .as_ref()
+                        .map(|s| s.name.as_str())
+                        .unwrap_or("default"),
+                    active_scope.as_ref().is_some_and(|s| s.no_rsi_export),
+                    3,
+                )
+                .await
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let has_active_plan = self.load_plan(session_id).is_some();
         let has_active_goal = self.load_goal().is_some_and(|g| g.status == "active");
         let tools = self
@@ -814,6 +836,7 @@ impl ModestyRuntime {
             scope: scope_name.clone(),
             session_header: Some(session_id.to_string()),
             temperature: None,
+            reasoning_budget_tokens_override: if phatic_fast_path { Some(96) } else { None },
             ..BasaltRequestOptions::default()
         };
         // Keep message 0 deterministic across turns of a session to protect Basalt's prefix KV
@@ -827,12 +850,25 @@ impl ModestyRuntime {
                 &model_profile,
             )
             .await;
-        let dynamic_tail_note = self.build_dynamic_tail_context_with_loops(
+        let tail_open_loops: &[crate::store::OpenLoop] = if phatic_fast_path {
+            &[]
+        } else {
+            &prompt_open_loops
+        };
+        let mut dynamic_tail_note = self.build_dynamic_tail_context_with_loops(
             session_id,
             memory_delta.as_deref(),
             model_profile.is_tir,
-            &prompt_open_loops,
+            tail_open_loops,
         );
+        if phatic_fast_path {
+            const PHATIC_NOTE: &str =
+                "[Conversational greeting — reply briefly and naturally without calling tools.]";
+            dynamic_tail_note = Some(match dynamic_tail_note {
+                Some(existing) => format!("{existing}\n\n{PHATIC_NOTE}"),
+                None => PHATIC_NOTE.to_string(),
+            });
+        }
         let outer_kv_tokens_saved = strip_completed_turns_ephemera(&mut history);
         let insert_idx =
             if !history.is_empty() && history.last().map(|m| m.role.as_str()) == Some("user") {
@@ -2562,9 +2598,8 @@ impl ModestyRuntime {
                 pending_tir_nudge.is_some(),
             ) {
                 tir_bypass_nudge_sent = true;
-                pending_tir_nudge = Some(
-                    "[Harness note: you have made 4+ outer read/shell tool calls in this turn with 0 native TIR hops. Use native TIR / read-only tools (`fs_inspect`, `read_file`, `search_files`, `sys_probe`, `kb_recall`, or `sandbox_shell`) — and avoid chaining `;`/`&&` in `terminal` — so reads stay in-GPU.]".to_string(),
-                );
+                let mode = std::env::var("MODESTY_TIR_ADVICE").unwrap_or_default();
+                pending_tir_nudge = tir_read_advice(&mode).map(str::to_owned);
             }
             if round + 1 == max_rounds {
                 hit_round_cap = true;
@@ -3200,6 +3235,72 @@ fn strip_attached_image_markers(prompt: &str) -> String {
     base.trim().to_string()
 }
 
+/// Reads the `MODESTY_PHATIC_FAST_PATH` kill switch (`0`/`false`/`off` disables the fast path).
+fn phatic_fast_path_disabled() -> bool {
+    std::env::var("MODESTY_PHATIC_FAST_PATH")
+        .ok()
+        .is_some_and(|v| {
+            let t = v.trim();
+            t == "0" || t.eq_ignore_ascii_case("false") || t.eq_ignore_ascii_case("off")
+        })
+}
+
+/// Strict allowlist matching ONLY unambiguous short conversational greetings/gratitude/farewells
+/// (e.g. `"hi"`, `"hello"`, `"good morning"`, `"thanks!"`, `"bye"`).
+/// Deliberately excludes action follow-ups, confirmations, or denials (`"yes"`, `"ok"`, `"nope"`,
+/// `"go on"`, `"do it"`, `"fix that"`) so multi-turn tasks always retain full reasoning depth.
+pub(crate) fn is_trivial_greeting_or_phatic(clean_prompt: &str) -> bool {
+    let trimmed = clean_prompt.trim();
+    if trimmed.is_empty() || trimmed.len() > 40 || trimmed.contains('\n') {
+        return false;
+    }
+    let norm = trimmed
+        .to_ascii_lowercase()
+        .replace(['\u{2019}', '\u{2018}'], "'");
+    let stripped = norm
+        .trim_matches(|c: char| matches!(c, '!' | '.' | '?' | ',' | ' ' | '\t'))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    matches!(
+        stripped.as_str(),
+        "hi"
+            | "hey"
+            | "hello"
+            | "heya"
+            | "hiya"
+            | "yo"
+            | "sup"
+            | "howdy"
+            | "gm"
+            | "morning"
+            | "good morning"
+            | "good afternoon"
+            | "good evening"
+            | "hi there"
+            | "hey there"
+            | "hello there"
+            | "hi modesty"
+            | "hey modesty"
+            | "hello modesty"
+            | "whats up"
+            | "what's up"
+            | "thanks"
+            | "thank you"
+            | "thx"
+            | "ty"
+            | "appreciate it"
+            | "bye"
+            | "goodbye"
+            | "good night"
+            | "goodnight"
+            | "gn"
+            | "see ya"
+            | "see you"
+            | "later"
+    )
+}
+
 /// True when an image-bearing prompt is a straightforward visual inspection request
 /// (bare photo, "what's this?", "describe/read/identify this", etc.) that should
 /// answer directly with thinking disabled rather than burning seconds in `<think>`.
@@ -3309,27 +3410,35 @@ mod turn_loop_transport_tests {
     use crate::llm::{BoxFuture, LlmError, LlmTransport, TurnCompletion};
     use crate::tool_adapt::ModelProfile;
 
-    struct ScriptedCall {
-        messages_len: usize,
-        thinking: ThinkingLevel,
-        temperature: Option<f32>,
+    pub(super) struct ScriptedCall {
+        pub(super) messages_len: usize,
+        pub(super) messages: Vec<ChatMessage>,
+        pub(super) tools: Vec<Value>,
+        pub(super) thinking: ThinkingLevel,
+        pub(super) temperature: Option<f32>,
     }
 
-    enum ScriptedResponse {
+    pub(super) enum ScriptedResponse {
         Ok(TurnCompletion),
         Err(LlmError),
     }
 
-    struct InMemoryTransport {
+    pub(super) struct InMemoryTransport {
         responses: StdMutex<VecDeque<ScriptedResponse>>,
-        recorded: StdMutex<Vec<ScriptedCall>>,
+        pub(super) recorded: StdMutex<Vec<ScriptedCall>>,
+        tir_mode: String,
     }
 
     impl InMemoryTransport {
-        fn new(responses: Vec<ScriptedResponse>) -> Self {
+        pub(super) fn new(responses: Vec<ScriptedResponse>) -> Self {
+            Self::with_tir_mode(responses, "off")
+        }
+
+        pub(super) fn with_tir_mode(responses: Vec<ScriptedResponse>, tir_mode: &str) -> Self {
             Self {
                 responses: StdMutex::new(responses.into()),
                 recorded: StdMutex::new(Vec::new()),
+                tir_mode: tir_mode.to_string(),
             }
         }
     }
@@ -3340,7 +3449,7 @@ mod turn_loop_transport_tests {
             _model: &'a str,
             thinking_level: ThinkingLevel,
             messages: &'a [ChatMessage],
-            _tools: &'a [Value],
+            tools: &'a [Value],
             opts: &'a BasaltRequestOptions,
             tx: UnboundedSender<StreamEvent>,
         ) -> BoxFuture<'a, Result<TurnCompletion>> {
@@ -3353,6 +3462,8 @@ mod turn_loop_transport_tests {
             }
             self.recorded.lock().unwrap().push(ScriptedCall {
                 messages_len: messages.len(),
+                messages: messages.to_vec(),
+                tools: tools.to_vec(),
                 thinking: thinking_level,
                 temperature: opts.temperature,
             });
@@ -3386,11 +3497,11 @@ mod turn_loop_transport_tests {
         }
 
         fn model_profile(&self, model: &str) -> ModelProfile {
-            ModelProfile::from_model_and_tir_mode(model, "off")
+            ModelProfile::from_model_and_tir_mode(model, &self.tir_mode)
         }
     }
 
-    fn text_completion(text: &str, reasoning: &str) -> TurnCompletion {
+    pub(super) fn text_completion(text: &str, reasoning: &str) -> TurnCompletion {
         TurnCompletion {
             content: text.to_string(),
             reasoning: reasoning.to_string(),
@@ -3577,5 +3688,317 @@ mod turn_loop_transport_tests {
         assert!(!is_direct_vision_inspect_prompt(
             "What is this error in our systemd service config?"
         ));
+    }
+}
+
+const LEGACY_ADVICE: &str = "[Harness note: you have made 4+ outer read/shell tool calls in this turn with 0 native TIR hops. Use native TIR / read-only tools (`fs_inspect`, `read_file`, `search_files`, `sys_probe`, `kb_recall`, or `sandbox_shell`) — and avoid chaining `;`/`&&` in `terminal` — so reads stay in-GPU.]";
+
+const NEUTRAL_ADVICE: &str = "[Harness note: If repeated reads have not helped, try a different approach. If they have, use the evidence you gathered.]";
+
+fn tir_read_advice(mode: &str) -> Option<&'static str> {
+    let normalized = mode.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "silent" => None,
+        "neutral" => Some(NEUTRAL_ADVICE),
+        "" | "legacy" => Some(LEGACY_ADVICE),
+        _ => {
+            tracing::warn!(mode = %mode, "unknown MODESTY_TIR_ADVICE value; falling back to legacy");
+            Some(LEGACY_ADVICE)
+        }
+    }
+}
+
+#[cfg(test)]
+mod bm_advice_tests {
+    use super::*;
+    use super::turn_loop_transport_tests::{InMemoryTransport, ScriptedResponse, text_completion};
+    use modesty_secrets::SecretVault;
+
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn bm_advice_modes() {
+        const EXPECTED_LEGACY_LITERAL: &str = "[Harness note: you have made 4+ outer read/shell tool calls in this turn with 0 native TIR hops. Use native TIR / read-only tools (`fs_inspect`, `read_file`, `search_files`, `sys_probe`, `kb_recall`, or `sandbox_shell`) — and avoid chaining `;`/`&&` in `terminal` — so reads stay in-GPU.]";
+        for silent_val in ["silent", "Silent", "SILENT", "  silent \n"] {
+            assert_eq!(tir_read_advice(silent_val), None);
+        }
+        for neutral_val in ["neutral", "Neutral", " NEUTRAL "] {
+            let hint = tir_read_advice(neutral_val).unwrap();
+            assert!(hint.contains("different approach"));
+            for forbidden in ["shell", "terminal", "fs_inspect", "kb_recall", "0 native", "in-GPU"] {
+                assert!(!hint.contains(forbidden));
+            }
+        }
+        for mode in ["", "legacy", "LEGACY", "  legacy ", "bogus-mode"] {
+            assert_eq!(tir_read_advice(mode), Some(EXPECTED_LEGACY_LITERAL));
+        }
+    }
+
+    #[tokio::test]
+    async fn bm_advice_outbound_request_respects_silent_and_neutral_modes() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        for (env_val, expect_present, expected_substr) in [
+            ("SILENT", false, ""),
+            (" Neutral ", true, "different approach"),
+            ("", true, "4+ outer read/shell tool calls"),
+        ] {
+            if env_val.is_empty() {
+                std::env::remove_var("MODESTY_TIR_ADVICE");
+            } else {
+                std::env::set_var("MODESTY_TIR_ADVICE", env_val);
+            }
+
+            let dir = tempfile::tempdir().unwrap();
+            for i in 0..4 {
+                std::fs::write(dir.path().join(format!("f{i}.txt")), format!("content {i}")).unwrap();
+            }
+            let cfg = ModestyConfig {
+                data_dir: dir.path().display().to_string(),
+                cwd: dir.path().display().to_string(),
+                tir_mode: "native".into(),
+                model: "qwen4-35b-a3b".into(),
+                ..ModestyConfig::default()
+            };
+            let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+
+            // 4 outer read_file calls (0 native TIR hops) trigger the nudge before round 5.
+            let mut responses = Vec::new();
+            for i in 0..4 {
+                let mut c = text_completion("", "");
+                c.tool_calls.push(ToolCall {
+                    id: format!("call_r{i}"),
+                    name: "read_file".into(),
+                    arguments: json!({"path": format!("f{i}.txt")}).to_string(),
+                    extra_content: None,
+                });
+                responses.push(ScriptedResponse::Ok(c));
+            }
+            responses.push(ScriptedResponse::Ok(text_completion("All read.", "")));
+
+            let transport = Arc::new(InMemoryTransport::with_tir_mode(responses, "native"));
+            rt.basalt.set_transport_override(Some(transport.clone()));
+
+            let sid = rt.create_session().await;
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            rt.run_turn(&sid, "Read the files.", tx).await.unwrap();
+
+            let calls = transport.recorded.lock().unwrap();
+            assert_eq!(calls.len(), 5, "expected 4 tool rounds + 1 final round (mode={env_val:?})");
+            let fifth_user_msgs: Vec<&str> = calls[4]
+                .messages
+                .iter()
+                .filter(|m| m.role == "user")
+                .map(|m| m.content.as_str())
+                .collect();
+            let has_harness_note = fifth_user_msgs
+                .iter()
+                .any(|c| c.contains("[Harness note:"));
+            assert_eq!(
+                has_harness_note, expect_present,
+                "mode={env_val:?} fifth call user msgs={fifth_user_msgs:?}"
+            );
+            if expect_present {
+                assert!(
+                    fifth_user_msgs.iter().any(|c| c.contains(expected_substr)),
+                    "mode={env_val:?} missing {expected_substr:?} in {fifth_user_msgs:?}"
+                );
+            }
+        }
+        std::env::remove_var("MODESTY_TIR_ADVICE");
+    }
+}
+
+#[cfg(test)]
+mod bm_prefix_memory_tests {
+    use super::*;
+    use super::turn_loop_transport_tests::{InMemoryTransport, ScriptedResponse, text_completion};
+    use modesty_secrets::SecretVault;
+
+    #[tokio::test]
+    async fn bm_prefix_reuse_rebuilds_head_on_memory_replacement_and_withdrawal() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = ModestyConfig {
+            data_dir: dir.path().display().to_string(),
+            cwd: dir.path().display().to_string(),
+            tir_mode: "native".into(),
+            model: "qwen4-35b-a3b".into(),
+            ..ModestyConfig::default()
+        };
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+
+        // Warm cache on synthetic fact A.
+        rt.write_memory_file("MEMORY.md", "- FACT_ALPHA_1213: port is 4001").unwrap();
+
+        let transport = Arc::new(InMemoryTransport::with_tir_mode(
+            vec![
+                ScriptedResponse::Ok(text_completion("turn1", "")),
+                ScriptedResponse::Ok(text_completion("turn2", "")),
+                ScriptedResponse::Ok(text_completion("turn3", "")),
+                ScriptedResponse::Ok(text_completion("turn4", "")),
+                ScriptedResponse::Ok(text_completion("turn5", "")),
+                ScriptedResponse::Ok(text_completion("turn6", "")),
+            ],
+            "native",
+        ));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+
+        let sid = rt.create_session().await;
+        let run = |msg: &str| {
+            let rt_ref = &rt;
+            let sid_ref = &sid;
+            let msg_s = msg.to_string();
+            async move {
+                let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+                rt_ref.run_turn(sid_ref, &msg_s, tx).await.unwrap();
+            }
+        };
+
+        // Turn 1: cold warm on A.
+        run("t1").await;
+        // Turn 2: unchanged -> message 0 & tool catalog byte-identical.
+        run("t2").await;
+        // Turn 3: safe append B -> message 0 stays byte-identical; B appears in tail note.
+        rt.write_memory_file(
+            "MEMORY.md",
+            "- FACT_ALPHA_1213: port is 4001\n- FACT_BETA_1213: region is east",
+        )
+        .unwrap();
+        run("t3").await;
+        // Turn 4: unchanged after append -> message 0 STILL byte-identical; no duplicate tail note.
+        run("t4").await;
+        // Turn 5: destructive replacement with C -> message 0 MUST rebuild cleanly (has C, NOT A or B)
+        // and stale pinned tail note containing B must be cleared.
+        rt.write_memory_file("MEMORY.md", "- FACT_GAMMA_1213: port is 9009").unwrap();
+        run("t5").await;
+        // Turn 6: clear / withdraw memory file -> message 0 MUST rebuild cleanly (no A, B, or C).
+        rt.write_memory_file("MEMORY.md", "").unwrap();
+        run("t6").await;
+
+        let calls = transport.recorded.lock().unwrap();
+        assert_eq!(calls.len(), 6);
+
+        let sys = |idx: usize| -> &str { &calls[idx].messages[0].content };
+        let tools_json = |idx: usize| -> String {
+            serde_json::to_string(&calls[idx].tools).unwrap()
+        };
+
+        // 1. Warm A
+        assert!(sys(0).contains("FACT_ALPHA_1213"));
+        // 2. Unchanged: byte-identical message 0 and tool catalog.
+        assert_eq!(sys(1), sys(0));
+        assert_eq!(tools_json(1), tools_json(0));
+        // 3. Safe append B: byte-identical message 0, tool catalog unchanged, B delivered in tail.
+        assert_eq!(sys(2), sys(0));
+        assert_eq!(tools_json(2), tools_json(0));
+        assert!(
+            calls[2].messages[1..].iter().any(|m| m.content.contains("FACT_BETA_1213")),
+            "appended fact B must appear in dynamic tail"
+        );
+        // 4. Unchanged after append: byte-identical message 0, exactly one tail mention of B.
+        assert_eq!(sys(3), sys(0));
+        let beta_count_t4 = calls[3]
+            .messages[1..]
+            .iter()
+            .filter(|m| m.content.contains("FACT_BETA_1213"))
+            .count();
+        assert_eq!(beta_count_t4, 1, "pinned tail note for B must not duplicate");
+
+        // 5. Replacement with C: rebuilt head contains C and does NOT contain withdrawn A or B.
+        assert_ne!(sys(4), sys(0), "destructive replacement must rebuild message 0");
+        assert!(sys(4).contains("FACT_GAMMA_1213"));
+        assert!(!sys(4).contains("FACT_ALPHA_1213"), "stale fact A leaked into rebuilt head");
+        assert!(!sys(4).contains("FACT_BETA_1213"), "stale fact B leaked into rebuilt head");
+        assert!(
+            !calls[4].messages[1..].iter().any(|m| m.content.contains("FACT_BETA_1213")),
+            "stale pinned tail note for B must be cleared on destructive rebuild"
+        );
+
+        // Compare rebuilt head on C against a fresh cold session's composition.
+        let cold_sid = rt.create_session().await;
+        rt.write_memory_file("MEMORY.md", "- FACT_GAMMA_1213: port is 9009").unwrap();
+        let (cold_sys_c, cold_delta_c) = rt.session_system_prompt_and_memory_delta(&cold_sid, None).await;
+        assert!(cold_delta_c.is_none());
+        assert_eq!(sys(4), cold_sys_c, "rebuilt head must match fresh cold composition");
+
+        // 6. Withdrawal / clear: rebuilt head has NONE of A, B, or C.
+        assert_ne!(sys(5), sys(4), "clearing MEMORY.md must rebuild message 0");
+        assert!(!sys(5).contains("FACT_ALPHA_1213"));
+        assert!(!sys(5).contains("FACT_BETA_1213"));
+        assert!(!sys(5).contains("FACT_GAMMA_1213"));
+    }
+
+    #[tokio::test]
+    async fn bm_prefix_reuse_invalidates_on_scope_and_user_soul_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = ModestyConfig {
+            data_dir: dir.path().display().to_string(),
+            cwd: dir.path().display().to_string(),
+            tir_mode: "native".into(),
+            model: "qwen4-35b-a3b".into(),
+            ..ModestyConfig::default()
+        };
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let sid = rt.create_session().await;
+
+        rt.write_memory_file("USER.md", "User prefers concise output.").unwrap();
+        let (sys_a, delta_a) = rt.session_system_prompt_and_memory_delta(&sid, None).await;
+        assert!(delta_a.is_none());
+        assert!(sys_a.contains("User prefers concise output."));
+
+        // Changing USER.md must rebuild the head (never serve stale USER.md).
+        rt.write_memory_file("USER.md", "User prefers detailed tables.").unwrap();
+        let (sys_b, delta_b) = rt.session_system_prompt_and_memory_delta(&sid, None).await;
+        assert!(delta_b.is_none());
+        assert!(!sys_b.contains("User prefers concise output."));
+        assert!(sys_b.contains("User prefers detailed tables."));
+
+        // Switching scope must rebuild the head and not spuriously reuse unscoped cache.
+        let scope: crate::scopes::ScopeDefinition = serde_json::from_value(json!({
+            "name": "private-lab",
+            "no_rsi_export": true
+        }))
+        .unwrap();
+        let (sys_scoped, _) = rt.session_system_prompt_and_memory_delta(&sid, Some(&scope)).await;
+        let (sys_unscoped_again, _) = rt.session_system_prompt_and_memory_delta(&sid, None).await;
+        assert_eq!(sys_unscoped_again, sys_b);
+        // Re-entering scope after unscoped rebuilds cleanly without leaking stale state.
+        let (sys_scoped_2, _) = rt.session_system_prompt_and_memory_delta(&sid, Some(&scope)).await;
+        assert_eq!(sys_scoped, sys_scoped_2);
+    }
+
+    #[test]
+    fn phatic_greeting_classifier_matches_greetings_and_rejects_tasks() {
+        for p in [
+            "Hi",
+            "hello!",
+            "  Good   morning. ",
+            "Thanks!",
+            "thank you",
+            "Hey Modesty!",
+            "What\u{2019}s up?",
+            "gn",
+        ] {
+            assert!(
+                is_trivial_greeting_or_phatic(p),
+                "expected phatic match for {p:?}"
+            );
+        }
+        for p in [
+            "",
+            "yes",
+            "ok",
+            "nope",
+            "go on",
+            "do it",
+            "fix that",
+            "Hi, can you check the server?",
+            "Thanks! Now run cargo test",
+            "Hello\ncheck disk space",
+        ] {
+            assert!(
+                !is_trivial_greeting_or_phatic(p),
+                "must NOT classify task/follow-up as phatic: {p:?}"
+            );
+        }
     }
 }

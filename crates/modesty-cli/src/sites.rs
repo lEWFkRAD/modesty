@@ -169,6 +169,7 @@ fn local_manager(cfg: &ModestyConfig) -> TailscaleSitesManager {
 }
 
 pub async fn run_sites_cmd(cfg: &ModestyConfig, action: SitesAction) -> Result<()> {
+    anyhow::ensure!(cfg.extension_controls.sites_enabled, "sites disabled");
     match action {
         SitesAction::Status { json: as_json } => {
             let status: TailscaleHostStatus =

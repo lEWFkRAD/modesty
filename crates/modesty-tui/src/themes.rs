@@ -334,259 +334,182 @@ pub(crate) fn wcag_contrast_ratio(fg: Color, bg: Color) -> f64 {
     (hi + 0.05) / (lo + 0.05)
 }
 
-/// Variation 6 crowned mouse-head emblem, terminal form: coral crown,
-/// Off-White faceted head outline, LED Teal eyes (the sheet's glowing eyes),
-/// and the sheet's PRIV GATEWAY label language under the wordmark.
+/// Size tier for the Modesty geometric crowned-mouse ASCII art.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MouseArtSize {
+    /// 36x14 sleek geometric low-poly mouse for standard/wide terminals.
+    Standard,
+    /// 26x7 compact geometric mouse for classic 80x24 and split panes.
+    Compact,
+}
+
+// Pure classic ASCII (32..=126) paired with single-char material/shading tags:
+//   C = Coral bright (crown highlight)     c = Coral C-04 (#FE6850)
+//   r = Coral deep (crown shadow bevel)    H = Off-White highlight ridge
+//   W = Off-White W-03 (#DDD9CD)           L = Steel Light
+//   S = Steel S-02 (#9E9C96)               D = Charcoal Light (#706C67)
+//   K = Charcoal Deep                      E = Blazing LED teal-white eye core
+//   T = Bright LED teal eye ring           t = LED Teal T-05 (#40B4AE)
+//   g = Soft LED teal eye halo             ' ' = background space
+pub(crate) const MOUSE_STANDARD_ROWS: &[(&str, &str)] = &[
+    (
+        "                 /\\                 ",
+        "                 Cc                 ",
+    ),
+    (
+        "   _.---._  |\\  /##\\  /|  _.---._   ",
+        "   HHWWWLL  CC  CCcc  cr  LLSSSDD   ",
+    ),
+    (
+        " .'##===##'.|#\\/####\\/%|.'===--=='. ",
+        " HHWWLLWWLLLCCcCCccccrrcLLSSSDDSSDL ",
+    ),
+    (
+        "/##.'    '.#|\\####%%%%/|=.'    '.==\\",
+        "HWWLS    DDLWWCcccrrrrrSLDD    KDSSL",
+    ),
+    (
+        "|##/      \\#|'--------'|=/      \\==|",
+        "HWLS      DLWWCcccrrrrrLSD      KDSL",
+    ),
+    (
+        "|==|    .-'####/%%++\\===='-.    |::|",
+        "WLSD    HHHWWWWWWWLLLSSSSDDD    KDKS",
+    ),
+    (
+        " \\==\\ .'#####/%%%%++++\\====='. /::/ ",
+        " WLSD HHWWWWWWWWWWLLLLLSSSSSDD KDKS ",
+    ),
+    (
+        "  '.=._/====\\%%%%%+++++/::::\\_.:.'  ",
+        "  WLSSDHLLLLHWWWWWLLLLLHDDDDLKDDSD  ",
+    ),
+    (
+        "     '-\\++*O@O*\\%%++/*O@O*--/-'     ",
+        "     DDHSStTETtHWWLLHtTETtDDLDD     ",
+    ),
+    (
+        "        \\+:*O*:++\\/--:*O*:-/        ",
+        "        HSgtTtgSSHHDDgtTtgDL        ",
+    ),
+    (
+        "         \\====::=/\\-::----/         ",
+        "         HLLLLSSLHHDDDDDDDL         ",
+    ),
+    (
+        "          \\===/.____.\\---/          ",
+        "          HLLLHKWWLLKHDDDL          ",
+    ),
+    (
+        "           \\==/\\####/\\--/           ",
+        "           HLLHWDDKKLHDDL           ",
+    ),
+    (
+        "             '-._\\/_.-'             ",
+        "             HHLLWLDDDS             ",
+    ),
+];
+
+pub(crate) const MOUSE_COMPACT_ROWS: &[(&str, &str)] = &[
+    ("            /\\            ", "            Cc            "),
+    ("  .---. |\\ /##\\ /| .---.  ", "  HWWWL CC CCcc cr LSSSD  "),
+    (" /#.-.#\\\\####%%%%//=.-.=\\ ", " HWLSLWWCCcccrrrrSSLDSKDS "),
+    (" |#/ .-'##/%%++\\=='-. \\=| ", " HWL HHHWWWWWLLLSSSDD KDS "),
+    ("  '-._/+*O*+\\/+*O*-\\_.-'  ", "  DDDSHStETSHHStETDDLDDD  "),
+    ("      \\==::/..\\::--/      ", "      HLLSSHKKHDDDDL      "),
+    ("        '._\\##/_.'        ", "        HLLWDKLDDL        "),
+];
+
+fn mouse_style_for_tag(tag: u8, pulse: f32, no_color: bool) -> Style {
+    if no_color {
+        return match tag {
+            b'C' | b'c' | b'E' | b'T' => Style::default().add_modifier(Modifier::BOLD),
+            _ => Style::default(),
+        };
+    }
+    let p = if pulse.is_finite() {
+        pulse.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    match tag {
+        b'C' => Style::default()
+            .fg(brighten_rgb(Color::Rgb(255, 134, 108), p * 0.16))
+            .add_modifier(Modifier::BOLD),
+        b'c' => Style::default()
+            .fg(brighten_rgb(BRAND_CORAL, p * 0.12))
+            .add_modifier(Modifier::BOLD),
+        b'r' => Style::default().fg(Color::Rgb(198, 70, 52)),
+        b'H' => Style::default()
+            .fg(brighten_rgb(Color::Rgb(242, 239, 230), p * 0.06))
+            .add_modifier(Modifier::BOLD),
+        b'W' => Style::default().fg(BRAND_OFF_WHITE),
+        b'L' => Style::default().fg(Color::Rgb(184, 180, 171)),
+        b'S' => Style::default().fg(BRAND_STEEL),
+        b'D' => Style::default().fg(BRAND_CHARCOAL),
+        b'K' => Style::default().fg(Color::Rgb(82, 79, 74)),
+        b'E' => Style::default()
+            .fg(brighten_rgb(Color::Rgb(210, 255, 251), p * 0.28))
+            .add_modifier(Modifier::BOLD),
+        b'T' => Style::default()
+            .fg(brighten_rgb(Color::Rgb(96, 228, 220), p * 0.24))
+            .add_modifier(Modifier::BOLD),
+        b't' => Style::default()
+            .fg(brighten_rgb(BRAND_TEAL, p * 0.20))
+            .add_modifier(Modifier::BOLD),
+        b'g' => Style::default().fg(brighten_rgb(Color::Rgb(46, 132, 128), p * 0.18)),
+        _ => Style::default(),
+    }
+}
+
+/// Render the faceted low-poly geometric Modesty crowned mouse in pure classic ASCII
+/// with Variation 6 brand colors (coral crown, off-white/steel facets, glowing LED teal eyes).
+pub(crate) fn render_geometric_mouse_lines(
+    size: MouseArtSize,
+    pulse: f32,
+    no_color: bool,
+) -> Vec<Line<'static>> {
+    let rows = match size {
+        MouseArtSize::Standard => MOUSE_STANDARD_ROWS,
+        MouseArtSize::Compact => MOUSE_COMPACT_ROWS,
+    };
+
+    rows.iter()
+        .map(|(glyphs, tags)| {
+            let gb = glyphs.as_bytes();
+            let tb = tags.as_bytes();
+            let len = gb.len().min(tb.len());
+            let mut spans: Vec<Span<'static>> = Vec::new();
+            let mut i = 0;
+            while i < len {
+                let tag = tb[i];
+                let start = i;
+                i += 1;
+                while i < len && tb[i] == tag {
+                    i += 1;
+                }
+                let seg = glyphs[start..i].to_string();
+                if tag == b' ' {
+                    spans.push(Span::raw(seg));
+                } else {
+                    spans.push(Span::styled(seg, mouse_style_for_tag(tag, pulse, no_color)));
+                }
+            }
+            Line::from(spans)
+        })
+        .collect()
+}
+
+/// Variation 6 geometric crowned-mouse standard ASCII emblem (36x14).
+#[cfg(test)]
 pub(crate) fn render_brand_emblem_lines(pulse: f32) -> Vec<Line<'static>> {
-    let coral = brighten_rgb(BRAND_CORAL, pulse * 0.16);
-    let white = BRAND_OFF_WHITE;
-    let dim = Color::Rgb(142, 140, 134);
-    let teal = brighten_rgb(BRAND_TEAL, pulse * 0.14);
-
-    let s_coral = Style::default().fg(coral).add_modifier(Modifier::BOLD);
-    let s_white = Style::default().fg(white).add_modifier(Modifier::BOLD);
-    let s_dim = Style::default().fg(dim);
-    let s_teal = Style::default().fg(teal).add_modifier(Modifier::BOLD);
-
-    vec![
-        Line::from(vec![
-            Span::raw("         "),
-            Span::styled("\u{25b2}  \u{25b2}  \u{25b2}", s_coral),
-            Span::raw("         "),
-        ]),
-        Line::from(vec![
-            Span::raw("      "),
-            Span::styled("\u{256d}\u{2500}\u{2500}\u{256e} ", s_white),
-            Span::styled("\u{2501}\u{2501}\u{2501}\u{2501}\u{2501}", s_coral),
-            Span::styled(" \u{256d}\u{2500}\u{2500}\u{256e}", s_white),
-            Span::raw("      "),
-        ]),
-        Line::from(vec![
-            Span::raw("     "),
-            Span::styled("\u{256d}\u{256f}  \u{2570}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{256f}  \u{2570}\u{256e}", s_white),
-            Span::raw("     "),
-        ]),
-        Line::from(vec![
-            Span::raw("     "),
-            Span::styled("\u{2570}\u{2500}\u{256e}  ", s_white),
-            Span::styled("\u{25cf}", s_teal),
-            Span::raw("     "),
-            Span::styled("\u{25cf}", s_teal),
-            Span::styled("  \u{256d}\u{2500}\u{256f}", s_white),
-            Span::raw("     "),
-        ]),
-        Line::from(vec![
-            Span::raw("       "),
-            Span::styled("\u{2502}    ", s_white),
-            Span::styled("\u{25be}", s_coral),
-            Span::styled("    \u{2502}", s_white),
-            Span::raw("       "),
-        ]),
-        Line::from(vec![
-            Span::raw("       "),
-            Span::styled("\u{2570}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{256f}", s_white),
-            Span::raw("       "),
-        ]),
-        Line::from(vec![
-            Span::styled("   \u{2500}\u{2500} ", s_dim),
-            Span::styled("MODESTY", s_white),
-            Span::styled(" \u{b7} ", s_dim),
-            Span::styled("PRIV GATEWAY", s_teal),
-            Span::styled(" \u{2500}\u{2500}   ", s_dim),
-        ]),
-    ]
+    render_geometric_mouse_lines(MouseArtSize::Standard, pulse, false)
 }
 
-/// Sleek minimalist Teenage Engineering / Braun geometric crowned-mouse emblem.
-pub(crate) fn render_instrument_emblem_lines(pulse: f32) -> Vec<Line<'static>> {
-    let orange = brighten_rgb(Color::Rgb(240, 84, 40), pulse * 0.16);
-    let stone = Color::Rgb(236, 234, 227);
-    let dim = Color::Rgb(112, 109, 101);
-    let cobalt = Color::Rgb(64, 134, 245);
-
-    let s_orange = Style::default().fg(orange).add_modifier(Modifier::BOLD);
-    let s_stone = Style::default().fg(stone).add_modifier(Modifier::BOLD);
-    let s_dim = Style::default().fg(dim);
-    let s_cobalt = Style::default().fg(cobalt);
-
-    vec![
-        Line::from(vec![
-            Span::raw("         "),
-            Span::styled("▲  ▲  ▲", s_orange),
-            Span::raw("         "),
-        ]),
-        Line::from(vec![
-            Span::raw("      "),
-            Span::styled("╭──╮ ", s_stone),
-            Span::styled("━━━━━", s_orange),
-            Span::styled(" ╭──╮", s_stone),
-            Span::raw("      "),
-        ]),
-        Line::from(vec![
-            Span::raw("     "),
-            Span::styled("╭╯  ╰───────╯  ╰╮", s_stone),
-            Span::raw("     "),
-        ]),
-        Line::from(vec![
-            Span::raw("     "),
-            Span::styled("╰─╮  ", s_stone),
-            Span::styled("▪", s_stone),
-            Span::raw("     "),
-            Span::styled("▪", s_stone),
-            Span::styled("  ╭─╯", s_stone),
-            Span::raw("     "),
-        ]),
-        Line::from(vec![
-            Span::raw("       "),
-            Span::styled("│    ", s_stone),
-            Span::styled("▾", s_orange),
-            Span::styled("    │", s_stone),
-            Span::raw("       "),
-        ]),
-        Line::from(vec![
-            Span::raw("       "),
-            Span::styled("╰─────────╯", s_stone),
-            Span::raw("       "),
-        ]),
-        Line::from(vec![
-            Span::styled("   ── ", s_dim),
-            Span::styled("MODESTY", s_stone),
-            Span::styled(" · ", s_dim),
-            Span::styled("INSTRUMENT", s_cobalt),
-            Span::styled(" ──   ", s_dim),
-        ]),
-    ]
-}
-
-/// Render the artistic Greco-neon mouse + crown sanctuary emblem with true RGB glow.
+/// Alias for the geometric crowned-mouse standard ASCII emblem.
+#[cfg(test)]
 pub(crate) fn render_mouse_emblem_lines(pulse: f32) -> Vec<Line<'static>> {
-    let gold = brighten_rgb(Color::Rgb(255, 210, 90), pulse * 0.24);
-    let gold_dim = brighten_rgb(Color::Rgb(204, 168, 92), pulse * 0.14);
-    let marble = Color::Rgb(176, 170, 188);
-    let marble_dim = Color::Rgb(118, 114, 132);
-    let laurel = brighten_rgb(Color::Rgb(152, 206, 150), pulse * 0.14);
-    let cyan = brighten_rgb(Color::Rgb(58, 243, 255), pulse * 0.22);
-    let eye = brighten_rgb(Color::Rgb(215, 253, 255), pulse * 0.18);
-    let nose = brighten_rgb(Color::Rgb(255, 58, 158), pulse * 0.25);
-
-    let s_gold = Style::default().fg(gold).add_modifier(Modifier::BOLD);
-    let s_gold_dim = Style::default().fg(gold_dim);
-    let s_marble = Style::default().fg(marble);
-    let s_marble_dim = Style::default().fg(marble_dim);
-    let s_laurel = Style::default().fg(laurel).add_modifier(Modifier::BOLD);
-    let s_cyan = Style::default().fg(cyan).add_modifier(Modifier::BOLD);
-    let s_eye = Style::default().fg(eye).add_modifier(Modifier::BOLD);
-    let s_nose = Style::default().fg(nose).add_modifier(Modifier::BOLD);
-
-    vec![
-        Line::from(vec![
-            Span::raw("              "),
-            Span::styled("·  · ", s_gold_dim),
-            Span::styled("✦", s_gold),
-            Span::styled(" ·  ·", s_gold_dim),
-            Span::raw("              "),
-        ]),
-        Line::from(vec![
-            Span::raw("          "),
-            Span::styled("╱═─", s_marble),
-            Span::raw("  "),
-            Span::styled("|\\  ▲  /|", s_gold),
-            Span::raw("  "),
-            Span::styled("─═╲", s_marble),
-            Span::raw("          "),
-        ]),
-        Line::from(vec![
-            Span::raw("  "),
-            Span::styled("╭═╦═╮", s_gold_dim),
-            Span::raw("  "),
-            Span::styled("╭───╮ ", s_cyan),
-            Span::styled("╰═══════╯", s_gold),
-            Span::styled(" ╭───╮", s_cyan),
-            Span::raw("  "),
-            Span::styled("╭═╦═╮", s_gold_dim),
-            Span::raw("  "),
-        ]),
-        Line::from(vec![
-            Span::raw("   "),
-            Span::styled("║", s_marble),
-            Span::styled("░", s_marble_dim),
-            Span::styled("║", s_marble),
-            Span::raw("  "),
-            Span::styled("╭╯   ╰───────────╯   ╰╮", s_cyan),
-            Span::raw("  "),
-            Span::styled("║", s_marble),
-            Span::styled("░", s_marble_dim),
-            Span::styled("║", s_marble),
-            Span::raw("   "),
-        ]),
-        Line::from(vec![
-            Span::raw("   "),
-            Span::styled("║", s_marble),
-            Span::styled("░", s_marble_dim),
-            Span::styled("║", s_marble),
-            Span::raw("  "),
-            Span::styled("╰──╮  ", s_cyan),
-            Span::styled("◉", s_eye),
-            Span::raw("         "),
-            Span::styled("◉", s_eye),
-            Span::styled("  ╭──╯", s_cyan),
-            Span::raw("  "),
-            Span::styled("║", s_marble),
-            Span::styled("░", s_marble_dim),
-            Span::styled("║", s_marble),
-            Span::raw("   "),
-        ]),
-        Line::from(vec![
-            Span::raw("   "),
-            Span::styled("║", s_marble),
-            Span::styled("░", s_marble_dim),
-            Span::styled("║", s_marble),
-            Span::raw("  "),
-            Span::styled("   │       ", s_cyan),
-            Span::styled("▾", s_nose),
-            Span::styled("       │   ", s_cyan),
-            Span::raw("  "),
-            Span::styled("║", s_marble),
-            Span::styled("░", s_marble_dim),
-            Span::styled("║", s_marble),
-            Span::raw("   "),
-        ]),
-        Line::from(vec![
-            Span::raw("   "),
-            Span::styled("║", s_marble),
-            Span::styled("░", s_marble_dim),
-            Span::styled("║", s_marble),
-            Span::raw("   "),
-            Span::styled("« ", s_laurel),
-            Span::styled("╰───────────────╯", s_cyan),
-            Span::styled(" »", s_laurel),
-            Span::raw("   "),
-            Span::styled("║", s_marble),
-            Span::styled("░", s_marble_dim),
-            Span::styled("║", s_marble),
-            Span::raw("   "),
-        ]),
-        Line::from(vec![
-            Span::raw("  "),
-            Span::styled("╔╩═╩╗", s_marble),
-            Span::raw("   "),
-            Span::styled("╰──══  ", s_laurel),
-            Span::styled("· ", s_gold_dim),
-            Span::styled("✦", s_gold),
-            Span::styled(" ·", s_gold_dim),
-            Span::styled("  ══──╯", s_laurel),
-            Span::raw("   "),
-            Span::styled("╔╩═╩╗", s_marble),
-            Span::raw("  "),
-        ]),
-        Line::from(vec![
-            Span::styled("══╩═══╩═══", s_marble),
-            Span::styled("╗╔", s_gold_dim),
-            Span::styled("═══════════════", s_marble),
-            Span::styled("╗╔", s_gold_dim),
-            Span::styled("═══╩═══╩══", s_marble),
-        ]),
-    ]
+    render_geometric_mouse_lines(MouseArtSize::Standard, pulse, false)
 }
 
 pub(crate) const SLASH_COMMANDS: &[(&str, &str)] = &[

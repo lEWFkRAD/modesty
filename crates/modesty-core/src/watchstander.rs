@@ -986,6 +986,9 @@ impl ModestyRuntime {
     /// Morning Desk proposals suggesting concrete 1-line `ORDERS.md` refinements.
     /// NEVER self-modifies `ORDERS.md`.
     pub fn distill_rsi_order_proposals(&self) -> usize {
+        if !self.config.extension_controls.proactivity_enabled {
+            return 0;
+        }
         let Ok(traces) = self.rsi.recent(40) else {
             return 0;
         };
@@ -1623,6 +1626,10 @@ impl ModestyRuntime {
 
     /// Execute one bounded Watchstander heartbeat tick (single consumer, at most 1 work item).
     pub async fn run_watch_tick(&self, opts: WatchTickOptions) -> Result<WatchTickReport> {
+        anyhow::ensure!(
+            self.config.extension_controls.proactivity_enabled,
+            "proactivity disabled"
+        );
         let dir = self.data_dir_path();
         let now_utc = Utc::now();
         let ts = now_utc.to_rfc3339();

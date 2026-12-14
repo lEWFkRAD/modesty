@@ -1181,10 +1181,10 @@ body[data-sys-state="alert"] .condition-pill { background: var(--red-dim); color
   border: 1px solid var(--border-strong);
   background: var(--bg-input);
   box-shadow: var(--shadow);
-  padding: 12px 14px 10px;
+  padding: 15px 18px 13px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 11px;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 .composer-card:focus-within {
@@ -1193,16 +1193,17 @@ body[data-sys-state="alert"] .condition-pill { background: var(--red-dim); color
 }
 .composer-card textarea {
   width: 100%;
+  min-height: 48px;
   border: none;
   background: transparent;
   color: var(--text);
   font-family: var(--font-sans);
   font-size: var(--chat-font-size, 15px);
-  line-height: 1.5;
+  line-height: 1.55;
   resize: none;
   outline: none;
-  max-height: 180px;
-  padding: 2px 4px;
+  max-height: 240px;
+  padding: 4px 4px 6px;
 }
 .composer-card textarea::placeholder { color: var(--text-dim); }
 .composer-card textarea:focus, .composer-card textarea:focus-visible, #msg:focus, #msg:focus-visible, .split-msg-input:focus, .split-msg-input:focus-visible, .omnibox-input:focus, .omnibox-input:focus-visible, .nocturne-search:focus, .nocturne-search:focus-visible, .session-search:focus, .session-search:focus-visible, .sa-steer-input:focus, .sa-steer-input:focus-visible {
@@ -8037,4 +8038,761 @@ body[data-theme="instrument"], body[data-theme="nocturne-paper"], body[data-them
   background: #fff;
 }
 
+/* ==========================================================================
+   MODESTY M-01 EXPLODING-KEY DECK & INLINE COMPOSER (Universal across themes)
+   Adapts natively to Rack, Nocturne, Paper, Instrument, Daylight, and OLED.
+   ========================================================================== */
+:root {
+  --chat-max-width: 920px;
+  --m01-topbar-bg: linear-gradient(180deg, #272524 0%, #1c1b1a 100%);
+  --m01-key-bg: linear-gradient(180deg, #363432 0%, #262423 100%);
+  --m01-key-hover: linear-gradient(180deg, #3f3c3a 0%, #2d2b29 100%);
+  --m01-key-ring: #0f0e0e;
+  --m01-key-edge: #121110;
+  --m01-key-hi: rgba(255, 255, 255, 0.14);
+  --m01-key-border: rgba(255, 255, 255, 0.14);
+  --m01-deck-bg: linear-gradient(180deg, #2a2826 0%, #1c1b1a 100%);
+  --m01-deck-ring: #0c0c0c;
+  --m01-tile-bg: linear-gradient(180deg, #242221 0%, #181716 100%);
+  --m01-tile-hover: linear-gradient(180deg, #322f2d 0%, #242221 100%);
+  --m01-tile-active: linear-gradient(180deg, #332e2c 0%, #242120 100%);
+  --m01-well-bg: #121110;
+  --m01-strip-bg: rgba(12, 11, 10, 0.36);
+  --m01-composer-bg: #1b1a19;
+  --m01-composer-focus: #1e1d1c;
+  --m01-composer-border: rgba(236, 232, 224, 0.12);
+  --m01-composer-shadow: 0 12px 30px rgba(0, 0, 0, 0.32);
+  --m01-led-teal: #6cf2ea;
+  --m01-led-coral: #ff5442;
+  --m01-led-amber: #f5b041;
+  --m01-led-sky: #5cc8ff;
+  --m01-led-violet: #b48eff;
+}
 
+body[data-theme="oled"] {
+  --m01-topbar-bg: linear-gradient(180deg, #111113 0%, #060607 100%);
+  --m01-key-bg: linear-gradient(180deg, #1e1e22 0%, #141417 100%);
+  --m01-key-hover: linear-gradient(180deg, #27272c 0%, #1b1b1f 100%);
+  --m01-deck-bg: linear-gradient(180deg, #151518 0%, #0b0b0d 100%);
+  --m01-tile-bg: linear-gradient(180deg, #161619 0%, #0d0d0f 100%);
+  --m01-tile-hover: linear-gradient(180deg, #202026 0%, #151519 100%);
+  --m01-tile-active: linear-gradient(180deg, #1a2436 0%, #121824 100%);
+  --m01-well-bg: #070709;
+  --m01-composer-bg: #101012;
+  --m01-composer-focus: #141418;
+  --m01-composer-border: rgba(255, 255, 255, 0.14);
+  --m01-led-teal: #0a84ff;
+  --m01-led-coral: #ff453a;
+}
+
+body[data-theme="instrument"] {
+  --m01-topbar-bg: linear-gradient(180deg, #e7e6e0 0%, #dad9d3 100%);
+  --m01-key-bg: linear-gradient(180deg, #f4f3ee 0%, #e3e2dc 100%);
+  --m01-key-hover: linear-gradient(180deg, #faf9f5 0%, #ebeae4 100%);
+  --m01-key-ring: rgba(20, 20, 18, 0.22);
+  --m01-key-edge: rgba(20, 20, 18, 0.18);
+  --m01-key-hi: rgba(255, 255, 255, 0.88);
+  --m01-key-border: rgba(20, 20, 18, 0.24);
+  --m01-deck-bg: linear-gradient(180deg, #efeee8 0%, #e1e0da 100%);
+  --m01-deck-ring: rgba(20, 20, 18, 0.24);
+  --m01-tile-bg: linear-gradient(180deg, #f6f5f0 0%, #e7e6e0 100%);
+  --m01-tile-hover: linear-gradient(180deg, #fbfaf6 0%, #efeee8 100%);
+  --m01-tile-active: linear-gradient(180deg, #fdf3ee 0%, #f5e2d8 100%);
+  --m01-well-bg: #d4d3cd;
+  --m01-strip-bg: rgba(20, 20, 18, 0.05);
+  --m01-composer-bg: #f6f5f0;
+  --m01-composer-focus: #faf9f5;
+  --m01-composer-border: rgba(20, 20, 18, 0.22);
+  --m01-composer-shadow: 0 8px 24px rgba(20, 20, 18, 0.11);
+  --m01-led-teal: #0e7c7b;
+  --m01-led-coral: #d84315;
+  --m01-led-amber: #b3780b;
+  --m01-led-sky: #2563eb;
+  --m01-led-violet: #6d28d9;
+}
+
+body[data-theme="nocturne-paper"],
+body[data-theme="daylight"] {
+  --m01-topbar-bg: linear-gradient(180deg, #faf8f3 0%, #f1ede4 100%);
+  --m01-key-bg: linear-gradient(180deg, #ffffff 0%, #efeae0 100%);
+  --m01-key-hover: linear-gradient(180deg, #ffffff 0%, #f7f3eb 100%);
+  --m01-key-ring: rgba(28, 26, 23, 0.14);
+  --m01-key-edge: rgba(28, 26, 23, 0.14);
+  --m01-key-hi: rgba(255, 255, 255, 0.92);
+  --m01-key-border: rgba(28, 26, 23, 0.16);
+  --m01-deck-bg: linear-gradient(180deg, #fdfcf9 0%, #f2ede3 100%);
+  --m01-deck-ring: rgba(28, 26, 23, 0.16);
+  --m01-tile-bg: linear-gradient(180deg, #ffffff 0%, #f5f1e8 100%);
+  --m01-tile-hover: linear-gradient(180deg, #ffffff 0%, #faf7f1 100%);
+  --m01-tile-active: linear-gradient(180deg, #fff6ed 0%, #f7e8d6 100%);
+  --m01-well-bg: #ebe5d9;
+  --m01-strip-bg: rgba(28, 26, 23, 0.04);
+  --m01-composer-bg: #ffffff;
+  --m01-composer-focus: #ffffff;
+  --m01-composer-border: rgba(28, 26, 23, 0.15);
+  --m01-composer-shadow: 0 8px 24px rgba(28, 26, 23, 0.09);
+  --m01-led-teal: #0f766e;
+  --m01-led-coral: #c2410c;
+  --m01-led-amber: #b4741d;
+  --m01-led-sky: #0284c7;
+  --m01-led-violet: #7c3aed;
+}
+
+/* Collapse permanent sidebar & redundant chrome across all themes */
+#sidebar,
+#sidebar-toggle,
+#header-title,
+#condition-pill,
+#top-new-chat,
+.settings-subnav,
+.split-tablist,
+#audit-seal-wrap,
+#build-watch-toggle-btn,
+#split-toggle-btn,
+#auto-exec-btn,
+.composer-left > :not(#attach-btn),
+#slash-btn,
+.slash-trigger-btn,
+.doc-reader-trigger-btn {
+  display: none !important;
+}
+
+.app {
+  grid-template-columns: 1fr;
+}
+
+#attach-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  font-size: 16px;
+}
+
+/* Explicit stacking tiers: topbar decks always paint IN FRONT of chat & composer */
+.topbar {
+  position: relative;
+  z-index: 520;
+  background: var(--m01-topbar-bg);
+  border-bottom: 1px solid var(--border);
+  padding: 0 14px;
+  gap: 10px;
+}
+:is(body[data-theme="rack"], body[data-theme="nocturne"], body[data-theme="instrument"]) .topbar {
+  background-image: var(--m01-grain), var(--m01-topbar-bg);
+  background-size: 96px 96px, 100% 100%;
+}
+.topbar-left,
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.split-tabs {
+  position: relative;
+  z-index: 500;
+}
+
+/* Smooth Single-Row Inline Composer: [+] [textarea] [compact MODEL] [SEND] */
+.composer-dock {
+  position: relative;
+  z-index: 480;
+  padding: 6px 28px 12px;
+  background: linear-gradient(to top, var(--bg) 0%, color-mix(in srgb, var(--bg) 92%, transparent) 62%, transparent 100%);
+}
+.composer-dock:has(.m01-exp-pill.is-expanded) {
+  z-index: 540;
+}
+#composer-card.composer-card {
+  max-width: min(940px, 100%);
+  padding: 7px 10px;
+  border-radius: 12px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 10px;
+  row-gap: 6px;
+  background: var(--m01-composer-bg);
+  background-image: none;
+  border: 1px solid var(--m01-composer-border);
+  box-shadow: var(--m01-composer-shadow);
+  transition: border-color 0.24s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.28s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.24s ease;
+}
+#composer-card.composer-card:focus-within {
+  background: var(--m01-composer-focus);
+  border-color: color-mix(in srgb, var(--m01-led-teal) 52%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--m01-led-teal) 12%, transparent), var(--m01-composer-shadow);
+}
+#composer-card .attach-tray {
+  grid-column: 1 / -1;
+  grid-row: 1;
+}
+#composer-card .composer-bar {
+  display: contents;
+  padding-top: 0;
+  border-top: none;
+}
+#composer-card .composer-left {
+  grid-column: 1;
+  grid-row: 2;
+  align-self: end;
+  flex-wrap: nowrap;
+}
+#composer-card textarea,
+#composer-card #msg {
+  grid-column: 2;
+  grid-row: 2;
+  min-height: 28px;
+  max-height: 220px;
+  font-family: var(--font-sans);
+  font-size: 14.5px;
+  line-height: 1.45;
+  padding: 3px 2px;
+  text-shadow: none;
+  transition: height 0.14s ease-out;
+}
+#composer-card .composer-right {
+  grid-column: 3;
+  grid-row: 2;
+  align-self: end;
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+#send {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 30%, transparent);
+  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), filter 0.16s ease, box-shadow 0.18s ease;
+}
+#send:hover {
+  filter: brightness(1.06);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 42%, transparent);
+}
+#send:active {
+  transform: scale(0.96);
+}
+.composer-foot {
+  margin-top: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  opacity: 0.65;
+}
+
+/* M-01 Exploding-Key Triggers (Machined Rounded Rectangles) */
+.m01-exp-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  z-index: 140;
+}
+.m01-exp-pill.is-expanded {
+  z-index: 600;
+}
+.m01-exp-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 11px 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--m01-key-border);
+  background: var(--m01-key-bg);
+  box-shadow: 0 0 0 1px var(--m01-key-ring), 0 2px 0 var(--m01-key-edge), inset 0 1px 0 var(--m01-key-hi);
+  color: var(--text);
+  font-family: var(--font-sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.12s cubic-bezier(0.22, 1.28, 0.36, 1), border-color 0.15s ease, box-shadow 0.16s ease, background 0.15s ease;
+}
+.m01-exp-trigger:hover {
+  background: var(--m01-key-hover);
+  border-color: color-mix(in srgb, var(--m01-led-teal) 58%, transparent);
+}
+.m01-exp-trigger:active {
+  transform: translateY(1px);
+  box-shadow: 0 0 0 1px var(--m01-key-ring), inset 0 1px 2px rgba(0, 0, 0, 0.28);
+}
+.m01-exp-pill.is-expanded .m01-exp-trigger {
+  border-color: color-mix(in srgb, var(--accent) 72%, transparent);
+  box-shadow: 0 0 0 1px var(--m01-key-ring), 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent), inset 0 1px 0 var(--m01-key-hi);
+}
+
+#m01-desk-hw-pill.is-compact .m01-exp-trigger {
+  height: 28px;
+  padding: 0 8px 0 7px;
+  gap: 6px;
+  border-radius: 7px;
+}
+#m01-desk-hw-pill.is-compact .m01-exp-idx { display: none; }
+#m01-desk-hw-pill.is-compact .m01-exp-led { width: 6px; height: 6px; }
+#m01-desk-hw-pill.is-compact .m01-exp-name {
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  max-width: 120px;
+}
+#m01-desk-hw-pill.is-compact .m01-exp-sep { height: 10px; }
+#m01-desk-hw-pill.is-compact .m01-exp-deck {
+  left: auto;
+  right: 0;
+  transform-origin: calc(100% - 20px) bottom;
+}
+
+.m01-exp-led {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--m01-led-coral);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--m01-led-coral) 70%, transparent);
+  flex: none;
+}
+.m01-exp-pill[data-tone="teal"] .m01-exp-led { background: var(--m01-led-teal); box-shadow: 0 0 6px color-mix(in srgb, var(--m01-led-teal) 70%, transparent); }
+.m01-exp-pill[data-tone="amber"] .m01-exp-led { background: var(--m01-led-amber); box-shadow: 0 0 6px color-mix(in srgb, var(--m01-led-amber) 70%, transparent); }
+.m01-exp-pill[data-tone="sky"] .m01-exp-led { background: var(--m01-led-sky); box-shadow: 0 0 6px color-mix(in srgb, var(--m01-led-sky) 70%, transparent); }
+.m01-exp-pill[data-tone="violet"] .m01-exp-led { background: var(--m01-led-violet); box-shadow: 0 0 6px color-mix(in srgb, var(--m01-led-violet) 70%, transparent); }
+
+.m01-exp-idx {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  color: var(--text-dim);
+}
+.m01-exp-name {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  text-shadow: var(--ink-emboss-display);
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.m01-exp-badge {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1.5px 5.5px;
+  border-radius: 5px;
+  background: var(--accent);
+  color: var(--accent-fg, #fff9f7);
+}
+#m01-desk-sessions-pill .m01-exp-badge {
+  background: color-mix(in srgb, var(--m01-led-teal) 15%, transparent);
+  color: var(--m01-led-teal);
+  border: 1px solid color-mix(in srgb, var(--m01-led-teal) 38%, transparent);
+}
+.m01-exp-sep {
+  width: 1px;
+  height: 13px;
+  background: var(--border-strong);
+}
+.m01-exp-dots {
+  display: grid;
+  grid-template-columns: repeat(2, 3.5px);
+  gap: 2.5px;
+  transition: transform 0.28s cubic-bezier(0.22, 1.35, 0.36, 1);
+}
+.m01-exp-dots i {
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 1px;
+  background: var(--text-dim);
+  display: block;
+}
+.m01-exp-pill.is-expanded .m01-exp-dots {
+  transform: rotate(45deg) scale(1.12);
+}
+.m01-exp-pill.is-expanded .m01-exp-dots i {
+  background: var(--accent);
+}
+
+/* Compact Pocket Exploding Cartridge */
+.m01-exp-deck {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 600;
+  width: min(88vw, 390px);
+  border-radius: 10px;
+  background: var(--m01-deck-bg);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 0 0 1px var(--m01-deck-ring), 0 18px 46px rgba(0, 0, 0, 0.38), inset 0 1px 0 var(--m01-key-hi);
+  overflow: hidden;
+  transform-origin: 20px top;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(-6px) scale(0.90);
+  transition: opacity 0.15s ease, transform 0.24s cubic-bezier(0.20, 1.22, 0.36, 1), visibility 0.18s ease;
+}
+:is(body[data-theme="rack"], body[data-theme="nocturne"], body[data-theme="instrument"]) .m01-exp-deck {
+  background-image: var(--m01-grain), var(--m01-deck-bg);
+  background-size: 96px 96px, 100% 100%;
+}
+.m01-exp-pill.is-wide .m01-exp-deck {
+  width: min(90vw, 430px);
+}
+.m01-exp-pill.align-right .m01-exp-deck {
+  left: auto;
+  right: 0;
+  width: min(88vw, 340px);
+  transform-origin: calc(100% - 20px) top;
+}
+#m01-desk-sidecar-pill .m01-exp-deck {
+  width: min(82vw, 268px);
+}
+.m01-exp-pill.drop-up .m01-exp-deck {
+  top: auto;
+  bottom: calc(100% + 7px);
+  width: min(88vw, 326px);
+  transform-origin: 20px bottom;
+  transform: translateY(6px) scale(0.90);
+}
+.m01-exp-pill.is-expanded .m01-exp-deck {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
+}
+
+.m01-exp-hairline {
+  height: 2px;
+  background: linear-gradient(90deg, var(--m01-led-coral) 0%, var(--m01-led-amber) 36%, var(--m01-led-teal) 74%, transparent 100%);
+}
+.m01-exp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px 4px;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  color: var(--text-dim);
+  text-shadow: var(--ink-emboss-body);
+}
+.m01-exp-grid {
+  display: grid;
+  gap: 5px;
+  padding: 4px 8px 8px;
+}
+.m01-exp-grid.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.m01-exp-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.m01-exp-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+/* Sessions Toolbar */
+.m01-sess-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 4px;
+}
+.m01-sess-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 82%, transparent);
+  background: var(--accent);
+  color: var(--accent-fg, #fff9f7);
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 1.5px 0 rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+.m01-sess-cta:hover { filter: brightness(1.06); }
+.m01-sess-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--m01-well-bg);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  outline: none;
+}
+.m01-sess-search-input:focus {
+  border-color: color-mix(in srgb, var(--m01-led-teal) 60%, transparent);
+}
+.m01-sess-grid {
+  max-height: min(46vh, 300px);
+  overflow-y: auto;
+}
+.m01-sess-empty {
+  grid-column: 1 / -1;
+  padding: 12px 10px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-dim);
+}
+.m01-sess-card-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.m01-mini-btn {
+  opacity: 0;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  font-size: 9px;
+  line-height: 1;
+  padding: 0;
+  cursor: pointer;
+  transition: opacity 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.m01-sess-card:hover .m01-mini-btn { opacity: 1; }
+.m01-mini-btn:hover { border-color: var(--m01-led-teal); color: var(--m01-led-teal); }
+.m01-mini-btn.is-danger:hover { border-color: var(--accent); color: var(--accent); }
+
+/* Hardware / Engine OLED Telemetry Well */
+.m01-hw-telemetry {
+  margin: 2px 8px 4px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--m01-well-bg);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: var(--font-mono);
+}
+.m01-hw-top,
+.m01-hw-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 9.5px;
+}
+.m01-hw-model { font-weight: 700; color: var(--m01-led-teal); }
+.m01-hw-stats { color: var(--text-dim); font-size: 9px; }
+.m01-hw-tag { font-size: 8px; letter-spacing: 0.11em; color: var(--text-dim); }
+.m01-hw-bar-row {
+  display: grid;
+  grid-template-columns: 32px 1fr auto;
+  align-items: center;
+  gap: 6px;
+  font-size: 8.5px;
+  color: var(--text-dim);
+}
+.m01-hw-track {
+  height: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+  overflow: hidden;
+}
+.m01-hw-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 1px;
+  transition: width 0.25s ease;
+}
+.m01-hw-fill.is-coral {
+  background: repeating-linear-gradient(90deg, var(--m01-led-coral) 0px, var(--m01-led-coral) 5px, transparent 5px, transparent 7px);
+}
+.m01-hw-fill.is-teal {
+  background: repeating-linear-gradient(90deg, var(--m01-led-teal) 0px, var(--m01-led-teal) 5px, transparent 5px, transparent 7px);
+}
+
+/* Integrated Chassis Theme Strip inside FX · DECK */
+.m01-theme-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 7px;
+  border-top: 1px solid var(--border);
+  background: var(--m01-strip-bg);
+}
+.m01-theme-strip-lbl {
+  font-family: var(--font-mono);
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--text-dim);
+  flex: none;
+}
+.m01-theme-strip-keys {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  flex: 1;
+}
+.m01-th-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 21px;
+  padding: 0 5.5px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--m01-key-bg);
+  box-shadow: 0 1px 0 var(--m01-key-edge), inset 0 1px 0 var(--m01-key-hi);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+}
+.m01-th-btn:hover {
+  border-color: color-mix(in srgb, var(--m01-led-teal) 55%, transparent);
+  color: var(--text);
+}
+.m01-th-btn.is-active {
+  border-color: var(--accent);
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.m01-th-swatch {
+  display: inline-flex;
+  gap: 2px;
+}
+.m01-th-swatch i {
+  width: 5px;
+  height: 5px;
+  border-radius: 1.5px;
+  border: 1px solid var(--border-strong);
+  display: block;
+}
+
+/* Composer Effort 5-Key Strip */
+.m01-effort-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px 8px 7px;
+  border-top: 1px solid var(--border);
+}
+.m01-eff-key {
+  padding: 5px 2px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--m01-tile-bg);
+  box-shadow: 0 1px 0 var(--m01-key-edge), inset 0 1px 0 var(--m01-key-hi);
+  color: var(--text);
+  font-family: var(--font-sans);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  cursor: pointer;
+}
+.m01-eff-key span {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-shadow: var(--ink-emboss-display);
+}
+.m01-eff-key small {
+  font-family: var(--font-mono);
+  font-size: 7.5px;
+  color: var(--text-dim);
+}
+.m01-eff-key:hover { border-color: color-mix(in srgb, var(--m01-led-teal) 55%, transparent); }
+.m01-eff-key.is-active {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* Machined 3D Hardware Keycaps inside Exploded Cartridges */
+.m01-exp-key {
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--m01-tile-bg);
+  box-shadow: 0 0 0 1px var(--m01-key-ring), 0 1.5px 0 var(--m01-key-edge), inset 0 1px 0 var(--m01-key-hi);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  cursor: pointer;
+  color: var(--text);
+  opacity: 0;
+  transform: translateY(-5px) scale(0.94);
+  transition:
+    opacity 0.18s ease calc(var(--k-i, 0) * 14ms),
+    transform 0.24s cubic-bezier(0.22, 1.24, 0.36, 1) calc(var(--k-i, 0) * 14ms),
+    border-color 0.14s ease,
+    background 0.14s ease;
+}
+.m01-exp-pill.is-expanded .m01-exp-key {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+.m01-exp-key:hover {
+  background: var(--m01-tile-hover);
+  border-color: color-mix(in srgb, var(--m01-led-teal) 55%, transparent);
+  transform: translateY(-1px) scale(1.01);
+  transition-delay: 0ms;
+}
+.m01-exp-key.is-active {
+  background: var(--m01-tile-active);
+  border-color: color-mix(in srgb, var(--accent) 68%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent), inset 0 1px 0 var(--m01-key-hi);
+}
+.m01-exp-key[data-tone="teal"].is-active {
+  border-color: color-mix(in srgb, var(--m01-led-teal) 60%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--m01-led-teal) 24%, transparent), inset 0 1px 0 var(--m01-key-hi);
+}
+.m01-ek-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.m01-ek-idx {
+  font-family: var(--font-mono);
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  color: var(--text-dim);
+}
+.m01-ek-led {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  opacity: 0.5;
+  display: inline-block;
+}
+.m01-exp-key.is-active .m01-ek-led,
+.m01-exp-key:hover .m01-ek-led { opacity: 1; }
+.m01-ek-led.is-coral { background: var(--m01-led-coral); box-shadow: 0 0 5px color-mix(in srgb, var(--m01-led-coral) 65%, transparent); }
+.m01-ek-led.is-teal { background: var(--m01-led-teal); box-shadow: 0 0 5px color-mix(in srgb, var(--m01-led-teal) 65%, transparent); }
+.m01-ek-led.is-amber { background: var(--m01-led-amber); box-shadow: 0 0 5px color-mix(in srgb, var(--m01-led-amber) 65%, transparent); }
+.m01-ek-led.is-sky { background: var(--m01-led-sky); box-shadow: 0 0 5px color-mix(in srgb, var(--m01-led-sky) 65%, transparent); }
+.m01-ek-led.is-violet { background: var(--m01-led-violet); box-shadow: 0 0 5px color-mix(in srgb, var(--m01-led-violet) 65%, transparent); }
+.m01-ek-label {
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--text);
+  text-shadow: var(--ink-emboss-display);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.m01-ek-sub {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  color: var(--text-dim);
+  text-shadow: var(--ink-emboss-body);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

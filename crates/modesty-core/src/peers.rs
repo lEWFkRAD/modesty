@@ -227,6 +227,14 @@ pub async fn relay_post_envelope(
 
 /// `peer_list` tool: returns all active peer contacts (read-only).
 pub async fn peer_list(rt: &ModestyRuntime) -> std::result::Result<Value, String> {
+    // MOD-262: the peers domain switch denies every peer operation, including
+    // direct core/TUI callers, not just the agent tool dispatch path.
+    if !rt.config.extension_controls.peers_enabled {
+        return Err(
+            "peers extension is disabled (config [extension_controls].peers_enabled = false)"
+                .to_string(),
+        );
+    }
     let data_dir = rt.data_dir_path();
     let (_identity, store) = open_identity_and_store(&data_dir).map_err(|e| e.to_string())?;
     let contacts = store.list_contacts().map_err(|e| e.to_string())?;
@@ -285,6 +293,15 @@ pub async fn peer_message_with_scope(
 ) -> std::result::Result<Value, String> {
     if body.trim().is_empty() {
         return Err("message body is required".to_string());
+    }
+
+    // MOD-262: the peers domain switch denies every peer operation before the
+    // relay config is even consulted.
+    if !rt.config.extension_controls.peers_enabled {
+        return Err(
+            "peers extension is disabled (config [extension_controls].peers_enabled = false)"
+                .to_string(),
+        );
     }
 
     let data_dir = rt.data_dir_path();

@@ -638,161 +638,130 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
 
     if state.messages.is_empty() {
         let anim = state.anim_secs();
-        let spark = brighten_rgb(pal.accent, 0.65);
         let breathe = if state.motion_enabled {
             ((anim * 1.9).sin() + 1.0) * 0.5
         } else {
             0.5
         };
 
-        let show_emblem = inner.width >= 40 && inner.height >= 18;
-        let mut content: Vec<Line<'static>> = Vec::new();
-        if show_emblem {
-            if state.theme == TuiTheme::Brand {
-                content.extend(render_brand_emblem_lines(breathe));
-            } else if state.theme == TuiTheme::Instrument {
-                content.extend(render_instrument_emblem_lines(breathe));
-            } else {
-                content.extend(render_mouse_emblem_lines(breathe));
-            }
-            content.push(Line::from(""));
-        } else if matches!(state.theme, TuiTheme::Instrument | TuiTheme::Brand) {
-            content.push(Line::from(vec![
-                Span::styled(
-                    "▲ ",
-                    Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    "(",
-                    Style::default()
-                        .fg(pal.secondary)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    "▪",
-                    Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    " ▾ ",
-                    Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    "▪",
-                    Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    ")",
-                    Style::default()
-                        .fg(pal.secondary)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    "  MODESTY",
-                    Style::default().fg(pal.muted).add_modifier(Modifier::BOLD),
-                ),
-            ]));
+        let art_tier = if inner.width >= 38 && inner.height >= 22 {
+            Some(MouseArtSize::Standard)
+        } else if inner.width >= 26 && inner.height >= 10 {
+            Some(MouseArtSize::Compact)
         } else {
+            None
+        };
+
+        let mut content: Vec<Line<'static>> = Vec::new();
+        if let Some(tier) = art_tier {
+            content.extend(render_geometric_mouse_lines(tier, breathe, state.no_color));
+        } else {
+            let s_crown = if state.no_color {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+                    .fg(brighten_rgb(BRAND_CORAL, breathe * 0.14))
+                    .add_modifier(Modifier::BOLD)
+            };
+            let s_face = if state.no_color {
+                Style::default()
+            } else {
+                Style::default().fg(BRAND_OFF_WHITE)
+            };
+            let s_eye = if state.no_color {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+                    .fg(brighten_rgb(BRAND_TEAL, breathe * 0.22))
+                    .add_modifier(Modifier::BOLD)
+            };
             content.push(Line::from(vec![
-                Span::styled("═╗ ", Style::default().fg(Color::Rgb(204, 168, 92))),
+                Span::styled("/\\ ", s_crown),
+                Span::styled("(", s_face),
+                Span::styled("o", s_eye),
+                Span::styled(".", s_face),
+                Span::styled("o", s_eye),
+                Span::styled(")", s_face),
                 Span::styled(
-                    "♛ ",
-                    Style::default()
-                        .fg(brighten_rgb(Color::Rgb(255, 210, 90), breathe * 0.24))
-                        .add_modifier(Modifier::BOLD),
+                    "  M O D E S T Y",
+                    Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(
-                    "(",
-                    Style::default()
-                        .fg(brighten_rgb(Color::Rgb(58, 243, 255), breathe * 0.22))
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    "◉",
-                    Style::default()
-                        .fg(Color::Rgb(215, 253, 255))
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    "▾",
-                    Style::default()
-                        .fg(Color::Rgb(255, 58, 158))
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    "◉",
-                    Style::default()
-                        .fg(Color::Rgb(215, 253, 255))
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    ")",
-                    Style::default()
-                        .fg(brighten_rgb(Color::Rgb(58, 243, 255), breathe * 0.22))
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(" ╔═", Style::default().fg(Color::Rgb(204, 168, 92))),
             ]));
+        }
+
+        let remaining = inner.height.saturating_sub(content.len() as u16);
+
+        // Crisp spaced-capital wordmark with subtle warm highlight sweep.
+        if art_tier.is_some() && remaining >= 1 {
+            if remaining >= 5 {
+                content.push(Line::from(""));
+            }
+            let word = "M O D E S T Y";
+            let chars: Vec<char> = word.chars().collect();
+            let wave_pos = if state.motion_enabled {
+                (anim * 4.4) % (chars.len() as f32 + 14.0) - 7.0
+            } else {
+                -10.0
+            };
+            let word_spans: Vec<Span<'static>> = chars
+                .into_iter()
+                .enumerate()
+                .map(|(i, ch)| {
+                    if state.no_color {
+                        Span::styled(
+                            ch.to_string(),
+                            Style::default().add_modifier(Modifier::BOLD),
+                        )
+                    } else {
+                        let dist = ((i as f32) - wave_pos).abs();
+                        let gleam = (-((dist * dist) / 5.5)).exp();
+                        let fg = brighten_rgb(pal.text, gleam * 0.42);
+                        Span::styled(
+                            ch.to_string(),
+                            Style::default().fg(fg).add_modifier(Modifier::BOLD),
+                        )
+                    }
+                })
+                .collect();
+            content.push(Line::from(word_spans));
+        }
+
+        let rem_after_wm = inner.height.saturating_sub(content.len() as u16);
+
+        // Pure-ASCII architectural horizon rule with LED teal center diamond.
+        if rem_after_wm >= 3 && inner.width >= 28 {
+            let coral_rule = if state.no_color {
+                Style::default()
+            } else {
+                Style::default().fg(brighten_rgb(BRAND_CORAL, breathe * 0.10))
+            };
+            let dim_rule = Style::default().fg(pal.dim);
+            let teal_gem = if state.no_color {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+                    .fg(brighten_rgb(BRAND_TEAL, breathe * 0.22))
+                    .add_modifier(Modifier::BOLD)
+            };
+            content.push(Line::from(vec![
+                Span::styled("----- ", dim_rule),
+                Span::styled(". ", coral_rule),
+                Span::styled("--- ", dim_rule),
+                Span::styled("<>", teal_gem),
+                Span::styled(" --- ", dim_rule),
+                Span::styled(".", coral_rule),
+                Span::styled(" -----", dim_rule),
+            ]));
+        }
+
+        let rem_after_rule = inner.height.saturating_sub(content.len() as u16);
+
+        if rem_after_rule >= 4 {
             content.push(Line::from(""));
         }
 
-        // Silky prismatic cyan → violet → magenta travelling shimmer across wordmark
-        let word = "m o d e s t y";
-        let chars: Vec<char> = word.chars().collect();
-        let n_chars = chars.len().saturating_sub(1).max(1) as f32;
-        let wave_pos = if state.motion_enabled {
-            (anim * 5.2) % (chars.len() as f32 + 12.0) - 6.0
-        } else {
-            6.0
-        };
-        let word_spans: Vec<Span<'static>> = chars
-            .into_iter()
-            .enumerate()
-            .map(|(i, ch)| {
-                let u = (i as f32) / n_chars;
-                let base_grad = if u < 0.5 {
-                    lerp_rgb(pal.accent, pal.tir, u * 2.0)
-                } else {
-                    lerp_rgb(pal.tir, pal.secondary, (u - 0.5) * 2.0)
-                };
-                let dist = ((i as f32) - wave_pos).abs();
-                let glow = (-((dist * dist) / 7.5)).exp();
-                let fg = lerp_rgb(base_grad, spark, glow * 0.8);
-                Span::styled(
-                    ch.to_string(),
-                    Style::default().fg(fg).add_modifier(Modifier::BOLD),
-                )
-            })
-            .collect();
-
-        // Razor-minimalist single-line Synthwave horizon
-        let horizon_raw = "───── · ─── ◈ ─── · ─────";
-        let h_chars: Vec<char> = horizon_raw.chars().collect();
-        let h_mid = (h_chars.len() as f32) * 0.5;
-        let h_spans: Vec<Span<'static>> = h_chars
-            .into_iter()
-            .enumerate()
-            .map(|(i, ch)| {
-                let norm = ((i as f32 - h_mid).abs() / h_mid).clamp(0.0, 1.0);
-                let shimmer = if state.motion_enabled {
-                    (((anim * 2.4 - norm * 3.5).sin() + 1.0) * 0.5) * 0.45
-                } else {
-                    0.2
-                };
-                let edge_to_center = if norm < 0.35 {
-                    lerp_rgb(pal.accent, pal.secondary, norm / 0.35)
-                } else {
-                    lerp_rgb(pal.secondary, pal.border, (norm - 0.35) / 0.65)
-                };
-                let fg = lerp_rgb(edge_to_center, spark, shimmer * (1.0 - norm * 0.8));
-                Span::styled(ch.to_string(), Style::default().fg(fg))
-            })
-            .collect();
-
-        content.extend([
-            Line::from(word_spans),
-            Line::from(h_spans),
-            Line::from(""),
-            Line::from(Span::styled(
+        if inner.height.saturating_sub(content.len() as u16) >= 1 {
+            content.push(Line::from(Span::styled(
                 format!(
                     "{}  ·  think:{}  ·  {}",
                     state.active_model,
@@ -800,26 +769,46 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
                     state.theme.as_str()
                 ),
                 Style::default().fg(pal.dim),
-            )),
-            Line::from(""),
-            Line::from(Span::styled(
+            )));
+        }
+
+        let rem_after_meta = inner.height.saturating_sub(content.len() as u16);
+
+        if rem_after_meta >= 3 {
+            content.push(Line::from(""));
+            content.push(Line::from(Span::styled(
                 "say anything, or type /",
                 Style::default()
                     .fg(pal.muted)
                     .add_modifier(Modifier::ITALIC),
-            )),
-            Line::from(""),
-            Line::from(vec![
-                Span::styled("ctrl+m", Style::default().fg(pal.muted)),
-                Span::styled(" model  ·  ", Style::default().fg(pal.dim)),
-                Span::styled("ctrl+t", Style::default().fg(pal.muted)),
-                Span::styled(" think  ·  ", Style::default().fg(pal.dim)),
-                Span::styled("ctrl+b", Style::default().fg(pal.muted)),
-                Span::styled(" rail  ·  ", Style::default().fg(pal.dim)),
-                Span::styled("tab", Style::default().fg(pal.muted)),
-                Span::styled(" trace", Style::default().fg(pal.dim)),
-            ]),
-        ]);
+            )));
+        }
+
+        if inner.height.saturating_sub(content.len() as u16) >= 2 {
+            content.push(Line::from(""));
+        }
+
+        if inner.height.saturating_sub(content.len() as u16) >= 1 {
+            if inner.width >= 54 {
+                content.push(Line::from(vec![
+                    Span::styled("ctrl+m", Style::default().fg(pal.muted)),
+                    Span::styled(" model  ·  ", Style::default().fg(pal.dim)),
+                    Span::styled("ctrl+t", Style::default().fg(pal.muted)),
+                    Span::styled(" think  ·  ", Style::default().fg(pal.dim)),
+                    Span::styled("ctrl+b", Style::default().fg(pal.muted)),
+                    Span::styled(" rail  ·  ", Style::default().fg(pal.dim)),
+                    Span::styled("tab", Style::default().fg(pal.muted)),
+                    Span::styled(" trace", Style::default().fg(pal.dim)),
+                ]));
+            } else {
+                content.push(Line::from(vec![
+                    Span::styled("ctrl+m", Style::default().fg(pal.muted)),
+                    Span::styled(" model · ", Style::default().fg(pal.dim)),
+                    Span::styled("ctrl+t", Style::default().fg(pal.muted)),
+                    Span::styled(" think", Style::default().fg(pal.dim)),
+                ]));
+            }
+        }
 
         let top_pad = inner.height.saturating_sub(content.len() as u16) / 2;
         let mut welcome = vec![Line::from(""); top_pad as usize];

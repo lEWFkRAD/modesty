@@ -44,3 +44,9 @@ cache_ttl_seconds = 30
 hardware = true
 firewall_enabled = true
 # dashboard_url = "http://127.0.0.1:8787/api/home"
+
+# Restart the gateway to apply. A firm-level false wins over local settings.
+[extension_controls]
+sites_enabled = true
+peers_enabled = true
+proactivity_enabled = true

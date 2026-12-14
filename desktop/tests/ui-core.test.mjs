@@ -131,6 +131,7 @@ test('UX audit invariants: utils.js, ModalManager, drop-veil guard, 6 curated th
   const cards = [...html.matchAll(/class="theme-card"[^>]*data-pick-theme="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(dots, expectedThemes, 'Sidebar theme dots should expose the 6 curated themes');
   assert.deepEqual(cards, expectedThemes, 'Settings theme cards should expose the 6 curated themes');
+  assert.match(html, /<script src="modules\/m01-pill-theme\.js"><\/script>/, 'index.html must load m01-pill-theme.js');
 
   assert.doesNotMatch(css, /font-weight:\s*(550|620|650)\b/, 'Must not use phantom font-weights');
   assert.doesNotMatch(css, /font-family:\s*ui-monospace, SFMono-Regular, Menlo, monospace;/, 'Monospace rules must use var(--font-mono)');

@@ -355,6 +355,10 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/burrow/home", post(api_burrow_home))
         .layer(axum::middleware::from_fn_with_state(
             runtime.clone(),
+            extension_gate,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            runtime.clone(),
             csrf_origin_guard,
         ))
         .layer(axum::middleware::from_fn_with_state(
@@ -367,12 +371,37 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .with_state(state)
 }
 
+async fn extension_gate(
+    axum::extract::State(rt): axum::extract::State<Arc<ModestyRuntime>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Result<axum::response::Response, axum::http::StatusCode> {
+    let controls = &rt.config.extension_controls;
+    let path = req.uri().path();
+    let enabled = match path.strip_prefix("/api/").and_then(|p| p.split('/').next()) {
+        Some("sites") => controls.sites_enabled,
+        Some("peers") => controls.peers_enabled,
+        Some("orders" | "watch" | "loops" | "sentinels" | "proposals") => {
+            controls.proactivity_enabled
+        }
+        _ if path == "/api/webhook/sentinel" => controls.proactivity_enabled,
+        _ => true,
+    };
+    if !enabled {
+        return Err(axum::http::StatusCode::FORBIDDEN);
+    }
+    Ok(next.run(req).await)
+}
+
 /// Serve the web UI + API on `bind_addr`.
 pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<()> {
     let state = AppState::new(runtime.clone());
     autostart_configured_gateways_with_state(state.clone()).await;
     let sites_boot_rt = runtime.clone();
     tokio::spawn(async move {
+        if !sites_boot_rt.config.extension_controls.sites_enabled {
+            return;
+        }
         let policy = sites_boot_rt.effects.policy();
         let revived = sites_boot_rt.sites.start_auto_sites(&policy).await;
         // A command site approved once re-runs at every gateway boot. Record
@@ -406,6 +435,9 @@ pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<
     // thermal guard, daily budget cap, and Attention Router as `modesty watch tick`.
     let watch_rt = runtime.clone();
     tokio::spawn(async move {
+        if !watch_rt.config.extension_controls.proactivity_enabled {
+            return;
+        }
         let mut ticker = tokio::time::interval(Duration::from_secs(60));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         ticker.tick().await; // skip immediate boot tick

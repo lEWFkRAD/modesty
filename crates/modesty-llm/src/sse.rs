@@ -53,8 +53,28 @@ pub(crate) struct SseCompletionTokenDetails {
     pub(crate) reasoning_tokens: Option<u64>,
 }
 
+// A malformed optional extension must not discard the rest of a valid usage frame.
+fn native_counter<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    let val = Value::deserialize(d)?;
+    if val.is_null() {
+        return Ok(None);
+    }
+    match val.as_u64() {
+        Some(n) => Ok(Some(n)),
+        None => {
+            tracing::debug!(raw_type = ?val.as_str().map(|_| "string").unwrap_or("non-u64"), "ignoring non-u64 native usage counter");
+            Ok(None)
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub(crate) struct SseUsage {
+    // Native counters are diagnostics, not verified effects or legacy work units.
+    #[serde(default, deserialize_with = "native_counter")]
+    pub(crate) barbatos_tir_hops: Option<u64>,
+    #[serde(default, deserialize_with = "native_counter")]
+    pub(crate) barbatos_loop_passes: Option<u64>,
     pub(crate) prompt_tokens: Option<u64>,
     pub(crate) completion_tokens: Option<u64>,
     pub(crate) cached_prompt_tokens: Option<u64>,
@@ -241,4 +261,36 @@ pub fn accumulate_tool_call_delta(
     let args_len = entry.arguments.len();
     let entry_name = entry.name.clone();
     (idx, name_just_arrived, args_len, entry_name, updated_args)
+}
+
+#[cfg(test)]
+mod bm_wire_tests {
+    use super::SseUsage;
+
+    #[test]
+    fn bm_wire_native_usage_is_not_legacy_work() {
+        // Mixed keys: some present, one absent entirely.
+        let mixed = r#"{"barbatos_tir_hops":2,"barbatos_loop_passes":1}"#;
+        let u = serde_json::from_str::<SseUsage>(mixed).unwrap();
+        assert_eq!(u.barbatos_tir_hops, Some(2));
+        assert_eq!(u.barbatos_loop_passes, Some(1));
+        assert_eq!(u.kiln_loop_passes, None); // absent, not legacy
+
+        // Explicit zero must stay Some(0), never collapse to None.
+        let zero = r#"{"barbatos_tir_hops":0,"barbatos_loop_passes":0,"kiln_loop_passes":0}"#;
+        let z = serde_json::from_str::<SseUsage>(zero).unwrap();
+        assert_eq!(z.barbatos_tir_hops, Some(0));
+        assert_eq!(z.barbatos_loop_passes, Some(0));
+        assert_eq!(z.kiln_loop_passes, Some(0));
+
+        // All three distinct, native wire values preserved.
+        let full = r#"{"barbatos_tir_hops":2,"barbatos_loop_passes":1,"kiln_loop_passes":270}"#;
+        let f = serde_json::from_str::<SseUsage>(full).unwrap();
+        assert_eq!(f.barbatos_tir_hops, Some(2));
+        assert_eq!(f.barbatos_loop_passes, Some(1));
+        assert_eq!(f.kiln_loop_passes, Some(270));
+        let bad = r#"{"prompt_tokens":120,"barbatos_tir_hops":"bad","barbatos_loop_passes":-1}"#;
+        let v = serde_json::from_str::<SseUsage>(bad).unwrap();
+        assert_eq!((v.prompt_tokens, v.barbatos_tir_hops, v.barbatos_loop_passes), (Some(120), None, None));
+    }
 }

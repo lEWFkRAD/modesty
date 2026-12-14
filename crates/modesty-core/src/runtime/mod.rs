@@ -361,7 +361,9 @@ impl Drop for PassphraseBox {
 #[derive(Debug, Clone)]
 pub(crate) struct FrozenSessionPrompt {
     pub(crate) system_prompt: String,
-    pub(crate) memory_md_snapshot: String,
+    pub(crate) last_seen_memory_md: String,
+    pub(crate) user_md_snapshot: String,
+    pub(crate) soul_md_snapshot: String,
     pub(crate) scope_name: Option<String>,
     pub(crate) base_prompt: String,
     pub(crate) model_mode_key: String,
@@ -1538,6 +1540,9 @@ impl ModestyRuntime {
     /// aging pending approvals, parked/blocked durable jobs, stalled session plans,
     /// and automatic staleness expiration.
     pub async fn sync_deterministic_open_loops(&self) -> Result<(usize, usize)> {
+        if !self.config.extension_controls.proactivity_enabled {
+            return Ok((0, 0));
+        }
         let now = Utc::now();
         let owner = self.owner_first_name();
         let mut upserted = 0usize;

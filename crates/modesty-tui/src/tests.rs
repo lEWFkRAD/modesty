@@ -300,9 +300,38 @@ fn brand_theme_is_default_with_variation6_palette() {
     // Legacy themes keep the terminal background (no forced paint).
     assert_eq!(TuiTheme::Instrument.palette().bg, Color::Reset);
     let lines = render_brand_emblem_lines(0.5);
-    assert_eq!(lines.len(), 7);
-    assert!(lines.iter().any(|l| l.to_string().contains("MODESTY")));
-    assert!(lines.iter().any(|l| l.to_string().contains("PRIV GATEWAY")));
+    assert_eq!(lines.len(), MOUSE_STANDARD_ROWS.len());
+    // Verify geometric mouse tiers are pure printable ASCII with exact mirror symmetry.
+    for (size, expected_rows, expected_w) in [
+        (MouseArtSize::Standard, 14usize, 36usize),
+        (MouseArtSize::Compact, 7usize, 26usize),
+    ] {
+        let rendered = render_geometric_mouse_lines(size, 0.5, false);
+        assert_eq!(rendered.len(), expected_rows);
+        for line in &rendered {
+            let s = line.to_string();
+            assert_eq!(s.len(), expected_w);
+            assert!(
+                s.bytes().all(|b| (32..=126).contains(&b)),
+                "geometric mouse tier {:?} must be pure ASCII: {:?}",
+                size,
+                s
+            );
+            let bytes = s.as_bytes();
+            for j in 0..(expected_w / 2) {
+                let a = bytes[j] == b' ';
+                let b = bytes[expected_w - 1 - j] == b' ';
+                assert_eq!(a, b, "asymmetric silhouette in {:?}: {:?}", size, s);
+            }
+        }
+        // NO_COLOR mode emits zero RGB colors.
+        let mono = render_geometric_mouse_lines(size, 0.5, true);
+        for line in &mono {
+            for span in &line.spans {
+                assert!(!matches!(span.style.fg, Some(Color::Rgb(_, _, _))));
+            }
+        }
+    }
 }
 
 #[test]
@@ -316,18 +345,44 @@ fn render_smoke_wide_narrow_and_modals() {
         ..Default::default()
     };
 
-    // 1. Wide welcome screen with mouse emblem + sidebar
+    // 1. Wide welcome screen with Standard geometric mouse emblem (36x14) + sidebar
     let emblem_lines = render_mouse_emblem_lines(0.5);
-    assert!(!emblem_lines.is_empty());
+    assert_eq!(emblem_lines.len(), MOUSE_STANDARD_ROWS.len());
     let mut wide = Terminal::new(TestBackend::new(120, 36)).unwrap();
     wide.draw(|f| render(f, &mut state)).unwrap();
+    let wide_text: String = wide
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(wide_text.contains("M O D E S T Y"));
+    assert!(wide_text.contains("*O@O*"));
     state.sidebar_visible = true;
     wide.draw(|f| render(f, &mut state)).unwrap();
     state.sidebar_visible = false;
 
-    // Compact terminal welcome screen fallback
+    // Classic 80x24 terminal welcome screen (Compact 26x7 geometric mouse with breathing room)
+    let mut std80 = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    std80.draw(|f| render(f, &mut state)).unwrap();
+    let std80_text: String = std80
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(std80_text.contains("M O D E S T Y"));
+    assert!(std80_text.contains("*O*"));
+
+    // Compact terminal welcome screen (Compact geometric mouse tier)
     let mut tiny = Terminal::new(TestBackend::new(50, 14)).unwrap();
     tiny.draw(|f| render(f, &mut state)).unwrap();
+
+    // Ultra-tiny pane fallback (1-line badge)
+    let mut micro = Terminal::new(TestBackend::new(30, 10)).unwrap();
+    micro.draw(|f| render(f, &mut state)).unwrap();
 
     // 2. Narrow streaming screen + markdown + slash hints
     state.push_user("Explain TIR");

@@ -329,19 +329,24 @@ impl ModestyRuntime {
         }
         if !minimal_mode {
             let proprio_enabled = self.senses.proprio_config().enabled;
+            // MOD-262: hide extended tools whose extension domain is disabled.
             let ext_list: Vec<&str> = Self::EXTENDED_BUILTIN_TOOL_NAMES
                 .iter()
                 .copied()
-                .filter(|n| proprio_enabled || *n != "body_state")
+                .filter(|n| {
+                    (proprio_enabled || *n != "body_state")
+                        && self.extended_tool_enabled_for_controls(n)
+                })
                 .collect();
             sections.push(format!(
                 "## Extended Tools & Memory\n\
                  - Hindsight long-term memory is active on `{}` (bank `{}`): use `hindsight_recall` to retrieve past facts and `memory_update` / `hindsight_retain` to save durable facts.\n\
                  - Extended built-in tools (call `describe_tool` for exact parameters, or invoke directly): {}.\n\
-                 - Use `subagent` for parallel specialist subtasks, `bg_task`/`job` for long-running processes, and `tailscale_site` (tailnet-only unless Funnel is requested) to host or proxy local web apps.",
+                 - Use `subagent` for parallel specialist subtasks, `bg_task`/`job` for long-running processes{}.",
                 self.hindsight.base_url,
                 hs_bank,
-                ext_list.join(", ")
+                ext_list.join(", "),
+                if self.config.extension_controls.sites_enabled { ", and `tailscale_site` (tailnet-only unless Funnel is requested) to host or proxy local web apps" } else { "" }
             ));
         }
         sections.join("\n\n")
@@ -391,7 +396,11 @@ impl ModestyRuntime {
             .session_prompt_seq
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-        let cached = {
+        let cur_mem = self.read_memory_file("MEMORY.md");
+        let cur_user = self.read_memory_file("USER.md");
+        let cur_soul = self.read_memory_file("SOUL.md");
+
+        let cached_outcome = {
             let mut map = self
                 .session_prompt_cache
                 .lock()
@@ -400,12 +409,22 @@ impl ModestyRuntime {
                 if entry.scope_name == scope_name
                     && entry.base_prompt == base_prompt
                     && entry.model_mode_key == mode_key
+                    && entry.user_md_snapshot.trim() == cur_user.trim()
+                    && entry.soul_md_snapshot.trim() == cur_soul.trim()
                 {
-                    entry.last_used_seq = seq;
-                    Some((
-                        entry.system_prompt.clone(),
-                        entry.memory_md_snapshot.clone(),
-                    ))
+                    match classify_memory_transition(&entry.last_seen_memory_md, &cur_mem) {
+                        MemoryTransition::Unchanged => {
+                            entry.last_used_seq = seq;
+                            Some((entry.system_prompt.clone(), None))
+                        }
+                        MemoryTransition::SafeAppend(appended) => {
+                            let delta = format!("## Memory Updates (mid-session)\n{appended}");
+                            entry.last_seen_memory_md = cur_mem.clone();
+                            entry.last_used_seq = seq;
+                            Some((entry.system_prompt.clone(), Some(delta)))
+                        }
+                        MemoryTransition::DestructiveRebuild => None,
+                    }
                 } else {
                     None
                 }
@@ -414,26 +433,8 @@ impl ModestyRuntime {
             }
         };
 
-        if let Some((sys_prompt, orig_mem)) = cached {
-            let cur_mem = self.read_memory_file("MEMORY.md");
-            let delta = if cur_mem.trim() == orig_mem.trim() {
-                None
-            } else if let Some(appended) = cur_mem
-                .trim()
-                .strip_prefix(orig_mem.trim())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(format!("## Memory Updates (mid-session)\n{appended}"))
-            } else if !cur_mem.trim().is_empty() {
-                Some(format!(
-                    "## Memory Updates (mid-session)\n{}",
-                    cur_mem.trim()
-                ))
-            } else {
-                None
-            };
-            return (sys_prompt, delta);
+        if let Some(result) = cached_outcome {
+            return result;
         }
 
         let sys_prompt = self
@@ -443,7 +444,6 @@ impl ModestyRuntime {
                 session_persona_prompt.as_deref(),
             )
             .await;
-        let mem_snap = self.read_memory_file("MEMORY.md");
         {
             let mut map = self
                 .session_prompt_cache
@@ -453,7 +453,9 @@ impl ModestyRuntime {
                 session_id.to_string(),
                 FrozenSessionPrompt {
                     system_prompt: sys_prompt.clone(),
-                    memory_md_snapshot: mem_snap,
+                    last_seen_memory_md: cur_mem,
+                    user_md_snapshot: cur_user,
+                    soul_md_snapshot: cur_soul,
                     scope_name,
                     base_prompt,
                     model_mode_key: mode_key,
@@ -618,8 +620,9 @@ impl ModestyRuntime {
             }
         }
         if !open_loops.is_empty() {
-            let mut loop_sec =
-                String::from("## Open Loops (scoped — check before closing or use `loop_track`)");
+            let mut loop_sec = String::from(
+                "## Open Loops (background reference — do NOT call `loop_track` unless the user asks about tasks/open loops or explicitly resolves one)",
+            );
             for l in open_loops.iter().take(3) {
                 let due = l
                     .due_at
@@ -893,4 +896,72 @@ mod owner_name_tests {
         assert!(!cleaned.contains("## Memory & Device Integrations"));
         assert!(!cleaned.contains("## Subagent Delegation"));
     }
+
+    #[test]
+    fn classify_memory_transition_distinguishes_unchanged_safe_append_and_destructive_edits() {
+        use super::{classify_memory_transition, MemoryTransition};
+        assert_eq!(classify_memory_transition("", ""), MemoryTransition::Unchanged);
+        assert_eq!(classify_memory_transition("fact A\n", "  fact A  "), MemoryTransition::Unchanged);
+        // Empty -> non-empty is a safe append (no prior fact invalidated).
+        assert_eq!(
+            classify_memory_transition("", "fact A"),
+            MemoryTransition::SafeAppend("fact A")
+        );
+        // Appending on a new line is a safe append.
+        assert_eq!(
+            classify_memory_transition("fact A", "fact A\nfact B"),
+            MemoryTransition::SafeAppend("fact B")
+        );
+        // Mutating an existing token ("80" -> "8080") without whitespace boundary is destructive!
+        assert_eq!(
+            classify_memory_transition("port=80", "port=8080"),
+            MemoryTransition::DestructiveRebuild
+        );
+        // Replacing fact A with fact C is destructive.
+        assert_eq!(
+            classify_memory_transition("fact A", "fact C"),
+            MemoryTransition::DestructiveRebuild
+        );
+        // Clearing/withdrawing fact A is destructive.
+        assert_eq!(
+            classify_memory_transition("fact A", ""),
+            MemoryTransition::DestructiveRebuild
+        );
+        // Withdrawing previously appended fact B back to fact A is destructive.
+        assert_eq!(
+            classify_memory_transition("fact A\nfact B", "fact A"),
+            MemoryTransition::DestructiveRebuild
+        );
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum MemoryTransition<'a> {
+    Unchanged,
+    SafeAppend(&'a str),
+    DestructiveRebuild,
+}
+
+/// Classify a mid-session `MEMORY.md` transition relative to the last snapshot seen by
+/// this session. Only unchanged content and strict whitespace-delimited appends preserve
+/// the frozen message-0 prefix; replacements, in-place token edits, and withdrawals force
+/// a clean rebuild so stale facts are never hidden by prefix reuse.
+fn classify_memory_transition<'a>(last_seen: &str, current: &'a str) -> MemoryTransition<'a> {
+    let last = last_seen.trim();
+    let cur = current.trim();
+    if cur == last {
+        return MemoryTransition::Unchanged;
+    }
+    if last.is_empty() {
+        return MemoryTransition::SafeAppend(cur);
+    }
+    if let Some(rest) = cur.strip_prefix(last) {
+        if rest.starts_with(char::is_whitespace) {
+            let appended = rest.trim();
+            if !appended.is_empty() {
+                return MemoryTransition::SafeAppend(appended);
+            }
+        }
+    }
+    MemoryTransition::DestructiveRebuild
 }

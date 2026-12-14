@@ -751,6 +751,7 @@ impl ModestyRuntime {
         let has_images = images.as_ref().map(|v| !v.is_empty()).unwrap_or(false);
         let mut route_fast_direct = false;
         let mut phatic_fast_path = false;
+        let mut vision_fast_path = false;
         if model_override.is_none()
             && thinking_override.is_none()
             && active_model.eq_ignore_ascii_case("qwen4-35b-a3b")
@@ -758,13 +759,16 @@ impl ModestyRuntime {
         {
             let clean_prompt = strip_attached_image_markers(prompt_label);
             if has_images && is_direct_vision_inspect_prompt(&clean_prompt) {
+                // Keep `active_model = qwen4-35b-a3b` with `ThinkingLevel::Off`, `disable_tir = true`,
+                // and empty `tools` so Qwen4 answers directly from its native GPU vision tower in a
+                // single ~300ms round (cached in its own Barbatos prefix_snap slot) and can never
+                // waste seconds/minutes spawning outer `terminal`/PIL scripts on the uploaded file.
                 tracing::info!(
                     session_id,
-                    "vision inspect fast path -> qwen4-35b-a3b-fast (thinking=none)"
+                    "vision inspect fast path -> qwen4-35b-a3b (thinking=none, tools=off, native vision)"
                 );
-                active_model = "qwen4-35b-a3b-fast".to_string();
                 active_thinking = ThinkingLevel::Off;
-                route_fast_direct = true;
+                vision_fast_path = true;
             } else if !has_images
                 && !prior_has_tool_activity
                 && active_thinking != ThinkingLevel::Off
@@ -823,19 +827,23 @@ impl ModestyRuntime {
         };
         let has_active_plan = self.load_plan(session_id).is_some();
         let has_active_goal = self.load_goal().is_some_and(|g| g.status == "active");
-        let tools = self
-            .turn_tool_specs_for_profile(
+        let tools = if vision_fast_path {
+            std::borrow::Cow::Owned(Vec::new())
+        } else {
+            self.turn_tool_specs_for_profile(
                 active_scope.as_ref(),
                 has_active_plan,
                 has_active_goal,
                 !prompt_open_loops.is_empty(),
                 &model_profile,
             )
-            .await;
+            .await
+        };
         let basalt_opts = BasaltRequestOptions {
             scope: scope_name.clone(),
             session_header: Some(session_id.to_string()),
             temperature: None,
+            disable_tir: vision_fast_path,
             reasoning_budget_tokens_override: if phatic_fast_path { Some(96) } else { None },
             ..BasaltRequestOptions::default()
         };
@@ -850,7 +858,7 @@ impl ModestyRuntime {
                 &model_profile,
             )
             .await;
-        let tail_open_loops: &[crate::store::OpenLoop] = if phatic_fast_path {
+        let tail_open_loops: &[crate::store::OpenLoop] = if phatic_fast_path || vision_fast_path {
             &[]
         } else {
             &prompt_open_loops
@@ -867,6 +875,12 @@ impl ModestyRuntime {
             dynamic_tail_note = Some(match dynamic_tail_note {
                 Some(existing) => format!("{existing}\n\n{PHATIC_NOTE}"),
                 None => PHATIC_NOTE.to_string(),
+            });
+        } else if vision_fast_path {
+            const VISION_NOTE: &str = "[Direct visual inspection — the image is already attached to your native vision input. Describe or answer directly from what you see without calling terminal, python, or external vision tools.]";
+            dynamic_tail_note = Some(match dynamic_tail_note {
+                Some(existing) => format!("{existing}\n\n{VISION_NOTE}"),
+                None => VISION_NOTE.to_string(),
             });
         }
         let outer_kv_tokens_saved = strip_completed_turns_ephemera(&mut history);

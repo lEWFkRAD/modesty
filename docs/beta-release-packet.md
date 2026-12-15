@@ -58,7 +58,7 @@ Public copy should sound like the builder, not a marketing agency.
 **Body:**
 > Hi HN,
 >
-> I built Modesty (MIT) because I got tired of running 150+ MB Python and Node agent frameworks just to orchestrate tools, keep secrets out of prompts, and survive a crash mid-task.
+> I built Modesty (proprietary) because I got tired of running 150+ MB Python and Node agent frameworks just to orchestrate tools, keep secrets out of prompts, and survive a crash mid-task.
 >
 > Modesty is a single static-SQLite Rust binary (~12.6 MB on Linux, 11.3 MB on Apple Silicon, 16.3 MB on Windows) that talks to any OpenAI-compatible endpoint (Ollama, llama.cpp, vLLM, OpenRouter, or our own local inference engine, Barbatos).
 >
@@ -84,10 +84,10 @@ Public copy should sound like the builder, not a marketing agency.
 ### B. Reddit (r/LocalLLaMA & r/rust)
 **r/LocalLLaMA Title:** `Modesty v0.1.0 Public Beta: 13 MB single-binary Rust agent harness (encrypted vault, durable jobs, TUI + Desktop, works with any OpenAI-compatible local server)`
 
-**r/rust Title:** `Modesty v0.1.0 (MIT): 8-crate single-binary Rust AI agent harness (11 ms startup, <8 MB idle RSS, XChaCha20 vault, SQLite hash-chained audit log)`
+**r/rust Title:** `Modesty v0.1.0 (proprietary): 8-crate single-binary Rust AI agent harness (11 ms startup, <8 MB idle RSS, XChaCha20 vault, SQLite hash-chained audit log)`
 
 **Body:**
-> Releasing the first public beta of Modesty, an open-source (MIT) Rust agent harness we have been dogfooding daily on Linux and Windows.
+> Releasing the first public beta of Modesty, a proprietary Rust agent harness we have been dogfooding daily on Linux and Windows.
 >
 > Prebuilt binaries are up for Linux x86_64 (12.6 MB), macOS Apple Silicon (11.3 MB), and Windows x64 (16.3 MB). No Python or Node runtime required for the core CLI, TUI, or daemon.
 >
@@ -107,7 +107,7 @@ Public copy should sound like the builder, not a marketing agency.
 
 ### C. X / Social Launch Thread (4 posts)
 1. **Hook (attach `modesty-social-preview.png`):**
-   Modesty v0.1.0 public beta is live (MIT).
+   Modesty v0.1.0 public beta is live (proprietary).
    One 13 MB Rust binary for local and OpenAI-compatible AI agents.
    Encrypted secrets vault. Tamper-evident audit log. Native TUI, Desktop UI, MCP plugins, subagents, durable jobs.
    Prebuilt binaries for Linux, Apple Silicon, and Windows:

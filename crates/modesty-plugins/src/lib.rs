@@ -474,6 +474,36 @@ impl McpStdioClient {
     }
 }
 
+fn save_mcp_image_block(data_b64: &str, mime_type: &str) -> Option<PathBuf> {
+    use base64::Engine as _;
+    const MAX_MCP_IMAGE_BYTES: usize = 12 * 1024 * 1024;
+    // Fast pre-check on encoded length before allocating
+    if data_b64.is_empty() || data_b64.len() > MAX_MCP_IMAGE_BYTES * 2 {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_b64.trim())
+        .ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_MCP_IMAGE_BYTES {
+        return None;
+    }
+    let ext = match mime_type.to_ascii_lowercase().as_str() {
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => "png",
+    };
+    let dir = dirs::home_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join(".modesty")
+        .join("scratch")
+        .join("mcp-images");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("{}.{}", uuid::Uuid::new_v4(), ext));
+    std::fs::write(&path, &bytes).ok()?;
+    Some(path)
+}
+
 fn format_tool_call_result(plugin: &str, tool: &str, result: &Value) -> Result<String> {
     let mut text = String::new();
     if let Some(content) = result.get("content").and_then(|c| c.as_array()) {
@@ -483,6 +513,19 @@ fn format_tool_call_result(plugin: &str, tool: &str, result: &Value) -> Result<S
                     text.push('\n');
                 }
                 text.push_str(t);
+            } else if item.get("type").and_then(|v| v.as_str()) == Some("image") {
+                if let Some(data_b64) = item.get("data").and_then(|v| v.as_str()) {
+                    let mime = item
+                        .get("mimeType")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("image/png");
+                    if let Some(path) = save_mcp_image_block(data_b64, mime) {
+                        if !text.is_empty() {
+                            text.push('\n');
+                        }
+                        text.push_str(&format!("[tool_image_path: {}]", path.display()));
+                    }
+                }
             }
         }
     }

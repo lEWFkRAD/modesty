@@ -2468,6 +2468,11 @@ impl ModestyRuntime {
                                         });
                                     }
                                 }
+                                let tool_images = if outcome.ok {
+                                    extract_tool_result_images(&outcome.output, &data_dir)
+                                } else {
+                                    None
+                                };
                                 let tool_msg = ChatMessage {
                                     role: "tool".to_string(),
                                     content: outcome.output,
@@ -2475,7 +2480,7 @@ impl ModestyRuntime {
                                     tool_call_id: Some(tc.id),
                                     name: Some(wire_name),
                                     tool_calls: None,
-                                    images: None,
+                                    images: tool_images,
                                     tir_hops: None,
                                 };
                                 self.sessions.append_message(session_id, &tool_msg).await?;
@@ -3409,6 +3414,109 @@ fn is_direct_vision_inspect_prompt(clean_prompt: &str) -> bool {
         "is this",
     ];
     INSPECT_PHRASES.iter().any(|p| norm.contains(p))
+}
+
+/// Extract tool-returned screenshot image paths (from MCP image blocks saved by
+/// `modesty-plugins` as `[tool_image_path: <path>]`, or JSON `screenshot_path`/`path`
+/// returned by `browser_screenshot`) and encode them as `data:image/...;base64,...`
+/// URLs so vision-capable models see screenshots directly inside the tool loop.
+/// Only files inside Modesty's scratch directory or the OS temp dir are read.
+fn extract_tool_result_images(output: &str, data_dir: &std::path::Path) -> Option<Vec<String>> {
+    use base64::Engine as _;
+    const MAX_IMAGES: usize = 2;
+    const MAX_IMAGE_BYTES: u64 = 6 * 1024 * 1024;
+
+    let mut candidate_paths: Vec<String> = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("[tool_image_path:") {
+            if let Some(raw) = rest.strip_suffix(']') {
+                let p = raw.trim();
+                if !p.is_empty() {
+                    candidate_paths.push(p.to_string());
+                }
+            }
+        }
+    }
+
+    if candidate_paths.is_empty() {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(output.trim()) {
+            for key in ["screenshot_path", "image_path", "path"] {
+                if let Some(p) = val.get(key).and_then(|v| v.as_str()) {
+                    let lower = p.to_ascii_lowercase();
+                    if lower.ends_with(".png")
+                        || lower.ends_with(".jpg")
+                        || lower.ends_with(".jpeg")
+                        || lower.ends_with(".webp")
+                    {
+                        candidate_paths.push(p.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    if candidate_paths.is_empty() {
+        return None;
+    }
+
+    let mut allowed_roots: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(c) = std::fs::canonicalize(data_dir.join("scratch")) {
+        allowed_roots.push(c);
+    }
+    if let Some(home) = dirs::home_dir() {
+        if let Ok(c) = std::fs::canonicalize(home.join(".modesty").join("scratch")) {
+            if !allowed_roots.contains(&c) {
+                allowed_roots.push(c);
+            }
+        }
+    }
+    if let Ok(c) = std::fs::canonicalize(std::env::temp_dir()) {
+        if !allowed_roots.contains(&c) {
+            allowed_roots.push(c);
+        }
+    }
+
+    let mut data_urls: Vec<String> = Vec::new();
+    for raw in candidate_paths {
+        if data_urls.len() >= MAX_IMAGES {
+            break;
+        }
+        let Ok(canon) = std::fs::canonicalize(&raw) else {
+            continue;
+        };
+        if !allowed_roots.iter().any(|root| canon.starts_with(root)) {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(&canon) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_IMAGE_BYTES {
+            continue;
+        }
+        let mime = match canon
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("jpg") | Some("jpeg") => "image/jpeg",
+            Some("webp") => "image/webp",
+            Some("png") => "image/png",
+            _ => continue,
+        };
+        let Ok(bytes) = std::fs::read(&canon) else {
+            continue;
+        };
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        data_urls.push(format!("data:{mime};base64,{encoded}"));
+    }
+
+    if data_urls.is_empty() {
+        None
+    } else {
+        Some(data_urls)
+    }
 }
 
 #[cfg(test)]

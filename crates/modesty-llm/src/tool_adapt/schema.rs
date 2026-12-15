@@ -177,12 +177,16 @@ pub fn adapt_messages_for_profile(messages: &[ChatMessage], profile: &ModelProfi
         if role == "tool" {
             let mut obj = Map::new();
             obj.insert("role".to_string(), Value::String("tool".to_string()));
-            let content = if msg.content.is_empty() {
-                "(empty tool output)".to_string()
+            if msg.images.as_ref().is_some_and(|v| !v.is_empty()) {
+                obj.insert("content".to_string(), serialize_message_content(msg));
             } else {
-                msg.content.clone()
-            };
-            obj.insert("content".to_string(), Value::String(content));
+                let content = if msg.content.is_empty() {
+                    "(empty tool output)".to_string()
+                } else {
+                    msg.content.clone()
+                };
+                obj.insert("content".to_string(), Value::String(content));
+            }
             if let Some(cid) = msg
                 .tool_call_id
                 .as_deref()

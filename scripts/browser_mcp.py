@@ -50,12 +50,33 @@ if str(SCRIPTS_DIR) not in sys.path:
 import html2text  # noqa: E402
 import web_extract  # noqa: E402
 
-ELECTRON_BIN = Path(
-    os.environ.get(
-        "MODESTY_ELECTRON_BIN",
-        str(Path.home() / "modesty" / "desktop" / "node_modules" / ".bin" / "electron"),
+def _resolve_electron_bin() -> Path:
+    env_bin = os.environ.get("MODESTY_ELECTRON_BIN", "").strip()
+    if env_bin:
+        return Path(env_bin)
+    is_win = os.name == "nt"
+    candidates = (
+        [
+            Path.home() / ".modesty" / "bin" / "electron" / "electron.exe",
+            Path.home() / "modesty" / "desktop" / "node_modules" / ".bin" / "electron.cmd",
+            Path.home() / "modesty" / "desktop" / "node_modules" / "electron" / "dist" / "electron.exe",
+        ]
+        if is_win
+        else [
+            Path.home() / ".modesty" / "bin" / "electron" / "electron",
+            Path.home() / "modesty" / "desktop" / "node_modules" / ".bin" / "electron",
+        ]
     )
-)
+    for cand in candidates:
+        if cand.exists():
+            return cand
+    which_bin = shutil.which("electron")
+    if which_bin:
+        return Path(which_bin)
+    return candidates[0]
+
+
+ELECTRON_BIN = _resolve_electron_bin()
 BROWSER_DRIVER = SCRIPTS_DIR / "browser_driver.js"
 SCRATCH_DIR = Path(
     os.environ.get("MODESTY_SCRATCH_DIR", str(Path.home() / ".modesty" / "scratch"))
@@ -468,6 +489,38 @@ class BrowserDaemon:
 
         env = os.environ.copy()
         env.pop("ELECTRON_RUN_AS_NODE", None)
+        if os.name == "posix" and sys.platform.startswith("linux"):
+            # Prefer the live GNOME/systemd user session XAUTHORITY over any stale inherited cookie
+            resolved_xauth = ""
+            try:
+                sys_env = subprocess.check_output(
+                    ["systemctl", "--user", "show-environment"],
+                    text=True,
+                    timeout=2,
+                    stderr=subprocess.DEVNULL,
+                )
+                for line in sys_env.splitlines():
+                    if line.startswith("XAUTHORITY="):
+                        cand = line.split("=", 1)[1].strip()
+                        if cand and os.access(cand, os.R_OK):
+                            resolved_xauth = cand
+                    elif line.startswith("DISPLAY=") and not env.get("DISPLAY"):
+                        env["DISPLAY"] = line.split("=", 1)[1].strip()
+            except Exception:
+                pass
+            if resolved_xauth:
+                env["XAUTHORITY"] = resolved_xauth
+            elif not env.get("XAUTHORITY") or not os.access(env["XAUTHORITY"], os.R_OK):
+                run_dir = Path(f"/run/user/{os.getuid()}")
+                cands = sorted(
+                    run_dir.glob(".mutter-Xwaylandauth.*"),
+                    key=lambda p: p.stat().st_mtime,
+                    reverse=True,
+                )
+                for p in cands:
+                    if os.access(p, os.R_OK):
+                        env["XAUTHORITY"] = str(p)
+                        break
         env["MODESTY_BROWSER_PROFILE_DIR"] = str(PROFILE_DIR)
         PROFILE_DIR.mkdir(parents=True, exist_ok=True)
         try:

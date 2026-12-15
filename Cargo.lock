@@ -2152,6 +2152,7 @@ name = "modesty-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "chrono",
  "dirs",
  "futures-util",
@@ -2309,6 +2310,7 @@ name = "modesty-plugins"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "dirs",
  "libc",
  "modesty-secrets",
@@ -2319,6 +2321,7 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

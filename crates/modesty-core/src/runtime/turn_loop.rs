@@ -555,11 +555,11 @@ impl ModestyRuntime {
         images: Option<Vec<String>>,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
-        self.run_turn_with_overrides(session_id, user_text, images, None, None, tx)
+        self.run_turn_with_overrides(session_id, user_text, images, None, None, None, tx)
             .await
     }
 
-    /// Run a turn with optional per-turn model and thinking-level overrides so concurrent
+    /// Run a turn with optional per-turn model, thinking-level, and max_tokens overrides so concurrent
     /// sessions cannot clobber each other's model selection through global runtime state.
     pub async fn run_turn_with_overrides(
         &self,
@@ -568,6 +568,7 @@ impl ModestyRuntime {
         images: Option<Vec<String>>,
         model_override: Option<String>,
         thinking_override: Option<ThinkingLevel>,
+        max_tokens_override: Option<u32>,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
         let (_turn_lock, _active_guard, cancel_rx) = self.acquire_session_turn(session_id).await;
@@ -592,6 +593,7 @@ impl ModestyRuntime {
             cancel_rx,
             model_override,
             thinking_override,
+            max_tokens_override,
         )
         .await
     }
@@ -639,6 +641,7 @@ impl ModestyRuntime {
             cancel_rx,
             None,
             None,
+            None,
         )
         .await
     }
@@ -658,6 +661,7 @@ impl ModestyRuntime {
             cancel_rx,
             None,
             None,
+            None,
         )
         .await
     }
@@ -673,6 +677,7 @@ impl ModestyRuntime {
         mut cancel_rx: tokio::sync::watch::Receiver<bool>,
         model_override: Option<String>,
         thinking_override: Option<ThinkingLevel>,
+        max_tokens_override: Option<u32>,
     ) -> Result<TurnTrace> {
         if let Some(reply) = self.slash_command_pre_async(session_id, prompt_label).await {
             let assistant_msg = ChatMessage {
@@ -820,6 +825,7 @@ impl ModestyRuntime {
             scope: scope_name.clone(),
             session_header: Some(session_id.to_string()),
             temperature: None,
+            max_tokens_override,
             ..BasaltRequestOptions::default()
         };
         // Keep message 0 deterministic across turns of a session to protect Basalt's prefix KV

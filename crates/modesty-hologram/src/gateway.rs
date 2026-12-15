@@ -50,8 +50,12 @@ pub struct ChatStreamState {
 }
 
 pub fn load_gateway_config(cli_url: Option<String>, cli_token: Option<String>) -> (String, String) {
-    let mut url = cli_url.or_else(|| std::env::var("MODESTY_URL").ok()).unwrap_or_default();
-    let mut token = cli_token.or_else(|| std::env::var("MODESTY_TOKEN").ok()).unwrap_or_default();
+    let mut url = cli_url
+        .or_else(|| std::env::var("MODESTY_URL").ok())
+        .unwrap_or_default();
+    let mut token = cli_token
+        .or_else(|| std::env::var("MODESTY_TOKEN").ok())
+        .unwrap_or_default();
 
     if url.is_empty() || token.is_empty() {
         if let Ok(home) = std::env::var("HOME") {
@@ -150,7 +154,9 @@ pub fn json_get_str(json: &str, key: &str) -> Option<String> {
 pub fn json_get_f64(json: &str, key: &str) -> Option<f64> {
     let val = find_key_value(json, key)?;
     let end = val
-        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E'))
+        .find(|c: char| {
+            !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E')
+        })
         .unwrap_or(val.len());
     if end == 0 {
         return None;
@@ -211,7 +217,14 @@ fn decode_chunked(mut data: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn http_request(addr: SocketAddr, host: &str, method: &str, path: &str, token: &str, body: Option<&str>) -> Option<String> {
+fn http_request(
+    addr: SocketAddr,
+    host: &str,
+    method: &str,
+    path: &str,
+    token: &str,
+    body: Option<&str>,
+) -> Option<String> {
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(800)).ok()?;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(1200)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(600)));
@@ -234,11 +247,17 @@ fn http_request(addr: SocketAddr, host: &str, method: &str, path: &str, token: &
     let _ = stream.read_to_end(&mut buf);
     let sep = buf.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = std::str::from_utf8(&buf[..sep]).ok()?;
-    if !head.starts_with("HTTP/1.1 200") && !head.starts_with("HTTP/1.0 200") && !head.starts_with("HTTP/1.1 201") {
+    if !head.starts_with("HTTP/1.1 200")
+        && !head.starts_with("HTTP/1.0 200")
+        && !head.starts_with("HTTP/1.1 201")
+    {
         return None;
     }
     let raw_body = &buf[sep + 4..];
-    if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+    if head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
         let dec = decode_chunked(raw_body)?;
         String::from_utf8(dec).ok()
     } else {
@@ -341,7 +360,11 @@ pub fn send_chat_async(
                         if let Some(chunk) = json_get_str(payload, "text") {
                             fence_count += chunk.matches("```").count();
                             if let Ok(mut st) = chat_state.lock() {
-                                st.live_mode = Some(if fence_count % 2 == 1 { WorkMode::Coding } else { WorkMode::Writing });
+                                st.live_mode = Some(if fence_count % 2 == 1 {
+                                    WorkMode::Coding
+                                } else {
+                                    WorkMode::Writing
+                                });
                                 st.status_line = "REPLYING...".into();
                                 st.reply_text.push_str(&chunk);
                                 // Keep last ~360 chars crisp in speech bubble
@@ -418,14 +441,22 @@ pub fn dispatch_job_async(
             "{{\"session_id\":\"mouse-companion\",\"role\":\"specialist\",\"prompt\":\"{}\",\"read_only\":false,\"max_steps\":12}}",
             json_escape(&prompt)
         );
-        let resp = http_request(addr, &host, "POST", "/api/subagents/spawn", &token, Some(&body));
+        let resp = http_request(
+            addr,
+            &host,
+            "POST",
+            "/api/subagents/spawn",
+            &token,
+            Some(&body),
+        );
         if let Ok(mut st) = chat_state.lock() {
             st.active = false;
             st.live_mode = None;
             if let Some(r) = resp {
                 let id = json_get_str(&r, "id").unwrap_or_else(|| "started".into());
                 st.status_line = "JOB DISPATCHED!".into();
-                st.reply_text = format!("Job [{id}] running in background! I will watch it for you.");
+                st.reply_text =
+                    format!("Job [{id}] running in background! I will watch it for you.");
                 st.finished_pulse = true;
             } else {
                 st.status_line = "JOB FAILED".into();
@@ -436,13 +467,28 @@ pub fn dispatch_job_async(
 }
 
 /// Approve the first pending approval right from the mouse HUD!
-pub fn approve_pending_async(base_url: String, token: String, chat_state: Arc<Mutex<ChatStreamState>>) {
+pub fn approve_pending_async(
+    base_url: String,
+    token: String,
+    chat_state: Arc<Mutex<ChatStreamState>>,
+) {
     std::thread::spawn(move || {
-        let Some((addr, host)) = resolve_addr(&base_url) else { return };
-        let Some(list) = http_request(addr, &host, "GET", "/api/approvals", &token, None) else { return };
+        let Some((addr, host)) = resolve_addr(&base_url) else {
+            return;
+        };
+        let Some(list) = http_request(addr, &host, "GET", "/api/approvals", &token, None) else {
+            return;
+        };
         if let Some(id) = json_get_str(&list, "id") {
             let path = format!("/api/approvals/{id}/decide");
-            let _ = http_request(addr, &host, "POST", &path, &token, Some("{\"approve\":true}"));
+            let _ = http_request(
+                addr,
+                &host,
+                "POST",
+                &path,
+                &token,
+                Some("{\"approve\":true}"),
+            );
             if let Ok(mut st) = chat_state.lock() {
                 st.status_line = "APPROVED!".into();
                 st.reply_text = format!("Approved pending request {id}.");
@@ -465,19 +511,24 @@ pub fn spawn_poller(
 
         while !stop.load(Ordering::Relaxed) {
             if let Some((addr, host)) = resolve_addr(&base_url) {
-                if let Some(status) = http_request(addr, &host, "GET", "/api/status", &token, None) {
+                if let Some(status) = http_request(addr, &host, "GET", "/api/status", &token, None)
+                {
                     failures = 0;
-                    let jobs = http_request(addr, &host, "GET", "/api/jobs", &token, None).unwrap_or_default();
-                    let sessions = http_request(addr, &host, "GET", "/api/sessions", &token, None).unwrap_or_default();
-                    let senses = if poll_tick % 3 == 0 {
+                    let jobs = http_request(addr, &host, "GET", "/api/jobs", &token, None)
+                        .unwrap_or_default();
+                    let sessions = http_request(addr, &host, "GET", "/api/sessions", &token, None)
+                        .unwrap_or_default();
+                    let senses = if poll_tick.is_multiple_of(3) {
                         http_request(addr, &host, "GET", "/api/senses", &token, None)
                     } else {
                         None
                     };
                     poll_tick = poll_tick.wrapping_add(1);
 
-                    let pending_approvals = json_get_f64(&status, "pending_approvals").unwrap_or(0.0) as u32;
-                    let active_subagents = json_get_f64(&status, "active_subagents").unwrap_or(0.0) as u32;
+                    let pending_approvals =
+                        json_get_f64(&status, "pending_approvals").unwrap_or(0.0) as u32;
+                    let active_subagents =
+                        json_get_f64(&status, "active_subagents").unwrap_or(0.0) as u32;
                     let running_jobs = json_get_f64(&jobs, "running").unwrap_or(0.0) as u32
                         + json_get_f64(&jobs, "pending").unwrap_or(0.0) as u32;
                     let active_sess = sessions.contains("\"running\":true")
@@ -493,12 +544,28 @@ pub fn spawn_poller(
                     let (mode, label) = if pending_approvals > 0 {
                         (WorkMode::Alert, format!("APPROVAL ({pending_approvals})"))
                     } else if active_subagents > 0 {
-                        (WorkMode::Swarm, format!("SWARM · {active_subagents} AGENTS"))
+                        (
+                            WorkMode::Swarm,
+                            format!("SWARM · {active_subagents} AGENTS"),
+                        )
                     } else if !active_tool.is_empty() {
                         let m = WorkMode::classify_tool(&active_tool);
-                        (m, format!("{} · {}", m.as_str().to_ascii_uppercase(), active_tool.to_ascii_uppercase()))
+                        (
+                            m,
+                            format!(
+                                "{} · {}",
+                                m.as_str().to_ascii_uppercase(),
+                                active_tool.to_ascii_uppercase()
+                            ),
+                        )
                     } else if running_jobs > 0 {
-                        (WorkMode::Building, format!("WORKING · {running_jobs} JOB{}", if running_jobs == 1 { "" } else { "S" }))
+                        (
+                            WorkMode::Building,
+                            format!(
+                                "WORKING · {running_jobs} JOB{}",
+                                if running_jobs == 1 { "" } else { "S" }
+                            ),
+                        )
                     } else if active_sess || busy_flag {
                         (WorkMode::Coding, "CODING & THINKING".into())
                     } else {
@@ -539,7 +606,11 @@ pub fn spawn_poller(
                 failures = (failures + 1).min(6);
             }
 
-            let sleep_ms = if failures == 0 { 1800 } else { (2200 * failures as u64).min(12_000) };
+            let sleep_ms = if failures == 0 {
+                1800
+            } else {
+                (2200 * failures as u64).min(12_000)
+            };
             let mut waited = 0u64;
             while waited < sleep_ms && !stop.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(120));

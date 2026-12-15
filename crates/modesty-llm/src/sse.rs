@@ -291,6 +291,9 @@ mod bm_wire_tests {
         assert_eq!(f.kiln_loop_passes, Some(270));
         let bad = r#"{"prompt_tokens":120,"barbatos_tir_hops":"bad","barbatos_loop_passes":-1}"#;
         let v = serde_json::from_str::<SseUsage>(bad).unwrap();
-        assert_eq!((v.prompt_tokens, v.barbatos_tir_hops, v.barbatos_loop_passes), (Some(120), None, None));
+        assert_eq!(
+            (v.prompt_tokens, v.barbatos_tir_hops, v.barbatos_loop_passes),
+            (Some(120), None, None)
+        );
     }
 }

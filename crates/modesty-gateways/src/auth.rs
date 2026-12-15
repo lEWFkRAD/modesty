@@ -5,16 +5,13 @@ use axum::{
     extract::{Path, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{
-        sse::{Event, KeepAlive, Sse}, IntoResponse,
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse,
     },
     Json,
 };
-use modesty_core::{
-    ModestyRuntime, StreamEvent,
-};
-use modesty_effects::{
-    AuditRecord, EffectOutcome, PendingApproval,
-};
+use modesty_core::{ModestyRuntime, StreamEvent};
+use modesty_effects::{AuditRecord, EffectOutcome, PendingApproval};
 use modesty_rsi::RsiScorecard;
 use serde::Deserialize;
 use serde_json::{json, Value};

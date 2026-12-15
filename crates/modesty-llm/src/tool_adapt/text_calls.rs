@@ -467,7 +467,10 @@ mod text_tool_call_tests {
         assert_eq!(calls.len(), 3);
         assert!(calls.iter().all(|c| c.name == "read_file"));
         let a2: Value = serde_json::from_str(&calls[2].arguments).unwrap();
-        assert_eq!(a2["path"], "/home/modesty-owner/kvstore/engine/src/sstable.rs");
+        assert_eq!(
+            a2["path"],
+            "/home/modesty-owner/kvstore/engine/src/sstable.rs"
+        );
         assert_eq!(a2["limit"], 260);
     }
 

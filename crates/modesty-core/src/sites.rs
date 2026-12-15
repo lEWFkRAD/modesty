@@ -1961,8 +1961,8 @@ impl TailscaleSitesManager {
                 let src_path = Path::new(src);
                 let src_norm = modesty_effects::normalize_lexical(src_path);
                 let src_canon = std::fs::canonicalize(src_path).ok();
-                let matches_managed = src_norm == managed_norm
-                    || (src_canon.is_some() && src_canon == managed_canon);
+                let matches_managed =
+                    src_norm == managed_norm || (src_canon.is_some() && src_canon == managed_canon);
                 if matches_managed && raw_managed.exists() {
                     let _ = std::fs::remove_dir_all(&raw_managed);
                 }

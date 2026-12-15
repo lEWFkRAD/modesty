@@ -1,19 +1,13 @@
 use crate::*;
-use crossterm::event::{
-        KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
-    };
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use modesty_core::{
-    BackgroundTaskInfo, BackgroundTaskOutput, ModelInfo, ModestyConfig,
-    ModestyRuntime, MorningDeskSnapshot, SentinelCase, SessionSummary,
-    SpeculateEvent, SpeculateLaneResult, StreamEvent, SubagentDetail, SubagentInfo, ThinkingLevel, TodoItem,
+    BackgroundTaskInfo, BackgroundTaskOutput, ModelInfo, ModestyConfig, ModestyRuntime,
+    MorningDeskSnapshot, SentinelCase, SessionSummary, SpeculateEvent, SpeculateLaneResult,
+    StreamEvent, SubagentDetail, SubagentInfo, ThinkingLevel, TodoItem,
 };
 use modesty_effects::{AuditVerifyReport, PendingApproval};
 use modesty_rsi::TurnTrace;
-use ratatui::{
-    layout::Rect,
-    style::Color,
-    text::Line, Terminal,
-};
+use ratatui::{layout::Rect, style::Color, text::Line, Terminal};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
@@ -1651,7 +1645,10 @@ fn wrapped_input_cursor_matches_rendered_word_wrap_exactly() {
         .collect();
     assert_eq!(cursor_row_text, "line 8");
     assert_eq!(cursor_pos.x, 10);
-    assert!(tall.input_scroll > 0, "tall composer must scroll to keep cursor visible");
+    assert!(
+        tall.input_scroll > 0,
+        "tall composer must scroll to keep cursor visible"
+    );
 }
 
 #[test]
@@ -1839,7 +1836,9 @@ fn update_auto_install_triggers_on_checked_event() {
         target_arch: "x86_64".into(),
         asset: Some(modesty_core::GithubReleaseAsset {
             name: "modesty-Linux-X64".into(),
-            download_url: "https://github.com/lEWFkRAD/modesty/releases/download/v0.2.0/modesty-Linux-X64".into(),
+            download_url:
+                "https://github.com/lEWFkRAD/modesty/releases/download/v0.2.0/modesty-Linux-X64"
+                    .into(),
             size: 1000,
             sha256: None,
         }),
@@ -1850,7 +1849,8 @@ fn update_auto_install_triggers_on_checked_event() {
         desktop_assets_checksum_url: None,
         available_assets: vec!["modesty-Linux-X64".into()],
     };
-    let trigger = state.apply_update_event(modesty_core::UpdateProgressEvent::Checked(Box::new(check)));
+    let trigger =
+        state.apply_update_event(modesty_core::UpdateProgressEvent::Checked(Box::new(check)));
     assert!(trigger.is_some());
     let (triggered_check, force) = trigger.unwrap();
     assert_eq!(triggered_check.tag_name, "v0.2.0");

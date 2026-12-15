@@ -42,7 +42,11 @@ impl WorkMode {
         if s.is_empty() {
             return Self::Coding;
         }
-        if s.contains("subagent") || s.contains("swarm") || s.contains("delegate") || s.contains("spawn") {
+        if s.contains("subagent")
+            || s.contains("swarm")
+            || s.contains("delegate")
+            || s.contains("spawn")
+        {
             return Self::Swarm;
         }
         if s.contains("shell")
@@ -292,13 +296,33 @@ pub fn circadian_profile(override_hour: Option<f32>) -> CircadianProfile {
         14.0
     });
     if (5.0..11.0).contains(&h) {
-        CircadianProfile { period: "morning", warmth: 0.22, night: 0.05, energy: 1.05 }
+        CircadianProfile {
+            period: "morning",
+            warmth: 0.22,
+            night: 0.05,
+            energy: 1.05,
+        }
     } else if (11.0..17.5).contains(&h) {
-        CircadianProfile { period: "afternoon", warmth: 0.12, night: 0.0, energy: 1.0 }
+        CircadianProfile {
+            period: "afternoon",
+            warmth: 0.12,
+            night: 0.0,
+            energy: 1.0,
+        }
     } else if (17.5..22.0).contains(&h) {
-        CircadianProfile { period: "evening", warmth: 0.45, night: 0.24, energy: 0.92 }
+        CircadianProfile {
+            period: "evening",
+            warmth: 0.45,
+            night: 0.24,
+            energy: 0.92,
+        }
     } else {
-        CircadianProfile { period: "night", warmth: 0.08, night: 0.72, energy: 0.76 }
+        CircadianProfile {
+            period: "night",
+            warmth: 0.08,
+            night: 0.72,
+            energy: 0.76,
+        }
     }
 }
 
@@ -692,10 +716,9 @@ impl CharacterBrain {
         mat: u8,
         size: f32,
         max_life: f32,
-        gravity: f32,
-        spiral: f32,
-        drag: f32,
+        phys: [f32; 3],
     ) {
+        let [gravity, spiral, drag] = phys;
         let p = &mut self.particles[self.particle_cursor];
         self.particle_cursor = (self.particle_cursor + 1) % MAX_PARTICLES;
         p.active = true;
@@ -716,10 +739,10 @@ impl CharacterBrain {
         center: [f32; 3],
         speed: f32,
         mats: &[u8],
-        size: f32,
-        life: f32,
+        style: [f32; 2],
         gravity: f32,
     ) {
+        let [size, life] = style;
         for i in 0..count {
             let a = self.rng.f01() * PI * 2.0;
             let elev = (self.rng.f01() - 0.2) * PI * 0.7;
@@ -732,7 +755,7 @@ impl CharacterBrain {
             let mat = mats[i % mats.len()];
             let sz = size * (0.75 + self.rng.f01() * 0.55);
             let lf = life * (0.7 + self.rng.f01() * 0.6);
-            self.spawn_particle(center, vel, mat, sz, lf, gravity, 0.0, 0.95);
+            self.spawn_particle(center, vel, mat, sz, lf, [gravity, 0.0, 0.95]);
         }
     }
 
@@ -756,16 +779,37 @@ impl CharacterBrain {
             Toy::HamsterBall => 18.0,
             _ => 13.0,
         });
-        self.active_toy = Some(ActiveToy { toy, start_t: t, duration });
+        self.active_toy = Some(ActiveToy {
+            toy,
+            start_t: t,
+            duration,
+        });
         self.sp_squash_y.vel += 1.4;
         self.sp_crown_lift.vel += 0.9;
         match toy {
-            Toy::Party => self.burst_particles(28, [0.0, 0.95, 0.08], 1.35, &[0, 2, 4, 5, 6], 7.8, 1.5, -0.85),
-            Toy::Cheese => self.burst_particles(10, [0.0, 0.05, 0.48], 0.55, &[4], 6.4, 0.9, -0.3),
-            Toy::Cube => self.burst_particles(12, [0.0, 0.0, 0.52], 0.65, &[5, 0], 6.0, 1.0, 0.15),
-            Toy::Laser => self.burst_particles(8, [0.25, -0.68, 0.45], 0.6, &[2, 4], 5.6, 0.6, 0.0),
-            Toy::Wheel => self.burst_particles(14, [0.0, -0.55, 0.0], 0.85, &[4, 0, 6], 5.8, 0.85, -0.25),
-            Toy::HamsterBall => self.burst_particles(18, [0.0, 0.10, 0.0], 1.05, &[0, 6, 4], 6.0, 1.0, 0.05),
+            Toy::Party => self.burst_particles(
+                28,
+                [0.0, 0.95, 0.08],
+                1.35,
+                &[0, 2, 4, 5, 6],
+                [7.8, 1.5],
+                -0.85,
+            ),
+            Toy::Cheese => {
+                self.burst_particles(10, [0.0, 0.05, 0.48], 0.55, &[4], [6.4, 0.9], -0.3)
+            }
+            Toy::Cube => {
+                self.burst_particles(12, [0.0, 0.0, 0.52], 0.65, &[5, 0], [6.0, 1.0], 0.15)
+            }
+            Toy::Laser => {
+                self.burst_particles(8, [0.25, -0.68, 0.45], 0.6, &[2, 4], [5.6, 0.6], 0.0)
+            }
+            Toy::Wheel => {
+                self.burst_particles(14, [0.0, -0.55, 0.0], 0.85, &[4, 0, 6], [5.8, 0.85], -0.25)
+            }
+            Toy::HamsterBall => {
+                self.burst_particles(18, [0.0, 0.10, 0.0], 1.05, &[0, 6, 4], [6.0, 1.0], 0.05)
+            }
             _ => {}
         }
     }
@@ -790,39 +834,50 @@ impl CharacterBrain {
             Emote::Peekaboo => 3.0,
             Emote::Boop => 1.6,
         };
-        self.active_emote = Some(ActiveEmote { emote, start_t: t, duration });
+        self.active_emote = Some(ActiveEmote {
+            emote,
+            start_t: t,
+            duration,
+        });
         match emote {
             Emote::Celebrate => {
                 self.sp_hover_y.vel += 1.6;
                 self.sp_squash_y.vel += 2.2;
                 self.sp_crown_lift.vel += 1.8;
-                self.burst_particles(26, [0.0, 0.92, 0.1], 1.35, &[0, 2, 4, 5, 6], 7.4, 1.45, -0.85);
+                self.burst_particles(
+                    26,
+                    [0.0, 0.92, 0.1],
+                    1.35,
+                    &[0, 2, 4, 5, 6],
+                    [7.4, 1.45],
+                    -0.85,
+                );
             }
             Emote::Startle => {
                 self.sp_hover_y.vel += 1.25;
                 self.sp_crown_lift.vel += 2.6;
                 self.sp_squash_y.vel += 1.8;
                 self.sp_glitch.v = 1.0;
-                self.burst_particles(10, [0.0, 0.55, 0.2], 0.9, &[2, 0], 5.8, 0.65, 0.0);
+                self.burst_particles(10, [0.0, 0.55, 0.2], 0.9, &[2, 0], [5.8, 0.65], 0.0);
             }
             Emote::Boop => {
                 self.sp_head_pitch.vel -= 2.4;
                 self.sp_squash_y.vel -= 1.6;
                 self.sp_sniff.v = 1.0;
-                self.burst_particles(8, [0.0, 0.25, 0.62], 0.55, &[4, 2], 5.5, 0.75, 0.1);
+                self.burst_particles(8, [0.0, 0.25, 0.62], 0.55, &[4, 2], [5.5, 0.75], 0.1);
             }
             Emote::Somersault => {
                 self.sp_hover_y.vel += 1.4;
-                self.burst_particles(14, [0.0, 0.1, 0.0], 0.85, &[0, 5], 6.0, 0.9, 0.1);
+                self.burst_particles(14, [0.0, 0.1, 0.0], 0.85, &[0, 5], [6.0, 0.9], 0.1);
             }
             Emote::Zoomies => {
                 self.caffeine_until = self.caffeine_until.max(t + 4.0);
-                self.burst_particles(16, [0.0, -0.2, 0.0], 1.1, &[0, 4, 6], 6.4, 0.9, 0.2);
+                self.burst_particles(16, [0.0, -0.2, 0.0], 1.1, &[0, 4, 6], [6.4, 0.9], 0.2);
             }
             Emote::Pet => {
                 self.pet_level = (self.pet_level + 0.75).min(1.0);
                 self.pet_decay_timer = 2.0;
-                self.burst_particles(10, [0.0, 0.78, 0.18], 0.45, &[2, 4], 6.6, 1.15, 0.25);
+                self.burst_particles(10, [0.0, 0.78, 0.18], 0.45, &[2, 4], [6.6, 1.15], 0.25);
             }
             _ => {}
         }
@@ -845,12 +900,17 @@ impl CharacterBrain {
         self.last_click_t = t;
         if self.click_combo >= 3 {
             self.click_combo = 0;
-            let em = if self.rng.f01() < 0.5 { Emote::Celebrate } else { Emote::Zoomies };
+            let em = if self.rng.f01() < 0.5 {
+                Emote::Celebrate
+            } else {
+                Emote::Zoomies
+            };
             self.trigger_emote(em, t);
         } else if self.click_combo == 2 {
             self.trigger_emote(Emote::Somersault, t);
         } else {
-            const SINGLES: [Emote; 4] = [Emote::Wave, Emote::TipCrown, Emote::Boop, Emote::Peekaboo];
+            const SINGLES: [Emote; 4] =
+                [Emote::Wave, Emote::TipCrown, Emote::Boop, Emote::Peekaboo];
             let em = SINGLES[(self.rng.next_u32() as usize) % SINGLES.len()];
             self.trigger_emote(em, t);
         }
@@ -873,9 +933,7 @@ impl CharacterBrain {
                 mat,
                 6.8,
                 1.15,
-                0.12,
-                1.8,
-                0.97,
+                [0.12, 1.8, 0.97],
             );
         }
     }
@@ -894,7 +952,7 @@ impl CharacterBrain {
             self.sp_crown_lift.vel += 1.25;
             self.drag_vel[0] *= 0.2;
             self.drag_vel[1] *= 0.2;
-            self.burst_particles(8, [0.0, -0.68, 0.1], 0.55, &[0], 5.2, 0.65, 0.05);
+            self.burst_particles(8, [0.0, -0.68, 0.1], 0.55, &[0], [5.2, 0.65], 0.05);
         }
     }
 
@@ -920,7 +978,7 @@ impl CharacterBrain {
         self.sp_squash_y.vel -= 2.6;
         self.sp_hover_y.vel -= 0.7;
         self.sp_crown_lift.vel += 1.4;
-        self.burst_particles(10, [0.0, -0.66, 0.08], 0.65, &[0, 4, 6], 5.4, 0.72, -0.3);
+        self.burst_particles(10, [0.0, -0.66, 0.08], 0.65, &[0, 4, 6], [5.4, 0.72], -0.3);
     }
 
     pub fn is_napping(&self) -> bool {
@@ -932,11 +990,23 @@ impl CharacterBrain {
     }
 
     pub fn is_zoomies(&self) -> bool {
-        matches!(self.active_emote, Some(ActiveEmote { emote: Emote::Zoomies, .. }))
+        matches!(
+            self.active_emote,
+            Some(ActiveEmote {
+                emote: Emote::Zoomies,
+                ..
+            })
+        )
     }
 
     pub fn is_hamster_ball(&self) -> bool {
-        matches!(self.active_toy, Some(ActiveToy { toy: Toy::HamsterBall, .. }))
+        matches!(
+            self.active_toy,
+            Some(ActiveToy {
+                toy: Toy::HamsterBall,
+                ..
+            })
+        )
     }
 
     pub fn set_ball_spin(&mut self, roll_z: f32, pitch_x: f32) {
@@ -945,7 +1015,9 @@ impl CharacterBrain {
 
     /// Adaptive frame-rate hint: 60 FPS when active/roaming/interacting, 30 FPS calm idle, 15 FPS nap.
     pub fn target_fps(&self, mode: WorkMode, hovered: bool, hud_open: bool) -> u64 {
-        let walking = self.walk_vel[0].hypot(self.walk_vel[1]) > 8.0 || self.roam_crouch > 0.05 || self.roam_jump > 0.02;
+        let walking = self.walk_vel[0].hypot(self.walk_vel[1]) > 8.0
+            || self.roam_crouch > 0.05
+            || self.roam_jump > 0.02;
         if self.napping && !hovered && !hud_open && !walking && mode == WorkMode::Idle {
             return 15;
         }
@@ -966,13 +1038,13 @@ impl CharacterBrain {
 
     fn pick_autonomous_quirk(&mut self, t: f32, circ: CircadianProfile) {
         let afk_sec = t - self.last_user_act_t;
-        if afk_sec > 48.0 || (circ.period == "night" && afk_sec > 26.0 && self.rng.f01() < 0.45) {
-            if !self.napping {
-                self.trigger_emote(Emote::Nap, t);
-                self.last_quirk_id = 99;
-                self.next_quirk_at = t + 22.0;
-                return;
-            }
+        if (afk_sec > 48.0 || (circ.period == "night" && afk_sec > 26.0 && self.rng.f01() < 0.45))
+            && !self.napping
+        {
+            self.trigger_emote(Emote::Nap, t);
+            self.last_quirk_id = 99;
+            self.next_quirk_at = t + 22.0;
+            return;
         }
         // Encoded choices: 0..11 => Toy (10=Wheel, 11=HamsterBall), 12..24 => Emote
         let pool: &[u8] = match circ.period {
@@ -986,7 +1058,11 @@ impl CharacterBrain {
             pick = pool[((self.rng.next_u32() as usize) + 1) % pool.len()];
         }
         self.last_quirk_id = pick;
-        let dur = if pick == 11 { 15.0 + self.rng.f01() * 5.0 } else { 8.5 + self.rng.f01() * 4.5 };
+        let dur = if pick == 11 {
+            15.0 + self.rng.f01() * 5.0
+        } else {
+            8.5 + self.rng.f01() * 4.5
+        };
         if (pick as usize) < Toy::ALL.len() {
             self.play_toy(Toy::ALL[pick as usize], t, Some(dur));
         } else {
@@ -1106,11 +1182,13 @@ impl CharacterBrain {
         let gpu_temp = env.gpu_temp_c.unwrap_or(0.0);
         let is_hot_gpu = gpu_temp >= 72.0;
         let heat_factor = ((gpu_temp - 65.0) / 22.0).clamp(0.0, 1.0);
-        let load_factor = ((env.gpu_util / 100.0) * 0.7 + (env.cpu_load / 12.0) * 0.3).clamp(0.0, 1.0);
+        let load_factor =
+            ((env.gpu_util / 100.0) * 0.7 + (env.cpu_load / 12.0) * 0.3).clamp(0.0, 1.0);
         let is_caffeinated = t < self.caffeine_until;
 
         // Target pose channels
-        let energy = circ.energy * (if is_caffeinated { 1.55 } else { 1.0 }) * (1.0 + load_factor * 0.25);
+        let energy =
+            circ.energy * (if is_caffeinated { 1.55 } else { 1.0 }) * (1.0 + load_factor * 0.25);
         let breath_rate = match mode {
             WorkMode::Coding | WorkMode::Building => 4.4,
             _ if is_task_active => 3.2,
@@ -1126,16 +1204,26 @@ impl CharacterBrain {
             _ => (0.42, 0.34),
         };
         let mut t_body_yaw = (t * orbit_spd).sin() * orbit_amp + look_x * 0.34;
-        let mut t_body_pitch = (if matches!(mode, WorkMode::Coding | WorkMode::Building) { 0.14 } else { 0.06 })
-            + (t * if mode == WorkMode::Coding { 3.2 } else { 0.65 }).sin() * 0.03
+        let mut t_body_pitch = (if matches!(mode, WorkMode::Coding | WorkMode::Building) {
+            0.14
+        } else {
+            0.06
+        }) + (t * if mode == WorkMode::Coding { 3.2 } else { 0.65 }).sin()
+            * 0.03
             - look_y * 0.14;
         let mut t_body_roll = (t * if mode == WorkMode::Coding { 3.4 } else { 0.54 }).sin()
-            * (if mode == WorkMode::Coding { 0.045 } else { 0.024 });
+            * (if mode == WorkMode::Coding {
+                0.045
+            } else {
+                0.024
+            });
         let mut t_body_x = 0.0_f32;
-        let mut t_hover_y = (t * if is_task_active { 2.5 } else { 1.25 }).sin() * 0.036 + self.pulse * 0.085;
+        let mut t_hover_y =
+            (t * if is_task_active { 2.5 } else { 1.25 }).sin() * 0.036 + self.pulse * 0.085;
         let mut t_squash_y = 1.0_f32;
 
-        let mut t_head_yaw = look_x * 0.36 + (t * if is_task_active { 2.1 } else { 0.78 }).sin() * 0.08;
+        let mut t_head_yaw =
+            look_x * 0.36 + (t * if is_task_active { 2.1 } else { 0.78 }).sin() * 0.08;
         let mut t_head_pitch = -look_y * 0.22 + (t * 1.15).sin() * 0.038;
         let mut t_head_roll = (t * 0.68 + 0.8).sin() * 0.055;
 
@@ -1147,7 +1235,8 @@ impl CharacterBrain {
         let mut t_ear_yaw_r = -look_x * 0.12;
 
         let mut t_crown_lift = 0.014
-            + (t * if is_task_active { 4.2 } else { 2.3 }).sin() * (if is_task_active { 0.016 } else { 0.008 })
+            + (t * if is_task_active { 4.2 } else { 2.3 }).sin()
+                * (if is_task_active { 0.016 } else { 0.008 })
             + self.pulse * 0.06;
         let mut t_crown_yaw = 0.0_f32;
         let mut t_crown_pitch = 0.0_f32;
@@ -1211,9 +1300,17 @@ impl CharacterBrain {
                 t_crown_lift += 0.02;
                 let tap_l = (t * 16.5).sin().max(0.0);
                 let tap_r = (t * 16.5 + PI).sin().max(0.0);
-                t_paw_l = [(t * 8.2).sin() * 0.032, -0.02 + tap_l * 0.055, 0.095 + tap_l * 0.04];
+                t_paw_l = [
+                    (t * 8.2).sin() * 0.032,
+                    -0.02 + tap_l * 0.055,
+                    0.095 + tap_l * 0.04,
+                ];
                 t_paw_l_pitch = -0.28 - tap_l * 0.38;
-                t_paw_r = [(t * 8.2).cos() * 0.032, -0.02 + tap_r * 0.055, 0.095 + tap_r * 0.04];
+                t_paw_r = [
+                    (t * 8.2).cos() * 0.032,
+                    -0.02 + tap_r * 0.055,
+                    0.095 + tap_r * 0.04,
+                ];
                 t_paw_r_pitch = -0.28 - tap_r * 0.38;
                 t_foot_l_pitch = (t * 8.2).sin().max(0.0) * 0.14;
                 t_tail_speed = 6.8;
@@ -1229,9 +1326,7 @@ impl CharacterBrain {
                         mat,
                         4.6,
                         0.65,
-                        -0.15,
-                        0.0,
-                        0.94,
+                        [-0.15, 0.0, 0.94],
                     );
                 }
             }
@@ -1255,7 +1350,14 @@ impl CharacterBrain {
                 t_tail_speed = 6.2;
                 if swing > 0.85 && t - self.last_particle_t > 0.12 {
                     self.last_particle_t = t;
-                    self.burst_particles(4, [0.08, -0.12, 0.56], 0.75, &[4, 2, 0], 4.8, 0.65, -1.1);
+                    self.burst_particles(
+                        4,
+                        [0.08, -0.12, 0.56],
+                        0.75,
+                        &[4, 2, 0],
+                        [4.8, 0.65],
+                        -1.1,
+                    );
                 }
             }
             WorkMode::Searching => {
@@ -1312,7 +1414,14 @@ impl CharacterBrain {
                 t_tail_speed = 4.2;
                 if t - self.last_particle_t > 0.13 {
                     self.last_particle_t = t;
-                    self.spawn_particle([0.16 + sx * 0.14, -0.08 + sy * 0.06, 0.58], [-0.22, 0.18, 0.05], 0, 4.4, 0.85, 0.02, 0.8, 0.96);
+                    self.spawn_particle(
+                        [0.16 + sx * 0.14, -0.08 + sy * 0.06, 0.58],
+                        [-0.22, 0.18, 0.05],
+                        0,
+                        4.4,
+                        0.85,
+                        [0.02, 0.8, 0.96],
+                    );
                 }
             }
             WorkMode::Thinking => {
@@ -1334,7 +1443,14 @@ impl CharacterBrain {
                 if t - self.last_particle_t > 0.22 {
                     self.last_particle_t = t;
                     let a = self.rng.f01() * PI * 2.0;
-                    self.spawn_particle([a.cos() * 0.35, 0.82, a.sin() * 0.35], [0.0, 0.38, 0.0], 5, 5.2, 1.15, 0.06, 2.2, 0.98);
+                    self.spawn_particle(
+                        [a.cos() * 0.35, 0.82, a.sin() * 0.35],
+                        [0.0, 0.38, 0.0],
+                        5,
+                        5.2,
+                        1.15,
+                        [0.06, 2.2, 0.98],
+                    );
                 }
             }
             WorkMode::Swarm => {
@@ -1417,7 +1533,14 @@ impl CharacterBrain {
                         self.last_particle_t = t;
                         let rx = (self.rng.f01() - 0.5) * 0.6;
                         let rz = (self.rng.f01() - 0.5) * 0.4;
-                        self.spawn_particle([rx, -0.55, rz], [0.0, 0.62, 0.0], 4, 4.8, 1.1, 0.15, 1.2, 0.98);
+                        self.spawn_particle(
+                            [rx, -0.55, rz],
+                            [0.0, 0.62, 0.0],
+                            4,
+                            4.8,
+                            1.1,
+                            [0.15, 1.2, 0.98],
+                        );
                     }
                 }
             }
@@ -1454,7 +1577,14 @@ impl CharacterBrain {
                         self.last_particle_t = t;
                         let ox = (self.rng.f01() - 0.5) * 0.14;
                         let vx = (self.rng.f01() - 0.5) * 0.45;
-                        self.spawn_particle([ox, 0.12, 0.58], [vx, 0.15, 0.22], 4, 4.4, 0.75, -0.95, 0.0, 0.96);
+                        self.spawn_particle(
+                            [ox, 0.12, 0.58],
+                            [vx, 0.15, 0.22],
+                            4,
+                            4.4,
+                            0.75,
+                            [-0.95, 0.0, 0.96],
+                        );
                     }
                 }
                 Toy::Yarn => {
@@ -1484,8 +1614,16 @@ impl CharacterBrain {
                     let lz = 0.52 + (tt * 2.5).cos() * 0.22;
                     self.pose.laser_pos = [lx, lz];
                     let pc = (tt * 0.95) % 1.0;
-                    let crouch = if pc < 0.65 { smoothstep(0.15, 0.6, pc) } else { 0.0 };
-                    let lunge = if (0.65..0.85).contains(&pc) { (((pc - 0.65) / 0.2) * PI).sin() } else { 0.0 };
+                    let crouch = if pc < 0.65 {
+                        smoothstep(0.15, 0.6, pc)
+                    } else {
+                        0.0
+                    };
+                    let lunge = if (0.65..0.85).contains(&pc) {
+                        (((pc - 0.65) / 0.2) * PI).sin()
+                    } else {
+                        0.0
+                    };
                     t_body_yaw = (lx * 1.15).clamp(-0.75, 0.75);
                     t_body_pitch = 0.22 + crouch * 0.16 + lunge * 0.18;
                     t_body_roll = crouch * (tt * 24.0).sin() * 0.08;
@@ -1508,18 +1646,34 @@ impl CharacterBrain {
                     eye_mood = [1.0, 0.52, 0.45];
                     if lunge > 0.7 && t - self.last_particle_t > 0.18 {
                         self.last_particle_t = t;
-                        self.burst_particles(6, [lx, -0.72, lz], 0.65, &[2, 4], 4.8, 0.55, 0.1);
+                        self.burst_particles(6, [lx, -0.72, lz], 0.65, &[2, 4], [4.8, 0.55], 0.1);
                     }
                 }
                 Toy::Coffee => {
                     let sp = (tt % 3.2) / 3.2;
                     let sipping = (0.25..0.72).contains(&sp);
                     let buzz = tt > 5.0;
-                    label = if buzz { "ESPRESSO CHARGED!".into() } else { "SIPPING CYBER-ESPRESSO".into() };
+                    label = if buzz {
+                        "ESPRESSO CHARGED!".into()
+                    } else {
+                        "SIPPING CYBER-ESPRESSO".into()
+                    };
                     t_body_pitch = if sipping { -0.04 } else { 0.06 };
-                    t_head_pitch = if sipping { -0.14 } else if buzz { (tt * 28.0).sin() * 0.04 } else { 0.04 };
+                    t_head_pitch = if sipping {
+                        -0.14
+                    } else if buzz {
+                        (tt * 28.0).sin() * 0.04
+                    } else {
+                        0.04
+                    };
                     t_head_roll = if buzz { (tt * 22.0).sin() * 0.06 } else { 0.05 };
-                    t_eye_open_l = if sipping { 0.35 } else if buzz { 1.30 } else { 1.05 };
+                    t_eye_open_l = if sipping {
+                        0.35
+                    } else if buzz {
+                        1.30
+                    } else {
+                        1.05
+                    };
                     t_eye_open_r = t_eye_open_l;
                     t_eye_happy = if sipping { 0.75 } else { 0.0 };
                     t_paw_r = [-0.04, if sipping { 0.22 } else { 0.08 }, 0.15];
@@ -1534,7 +1688,14 @@ impl CharacterBrain {
                     if t - self.last_particle_t > 0.16 {
                         self.last_particle_t = t;
                         let vx = (self.rng.f01() - 0.5) * 0.12;
-                        self.spawn_particle([0.14, if sipping { 0.18 } else { 0.02 }, 0.54], [vx, 0.45, 0.04], 4, 5.4, 1.1, 0.08, 2.2, 0.98);
+                        self.spawn_particle(
+                            [0.14, if sipping { 0.18 } else { 0.02 }, 0.54],
+                            [vx, 0.45, 0.04],
+                            4,
+                            5.4,
+                            1.1,
+                            [0.08, 2.2, 0.98],
+                        );
                     }
                 }
                 Toy::Cube => {
@@ -1565,7 +1726,14 @@ impl CharacterBrain {
                         let rz = (self.rng.f01() - 0.5) * 0.9;
                         let vx = (self.rng.f01() - 0.5) * 0.35;
                         let vz = (self.rng.f01() - 0.5) * 0.35;
-                        self.spawn_particle([rx, -0.76, rz], [vx, 0.28, vz], 0, 3.8, 0.42, -0.9, 0.0, 0.94);
+                        self.spawn_particle(
+                            [rx, -0.76, rz],
+                            [vx, 0.28, vz],
+                            0,
+                            3.8,
+                            0.42,
+                            [-0.9, 0.0, 0.94],
+                        );
                     }
                 }
                 Toy::Music => {
@@ -1582,7 +1750,11 @@ impl CharacterBrain {
                     t_crown_lift += 0.02 + beat.max(0.0) * 0.04;
                     t_paw_l = [-0.04 + (tt * 12.6).sin() * 0.05, 0.02, 0.14];
                     t_paw_l_pitch = -0.38;
-                    t_paw_r = [0.04 + (tt * 8.4).cos() * 0.05, 0.02 + beat.max(0.0) * 0.08, 0.14];
+                    t_paw_r = [
+                        0.04 + (tt * 8.4).cos() * 0.05,
+                        0.02 + beat.max(0.0) * 0.08,
+                        0.14,
+                    ];
                     t_paw_r_pitch = -0.38;
                     t_foot_l_pitch = beat.max(0.0) * 0.22;
                     t_foot_r_pitch = (-beat).max(0.0) * 0.22;
@@ -1606,7 +1778,14 @@ impl CharacterBrain {
                     if t - self.last_particle_t > 0.10 {
                         self.last_particle_t = t;
                         let dz = (tt * 2.2).cos() * 0.58;
-                        self.spawn_particle([dx, dy, dz], [-(tt * 2.2).cos() * 0.25, 0.0, (tt * 2.2).sin() * 0.25], 6, 4.2, 0.55, 0.0, 0.0, 0.94);
+                        self.spawn_particle(
+                            [dx, dy, dz],
+                            [-(tt * 2.2).cos() * 0.25, 0.0, (tt * 2.2).sin() * 0.25],
+                            6,
+                            4.2,
+                            0.55,
+                            [0.0, 0.0, 0.94],
+                        );
                     }
                 }
                 Toy::Juggle => {
@@ -1646,7 +1825,14 @@ impl CharacterBrain {
                     eye_mood = [1.0, 0.90, 0.45];
                     if t - self.last_particle_t > 0.14 {
                         self.last_particle_t = t;
-                        self.burst_particles(5, [0.0, 0.98, 0.08], 1.15, &[0, 2, 4, 5, 6], 6.8, 1.25, -0.78);
+                        self.burst_particles(
+                            5,
+                            [0.0, 0.98, 0.08],
+                            1.15,
+                            &[0, 2, 4, 5, 6],
+                            [6.8, 1.25],
+                            -0.78,
+                        );
                     }
                 }
                 Toy::Wheel => {
@@ -1655,7 +1841,11 @@ impl CharacterBrain {
                     let ramp_out = ((at.duration - tt) / 1.4).clamp(0.15, 1.0);
                     let surge = 0.85 + 0.25 * (tt * 1.9).sin();
                     let spd = ramp_in * ramp_out * surge;
-                    label = if spd > 0.85 { "TURBO WHEEL SPRINT!".into() } else { "RUNNING ON HOLO-WHEEL".into() };
+                    label = if spd > 0.85 {
+                        "TURBO WHEEL SPRINT!".into()
+                    } else {
+                        "RUNNING ON HOLO-WHEEL".into()
+                    };
                     let phase = tt * (14.0 + spd * 11.0);
                     let stride = phase.sin();
                     let hop = stride.abs();
@@ -1676,9 +1866,17 @@ impl CharacterBrain {
                     t_foot_r_pitch = -stride * 0.72 * spd;
                     t_foot_l_y = stride.max(0.0) * 0.08 * spd;
                     t_foot_r_y = (-stride).max(0.0) * 0.08 * spd;
-                    t_paw_l = [0.0, (-stride).max(0.0) * 0.11 * spd, 0.12 + (-stride) * 0.09 * spd];
+                    t_paw_l = [
+                        0.0,
+                        (-stride).max(0.0) * 0.11 * spd,
+                        0.12 + (-stride) * 0.09 * spd,
+                    ];
                     t_paw_l_pitch = -0.38 - (-stride) * 0.55 * spd;
-                    t_paw_r = [0.0, stride.max(0.0) * 0.11 * spd, 0.12 + stride * 0.09 * spd];
+                    t_paw_r = [
+                        0.0,
+                        stride.max(0.0) * 0.11 * spd,
+                        0.12 + stride * 0.09 * spd,
+                    ];
                     t_paw_r_pitch = -0.38 - stride * 0.55 * spd;
                     t_tail_speed = 9.0 + spd * 6.0;
                     t_tail_wag = 1.35 + spd * 0.45;
@@ -1688,7 +1886,14 @@ impl CharacterBrain {
                         self.last_particle_t = t;
                         let mat = if self.rng.f01() < 0.55 { 4 } else { 0 };
                         let vz = (self.rng.f01() - 0.5) * 0.25;
-                        self.spawn_particle([-0.24, -0.76, 0.0], [-1.15 * spd, 0.42, vz], mat, 4.8, 0.52, -0.45, 0.0, 0.94);
+                        self.spawn_particle(
+                            [-0.24, -0.76, 0.0],
+                            [-1.15 * spd, 0.42, vz],
+                            mat,
+                            4.8,
+                            0.52,
+                            [-0.45, 0.0, 0.94],
+                        );
                     }
                 }
                 Toy::HamsterBall => {
@@ -1718,7 +1923,11 @@ impl CharacterBrain {
                     t_foot_r_pitch = -stride * 0.64 * w;
                     t_foot_l_y = stride.max(0.0) * 0.07 * w;
                     t_foot_r_y = (-stride).max(0.0) * 0.07 * w;
-                    t_paw_l = [0.0, (-stride).max(0.0) * 0.10 * w, 0.13 + (-stride) * 0.08 * w];
+                    t_paw_l = [
+                        0.0,
+                        (-stride).max(0.0) * 0.10 * w,
+                        0.13 + (-stride) * 0.08 * w,
+                    ];
                     t_paw_l_pitch = -0.35 - (-stride) * 0.48 * w;
                     t_paw_r = [0.0, stride.max(0.0) * 0.10 * w, 0.13 + stride * 0.08 * w];
                     t_paw_r_pitch = -0.35 - stride * 0.48 * w;
@@ -1729,7 +1938,14 @@ impl CharacterBrain {
                     if t - self.last_particle_t > 0.09 {
                         self.last_particle_t = t;
                         let mat = if self.rng.f01() < 0.5 { 6 } else { 0 };
-                        self.spawn_particle([-dir_x * 0.35, -0.82, 0.0], [-dir_x * 0.65, 0.25, 0.0], mat, 4.6, 0.55, -0.25, 0.0, 0.94);
+                        self.spawn_particle(
+                            [-dir_x * 0.35, -0.82, 0.0],
+                            [-dir_x * 0.65, 0.25, 0.0],
+                            mat,
+                            4.6,
+                            0.55,
+                            [-0.25, 0.0, 0.94],
+                        );
                     }
                 }
             }
@@ -1750,13 +1966,18 @@ impl CharacterBrain {
                     t_paw_r_pitch = -0.95;
                     t_paw_r_roll = w * 0.45;
                     t_eye_happy = 0.72 * env_s;
-                    t_eye_open_l = 1.0 - 0.85 * smoothstep(0.18, 0.32, u) * (1.0 - smoothstep(0.55, 0.72, u));
+                    t_eye_open_l =
+                        1.0 - 0.85 * smoothstep(0.18, 0.32, u) * (1.0 - smoothstep(0.55, 0.72, u));
                     t_tail_speed = 7.5;
                 }
                 Emote::Celebrate => {
                     label = "VICTORY CELEBRATION!".into();
                     let hop = (u * PI * 3.0).sin().abs();
-                    let flip = if (0.25..0.75).contains(&u) { smoothstep(0.25, 0.75, u) * PI * 2.0 } else { 0.0 };
+                    let flip = if (0.25..0.75).contains(&u) {
+                        smoothstep(0.25, 0.75, u) * PI * 2.0
+                    } else {
+                        0.0
+                    };
                     t_hover_y += hop * 0.18;
                     t_squash_y = 0.88 + hop * 0.24;
                     t_body_pitch = -flip;
@@ -1775,7 +1996,14 @@ impl CharacterBrain {
                     eye_mood = [1.0, 0.92, 0.48];
                     if t - self.last_particle_t > 0.16 {
                         self.last_particle_t = t;
-                        self.burst_particles(4, [0.0, 0.95, 0.08], 1.05, &[0, 2, 4, 5, 6], 6.4, 1.1, -0.8);
+                        self.burst_particles(
+                            4,
+                            [0.0, 0.95, 0.08],
+                            1.05,
+                            &[0, 2, 4, 5, 6],
+                            [6.4, 1.1],
+                            -0.8,
+                        );
                     }
                 }
                 Emote::Groom => {
@@ -1846,7 +2074,14 @@ impl CharacterBrain {
                     eye_mood = [0.48, 0.68, 0.96];
                     if t - self.last_particle_t > 0.55 {
                         self.last_particle_t = t;
-                        self.spawn_particle([0.16, 0.62, 0.22], [0.08, 0.34, 0.05], 5, 5.8, 1.8, 0.04, 1.4, 0.99);
+                        self.spawn_particle(
+                            [0.16, 0.62, 0.22],
+                            [0.08, 0.34, 0.05],
+                            5,
+                            5.8,
+                            1.8,
+                            [0.04, 1.4, 0.99],
+                        );
                     }
                 }
                 Emote::Startle => {
@@ -1886,7 +2121,14 @@ impl CharacterBrain {
                         self.last_particle_t = t;
                         let vx = (self.rng.f01() - 0.5) * 0.5;
                         let vy = (self.rng.f01() - 0.5) * 0.5;
-                        self.spawn_particle([0.0, 0.1, 0.0], [vx, vy, 0.0], 0, 5.2, 0.65, 0.0, 0.0, 0.94);
+                        self.spawn_particle(
+                            [0.0, 0.1, 0.0],
+                            [vx, vy, 0.0],
+                            0,
+                            5.2,
+                            0.65,
+                            [0.0, 0.0, 0.94],
+                        );
                     }
                 }
                 Emote::Zoomies => {
@@ -1903,16 +2145,35 @@ impl CharacterBrain {
                     t_happy = 0.85;
                     if t - self.last_particle_t > 0.08 {
                         self.last_particle_t = t;
-                        self.spawn_particle([-t_body_x, -0.35, -0.2], [-(et * 9.5).cos() * 0.6, 0.25, -0.2], 6, 4.8, 0.55, 0.0, 0.0, 0.93);
+                        self.spawn_particle(
+                            [-t_body_x, -0.35, -0.2],
+                            [-(et * 9.5).cos() * 0.6, 0.25, -0.2],
+                            6,
+                            4.8,
+                            0.55,
+                            [0.0, 0.0, 0.93],
+                        );
                     }
                 }
                 Emote::Peekaboo => {
                     label = "PEEK-A-BOO!".into();
-                    let hide = if u < 0.58 { smoothstep(0.05, 0.2, u) } else { 1.0 - smoothstep(0.58, 0.70, u) };
+                    let hide = if u < 0.58 {
+                        smoothstep(0.05, 0.2, u)
+                    } else {
+                        1.0 - smoothstep(0.58, 0.70, u)
+                    };
                     let pop = smoothstep(0.58, 0.72, u) * (1.0 - smoothstep(0.84, 1.0, u));
-                    t_paw_l = [0.10 * hide - 0.08 * pop, 0.30 * hide + 0.22 * pop, 0.14 * hide];
+                    t_paw_l = [
+                        0.10 * hide - 0.08 * pop,
+                        0.30 * hide + 0.22 * pop,
+                        0.14 * hide,
+                    ];
                     t_paw_l_pitch = -0.95 * hide - 0.65 * pop;
-                    t_paw_r = [-0.10 * hide + 0.08 * pop, 0.30 * hide + 0.22 * pop, 0.14 * hide];
+                    t_paw_r = [
+                        -0.10 * hide + 0.08 * pop,
+                        0.30 * hide + 0.22 * pop,
+                        0.14 * hide,
+                    ];
                     t_paw_r_pitch = -0.95 * hide - 0.65 * pop;
                     t_hover_y += pop * 0.12;
                     t_eye_open_l = 1.0 - hide * 0.8 + pop * 0.25;
@@ -1935,7 +2196,11 @@ impl CharacterBrain {
         // ── 4. Petting / Head-Scritch Blend ──
         if self.pet_level > 0.04 {
             let p = self.pet_level;
-            label = if p > 0.55 { "PETTED · PURRING".into() } else { "HAPPY SCRITCHES".into() };
+            label = if p > 0.55 {
+                "PETTED · PURRING".into()
+            } else {
+                "HAPPY SCRITCHES".into()
+            };
             t_head_roll = lerp(t_head_roll, (t * 6.5).sin() * 0.16 + look_x * 0.18, p);
             t_head_pitch = lerp(t_head_pitch, -0.14, p * 0.8);
             t_ear_l = lerp(t_ear_l, 0.26, p);
@@ -1952,7 +2217,10 @@ impl CharacterBrain {
 
         // ── 4.5. Free-Roaming Desktop Scurry, Pounce Crouch & Arc Leap ──
         let walk_spd_px = self.walk_vel[0].hypot(self.walk_vel[1]);
-        if !self.is_dragging && (self.active_emote.is_none() || self.is_zoomies()) && self.active_toy.is_none() {
+        if !self.is_dragging
+            && (self.active_emote.is_none() || self.is_zoomies())
+            && self.active_toy.is_none()
+        {
             if self.roam_crouch > 0.05 {
                 // Playful predator pounce crouch + rump wiggle!
                 let c = self.roam_crouch;
@@ -1973,7 +2241,11 @@ impl CharacterBrain {
             } else if self.roam_jump > 0.02 {
                 // Springy parabolic leap through the air!
                 let j = self.roam_jump;
-                let dir_x = if walk_spd_px > 5.0 { (self.walk_vel[0] / walk_spd_px).clamp(-1.0, 1.0) } else { 0.0 };
+                let dir_x = if walk_spd_px > 5.0 {
+                    (self.walk_vel[0] / walk_spd_px).clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                };
                 t_body_yaw = dir_x * 1.05;
                 t_body_pitch = -0.24 + (1.0 - j) * 0.44;
                 t_body_roll = -dir_x * 0.12;
@@ -1993,7 +2265,14 @@ impl CharacterBrain {
                 if t - self.last_particle_t > 0.055 {
                     self.last_particle_t = t;
                     let mat = if self.rng.f01() < 0.45 { 4 } else { 0 };
-                    self.spawn_particle([-dir_x * 0.25, -0.42, 0.0], [-dir_x * 0.65, -0.15, 0.0], mat, 5.2, 0.55, -0.15, 0.0, 0.92);
+                    self.spawn_particle(
+                        [-dir_x * 0.25, -0.42, 0.0],
+                        [-dir_x * 0.65, -0.15, 0.0],
+                        mat,
+                        5.2,
+                        0.55,
+                        [-0.15, 0.0, 0.92],
+                    );
                 }
             } else if walk_spd_px > 6.0 {
                 let w = (walk_spd_px / 230.0).clamp(0.0, 1.55);
@@ -2018,7 +2297,11 @@ impl CharacterBrain {
                 t_foot_r_pitch = -stride * 0.58 * w;
                 t_foot_l_y = stride.max(0.0) * 0.065 * w;
                 t_foot_r_y = (-stride).max(0.0) * 0.065 * w;
-                t_paw_l = [0.0, (-stride).max(0.0) * 0.09 * w, 0.10 + (-stride) * 0.07 * w];
+                t_paw_l = [
+                    0.0,
+                    (-stride).max(0.0) * 0.09 * w,
+                    0.10 + (-stride) * 0.07 * w,
+                ];
                 t_paw_l_pitch = -0.32 - (-stride) * 0.46 * w;
                 t_paw_r = [0.0, stride.max(0.0) * 0.09 * w, 0.10 + stride * 0.07 * w];
                 t_paw_r_pitch = -0.32 - stride * 0.46 * w;
@@ -2028,7 +2311,14 @@ impl CharacterBrain {
                 if t - self.last_particle_t > 0.10 {
                     self.last_particle_t = t;
                     let mat = if self.rng.f01() < 0.28 { 6 } else { 0 };
-                    self.spawn_particle([-dir_x * 0.24, -0.66, 0.0], [-dir_x * 0.50, 0.24, 0.0], mat, 4.4, 0.48, -0.32, 0.0, 0.94);
+                    self.spawn_particle(
+                        [-dir_x * 0.24, -0.66, 0.0],
+                        [-dir_x * 0.50, 0.24, 0.0],
+                        mat,
+                        4.4,
+                        0.48,
+                        [-0.32, 0.0, 0.94],
+                    );
                 }
             }
         }
@@ -2059,7 +2349,10 @@ impl CharacterBrain {
         p.body_roll = self.sp_body_roll.step(t_body_roll, 65.0, 11.0, safe_dt);
         p.body_x = self.sp_body_x.step(t_body_x, 70.0, 12.0, safe_dt);
         p.hover_y = self.sp_hover_y.step(t_hover_y, 64.0, 10.0, safe_dt);
-        p.squash_y = self.sp_squash_y.step(t_squash_y, 95.0, 11.0, safe_dt).clamp(0.78, 1.28);
+        p.squash_y = self
+            .sp_squash_y
+            .step(t_squash_y, 95.0, 11.0, safe_dt)
+            .clamp(0.78, 1.28);
 
         p.head_yaw = self.sp_head_yaw.step(t_head_yaw, 72.0, 12.0, safe_dt);
         p.head_pitch = self.sp_head_pitch.step(t_head_pitch, 72.0, 12.0, safe_dt);
@@ -2081,20 +2374,40 @@ impl CharacterBrain {
             p.paw_l[i] = self.sp_paw_l[i].step(t_paw_l[i], 110.0, 14.0, safe_dt);
             p.paw_r[i] = self.sp_paw_r[i].step(t_paw_r[i], 110.0, 14.0, safe_dt);
         }
-        p.paw_l_pitch = self.sp_paw_l_pitch.step(t_paw_l_pitch, 120.0, 14.0, safe_dt);
+        p.paw_l_pitch = self
+            .sp_paw_l_pitch
+            .step(t_paw_l_pitch, 120.0, 14.0, safe_dt);
         p.paw_l_roll = self.sp_paw_l_roll.step(t_paw_l_roll, 120.0, 14.0, safe_dt);
-        p.paw_r_pitch = self.sp_paw_r_pitch.step(t_paw_r_pitch, 120.0, 14.0, safe_dt);
+        p.paw_r_pitch = self
+            .sp_paw_r_pitch
+            .step(t_paw_r_pitch, 120.0, 14.0, safe_dt);
         p.paw_r_roll = self.sp_paw_r_roll.step(t_paw_r_roll, 120.0, 14.0, safe_dt);
 
-        p.foot_l_pitch = self.sp_foot_l_pitch.step(t_foot_l_pitch, 110.0, 14.0, safe_dt);
-        p.foot_r_pitch = self.sp_foot_r_pitch.step(t_foot_r_pitch, 110.0, 14.0, safe_dt);
+        p.foot_l_pitch = self
+            .sp_foot_l_pitch
+            .step(t_foot_l_pitch, 110.0, 14.0, safe_dt);
+        p.foot_r_pitch = self
+            .sp_foot_r_pitch
+            .step(t_foot_r_pitch, 110.0, 14.0, safe_dt);
         p.foot_l_y = self.sp_foot_l_y.step(t_foot_l_y, 110.0, 14.0, safe_dt);
         p.foot_r_y = self.sp_foot_r_y.step(t_foot_r_y, 110.0, 14.0, safe_dt);
 
-        p.eye_open_l = self.sp_eye_open_l.step(t_eye_open_l, 180.0, 20.0, safe_dt).clamp(0.06, 1.38);
-        p.eye_open_r = self.sp_eye_open_r.step(t_eye_open_r, 180.0, 20.0, safe_dt).clamp(0.06, 1.38);
-        p.eye_happy = self.sp_eye_happy.step(t_eye_happy, 90.0, 14.0, safe_dt).clamp(0.0, 1.0);
-        p.eye_focus = self.sp_eye_focus.step(t_eye_focus, 85.0, 14.0, safe_dt).clamp(0.0, 1.0);
+        p.eye_open_l = self
+            .sp_eye_open_l
+            .step(t_eye_open_l, 180.0, 20.0, safe_dt)
+            .clamp(0.06, 1.38);
+        p.eye_open_r = self
+            .sp_eye_open_r
+            .step(t_eye_open_r, 180.0, 20.0, safe_dt)
+            .clamp(0.06, 1.38);
+        p.eye_happy = self
+            .sp_eye_happy
+            .step(t_eye_happy, 90.0, 14.0, safe_dt)
+            .clamp(0.0, 1.0);
+        p.eye_focus = self
+            .sp_eye_focus
+            .step(t_eye_focus, 85.0, 14.0, safe_dt)
+            .clamp(0.0, 1.0);
         p.eye_gaze[0] = self.sp_eye_gaze_x.step(t_eye_gaze_x, 110.0, 15.0, safe_dt);
         p.eye_gaze[1] = self.sp_eye_gaze_y.step(t_eye_gaze_y, 110.0, 15.0, safe_dt);
 
@@ -2102,15 +2415,40 @@ impl CharacterBrain {
         p.tail_phase = self.tail_phase;
         p.tail_curl = self.sp_tail_curl.step(t_tail_curl, 45.0, 10.0, safe_dt);
         p.tail_wag_amp = self.sp_tail_wag.step(t_tail_wag, 55.0, 11.0, safe_dt);
-        p.tail_lag[0] = self.sp_tail_lag_x.step((-self.drag_vel[0] * 0.012 - self.sp_body_yaw.vel * 0.04).clamp(-0.35, 0.35), 40.0, 8.0, safe_dt);
-        p.tail_lag[1] = self.sp_tail_lag_y.step((self.drag_vel[1] * 0.010 - self.sp_hover_y.vel * 0.08).clamp(-0.25, 0.25), 40.0, 8.0, safe_dt);
+        p.tail_lag[0] = self.sp_tail_lag_x.step(
+            (-self.drag_vel[0] * 0.012 - self.sp_body_yaw.vel * 0.04).clamp(-0.35, 0.35),
+            40.0,
+            8.0,
+            safe_dt,
+        );
+        p.tail_lag[1] = self.sp_tail_lag_y.step(
+            (self.drag_vel[1] * 0.010 - self.sp_hover_y.vel * 0.08).clamp(-0.25, 0.25),
+            40.0,
+            8.0,
+            safe_dt,
+        );
 
-        p.sniff = self.sp_sniff.step(t_sniff, 160.0, 16.0, safe_dt).clamp(0.0, 1.2);
+        p.sniff = self
+            .sp_sniff
+            .step(t_sniff, 160.0, 16.0, safe_dt)
+            .clamp(0.0, 1.2);
         p.breath = breath;
-        p.warm_glow = self.sp_warm.step(t_warm, 28.0, 10.0, safe_dt).clamp(0.0, 1.0);
-        p.night_glow = self.sp_night.step(t_night, 24.0, 10.0, safe_dt).clamp(0.0, 1.0);
-        p.happy_glow = self.sp_happy.step(t_happy, 45.0, 11.0, safe_dt).clamp(0.0, 1.0);
-        p.glitch = self.sp_glitch.step(t_glitch, 120.0, 14.0, safe_dt).clamp(0.0, 1.0);
+        p.warm_glow = self
+            .sp_warm
+            .step(t_warm, 28.0, 10.0, safe_dt)
+            .clamp(0.0, 1.0);
+        p.night_glow = self
+            .sp_night
+            .step(t_night, 24.0, 10.0, safe_dt)
+            .clamp(0.0, 1.0);
+        p.happy_glow = self
+            .sp_happy
+            .step(t_happy, 45.0, 11.0, safe_dt)
+            .clamp(0.0, 1.0);
+        p.glitch = self
+            .sp_glitch
+            .step(t_glitch, 120.0, 14.0, safe_dt)
+            .clamp(0.0, 1.0);
 
         p.eye_mood = eye_mood;
         p.prop = prop;
@@ -2168,8 +2506,8 @@ pub fn m4_mul(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
     let mut out = [0.0_f32; 16];
     for c in 0..4 {
         let (b0, b1, b2, b3) = (b[c * 4], b[c * 4 + 1], b[c * 4 + 2], b[c * 4 + 3]);
-        out[c * 4]     = a[0] * b0 + a[4] * b1 + a[8]  * b2 + a[12] * b3;
-        out[c * 4 + 1] = a[1] * b0 + a[5] * b1 + a[9]  * b2 + a[13] * b3;
+        out[c * 4] = a[0] * b0 + a[4] * b1 + a[8] * b2 + a[12] * b3;
+        out[c * 4 + 1] = a[1] * b0 + a[5] * b1 + a[9] * b2 + a[13] * b3;
         out[c * 4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3;
         out[c * 4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3;
     }
@@ -2179,20 +2517,14 @@ pub fn m4_mul(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
 #[inline]
 pub fn m4_translate(tx: f32, ty: f32, tz: f32) -> [f32; 16] {
     [
-        1.0, 0.0, 0.0, 0.0,
-        0.0, 1.0, 0.0, 0.0,
-        0.0, 0.0, 1.0, 0.0,
-        tx,  ty,  tz,  1.0,
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, tx, ty, tz, 1.0,
     ]
 }
 
 #[inline]
 pub fn m4_scale(sx: f32, sy: f32, sz: f32) -> [f32; 16] {
     [
-        sx,  0.0, 0.0, 0.0,
-        0.0, sy,  0.0, 0.0,
-        0.0, 0.0, sz,  0.0,
-        0.0, 0.0, 0.0, 1.0,
+        sx, 0.0, 0.0, 0.0, 0.0, sy, 0.0, 0.0, 0.0, 0.0, sz, 0.0, 0.0, 0.0, 0.0, 1.0,
     ]
 }
 
@@ -2220,18 +2552,15 @@ fn m4_rot_around(pivot: [f32; 3], yaw: f32, pitch: f32, roll: f32) -> [f32; 16] 
     let tz = pz - (r20 * px + r21 * py + r22 * pz);
 
     [
-        r00, r10, r20, 0.0,
-        r01, r11, r21, 0.0,
-        r02, r12, r22, 0.0,
-        tx,  ty,  tz,  1.0,
+        r00, r10, r20, 0.0, r01, r11, r21, 0.0, r02, r12, r22, 0.0, tx, ty, tz, 1.0,
     ]
 }
 
 #[inline]
 pub fn m4_transform_pt(m: &[f32; 16], p: [f32; 3]) -> [f32; 3] {
     [
-        m[0] * p[0] + m[4] * p[1] + m[8]  * p[2] + m[12],
-        m[1] * p[0] + m[5] * p[1] + m[9]  * p[2] + m[13],
+        m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
+        m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
         m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
     ]
 }
@@ -2250,22 +2579,13 @@ pub fn compute_bone_matrices(pose: &Pose) -> [[f32; 16]; 15] {
 
     // Matches deform_skeleton order: roll (Z) -> pitch (X) -> yaw (Y)
     let m_rz = [
-        cr, sr, 0.0, 0.0,
-        -sr, cr, 0.0, 0.0,
-        0.0, 0.0, 1.0, 0.0,
-        0.0, 0.0, 0.0, 1.0,
+        cr, sr, 0.0, 0.0, -sr, cr, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
     ];
     let m_rx = [
-        1.0, 0.0, 0.0, 0.0,
-        0.0, cp, sp, 0.0,
-        0.0, -sp, cp, 0.0,
-        0.0, 0.0, 0.0, 1.0,
+        1.0, 0.0, 0.0, 0.0, 0.0, cp, sp, 0.0, 0.0, -sp, cp, 0.0, 0.0, 0.0, 0.0, 1.0,
     ];
     let m_ry = [
-        cy, 0.0, -sy, 0.0,
-        0.0, 1.0, 0.0, 0.0,
-        sy, 0.0, cy, 0.0,
-        0.0, 0.0, 0.0, 1.0,
+        cy, 0.0, -sy, 0.0, 0.0, 1.0, 0.0, 0.0, sy, 0.0, cy, 0.0, 0.0, 0.0, 0.0, 1.0,
     ];
     let m_squash = m4_mul(
         &m4_translate(0.0, -0.68, 0.0),
@@ -2276,7 +2596,12 @@ pub fn compute_bone_matrices(pose: &Pose) -> [[f32; 16]; 15] {
         &m4_mul(&m_ry, &m4_mul(&m_rx, &m4_mul(&m_rz, &m_squash))),
     );
 
-    let m_head_local = m4_rot_around([0.0, 0.14, 0.02], pose.head_yaw, pose.head_pitch, pose.head_roll);
+    let m_head_local = m4_rot_around(
+        [0.0, 0.14, 0.02],
+        pose.head_yaw,
+        pose.head_pitch,
+        pose.head_roll,
+    );
     let m_head = m4_mul(&m_root, &m_head_local);
 
     let m_ear_l_local = m4_rot_around(
@@ -2293,7 +2618,12 @@ pub fn compute_bone_matrices(pose: &Pose) -> [[f32; 16]; 15] {
     );
     let m_crown_local = m4_mul(
         &m4_translate(pose.crown_x, pose.crown_lift, pose.crown_z),
-        &m4_rot_around([0.0, 0.78, 0.09], pose.crown_yaw, pose.crown_pitch, pose.crown_roll),
+        &m4_rot_around(
+            [0.0, 0.78, 0.09],
+            pose.crown_yaw,
+            pose.crown_pitch,
+            pose.crown_roll,
+        ),
     );
 
     let m_paw_l_local = m4_mul(
@@ -2322,10 +2652,17 @@ pub fn compute_bone_matrices(pose: &Pose) -> [[f32; 16]; 15] {
     for seg_idx in 0..6 {
         let seg = seg_idx as f32 / 5.0;
         let sway = (pose.tail_phase - seg * 2.2).sin() * (0.042 + seg * 0.105) * pose.tail_wag_amp;
-        let lift = (pose.tail_phase * 0.85 - seg * 1.9).cos() * (0.015 + seg * 0.052) * pose.tail_wag_amp;
+        let lift =
+            (pose.tail_phase * 0.85 - seg * 1.9).cos() * (0.015 + seg * 0.052) * pose.tail_wag_amp;
         let curl = pose.tail_curl;
         let dx = sway * 0.65 + pose.tail_lag[0] * seg - curl * seg * seg * 0.18;
-        let dy = lift + pose.tail_lag[1] * seg + if curl > 0.0 { (seg * PI).sin() * curl * 0.14 } else { curl * seg * 0.12 };
+        let dy = lift
+            + pose.tail_lag[1] * seg
+            + if curl > 0.0 {
+                (seg * PI).sin() * curl * 0.14
+            } else {
+                curl * seg * 0.12
+            };
         let dz = sway * 0.45 + curl * seg * 0.16;
         bones[5 + seg_idx] = m4_mul(&m_root, &m4_translate(dx, dy, dz));
     }

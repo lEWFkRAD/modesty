@@ -1,7 +1,5 @@
 use crate::*;
-use crossterm::event::{
-        KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
-    };
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use modesty_core::{
     check_github_release, install_github_release, resolve_github_token, validate_github_repo,
     GithubInstallOptions, GithubReleaseCheck, ModestyRuntime, SentinelCase, SpeculateEvent,
@@ -423,7 +421,10 @@ pub(crate) async fn handle_key(
                                     *logs_scroll = 0;
                                 }
                                 Err(e) => {
-                                    state.push_system(format!("⚠ Site logs error for {}: {e}", target.id));
+                                    state.push_system(format!(
+                                        "⚠ Site logs error for {}: {e}",
+                                        target.id
+                                    ));
                                 }
                             }
                         } else {
@@ -460,7 +461,9 @@ pub(crate) async fn handle_key(
                         if target.managed {
                             let policy = runtime.effects.policy();
                             match runtime.sites.restart_site(&target.id, &policy).await {
-                                Ok(v) => state.push_system(format!("↻ Restarted {} ({})", v.name, v.url)),
+                                Ok(v) => {
+                                    state.push_system(format!("↻ Restarted {} ({})", v.name, v.url))
+                                }
                                 Err(e) => state.push_system(format!("⚠ Site restart failed: {e}")),
                             }
                             *snapshot = runtime.sites.list_snapshot().await;
@@ -1730,7 +1733,9 @@ pub(crate) async fn open_update_modal(
     let trimmed = arg.map(str::trim).unwrap_or("");
     let (repo_raw, auto_install, force_install) = match trimmed.to_ascii_lowercase().as_str() {
         "" | "check" => (runtime.config.resolved_github_repo(), false, false),
-        "now" | "install" | "run" | "latest" => (runtime.config.resolved_github_repo(), true, false),
+        "now" | "install" | "run" | "latest" => {
+            (runtime.config.resolved_github_repo(), true, false)
+        }
         "force" | "reinstall" => (runtime.config.resolved_github_repo(), true, true),
         _ if trimmed.contains('/') => (trimmed.to_string(), false, false),
         _ => {

@@ -4,13 +4,13 @@ use axum::{
     extract::{Path, Query, State},
     http::{header, StatusCode},
     response::{
-        sse::{Event, KeepAlive, Sse}, IntoResponse,
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse,
     },
     Json,
 };
 use modesty_core::{
-    ModestyRuntime, NewSentinelCase, SentinelCase,
-    SpeculateEvent, SpeculateOptions, ThinkingLevel,
+    ModestyRuntime, NewSentinelCase, SentinelCase, SpeculateEvent, SpeculateOptions, ThinkingLevel,
 };
 use modesty_effects::AuditVerifyReport;
 use serde::Deserialize;

@@ -21,26 +21,16 @@ fi
 
 cd "$REPO_DIR"
 
-echo "[self_rebuild] 1/4 Checking Desktop GUI, Widget, and Browser Driver syntax..."
-for js_file in \
-  "$REPO_DIR/desktop/main.js" \
-  "$REPO_DIR/desktop/logger.js" \
-  "$REPO_DIR/desktop/preload.js" \
-  "$REPO_DIR/desktop/renderer/app.js" \
-  "$REPO_DIR/desktop/widget-main.js" \
-  "$REPO_DIR/desktop/widget-preload.js" \
-  "$REPO_DIR/desktop/widget/widget.js" \
-  "$REPO_DIR/scripts/browser_driver.js"; do
-  if [[ -f "$js_file" ]]; then
-    node --check "$js_file"
-  fi
-done
-if [[ -d "$REPO_DIR/desktop/renderer/modules" ]]; then
-  shopt -s nullglob
-  for mod_js in "$REPO_DIR"/desktop/renderer/modules/*.js; do
-    node --check "$mod_js"
-  done
-  shopt -u nullglob
+echo "[self_rebuild] 1/4 Checking Native Rust Desktop, Renderer, and Browser Driver syntax..."
+node "$REPO_DIR/desktop/check.mjs"
+shopt -s nullglob
+desktop_tests=("$REPO_DIR"/desktop/tests/*.test.mjs)
+shopt -u nullglob
+if (( ${#desktop_tests[@]} > 0 )); then
+  node --test "${desktop_tests[@]}"
+fi
+if [[ -f "$REPO_DIR/scripts/browser_driver.js" ]]; then
+  node --check "$REPO_DIR/scripts/browser_driver.js"
 fi
 echo "[self_rebuild] Desktop UI syntax OK."
 
@@ -52,7 +42,7 @@ if [[ "$UI_ONLY" != "true" ]]; then
   elif [[ -f "$BIN_PATH" ]]; then
     cp -f "$BIN_PATH" "$BACKUP_BIN"
   fi
-  cargo test --offline --manifest-path "$REPO_DIR/Cargo.toml" -q
+  cargo test --workspace --offline --manifest-path "$REPO_DIR/Cargo.toml" -q
   echo "[self_rebuild] All Rust tests passed."
 
   echo "[self_rebuild] 3/4 Building & atomically installing release binary (--offline)..."
@@ -66,7 +56,7 @@ else
 fi
 
 echo "[self_rebuild] 4/4 Recording git checkpoint..."
-if [[ -d "$REPO_DIR/.git" ]]; then
+if [[ -e "$REPO_DIR/.git" ]]; then
   if [[ "$UI_ONLY" == "true" ]]; then
     # Only stage desktop UI files in UI-only mode so untested Rust edits are never swept in.
     git add -u -- desktop/

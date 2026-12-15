@@ -123,7 +123,9 @@ pub union SDL_Event {
 
 impl Default for SDL_Event {
     fn default() -> Self {
-        Self { padding: [0u8; 128] }
+        Self {
+            padding: [0u8; 128],
+        }
     }
 }
 
@@ -142,12 +144,14 @@ pub struct Sdl3 {
     pub get_window_position: unsafe extern "C" fn(*mut c_void, *mut c_int, *mut c_int) -> bool,
     pub set_window_position: unsafe extern "C" fn(*mut c_void, c_int, c_int) -> bool,
     pub set_window_size: unsafe extern "C" fn(*mut c_void, c_int, c_int) -> bool,
-    pub get_window_size_in_pixels: unsafe extern "C" fn(*mut c_void, *mut c_int, *mut c_int) -> bool,
+    pub get_window_size_in_pixels:
+        unsafe extern "C" fn(*mut c_void, *mut c_int, *mut c_int) -> bool,
     pub set_window_always_on_top: unsafe extern "C" fn(*mut c_void, bool) -> bool,
     pub set_window_focusable: Option<unsafe extern "C" fn(*mut c_void, bool) -> bool>,
     pub raise_window: Option<unsafe extern "C" fn(*mut c_void) -> bool>,
     pub get_window_properties: Option<unsafe extern "C" fn(*mut c_void) -> u32>,
-    pub get_pointer_property: Option<unsafe extern "C" fn(u32, *const c_char, *mut c_void) -> *mut c_void>,
+    pub get_pointer_property:
+        Option<unsafe extern "C" fn(u32, *const c_char, *mut c_void) -> *mut c_void>,
     pub get_number_property: Option<unsafe extern "C" fn(u32, *const c_char, i64) -> i64>,
     pub get_primary_display: unsafe extern "C" fn() -> u32,
     pub get_display_usable_bounds: unsafe extern "C" fn(u32, *mut SDL_Rect) -> bool,
@@ -167,8 +171,10 @@ pub struct Sdl3 {
     pub set_tray_tooltip: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
     pub create_tray_menu: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
     pub create_tray_submenu: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
-    pub insert_tray_entry_at: Option<unsafe extern "C" fn(*mut c_void, c_int, *const c_char, c_uint) -> *mut c_void>,
-    pub set_tray_entry_callback: Option<unsafe extern "C" fn(*mut c_void, SDL_TrayCallback, *mut c_void)>,
+    pub insert_tray_entry_at:
+        Option<unsafe extern "C" fn(*mut c_void, c_int, *const c_char, c_uint) -> *mut c_void>,
+    pub set_tray_entry_callback:
+        Option<unsafe extern "C" fn(*mut c_void, SDL_TrayCallback, *mut c_void)>,
     pub set_tray_entry_checked: Option<unsafe extern "C" fn(*mut c_void, bool)>,
 }
 
@@ -214,7 +220,9 @@ impl Sdl3 {
             }
         }
         if handle.is_null() {
-            return Err("Could not load libSDL3.so.0 (install SDL3 or use --headless-bench)".into());
+            return Err(
+                "Could not load libSDL3.so.0 (install SDL3 or use --headless-bench)".into(),
+            );
         }
 
         unsafe {
@@ -303,10 +311,14 @@ pub fn pick_x11_argb_glx_visual_id() -> Option<u64> {
     }
     #[repr(C)]
     struct XRenderDirectFormat {
-        red: i16, red_mask: i16,
-        green: i16, green_mask: i16,
-        blue: i16, blue_mask: i16,
-        alpha: i16, alpha_mask: i16,
+        red: i16,
+        red_mask: i16,
+        green: i16,
+        green_mask: i16,
+        blue: i16,
+        blue_mask: i16,
+        alpha: i16,
+        alpha_mask: i16,
     }
     #[repr(C)]
     struct XRenderPictFormat {
@@ -337,16 +349,28 @@ pub fn pick_x11_argb_glx_visual_id() -> Option<u64> {
             return None;
         }
 
-        let x_open_display: unsafe extern "C" fn(*const c_char) -> *mut c_void = load_opt_sym(x11, "XOpenDisplay")?;
-        let x_close_display: unsafe extern "C" fn(*mut c_void) -> c_int = load_opt_sym(x11, "XCloseDisplay")?;
-        let x_default_screen: unsafe extern "C" fn(*mut c_void) -> c_int = load_opt_sym(x11, "XDefaultScreen")?;
+        let x_open_display: unsafe extern "C" fn(*const c_char) -> *mut c_void =
+            load_opt_sym(x11, "XOpenDisplay")?;
+        let x_close_display: unsafe extern "C" fn(*mut c_void) -> c_int =
+            load_opt_sym(x11, "XCloseDisplay")?;
+        let x_default_screen: unsafe extern "C" fn(*mut c_void) -> c_int =
+            load_opt_sym(x11, "XDefaultScreen")?;
         let x_free: unsafe extern "C" fn(*mut c_void) -> c_int = load_opt_sym(x11, "XFree")?;
-        let glx_choose_fb: unsafe extern "C" fn(*mut c_void, c_int, *const c_int, *mut c_int) -> *mut *mut c_void =
-            load_opt_sym(gl, "glXChooseFBConfig")?;
+        let glx_choose_fb: unsafe extern "C" fn(
+            *mut c_void,
+            c_int,
+            *const c_int,
+            *mut c_int,
+        ) -> *mut *mut c_void = load_opt_sym(gl, "glXChooseFBConfig")?;
         let glx_vis_from_fb: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut XVisualInfo =
             load_opt_sym(gl, "glXGetVisualFromFBConfig")?;
-        let xrender_find: Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut XRenderPictFormat> =
-            if xrender.is_null() { None } else { load_opt_sym(xrender, "XRenderFindVisualFormat") };
+        let xrender_find: Option<
+            unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut XRenderPictFormat,
+        > = if xrender.is_null() {
+            None
+        } else {
+            load_opt_sym(xrender, "XRenderFindVisualFormat")
+        };
 
         let dpy = x_open_display(ptr::null());
         if dpy.is_null() {
@@ -358,17 +382,8 @@ pub fn pick_x11_argb_glx_visual_id() -> Option<u64> {
         // RENDER_TYPE=0x8011 (RGBA_BIT=1), X_VISUAL_TYPE=0x22 (TRUE_COLOR=0x8002),
         // RED=8, GREEN=9, BLUE=10, ALPHA=11, DEPTH=12, DOUBLEBUFFER=5
         const FB_ATTRS: [c_int; 21] = [
-            0x8012, 1,
-            0x8010, 1,
-            0x8011, 1,
-            0x0022, 0x8002,
-            8, 8,
-            9, 8,
-            10, 8,
-            11, 8,
-            12, 24,
-            5, 1,
-            0,
+            0x8012, 1, 0x8010, 1, 0x8011, 1, 0x0022, 0x8002, 8, 8, 9, 8, 10, 8, 11, 8, 12, 24, 5,
+            1, 0,
         ];
 
         let mut count: c_int = 0;
@@ -534,7 +549,12 @@ impl X11OverlayHelper {
     /// Update the X11 `ShapeInput` hit-test mask so ONLY `rects` receive mouse clicks
     /// and the rest of the desktop is 100% click-through!
     pub fn set_input_rects(&self, rects: &[(i16, i16, u16, u16)]) {
-        let mut xrects = [XRect { x: 0, y: 0, width: 1, height: 1 }; 4];
+        let mut xrects = [XRect {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+        }; 4];
         let n = rects.len().min(4);
         for (i, &(x, y, w, h)) in rects.iter().take(n).enumerate() {
             xrects[i] = XRect {

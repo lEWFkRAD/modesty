@@ -54,6 +54,14 @@ zeroize = "1.9"
 libc = "0.2"
 url = "2.5"
 
+[workspace.lints.rust]
+unused_imports = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
 [profile.release]
 lto = "fat"
 codegen-units = 1

@@ -22,9 +22,8 @@ fn resolve_git_dir(start: &Path) -> Option<PathBuf> {
 }
 
 fn main() {
-    let manifest_dir = PathBuf::from(
-        std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".to_string()),
-    );
+    let manifest_dir =
+        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".to_string()));
     if let Some(git_dir) = resolve_git_dir(&manifest_dir) {
         let head = git_dir.join("HEAD");
         println!("cargo:rerun-if-changed={}", head.display());

@@ -92,10 +92,7 @@ impl ScopeDefinition {
             },
             "accounting" => VerificationProfile {
                 mode: VerificationMode::EnforceAfterMutation,
-                required_verify_tools: vec![
-                    "python_calc".to_string(),
-                    "sandbox_test".to_string(),
-                ],
+                required_verify_tools: vec!["python_calc".to_string(), "sandbox_test".to_string()],
                 check_deliverable_attach: true,
                 run_critic_on_deep_loop: true,
                 max_repair_rounds: 1,

@@ -9,6 +9,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use modesty_effects::{EffectDecision, EffectOutcome, EffectRequest};
 
+use crate::builtin_tools::BuiltinTool;
 use crate::config::{ModestyConfig, ThinkingLevel};
 use crate::events::{GoalLogEntry, PlanState, PlanStep, StreamEvent};
 use crate::jobs;
@@ -17,7 +18,8 @@ use crate::scopes::{
     enforce_scope_for_effect, enforce_scope_path_for_def, resolve_tool_path, ScopeDefinition,
 };
 use crate::subagents::{
-    subagent_is_active_status, subagent_is_read_only, SUBAGENT_DEFAULT_EXEC_TIMEOUT_SECS,
+    subagent_is_active_status, subagent_is_read_only, SteerOrResumeReq, SubagentSpawnSpec,
+    SUBAGENT_DEFAULT_EXEC_TIMEOUT_SECS,
 };
 use crate::tools_builtin::{BuiltinToolExecutor, ToolExecutionContext};
 
@@ -176,7 +178,9 @@ impl ModestyRuntime {
                 let mut req: crate::sites::CreateSiteRequest =
                     match serde_json::from_value(args.clone()) {
                         Ok(r) => r,
-                        Err(e) => return err_out(format!("invalid tailscale_site parameters: {e}")),
+                        Err(e) => {
+                            return err_out(format!("invalid tailscale_site parameters: {e}"))
+                        }
                     };
                 if action == "pin" {
                     req.kind = Some(crate::sites::SiteKind::External);
@@ -236,11 +240,11 @@ impl ModestyRuntime {
                 }
             }
             "adopt" => {
-                let req: crate::sites::AdoptSiteRequest =
-                    match serde_json::from_value(args.clone()) {
-                        Ok(r) => r,
-                        Err(e) => return err_out(format!("invalid adopt parameters: {e}")),
-                    };
+                let req: crate::sites::AdoptSiteRequest = match serde_json::from_value(args.clone())
+                {
+                    Ok(r) => r,
+                    Err(e) => return err_out(format!("invalid adopt parameters: {e}")),
+                };
                 match self.sites.adopt_discovered(req).await {
                     Ok(view) => ok_json(
                         serde_json::to_value(&view).unwrap_or_else(|_| json!({})),
@@ -1117,17 +1121,17 @@ impl ModestyRuntime {
                 let exec_timeout = timeout_secs.max(SUBAGENT_DEFAULT_EXEC_TIMEOUT_SECS);
                 match self
                     .subagents
-                    .spawn(
-                        0,
+                    .spawn(SubagentSpawnSpec {
+                        current_depth: 0,
                         role,
                         persona,
                         prompt,
                         read_only,
                         max_steps,
-                        exec_timeout,
+                        execution_timeout_secs: exec_timeout,
                         ctx,
-                        Some(tx.clone()),
-                    )
+                        parent_tx: Some(tx.clone()),
+                    })
                     .await
                 {
                     Ok((info, mut watch_rx)) => {
@@ -1394,16 +1398,16 @@ impl ModestyRuntime {
 
                 match self
                     .subagents
-                    .steer_or_resume(
+                    .steer_or_resume(SteerOrResumeReq {
                         id,
-                        Some(session_id),
-                        "agent",
+                        session_filter: Some(session_id),
+                        sender: "agent",
                         message,
                         interrupt,
                         extra_steps,
                         resume_ctx,
-                        Some(tx.clone()),
-                    )
+                        parent_tx: Some(tx.clone()),
+                    })
                     .await
                 {
                     Ok((resumed, info, watch_rx_opt)) => {
@@ -1555,38 +1559,21 @@ impl ModestyRuntime {
         scope: Option<&ScopeDefinition>,
         tx: &UnboundedSender<StreamEvent>,
     ) -> Option<EffectOutcome> {
-        // Fast bail-out for non-memory tools without parsing JSON arguments twice
-        if !matches!(
-            tc.name.as_str(),
-            "read_file"
-                | "search_files"
-                | "list_dir"
-                | "memory_update"
-                | "hindsight_recall"
-                | "hindsight_retain"
-                | "hindsight_reflect"
-                | "plan_set"
-                | "plan_step"
-                | "goal_update"
-                | "loop_track"
-                | "session_stats"
-                | "body_state"
-                | "search_session"
-                | "read_session"
-                | "load_skill"
-                | "ask_user"
-                | "mcp_plugin"
-                | "describe_tool"
-        ) {
+        let tool = BuiltinTool::from_name(&tc.name)?;
+        if !tool.meta().fast_memory_dispatch {
             return None;
         }
         let args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
         let tctx = self.tool_exec_ctx(session_id, None, scope);
-        match tc.name.as_str() {
-            "list_dir" => Some(BuiltinToolExecutor::execute_list_dir(&tctx, &args).await),
-            "read_file" => Some(BuiltinToolExecutor::execute_read_file(&tctx, &args).await),
-            "search_files" => Some(BuiltinToolExecutor::execute_search_files(&tctx, &args).await),
-            "session_stats" => {
+        match tool {
+            BuiltinTool::ListDir => Some(BuiltinToolExecutor::execute_list_dir(&tctx, &args).await),
+            BuiltinTool::ReadFile => {
+                Some(BuiltinToolExecutor::execute_read_file(&tctx, &args).await)
+            }
+            BuiltinTool::SearchFiles => {
+                Some(BuiltinToolExecutor::execute_search_files(&tctx, &args).await)
+            }
+            BuiltinTool::SessionStats => {
                 let req_scope = args
                     .get("scope")
                     .and_then(|v| v.as_str())
@@ -1770,7 +1757,7 @@ impl ModestyRuntime {
                     }),
                 }
             }
-            "body_state" => {
+            BuiltinTool::BodyState => {
                 let cfg = self.senses.proprio_config();
                 if !cfg.enabled {
                     return Some(EffectOutcome {
@@ -1804,7 +1791,7 @@ impl ModestyRuntime {
                     audit_id: Uuid::new_v4().to_string(),
                 })
             }
-            "search_session" => {
+            BuiltinTool::SearchSession => {
                 let query = args
                     .get("query")
                     .and_then(|v| v.as_str())
@@ -1857,7 +1844,7 @@ impl ModestyRuntime {
                     }),
                 }
             }
-            "read_session" => {
+            BuiltinTool::ReadSession => {
                 let start_turn = args
                     .get("start_turn")
                     .and_then(|v| v.as_u64())
@@ -1904,7 +1891,7 @@ impl ModestyRuntime {
                     }),
                 }
             }
-            "plan_set" => {
+            BuiltinTool::PlanSet => {
                 let steps: Vec<PlanStep> = args
                     .get("steps")
                     .and_then(|v| v.as_array())
@@ -1962,7 +1949,7 @@ impl ModestyRuntime {
                     }
                 }
             }
-            "plan_step" => {
+            BuiltinTool::PlanStep => {
                 let n = args.get("step").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
                 let status = args
                     .get("status")
@@ -2017,8 +2004,8 @@ impl ModestyRuntime {
                     }
                 }
             }
-            "load_skill" => Some(BuiltinToolExecutor::execute_load_skill(&tctx, &args)),
-            "describe_tool" => {
+            BuiltinTool::LoadSkill => Some(BuiltinToolExecutor::execute_load_skill(&tctx, &args)),
+            BuiltinTool::DescribeTool => {
                 let proprio_enabled = self.senses.proprio_config().enabled;
                 let mut requested: Vec<String> = Vec::new();
                 if let Some(n) = args.get("name").and_then(|v| v.as_str()) {
@@ -2092,8 +2079,10 @@ impl ModestyRuntime {
                     })
                 }
             }
-            "mcp_plugin" => BuiltinToolExecutor::execute_mcp_plugin_meta(&tctx, &args).await,
-            "ask_user" => {
+            BuiltinTool::McpPlugin => {
+                BuiltinToolExecutor::execute_mcp_plugin_meta(&tctx, &args).await
+            }
+            BuiltinTool::AskUser => {
                 let question = args
                     .get("question")
                     .and_then(|v| v.as_str())
@@ -2134,7 +2123,7 @@ impl ModestyRuntime {
                     )
                 }
             }
-            "goal_update" => {
+            BuiltinTool::GoalUpdate => {
                 let note = args
                     .get("note")
                     .and_then(|v| v.as_str())
@@ -2180,7 +2169,7 @@ impl ModestyRuntime {
                     }
                 }
             }
-            "loop_track" => {
+            BuiltinTool::LoopTrack => {
                 // MOD-262: hard-deny the proactivity domain at dispatch when disabled by config.
                 if !self.config.extension_controls.proactivity_enabled {
                     return Some(EffectOutcome {
@@ -2325,11 +2314,7 @@ impl ModestyRuntime {
                         }
                     }
                     "resolve" | "dismiss" => {
-                        let id = args
-                            .get("id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .trim();
+                        let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
                         if id.is_empty() {
                             return Some(EffectOutcome {
                                 ok: false,
@@ -2343,11 +2328,18 @@ impl ModestyRuntime {
                         } else {
                             "dismissed"
                         };
-                        match self.sessions.update_open_loop_status(id, target_status).await {
+                        match self
+                            .sessions
+                            .update_open_loop_status(id, target_status)
+                            .await
+                        {
                             Ok(Some(rec)) => Some(EffectOutcome {
                                 ok: true,
                                 status: "ok".to_string(),
-                                output: format!("Open loop `{}` marked {target_status}: {}", rec.id, rec.title),
+                                output: format!(
+                                    "Open loop `{}` marked {target_status}: {}",
+                                    rec.id, rec.title
+                                ),
                                 audit_id: Uuid::new_v4().to_string(),
                             }),
                             Ok(None) => Some(EffectOutcome {
@@ -2367,12 +2359,13 @@ impl ModestyRuntime {
                     _ => Some(EffectOutcome {
                         ok: false,
                         status: "error".to_string(),
-                        output: "loop_track action must be add, list, resolve, or dismiss.".to_string(),
+                        output: "loop_track action must be add, list, resolve, or dismiss."
+                            .to_string(),
                         audit_id: Uuid::new_v4().to_string(),
                     }),
                 }
             }
-            "memory_update" => {
+            BuiltinTool::MemoryUpdate => {
                 if scope.is_some_and(|s| s.no_rsi_export) {
                     let sname = scope.map(|s| s.name.as_str()).unwrap_or("private");
                     return Some(EffectOutcome {
@@ -2419,16 +2412,39 @@ impl ModestyRuntime {
                     }),
                 }
             }
-            "hindsight_recall" => {
+            BuiltinTool::HindsightRecall => {
                 Some(BuiltinToolExecutor::execute_hindsight_recall(&tctx, &args).await)
             }
-            "hindsight_retain" => {
+            BuiltinTool::HindsightRetain => {
                 Some(BuiltinToolExecutor::execute_hindsight_retain(&tctx, &args).await)
             }
-            "hindsight_reflect" => {
+            BuiltinTool::HindsightReflect => {
                 Some(BuiltinToolExecutor::execute_hindsight_reflect(&tctx, &args).await)
             }
-            _ => None,
+            BuiltinTool::ApplyVerifiedDiff
+            | BuiltinTool::WriteFile
+            | BuiltinTool::EditFile
+            | BuiltinTool::Terminal
+            | BuiltinTool::SelfRebuild
+            | BuiltinTool::FileAttach
+            | BuiltinTool::WebSearch
+            | BuiltinTool::WebFetch
+            | BuiltinTool::Subagent
+            | BuiltinTool::BgTask
+            | BuiltinTool::Job
+            | BuiltinTool::PeerList
+            | BuiltinTool::PeerMessage
+            | BuiltinTool::TailscaleSite
+            | BuiltinTool::Memory
+            | BuiltinTool::WebSearchEx
+            | BuiltinTool::SkillsList
+            | BuiltinTool::SkillView
+            | BuiltinTool::CtxGrep
+            | BuiltinTool::CtxLines
+            | BuiltinTool::CtxInfo
+            | BuiltinTool::Plan
+            | BuiltinTool::Todo
+            | BuiltinTool::TodoList => None,
         }
     }
 }

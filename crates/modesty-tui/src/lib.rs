@@ -205,17 +205,34 @@ mod themes;
 #[cfg(test)]
 mod tests;
 
-#[allow(unused_imports)]
-pub(crate) use input::*;
-#[allow(unused_imports)]
-pub(crate) use markdown::*;
-#[allow(unused_imports)]
-pub(crate) use render::*;
-#[allow(unused_imports)]
-pub(crate) use state::*;
-#[allow(unused_imports)]
-pub(crate) use themes::*;
+pub(crate) use input::{handle_key, handle_paste, short_id, spawn_github_install_task};
+pub(crate) use markdown::{
+    build_conversation_lines, format_subagent_chip, gradient_spans, sanitize_effect_line,
+};
+pub(crate) use render::render;
+pub(crate) use state::{
+    audit_verify_async, cycle_thinking, load_session_into_state, persist_model_thinking,
+    scrub_sentinel_case, scrub_stream_event, ActiveModal, AppState, EffectEntry, GhostRaceState,
+    LatestCheckpoint, PastedChunk, Role, SubagentChip, SubagentModalInput, UpdateModalState,
+    UpdatePhase,
+};
+pub(crate) use themes::{
+    brighten_rgb, lerp_rgb, render_geometric_mouse_lines, MouseArtSize, Palette, TuiTheme,
+    BRAND_CORAL, BRAND_OFF_WHITE, BRAND_TEAL, INK_CURSORS, ORB_FRAMES, SEAL_BROKEN_BANNER,
+    SENTINEL_SAFETY_FOOTER, SLASH_COMMANDS, SPINNER_FRAMES,
+};
 
+#[cfg(test)]
+pub(crate) use input::{build_ask_user_submission, handle_command, is_runtime_forwarded_command};
+#[cfg(test)]
+pub(crate) use render::{
+    centered_modal_rect, compute_cursor_offset, format_todo_summary, pct_of_dim, wrapped_line_rows,
+};
+#[cfg(test)]
+pub(crate) use themes::{
+    render_brand_emblem_lines, render_mouse_emblem_lines, wcag_contrast_ratio, BRAND_CHARCOAL,
+    BRAND_CHARCOAL_BG, BRAND_STEEL, MOUSE_STANDARD_ROWS,
+};
 // ---------------------------------------------------------------------------
 // Public entry
 // ---------------------------------------------------------------------------
@@ -645,7 +662,10 @@ fn restart_into_updated_binary(exe: &std::path::Path, session_id: Option<&str>) 
     {
         use std::os::unix::process::CommandExt;
         let err = std::process::Command::new(exe).args(&args).exec();
-        anyhow::bail!("failed to exec updated Modesty binary {}: {err}", exe.display());
+        anyhow::bail!(
+            "failed to exec updated Modesty binary {}: {err}",
+            exe.display()
+        );
     }
     #[cfg(not(unix))]
     {

@@ -240,7 +240,10 @@ mod tests {
         let mut c = SseDeltaCoalescer::new(win());
         let out = c.push(content("Hel"), now);
         assert_eq!(texts(&out), vec!["content:Hel"]);
-        assert!(c.deadline().is_none(), "first delta must not wait on the window");
+        assert!(
+            c.deadline().is_none(),
+            "first delta must not wait on the window"
+        );
     }
 
     #[test]
@@ -249,7 +252,9 @@ mod tests {
         let mut c = SseDeltaCoalescer::new(win());
         assert_eq!(c.push(content("Hel"), now).len(), 1);
         assert!(c.push(content("lo"), now).is_empty());
-        assert!(c.push(content(" wor"), now + Duration::from_millis(5)).is_empty());
+        assert!(c
+            .push(content(" wor"), now + Duration::from_millis(5))
+            .is_empty());
         assert_eq!(c.deadline(), Some(now + win()));
         assert_eq!(texts(&c.flush_pending()), vec!["content:lo wor"]);
         assert!(c.deadline().is_none());
@@ -272,7 +277,10 @@ mod tests {
         let now = Instant::now();
         let mut c = SseDeltaCoalescer::new(win());
         // First delta of the burst is immediate; the rest is buffered.
-        assert_eq!(texts(&c.push(content("partial"), now)), vec!["content:partial"]);
+        assert_eq!(
+            texts(&c.push(content("partial"), now)),
+            vec!["content:partial"]
+        );
         assert!(c.push(content(" te"), now).is_empty());
         assert!(c.push(content("xt"), now).is_empty());
         let out = c.push(control(), now);

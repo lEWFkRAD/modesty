@@ -14,3 +14,6 @@ serde_json.workspace = true
 tao = "0.37"
 url.workspace = true
 wry = "0.57"
+
+[lints]
+workspace = true

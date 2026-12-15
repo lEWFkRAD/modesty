@@ -7,7 +7,9 @@
 
 #![allow(non_camel_case_types, dead_code)]
 
-use crate::brain::{compute_bone_matrices, m4_transform_pt, CharacterBrain, WorkMode, MAX_PARTICLES};
+use crate::brain::{
+    compute_bone_matrices, m4_transform_pt, CharacterBrain, WorkMode, MAX_PARTICLES,
+};
 use crate::mesh::{EDGES, E_COUNT, TRIANGLES, T_COUNT, VERTICES, V_COUNT};
 use crate::props::{build_scene_extras, GeometrySink, MAX_EXTRA_LINES, MAX_PROP_TRIS};
 use crate::sdl3::Sdl3;
@@ -498,10 +500,22 @@ fn mat4_perspective(fovy: f32, aspect: f32, near: f32, far: f32) -> [f32; 16] {
     let f = 1.0 / (fovy * 0.5).tan();
     let nf = 1.0 / (near - far);
     [
-        f / aspect, 0.0, 0.0, 0.0,
-        0.0, f, 0.0, 0.0,
-        0.0, 0.0, (far + near) * nf, -1.0,
-        0.0, 0.0, 2.0 * far * near * nf, 0.0,
+        f / aspect,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        f,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        (far + near) * nf,
+        -1.0,
+        0.0,
+        0.0,
+        2.0 * far * near * nf,
+        0.0,
     ]
 }
 
@@ -510,22 +524,35 @@ fn mat4_look_at(eye: [f32; 3], center: [f32; 3], up: [f32; 3]) -> [f32; 16] {
     let mut zy = eye[1] - center[1];
     let mut zz = eye[2] - center[2];
     let zl = (zx * zx + zy * zy + zz * zz).sqrt().max(1e-6);
-    zx /= zl; zy /= zl; zz /= zl;
+    zx /= zl;
+    zy /= zl;
+    zz /= zl;
 
     let mut xx = up[1] * zz - up[2] * zy;
     let mut xy = up[2] * zx - up[0] * zz;
     let mut xz = up[0] * zy - up[1] * zx;
     let xl = (xx * xx + xy * xy + xz * xz).sqrt().max(1e-6);
-    xx /= xl; xy /= xl; xz /= xl;
+    xx /= xl;
+    xy /= xl;
+    xz /= xl;
 
     let yx = zy * xz - zz * xy;
     let yy = zz * xx - zx * xz;
     let yz = zx * xy - zy * xx;
 
     [
-        xx, yx, zx, 0.0,
-        xy, yy, zy, 0.0,
-        xz, yz, zz, 0.0,
+        xx,
+        yx,
+        zx,
+        0.0,
+        xy,
+        yy,
+        zy,
+        0.0,
+        xz,
+        yz,
+        zz,
+        0.0,
         -(xx * eye[0] + xy * eye[1] + xz * eye[2]),
         -(yx * eye[0] + yy * eye[1] + yz * eye[2]),
         -(zx * eye[0] + zy * eye[1] + zz * eye[2]),
@@ -537,8 +564,8 @@ fn mat4_mul(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
     let mut out = [0.0_f32; 16];
     for c in 0..4 {
         let (b0, b1, b2, b3) = (b[c * 4], b[c * 4 + 1], b[c * 4 + 2], b[c * 4 + 3]);
-        out[c * 4]     = a[0] * b0 + a[4] * b1 + a[8]  * b2 + a[12] * b3;
-        out[c * 4 + 1] = a[1] * b0 + a[5] * b1 + a[9]  * b2 + a[13] * b3;
+        out[c * 4] = a[0] * b0 + a[4] * b1 + a[8] * b2 + a[12] * b3;
+        out[c * 4 + 1] = a[1] * b0 + a[5] * b1 + a[9] * b2 + a[13] * b3;
         out[c * 4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3;
         out[c * 4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3;
     }
@@ -680,15 +707,51 @@ pub struct GlRenderer {
     hud_vao: u32,
     hud_vbo: u32,
     // Uniforms
-    uf_mvp: c_int, uf_eye: c_int, uf_time: c_int, uf_busy: c_int, uf_alert: c_int,
-    uf_pulse: c_int, uf_back: c_int, uf_warmth: c_int, uf_night: c_int, uf_happy: c_int,
-    uf_glitch: c_int, uf_eyemood: c_int, uf_bones: c_int, uf_skin: c_int, uf_emorph: c_int, uf_mmorph: c_int,
-    ul_mvp: c_int, ul_eye: c_int, ul_time: c_int, ul_busy: c_int, ul_alert: c_int,
-    ul_pulse: c_int, ul_warmth: c_int, ul_night: c_int, ul_happy: c_int, ul_alpha: c_int,
-    ul_bones: c_int, ul_skin: c_int, ul_emorph: c_int, ul_mmorph: c_int, ul_glitch: c_int,
-    up_mvp: c_int, up_eye: c_int, up_scale: c_int, up_time: c_int, up_busy: c_int,
-    up_alert: c_int, up_pulse: c_int, up_alpha: c_int, up_eyemood: c_int,
-    up_bones: c_int, up_skin: c_int, up_emorph: c_int, up_mmorph: c_int, up_glitch: c_int,
+    uf_mvp: c_int,
+    uf_eye: c_int,
+    uf_time: c_int,
+    uf_busy: c_int,
+    uf_alert: c_int,
+    uf_pulse: c_int,
+    uf_back: c_int,
+    uf_warmth: c_int,
+    uf_night: c_int,
+    uf_happy: c_int,
+    uf_glitch: c_int,
+    uf_eyemood: c_int,
+    uf_bones: c_int,
+    uf_skin: c_int,
+    uf_emorph: c_int,
+    uf_mmorph: c_int,
+    ul_mvp: c_int,
+    ul_eye: c_int,
+    ul_time: c_int,
+    ul_busy: c_int,
+    ul_alert: c_int,
+    ul_pulse: c_int,
+    ul_warmth: c_int,
+    ul_night: c_int,
+    ul_happy: c_int,
+    ul_alpha: c_int,
+    ul_bones: c_int,
+    ul_skin: c_int,
+    ul_emorph: c_int,
+    ul_mmorph: c_int,
+    ul_glitch: c_int,
+    up_mvp: c_int,
+    up_eye: c_int,
+    up_scale: c_int,
+    up_time: c_int,
+    up_busy: c_int,
+    up_alert: c_int,
+    up_pulse: c_int,
+    up_alpha: c_int,
+    up_eyemood: c_int,
+    up_bones: c_int,
+    up_skin: c_int,
+    up_emorph: c_int,
+    up_mmorph: c_int,
+    up_glitch: c_int,
     uh_screen: c_int,
     // Pre-allocated tiny dynamic scratch buffers
     prop_raw_tris: Vec<f32>,
@@ -712,13 +775,27 @@ impl GlRenderer {
         let (mut er, mut erc) = ([0.0_f32; 3], 0.0_f32);
         for v in &VERTICES {
             if v.role == 1 {
-                el[0] += v.pos[0]; el[1] += v.pos[1]; el[2] += v.pos[2]; elc += 1.0;
+                el[0] += v.pos[0];
+                el[1] += v.pos[1];
+                el[2] += v.pos[2];
+                elc += 1.0;
             } else if v.role == 2 {
-                er[0] += v.pos[0]; er[1] += v.pos[1]; er[2] += v.pos[2]; erc += 1.0;
+                er[0] += v.pos[0];
+                er[1] += v.pos[1];
+                er[2] += v.pos[2];
+                erc += 1.0;
             }
         }
-        let eye_center_l = [el[0] / elc.max(1.0), el[1] / elc.max(1.0), el[2] / elc.max(1.0)];
-        let eye_center_r = [er[0] / erc.max(1.0), er[1] / erc.max(1.0), er[2] / erc.max(1.0)];
+        let eye_center_l = [
+            el[0] / elc.max(1.0),
+            el[1] / elc.max(1.0),
+            el[2] / elc.max(1.0),
+        ];
+        let eye_center_r = [
+            er[0] / erc.max(1.0),
+            er[1] / erc.max(1.0),
+            er[2] / erc.max(1.0),
+        ];
 
         unsafe {
             let prog_facet = create_program(&gl, &vs_facet, FS_FACET)?;
@@ -734,8 +811,15 @@ impl GlRenderer {
                 for k in 0..3 {
                     let v = VERTICES[tri[k] as usize];
                     stat_tris.extend_from_slice(&[
-                        v.pos[0], v.pos[1], v.pos[2], v.bone as f32, v.role as f32, mat,
-                        bary[k][0], bary[k][1], bary[k][2],
+                        v.pos[0],
+                        v.pos[1],
+                        v.pos[2],
+                        v.bone as f32,
+                        v.role as f32,
+                        mat,
+                        bary[k][0],
+                        bary[k][1],
+                        bary[k][2],
                     ]);
                 }
             }
@@ -743,7 +827,12 @@ impl GlRenderer {
             (gl.gen_vertex_arrays)(1, &mut stat_tri_vao);
             (gl.gen_buffers)(1, &mut stat_tri_vbo);
             (gl.bind_buffer)(GL_ARRAY_BUFFER, stat_tri_vbo);
-            (gl.buffer_data)(GL_ARRAY_BUFFER, (stat_tris.len() * 4) as isize, stat_tris.as_ptr() as *const c_void, GL_STATIC_DRAW);
+            (gl.buffer_data)(
+                GL_ARRAY_BUFFER,
+                (stat_tris.len() * 4) as isize,
+                stat_tris.as_ptr() as *const c_void,
+                GL_STATIC_DRAW,
+            );
             setup_facet_vao(&gl, prog_facet, stat_tri_vao, stat_tri_vbo);
 
             // 2. Pack & upload STATIC sculpted mouse edges ONCE!
@@ -754,32 +843,68 @@ impl GlRenderer {
                 let mat = edge[2] as f32;
                 let ph = (ei % 17) as f32 * 0.37;
                 stat_lines.extend_from_slice(&[
-                    va.pos[0], va.pos[1], va.pos[2], va.bone as f32, va.role as f32, mat, ph,
-                    vb.pos[0], vb.pos[1], vb.pos[2], vb.bone as f32, vb.role as f32, mat, ph + 0.4,
+                    va.pos[0],
+                    va.pos[1],
+                    va.pos[2],
+                    va.bone as f32,
+                    va.role as f32,
+                    mat,
+                    ph,
+                    vb.pos[0],
+                    vb.pos[1],
+                    vb.pos[2],
+                    vb.bone as f32,
+                    vb.role as f32,
+                    mat,
+                    ph + 0.4,
                 ]);
             }
             let (mut stat_line_vao, mut stat_line_vbo) = (0u32, 0u32);
             (gl.gen_vertex_arrays)(1, &mut stat_line_vao);
             (gl.gen_buffers)(1, &mut stat_line_vbo);
             (gl.bind_buffer)(GL_ARRAY_BUFFER, stat_line_vbo);
-            (gl.buffer_data)(GL_ARRAY_BUFFER, (stat_lines.len() * 4) as isize, stat_lines.as_ptr() as *const c_void, GL_STATIC_DRAW);
+            (gl.buffer_data)(
+                GL_ARRAY_BUFFER,
+                (stat_lines.len() * 4) as isize,
+                stat_lines.as_ptr() as *const c_void,
+                GL_STATIC_DRAW,
+            );
             setup_line_vao(&gl, prog_line, stat_line_vao, stat_line_vbo);
 
             // 3. Pack & upload STATIC sculpted mouse connection vertices ONCE!
             let mut stat_pts = Vec::with_capacity(V_COUNT * 8);
             for v in &VERTICES {
-                let base_sz = if v.mat == 3 { 7.6 } else if v.mat == 4 { 7.4 } else if v.mat == 2 { 6.8 } else { 6.2 };
+                let base_sz = if v.mat == 3 {
+                    7.6
+                } else if v.mat == 4 {
+                    7.4
+                } else if v.mat == 2 {
+                    6.8
+                } else {
+                    6.2
+                };
                 let sz = base_sz * (0.72 + v.glow * 0.28);
                 stat_pts.extend_from_slice(&[
-                    v.pos[0], v.pos[1], v.pos[2], v.bone as f32, v.role as f32, v.mat as f32,
-                    v.glow * if v.mat >= 3 { 1.32 } else { 0.92 }, sz,
+                    v.pos[0],
+                    v.pos[1],
+                    v.pos[2],
+                    v.bone as f32,
+                    v.role as f32,
+                    v.mat as f32,
+                    v.glow * if v.mat >= 3 { 1.32 } else { 0.92 },
+                    sz,
                 ]);
             }
             let (mut stat_pt_vao, mut stat_pt_vbo) = (0u32, 0u32);
             (gl.gen_vertex_arrays)(1, &mut stat_pt_vao);
             (gl.gen_buffers)(1, &mut stat_pt_vbo);
             (gl.bind_buffer)(GL_ARRAY_BUFFER, stat_pt_vbo);
-            (gl.buffer_data)(GL_ARRAY_BUFFER, (stat_pts.len() * 4) as isize, stat_pts.as_ptr() as *const c_void, GL_STATIC_DRAW);
+            (gl.buffer_data)(
+                GL_ARRAY_BUFFER,
+                (stat_pts.len() * 4) as isize,
+                stat_pts.as_ptr() as *const c_void,
+                GL_STATIC_DRAW,
+            );
             setup_point_vao(&gl, prog_point, stat_pt_vao, stat_pt_vbo);
 
             // 4. Tiny dynamic buffers ONLY for active props/rings/whiskers/particles
@@ -787,21 +912,36 @@ impl GlRenderer {
             (gl.gen_vertex_arrays)(1, &mut dyn_tri_vao);
             (gl.gen_buffers)(1, &mut dyn_tri_vbo);
             (gl.bind_buffer)(GL_ARRAY_BUFFER, dyn_tri_vbo);
-            (gl.buffer_data)(GL_ARRAY_BUFFER, (MAX_PROP_TRIS * 3 * 9 * 4) as isize, ptr::null(), GL_DYNAMIC_DRAW);
+            (gl.buffer_data)(
+                GL_ARRAY_BUFFER,
+                (MAX_PROP_TRIS * 3 * 9 * 4) as isize,
+                ptr::null(),
+                GL_DYNAMIC_DRAW,
+            );
             setup_facet_vao(&gl, prog_facet, dyn_tri_vao, dyn_tri_vbo);
 
             let (mut dyn_line_vao, mut dyn_line_vbo) = (0u32, 0u32);
             (gl.gen_vertex_arrays)(1, &mut dyn_line_vao);
             (gl.gen_buffers)(1, &mut dyn_line_vbo);
             (gl.bind_buffer)(GL_ARRAY_BUFFER, dyn_line_vbo);
-            (gl.buffer_data)(GL_ARRAY_BUFFER, (MAX_EXTRA_LINES * 2 * 7 * 4) as isize, ptr::null(), GL_DYNAMIC_DRAW);
+            (gl.buffer_data)(
+                GL_ARRAY_BUFFER,
+                (MAX_EXTRA_LINES * 2 * 7 * 4) as isize,
+                ptr::null(),
+                GL_DYNAMIC_DRAW,
+            );
             setup_line_vao(&gl, prog_line, dyn_line_vao, dyn_line_vbo);
 
             let (mut dyn_pt_vao, mut dyn_pt_vbo) = (0u32, 0u32);
             (gl.gen_vertex_arrays)(1, &mut dyn_pt_vao);
             (gl.gen_buffers)(1, &mut dyn_pt_vbo);
             (gl.bind_buffer)(GL_ARRAY_BUFFER, dyn_pt_vbo);
-            (gl.buffer_data)(GL_ARRAY_BUFFER, ((2 + AMBIENT_MOTES + MAX_PARTICLES) * 8 * 4) as isize, ptr::null(), GL_DYNAMIC_DRAW);
+            (gl.buffer_data)(
+                GL_ARRAY_BUFFER,
+                ((2 + AMBIENT_MOTES + MAX_PARTICLES) * 8 * 4) as isize,
+                ptr::null(),
+                GL_DYNAMIC_DRAW,
+            );
             setup_point_vao(&gl, prog_point, dyn_pt_vao, dyn_pt_vbo);
 
             // 6. 2D HUD VAO/VBO (pos2 + rgba4 = 6 floats/vert)
@@ -810,7 +950,12 @@ impl GlRenderer {
             (gl.gen_buffers)(1, &mut hud_vbo);
             (gl.bind_vertex_array)(hud_vao);
             (gl.bind_buffer)(GL_ARRAY_BUFFER, hud_vbo);
-            (gl.buffer_data)(GL_ARRAY_BUFFER, (MAX_HUD_VERTS * 6 * 4) as isize, ptr::null(), GL_DYNAMIC_DRAW);
+            (gl.buffer_data)(
+                GL_ARRAY_BUFFER,
+                (MAX_HUD_VERTS * 6 * 4) as isize,
+                ptr::null(),
+                GL_DYNAMIC_DRAW,
+            );
             let h_pos = aloc(&gl, prog_hud, "aPos");
             let h_col = aloc(&gl, prog_hud, "aCol");
             (gl.enable_vertex_attrib_array)(h_pos);
@@ -903,14 +1048,14 @@ impl GlRenderer {
     /// and then optionally draw the crisp 2D holographic HUD overlay across `(full_w, full_h)`.
     pub fn render(
         &mut self,
-        full_w: i32,
-        full_h: i32,
+        full_size: [i32; 2],
         mouse_vp: [i32; 4], // [x, y, w, h] in GL bottom-left pixels
         t: f32,
         mode: WorkMode,
         brain: &CharacterBrain,
         hud_verts: &[f32],
     ) {
+        let [full_w, full_h] = full_size;
         if full_w < 2 || full_h < 2 {
             return;
         }
@@ -918,12 +1063,37 @@ impl GlRenderer {
         let bones = compute_bone_matrices(pose);
 
         let busy_val = if mode.is_task_active() { 1.0 } else { 0.0 };
-        let alert_val = if matches!(mode, WorkMode::Alert | WorkMode::Error) { 1.0 } else { 0.0 };
+        let alert_val = if matches!(mode, WorkMode::Alert | WorkMode::Error) {
+            1.0
+        } else {
+            0.0
+        };
 
         // Transform ONLY 3 snout vertices on CPU for live-anchored glowing whiskers!
-        let nose_pos = m4_transform_pt(&bones[1], [VERTICES[83].pos[0], VERTICES[83].pos[1] + pose.sniff * 0.022, VERTICES[83].pos[2] + pose.sniff * 0.014]);
-        let cheek_r = m4_transform_pt(&bones[1], [VERTICES[76].pos[0], VERTICES[76].pos[1] + pose.sniff * 0.009, VERTICES[76].pos[2]]);
-        let cheek_l = m4_transform_pt(&bones[1], [VERTICES[80].pos[0], VERTICES[80].pos[1] + pose.sniff * 0.009, VERTICES[80].pos[2]]);
+        let nose_pos = m4_transform_pt(
+            &bones[1],
+            [
+                VERTICES[83].pos[0],
+                VERTICES[83].pos[1] + pose.sniff * 0.022,
+                VERTICES[83].pos[2] + pose.sniff * 0.014,
+            ],
+        );
+        let cheek_r = m4_transform_pt(
+            &bones[1],
+            [
+                VERTICES[76].pos[0],
+                VERTICES[76].pos[1] + pose.sniff * 0.009,
+                VERTICES[76].pos[2],
+            ],
+        );
+        let cheek_l = m4_transform_pt(
+            &bones[1],
+            [
+                VERTICES[80].pos[0],
+                VERTICES[80].pos[1] + pose.sniff * 0.009,
+                VERTICES[80].pos[2],
+            ],
+        );
 
         self.prop_raw_tris.clear();
         self.prop_raw_lines.clear();
@@ -935,18 +1105,27 @@ impl GlRenderer {
             line_count: 0,
             max_lines: MAX_EXTRA_LINES,
         };
-        build_scene_extras(&mut sink, [nose_pos, cheek_r, cheek_l], pose, t, busy_val, brain.pulse);
+        build_scene_extras(
+            &mut sink,
+            [nose_pos, cheek_r, cheek_l],
+            pose,
+            t,
+            busy_val,
+            brain.pulse,
+        );
         let dyn_tri_count = sink.tri_count as c_int;
         let dyn_line_count = sink.line_count as c_int;
 
         // Compact dynamic props into GPU layout (no normals needed — hardware dFdx/dFdy!)
         self.dyn_tri_gpu.clear();
-        for v in self.prop_raw_tris.chunks_exact(10) {
-            self.dyn_tri_gpu.extend_from_slice(&[v[0], v[1], v[2], 0.0, 0.0, v[6], v[7], v[8], v[9]]);
+        for v in self.prop_raw_tris.as_chunks::<10>().0 {
+            self.dyn_tri_gpu
+                .extend_from_slice(&[v[0], v[1], v[2], 0.0, 0.0, v[6], v[7], v[8], v[9]]);
         }
         self.dyn_line_gpu.clear();
-        for v in self.prop_raw_lines.chunks_exact(5) {
-            self.dyn_line_gpu.extend_from_slice(&[v[0], v[1], v[2], 0.0, 0.0, v[3], v[4]]);
+        for v in self.prop_raw_lines.as_chunks::<5>().0 {
+            self.dyn_line_gpu
+                .extend_from_slice(&[v[0], v[1], v[2], 0.0, 0.0, v[3], v[4]]);
         }
 
         // Dynamic points: ONLY 2 eye blooms + 12 ambient motes + active particles!
@@ -956,8 +1135,22 @@ impl GlRenderer {
         let er_w = m4_transform_pt(&bones[1], self.eye_center_r);
         let eye_bloom = 30.0 * (0.65 + 0.35 * pose.eye_open_l.max(pose.eye_open_r));
         self.dyn_pt_gpu.extend_from_slice(&[
-            el_w[0], el_w[1], el_w[2], 0.0, 0.0, 3.0, 1.42 * pose.eye_open_l.clamp(0.25, 1.3), eye_bloom,
-            er_w[0], er_w[1], er_w[2], 0.0, 0.0, 3.0, 1.42 * pose.eye_open_r.clamp(0.25, 1.3), eye_bloom,
+            el_w[0],
+            el_w[1],
+            el_w[2],
+            0.0,
+            0.0,
+            3.0,
+            1.42 * pose.eye_open_l.clamp(0.25, 1.3),
+            eye_bloom,
+            er_w[0],
+            er_w[1],
+            er_w[2],
+            0.0,
+            0.0,
+            3.0,
+            1.42 * pose.eye_open_r.clamp(0.25, 1.3),
+            eye_bloom,
         ]);
         dyn_pt_count += 2;
 
@@ -965,12 +1158,30 @@ impl GlRenderer {
             let ang = (i as f32 / AMBIENT_MOTES as f32) * PI * 2.0 + i as f32 * 1.618 + t * 0.35;
             let rad = 0.28 + ((i * 37) % 100) as f32 / 100.0 * 0.44;
             let speed = 0.13 + (i % 5) as f32 * 0.032;
-            let prog = ((i as f32 / AMBIENT_MOTES as f32) + t * speed * (1.0 + busy_val * 0.85)) % 1.0;
+            let prog =
+                ((i as f32 / AMBIENT_MOTES as f32) + t * speed * (1.0 + busy_val * 0.85)) % 1.0;
             let r = rad * (1.0 - prog * 0.22);
             let fade = (prog * PI).sin();
-            let mat: f32 = if pose.happy_glow > 0.45 { 4.0 } else if i % 6 == 0 { 2.0 } else if i % 5 == 0 { 5.0 } else { 0.0 };
+            let mat: f32 = if pose.happy_glow > 0.45 {
+                4.0
+            } else if i % 6 == 0 {
+                2.0
+            } else if i % 5 == 0 {
+                5.0
+            } else {
+                0.0
+            };
             let sz = 5.6 * (0.72 + (i % 3) as f32 * 0.34);
-            self.dyn_pt_gpu.extend_from_slice(&[ang.cos() * r, -0.78 + prog * 1.75, ang.sin() * r, 0.0, 0.0, mat, fade * 0.96, sz]);
+            self.dyn_pt_gpu.extend_from_slice(&[
+                ang.cos() * r,
+                -0.78 + prog * 1.75,
+                ang.sin() * r,
+                0.0,
+                0.0,
+                mat,
+                fade * 0.96,
+                sz,
+            ]);
             dyn_pt_count += 1;
         }
         for pt in &brain.particles {
@@ -980,7 +1191,14 @@ impl GlRenderer {
             let u = (pt.life / pt.max_life).clamp(0.0, 1.0);
             let fade = (u * PI).sin();
             self.dyn_pt_gpu.extend_from_slice(&[
-                pt.pos[0], pt.pos[1], pt.pos[2], 0.0, 0.0, pt.mat as f32, fade * 1.40, pt.size * (0.7 + 0.4 * fade),
+                pt.pos[0],
+                pt.pos[1],
+                pt.pos[2],
+                0.0,
+                0.0,
+                pt.mat as f32,
+                fade * 1.40,
+                pt.size * (0.7 + 0.4 * fade),
             ]);
             dyn_pt_count += 1;
         }
@@ -1001,14 +1219,29 @@ impl GlRenderer {
             // Upload ONLY tiny dynamic props/lines/particles (0 bytes uploaded for the 319-vert mouse!)
             if !self.dyn_tri_gpu.is_empty() {
                 (gl.bind_buffer)(GL_ARRAY_BUFFER, self.dyn_tri_vbo);
-                (gl.buffer_sub_data)(GL_ARRAY_BUFFER, 0, (self.dyn_tri_gpu.len() * 4) as isize, self.dyn_tri_gpu.as_ptr() as *const c_void);
+                (gl.buffer_sub_data)(
+                    GL_ARRAY_BUFFER,
+                    0,
+                    (self.dyn_tri_gpu.len() * 4) as isize,
+                    self.dyn_tri_gpu.as_ptr() as *const c_void,
+                );
             }
             if !self.dyn_line_gpu.is_empty() {
                 (gl.bind_buffer)(GL_ARRAY_BUFFER, self.dyn_line_vbo);
-                (gl.buffer_sub_data)(GL_ARRAY_BUFFER, 0, (self.dyn_line_gpu.len() * 4) as isize, self.dyn_line_gpu.as_ptr() as *const c_void);
+                (gl.buffer_sub_data)(
+                    GL_ARRAY_BUFFER,
+                    0,
+                    (self.dyn_line_gpu.len() * 4) as isize,
+                    self.dyn_line_gpu.as_ptr() as *const c_void,
+                );
             }
             (gl.bind_buffer)(GL_ARRAY_BUFFER, self.dyn_pt_vbo);
-            (gl.buffer_sub_data)(GL_ARRAY_BUFFER, 0, (self.dyn_pt_gpu.len() * 4) as isize, self.dyn_pt_gpu.as_ptr() as *const c_void);
+            (gl.buffer_sub_data)(
+                GL_ARRAY_BUFFER,
+                0,
+                (self.dyn_pt_gpu.len() * 4) as isize,
+                self.dyn_pt_gpu.as_ptr() as *const c_void,
+            );
 
             (gl.viewport)(mvx, mvy, mvw, mvh);
             (gl.enable)(GL_DEPTH_TEST);
@@ -1029,11 +1262,28 @@ impl GlRenderer {
             (gl.uniform1f)(self.uf_glitch, pose.glitch);
             (gl.uniform3fv)(self.uf_eyemood, 1, pose.eye_mood.as_ptr());
             (gl.uniform_matrix4fv)(self.uf_bones, 15, GL_FALSE, bones.as_ptr() as *const f32);
-            (gl.uniform4f)(self.uf_emorph, pose.eye_open_l, pose.eye_open_r, pose.eye_happy, pose.eye_focus);
-            (gl.uniform4f)(self.uf_mmorph, pose.eye_gaze[0], pose.eye_gaze[1], pose.sniff, pose.breath);
+            (gl.uniform4f)(
+                self.uf_emorph,
+                pose.eye_open_l,
+                pose.eye_open_r,
+                pose.eye_happy,
+                pose.eye_focus,
+            );
+            (gl.uniform4f)(
+                self.uf_mmorph,
+                pose.eye_gaze[0],
+                pose.eye_gaze[1],
+                pose.sniff,
+                pose.breath,
+            );
 
             // ── PASS 1: Translucent Back Faces (exact premultiplied alpha for 100% transparent desktop!) ──
-            (gl.blend_func_separate)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            (gl.blend_func_separate)(
+                GL_SRC_ALPHA,
+                GL_ONE_MINUS_SRC_ALPHA,
+                GL_ONE,
+                GL_ONE_MINUS_SRC_ALPHA,
+            );
             (gl.depth_mask)(GL_FALSE);
             (gl.enable)(GL_CULL_FACE);
             (gl.cull_face)(GL_FRONT);
@@ -1060,8 +1310,20 @@ impl GlRenderer {
             (gl.uniform1f)(self.ul_happy, pose.happy_glow);
             (gl.uniform1f)(self.ul_glitch, pose.glitch);
             (gl.uniform_matrix4fv)(self.ul_bones, 15, GL_FALSE, bones.as_ptr() as *const f32);
-            (gl.uniform4f)(self.ul_emorph, pose.eye_open_l, pose.eye_open_r, pose.eye_happy, pose.eye_focus);
-            (gl.uniform4f)(self.ul_mmorph, pose.eye_gaze[0], pose.eye_gaze[1], pose.sniff, pose.breath);
+            (gl.uniform4f)(
+                self.ul_emorph,
+                pose.eye_open_l,
+                pose.eye_open_r,
+                pose.eye_happy,
+                pose.eye_focus,
+            );
+            (gl.uniform4f)(
+                self.ul_mmorph,
+                pose.eye_gaze[0],
+                pose.eye_gaze[1],
+                pose.sniff,
+                pose.breath,
+            );
             (gl.blend_func_separate)(GL_SRC_ALPHA, GL_ONE, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             (gl.uniform1f)(self.ul_alpha, 0.40);
             (gl.uniform1f)(self.ul_skin, 1.0);
@@ -1070,7 +1332,12 @@ impl GlRenderer {
 
             // ── PASS 3: Front Translucent Obsidian & Crystal Faces ──
             (gl.use_program)(self.prog_facet);
-            (gl.blend_func_separate)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            (gl.blend_func_separate)(
+                GL_SRC_ALPHA,
+                GL_ONE_MINUS_SRC_ALPHA,
+                GL_ONE,
+                GL_ONE_MINUS_SRC_ALPHA,
+            );
             (gl.cull_face)(GL_BACK);
             (gl.depth_mask)(GL_TRUE);
             (gl.uniform1f)(self.uf_back, 0.0);
@@ -1110,8 +1377,20 @@ impl GlRenderer {
             (gl.uniform1f)(self.up_glitch, pose.glitch);
             (gl.uniform3fv)(self.up_eyemood, 1, pose.eye_mood.as_ptr());
             (gl.uniform_matrix4fv)(self.up_bones, 15, GL_FALSE, bones.as_ptr() as *const f32);
-            (gl.uniform4f)(self.up_emorph, pose.eye_open_l, pose.eye_open_r, pose.eye_happy, pose.eye_focus);
-            (gl.uniform4f)(self.up_mmorph, pose.eye_gaze[0], pose.eye_gaze[1], pose.sniff, pose.breath);
+            (gl.uniform4f)(
+                self.up_emorph,
+                pose.eye_open_l,
+                pose.eye_open_r,
+                pose.eye_happy,
+                pose.eye_focus,
+            );
+            (gl.uniform4f)(
+                self.up_mmorph,
+                pose.eye_gaze[0],
+                pose.eye_gaze[1],
+                pose.sniff,
+                pose.breath,
+            );
 
             (gl.disable)(GL_DEPTH_TEST);
             (gl.blend_func_separate)(GL_ONE, GL_ONE, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -1134,12 +1413,22 @@ impl GlRenderer {
                 (gl.viewport)(0, 0, full_w, full_h);
                 (gl.disable)(GL_DEPTH_TEST);
                 (gl.disable)(GL_CULL_FACE);
-                (gl.blend_func_separate)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                (gl.blend_func_separate)(
+                    GL_SRC_ALPHA,
+                    GL_ONE_MINUS_SRC_ALPHA,
+                    GL_ONE,
+                    GL_ONE_MINUS_SRC_ALPHA,
+                );
                 (gl.use_program)(self.prog_hud);
                 (gl.uniform2f)(self.uh_screen, full_w as f32, full_h as f32);
                 (gl.bind_vertex_array)(self.hud_vao);
                 (gl.bind_buffer)(GL_ARRAY_BUFFER, self.hud_vbo);
-                (gl.buffer_sub_data)(GL_ARRAY_BUFFER, 0, (count * 6 * 4) as isize, hud_verts.as_ptr() as *const c_void);
+                (gl.buffer_sub_data)(
+                    GL_ARRAY_BUFFER,
+                    0,
+                    (count * 6 * 4) as isize,
+                    hud_verts.as_ptr() as *const c_void,
+                );
                 (gl.draw_arrays)(GL_TRIANGLES, 0, count as c_int);
             }
 

@@ -38,3 +38,6 @@ flate2 = "1.1"
 [dev-dependencies]
 modesty-relay = { path = "../modesty-relay" }
 tempfile.workspace = true
+
+[lints]
+workspace = true

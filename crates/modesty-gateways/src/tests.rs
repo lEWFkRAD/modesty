@@ -3,10 +3,7 @@ use axum::{
     http::{header, HeaderMap, HeaderValue, StatusCode},
     Json, Router,
 };
-use modesty_core::{
-    ChatMessage, ModestyConfig,
-    ModestyRuntime, SessionSummary, StreamEvent,
-};
+use modesty_core::{ChatMessage, ModestyConfig, ModestyRuntime, SessionSummary, StreamEvent};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -1005,7 +1002,6 @@ async fn public_host_auth_case_insensitive_cookie_and_csrf_guard() {
     server.abort();
     let _ = std::fs::remove_dir_all(&tmp);
 }
-
 
 #[tokio::test]
 async fn speculate_apply_and_twilio_hmac() {
@@ -2219,10 +2215,7 @@ async fn updates_upload_check_and_download_roundtrip() {
 
 #[tokio::test]
 async fn senses_endpoint_and_settings_live_update() {
-    let tmp = std::env::temp_dir().join(format!(
-        "modesty-gw-senses-test-{}",
-        uuid::Uuid::new_v4()
-    ));
+    let tmp = std::env::temp_dir().join(format!("modesty-gw-senses-test-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&tmp).unwrap();
 
     let mut cfg = ModestyConfig {

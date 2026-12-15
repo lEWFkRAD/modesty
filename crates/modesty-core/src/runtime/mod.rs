@@ -49,14 +49,16 @@ use crate::senses::{BodySnapshot, RuntimeBodyState, SenseHub};
 use crate::sites::TailscaleSitesManager;
 use crate::store::{ChatMessage, SessionStore};
 use crate::subagents::{
-    subagent_is_read_only, SubagentDetail, SubagentInfo, SubagentLiveEvent, SubagentManager,
-    SubagentSpawnRequest, SubagentSummaryCounts, SubagentWorkerCtx, SUBAGENT_MAX_CONCURRENT,
-    SUBAGENT_MAX_DEPTH,
+    subagent_is_read_only, SteerOrResumeReq, SubagentDetail, SubagentInfo, SubagentLiveEvent,
+    SubagentManager, SubagentSpawnRequest, SubagentSpawnSpec, SubagentSummaryCounts,
+    SubagentWorkerCtx, SUBAGENT_MAX_CONCURRENT, SUBAGENT_MAX_DEPTH,
 };
 use crate::tool_adapt;
 
 pub use milestone::RuntimeMilestoneEffector;
-pub use public_qa::{build_public_qa_system_prompt, extract_public_soul_voice, PublicQaOptions, PublicQaReply};
+pub use public_qa::{
+    build_public_qa_system_prompt, extract_public_soul_voice, PublicQaOptions, PublicQaReply,
+};
 
 pub(crate) fn plan_steps_to_todos(steps: &[PlanStep]) -> Vec<TodoItem> {
     steps
@@ -907,17 +909,17 @@ impl ModestyRuntime {
             .await?;
         let (info, _wrx) = self
             .subagents
-            .spawn(
-                0,
+            .spawn(SubagentSpawnSpec {
+                current_depth: 0,
                 role,
                 persona,
-                full_prompt,
+                prompt: full_prompt,
                 read_only,
-                req.max_steps,
-                req.execution_timeout_secs,
+                max_steps: req.max_steps,
+                execution_timeout_secs: req.execution_timeout_secs,
                 ctx,
                 parent_tx,
-            )
+            })
             .await?;
         Ok(info)
     }
@@ -955,16 +957,16 @@ impl ModestyRuntime {
             .await?;
         let (resumed, info, _wrx) = self
             .subagents
-            .steer_or_resume(
+            .steer_or_resume(SteerOrResumeReq {
                 id,
-                None,
+                session_filter: None,
                 sender,
                 message,
                 interrupt,
                 extra_steps,
-                Some(ctx),
+                resume_ctx: Some(ctx),
                 parent_tx,
-            )
+            })
             .await?;
         Ok((resumed, info))
     }

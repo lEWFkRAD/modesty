@@ -108,6 +108,10 @@
   function createPillShell(id, deckTitle, deckHint, opts = {}) {
     const wrap = document.createElement('div');
     const classes = ['m01-exp-pill'];
+    // Semantic class mirroring the DOM id (m01-desk-hw-pill -> m01-pill-hw),
+    // so CSS can target pills without high-specificity #id traps.
+    const semantic = id.replace(/^m01-desk-/, '').replace(/-pill$/, '');
+    if (semantic) classes.push(`m01-pill-${semantic}`);
     if (opts.alignRight) classes.push('align-right');
     if (opts.dropUp) classes.push('drop-up');
     if (opts.wide) classes.push('is-wide');

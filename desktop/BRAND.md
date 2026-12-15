@@ -1,7 +1,9 @@
-# Modesty Desktop — Variation 6 Brand
+# Modesty Desktop: Variation 6 Brand
 
 Applied 2026-12-04 from Jeff's Variation 6 "Modular Rack & Circuit Grid"
-brand (assets: `~/workspace/modesty-brand/variation-6/`).
+brand (assets: `~/workspace/modesty-brand/variation-6/`). The desktop UI
+is rendered by the native Rust WebView shell (`crates/modesty-desktop`,
+built on `tao` and `wry`); it runs without a separate browser runtime.
 
 ## Palette (from the brand sheet)
 
@@ -15,37 +17,37 @@ brand (assets: `~/workspace/modesty-brand/variation-6/`).
 
 Implemented as the **Rack** theme in `renderer/styles.css` (the default for
 fresh installs; existing users keep their saved theme) plus `--brand-*`
-tokens in `:root`.
+tokens in `:root`. The desktop ships 6 curated themes: `rack`, `nocturne`,
+`nocturne-paper`, `instrument`, `daylight`, and `oled`.
 
 ## Icons
 
-Hyper-realistic CNC hardware emblem icons (red tactile button + amber LED +
-sapphire cyan side meter, 3 Torx screws) ship in paired Light & Dark editions:
+Hyper-realistic CNC hardware emblem icons (red tactile button, amber LED,
+and sapphire cyan side meter, 3 Torx screws) ship in paired Light and Dark
+editions:
 
-- **Light Mode:** Raw Aerospace Titanium (`icon-light.png`, `icon-light.icns`,
-  `icon-light.ico`, `renderer/assets/app-icon-light-256.png`, iOS `AppIcon-1024.png`,
-  Android default `mipmap-*`).
-- **Dark Mode:** Stealth Obsidian DLC (`icon-dark.png`, `icon-dark.icns`,
-  `icon-dark.ico`, `renderer/assets/app-icon-dark-256.png`, iOS `AppIcon-Dark-1024.png`,
-  watchOS `AppIcon-1024.png`, Android `mipmap-night-*`).
-- Default fallbacks (`icon.png`, `icon.ico`, `icon.icns`, `renderer/assets/app-icon-256.png`)
-  match the Dark Mode Stealth Obsidian DLC master; `main.js` and `widget-main.js`
-  swap window/dock/tray icons live via `nativeTheme`, and the renderer/widget swap
-  sidebar brand icons by active light/dark theme.
+- **Light Mode:** Raw Aerospace Titanium (`desktop/icon-light.png`,
+  `renderer/assets/app-icon-light-256.png`).
+- **Dark Mode:** Stealth Obsidian DLC (`desktop/icon.png`,
+  `renderer/assets/app-icon-dark-256.png`).
+- The native desktop shell (`crates/modesty-desktop/src/main.rs`) loads
+  `desktop/icon.png` as the window icon, and the renderer and floating
+  widget swap sidebar brand icons by the active light or dark theme.
 
 ## Wordmark
 
 `renderer/assets/wordmark-light-on-transparent.png` (dark surfaces) and
-`wordmark-dark-on-transparent.png` (light surfaces) show in the chat
-empty state, swapped by theme. The sidebar header uses the V6 icon art
-(`renderer/assets/app-icon-256.png`) next to the "Modesty" name.
+`renderer/assets/wordmark-dark-on-transparent.png` (light surfaces) show in
+the chat empty state, swapped by theme. The sidebar header uses the V6 icon
+art (`renderer/assets/app-icon-dark-256.png` and
+`renderer/assets/app-icon-light-256.png`) next to the "Modesty" name.
 
-## Font — stand-in
+## Font: stand-in
 
 The brand sheet's typeface is a generated specimen, not a real font.
 **Chakra Petch** (Medium/SemiBold/Bold, `renderer/assets/fonts/`) is the
-stand-in: bold geometric sans with squared, angular cuts — the closest
-freely licensed match among Chakra Petch / Michroma / Orbitron / Audiowide
+stand-in: bold geometric sans with squared, angular cuts, the closest
+freely licensed match among Chakra Petch, Michroma, Orbitron, and Audiowide
 (Michroma is single-weight and far wider; Orbitron is rounder and more
 sci-fi; Audiowide is curved). License: SIL Open Font License 1.1
 (`renderer/assets/fonts/OFL.txt`). Applied via `--font-display` to the

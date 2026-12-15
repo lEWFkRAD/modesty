@@ -333,9 +333,14 @@ fn parse_ssh_config_metadata(content: &str) -> Vec<SshHostMeta> {
                 if let Some(primary) = val
                     .split_whitespace()
                     .map(|s| s.trim_matches('"').trim_matches('\''))
-                    .find(|a| !a.is_empty() && !a.contains('*') && !a.contains('?') && !a.starts_with('!'))
+                    .find(|a| {
+                        !a.is_empty() && !a.contains('*') && !a.contains('?') && !a.starts_with('!')
+                    })
                 {
-                    if let Some(pos) = results.iter().position(|r| r.alias.eq_ignore_ascii_case(primary)) {
+                    if let Some(pos) = results
+                        .iter()
+                        .position(|r| r.alias.eq_ignore_ascii_case(primary))
+                    {
                         current_indices.push(pos);
                     } else {
                         let idx = results.len();
@@ -437,10 +442,7 @@ fn merge_desktop_prefs_stream_endpoints(
                 id.to_string(),
                 RawTarget {
                     id: id.to_string(),
-                    label: label
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(id)
-                        .to_string(),
+                    label: label.filter(|s| !s.is_empty()).unwrap_or(id).to_string(),
                     role: "Saved stream endpoint".to_string(),
                     tailnet_host: String::new(),
                     tailnet_ip: String::new(),
@@ -562,15 +564,22 @@ async fn probe_tailscale_peers() -> Vec<TailscalePeerStatus> {
     peers
 }
 
-fn enrich_tailscale_status(targets: &mut BTreeMap<String, RawTarget>, peers: &[TailscalePeerStatus]) {
+fn enrich_tailscale_status(
+    targets: &mut BTreeMap<String, RawTarget>,
+    peers: &[TailscalePeerStatus],
+) {
     for target in targets.values_mut() {
         let id_l = target.id.to_ascii_lowercase();
-        let th_l = target.tailnet_host.trim_end_matches('.').to_ascii_lowercase();
+        let th_l = target
+            .tailnet_host
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
         let sh_l = target.ssh_host.trim_end_matches('.').to_ascii_lowercase();
 
         if let Some(peer) = peers.iter().find(|p| {
             (!th_l.is_empty() && p.dns_name == th_l)
-                || (!target.tailnet_ip.is_empty() && p.ips.iter().any(|ip| ip == &target.tailnet_ip))
+                || (!target.tailnet_ip.is_empty()
+                    && p.ips.iter().any(|ip| ip == &target.tailnet_ip))
                 || (!sh_l.is_empty()
                     && (p.dns_name == sh_l
                         || p.host_name == sh_l

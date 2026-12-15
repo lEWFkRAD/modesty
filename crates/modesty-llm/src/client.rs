@@ -89,10 +89,12 @@ impl BasaltClient {
     pub fn new(config: impl Into<LlmClientConfig>) -> Self {
         let config = config.into();
         let kernel_token_header = config.load_kernel_token().and_then(|token| {
-            reqwest::header::HeaderValue::from_str(&token).ok().map(|mut v| {
-                v.set_sensitive(true);
-                v
-            })
+            reqwest::header::HeaderValue::from_str(&token)
+                .ok()
+                .map(|mut v| {
+                    v.set_sensitive(true);
+                    v
+                })
         });
         // Never send an unresolved `secret://...` vault handle verbatim as a raw bearer token.
         let initial_local_key = config
@@ -563,9 +565,7 @@ impl BasaltClient {
     /// network I/O. Used by proprioception turn prologues so status awareness never blocks a turn.
     pub fn cached_status(&self) -> Option<(Duration, BasaltStatus)> {
         let guard = self.status_cache.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .as_ref()
-            .map(|(ts, st)| (ts.elapsed(), st.clone()))
+        guard.as_ref().map(|(ts, st)| (ts.elapsed(), st.clone()))
     }
 
     pub async fn fetch_status(&self) -> BasaltStatus {
@@ -985,10 +985,10 @@ impl BasaltClient {
                 {
                     req = req.header("X-Basalt-Session", sid);
                 }
-    // Strip `<think>` blocks out of the assistant's persisted/final text on local models when
-    // the model slipped reasoning tags into `content` instead of `reasoning_content`? Leave
-    // prose untouched; only prevent local timeout errors from prematurely pushing a UI error
-    // banner before `turn_loop` retries transient timeouts.
+                // Strip `<think>` blocks out of the assistant's persisted/final text on local models when
+                // the model slipped reasoning tags into `content` instead of `reasoning_content`? Leave
+                // prose untouched; only prevent local timeout errors from prematurely pushing a UI error
+                // banner before `turn_loop` retries transient timeouts.
                 let r = match tokio::time::timeout(Duration::from_secs(240), req.send()).await {
                     Ok(Ok(res)) => res,
                     Ok(Err(e)) => {
@@ -1249,51 +1249,51 @@ impl BasaltClient {
                     inline_stream_err = Some(classified);
                     return (true, true);
                 }
-            if let Some(u) = parsed.usage {
-                if let Some(pt) = u.prompt_tokens {
-                    prompt_tokens = pt;
-                }
-                if let Some(ct) = u.completion_tokens {
-                    completion_tokens = ct;
-                }
-                if let Some(cached) = u
-                    .prompt_tokens_details
-                    .and_then(|d| d.cached_tokens)
-                    .or(u.cached_prompt_tokens)
-                    .or(u.cache_read_input_tokens)
-                {
-                    cached_prompt_tokens = cached;
-                }
-                if let Some(rtok) = u
-                    .completion_tokens_details
-                    .and_then(|d| d.reasoning_tokens)
-                    .or(u.reasoning_tokens)
-                {
-                    reasoning_tokens = rtok;
-                } else if let Some(tt) = u.total_tokens {
-                    // MOD-50 section 7: when Gemini omits itemized reasoning_tokens,
-                    // fall back to total_tokens minus the itemized prompt/completion counts.
-                    // Only apply when `tt > pt + ct` and guard against double-counting if
-                    // `completion_tokens` already included reasoning tokens.
-                    let cur_pt = u.prompt_tokens.unwrap_or(prompt_tokens);
-                    let cur_ct = u.completion_tokens.unwrap_or(completion_tokens);
-                    if cur_pt > 0 && tt > cur_pt.saturating_add(cur_ct) {
-                        reasoning_tokens = tt.saturating_sub(cur_pt.saturating_add(cur_ct));
+                if let Some(u) = parsed.usage {
+                    if let Some(pt) = u.prompt_tokens {
+                        prompt_tokens = pt;
+                    }
+                    if let Some(ct) = u.completion_tokens {
+                        completion_tokens = ct;
+                    }
+                    if let Some(cached) = u
+                        .prompt_tokens_details
+                        .and_then(|d| d.cached_tokens)
+                        .or(u.cached_prompt_tokens)
+                        .or(u.cache_read_input_tokens)
+                    {
+                        cached_prompt_tokens = cached;
+                    }
+                    if let Some(rtok) = u
+                        .completion_tokens_details
+                        .and_then(|d| d.reasoning_tokens)
+                        .or(u.reasoning_tokens)
+                    {
+                        reasoning_tokens = rtok;
+                    } else if let Some(tt) = u.total_tokens {
+                        // MOD-50 section 7: when Gemini omits itemized reasoning_tokens,
+                        // fall back to total_tokens minus the itemized prompt/completion counts.
+                        // Only apply when `tt > pt + ct` and guard against double-counting if
+                        // `completion_tokens` already included reasoning tokens.
+                        let cur_pt = u.prompt_tokens.unwrap_or(prompt_tokens);
+                        let cur_ct = u.completion_tokens.unwrap_or(completion_tokens);
+                        if cur_pt > 0 && tt > cur_pt.saturating_add(cur_ct) {
+                            reasoning_tokens = tt.saturating_sub(cur_pt.saturating_add(cur_ct));
+                        }
+                    }
+                    // Cumulative values, not deltas. Keep native depth out of milestone work.
+                    native_hops = u.barbatos_tir_hops.or(native_hops);
+                    native_depth = u.barbatos_loop_passes.or(native_depth);
+                    if let Some(lp) = u.kiln_loop_passes {
+                        kiln_loop_passes = lp;
+                    }
+                    if let Some(ov) = u.kiln_overlay_id {
+                        kiln_overlay_id = Some(ov);
+                    }
+                    if let Some(lm) = u.kiln_loop_mode {
+                        kiln_loop_mode = Some(lm);
                     }
                 }
-                // Cumulative values, not deltas. Keep native depth out of milestone work.
-                native_hops = u.barbatos_tir_hops.or(native_hops);
-                native_depth = u.barbatos_loop_passes.or(native_depth);
-                if let Some(lp) = u.kiln_loop_passes {
-                    kiln_loop_passes = lp;
-                }
-                if let Some(ov) = u.kiln_overlay_id {
-                    kiln_overlay_id = Some(ov);
-                }
-                if let Some(lm) = u.kiln_loop_mode {
-                    kiln_loop_mode = Some(lm);
-                }
-            }
                 if let Some(choice) = parsed.choices.and_then(|mut c| {
                     if c.is_empty() {
                         None
@@ -1513,7 +1513,8 @@ impl BasaltClient {
 
         // Reconcile only after the final marker has been flushed. A count alone is
         // not evidence of tool execution and must never create a TirHopRecord.
-        if allow_text_tool_calls && (native_hops.is_some() || native_depth.is_some())
+        if allow_text_tool_calls
+            && (native_hops.is_some() || native_depth.is_some())
             && std::env::var("MODESTY_TIR_USAGE_DIAGNOSTICS").as_deref() == Ok("1")
         {
             tracing::debug!(

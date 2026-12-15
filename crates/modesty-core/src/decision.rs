@@ -876,7 +876,10 @@ mod tests {
     #[test]
     fn cua_gate_priority_is_interactive_with_tight_timeout() {
         assert_eq!(DecisionPriority::CuaGate.as_str(), "interactive");
-        assert_eq!(DecisionPriority::CuaGate.timeout(), Duration::from_millis(900));
+        assert_eq!(
+            DecisionPriority::CuaGate.timeout(),
+            Duration::from_millis(900)
+        );
         assert!(DecisionPriority::CuaGate.timeout() < INTERACTIVE_TIMEOUT);
         assert!(DecisionPriority::CuaGate.timeout() < BACKGROUND_TIMEOUT);
     }
@@ -954,7 +957,12 @@ mod tests {
         .await;
         let client_no = DecisionClient::from_base_url(Some(url_no));
         let (risky, id) = client_no
-            .is_cua_action_risky("scroll down 3 lines", "Document view is focused.", &[], "s-cua")
+            .is_cua_action_risky(
+                "scroll down 3 lines",
+                "Document view is focused.",
+                &[],
+                "s-cua",
+            )
             .await
             .unwrap();
         assert!(!risky);

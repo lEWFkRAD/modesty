@@ -36,19 +36,89 @@ pub use telegram::{
     run_telegram_gateway,
 };
 
-#[allow(unused_imports)]
-pub(crate) use attachments::*;
-#[allow(unused_imports)]
-pub(crate) use auth::*;
-#[allow(unused_imports)]
-pub(crate) use routes::{
-    artifacts::*, burrow::*, harness::*, preview::*, sites::*, studio::*, updates::*,
+pub(crate) use attachments::{
+    api_cancel_session_turn, api_chat, api_push_register, decode_upload_b64, sse_response_headers,
 };
-#[allow(unused_imports)]
-pub(crate) use telegram::*;
-#[allow(unused_imports)]
-pub(crate) use web::*;
+pub(crate) use auth::{
+    api_approvals, api_audit, api_auth_check, api_auth_login, api_auth_logout, api_decide,
+    api_decide_stream, api_feedback, api_rsi, api_webhook, compute_twilio_signature,
+    constant_time_eq, csrf_origin_guard, host_header_guard, is_public_host, load_gateway_token,
+    public_host_token_gate, security_headers_middleware,
+};
+pub(crate) use routes::{
+    artifacts::{
+        api_artifacts, api_create_session, api_delete_session, api_get_memory, api_get_settings,
+        api_messages, api_oneshot, api_openai_chat_completions, api_openai_models, api_plugins,
+        api_rename_session, api_rsi_export, api_save_memory, api_save_settings, api_secrets_delete,
+        api_secrets_list, api_secrets_set, api_sessions, api_set_auto_approve, read_git_short_rev,
+    },
+    burrow::{api_burrow_home, api_burrow_jump, api_burrow_targets},
+    harness::{
+        api_subagent_control, api_subagent_detail, api_subagent_steer, api_subagents_list,
+        api_subagents_spawn, api_task_kill, api_task_output, api_task_send, api_tasks_list,
+        AskResolveRequest,
+    },
+    preview::{
+        api_ask_resolve, api_build_watch_proxy_get, api_build_watch_proxy_post,
+        api_build_watch_root_get, api_build_watch_root_redirect, api_build_watch_start,
+        api_checkpoint_restore, api_checkpoints_list, api_file, api_job_approve, api_job_control,
+        api_job_deny, api_job_detail, api_jobs_list, api_preview_panels, api_raw,
+        api_subagent_stream, api_todos_get, forward_build_watch_draft,
+        sanitize_content_disposition_filename,
+    },
+    sites::{
+        api_sites_adopt, api_sites_create, api_sites_delete, api_sites_get, api_sites_list,
+        api_sites_logs, api_sites_restart, api_sites_start, api_sites_stop, api_sites_update,
+    },
+    studio::{
+        api_audit_verify, api_goal, api_goal_action, api_open_loop_create, api_open_loop_dismiss,
+        api_open_loop_resolve, api_open_loops, api_orders, api_orders_init, api_orders_update,
+        api_proposals, api_scopes, api_sentinel_approve, api_sentinel_dismiss,
+        api_sentinel_rule_unmute, api_sentinels_cases, api_sentinels_stream, api_session_plan,
+        api_session_plan_step, api_set_scope_active, api_speculate, api_speculate_apply,
+        api_static_module, api_watch_status, api_watch_tick, api_webhook_sentinel, ScopeQuery,
+    },
+    updates::{
+        api_updates_check, api_updates_download, api_updates_manifest, api_updates_publish,
+        api_updates_upload,
+    },
+};
+pub(crate) use telegram::{
+    api_configure_discord, api_configure_sms, api_configure_telegram, api_gateways_status,
+    api_sms_twilio, gw_state,
+};
+pub(crate) use web::{
+    api_health, api_icon_dark_png, api_icon_light_png, api_icon_png, api_icon_svg, api_manifest,
+    api_models, api_nous_usage, api_pairing, api_pairing_svg, api_personas, api_senses,
+    api_set_model, api_status, api_sw_js, api_toggle_favorite_model, api_voice_stt, api_voice_tts,
+    api_voice_voices, extract_session_origin, root, AutoApproveReq, ChatRequest, CreateSessionReq,
+    DecideRequest, FeedbackRequest, SecretSetReq, SessionCreated, SessionQuery, UploadedFile,
+    WebhookRequest,
+};
 
+#[cfg(test)]
+pub(crate) use attachments::persist_uploaded_attachments;
+#[cfg(test)]
+pub(crate) use auth::{extract_query_token, hmac_sha1, normalize_host, AUTH_RATE_PER_KEY_MAX};
+#[cfg(test)]
+pub(crate) use routes::{
+    artifacts::{
+        artifact_stable_id, collect_artifacts, extract_openai_images, extract_openai_text,
+        extract_title_tag, resolve_openai_scope_and_persona, ArtifactRecord,
+    },
+    preview::{
+        normalize_build_watch_rel_path, parse_loopback_build_watch_url, strip_token_from_query,
+    },
+};
+#[cfg(test)]
+pub(crate) use telegram::{
+    discord_message_tags_bot, handle_telegram_update, sanitize_telegram_text,
+    strip_discord_bot_mentions, telegram_file_url,
+};
+#[cfg(test)]
+pub(crate) use web::{
+    nous_usage_response, read_process_memory_mib, read_system_memory_mib, sanitize_audio_mime,
+};
 /// Pre-gzipped self-contained mobile-first single-page PWA Web UI (zero CDN/build step).
 pub const WEB_UI_HTML_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/web_ui.html.gz"));
 

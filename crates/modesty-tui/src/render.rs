@@ -1,6 +1,7 @@
 use crate::*;
 use modesty_core::{
-    BackgroundTaskInfo, BackgroundTaskOutput, MorningDeskSnapshot, ScopeDefinition, SentinelCase, SubagentDetail, SubagentInfo, ThinkingLevel, TodoItem, SUBAGENT_MAX_CONCURRENT,
+    BackgroundTaskInfo, BackgroundTaskOutput, MorningDeskSnapshot, ScopeDefinition, SentinelCase,
+    SubagentDetail, SubagentInfo, ThinkingLevel, TodoItem, SUBAGENT_MAX_CONCURRENT,
 };
 use modesty_effects::PendingApproval;
 use ratatui::{
@@ -1458,7 +1459,10 @@ fn style_input_line_with_badges(
     while !rest.is_empty() {
         let next_match = chunks
             .iter()
-            .filter_map(|c| rest.find(&c.placeholder).map(|pos| (pos, c.placeholder.len())))
+            .filter_map(|c| {
+                rest.find(&c.placeholder)
+                    .map(|pos| (pos, c.placeholder.len()))
+            })
             .min_by_key(|(pos, _)| *pos);
         match next_match {
             Some((pos, len)) => {
@@ -1511,11 +1515,7 @@ pub(crate) fn wrap_input_layout(
     let mut cur_line = String::new();
     let mut cur_w: usize = 0;
 
-    let mut cursor_pos: Option<(u16, u16)> = if target_byte == 0 {
-        Some((0, 0))
-    } else {
-        None
-    };
+    let mut cursor_pos: Option<(u16, u16)> = if target_byte == 0 { Some((0, 0)) } else { None };
 
     let mut line_start: usize = 0;
     for raw_line in input.split('\n') {
@@ -1523,7 +1523,10 @@ pub(crate) fn wrap_input_layout(
         let bytes = raw_line.as_bytes();
         while idx < raw_line.len() {
             // Segment into either a whitespace run or a non-whitespace word.
-            let is_ws = raw_line[idx..].chars().next().is_some_and(char::is_whitespace);
+            let is_ws = raw_line[idx..]
+                .chars()
+                .next()
+                .is_some_and(char::is_whitespace);
             let mut seg_end = idx;
             for (rel, ch) in raw_line[idx..].char_indices() {
                 if ch.is_whitespace() != is_ws {
@@ -1755,12 +1758,14 @@ pub(crate) fn render_modal(f: &mut Frame, area: Rect, modal: &mut ActiveModal, s
             render_ask_user_modal(
                 f,
                 area,
-                question,
-                options,
-                *multi_select,
-                *cursor,
-                checked,
-                custom_input,
+                AskUserModalView {
+                    question,
+                    options,
+                    multi_select: *multi_select,
+                    cursor: *cursor,
+                    checked,
+                    custom_input,
+                },
                 pal,
             );
         }
@@ -1789,11 +1794,13 @@ pub(crate) fn render_modal(f: &mut Frame, area: Rect, modal: &mut ActiveModal, s
             render_bg_tasks_modal(
                 f,
                 area,
-                tasks,
-                *selected,
-                output_preview.as_ref(),
-                output_scroll,
-                state.bg_confirm_kill.as_deref(),
+                BgTasksModalView {
+                    tasks,
+                    selected: *selected,
+                    output_preview: output_preview.as_ref(),
+                    output_scroll,
+                    confirm_kill_id: state.bg_confirm_kill.as_deref(),
+                },
                 pal,
             );
         }
@@ -1810,14 +1817,16 @@ pub(crate) fn render_modal(f: &mut Frame, area: Rect, modal: &mut ActiveModal, s
             render_subagents_modal(
                 f,
                 area,
-                items,
-                *selected,
-                *scope_all,
-                detail.as_deref(),
-                *tab,
-                scroll,
-                input_mode,
-                input_buf,
+                SubagentsModalView {
+                    items,
+                    selected: *selected,
+                    scope_all: *scope_all,
+                    detail: detail.as_deref(),
+                    tab: *tab,
+                    scroll,
+                    input_mode,
+                    input_buf,
+                },
                 pal,
             );
         }
@@ -2500,9 +2509,16 @@ pub(crate) fn render_morning_desk_modal(
     }
     if let Some(ref g) = snapshot.active_goal {
         if g.status == "active" {
-            let watch_tag = if g.watch_enabled { "watch:on" } else { "watch:off" };
+            let watch_tag = if g.watch_enabled {
+                "watch:on"
+            } else {
+                "watch:off"
+            };
             lines.push(Line::from(vec![
-                Span::styled(format!("   Goal ({watch_tag}): "), Style::default().fg(pal.dim)),
+                Span::styled(
+                    format!("   Goal ({watch_tag}): "),
+                    Style::default().fg(pal.dim),
+                ),
                 Span::styled(sanitize_single_line(&g.text), Style::default().fg(pal.ok)),
             ]));
         }
@@ -2512,7 +2528,11 @@ pub(crate) fn render_morning_desk_modal(
         lines.push(Line::from(vec![
             Span::styled(
                 format!("   • [{}] ", sanitize_single_line(&l.priority)),
-                Style::default().fg(if l.priority == "high" { pal.warn } else { pal.dim }),
+                Style::default().fg(if l.priority == "high" {
+                    pal.warn
+                } else {
+                    pal.dim
+                }),
             ),
             Span::styled(title, Style::default().fg(pal.muted)),
         ]));
@@ -2622,18 +2642,30 @@ pub(crate) fn render_approval_modal(
     f.render_widget(para, inner);
 }
 
-#[allow(clippy::too_many_arguments)]
+/// State bundle for [`render_ask_user_modal`].
+pub(crate) struct AskUserModalView<'a> {
+    pub(crate) question: &'a str,
+    pub(crate) options: &'a [String],
+    pub(crate) multi_select: bool,
+    pub(crate) cursor: usize,
+    pub(crate) checked: &'a [bool],
+    pub(crate) custom_input: &'a str,
+}
+
 pub(crate) fn render_ask_user_modal(
     f: &mut Frame,
     area: Rect,
-    question: &str,
-    options: &[String],
-    multi_select: bool,
-    cursor: usize,
-    checked: &[bool],
-    custom_input: &str,
+    view: AskUserModalView<'_>,
     pal: Palette,
 ) {
+    let AskUserModalView {
+        question,
+        options,
+        multi_select,
+        cursor,
+        checked,
+        custom_input,
+    } = view;
     let desired_h = (options.len().min(u16::MAX as usize - 10) as u16).saturating_add(10);
     let Some(rect) = centered_modal_rect(area, 72, 46, 86, desired_h, 10, 24) else {
         return;
@@ -2742,17 +2774,28 @@ pub(crate) fn render_ask_user_modal(
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
-#[allow(clippy::too_many_arguments)]
+/// State bundle for [`render_bg_tasks_modal`].
+pub(crate) struct BgTasksModalView<'a> {
+    pub(crate) tasks: &'a [BackgroundTaskInfo],
+    pub(crate) selected: usize,
+    pub(crate) output_preview: Option<&'a BackgroundTaskOutput>,
+    pub(crate) output_scroll: &'a mut usize,
+    pub(crate) confirm_kill_id: Option<&'a str>,
+}
+
 pub(crate) fn render_bg_tasks_modal(
     f: &mut Frame,
     area: Rect,
-    tasks: &[BackgroundTaskInfo],
-    selected: usize,
-    output_preview: Option<&BackgroundTaskOutput>,
-    output_scroll: &mut usize,
-    confirm_kill_id: Option<&str>,
+    view: BgTasksModalView<'_>,
     pal: Palette,
 ) {
+    let BgTasksModalView {
+        tasks,
+        selected,
+        output_preview,
+        output_scroll,
+        confirm_kill_id,
+    } = view;
     let Some(rect) = centered_modal_rect(area, 80, 48, 98, pct_of_dim(area.height, 80), 12, 30)
     else {
         return;
@@ -2932,20 +2975,34 @@ pub(crate) fn render_bg_tasks_modal(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// State bundle for [`render_subagents_modal`].
+pub(crate) struct SubagentsModalView<'a> {
+    pub(crate) items: &'a [SubagentInfo],
+    pub(crate) selected: usize,
+    pub(crate) scope_all: bool,
+    pub(crate) detail: Option<&'a SubagentDetail>,
+    pub(crate) tab: u8,
+    pub(crate) scroll: &'a mut usize,
+    pub(crate) input_mode: &'a SubagentModalInput,
+    pub(crate) input_buf: &'a str,
+}
+
 pub(crate) fn render_subagents_modal(
     f: &mut Frame,
     area: Rect,
-    items: &[SubagentInfo],
-    selected: usize,
-    scope_all: bool,
-    detail: Option<&SubagentDetail>,
-    tab: u8,
-    scroll: &mut usize,
-    input_mode: &SubagentModalInput,
-    input_buf: &str,
+    view: SubagentsModalView<'_>,
     pal: Palette,
 ) {
+    let SubagentsModalView {
+        items,
+        selected,
+        scope_all,
+        detail,
+        tab,
+        scroll,
+        input_mode,
+        input_buf,
+    } = view;
     let Some(modal_area) =
         centered_modal_rect(area, 92, 68, 128, pct_of_dim(area.height, 86), 18, 42)
     else {
@@ -3349,7 +3406,6 @@ pub(crate) fn render_subagents_modal(
     }
 }
 
-
 pub(crate) fn render_sites_modal(
     f: &mut Frame,
     area: Rect,
@@ -3438,9 +3494,7 @@ pub(crate) fn render_sites_modal(
                 .unwrap_or_default();
             let prefix = if is_sel { "▸ " } else { "  " };
             let style = if is_sel {
-                Style::default()
-                    .fg(pal.accent)
-                    .add_modifier(Modifier::BOLD)
+                Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(pal.text)
             };
@@ -3466,13 +3520,22 @@ pub(crate) fn render_sites_modal(
 
     if let Some(logs) = logs_preview {
         let mut lines: Vec<Line> = vec![Line::from(Span::styled(
-            format!("Logs for {} ({} lines · PgUp/PgDn scroll):", logs.id, logs.total_lines),
+            format!(
+                "Logs for {} ({} lines · PgUp/PgDn scroll):",
+                logs.id, logs.total_lines
+            ),
             Style::default().fg(pal.accent),
         ))];
         for l in logs.lines.iter().skip(*logs_scroll) {
-            lines.push(Line::from(Span::styled(l.clone(), Style::default().fg(pal.text))));
+            lines.push(Line::from(Span::styled(
+                l.clone(),
+                Style::default().fg(pal.text),
+            )));
         }
-        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), detail_inner);
+        f.render_widget(
+            Paragraph::new(lines).wrap(Wrap { trim: false }),
+            detail_inner,
+        );
     } else if let Some(s) = snapshot.sites.get(selected) {
         let mut info = vec![
             Line::from(vec![
@@ -3508,7 +3571,10 @@ pub(crate) fn render_sites_modal(
                 Span::styled(c.clone(), Style::default().fg(pal.text)),
             ]));
         }
-        f.render_widget(Paragraph::new(info).wrap(Wrap { trim: false }), detail_inner);
+        f.render_widget(
+            Paragraph::new(info).wrap(Wrap { trim: false }),
+            detail_inner,
+        );
     }
 }
 
@@ -3578,7 +3644,10 @@ pub(crate) fn render_update_modal(
         Line::from(vec![
             Span::styled("  Binary  : ", Style::default().fg(pal.muted)),
             Span::styled(
-                truncate_to_width(&upd.executable_path, inner.width.saturating_sub(14) as usize),
+                truncate_to_width(
+                    &upd.executable_path,
+                    inner.width.saturating_sub(14) as usize,
+                ),
                 Style::default().fg(pal.dim),
             ),
         ]),
@@ -3589,7 +3658,11 @@ pub(crate) fn render_update_modal(
             Some(a) => format!("{} ({})", a.name, format_bytes_human(a.size)),
             None => format!("no prebuilt binary for {target_label}"),
         };
-        let pre_tag = if check.prerelease { " [prerelease]" } else { "" };
+        let pre_tag = if check.prerelease {
+            " [prerelease]"
+        } else {
+            ""
+        };
         header_lines.push(Line::from(vec![
             Span::styled("  Latest  : ", Style::default().fg(pal.muted)),
             Span::styled(
@@ -3602,7 +3675,10 @@ pub(crate) fn render_update_modal(
                     })
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(format!("  ·  {asset_summary}"), Style::default().fg(pal.dim)),
+            Span::styled(
+                format!("  ·  {asset_summary}"),
+                Style::default().fg(pal.dim),
+            ),
         ]));
         let desktop_line_text = match (
             check.desktop_binary_asset.as_ref(),
@@ -3815,14 +3891,15 @@ pub(crate) fn render_update_modal(
         }
     }
 
-    let max_body_scroll = body_lines
-        .len()
-        .saturating_sub(body_inner.height as usize);
+    let max_body_scroll = body_lines.len().saturating_sub(body_inner.height as usize);
     if upd.scroll > max_body_scroll {
         upd.scroll = max_body_scroll;
     }
     let visible: Vec<Line<'static>> = body_lines.into_iter().skip(upd.scroll).collect();
-    f.render_widget(Paragraph::new(visible).wrap(Wrap { trim: false }), body_inner);
+    f.render_widget(
+        Paragraph::new(visible).wrap(Wrap { trim: false }),
+        body_inner,
+    );
 
     // Bottom footer actions
     let footer_block = Block::default()
@@ -3841,7 +3918,10 @@ pub(crate) fn render_update_modal(
         _ => "  [Enter/i] Install update   [f] Force reinstall   [r] Re-check   [Esc] Close",
     };
     f.render_widget(
-        Paragraph::new(Line::from(Span::styled(hints, Style::default().fg(pal.muted)))),
+        Paragraph::new(Line::from(Span::styled(
+            hints,
+            Style::default().fg(pal.muted),
+        ))),
         footer_inner,
     );
 }

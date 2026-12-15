@@ -2301,9 +2301,7 @@ for line in sys.stdin:
         client.initialize().await.unwrap();
 
         // Direct client parsing: server clocks are preserved (transport is not reported).
-        let (out, timings) = client
-            .call_tool_with_timings("screenshot", json!({}))
-            .await;
+        let (out, timings) = client.call_tool_with_timings("screenshot", json!({})).await;
         assert_eq!(out.unwrap(), "captured");
         let timings = timings.unwrap();
         assert_eq!(timings.observation_ms, Some(12.5));

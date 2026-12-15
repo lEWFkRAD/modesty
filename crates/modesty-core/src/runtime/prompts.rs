@@ -102,7 +102,8 @@ impl ModestyRuntime {
     /// Validates syntax, tier ceilings, allow-lists, and firm locks BEFORE writing atomically.
     pub fn write_standing_orders_human_only(&self, toml_text: &str) -> Result<OrdersFile> {
         let dir = self.data_dir_path();
-        let merged = validate_standing_orders_candidate(&dir, toml_text, Some(&self.config.policy))?;
+        let merged =
+            validate_standing_orders_candidate(&dir, toml_text, Some(&self.config.policy))?;
         let path = standing_orders_toml_path(&dir);
         write_text_atomic(&path, toml_text)?;
         self.effects.record_custom_audit(
@@ -532,9 +533,7 @@ impl ModestyRuntime {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let Some(entry) = map.get_mut(session_id) else {
-            return new_stamp
-                .map(|s| vec![(target_idx, s)])
-                .unwrap_or_default();
+            return new_stamp.map(|s| vec![(target_idx, s)]).unwrap_or_default();
         };
         entry
             .pinned_user_stamps
@@ -681,7 +680,7 @@ impl ModestyRuntime {
 
     /// Format a compact, verified summary of completed prior turns' native TIR hops vs outer
     /// harness tool calls from `rsi.db`. Kept available for on-demand telemetry / unit tests.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn format_session_telemetry_tail(
         &self,
         session_id: &str,
@@ -832,7 +831,8 @@ fn parse_owner_first_name(user_md: &str) -> Option<String> {
             if let (Some(open), Some(close)) = (t.rfind('('), t.rfind(')')) {
                 if close > open + 1 {
                     if let Some(first) = t[open + 1..close].split_whitespace().next() {
-                        let cleaned = first.trim_matches(|c: char| !c.is_alphabetic() && c != '-' && c != '\'');
+                        let cleaned = first
+                            .trim_matches(|c: char| !c.is_alphabetic() && c != '-' && c != '\'');
                         if cleaned.chars().next().is_some_and(|c| c.is_alphabetic()) {
                             return Some(cleaned.to_string());
                         }
@@ -900,8 +900,14 @@ mod owner_name_tests {
     #[test]
     fn classify_memory_transition_distinguishes_unchanged_safe_append_and_destructive_edits() {
         use super::{classify_memory_transition, MemoryTransition};
-        assert_eq!(classify_memory_transition("", ""), MemoryTransition::Unchanged);
-        assert_eq!(classify_memory_transition("fact A\n", "  fact A  "), MemoryTransition::Unchanged);
+        assert_eq!(
+            classify_memory_transition("", ""),
+            MemoryTransition::Unchanged
+        );
+        assert_eq!(
+            classify_memory_transition("fact A\n", "  fact A  "),
+            MemoryTransition::Unchanged
+        );
         // Empty -> non-empty is a safe append (no prior fact invalidated).
         assert_eq!(
             classify_memory_transition("", "fact A"),

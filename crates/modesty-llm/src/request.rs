@@ -16,14 +16,12 @@ pub(crate) fn qwen_sampling_defaults(
     explicit_pp: Option<f32>,
 ) -> (f32, f32) {
     let temp = explicit_temp.unwrap_or(if has_tools { 0.35 } else { 0.7 });
-    let pp = explicit_pp.unwrap_or_else(|| {
-        if temp <= 0.0 {
-            0.0
-        } else if has_tools {
-            0.15
-        } else {
-            0.5
-        }
+    let pp = explicit_pp.unwrap_or(if temp <= 0.0 {
+        0.0
+    } else if has_tools {
+        0.15
+    } else {
+        0.5
     });
     (temp, pp)
 }

@@ -127,54 +127,61 @@ pub fn classify_tool_mutability(
             ToolMutability::GlobalSideEffect
         };
     }
-    let action = args
-        .get("action")
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_ascii_lowercase());
-
-    match tool_name {
-        "read_file" | "search_files" | "list_dir" | "web_search" | "web_search_ex"
-        | "web_fetch" | "session_stats" | "body_state" | "search_session" | "read_session"
-        | "load_skill" | "skills_list" | "skill_view" | "hindsight_recall" | "peer_list"
-        | "describe_tool" | "ctx_grep" | "ctx_lines" | "ctx_info" => ToolMutability::ReadOnly,
-
-        "memory" => match action.as_deref() {
-            None | Some("read") | Some("get") | Some("list") | Some("search") | Some("view") => {
+    // Unknown tools fail closed to GlobalSideEffect (never parallelized silently).
+    let Some(tool) = crate::BuiltinTool::from_name(tool_name) else {
+        return ToolMutability::GlobalSideEffect;
+    };
+    match tool.meta().base_mutability {
+        crate::BuiltinBaseMutability::ReadOnly => ToolMutability::ReadOnly,
+        crate::BuiltinBaseMutability::FileWrite => ToolMutability::FileWrite,
+        crate::BuiltinBaseMutability::GlobalSideEffect => ToolMutability::GlobalSideEffect,
+        crate::BuiltinBaseMutability::ActionDependent => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_ascii_lowercase());
+            let read_only = match tool {
+                crate::BuiltinTool::Memory => matches!(
+                    action.as_deref(),
+                    None | Some("read")
+                        | Some("get")
+                        | Some("list")
+                        | Some("search")
+                        | Some("view")
+                ),
+                crate::BuiltinTool::Job => matches!(
+                    action.as_deref(),
+                    Some("list") | Some("status") | Some("inspect") | Some("events") | Some("tail")
+                ),
+                crate::BuiltinTool::BgTask => matches!(
+                    action.as_deref(),
+                    Some("list") | Some("status") | Some("logs") | Some("tail") | Some("output")
+                ),
+                crate::BuiltinTool::Subagent => matches!(
+                    action.as_deref(),
+                    Some("list") | Some("status") | Some("inspect")
+                ),
+                crate::BuiltinTool::TailscaleSite => matches!(
+                    action.as_deref(),
+                    Some("list") | Some("status") | Some("get") | Some("logs")
+                ),
+                crate::BuiltinTool::Plan
+                | crate::BuiltinTool::Todo
+                | crate::BuiltinTool::TodoList => {
+                    matches!(
+                        action.as_deref(),
+                        Some("read") | Some("list") | Some("get") | Some("status")
+                    )
+                }
+                // Any tool misclassified as action-dependent fails closed.
+                _ => false,
+            };
+            if read_only {
                 ToolMutability::ReadOnly
+            } else {
+                ToolMutability::GlobalSideEffect
             }
-            _ => ToolMutability::GlobalSideEffect,
-        },
-        "job" => match action.as_deref() {
-            Some("list") | Some("status") | Some("inspect") | Some("events") | Some("tail") => {
-                ToolMutability::ReadOnly
-            }
-            _ => ToolMutability::GlobalSideEffect,
-        },
-        "bg_task" => match action.as_deref() {
-            Some("list") | Some("status") | Some("logs") | Some("tail") | Some("output") => {
-                ToolMutability::ReadOnly
-            }
-            _ => ToolMutability::GlobalSideEffect,
-        },
-        "subagent" => match action.as_deref() {
-            Some("list") | Some("status") | Some("inspect") => ToolMutability::ReadOnly,
-            _ => ToolMutability::GlobalSideEffect,
-        },
-        "tailscale_site" => match action.as_deref() {
-            Some("list") | Some("status") | Some("get") | Some("logs") => ToolMutability::ReadOnly,
-            _ => ToolMutability::GlobalSideEffect,
-        },
-        "plan" | "todo" | "todo_list" => match action.as_deref() {
-            Some("read") | Some("list") | Some("get") | Some("status") => ToolMutability::ReadOnly,
-            _ => ToolMutability::GlobalSideEffect,
-        },
-
-        "write_file" | "edit_file" => ToolMutability::FileWrite,
-
-        // Everything else — terminal, exec, apply_verified_diff, self_rebuild, send_message,
-        // peer_message, memory_update, hindsight_retain, ask_user, file_attach, mcp_plugin,
-        // plan_*, goal_update, unknown tools — is strictly serialized (fail-closed).
-        _ => ToolMutability::GlobalSideEffect,
+        }
     }
 }
 
@@ -388,7 +395,11 @@ pub fn plan_tool_batch_waves(descriptors: &[BatchCallDescriptor]) -> Vec<ToolBat
 
     for d in descriptors {
         let is_read_only = d.loop_blocked || d.mutability == ToolMutability::ReadOnly;
-        let lane_plugin = if is_read_only { None } else { d.plugin.as_deref() };
+        let lane_plugin = if is_read_only {
+            None
+        } else {
+            d.plugin.as_deref()
+        };
 
         if let Some(plugin) = lane_plugin {
             if !pending_parallel.is_empty() {
@@ -646,7 +657,8 @@ where
                         break;
                     }
                 } else {
-                    if !run_concurrent_group(indices, &sem, &slots, cancel_rx, &mut make_future).await
+                    if !run_concurrent_group(indices, &sem, &slots, cancel_rx, &mut make_future)
+                        .await
                     {
                         cancelled = true;
                         break;
@@ -1037,11 +1049,7 @@ mod tests {
         );
 
         // alpha, beta, alpha must not let the second alpha overtake the first.
-        let interleaved = vec![
-            mcp_call(0, &alpha),
-            mcp_call(1, &beta),
-            mcp_call(2, &alpha),
-        ];
+        let interleaved = vec![mcp_call(0, &alpha), mcp_call(1, &beta), mcp_call(2, &alpha)];
         assert_eq!(
             plan_tool_batch_waves(&interleaved),
             vec![
@@ -1063,7 +1071,14 @@ mod tests {
             ),
             mcp_call(2, &beta),
             describe_batch_call(3, "/ws", "read_file", &json!({"path": "a.rs"}), None, false),
-            describe_batch_call(4, "/ws", "terminal", &json!({"command": "cargo test"}), None, false),
+            describe_batch_call(
+                4,
+                "/ws",
+                "terminal",
+                &json!({"command": "cargo test"}),
+                None,
+                false,
+            ),
             mcp_call(5, &alpha),
         ];
         assert_eq!(
@@ -1253,7 +1268,10 @@ mod tests {
         )
         .await;
 
-        assert!(!report.cancelled, "a single timeout must not cancel the batch");
+        assert!(
+            !report.cancelled,
+            "a single timeout must not cancel the batch"
+        );
         assert!(matches!(
             &report.outcomes[0],
             CallSlotOutcome::Completed(v) if v == "slow-server-ok"
@@ -1323,15 +1341,15 @@ mod tests {
                 format!("res-{idx}")
             },
             move |idx, _| {
-                seen_c
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(idx);
+                seen_c.lock().unwrap_or_else(|e| e.into_inner()).push(idx);
             },
         )
         .await;
 
         assert!(!report.cancelled);
-        assert_eq!(*seen.lock().unwrap_or_else(|e| e.into_inner()), vec![0usize, 1, 2]);
+        assert_eq!(
+            *seen.lock().unwrap_or_else(|e| e.into_inner()),
+            vec![0usize, 1, 2]
+        );
     }
 }

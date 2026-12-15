@@ -12,7 +12,9 @@ mod mesh;
 mod props;
 mod sdl3;
 
-use brain::{compute_bone_matrices, m4_transform_pt, CharacterBrain, Emote, EnvTelemetry, Toy, WorkMode};
+use brain::{
+    compute_bone_matrices, m4_transform_pt, CharacterBrain, Emote, EnvTelemetry, Toy, WorkMode,
+};
 use gateway::{
     approve_pending_async, dispatch_job_async, load_gateway_config, send_chat_async, spawn_poller,
     ChatStreamState, GatewaySnapshot,
@@ -75,8 +77,16 @@ fn parse_cli() -> CliArgs {
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
-            "--size" => if let Some(v) = it.next() { out.size = parse_size(&v); },
-            "--mode" => if let Some(v) = it.next() { out.mode = v; },
+            "--size" => {
+                if let Some(v) = it.next() {
+                    out.size = parse_size(&v);
+                }
+            }
+            "--mode" => {
+                if let Some(v) = it.next() {
+                    out.mode = v;
+                }
+            }
             "--toy" => out.toy = it.next(),
             "--emote" => out.emote = it.next(),
             "--roam" => out.roam = true,
@@ -86,7 +96,10 @@ fn parse_cli() -> CliArgs {
             "--url" => out.url = it.next(),
             "--token" => out.token = it.next(),
             "--headless-bench" => {
-                let n = it.next().and_then(|v| v.parse::<usize>().ok()).unwrap_or(3000);
+                let n = it
+                    .next()
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(3000);
                 out.headless_bench = Some(n);
             }
             "-h" | "--help" => {
@@ -146,7 +159,7 @@ unsafe extern "C" fn tray_cb(userdata: *mut c_void, _entry: *mut c_void) {
 
 struct TrayHandle {
     tray: *mut c_void,
-    _actions: Vec<Box<TrayAction>>,
+    _actions: Vec<std::pin::Pin<Box<TrayAction>>>,
 }
 
 fn setup_tray(sdl: &Sdl3, queue: &Arc<TrayQueue>, roam: bool, quirks: bool) -> Option<TrayHandle> {
@@ -166,26 +179,37 @@ fn setup_tray(sdl: &Sdl3, queue: &Arc<TrayQueue>, roam: bool, quirks: bool) -> O
         return None;
     }
 
-    let mut actions: Vec<Box<TrayAction>> = Vec::new();
-    let mut add_item = |menu: *mut c_void, label: &str, flags: u32, cmd: Option<TrayCmd>| -> *mut c_void {
-        let cs = CString::new(label).unwrap();
-        let entry = unsafe { insert_at(menu, -1, cs.as_ptr(), flags) };
-        if let Some(c) = cmd {
-            if !entry.is_null() {
-                let mut boxed = Box::new(TrayAction {
-                    queue: Arc::clone(queue),
-                    cmd: c,
-                });
-                let ptr = (&mut *boxed) as *mut TrayAction as *mut c_void;
-                unsafe { set_cb(entry, tray_cb, ptr) };
-                actions.push(boxed);
+    let mut actions: Vec<std::pin::Pin<Box<TrayAction>>> = Vec::new();
+    let mut add_item =
+        |menu: *mut c_void, label: &str, flags: u32, cmd: Option<TrayCmd>| -> *mut c_void {
+            let cs = CString::new(label).unwrap();
+            let entry = unsafe { insert_at(menu, -1, cs.as_ptr(), flags) };
+            if let Some(c) = cmd {
+                if !entry.is_null() {
+                    let mut boxed = Box::pin(TrayAction {
+                        queue: Arc::clone(queue),
+                        cmd: c,
+                    });
+                    let ptr = (boxed.as_mut().get_mut()) as *mut TrayAction as *mut c_void;
+                    unsafe { set_cb(entry, tray_cb, ptr) };
+                    actions.push(boxed);
+                }
             }
-        }
-        entry
-    };
+            entry
+        };
 
-    add_item(root, "Talk / Give Job (HUD)", SDL_TRAYENTRY_BUTTON, Some(TrayCmd::ToggleTalkHud));
-    add_item(root, "Show / Hide Mouse", SDL_TRAYENTRY_BUTTON, Some(TrayCmd::ToggleVisible));
+    add_item(
+        root,
+        "Talk / Give Job (HUD)",
+        SDL_TRAYENTRY_BUTTON,
+        Some(TrayCmd::ToggleTalkHud),
+    );
+    add_item(
+        root,
+        "Show / Hide Mouse",
+        SDL_TRAYENTRY_BUTTON,
+        Some(TrayCmd::ToggleVisible),
+    );
     add_item(
         root,
         "Free-Roam Desktop",
@@ -204,9 +228,19 @@ fn setup_tray(sdl: &Sdl3, queue: &Arc<TrayQueue>, roam: bool, quirks: bool) -> O
         let sub = unsafe { create_sub(toy_entry) };
         if !sub.is_null() {
             for toy in Toy::ALL {
-                add_item(sub, toy.label(), SDL_TRAYENTRY_BUTTON, Some(TrayCmd::PlayToy(Some(toy))));
+                add_item(
+                    sub,
+                    toy.label(),
+                    SDL_TRAYENTRY_BUTTON,
+                    Some(TrayCmd::PlayToy(Some(toy))),
+                );
             }
-            add_item(sub, "Put Toy Away", SDL_TRAYENTRY_BUTTON, Some(TrayCmd::PlayToy(None)));
+            add_item(
+                sub,
+                "Put Toy Away",
+                SDL_TRAYENTRY_BUTTON,
+                Some(TrayCmd::PlayToy(None)),
+            );
         }
     }
 
@@ -215,7 +249,12 @@ fn setup_tray(sdl: &Sdl3, queue: &Arc<TrayQueue>, roam: bool, quirks: bool) -> O
         let sub = unsafe { create_sub(emote_entry) };
         if !sub.is_null() {
             for em in Emote::ALL {
-                add_item(sub, em.label(), SDL_TRAYENTRY_BUTTON, Some(TrayCmd::TriggerEmote(em)));
+                add_item(
+                    sub,
+                    em.label(),
+                    SDL_TRAYENTRY_BUTTON,
+                    Some(TrayCmd::TriggerEmote(em)),
+                );
             }
         }
     }
@@ -224,7 +263,12 @@ fn setup_tray(sdl: &Sdl3, queue: &Arc<TrayQueue>, roam: bool, quirks: bool) -> O
     if !mode_entry.is_null() {
         let sub = unsafe { create_sub(mode_entry) };
         if !sub.is_null() {
-            add_item(sub, "Auto (Live Modesty Gateway)", SDL_TRAYENTRY_BUTTON, Some(TrayCmd::SetMode(None)));
+            add_item(
+                sub,
+                "Auto (Live Modesty Gateway)",
+                SDL_TRAYENTRY_BUTTON,
+                Some(TrayCmd::SetMode(None)),
+            );
             for (lbl, wm) in [
                 ("Coding & Terminal", WorkMode::Coding),
                 ("Building & Wrench", WorkMode::Building),
@@ -237,7 +281,12 @@ fn setup_tray(sdl: &Sdl3, queue: &Arc<TrayQueue>, roam: bool, quirks: bool) -> O
                 ("Alert Beacon", WorkMode::Alert),
                 ("Calm Idle", WorkMode::Idle),
             ] {
-                add_item(sub, lbl, SDL_TRAYENTRY_BUTTON, Some(TrayCmd::SetMode(Some(wm))));
+                add_item(
+                    sub,
+                    lbl,
+                    SDL_TRAYENTRY_BUTTON,
+                    Some(TrayCmd::SetMode(Some(wm))),
+                );
             }
         }
     }
@@ -246,14 +295,37 @@ fn setup_tray(sdl: &Sdl3, queue: &Arc<TrayQueue>, roam: bool, quirks: bool) -> O
     if !size_entry.is_null() {
         let sub = unsafe { create_sub(size_entry) };
         if !sub.is_null() {
-            add_item(sub, "Compact (240 px)", SDL_TRAYENTRY_BUTTON, Some(TrayCmd::SetSize(240)));
-            add_item(sub, "Standard (320 px)", SDL_TRAYENTRY_BUTTON, Some(TrayCmd::SetSize(320)));
-            add_item(sub, "Hero (400 px)", SDL_TRAYENTRY_BUTTON, Some(TrayCmd::SetSize(400)));
+            add_item(
+                sub,
+                "Compact (240 px)",
+                SDL_TRAYENTRY_BUTTON,
+                Some(TrayCmd::SetSize(240)),
+            );
+            add_item(
+                sub,
+                "Standard (320 px)",
+                SDL_TRAYENTRY_BUTTON,
+                Some(TrayCmd::SetSize(320)),
+            );
+            add_item(
+                sub,
+                "Hero (400 px)",
+                SDL_TRAYENTRY_BUTTON,
+                Some(TrayCmd::SetSize(400)),
+            );
         }
     }
 
-    add_item(root, "Quit Desktop Mouse", SDL_TRAYENTRY_BUTTON, Some(TrayCmd::Quit));
-    Some(TrayHandle { tray, _actions: actions })
+    add_item(
+        root,
+        "Quit Desktop Mouse",
+        SDL_TRAYENTRY_BUTTON,
+        Some(TrayCmd::Quit),
+    );
+    Some(TrayHandle {
+        tray,
+        _actions: actions,
+    })
 }
 
 fn run_headless_bench(frames: usize) {
@@ -272,9 +344,17 @@ fn run_headless_bench(frames: usize) {
     };
 
     let modes = [
-        WorkMode::Idle, WorkMode::Coding, WorkMode::Building, WorkMode::Searching,
-        WorkMode::Reading, WorkMode::Writing, WorkMode::Thinking, WorkMode::Swarm,
-        WorkMode::Listening, WorkMode::Alert, WorkMode::Error,
+        WorkMode::Idle,
+        WorkMode::Coding,
+        WorkMode::Building,
+        WorkMode::Searching,
+        WorkMode::Reading,
+        WorkMode::Writing,
+        WorkMode::Thinking,
+        WorkMode::Swarm,
+        WorkMode::Listening,
+        WorkMode::Alert,
+        WorkMode::Error,
     ];
 
     let start = Instant::now();
@@ -307,7 +387,14 @@ fn run_headless_bench(frames: usize) {
             line_count: 0,
             max_lines: MAX_EXTRA_LINES,
         };
-        build_scene_extras(&mut sink, [nose, cr, cl], &pose, t, if mode.is_task_active() { 1.0 } else { 0.0 }, brain.pulse);
+        build_scene_extras(
+            &mut sink,
+            [nose, cr, cl],
+            &pose,
+            t,
+            if mode.is_task_active() { 1.0 } else { 0.0 },
+            brain.pulse,
+        );
         dyn_tris += sink.tri_count;
         dyn_lines += sink.line_count;
     }
@@ -334,12 +421,37 @@ fn run_headless_bench(frames: usize) {
 
 #[derive(Clone, Copy, Debug)]
 enum RoamPhase {
-    Scurry { tx: f32, ty: f32, max_speed: f32 },
-    Pause { until_t: f32 },
-    Crouch { tx: f32, ty: f32, start_t: f32, dur: f32 },
-    Pounce { sx: f32, sy: f32, tx: f32, ty: f32, start_t: f32, dur: f32, arc_h: f32 },
-    BallRoll { angle: f32, speed: f32 },
-    Dart { tx: f32, ty: f32 },
+    Scurry {
+        tx: f32,
+        ty: f32,
+        max_speed: f32,
+    },
+    Pause {
+        until_t: f32,
+    },
+    Crouch {
+        tx: f32,
+        ty: f32,
+        start_t: f32,
+        dur: f32,
+    },
+    Pounce {
+        sx: f32,
+        sy: f32,
+        tx: f32,
+        ty: f32,
+        start_t: f32,
+        dur: f32,
+        arc_h: f32,
+    },
+    BallRoll {
+        angle: f32,
+        speed: f32,
+    },
+    Dart {
+        tx: f32,
+        ty: f32,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -395,19 +507,21 @@ impl RoamAi {
         self.y = cy;
         self.vx = 0.0;
         self.vy = 0.0;
-        self.phase = RoamPhase::Pause { until_t: pause_until };
+        self.phase = RoamPhase::Pause {
+            until_t: pause_until,
+        };
     }
 
     fn pick_next_action(
         &mut self,
         t: f32,
-        bounds_w: f32,
-        bounds_h: f32,
+        bounds: [f32; 2],
         margin: f32,
-        cursor_lx: f32,
-        cursor_ly: f32,
+        cursor: [f32; 2],
         zoomies: bool,
     ) -> RoamPhase {
+        let [bounds_w, bounds_h] = bounds;
+        let [cursor_lx, cursor_ly] = cursor;
         let min_x = margin;
         let max_x = (bounds_w - margin).max(margin + 1.0);
         let min_y = margin;
@@ -437,10 +551,19 @@ impl RoamAi {
             let mut tx = (self.x + ang.cos() * dist).clamp(min_x, max_x);
             let mut ty = (self.y + ang.sin() * dist * 0.65).clamp(min_y, max_y);
             if (tx - self.x).hypot(ty - self.y) < 130.0 {
-                tx = if self.x < min_x + span_x * 0.5 { (self.x + 280.0).min(max_x) } else { (self.x - 280.0).max(min_x) };
+                tx = if self.x < min_x + span_x * 0.5 {
+                    (self.x + 280.0).min(max_x)
+                } else {
+                    (self.x - 280.0).max(min_x)
+                };
                 ty = (self.y - 60.0 + self.next_f01() * 120.0).clamp(min_y, max_y);
             }
-            return RoamPhase::Crouch { tx, ty, start_t: t, dur: 0.46 };
+            return RoamPhase::Crouch {
+                tx,
+                ty,
+                start_t: t,
+                dur: 0.46,
+            };
         }
 
         let (raw_x, raw_y, speed) = if roll < 0.56 {
@@ -459,19 +582,36 @@ impl RoamAi {
             // 24%: Curious stalk/peek near user's cursor (stops ~190-270px away so it never blocks clicks!)
             let ang = self.next_f01() * std::f32::consts::TAU;
             let dist = 190.0 + self.next_f01() * 85.0;
-            (cursor_lx + ang.cos() * dist, cursor_ly + ang.sin() * dist, 175.0 + self.next_f01() * 75.0)
+            (
+                cursor_lx + ang.cos() * dist,
+                cursor_ly + ang.sin() * dist,
+                175.0 + self.next_f01() * 75.0,
+            )
         } else if roll < 0.92 {
             // 12%: Screen edges & cozy corners
             let edge = (self.next_f01() * 3.0) as u32;
             let (ex, ey) = match edge {
-                0 => (min_x + self.next_f01() * 34.0, min_y + self.next_f01() * span_y),
-                1 => (max_x - self.next_f01() * 34.0, min_y + self.next_f01() * span_y),
-                _ => (min_x + self.next_f01() * span_x, min_y + self.next_f01() * 44.0),
+                0 => (
+                    min_x + self.next_f01() * 34.0,
+                    min_y + self.next_f01() * span_y,
+                ),
+                1 => (
+                    max_x - self.next_f01() * 34.0,
+                    min_y + self.next_f01() * span_y,
+                ),
+                _ => (
+                    min_x + self.next_f01() * span_x,
+                    min_y + self.next_f01() * 44.0,
+                ),
             };
             (ex, ey, 165.0 + self.next_f01() * 80.0)
         } else {
             // 8%: Adventurous cross-screen dash!
-            (min_x + self.next_f01() * span_x, min_y + self.next_f01() * span_y, 260.0 + self.next_f01() * 90.0)
+            (
+                min_x + self.next_f01() * span_x,
+                min_y + self.next_f01() * span_y,
+                260.0 + self.next_f01() * 90.0,
+            )
         };
 
         RoamPhase::Scurry {
@@ -510,7 +650,16 @@ impl RoamAi {
                 self.vx = 0.0;
                 self.vy = 0.0;
             }
-            return RoamStepOut { cx: self.x, cy: self.y, vx: self.vx, vy: self.vy, crouch: 0.0, jump_arc: 0.0, dodged: false, landed: false };
+            return RoamStepOut {
+                cx: self.x,
+                cy: self.y,
+                vx: self.vx,
+                vy: self.vy,
+                crouch: 0.0,
+                jump_arc: 0.0,
+                dodged: false,
+                landed: false,
+            };
         }
 
         let mut dodged = false;
@@ -527,7 +676,10 @@ impl RoamAi {
                 let ty = (self.y + (self.next_f01() - 0.5) * 160.0).clamp(min_y, max_y);
                 self.phase = RoamPhase::Dart { tx, ty };
                 dodged = true;
-            } else if !matches!(self.phase, RoamPhase::Dart { .. } | RoamPhase::Pounce { .. }) {
+            } else if !matches!(
+                self.phase,
+                RoamPhase::Dart { .. } | RoamPhase::Pounce { .. }
+            ) {
                 // Polite gentle stop when user hovers over the mouse so it's effortless to click or pet!
                 let damp = (1.0 - 15.0 * dt).max(0.0);
                 self.vx *= damp;
@@ -536,7 +688,16 @@ impl RoamAi {
                     self.vx = 0.0;
                     self.vy = 0.0;
                 }
-                return RoamStepOut { cx: self.x, cy: self.y, vx: self.vx, vy: self.vy, crouch: 0.0, jump_arc: 0.0, dodged: false, landed: false };
+                return RoamStepOut {
+                    cx: self.x,
+                    cy: self.y,
+                    vx: self.vx,
+                    vy: self.vy,
+                    crouch: 0.0,
+                    jump_arc: 0.0,
+                    dodged: false,
+                    landed: false,
+                };
             }
         }
 
@@ -544,7 +705,10 @@ impl RoamAi {
         if hamster_ball {
             if !matches!(self.phase, RoamPhase::BallRoll { .. }) {
                 let ang = self.next_f01() * std::f32::consts::TAU;
-                self.phase = RoamPhase::BallRoll { angle: ang, speed: 300.0 + self.next_f01() * 80.0 };
+                self.phase = RoamPhase::BallRoll {
+                    angle: ang,
+                    speed: 300.0 + self.next_f01() * 80.0,
+                };
             }
         } else if matches!(self.phase, RoamPhase::BallRoll { .. }) {
             self.phase = RoamPhase::Pause { until_t: t + 1.0 };
@@ -554,10 +718,18 @@ impl RoamAi {
             let needs_sprint = match self.phase {
                 RoamPhase::Scurry { max_speed, .. } => max_speed < 360.0,
                 RoamPhase::Pause { .. } | RoamPhase::Crouch { .. } => true,
-                RoamPhase::Dart { .. } | RoamPhase::Pounce { .. } | RoamPhase::BallRoll { .. } => false,
+                RoamPhase::Dart { .. } | RoamPhase::Pounce { .. } | RoamPhase::BallRoll { .. } => {
+                    false
+                }
             };
             if needs_sprint {
-                self.phase = self.pick_next_action(t, bounds_w, bounds_h, margin, cursor_lx, cursor_ly, true);
+                self.phase = self.pick_next_action(
+                    t,
+                    [bounds_w, bounds_h],
+                    margin,
+                    [cursor_lx, cursor_ly],
+                    true,
+                );
             }
         }
 
@@ -608,10 +780,21 @@ impl RoamAi {
                     self.vy = 0.0;
                 }
                 if t >= until_t {
-                    self.phase = self.pick_next_action(t, bounds_w, bounds_h, margin, cursor_lx, cursor_ly, zoomies);
+                    self.phase = self.pick_next_action(
+                        t,
+                        [bounds_w, bounds_h],
+                        margin,
+                        [cursor_lx, cursor_ly],
+                        zoomies,
+                    );
                 }
             }
-            RoamPhase::Crouch { tx, ty, start_t, dur } => {
+            RoamPhase::Crouch {
+                tx,
+                ty,
+                start_t,
+                dur,
+            } => {
                 self.vx *= (1.0 - 12.0 * dt).max(0.0);
                 self.vy *= (1.0 - 12.0 * dt).max(0.0);
                 let u = ((t - start_t) / dur).clamp(0.0, 1.0);
@@ -631,7 +814,15 @@ impl RoamAi {
                     };
                 }
             }
-            RoamPhase::Pounce { sx, sy, tx, ty, start_t, dur, arc_h } => {
+            RoamPhase::Pounce {
+                sx,
+                sy,
+                tx,
+                ty,
+                start_t,
+                dur,
+                arc_h,
+            } => {
                 let u = ((t - start_t) / dur).clamp(0.0, 1.0);
                 let ease = u * u * (3.0 - 2.0 * u);
                 let next_x = sx + (tx - sx) * ease;
@@ -656,7 +847,11 @@ impl RoamAi {
                 let dy = ty - self.y;
                 let dist = dx.hypot(dy);
                 if dist < 12.0 {
-                    let wait = if zoomies { 0.18 } else { 1.6 + self.next_f01() * 3.0 };
+                    let wait = if zoomies {
+                        0.18
+                    } else {
+                        1.6 + self.next_f01() * 3.0
+                    };
                     self.phase = RoamPhase::Pause { until_t: t + wait };
                 } else {
                     let ramp = (dist / 100.0).clamp(0.20, 1.0);
@@ -734,7 +929,9 @@ impl DesktopTrail {
         }
     }
 
-    fn spawn(&mut self, x: f32, y: f32, vx: f32, vy: f32, size: f32, max_life: f32, color: [f32; 3]) {
+    fn spawn(&mut self, pos: [f32; 2], vel: [f32; 2], size: f32, max_life: f32, color: [f32; 3]) {
+        let [x, y] = pos;
+        let [vx, vy] = vel;
         self.sparks[self.cursor] = TrailSpark {
             active: true,
             x,
@@ -753,7 +950,13 @@ impl DesktopTrail {
         for i in 0..count {
             let a = (i as f32 / count.max(1) as f32) * std::f32::consts::TAU;
             let spd = 38.0 + (i % 3) as f32 * 22.0;
-            self.spawn(cx, cy, a.cos() * spd, a.sin() * spd - 16.0, 2.8, 0.65, color);
+            self.spawn(
+                [cx, cy],
+                [a.cos() * spd, a.sin() * spd - 16.0],
+                2.8,
+                0.65,
+                color,
+            );
         }
     }
 
@@ -779,14 +982,25 @@ impl DesktopTrail {
     }
 }
 
-fn mouse_hitbox_rect(cx: f32, cy: f32, stage_size: i32, bounds_w: i32, bounds_h: i32) -> (i16, i16, u16, u16) {
+fn mouse_hitbox_rect(
+    cx: f32,
+    cy: f32,
+    stage_size: i32,
+    bounds_w: i32,
+    bounds_h: i32,
+) -> (i16, i16, u16, u16) {
     let hw = (stage_size as f32 * 0.52).max(110.0);
     let hh = (stage_size as f32 * 0.62).max(130.0);
     let x = (cx - hw * 0.5).clamp(0.0, (bounds_w as f32 - 16.0).max(0.0));
     let y = (cy - hh * 0.5).clamp(0.0, (bounds_h as f32 - 16.0).max(0.0));
     let w = hw.min((bounds_w as f32 - x).max(16.0));
     let h = hh.min((bounds_h as f32 - y).max(16.0));
-    (x.round() as i16, y.round() as i16, w.round() as u16, h.round() as u16)
+    (
+        x.round() as i16,
+        y.round() as i16,
+        w.round() as u16,
+        h.round() as u16,
+    )
 }
 
 fn apply_window_layout(
@@ -796,8 +1010,16 @@ fn apply_window_layout(
     mouse_size: i32,
     hud_open: bool,
 ) -> (i32, i32) {
-    let target_w = if hud_open { mouse_size.max(360) } else { mouse_size };
-    let target_h = if hud_open { mouse_size + 154 } else { mouse_size };
+    let target_w = if hud_open {
+        mouse_size.max(360)
+    } else {
+        mouse_size
+    };
+    let target_h = if hud_open {
+        mouse_size + 154
+    } else {
+        mouse_size
+    };
     unsafe {
         let (mut wx, mut wy) = (0_i32, 0_i32);
         (sdl.get_window_position)(window, &mut wx, &mut wy);
@@ -854,7 +1076,12 @@ fn main() {
         (sdl.gl_set_attribute)(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
     }
 
-    let mut usable = SDL_Rect { x: 0, y: 0, w: 1920, h: 1080 };
+    let mut usable = SDL_Rect {
+        x: 0,
+        y: 0,
+        w: 1920,
+        h: 1080,
+    };
     unsafe {
         let disp = (sdl.get_primary_display)();
         let _ = (sdl.get_display_usable_bounds)(disp, &mut usable);
@@ -958,9 +1185,16 @@ fn main() {
     let gw_shared = Arc::new(Mutex::new(GatewaySnapshot::default()));
     let chat_shared = Arc::new(Mutex::new(ChatStreamState::default()));
     let stop_flag = Arc::new(AtomicBool::new(false));
-    let _poller = spawn_poller(api_url.clone(), api_token.clone(), Arc::clone(&gw_shared), Arc::clone(&stop_flag));
+    let _poller = spawn_poller(
+        api_url.clone(),
+        api_token.clone(),
+        Arc::clone(&gw_shared),
+        Arc::clone(&stop_flag),
+    );
 
-    let tray_queue = Arc::new(TrayQueue { cmds: Mutex::new(VecDeque::new()) });
+    let tray_queue = Arc::new(TrayQueue {
+        cmds: Mutex::new(VecDeque::new()),
+    });
     let mut roam_enabled = cli.roam;
     let mut quirks_enabled = !cli.no_quirks;
     let tray_handle = setup_tray(&sdl, &tray_queue, roam_enabled, quirks_enabled);
@@ -1037,33 +1271,41 @@ fn main() {
         last_shape_state = (hb.0, hb.1, hb.2, hb.3, hud.open, false);
     }
 
-    let set_hud_open = |open: bool, hud: &mut HudState, win_w: &mut i32, win_h: &mut i32, mouse_size: i32| {
-        if hud.open == open {
-            return;
-        }
-        hud.open = open;
-        if !overlay_mode {
-            let (nw, nh) = apply_window_layout(&sdl, window, usable, mouse_size, open);
-            *win_w = nw;
-            *win_h = nh;
-        }
-        unsafe {
-            if let Some(set_foc) = sdl.set_window_focusable {
-                set_foc(window, open);
+    let set_hud_open =
+        |open: bool, hud: &mut HudState, win_w: &mut i32, win_h: &mut i32, mouse_size: i32| {
+            if hud.open == open {
+                return;
             }
-            if open {
-                if let Some(raise) = sdl.raise_window { raise(window); }
-                if let Some(st) = sdl.start_text_input { st(window); }
-            } else if let Some(sp) = sdl.stop_text_input {
-                sp(window);
+            hud.open = open;
+            if !overlay_mode {
+                let (nw, nh) = apply_window_layout(&sdl, window, usable, mouse_size, open);
+                *win_w = nw;
+                *win_h = nh;
             }
-        }
-    };
+            unsafe {
+                if let Some(set_foc) = sdl.set_window_focusable {
+                    set_foc(window, open);
+                }
+                if open {
+                    if let Some(raise) = sdl.raise_window {
+                        raise(window);
+                    }
+                    if let Some(st) = sdl.start_text_input {
+                        st(window);
+                    }
+                } else if let Some(sp) = sdl.stop_text_input {
+                    sp(window);
+                }
+            }
+        };
 
     while running {
         let frame_start = Instant::now();
         let t = frame_start.duration_since(start_instant).as_secs_f32();
-        let dt = frame_start.duration_since(last_frame).as_secs_f32().clamp(0.005, 0.066);
+        let dt = frame_start
+            .duration_since(last_frame)
+            .as_secs_f32()
+            .clamp(0.005, 0.066);
         last_frame = frame_start;
 
         // 1. Drain tray menu commands
@@ -1098,7 +1340,8 @@ fn main() {
                     TrayCmd::SetSize(sz) => {
                         mouse_size = sz;
                         if !overlay_mode {
-                            let (nw, nh) = apply_window_layout(&sdl, window, usable, mouse_size, hud.open);
+                            let (nw, nh) =
+                                apply_window_layout(&sdl, window, usable, mouse_size, hud.open);
                             win_w = nw;
                             win_h = nh;
                         }
@@ -1139,25 +1382,39 @@ fn main() {
                     if hud.open {
                         match key {
                             27 => set_hud_open(false, &mut hud, &mut win_w, &mut win_h, mouse_size), // Esc closes HUD
-                            8 => { hud.input.pop(); } // Backspace
-                            9 => { // Tab toggles CHAT <-> JOB
-                                hud.mode = if hud.mode == HudMode::Chat { HudMode::Job } else { HudMode::Chat };
+                            8 => {
+                                hud.input.pop();
+                            } // Backspace
+                            9 => {
+                                // Tab toggles CHAT <-> JOB
+                                hud.mode = if hud.mode == HudMode::Chat {
+                                    HudMode::Job
+                                } else {
+                                    HudMode::Chat
+                                };
                                 brain.trigger_pulse(0.6);
                             }
-                            13 => { // Enter sends message or dispatches job!
+                            13 => {
+                                // Enter sends message or dispatches job!
                                 let msg = hud.input.trim().to_string();
                                 hud.input.clear();
                                 if !msg.is_empty() {
                                     if let Some(rest) = msg.strip_prefix("/toy ") {
                                         if let Some(toy) = Toy::from_str(rest) {
                                             brain.play_toy(toy, t, None);
-                                            hud.status = format!("TOY: {}", toy.label().to_ascii_uppercase());
+                                            hud.status = format!(
+                                                "TOY: {}",
+                                                toy.label().to_ascii_uppercase()
+                                            );
                                             hud.reply = format!("Summoned {}!", toy.label());
                                         }
                                     } else if let Some(rest) = msg.strip_prefix("/emote ") {
                                         if let Some(em) = Emote::from_str(rest) {
                                             brain.trigger_emote(em, t);
-                                            hud.status = format!("EMOTE: {}", em.label().to_ascii_uppercase());
+                                            hud.status = format!(
+                                                "EMOTE: {}",
+                                                em.label().to_ascii_uppercase()
+                                            );
                                         }
                                     } else if msg == "/clear" {
                                         brain.clear_toy();
@@ -1169,25 +1426,64 @@ fn main() {
                                         } else {
                                             brain.set_locomotion(0.0, 0.0);
                                         }
-                                        hud.status = if roam_enabled { "ROAM: ON".into() } else { "ROAM: OFF".into() };
-                                        hud.reply = if roam_enabled { "Free-roaming across desktop!".into() } else { "Staying put!".into() };
+                                        hud.status = if roam_enabled {
+                                            "ROAM: ON".into()
+                                        } else {
+                                            "ROAM: OFF".into()
+                                        };
+                                        hud.reply = if roam_enabled {
+                                            "Free-roaming across desktop!".into()
+                                        } else {
+                                            "Staying put!".into()
+                                        };
                                     } else if msg == "/status" {
-                                        let gtemp = gw_shared.lock().ok().and_then(|g| g.env.gpu_temp_c).map(|v| format!("{}C", v.round() as i32)).unwrap_or_else(|| "N/A".into());
-                                        let online = gw_shared.lock().map(|g| g.online).unwrap_or(false);
-                                        hud.status = if online { "GATEWAY ONLINE".into() } else { "STANDALONE".into() };
-                                        hud.reply = format!("Mode: {} | GPU: {} | Approvals: {} | Roam: {}", active_mode_name(demo_mode), gtemp, hud.pending_approvals, if roam_enabled { "ON" } else { "OFF" });
+                                        let gtemp = gw_shared
+                                            .lock()
+                                            .ok()
+                                            .and_then(|g| g.env.gpu_temp_c)
+                                            .map(|v| format!("{}C", v.round() as i32))
+                                            .unwrap_or_else(|| "N/A".into());
+                                        let online =
+                                            gw_shared.lock().map(|g| g.online).unwrap_or(false);
+                                        hud.status = if online {
+                                            "GATEWAY ONLINE".into()
+                                        } else {
+                                            "STANDALONE".into()
+                                        };
+                                        hud.reply = format!(
+                                            "Mode: {} | GPU: {} | Approvals: {} | Roam: {}",
+                                            active_mode_name(demo_mode),
+                                            gtemp,
+                                            hud.pending_approvals,
+                                            if roam_enabled { "ON" } else { "OFF" }
+                                        );
                                     } else if msg == "/help" {
                                         hud.status = "COMMANDS".into();
                                         hud.reply = "Type to chat, TAB for JOB mode, /job <task>, /toy <name>, /emote <name>, /status, /roam, /clear".into();
                                     } else if let Some(job_prompt) = msg.strip_prefix("/job ") {
                                         brain.trigger_pulse(1.0);
-                                        dispatch_job_async(api_url.clone(), api_token.clone(), job_prompt.trim().to_string(), Arc::clone(&chat_shared));
+                                        dispatch_job_async(
+                                            api_url.clone(),
+                                            api_token.clone(),
+                                            job_prompt.trim().to_string(),
+                                            Arc::clone(&chat_shared),
+                                        );
                                     } else if hud.mode == HudMode::Job {
                                         brain.trigger_pulse(1.0);
-                                        dispatch_job_async(api_url.clone(), api_token.clone(), msg, Arc::clone(&chat_shared));
+                                        dispatch_job_async(
+                                            api_url.clone(),
+                                            api_token.clone(),
+                                            msg,
+                                            Arc::clone(&chat_shared),
+                                        );
                                     } else {
                                         brain.trigger_pulse(0.9);
-                                        send_chat_async(api_url.clone(), api_token.clone(), msg, Arc::clone(&chat_shared));
+                                        send_chat_async(
+                                            api_url.clone(),
+                                            api_token.clone(),
+                                            msg,
+                                            Arc::clone(&chat_shared),
+                                        );
                                     }
                                 }
                             }
@@ -1196,7 +1492,9 @@ fn main() {
                     } else {
                         match key {
                             27 => running = false,
-                            13 | 47 => set_hud_open(true, &mut hud, &mut win_w, &mut win_h, mouse_size), // Enter or '/' opens Talk HUD!
+                            13 | 47 => {
+                                set_hud_open(true, &mut hud, &mut win_w, &mut win_h, mouse_size)
+                            } // Enter or '/' opens Talk HUD!
                             32 => brain.trigger_emote(Emote::Celebrate, t),
                             49..=57 => {
                                 let idx = (key - 49) as usize;
@@ -1247,7 +1545,11 @@ fn main() {
                                 continue;
                             }
                             HudClickAction::Approve => {
-                                approve_pending_async(api_url.clone(), api_token.clone(), Arc::clone(&chat_shared));
+                                approve_pending_async(
+                                    api_url.clone(),
+                                    api_token.clone(),
+                                    Arc::clone(&chat_shared),
+                                );
                                 brain.trigger_emote(Emote::Celebrate, t);
                                 continue;
                             }
@@ -1300,7 +1602,12 @@ fn main() {
                         } else {
                             brain.on_land_bounce();
                             if overlay_mode {
-                                desktop_trail.burst(mouse_cx, mouse_cy + mouse_size as f32 * 0.25, 10, [0.28, 0.96, 1.0]);
+                                desktop_trail.burst(
+                                    mouse_cx,
+                                    mouse_cy + mouse_size as f32 * 0.25,
+                                    10,
+                                    [0.28, 0.96, 1.0],
+                                );
                                 roam_ai.sync_pos(mouse_cx, mouse_cy, t + 2.2);
                             } else {
                                 let (mut cx, mut cy) = (0_i32, 0_i32);
@@ -1338,10 +1645,11 @@ fn main() {
                                         brain.on_pet_stroke(t, 0.32);
                                         if overlay_mode {
                                             desktop_trail.spawn(
-                                                mouse_cx + (dx * 0.4).clamp(-26.0, 26.0),
-                                                mouse_cy - mouse_size as f32 * 0.22,
-                                                dx * 1.4,
-                                                -42.0,
+                                                [
+                                                    mouse_cx + (dx * 0.4).clamp(-26.0, 26.0),
+                                                    mouse_cy - mouse_size as f32 * 0.22,
+                                                ],
+                                                [dx * 1.4, -42.0],
                                                 2.8,
                                                 0.85,
                                                 [1.0, 0.78, 0.36],
@@ -1390,8 +1698,14 @@ fn main() {
                 let vy = gy - last_gy;
                 brain.on_drag_state(true, vx, vy, t);
                 if overlay_mode {
-                    mouse_cx = (drag_origin_x + dx).clamp(stage_margin, (win_w as f32 - stage_margin).max(stage_margin));
-                    mouse_cy = (drag_origin_y + dy).clamp(stage_margin, (win_h as f32 - stage_margin).max(stage_margin));
+                    mouse_cx = (drag_origin_x + dx).clamp(
+                        stage_margin,
+                        (win_w as f32 - stage_margin).max(stage_margin),
+                    );
+                    mouse_cy = (drag_origin_y + dy).clamp(
+                        stage_margin,
+                        (win_h as f32 - stage_margin).max(stage_margin),
+                    );
                 } else {
                     let nx = (drag_origin_x + dx).round() as i32;
                     let ny = (drag_origin_y + dy).round() as i32;
@@ -1421,11 +1735,22 @@ fn main() {
                 && cursor_ly <= hud.panel_rect[1] + hud.panel_rect[3];
             in_mouse || in_hud
         } else {
-            gx >= wx as f32 && gx <= (wx + win_w) as f32 && gy >= wy as f32 && gy <= (wy + win_h) as f32
+            gx >= wx as f32
+                && gx <= (wx + win_w) as f32
+                && gy >= wy as f32
+                && gy <= (wy + win_h) as f32
         };
 
-        let world_mouse_x = if overlay_mode { wx as f32 + mouse_cx } else { wx as f32 + win_w as f32 * 0.5 };
-        let world_mouse_y = if overlay_mode { wy as f32 + mouse_cy } else { wy as f32 + mouse_size as f32 * 0.48 };
+        let world_mouse_x = if overlay_mode {
+            wx as f32 + mouse_cx
+        } else {
+            wx as f32 + win_w as f32 * 0.5
+        };
+        let world_mouse_y = if overlay_mode {
+            wy as f32 + mouse_cy
+        } else {
+            wy as f32 + mouse_size as f32 * 0.48
+        };
         let target_lx = ((gx - world_mouse_x) / 560.0).clamp(-1.0, 1.0);
         let target_ly = ((gy - world_mouse_y) / 420.0).clamp(-1.0, 1.0);
         smooth_lx += (target_lx - smooth_lx) * 0.18;
@@ -1436,9 +1761,21 @@ fn main() {
             if let Ok(mut g) = gw_shared.lock() {
                 let fin = g.just_finished_busy;
                 g.just_finished_busy = false;
-                (g.mode, g.env.clone(), g.label.clone(), g.pending_approvals, fin)
+                (
+                    g.mode,
+                    g.env.clone(),
+                    g.label.clone(),
+                    g.pending_approvals,
+                    fin,
+                )
             } else {
-                (WorkMode::Idle, EnvTelemetry::default(), "STANDALONE".into(), 0, false)
+                (
+                    WorkMode::Idle,
+                    EnvTelemetry::default(),
+                    "STANDALONE".into(),
+                    0,
+                    false,
+                )
             }
         };
         env.quirks_enabled = quirks_enabled;
@@ -1481,8 +1818,16 @@ fn main() {
         } else {
             (usable.w as f32, usable.h as f32)
         };
-        let roam_cursor_x = if overlay_mode { cursor_lx } else { gx - usable.x as f32 };
-        let roam_cursor_y = if overlay_mode { cursor_ly } else { gy - usable.y as f32 };
+        let roam_cursor_x = if overlay_mode {
+            cursor_lx
+        } else {
+            gx - usable.x as f32
+        };
+        let roam_cursor_y = if overlay_mode {
+            cursor_ly
+        } else {
+            gy - usable.y as f32
+        };
 
         if roam_enabled && !dragging && !hud.open && visible {
             let step_out = roam_ai.step(
@@ -1512,20 +1857,34 @@ fn main() {
             if step_out.dodged {
                 brain.trigger_pulse(0.95);
                 if overlay_mode {
-                    desktop_trail.burst(mouse_cx, mouse_cy + mouse_size as f32 * 0.22, 10, [1.0, 0.42, 0.36]);
+                    desktop_trail.burst(
+                        mouse_cx,
+                        mouse_cy + mouse_size as f32 * 0.22,
+                        10,
+                        [1.0, 0.42, 0.36],
+                    );
                 }
             }
             if step_out.landed {
                 brain.on_land_bounce();
                 if overlay_mode {
-                    desktop_trail.burst(mouse_cx, mouse_cy + mouse_size as f32 * 0.28, 12, [0.30, 1.0, 0.80]);
+                    desktop_trail.burst(
+                        mouse_cx,
+                        mouse_cy + mouse_size as f32 * 0.28,
+                        12,
+                        [0.30, 1.0, 0.80],
+                    );
                 }
             }
 
             // Spawn luminous world-space holographic pawprint / stardust trail behind him across the desktop!
             let spd = step_out.vx.hypot(step_out.vy);
             if overlay_mode && (spd > 42.0 || step_out.jump_arc > 0.05) {
-                let interval = if zoomies || hamster_ball || step_out.jump_arc > 0.05 { 0.032 } else { 0.068 };
+                let interval = if zoomies || hamster_ball || step_out.jump_arc > 0.05 {
+                    0.032
+                } else {
+                    0.068
+                };
                 if t - desktop_trail.last_spawn_t >= interval {
                     desktop_trail.last_spawn_t = t;
                     let col = if zoomies {
@@ -1539,10 +1898,8 @@ fn main() {
                     };
                     let jitter = ((t * 37.0).sin()) * 9.0;
                     desktop_trail.spawn(
-                        mouse_cx + jitter,
-                        mouse_cy + mouse_size as f32 * 0.26,
-                        -step_out.vx * 0.12,
-                        -step_out.vy * 0.12 - 10.0,
+                        [mouse_cx + jitter, mouse_cy + mouse_size as f32 * 0.26],
+                        [-step_out.vx * 0.12, -step_out.vy * 0.12 - 10.0],
                         if zoomies || hamster_ball { 3.1 } else { 2.3 },
                         if zoomies || hamster_ball { 0.92 } else { 0.72 },
                         col,
@@ -1602,7 +1959,14 @@ fn main() {
                     live_lbl,
                 );
             } else {
-                hud.build(win_w as f32, win_h as f32, mouse_size as f32, t, hovered, live_lbl);
+                hud.build(
+                    win_w as f32,
+                    win_h as f32,
+                    mouse_size as f32,
+                    t,
+                    hovered,
+                    live_lbl,
+                );
             }
 
             // Update X11 click-through ShapeInput mask so 99% of desktop passes clicks straight through!
@@ -1639,7 +2003,7 @@ fn main() {
 
             // Scale 2D trails & HUD logical coordinates to framebuffer pixel coordinates if HiDPI
             if (scale_x - 1.0).abs() > 0.01 || (scale_y - 1.0).abs() > 0.01 {
-                for v in hud.verts.chunks_exact_mut(6) {
+                for v in hud.verts.as_chunks_mut::<6>().0 {
                     v[0] *= scale_x;
                     v[1] *= scale_y;
                 }
@@ -1649,12 +2013,20 @@ fn main() {
             let m_px_h = (mouse_size as f32 * scale_y).round() as i32;
             let (mvx, mvy) = if overlay_mode {
                 let vx = ((mouse_cx - mouse_size as f32 * 0.5) * scale_x).round() as i32;
-                let vy = (ph as f32 - (mouse_cy + mouse_size as f32 * 0.5) * scale_y).round() as i32;
+                let vy =
+                    (ph as f32 - (mouse_cy + mouse_size as f32 * 0.5) * scale_y).round() as i32;
                 (vx, vy)
             } else {
                 ((pw - m_px_w) / 2, ph - m_px_h)
             };
-            renderer.render(pw, ph, [mvx, mvy, m_px_w, m_px_h], t, active_mode, &brain, &hud.verts);
+            renderer.render(
+                [pw, ph],
+                [mvx, mvy, m_px_w, m_px_h],
+                t,
+                active_mode,
+                &brain,
+                &hud.verts,
+            );
             unsafe { (sdl.gl_swap_window)(window) };
 
             if let (Some(th), Some(set_tip)) = (&tray_handle, sdl.set_tray_tooltip) {
@@ -1698,11 +2070,19 @@ mod tests {
 
     #[test]
     fn hd_mesh_and_gpu_skinning_invariants() {
-        assert!(V_COUNT >= 310, "HD sculpted mesh should include crown gems, chest core, nose gem, tail finial");
-        assert!(T_COUNT >= 550);
-        assert!(E_COUNT >= 580);
+        const {
+            assert!(
+                V_COUNT >= 310,
+                "HD sculpted mesh should include crown gems, chest core, nose gem, tail finial"
+            );
+            assert!(T_COUNT >= 550);
+            assert!(E_COUNT >= 580);
+        }
         let mut brain = CharacterBrain::new(7);
-        let env = EnvTelemetry { quirks_enabled: true, ..Default::default() };
+        let env = EnvTelemetry {
+            quirks_enabled: true,
+            ..Default::default()
+        };
         let pose = brain.update(1.0, 1.0 / 60.0, WorkMode::Coding, 0.2, -0.1, &env);
         let bones = compute_bone_matrices(&pose);
         for m in &bones {
@@ -1713,7 +2093,10 @@ mod tests {
     #[test]
     fn adaptive_fps_scales_by_activity() {
         let mut brain = CharacterBrain::new(11);
-        let env = EnvTelemetry { quirks_enabled: false, ..Default::default() };
+        let env = EnvTelemetry {
+            quirks_enabled: false,
+            ..Default::default()
+        };
         assert_eq!(brain.target_fps(WorkMode::Idle, false, false), 30);
         assert_eq!(brain.target_fps(WorkMode::Idle, true, false), 60);
         assert_eq!(brain.target_fps(WorkMode::Coding, false, false), 60);
@@ -1724,11 +2107,15 @@ mod tests {
 
     #[test]
     fn zero_dep_json_helpers_and_hud_build() {
-        let sample = r#"{"pending_approvals":2,"busy":true,"active_tool":"edit_file","temp_c":74.5}"#;
+        let sample =
+            r#"{"pending_approvals":2,"busy":true,"active_tool":"edit_file","temp_c":74.5}"#;
         assert_eq!(json_get_f64(sample, "pending_approvals"), Some(2.0));
         assert_eq!(json_get_f64(sample, "temp_c"), Some(74.5));
         assert_eq!(json_get_bool(sample, "busy"), Some(true));
-        assert_eq!(json_get_str(sample, "active_tool").as_deref(), Some("edit_file"));
+        assert_eq!(
+            json_get_str(sample, "active_tool").as_deref(),
+            Some("edit_file")
+        );
         assert_eq!(json_escape("a\"b\nc"), "a\\\"b\\nc");
 
         let mut hud = HudState::new();
@@ -1736,7 +2123,10 @@ mod tests {
         hud.pending_approvals = 1;
         hud.input = "fix tests".into();
         hud.build(344.0, 358.0, 210.0, 1.0, true, "CODING");
-        assert!(hud.verts.len() > 600, "HUD should generate glass panel, pills, and bitmap text quads");
+        assert!(
+            hud.verts.len() > 600,
+            "HUD should generate glass panel, pills, and bitmap text quads"
+        );
     }
 
     #[test]
@@ -1784,15 +2174,39 @@ mod tests {
     fn desktop_roam_ai_navigates_within_bounds_and_drives_gait() {
         let mut roam = RoamAi::new(1600.0, 920.0, 1337);
         let mut brain = CharacterBrain::new(1337);
-        let env = EnvTelemetry { quirks_enabled: false, ..Default::default() };
+        let env = EnvTelemetry {
+            quirks_enabled: false,
+            ..Default::default()
+        };
         let mut moved = false;
         let mut saw_walking_fps = false;
         let margin = 140.0;
         for step in 0..360 {
             let t = step as f32 / 60.0;
-            let out = roam.step(t, 1.0 / 60.0, 2560.0, 1440.0, margin, 1280.0, 720.0, 0.0, false, false, false, false);
-            assert!(out.cx >= margin - 1.0 && out.cx <= 2560.0 - margin + 1.0, "x out of bounds: {}", out.cx);
-            assert!(out.cy >= 0.0 && out.cy <= 1440.0, "y out of bounds: {}", out.cy);
+            let out = roam.step(
+                t,
+                1.0 / 60.0,
+                2560.0,
+                1440.0,
+                margin,
+                1280.0,
+                720.0,
+                0.0,
+                false,
+                false,
+                false,
+                false,
+            );
+            assert!(
+                out.cx >= margin - 1.0 && out.cx <= 2560.0 - margin + 1.0,
+                "x out of bounds: {}",
+                out.cx
+            );
+            assert!(
+                out.cy >= 0.0 && out.cy <= 1440.0,
+                "y out of bounds: {}",
+                out.cy
+            );
             if (out.cx - 1600.0).abs() > 25.0 || (out.cy - 920.0).abs() > 25.0 {
                 moved = true;
             }
@@ -1803,7 +2217,10 @@ mod tests {
                 saw_walking_fps = true;
             }
         }
-        assert!(moved, "mouse should roam across full desktop after initial pause");
+        assert!(
+            moved,
+            "mouse should roam across full desktop after initial pause"
+        );
         assert!(saw_walking_fps, "roaming gait should ramp to 60 FPS");
 
         // Verify Hamster Ball rolling + edge ricochet physics!
@@ -1811,7 +2228,20 @@ mod tests {
         let mut bounced = false;
         for step in 0..240 {
             let t = step as f32 / 60.0;
-            let out = ball_roam.step(t, 1.0 / 60.0, 2560.0, 1440.0, margin, 1280.0, 720.0, 0.0, false, false, true, false);
+            let out = ball_roam.step(
+                t,
+                1.0 / 60.0,
+                2560.0,
+                1440.0,
+                margin,
+                1280.0,
+                720.0,
+                0.0,
+                false,
+                false,
+                true,
+                false,
+            );
             assert!(out.cx >= margin - 1.0 && out.cx <= 2560.0 - margin + 1.0);
             assert!(out.cy >= margin - 1.0 && out.cy <= 1440.0 - margin + 1.0);
             if out.landed {

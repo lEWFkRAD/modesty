@@ -834,9 +834,8 @@ impl ModestyRuntime {
         };
         let filtered_plugins = Self::filter_plugin_specs_for_scope(plugin_specs, scope);
 
-        let mut specs: Vec<Value> = Vec::with_capacity(
-            Self::CORE_TURN_TOOL_NAMES.len() + 6 + filtered_plugins.len(),
-        );
+        let mut specs: Vec<Value> =
+            Vec::with_capacity(Self::CORE_TURN_TOOL_NAMES.len() + 6 + filtered_plugins.len());
         for spec in Self::builtin_tool_specs_ref() {
             let name = spec
                 .pointer("/function/name")

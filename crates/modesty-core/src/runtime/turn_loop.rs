@@ -42,7 +42,9 @@ pub(crate) fn effective_compact_threshold(context_window: usize) -> usize {
     } else {
         262_144
     };
-    ctx.saturating_mul(82).saturating_div(100).clamp(16_000, 1_000_000)
+    ctx.saturating_mul(82)
+        .saturating_div(100)
+        .clamp(16_000, 1_000_000)
 }
 
 /// Adaptive per-round reasoning token budget for local TIR (`ThinkingLevel::High`):
@@ -205,7 +207,8 @@ impl TurnVerifyTracker {
             if !self.mutated_paths.iter().any(|x| x == trimmed) {
                 self.mutated_paths.push(trimmed.to_string());
             }
-            if is_write_file && is_deliverable_path(trimmed)
+            if is_write_file
+                && is_deliverable_path(trimmed)
                 && !self.created_deliverables.iter().any(|x| x == trimmed)
             {
                 self.created_deliverables.push(trimmed.to_string());
@@ -960,8 +963,8 @@ impl ModestyRuntime {
             insert_idx,
             combined_pinned_stamp,
         );
-        let firewall_active = sense_prologue.proprio_signal_fired
-            && self.senses.proprio_config().firewall_enabled;
+        let firewall_active =
+            sense_prologue.proprio_signal_fired && self.senses.proprio_config().firewall_enabled;
         let mut messages = Vec::with_capacity(history.len() + pinned_tail_notes.len() + 16);
         messages.push(ChatMessage {
             role: "system".to_string(),
@@ -1323,7 +1326,9 @@ impl ModestyRuntime {
                 match res {
                     Ok(mut c) => {
                         let echo = tool_echo.take().is_some_and(|prev| {
-                            c.tool_calls.is_empty() && c.content == prev && buffered_deltas.concat() == prev
+                            c.tool_calls.is_empty()
+                                && c.content == prev
+                                && buffered_deltas.concat() == prev
                         });
                         if echo {
                             // Already visible before the tool call. Retain the final
@@ -1388,10 +1393,9 @@ impl ModestyRuntime {
                                 // Keep `base_len` aligned with the compacted history so ephemeral
                                 // per-round nudges are still truncated cleanly after the retry.
                                 base_len = messages.len().saturating_sub(ephemeral_count);
-                                total_outer_compactions =
-                                    total_outer_compactions.saturating_add(1);
-                                total_outer_compaction_saved = total_outer_compaction_saved
-                                    .saturating_add((saved / 4) as u64);
+                                total_outer_compactions = total_outer_compactions.saturating_add(1);
+                                total_outer_compaction_saved =
+                                    total_outer_compaction_saved.saturating_add((saved / 4) as u64);
                                 let _ = tx.send(StreamEvent::ReasoningDelta {
                                     text: format!(
                                         "\n[Harness: context limit hit — compacted ~{} tokens and retrying round]\n",
@@ -1509,7 +1513,8 @@ impl ModestyRuntime {
             total_kv_folds += completion.kv_folds;
             total_kv_saved += completion.kv_tokens_saved;
             all_tir_hops.extend(completion.tir_hops.iter().cloned());
-            if let Some(tir_ok) = verify_tracker.record_tir_hops(&completion.tir_hops, scope_name_str)
+            if let Some(tir_ok) =
+                verify_tracker.record_tir_hops(&completion.tir_hops, scope_name_str)
             {
                 saw_verify_cmd = true;
                 last_verify_passed = tir_ok;
@@ -2261,7 +2266,8 @@ impl ModestyRuntime {
                                             }
                                         }
                                         EffectRequest::ExecCommand { command, .. }
-                                            if outcome.ok && is_likely_mutating_shell_cmd(command) =>
+                                            if outcome.ok
+                                                && is_likely_mutating_shell_cmd(command) =>
                                         {
                                             let preview: String =
                                                 command.trim().chars().take(48).collect();
@@ -2379,10 +2385,8 @@ impl ModestyRuntime {
                                             round_had_mutation = true;
                                             any_mutation_applied = true;
                                             last_verify_passed = false;
-                                            verify_tracker.record_mutation(
-                                                &paths,
-                                                tc.name == "write_file",
-                                            );
+                                            verify_tracker
+                                                .record_mutation(&paths, tc.name == "write_file");
                                         }
                                         VerifyStateUpdate::VerifyPassed => {
                                             saw_verify_cmd = true;
@@ -2803,7 +2807,10 @@ impl ModestyRuntime {
         }
         if any_mutation_applied
             && verify_tracker.mutations_since_verify > 0
-            && !trace.anomaly_tags.iter().any(|t| t == "unverified_mutation")
+            && !trace
+                .anomaly_tags
+                .iter()
+                .any(|t| t == "unverified_mutation")
         {
             trace.anomaly_tags.push("unverified_mutation".to_string());
         }
@@ -3283,8 +3290,7 @@ pub(crate) fn is_trivial_greeting_or_phatic(clean_prompt: &str) -> bool {
         .join(" ");
     matches!(
         stripped.as_str(),
-        "hi"
-            | "hey"
+        "hi" | "hey"
             | "hello"
             | "heya"
             | "hiya"
@@ -3648,7 +3654,11 @@ mod turn_loop_transport_tests {
 
     #[tokio::test]
     async fn tool_round_echo_only_suppresses_an_exact_replay() {
-        for (next, expected) in [("blue", "blue"), ("blue sky", "blueblue sky"), ("red", "bluered")] {
+        for (next, expected) in [
+            ("blue", "blue"),
+            ("blue sky", "blueblue sky"),
+            ("red", "bluered"),
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let cfg = ModestyConfig {
                 data_dir: dir.path().display().to_string(),
@@ -3660,21 +3670,33 @@ mod turn_loop_transport_tests {
             let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
             let mut first = text_completion("blue", "");
             first.tool_calls.push(ToolCall {
-                id: "call_mem".into(), name: if next == "blue" { "loop_track" } else { "memory_update" }.into(),
-                arguments: json!({"file":"MEMORY.md","mode":"append","content":"fixture"}).to_string(),
+                id: "call_mem".into(),
+                name: if next == "blue" {
+                    "loop_track"
+                } else {
+                    "memory_update"
+                }
+                .into(),
+                arguments: json!({"file":"MEMORY.md","mode":"append","content":"fixture"})
+                    .to_string(),
                 extra_content: None,
             });
             let transport = Arc::new(InMemoryTransport::new(vec![
-                ScriptedResponse::Ok(first), ScriptedResponse::Ok(text_completion(next, "")),
+                ScriptedResponse::Ok(first),
+                ScriptedResponse::Ok(text_completion(next, "")),
             ]));
             rt.basalt.set_transport_override(Some(transport.clone()));
             let sid = rt.create_session().await;
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-            rt.run_turn(&sid, "Return only the word blue.", tx).await.unwrap();
+            rt.run_turn(&sid, "Return only the word blue.", tx)
+                .await
+                .unwrap();
             assert_eq!(transport.recorded.lock().unwrap().len(), 2);
             let mut visible = String::new();
             while let Ok(ev) = rx.try_recv() {
-                if let StreamEvent::ContentDelta { text } = ev { visible.push_str(&text); }
+                if let StreamEvent::ContentDelta { text } = ev {
+                    visible.push_str(&text);
+                }
             }
             assert_eq!(visible, expected);
         }
@@ -3832,11 +3854,11 @@ fn tir_read_advice(mode: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod bm_advice_tests {
+    use super::turn_loop_transport_tests::{text_completion, InMemoryTransport, ScriptedResponse};
     use super::*;
-    use super::turn_loop_transport_tests::{InMemoryTransport, ScriptedResponse, text_completion};
     use modesty_secrets::SecretVault;
 
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[test]
     fn bm_advice_modes() {
@@ -3847,7 +3869,14 @@ mod bm_advice_tests {
         for neutral_val in ["neutral", "Neutral", " NEUTRAL "] {
             let hint = tir_read_advice(neutral_val).unwrap();
             assert!(hint.contains("different approach"));
-            for forbidden in ["shell", "terminal", "fs_inspect", "kb_recall", "0 native", "in-GPU"] {
+            for forbidden in [
+                "shell",
+                "terminal",
+                "fs_inspect",
+                "kb_recall",
+                "0 native",
+                "in-GPU",
+            ] {
                 assert!(!hint.contains(forbidden));
             }
         }
@@ -3858,7 +3887,7 @@ mod bm_advice_tests {
 
     #[tokio::test]
     async fn bm_advice_outbound_request_respects_silent_and_neutral_modes() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = ENV_LOCK.lock().await;
         for (env_val, expect_present, expected_substr) in [
             ("SILENT", false, ""),
             (" Neutral ", true, "different approach"),
@@ -3872,7 +3901,8 @@ mod bm_advice_tests {
 
             let dir = tempfile::tempdir().unwrap();
             for i in 0..4 {
-                std::fs::write(dir.path().join(format!("f{i}.txt")), format!("content {i}")).unwrap();
+                std::fs::write(dir.path().join(format!("f{i}.txt")), format!("content {i}"))
+                    .unwrap();
             }
             let cfg = ModestyConfig {
                 data_dir: dir.path().display().to_string(),
@@ -3905,16 +3935,18 @@ mod bm_advice_tests {
             rt.run_turn(&sid, "Read the files.", tx).await.unwrap();
 
             let calls = transport.recorded.lock().unwrap();
-            assert_eq!(calls.len(), 5, "expected 4 tool rounds + 1 final round (mode={env_val:?})");
+            assert_eq!(
+                calls.len(),
+                5,
+                "expected 4 tool rounds + 1 final round (mode={env_val:?})"
+            );
             let fifth_user_msgs: Vec<&str> = calls[4]
                 .messages
                 .iter()
                 .filter(|m| m.role == "user")
                 .map(|m| m.content.as_str())
                 .collect();
-            let has_harness_note = fifth_user_msgs
-                .iter()
-                .any(|c| c.contains("[Harness note:"));
+            let has_harness_note = fifth_user_msgs.iter().any(|c| c.contains("[Harness note:"));
             assert_eq!(
                 has_harness_note, expect_present,
                 "mode={env_val:?} fifth call user msgs={fifth_user_msgs:?}"
@@ -3932,8 +3964,8 @@ mod bm_advice_tests {
 
 #[cfg(test)]
 mod bm_prefix_memory_tests {
+    use super::turn_loop_transport_tests::{text_completion, InMemoryTransport, ScriptedResponse};
     use super::*;
-    use super::turn_loop_transport_tests::{InMemoryTransport, ScriptedResponse, text_completion};
     use modesty_secrets::SecretVault;
 
     #[tokio::test]
@@ -3949,7 +3981,8 @@ mod bm_prefix_memory_tests {
         let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
 
         // Warm cache on synthetic fact A.
-        rt.write_memory_file("MEMORY.md", "- FACT_ALPHA_1213: port is 4001").unwrap();
+        rt.write_memory_file("MEMORY.md", "- FACT_ALPHA_1213: port is 4001")
+            .unwrap();
 
         let transport = Arc::new(InMemoryTransport::with_tir_mode(
             vec![
@@ -3990,63 +4023,91 @@ mod bm_prefix_memory_tests {
         run("t4").await;
         // Turn 5: destructive replacement with C -> message 0 MUST rebuild cleanly (has C, NOT A or B)
         // and stale pinned tail note containing B must be cleared.
-        rt.write_memory_file("MEMORY.md", "- FACT_GAMMA_1213: port is 9009").unwrap();
+        rt.write_memory_file("MEMORY.md", "- FACT_GAMMA_1213: port is 9009")
+            .unwrap();
         run("t5").await;
         // Turn 6: clear / withdraw memory file -> message 0 MUST rebuild cleanly (no A, B, or C).
         rt.write_memory_file("MEMORY.md", "").unwrap();
         run("t6").await;
 
-        let calls = transport.recorded.lock().unwrap();
-        assert_eq!(calls.len(), 6);
+        let (sys4_rebuilt, sys5_cleared) = {
+            let calls = transport.recorded.lock().unwrap();
+            assert_eq!(calls.len(), 6);
 
-        let sys = |idx: usize| -> &str { &calls[idx].messages[0].content };
-        let tools_json = |idx: usize| -> String {
-            serde_json::to_string(&calls[idx].tools).unwrap()
+            let sys = |idx: usize| -> &str { &calls[idx].messages[0].content };
+            let tools_json =
+                |idx: usize| -> String { serde_json::to_string(&calls[idx].tools).unwrap() };
+
+            // 1. Warm A
+            assert!(sys(0).contains("FACT_ALPHA_1213"));
+            // 2. Unchanged: byte-identical message 0 and tool catalog.
+            assert_eq!(sys(1), sys(0));
+            assert_eq!(tools_json(1), tools_json(0));
+            // 3. Safe append B: byte-identical message 0, tool catalog unchanged, B delivered in tail.
+            assert_eq!(sys(2), sys(0));
+            assert_eq!(tools_json(2), tools_json(0));
+            assert!(
+                calls[2].messages[1..]
+                    .iter()
+                    .any(|m| m.content.contains("FACT_BETA_1213")),
+                "appended fact B must appear in dynamic tail"
+            );
+            // 4. Unchanged after append: byte-identical message 0, exactly one tail mention of B.
+            assert_eq!(sys(3), sys(0));
+            let beta_count_t4 = calls[3].messages[1..]
+                .iter()
+                .filter(|m| m.content.contains("FACT_BETA_1213"))
+                .count();
+            assert_eq!(
+                beta_count_t4, 1,
+                "pinned tail note for B must not duplicate"
+            );
+
+            // 5. Replacement with C: rebuilt head contains C and does NOT contain withdrawn A or B.
+            assert_ne!(
+                sys(4),
+                sys(0),
+                "destructive replacement must rebuild message 0"
+            );
+            assert!(sys(4).contains("FACT_GAMMA_1213"));
+            assert!(
+                !sys(4).contains("FACT_ALPHA_1213"),
+                "stale fact A leaked into rebuilt head"
+            );
+            assert!(
+                !sys(4).contains("FACT_BETA_1213"),
+                "stale fact B leaked into rebuilt head"
+            );
+            assert!(
+                !calls[4].messages[1..]
+                    .iter()
+                    .any(|m| m.content.contains("FACT_BETA_1213")),
+                "stale pinned tail note for B must be cleared on destructive rebuild"
+            );
+            (sys(4).to_string(), sys(5).to_string())
         };
-
-        // 1. Warm A
-        assert!(sys(0).contains("FACT_ALPHA_1213"));
-        // 2. Unchanged: byte-identical message 0 and tool catalog.
-        assert_eq!(sys(1), sys(0));
-        assert_eq!(tools_json(1), tools_json(0));
-        // 3. Safe append B: byte-identical message 0, tool catalog unchanged, B delivered in tail.
-        assert_eq!(sys(2), sys(0));
-        assert_eq!(tools_json(2), tools_json(0));
-        assert!(
-            calls[2].messages[1..].iter().any(|m| m.content.contains("FACT_BETA_1213")),
-            "appended fact B must appear in dynamic tail"
-        );
-        // 4. Unchanged after append: byte-identical message 0, exactly one tail mention of B.
-        assert_eq!(sys(3), sys(0));
-        let beta_count_t4 = calls[3]
-            .messages[1..]
-            .iter()
-            .filter(|m| m.content.contains("FACT_BETA_1213"))
-            .count();
-        assert_eq!(beta_count_t4, 1, "pinned tail note for B must not duplicate");
-
-        // 5. Replacement with C: rebuilt head contains C and does NOT contain withdrawn A or B.
-        assert_ne!(sys(4), sys(0), "destructive replacement must rebuild message 0");
-        assert!(sys(4).contains("FACT_GAMMA_1213"));
-        assert!(!sys(4).contains("FACT_ALPHA_1213"), "stale fact A leaked into rebuilt head");
-        assert!(!sys(4).contains("FACT_BETA_1213"), "stale fact B leaked into rebuilt head");
-        assert!(
-            !calls[4].messages[1..].iter().any(|m| m.content.contains("FACT_BETA_1213")),
-            "stale pinned tail note for B must be cleared on destructive rebuild"
-        );
 
         // Compare rebuilt head on C against a fresh cold session's composition.
         let cold_sid = rt.create_session().await;
-        rt.write_memory_file("MEMORY.md", "- FACT_GAMMA_1213: port is 9009").unwrap();
-        let (cold_sys_c, cold_delta_c) = rt.session_system_prompt_and_memory_delta(&cold_sid, None).await;
+        rt.write_memory_file("MEMORY.md", "- FACT_GAMMA_1213: port is 9009")
+            .unwrap();
+        let (cold_sys_c, cold_delta_c) = rt
+            .session_system_prompt_and_memory_delta(&cold_sid, None)
+            .await;
         assert!(cold_delta_c.is_none());
-        assert_eq!(sys(4), cold_sys_c, "rebuilt head must match fresh cold composition");
+        assert_eq!(
+            sys4_rebuilt, cold_sys_c,
+            "rebuilt head must match fresh cold composition"
+        );
 
         // 6. Withdrawal / clear: rebuilt head has NONE of A, B, or C.
-        assert_ne!(sys(5), sys(4), "clearing MEMORY.md must rebuild message 0");
-        assert!(!sys(5).contains("FACT_ALPHA_1213"));
-        assert!(!sys(5).contains("FACT_BETA_1213"));
-        assert!(!sys(5).contains("FACT_GAMMA_1213"));
+        assert_ne!(
+            sys5_cleared, sys4_rebuilt,
+            "clearing MEMORY.md must rebuild message 0"
+        );
+        assert!(!sys5_cleared.contains("FACT_ALPHA_1213"));
+        assert!(!sys5_cleared.contains("FACT_BETA_1213"));
+        assert!(!sys5_cleared.contains("FACT_GAMMA_1213"));
     }
 
     #[tokio::test]
@@ -4062,13 +4123,15 @@ mod bm_prefix_memory_tests {
         let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
         let sid = rt.create_session().await;
 
-        rt.write_memory_file("USER.md", "User prefers concise output.").unwrap();
+        rt.write_memory_file("USER.md", "User prefers concise output.")
+            .unwrap();
         let (sys_a, delta_a) = rt.session_system_prompt_and_memory_delta(&sid, None).await;
         assert!(delta_a.is_none());
         assert!(sys_a.contains("User prefers concise output."));
 
         // Changing USER.md must rebuild the head (never serve stale USER.md).
-        rt.write_memory_file("USER.md", "User prefers detailed tables.").unwrap();
+        rt.write_memory_file("USER.md", "User prefers detailed tables.")
+            .unwrap();
         let (sys_b, delta_b) = rt.session_system_prompt_and_memory_delta(&sid, None).await;
         assert!(delta_b.is_none());
         assert!(!sys_b.contains("User prefers concise output."));
@@ -4080,11 +4143,15 @@ mod bm_prefix_memory_tests {
             "no_rsi_export": true
         }))
         .unwrap();
-        let (sys_scoped, _) = rt.session_system_prompt_and_memory_delta(&sid, Some(&scope)).await;
+        let (sys_scoped, _) = rt
+            .session_system_prompt_and_memory_delta(&sid, Some(&scope))
+            .await;
         let (sys_unscoped_again, _) = rt.session_system_prompt_and_memory_delta(&sid, None).await;
         assert_eq!(sys_unscoped_again, sys_b);
         // Re-entering scope after unscoped rebuilds cleanly without leaking stale state.
-        let (sys_scoped_2, _) = rt.session_system_prompt_and_memory_delta(&sid, Some(&scope)).await;
+        let (sys_scoped_2, _) = rt
+            .session_system_prompt_and_memory_delta(&sid, Some(&scope))
+            .await;
         assert_eq!(sys_scoped, sys_scoped_2);
     }
 

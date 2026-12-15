@@ -413,7 +413,10 @@ pub(crate) const MOUSE_STANDARD_ROWS: &[(&str, &str)] = &[
 pub(crate) const MOUSE_COMPACT_ROWS: &[(&str, &str)] = &[
     ("            /\\            ", "            Cc            "),
     ("  .---. |\\ /##\\ /| .---.  ", "  HWWWL CC CCcc cr LSSSD  "),
-    (" /#.-.#\\\\####%%%%//=.-.=\\ ", " HWLSLWWCCcccrrrrSSLDSKDS "),
+    (
+        " /#.-.#\\\\####%%%%//=.-.=\\ ",
+        " HWLSLWWCCcccrrrrSSLDSKDS ",
+    ),
     (" |#/ .-'##/%%++\\=='-. \\=| ", " HWL HHHWWWWWLLLSSSDD KDS "),
     ("  '-._/+*O*+\\/+*O*-\\_.-'  ", "  DDDSHStETSHHStETDDLDDD  "),
     ("      \\==::/..\\::--/      ", "      HLLSSHKKHDDDDL      "),
@@ -568,7 +571,10 @@ pub(crate) const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/rsi", "Show Active RSI telemetry scorecard"),
     ("/good", "Mark last turn as good for RSI"),
     ("/bad", "Mark last turn as needs improvement for RSI"),
-    ("/sites", "Open Tailscale Hosted Sites cockpit (list, start/stop, logs)"),
+    (
+        "/sites",
+        "Open Tailscale Hosted Sites cockpit (list, start/stop, logs)",
+    ),
     ("/plugins", "List active MCP plugin tools"),
     (
         "/peers",

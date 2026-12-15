@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import uuid
@@ -233,8 +234,11 @@ def _ssh_python(script: str, payload: dict[str, Any], *, timeout: int = 45) -> s
     """Invoke python3 on the Mac mini with a fixed script and JSON on stdin (no shell interpolation)."""
     raw_in = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     # Pass script as a single-quoted constant argument; user data goes ONLY via stdin JSON.
+    # ssh joins argv with spaces and hands it to the remote login shell, so the
+    # script must be shell-quoted or zsh will mangle it (globs, word-splitting).
+    remote_cmd = " ".join(["python3", "-I", "-c", shlex.quote(script)])
     return _run(
-        ["ssh", *SSH_OPTS, MINI, "python3", "-I", "-c", script],
+        ["ssh", *SSH_OPTS, MINI, remote_cmd],
         input_bytes=raw_in,
         timeout=timeout,
     )

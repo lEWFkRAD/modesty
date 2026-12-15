@@ -637,22 +637,23 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
         area.height.saturating_sub(pad_top).max(1),
     );
 
+    // Brand emblem tier + breathing phase, shared by the welcome splash and
+    // the persistent conversation emblem band below.
+    let anim = state.anim_secs();
+    let breathe = if state.motion_enabled {
+        ((anim * 1.9).sin() + 1.0) * 0.5
+    } else {
+        0.5
+    };
+    let art_tier = if inner.width >= 38 && inner.height >= 22 {
+        Some(MouseArtSize::Standard)
+    } else if inner.width >= 26 && inner.height >= 10 {
+        Some(MouseArtSize::Compact)
+    } else {
+        None
+    };
+
     if state.messages.is_empty() {
-        let anim = state.anim_secs();
-        let breathe = if state.motion_enabled {
-            ((anim * 1.9).sin() + 1.0) * 0.5
-        } else {
-            0.5
-        };
-
-        let art_tier = if inner.width >= 38 && inner.height >= 22 {
-            Some(MouseArtSize::Standard)
-        } else if inner.width >= 26 && inner.height >= 10 {
-            Some(MouseArtSize::Compact)
-        } else {
-            None
-        };
-
         let mut content: Vec<Line<'static>> = Vec::new();
         if let Some(tier) = art_tier {
             content.extend(render_geometric_mouse_lines(tier, breathe, state.no_color));
@@ -822,9 +823,31 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
         return;
     }
 
+    // Persistent emblem band: once a thread exists, the crowned mouse stays
+    // anchored above the transcript at the same tier the welcome screen used,
+    // so the mascot never vanishes mid-sentence. Panes below the compact
+    // floor run full-bleed (same fallback as the welcome badge).
+    let msg_area = match art_tier {
+        Some(tier) => {
+            let band = render_geometric_mouse_lines(tier, breathe, state.no_color);
+            let band_h = band.len() as u16;
+            f.render_widget(
+                Paragraph::new(band).alignment(Alignment::Center),
+                Rect::new(inner.x, inner.y, inner.width, band_h),
+            );
+            Rect::new(
+                inner.x,
+                inner.y + band_h,
+                inner.width,
+                inner.height - band_h,
+            )
+        }
+        None => inner,
+    };
+
     let lines = build_conversation_lines(state);
-    let inner_width = inner.width.max(1) as usize;
-    let inner_height = inner.height.max(1) as usize;
+    let inner_width = msg_area.width.max(1) as usize;
+    let inner_height = msg_area.height.max(1) as usize;
     let row_counts: Vec<usize> = lines
         .iter()
         .map(|l| wrapped_line_rows(l, inner_width))
@@ -866,7 +889,7 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
     let para = Paragraph::new(visible_lines)
         .wrap(Wrap { trim: false })
         .scroll((sub_offset.min(u16::MAX as usize) as u16, 0));
-    f.render_widget(para, inner);
+    f.render_widget(para, msg_area);
 }
 
 pub(crate) fn bar_meter(pct: u32, width: usize) -> String {
@@ -884,10 +907,26 @@ pub(crate) fn led_bar_line(pct: u32, width: usize, active: Color, off: Color) ->
         0
     };
     let empty = width.saturating_sub(filled);
-    Line::from(vec![
-        Span::styled("▪".repeat(filled), Style::default().fg(active)),
-        Span::styled("▫".repeat(empty), Style::default().fg(off)),
-    ])
+    if filled == 0 {
+        return Line::from(Span::styled("▫".repeat(empty), Style::default().fg(off)));
+    }
+    // Brand gradient: the filled cells glow from the active color toward a hot,
+    // brightened tip, giving the telemetry lane a sense of energy.
+    let hot = brighten_rgb(active, 0.42);
+    let mut spans: Vec<Span<'static>> = Vec::with_capacity(filled + 1);
+    for i in 0..filled {
+        let t = if filled <= 1 {
+            1.0
+        } else {
+            i as f32 / (filled - 1) as f32
+        };
+        spans.push(Span::styled(
+            "▪".to_string(),
+            Style::default().fg(lerp_rgb(active, hot, t)),
+        ));
+    }
+    spans.push(Span::styled("▫".repeat(empty), Style::default().fg(off)));
+    Line::from(spans)
 }
 
 pub(crate) fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
@@ -959,18 +998,21 @@ pub(crate) fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
     };
 
     let mut items: Vec<ListItem> = vec![
-        ListItem::from(Line::from(Span::styled(
-            if is_instrument {
-                "TELEMETRY"
-            } else {
-                "telemetry"
-            },
-            if is_instrument {
-                Style::default().fg(pal.dim).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC)
-            },
-        ))),
+        ListItem::from(Line::from(vec![
+            Span::styled("◈ ", Style::default().fg(pal.accent)),
+            Span::styled(
+                if is_instrument {
+                    "TELEMETRY"
+                } else {
+                    "telemetry"
+                },
+                if is_instrument {
+                    Style::default().fg(pal.dim).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC)
+                },
+            ),
+        ])),
         ListItem::from(Line::from("")),
         ListItem::from(Line::from(vec![
             Span::styled(
@@ -1020,14 +1062,17 @@ pub(crate) fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
             ),
         ])),
         ListItem::from(Line::from("")),
-        ListItem::from(Line::from(Span::styled(
-            if is_instrument { "STEPS" } else { "tir hops" },
-            if is_instrument {
-                Style::default().fg(pal.dim).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC)
-            },
-        ))),
+        ListItem::from(Line::from(vec![
+            Span::styled("◈ ", Style::default().fg(pal.accent)),
+            Span::styled(
+                if is_instrument { "STEPS" } else { "tir hops" },
+                if is_instrument {
+                    Style::default().fg(pal.dim).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC)
+                },
+            ),
+        ])),
     ];
 
     if state.tir_hops.is_empty() {
@@ -1046,18 +1091,21 @@ pub(crate) fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
 
     if !state.session_subagents.is_empty() {
         items.push(ListItem::from(Line::from("")));
-        items.push(ListItem::from(Line::from(Span::styled(
-            if is_instrument {
-                "SUBAGENTS (^f)"
-            } else {
-                "subagents (^f)"
-            },
-            if is_instrument {
-                Style::default().fg(pal.dim).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC)
-            },
-        ))));
+        items.push(ListItem::from(Line::from(vec![
+            Span::styled("◈ ", Style::default().fg(pal.accent)),
+            Span::styled(
+                if is_instrument {
+                    "SUBAGENTS (^f)"
+                } else {
+                    "subagents (^f)"
+                },
+                if is_instrument {
+                    Style::default().fg(pal.dim).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC)
+                },
+            ),
+        ])));
         for sa in state.session_subagents.iter().take(5) {
             let (glyph, col) = match sa.status.as_str() {
                 "running" => ("●", pal.accent),
@@ -1095,10 +1143,21 @@ pub(crate) fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
         let short_tree: String = cp.tree_hash.chars().take(8).collect();
         let label_preview: String = cp.label.chars().take(14).collect();
         items.push(ListItem::from(Line::from("")));
-        items.push(ListItem::from(Line::from(Span::styled(
-            "checkpoint (/undo)",
-            Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
-        ))));
+        items.push(ListItem::from(Line::from(vec![
+            Span::styled("◈ ", Style::default().fg(pal.accent)),
+            Span::styled(
+                if is_instrument {
+                    "CHECKPOINT (/undo)"
+                } else {
+                    "checkpoint (/undo)"
+                },
+                if is_instrument {
+                    Style::default().fg(pal.dim).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC)
+                },
+            ),
+        ])));
         items.push(ListItem::from(Line::from(vec![
             Span::styled("  ⟲ ", Style::default().fg(pal.ok)),
             Span::styled(short_tree, Style::default().fg(pal.muted)),
@@ -1111,10 +1170,17 @@ pub(crate) fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
     }
 
     items.push(ListItem::from(Line::from("")));
-    items.push(ListItem::from(Line::from(Span::styled(
-        "keys",
-        Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
-    ))));
+    items.push(ListItem::from(Line::from(vec![
+        Span::styled("◈ ", Style::default().fg(pal.accent)),
+        Span::styled(
+            if is_instrument { "KEYS" } else { "keys" },
+            if is_instrument {
+                Style::default().fg(pal.dim).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC)
+            },
+        ),
+    ])));
     for (k, d) in [
         ("^g", "scope"),
         ("^f", "subagents"),

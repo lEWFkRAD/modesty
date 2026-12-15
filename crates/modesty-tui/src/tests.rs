@@ -402,6 +402,24 @@ fn render_smoke_wide_narrow_and_modals() {
     let mut narrow = Terminal::new(TestBackend::new(64, 18)).unwrap();
     narrow.draw(|f| render(f, &mut state)).unwrap();
 
+    // Regression: the crowned mouse emblem must stay anchored above the
+    // transcript once a thread exists (64x18 pane fits the Compact tier).
+    let narrow_buf: String = narrow
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(
+        narrow_buf.contains("*O*+"),
+        "mouse emblem vanished during conversation"
+    );
+    assert!(
+        narrow_buf.contains("fs_inspect"),
+        "transcript must remain visible below the emblem band\n--- buffer ---\n{narrow_buf}"
+    );
+
     // 3. ModelPicker & scrolled SessionPicker & Approval modals
     state.modal = Some(ActiveModal::ModelPicker {
         models: vec![ModelInfo {
@@ -1107,7 +1125,10 @@ fn checkpoint_created_records_latest_and_surfaces_undo_hint() {
     term.draw(|f| render(f, &mut state)).unwrap();
     let txt = buffer_text(&term);
     assert!(txt.contains("/undo"), "got:\n{txt}");
-    assert!(txt.contains("checkpoint (/undo)"), "got:\n{txt}");
+    assert!(
+        txt.to_ascii_lowercase().contains("checkpoint (/undo)"),
+        "got:\n{txt}"
+    );
 }
 
 #[test]

@@ -1701,23 +1701,18 @@ body[data-sys-state="alert"] .condition-pill { background: var(--red-dim); color
 .attach-btn {
   width: 28px;
   height: 28px;
-  border-radius: 99px;
-  border: 1px solid var(--border);
-  background: var(--bg-hover);
+  border: none;
+  background: transparent;
   color: var(--text-muted);
   display: inline-grid;
   place-items: center;
-  font-size: 16px;
-  line-height: 1;
   cursor: pointer;
-  transition: border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease;
+  user-select: none;
+  transition: color 0.15s ease, transform 0.12s ease;
 }
-.attach-btn:hover {
-  border-color: var(--accent-border);
-  color: var(--accent);
-  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 22%, transparent);
-}
+.attach-btn:hover { color: var(--text); }
 .attach-btn:active { transform: scale(0.94); }
+.attach-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .att-thumb {
   position: relative;
   width: 56px;
@@ -8294,8 +8289,8 @@ body[data-theme="daylight"] {
   align-items: center;
   gap: 8px;
   height: 32px;
-  padding: 0 11px 0 10px;
-  border-radius: 8px;
+  padding: 0 11px 0 9px;
+  border-radius: 5px;
   border: 1px solid var(--m01-key-border);
   background: var(--m01-key-bg);
   box-shadow: 0 0 0 1px var(--m01-key-ring), 0 2px 0 var(--m01-key-edge), inset 0 1px 0 var(--m01-key-hi);
@@ -8322,7 +8317,7 @@ body[data-theme="daylight"] {
   height: 28px;
   padding: 0 8px 0 7px;
   gap: 6px;
-  border-radius: 7px;
+  border-radius: 5px;
 }
 .m01-pill-hw.is-compact .m01-exp-idx { display: none; }
 .m01-pill-hw.is-compact .m01-exp-led { width: 2.5px; height: 10px; border-radius: 1px; }
@@ -8339,12 +8334,13 @@ body[data-theme="daylight"] {
 }
 
 .m01-exp-led {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
+  width: 2.5px;
+  height: 12px;
+  border-radius: 1px;
   background: var(--m01-led-coral);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--m01-led-coral) 70%, transparent);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--m01-led-coral) 45%, transparent);
   flex: none;
+  transition: height 0.16s ease, box-shadow 0.16s ease;
 }
 .m01-exp-pill[data-tone="teal"] .m01-exp-led { background: var(--m01-led-teal); box-shadow: 0 0 6px color-mix(in srgb, var(--m01-led-teal) 70%, transparent); }
 .m01-exp-pill[data-tone="amber"] .m01-exp-led { background: var(--m01-led-amber); box-shadow: 0 0 6px color-mix(in srgb, var(--m01-led-amber) 70%, transparent); }
@@ -8408,28 +8404,31 @@ body[data-theme="daylight"] {
   background: var(--accent);
 }
 
-/* Compact Pocket Exploding Cartridge */
+/* Machined Exploding Cartridge (B2 Floating Grid + C1 Ribbon) */
 .m01-exp-deck {
   position: absolute;
-  top: calc(100% + 6px);
+  top: calc(100% + 9px);
   left: 0;
   z-index: 600;
-  width: min(88vw, 390px);
-  border-radius: 10px;
-  background: var(--m01-deck-bg);
-  border: 1px solid var(--border-strong);
-  box-shadow: 0 0 0 1px var(--m01-deck-ring), 0 18px 46px rgba(0, 0, 0, 0.38), inset 0 1px 0 var(--m01-key-hi);
-  overflow: hidden;
+  width: min(90vw, 460px);
+  border-radius: 5px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  overflow: visible;
   transform-origin: 20px top;
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transform: translateY(-6px) scale(0.90);
-  transition: opacity 0.15s ease, transform 0.24s cubic-bezier(0.20, 1.22, 0.36, 1), visibility 0.18s ease;
+  transform: translateY(-8px) scale(0.96);
+  transition: opacity 0.18s ease, transform 0.36s cubic-bezier(0.18, 1.18, 0.32, 1), visibility 0.2s ease;
 }
-:is(body[data-theme="rack"], body[data-theme="nocturne"], body[data-theme="instrument"]) .m01-exp-deck {
-  background-image: var(--m01-grain), var(--m01-deck-bg);
-  background-size: 96px 96px, 100% 100%;
+#m01-desk-hw-pill .m01-exp-deck {
+  background: color-mix(in srgb, var(--m01-deck-bg) 92%, transparent);
+  backdrop-filter: blur(18px);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 0 0 1px var(--m01-deck-ring), 0 18px 46px rgba(0, 0, 0, 0.38), inset 0 1px 0 var(--m01-key-hi);
+  overflow: hidden;
 }
 .m01-exp-pill.is-wide .m01-exp-deck {
   width: min(90vw, 430px);
@@ -8437,18 +8436,18 @@ body[data-theme="daylight"] {
 .m01-exp-pill.align-right .m01-exp-deck {
   left: auto;
   right: 0;
-  width: min(88vw, 340px);
+  width: min(88vw, 390px);
   transform-origin: calc(100% - 20px) top;
 }
 .m01-exp-pill.m01-pill-sidecar .m01-exp-deck {
-  width: min(82vw, 268px);
+  width: min(84vw, 310px);
 }
 .m01-exp-pill.drop-up .m01-exp-deck {
   top: auto;
   bottom: calc(100% + 7px);
-  width: min(88vw, 326px);
+  width: min(88vw, 340px);
   transform-origin: 20px bottom;
-  transform: translateY(6px) scale(0.90);
+  transform: translateY(8px) scale(0.92);
 }
 .m01-exp-pill.is-expanded .m01-exp-deck {
   opacity: 1;
@@ -8458,10 +8457,17 @@ body[data-theme="daylight"] {
 }
 
 .m01-exp-hairline {
+  display: none;
+}
+#m01-desk-hw-pill .m01-exp-hairline {
+  display: block;
   height: 2px;
   background: linear-gradient(90deg, var(--m01-led-coral) 0%, var(--m01-led-amber) 36%, var(--m01-led-teal) 74%, transparent 100%);
 }
 .m01-exp-head {
+  display: none;
+}
+#m01-desk-hw-pill .m01-exp-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -8475,19 +8481,37 @@ body[data-theme="daylight"] {
 }
 .m01-exp-grid {
   display: grid;
-  gap: 5px;
+  gap: 7px;
+  padding: 2px 0 4px;
+}
+#m01-desk-hw-pill .m01-exp-grid {
   padding: 4px 8px 8px;
 }
 .m01-exp-grid.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .m01-exp-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .m01-exp-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.m01-exp-grid.cols-1 { grid-template-columns: minmax(0, 1fr); }
 
-/* Sessions Toolbar */
+/* Sessions Toolbar (C1 Stretched Command Rail) */
 .m01-sess-toolbar {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 8px 4px;
+  padding: 6px;
+  margin-bottom: 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--m01-deck-bg) 92%, transparent);
+  backdrop-filter: blur(18px);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 0 0 1px var(--m01-key-ring), 0 12px 30px rgba(0, 0, 0, 0.34), inset 0 1px 0 var(--m01-key-hi);
+  transform-origin: left top;
+  opacity: 0;
+  transform: scaleX(0.35) translateY(-6px);
+  transition: opacity 0.22s ease, transform 0.44s cubic-bezier(0.18, 1.18, 0.32, 1);
+}
+.m01-exp-pill.is-expanded .m01-sess-toolbar {
+  opacity: 1;
+  transform: scaleX(1) translateY(0);
 }
 .m01-sess-cta {
   display: inline-flex;
@@ -8495,7 +8519,7 @@ body[data-theme="daylight"] {
   gap: 5px;
   height: 26px;
   padding: 0 9px;
-  border-radius: 6px;
+  border-radius: 5px;
   border: 1px solid color-mix(in srgb, var(--accent) 82%, transparent);
   background: var(--accent);
   color: var(--accent-fg, #fff9f7);
@@ -8513,7 +8537,7 @@ body[data-theme="daylight"] {
   min-width: 0;
   height: 26px;
   padding: 0 8px;
-  border-radius: 6px;
+  border-radius: 5px;
   border: 1px solid var(--border);
   background: var(--m01-well-bg);
   color: var(--text);
@@ -8525,8 +8549,66 @@ body[data-theme="daylight"] {
   border-color: color-mix(in srgb, var(--m01-led-teal) 60%, transparent);
 }
 .m01-sess-grid {
-  max-height: min(46vh, 300px);
+  max-height: min(48vh, 320px);
   overflow-y: auto;
+  perspective: 1000px;
+}
+.m01-sess-grid:hover .m01-sess-card:not(:hover) {
+  opacity: 0.68;
+  transform: scale(0.988);
+}
+.m01-sess-card {
+  position: relative;
+  padding: 8px 11px !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  justify-content: flex-start !important;
+  gap: 9px !important;
+  transform-origin: top center !important;
+  transform: rotateX(-52deg) translateX(calc(var(--k-dir, -1) * 22px)) translateY(-12px) scale(0.92) !important;
+}
+.m01-sess-idx-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+}
+.m01-sess-card .m01-ek-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+.m01-sess-card .m01-ek-sub {
+  flex: 0 0 auto;
+  text-align: right;
+  font-size: 8.5px;
+}
+.m01-exp-pill.is-expanded .m01-sess-card {
+  opacity: 1;
+  transform: rotateX(0deg) translateX(0) translateY(0) scale(1) !important;
+}
+.m01-sess-card:hover {
+  opacity: 1 !important;
+  transform: translateX(4px) scale(1.012) !important;
+  transition-delay: 0ms !important;
+}
+.m01-sess-card:hover .m01-ek-sub { opacity: 0; }
+.m01-sess-card-acts {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+.m01-sess-card:hover .m01-sess-card-acts,
+.m01-sess-card:focus-within .m01-sess-card-acts {
+  opacity: 1;
+  pointer-events: auto;
 }
 .m01-sess-empty {
   grid-column: 1 / -1;
@@ -8561,9 +8643,9 @@ body[data-theme="daylight"] {
 
 /* Hardware / Engine OLED Telemetry Well */
 .m01-hw-telemetry {
-  margin: 2px 8px 4px;
+  margin: 2px 8px 8px;
   padding: 7px 9px;
-  border-radius: 7px;
+  border-radius: 5px;
   background: var(--m01-well-bg);
   border: 1px solid var(--border);
   display: flex;
@@ -8608,46 +8690,54 @@ body[data-theme="daylight"] {
   background: repeating-linear-gradient(90deg, var(--m01-led-teal) 0px, var(--m01-led-teal) 5px, transparent 5px, transparent 7px);
 }
 
-/* Integrated Chassis Theme Strip inside FX · DECK */
+/* Floating Chassis Theme Keys inside FX · DECK */
 .m01-theme-strip {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 8px 7px;
-  border-top: 1px solid var(--border);
-  background: var(--m01-strip-bg);
+  display: block;
+  padding: 4px 0 0;
+  border-top: none;
+  background: transparent;
 }
 .m01-theme-strip-lbl {
-  font-family: var(--font-mono);
-  font-size: 8px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  color: var(--text-dim);
-  flex: none;
+  display: none;
 }
 .m01-theme-strip-keys {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
 }
 .m01-th-btn {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 4px;
-  height: 21px;
-  padding: 0 5.5px;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
   border-radius: 5px;
-  border: 1px solid var(--border);
-  background: var(--m01-key-bg);
-  box-shadow: 0 1px 0 var(--m01-key-edge), inset 0 1px 0 var(--m01-key-hi);
+  border: 1px solid var(--m01-key-border);
+  background: var(--m01-tile-bg);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 0 0 1px var(--m01-key-ring), 0 2px 0 var(--m01-key-edge), 0 8px 20px rgba(0, 0, 0, 0.25), inset 0 1px 0 var(--m01-key-hi);
   color: var(--text-muted);
   font-family: var(--font-mono);
-  font-size: 8.5px;
+  font-size: 9.5px;
   font-weight: 700;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.06em;
   cursor: pointer;
+  opacity: 0;
+  filter: blur(3px);
+  transform: translateY(-20px) scale(0.42);
+  will-change: transform, opacity, filter;
+  transition:
+    opacity 0.22s ease calc(140ms + var(--k-i, 0) * 32ms),
+    filter 0.24s ease calc(140ms + var(--k-i, 0) * 32ms),
+    transform 0.5s cubic-bezier(0.18, 1.18, 0.32, 1) calc(140ms + var(--k-i, 0) * 32ms),
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+.m01-exp-pill.is-expanded .m01-th-btn {
+  opacity: 1;
+  filter: blur(0);
+  transform: translateY(0) scale(1);
 }
 .m01-th-btn:hover {
   border-color: color-mix(in srgb, var(--m01-led-teal) 55%, transparent);
@@ -8710,13 +8800,14 @@ body[data-theme="daylight"] {
   color: var(--accent);
 }
 
-/* Machined 3D Hardware Keycaps inside Exploded Cartridges */
+/* Machined 3D Hardware Keycaps inside Exploded Cartridges (B2 Big Velocity Launch) */
 .m01-exp-key {
-  padding: 6px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
+  padding: 8px 10px;
+  border-radius: 5px;
+  border: 1px solid var(--m01-key-border);
   background: var(--m01-tile-bg);
-  box-shadow: 0 0 0 1px var(--m01-key-ring), 0 1.5px 0 var(--m01-key-edge), inset 0 1px 0 var(--m01-key-hi);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 0 0 1px var(--m01-key-ring), 0 2px 0 var(--m01-key-edge), 0 10px 24px rgba(0, 0, 0, 0.28), inset 0 1px 0 var(--m01-key-hi);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -8724,21 +8815,26 @@ body[data-theme="daylight"] {
   cursor: pointer;
   color: var(--text);
   opacity: 0;
-  transform: translateY(-5px) scale(0.94);
+  filter: blur(4px);
+  transform: translate(var(--k-fx, 0px), var(--k-fy, -28px)) scale(0.36) rotate(var(--k-r, 0deg));
+  will-change: transform, opacity, filter;
   transition:
-    opacity 0.18s ease calc(var(--k-i, 0) * 14ms),
-    transform 0.24s cubic-bezier(0.22, 1.24, 0.36, 1) calc(var(--k-i, 0) * 14ms),
-    border-color 0.14s ease,
-    background 0.14s ease;
+    opacity 0.24s ease calc(var(--k-i, 0) * 34ms),
+    filter 0.26s ease calc(var(--k-i, 0) * 34ms),
+    transform 0.54s cubic-bezier(0.18, 1.18, 0.32, 1) calc(var(--k-i, 0) * 34ms),
+    border-color 0.15s ease,
+    background 0.15s ease,
+    box-shadow 0.16s ease;
 }
 .m01-exp-pill.is-expanded .m01-exp-key {
   opacity: 1;
-  transform: translateY(0) scale(1);
+  filter: blur(0);
+  transform: translate(0, 0) scale(1) rotate(0deg);
 }
 .m01-exp-key:hover {
   background: var(--m01-tile-hover);
-  border-color: color-mix(in srgb, var(--m01-led-teal) 55%, transparent);
-  transform: translateY(-1px) scale(1.01);
+  border-color: color-mix(in srgb, var(--m01-led-teal) 58%, transparent);
+  transform: translateY(-2px) scale(1.025);
   transition-delay: 0ms;
 }
 .m01-exp-key.is-active {
@@ -8757,20 +8853,21 @@ body[data-theme="daylight"] {
 }
 .m01-ek-idx {
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 8.5px;
   font-weight: 700;
   letter-spacing: 0.09em;
   color: var(--text-dim);
 }
 .m01-ek-led {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  opacity: 0.5;
+  width: 2.5px;
+  height: 11px;
+  border-radius: 1px;
+  opacity: 0.65;
   display: inline-block;
+  transition: height 0.15s ease, opacity 0.15s ease;
 }
 .m01-exp-key.is-active .m01-ek-led,
-.m01-exp-key:hover .m01-ek-led { opacity: 1; }
+.m01-exp-key:hover .m01-ek-led { opacity: 1; height: 14px; }
 .m01-ek-led.is-coral { background: var(--m01-led-coral); box-shadow: 0 0 5px color-mix(in srgb, var(--m01-led-coral) 65%, transparent); }
 .m01-ek-led.is-teal { background: var(--m01-led-teal); box-shadow: 0 0 5px color-mix(in srgb, var(--m01-led-teal) 65%, transparent); }
 .m01-ek-led.is-amber { background: var(--m01-led-amber); box-shadow: 0 0 5px color-mix(in srgb, var(--m01-led-amber) 65%, transparent); }
@@ -8796,3 +8893,97 @@ body[data-theme="daylight"] {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* M-01 Exploding-Key Focus & Reduced-Motion Polish */
+.m01-exp-trigger:focus-visible,
+.m01-exp-key:focus-visible,
+.m01-th-btn:focus-visible,
+.m01-sess-cta:focus-visible {
+  outline: 2px solid var(--m01-led-teal);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .m01-exp-deck,
+  .m01-exp-key,
+  .m01-th-btn,
+  .m01-sess-toolbar,
+  .m01-sess-card {
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+    filter: none !important;
+  }
+  .m01-exp-key,
+  .m01-th-btn {
+    transform: none !important;
+  }
+}
+
+/* Only clear the layers behind chat. */
+@media not (prefers-reduced-transparency: reduce) {
+  html:has(> body.glass-window[data-active-view="chat"]) {
+    color-scheme: normal;
+    background: transparent;
+  }
+  body.glass-window[data-active-view="chat"],
+  body.glass-window[data-active-view="chat"] > .app,
+  body.glass-window[data-active-view="chat"] .workspace,
+  body.glass-window #view-chat.active,
+  body.glass-window #chat-stage,
+  body.glass-window #chat-pane > .chat-scroll,
+  body.glass-window #chat-pane > .composer-dock {
+    background: transparent;
+  }
+
+  body.glass-window[data-active-view="chat"] .workspace {
+    /* Keep the narrow frame outside the rounded workspace solid. */
+    box-shadow: 0 0 0 32px var(--bg-sidebar), 0 1px 0 #ffffff26;
+  }
+
+  /* Keep the acrylic visible as the theme changes, including on light surfaces. */
+  body.glass-window[data-theme="rack"] { --glass-tint: rgb(8 12 18 / 43%); }
+  body.glass-window[data-theme="nocturne"] { --glass-tint: rgb(22 18 17 / 44%); }
+  body.glass-window[data-theme="oled"] { --glass-tint: rgb(0 0 0 / 51%); }
+  body.glass-window[data-theme="nocturne-paper"] { --glass-tint: rgb(254 248 233 / 59%); }
+  body.glass-window[data-theme="instrument"] { --glass-tint: rgb(227 230 228 / 60%); }
+  body.glass-window[data-theme="daylight"] { --glass-tint: rgb(255 253 250 / 58%); }
+  body.glass-window[data-theme="m01-pill"] { --glass-tint: rgb(18 16 15 / 43%); }
+
+  body.glass-window[data-active-view="chat"] #chat-pane {
+    --glass-edge: rgb(224 246 255 / 25%);
+    background:
+      radial-gradient(ellipse 75% 60% at 5% -15%, #d6ecff24, transparent 78%),
+      radial-gradient(ellipse 60% 70% at 108% 105%, #74e5dc12, transparent 76%),
+      linear-gradient(155deg, #ffffff08, transparent 36%, #0000000d),
+      var(--glass-tint);
+    box-shadow: inset 0 1px var(--glass-edge), inset 1px 0 #ffffff14,
+      inset -1px 0 #d2faff12, inset 0 -1px #ffffff21, inset 0 0 18px #ffffff06;
+  }
+
+  body.glass-window #chat-pane .composer-foot {
+    color: color-mix(in srgb, var(--text) 84%, transparent);
+  }
+
+  body.glass-window[data-active-view="chat"]:is([data-theme="daylight"], [data-theme="instrument"], [data-theme="nocturne-paper"]) #chat-pane {
+    --glass-edge: rgb(255 255 255 / 80%);
+  }
+}
+
+/* Linux real frost: GNOME X11 has no per-window backdrop blur, so the desktop
+   wallpaper is rendered inside the window and blurred behind the chat surface.
+   The __wallpaper route 404s off-Linux, so this is a no-op on Windows (acrylic
+   already blurs the desktop) and macOS. */
+@media not (prefers-reduced-transparency: reduce) {
+  body.glass-window[data-active-view="chat"] {
+    background-image: url("modesty://localhost/__wallpaper");
+    background-size: cover;
+    background-position: center;
+    background-repeat: no-repeat;
+  }
+  body.glass-window[data-active-view="chat"] #chat-pane {
+    -webkit-backdrop-filter: blur(22px) saturate(130%);
+    backdrop-filter: blur(22px) saturate(130%);
+  }
+}
+
+/* TEMP TEST: class+attribute selector, no media query */
+body.glass-window[data-active-view="chat"] { background-image: url("modesty://localhost/__wallpaper") !important; }

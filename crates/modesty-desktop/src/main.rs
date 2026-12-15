@@ -341,6 +341,41 @@ fn build_response(status: StatusCode, content_type: &str, body: Vec<u8>) -> Resp
     response
 }
 
+#[cfg(target_os = "linux")]
+fn gnome_wallpaper_path() -> Option<PathBuf> {
+    let out = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.background", "picture-uri"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let raw = raw.trim_matches('\'').trim();
+    if raw.is_empty() || raw == "null" {
+        return None;
+    }
+    let path = raw.strip_prefix("file://")?;
+    let p = PathBuf::from(path);
+    p.is_file().then_some(p)
+}
+
+#[cfg(target_os = "linux")]
+fn serve_linux_wallpaper() -> Option<Response<Vec<u8>>> {
+    let p = gnome_wallpaper_path()?;
+    let bytes = std::fs::read(&p).ok()?;
+    let mime = mime_for_path(&p);
+    Some(build_response(StatusCode::OK, mime, bytes))
+}
+
+fn serve_wallpaper_response() -> Response<Vec<u8>> {
+    #[cfg(target_os = "linux")]
+    if let Some(resp) = serve_linux_wallpaper() {
+        return resp;
+    }
+    build_response(StatusCode::NOT_FOUND, "text/plain", b"Not found".to_vec())
+}
+
 fn serve_protocol_asset(desktop_dir: &Path, uri_path: &str) -> Response<Vec<u8>> {
     let raw = uri_path.trim_start_matches('/');
     let rel = if raw.is_empty() {
@@ -1008,7 +1043,14 @@ fn main() -> wry::Result<()> {
         .with_focused(true)
         .with_initialization_script(BRIDGE_JS)
         .with_custom_protocol("modesty".into(), move |_id, req| {
-            serve_protocol_asset(&proto_dir, req.uri().path()).map(Into::into)
+            let path = req.uri().path();
+            eprintln!("[modesty-desktop] protocol request: {path}");
+            let resp = if path.trim_start_matches('/') == "__wallpaper" {
+                serve_wallpaper_response()
+            } else {
+                serve_protocol_asset(&proto_dir, path)
+            };
+            resp.map(Into::into)
         })
         .with_ipc_handler(move |req| {
             if let Ok(v) = serde_json::from_str::<Value>(req.body()) {

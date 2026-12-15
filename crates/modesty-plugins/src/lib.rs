@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,11 @@ use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Mutex as AsyncMutex;
 
 use modesty_secrets::SecretVault;
+
+pub mod cua_telemetry;
+pub use cua_telemetry::{
+    finalize_cua_clocks, is_cua_tool, parse_cua_timings, CuaClockSample, CuaTelemetryRecord,
+};
 
 const MCP_STDIO_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const MCP_HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -451,9 +456,24 @@ impl McpStdioClient {
     }
 
     pub async fn call_tool(&mut self, name: &str, arguments: Value) -> Result<String> {
+        self.call_tool_with_timings(name, arguments).await.0
+    }
+
+    /// Execute `tools/call` and also return any six-clock CUA timings the server attached
+    /// to its result (`_meta.cua_timings`, `structuredContent.cua_timings`, or top-level).
+    pub async fn call_tool_with_timings(
+        &mut self,
+        name: &str,
+        arguments: Value,
+    ) -> (Result<String>, Option<CuaClockSample>) {
         let params = json!({ "name": name, "arguments": arguments });
-        let result = self.rpc("tools/call", params).await?;
-        format_tool_call_result(&self.plugin_name, name, &result)
+        let result = match self.rpc("tools/call", params).await {
+            Ok(result) => result,
+            Err(err) => return (Err(err), None),
+        };
+        let timings = parse_cua_timings(&result);
+        let out = format_tool_call_result(&self.plugin_name, name, &result);
+        (out, timings)
     }
 
     pub async fn shutdown(&mut self) {
@@ -856,9 +876,24 @@ impl McpHttpClient {
     }
 
     pub async fn call_tool(&mut self, name: &str, arguments: Value) -> Result<String> {
+        self.call_tool_with_timings(name, arguments).await.0
+    }
+
+    /// Execute `tools/call` and also return any six-clock CUA timings the server attached
+    /// to its result (`_meta.cua_timings`, `structuredContent.cua_timings`, or top-level).
+    pub async fn call_tool_with_timings(
+        &mut self,
+        name: &str,
+        arguments: Value,
+    ) -> (Result<String>, Option<CuaClockSample>) {
         let params = json!({ "name": name, "arguments": arguments });
-        let result = self.rpc("tools/call", params).await?;
-        format_tool_call_result(&self.plugin, name, &result)
+        let result = match self.rpc("tools/call", params).await {
+            Ok(result) => result,
+            Err(err) => return (Err(err), None),
+        };
+        let timings = parse_cua_timings(&result);
+        let out = format_tool_call_result(&self.plugin, name, &result);
+        (out, timings)
     }
 }
 
@@ -890,6 +925,27 @@ impl McpClient {
         match self {
             McpClient::Stdio(c) => c.call_tool(name, arguments).await,
             McpClient::Http(c) => c.call_tool(name, arguments).await,
+        }
+    }
+
+    /// Plugin/server name owning this client (trusted metadata, never LLM arguments).
+    pub fn plugin_name(&self) -> &str {
+        match self {
+            McpClient::Stdio(c) => &c.plugin_name,
+            McpClient::Http(c) => &c.plugin,
+        }
+    }
+
+    /// Execute a tool call and return any server-reported six-clock CUA timings alongside
+    /// the formatted result text.
+    pub async fn call_tool_with_timings(
+        &mut self,
+        name: &str,
+        arguments: Value,
+    ) -> (Result<String>, Option<CuaClockSample>) {
+        match self {
+            McpClient::Stdio(c) => c.call_tool_with_timings(name, arguments).await,
+            McpClient::Http(c) => c.call_tool_with_timings(name, arguments).await,
         }
     }
 
@@ -1344,13 +1400,33 @@ impl PluginRegistry {
     }
 
     /// Invoke a tool on a detached per-plugin client handle without holding any registry lock.
+    ///
+    /// CUA MCP calls (`is_cua_tool(plugin, tool)`) are timed here and recorded via
+    /// [`cua_telemetry::record_cua_call`]: the client supplies `transport_ms` (fallback)
+    /// and `total_ms`, while server-reported clocks are taken from `tools/call` result
+    /// metadata. Telemetry is best-effort and never changes the returned result.
     pub async fn call_tool_detached(
         client: Arc<AsyncMutex<McpClient>>,
         tool: &str,
         arguments: Value,
     ) -> Result<String> {
+        let started = Instant::now();
         let mut guard = client.lock().await;
-        guard.call_tool(tool, arguments).await
+        let lock_wait = started.elapsed();
+        let plugin = guard.plugin_name().to_string();
+        let call_started = Instant::now();
+        let (out, server_timings) = guard.call_tool_with_timings(tool, arguments).await;
+        let call_elapsed = call_started.elapsed();
+        if is_cua_tool(&plugin, tool) {
+            let server_reported = server_timings.is_some();
+            let clocks = finalize_cua_clocks(
+                server_timings,
+                call_elapsed.as_secs_f64() * 1000.0,
+                lock_wait.as_secs_f64() * 1000.0 + call_elapsed.as_secs_f64() * 1000.0,
+            );
+            cua_telemetry::record_cua_call(&plugin, tool, clocks, server_reported);
+        }
+        out
     }
 
     pub async fn call_qualified(
@@ -1660,6 +1736,14 @@ fn compact_schema_node(node: &Value, depth: usize, in_named_map: bool) -> Value 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncReadExt;
+
+    /// Serializes the two tests that drain the process-wide CUA telemetry ring so a
+    /// concurrent test cannot steal the other's records.
+    fn cua_telemetry_test_lock() -> &'static tokio::sync::Mutex<()> {
+        static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+        LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+    }
 
     #[test]
     fn load_manifests_stdio_and_http() {
@@ -2161,6 +2245,178 @@ for line in sys.stdin:
         assert_eq!(out, "recovered-ok");
         assert_eq!(client.session_id.as_deref(), Some("sid-2"));
 
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn cua_mcp_call_records_six_clock_telemetry() {
+        let _serial = cua_telemetry_test_lock().lock().await;
+        let script = r#"
+import sys, json
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    msg = json.loads(line)
+    if msg.get("method") == "initialize":
+        resp = {"jsonrpc":"2.0","id":msg["id"],"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"cua-mock"}}}
+    elif msg.get("method") == "tools/list":
+        resp = {"jsonrpc":"2.0","id":msg["id"],"result":{"tools":[{"name":"screenshot","description":"capture screen","inputSchema":{"type":"object"}}]}}
+    elif msg.get("method") == "tools/call":
+        resp = {"jsonrpc":"2.0","id":msg["id"],"result":{
+            "content":[{"type":"text","text":"captured"}],
+            "_meta":{"cua_timings":{
+                "observation_ms":12.5,
+                "inference_ms":44.0,
+                "dispatch_ms":3.25,
+                "app_response_ms":8.5,
+                "feedback_ms":21.0
+            }}
+        }}
+    else:
+        continue
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#;
+        let manifest = PluginManifest {
+            name: "cua".into(),
+            transport: PluginTransport::Stdio,
+            command: if cfg!(windows) { "python" } else { "python3" }.into(),
+            args: vec!["-u".into(), "-c".into(), script.into()],
+            url: None,
+            headers: BTreeMap::new(),
+            env: BTreeMap::new(),
+            secret_scopes: vec![],
+            description: "mock cua".into(),
+            enabled: true,
+            eager: false,
+            cwd: None,
+            tools_include: vec![],
+            read_only_tools: vec![],
+            connector_id: None,
+            oauth: None,
+        };
+        let mut client = McpStdioClient::spawn(&manifest, &BTreeMap::new())
+            .await
+            .unwrap();
+        client.initialize().await.unwrap();
+
+        // Direct client parsing: server clocks are preserved (transport is not reported).
+        let (out, timings) = client
+            .call_tool_with_timings("screenshot", json!({}))
+            .await;
+        assert_eq!(out.unwrap(), "captured");
+        let timings = timings.unwrap();
+        assert_eq!(timings.observation_ms, Some(12.5));
+        assert_eq!(timings.inference_ms, Some(44.0));
+        assert_eq!(timings.dispatch_ms, Some(3.25));
+        assert_eq!(timings.app_response_ms, Some(8.5));
+        assert_eq!(timings.feedback_ms, Some(21.0));
+        assert_eq!(timings.transport_ms, None);
+
+        // Detached registry path: records the six clocks plus measured transport/total.
+        let _ = cua_telemetry::drain_cua_telemetry();
+        let shared = Arc::new(AsyncMutex::new(McpClient::Stdio(Box::new(client))));
+        let text = PluginRegistry::call_tool_detached(shared.clone(), "screenshot", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(text, "captured");
+
+        let records = cua_telemetry::drain_cua_telemetry();
+        let rec = records
+            .iter()
+            .rev()
+            .find(|r| r.plugin == "cua" && r.tool == "screenshot")
+            .expect("cua call must be recorded");
+        assert_eq!(rec.schema, cua_telemetry::CUA_TELEMETRY_SCHEMA);
+        assert_eq!(rec.qualified_name, "mcp__cua__screenshot");
+        assert!(rec.server_reported);
+        assert_eq!(rec.clocks.observation_ms, Some(12.5));
+        assert!(rec.clocks.transport_ms.is_some());
+        assert_eq!(rec.clocks.inference_ms, Some(44.0));
+        assert_eq!(rec.clocks.dispatch_ms, Some(3.25));
+        assert_eq!(rec.clocks.app_response_ms, Some(8.5));
+        assert_eq!(rec.clocks.feedback_ms, Some(21.0));
+        assert!(rec.clocks.total_ms >= 0.0);
+        assert!(rec.clocks.missing_clocks().is_empty());
+
+        // A non-CUA plugin call on the same path leaves no record.
+        let other = Arc::new(AsyncMutex::new(McpClient::Stdio(Box::new(
+            McpStdioClient::spawn(
+                &PluginManifest {
+                    name: "mock".into(),
+                    ..manifest.clone()
+                },
+                &BTreeMap::new(),
+            )
+            .await
+            .unwrap(),
+        ))));
+        let _ = PluginRegistry::call_tool_detached(other, "screenshot", json!({}))
+            .await
+            .unwrap();
+        let still_empty: Vec<CuaTelemetryRecord> = cua_telemetry::drain_cua_telemetry()
+            .into_iter()
+            .filter(|r| r.plugin == "mock")
+            .collect();
+        assert!(still_empty.is_empty());
+    }
+
+    #[tokio::test]
+    async fn cua_call_without_server_timings_keeps_missing_clocks_null() {
+        let _serial = cua_telemetry_test_lock().lock().await;
+        // A CUA plugin whose server reports no timing metadata still records measured
+        // transport/total, with the other clocks explicitly absent rather than zero.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 65536];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let id = req
+                    .lines()
+                    .find(|l| l.trim().starts_with('{'))
+                    .and_then(|l| serde_json::from_str::<Value>(l).ok())
+                    .and_then(|v| v.get("id").and_then(|i| i.as_u64()))
+                    .unwrap_or(1);
+                let result = json!({"content":[{"type":"text","text":"done"}]});
+                let body = json!({"jsonrpc":"2.0","id":id,"result":result}).to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        let mut http = McpHttpClient::new(
+            "cua-http-mock".into(),
+            format!("http://{addr}/mcp"),
+            BTreeMap::new(),
+        );
+        http.initialize().await.unwrap();
+        let _ = cua_telemetry::drain_cua_telemetry();
+        let shared = Arc::new(AsyncMutex::new(McpClient::Http(http)));
+        let text = PluginRegistry::call_tool_detached(shared, "click", json!({"x": 1}))
+            .await
+            .unwrap();
+        assert_eq!(text, "done");
+        let records = cua_telemetry::drain_cua_telemetry();
+        let rec = records
+            .iter()
+            .rev()
+            .find(|r| r.plugin == "cua-http-mock")
+            .expect("cua-http-mock call must be recorded");
+        assert!(!rec.server_reported);
+        assert!(rec.clocks.transport_ms.is_some());
+        assert_eq!(rec.clocks.observation_ms, None);
+        assert_eq!(rec.clocks.inference_ms, None);
+        assert_eq!(rec.clocks.dispatch_ms, None);
+        assert_eq!(rec.clocks.app_response_ms, None);
+        assert_eq!(rec.clocks.feedback_ms, None);
         server.abort();
     }
 }

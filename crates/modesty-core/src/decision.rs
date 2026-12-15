@@ -19,17 +19,24 @@ use crate::desk::{NewSentinelCase, SpeculateLaneResult};
 
 const INTERACTIVE_TIMEOUT: Duration = Duration::from_millis(2500);
 const BACKGROUND_TIMEOUT: Duration = Duration::from_secs(8);
+/// Fast budget for CUA micro-checks (step done / risky action): short enough that a
+/// slow or stuck adapter degrades to the deterministic fallback instead of stalling
+/// the computer-use loop, while still letting `:8015` answer a one-token yes/no.
+const CUA_GATE_TIMEOUT: Duration = Duration::from_millis(900);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecisionPriority {
     Interactive,
+    /// CUA micro-check lane: sent as `interactive` to Barbatos (never preempted by
+    /// background work) but with a tighter timeout than a normal interactive call.
+    CuaGate,
     Background,
 }
 
 impl DecisionPriority {
     fn as_str(self) -> &'static str {
         match self {
-            DecisionPriority::Interactive => "interactive",
+            DecisionPriority::Interactive | DecisionPriority::CuaGate => "interactive",
             DecisionPriority::Background => "background",
         }
     }
@@ -37,6 +44,7 @@ impl DecisionPriority {
     fn timeout(self) -> Duration {
         match self {
             DecisionPriority::Interactive => INTERACTIVE_TIMEOUT,
+            DecisionPriority::CuaGate => CUA_GATE_TIMEOUT,
             DecisionPriority::Background => BACKGROUND_TIMEOUT,
         }
     }
@@ -571,6 +579,126 @@ impl DecisionClient {
         let winner = rec.decided_winner_id()?;
         Some((winner == "yes", rec.decision_id))
     }
+
+    // -----------------------------------------------------------------------
+    // Consumer 6: Fast CUA step-gate micro-checks (computer-use loop)
+    // -----------------------------------------------------------------------
+    //
+    // Qwen4 is the expensive reasoning brain of the loop. These two one-token yes/no
+    // checks let the harness offload micro-decisions ("is this step already done?" and
+    // "is this action risky?") to the tiny `:8015` decision adapter instead of asking
+    // the main model to re-reason over the same observation. Both are strictly
+    // fail-closed: `None` means the adapter was disabled, slow, unreachable, or
+    // abstained, and the caller MUST keep its existing deterministic behavior (do not
+    // declare a step done; do not treat an unknown action as safe).
+
+    /// Fast CUA step gate: does the current UI observation already satisfy `step_goal`?
+    ///
+    /// - `Some((true, decision_id))`: adapter decided the step is complete.
+    /// - `Some((false, decision_id))`: adapter decided more actions are needed.
+    /// - `None`: fail-closed (empty goal/observation, adapter disabled, timeout, or
+    ///   abstain). Callers must treat this as "not done" and continue normally.
+    pub async fn is_step_done(
+        &self,
+        step_goal: &str,
+        observation: &str,
+        evidence_refs: &[String],
+        session_id: &str,
+    ) -> Option<(bool, String)> {
+        if !self.is_enabled() {
+            return None;
+        }
+        let goal = step_goal.trim();
+        let obs = observation.trim();
+        if goal.is_empty() || obs.is_empty() {
+            return None;
+        }
+        let prompt = format!(
+            "CUA step gate. Decide only whether the step goal is already fully satisfied by the current UI observation.\n\
+             Step goal:\n{}\n\n\
+             Current UI observation:\n{}\n\n\
+             Answer Yes only if the goal's result is visibly present or otherwise confirmed in the observation. \
+             Answer No if any part of the goal still needs an action, if the observation is ambiguous, or if it shows an error.",
+            trunc(goal, 300),
+            trunc(obs, 600),
+        );
+        let refs = if evidence_refs.is_empty() {
+            vec![format!("modesty:cua:step:{session_id}")]
+        } else {
+            evidence_refs.to_vec()
+        };
+        let rec = self
+            .decide_yesno(
+                "modesty:cua-step-done",
+                &prompt,
+                &refs,
+                DecisionPriority::CuaGate,
+            )
+            .await?;
+        match rec.decided_winner_id()? {
+            "yes" => Some((true, rec.decision_id)),
+            "no" => Some((false, rec.decision_id)),
+            _ => None,
+        }
+    }
+
+    /// Fast CUA action-risk gate: should this proposed action require human confirmation
+    /// before dispatch?
+    ///
+    /// - `Some((true, decision_id))`: risky (destructive, irreversible, external send,
+    ///   purchase, deletion, credential/auth change, or outside the stated task).
+    /// - `Some((false, decision_id))`: routine reversible UI action.
+    /// - `None`: fail-closed (empty action, adapter disabled, timeout, or abstain).
+    ///   Callers MUST treat `None` as risky (ask for confirmation / keep reasoning).
+    pub async fn is_cua_action_risky(
+        &self,
+        action: &str,
+        observation: &str,
+        evidence_refs: &[String],
+        session_id: &str,
+    ) -> Option<(bool, String)> {
+        if !self.is_enabled() {
+            return None;
+        }
+        let action = action.trim();
+        if action.is_empty() {
+            return None;
+        }
+        let obs = observation.trim();
+        let obs_block = if obs.is_empty() {
+            "(no observation provided)".to_string()
+        } else {
+            trunc(obs, 400)
+        };
+        let prompt = format!(
+            "CUA action risk gate. Decide whether the proposed computer-use action needs human confirmation before dispatch.\n\
+             Proposed action:\n{}\n\n\
+             Current UI observation:\n{}\n\n\
+             Answer Yes if the action is destructive or hard to reverse (delete, overwrite, send/post/publish, purchase, pay, change credentials or permissions, \
+             install/uninstall, close or submit a form, or acts outside the stated task). \
+             Answer No if it is a routine, reversible UI step such as moving the pointer, focusing a window, scrolling, or opening a menu.",
+            trunc(action, 400),
+            obs_block,
+        );
+        let refs = if evidence_refs.is_empty() {
+            vec![format!("modesty:cua:risk:{session_id}")]
+        } else {
+            evidence_refs.to_vec()
+        };
+        let rec = self
+            .decide_yesno(
+                "modesty:cua-action-risk",
+                &prompt,
+                &refs,
+                DecisionPriority::CuaGate,
+            )
+            .await?;
+        match rec.decided_winner_id()? {
+            "yes" => Some((true, rec.decision_id)),
+            "no" => Some((false, rec.decision_id)),
+            _ => None,
+        }
+    }
 }
 
 fn trunc(s: &str, max_chars: usize) -> String {
@@ -743,5 +871,135 @@ mod tests {
             .unwrap();
         assert!((score - 8.5).abs() < 1e-6);
         assert_eq!(id, "dec_qual_1");
+    }
+
+    #[test]
+    fn cua_gate_priority_is_interactive_with_tight_timeout() {
+        assert_eq!(DecisionPriority::CuaGate.as_str(), "interactive");
+        assert_eq!(DecisionPriority::CuaGate.timeout(), Duration::from_millis(900));
+        assert!(DecisionPriority::CuaGate.timeout() < INTERACTIVE_TIMEOUT);
+        assert!(DecisionPriority::CuaGate.timeout() < BACKGROUND_TIMEOUT);
+    }
+
+    #[tokio::test]
+    async fn cua_step_gate_maps_yes_no_and_uses_interactive_priority() {
+        let (url, handle) = spawn_mock_adapter(json!({
+            "decision_id": "dec_step_yes",
+            "outcome": { "status": "decision", "winner_id": "yes", "top_candidate_id": "yes" }
+        }))
+        .await;
+        let client = DecisionClient::from_base_url(Some(url));
+        let (done, id) = client
+            .is_step_done(
+                "The Invoices folder is open",
+                "File manager shows path ~/Documents/Invoices with 12 files.",
+                &[],
+                "s-cua",
+            )
+            .await
+            .unwrap();
+        assert!(done);
+        assert_eq!(id, "dec_step_yes");
+        let raw_req = handle.await.unwrap().to_ascii_lowercase();
+        assert!(raw_req.contains("x-barbatos-priority: interactive"));
+        assert!(raw_req.contains("\"decision_type\":\"modesty:cua-step-done\""));
+        assert!(raw_req.contains("\"kind\":\"yesno\""));
+
+        let (url_no, _h_no) = spawn_mock_adapter(json!({
+            "decision_id": "dec_step_no",
+            "outcome": { "status": "decision", "winner_id": "no", "top_candidate_id": "no" }
+        }))
+        .await;
+        let client_no = DecisionClient::from_base_url(Some(url_no));
+        let (done, id) = client_no
+            .is_step_done(
+                "The invoice PDF is saved to Documents",
+                "Save dialog is still open; filename field contains invoice.pdf.",
+                &["modesty:cua:step:obs-1".to_string()],
+                "s-cua",
+            )
+            .await
+            .unwrap();
+        assert!(!done);
+        assert_eq!(id, "dec_step_no");
+    }
+
+    #[tokio::test]
+    async fn cua_action_risk_gate_maps_decision() {
+        let (url, handle) = spawn_mock_adapter(json!({
+            "decision_id": "dec_risk_yes",
+            "outcome": { "status": "decision", "winner_id": "yes", "top_candidate_id": "yes" }
+        }))
+        .await;
+        let client = DecisionClient::from_base_url(Some(url));
+        let (risky, id) = client
+            .is_cua_action_risky(
+                "click Send on the client email",
+                "Compose window with an external recipient and a Send button.",
+                &[],
+                "s-cua",
+            )
+            .await
+            .unwrap();
+        assert!(risky);
+        assert_eq!(id, "dec_risk_yes");
+        let raw_req = handle.await.unwrap().to_ascii_lowercase();
+        assert!(raw_req.contains("\"decision_type\":\"modesty:cua-action-risk\""));
+        assert!(raw_req.contains("x-barbatos-priority: interactive"));
+
+        let (url_no, _h_no) = spawn_mock_adapter(json!({
+            "decision_id": "dec_risk_no",
+            "outcome": { "status": "decision", "winner_id": "no", "top_candidate_id": "no" }
+        }))
+        .await;
+        let client_no = DecisionClient::from_base_url(Some(url_no));
+        let (risky, id) = client_no
+            .is_cua_action_risky("scroll down 3 lines", "Document view is focused.", &[], "s-cua")
+            .await
+            .unwrap();
+        assert!(!risky);
+        assert_eq!(id, "dec_risk_no");
+    }
+
+    #[tokio::test]
+    async fn cua_gates_fail_closed_on_abstain_disabled_and_empty_inputs() {
+        // Abstain -> None for both gates (caller keeps deterministic behavior).
+        let (url, _h1) = spawn_mock_adapter(json!({
+            "decision_id": "dec_abst_cua",
+            "outcome": { "status": "abstain", "winner_id": null, "top_candidate_id": "yes", "abstain_reason": "low_margin" }
+        }))
+        .await;
+        let client = DecisionClient::from_base_url(Some(url));
+        assert!(client
+            .is_step_done("goal", "observation", &[], "s")
+            .await
+            .is_none());
+        let (url2, _h2) = spawn_mock_adapter(json!({
+            "decision_id": "dec_abst_cua2",
+            "outcome": { "status": "abstain", "winner_id": null, "top_candidate_id": "no", "abstain_reason": "low_confidence" }
+        }))
+        .await;
+        let client2 = DecisionClient::from_base_url(Some(url2));
+        assert!(client2
+            .is_cua_action_risky("click OK", "dialog", &[], "s")
+            .await
+            .is_none());
+
+        // Disabled adapter -> None without any network call.
+        let disabled = DecisionClient::from_base_url(None);
+        assert!(disabled.is_step_done("g", "o", &[], "s").await.is_none());
+        assert!(disabled
+            .is_cua_action_risky("click", "obs", &[], "s")
+            .await
+            .is_none());
+
+        // Enabled but empty micro-check inputs -> None (do not spend an adapter call).
+        let enabled = DecisionClient::from_base_url(Some("http://127.0.0.1:9".into()));
+        assert!(enabled.is_step_done("   ", "obs", &[], "s").await.is_none());
+        assert!(enabled.is_step_done("goal", "  ", &[], "s").await.is_none());
+        assert!(enabled
+            .is_cua_action_risky("  ", "obs", &[], "s")
+            .await
+            .is_none());
     }
 }

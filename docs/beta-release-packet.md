@@ -45,7 +45,7 @@ Public copy should sound like the builder, not a marketing agency.
 - **Plain declarative sentences.** No em dashes, no buzzword stacks, no three-item poster slogans, no hype emojis.
 
 ### Words to Use vs. Avoid
-- **Use:** single binary, local-first, encrypted vault, hash-chained audit log, durable jobs, OpenAI-compatible, Barbatos, MIT licensed, prebuilt binary, beta.
+- **Use:** single binary, local-first, encrypted vault, hash-chained audit log, durable jobs, OpenAI-compatible, Barbatos, proprietary licensed, prebuilt binary, beta.
 - **Avoid:** game-changer, revolutionary, seamless, unlock, supercharge, enterprise-grade (unless citing the actual Windows firm deploy kit), AI-powered, next-gen.
 
 ---

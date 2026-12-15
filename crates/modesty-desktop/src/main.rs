@@ -839,6 +839,13 @@ fn handle_ipc(
     }
 }
 
+fn allow_navigation(url: &str) -> bool {
+    url.starts_with("modesty://localhost/")
+        // WebView2 maps the custom protocol to this local origin.
+        || (cfg!(windows) && url.starts_with("http://modesty.localhost/"))
+        || url == "about:blank"
+}
+
 fn main() -> wry::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
@@ -1008,9 +1015,7 @@ fn main() -> wry::Result<()> {
                 }
             }
         })
-        .with_navigation_handler(|url| {
-            url.starts_with("modesty://localhost/") || url == "about:blank"
-        })
+        .with_navigation_handler(|url| allow_navigation(&url))
         .with_new_window_req_handler(move |url, _| {
             let _ = ext_proxy.send_event(UserEvent::OpenExternal(url));
             NewWindowResponse::Deny
@@ -1066,4 +1071,34 @@ fn main() -> wry::Result<()> {
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::allow_navigation;
+
+    #[test]
+    fn accepts_webview2_startup_urls_only_on_windows() {
+        for path in ["renderer/index.html", "widget/widget.html"] {
+            assert!(allow_navigation(&format!("modesty://localhost/{path}")));
+            assert_eq!(
+                allow_navigation(&format!("http://modesty.localhost/{path}")),
+                cfg!(windows)
+            );
+        }
+        assert!(allow_navigation("about:blank"));
+    }
+
+    #[test]
+    fn rejects_other_origins() {
+        for url in [
+            "http://modesty.localhost.example.org/",
+            "http://modesty.localhost@example.org/",
+            "http://modesty.localhost:8080/",
+            "http://localhost/",
+            "https://example.org/",
+        ] {
+            assert!(!allow_navigation(url), "{url}");
+        }
+    }
 }

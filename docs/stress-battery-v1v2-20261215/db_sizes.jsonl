@@ -1,0 +1,7 @@
+{"t": 178.2, "build": "80f86f7", "tag": "before_checkpoint", "sizes": {"audit.db": 16384, "audit.db-shm": 32768, "audit.db-wal": 53592, "jobs.db": 73728, "jobs.db-shm": 32768, "jobs.db-wal": 123632, "peers.db": 49152, "rsi.db": 81920, "rsi.db-shm": 32768, "rsi.db-wal": 1297832, "sessions.db": 475136, "sessions.db-shm": 32768, "sessions.db-wal": 4144752, "web_cache.db": 16384, "web_cache.db-shm": 32768, "web_cache.db-wal": 20632}}
+{"t": 178.3, "build": "80f86f7", "tag": "after_checkpoint", "sizes": {"audit.db": 16384, "audit.db-shm": 32768, "audit.db-wal": 53592, "jobs.db": 73728, "jobs.db-shm": 32768, "jobs.db-wal": 123632, "peers.db": 49152, "rsi.db": 81920, "rsi.db-shm": 32768, "rsi.db-wal": 1297832, "sessions.db": 475136, "sessions.db-shm": 32768, "sessions.db-wal": 4144752, "web_cache.db": 16384, "web_cache.db-shm": 32768, "web_cache.db-wal": 20632}}
+{"t": 394.3, "db": "sessions.db", "bytes": 4096, "run": "v1"}
+{"t": 394.3, "db": "audit.db", "bytes": 4096, "run": "v1"}
+{"t": 394.3, "db": "jobs.db", "bytes": 4096, "run": "v1"}
+{"t": 394.3, "db": "rsi.db", "bytes": 4096, "run": "v1"}
+{"t": 394.3, "db": "web_cache.db", "bytes": 4096, "run": "v1"}

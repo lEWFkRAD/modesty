@@ -1,0 +1,94 @@
+{
+  "elapsed_s": 5580.0,
+  "anomalies": [
+    {
+      "t": 4.9,
+      "kind": "http_5xx",
+      "detail": "GET /api/build-watch -> 503 <!doctype html><html><body style=\"background:#1b1b1f;color:#e9e6dd;font-family:sans-serif;padding:24px\"><h3>Build Watch is offline</h3><p>Click <b>Sta"
+    },
+    {
+      "t": 375.5,
+      "kind": "fuzz_5xx",
+      "detail": "oai_bad_model: POST /v1/chat/completions -> 500 local-openai returned 404 Not Found: {\"error\": {\"message\": \"The model 'does-not-exist' does not exist\", \"type\": \"invalid_request_error\", \"param\": \"mod"
+    },
+    {
+      "t": 381.3,
+      "kind": "cli_nonzero_exit",
+      "detail": "modesty status -> exit -2 "
+    },
+    {
+      "t": 382.3,
+      "kind": "cli_nonzero_exit",
+      "detail": "modesty models -> exit -2 "
+    },
+    {
+      "t": 383.3,
+      "kind": "cli_nonzero_exit",
+      "detail": "modesty personas -> exit -2 "
+    },
+    {
+      "t": 384.3,
+      "kind": "cli_nonzero_exit",
+      "detail": "modesty plugins -> exit -2 "
+    },
+    {
+      "t": 385.3,
+      "kind": "cli_nonzero_exit",
+      "detail": "modesty jobs -> exit -2 "
+    },
+    {
+      "t": 386.3,
+      "kind": "cli_nonzero_exit",
+      "detail": "modesty rsi -> exit -2 "
+    },
+    {
+      "t": 387.3,
+      "kind": "cli_nonzero_exit",
+      "detail": "modesty audit -> exit -2 "
+    },
+    {
+      "t": 388.3,
+      "kind": "cli_nonzero_exit",
+      "detail": "modesty scope -> exit -2 "
+    },
+    {
+      "t": 389.3,
+      "kind": "cli_nonzero_exit",
+      "detail": "modesty checkpoint -> exit -2 "
+    },
+    {
+      "t": 393.3,
+      "kind": "cli_nonzero_exit",
+      "detail": "modesty ask Reply with exactly: PONG-CLI-OK -> exit -2 "
+    }
+  ],
+  "files": [
+    "api_sweep.jsonl",
+    "approval_test.py",
+    "approval_test_result.log",
+    "binary_identity.jsonl",
+    "bugs.md",
+    "cli.jsonl",
+    "cli_fixed.log",
+    "conc_sweep.py",
+    "conc_sweep_result.log",
+    "conc_test.py",
+    "conc_test_result.json",
+    "config.toml.snapshot",
+    "db_sizes.jsonl",
+    "deny_test.py",
+    "deny_test_result.log",
+    "fuzz.jsonl",
+    "journal_err.log",
+    "journal_full.log",
+    "perf_chat.jsonl",
+    "progress.log",
+    "soak_health.jsonl",
+    "sse_timing.py",
+    "sse_timing_result.json",
+    "stress_runner.py",
+    "sustained_test.py",
+    "sustained_test_result.log",
+    "sysmon.jsonl"
+  ]
+}

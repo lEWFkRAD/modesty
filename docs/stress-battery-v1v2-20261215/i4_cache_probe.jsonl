@@ -1,0 +1,10 @@
+{"t": 24.2, "phase": "I", "i": 0, "effort": "medium", "status": 200, "latency_ms": 431.7, "completion_tokens": 36, "prompt_tokens": 11591, "cached_tokens": 11510}
+{"t": 26.0, "phase": "I", "i": 1, "effort": "medium", "status": 200, "latency_ms": 229.7, "completion_tokens": 9, "prompt_tokens": 11680, "cached_tokens": 11590}
+{"t": 27.7, "phase": "I", "i": 2, "effort": "medium", "status": 200, "latency_ms": 242.0, "completion_tokens": 9, "prompt_tokens": 11769, "cached_tokens": 11688}
+{"t": 29.5, "phase": "I", "i": 3, "effort": "medium", "status": 200, "latency_ms": 234.9, "completion_tokens": 9, "prompt_tokens": 11858, "cached_tokens": 11777}
+{"t": 31.2, "phase": "I", "i": 4, "effort": "medium", "status": 200, "latency_ms": 266.4, "completion_tokens": 9, "prompt_tokens": 11947, "cached_tokens": 11866}
+{"t": 33.0, "phase": "I", "i": 5, "effort": "medium", "status": 200, "latency_ms": 239.6, "completion_tokens": 9, "prompt_tokens": 12036, "cached_tokens": 11955}
+{"t": 34.7, "phase": "I", "i": 6, "effort": "medium", "status": 200, "latency_ms": 244.4, "completion_tokens": 9, "prompt_tokens": 12125, "cached_tokens": 12044}
+{"t": 36.5, "phase": "I", "i": 7, "effort": "medium", "status": 200, "latency_ms": 244.2, "completion_tokens": 9, "prompt_tokens": 12214, "cached_tokens": 12133}
+{"t": 38.2, "phase": "I", "i": 8, "effort": "medium", "status": 200, "latency_ms": 240.3, "completion_tokens": 9, "prompt_tokens": 12303, "cached_tokens": 12222}
+{"t": 39.9, "phase": "I", "i": 9, "effort": "medium", "status": 200, "latency_ms": 234.3, "completion_tokens": 9, "prompt_tokens": 12392, "cached_tokens": 12311}

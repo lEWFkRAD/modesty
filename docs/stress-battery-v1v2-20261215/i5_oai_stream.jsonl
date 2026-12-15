@@ -1,0 +1,4 @@
+{"t": 41.7, "phase": "I", "slot": -1, "status": 200, "wall_ms": 225.2, "events": 0, "effort": "medium"}
+{"t": 42.7, "phase": "I", "slot": 1, "status": 200, "wall_ms": 8.6, "events": 0, "effort": "medium"}
+{"t": 43.1, "phase": "I", "slot": 2, "status": 200, "wall_ms": 446.7, "events": 0, "effort": "medium"}
+{"t": 43.3, "phase": "I", "slot": 0, "status": 200, "wall_ms": 689.5, "events": 0, "effort": "medium"}

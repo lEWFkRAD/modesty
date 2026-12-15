@@ -1,0 +1,12 @@
+{
+  "phase_h_elapsed_s": 1656.9,
+  "anomalies": [
+    {
+      "kind": "h3_5xx",
+      "detail": "voice_tts_valid: 503 local TTS unavailable (use browser speech fallback)"
+    }
+  ],
+  "latency_p50_ms": 7.1,
+  "latency_p95_ms": 107.9,
+  "latency_n": 381
+}

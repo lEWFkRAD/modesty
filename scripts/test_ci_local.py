@@ -77,7 +77,7 @@ class DesktopGateTests(unittest.TestCase):
 
 
 class ScriptsGateTests(unittest.TestCase):
-    def test_scripts_gate_runs_all_seven_modules(self) -> None:
+    def test_scripts_gate_runs_all_eight_modules(self) -> None:
         seen: list[list[str]] = []
 
         def fake_run(cmd: list[str], cwd: Path, log: list[str]) -> bool:
@@ -95,6 +95,7 @@ class ScriptsGateTests(unittest.TestCase):
         self.assertEqual(modules, ci_local.SCRIPT_TEST_MODULES)
         self.assertIn("test_ci_local", modules)
         self.assertIn("test_triage_loop", modules)
+        self.assertIn("test_modesty_sentinel", modules)
         self.assertIn("connectors.test_connectors", modules)
 
 

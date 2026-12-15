@@ -29,7 +29,7 @@ use crate::memory::offload_large_tool_output;
 use crate::parallel_tools::{self, BatchCallDescriptor, CallSlotOutcome, ToolMutability};
 use crate::scopes::{
     enforce_scope_for_effect, enforce_scope_path_for_def, extract_diff_target_paths,
-    is_verification_command, should_record_rsi_for_scope, VerificationMode, VerificationProfile,
+    should_record_rsi_for_scope, VerificationMode, VerificationProfile,
 };
 use crate::store::ChatMessage;
 use crate::tool_adapt;
@@ -529,6 +529,73 @@ pub(crate) fn is_likely_mutating_shell_cmd(command: &str) -> bool {
             || lower.contains("write_bytes")
             || lower.contains("writefilesync")
             || lower.contains(".write("))
+}
+
+/// Pure classifier: does this shell command run a real repo verification gate?
+///
+/// Superset of [`crate::scopes::is_verification_command`]: also recognizes the
+/// repo-local verification scripts (`ci_local.py`, `verify_desktop.py`,
+/// `desktop/check.mjs`) and a few gates the scope-level classifier omits
+/// (`cargo fmt`, `cargo kani`, `bash -n`, `sh -n`, `tlc`, `swift test`).
+/// Reads (`ls`, `cat`, `git status`), echoes, and `--help`/`--version` flags are rejected.
+fn is_verification_command(cmd: &str) -> bool {
+    if crate::scopes::is_verification_command(cmd) {
+        return true;
+    }
+    // Repo-local verification scripts, invoked bare, via `./`, or through an
+    // interpreter: `python3 scripts/ci_local.py`, `node desktop/check.mjs`.
+    let is_verify_script = |token: &str| {
+        let base = token.rsplit(['/', '\\']).next().unwrap_or(token);
+        base == "ci_local.py" || base == "verify_desktop.py" || base == "check.mjs"
+    };
+    cmd.to_ascii_lowercase()
+        .split([';', '&', '|', '\n'])
+        .any(|segment| {
+            let mut words = segment.split_whitespace();
+            let Some(first) = words.next() else {
+                return false;
+            };
+            if is_verify_script(first) {
+                return true;
+            }
+            // Interpreter-prefixed repo scripts: `python3 scripts/ci_local.py`.
+            if matches!(first, "python" | "python3" | "node") {
+                if let Some(second) = words.next() {
+                    if is_verify_script(second) {
+                        return true;
+                    }
+                }
+            }
+            // Gates the scope-level classifier does not cover.
+            match first {
+                "cargo" => matches!(words.next(), Some("fmt" | "kani")),
+                "bash" | "sh" => words.next() == Some("-n"),
+                "tlc" => true,
+                "swift" => words.next() == Some("test"),
+                _ => false,
+            }
+        })
+}
+
+/// Pure classifier: does a mutation target require verification?
+///
+/// Code, UI, build, and config files (`.rs`, `.js`, `.css`, `.html`, `.py`, `.toml`, ...)
+/// are verifiable; plain notes/markdown/scratch prose (`.md`, `.txt`, `.log`, `.csv`,
+/// `.jsonl`) are not, so writing them does not false-fire `unverified_mutation`.
+/// A missing or unparseable path fails safe to `true` (unknown targets still demand verification).
+fn is_verifiable_code_path(path: &str) -> bool {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return true; // fail-safe: no path -> still demand verification
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let file_name = lower.rsplit(['/', '\\']).next().unwrap_or(lower.as_str());
+    match file_name.rsplit_once('.').map(|(_, ext)| ext) {
+        // Plain notes / scratch prose never needs compile-or-test verification.
+        Some("md" | "txt" | "log" | "csv" | "jsonl") => false,
+        // Code, UI, build, and config files (and extensionless or unrecognized paths) are verifiable.
+        _ => true,
+    }
 }
 
 fn is_deliverable_path(path: &str) -> bool {
@@ -2238,7 +2305,10 @@ impl ModestyRuntime {
                                     let verify_state_update = match &eff {
                                         EffectRequest::WriteFile { path, .. }
                                         | EffectRequest::EditFile { path, .. } => {
-                                            if outcome.ok {
+                                            // Only code/UI/build/config targets are mutations that
+                                            // require verification; plain notes/prose writes must
+                                            // not false-fire `unverified_mutation`.
+                                            if outcome.ok && is_verifiable_code_path(path) {
                                                 Some(VerifyStateUpdate::Mutated(vec![path.clone()]))
                                             } else {
                                                 None
@@ -2246,12 +2316,17 @@ impl ModestyRuntime {
                                         }
                                         EffectRequest::ApplyVerifiedDiff { diff, .. } => {
                                             if outcome.ok {
-                                                Some(VerifyStateUpdate::Mutated(
+                                                let verifiable: Vec<String> =
                                                     extract_diff_target_paths(diff)
                                                         .into_iter()
                                                         .map(|p| p.to_string_lossy().to_string())
-                                                        .collect(),
-                                                ))
+                                                        .filter(|p| is_verifiable_code_path(p))
+                                                        .collect();
+                                                if verifiable.is_empty() {
+                                                    None
+                                                } else {
+                                                    Some(VerifyStateUpdate::Mutated(verifiable))
+                                                }
                                             } else {
                                                 None
                                             }
@@ -4189,5 +4264,94 @@ mod bm_prefix_memory_tests {
                 "must NOT classify task/follow-up as phatic: {p:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod verification_telemetry_tests {
+    use super::{is_verifiable_code_path, is_verification_command};
+
+    #[test]
+    fn is_verification_command_accepts_all_real_repo_gates() {
+        for cmd in [
+            "cargo check",
+            "cargo test",
+            "cargo clippy --all-targets -- -D warnings",
+            "cargo fmt --all -- --check",
+            "cargo build --release",
+            "cargo kani --offline",
+            "python3 scripts/ci_local.py --offline",
+            "./ci_local.py",
+            "python3 scripts/verify_desktop.py --mode headless",
+            "node desktop/check.mjs",
+            "node --check desktop/app.js",
+            "node --test desktop/tests/unit.test.mjs",
+            "pytest -q",
+            "python3 -m unittest discover",
+            "python3 -m py_compile scripts/verify_desktop.py",
+            "bash -n scripts/deploy_onyx.sh",
+            "sh -n scripts/self_rebuild.sh",
+            "tlc Model.tla",
+            "npm test",
+            "npm run check",
+            "tsc --noEmit",
+            "swift test",
+            "go test ./...",
+        ] {
+            assert!(
+                is_verification_command(cmd),
+                "must recognize real verification command: {cmd}"
+            );
+        }
+    }
+
+    #[test]
+    fn is_verification_command_rejects_reads_and_echoes() {
+        for cmd in ["ls", "git status", "cat foo.rs", "echo cargo test"] {
+            assert!(
+                !is_verification_command(cmd),
+                "must reject non-verification command: {cmd}"
+            );
+        }
+    }
+
+    #[test]
+    fn is_verifiable_code_path_covers_code_ui_build_and_config() {
+        for path in [
+            "src/main.rs",
+            "desktop/app.js",
+            "desktop/style.css",
+            "desktop/index.html",
+            "scripts/ci_local.py",
+            "scripts/deploy_onyx.sh",
+            "Cargo.toml",
+        ] {
+            assert!(is_verifiable_code_path(path), "must be verifiable: {path}");
+        }
+    }
+
+    #[test]
+    fn is_verifiable_code_path_excludes_plain_notes_and_prose() {
+        for path in [
+            "notes.md",
+            "scratch.txt",
+            "run.log",
+            "data.csv",
+            "events.jsonl",
+        ] {
+            assert!(
+                !is_verifiable_code_path(path),
+                "plain prose must not demand verification: {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn is_verifiable_code_path_fails_safe_on_missing_or_unknown_paths() {
+        assert!(is_verifiable_code_path(""));
+        assert!(is_verifiable_code_path("   "));
+        assert!(is_verifiable_code_path("README")); // no extension -> fail-safe
+        assert!(is_verifiable_code_path("md")); // bare name without dot -> fail-safe
+        assert!(is_verifiable_code_path("Cargo.lock"));
     }
 }

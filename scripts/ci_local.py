@@ -37,6 +37,7 @@ SCRIPT_TEST_MODULES = [
     "test_team_wiki_http_mcp",
     "test_ci_local",
     "test_triage_loop",
+    "test_modesty_sentinel",
     "connectors.test_connectors",
 ]
 

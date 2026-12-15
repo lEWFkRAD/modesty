@@ -51,6 +51,7 @@ ALL_SCENARIOS = [
     "chat-stream",
     "session-switch",
     "eof-reconcile",
+    "tui-route",
 ]
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
@@ -968,6 +969,14 @@ class CDPError(RuntimeError):
     pass
 
 
+class ScenarioSkipped(RuntimeError):
+    """Raised by a scenario when the binary under test lacks the feature.
+
+    The driver records the scenario as skipped and counts it as a pass, so
+    older binaries without newer routes never fail the gate.
+    """
+
+
 # ---------------------------------------------------------------------------
 # Browser action helpers
 # ---------------------------------------------------------------------------
@@ -1494,6 +1503,64 @@ def scenario_eof_reconcile(cdp: CDP, ctx: dict, shots: list, checks: list):
     capture_png(cdp, ctx["out_dir"], "eof-reconcile", shots)
 
 
+def scenario_tui_route(cdp: CDP, ctx: dict, shots: list, checks: list):
+    """Exercise the remote TUI page route on the ephemeral serve instance.
+
+    An older binary without the /tui route answers 404, which is recorded as
+    skipped and counted as a pass. A binary that serves the route must
+    return the self-contained terminal page, load it in headless Chrome with
+    zero uncaught page errors, and produce the tui-route.png screenshot.
+    """
+    serve_url = ctx["serve_url"]
+    token = ctx["token"]
+    req = urllib.request.Request(
+        f"{serve_url}/tui", headers={"Authorization": f"Bearer {token}"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            status = resp.status
+            html = resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+        html = exc.read().decode("utf-8", "replace") if exc.fp else ""
+    acceptable = status in (200, 404)
+    checks.append(
+        {"name": "tui:http-status", "ok": acceptable, "detail": f"GET /tui -> {status}"}
+    )
+    if status == 404:
+        raise ScenarioSkipped("/tui route not present in tested binary")
+    if status != 200:
+        raise AssertionError(f"GET /tui returned unexpected status {status}")
+    # The page must carry the terminal mount and the auto-fit hooks.
+    hooks_ok = "ResizeObserver" in html or ("viewport" in html and 'id="term"' in html)
+    if not hooks_ok:
+        raise AssertionError(
+            "GET /tui HTML lacks TUI page hooks (ResizeObserver, viewport, terminal mount)"
+        )
+    checks.append(
+        {"name": "tui:html-hooks", "ok": True, "detail": "terminal mount and auto-fit hooks present"}
+    )
+    # Open the authenticated page in headless Chrome. /tui is a media path,
+    # so the gateway token may travel as ?token= on the navigation URL.
+    navigate_fresh(cdp, f"{serve_url}/tui?token={urllib.parse.quote(token)}")
+    wait_for_js(
+        cdp,
+        "(() => { const t = document.querySelector('#term'); return !!t && t.childElementCount > 0; })()",
+        15,
+        "TUI terminal mount rendered",
+    )
+    # Give the ttyd bridge socket time to settle. The harness does not run
+    # ttyd, so a refused or closed bridge socket is expected and must not
+    # count as an API failure.
+    time.sleep(1.6)
+    cdp.pump(0.5)
+    cdp.api_failures = [f for f in cdp.api_failures if "/api/tui/ws" not in f.get("url", "")]
+    capture_png(cdp, ctx["out_dir"], "tui-route", shots)
+    checks.append(
+        {"name": "tui:page-loaded", "ok": True, "detail": "zero uncaught page errors, screenshot captured"}
+    )
+
+
 SCENARIO_FUNCS = {
     "boot": scenario_boot,
     "themes": scenario_themes,
@@ -1501,6 +1568,7 @@ SCENARIO_FUNCS = {
     "chat-stream": scenario_chat_stream,
     "session-switch": scenario_session_switch,
     "eof-reconcile": scenario_eof_reconcile,
+    "tui-route": scenario_tui_route,
 }
 
 
@@ -1716,7 +1784,7 @@ def run_headless(args, modesty_bin: str, chrome_bin: str, scenarios: list[str], 
         "mode": "headless",
         "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "scenarios": {},
-        "totals": {"passed": 0, "failed": 0},
+        "totals": {"passed": 0, "failed": 0, "skipped": 0},
         "overall": "FAIL",
     }
     exit_code = 2
@@ -1756,6 +1824,7 @@ def run_headless(args, modesty_bin: str, chrome_bin: str, scenarios: list[str], 
         ctx = {
             "url": target_url,
             "static_url": static_origin,
+            "serve_url": serve_url,
             "token": token,
             "mock": mock,
             "out_dir": out_dir,
@@ -1773,6 +1842,7 @@ def run_headless(args, modesty_bin: str, chrome_bin: str, scenarios: list[str], 
             shots: list[dict] = []
             checks: list[dict] = []
             error = None
+            skip_reason = None
             t0 = time.monotonic()
             try:
                 SCENARIO_FUNCS[name](cdp, ctx, shots, checks)
@@ -1783,10 +1853,33 @@ def run_headless(args, modesty_bin: str, chrome_bin: str, scenarios: list[str], 
                     raise AssertionError(f"uncaught page errors: {cdp.page_errors[:3]}")
                 if cdp.api_failures:
                     raise AssertionError(f"failed /api requests: {cdp.api_failures[:3]}")
+            except ScenarioSkipped as exc:
+                skip_reason = str(exc)
+                cdp.pump(0.2)
             except Exception as exc:  # noqa: BLE001
                 error = f"{type(exc).__name__}: {exc}"
                 cdp.pump(0.2)
             elapsed = round((time.monotonic() - t0) * 1000)
+            if skip_reason is not None:
+                # A scenario the tested binary does not implement is recorded as
+                # skipped and counted as a pass, so older binaries never fail.
+                report["scenarios"][name] = {
+                    "status": "skipped",
+                    "duration_ms": elapsed,
+                    "skip_reason": skip_reason,
+                    "checks": checks,
+                    "console_errors": cdp.console_errors,
+                    "page_errors": cdp.page_errors,
+                    "log_errors": cdp.log_errors,
+                    "api_failures": cdp.api_failures,
+                    "api_statuses": cdp.api_statuses,
+                    "screenshots": shots,
+                    "error": None,
+                }
+                report["totals"]["passed"] += 1
+                report["totals"]["skipped"] += 1
+                log(f"  SKIP {name}: {skip_reason} (counted as pass)")
+                continue
             status = "PASS" if error is None else "FAIL"
             report["scenarios"][name] = {
                 "status": status,

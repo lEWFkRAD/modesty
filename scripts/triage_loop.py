@@ -19,6 +19,11 @@ directory. All three subcommands use Python 3 standard library only:
     Check whether an anomaly tag recurred after a given ISO date. Exits 0
     when there are zero recurrences and exits 1 listing matching turn IDs
     when the bug recurred.
+
+  digest
+    Read proposal JSON files read-only and print a Morning Desk digest:
+    actionable human orders, deduplicated error clusters, and a count of
+    stale or already-applied records.
 """
 
 from __future__ import annotations
@@ -27,11 +32,13 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
 import urllib.parse
 from collections import Counter, defaultdict
+from pathlib import Path
 
 # Inverted Pyramid target levels. Lower level means a tighter, faster test.
 INVERTED_PYRAMID_LEVELS = {
@@ -86,6 +93,313 @@ DEFAULT_TAG_ENTRY = {
     "repro_cmd": "cargo test --offline -p modesty-rsi anomaly_tags",
     "rationale": "Unmapped anomaly tag; start with the smallest unit probe.",
 }
+
+# Inverted Pyramid targets for auto-generated proposal layers.
+DIGEST_LAYER_TARGETS = {
+    "tir_kernel": ("L2", "cargo test --offline -p modesty-core tir_"),
+    "tool_policy": ("L1", "cargo test --offline -p modesty-policy tool_policy"),
+    "modesty_harness": ("L2", "cargo test --offline -p modesty-core harness_"),
+    "kv_memory": ("L2", "cargo test --offline -p modesty-rsi kv_rollback"),
+}
+DIGEST_DEFAULT_TARGET = ("L1", "cargo test --offline -p modesty-rsi anomaly_tags")
+
+
+def normalize_error_class(raw: str) -> str:
+    """Normalize a proposal failure reason into a stable error class.
+
+    Strips file paths, UUIDs, timestamps, quoted arguments, inline tool-call
+    arguments, line numbers, and bare numbers so duplicate proposals collapse.
+    """
+    text = str(raw or "").lower()
+    text = re.sub(
+        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+        "<uuid>",
+        text,
+    )
+    text = re.sub(
+        r"\b\d{4}-\d{2}-\d{2}(?:[t ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?z?)?\b",
+        "<ts>",
+        text,
+    )
+    text = re.sub(r"\b\d{1,2}:\d{2}(?::\d{2})?\b", "<ts>", text)
+    text = re.sub(
+        r"(?:~|/(?:home|users|tmp|var|etc|opt|srv|mnt|root))[^\s'\"()]*",
+        "<path>",
+        text,
+    )
+    text = re.sub(r"\b[a-z]:\\[^\s'\"]+", "<path>", text)
+    text = re.sub(r"'[^']*'", "<arg>", text)
+    text = re.sub(r'"[^"]*"', "<arg>", text)
+    text = re.sub(r"\b([a-z_][a-z0-9_]*)\([^)]*\)", r"\1(<args>)", text)
+    text = re.sub(r"\bline\s+\d+\b", "line <n>", text)
+    text = re.sub(r"(?<=:)\d+\b", "<n>", text)
+    text = re.sub(r"(?<![a-z_])\d+", "<n>", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:160]
+
+
+def _proposal_epoch(data: dict, path: Path) -> float | None:
+    raw = data.get("last_seen_ts")
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    for key in ("last_seen_at", "updated_at", "created_at", "applied_at"):
+        parsed = parse_iso_utc(str(data.get(key) or ""))
+        if parsed is not None:
+            return parsed.timestamp()
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return None
+
+
+def collect_proposals_digest(proposals_dir: Path, top: int, stale_days: int) -> dict:
+    """Read proposal JSON files read-only and build the Morning Desk digest."""
+    now = dt.datetime.now(dt.timezone.utc)
+    now_epoch = now.timestamp()
+    cutoff_epoch = now_epoch - stale_days * 86400.0
+
+    json_files = sorted(
+        p for p in proposals_dir.glob("*.json") if p.is_file()
+    ) if proposals_dir.is_dir() else []
+
+    human: list[dict] = []
+    clusters: dict[tuple[str, str], dict] = {}
+    resolved: dict[str, dict] = {}
+    invalid = 0
+
+    for path in json_files:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            invalid += 1
+            continue
+        if not isinstance(data, dict):
+            invalid += 1
+            continue
+
+        name = path.name
+        status = str(data.get("status") or "pending").strip().lower()
+        layer = str(data.get("layer") or "").strip().lower()
+        suggested_layer = str(data.get("suggested_layer") or "").strip()
+        is_verified = name.startswith("verified_")
+        is_auto = (
+            not is_verified
+            and (
+                name.startswith("prop_")
+                or (bool(data.get("source_signals")) and bool(suggested_layer))
+            )
+        )
+        is_human = (not is_auto and not is_verified) or name.startswith("rsi-order-") or layer == "orders_refinement"
+        epoch = _proposal_epoch(data, path)
+
+        if epoch is not None and epoch < cutoff_epoch and name not in resolved:
+            resolved[name] = {
+                "file": name,
+                "reason": "stale",
+                "status": status,
+                "age_days": round((now_epoch - epoch) / 86400.0, 1),
+            }
+
+        if status == "applied":
+            resolved[name] = {
+                "file": name,
+                "reason": "applied",
+                "status": status,
+                "age_days": round((now_epoch - epoch) / 86400.0, 1) if epoch is not None else None,
+            }
+            continue
+
+        if is_human:
+            if status in ("dismissed", "archived"):
+                continue
+            human.append(
+                {
+                    "id": str(data.get("id") or path.stem),
+                    "title": str(data.get("title") or "Untitled proposal"),
+                    "layer": layer or "orders_refinement",
+                    "status": status,
+                    "signal_count": int(data.get("signal_count") or 1),
+                    "created_at": str(data.get("created_at") or ""),
+                    "suggested_order_line": str(data.get("suggested_order_line") or ""),
+                    "summary": str(data.get("summary") or ""),
+                }
+            )
+            continue
+
+        if not is_auto:
+            # Unknown JSON record that is neither human-facing nor auto error.
+            continue
+        if status in ("dismissed", "archived"):
+            continue
+
+        title = str(data.get("title") or "Untitled proposal")
+        raw_reason = str(data.get("root_cause") or "")
+        if not raw_reason:
+            sample = data.get("sample_trace")
+            if isinstance(sample, dict):
+                raw_reason = str(
+                    sample.get("output_preview")
+                    or sample.get("summary")
+                    or sample.get("detail")
+                    or ""
+                )
+        err_class = str(data.get("signature") or "") or normalize_error_class(raw_reason or title)
+        key = (title, err_class)
+        bucket = clusters.get(key)
+        signals = int(data.get("signal_count") or 1)
+        prop_id = str(data.get("id") or path.stem)
+        if bucket is None:
+            bucket = clusters[key] = {
+                "title": title,
+                "error_class": err_class,
+                "signal_count": 0,
+                "duplicate_file_count": 0,
+                "newest_epoch": None,
+                "proposal_ids": [],
+                "suggested_layer": suggested_layer or "unknown",
+            }
+        bucket["signal_count"] += signals
+        bucket["duplicate_file_count"] += 1
+        bucket["proposal_ids"].append(prop_id)
+        if epoch is not None and (
+            bucket["newest_epoch"] is None or epoch > bucket["newest_epoch"]
+        ):
+            bucket["newest_epoch"] = epoch
+        if suggested_layer and bucket["suggested_layer"] == "unknown":
+            bucket["suggested_layer"] = suggested_layer
+
+    human.sort(
+        key=lambda item: (
+            item["layer"] != "orders_refinement",
+            item["title"],
+            item["id"],
+        )
+    )
+
+    cluster_list: list[dict] = []
+    for bucket in clusters.values():
+        level, repro_cmd = DIGEST_LAYER_TARGETS.get(
+            bucket["suggested_layer"], DIGEST_DEFAULT_TARGET
+        )
+        newest_epoch = bucket["newest_epoch"]
+        newest_ts = (
+            format_iso_utc(dt.datetime.fromtimestamp(newest_epoch, tz=dt.timezone.utc))
+            if newest_epoch is not None
+            else ""
+        )
+        cluster_list.append(
+            {
+                "title": bucket["title"],
+                "error_class": bucket["error_class"],
+                "signal_count": bucket["signal_count"],
+                "duplicate_file_count": bucket["duplicate_file_count"],
+                "newest_ts": newest_ts,
+                "proposal_ids": sorted(bucket["proposal_ids"]),
+                "suggested_layer": bucket["suggested_layer"],
+                "target": {
+                    "level": level,
+                    "level_name": INVERTED_PYRAMID_LEVELS.get(level, level),
+                    "repro_cmd": repro_cmd,
+                },
+            }
+        )
+    cluster_list.sort(
+        key=lambda c: (-c["signal_count"], c["title"], c["error_class"])
+    )
+    top_clusters = cluster_list[: max(0, top)]
+
+    resolved_list = sorted(
+        resolved.values(),
+        key=lambda r: (r["reason"], r["file"]),
+    )
+    applied_count = sum(1 for r in resolved_list if r["reason"] == "applied")
+    stale_count = sum(1 for r in resolved_list if r["reason"] == "stale")
+
+    return {
+        "proposals_dir": os.path.abspath(str(proposals_dir)),
+        "generated_at": format_iso_utc(now),
+        "stale_days": stale_days,
+        "top": top,
+        "files_scanned": len(json_files),
+        "invalid_json_files": invalid,
+        "actionable_human_proposals": human,
+        "error_clusters": top_clusters,
+        "error_cluster_total": len(cluster_list),
+        "error_file_count": sum(c["duplicate_file_count"] for c in cluster_list),
+        "error_signal_total": sum(c["signal_count"] for c in cluster_list),
+        "stale_or_applied": {
+            "count": len(resolved_list),
+            "stale_count": stale_count,
+            "applied_count": applied_count,
+            "records": resolved_list,
+        },
+    }
+
+
+def cmd_digest(args: argparse.Namespace) -> int:
+    proposals_dir = Path(args.proposals_dir)
+    digest = collect_proposals_digest(proposals_dir, args.top, args.stale_days)
+    if args.json:
+        print(json.dumps(digest, indent=2, sort_keys=True))
+        return 0
+
+    human = digest["actionable_human_proposals"]
+    clusters = digest["error_clusters"]
+    stale = digest["stale_or_applied"]
+
+    print(f"Morning Desk digest ({digest['generated_at']})")
+    print(f"Proposals dir: {digest['proposals_dir']}")
+    print(
+        f"Files scanned: {digest['files_scanned']} "
+        f"(human/order: {len(human)}, error files: {digest['error_file_count']} "
+        f"in {digest['error_cluster_total']} cluster(s), "
+        f"stale or applied: {stale['count']})"
+    )
+
+    print("")
+    print(f"ACTIONABLE HUMAN / ORDER PROPOSALS ({len(human)})")
+    if not human:
+        print("  none")
+    for item in human:
+        print(
+            f"  - [{item['layer']}] {item['title']} "
+            f"(id={item['id']}, status={item['status']}, signals={item['signal_count']})"
+        )
+        if item["suggested_order_line"]:
+            print(f"    suggested order line: {item['suggested_order_line']}")
+        elif item["summary"]:
+            print(f"    summary: {item['summary'][:200]}")
+
+    print("")
+    print(
+        f"DEDUPLICATED ERROR CLUSTERS "
+        f"(showing {len(clusters)} of {digest['error_cluster_total']}, "
+        f"{digest['error_signal_total']} signals across "
+        f"{digest['error_file_count']} file(s))"
+    )
+    if not clusters:
+        print("  none")
+    for index, cluster in enumerate(clusters, start=1):
+        target = cluster["target"]
+        print(
+            f"  {index}. {cluster['title']} | class: {cluster['error_class']} | "
+            f"files: {cluster['duplicate_file_count']} | signals: {cluster['signal_count']} | "
+            f"newest: {cluster['newest_ts'] or 'unknown'}"
+        )
+        print(
+            f"     target: {target['level']} {target['level_name']} "
+            f"({target['repro_cmd']})"
+        )
+
+    print("")
+    print(
+        f"STALE / ALREADY APPLIED: {stale['count']} "
+        f"(applied: {stale['applied_count']}, older than {args.stale_days}d: {stale['stale_count']})"
+    )
+    for record in stale["records"]:
+        age = f", age {record['age_days']}d" if record.get("age_days") is not None else ""
+        print(f"  - {record['file']} ({record['reason']}, status={record['status']}{age})")
+    return 0
 
 
 def playbook_entry(tag: str) -> dict:
@@ -450,6 +764,24 @@ def build_parser() -> argparse.ArgumentParser:
         "--since", required=True, help="ISO date or timestamp lower bound."
     )
     check.set_defaults(func=cmd_check_recurrence)
+
+    digest = sub.add_parser(
+        "digest", help="Print a read-only Morning Desk digest of proposal JSON files."
+    )
+    digest.add_argument(
+        "--proposals-dir", required=True, help="Directory holding proposal JSON files."
+    )
+    digest.add_argument(
+        "--top", type=int, default=5, help="Maximum error clusters to show (default 5)."
+    )
+    digest.add_argument(
+        "--stale-days",
+        type=int,
+        default=7,
+        help="Age threshold in days for stale proposals (default 7).",
+    )
+    digest.add_argument("--json", action="store_true", help="Emit JSON output.")
+    digest.set_defaults(func=cmd_digest)
     return parser
 
 

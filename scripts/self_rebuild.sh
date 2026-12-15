@@ -55,6 +55,38 @@ else
   echo "[self_rebuild] 2-3/4 UI-only mode: skipped Rust rebuild."
 fi
 
+# Optional headless desktop verification gate. Set MODESTY_VERIFY_DESKTOP=0 to
+# skip on headless CI boxes without Chrome, or =1 to force it. When the
+# variable is unset, verification runs automatically if desktop/ has uncommitted
+# tracked edits, google-chrome is installed, and a built modesty binary exists.
+VERIFY_DESKTOP="${MODESTY_VERIFY_DESKTOP:-}"
+VERIFY_BIN="$BIN_PATH"
+if [[ ! -x "$VERIFY_BIN" && -x "$INSTALL_BIN" ]]; then
+  VERIFY_BIN="$INSTALL_BIN"
+fi
+desktop_dirty="$(git -C "$REPO_DIR" status --porcelain -- desktop/ 2>/dev/null | grep -v '^??' || true)"
+run_verify=false
+if [[ "$VERIFY_DESKTOP" == "0" ]]; then
+  run_verify=false
+elif [[ "$VERIFY_DESKTOP" == "1" ]]; then
+  run_verify=true
+elif [[ -n "$desktop_dirty" ]] && command -v google-chrome >/dev/null 2>&1 && [[ -x "$VERIFY_BIN" ]]; then
+  run_verify=true
+fi
+if [[ "$run_verify" == "true" ]]; then
+  VERIFY_OUT="${MODESTY_VERIFY_OUT:-$HOME/.modesty/scratch/self-rebuild-verify}"
+  echo "[self_rebuild] Verifying desktop headless (boot,themes,m01-decks)..."
+  if ! python3 "$REPO_DIR/scripts/verify_desktop.py" \
+    --mode headless \
+    --scenarios boot,themes,m01-decks \
+    --out-dir "$VERIFY_OUT" \
+    --modesty-bin "$VERIFY_BIN"; then
+    echo "[self_rebuild] ERROR: desktop headless verification failed; rebuild aborted." >&2
+    exit 1
+  fi
+  echo "[self_rebuild] Desktop headless verification passed (report: $VERIFY_OUT/report.json)."
+fi
+
 echo "[self_rebuild] 4/4 Recording git checkpoint..."
 if [[ -e "$REPO_DIR/.git" ]]; then
   if [[ "$UI_ONLY" == "true" ]]; then

@@ -768,6 +768,29 @@ pub(crate) fn resolve_openai_scope_and_persona(
     Ok((scope, persona))
 }
 
+/// Resolve the sessions.db key for an OpenAI-compatible bridge request.
+///
+/// Explicit caller intent wins, in order: `x-modesty-session-id`, then
+/// `x-hermes-session-key`, then the OpenAI `user` field. When the caller
+/// supplies none of these, every request gets a fresh unique key (F-02/N-01):
+/// headerless requests used to share a single "openai-default" key, and
+/// because `acquire_session_turn` signals cancel before taking the
+/// per-session turn lock, concurrent bridge requests cancelled each
+/// other's in-flight turns and returned 200 with empty content.
+pub(crate) fn resolve_openai_session_key(headers: &HeaderMap, user: Option<&str>) -> String {
+    headers
+        .get("x-modesty-session-id")
+        .or_else(|| headers.get("x-hermes-session-key"))
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            user.filter(|s| !s.trim().is_empty())
+                .map(|s| s.to_string())
+        })
+        .unwrap_or_else(|| format!("oai-bridge-{}", uuid::Uuid::new_v4()))
+}
+
 pub(crate) fn extract_openai_text(content: &Value) -> String {
     if let Some(s) = content.as_str() {
         return s.to_string();
@@ -927,14 +950,7 @@ pub(crate) async fn api_openai_chat_completions(
         trimmed
     };
 
-    let session_key = headers
-        .get("x-modesty-session-id")
-        .or_else(|| headers.get("x-hermes-session-key"))
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| req.user.clone().filter(|s| !s.trim().is_empty()))
-        .unwrap_or_else(|| "openai-default".to_string());
+    let session_key=resolve_openai_session_key(&headers, req.user.as_deref());
 
     let (req_scope, req_persona) = resolve_openai_scope_and_persona(&headers, &session_key, &rt)?;
 

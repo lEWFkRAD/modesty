@@ -300,3 +300,26 @@ test('Spiral idle spinner removed from empty state and topbar', () => {
   assert.ok(!html.includes('spiral-idle-icon.js'), 'spiral idle icon module must stay unmounted');
   assert.ok(!fs.existsSync(path.join(DESKTOP, 'renderer/modules/spiral-idle-icon.js')), 'spiral idle icon module file must stay deleted');
 });
+
+
+test('Glass chat tints the pane without fading its text or composer', () => {
+  const css = read('renderer/styles.css');
+  const start = css.indexOf('@media not (prefers-reduced-transparency: reduce)');
+  assert.ok(start >= 0);
+  const glass = css.slice(start, css.indexOf('\n}', start) + 2);
+  assert.match(glass, /body\.glass-window\[data-active-view="chat"\] #chat-pane\s*\{[^}]*var\(--glass-tint\)/);
+  assert.match(glass, /#chat-pane > \.composer-dock\s*\{\s*background: transparent/);
+  assert.doesNotMatch(glass, /(?:^|\s)(?:opacity|filter)\s*:|[.#]composer-card|\.bubble/m);
+});
+
+
+test('Every selectable theme has a translucent chat tint', () => {
+  const themes = [...read('renderer/index.html').matchAll(/class="theme-dot" data-pick-theme="([^"]+)"/g)].map(m => m[1]);
+  assert.ok(themes.length > 0);
+  const css = read('renderer/styles.css');
+  for (const theme of themes) {
+    const rule = css.split('body.glass-window[data-theme="' + theme + '"] {')[1]?.split('}')[0];
+    const alpha = Number(rule?.match(/--glass-tint: rgb\([^/]+\/ (\d+)%\)/)?.[1]);
+    assert.ok(alpha > 0 && alpha < 100, theme);
+  }
+});

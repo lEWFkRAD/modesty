@@ -846,6 +846,48 @@ fn allow_navigation(url: &str) -> bool {
         || url == "about:blank"
 }
 
+#[cfg(windows)]
+fn frost_chat_window(window: &Window) {
+    use tao::platform::windows::WindowExtWindows;
+
+    #[repr(C)]
+    struct AccentPolicy {
+        state: u32,
+        flags: u32,
+        gradient_color: u32,
+        animation_id: u32,
+    }
+    #[repr(C)]
+    struct CompositionData {
+        attribute: u32,
+        data: *mut AccentPolicy,
+        size: usize,
+    }
+    #[link(name = "user32", kind = "raw-dylib")]
+    extern "system" {
+        fn SetWindowCompositionAttribute(hwnd: isize, data: *mut CompositionData) -> i32;
+    }
+
+    const WCA_ACCENT_POLICY: u32 = 19;
+    const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
+    let mut policy = AccentPolicy {
+        state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
+        flags: 0,
+        // AABBGGRR. Use a light tint here since the renderer adds its own.
+        gradient_color: 0x2418100c,
+        animation_id: 0,
+    };
+    let mut data = CompositionData {
+        attribute: WCA_ACCENT_POLICY,
+        data: &mut policy,
+        size: std::mem::size_of::<AccentPolicy>(),
+    };
+    // SAFETY: the HWND and both C-layout buffers remain live for this synchronous call.
+    if unsafe { SetWindowCompositionAttribute(window.hwnd(), &mut data) } == 0 {
+        eprintln!("Windows acrylic unavailable, keeping the transparent chat surface");
+    }
+}
+
 fn main() -> wry::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
@@ -968,6 +1010,14 @@ fn main() -> wry::Result<()> {
             .with_min_inner_size(LogicalSize::new(920.0, 620.0))
             .with_transparent(glass_window)
     };
+    #[cfg(windows)]
+    let wb = if glass_window && !widget_mode {
+        use tao::platform::windows::WindowBuilderExtWindows;
+        std::env::set_var("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "00000000");
+        wb.with_no_redirection_bitmap(true)
+    } else {
+        wb
+    };
     let window = wb.build(&event_loop).expect("failed to create window");
 
     if widget_mode {
@@ -980,6 +1030,11 @@ fn main() -> wry::Result<()> {
         } else {
             let _ = snap_widget(&window, "bottom-right");
         }
+    }
+
+    #[cfg(windows)]
+    if glass_window && !widget_mode {
+        frost_chat_window(&window);
     }
 
     let proto_dir = desktop_dir.clone();

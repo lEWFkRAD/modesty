@@ -52,6 +52,7 @@
     readHtmlFile: (p) => invoke('desktop:read-html-file', { path: String(p || '') }),
     openPath: (p) => invoke('desktop:open-path', { path: String(p || '') }),
     setGlassWindow: (enabled) => invoke('desktop:set-glass-window', { enabled: Boolean(enabled) }),
+    focusWebview: () => invoke('focus_webview'),
     setUiScale: (scale) => invoke('desktop:set-ui-scale', { scale: Number(scale) }),
     launchDesktopHologram: () => invoke('desktop:launch-hologram'),
     launchWidget: () => invoke('desktop:launch-widget'),

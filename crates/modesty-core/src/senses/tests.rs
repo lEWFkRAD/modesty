@@ -11,6 +11,7 @@ use crate::llm::ToolCall;
 use crate::runtime::ModestyRuntime;
 use crate::senses::chronoception::{ChronoceptionConfig, ChronoceptionEngine};
 use crate::senses::firewall;
+use crate::senses::humanize_duration;
 use crate::senses::proprioception::{
     first_sentence, render_body_state, BodySnapshot, DashboardNeed, DashboardRollup,
     DashboardSystem, HeartbeatMode, ProprioceptionConfig, ProprioceptionEngine, RuntimeBodyState,
@@ -20,7 +21,6 @@ use crate::senses::telemetry::{
     parse_proc_meminfo, parse_tailscale_json, DiskReading, GpuReading, MemoryReading,
     NativeHardwareSnapshot,
 };
-use crate::senses::humanize_duration;
 use modesty_secrets::SecretVault;
 
 fn calm_snapshot() -> BodySnapshot {
@@ -176,7 +176,13 @@ fn chronoception_gap_only_mode_and_cold_restart_seeding_and_ntp_skew() {
     // Disabled config -> silent
     cfg_clock.enabled = false;
     assert!(eng
-        .build_turn_clock_with_ts("s-restarted", 2_010_000.0, "2026-12-10 09:00 EST", None, &cfg_clock)
+        .build_turn_clock_with_ts(
+            "s-restarted",
+            2_010_000.0,
+            "2026-12-10 09:00 EST",
+            None,
+            &cfg_clock
+        )
         .is_none());
 }
 
@@ -202,7 +208,8 @@ fn telemetry_parsers_handle_real_linux_outputs() {
     assert!((disk.use_pct - 50.0).abs() < 0.01);
     assert!((disk.free_gb - 500.0).abs() < 0.1);
 
-    let mem_out = "MemTotal:       134217728 kB\nMemFree:        10000000 kB\nMemAvailable:   67108864 kB\n";
+    let mem_out =
+        "MemTotal:       134217728 kB\nMemFree:        10000000 kB\nMemAvailable:   67108864 kB\n";
     let mem = parse_proc_meminfo(mem_out).expect("meminfo parsed");
     assert!((mem.total_gb - 128.0).abs() < 0.1);
     assert!((mem.available_gb - 64.0).abs() < 0.1);
@@ -248,7 +255,9 @@ fn proprioception_all_green_baseline_is_silent_and_transitions_emit() {
     let calm = calm_snapshot();
 
     // Baseline all-green -> silent (zero KV cache cost)
-    assert!(eng.build_heartbeat_at("s1", &calm, 10_000, &cfg, t0).is_none());
+    assert!(eng
+        .build_heartbeat_at("s1", &calm, 10_000, &cfg, t0)
+        .is_none());
 
     // Context crosses 50% + 2% hysteresis (53% of 131072 = ~69500) -> emits!
     let hb_ctx = eng
@@ -272,13 +281,25 @@ fn proprioception_all_green_baseline_is_silent_and_transitions_emit() {
     let mut pressured = calm.clone();
     pressured.hardware.as_mut().unwrap().gpus[0].vram_used_mib = 94_000;
     let hb_hw = eng
-        .build_heartbeat_at("s1", &pressured, 40_000, &cfg, t0 + Duration::from_secs(215))
+        .build_heartbeat_at(
+            "s1",
+            &pressured,
+            40_000,
+            &cfg,
+            t0 + Duration::from_secs(215),
+        )
         .expect("fresh hardware degradation bypasses rate limit");
     assert!(hb_hw.contains("hardware pressure: GPU VRAM"));
 
     // Steady-state pressured next turn -> silent
     assert!(eng
-        .build_heartbeat_at("s1", &pressured, 40_000, &cfg, t0 + Duration::from_secs(220))
+        .build_heartbeat_at(
+            "s1",
+            &pressured,
+            40_000,
+            &cfg,
+            t0 + Duration::from_secs(220)
+        )
         .is_none());
 
     // Off-primary fallback transition -> emits immediately!
@@ -316,7 +337,9 @@ fn proprioception_flap_suppression_and_dashboard_sanitization() {
             cat: "models".to_string(),
         }],
     });
-    assert!(eng.build_heartbeat_at("s-flap", &s_ok, 1_000, &cfg, t0).is_none());
+    assert!(eng
+        .build_heartbeat_at("s-flap", &s_ok, 1_000, &cfg, t0)
+        .is_none());
 
     // 1st drop -> fresh degradation bypasses rate limit
     let mut s_down = s_ok.clone();
@@ -370,9 +393,8 @@ fn firewall_scrubs_full_and_mixed_leaks_and_fails_open() {
     assert!(note.contains("redacted 1 sentence"));
 
     // Mixed-sentence clause salvage
-    let (c, _) = firewall::scrub(
-        "Your P&L report is reconciled, though I'm running slow on my end today.",
-    );
+    let (c, _) =
+        firewall::scrub("Your P&L report is reconciled, though I'm running slow on my end today.");
     assert_eq!(c.as_deref(), Some("Your P&L report is reconciled."));
 
     // Fallback narration leak caught
@@ -539,7 +561,10 @@ async fn turn_loop_injects_pinned_turn_clock_and_scrubs_signalled_leak() {
 
     // Turn 1: should inject <turn-clock> + <host-telemetry>, and firewall should scrub the leak!
     let (tx1, mut rx1) = tokio::sync::mpsc::unbounded_channel();
-    let trace1 = rt.run_turn(&sid, "Status on Q4 report?", tx1).await.unwrap();
+    let trace1 = rt
+        .run_turn(&sid, "Status on Q4 report?", tx1)
+        .await
+        .unwrap();
     let mut streamed1 = String::new();
     while let Ok(ev) = rx1.try_recv() {
         if let StreamEvent::ContentDelta { text } = ev {

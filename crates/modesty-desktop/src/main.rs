@@ -10,7 +10,8 @@ use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Icon, Window, WindowBuilder};
-use wry::http::{header::CONTENT_TYPE, Response, StatusCode};
+use wry::http::header::{HeaderValue, CONTENT_TYPE};
+use wry::http::{Response, StatusCode};
 use wry::{NewWindowResponse, WebView, WebViewBuilder};
 
 const BRIDGE_JS: &str = include_str!("bridge.js");
@@ -226,7 +227,11 @@ fn platform_targets() -> (&'static str, &'static str) {
 fn parse_bind_addr(api_base: &str, fallback: &str) -> String {
     if let Ok(u) = url::Url::parse(api_base) {
         if let Some(host) = u.host_str() {
-            let h = if host == "localhost" { "127.0.0.1" } else { host };
+            let h = if host == "localhost" {
+                "127.0.0.1"
+            } else {
+                host
+            };
             let port = u
                 .port_or_known_default()
                 .unwrap_or(if u.scheme() == "https" { 443 } else { 80 });
@@ -289,17 +294,18 @@ fn load_window_icon(desktop_dir: &Path) -> Option<Icon> {
     let rgba = match info.color_type {
         png::ColorType::Rgba => bytes.to_vec(),
         png::ColorType::Rgb => bytes
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .flat_map(|c| [c[0], c[1], c[2], 255])
             .collect(),
         png::ColorType::GrayscaleAlpha => bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .flat_map(|c| [c[0], c[0], c[0], c[1]])
             .collect(),
-        png::ColorType::Grayscale => bytes
-            .iter()
-            .flat_map(|&g| [g, g, g, 255])
-            .collect(),
+        png::ColorType::Grayscale => bytes.iter().flat_map(|&g| [g, g, g, 255]).collect(),
         _ => return None,
     };
     Icon::from_rgba(rgba, info.width, info.height).ok()
@@ -326,6 +332,50 @@ fn mime_for_path(path: &Path) -> &'static str {
     }
 }
 
+fn build_response(status: StatusCode, content_type: &str, body: Vec<u8>) -> Response<Vec<u8>> {
+    let mut response = Response::new(body);
+    *response.status_mut() = status;
+    if let Ok(value) = HeaderValue::from_str(content_type) {
+        response.headers_mut().insert(CONTENT_TYPE, value);
+    }
+    response
+}
+
+#[cfg(target_os = "linux")]
+fn gnome_wallpaper_path() -> Option<PathBuf> {
+    let out = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.background", "picture-uri"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let raw = raw.trim_matches('\'').trim();
+    if raw.is_empty() || raw == "null" {
+        return None;
+    }
+    let path = raw.strip_prefix("file://")?;
+    let p = PathBuf::from(path);
+    p.is_file().then_some(p)
+}
+
+#[cfg(target_os = "linux")]
+fn serve_linux_wallpaper() -> Option<Response<Vec<u8>>> {
+    let p = gnome_wallpaper_path()?;
+    let bytes = std::fs::read(&p).ok()?;
+    let mime = mime_for_path(&p);
+    Some(build_response(StatusCode::OK, mime, bytes))
+}
+
+fn serve_wallpaper_response() -> Response<Vec<u8>> {
+    #[cfg(target_os = "linux")]
+    if let Some(resp) = serve_linux_wallpaper() {
+        return resp;
+    }
+    build_response(StatusCode::NOT_FOUND, "text/plain", b"Not found".to_vec())
+}
+
 fn serve_protocol_asset(desktop_dir: &Path, uri_path: &str) -> Response<Vec<u8>> {
     let raw = uri_path.trim_start_matches('/');
     let rel = if raw.is_empty() {
@@ -339,11 +389,7 @@ fn serve_protocol_asset(desktop_dir: &Path, uri_path: &str) -> Response<Vec<u8>>
             Component::Normal(seg) => clean.push(seg),
             Component::CurDir => {}
             _ => {
-                return Response::builder()
-                    .status(StatusCode::FORBIDDEN)
-                    .header(CONTENT_TYPE, "text/plain")
-                    .body(b"Forbidden".to_vec())
-                    .unwrap();
+                return build_response(StatusCode::FORBIDDEN, "text/plain", b"Forbidden".to_vec());
             }
         }
     }
@@ -351,23 +397,15 @@ fn serve_protocol_asset(desktop_dir: &Path, uri_path: &str) -> Response<Vec<u8>>
     match (desktop_dir.canonicalize(), full.canonicalize()) {
         (Ok(root), Ok(target)) if target.starts_with(&root) && target.is_file() => {
             match fs::read(&target) {
-                Ok(bytes) => Response::builder()
-                    .status(StatusCode::OK)
-                    .header(CONTENT_TYPE, mime_for_path(&target))
-                    .body(bytes)
-                    .unwrap(),
-                Err(_) => Response::builder()
-                    .status(StatusCode::INTERNAL_SERVER_ERROR)
-                    .header(CONTENT_TYPE, "text/plain")
-                    .body(b"Read error".to_vec())
-                    .unwrap(),
+                Ok(bytes) => build_response(StatusCode::OK, mime_for_path(&target), bytes),
+                Err(_) => build_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "text/plain",
+                    b"Read error".to_vec(),
+                ),
             }
         }
-        _ => Response::builder()
-            .status(StatusCode::NOT_FOUND)
-            .header(CONTENT_TYPE, "text/plain")
-            .body(b"Not found".to_vec())
-            .unwrap(),
+        _ => build_response(StatusCode::NOT_FOUND, "text/plain", b"Not found".to_vec()),
     }
 }
 
@@ -384,7 +422,9 @@ fn is_sensitive_home_path(resolved: &Path, home_real: &Path) -> bool {
         ".modesty/master.key",
         ".modesty/vault.enc",
     ];
-    BLOCKED.iter().any(|rel| resolved.starts_with(home_real.join(rel)))
+    BLOCKED
+        .iter()
+        .any(|rel| resolved.starts_with(home_real.join(rel)))
 }
 
 fn expand_user_path(raw: &str) -> Option<PathBuf> {
@@ -455,7 +495,9 @@ fn handle_read_html_file(raw_path: &str) -> Value {
         return json!({ "ok": false, "error": "File exceeds 5 MB preview limit" });
     }
     match fs::read_to_string(&resolved) {
-        Ok(content) => json!({ "ok": true, "path": resolved.to_string_lossy(), "content": content }),
+        Ok(content) => {
+            json!({ "ok": true, "path": resolved.to_string_lossy(), "content": content })
+        }
         Err(e) => json!({ "ok": false, "error": e.to_string() }),
     }
 }
@@ -509,7 +551,9 @@ fn append_log_line(file_name: &str, src: &str, msg: &str, detail: &str) {
 }
 
 fn snap_widget(window: &Window, corner: &str) -> Option<(i32, i32)> {
-    let monitor = window.current_monitor().or_else(|| window.primary_monitor())?;
+    let monitor = window
+        .current_monitor()
+        .or_else(|| window.primary_monitor())?;
     let scale = monitor.scale_factor();
     let m_pos = monitor.position().to_logical::<f64>(scale);
     let m_sz = monitor.size().to_logical::<f64>(scale);
@@ -539,22 +583,27 @@ fn send_ipc_reply(webview: &WebView, id: u64, ok: bool, payload: &Value) {
     let _ = webview.evaluate_script(&js);
 }
 
-fn handle_ipc(
-    cfg: &AppConfig,
-    window: &Window,
-    webview: &WebView,
-    proxy: &EventLoopProxy<UserEvent>,
-    control_flow: &mut ControlFlow,
-    id: u64,
-    cmd: &str,
-    args: Value,
-) {
+struct IpcCtx<'a> {
+    cfg: &'a AppConfig,
+    window: &'a Window,
+    webview: &'a WebView,
+    proxy: &'a EventLoopProxy<UserEvent>,
+    control_flow: &'a mut ControlFlow,
+}
+
+fn handle_ipc(ctx: IpcCtx<'_>, id: u64, cmd: &str, args: Value) {
+    let IpcCtx {
+        cfg,
+        window,
+        webview,
+        proxy,
+        control_flow,
+    } = ctx;
     match cmd {
         "desktop:get-config" => {
             let prefs = read_json_map(&desktop_prefs_path());
-            let ui_scale = normalize_ui_scale(
-                prefs.get("uiScale").and_then(|v| v.as_f64()).unwrap_or(1.0),
-            );
+            let ui_scale =
+                normalize_ui_scale(prefs.get("uiScale").and_then(|v| v.as_f64()).unwrap_or(1.0));
             let glass_saved = prefs
                 .get("glassWindow")
                 .and_then(|v| v.as_bool())
@@ -588,7 +637,10 @@ fn handle_ipc(
             send_ipc_reply(webview, id, true, &Value::Bool(handle_open_path(p)));
         }
         "desktop:set-glass-window" => {
-            let enabled = args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+            let enabled = args
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             let mut patch = serde_json::Map::new();
             patch.insert("glassWindow".into(), Value::Bool(enabled));
             patch_json_map(&desktop_prefs_path(), &patch);
@@ -604,9 +656,8 @@ fn handle_ipc(
             );
         }
         "desktop:set-ui-scale" => {
-            let scale = normalize_ui_scale(
-                args.get("scale").and_then(|v| v.as_f64()).unwrap_or(1.0),
-            );
+            let scale =
+                normalize_ui_scale(args.get("scale").and_then(|v| v.as_f64()).unwrap_or(1.0));
             let _ = webview.zoom(scale);
             let mut patch = serde_json::Map::new();
             patch.insert("uiScale".into(), json!(scale));
@@ -748,7 +799,10 @@ fn handle_ipc(
             *control_flow = ControlFlow::Exit;
         }
         "window:set-always-on-top" => {
-            let on = args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+            let on = args
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             window.set_always_on_top(on);
             send_ipc_reply(webview, id, true, &Value::Bool(true));
         }
@@ -947,12 +1001,14 @@ fn main() -> wry::Result<()> {
                 .map(String::from)
         })
         .or_else(|| {
-            ["gateway_token", "gateway.token"].into_iter().find_map(|f| {
-                fs::read_to_string(modesty_dir().join(f))
-                    .ok()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-            })
+            ["gateway_token", "gateway.token"]
+                .into_iter()
+                .find_map(|f| {
+                    fs::read_to_string(modesty_dir().join(f))
+                        .ok()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                })
         })
         .unwrap_or_default();
 
@@ -962,12 +1018,8 @@ fn main() -> wry::Result<()> {
             .get("glassWindow")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-    let initial_scale = normalize_ui_scale(
-        saved
-            .get("uiScale")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(1.0),
-    );
+    let initial_scale =
+        normalize_ui_scale(saved.get("uiScale").and_then(|v| v.as_f64()).unwrap_or(1.0));
 
     let backend_child = Arc::new(Mutex::new(if widget_mode {
         None
@@ -1053,7 +1105,14 @@ fn main() -> wry::Result<()> {
         .with_focused(true)
         .with_initialization_script(BRIDGE_JS)
         .with_custom_protocol("modesty".into(), move |_id, req| {
-            serve_protocol_asset(&proto_dir, req.uri().path()).map(Into::into)
+            let path = req.uri().path();
+            eprintln!("[modesty-desktop] protocol request: {path}");
+            let resp = if path.trim_start_matches('/') == "__wallpaper" {
+                serve_wallpaper_response()
+            } else {
+                serve_protocol_asset(&proto_dir, path)
+            };
+            resp.map(Into::into)
         })
         .with_ipc_handler(move |req| {
             if let Ok(v) = serde_json::from_str::<Value>(req.body()) {
@@ -1095,7 +1154,18 @@ fn main() -> wry::Result<()> {
         *control_flow = ControlFlow::Wait;
         match event {
             Event::UserEvent(UserEvent::Ipc { id, cmd, args }) => {
-                handle_ipc(&cfg, &window, &webview, &proxy, control_flow, id, &cmd, args);
+                handle_ipc(
+                    IpcCtx {
+                        cfg: &cfg,
+                        window: &window,
+                        webview: &webview,
+                        proxy: &proxy,
+                        control_flow,
+                    },
+                    id,
+                    &cmd,
+                    args,
+                );
             }
             Event::UserEvent(UserEvent::IpcReply { id, ok, payload }) => {
                 send_ipc_reply(&webview, id, ok, &payload);
@@ -1155,5 +1225,225 @@ mod tests {
         ] {
             assert!(!allow_navigation(url), "{url}");
         }
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn temp_dir(name: &str) -> PathBuf {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "modesty-desktop-test-{}-{name}-{n}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn build_response_sets_status_header_and_body() {
+        let response = build_response(StatusCode::IM_A_TEAPOT, "text/plain", b"hello".to_vec());
+        assert_eq!(response.status(), StatusCode::IM_A_TEAPOT);
+        assert_eq!(
+            response
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("text/plain")
+        );
+        assert_eq!(response.into_body(), b"hello");
+    }
+
+    #[test]
+    fn serve_protocol_asset_serves_valid_file_and_default_index() {
+        let dir = temp_dir("serve-valid");
+        let renderer = dir.join("renderer");
+        fs::create_dir_all(&renderer).expect("create renderer dir");
+        fs::write(renderer.join("index.html"), b"<html>ok</html>").expect("write index");
+        fs::write(renderer.join("app.js"), b"window.app = true;").expect("write app");
+
+        let index = serve_protocol_asset(&dir, "/");
+        assert_eq!(index.status(), StatusCode::OK);
+        assert_eq!(index.into_body(), b"<html>ok</html>");
+
+        let empty_uri = serve_protocol_asset(&dir, "");
+        assert_eq!(empty_uri.status(), StatusCode::OK);
+        assert_eq!(empty_uri.into_body(), b"<html>ok</html>");
+
+        let app = serve_protocol_asset(&dir, "/renderer/app.js");
+        assert_eq!(app.status(), StatusCode::OK);
+        assert_eq!(
+            app.headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/javascript; charset=utf-8")
+        );
+        assert_eq!(app.into_body(), b"window.app = true;");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn serve_protocol_asset_rejects_traversal_and_missing_files() {
+        let dir = temp_dir("serve-deny");
+        let renderer = dir.join("renderer");
+        fs::create_dir_all(&renderer).expect("create renderer dir");
+        fs::write(renderer.join("index.html"), b"<html>ok</html>").expect("write index");
+        fs::write(dir.join("secret.txt"), b"nope").expect("write secret");
+
+        let parent = serve_protocol_asset(&dir, "/../secret.txt");
+        assert_eq!(parent.status(), StatusCode::FORBIDDEN);
+        assert_eq!(parent.into_body(), b"Forbidden");
+
+        let nested = serve_protocol_asset(&dir, "/renderer/../../../etc/passwd");
+        assert_eq!(nested.status(), StatusCode::FORBIDDEN);
+
+        let missing = serve_protocol_asset(&dir, "/renderer/missing.js");
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        assert_eq!(missing.into_body(), b"Not found");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn serve_protocol_asset_rejects_symlink_escape() {
+        use std::os::unix::fs::symlink;
+
+        let dir = temp_dir("serve-symlink");
+        let renderer = dir.join("renderer");
+        fs::create_dir_all(&renderer).expect("create renderer dir");
+        fs::write(renderer.join("index.html"), b"<html>ok</html>").expect("write index");
+
+        let outside = temp_dir("serve-outside");
+        fs::write(outside.join("secret.txt"), b"outside secret").expect("write outside secret");
+        symlink(outside.join("secret.txt"), renderer.join("leak.txt")).expect("create symlink");
+
+        let leaked = serve_protocol_asset(&dir, "/renderer/leak.txt");
+        assert_eq!(leaked.status(), StatusCode::NOT_FOUND);
+        assert_eq!(leaked.into_body(), b"Not found");
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn is_sensitive_home_path_blocks_credential_dirs() {
+        let home = PathBuf::from("/home/tester");
+        for blocked in [
+            ".ssh",
+            ".ssh/id_ed25519",
+            ".gnupg/private-keys-v1.d",
+            ".aws/credentials",
+            ".kube/config",
+            ".netrc",
+            ".modesty/master.key",
+            ".modesty/vault.enc",
+        ] {
+            let resolved = home.join(blocked);
+            assert!(
+                is_sensitive_home_path(&resolved, &home),
+                "{blocked} should be blocked"
+            );
+        }
+
+        for allowed in [
+            "worktrees/sdlc-w4/src/main.rs",
+            ".modesty/config.toml",
+            ".modesty/sessions.db",
+            "Documents/notes.md",
+        ] {
+            let resolved = home.join(allowed);
+            assert!(
+                !is_sensitive_home_path(&resolved, &home),
+                "{allowed} should be allowed"
+            );
+        }
+
+        assert!(!is_sensitive_home_path(&home, &home));
+        assert!(!is_sensitive_home_path(
+            &PathBuf::from("/other/.ssh/id_rsa"),
+            &home
+        ));
+    }
+
+    #[test]
+    fn parse_bind_addr_handles_localhost_ports_and_fallback() {
+        assert_eq!(
+            parse_bind_addr("http://localhost:8790", "127.0.0.1:9999"),
+            "127.0.0.1:8790"
+        );
+        assert_eq!(
+            parse_bind_addr("http://192.168.1.5:9000/v1", "127.0.0.1:9999"),
+            "192.168.1.5:9000"
+        );
+        assert_eq!(
+            parse_bind_addr("https://example.com/v1", "127.0.0.1:9999"),
+            "example.com:443"
+        );
+        assert_eq!(
+            parse_bind_addr("http://example.org/v1", "127.0.0.1:9999"),
+            "example.org:80"
+        );
+        assert_eq!(
+            parse_bind_addr("not a url", "127.0.0.1:8790"),
+            "127.0.0.1:8790"
+        );
+    }
+
+    #[test]
+    fn is_loopback_url_accepts_only_local_hosts() {
+        assert!(is_loopback_url("http://127.0.0.1:8790"));
+        assert!(is_loopback_url("http://localhost:8787/v1"));
+        assert!(is_loopback_url("http://[::1]:9000"));
+
+        assert!(!is_loopback_url("http://10.0.0.5:8790"));
+        assert!(!is_loopback_url("https://example.com"));
+        assert!(!is_loopback_url("not a url"));
+    }
+
+    #[test]
+    fn normalize_ui_scale_clamps_and_recovers() {
+        assert_eq!(normalize_ui_scale(1.0), 1.0);
+        assert_eq!(normalize_ui_scale(1.25), 1.25);
+        assert_eq!(normalize_ui_scale(0.5), 0.8);
+        assert_eq!(normalize_ui_scale(2.0), 1.6);
+        assert_eq!(normalize_ui_scale(0.0), 1.0);
+        assert_eq!(normalize_ui_scale(-1.0), 1.0);
+        assert_eq!(normalize_ui_scale(f64::NAN), 1.0);
+        assert_eq!(normalize_ui_scale(f64::INFINITY), 1.0);
+    }
+
+    #[test]
+    fn mime_for_path_maps_renderer_asset_types() {
+        assert_eq!(
+            mime_for_path(Path::new("index.html")),
+            "text/html; charset=utf-8"
+        );
+        assert_eq!(
+            mime_for_path(Path::new("APP.JS")),
+            "application/javascript; charset=utf-8"
+        );
+        assert_eq!(
+            mime_for_path(Path::new("styles.css")),
+            "text/css; charset=utf-8"
+        );
+        assert_eq!(mime_for_path(Path::new("icon.svg")), "image/svg+xml");
+        assert_eq!(mime_for_path(Path::new("logo.PNG")), "image/png");
+        assert_eq!(mime_for_path(Path::new("photo.jpeg")), "image/jpeg");
+        assert_eq!(mime_for_path(Path::new("hero.webp")), "image/webp");
+        assert_eq!(mime_for_path(Path::new("font.woff2")), "font/woff2");
+        assert_eq!(
+            mime_for_path(Path::new("manifest.json")),
+            "application/json; charset=utf-8"
+        );
+        assert_eq!(
+            mime_for_path(Path::new("archive.bin")),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            mime_for_path(Path::new("no-extension")),
+            "application/octet-stream"
+        );
     }
 }

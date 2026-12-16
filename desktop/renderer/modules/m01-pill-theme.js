@@ -1,9 +1,8 @@
-/* M-01 Exploding Pill Experimental Theme Controller (Desktop GUI)
- * Active only when document.documentElement.dataset.theme === 'm01-pill'.
+/* M-01 Exploding-Key Deck Controller (Desktop GUI — Universal across all themes)
  * Streamlined, zero-redundancy Teenage Engineering / M-01 hardware deck:
  *   Topbar Left  : [TH · SESSIONS]  [01 · MENU]
- *   Topbar Right : [FX · DECK]      (panels + chassis theme strip)
- *   Composer     : [+] left  ···  [compact MODEL] [SEND] right (explodes upward)
+ *   Topbar Right : [FX · DECK]      (panels + 6-theme chassis strip)
+ *   Composer     : [+] left  ·  inline prompt  ·  [compact MODEL] [SEND] right
  *   Inspector    : [01 · SIDECAR]   (5 inspector lenses)
  */
 (() => {
@@ -38,7 +37,6 @@
   ];
 
   const THEME_CHOICES = [
-    { id: 'm01-pill', label: 'M-01', swatch: ['#1e1d1c', '#ff5442', '#6cf2ea'] },
     { id: 'nocturne', label: 'NOCT', swatch: ['#272524', '#ff5442', '#6cf2ea'] },
     { id: 'rack', label: 'RACK', swatch: ['#26262a', '#ff6556', '#3fbdb6'] },
     { id: 'instrument', label: 'INST', swatch: ['#f2efe9', '#e85d2a', '#1d1d1b'] },
@@ -59,7 +57,7 @@
   let syncRaf = 0;
 
   function isPillTheme() {
-    return document.documentElement.dataset.theme === 'm01-pill';
+    return true;
   }
 
   function esc(str) {
@@ -110,6 +108,10 @@
   function createPillShell(id, deckTitle, deckHint, opts = {}) {
     const wrap = document.createElement('div');
     const classes = ['m01-exp-pill'];
+    // Semantic class mirroring the DOM id (m01-desk-hw-pill -> m01-pill-hw),
+    // so CSS can target pills without high-specificity #id traps.
+    const semantic = id.replace(/^m01-desk-/, '').replace(/-pill$/, '');
+    if (semantic) classes.push(`m01-pill-${semantic}`);
     if (opts.alignRight) classes.push('align-right');
     if (opts.dropUp) classes.push('drop-up');
     if (opts.wide) classes.push('is-wide');
@@ -139,6 +141,25 @@
     trig.addEventListener('click', (e) => {
       e.stopPropagation();
       togglePill(wrap);
+    });
+    const deck = wrap.querySelector('.m01-exp-deck');
+    deck.addEventListener('keydown', (e) => {
+      const items = Array.from(deck.querySelectorAll('.m01-exp-key:not([disabled]), .m01-th-btn:not([disabled])'));
+      if (!items.length) return;
+      const idx = items.indexOf(document.activeElement);
+      if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        items[(idx + 1 + items.length) % items.length].focus();
+      } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+        e.preventDefault();
+        items[(idx - 1 + items.length) % items.length].focus();
+      } else if (e.key === 'Enter' || e.key === ' ') {
+        const act = document.activeElement;
+        if (act && act.getAttribute('role') === 'menuitem') {
+          e.preventDefault();
+          act.click();
+        }
+      }
     });
     return wrap;
   }
@@ -230,7 +251,7 @@
       });
 
       const grid = sessPill.querySelector('.m01-exp-grid');
-      grid.classList.add('cols-2', 'm01-sess-grid');
+      grid.classList.add('cols-1', 'm01-sess-grid');
       grid.addEventListener('click', (e) => {
         const actBtn = e.target.closest('[data-m01-sess-act]');
         const card = e.target.closest('[data-m01-sess-id]');
@@ -278,8 +299,14 @@
       });
       const grid = modePill.querySelector('.m01-exp-grid');
       grid.classList.add('cols-4');
-      grid.innerHTML = MODE_ITEMS.map((it, i) => `
-        <button type="button" class="m01-exp-key" style="--k-i:${i}" data-m01-mode="${it.id}" data-tone="${it.tone}">
+      grid.innerHTML = MODE_ITEMS.map((it, i) => {
+        const col = i % 4;
+        const row = Math.floor(i / 4);
+        const fx = -45 - col * 58;
+        const fy = -42 - row * 44;
+        const rot = (col - 1.5) * 3;
+        return `
+        <button type="button" class="m01-exp-key" style="--k-i:${i};--k-fx:${fx}px;--k-fy:${fy}px;--k-r:${rot}deg" data-m01-mode="${it.id}" data-tone="${it.tone}">
           <span class="m01-ek-top">
             <span class="m01-ek-idx">${it.idx}</span>
             <span class="m01-ek-led is-${it.tone}" aria-hidden="true"></span>
@@ -287,7 +314,8 @@
           <span class="m01-ek-label">${it.label}</span>
           <span class="m01-ek-sub">${it.sub}</span>
         </button>
-      `).join('');
+      `;
+      }).join('');
       grid.addEventListener('click', (e) => {
         const btn = e.target.closest('[data-m01-mode]');
         if (!btn) return;
@@ -321,8 +349,13 @@
       panelsPill.setAttribute('data-tone', 'amber');
       const grid = panelsPill.querySelector('.m01-exp-grid');
       grid.classList.add('cols-3');
-      grid.innerHTML = PANEL_ACTIONS.map((act, i) => `
-        <button type="button" class="m01-exp-key" style="--k-i:${i}" data-m01-panel="${act.id}" data-tone="${act.tone}">
+      grid.innerHTML = PANEL_ACTIONS.map((act, i) => {
+        const col = i % 3;
+        const row = Math.floor(i / 3);
+        const fx = (2 - col) * 65;
+        const fy = -38 - row * 42;
+        return `
+        <button type="button" class="m01-exp-key" style="--k-i:${i};--k-fx:${fx}px;--k-fy:${fy}px;--k-r:0deg" data-m01-panel="${act.id}" data-tone="${act.tone}">
           <span class="m01-ek-top">
             <span class="m01-ek-idx">${act.idx}</span>
             <span class="m01-ek-led is-${act.tone}" aria-hidden="true"></span>
@@ -330,7 +363,8 @@
           <span class="m01-ek-label">${act.label}</span>
           <span class="m01-ek-sub" data-m01-panel-sub="${act.id}">${act.sub}</span>
         </button>
-      `).join('');
+      `;
+      }).join('');
       grid.addEventListener('click', (e) => {
         const btn = e.target.closest('[data-m01-panel]');
         if (!btn) return;
@@ -347,8 +381,8 @@
         <div class="m01-theme-strip">
           <span class="m01-theme-strip-lbl">CHASSIS</span>
           <div class="m01-theme-strip-keys">
-            ${THEME_CHOICES.map((th) => `
-              <button type="button" class="m01-th-btn" data-m01-theme="${th.id}" title="Switch theme: ${th.label}">
+            ${THEME_CHOICES.map((th, i) => `
+              <button type="button" class="m01-th-btn" style="--k-i:${i}" data-m01-theme="${th.id}" title="Switch theme: ${th.label}">
                 <span class="m01-th-swatch">${th.swatch.map((c) => `<i style="background:${c}"></i>`).join('')}</span>
                 <span>${th.label}</span>
               </button>
@@ -377,8 +411,13 @@
       });
       const grid = scPill.querySelector('.m01-exp-grid');
       grid.classList.add('cols-2');
-      grid.innerHTML = SIDECAR_ITEMS.map((it, i) => `
-        <button type="button" class="m01-exp-key" style="--k-i:${i}" data-m01-sidecar="${it.id}" data-tone="${it.tone}">
+      grid.innerHTML = SIDECAR_ITEMS.map((it, i) => {
+        const col = i % 2;
+        const row = Math.floor(i / 2);
+        const fx = col === 0 ? -40 : -95;
+        const fy = -36 - row * 40;
+        return `
+        <button type="button" class="m01-exp-key" style="--k-i:${i};--k-fx:${fx}px;--k-fy:${fy}px;--k-r:0deg" data-m01-sidecar="${it.id}" data-tone="${it.tone}">
           <span class="m01-ek-top">
             <span class="m01-ek-idx">${it.idx}</span>
             <span class="m01-ek-led is-${it.tone}" aria-hidden="true"></span>
@@ -386,7 +425,8 @@
           <span class="m01-ek-label">${it.label}</span>
           <span class="m01-ek-sub">${it.sub}</span>
         </button>
-      `).join('');
+      `;
+      }).join('');
       grid.addEventListener('click', (e) => {
         const btn = e.target.closest('[data-m01-sidecar]');
         if (!btn) return;
@@ -560,17 +600,17 @@
       const tone = isRun ? 'coral' : (isAct ? 'teal' : 'sky');
       const idx = String(i + 1).padStart(2, '0');
       return `
-        <div class="m01-exp-key m01-sess-card${isAct ? ' is-active' : ''}${isRun ? ' is-running' : ''}" style="--k-i:${Math.min(i, 12)}" data-m01-sess-id="${esc(sid)}" data-tone="${tone}" role="menuitem" tabindex="0">
-          <div class="m01-ek-top">
+        <div class="m01-exp-key m01-sess-card${isAct ? ' is-active' : ''}${isRun ? ' is-running' : ''}" style="--k-i:${Math.min(i, 12)};--k-dir:${i % 2 === 0 ? -1 : 1}" data-m01-sess-id="${esc(sid)}" data-tone="${tone}" role="menuitem" tabindex="0">
+          <span class="m01-sess-idx-group">
             <span class="m01-ek-idx">${idx}${isRun ? ' · LIVE' : ''}</span>
-            <span class="m01-sess-card-acts">
-              <button type="button" class="m01-mini-btn" data-m01-sess-act="split" title="Open side-by-side">▥</button>
-              <button type="button" class="m01-mini-btn is-danger" data-m01-sess-act="delete" title="Delete thread">×</button>
-              <span class="m01-ek-led is-${tone}" aria-hidden="true"></span>
-            </span>
-          </div>
+            <span class="m01-ek-led is-${tone}" aria-hidden="true"></span>
+          </span>
           <div class="m01-ek-label">${esc(title)}</div>
           <div class="m01-ek-sub">${esc(origin || (isAct ? 'Active thread' : 'Click to open'))}</div>
+          <span class="m01-sess-card-acts">
+            <button type="button" class="m01-mini-btn" data-m01-sess-act="split" title="Open side-by-side">▥</button>
+            <button type="button" class="m01-mini-btn is-danger" data-m01-sess-act="delete" title="Delete thread">×</button>
+          </span>
         </div>
       `;
     }).join('');

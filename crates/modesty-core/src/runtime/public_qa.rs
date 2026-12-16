@@ -322,7 +322,8 @@ impl ModestyRuntime {
         let model_profile = self.basalt.model_profile(&active_model);
         let soul_md = self.read_memory_file("SOUL.md");
         // Strictly never read USER.md in public Q&A mode; derive owner first name from SOUL.md lead or fallback.
-        let owner_name = extract_owner_name_from_soul(&soul_md).unwrap_or_else(|| "Jeff".to_string());
+        let owner_name =
+            extract_owner_name_from_soul(&soul_md).unwrap_or_else(|| "Jeff".to_string());
 
         let sys_prompt = build_public_qa_system_prompt(
             &soul_md,
@@ -725,11 +726,10 @@ RSI Learned Routing & Tool Guardrails:
         };
         let rt = ModestyRuntime::init(cfg, vault).unwrap();
         // Disable SearXNG so web_search won't touch network in unit test.
-        rt.effects
-            .set_search_keys(modesty_effects::SearchApiKeys {
-                searxng_url: Some("off".to_string()),
-                ..Default::default()
-            });
+        rt.effects.set_search_keys(modesty_effects::SearchApiKeys {
+            searxng_url: Some("off".to_string()),
+            ..Default::default()
+        });
 
         let transport = Arc::new(CaptureTransport::new(vec![
             // Round 0: LLM attempts forbidden tools (`terminal`, `read_file`, `mcp__fleet__ping`).
@@ -793,7 +793,10 @@ RSI Learned Routing & Tool Guardrails:
         let calls = transport.calls.lock().unwrap();
         assert_eq!(calls.len(), 2);
         for call in calls.iter() {
-            assert!(call.disable_tir, "TIR must always be disabled in public Q&A");
+            assert!(
+                call.disable_tir,
+                "TIR must always be disabled in public Q&A"
+            );
             assert_eq!(call.thinking, ThinkingLevel::Off);
             assert_eq!(
                 call.tool_names,
@@ -833,11 +836,10 @@ RSI Learned Routing & Tool Guardrails:
             ..ModestyConfig::default()
         };
         let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
-        rt.effects
-            .set_search_keys(modesty_effects::SearchApiKeys {
-                searxng_url: Some("off".to_string()),
-                ..Default::default()
-            });
+        rt.effects.set_search_keys(modesty_effects::SearchApiKeys {
+            searxng_url: Some("off".to_string()),
+            ..Default::default()
+        });
 
         let transport = Arc::new(CaptureTransport::new(vec![make_completion(
             "Pure chat answer.",

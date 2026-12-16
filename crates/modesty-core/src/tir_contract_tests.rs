@@ -96,7 +96,12 @@ fn tir_cap_suppresses_duplicate_empty_retry() {
     };
 
     // Engine-reported cap on an empty reply: Modesty must not retry.
-    assert!(tir_cap_reached(true, true, &[cap_hop.clone()], ""));
+    assert!(tir_cap_reached(
+        true,
+        true,
+        std::slice::from_ref(&cap_hop),
+        ""
+    ));
     // An empty reply plus any failed zero-latency hop counts as the engine cap
     // (the engine emits these synchronously when it exhausts its hop budget).
     assert!(tir_cap_reached(true, true, &[plain_failed_fast_hop], ""));
@@ -383,9 +388,11 @@ fn non_tir_fallback_omits_tir_routing_tail() {
     let tmp = tempfile::tempdir().unwrap();
     let data_dir = tmp.path().join("data");
     std::fs::create_dir_all(&data_dir).unwrap();
-    let mut cfg = ModestyConfig::default();
-    cfg.data_dir = data_dir.to_string_lossy().to_string();
-    cfg.cwd = data_dir.to_string_lossy().to_string();
+    let cfg = ModestyConfig {
+        data_dir: data_dir.to_string_lossy().to_string(),
+        cwd: data_dir.to_string_lossy().to_string(),
+        ..ModestyConfig::default()
+    };
     let rt = ModestyRuntime::init(cfg, modesty_secrets::SecretVault::in_memory()).unwrap();
     let redactor = modesty_secrets::SecretRedactor::default_patterns();
     let sid = "sess-tir-contract-tail";

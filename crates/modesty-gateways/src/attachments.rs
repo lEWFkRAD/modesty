@@ -1,3 +1,4 @@
+use crate::sse_coalesce::{sse_payload_stream, TEXT_DELTA_FLUSH_WINDOW};
 use crate::*;
 use crate::sse_coalesce::{sse_payload_stream, TEXT_DELTA_FLUSH_WINDOW};
 use axum::{
@@ -10,10 +11,7 @@ use axum::{
     Json,
 };
 use futures_util::StreamExt;
-use modesty_core::{
-    ModestyConfig,
-    ModestyRuntime, StreamEvent, ThinkingLevel,
-};
+use modesty_core::{ModestyConfig, ModestyRuntime, StreamEvent, ThinkingLevel};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::convert::Infallible;

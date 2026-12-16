@@ -192,17 +192,27 @@ async fn fetch_remote_check(
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("update feed unreachable")))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn run_github_update_cli(
-    cfg: &ModestyConfig,
-    repo_override: Option<String>,
-    dest: Option<PathBuf>,
-    force: bool,
-    check_only: bool,
-    skip_smoke: bool,
-    include_desktop: bool,
-    as_json: bool,
-) -> Result<()> {
+/// Options controlling a GitHub release update/install invocation.
+pub struct GithubUpdateCliOpts {
+    pub repo_override: Option<String>,
+    pub dest: Option<PathBuf>,
+    pub force: bool,
+    pub check_only: bool,
+    pub skip_smoke: bool,
+    pub include_desktop: bool,
+    pub as_json: bool,
+}
+
+pub async fn run_github_update_cli(cfg: &ModestyConfig, opts: GithubUpdateCliOpts) -> Result<()> {
+    let GithubUpdateCliOpts {
+        repo_override,
+        dest,
+        force,
+        check_only,
+        skip_smoke,
+        include_desktop,
+        as_json,
+    } = opts;
     let repo = repo_override
         .as_deref()
         .map(str::trim)
@@ -210,8 +220,8 @@ pub async fn run_github_update_cli(
         .map(str::to_string)
         .unwrap_or_else(|| cfg.resolved_github_repo());
     let token = resolve_github_token(None);
-    let check = check_github_release(&repo, env!("CARGO_PKG_VERSION"), token.as_deref(), None)
-        .await?;
+    let check =
+        check_github_release(&repo, env!("CARGO_PKG_VERSION"), token.as_deref(), None).await?;
 
     if check_only {
         if as_json {
@@ -427,8 +437,19 @@ pub async fn run_update_cmd(cfg: &ModestyConfig, action: UpdateAction) -> Result
             json: as_json,
         } => {
             if github || repo.is_some() {
-                return run_github_update_cli(cfg, repo, None, false, true, false, true, as_json)
-                    .await;
+                return run_github_update_cli(
+                    cfg,
+                    GithubUpdateCliOpts {
+                        repo_override: repo,
+                        dest: None,
+                        force: false,
+                        check_only: true,
+                        skip_smoke: false,
+                        include_desktop: true,
+                        as_json,
+                    },
+                )
+                .await;
             }
             let target = platform.unwrap_or_else(current_server_platform);
             let cur_ver = current_version.unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
@@ -514,13 +535,15 @@ pub async fn run_update_cmd(cfg: &ModestyConfig, action: UpdateAction) -> Result
             if github || repo.is_some() {
                 return run_github_update_cli(
                     cfg,
-                    repo,
-                    dest,
-                    force,
-                    false,
-                    skip_smoke,
-                    !no_desktop,
-                    false,
+                    GithubUpdateCliOpts {
+                        repo_override: repo,
+                        dest,
+                        force,
+                        check_only: false,
+                        skip_smoke,
+                        include_desktop: !no_desktop,
+                        as_json: false,
+                    },
                 )
                 .await;
             }

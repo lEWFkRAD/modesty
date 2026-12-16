@@ -843,7 +843,10 @@ pub(crate) fn render_sdoc_fragment(doc: &SdocDoc) -> String {
                     let parts: Vec<&str> = line.split('|').map(str::trim).collect();
                     if parts.len() >= 2 {
                         let lvl = parts.get(3).copied().unwrap_or("info").to_ascii_lowercase();
-                        let safe_lvl = match lvl.as_str() { "ok" | "warn" | "error" => lvl.as_str(), _ => "info" };
+                        let safe_lvl = match lvl.as_str() {
+                            "ok" | "warn" | "error" => lvl.as_str(),
+                            _ => "info",
+                        };
                         out.push_str("<div class=\"sdoc-metric sdoc-lvl-");
                         out.push_str(safe_lvl);
                         out.push_str("\"><div class=\"sdoc-metric-lbl\">");
@@ -870,7 +873,9 @@ pub(crate) fn render_sdoc_fragment(doc: &SdocDoc) -> String {
                     let parts: Vec<&str> = line.split('|').map(str::trim).collect();
                     if parts.len() >= 2 {
                         if let Ok(v) = parts[1].parse::<f64>() {
-                            if v > max_v { max_v = v; }
+                            if v > max_v {
+                                max_v = v;
+                            }
                             let lvl = parts.get(2).copied().unwrap_or("info");
                             rows.push((parts[0], v, lvl));
                         }
@@ -880,13 +885,26 @@ pub(crate) fn render_sdoc_fragment(doc: &SdocDoc) -> String {
                 out.push_str(&escape_html(title));
                 out.push_str("</h3>");
                 for (lbl, v, lvl) in rows {
-                    let pct = if max_v > 0.0 { (v / max_v * 100.0).clamp(3.0, 100.0) } else { 3.0 };
-                    let safe_lvl = match lvl.to_ascii_lowercase().as_str() { "ok" => "ok", "warn" => "warn", "error" => "error", _ => "info" };
+                    let pct = if max_v > 0.0 {
+                        (v / max_v * 100.0).clamp(3.0, 100.0)
+                    } else {
+                        3.0
+                    };
+                    let safe_lvl = match lvl.to_ascii_lowercase().as_str() {
+                        "ok" => "ok",
+                        "warn" => "warn",
+                        "error" => "error",
+                        _ => "info",
+                    };
                     out.push_str("<div class=\"sdoc-bar-row\"><span>");
                     out.push_str(&escape_html(lbl));
-                    out.push_str("</span><div class=\"sdoc-bar-track\"><div class=\"sdoc-bar-fill sdoc-lvl-");
+                    out.push_str(
+                        "</span><div class=\"sdoc-bar-track\"><div class=\"sdoc-bar-fill sdoc-lvl-",
+                    );
                     out.push_str(safe_lvl);
-                    out.push_str(&format!("\" style=\"width:{pct:.1}%\"></div></div><strong>{v}"));
+                    out.push_str(&format!(
+                        "\" style=\"width:{pct:.1}%\"></div></div><strong>{v}"
+                    ));
                     out.push_str(&escape_html(unit));
                     out.push_str("</strong></div>");
                 }
@@ -1198,7 +1216,6 @@ pub(crate) async fn api_sdoc_render(
     }
 }
 
-
 pub(crate) fn build_sdoc_digest(doc: &SdocDoc, public_only: bool) -> String {
     let mut out = String::new();
     let answered: HashSet<&str> = doc
@@ -1249,7 +1266,10 @@ pub(crate) fn build_sdoc_digest(doc: &SdocDoc, public_only: bool) -> String {
             continue;
         }
         let title = q.attr("title").unwrap_or("Question");
-        let opts = q.attr("options").map(|o| format!(" (options: {o})")).unwrap_or_default();
+        let opts = q
+            .attr("options")
+            .map(|o| format!(" (options: {o})"))
+            .unwrap_or_default();
         out.push_str(&format!("open_question: {title}{opts}\n"));
     }
     out
@@ -1263,7 +1283,9 @@ pub(crate) struct SdocDigestRequest {
 }
 
 /// `POST /api/sdoc/digest` — Compact L0/L1 AI digest projection of any `.sdoc`.
-pub(crate) async fn api_sdoc_digest(Json(req): Json<SdocDigestRequest>) -> axum::response::Response {
+pub(crate) async fn api_sdoc_digest(
+    Json(req): Json<SdocDigestRequest>,
+) -> axum::response::Response {
     if req.content.len() > MAX_SDOC_FILE_BYTES as usize {
         return (
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -1309,7 +1331,10 @@ pub(crate) async fn api_sdoc_query(
         pairs.push((session, messages));
     }
 
-    let metric_filter = params.metric.map(|m| m.trim().to_ascii_lowercase()).filter(|m| !m.is_empty());
+    let metric_filter = params
+        .metric
+        .map(|m| m.trim().to_ascii_lowercase())
+        .filter(|m| !m.is_empty());
 
     let result = tokio::task::spawn_blocking(move || {
         let mut docs: Vec<(String, String, String)> = Vec::new();
@@ -1332,7 +1357,9 @@ pub(crate) async fn api_sdoc_query(
         let mut metrics: Vec<Value> = Vec::new();
 
         for (doc_id, doc_title, raw) in &docs {
-            let Some(parsed) = parse_sdoc_lenient(raw) else { continue };
+            let Some(parsed) = parse_sdoc_lenient(raw) else {
+                continue;
+            };
             let answered: HashSet<&str> = parsed
                 .blocks
                 .iter()
@@ -1344,11 +1371,21 @@ pub(crate) async fn api_sdoc_query(
                 match b.block_type.as_str() {
                     "question" => {
                         let qid = b.attr("id");
-                        let closed = b.attr("status").is_some_and(|s| s.eq_ignore_ascii_case("answered") || s.eq_ignore_ascii_case("closed"));
+                        let closed = b.attr("status").is_some_and(|s| {
+                            s.eq_ignore_ascii_case("answered") || s.eq_ignore_ascii_case("closed")
+                        });
                         if closed || qid.is_some_and(|id| answered.contains(id)) {
                             continue;
                         }
-                        let opts: Vec<&str> = b.attr("options").map(|o| o.split(',').map(str::trim).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
+                        let opts: Vec<&str> = b
+                            .attr("options")
+                            .map(|o| {
+                                o.split(',')
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
                         open_questions.push(json!({
                             "doc_id": doc_id,
                             "doc_title": doc_title,
@@ -1361,7 +1398,15 @@ pub(crate) async fn api_sdoc_query(
                     "tasks" => {
                         for line in &b.lines {
                             let t = line.trim();
-                            let state = if t.starts_with("[ ]") { Some("todo") } else if t.starts_with("[~]") { Some("doing") } else if t.starts_with("[-]") { Some("blocked") } else { None };
+                            let state = if t.starts_with("[ ]") {
+                                Some("todo")
+                            } else if t.starts_with("[~]") {
+                                Some("doing")
+                            } else if t.starts_with("[-]") {
+                                Some("blocked")
+                            } else {
+                                None
+                            };
                             if let Some(st) = state {
                                 let text = t[3..].split('|').next().unwrap_or("").trim();
                                 open_tasks.push(json!({
@@ -1395,7 +1440,11 @@ pub(crate) async fn api_sdoc_query(
                     "metric" => {
                         for line in &b.lines {
                             let p: Vec<&str> = line.split('|').map(str::trim).collect();
-                            if p.len() >= 2 && metric_filter.as_ref().is_none_or(|f| p[0].to_ascii_lowercase().contains(f)) {
+                            if p.len() >= 2
+                                && metric_filter
+                                    .as_ref()
+                                    .is_none_or(|f| p[0].to_ascii_lowercase().contains(f))
+                            {
                                 metrics.push(json!({
                                     "doc_id": doc_id,
                                     "doc_title": doc_title,
@@ -1409,7 +1458,10 @@ pub(crate) async fn api_sdoc_query(
                     "facts" => {
                         for line in &b.lines {
                             if let Some((k, v)) = line.split_once(':') {
-                                if metric_filter.as_ref().is_none_or(|f| k.trim().to_ascii_lowercase().contains(f)) {
+                                if metric_filter
+                                    .as_ref()
+                                    .is_none_or(|f| k.trim().to_ascii_lowercase().contains(f))
+                                {
                                     metrics.push(json!({
                                         "doc_id": doc_id,
                                         "doc_title": doc_title,

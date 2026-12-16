@@ -813,9 +813,11 @@ async fn post_envelope(
         &env.from,
         &env.msg_id,
         payload_json,
-        ttl_secs,
-        state.config.max_msgs_per_mailbox,
-        state.config.max_bytes_per_mailbox,
+        store::MailboxQuota {
+            ttl_secs,
+            max_msgs: state.config.max_msgs_per_mailbox,
+            max_bytes: state.config.max_bytes_per_mailbox,
+        },
         now_ts,
     ) {
         Ok(outcome) => outcome,
@@ -999,10 +1001,7 @@ async fn get_mailbox_stream(State(state): State<Arc<RelayState>>, headers: Heade
     (
         [
             (header::CACHE_CONTROL, "no-cache, no-store"),
-            (
-                header::HeaderName::from_static("x-accel-buffering"),
-                "no",
-            ),
+            (header::HeaderName::from_static("x-accel-buffering"), "no"),
         ],
         Sse::new(event_stream).keep_alive(
             KeepAlive::new()

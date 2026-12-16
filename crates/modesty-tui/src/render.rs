@@ -1,6 +1,7 @@
 use crate::*;
 use modesty_core::{
-    BackgroundTaskInfo, BackgroundTaskOutput, MorningDeskSnapshot, ScopeDefinition, SentinelCase, SubagentDetail, SubagentInfo, ThinkingLevel, TodoItem, SUBAGENT_MAX_CONCURRENT,
+    BackgroundTaskInfo, BackgroundTaskOutput, ScopeDefinition, SentinelCase, SubagentDetail,
+    SubagentInfo, ThinkingLevel, TodoItem, SUBAGENT_MAX_CONCURRENT,
 };
 use modesty_effects::PendingApproval;
 use ratatui::{
@@ -10,7 +11,6 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Clear, List, ListItem, Paragraph, Wrap},
     Frame,
 };
-use serde_json::Value;
 use std::time::Instant;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -51,7 +51,6 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
     };
     let input_height = (input_wrapped_rows + 2).min(7).min(area.height);
     let seal_broken = state.audit_report.as_ref().is_some_and(|r| !r.ok);
-    let show_ghost = state.ghost_race.is_some() && area.height >= 10;
     let show_todos = !state.active_todos.is_empty() && area.height >= 8;
 
     let mut constraints = vec![Constraint::Length(1)];
@@ -59,9 +58,6 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
         constraints.push(Constraint::Length(1));
     }
     constraints.push(Constraint::Min(0));
-    if show_ghost {
-        constraints.push(Constraint::Length(2));
-    }
     if show_todos {
         constraints.push(Constraint::Length(1));
     }
@@ -91,11 +87,6 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
         render_sidebar(f, cols[1], state);
     } else {
         render_conversation(f, conv_area, state);
-    }
-
-    if show_ghost {
-        render_ghost_race(f, rows[idx], state);
-        idx += 1;
     }
 
     if show_todos {
@@ -284,18 +275,7 @@ pub(crate) fn render_top_bar(f: &mut Frame, area: Rect, state: &AppState) {
         ));
     }
 
-    // 4. Speculate K=4 mode badge if toggled on
-    if state.speculate_mode {
-        left_spans.push(Span::styled(" · ", Style::default().fg(pal.border)));
-        left_spans.push(Span::styled(
-            "[Spec ×4]",
-            Style::default()
-                .fg(pal.secondary)
-                .add_modifier(Modifier::BOLD),
-        ));
-    }
-
-    // 4b. Active Subagent Fleet badge (Ctrl+F)
+    // 4. Active Subagent Fleet badge (Ctrl+F)
     let active_subs = state
         .session_subagents
         .iter()
@@ -381,103 +361,6 @@ pub(crate) fn render_top_bar(f: &mut Frame, area: Rect, state: &AppState) {
     }
 
     f.render_widget(Paragraph::new(Line::from(left_spans)), area);
-}
-
-pub(crate) fn render_ghost_race(f: &mut Frame, area: Rect, state: &AppState) {
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-    let Some(race) = &state.ghost_race else {
-        return;
-    };
-    let pal = state.palette();
-    let pad_x: usize = if area.width >= 20 { 2 } else { 1 };
-    let usable = (area.width as usize).saturating_sub(pad_x * 2);
-
-    // Row 0: compact Ghost Race header
-    let status_tail = if race.active {
-        let spin = SPINNER_FRAMES[state.spinner_tick % SPINNER_FRAMES.len()];
-        format!(" {spin} racing 4 GPU slots ")
-    } else if let Some(ms) = race.elapsed_ms {
-        format!(" done ({:.1}s · Esc hide) ", ms as f64 / 1000.0)
-    } else {
-        " done (Esc hide) ".to_string()
-    };
-    let tail_w = display_width(&status_tail);
-    let max_preview = usable.saturating_sub(24 + tail_w);
-    let title = if race.prompt_preview.is_empty() || max_preview < 6 {
-        "─ Ghost Race (K=4) ".to_string()
-    } else {
-        let preview = truncate_to_width(&race.prompt_preview, max_preview);
-        format!("─ Ghost Race (K=4) · {preview} ")
-    };
-    let used = display_width(&title) + tail_w;
-    let fill = usable.saturating_sub(used);
-    let header_line = Line::from(vec![
-        Span::raw(" ".repeat(pad_x)),
-        Span::styled(
-            title,
-            Style::default()
-                .fg(pal.secondary)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("─".repeat(fill), Style::default().fg(pal.border)),
-        Span::styled(status_tail, Style::default().fg(pal.dim)),
-    ]);
-
-    // Row 1: 4 live lanes (`★ A: PASS | ✗ B: folded | ✗ C: folded | ⟳ D: running…`)
-    let mut lane_spans: Vec<Span<'static>> = vec![Span::raw(" ".repeat(pad_x))];
-    for (idx, lane) in race.lanes.iter().enumerate() {
-        if idx > 0 {
-            lane_spans.push(Span::styled(" | ", Style::default().fg(pal.border)));
-        }
-        let is_winner = race.winner_lane == Some(lane.lane) || lane.status == "winner";
-        let (badge, style) = if is_winner || lane.verified_pass || lane.status == "passed" {
-            let ms_suffix = if lane.elapsed_ms > 0 {
-                format!(" ({}ms)", lane.elapsed_ms)
-            } else {
-                String::new()
-            };
-            let tag = if lane.verified_pass || is_winner {
-                "PASS"
-            } else {
-                "WIN"
-            };
-            (
-                format!("★ {}: {}{}", lane.short_label, tag, ms_suffix),
-                Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
-            )
-        } else if lane.status == "folded" {
-            (
-                format!("✗ {}: folded", lane.short_label),
-                Style::default().fg(pal.dim),
-            )
-        } else if lane.status == "error" {
-            (
-                format!("✗ {}: error", lane.short_label),
-                Style::default().fg(pal.err),
-            )
-        } else if lane.status == "completed" {
-            (
-                format!("✓ {}: done", lane.short_label),
-                Style::default().fg(pal.muted),
-            )
-        } else {
-            let hops = if lane.tir_hops > 0 {
-                format!(" ({} hops)", lane.tir_hops)
-            } else {
-                String::new()
-            };
-            (
-                format!("⟳ {}: running…{}", lane.short_label, hops),
-                Style::default().fg(pal.accent),
-            )
-        };
-        lane_spans.push(Span::styled(badge, style));
-    }
-
-    let rows = vec![header_line, Line::from(lane_spans)];
-    f.render_widget(Paragraph::new(rows), area);
 }
 
 pub(crate) fn format_todo_summary(items: &[TodoItem]) -> Option<(usize, usize, String)> {
@@ -636,163 +519,133 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
         area.height.saturating_sub(pad_top).max(1),
     );
 
-    if state.messages.is_empty() {
-        let anim = state.anim_secs();
-        let spark = brighten_rgb(pal.accent, 0.65);
-        let breathe = if state.motion_enabled {
-            ((anim * 1.9).sin() + 1.0) * 0.5
-        } else {
-            0.5
-        };
+    // Brand emblem tier + breathing phase, shared by the welcome splash and
+    // the persistent conversation emblem band below.
+    let anim = state.anim_secs();
+    let breathe = if state.motion_enabled {
+        ((anim * 1.9).sin() + 1.0) * 0.5
+    } else {
+        0.5
+    };
+    let art_tier = if inner.width >= 38 && inner.height >= 22 {
+        Some(MouseArtSize::Standard)
+    } else if inner.width >= 26 && inner.height >= 10 {
+        Some(MouseArtSize::Compact)
+    } else {
+        None
+    };
 
-        let show_emblem = inner.width >= 40 && inner.height >= 18;
+    if state.messages.is_empty() {
         let mut content: Vec<Line<'static>> = Vec::new();
-        if show_emblem {
-            if state.theme == TuiTheme::Brand {
-                content.extend(render_brand_emblem_lines(breathe));
-            } else if state.theme == TuiTheme::Instrument {
-                content.extend(render_instrument_emblem_lines(breathe));
-            } else {
-                content.extend(render_mouse_emblem_lines(breathe));
-            }
-            content.push(Line::from(""));
-        } else if matches!(state.theme, TuiTheme::Instrument | TuiTheme::Brand) {
-            content.push(Line::from(vec![
-                Span::styled(
-                    "▲ ",
-                    Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    "(",
-                    Style::default()
-                        .fg(pal.secondary)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    "▪",
-                    Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    " ▾ ",
-                    Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    "▪",
-                    Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    ")",
-                    Style::default()
-                        .fg(pal.secondary)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    "  MODESTY",
-                    Style::default().fg(pal.muted).add_modifier(Modifier::BOLD),
-                ),
-            ]));
+        if let Some(tier) = art_tier {
+            content.extend(render_geometric_mouse_lines(tier, breathe, state.no_color));
         } else {
+            let s_crown = if state.no_color {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+                    .fg(brighten_rgb(BRAND_CORAL, breathe * 0.14))
+                    .add_modifier(Modifier::BOLD)
+            };
+            let s_face = if state.no_color {
+                Style::default()
+            } else {
+                Style::default().fg(BRAND_OFF_WHITE)
+            };
+            let s_eye = if state.no_color {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+                    .fg(brighten_rgb(BRAND_TEAL, breathe * 0.22))
+                    .add_modifier(Modifier::BOLD)
+            };
             content.push(Line::from(vec![
-                Span::styled("═╗ ", Style::default().fg(Color::Rgb(204, 168, 92))),
+                Span::styled("/\\ ", s_crown),
+                Span::styled("(", s_face),
+                Span::styled("o", s_eye),
+                Span::styled(".", s_face),
+                Span::styled("o", s_eye),
+                Span::styled(")", s_face),
                 Span::styled(
-                    "♛ ",
-                    Style::default()
-                        .fg(brighten_rgb(Color::Rgb(255, 210, 90), breathe * 0.24))
-                        .add_modifier(Modifier::BOLD),
+                    "  M O D E S T Y",
+                    Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(
-                    "(",
-                    Style::default()
-                        .fg(brighten_rgb(Color::Rgb(58, 243, 255), breathe * 0.22))
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    "◉",
-                    Style::default()
-                        .fg(Color::Rgb(215, 253, 255))
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    "▾",
-                    Style::default()
-                        .fg(Color::Rgb(255, 58, 158))
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    "◉",
-                    Style::default()
-                        .fg(Color::Rgb(215, 253, 255))
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    ")",
-                    Style::default()
-                        .fg(brighten_rgb(Color::Rgb(58, 243, 255), breathe * 0.22))
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(" ╔═", Style::default().fg(Color::Rgb(204, 168, 92))),
             ]));
+        }
+
+        let remaining = inner.height.saturating_sub(content.len() as u16);
+
+        // Crisp spaced-capital wordmark with subtle warm highlight sweep.
+        if art_tier.is_some() && remaining >= 1 {
+            if remaining >= 5 {
+                content.push(Line::from(""));
+            }
+            let word = "M O D E S T Y";
+            let chars: Vec<char> = word.chars().collect();
+            let wave_pos = if state.motion_enabled {
+                (anim * 4.4) % (chars.len() as f32 + 14.0) - 7.0
+            } else {
+                -10.0
+            };
+            let word_spans: Vec<Span<'static>> = chars
+                .into_iter()
+                .enumerate()
+                .map(|(i, ch)| {
+                    if state.no_color {
+                        Span::styled(
+                            ch.to_string(),
+                            Style::default().add_modifier(Modifier::BOLD),
+                        )
+                    } else {
+                        let dist = ((i as f32) - wave_pos).abs();
+                        let gleam = (-((dist * dist) / 5.5)).exp();
+                        let fg = brighten_rgb(pal.text, gleam * 0.42);
+                        Span::styled(
+                            ch.to_string(),
+                            Style::default().fg(fg).add_modifier(Modifier::BOLD),
+                        )
+                    }
+                })
+                .collect();
+            content.push(Line::from(word_spans));
+        }
+
+        let rem_after_wm = inner.height.saturating_sub(content.len() as u16);
+
+        // Pure-ASCII architectural horizon rule with LED teal center diamond.
+        if rem_after_wm >= 3 && inner.width >= 28 {
+            let coral_rule = if state.no_color {
+                Style::default()
+            } else {
+                Style::default().fg(brighten_rgb(BRAND_CORAL, breathe * 0.10))
+            };
+            let dim_rule = Style::default().fg(pal.dim);
+            let teal_gem = if state.no_color {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+                    .fg(brighten_rgb(BRAND_TEAL, breathe * 0.22))
+                    .add_modifier(Modifier::BOLD)
+            };
+            content.push(Line::from(vec![
+                Span::styled("----- ", dim_rule),
+                Span::styled(". ", coral_rule),
+                Span::styled("--- ", dim_rule),
+                Span::styled("<>", teal_gem),
+                Span::styled(" --- ", dim_rule),
+                Span::styled(".", coral_rule),
+                Span::styled(" -----", dim_rule),
+            ]));
+        }
+
+        let rem_after_rule = inner.height.saturating_sub(content.len() as u16);
+
+        if rem_after_rule >= 4 {
             content.push(Line::from(""));
         }
 
-        // Silky prismatic cyan → violet → magenta travelling shimmer across wordmark
-        let word = "m o d e s t y";
-        let chars: Vec<char> = word.chars().collect();
-        let n_chars = chars.len().saturating_sub(1).max(1) as f32;
-        let wave_pos = if state.motion_enabled {
-            (anim * 5.2) % (chars.len() as f32 + 12.0) - 6.0
-        } else {
-            6.0
-        };
-        let word_spans: Vec<Span<'static>> = chars
-            .into_iter()
-            .enumerate()
-            .map(|(i, ch)| {
-                let u = (i as f32) / n_chars;
-                let base_grad = if u < 0.5 {
-                    lerp_rgb(pal.accent, pal.tir, u * 2.0)
-                } else {
-                    lerp_rgb(pal.tir, pal.secondary, (u - 0.5) * 2.0)
-                };
-                let dist = ((i as f32) - wave_pos).abs();
-                let glow = (-((dist * dist) / 7.5)).exp();
-                let fg = lerp_rgb(base_grad, spark, glow * 0.8);
-                Span::styled(
-                    ch.to_string(),
-                    Style::default().fg(fg).add_modifier(Modifier::BOLD),
-                )
-            })
-            .collect();
-
-        // Razor-minimalist single-line Synthwave horizon
-        let horizon_raw = "───── · ─── ◈ ─── · ─────";
-        let h_chars: Vec<char> = horizon_raw.chars().collect();
-        let h_mid = (h_chars.len() as f32) * 0.5;
-        let h_spans: Vec<Span<'static>> = h_chars
-            .into_iter()
-            .enumerate()
-            .map(|(i, ch)| {
-                let norm = ((i as f32 - h_mid).abs() / h_mid).clamp(0.0, 1.0);
-                let shimmer = if state.motion_enabled {
-                    (((anim * 2.4 - norm * 3.5).sin() + 1.0) * 0.5) * 0.45
-                } else {
-                    0.2
-                };
-                let edge_to_center = if norm < 0.35 {
-                    lerp_rgb(pal.accent, pal.secondary, norm / 0.35)
-                } else {
-                    lerp_rgb(pal.secondary, pal.border, (norm - 0.35) / 0.65)
-                };
-                let fg = lerp_rgb(edge_to_center, spark, shimmer * (1.0 - norm * 0.8));
-                Span::styled(ch.to_string(), Style::default().fg(fg))
-            })
-            .collect();
-
-        content.extend([
-            Line::from(word_spans),
-            Line::from(h_spans),
-            Line::from(""),
-            Line::from(Span::styled(
+        if inner.height.saturating_sub(content.len() as u16) >= 1 {
+            content.push(Line::from(Span::styled(
                 format!(
                     "{}  ·  think:{}  ·  {}",
                     state.active_model,
@@ -800,26 +653,46 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
                     state.theme.as_str()
                 ),
                 Style::default().fg(pal.dim),
-            )),
-            Line::from(""),
-            Line::from(Span::styled(
+            )));
+        }
+
+        let rem_after_meta = inner.height.saturating_sub(content.len() as u16);
+
+        if rem_after_meta >= 3 {
+            content.push(Line::from(""));
+            content.push(Line::from(Span::styled(
                 "say anything, or type /",
                 Style::default()
                     .fg(pal.muted)
                     .add_modifier(Modifier::ITALIC),
-            )),
-            Line::from(""),
-            Line::from(vec![
-                Span::styled("ctrl+m", Style::default().fg(pal.muted)),
-                Span::styled(" model  ·  ", Style::default().fg(pal.dim)),
-                Span::styled("ctrl+t", Style::default().fg(pal.muted)),
-                Span::styled(" think  ·  ", Style::default().fg(pal.dim)),
-                Span::styled("ctrl+b", Style::default().fg(pal.muted)),
-                Span::styled(" rail  ·  ", Style::default().fg(pal.dim)),
-                Span::styled("tab", Style::default().fg(pal.muted)),
-                Span::styled(" trace", Style::default().fg(pal.dim)),
-            ]),
-        ]);
+            )));
+        }
+
+        if inner.height.saturating_sub(content.len() as u16) >= 2 {
+            content.push(Line::from(""));
+        }
+
+        if inner.height.saturating_sub(content.len() as u16) >= 1 {
+            if inner.width >= 54 {
+                content.push(Line::from(vec![
+                    Span::styled("ctrl+m", Style::default().fg(pal.muted)),
+                    Span::styled(" model  ·  ", Style::default().fg(pal.dim)),
+                    Span::styled("ctrl+t", Style::default().fg(pal.muted)),
+                    Span::styled(" think  ·  ", Style::default().fg(pal.dim)),
+                    Span::styled("ctrl+b", Style::default().fg(pal.muted)),
+                    Span::styled(" rail  ·  ", Style::default().fg(pal.dim)),
+                    Span::styled("tab", Style::default().fg(pal.muted)),
+                    Span::styled(" trace", Style::default().fg(pal.dim)),
+                ]));
+            } else {
+                content.push(Line::from(vec![
+                    Span::styled("ctrl+m", Style::default().fg(pal.muted)),
+                    Span::styled(" model · ", Style::default().fg(pal.dim)),
+                    Span::styled("ctrl+t", Style::default().fg(pal.muted)),
+                    Span::styled(" think", Style::default().fg(pal.dim)),
+                ]));
+            }
+        }
 
         let top_pad = inner.height.saturating_sub(content.len() as u16) / 2;
         let mut welcome = vec![Line::from(""); top_pad as usize];
@@ -832,9 +705,31 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
         return;
     }
 
+    // Persistent emblem band: once a thread exists, the crowned mouse stays
+    // anchored above the transcript at the same tier the welcome screen used,
+    // so the mascot never vanishes mid-sentence. Panes below the compact
+    // floor run full-bleed (same fallback as the welcome badge).
+    let msg_area = match art_tier {
+        Some(tier) => {
+            let band = render_geometric_mouse_lines(tier, breathe, state.no_color);
+            let band_h = band.len() as u16;
+            f.render_widget(
+                Paragraph::new(band).alignment(Alignment::Center),
+                Rect::new(inner.x, inner.y, inner.width, band_h),
+            );
+            Rect::new(
+                inner.x,
+                inner.y + band_h,
+                inner.width,
+                inner.height - band_h,
+            )
+        }
+        None => inner,
+    };
+
     let lines = build_conversation_lines(state);
-    let inner_width = inner.width.max(1) as usize;
-    let inner_height = inner.height.max(1) as usize;
+    let inner_width = msg_area.width.max(1) as usize;
+    let inner_height = msg_area.height.max(1) as usize;
     let row_counts: Vec<usize> = lines
         .iter()
         .map(|l| wrapped_line_rows(l, inner_width))
@@ -876,7 +771,7 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
     let para = Paragraph::new(visible_lines)
         .wrap(Wrap { trim: false })
         .scroll((sub_offset.min(u16::MAX as usize) as u16, 0));
-    f.render_widget(para, inner);
+    f.render_widget(para, msg_area);
 }
 
 pub(crate) fn bar_meter(pct: u32, width: usize) -> String {
@@ -894,10 +789,26 @@ pub(crate) fn led_bar_line(pct: u32, width: usize, active: Color, off: Color) ->
         0
     };
     let empty = width.saturating_sub(filled);
-    Line::from(vec![
-        Span::styled("▪".repeat(filled), Style::default().fg(active)),
-        Span::styled("▫".repeat(empty), Style::default().fg(off)),
-    ])
+    if filled == 0 {
+        return Line::from(Span::styled("▫".repeat(empty), Style::default().fg(off)));
+    }
+    // Brand gradient: the filled cells glow from the active color toward a hot,
+    // brightened tip, giving the telemetry lane a sense of energy.
+    let hot = brighten_rgb(active, 0.42);
+    let mut spans: Vec<Span<'static>> = Vec::with_capacity(filled + 1);
+    for i in 0..filled {
+        let t = if filled <= 1 {
+            1.0
+        } else {
+            i as f32 / (filled - 1) as f32
+        };
+        spans.push(Span::styled(
+            "▪".to_string(),
+            Style::default().fg(lerp_rgb(active, hot, t)),
+        ));
+    }
+    spans.push(Span::styled("▫".repeat(empty), Style::default().fg(off)));
+    Line::from(spans)
 }
 
 pub(crate) fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
@@ -969,18 +880,21 @@ pub(crate) fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
     };
 
     let mut items: Vec<ListItem> = vec![
-        ListItem::from(Line::from(Span::styled(
-            if is_instrument {
-                "TELEMETRY"
-            } else {
-                "telemetry"
-            },
-            if is_instrument {
-                Style::default().fg(pal.dim).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC)
-            },
-        ))),
+        ListItem::from(Line::from(vec![
+            Span::styled("◈ ", Style::default().fg(pal.accent)),
+            Span::styled(
+                if is_instrument {
+                    "TELEMETRY"
+                } else {
+                    "telemetry"
+                },
+                if is_instrument {
+                    Style::default().fg(pal.dim).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC)
+                },
+            ),
+        ])),
         ListItem::from(Line::from("")),
         ListItem::from(Line::from(vec![
             Span::styled(
@@ -1030,14 +944,17 @@ pub(crate) fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
             ),
         ])),
         ListItem::from(Line::from("")),
-        ListItem::from(Line::from(Span::styled(
-            if is_instrument { "STEPS" } else { "tir hops" },
-            if is_instrument {
-                Style::default().fg(pal.dim).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC)
-            },
-        ))),
+        ListItem::from(Line::from(vec![
+            Span::styled("◈ ", Style::default().fg(pal.accent)),
+            Span::styled(
+                if is_instrument { "STEPS" } else { "tir hops" },
+                if is_instrument {
+                    Style::default().fg(pal.dim).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC)
+                },
+            ),
+        ])),
     ];
 
     if state.tir_hops.is_empty() {
@@ -1056,18 +973,21 @@ pub(crate) fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
 
     if !state.session_subagents.is_empty() {
         items.push(ListItem::from(Line::from("")));
-        items.push(ListItem::from(Line::from(Span::styled(
-            if is_instrument {
-                "SUBAGENTS (^f)"
-            } else {
-                "subagents (^f)"
-            },
-            if is_instrument {
-                Style::default().fg(pal.dim).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC)
-            },
-        ))));
+        items.push(ListItem::from(Line::from(vec![
+            Span::styled("◈ ", Style::default().fg(pal.accent)),
+            Span::styled(
+                if is_instrument {
+                    "SUBAGENTS (^f)"
+                } else {
+                    "subagents (^f)"
+                },
+                if is_instrument {
+                    Style::default().fg(pal.dim).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC)
+                },
+            ),
+        ])));
         for sa in state.session_subagents.iter().take(5) {
             let (glyph, col) = match sa.status.as_str() {
                 "running" => ("●", pal.accent),
@@ -1105,10 +1025,21 @@ pub(crate) fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
         let short_tree: String = cp.tree_hash.chars().take(8).collect();
         let label_preview: String = cp.label.chars().take(14).collect();
         items.push(ListItem::from(Line::from("")));
-        items.push(ListItem::from(Line::from(Span::styled(
-            "checkpoint (/undo)",
-            Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
-        ))));
+        items.push(ListItem::from(Line::from(vec![
+            Span::styled("◈ ", Style::default().fg(pal.accent)),
+            Span::styled(
+                if is_instrument {
+                    "CHECKPOINT (/undo)"
+                } else {
+                    "checkpoint (/undo)"
+                },
+                if is_instrument {
+                    Style::default().fg(pal.dim).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC)
+                },
+            ),
+        ])));
         items.push(ListItem::from(Line::from(vec![
             Span::styled("  ⟲ ", Style::default().fg(pal.ok)),
             Span::styled(short_tree, Style::default().fg(pal.muted)),
@@ -1121,10 +1052,17 @@ pub(crate) fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
     }
 
     items.push(ListItem::from(Line::from("")));
-    items.push(ListItem::from(Line::from(Span::styled(
-        "keys",
-        Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
-    ))));
+    items.push(ListItem::from(Line::from(vec![
+        Span::styled("◈ ", Style::default().fg(pal.accent)),
+        Span::styled(
+            if is_instrument { "KEYS" } else { "keys" },
+            if is_instrument {
+                Style::default().fg(pal.dim).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC)
+            },
+        ),
+    ])));
     for (k, d) in [
         ("^g", "scope"),
         ("^f", "subagents"),
@@ -1162,24 +1100,19 @@ pub(crate) fn render_reactive_hairline(f: &mut Frame, area: Rect, state: &AppSta
         return;
     }
 
-    let spec_prefix = if state.speculate_mode {
-        "[Spec ×4] · "
-    } else {
-        ""
-    };
     let hint = if let Some(st) = &state.live_status {
         let orb = ORB_FRAMES[((anim * 5.0) as usize) % ORB_FRAMES.len()];
         let elapsed = state
             .turn_started
             .map(|t| format!(" {:.1}s", t.elapsed().as_secs_f64()))
             .unwrap_or_default();
-        format!("  {spec_prefix}{orb} {st}{elapsed} · esc")
+        format!("  {orb} {st}{elapsed} · esc")
     } else if state.scroll > 0 {
-        format!("  {spec_prefix}↑{} · end", state.scroll)
+        format!("  ↑{} · end", state.scroll)
     } else if state.latest_checkpoint.is_some() {
-        format!("  {spec_prefix}↵ send · /undo · /help")
+        "  ↵ send · /undo · /help".to_string()
     } else {
-        format!("  {spec_prefix}↵ send · /help")
+        "  ↵ send · /help".to_string()
     };
     let hint_w = Span::raw(&hint).width();
     let show_hint = usable > hint_w + 10;
@@ -1469,7 +1402,10 @@ fn style_input_line_with_badges(
     while !rest.is_empty() {
         let next_match = chunks
             .iter()
-            .filter_map(|c| rest.find(&c.placeholder).map(|pos| (pos, c.placeholder.len())))
+            .filter_map(|c| {
+                rest.find(&c.placeholder)
+                    .map(|pos| (pos, c.placeholder.len()))
+            })
             .min_by_key(|(pos, _)| *pos);
         match next_match {
             Some((pos, len)) => {
@@ -1522,11 +1458,7 @@ pub(crate) fn wrap_input_layout(
     let mut cur_line = String::new();
     let mut cur_w: usize = 0;
 
-    let mut cursor_pos: Option<(u16, u16)> = if target_byte == 0 {
-        Some((0, 0))
-    } else {
-        None
-    };
+    let mut cursor_pos: Option<(u16, u16)> = if target_byte == 0 { Some((0, 0)) } else { None };
 
     let mut line_start: usize = 0;
     for raw_line in input.split('\n') {
@@ -1534,7 +1466,10 @@ pub(crate) fn wrap_input_layout(
         let bytes = raw_line.as_bytes();
         while idx < raw_line.len() {
             // Segment into either a whitespace run or a non-whitespace word.
-            let is_ws = raw_line[idx..].chars().next().is_some_and(char::is_whitespace);
+            let is_ws = raw_line[idx..]
+                .chars()
+                .next()
+                .is_some_and(char::is_whitespace);
             let mut seg_end = idx;
             for (rel, ch) in raw_line[idx..].char_indices() {
                 if ch.is_whitespace() != is_ws {
@@ -1751,9 +1686,6 @@ pub(crate) fn render_modal(f: &mut Frame, area: Rect, modal: &mut ActiveModal, s
         ActiveModal::SentinelDrawer { cases, selected } => {
             render_sentinel_drawer(f, area, cases, *selected, pal);
         }
-        ActiveModal::MorningDesk { snapshot, scroll } => {
-            render_morning_desk_modal(f, area, snapshot, scroll, pal);
-        }
         ActiveModal::AskUser {
             question,
             options,
@@ -1766,12 +1698,14 @@ pub(crate) fn render_modal(f: &mut Frame, area: Rect, modal: &mut ActiveModal, s
             render_ask_user_modal(
                 f,
                 area,
-                question,
-                options,
-                *multi_select,
-                *cursor,
-                checked,
-                custom_input,
+                AskUserModalView {
+                    question,
+                    options,
+                    multi_select: *multi_select,
+                    cursor: *cursor,
+                    checked,
+                    custom_input,
+                },
                 pal,
             );
         }
@@ -1800,11 +1734,13 @@ pub(crate) fn render_modal(f: &mut Frame, area: Rect, modal: &mut ActiveModal, s
             render_bg_tasks_modal(
                 f,
                 area,
-                tasks,
-                *selected,
-                output_preview.as_ref(),
-                output_scroll,
-                state.bg_confirm_kill.as_deref(),
+                BgTasksModalView {
+                    tasks,
+                    selected: *selected,
+                    output_preview: output_preview.as_ref(),
+                    output_scroll,
+                    confirm_kill_id: state.bg_confirm_kill.as_deref(),
+                },
                 pal,
             );
         }
@@ -1821,14 +1757,16 @@ pub(crate) fn render_modal(f: &mut Frame, area: Rect, modal: &mut ActiveModal, s
             render_subagents_modal(
                 f,
                 area,
-                items,
-                *selected,
-                *scope_all,
-                detail.as_deref(),
-                *tab,
-                scroll,
-                input_mode,
-                input_buf,
+                SubagentsModalView {
+                    items,
+                    selected: *selected,
+                    scope_all: *scope_all,
+                    detail: detail.as_deref(),
+                    tab: *tab,
+                    scroll,
+                    input_mode,
+                    input_buf,
+                },
                 pal,
             );
         }
@@ -2227,328 +2165,6 @@ pub(crate) fn render_sentinel_drawer(
     );
 }
 
-pub(crate) fn format_staged_pack_gates(pack: &Value) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    let gates = pack.get("gates").unwrap_or(pack);
-    for (key, label) in [
-        ("tir_v41", "TIR-v4.1"),
-        ("tir", "TIR"),
-        ("bfcl_600", "BFCL-600"),
-        ("blind192", "Blind192"),
-        ("swe_bench", "SWE-bench"),
-        ("draft_tok_s", "Draft tok/s"),
-    ] {
-        if let Some(v) = gates.get(key) {
-            if let Some(f) = v.as_f64() {
-                if key == "draft_tok_s" {
-                    parts.push(format!("{label}: {f:.0}"));
-                } else {
-                    parts.push(format!("{label}: {f:.1}%"));
-                }
-            } else if let Some(s) = v.as_str() {
-                parts.push(format!("{label}: {s}"));
-            } else if let Some(b) = v.as_bool() {
-                parts.push(format!("{label}: {}", if b { "PASS" } else { "FAIL" }));
-            }
-        }
-    }
-    if parts.is_empty() {
-        if let Some(summary) = pack.get("summary").and_then(|v| v.as_str()) {
-            return summary.to_string();
-        }
-        return "staged metadata present".to_string();
-    }
-    parts.join(" · ")
-}
-
-pub(crate) fn render_morning_desk_modal(
-    f: &mut Frame,
-    area: Rect,
-    snapshot: &MorningDeskSnapshot,
-    scroll: &mut usize,
-    pal: Palette,
-) {
-    let Some(rect) = centered_modal_rect(area, 78, 48, 96, pct_of_dim(area.height, 80), 12, 30)
-    else {
-        return;
-    };
-    f.render_widget(Clear, rect);
-
-    let block = Block::default()
-        .title(" Morning Desk · Ctrl+D (↑/↓ scroll · r refresh · Esc close) ")
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(pal.accent));
-    let inner = block.inner(rect);
-    f.render_widget(block, rect);
-
-    let mut lines: Vec<Line<'static>> = Vec::new();
-
-    // 0. Chief-of-Staff Executive Brief
-    if let Some(ref brief) = snapshot.executive_brief {
-        lines.push(Line::from(Span::styled(
-            " ✦ Executive Brief",
-            Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
-        )));
-        lines.push(Line::from(Span::styled(
-            format!("   {}", sanitize_single_line(&brief.headline)),
-            Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
-        )));
-        for b in brief.bullets.iter().take(4) {
-            lines.push(Line::from(Span::styled(
-                format!("   • {}", sanitize_single_line(b)),
-                Style::default().fg(pal.muted),
-            )));
-        }
-        lines.push(Line::from(""));
-    }
-
-    // 1. Dream Journal / Staged Pack Gate Summary
-    lines.push(Line::from(Span::styled(
-        " ✦ Dream Journal & Staged Pack",
-        Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
-    )));
-    if let Some(latest) = snapshot.dream_entries.first() {
-        for l in sanitize_terminal_text(latest).lines().take(4) {
-            lines.push(Line::from(Span::styled(
-                format!("   {l}"),
-                Style::default().fg(pal.text),
-            )));
-        }
-    } else {
-        lines.push(Line::from(Span::styled(
-            "   No dream journal entries yet (~/.modesty/dream-journal.md).",
-            Style::default().fg(pal.dim),
-        )));
-    }
-    if let Some(pack) = &snapshot.staged_pack {
-        let pack_name = sanitize_single_line(
-            pack.get("pack")
-                .or_else(|| pack.get("pack_name"))
-                .or_else(|| pack.get("candidate_pack"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("staged candidate"),
-        );
-        let gate_summary = sanitize_single_line(&format_staged_pack_gates(pack));
-        lines.push(Line::from(vec![
-            Span::styled("   Staged Pack: ", Style::default().fg(pal.dim)),
-            Span::styled(
-                pack_name,
-                Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(format!(" — {gate_summary}"), Style::default().fg(pal.muted)),
-        ]));
-    } else {
-        lines.push(Line::from(Span::styled(
-            "   Staged Pack: none staged (waiting for nightly sleep consolidation).",
-            Style::default().fg(pal.dim),
-        )));
-    }
-
-    lines.push(Line::from(""));
-
-    // 2. Pending Harness / TIR Proposals
-    let pending_proposals: Vec<_> = snapshot
-        .proposals
-        .iter()
-        .filter(|p| p.status.is_empty() || p.status.eq_ignore_ascii_case("pending"))
-        .collect();
-    lines.push(Line::from(vec![
-        Span::styled(
-            " ✦ Pending Harness / TIR Proposals ",
-            Style::default()
-                .fg(pal.secondary)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!(
-                "({} pending / {} total)",
-                pending_proposals.len(),
-                snapshot.proposals.len()
-            ),
-            Style::default().fg(pal.muted),
-        ),
-    ]));
-    if pending_proposals.is_empty() {
-        lines.push(Line::from(Span::styled(
-            "   None pending.",
-            Style::default().fg(pal.dim),
-        )));
-    } else {
-        for p in pending_proposals.iter().take(6) {
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!("   • [{}] ", sanitize_single_line(&p.layer)),
-                    Style::default().fg(pal.tir),
-                ),
-                Span::styled(
-                    sanitize_single_line(&p.title),
-                    Style::default().fg(pal.text),
-                ),
-            ]));
-        }
-    }
-
-    lines.push(Line::from(""));
-
-    // 3. Model Learning Queue + Drafter Status (.bng + avg tok/s)
-    let included_count = snapshot
-        .frontier_queue
-        .iter()
-        .filter(|item| item.included)
-        .count();
-    lines.push(Line::from(vec![
-        Span::styled(
-            " ✦ Model Learning Queue ",
-            Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!(
-                "({} included / {} queued)",
-                included_count,
-                snapshot.frontier_queue.len()
-            ),
-            Style::default().fg(pal.muted),
-        ),
-    ]));
-    for item in snapshot.frontier_queue.iter().take(4) {
-        let mark = if item.included { "✓" } else { "○" };
-        let preview: String = sanitize_single_line(&item.prompt_preview)
-            .chars()
-            .take(58)
-            .collect();
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("   {mark} [{}] ", sanitize_single_line(&item.domain)),
-                Style::default().fg(if item.included { pal.ok } else { pal.dim }),
-            ),
-            Span::styled(preview, Style::default().fg(pal.muted)),
-        ]));
-    }
-
-    lines.push(Line::from(""));
-
-    lines.push(Line::from(Span::styled(
-        " ✦ Drafter & Speed (.bng status)",
-        Style::default().fg(pal.tir).add_modifier(Modifier::BOLD),
-    )));
-    if let Some(dr) = &snapshot.drafter_queue {
-        let avg_tok_s = dr
-            .get("avg_tok_s")
-            .and_then(|v| v.as_f64())
-            .map(|n| format!("{n:.1} tok/s"))
-            .unwrap_or_else(|| "—".to_string());
-        let avg_dl = dr
-            .get("avg_dl")
-            .and_then(|v| v.as_f64())
-            .map(|n| format!(" · avg dl {n:.2}"))
-            .unwrap_or_default();
-        let needs_refresh = dr
-            .get("needs_bng_refresh")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let bng_status = if needs_refresh {
-            "needs .bng refresh"
-        } else {
-            ".bng healthy"
-        };
-        lines.push(Line::from(vec![
-            Span::styled("   Avg speed: ", Style::default().fg(pal.dim)),
-            Span::styled(
-                format!("{avg_tok_s}{avg_dl}"),
-                Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("  ·  Status: ", Style::default().fg(pal.dim)),
-            Span::styled(
-                bng_status,
-                Style::default().fg(if needs_refresh { pal.warn } else { pal.ok }),
-            ),
-        ]));
-        if let Some(reason) = dr.get("reason").and_then(|v| v.as_str()) {
-            if !reason.trim().is_empty() {
-                lines.push(Line::from(Span::styled(
-                    format!("   {}", sanitize_single_line(reason)),
-                    Style::default().fg(pal.muted),
-                )));
-            }
-        }
-    } else {
-        lines.push(Line::from(Span::styled(
-            "   No drafter telemetry yet (~/.modesty/drafter_queue.json).",
-            Style::default().fg(pal.dim),
-        )));
-    }
-
-    lines.push(Line::from(""));
-    lines.push(Line::from(vec![
-        Span::styled(
-            " ✦ Watchstander, Goal & Open Loops ",
-            Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!(
-                "({} open loop(s) · {} pending approval(s))",
-                snapshot.open_loops.len(),
-                snapshot.pending_approvals_count
-            ),
-            Style::default().fg(pal.muted),
-        ),
-    ]));
-    if let Some(ref wt) = snapshot.watch_telemetry {
-        lines.push(Line::from(vec![
-            Span::styled("   Watch: ", Style::default().fg(pal.dim)),
-            Span::styled(
-                format!(
-                    "{} · BG budget {}/{} · {} active order(s)",
-                    sanitize_single_line(&wt.last_tick_outcome),
-                    wt.bg_loop_passes_used,
-                    wt.bg_loop_passes_cap,
-                    wt.active_orders_count
-                ),
-                Style::default().fg(pal.text),
-            ),
-        ]));
-    }
-    if let Some(ref g) = snapshot.active_goal {
-        if g.status == "active" {
-            let watch_tag = if g.watch_enabled { "watch:on" } else { "watch:off" };
-            lines.push(Line::from(vec![
-                Span::styled(format!("   Goal ({watch_tag}): "), Style::default().fg(pal.dim)),
-                Span::styled(sanitize_single_line(&g.text), Style::default().fg(pal.ok)),
-            ]));
-        }
-    }
-    for l in snapshot.open_loops.iter().take(4) {
-        let title: String = sanitize_single_line(&l.title).chars().take(60).collect();
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("   • [{}] ", sanitize_single_line(&l.priority)),
-                Style::default().fg(if l.priority == "high" { pal.warn } else { pal.dim }),
-            ),
-            Span::styled(title, Style::default().fg(pal.muted)),
-        ]));
-    }
-    if !snapshot.demoted_rules.is_empty() {
-        lines.push(Line::from(Span::styled(
-            format!(
-                "   Auto-muted noisy rule(s): {}",
-                snapshot.demoted_rules.len()
-            ),
-            Style::default().fg(pal.dim),
-        )));
-    }
-
-    let inner_w = (inner.width as usize).max(1);
-    let total_rows: usize = lines.iter().map(|l| wrapped_line_rows(l, inner_w)).sum();
-    let max_scroll = total_rows.saturating_sub(inner.height as usize);
-    *scroll = (*scroll).min(max_scroll);
-    let scroll_y = (*scroll).min(u16::MAX as usize) as u16;
-    let para = Paragraph::new(lines)
-        .wrap(Wrap { trim: false })
-        .scroll((scroll_y, 0));
-    f.render_widget(para, inner);
-}
-
 pub(crate) fn render_approval_modal(
     f: &mut Frame,
     area: Rect,
@@ -2633,18 +2249,30 @@ pub(crate) fn render_approval_modal(
     f.render_widget(para, inner);
 }
 
-#[allow(clippy::too_many_arguments)]
+/// State bundle for [`render_ask_user_modal`].
+pub(crate) struct AskUserModalView<'a> {
+    pub(crate) question: &'a str,
+    pub(crate) options: &'a [String],
+    pub(crate) multi_select: bool,
+    pub(crate) cursor: usize,
+    pub(crate) checked: &'a [bool],
+    pub(crate) custom_input: &'a str,
+}
+
 pub(crate) fn render_ask_user_modal(
     f: &mut Frame,
     area: Rect,
-    question: &str,
-    options: &[String],
-    multi_select: bool,
-    cursor: usize,
-    checked: &[bool],
-    custom_input: &str,
+    view: AskUserModalView<'_>,
     pal: Palette,
 ) {
+    let AskUserModalView {
+        question,
+        options,
+        multi_select,
+        cursor,
+        checked,
+        custom_input,
+    } = view;
     let desired_h = (options.len().min(u16::MAX as usize - 10) as u16).saturating_add(10);
     let Some(rect) = centered_modal_rect(area, 72, 46, 86, desired_h, 10, 24) else {
         return;
@@ -2753,17 +2381,28 @@ pub(crate) fn render_ask_user_modal(
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
-#[allow(clippy::too_many_arguments)]
+/// State bundle for [`render_bg_tasks_modal`].
+pub(crate) struct BgTasksModalView<'a> {
+    pub(crate) tasks: &'a [BackgroundTaskInfo],
+    pub(crate) selected: usize,
+    pub(crate) output_preview: Option<&'a BackgroundTaskOutput>,
+    pub(crate) output_scroll: &'a mut usize,
+    pub(crate) confirm_kill_id: Option<&'a str>,
+}
+
 pub(crate) fn render_bg_tasks_modal(
     f: &mut Frame,
     area: Rect,
-    tasks: &[BackgroundTaskInfo],
-    selected: usize,
-    output_preview: Option<&BackgroundTaskOutput>,
-    output_scroll: &mut usize,
-    confirm_kill_id: Option<&str>,
+    view: BgTasksModalView<'_>,
     pal: Palette,
 ) {
+    let BgTasksModalView {
+        tasks,
+        selected,
+        output_preview,
+        output_scroll,
+        confirm_kill_id,
+    } = view;
     let Some(rect) = centered_modal_rect(area, 80, 48, 98, pct_of_dim(area.height, 80), 12, 30)
     else {
         return;
@@ -2943,20 +2582,34 @@ pub(crate) fn render_bg_tasks_modal(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// State bundle for [`render_subagents_modal`].
+pub(crate) struct SubagentsModalView<'a> {
+    pub(crate) items: &'a [SubagentInfo],
+    pub(crate) selected: usize,
+    pub(crate) scope_all: bool,
+    pub(crate) detail: Option<&'a SubagentDetail>,
+    pub(crate) tab: u8,
+    pub(crate) scroll: &'a mut usize,
+    pub(crate) input_mode: &'a SubagentModalInput,
+    pub(crate) input_buf: &'a str,
+}
+
 pub(crate) fn render_subagents_modal(
     f: &mut Frame,
     area: Rect,
-    items: &[SubagentInfo],
-    selected: usize,
-    scope_all: bool,
-    detail: Option<&SubagentDetail>,
-    tab: u8,
-    scroll: &mut usize,
-    input_mode: &SubagentModalInput,
-    input_buf: &str,
+    view: SubagentsModalView<'_>,
     pal: Palette,
 ) {
+    let SubagentsModalView {
+        items,
+        selected,
+        scope_all,
+        detail,
+        tab,
+        scroll,
+        input_mode,
+        input_buf,
+    } = view;
     let Some(modal_area) =
         centered_modal_rect(area, 92, 68, 128, pct_of_dim(area.height, 86), 18, 42)
     else {
@@ -3360,7 +3013,6 @@ pub(crate) fn render_subagents_modal(
     }
 }
 
-
 pub(crate) fn render_sites_modal(
     f: &mut Frame,
     area: Rect,
@@ -3449,9 +3101,7 @@ pub(crate) fn render_sites_modal(
                 .unwrap_or_default();
             let prefix = if is_sel { "▸ " } else { "  " };
             let style = if is_sel {
-                Style::default()
-                    .fg(pal.accent)
-                    .add_modifier(Modifier::BOLD)
+                Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(pal.text)
             };
@@ -3477,13 +3127,22 @@ pub(crate) fn render_sites_modal(
 
     if let Some(logs) = logs_preview {
         let mut lines: Vec<Line> = vec![Line::from(Span::styled(
-            format!("Logs for {} ({} lines · PgUp/PgDn scroll):", logs.id, logs.total_lines),
+            format!(
+                "Logs for {} ({} lines · PgUp/PgDn scroll):",
+                logs.id, logs.total_lines
+            ),
             Style::default().fg(pal.accent),
         ))];
         for l in logs.lines.iter().skip(*logs_scroll) {
-            lines.push(Line::from(Span::styled(l.clone(), Style::default().fg(pal.text))));
+            lines.push(Line::from(Span::styled(
+                l.clone(),
+                Style::default().fg(pal.text),
+            )));
         }
-        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), detail_inner);
+        f.render_widget(
+            Paragraph::new(lines).wrap(Wrap { trim: false }),
+            detail_inner,
+        );
     } else if let Some(s) = snapshot.sites.get(selected) {
         let mut info = vec![
             Line::from(vec![
@@ -3519,7 +3178,10 @@ pub(crate) fn render_sites_modal(
                 Span::styled(c.clone(), Style::default().fg(pal.text)),
             ]));
         }
-        f.render_widget(Paragraph::new(info).wrap(Wrap { trim: false }), detail_inner);
+        f.render_widget(
+            Paragraph::new(info).wrap(Wrap { trim: false }),
+            detail_inner,
+        );
     }
 }
 
@@ -3589,7 +3251,10 @@ pub(crate) fn render_update_modal(
         Line::from(vec![
             Span::styled("  Binary  : ", Style::default().fg(pal.muted)),
             Span::styled(
-                truncate_to_width(&upd.executable_path, inner.width.saturating_sub(14) as usize),
+                truncate_to_width(
+                    &upd.executable_path,
+                    inner.width.saturating_sub(14) as usize,
+                ),
                 Style::default().fg(pal.dim),
             ),
         ]),
@@ -3600,7 +3265,11 @@ pub(crate) fn render_update_modal(
             Some(a) => format!("{} ({})", a.name, format_bytes_human(a.size)),
             None => format!("no prebuilt binary for {target_label}"),
         };
-        let pre_tag = if check.prerelease { " [prerelease]" } else { "" };
+        let pre_tag = if check.prerelease {
+            " [prerelease]"
+        } else {
+            ""
+        };
         header_lines.push(Line::from(vec![
             Span::styled("  Latest  : ", Style::default().fg(pal.muted)),
             Span::styled(
@@ -3613,7 +3282,10 @@ pub(crate) fn render_update_modal(
                     })
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(format!("  ·  {asset_summary}"), Style::default().fg(pal.dim)),
+            Span::styled(
+                format!("  ·  {asset_summary}"),
+                Style::default().fg(pal.dim),
+            ),
         ]));
         let desktop_line_text = match (
             check.desktop_binary_asset.as_ref(),
@@ -3826,14 +3498,15 @@ pub(crate) fn render_update_modal(
         }
     }
 
-    let max_body_scroll = body_lines
-        .len()
-        .saturating_sub(body_inner.height as usize);
+    let max_body_scroll = body_lines.len().saturating_sub(body_inner.height as usize);
     if upd.scroll > max_body_scroll {
         upd.scroll = max_body_scroll;
     }
     let visible: Vec<Line<'static>> = body_lines.into_iter().skip(upd.scroll).collect();
-    f.render_widget(Paragraph::new(visible).wrap(Wrap { trim: false }), body_inner);
+    f.render_widget(
+        Paragraph::new(visible).wrap(Wrap { trim: false }),
+        body_inner,
+    );
 
     // Bottom footer actions
     let footer_block = Block::default()
@@ -3852,7 +3525,10 @@ pub(crate) fn render_update_modal(
         _ => "  [Enter/i] Install update   [f] Force reinstall   [r] Re-check   [Esc] Close",
     };
     f.render_widget(
-        Paragraph::new(Line::from(Span::styled(hints, Style::default().fg(pal.muted)))),
+        Paragraph::new(Line::from(Span::styled(
+            hints,
+            Style::default().fg(pal.muted),
+        ))),
         footer_inner,
     );
 }

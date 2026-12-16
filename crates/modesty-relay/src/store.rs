@@ -17,6 +17,14 @@ pub struct StoredEnvelope {
     pub expires_at: i64,
 }
 
+/// Per-mailbox retention and quota limits applied on enqueue.
+#[derive(Debug, Clone, Copy)]
+pub struct MailboxQuota {
+    pub ttl_secs: u64,
+    pub max_msgs: usize,
+    pub max_bytes: usize,
+}
+
 /// Outcome of attempting to enqueue an envelope into the mailbox store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnqueueOutcome {
@@ -82,43 +90,33 @@ impl RelayStore {
     }
 
     /// Enqueue an envelope for `recipient` using the current wall-clock unix timestamp.
-    #[allow(clippy::too_many_arguments)]
     pub fn enqueue(
         &self,
         recipient: &str,
         sender: &str,
         msg_id: &str,
         payload_json: &str,
-        ttl_secs: u64,
-        max_msgs_per_mailbox: usize,
-        max_bytes_per_mailbox: usize,
+        quota: MailboxQuota,
     ) -> Result<EnqueueOutcome> {
         let now_ts = chrono::Utc::now().timestamp();
-        self.enqueue_at(
-            recipient,
-            sender,
-            msg_id,
-            payload_json,
-            ttl_secs,
-            max_msgs_per_mailbox,
-            max_bytes_per_mailbox,
-            now_ts,
-        )
+        self.enqueue_at(recipient, sender, msg_id, payload_json, quota, now_ts)
     }
 
     /// Enqueue an envelope with an explicit `now_ts` (unix seconds) for deterministic testing.
-    #[allow(clippy::too_many_arguments)]
     pub fn enqueue_at(
         &self,
         recipient: &str,
         sender: &str,
         msg_id: &str,
         payload_json: &str,
-        ttl_secs: u64,
-        max_msgs_per_mailbox: usize,
-        max_bytes_per_mailbox: usize,
+        quota: MailboxQuota,
         now_ts: i64,
     ) -> Result<EnqueueOutcome> {
+        let MailboxQuota {
+            ttl_secs,
+            max_msgs: max_msgs_per_mailbox,
+            max_bytes: max_bytes_per_mailbox,
+        } = quota;
         let payload_bytes = payload_json.len();
         let ttl_i64 = i64::try_from(ttl_secs).unwrap_or(i64::MAX);
         let expires_at = now_ts.saturating_add(ttl_i64);
@@ -296,9 +294,11 @@ mod tests {
                 "m1_bob",
                 "msg-1",
                 r#"{"a":1}"#,
-                3600,
-                10,
-                1024,
+                MailboxQuota {
+                    ttl_secs: 3600,
+                    max_msgs: 10,
+                    max_bytes: 1024,
+                },
                 1000,
             )
             .unwrap();
@@ -314,9 +314,11 @@ mod tests {
                 "m1_bob",
                 "msg-1",
                 r#"{"a":1}"#,
-                3600,
-                10,
-                1024,
+                MailboxQuota {
+                    ttl_secs: 3600,
+                    max_msgs: 10,
+                    max_bytes: 1024,
+                },
                 1001,
             )
             .unwrap();
@@ -329,9 +331,11 @@ mod tests {
                 "m1_bob",
                 "msg-2",
                 r#"{"a":2}"#,
-                3600,
-                10,
-                1024,
+                MailboxQuota {
+                    ttl_secs: 3600,
+                    max_msgs: 10,
+                    max_bytes: 1024,
+                },
                 1002,
             )
             .unwrap();
@@ -347,9 +351,11 @@ mod tests {
                 "m1_bob",
                 "msg-3",
                 r#"{"a":3}"#,
-                3600,
-                10,
-                1024,
+                MailboxQuota {
+                    ttl_secs: 3600,
+                    max_msgs: 10,
+                    max_bytes: 1024,
+                },
                 1003,
             )
             .unwrap();
@@ -382,35 +388,55 @@ mod tests {
         let store = RelayStore::open_in_memory().unwrap();
 
         // Message count cap
+        let cap_quota = MailboxQuota {
+            ttl_secs: 20,
+            max_msgs: 2,
+            max_bytes: 1000,
+        };
         assert!(matches!(
             store
-                .enqueue_at("m1_alice", "m1_bob", "m1", "12345", 10, 2, 1000, 100)
+                .enqueue_at(
+                    "m1_alice",
+                    "m1_bob",
+                    "m1",
+                    "12345",
+                    MailboxQuota {
+                        ttl_secs: 10,
+                        ..cap_quota
+                    },
+                    100
+                )
                 .unwrap(),
             EnqueueOutcome::Stored { .. }
         ));
         assert!(matches!(
             store
-                .enqueue_at("m1_alice", "m1_bob", "m2", "12345", 20, 2, 1000, 100)
+                .enqueue_at("m1_alice", "m1_bob", "m2", "12345", cap_quota, 100)
                 .unwrap(),
             EnqueueOutcome::Stored { .. }
         ));
         assert_eq!(
             store
-                .enqueue_at("m1_alice", "m1_bob", "m3", "12345", 20, 2, 1000, 100)
+                .enqueue_at("m1_alice", "m1_bob", "m3", "12345", cap_quota, 100)
                 .unwrap(),
             EnqueueOutcome::MailboxFull
         );
 
         // Byte cap on another mailbox
+        let byte_quota = MailboxQuota {
+            ttl_secs: 60,
+            max_msgs: 10,
+            max_bytes: 10,
+        };
         assert!(matches!(
             store
-                .enqueue_at("m1_carol", "m1_bob", "c1", "123456", 60, 10, 10, 100)
+                .enqueue_at("m1_carol", "m1_bob", "c1", "123456", byte_quota, 100)
                 .unwrap(),
             EnqueueOutcome::Stored { .. }
         ));
         assert_eq!(
             store
-                .enqueue_at("m1_carol", "m1_bob", "c2", "12345", 60, 10, 10, 100)
+                .enqueue_at("m1_carol", "m1_bob", "c2", "12345", byte_quota, 100)
                 .unwrap(),
             EnqueueOutcome::MailboxFull
         );

@@ -26,7 +26,7 @@ use crate::memory::HindsightClient;
 use crate::personas::persona_by_name;
 use crate::scopes::ScopeDefinition;
 use crate::store::{ChatMessage, SessionStore};
-use worker::scrub_with_rwlock;
+use worker::{scrub_with_rwlock, SubagentRunSpec};
 
 pub(crate) use worker::run_subagent_worker;
 
@@ -38,6 +38,78 @@ pub const SUBAGENT_MAX_CONCURRENT: usize = 8;
 pub const SUBAGENT_MAX_DEPTH: u8 = 1;
 pub(crate) const SUBAGENT_MAX_EVENTS: usize = 200;
 pub(crate) const SUBAGENT_DEFAULT_EXEC_TIMEOUT_SECS: u64 = 600;
+
+/// Fields for a single live subagent progress update.
+pub(crate) struct ProgressUpdate {
+    pub kind: &'static str,
+    pub label: String,
+    pub detail: String,
+    pub ok: Option<bool>,
+    pub step: Option<usize>,
+    pub tir_hops: Option<usize>,
+    pub tool_calls: Option<usize>,
+    pub status_override: Option<&'static str>,
+}
+
+/// Parameters for spawning a future-backed subagent record.
+pub(crate) struct ScopedSpawnSpec {
+    pub current_depth: u8,
+    pub parent_session_id: String,
+    pub scope: Option<String>,
+    pub role: String,
+    pub persona: String,
+    pub model: String,
+    pub thinking_level: String,
+    pub prompt: String,
+    pub prompt_preview: String,
+    pub read_only: bool,
+    pub max_steps: usize,
+    pub parent_tx: Option<UnboundedSender<StreamEvent>>,
+}
+
+impl Default for ScopedSpawnSpec {
+    fn default() -> Self {
+        Self {
+            current_depth: 0,
+            parent_session_id: String::new(),
+            scope: None,
+            role: String::new(),
+            persona: String::new(),
+            model: String::new(),
+            thinking_level: String::new(),
+            prompt: String::new(),
+            prompt_preview: String::new(),
+            read_only: false,
+            max_steps: 8,
+            parent_tx: None,
+        }
+    }
+}
+
+/// Parameters for a full subagent spawn from a parent runtime.
+pub(crate) struct SubagentSpawnSpec {
+    pub current_depth: u8,
+    pub role: String,
+    pub persona: String,
+    pub prompt: String,
+    pub read_only: bool,
+    pub max_steps: usize,
+    pub execution_timeout_secs: u64,
+    pub ctx: SubagentWorkerCtx,
+    pub parent_tx: Option<UnboundedSender<StreamEvent>>,
+}
+
+/// Parameters for steering a running subagent or resuming a finished one.
+pub(crate) struct SteerOrResumeReq<'a> {
+    pub id: &'a str,
+    pub session_filter: Option<&'a str>,
+    pub sender: &'a str,
+    pub message: &'a str,
+    pub interrupt: bool,
+    pub extra_steps: Option<usize>,
+    pub resume_ctx: Option<SubagentWorkerCtx>,
+    pub parent_tx: Option<UnboundedSender<StreamEvent>>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubagentInfo {
@@ -176,6 +248,42 @@ pub fn subagent_is_read_only(explicit: Option<bool>, role: &str, persona: &str) 
     )
 }
 
+/// Tool allowlist policy for a subagent.
+///
+/// `Some(&[])` (or an empty `Some(Vec<String>)`) is an explicit empty allowlist that grants
+/// **zero** tools; only `None` means unrestricted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolAllowlist {
+    Unrestricted,
+    Only(std::collections::HashSet<String>),
+}
+
+impl ToolAllowlist {
+    pub fn from_option_slice(list: Option<&[String]>) -> Self {
+        match list {
+            None => Self::Unrestricted,
+            Some(slice) => Self::Only(
+                slice
+                    .iter()
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+            ),
+        }
+    }
+
+    pub fn is_unrestricted(&self) -> bool {
+        matches!(self, Self::Unrestricted)
+    }
+
+    pub fn allows(&self, tool_name: &str) -> bool {
+        match self {
+            Self::Unrestricted => true,
+            Self::Only(allowed) => allowed.contains(&tool_name.to_ascii_lowercase()),
+        }
+    }
+}
+
 /// Filter parent tool schemas for a subagent:
 /// - Always strips parent-only / unsupported tools (`subagent`, `ask_user`, `self_rebuild`,
 ///   `bg_task`, `job`, `memory_update`, `hindsight_retain`, `plan_set`, `plan_step`,
@@ -185,15 +293,11 @@ pub fn filter_tools_for_subagent(tools: &[Value], read_only: bool) -> Vec<Value>
     filter_tools_for_subagent_with_allowlist(tools, read_only, None)
 }
 
-pub fn filter_tools_for_subagent_with_allowlist(
+pub fn filter_tools_for_subagent_with_policy(
     tools: &[Value],
     read_only: bool,
-    allowed_tools: Option<&[String]>,
+    allowlist: &ToolAllowlist,
 ) -> Vec<Value> {
-    let allow_set: Option<std::collections::HashSet<String>> = allowed_tools
-        .filter(|list| !list.is_empty())
-        .map(|list| list.iter().map(|s| s.trim().to_ascii_lowercase()).collect());
-
     tools
         .iter()
         .filter(|spec| {
@@ -201,47 +305,27 @@ pub fn filter_tools_for_subagent_with_allowlist(
                 .pointer("/function/name")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let supported = if read_only {
-                matches!(
-                    name,
-                    "read_file"
-                        | "search_files"
-                        | "list_dir"
-                        | "web_search"
-                        | "web_fetch"
-                        | "hindsight_recall"
-                        | "hindsight_reflect"
-                        | "load_skill"
-                )
-            } else {
-                matches!(
-                    name,
-                    "read_file"
-                        | "search_files"
-                        | "list_dir"
-                        | "write_file"
-                        | "edit_file"
-                        | "apply_verified_diff"
-                        | "terminal"
-                        | "web_search"
-                        | "web_fetch"
-                        | "hindsight_recall"
-                        | "hindsight_reflect"
-                        | "load_skill"
-                        | "mcp_plugin"
-                ) || name.starts_with("mcp__")
+            let supported = match crate::BuiltinTool::from_name(name) {
+                Some(tool) if read_only => tool.meta().subagent_read_only,
+                Some(tool) => tool.meta().subagent_read_write,
+                None => !read_only && name.starts_with("mcp__"),
             };
-            if !supported {
-                return false;
-            }
-            if let Some(ref set) = allow_set {
-                set.contains(&name.to_ascii_lowercase())
-            } else {
-                true
-            }
+            supported && allowlist.allows(name)
         })
         .cloned()
         .collect()
+}
+
+pub fn filter_tools_for_subagent_with_allowlist(
+    tools: &[Value],
+    read_only: bool,
+    allowed_tools: Option<&[String]>,
+) -> Vec<Value> {
+    filter_tools_for_subagent_with_policy(
+        tools,
+        read_only,
+        &ToolAllowlist::from_option_slice(allowed_tools),
+    )
 }
 
 pub fn resolve_subagent_persona_prompt(role: &str, persona: &str) -> String {
@@ -691,20 +775,22 @@ impl SubagentManager {
 
     /// Record a live progress update for an active subagent, broadcast to live
     /// subscribers, and emit `StreamEvent::SubagentProgress` to the parent stream.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_progress(
         entries: &Arc<std::sync::Mutex<HashMap<String, SubagentHandle>>>,
         parent_tx: Option<&UnboundedSender<StreamEvent>>,
         id: &str,
-        kind: &str,
-        label: String,
-        detail: String,
-        ok: Option<bool>,
-        step: Option<usize>,
-        tir_hops: Option<usize>,
-        tool_calls: Option<usize>,
-        status_override: Option<&str>,
+        update: ProgressUpdate,
     ) {
+        let ProgressUpdate {
+            kind,
+            label,
+            detail,
+            ok,
+            step,
+            tir_hops,
+            tool_calls,
+            status_override,
+        } = update;
         let (info_opt, trace_opt, live_tx_opt) = {
             let mut g = entries.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(h) = g.get_mut(id) {
@@ -834,15 +920,9 @@ impl SubagentManager {
     /// Atomically reserve a concurrency slot under the lock, spawn `work`, and release
     /// via `SubagentSlotGuard` on normal completion, error, cancellation, or panic.
     #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn spawn_future<F>(
         &self,
-        current_depth: u8,
-        role: String,
-        persona: String,
-        prompt_preview: String,
-        read_only: bool,
-        parent_tx: UnboundedSender<StreamEvent>,
+        spec: ScopedSpawnSpec,
         work: F,
     ) -> Result<(SubagentInfo, watch::Receiver<Option<SubagentInfo>>)>
     where
@@ -853,43 +933,17 @@ impl SubagentManager {
             > + Send
             + 'static,
     {
-        self.spawn_future_scoped(
-            current_depth,
-            String::new(),
-            None,
-            role,
-            persona,
-            String::new(),
-            String::new(),
-            prompt_preview.clone(),
-            prompt_preview,
-            read_only,
-            8,
-            Some(parent_tx),
-            move |id, _steer_rx, _int_rx, _ctrl_rx| {
-                Box::pin(async move {
-                    let (st, hops, sum) = work(id).await;
-                    (st, hops, 0, sum, Vec::new())
-                })
-            },
-        )
+        self.spawn_future_scoped(spec, move |id, _steer_rx, _int_rx, _ctrl_rx| {
+            Box::pin(async move {
+                let (st, hops, sum) = work(id).await;
+                (st, hops, 0, sum, Vec::new())
+            })
+        })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn spawn_future_scoped<F>(
         &self,
-        current_depth: u8,
-        parent_session_id: String,
-        scope: Option<String>,
-        role: String,
-        persona: String,
-        model: String,
-        thinking_level: String,
-        prompt: String,
-        prompt_preview: String,
-        read_only: bool,
-        max_steps: usize,
-        parent_tx: Option<UnboundedSender<StreamEvent>>,
+        spec: ScopedSpawnSpec,
         work: F,
     ) -> Result<(SubagentInfo, watch::Receiver<Option<SubagentInfo>>)>
     where
@@ -907,6 +961,20 @@ impl SubagentManager {
             > + Send
             + 'static,
     {
+        let ScopedSpawnSpec {
+            current_depth,
+            parent_session_id,
+            scope,
+            role,
+            persona,
+            model,
+            thinking_level,
+            prompt,
+            prompt_preview,
+            read_only,
+            max_steps,
+            parent_tx,
+        } = spec;
         self.validate_depth(current_depth)?;
 
         let id = format!("sub-{}", &Uuid::new_v4().to_string()[..8]);
@@ -1027,19 +1095,21 @@ impl SubagentManager {
         Ok((initial_info, watch_rx))
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn spawn(
         &self,
-        current_depth: u8,
-        role: String,
-        persona: String,
-        prompt: String,
-        read_only: bool,
-        max_steps: usize,
-        execution_timeout_secs: u64,
-        ctx: SubagentWorkerCtx,
-        parent_tx: Option<UnboundedSender<StreamEvent>>,
+        spec: SubagentSpawnSpec,
     ) -> Result<(SubagentInfo, watch::Receiver<Option<SubagentInfo>>)> {
+        let SubagentSpawnSpec {
+            current_depth,
+            role,
+            persona,
+            prompt,
+            read_only,
+            max_steps,
+            execution_timeout_secs,
+            ctx,
+            parent_tx,
+        } = spec;
         let scrubbed_prompt = scrub_with_rwlock(&ctx.redactor, &prompt);
         let prompt_preview: String = scrubbed_prompt.chars().take(160).collect();
         let role_task = role.clone();
@@ -1055,36 +1125,40 @@ impl SubagentManager {
         let exec_timeout = execution_timeout_secs.clamp(15, 1800);
 
         self.spawn_future_scoped(
-            current_depth,
-            parent_session_id,
-            scope,
-            role,
-            persona,
-            model,
-            thinking_level,
-            scrubbed_prompt,
-            prompt_preview,
-            read_only,
-            max_steps_clamped,
-            parent_tx,
+            ScopedSpawnSpec {
+                current_depth,
+                parent_session_id,
+                scope,
+                role,
+                persona,
+                model,
+                thinking_level,
+                prompt: scrubbed_prompt,
+                prompt_preview,
+                read_only,
+                max_steps: max_steps_clamped,
+                parent_tx,
+            },
             move |id_task, steer_rx, interrupt_rx, control_rx| {
                 Box::pin(async move {
                     run_subagent_worker(
-                        &id_task,
-                        &role_task,
-                        &persona_task,
-                        &prompt,
-                        None,
-                        read_only,
-                        max_steps_clamped,
-                        0,
-                        0,
-                        0,
-                        exec_timeout,
-                        ctx,
-                        entries,
-                        sessions,
-                        parent_tx_worker,
+                        SubagentRunSpec {
+                            id: id_task,
+                            role: role_task,
+                            persona: persona_task,
+                            prompt,
+                            initial_messages: None,
+                            read_only,
+                            max_steps: max_steps_clamped,
+                            step_offset: 0,
+                            prior_tir_hops: 0,
+                            prior_tool_calls: 0,
+                            execution_timeout_secs: exec_timeout,
+                            ctx,
+                            entries,
+                            sessions,
+                            parent_tx: parent_tx_worker,
+                        },
                         steer_rx,
                         interrupt_rx,
                         control_rx,
@@ -1097,22 +1171,24 @@ impl SubagentManager {
 
     /// Steer a running/paused subagent OR resume a completed subagent with a follow-up message.
     /// Returns `(resumed, updated_info, optional_watch_rx)`.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn steer_or_resume(
         &self,
-        id: &str,
-        session_filter: Option<&str>,
-        sender: &str,
-        message: &str,
-        interrupt: bool,
-        extra_steps: Option<usize>,
-        resume_ctx: Option<SubagentWorkerCtx>,
-        parent_tx: Option<UnboundedSender<StreamEvent>>,
+        req: SteerOrResumeReq<'_>,
     ) -> Result<(
         bool,
         SubagentInfo,
         Option<watch::Receiver<Option<SubagentInfo>>>,
     )> {
+        let SteerOrResumeReq {
+            id,
+            session_filter,
+            sender,
+            message,
+            interrupt,
+            extra_steps,
+            resume_ctx,
+            parent_tx,
+        } = req;
         let msg_clean = message.trim();
         if msg_clean.is_empty() {
             anyhow::bail!("steering message must not be empty");
@@ -1396,25 +1472,27 @@ impl SubagentManager {
                 let join = tokio::spawn(async move {
                     let slot_guard = slot_guard;
                     let (status, tir_hops, tool_calls, summary, messages) = run_subagent_worker(
-                        &id_task,
-                        &role_task,
-                        &persona_task,
-                        &prompt_task,
-                        if seed_msgs.is_empty() {
-                            None
-                        } else {
-                            Some(seed_msgs)
+                        SubagentRunSpec {
+                            id: id_task,
+                            role: role_task,
+                            persona: persona_task,
+                            prompt: prompt_task,
+                            initial_messages: if seed_msgs.is_empty() {
+                                None
+                            } else {
+                                Some(seed_msgs)
+                            },
+                            read_only,
+                            max_steps: add_steps,
+                            step_offset: prior_steps,
+                            prior_tir_hops,
+                            prior_tool_calls,
+                            execution_timeout_secs: SUBAGENT_DEFAULT_EXEC_TIMEOUT_SECS,
+                            ctx,
+                            entries,
+                            sessions,
+                            parent_tx,
                         },
-                        read_only,
-                        add_steps,
-                        prior_steps,
-                        prior_tir_hops,
-                        prior_tool_calls,
-                        SUBAGENT_DEFAULT_EXEC_TIMEOUT_SECS,
-                        ctx,
-                        entries,
-                        sessions,
-                        parent_tx,
                         steer_rx,
                         interrupt_rx,
                         control_rx,

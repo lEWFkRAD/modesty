@@ -1,0 +1,1202 @@
+use super::fast_paths::extract_tool_result_images;
+use super::message::{assistant_message, tool_message, user_message};
+use super::policy::{
+    adaptive_reasoning_budget_cap, effective_compact_threshold, format_turn_resource_meter,
+    should_emit_tir_bypass_nudge, tir_cap_reached, tir_read_advice, TurnVerifyTracker,
+    VerifyStateUpdate,
+};
+use super::tool_waves::{
+    self, execute_wave_call, PendingApprovalPaths, ToolCallEnv, ToolExecResult,
+};
+use crate::config::{ModestyConfig, ThinkingLevel};
+use crate::events::StreamEvent;
+use crate::history::{
+    compact_intra_turn_messages, compact_messages_on_overflow, estimate_messages_tokens,
+    EmptyRetryDirective, EmptyRetryTracker, ToolLoopGuard, MAX_CONSECUTIVE_EMPTY_RETRIES,
+    MAX_TOTAL_EMPTY_RETRIES_PER_TURN,
+};
+use crate::llm::{
+    is_context_overflow_error, is_retryable_transient_error, BasaltRequestOptions, ToolCall,
+    TurnCompletion,
+};
+use crate::memory::offload_large_tool_output;
+use crate::parallel_tools::{
+    self, BatchCallDescriptor, BatchExecutionReport, CallSlotOutcome, ToolMutability,
+};
+use crate::runtime::{
+    extract_file_attach_path, wait_turn_cancelled, ActiveTurnTelemetry, ModestyRuntime,
+};
+use crate::scopes::{should_record_rsi_for_scope, ScopeDefinition, VerificationProfile};
+use crate::store::ChatMessage;
+use crate::tool_adapt::{self, ModelProfile};
+use anyhow::Result;
+use modesty_effects::EffectOutcome;
+use modesty_rsi::TirHopRecord;
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use tokio::sync::{mpsc::UnboundedSender, Mutex};
+use uuid::Uuid;
+#[derive(Debug, Default)]
+pub(super) struct TurnCounters {
+    pub(super) tir_hops: Vec<TirHopRecord>,
+    pub(super) prompt_tokens: u64,
+    pub(super) peak_prompt_tokens: u64,
+    pub(super) completion_tokens: u64,
+    pub(super) last_ctx_tokens: u64,
+    pub(super) cached_tokens: u64,
+    pub(super) reasoning_tokens: u64,
+    pub(super) kv_rollbacks: u32,
+    pub(super) kv_reclaimed: u64,
+    pub(super) kv_folds: u32,
+    pub(super) kv_saved: u64,
+    pub(super) outer_compactions: u32,
+    pub(super) outer_compaction_saved: u64,
+    pub(super) client_tools: u32,
+    pub(super) bypass_candidates: u32,
+    pub(super) bypass_sent: bool,
+    pub(super) decode_tokens: u64,
+    pub(super) decode_elapsed_s: f64,
+    pub(super) last_decode_tok_s: f64,
+    pub(super) final_content: String,
+    pub(super) diff_verified: bool,
+    pub(super) mutated: bool,
+    pub(super) saw_verify_cmd: bool,
+    pub(super) last_verify_passed: bool,
+    pub(super) tool_error_count: u32,
+    pub(super) tool_recovery_count: u32,
+    pub(super) failed_tool_names: HashSet<String>,
+    pub(super) extra_tags: Vec<String>,
+    pub(super) cancelled: bool,
+    pub(super) hit_round_cap: bool,
+    pub(super) hit_loop_guard: bool,
+    pub(super) tir_continuations: u32,
+    pub(super) empty_retries: EmptyRetryTracker,
+    pub(super) tir_nudge: Option<String>,
+    pub(super) empty_retry: Option<EmptyRetryDirective>,
+    pub(super) loop_guard: ToolLoopGuard,
+    pub(super) tool_echo: Option<String>,
+}
+#[derive(PartialEq)]
+pub(super) enum EmptyReplyAction {
+    Continue,
+    Stop,
+}
+#[derive(PartialEq)]
+pub(super) enum FinalTextAction {
+    Continue,
+    Done,
+}
+pub(super) struct ToolRoundResult {
+    pub(super) cancelled: bool,
+    pub(super) paused_for_approval: bool,
+}
+enum RoundErrorRetry {
+    Continue,
+    Cancelled,
+}
+pub(super) struct TurnRunner<'a> {
+    pub(super) rt: &'a ModestyRuntime,
+    pub(super) sid: &'a str,
+    pub(super) prompt_label: &'a str,
+    pub(super) force_auto: bool,
+    pub(super) tx: UnboundedSender<StreamEvent>,
+    pub(super) cancel_rx: tokio::sync::watch::Receiver<bool>,
+    pub(super) active_scope: Option<ScopeDefinition>,
+    pub(super) scope_name: Option<String>,
+    pub(super) scope_str: String,
+    pub(super) model: String,
+    pub(super) thinking: ThinkingLevel,
+    pub(super) fast_direct: bool,
+    pub(super) mp: ModelProfile,
+    pub(super) has_plan: bool,
+    pub(super) has_goal: bool,
+    pub(super) tools: std::borrow::Cow<'static, [Value]>,
+    pub(super) opts: BasaltRequestOptions,
+    pub(super) profile: VerificationProfile,
+    pub(super) tracker: TurnVerifyTracker,
+    pub(super) msgs: Vec<ChatMessage>,
+    pub(super) c: TurnCounters,
+    pub(super) started_at: std::time::Instant,
+    pub(super) started_iso: String,
+    pub(super) data_dir: PathBuf,
+    pub(super) turn_id: String,
+    pub(super) turn_label: String,
+    pub(super) outer_saved: u64,
+    pub(super) firewall: bool,
+    pub(super) prior_tool: bool,
+    pub(super) max_rounds: usize,
+    pub(super) cp_created: Arc<AtomicBool>,
+    pub(super) cp_lock: Arc<Mutex<()>>,
+    pub(super) base_len: usize,
+    pub(super) compact_threshold: usize,
+}
+impl<'a> TurnRunner<'a> {
+    fn reason(&self, text: String) {
+        let _ = self.tx.send(StreamEvent::ReasoningDelta { text });
+    }
+    async fn persist(&self, msg: &ChatMessage) -> Result<()> {
+        self.rt.sessions.append_message(self.sid, msg).await
+    }
+    fn send_tool_executed(&self, tool: &str, outcome: &EffectOutcome) {
+        let _ = self.tx.send(StreamEvent::ToolExecuted {
+            tool: tool.to_string(),
+            outcome: outcome.clone(),
+        });
+    }
+    fn audit(&self, action: &str, summary: &str, decision: &str, ok: bool, detail: &str) {
+        let _ = self
+            .rt
+            .effects
+            .record_custom_audit(self.sid, action, summary, decision, ok, detail);
+    }
+    pub(super) async fn execute_rounds(&mut self) -> Result<()> {
+        self.note_turn_correction();
+        for round in 0..self.max_rounds {
+            if *self.cancel_rx.borrow() {
+                self.c.cancelled = true;
+                break;
+            }
+            self.compact_before_round();
+            let (retry, eph) = self.prepare_round_ephemerals(round);
+            let Some(resp) = self.stream_round(round, retry.as_ref(), eph).await? else {
+                break;
+            };
+            self.msgs.truncate(self.base_len);
+            self.record_round_completion(&resp);
+            self.update_turn_telemetry(&resp, round);
+            let empty = resp.tool_calls.is_empty() && resp.content.trim().is_empty();
+            let cap = tir_cap_reached(empty, self.mp.is_tir, &resp.tir_hops, &resp.reasoning);
+            if empty && !cap {
+                if self.handle_empty_reply(&resp, round).await? == EmptyReplyAction::Stop {
+                    break;
+                }
+                continue;
+            }
+            self.c.empty_retries.reset_consecutive();
+            let calls = (!resp.tool_calls.is_empty())
+                .then(|| tool_adapt::tool_calls_to_openai_value(&resp.tool_calls));
+            let msg = assistant_message(
+                resp.content.clone(),
+                resp.reasoning.clone(),
+                calls,
+                resp.tir_hops.clone(),
+            );
+            if resp.tool_calls.is_empty() {
+                if self.handle_final_text_round(msg, &resp, cap, round).await?
+                    == FinalTextAction::Continue
+                {
+                    continue;
+                }
+                break;
+            }
+            self.persist(&msg).await?;
+            self.msgs.push(msg);
+            let tool_res = self.run_tool_round(&resp, round).await?;
+            if tool_res.cancelled {
+                self.c.cancelled = true;
+                break;
+            }
+            if tool_res.paused_for_approval {
+                break;
+            }
+            if *self.cancel_rx.borrow() {
+                self.c.cancelled = true;
+                break;
+            }
+            if self.c.loop_guard.should_force_wrap_up() {
+                self.c.hit_loop_guard = true;
+                self.reason("\n[Harness: loop guard tripped repeatedly — switching to final text-only response]\n".to_string());
+                break;
+            }
+            if should_emit_tir_bypass_nudge(
+                self.mp.is_tir,
+                self.c.bypass_sent,
+                self.c.tir_hops.len(),
+                self.c.bypass_candidates,
+                self.c.tir_nudge.is_some(),
+            ) {
+                self.c.bypass_sent = true;
+                let mode = std::env::var("MODESTY_TIR_ADVICE").unwrap_or_default();
+                self.c.tir_nudge = tir_read_advice(&mode).map(str::to_owned);
+            }
+            if round + 1 == self.max_rounds {
+                self.c.hit_round_cap = true;
+            }
+        }
+        Ok(())
+    }
+    fn note_turn_correction(&self) {
+        if self.prompt_label == "[continued after approval]"
+            || !should_record_rsi_for_scope(self.active_scope.as_ref())
+        {
+            return;
+        }
+        if modesty_rsi::detect_user_correction(self.prompt_label) {
+            let _ = self.rt.rsi.mark_previous_turn_corrected(self.sid);
+        } else if self.rt.decision.is_enabled()
+            && !self.prompt_label.trim().is_empty()
+            && self.prompt_label.len() <= 600
+        {
+            let prev = self
+                .msgs
+                .iter()
+                .rev()
+                .find(|m| m.role == "assistant" && !m.content.trim().is_empty())
+                .map(|m| m.content.clone());
+            if let Some(prev) = prev {
+                let decision = self.rt.decision.clone();
+                let rsi = Arc::clone(&self.rt.rsi);
+                let (sid, followup) = (self.sid.to_string(), self.prompt_label.to_string());
+                tokio::spawn(async move {
+                    if decision
+                        .detect_semantic_user_correction(&prev, &followup, &sid)
+                        .await
+                    {
+                        let _ = rsi.mark_previous_turn_corrected(&sid);
+                    }
+                });
+            }
+        }
+    }
+    fn compact_before_round(&mut self) {
+        let live_ctx = self
+            .rt
+            .basalt
+            .cached_status()
+            .map(|(_, s)| s.ctx as usize)
+            .filter(|&c| c >= 16_384)
+            .unwrap_or_else(|| self.rt.senses.proprio_config().context_window);
+        self.compact_threshold = std::env::var("MODESTY_INTRA_TURN_COMPACT_TOKENS")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .map(|n| n.clamp(8_000, 1_000_000))
+            .unwrap_or_else(|| effective_compact_threshold(live_ctx));
+        if estimate_messages_tokens(&self.msgs) <= self.compact_threshold {
+            return;
+        }
+        let keep_tail = if self.msgs.len() > 8 { 4 } else { 6 };
+        let saved = compact_intra_turn_messages(&mut self.msgs, keep_tail);
+        if saved == 0 {
+            return;
+        }
+        {
+            let c = &mut self.c;
+            c.outer_compactions = c.outer_compactions.saturating_add(1);
+            c.outer_compaction_saved = c.outer_compaction_saved.saturating_add((saved / 4) as u64);
+        }
+        self.reason(format!(
+            "\n[Harness: compacted ~{} tokens from earlier tool rounds to prevent context overflow]\n",
+            saved / 4
+        ));
+        if self.c.tir_nudge.is_none() {
+            if let Some(digest) = self.rt.compact_orders_digest() {
+                self.c.tir_nudge = Some(digest);
+            }
+        }
+    }
+    fn prepare_round_ephemerals(&mut self, round: usize) -> (Option<EmptyRetryDirective>, usize) {
+        self.base_len = self.msgs.len();
+        let retry = self.c.empty_retry.take();
+        if let Some(ref r) = retry {
+            self.msgs.push(user_message(r.nudge.clone()));
+        }
+        if let Some(nudge) = self.c.tir_nudge.take() {
+            self.msgs.push(user_message(nudge));
+        }
+        if round + 3 == self.max_rounds {
+            self.msgs.push(user_message(
+                "[Harness note: 3 tool rounds remain in this turn. Finish your active edits or give a concise status report.]".to_string(),
+            ));
+        }
+        let count = self.msgs.len().saturating_sub(self.base_len);
+        (retry, count)
+    }
+    async fn stream_round(
+        &mut self,
+        round: usize,
+        retry: Option<&EmptyRetryDirective>,
+        ephemeral_count: usize,
+    ) -> Result<Option<TurnCompletion>> {
+        let round_thinking = retry
+            .and_then(|d| d.thinking_override)
+            .unwrap_or(self.thinking);
+        let mut opts = self.opts.clone();
+        if self.mp.is_tir && opts.reasoning_budget_tokens_override.is_none() {
+            opts.reasoning_budget_tokens_override = adaptive_reasoning_budget_cap(
+                self.rt.config.reasoning_budget_tokens,
+                round_thinking,
+                round,
+                self.prompt_label,
+                self.prior_tool,
+                self.has_plan || self.has_goal,
+            );
+        }
+        if let Some(r) = retry {
+            if let Some(t) = r.temperature_override {
+                opts.temperature = Some(t);
+            }
+            if r.disable_tir {
+                opts.disable_tir = true;
+            }
+        }
+        let strip = retry.is_some_and(|d| d.strip_prior_reasoning);
+        let mut image_fallback = false;
+        let mut overflow_tried = false;
+        let mut transient_retries = 0u32;
+        loop {
+            let stripped: Option<Vec<ChatMessage>> = strip.then(|| {
+                let mut cloned = self.msgs.clone();
+                for m in cloned.iter_mut() {
+                    m.reasoning_content = None;
+                }
+                cloned
+            });
+            let messages: &[ChatMessage] = stripped.as_deref().unwrap_or(&self.msgs);
+            let (stream_tx, collector) = if self.firewall || self.c.tool_echo.is_some() {
+                let (ftx, mut frx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
+                let outer = self.tx.clone();
+                let handle = tokio::spawn(async move {
+                    let mut deltas = Vec::<String>::new();
+                    while let Some(ev) = frx.recv().await {
+                        match ev {
+                            StreamEvent::ContentDelta { text } => deltas.push(text),
+                            other => {
+                                let _ = outer.send(other);
+                            }
+                        }
+                    }
+                    deltas
+                });
+                (ftx, Some(handle))
+            } else {
+                (self.tx.clone(), None)
+            };
+            let res_opt = {
+                let filtered = self.c.loop_guard.filter_tools(&self.tools);
+                let tools: &[Value] = filtered.as_deref().unwrap_or_else(|| self.tools.as_ref());
+                let mut cancelled = false;
+                let res = tokio::select! {
+                    biased;
+                    _ = wait_turn_cancelled(&mut self.cancel_rx) => {
+                        cancelled = true;
+                        None
+                    }
+                    r = self.rt.basalt.stream_chat_with_options(
+                        &self.model, round_thinking, messages, tools, &opts, stream_tx,
+                    ) => Some(r),
+                };
+                if cancelled {
+                    self.c.cancelled = true;
+                }
+                res
+            };
+            let buffered = match collector {
+                Some(h) => h.await.unwrap_or_default(),
+                None => Vec::new(),
+            };
+            let Some(res) = res_opt else {
+                return Ok(None);
+            };
+            match res {
+                Ok(mut c) => {
+                    let echo = self.c.tool_echo.take().is_some_and(|prev| {
+                        c.tool_calls.is_empty() && c.content == prev && buffered.concat() == prev
+                    });
+                    if echo {
+                    } else if !self.firewall {
+                        for text in buffered {
+                            let _ = self.tx.send(StreamEvent::ContentDelta { text });
+                        }
+                    } else if c.tool_calls.is_empty() && !c.content.trim().is_empty() {
+                        let (cleaned, note) = crate::senses::firewall::scrub(&c.content);
+                        if let Some(cleaned) = cleaned {
+                            tracing::warn!(session_id = %self.sid, "proprioception firewall: {note}");
+                            self.audit("proprioception_firewall", &note, "redacted", true, "");
+                            c.content = cleaned;
+                            let _ = self.tx.send(StreamEvent::ContentDelta {
+                                text: c.content.clone(),
+                            });
+                        } else {
+                            if note != "no leak" {
+                                tracing::warn!(session_id = %self.sid, "proprioception firewall: {note}");
+                                self.audit(
+                                    "proprioception_firewall",
+                                    &note,
+                                    "fail_open",
+                                    false,
+                                    "",
+                                );
+                            }
+                            for d in buffered {
+                                let _ = self.tx.send(StreamEvent::ContentDelta { text: d });
+                            }
+                        }
+                    } else {
+                        for d in buffered {
+                            let _ = self.tx.send(StreamEvent::ContentDelta { text: d });
+                        }
+                    }
+                    return Ok(Some(c));
+                }
+                Err(e) => {
+                    if is_context_overflow_error(&e) && !overflow_tried {
+                        overflow_tried = true;
+                        let saved = compact_messages_on_overflow(&mut self.msgs, 200_000);
+                        if saved > 0 {
+                            self.base_len = self.msgs.len().saturating_sub(ephemeral_count);
+                            let c = &mut self.c;
+                            c.outer_compactions = c.outer_compactions.saturating_add(1);
+                            c.outer_compaction_saved =
+                                c.outer_compaction_saved.saturating_add((saved / 4) as u64);
+                            self.reason(format!(
+                                "\n[Harness: context limit hit — compacted ~{} tokens and retrying round]\n",
+                                saved / 4
+                            ));
+                            if let Some(digest) = self.rt.compact_orders_digest() {
+                                self.msgs.push(user_message(digest));
+                            }
+                            continue;
+                        }
+                    }
+                    match self
+                        .maybe_retry_error(&e, round, &mut image_fallback, &mut transient_retries)
+                        .await
+                    {
+                        Some(RoundErrorRetry::Continue) => continue,
+                        Some(RoundErrorRetry::Cancelled) => return Ok(None),
+                        None => return Err(e),
+                    }
+                }
+            }
+        }
+    }
+    async fn maybe_retry_error(
+        &mut self,
+        e: &anyhow::Error,
+        round: usize,
+        image_fallback: &mut bool,
+        transient_retries: &mut u32,
+    ) -> Option<RoundErrorRetry> {
+        const MAX_RETRIES: u32 = 2;
+        let has_images = self
+            .msgs
+            .iter()
+            .any(|m| m.images.as_ref().is_some_and(|v| !v.is_empty()));
+        if round == 0
+            && has_images
+            && !*image_fallback
+            && !is_retryable_transient_error(e)
+            && !is_context_overflow_error(e)
+        {
+            *image_fallback = true;
+            let err: String = self.rt.scrub(&e.to_string()).chars().take(180).collect();
+            for m in self.msgs.iter_mut() {
+                m.images = None;
+            }
+            let model = self.model.clone();
+            self.reason(format!(
+                "\n[Harness: active model `{model}` rejected inline image payload ({err}) — retrying without inline image bytes]\n"
+            ));
+            self.msgs.push(user_message(format!(
+                "[Harness note: the active model `{model}` could not accept the inline image payload ({err}). The uploaded image is saved on disk at the path noted in the previous user message. Let the user know clearly that `{model}` could not view the image directly (suggest switching to a vision-capable model like `qwen4-35b-a3b` or `nous/google/gemini-4-neon`, or inspect the file metadata/path if helpful).]"
+            )));
+            return Some(RoundErrorRetry::Continue);
+        }
+        if is_retryable_transient_error(e) && *transient_retries < MAX_RETRIES {
+            *transient_retries += 1;
+            let err: String = self.rt.scrub(&e.to_string()).chars().take(180).collect();
+            tracing::warn!(
+                session_id = %self.sid,
+                model = %self.model,
+                round,
+                attempt = *transient_retries,
+                max_attempts = MAX_RETRIES,
+                error = %err,
+                "transient LLM stall/error; retrying round automatically"
+            );
+            self.reason(format!(
+                "\n[Harness: upstream request stalled or failed transiently ({err}) — retrying automatically ({}/{MAX_RETRIES})]\n",
+                *transient_retries
+            ));
+            let delay = if cfg!(test) {
+                50
+            } else {
+                1500 * (*transient_retries as u64)
+            };
+            let cancelled = tokio::select! {
+                biased;
+                _ = wait_turn_cancelled(&mut self.cancel_rx) => true,
+                _ = tokio::time::sleep(std::time::Duration::from_millis(delay)) => false,
+            };
+            if cancelled {
+                self.c.cancelled = true;
+                return Some(RoundErrorRetry::Cancelled);
+            }
+            return Some(RoundErrorRetry::Continue);
+        }
+        None
+    }
+    fn record_round_completion(&mut self, resp: &TurnCompletion) {
+        let c = &mut self.c;
+        c.prompt_tokens += resp.prompt_tokens;
+        c.peak_prompt_tokens = c.peak_prompt_tokens.max(resp.prompt_tokens);
+        c.completion_tokens += resp.completion_tokens;
+        let ctx = resp.prompt_tokens.saturating_add(resp.completion_tokens);
+        if ctx > 0 {
+            c.last_ctx_tokens = ctx;
+        }
+        c.cached_tokens += resp.cached_prompt_tokens;
+        c.reasoning_tokens += resp.reasoning_tokens;
+        c.kv_rollbacks += resp.kv_rollbacks;
+        c.kv_reclaimed += resp.kv_tokens_reclaimed;
+        c.kv_folds += resp.kv_folds;
+        c.kv_saved += resp.kv_tokens_saved;
+        c.tir_hops.extend(resp.tir_hops.iter().cloned());
+        if resp.completion_tokens > 0 && resp.decode_elapsed_s > 0.0 {
+            c.decode_tokens += resp.completion_tokens;
+            c.decode_elapsed_s += resp.decode_elapsed_s;
+        }
+        if resp.decode_tok_s > 0.0 {
+            c.last_decode_tok_s = resp.decode_tok_s;
+        }
+        if !resp.content.is_empty() {
+            c.final_content = resp.content.clone();
+        }
+        if let Some(ok) = self
+            .tracker
+            .record_tir_hops(&resp.tir_hops, &self.scope_str)
+        {
+            self.c.saw_verify_cmd = true;
+            self.c.last_verify_passed = ok;
+        }
+    }
+    fn update_turn_telemetry(&self, resp: &TurnCompletion, round: usize) {
+        let c = &self.c;
+        let decode_tok_s = if c.decode_tokens > 0 && c.decode_elapsed_s > 0.0 {
+            c.decode_tokens as f64 / c.decode_elapsed_s
+        } else {
+            c.last_decode_tok_s
+        };
+        self.rt.update_active_turn_telemetry(
+            self.sid,
+            ActiveTurnTelemetry {
+                started_at: self.started_iso.clone(),
+                model: self.model.clone(),
+                prompt_preview: self.prompt_label.chars().take(100).collect(),
+                rounds_completed: (round as u32).saturating_add(1),
+                prompt_tokens: c.prompt_tokens,
+                peak_prompt_tokens: c.peak_prompt_tokens,
+                cached_prompt_tokens: c.cached_tokens,
+                completion_tokens: c.completion_tokens,
+                reasoning_tokens: c.reasoning_tokens,
+                last_round_context_tokens: c.last_ctx_tokens,
+                decode_tok_s,
+                kv_rollbacks: c.kv_rollbacks,
+                kv_folds: c.kv_folds,
+                outer_compactions: c.outer_compactions,
+                outer_compaction_tokens_saved: c.outer_compaction_saved,
+                client_tool_calls: c.client_tools.saturating_add(resp.tool_calls.len() as u32),
+                tir_hops: c.tir_hops.clone(),
+            },
+        );
+    }
+    async fn handle_empty_reply(
+        &mut self,
+        resp: &TurnCompletion,
+        round: usize,
+    ) -> Result<EmptyReplyAction> {
+        let had_reasoning = !resp.reasoning.trim().is_empty();
+        let after_tool = self.msgs.last().is_some_and(|m| m.role == "tool");
+        let fr = resp.finish_reason.as_deref().unwrap_or("none");
+        let detail = format!(
+            "had_reasoning={had_reasoning} reasoning_tokens={} completion_tokens={}",
+            resp.reasoning_tokens, resp.completion_tokens
+        );
+        if let Some(directive) = self.c.empty_retries.next_directive(
+            round + 1 < self.max_rounds,
+            had_reasoning,
+            after_tool,
+            &self.model,
+            self.thinking,
+            self.opts.temperature,
+            self.mp.is_tir,
+        ) {
+            let next_thinking = directive.thinking_override.unwrap_or(self.thinking);
+            let summary = format!(
+                "empty_completion retry {}/{} (total {}/{}, round {}, model {}, reasoning_chars={}, finish_reason={}, post_tool={}, strip_prior_reasoning={}, thinking={}->{}, temp={}, disable_tir={})",
+                self.c.empty_retries.consecutive,
+                MAX_CONSECUTIVE_EMPTY_RETRIES,
+                self.c.empty_retries.total,
+                MAX_TOTAL_EMPTY_RETRIES_PER_TURN,
+                round,
+                self.model,
+                resp.reasoning.len(),
+                fr,
+                after_tool,
+                directive.strip_prior_reasoning,
+                self.thinking.as_str(),
+                next_thinking.as_str(),
+                directive
+                    .temperature_override
+                    .map(|t| format!("{t:.2}"))
+                    .unwrap_or_else(|| "default".to_string()),
+                directive.disable_tir,
+            );
+            tracing::warn!(session_id = %self.sid, "{summary}");
+            self.audit("empty_completion_retry", &summary, "retry", true, &detail);
+            self.reason(format!(
+                "\n[Harness: model stopped after thinking without a reply or tool call — retrying automatically (pass {}/{}) — effort={}, prior reasoning {}]\n",
+                self.c.empty_retries.consecutive,
+                MAX_CONSECUTIVE_EMPTY_RETRIES,
+                next_thinking.as_str(),
+                if directive.strip_prior_reasoning { "cleared" } else { "kept" },
+            ));
+            self.c.empty_retry = Some(directive);
+            return Ok(EmptyReplyAction::Continue);
+        }
+        let summary = format!(
+            "empty_completion stop after {} consecutive retries ({} total, round {}, model {}, reasoning_chars={}, finish_reason={}, post_tool={})",
+            self.c.empty_retries.consecutive,
+            self.c.empty_retries.total,
+            round,
+            self.model,
+            resp.reasoning.len(),
+            fr,
+            after_tool,
+        );
+        tracing::warn!(session_id = %self.sid, "{summary}");
+        self.audit("empty_completion_stop", &summary, "stop", false, &detail);
+        let fallback = if had_reasoning {
+            "[Modesty: the model stopped without producing a reply or tool call after automatic retries (reasoning-only output). Send a follow-up (e.g. \"Go on\") to continue.]"
+        } else {
+            "[Modesty: the model stopped without producing a reply or tool call after automatic retries. Send a follow-up to continue.]"
+        }
+        .to_string();
+        self.c.final_content = fallback.clone();
+        let _ = self.tx.send(StreamEvent::ContentDelta {
+            text: fallback.clone(),
+        });
+        let assistant = assistant_message(
+            fallback,
+            resp.reasoning.clone(),
+            None,
+            resp.tir_hops.clone(),
+        );
+        self.rt
+            .sessions
+            .append_message(self.sid, &assistant)
+            .await?;
+        self.msgs.push(assistant);
+        Ok(EmptyReplyAction::Stop)
+    }
+    async fn handle_final_text_round(
+        &mut self,
+        assistant: ChatMessage,
+        resp: &TurnCompletion,
+        hit_tir_cap: bool,
+        round: usize,
+    ) -> Result<FinalTextAction> {
+        let _ = resp;
+        if hit_tir_cap && self.c.tir_continuations < 2 && round + 1 < self.max_rounds {
+            self.rt
+                .sessions
+                .append_message(self.sid, &assistant)
+                .await?;
+            self.msgs.push(assistant);
+            self.c.tir_continuations += 1;
+            self.reason(format!(
+                "\n[Harness: per-turn TIR budget reached — continuing automatically (pass {}/2) with fresh TIR budget]\n",
+                self.c.tir_continuations
+            ));
+            self.c.tir_nudge = Some(
+                "[Harness note: your per-turn TIR call budget has been refreshed. Continue from your prior findings and finish the remaining edits, tests, and final answer — do not re-read files you already inspected.]".to_string(),
+            );
+            return Ok(FinalTextAction::Continue);
+        }
+        if !self.c.cancelled
+            && round + 1 < self.max_rounds
+            && !self.c.final_content.trim().is_empty()
+        {
+            let failed: Vec<String> = self.c.failed_tool_names.iter().cloned().collect();
+            let gate = self
+                .tracker
+                .next_gate_nudge(&self.profile, self.fast_direct, &self.scope_str)
+                .or_else(|| {
+                    self.tracker.next_epistemic_nudge(
+                        &self.profile,
+                        self.fast_direct,
+                        &self.scope_str,
+                        &self.c.final_content,
+                        self.c.saw_verify_cmd && self.c.last_verify_passed,
+                        &failed,
+                    )
+                });
+            if let Some((tag, nudge)) = gate {
+                if !self.c.extra_tags.iter().any(|t| t == tag) {
+                    self.c.extra_tags.push(tag.to_string());
+                }
+                let detail = format!(
+                    "mutated_paths={} mutations_since_verify={} failed_tools={}",
+                    self.tracker.mutated_paths.len(),
+                    self.tracker.mutations_since_verify,
+                    failed.len()
+                );
+                self.audit(
+                    "turn_verify_gate",
+                    &format!(
+                        "Triggered bounded verification gate ({tag}) in scope '{}'",
+                        self.scope_str
+                    ),
+                    "auto",
+                    true,
+                    &detail,
+                );
+                self.reason(format!(
+                    "\n[Harness: double-checking work before finalizing ({tag})]\n"
+                ));
+                self.msgs.push(assistant);
+                self.c.tir_nudge = Some(nudge);
+                return Ok(FinalTextAction::Continue);
+            }
+            if self.run_completeness_critic(&failed, round).await? {
+                self.msgs.push(assistant);
+                self.c.tir_nudge = Some(
+                    "[Harness completeness check: review every part of the user's request, any tool errors, and modified files. Fill any missed requirement or clearly disclose what remains open before concluding.]".to_string(),
+                );
+                return Ok(FinalTextAction::Continue);
+            }
+        }
+        self.rt
+            .sessions
+            .append_message(self.sid, &assistant)
+            .await?;
+        self.msgs.push(assistant);
+        Ok(FinalTextAction::Done)
+    }
+    async fn run_completeness_critic(&mut self, failed: &[String], round: usize) -> Result<bool> {
+        let always = std::env::var("MODESTY_CRITIC_ALWAYS")
+            .ok()
+            .is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"));
+        let warranted = always
+            || self.has_goal
+            || self.has_plan
+            || (self.tracker.mutated_paths.len() >= 3 && !self.c.saw_verify_cmd);
+        if !(self.profile.run_critic_on_deep_loop
+            && warranted
+            && !self.fast_direct
+            && self.tracker.critic_nudges_used == 0
+            && self.tracker.auto_verify_nudges_used == 0
+            && (round >= 2 || self.tracker.mutated_paths.len() >= 3)
+            && self.rt.decision.is_enabled())
+        {
+            return Ok(false);
+        }
+        let Some((false, decision_id)) = self
+            .rt
+            .decision
+            .audit_turn_completeness(
+                self.prompt_label,
+                &self.c.final_content,
+                &self.tracker.mutated_paths,
+                failed,
+                self.sid,
+            )
+            .await
+        else {
+            return Ok(false);
+        };
+        self.tracker.critic_nudges_used = 1;
+        self.tracker.auto_verify_nudges_used = 1;
+        if !self.c.extra_tags.iter().any(|t| t == "critic_nudged") {
+            self.c.extra_tags.push("critic_nudged".to_string());
+        }
+        self.audit(
+            "turn_completeness_critic",
+            &format!("Independent critic flagged incomplete reply (decision_id={decision_id})"),
+            "auto",
+            true,
+            "bounded 1-round completeness check triggered",
+        );
+        self.reason(
+            "\n[Harness: independent completeness review requested a quick double-check]\n"
+                .to_string(),
+        );
+        Ok(true)
+    }
+    fn prepare_guarded_calls(
+        &mut self,
+        resp: &TurnCompletion,
+    ) -> Vec<(ToolCall, String, Option<String>)> {
+        if !resp.content.trim().is_empty()
+            && resp.content.len() <= 256
+            && !resp.tool_calls.is_empty()
+        {
+            self.c.tool_echo = Some(resp.content.clone());
+        }
+        let fr = resp.finish_reason.clone();
+        let mut guarded = Vec::with_capacity(resp.tool_calls.len());
+        let mut tripped = self.c.loop_guard.note_assistant_preamble(&resp.content);
+        for raw in &resp.tool_calls {
+            let wire_name = raw.name.clone();
+            let norm = tool_adapt::normalize_tool_call(raw);
+            let trimmed = norm.arguments.trim();
+            let parsed = if trimmed.is_empty() {
+                Ok(json!({}))
+            } else {
+                serde_json::from_str::<Value>(trimmed)
+            };
+            let block = match parsed {
+                Ok(args) if args.is_object() => {
+                    let bm = self.c.loop_guard.check_before_exec(&norm.name, &args);
+                    tripped |= bm.is_some();
+                    bm
+                }
+                _ => {
+                    self.c.loop_guard.record_malformed_call(&norm.name);
+                    tripped = true;
+                    let fr = fr.as_deref().unwrap_or("unknown");
+                    Some(format!(
+                        "Error: malformed or truncated JSON arguments for tool '{}' (finish_reason={fr}). Retry with valid JSON or split large edits into smaller calls.",
+                        norm.name
+                    ))
+                }
+            };
+            guarded.push((raw.clone(), wire_name, block));
+        }
+        if tripped {
+            self.reason("\n[Harness: loop guard blocked a repeated stuck tool call]\n".to_string());
+            self.c.tir_nudge = Some(
+                "[Harness note: loop guard intercepted a repeated stuck tool call. Do NOT call that tool again; use a different tool (e.g. read_file, search_files, terminal) or give your final reply directly.]".to_string(),
+            );
+        }
+        guarded
+    }
+    async fn execute_waves(
+        &mut self,
+        guarded: Vec<(ToolCall, String, Option<String>)>,
+        descriptors: Vec<BatchCallDescriptor>,
+        round_verify_passed: bool,
+    ) -> BatchExecutionReport<ToolExecResult> {
+        let waves = parallel_tools::plan_tool_batch_waves(&descriptors);
+        let total = guarded.len();
+        let pending_paths: PendingApprovalPaths =
+            Arc::new(std::sync::Mutex::new((Vec::new(), false)));
+        let max_conc = self.rt.config.max_parallel_tool_calls.max(1);
+        let timeout_secs = self.rt.config.tool_call_timeout_secs.max(1);
+        let (rt, sid) = (self.rt, self.sid);
+        let scope = self.active_scope.as_ref();
+        let scope_name_ref = self.scope_name.as_deref();
+        let tx_ref = &self.tx;
+        let tools_slice = self.tools.as_ref();
+        let model = self.model.as_str();
+        let (thinking, force_auto) = (self.thinking, self.force_auto);
+        let turn_id = self.turn_id.as_str();
+        let turn_label = self.turn_label.as_str();
+        let cp_flag_base = Arc::clone(&self.cp_created);
+        let cp_lock_base = Arc::clone(&self.cp_lock);
+        parallel_tools::execute_waves_cancellable(
+            &waves,
+            total,
+            max_conc,
+            &mut self.cancel_rx,
+            |idx| {
+                let (raw_tc, wire_name, loop_block_msg) = guarded[idx].clone();
+                let desc = descriptors[idx].clone();
+                let pending_state = Arc::clone(&pending_paths);
+                let cp_flag = Arc::clone(&cp_flag_base);
+                let cp_lock = Arc::clone(&cp_lock_base);
+                async move {
+                    let env = ToolCallEnv {
+                        rt,
+                        session_id: sid,
+                        scope_ref: scope,
+                        scope_name_ref,
+                        tx_ref,
+                        tools_slice,
+                        model_ref: model,
+                        active_thinking: thinking,
+                        force_auto,
+                        round_verify_passed,
+                        cp_flag: &cp_flag,
+                        cp_lock: &cp_lock,
+                        turn_id_ref: turn_id,
+                        turn_label_ref: turn_label,
+                    };
+                    execute_wave_call(
+                        &env,
+                        &raw_tc,
+                        wire_name,
+                        loop_block_msg,
+                        &desc,
+                        &pending_state,
+                        timeout_secs,
+                    )
+                    .await
+                }
+            },
+            |serial_idx, res| {
+                if matches!(res, ToolExecResult::Pending { .. }) {
+                    let d = &descriptors[serial_idx];
+                    let mut st = pending_paths.lock().unwrap_or_else(|e| e.into_inner());
+                    match d.mutability {
+                        ToolMutability::FileWrite => st.0.push(d.target_path.clone()),
+                        ToolMutability::GlobalSideEffect => st.1 = true,
+                        ToolMutability::ReadOnly => {}
+                    }
+                }
+            },
+        )
+        .await
+    }
+    async fn run_tool_round(
+        &mut self,
+        resp: &TurnCompletion,
+        round: usize,
+    ) -> Result<ToolRoundResult> {
+        let pending: Vec<(String, String)> = resp
+            .tool_calls
+            .iter()
+            .map(|tc| (tc.id.clone(), tc.name.clone()))
+            .collect();
+        let round_verify_passed = self.c.last_verify_passed;
+        let guarded = self.prepare_guarded_calls(resp);
+        let descriptors = tool_waves::describe_guarded_calls(self.rt, &guarded).await;
+        let report = self
+            .execute_waves(guarded, descriptors, round_verify_passed)
+            .await;
+        self.apply_wave_outcomes(report, &pending, round).await
+    }
+    async fn apply_wave_outcomes(
+        &mut self,
+        report: BatchExecutionReport<ToolExecResult>,
+        pending: &[(String, String)],
+        round: usize,
+    ) -> Result<ToolRoundResult> {
+        let mut paused = false;
+        let mut round_mutated = false;
+        for (slot_idx, outcome) in report.outcomes.into_iter().enumerate() {
+            match outcome {
+                CallSlotOutcome::Completed(res) => {
+                    self.c.client_tools += 1;
+                    let name = match &res {
+                        ToolExecResult::Executed { tc, .. } | ToolExecResult::Denied { tc, .. } => {
+                            Some(tc.name.as_str())
+                        }
+                        ToolExecResult::Pending { approval } => approval.tool_name.as_deref(),
+                    };
+                    if name.is_some_and(modesty_rsi::is_tir_bypass_candidate_tool) {
+                        self.c.bypass_candidates += 1;
+                    }
+                    match res {
+                        ToolExecResult::Executed {
+                            tc,
+                            wire_name,
+                            outcome,
+                            verified_diff,
+                            verify_state_update,
+                        } => {
+                            self.record_executed_tool(
+                                tc,
+                                wire_name,
+                                outcome,
+                                verified_diff,
+                                verify_state_update,
+                                &mut round_mutated,
+                            )
+                            .await?;
+                        }
+                        ToolExecResult::Denied {
+                            tc,
+                            wire_name,
+                            outcome,
+                        } => self.record_denied_tool(tc, wire_name, outcome).await?,
+                        ToolExecResult::Pending { approval } => {
+                            let _ = self.tx.send(StreamEvent::ToolCallPending { approval });
+                            paused = true;
+                        }
+                    }
+                }
+                CallSlotOutcome::Cancelled => {
+                    let (id, name) = &pending[slot_idx];
+                    self.record_unexecuted_tool(
+                        id,
+                        name,
+                        "cancelled",
+                        "[cancelled: turn stopped while tool call was in flight]",
+                    )
+                    .await;
+                }
+                CallSlotOutcome::NotRun => {
+                    let (id, name) = &pending[slot_idx];
+                    self.record_unexecuted_tool(
+                        id,
+                        name,
+                        "not_run",
+                        "[not executed: turn cancelled before tool call started]",
+                    )
+                    .await;
+                }
+            }
+        }
+        if !report.cancelled
+            && !paused
+            && self.rt.config.resource_meter_enabled
+            && self.msgs.last().is_some_and(|m| m.role == "tool")
+        {
+            let est = estimate_messages_tokens(&self.msgs);
+            let meter = format_turn_resource_meter(
+                round + 1,
+                self.max_rounds,
+                self.started_at.elapsed(),
+                self.c.last_ctx_tokens,
+                est,
+                self.compact_threshold,
+            );
+            if let Some(last) = self.msgs.last_mut() {
+                last.content.push_str(&meter);
+            }
+        }
+        Ok(ToolRoundResult {
+            cancelled: report.cancelled,
+            paused_for_approval: paused,
+        })
+    }
+    async fn record_executed_tool(
+        &mut self,
+        tc: ToolCall,
+        wire_name: String,
+        mut outcome: EffectOutcome,
+        verified_diff: bool,
+        verify_state_update: Option<VerifyStateUpdate>,
+        round_mutated: &mut bool,
+    ) -> Result<()> {
+        if let Some(v) = verify_state_update {
+            match v {
+                VerifyStateUpdate::Mutated(paths) => {
+                    *round_mutated = true;
+                    self.c.mutated = true;
+                    self.c.last_verify_passed = false;
+                    self.tracker
+                        .record_mutation(&paths, tc.name == "write_file");
+                }
+                VerifyStateUpdate::VerifyPassed => {
+                    self.c.saw_verify_cmd = true;
+                    if !*round_mutated {
+                        self.c.last_verify_passed = true;
+                        self.tracker.record_verify_outcome(true);
+                    }
+                }
+                VerifyStateUpdate::VerifyFailed => {
+                    self.c.saw_verify_cmd = true;
+                    self.c.last_verify_passed = false;
+                    self.tracker.record_verify_outcome(false);
+                }
+            }
+        }
+        if outcome.ok && tc.name == "file_attach" {
+            if let Some((p, _)) = extract_file_attach_path(&tc) {
+                self.tracker.record_attach(&p);
+            }
+        }
+        if outcome.ok
+            && matches!(
+                tc.name.as_str(),
+                "edit_file" | "write_file" | "apply_verified_diff"
+            )
+        {
+            self.c.mutated = true;
+        }
+        if !outcome.ok {
+            self.c.tool_error_count = self.c.tool_error_count.saturating_add(1);
+            self.c.failed_tool_names.insert(tc.name.clone());
+        } else if self.c.failed_tool_names.remove(&tc.name) {
+            self.c.tool_recovery_count = self.c.tool_recovery_count.saturating_add(1);
+        }
+        if verified_diff {
+            self.c.diff_verified = true;
+        }
+        if !matches!(outcome.status.as_str(), "loop_blocked" | "deferred") {
+            if let Some(warn) =
+                self.c
+                    .loop_guard
+                    .record_after_exec(&tc.name, outcome.ok, &outcome.output)
+            {
+                outcome.output.push_str(&warn);
+                self.c.tir_nudge = Some(format!(
+                    "[Harness note: `{}` failed repeatedly with the same error and was disabled for this turn. Switch to a different tool or answer the user directly.]",
+                    tc.name
+                ));
+            }
+        }
+        outcome.output =
+            offload_large_tool_output(&self.data_dir, self.sid, &tc.name, &outcome.output);
+        self.send_tool_executed(&tc.name, &outcome);
+        if tc.name == "file_attach" && outcome.ok {
+            self.emit_file_attached(&tc);
+        }
+        let images = outcome
+            .ok
+            .then(|| extract_tool_result_images(&outcome.output, &self.data_dir))
+            .flatten();
+        let msg = tool_message(tc.id, wire_name, outcome.output, images);
+        self.persist(&msg).await?;
+        self.msgs.push(msg);
+        Ok(())
+    }
+    fn emit_file_attached(&self, tc: &ToolCall) {
+        let Some((path, label)) = extract_file_attach_path(tc) else {
+            return;
+        };
+        let expanded = ModestyConfig::expand_path(&path);
+        let canon = std::fs::canonicalize(&expanded).unwrap_or(expanded);
+        let path = canon.to_string_lossy().to_string();
+        let p = std::path::Path::new(&path);
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.clone());
+        let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+        let _ = self.tx.send(StreamEvent::FileAttached {
+            path: path.clone(),
+            label,
+            name,
+            size,
+        });
+    }
+    async fn record_denied_tool(
+        &mut self,
+        tc: ToolCall,
+        wire_name: String,
+        outcome: EffectOutcome,
+    ) -> Result<()> {
+        let _ = self
+            .c
+            .loop_guard
+            .record_after_exec(&tc.name, false, &outcome.output);
+        self.send_tool_executed(&tc.name, &outcome);
+        let msg = tool_message(
+            tc.id,
+            wire_name,
+            format!("DENIED: {}", outcome.output),
+            None,
+        );
+        self.persist(&msg).await?;
+        self.msgs.push(msg);
+        Ok(())
+    }
+    async fn record_unexecuted_tool(&mut self, id: &str, name: &str, status: &str, msg: &str) {
+        let outcome = EffectOutcome {
+            ok: false,
+            status: status.to_string(),
+            output: msg.to_string(),
+            audit_id: Uuid::new_v4().to_string(),
+        };
+        self.send_tool_executed(name, &outcome);
+        let closed = tool_message(id.to_string(), name.to_string(), msg.to_string(), None);
+        let _ = self.persist(&closed).await;
+        self.msgs.push(closed);
+    }
+}

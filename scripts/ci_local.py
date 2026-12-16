@@ -9,6 +9,7 @@ Usage:
   python3 scripts/ci_local.py                     # run every gate (fast first)
   python3 scripts/ci_local.py --gates fmt,scripts # run a subset
   python3 scripts/ci_local.py --list              # list gate names
+  python3 scripts/ci_local.py --offline           # pass --offline to cargo
 
 Gates: fmt, scripts, desktop, rust-test, clippy, rust-build
 The Windows-only jobs from ci.yml (rust-windows) are reported as skipped on
@@ -17,10 +18,10 @@ Linux hosts; run those on a Windows desk or via the cross toolchain.
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -28,6 +29,19 @@ SCRIPTS_DIR = ROOT / "scripts"
 
 # Gate order matters: cheap/fast gates run first so you get signal early.
 GATE_ORDER = ["fmt", "scripts", "desktop", "rust-test", "clippy", "rust-build"]
+
+SCRIPT_TEST_MODULES = [
+    "test_scripts_hardening",
+    "test_web_extract",
+    "test_rsi_v2",
+    "test_team_wiki_http_mcp",
+    "test_ci_local",
+    "test_triage_loop",
+    "test_modesty_sentinel",
+    "connectors.test_connectors",
+]
+
+SCRIPT_DEPENDENCY_MODULES = ["bs4", "html2text", "pymupdf"]
 
 
 def _run(cmd: list[str], cwd: Path, log: list[str]) -> bool:
@@ -38,7 +52,7 @@ def _run(cmd: list[str], cwd: Path, log: list[str]) -> bool:
             cmd, cwd=str(cwd), capture_output=True, text=True, timeout=3600
         )
     except FileNotFoundError as exc:
-        log.append(f"SKIP: command not found ({exc})")
+        log.append(f"FAIL: command not found ({exc})")
         return False
     except subprocess.TimeoutExpired:
         log.append("FAIL: timed out after 3600s")
@@ -51,51 +65,115 @@ def _run(cmd: list[str], cwd: Path, log: list[str]) -> bool:
     return proc.returncode == 0
 
 
-def gate_fmt(log: list[str]) -> bool:
+def _missing_tool(name: str, log: list[str]) -> bool:
+    """Record a fail-closed message when a required tool is absent."""
+    log.append(f"FAIL: {name} not installed")
+    return False
+
+
+def _cargo_args(offline: bool) -> list[str]:
+    return ["--offline"] if offline else []
+
+
+def gate_fmt(log: list[str], offline: bool = False) -> bool:
     if shutil.which("cargo") is None:
-        log.append("SKIP: cargo not installed")
-        return True  # do not fail the whole run for a missing toolchain
+        return _missing_tool("cargo", log)
     return _run(["cargo", "fmt", "--all", "--", "--check"], ROOT, log)
 
 
-def gate_scripts(log: list[str]) -> bool:
+def _python_has_deps(py: str) -> bool:
+    try:
+        proc = subprocess.run(
+            [py, "-c", "import " + ", ".join(SCRIPT_DEPENDENCY_MODULES)],
+            cwd=str(SCRIPTS_DIR),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0
+
+
+def _select_python(log: list[str]) -> str | None:
+    """Pick a Python interpreter that has the script test dependencies."""
     py = shutil.which("python3") or shutil.which("python")
     if py is None:
-        log.append("SKIP: python not installed")
-        return True
-    return _run([py, "-m", "unittest", "test_scripts_hardening", "-v"], SCRIPTS_DIR, log)
+        _missing_tool("python", log)
+        return None
+    candidates = [py]
+    system_py = Path("/usr/bin/python3")
+    if system_py.exists() and str(system_py) != py:
+        candidates.append(str(system_py))
+    for candidate in candidates:
+        if _python_has_deps(candidate):
+            if candidate != py:
+                log.append(f"NOTE: using {candidate} (first Python lacked test dependencies)")
+            return candidate
+    log.append(
+        "FAIL: python dependencies missing (beautifulsoup4, html2text, pymupdf); "
+        "install them or run with a Python that has them"
+    )
+    return None
 
 
-def gate_desktop(log: list[str]) -> bool:
-    if shutil.which("npm") is None:
-        log.append("SKIP: npm not installed")
-        return True
-    return _run(["npm", "--prefix", "desktop", "run", "check"], ROOT, log)
-
-
-def gate_rust_test(log: list[str]) -> bool:
-    if shutil.which("cargo") is None:
-        log.append("SKIP: cargo not installed")
-        return True
-    return _run(["cargo", "test", "--workspace"], ROOT, log)
-
-
-def gate_clippy(log: list[str]) -> bool:
-    if shutil.which("cargo") is None:
-        log.append("SKIP: cargo not installed")
-        return True
-    return _run(["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"], ROOT, log)
-
-
-def gate_rust_build(log: list[str]) -> bool:
-    if shutil.which("cargo") is None:
-        log.append("SKIP: cargo not installed")
-        return True
-    if not _run(["cargo", "build", "--release"], ROOT, log):
+def gate_scripts(log: list[str], offline: bool = False) -> bool:
+    py = _select_python(log)
+    if py is None:
         return False
-    binary = ROOT / "target" / "release" / "modesty"
+    ok = True
+    for module in SCRIPT_TEST_MODULES:
+        if not _run([py, "-m", "unittest", module, "-v"], SCRIPTS_DIR, log):
+            ok = False
+    return ok
+
+
+def gate_desktop(log: list[str], offline: bool = False) -> bool:
+    node = shutil.which("node")
+    if node is None:
+        return _missing_tool("node", log)
+    if not _run([node, "desktop/check.mjs"], ROOT, log):
+        return False
+    test_files = sorted(
+        str(p.relative_to(ROOT)) for p in (ROOT / "desktop" / "tests").glob("*.test.mjs")
+    )
+    if not test_files:
+        log.append("FAIL: no desktop test files found")
+        return False
+    return _run([node, "--test", *test_files], ROOT, log)
+
+
+def gate_rust_test(log: list[str], offline: bool = False) -> bool:
+    if shutil.which("cargo") is None:
+        return _missing_tool("cargo", log)
+    return _run(["cargo", "test", "--workspace", *_cargo_args(offline)], ROOT, log)
+
+
+def gate_clippy(log: list[str], offline: bool = False) -> bool:
+    if shutil.which("cargo") is None:
+        return _missing_tool("cargo", log)
+    return _run(
+        ["cargo", "clippy", "--workspace", "--all-targets", *_cargo_args(offline), "--", "-D", "warnings"],
+        ROOT,
+        log,
+    )
+
+
+def _target_dir() -> Path:
+    env_target = os.environ.get("CARGO_TARGET_DIR")
+    if env_target:
+        return Path(env_target)
+    return ROOT / "target"
+
+
+def gate_rust_build(log: list[str], offline: bool = False) -> bool:
+    if shutil.which("cargo") is None:
+        return _missing_tool("cargo", log)
+    if not _run(["cargo", "build", "--release", *_cargo_args(offline)], ROOT, log):
+        return False
+    binary = _target_dir() / "release" / "modesty"
     if not binary.exists():
-        log.append("FAIL: release binary missing after build")
+        log.append(f"FAIL: release binary missing after build ({binary})")
         return False
     return _run([str(binary), "--version"], ROOT, log) and _run([str(binary), "personas"], ROOT, log)
 
@@ -114,6 +192,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gates", help="comma-separated subset of: " + ",".join(GATE_ORDER))
     parser.add_argument("--list", action="store_true", help="list gate names and exit")
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="pass --offline to cargo commands (no network access)",
+    )
     args = parser.parse_args()
 
     if args.list:
@@ -133,7 +216,7 @@ def main() -> int:
     for name in selected:
         print(f"\n=== {name} ===", flush=True)
         log: list[str] = []
-        ok = GATES[name](log)
+        ok = GATES[name](log, args.offline)
         all_logs[name] = log
         results.append((name, ok))
         for line in log[-12:]:

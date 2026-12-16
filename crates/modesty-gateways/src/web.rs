@@ -4,14 +4,11 @@ use axum::{
     body::Body,
     extract::{Query, State},
     http::{header, HeaderMap, StatusCode},
-    response::{
-        Html, IntoResponse,
-    },
+    response::{Html, IntoResponse},
     Json,
 };
 use modesty_core::{
-    normalize_session_origin, BasaltStatus, ModestyConfig,
-    ModestyRuntime, ThinkingLevel,
+    normalize_session_origin, BasaltStatus, ModestyConfig, ModestyRuntime, ThinkingLevel,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -895,9 +892,7 @@ pub(crate) async fn api_health(State(rt): State<Arc<ModestyRuntime>>) -> Json<Va
     let git_rev = read_git_short_rev(&repo_dir);
     let build_git_sha = env!("MODESTY_BUILD_GIT_SHA");
     let build_commit_at = env!("MODESTY_BUILD_COMMIT_AT");
-    let build_in_sync = git_rev.is_empty()
-        || git_rev == "unknown"
-        || git_rev == build_git_sha;
+    let build_in_sync = git_rev.is_empty() || git_rev == "unknown" || git_rev == build_git_sha;
 
     let uptime_secs = gateway_start().elapsed().as_secs();
 

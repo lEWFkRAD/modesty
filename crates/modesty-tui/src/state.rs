@@ -1,10 +1,9 @@
 use crate::*;
 use modesty_core::{
     BackgroundTaskInfo, BackgroundTaskOutput, BasaltStatus, GithubInstallResult,
-    GithubReleaseCheck, ModelInfo, ModestyConfig, ModestyRuntime, MorningDeskSnapshot,
-    ScopeDefinition, SentinelCase, SessionSummary, SiteLogsResult, SitesSnapshot, SpeculateEvent,
-    SpeculateLaneResult, StreamEvent, SubagentDetail, SubagentInfo, ThinkingLevel, TodoItem,
-    UpdateProgressEvent,
+    GithubReleaseCheck, ModelInfo, ModestyConfig, ModestyRuntime, ScopeDefinition, SentinelCase,
+    SessionSummary, SiteLogsResult, SitesSnapshot, StreamEvent, SubagentDetail, SubagentInfo,
+    ThinkingLevel, TodoItem, UpdateProgressEvent,
 };
 use modesty_effects::{AuditVerifyReport, PendingApproval};
 use std::collections::VecDeque;
@@ -172,94 +171,6 @@ impl Message {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct GhostLaneState {
-    pub(crate) lane: usize,
-    pub(crate) short_label: String,
-    pub(crate) status: String,
-    pub(crate) verified_pass: bool,
-    pub(crate) tir_hops: usize,
-    pub(crate) tir_errors: usize,
-    pub(crate) decode_tok_s: f64,
-    pub(crate) elapsed_ms: u64,
-    pub(crate) reason: String,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct GhostRaceState {
-    pub(crate) active: bool,
-    pub(crate) prompt_preview: String,
-    pub(crate) lanes: Vec<GhostLaneState>,
-    pub(crate) winner_lane: Option<usize>,
-    pub(crate) elapsed_ms: Option<u64>,
-}
-
-impl GhostRaceState {
-    pub(crate) fn new_running(prompt: &str) -> Self {
-        let preview: String = prompt.trim().chars().take(48).collect();
-        let lanes = ["A", "B", "C", "D"]
-            .iter()
-            .enumerate()
-            .map(|(i, s)| GhostLaneState {
-                lane: i,
-                short_label: (*s).to_string(),
-                status: "running".to_string(),
-                verified_pass: false,
-                tir_hops: 0,
-                tir_errors: 0,
-                decode_tok_s: 0.0,
-                elapsed_ms: 0,
-                reason: String::new(),
-            })
-            .collect();
-        Self {
-            active: true,
-            prompt_preview: preview,
-            lanes,
-            winner_lane: None,
-            elapsed_ms: None,
-        }
-    }
-
-    pub(crate) fn lane_short_name(lane: usize, label: &str) -> String {
-        if let Some(ch) = label.strip_prefix("Ghost ").and_then(|s| s.chars().next()) {
-            ch.to_string()
-        } else {
-            match lane {
-                0 => "A".to_string(),
-                1 => "B".to_string(),
-                2 => "C".to_string(),
-                3 => "D".to_string(),
-                n => format!("{}", n + 1),
-            }
-        }
-    }
-
-    pub(crate) fn ensure_lane_mut(&mut self, lane: usize, label: &str) -> &mut GhostLaneState {
-        if let Some(idx) = self.lanes.iter().position(|l| l.lane == lane) {
-            return &mut self.lanes[idx];
-        }
-        self.lanes.push(GhostLaneState {
-            lane,
-            short_label: Self::lane_short_name(lane, label),
-            status: "running".to_string(),
-            verified_pass: false,
-            tir_hops: 0,
-            tir_errors: 0,
-            decode_tok_s: 0.0,
-            elapsed_ms: 0,
-            reason: String::new(),
-        });
-        self.lanes.sort_by_key(|l| l.lane);
-        let idx = self
-            .lanes
-            .iter()
-            .position(|l| l.lane == lane)
-            .unwrap_or_else(|| self.lanes.len().saturating_sub(1));
-        &mut self.lanes[idx]
-    }
-}
-
 pub(crate) enum ActiveModal {
     ModelPicker {
         models: Vec<ModelInfo>,
@@ -276,10 +187,6 @@ pub(crate) enum ActiveModal {
     SentinelDrawer {
         cases: Vec<SentinelCase>,
         selected: usize,
-    },
-    MorningDesk {
-        snapshot: Box<MorningDeskSnapshot>,
-        scroll: usize,
     },
     AskUser {
         id: String,
@@ -434,8 +341,6 @@ pub(crate) struct AppState {
     pub(crate) active_scope: Option<ScopeDefinition>,
     pub(crate) audit_report: Option<AuditVerifyReport>,
     pub(crate) open_sentinels: Vec<SentinelCase>,
-    pub(crate) speculate_mode: bool,
-    pub(crate) ghost_race: Option<GhostRaceState>,
     pub(crate) active_todos: Vec<TodoItem>,
     pub(crate) session_subagents: Vec<SubagentInfo>,
     pub(crate) latest_checkpoint: Option<LatestCheckpoint>,
@@ -453,7 +358,7 @@ pub(crate) struct AppState {
     pub(crate) last_tok_s: f64,
     pub(crate) session_id: Option<String>,
     pub(crate) auto_approve: bool,
-    /// True only while an active chat / speculate / approval-continuation turn is running.
+    /// True only while an active chat / approval-continuation turn is running.
     pub(crate) turn_active: bool,
     /// Transient status line (may be set by subagents without poisoning `is_streaming()`).
     pub(crate) live_status: Option<String>,
@@ -500,8 +405,6 @@ impl Default for AppState {
             active_scope: None,
             audit_report: None,
             open_sentinels: Vec::new(),
-            speculate_mode: false,
-            ghost_race: None,
             active_todos: Vec::new(),
             session_subagents: Vec::new(),
             latest_checkpoint: None,
@@ -1347,120 +1250,6 @@ impl AppState {
         }
     }
 
-    pub(crate) fn apply_speculate_event(&mut self, ev: &SpeculateEvent) {
-        match ev {
-            SpeculateEvent::LaneStart { lane, label, .. } => {
-                let race = self
-                    .ghost_race
-                    .get_or_insert_with(|| GhostRaceState::new_running(""));
-                race.active = true;
-                let entry = race.ensure_lane_mut(*lane, label);
-                entry.status = "running".to_string();
-                entry.short_label = GhostRaceState::lane_short_name(*lane, label);
-            }
-            SpeculateEvent::LaneUpdate {
-                lane,
-                label,
-                status,
-                delta_preview,
-                tir_hops,
-                tir_errors,
-                decode_tok_s,
-                verified_pass,
-            } => {
-                let race = self
-                    .ghost_race
-                    .get_or_insert_with(|| GhostRaceState::new_running(""));
-                let entry = race.ensure_lane_mut(*lane, label);
-                entry.status = sanitize_single_line(status);
-                entry.verified_pass = *verified_pass;
-                entry.tir_hops = *tir_hops;
-                entry.tir_errors = *tir_errors;
-                if *decode_tok_s > 0.0 {
-                    entry.decode_tok_s = *decode_tok_s;
-                }
-                if !delta_preview.trim().is_empty() {
-                    entry.reason = sanitize_single_line(delta_preview);
-                }
-            }
-            SpeculateEvent::SpeculateDone {
-                winner_lane,
-                winner,
-                lanes,
-                elapsed_ms,
-            } => {
-                let race = self
-                    .ghost_race
-                    .get_or_insert_with(|| GhostRaceState::new_running(""));
-                race.active = false;
-                race.winner_lane = Some(*winner_lane);
-                race.elapsed_ms = Some(*elapsed_ms);
-                race.lanes = lanes
-                    .iter()
-                    .map(|l: &SpeculateLaneResult| GhostLaneState {
-                        lane: l.lane,
-                        short_label: GhostRaceState::lane_short_name(l.lane, &l.label),
-                        status: sanitize_single_line(&l.status),
-                        verified_pass: l.verified_pass,
-                        tir_hops: l.tir_hops,
-                        tir_errors: l.tir_errors,
-                        decode_tok_s: l.decode_tok_s,
-                        elapsed_ms: l.elapsed_ms,
-                        reason: sanitize_single_line(&l.reason),
-                    })
-                    .collect();
-                race.lanes.sort_by_key(|l| l.lane);
-
-                self.turn_active = false;
-                self.live_status = None;
-                self.live_status_expires = None;
-                self.turn_started = None;
-                self.active_turn = None;
-                self.done_flash_at = Some(Instant::now());
-                if winner.decode_tok_s > 0.0 {
-                    self.last_tok_s = winner.decode_tok_s;
-                }
-
-                // Promote the winning branch cleanly into the transcript.
-                if !winner.content.trim().is_empty() || !winner.reasoning.trim().is_empty() {
-                    let clean_content = sanitize_terminal_text(&winner.content);
-                    let clean_reasoning = sanitize_terminal_text(&winner.reasoning);
-                    let revealed = clean_content.chars().count();
-                    let mut parts = vec![format!("★ {} won", sanitize_single_line(&winner.label))];
-                    if !winner.reason.is_empty() {
-                        parts.push(sanitize_single_line(&winner.reason));
-                    }
-                    if winner.decode_tok_s > 0.0 {
-                        parts.push(format!("{:.0} tok/s", winner.decode_tok_s));
-                    }
-                    parts.push(format!("{:.1}s", *elapsed_ms as f64 / 1000.0));
-                    self.messages.push(Message {
-                        role: Some(Role::Assistant),
-                        text: clean_content,
-                        char_count: revealed,
-                        thinking: if clean_reasoning.trim().is_empty() {
-                            None
-                        } else {
-                            Some(clean_reasoning)
-                        },
-                        footer: Some(parts.join(" · ")),
-                        revealed_chars: revealed,
-                        revealed_pos: revealed as f32,
-                        last_delta_at: Some(Instant::now()),
-                        ..Default::default()
-                    });
-                    self.enforce_message_cap();
-                } else {
-                    self.push_system(format!(
-                        "⚠ Speculative K=4 completed without content ({}: {})",
-                        sanitize_single_line(&winner.label),
-                        sanitize_single_line(&winner.reason)
-                    ));
-                }
-            }
-        }
-    }
-
     pub(crate) fn upsert_sentinel_case(&mut self, mut case: SentinelCase) {
         case.title = sanitize_single_line(&case.title);
         case.summary = sanitize_terminal_text(&case.summary);
@@ -1520,9 +1309,6 @@ impl AppState {
         if matches!(self.modal, Some(ActiveModal::AskUser { .. })) {
             self.modal = None;
         }
-        if let Some(race) = &mut self.ghost_race {
-            race.active = false;
-        }
         self.pending_queue.clear();
         self.pending_opened_at = None;
         self.pending_auto_confirm = false;
@@ -1543,7 +1329,6 @@ impl AppState {
         self.live_status = None;
         self.live_status_expires = None;
         self.turn_started = None;
-        self.ghost_race = None;
         self.pending_queue.clear();
         self.pending_opened_at = None;
         self.pending_auto_confirm = false;

@@ -18,6 +18,7 @@ dirs.workspace = true
 tracing.workspace = true
 sha2.workspace = true
 url.workspace = true
+base64.workspace = true
 modesty-secrets = { path = "../modesty-secrets" }
 modesty-effects = { path = "../modesty-effects" }
 modesty-jobs = { path = "../modesty-jobs" }
@@ -28,3 +29,6 @@ modesty-peer = { path = "../modesty-peer" }
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[lints]
+workspace = true

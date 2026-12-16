@@ -175,11 +175,9 @@ pub fn find_matching_release<'a>(
     };
     for cand in &cands {
         for ch in chs {
-            if let Some(rel) = manifest
-                .releases
-                .iter()
-                .find(|r| r.platform.eq_ignore_ascii_case(cand) && r.channel.eq_ignore_ascii_case(ch))
-            {
+            if let Some(rel) = manifest.releases.iter().find(|r| {
+                r.platform.eq_ignore_ascii_case(cand) && r.channel.eq_ignore_ascii_case(ch)
+            }) {
                 return Some(rel);
             }
         }

@@ -37,6 +37,12 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
+      - name: Install Linux WebKit/GTK libraries for modesty-desktop
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
@@ -99,7 +105,7 @@ jobs:
           if-no-files-found: error
 
   desktop:
-    name: Desktop GUI Syntax Check (${{ matrix.os }})
+    name: Native Rust Desktop / Renderer Check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -113,8 +119,10 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Check Electron main, preload, and renderer syntax
-        run: npm --prefix desktop run check
+      - name: Check native desktop renderer, widget, and tests
+        run: |
+          node desktop/check.mjs
+          node --test desktop/tests/*.test.mjs
 
   scripts:
     name: Python Script Tests (${{ matrix.os }})
@@ -132,11 +140,12 @@ jobs:
           python-version: "3.12"
 
       - name: Install script dependencies
-        run: pip install beautifulsoup4 html2text
+        run: pip install beautifulsoup4 html2text pymupdf
 
-      - name: Run hardened script regression tests
+      - name: Run all script regression tests
         working-directory: scripts
-        run: python -m unittest test_scripts_hardening -v
+        run: |
+          python -m unittest test_scripts_hardening test_web_extract test_rsi_v2 test_team_wiki_http_mcp test_ci_local test_triage_loop test_modesty_sentinel connectors.test_connectors -v
 
   ci-gate:
     name: CI Gate (all jobs must pass)

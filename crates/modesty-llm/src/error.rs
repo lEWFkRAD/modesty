@@ -77,7 +77,10 @@ impl LlmError {
         match self {
             Self::Timeout { .. } | Self::StreamStalled { .. } | Self::Transport { .. } => true,
             Self::HttpStatus { status, .. } => {
-                matches!(status, 408 | 429 | 500 | 502 | 503 | 504 | 520 | 522 | 524 | 529)
+                matches!(
+                    status,
+                    408 | 429 | 500 | 502 | 503 | 504 | 520 | 522 | 524 | 529
+                )
             }
             Self::ContextOverflow { .. } | Self::MissingCredentials { .. } | Self::Cancelled => {
                 false

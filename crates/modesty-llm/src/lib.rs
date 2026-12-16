@@ -1,5 +1,6 @@
 //! Modesty LLM wire client, provider adaptation, SSE/TIR event parsing, and transport traits.
 
+pub mod builtin_tools;
 pub mod client;
 pub mod error;
 pub mod events;
@@ -10,6 +11,7 @@ pub mod tool_adapt;
 pub mod transport;
 pub mod types;
 
+pub use builtin_tools::{BuiltinBaseMutability, BuiltinTool, BuiltinToolMeta, ALL_BUILTIN_TOOLS};
 pub use client::BasaltClient;
 pub use error::{
     is_context_overflow_error, is_context_overflow_text, is_retryable_transient_error, LlmError,

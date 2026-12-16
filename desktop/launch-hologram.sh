@@ -12,5 +12,5 @@ for cand in \
   fi
 done
 
-echo "[modesty-hologram] native modesty-hologram binary not found; build with: cargo build --release -p modesty-hologram" >&2
+echo "[modesty-hologram] native modesty-hologram binary not found; build it from the standalone modesty-hologram repository and install to ~/.local/bin/modesty-hologram" >&2
 exit 1

@@ -21,26 +21,16 @@ fi
 
 cd "$REPO_DIR"
 
-echo "[self_rebuild] 1/4 Checking Desktop GUI, Widget, and Browser Driver syntax..."
-for js_file in \
-  "$REPO_DIR/desktop/main.js" \
-  "$REPO_DIR/desktop/logger.js" \
-  "$REPO_DIR/desktop/preload.js" \
-  "$REPO_DIR/desktop/renderer/app.js" \
-  "$REPO_DIR/desktop/widget-main.js" \
-  "$REPO_DIR/desktop/widget-preload.js" \
-  "$REPO_DIR/desktop/widget/widget.js" \
-  "$REPO_DIR/scripts/browser_driver.js"; do
-  if [[ -f "$js_file" ]]; then
-    node --check "$js_file"
-  fi
-done
-if [[ -d "$REPO_DIR/desktop/renderer/modules" ]]; then
-  shopt -s nullglob
-  for mod_js in "$REPO_DIR"/desktop/renderer/modules/*.js; do
-    node --check "$mod_js"
-  done
-  shopt -u nullglob
+echo "[self_rebuild] 1/4 Checking Native Rust Desktop, Renderer, and Browser Driver syntax..."
+node "$REPO_DIR/desktop/check.mjs"
+shopt -s nullglob
+desktop_tests=("$REPO_DIR"/desktop/tests/*.test.mjs)
+shopt -u nullglob
+if (( ${#desktop_tests[@]} > 0 )); then
+  node --test "${desktop_tests[@]}"
+fi
+if [[ -f "$REPO_DIR/scripts/browser_driver.js" ]]; then
+  node --check "$REPO_DIR/scripts/browser_driver.js"
 fi
 echo "[self_rebuild] Desktop UI syntax OK."
 
@@ -52,7 +42,7 @@ if [[ "$UI_ONLY" != "true" ]]; then
   elif [[ -f "$BIN_PATH" ]]; then
     cp -f "$BIN_PATH" "$BACKUP_BIN"
   fi
-  cargo test --offline --manifest-path "$REPO_DIR/Cargo.toml" -q
+  cargo test --workspace --offline --manifest-path "$REPO_DIR/Cargo.toml" -q
   echo "[self_rebuild] All Rust tests passed."
 
   echo "[self_rebuild] 3/4 Building & atomically installing release binary (--offline)..."
@@ -65,8 +55,40 @@ else
   echo "[self_rebuild] 2-3/4 UI-only mode: skipped Rust rebuild."
 fi
 
+# Optional headless desktop verification gate. Set MODESTY_VERIFY_DESKTOP=0 to
+# skip on headless CI boxes without Chrome, or =1 to force it. When the
+# variable is unset, verification runs automatically if desktop/ has uncommitted
+# tracked edits, google-chrome is installed, and a built modesty binary exists.
+VERIFY_DESKTOP="${MODESTY_VERIFY_DESKTOP:-}"
+VERIFY_BIN="$BIN_PATH"
+if [[ ! -x "$VERIFY_BIN" && -x "$INSTALL_BIN" ]]; then
+  VERIFY_BIN="$INSTALL_BIN"
+fi
+desktop_dirty="$(git -C "$REPO_DIR" status --porcelain -- desktop/ 2>/dev/null | grep -v '^??' || true)"
+run_verify=false
+if [[ "$VERIFY_DESKTOP" == "0" ]]; then
+  run_verify=false
+elif [[ "$VERIFY_DESKTOP" == "1" ]]; then
+  run_verify=true
+elif [[ -n "$desktop_dirty" ]] && command -v google-chrome >/dev/null 2>&1 && [[ -x "$VERIFY_BIN" ]]; then
+  run_verify=true
+fi
+if [[ "$run_verify" == "true" ]]; then
+  VERIFY_OUT="${MODESTY_VERIFY_OUT:-$HOME/.modesty/scratch/self-rebuild-verify}"
+  echo "[self_rebuild] Verifying desktop headless (boot,themes,m01-decks)..."
+  if ! python3 "$REPO_DIR/scripts/verify_desktop.py" \
+    --mode headless \
+    --scenarios boot,themes,m01-decks \
+    --out-dir "$VERIFY_OUT" \
+    --modesty-bin "$VERIFY_BIN"; then
+    echo "[self_rebuild] ERROR: desktop headless verification failed; rebuild aborted." >&2
+    exit 1
+  fi
+  echo "[self_rebuild] Desktop headless verification passed (report: $VERIFY_OUT/report.json)."
+fi
+
 echo "[self_rebuild] 4/4 Recording git checkpoint..."
-if [[ -d "$REPO_DIR/.git" ]]; then
+if [[ -e "$REPO_DIR/.git" ]]; then
   if [[ "$UI_ONLY" == "true" ]]; then
     # Only stage desktop UI files in UI-only mode so untested Rust edits are never swept in.
     git add -u -- desktop/

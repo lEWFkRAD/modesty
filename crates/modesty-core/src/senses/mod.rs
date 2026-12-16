@@ -114,9 +114,12 @@ impl SenseHub {
 
         if chrono_cfg.enabled {
             let wall_now = Self::wall_now_secs();
-            out.chrono_block =
-                self.chrono
-                    .build_turn_clock(session_id, wall_now, persisted_prev_wall, &chrono_cfg);
+            out.chrono_block = self.chrono.build_turn_clock(
+                session_id,
+                wall_now,
+                persisted_prev_wall,
+                &chrono_cfg,
+            );
             out.pin_chrono = chrono_cfg.pin_in_prefix;
         }
 
@@ -169,10 +172,8 @@ pub(crate) fn wrap_fenced_block(
     if full.chars().count() <= max_chars {
         return full;
     }
-    let overhead = fence_open.chars().count()
-        + fence_close.chars().count()
-        + note.chars().count()
-        + 4; // newlines
+    let overhead =
+        fence_open.chars().count() + fence_close.chars().count() + note.chars().count() + 4; // newlines
     let budget = max_chars.saturating_sub(overhead).saturating_sub(1).max(20);
     let clipped: String = body.chars().take(budget).collect();
     format!("{fence_open}\n{note}\n\n{clipped}…\n{fence_close}")

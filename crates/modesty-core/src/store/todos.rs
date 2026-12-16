@@ -94,8 +94,7 @@ impl SessionStore {
             })?;
             for row in rows {
                 let (session_id, session_title, scope, items_json, updated_at) = row?;
-                let items: Vec<TodoItem> =
-                    serde_json::from_str(&items_json).unwrap_or_default();
+                let items: Vec<TodoItem> = serde_json::from_str(&items_json).unwrap_or_default();
                 let pending: Vec<TodoItem> = items
                     .into_iter()
                     .filter(|i| {

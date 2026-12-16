@@ -52,6 +52,7 @@ HOME = Path.home()
 MODESTY_DIR = HOME / ".modesty"
 SENTINEL_LOG_JSONL = MODESTY_DIR / "sentinel_log.jsonl"
 SENTINEL_STATE_DB = MODESTY_DIR / "sentinel_state.db"
+SESSIONS_DB = MODESTY_DIR / "sessions.db"
 DEFAULT_TOKEN_FILE = Path(
     os.environ.get(
         "MODESTY_BASALT_TOKEN_FILE",
@@ -69,6 +70,8 @@ DEFAULT_WEBHOOK_URL = "http://127.0.0.1:8790/api/webhook/sentinel"
 
 DEBOUNCE_SECONDS = 3.0
 REPO_COOLDOWN_SECONDS = 60.0
+AUTO_RESOLVED_NOTE = "auto-resolved: check passed on latest sentinel sweep"
+
 DEDUP_WINDOW_SECONDS = 15 * 60
 DEDUP_MAX_WINDOW_SECONDS = 24 * 60 * 60
 HEALTH_INTERVAL_SECONDS = 5 * 60
@@ -138,6 +141,100 @@ def compute_issue_hash(watcher: str, target: str, summary: str) -> str:
     norm = re.sub(r"\s+", " ", summary.strip().lower())
     raw = f"{watcher}|{target}|{norm}".encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def compute_systemd_unit_issue_hash(unit: str) -> str:
+    """Stable per-unit issue hash derived from (fleet, systemd-user, unit)."""
+    return compute_issue_hash("fleet", "systemd-user", unit)
+
+
+_RUST_PROGRESS_PREFIXES = (
+    "Compiling ",
+    "Checking ",
+    "Finished ",
+    "Downloading ",
+    "Updating ",
+    "Blocking ",
+    "Fresh ",
+    "Running ",
+    "Doc-tests ",
+)
+
+
+def extract_first_rust_error(output: str) -> str:
+    """Return the first real Rust compiler error line, skipping cargo progress noise."""
+    lines = [ln.strip() for ln in (output or "").splitlines() if ln.strip()]
+    for ln in lines:
+        if ln.startswith("error[") or ln.startswith("error:"):
+            return ln[:200]
+    for ln in lines:
+        if not ln.startswith(_RUST_PROGRESS_PREFIXES):
+            return ln[:200]
+    return "cargo check failed"
+
+
+def reconcile_recovered_cases(
+    sessions_db: Path | str,
+    *,
+    source: str,
+    active_issue_hashes: set[str] | frozenset[str] | None = None,
+    passed_targets: set[str] | frozenset[str] | None = None,
+    resolution_note: str = AUTO_RESOLVED_NOTE,
+    now_iso: str | None = None,
+) -> list[str]:
+    """Mark open sentinel_cases for a swept source as resolved once their check passes.
+
+    When active_issue_hashes is provided, an open case for the source is considered recovered
+    if its issue_hash is not in that set (the sweep no longer observes the issue). When
+    passed_targets is provided, an open case whose repo_path matches a target that passed
+    its check is also resolved. Rows are never deleted. Returns the list of resolved case ids.
+    """
+    db_path = Path(sessions_db)
+    if not db_path.exists():
+        return []
+    resolved_ids: list[str] = []
+    ts = now_iso or utc_now_iso()
+    try:
+        conn = sqlite3.connect(str(db_path), timeout=5.0)
+    except sqlite3.Error:
+        return []
+    try:
+        conn.execute("PRAGMA busy_timeout = 5000")
+        has_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sentinel_cases'"
+        ).fetchone()
+        if not has_table:
+            return []
+        rows = conn.execute(
+            "SELECT id, issue_hash, repo_path FROM sentinel_cases "
+            "WHERE status = 'open' AND LOWER(source) = LOWER(?)",
+            (source,),
+        ).fetchall()
+        for case_id, issue_hash, repo_path in rows:
+            recovered = False
+            if passed_targets is not None and repo_path is not None and repo_path in passed_targets:
+                recovered = True
+            elif active_issue_hashes is not None and issue_hash not in active_issue_hashes:
+                recovered = True
+            if not recovered:
+                continue
+            cur = conn.execute(
+                "UPDATE sentinel_cases SET status = 'resolved', resolution_note = ?, updated_at = ? "
+                "WHERE id = ? AND status = 'open'",
+                (resolution_note, ts, case_id),
+            )
+            if cur.rowcount:
+                resolved_ids.append(case_id)
+        conn.commit()
+    except sqlite3.Error:
+        try:
+            conn.rollback()
+        except sqlite3.Error:
+            pass
+        return resolved_ids
+    finally:
+        conn.close()
+    return resolved_ids
 
 
 def is_ignored_path(path: Path) -> bool:
@@ -547,8 +644,7 @@ def check_rust_repo_readonly(repo_dir: Path) -> dict[str, Any]:
         if res.returncode == 0:
             return {"ok": True, "tool": "cargo check --offline", "reproduced_in_sandbox": used_bwrap}
         output = (res.stderr or res.stdout).strip()
-        err_lines = [ln for ln in output.splitlines() if "error" in ln.lower()]
-        first_err = err_lines[0][:200] if err_lines else (output.splitlines()[-1][:200] if output else "cargo check failed")
+        first_err = extract_first_rust_error(output)
         return {
             "ok": False,
             "tool": "cargo check --offline",
@@ -712,7 +808,11 @@ def check_beancount_readonly(bc_file: Path) -> dict[str, Any]:
     return verify_beancount_pure_python(bc_file)
 
 
-def check_fleet_and_services(basalt_url: str) -> list[dict[str, Any]]:
+def check_fleet_and_services(
+    basalt_url: str,
+    *,
+    sweep_status: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     """Read-only check of failed systemd user units and optional fleet health (NEVER restarts services)."""
     findings: list[dict[str, Any]] = []
     systemctl = shutil.which("systemctl")
@@ -726,6 +826,8 @@ def check_fleet_and_services(basalt_url: str) -> list[dict[str, Any]]:
                 check=False,
             )
             if lst.returncode == 0:
+                if sweep_status is not None:
+                    sweep_status["systemd_user_checked"] = True
                 default_ignored = {
                     "update-notifier-release.service",
                     "update-notifier-crash.service",
@@ -737,23 +839,24 @@ def check_fleet_and_services(basalt_url: str) -> list[dict[str, Any]]:
                     if u.strip()
                 }
                 ignored_units = default_ignored | env_ignored
-                failed_units = [
-                    ln.split()[0]
-                    for ln in lst.stdout.splitlines()
-                    if ln.strip() and ln.split()[0] not in ignored_units
-                ]
-                if failed_units:
+                seen_units: set[str] = set()
+                for ln in lst.stdout.splitlines():
+                    stripped = ln.strip()
+                    if not stripped:
+                        continue
+                    unit = stripped.split()[0]
+                    if unit in ignored_units or unit in seen_units:
+                        continue
+                    seen_units.add(unit)
                     findings.append({
                         "watcher": "fleet",
                         "scope": "fleet",
                         "no_rsi_export": False,
                         "severity": "error",
                         "target": "systemd-user",
-                        "summary": f"Failed systemd user unit(s): {', '.join(failed_units[:6])}",
-                        "details": "\n".join(
-                            ln for ln in lst.stdout.splitlines()
-                            if ln.strip() and ln.split()[0] not in ignored_units
-                        )[:800],
+                        "summary": f"Failed systemd user unit: {unit}",
+                        "details": stripped[:800],
+                        "issue_hash": compute_systemd_unit_issue_hash(unit),
                         "reproduced_in_sandbox": True,
                     })
         except Exception:
@@ -922,11 +1025,14 @@ def run_once_pass(
     dedup: DedupStore,
     log_path: Path | None,
     send_webhook: bool,
+    sessions_db: Path | None = None,
 ) -> dict[str, Any]:
     if is_basalt_active(basalt_url):
         return {"yielded_to_basalt": True, "alerts": []}
 
+    sessions_db_path = SESSIONS_DB if sessions_db is None else Path(sessions_db)
     alerts: list[dict[str, Any]] = []
+    resolved_case_ids: list[str] = []
 
     # 1. Ledger Watch (if present)
     main_ledger = ledger_dir / "ledger" / "contoso.beancount"
@@ -953,6 +1059,7 @@ def run_once_pass(
             )
 
     # 2. Code Watch: check top-level Python scripts under each repo's `scripts/` directory (fast & non-mutating)
+    passed_code_targets: set[str] = set()
     for repo in code_repos:
         if not repo.is_dir():
             continue
@@ -960,28 +1067,40 @@ def run_once_pass(
         if scripts_dir.is_dir():
             for py_file in sorted(scripts_dir.glob("*.py")):
                 res = check_python_file_readonly(py_file)
-                if not res.get("ok"):
-                    alerts.append(
-                        emit_alert(
-                            {
-                                "watcher": "code",
-                                "scope": "code",
-                                "no_rsi_export": False,
-                                "severity": "error",
-                                "target": str(py_file),
-                                "summary": res["summary"],
-                                "details": res.get("details", ""),
-                                "reproduced_in_sandbox": True,
-                            },
-                            dedup=dedup,
-                            webhook_url=webhook_url,
-                            log_path=log_path,
-                            send_webhook=send_webhook,
-                        )
+                if res.get("ok"):
+                    passed_code_targets.add(str(py_file))
+                    continue
+                alerts.append(
+                    emit_alert(
+                        {
+                            "watcher": "code",
+                            "scope": "code",
+                            "no_rsi_export": False,
+                            "severity": "error",
+                            "target": str(py_file),
+                            "summary": res["summary"],
+                            "details": res.get("details", ""),
+                            "reproduced_in_sandbox": True,
+                        },
+                        dedup=dedup,
+                        webhook_url=webhook_url,
+                        log_path=log_path,
+                        send_webhook=send_webhook,
                     )
+                )
+    if passed_code_targets:
+        resolved_case_ids.extend(
+            reconcile_recovered_cases(
+                sessions_db_path,
+                source="code",
+                passed_targets=passed_code_targets,
+            )
+        )
 
     # 3. Fleet & Service Health
-    for finding in check_fleet_and_services(basalt_url):
+    sweep_status: dict[str, Any] = {}
+    fleet_findings = check_fleet_and_services(basalt_url, sweep_status=sweep_status)
+    for finding in fleet_findings:
         alerts.append(
             emit_alert(
                 finding,
@@ -991,8 +1110,24 @@ def run_once_pass(
                 send_webhook=send_webhook,
             )
         )
+    if sweep_status.get("systemd_user_checked"):
+        active_fleet_hashes = {
+            str(build_webhook_payload(finding)["issue_hash"])
+            for finding in fleet_findings
+        }
+        resolved_case_ids.extend(
+            reconcile_recovered_cases(
+                sessions_db_path,
+                source="fleet",
+                active_issue_hashes=active_fleet_hashes,
+            )
+        )
 
-    return {"yielded_to_basalt": False, "alerts": alerts}
+    return {
+        "yielded_to_basalt": False,
+        "alerts": alerts,
+        "resolved_case_ids": resolved_case_ids,
+    }
 
 
 def run_daemon(
@@ -1005,8 +1140,10 @@ def run_daemon(
     debounce_s: float = DEBOUNCE_SECONDS,
     repo_cooldown_s: float = REPO_COOLDOWN_SECONDS,
     health_interval_s: float = HEALTH_INTERVAL_SECONDS,
+    sessions_db: Path | None = None,
 ) -> int:
     stop_flag = False
+    sessions_db_path = SESSIONS_DB if sessions_db is None else Path(sessions_db)
 
     def _handle_sig(_signum: int, _frame: Any) -> None:
         nonlocal stop_flag
@@ -1117,13 +1254,33 @@ def run_daemon(
                             dedup=dedup,
                             webhook_url=webhook_url,
                         )
+                    else:
+                        reconcile_recovered_cases(
+                            sessions_db_path,
+                            source="code",
+                            passed_targets={target},
+                        )
 
             # Periodic Fleet & Service Health (every 5 min)
             if (now - last_health_check) >= health_interval_s:
                 last_health_check = now
                 if not is_basalt_active(basalt_url):
-                    for finding in check_fleet_and_services(basalt_url):
+                    sweep_status: dict[str, Any] = {}
+                    fleet_findings = check_fleet_and_services(
+                        basalt_url, sweep_status=sweep_status
+                    )
+                    for finding in fleet_findings:
                         emit_alert(finding, dedup=dedup, webhook_url=webhook_url)
+                    if sweep_status.get("systemd_user_checked"):
+                        active_fleet_hashes = {
+                            str(build_webhook_payload(finding)["issue_hash"])
+                            for finding in fleet_findings
+                        }
+                        reconcile_recovered_cases(
+                            sessions_db_path,
+                            source="fleet",
+                            active_issue_hashes=active_fleet_hashes,
+                        )
     finally:
         watcher.close()
 
@@ -1317,6 +1474,7 @@ def main(argv: list[str] | None = None) -> int:
                 dedup=dedup,
                 log_path=SENTINEL_LOG_JSONL,
                 send_webhook=not args.no_webhook,
+                sessions_db=SESSIONS_DB,
             )
             print(json.dumps(out, indent=2))
             return 0
@@ -1328,6 +1486,7 @@ def main(argv: list[str] | None = None) -> int:
             dedup=dedup,
             debounce_s=args.debounce,
             repo_cooldown_s=args.repo_cooldown,
+            sessions_db=SESSIONS_DB,
         )
     finally:
         dedup.close()

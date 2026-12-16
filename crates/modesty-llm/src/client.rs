@@ -89,10 +89,12 @@ impl BasaltClient {
     pub fn new(config: impl Into<LlmClientConfig>) -> Self {
         let config = config.into();
         let kernel_token_header = config.load_kernel_token().and_then(|token| {
-            reqwest::header::HeaderValue::from_str(&token).ok().map(|mut v| {
-                v.set_sensitive(true);
-                v
-            })
+            reqwest::header::HeaderValue::from_str(&token)
+                .ok()
+                .map(|mut v| {
+                    v.set_sensitive(true);
+                    v
+                })
         });
         // Never send an unresolved `secret://...` vault handle verbatim as a raw bearer token.
         let initial_local_key = config
@@ -563,9 +565,7 @@ impl BasaltClient {
     /// network I/O. Used by proprioception turn prologues so status awareness never blocks a turn.
     pub fn cached_status(&self) -> Option<(Duration, BasaltStatus)> {
         let guard = self.status_cache.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .as_ref()
-            .map(|(ts, st)| (ts.elapsed(), st.clone()))
+        guard.as_ref().map(|(ts, st)| (ts.elapsed(), st.clone()))
     }
 
     pub async fn fetch_status(&self) -> BasaltStatus {
@@ -985,10 +985,10 @@ impl BasaltClient {
                 {
                     req = req.header("X-Basalt-Session", sid);
                 }
-    // Strip `<think>` blocks out of the assistant's persisted/final text on local models when
-    // the model slipped reasoning tags into `content` instead of `reasoning_content`? Leave
-    // prose untouched; only prevent local timeout errors from prematurely pushing a UI error
-    // banner before `turn_loop` retries transient timeouts.
+                // Strip `<think>` blocks out of the assistant's persisted/final text on local models when
+                // the model slipped reasoning tags into `content` instead of `reasoning_content`? Leave
+                // prose untouched; only prevent local timeout errors from prematurely pushing a UI error
+                // banner before `turn_loop` retries transient timeouts.
                 let r = match tokio::time::timeout(Duration::from_secs(240), req.send()).await {
                     Ok(Ok(res)) => res,
                     Ok(Err(e)) => {
@@ -1045,7 +1045,10 @@ impl BasaltClient {
                     presence_penalty: eff_pp,
                     reasoning_effort: Some(thinking_level.reasoning_effort()),
                     reasoning_budget: thinking_level.reasoning_budget_flag(),
-                    reasoning_budget_tokens: thinking_level.budget_tokens(eff_budget_cap),
+                    reasoning_budget_tokens: opts
+                        .reasoning_budget_tokens_override
+                        .filter(|&v| v > 0 && thinking_level != ThinkingLevel::Off)
+                        .or_else(|| thinking_level.budget_tokens(eff_budget_cap)),
                 };
                 let mut req = if opts.disable_tir {
                     self.apply_local_auth_no_tir(self.http.post(&self.chat_url))
@@ -1168,6 +1171,8 @@ impl BasaltClient {
         let mut completion_tokens = 0u64;
         let mut cached_prompt_tokens = 0u64;
         let mut reasoning_tokens = 0u64;
+        let mut native_hops = None;
+        let mut native_depth = None;
         let mut kiln_loop_passes = 0u64;
         let mut kiln_overlay_id: Option<u32> = None;
         let mut kiln_loop_mode: Option<String> = None;
@@ -1244,48 +1249,51 @@ impl BasaltClient {
                     inline_stream_err = Some(classified);
                     return (true, true);
                 }
-            if let Some(u) = parsed.usage {
-                if let Some(pt) = u.prompt_tokens {
-                    prompt_tokens = pt;
-                }
-                if let Some(ct) = u.completion_tokens {
-                    completion_tokens = ct;
-                }
-                if let Some(cached) = u
-                    .prompt_tokens_details
-                    .and_then(|d| d.cached_tokens)
-                    .or(u.cached_prompt_tokens)
-                    .or(u.cache_read_input_tokens)
-                {
-                    cached_prompt_tokens = cached;
-                }
-                if let Some(rtok) = u
-                    .completion_tokens_details
-                    .and_then(|d| d.reasoning_tokens)
-                    .or(u.reasoning_tokens)
-                {
-                    reasoning_tokens = rtok;
-                } else if let Some(tt) = u.total_tokens {
-                    // MOD-50 section 7: when Gemini omits itemized reasoning_tokens,
-                    // fall back to total_tokens minus the itemized prompt/completion counts.
-                    // Only apply when `tt > pt + ct` and guard against double-counting if
-                    // `completion_tokens` already included reasoning tokens.
-                    let cur_pt = u.prompt_tokens.unwrap_or(prompt_tokens);
-                    let cur_ct = u.completion_tokens.unwrap_or(completion_tokens);
-                    if cur_pt > 0 && tt > cur_pt.saturating_add(cur_ct) {
-                        reasoning_tokens = tt.saturating_sub(cur_pt.saturating_add(cur_ct));
+                if let Some(u) = parsed.usage {
+                    if let Some(pt) = u.prompt_tokens {
+                        prompt_tokens = pt;
+                    }
+                    if let Some(ct) = u.completion_tokens {
+                        completion_tokens = ct;
+                    }
+                    if let Some(cached) = u
+                        .prompt_tokens_details
+                        .and_then(|d| d.cached_tokens)
+                        .or(u.cached_prompt_tokens)
+                        .or(u.cache_read_input_tokens)
+                    {
+                        cached_prompt_tokens = cached;
+                    }
+                    if let Some(rtok) = u
+                        .completion_tokens_details
+                        .and_then(|d| d.reasoning_tokens)
+                        .or(u.reasoning_tokens)
+                    {
+                        reasoning_tokens = rtok;
+                    } else if let Some(tt) = u.total_tokens {
+                        // MOD-50 section 7: when Gemini omits itemized reasoning_tokens,
+                        // fall back to total_tokens minus the itemized prompt/completion counts.
+                        // Only apply when `tt > pt + ct` and guard against double-counting if
+                        // `completion_tokens` already included reasoning tokens.
+                        let cur_pt = u.prompt_tokens.unwrap_or(prompt_tokens);
+                        let cur_ct = u.completion_tokens.unwrap_or(completion_tokens);
+                        if cur_pt > 0 && tt > cur_pt.saturating_add(cur_ct) {
+                            reasoning_tokens = tt.saturating_sub(cur_pt.saturating_add(cur_ct));
+                        }
+                    }
+                    // Cumulative values, not deltas. Keep native depth out of milestone work.
+                    native_hops = u.barbatos_tir_hops.or(native_hops);
+                    native_depth = u.barbatos_loop_passes.or(native_depth);
+                    if let Some(lp) = u.kiln_loop_passes {
+                        kiln_loop_passes = lp;
+                    }
+                    if let Some(ov) = u.kiln_overlay_id {
+                        kiln_overlay_id = Some(ov);
+                    }
+                    if let Some(lm) = u.kiln_loop_mode {
+                        kiln_loop_mode = Some(lm);
                     }
                 }
-                if let Some(lp) = u.kiln_loop_passes {
-                    kiln_loop_passes = lp;
-                }
-                if let Some(ov) = u.kiln_overlay_id {
-                    kiln_overlay_id = Some(ov);
-                }
-                if let Some(lm) = u.kiln_loop_mode {
-                    kiln_loop_mode = Some(lm);
-                }
-            }
                 if let Some(choice) = parsed.choices.and_then(|mut c| {
                     if c.is_empty() {
                         None
@@ -1500,6 +1508,21 @@ impl BasaltClient {
                 &mut kv_tokens_reclaimed,
                 &mut kv_folds,
                 &mut kv_tokens_saved,
+            );
+        }
+
+        // Reconcile only after the final marker has been flushed. A count alone is
+        // not evidence of tool execution and must never create a TirHopRecord.
+        if allow_text_tool_calls
+            && (native_hops.is_some() || native_depth.is_some())
+            && std::env::var("MODESTY_TIR_USAGE_DIAGNOSTICS").as_deref() == Ok("1")
+        {
+            tracing::debug!(
+                reported_hops = ?native_hops,
+                parsed_hops = tir_hops.len(),
+                depth = ?native_depth,
+                mismatch = ?native_hops.map(|count| count != tir_hops.len() as u64),
+                "native usage reconciliation"
             );
         }
 
@@ -1888,7 +1911,11 @@ mod llm_tests {
             let mut buf = vec![0u8; 4096];
             let _ = stream.read(&mut buf).await;
             let body = concat!(
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"[tir:python_calc] test \"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"=> 42 (1ms)\"}}]}\n\n",
                 "data: {\"choices\":[{\"delta\":{\"content\":\"done ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: {\"choices\":[],\"usage\":{\"barbatos_tir_hops\":1,\"barbatos_loop_passes\":1}}\n\n",
+                "data: {\"choices\":[],\"usage\":{\"barbatos_tir_hops\":1,\"barbatos_loop_passes\":1,\"prompt_tokens\":120,\"prompt_tokens_details\":{\"cached_tokens\":64}}}\n\n",
                 "data: [DONE]\n\n"
             );
             // Intentionally keep the socket open with no Content-Length/EOF after [DONE].
@@ -1934,5 +1961,77 @@ mod llm_tests {
         .expect("stream must terminate promptly on [DONE]")
         .expect("completion should succeed");
         assert_eq!(comp.content, "done ok");
+        assert_eq!(comp.tir_hops.len(), 1);
+        assert_eq!(comp.tir_hops[0].tool, "python_calc");
+        assert_eq!(comp.kiln_loop_passes, 0);
+        assert_eq!((comp.prompt_tokens, comp.cached_prompt_tokens), (120, 64));
+    }
+
+    #[tokio::test]
+    async fn native_usage_mismatch_does_not_fabricate_tir_hops() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let _server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            let body = concat!(
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"[tir:python_calc] 2+2 => 4 (1ms)\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"four\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: {\"choices\":[],\"usage\":{\"barbatos_tir_hops\":5,\"barbatos_loop_passes\":3,\"kiln_loop_passes\":270,\"prompt_tokens\":100,\"completion_tokens\":10}}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{}",
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.flush().await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        });
+
+        let cfg = LlmClientConfig {
+            base_url: format!("http://{addr}/v1"),
+            tir_mode: "off".to_string(),
+            ..LlmClientConfig::default()
+        };
+        let client = BasaltClient::new(cfg);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let msgs = vec![ChatMessage {
+            role: "user".to_string(),
+            content: "calc".to_string(),
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+            images: None,
+            tir_hops: None,
+        }];
+
+        let comp = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.stream_chat_with_options(
+                "local-test",
+                ThinkingLevel::Off,
+                &msgs,
+                &[],
+                &BasaltRequestOptions::default(),
+                tx,
+            ),
+        )
+        .await
+        .expect("stream must terminate promptly on [DONE]")
+        .expect("completion should succeed");
+
+        assert_eq!(comp.content, "four");
+        // Reported usage says 5 hops, but only 1 marker was parsed — never fabricate records.
+        assert_eq!(comp.tir_hops.len(), 1);
+        assert_eq!(comp.tir_hops[0].tool, "python_calc");
+        // Legacy kiln_loop_passes remains independent from barbatos_loop_passes (3).
+        assert_eq!(comp.kiln_loop_passes, 270);
     }
 }

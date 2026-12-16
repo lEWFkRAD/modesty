@@ -6,9 +6,7 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use modesty_core::{
-    ModestyRuntime, StreamEvent,
-};
+use modesty_core::{ModestyRuntime, StreamEvent};
 use modesty_effects::PendingApproval;
 use serde::Deserialize;
 use serde_json::{json, Value};

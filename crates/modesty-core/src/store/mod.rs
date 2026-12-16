@@ -25,6 +25,18 @@ use anyhow::{Context, Result};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
+/// Add a column to an existing table, tolerating only the expected "duplicate column name"
+/// error from re-running schema initialization. Every other SQLite error is propagated so real
+/// migration failures are never silently swallowed.
+fn migrate_add_column(conn: &Connection, table: &str, column: &str, col_type: &str) -> Result<()> {
+    let sql = format!("ALTER TABLE {table} ADD COLUMN {column} {col_type}");
+    match conn.execute(&sql, []) {
+        Ok(_) => Ok(()),
+        Err(e) if e.to_string().contains("duplicate column name") => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Messages / sessions
 // ---------------------------------------------------------------------------
@@ -174,7 +186,7 @@ impl SessionStore {
 
     fn init_schema(conn: &Connection) -> Result<()> {
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-        let _ = conn.execute_batch(
+        conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA temp_store = MEMORY;
@@ -183,7 +195,7 @@ impl SessionStore {
              PRAGMA wal_autocheckpoint = 1000;
              PRAGMA journal_size_limit = 8388608;
              PRAGMA wal_checkpoint(PASSIVE);",
-        );
+        )?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS sessions (
                 id TEXT PRIMARY KEY,
@@ -283,25 +295,48 @@ impl SessionStore {
                 updated_at TEXT NOT NULL
             );",
         )?;
-        let _ = conn.execute("ALTER TABLE messages ADD COLUMN reasoning_content TEXT", []);
-        let _ = conn.execute("ALTER TABLE messages ADD COLUMN images TEXT", []);
-        let _ = conn.execute("ALTER TABLE sessions ADD COLUMN scope TEXT", []);
-        let _ = conn.execute("ALTER TABLE sessions ADD COLUMN persona TEXT", []);
-        let _ = conn.execute("ALTER TABLE sessions ADD COLUMN external_key TEXT", []);
-        match conn.execute("ALTER TABLE sessions ADD COLUMN origin TEXT", []) {
-            Ok(_) => {}
-            Err(e) if e.to_string().contains("duplicate column name") => {}
-            Err(e) => return Err(e.into()),
-        }
-        match conn.execute("ALTER TABLE messages ADD COLUMN tir_hops TEXT", []) {
-            Ok(_) => {}
-            Err(e) if e.to_string().contains("duplicate column name") => {}
-            Err(e) => return Err(e.into()),
-        }
-        let _ = conn.execute(
+        migrate_add_column(conn, "messages", "reasoning_content", "TEXT")?;
+        migrate_add_column(conn, "messages", "images", "TEXT")?;
+        migrate_add_column(conn, "sessions", "scope", "TEXT")?;
+        migrate_add_column(conn, "sessions", "persona", "TEXT")?;
+        migrate_add_column(conn, "sessions", "external_key", "TEXT")?;
+        migrate_add_column(conn, "sessions", "origin", "TEXT")?;
+        migrate_add_column(conn, "messages", "tir_hops", "TEXT")?;
+        conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_sessions_external_key ON sessions(external_key)",
             [],
-        );
+        )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrate_add_column_is_idempotent_on_duplicate_columns() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute("CREATE TABLE sample (id INTEGER PRIMARY KEY)", [])
+            .unwrap();
+        migrate_add_column(&conn, "sample", "extra", "TEXT").unwrap();
+        migrate_add_column(&conn, "sample", "extra", "TEXT").unwrap();
+        let mut stmt = conn.prepare("PRAGMA table_info(sample)").unwrap();
+        let columns: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert!(columns.contains(&"extra".to_string()));
+    }
+
+    #[test]
+    fn migrate_add_column_surfaces_real_sqlite_errors() {
+        let conn = Connection::open_in_memory().unwrap();
+        let err = migrate_add_column(&conn, "missing_table", "extra", "TEXT").unwrap_err();
+        assert!(
+            err.to_string().contains("no such table"),
+            "unexpected error: {err}"
+        );
     }
 }

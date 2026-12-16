@@ -394,7 +394,8 @@ fn is_blocked_ipv6(v6: Ipv6Addr) -> bool {
         return true;
     }
     let segs = v6.segments();
-    if segs[0] == 0 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0 {
+    if segs[0] == 0 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0
+    {
         let v4 = Ipv4Addr::from(((segs[6] as u32) << 16) | (segs[7] as u32));
         return is_blocked_ipv4(v4);
     }

@@ -352,14 +352,38 @@ def infer_domain(prompt: str, response: str, tir_hops: list[dict[str, Any]]) -> 
     return "general"
 
 
-def normalize_error_signature(raw: str) -> str:
-    """Collapse paths, line numbers, UUIDs, and numbers so recurring errors cluster cleanly."""
-    s = scrub_text(raw, max_len=240).lower()
-    s = re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "<uuid>", s)
-    s = re.sub(r"/home/[^/\s'\"]+/[^\s'\"]+", "<path>", s)
-    s = re.sub(r"\b\d+\b", "<n>", s)
+def normalize_error_signature(tool: str, raw_reason: str) -> str:
+    """Collapse a tool failure into a deterministic (tool, error_class) signature.
+
+    Volatile payload fragments are stripped so the same failure class merges into
+    a single proposal: file paths, UUIDs, timestamps, line numbers, quoted
+    command arguments, tool-call argument text, and bare numbers.
+    """
+    s = scrub_text(raw_reason or "", max_len=320).lower()
+    s = re.sub(
+        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+        "<uuid>",
+        s,
+    )
+    # ISO dates and timestamps
+    s = re.sub(r"\b\d{4}-\d{2}-\d{2}(?:[t ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?z?)?\b", "<ts>", s)
+    s = re.sub(r"\b\d{1,2}:\d{2}(?::\d{2})?\b", "<ts>", s)
+    # File paths, including redacted /home/<user>/... forms
+    s = re.sub(r"(?:~|/(?:home|users|tmp|var|etc|opt|srv|mnt|root))[^\s'\"()]*", "<path>", s)
+    s = re.sub(r"\b[a-z]:\\[^\s'\"]+", "<path>", s)
+    # Quoted arguments
+    s = re.sub(r"'[^']*'", "<arg>", s)
+    s = re.sub(r'"[^"]*"', "<arg>", s)
+    # Inline tool-call arguments such as fs_inspect(read_lines /path)
+    s = re.sub(r"\b([a-z_][a-z0-9_]*)\([^)]*\)", r"\1(<args>)", s)
+    # Line references and bare numbers
+    s = re.sub(r"\bline\s+\d+\b", "line <n>", s)
+    s = re.sub(r"(?<=:)\d+\b", "<n>", s)
+    s = re.sub(r"(?<![a-z_])\d+", "<n>", s)
     s = re.sub(r"\s+", " ", s).strip()
-    return s[:160]
+    tool_norm = re.sub(r"\s+", "_", (tool or "unknown_tool").strip().lower())
+    reason_norm = s[:160]
+    return f"{tool_norm}:{reason_norm}"
 
 
 def atomic_write_text(path: Path, content: str) -> None:
@@ -671,47 +695,55 @@ def iter_melange_counterfactuals(melange_dir: Path, policy: dict[str, Any]) -> t
     return pairs, skipped_encrypted
 
 
-def prune_stale_proposals(proposals_dir: Path, *, max_age_days: int = 14, max_files: int = 50) -> int:
-    """Prune stale prop_*.json files older than max_age_days (by last_seen_ts/updated_at) and cap to max_files."""
+def prune_stale_proposals(
+    proposals_dir: Path,
+    max_age_days: int = 7,
+    archive_dir: Path | None = None,
+) -> int:
+    """Archive stale auto-generated prop_*.json files older than max_age_days.
+
+    Only pending/failed auto-generated prop_*.json files are eligible. Human
+    proposal records (rsi-order-*.json) and verified_*.json records are never
+    touched. Archived files are moved (not deleted) into archive_dir, which
+    defaults to proposals_dir / "archive".
+    """
     if not proposals_dir.is_dir():
         return 0
+    archive_root = archive_dir if archive_dir is not None else (proposals_dir / "archive")
     cutoff = time.time() - max_age_days * 86400.0
-    kept: list[tuple[float, Path]] = []
-    removed = 0
-    for p in proposals_dir.glob("prop_*.json"):
+    moved = 0
+    for p in sorted(proposals_dir.glob("prop_*.json")):
+        if not p.is_file():
+            continue
         try:
-            fallback_ts = p.stat().st_mtime
+            effective_ts = p.stat().st_mtime
         except OSError:
             continue
-        effective_ts = fallback_ts
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 if isinstance(data.get("last_seen_ts"), (int, float)):
                     effective_ts = float(data["last_seen_ts"])
                 else:
-                    parsed = _parse_iso_ts(data.get("last_seen_at") or data.get("updated_at"))
+                    parsed = _parse_iso_ts(
+                        data.get("last_seen_at") or data.get("updated_at") or data.get("created_at")
+                    )
                     if parsed is not None:
                         effective_ts = parsed
         except Exception:
             pass
-        if effective_ts < cutoff:
-            try:
-                p.unlink()
-                removed += 1
-            except OSError:
-                pass
-        else:
-            kept.append((effective_ts, p))
-    if len(kept) > max_files:
-        kept.sort(key=lambda item: item[0], reverse=True)
-        for _ts, stale_path in kept[max_files:]:
-            try:
-                stale_path.unlink()
-                removed += 1
-            except OSError:
-                pass
-    return removed
+        if effective_ts >= cutoff:
+            continue
+        try:
+            archive_root.mkdir(parents=True, exist_ok=True)
+            target = archive_root / p.name
+            if target.exists():
+                target = archive_root / f"{p.stem}.{int(time.time())}{p.suffix}"
+            os.replace(p, target)
+            moved += 1
+        except OSError:
+            pass
+    return moved
 
 
 def route_coevolution(
@@ -759,6 +791,8 @@ def route_coevolution(
                 "root_cause": root_cause,
                 "signal_count": 1,
                 "sample_trace": sample_trace,
+                "sample_traces": [sample_trace],
+                "signature": signature,
                 "suggested_layer": suggested_layer,
                 "status": "pending",
                 "source_signals": [source_signal],
@@ -771,6 +805,9 @@ def route_coevolution(
                 bucket["last_seen_ts"] = obs
             if source_signal not in bucket["source_signals"]:
                 bucket["source_signals"].append(source_signal)
+            samples = bucket.setdefault("sample_traces", [])
+            if sample_trace not in samples and len(samples) < 3:
+                samples.append(sample_trace)
 
     # Queue 2 accumulators: deduplicated by frontier row id
     frontier_rows: dict[str, dict[str, Any]] = {}
@@ -851,7 +888,7 @@ def route_coevolution(
                 continue
             tool = str(hop.get("tool") or "unknown_tool")
             summary = str(hop.get("summary") or "")
-            sig = normalize_error_signature(f"{tool}: {summary}")
+            sig = normalize_error_signature(tool, summary)
             layer = "tir_kernel"
             if "[sense:pain]" in summary.lower():
                 title = f"TIR repeated pain-loop on `{tool}`"
@@ -989,7 +1026,7 @@ def route_coevolution(
         if not is_actionable_harness_audit_failure(kind, decision, summary, output_preview):
             continue
         layer = "tool_policy" if decision == "denied" else "modesty_harness"
-        sig = normalize_error_signature(f"audit:{kind}:{decision}:{output_preview or summary}")
+        sig = normalize_error_signature(kind, f"{decision}:{output_preview or summary}")
         record_proposal(
             suggested_layer=layer,
             title=f"Audit {decision or 'failure'} in `{kind}`",
@@ -1015,7 +1052,7 @@ def route_coevolution(
         kind = ev["kind"]
         if kind == "tir_error":
             layer = "tir_kernel"
-            sig = normalize_error_signature(f"dream:{detail}")
+            sig = normalize_error_signature("dream", detail)
             record_proposal(
                 suggested_layer=layer,
                 title=f"Dream-journal TIR error pattern",
@@ -1175,7 +1212,7 @@ def route_coevolution(
             atomic_write_text(p_path, json.dumps(prop, indent=2) + "\n")
             written_files.append(str(p_path))
 
-        prune_stale_proposals(proposals_dir, max_age_days=14, max_files=50)
+        prune_stale_proposals(proposals_dir, max_age_days=14)
 
         frontier_lines = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in frontier_list)
         atomic_write_text(frontier_path, frontier_lines)
@@ -1253,7 +1290,50 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_MODESTY_DIR, help="Output base directory (default ~/.modesty)")
     ap.add_argument("--dry-run", action="store_true", help="Classify and report without writing queue files")
     ap.add_argument("--json", action="store_true", help="Print JSON summary to stdout")
+    ap.add_argument(
+        "--prune-stale",
+        action="store_true",
+        help="Archive stale auto-generated prop_*.json files into proposals/archive and exit",
+    )
+    ap.add_argument(
+        "--stale-days",
+        type=int,
+        default=7,
+        help="Age cutoff in days for --prune-stale (default 7)",
+    )
     args = ap.parse_args(argv)
+
+    if args.prune_stale:
+        proposals_dir = args.out_dir / "proposals"
+        if args.dry_run:
+            # Dry-run counts candidates without moving files.
+            cutoff = time.time() - args.stale_days * 86400.0
+            candidates = 0
+            for p in sorted(proposals_dir.glob("prop_*.json")):
+                try:
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                except Exception:
+                    data = {}
+                ts = p.stat().st_mtime
+                if isinstance(data, dict) and isinstance(data.get("last_seen_ts"), (int, float)):
+                    ts = float(data["last_seen_ts"])
+                elif isinstance(data, dict):
+                    parsed = _parse_iso_ts(data.get("last_seen_at") or data.get("updated_at") or data.get("created_at"))
+                    if parsed is not None:
+                        ts = parsed
+                if ts < cutoff:
+                    candidates += 1
+            if args.json:
+                print(json.dumps({"dry_run": True, "stale_days": args.stale_days, "would_archive": candidates}, indent=2))
+            else:
+                print(f"[coevolution-router] prune-stale DRY-RUN would_archive={candidates} days={args.stale_days}")
+            return 0
+        moved = prune_stale_proposals(proposals_dir, max_age_days=args.stale_days)
+        if args.json:
+            print(json.dumps({"dry_run": False, "stale_days": args.stale_days, "archived": moved}, indent=2))
+        else:
+            print(f"[coevolution-router] prune-stale archived={moved} days={args.stale_days} dir={proposals_dir / 'archive'}")
+        return 0
 
     summary = route_coevolution(
         input_jsonl=args.input,

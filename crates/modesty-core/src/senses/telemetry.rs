@@ -71,7 +71,11 @@ pub struct NativeHardwareSnapshot {
     pub network_error: Option<String>,
 }
 
-async fn run_cmd_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Result<String, String> {
+async fn run_cmd_with_timeout(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<String, String> {
     let mut cmd = tokio::process::Command::new(program);
     cmd.args(args)
         .stdin(std::process::Stdio::null())
@@ -86,7 +90,10 @@ async fn run_cmd_with_timeout(program: &str, args: &[&str], timeout: Duration) -
         }
         Ok(Ok(out)) => Err(format!("{program} exited with {}", out.status)),
         Ok(Err(e)) => Err(format!("{program} unavailable: {e}")),
-        Err(_) => Err(format!("{program} timed out after {}ms", timeout.as_millis())),
+        Err(_) => Err(format!(
+            "{program} timed out after {}ms",
+            timeout.as_millis()
+        )),
     }
 }
 
@@ -99,16 +106,8 @@ pub fn parse_nvidia_smi_csv(raw: &str) -> Vec<GpuReading> {
             continue;
         }
         let temp_c = parts[0].trim_end_matches('C').trim().parse::<i32>().ok();
-        let used = parts[1]
-            .trim_end_matches("MiB")
-            .trim()
-            .parse::<u64>()
-            .ok();
-        let total = parts[2]
-            .trim_end_matches("MiB")
-            .trim()
-            .parse::<u64>()
-            .ok();
+        let used = parts[1].trim_end_matches("MiB").trim().parse::<u64>().ok();
+        let total = parts[2].trim_end_matches("MiB").trim().parse::<u64>().ok();
         let util_pct = parts[3].trim_end_matches('%').trim().parse::<u32>().ok();
         let name = parts[4..].join(", ");
         if let (Some(vram_used_mib), Some(vram_total_mib)) = (used, total) {

@@ -11,12 +11,16 @@ fn emit_git_env(manifest_dir: &Path) {
         let git_dir = if dot_git.is_dir() {
             Some(dot_git)
         } else if dot_git.is_file() {
-            std::fs::read_to_string(&dot_git)
-                .ok()
-                .and_then(|t| t.trim().strip_prefix("gitdir:").map(|r| {
+            std::fs::read_to_string(&dot_git).ok().and_then(|t| {
+                t.trim().strip_prefix("gitdir:").map(|r| {
                     let p = PathBuf::from(r.trim());
-                    if p.is_absolute() { p } else { dir.join(p) }
-                }))
+                    if p.is_absolute() {
+                        p
+                    } else {
+                        dir.join(p)
+                    }
+                })
+            })
         } else {
             None
         };
@@ -52,12 +56,19 @@ fn emit_git_env(manifest_dir: &Path) {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "unknown".to_string())
     };
-    println!("cargo:rustc-env=MODESTY_BUILD_GIT_SHA={}", git(&["rev-parse", "--short", "HEAD"]));
-    println!("cargo:rustc-env=MODESTY_BUILD_COMMIT_AT={}", git(&["show", "-s", "--format=%cI", "HEAD"]));
+    println!(
+        "cargo:rustc-env=MODESTY_BUILD_GIT_SHA={}",
+        git(&["rev-parse", "--short", "HEAD"])
+    );
+    println!(
+        "cargo:rustc-env=MODESTY_BUILD_COMMIT_AT={}",
+        git(&["show", "-s", "--format=%cI", "HEAD"])
+    );
 }
 
 fn main() {
-    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into()));
+    let manifest_dir =
+        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into()));
     emit_git_env(&manifest_dir);
 
     println!("cargo:rerun-if-changed=assets/web_ui.html");

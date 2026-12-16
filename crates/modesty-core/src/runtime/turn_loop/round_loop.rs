@@ -895,6 +895,14 @@ impl<'a> TurnRunner<'a> {
         let (thinking, force_auto) = (self.thinking, self.force_auto);
         let turn_id = self.turn_id.as_str();
         let turn_label = self.turn_label.as_str();
+        let turn_goal = self
+            .msgs
+            .iter()
+            .rev()
+            .find(|m| m.role == "user" && m.content.trim() != "[continued after approval]")
+            .map(|m| m.content.clone())
+            .unwrap_or_default();
+        let turn_goal_ref = turn_goal.as_str();
         let cp_flag_base = Arc::clone(&self.cp_created);
         let cp_lock_base = Arc::clone(&self.cp_lock);
         parallel_tools::execute_waves_cancellable(
@@ -912,6 +920,7 @@ impl<'a> TurnRunner<'a> {
                     let env = ToolCallEnv {
                         rt,
                         session_id: sid,
+                        turn_goal: turn_goal_ref,
                         scope_ref: scope,
                         scope_name_ref,
                         tx_ref,

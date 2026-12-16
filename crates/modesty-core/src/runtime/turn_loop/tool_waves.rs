@@ -64,6 +64,7 @@ pub(super) type PendingApprovalPaths = Arc<std::sync::Mutex<(Vec<Option<PathBuf>
 pub(super) struct ToolCallEnv<'a> {
     pub(super) rt: &'a ModestyRuntime,
     pub(super) session_id: &'a str,
+    pub(super) turn_goal: &'a str,
     pub(super) scope_ref: Option<&'a ScopeDefinition>,
     pub(super) scope_name_ref: Option<&'a str>,
     pub(super) tx_ref: &'a UnboundedSender<StreamEvent>,
@@ -155,6 +156,9 @@ async fn execute_tool_call(
         let outcome = rt.effects.record_denied(sid, &eff, &e.to_string());
         return denied(tc, wire_name, outcome);
     }
+    if let Some(gated) = check_cua_risk_gate(env, &tc, &wire_name, &eff, &args).await {
+        return gated;
+    }
     let decision = match rt.effects.evaluate(&eff) {
         EffectDecision::Confirm if env.force_auto => EffectDecision::Auto,
         other => other,
@@ -177,6 +181,116 @@ async fn execute_tool_call(
         }
     }
 }
+fn truncate_cua_gate_text(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_string()
+    } else {
+        let mut out: String = trimmed.chars().take(max_chars).collect();
+        out.push_str(" [...]");
+        out
+    }
+}
+
+fn cua_plugin_tool_target(eff: &EffectRequest) -> Option<(&str, &str)> {
+    let EffectRequest::PluginTool {
+        plugin,
+        tool,
+        read_only,
+        ..
+    } = eff
+    else {
+        return None;
+    };
+    if *read_only || !modesty_plugins::cua_telemetry::is_cua_tool(plugin, tool) {
+        return None;
+    }
+    Some((plugin.as_str(), tool.as_str()))
+}
+
+/// Pre-dispatch CuaGate risk check for mutating computer-use plugin calls.
+///
+/// - `Some(false)` from `:8015`: routine reversible action, continue normally.
+/// - `Some(true)` or `None` (adapter disabled/abstaining/timed out): fail closed by
+///   queueing a human approval before the CUA action is dispatched.
+/// - Non-CUA or read-only calls, and runtimes without a decision adapter, are untouched.
+async fn check_cua_risk_gate(
+    env: &ToolCallEnv<'_>,
+    tc: &ToolCall,
+    wire_name: &str,
+    eff: &EffectRequest,
+    args: &Value,
+) -> Option<ToolExecResult> {
+    let (plugin, tool) = cua_plugin_tool_target(eff)?;
+    if !env.rt.decision.is_enabled() {
+        return None;
+    }
+    let args_text = env.rt.scrub(&args.to_string());
+    let action = truncate_cua_gate_text(&format!("plugin {plugin}.{tool} args={args_text}"), 400);
+    let observation = if env.turn_goal.trim().is_empty() {
+        String::new()
+    } else {
+        format!("User task: {}", truncate_cua_gate_text(env.turn_goal, 400))
+    };
+    let gate = env
+        .rt
+        .decision
+        .is_cua_action_risky(&action, &observation, &[], env.session_id)
+        .await;
+    let risky = match gate {
+        Some((false, _)) => return None,
+        Some((true, _)) => true,
+        None => true,
+    };
+    if !risky {
+        return None;
+    }
+    let approval = env.rt.effects.queue_approval_for_tool(
+        env.session_id,
+        eff.clone(),
+        Some(tc.id.clone()),
+        Some(wire_name.to_string()),
+    );
+    Some(ToolExecResult::Pending { approval })
+}
+
+/// Post-dispatch CuaGate step-completion annotation for mutating CUA actions.
+/// Appends a compact `[CuaGate] step_done=yes|no decision_id=...` note to the
+/// tool result so the model can see the fast yes/no micro-check without waiting
+/// for another main-model round. Only runs when `:8015` returns a decision.
+async fn annotate_cua_step_gate(
+    env: &ToolCallEnv<'_>,
+    eff: &EffectRequest,
+    outcome: &mut EffectOutcome,
+) {
+    let Some((plugin, tool)) = cua_plugin_tool_target(eff) else {
+        return;
+    };
+    if !outcome.ok || !env.rt.decision.is_enabled() {
+        return;
+    }
+    let goal = env.turn_goal.trim();
+    if goal.is_empty() {
+        return;
+    }
+    let observation = format!(
+        "tool {plugin}.{tool} result: {}",
+        truncate_cua_gate_text(&outcome.output, 600)
+    );
+    if let Some((done, decision_id)) = env
+        .rt
+        .decision
+        .is_step_done(goal, &observation, &[], env.session_id)
+        .await
+    {
+        outcome.output.push_str(&format!(
+            "\n\n[CuaGate] step_done={} decision_id={}",
+            if done { "yes" } else { "no" },
+            decision_id
+        ));
+    }
+}
+
 async fn run_pre_tool_hook(
     env: &ToolCallEnv<'_>,
     tc: &ToolCall,
@@ -268,6 +382,7 @@ async fn run_auto_effect(
     let mut outcome = rt
         .execute_effect_with_plugins(sid, &eff, "auto", env.scope_ref)
         .await;
+    annotate_cua_step_gate(env, &eff, &mut outcome).await;
     if matches!(
         tc.name.as_str(),
         "write_file" | "edit_file" | "apply_verified_diff" | "terminal" | "exec"
@@ -396,4 +511,409 @@ pub(super) async fn describe_guarded_calls(
         ));
     }
     descriptors
+}
+
+#[cfg(test)]
+mod cua_gate_tests {
+    use super::*;
+    use crate::config::{ModestyConfig, ThinkingLevel};
+    use crate::llm::ToolCall;
+    use modesty_effects::EffectOutcome;
+    use modesty_effects::EffectRequest;
+    use modesty_secrets::SecretVault;
+    use serde_json::json;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::mpsc::unbounded_channel;
+
+    async fn spawn_decision_mock(
+        winner: &'static str,
+        status: &'static str,
+    ) -> (
+        String,
+        Arc<tokio::sync::Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let seen_c = Arc::clone(&seen);
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                while let Ok(n) = sock.read(&mut tmp).await {
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&buf[..pos]).to_string();
+                        let cl = headers
+                            .lines()
+                            .find_map(|l| {
+                                let lower = l.to_ascii_lowercase();
+                                lower
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if buf.len() >= pos + 4 + cl {
+                            break;
+                        }
+                    }
+                }
+                let body = String::from_utf8_lossy(&buf).to_string();
+                seen_c.lock().await.push(body);
+                let winner_json = if winner.is_empty() {
+                    "null".to_string()
+                } else {
+                    format!("\"{winner}\"")
+                };
+                let reason_json = if status == "decision" {
+                    "null".to_string()
+                } else {
+                    "\"engine_error\"".to_string()
+                };
+                let resp_body = format!(
+                    "{{\"decision_id\":\"dec_test\",\"decision_type\":\"test\",\"kind\":\"yesno\",\"raw_score_source\":\"logprobs\",\"candidates\":[],\"outcome\":{{\"status\":\"{status}\",\"winner_id\":{winner_json},\"top_candidate_id\":null,\"value\":null,\"abstain_reason\":{reason_json},\"margin\":null}},\"latency_ms\":1.0}}"
+                );
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = sock.write_all(response.as_bytes()).await;
+            }
+        });
+        (format!("http://127.0.0.1:{}", addr.port()), seen, handle)
+    }
+
+    async fn make_gate_fixture(
+        url: &str,
+    ) -> (
+        tempfile::TempDir,
+        Arc<ModestyRuntime>,
+        String,
+        tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+        Arc<AtomicBool>,
+        Arc<Mutex<()>>,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = ModestyConfig {
+            data_dir: dir.path().display().to_string(),
+            cwd: dir.path().display().to_string(),
+            model: "qwen4-35b-a3b".to_string(),
+            tir_mode: "off".to_string(),
+            ..ModestyConfig::default()
+        };
+        cfg.decision_adapter_url = Some(url.to_string());
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let sid = rt.create_session().await;
+        let (tx, _rx) = unbounded_channel();
+        (
+            dir,
+            rt,
+            sid,
+            tx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Mutex::new(())),
+        )
+    }
+
+    fn cua_act_request(args: &Value) -> EffectRequest {
+        EffectRequest::PluginTool {
+            plugin: "cua-pointer".to_string(),
+            tool: "cua_pointer_act".to_string(),
+            args: args.clone(),
+            read_only: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_wave_call_pauses_for_approval_when_cua_risk_gate_flags_action() {
+        let (url, seen, handle) = spawn_decision_mock("yes", "decision").await;
+        let (_dir, rt, sid, tx, cp_flag, cp_lock) = make_gate_fixture(&url).await;
+        let goal = "Delete the account";
+        let args = json!({"instruction": "Click the Delete Account button"});
+        let tc = ToolCall {
+            id: "call_wave".into(),
+            name: "mcp__cua-pointer__cua_pointer_act".into(),
+            arguments: args.to_string(),
+            extra_content: None,
+        };
+        let desc = crate::parallel_tools::describe_batch_call(
+            0,
+            &rt.config.cwd,
+            &tc.name,
+            &args,
+            None,
+            false,
+        );
+        let pending_state: PendingApprovalPaths =
+            Arc::new(std::sync::Mutex::new((Vec::new(), false)));
+        let env = ToolCallEnv {
+            rt: &rt,
+            session_id: &sid,
+            turn_goal: goal,
+            scope_ref: None,
+            scope_name_ref: None,
+            tx_ref: &tx,
+            tools_slice: &[],
+            model_ref: "m",
+            active_thinking: ThinkingLevel::Off,
+            force_auto: false,
+            round_verify_passed: false,
+            cp_flag: &cp_flag,
+            cp_lock: &cp_lock,
+            turn_id_ref: "t1",
+            turn_label_ref: "lbl",
+        };
+        let res =
+            execute_wave_call(&env, &tc, tc.name.clone(), None, &desc, &pending_state, 5).await;
+        assert!(matches!(res, ToolExecResult::Pending { .. }));
+        assert_eq!(rt.effects.pending_count(), 1);
+        let seen = seen.lock().await;
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].contains("modesty:cua-action-risk"));
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn cua_risk_gate_routine_action_passes_without_approval() {
+        let (url, seen, handle) = spawn_decision_mock("no", "decision").await;
+        let (_dir, rt, sid, tx, cp_flag, cp_lock) = make_gate_fixture(&url).await;
+        let goal = "Click the Apply Filter button";
+        let env = ToolCallEnv {
+            rt: &rt,
+            session_id: &sid,
+            turn_goal: goal,
+            scope_ref: None,
+            scope_name_ref: None,
+            tx_ref: &tx,
+            tools_slice: &[],
+            model_ref: "m",
+            active_thinking: ThinkingLevel::Off,
+            force_auto: false,
+            round_verify_passed: false,
+            cp_flag: &cp_flag,
+            cp_lock: &cp_lock,
+            turn_id_ref: "t1",
+            turn_label_ref: "lbl",
+        };
+        let args = json!({"instruction": "Click the Apply Filter button"});
+        let eff = cua_act_request(&args);
+        let tc = ToolCall {
+            id: "call_1".into(),
+            name: "mcp__cua-pointer__cua_pointer_act".into(),
+            arguments: args.to_string(),
+            extra_content: None,
+        };
+        let res =
+            check_cua_risk_gate(&env, &tc, "mcp__cua-pointer__cua_pointer_act", &eff, &args).await;
+        assert!(res.is_none());
+        assert_eq!(rt.effects.pending_count(), 0);
+        let seen = seen.lock().await;
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].contains("modesty:cua-action-risk"));
+        assert!(seen[0].contains("cua-pointer.cua_pointer_act"));
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn cua_risk_gate_risky_action_queues_approval() {
+        let (url, _seen, handle) = spawn_decision_mock("yes", "decision").await;
+        let (_dir, rt, sid, tx, cp_flag, cp_lock) = make_gate_fixture(&url).await;
+        let goal = "Delete the account";
+        let env = ToolCallEnv {
+            rt: &rt,
+            session_id: &sid,
+            turn_goal: goal,
+            scope_ref: None,
+            scope_name_ref: None,
+            tx_ref: &tx,
+            tools_slice: &[],
+            model_ref: "m",
+            active_thinking: ThinkingLevel::Off,
+            force_auto: false,
+            round_verify_passed: false,
+            cp_flag: &cp_flag,
+            cp_lock: &cp_lock,
+            turn_id_ref: "t1",
+            turn_label_ref: "lbl",
+        };
+        let args = json!({"instruction": "Click the Delete Account button"});
+        let eff = cua_act_request(&args);
+        let tc = ToolCall {
+            id: "call_2".into(),
+            name: "mcp__cua-pointer__cua_pointer_act".into(),
+            arguments: args.to_string(),
+            extra_content: None,
+        };
+        let res =
+            check_cua_risk_gate(&env, &tc, "mcp__cua-pointer__cua_pointer_act", &eff, &args).await;
+        assert!(matches!(res, Some(ToolExecResult::Pending { .. })));
+        assert_eq!(rt.effects.pending_count(), 1);
+        let pending = rt.effects.list_pending();
+        assert_eq!(
+            pending[0].tool_name.as_deref(),
+            Some("mcp__cua-pointer__cua_pointer_act")
+        );
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn cua_risk_gate_fails_closed_when_adapter_abstains() {
+        let (url, _seen, handle) = spawn_decision_mock("", "abstain").await;
+        let (_dir, rt, sid, tx, cp_flag, cp_lock) = make_gate_fixture(&url).await;
+        let goal = "Click Save";
+        let env = ToolCallEnv {
+            rt: &rt,
+            session_id: &sid,
+            turn_goal: goal,
+            scope_ref: None,
+            scope_name_ref: None,
+            tx_ref: &tx,
+            tools_slice: &[],
+            model_ref: "m",
+            active_thinking: ThinkingLevel::Off,
+            force_auto: false,
+            round_verify_passed: false,
+            cp_flag: &cp_flag,
+            cp_lock: &cp_lock,
+            turn_id_ref: "t1",
+            turn_label_ref: "lbl",
+        };
+        let args = json!({"instruction": "Click Save"});
+        let eff = cua_act_request(&args);
+        let tc = ToolCall {
+            id: "call_3".into(),
+            name: "mcp__cua-pointer__cua_pointer_act".into(),
+            arguments: args.to_string(),
+            extra_content: None,
+        };
+        let res =
+            check_cua_risk_gate(&env, &tc, "mcp__cua-pointer__cua_pointer_act", &eff, &args).await;
+        assert!(matches!(res, Some(ToolExecResult::Pending { .. })));
+        assert_eq!(rt.effects.pending_count(), 1);
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn cua_gates_skip_read_only_and_non_cua_tools() {
+        let (url, seen, handle) = spawn_decision_mock("yes", "decision").await;
+        let (_dir, rt, sid, tx, cp_flag, cp_lock) = make_gate_fixture(&url).await;
+        let goal = "Read the screen";
+        let env = ToolCallEnv {
+            rt: &rt,
+            session_id: &sid,
+            turn_goal: goal,
+            scope_ref: None,
+            scope_name_ref: None,
+            tx_ref: &tx,
+            tools_slice: &[],
+            model_ref: "m",
+            active_thinking: ThinkingLevel::Off,
+            force_auto: false,
+            round_verify_passed: false,
+            cp_flag: &cp_flag,
+            cp_lock: &cp_lock,
+            turn_id_ref: "t1",
+            turn_label_ref: "lbl",
+        };
+        let args = json!({"instruction": "Read screen"});
+        let tc = ToolCall {
+            id: "call_4".into(),
+            name: "mcp__cua-pointer__cua_pointer_ground".into(),
+            arguments: args.to_string(),
+            extra_content: None,
+        };
+        let read_only_eff = EffectRequest::PluginTool {
+            plugin: "cua-pointer".to_string(),
+            tool: "cua_pointer_ground".to_string(),
+            args: args.clone(),
+            read_only: true,
+        };
+        assert!(check_cua_risk_gate(
+            &env,
+            &tc,
+            "mcp__cua-pointer__cua_pointer_ground",
+            &read_only_eff,
+            &args
+        )
+        .await
+        .is_none());
+        let mut non_cua = cua_act_request(&args);
+        if let EffectRequest::PluginTool { plugin, tool, .. } = &mut non_cua {
+            *plugin = "browser".to_string();
+            *tool = "browser_click".to_string();
+        }
+        assert!(
+            check_cua_risk_gate(&env, &tc, "mcp__browser__browser_click", &non_cua, &args)
+                .await
+                .is_none()
+        );
+        assert_eq!(rt.effects.pending_count(), 0);
+        assert!(seen.lock().await.is_empty());
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn cua_step_gate_appends_annotation_only_for_cua_mutations() {
+        let (url, seen, handle) = spawn_decision_mock("yes", "decision").await;
+        let (_dir, rt, sid, tx, cp_flag, cp_lock) = make_gate_fixture(&url).await;
+        let goal = "Click the Apply Filter button";
+        let env = ToolCallEnv {
+            rt: &rt,
+            session_id: &sid,
+            turn_goal: goal,
+            scope_ref: None,
+            scope_name_ref: None,
+            tx_ref: &tx,
+            tools_slice: &[],
+            model_ref: "m",
+            active_thinking: ThinkingLevel::Off,
+            force_auto: false,
+            round_verify_passed: false,
+            cp_flag: &cp_flag,
+            cp_lock: &cp_lock,
+            turn_id_ref: "t1",
+            turn_label_ref: "lbl",
+        };
+        let args = json!({"instruction": "Click the Apply Filter button"});
+        let eff = cua_act_request(&args);
+        let mut outcome = EffectOutcome {
+            ok: true,
+            status: "ok".to_string(),
+            output: "{\"outcome\":\"released\",\"click_x\":100,\"click_y\":200}".to_string(),
+            audit_id: "audit_1".to_string(),
+        };
+        annotate_cua_step_gate(&env, &eff, &mut outcome).await;
+        assert!(outcome
+            .output
+            .contains("[CuaGate] step_done=yes decision_id=dec_test"));
+        let seen = seen.lock().await;
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].contains("modesty:cua-step-done"));
+        drop(seen);
+
+        let read_only_eff = EffectRequest::PluginTool {
+            plugin: "cua-pointer".to_string(),
+            tool: "cua_pointer_ground".to_string(),
+            args: args.clone(),
+            read_only: true,
+        };
+        let mut ro_outcome = EffectOutcome {
+            ok: true,
+            status: "ok".to_string(),
+            output: "ground".to_string(),
+            audit_id: "audit_2".to_string(),
+        };
+        annotate_cua_step_gate(&env, &read_only_eff, &mut ro_outcome).await;
+        assert_eq!(ro_outcome.output, "ground");
+        handle.abort();
+    }
 }

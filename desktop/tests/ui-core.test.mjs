@@ -304,11 +304,15 @@ test('Spiral idle spinner removed from empty state and topbar', () => {
 
 test('Glass chat tints the pane without fading its text or composer', () => {
   const css = read('renderer/styles.css');
-  const start = css.indexOf('@media not (prefers-reduced-transparency: reduce)');
-  assert.ok(start >= 0);
-  const glass = css.slice(start, css.indexOf('\n}', start) + 2);
-  assert.match(glass, /body\.glass-window\[data-active-view="chat"\] #chat-pane\s*\{[^}]*var\(--glass-tint\)/);
-  assert.match(glass, /#chat-pane > \.composer-dock\s*\{\s*background: transparent/);
+  // MOD-553: glass rules are unconditional (Linux WebKitGTK never matched the
+  // old media wrapper); a reduced-transparency fallback must still exist.
+  const start = css.indexOf('body.glass-window:is([data-active-view="chat"], [data-active-view="appearance"])');
+  assert.ok(start >= 0, 'unconditional glass-window rules present');
+  const fallback = css.indexOf('@media (prefers-reduced-transparency: reduce)', start);
+  assert.ok(fallback > start, 'reduced-transparency fallback present');
+  const glass = css.slice(start, fallback);
+  assert.match(glass, /body\.glass-window\[data-active-view="chat"\] #chat-pane,\s*body\.glass-window\[data-active-view="appearance"\] #view-appearance\s*\{[^}]*var\(--glass-tint\)/);
+  assert.match(glass, /#chat-pane > \.composer-dock \{\s*background: transparent/);
   assert.doesNotMatch(glass, /(?:^|\s)(?:opacity|filter)\s*:|[.#]composer-card|\.bubble/m);
 });
 
@@ -319,7 +323,11 @@ test('Every selectable theme has a translucent chat tint', () => {
   const css = read('renderer/styles.css');
   for (const theme of themes) {
     const rule = css.split('body.glass-window[data-theme="' + theme + '"] {')[1]?.split('}')[0];
-    const alpha = Number(rule?.match(/--glass-tint: rgb\([^/]+\/ (\d+)%\)/)?.[1]);
-    assert.ok(alpha > 0 && alpha < 100, theme);
+    assert.ok(rule && rule.includes('--glass-tint:'), theme);
+    // MOD-553: tint alpha is user-tunable via --glass-alpha (postfx Glass
+    // Opacity slider, default 0.78) or a literal percent in (0, 100).
+    const literal = Number(rule.match(/--glass-tint: rgb\([^/]+\/ (\d+)%\)/)?.[1]);
+    const tunable = rule.includes('var(--glass-alpha');
+    assert.ok(tunable || (literal > 0 && literal < 100), theme);
   }
 });

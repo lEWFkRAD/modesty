@@ -1210,7 +1210,7 @@ def scenario_m01_decks(cdp: CDP, ctx: dict, shots: list, checks: list):
         "M-01 pill decks mounted",
     )
     decks = [
-        ("menu", "m01-desk-mode-pill", "[data-m01-mode]", 8, "m01-menu"),
+        ("menu", "m01-desk-mode-pill", "[data-m01-mode]", 9, "m01-menu"),
         ("panels", "m01-desk-panels-pill", "[data-m01-panel]", 6, "m01-panels"),
         (
             "sessions",

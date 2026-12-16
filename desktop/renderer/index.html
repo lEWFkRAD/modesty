@@ -1075,6 +1075,59 @@
             </div>
           </div>
         </div>
+<div class="panel-card" id="postfx-settings-card">
+              <div class="card-head">
+                <div>
+                  <h3>Window Glass &amp; Post-Processing</h3>
+                  <p class="card-sub">Live glass opacity, optical overlays, and selective emissive bloom. Prose and code stay crisp.</p>
+                </div>
+                <div class="postfx-preset-row" role="group" aria-label="Post-processing presets">
+                  <button type="button" class="btn-ghost btn-xs postfx-preset-btn" data-postfx-preset="clean">Clean</button>
+                  <button type="button" class="btn-ghost btn-xs postfx-preset-btn active" data-postfx-preset="default">Default</button>
+                  <button type="button" class="btn-ghost btn-xs postfx-preset-btn" data-postfx-preset="crt">CRT Rack</button>
+                  <button type="button" class="btn-ghost btn-xs postfx-preset-btn" data-postfx-preset="overdrive">Overdrive</button>
+                </div>
+              </div>
+              <div class="postfx-live-strip" aria-hidden="true">
+                <span class="postfx-live-leds">
+                  <i class="postfx-live-dot is-teal"></i>
+                  <i class="postfx-live-dot is-amber"></i>
+                  <i class="postfx-live-dot is-coral"></i>
+                  <span>LIVE BLOOM &amp; GLASS PREVIEW</span>
+                </span>
+                <span class="postfx-live-send">SEND ↑</span>
+              </div>
+              <div class="postfx-grid">
+                <label class="postfx-item postfx-item-wide">
+                  <span class="postfx-item-head"><span>Glass Opacity</span><strong data-postfx-val="glassOpacity">78%</strong></span>
+                  <input type="range" min="20" max="100" value="78" data-postfx-slider="glassOpacity" />
+                </label>
+                <label class="postfx-item">
+                  <span class="postfx-item-head"><span>Emissive Bloom</span><strong data-postfx-val="bloom">16%</strong></span>
+                  <input type="range" min="0" max="100" value="16" data-postfx-slider="bloom" />
+                </label>
+                <label class="postfx-item">
+                  <span class="postfx-item-head"><span>Optical Vignette</span><strong data-postfx-val="vignette">78%</strong></span>
+                  <input type="range" min="0" max="100" value="78" data-postfx-slider="vignette" />
+                </label>
+                <label class="postfx-item">
+                  <span class="postfx-item-head"><span>Micro-Scanlines</span><strong data-postfx-val="scanlines">2%</strong></span>
+                  <input type="range" min="0" max="100" value="2" data-postfx-slider="scanlines" />
+                </label>
+                <label class="postfx-item">
+                  <span class="postfx-item-head"><span>Film Grain</span><strong data-postfx-val="grain">2%</strong></span>
+                  <input type="range" min="0" max="100" value="2" data-postfx-slider="grain" />
+                </label>
+                <label class="postfx-item">
+                  <span class="postfx-item-head"><span>Chromatic Fringe</span><strong data-postfx-val="fringe">12%</strong></span>
+                  <input type="range" min="0" max="100" value="12" data-postfx-slider="fringe" />
+                </label>
+                <label class="postfx-item">
+                  <span class="postfx-item-head"><span>State Edge Glow</span><strong data-postfx-val="stateGlow">47%</strong></span>
+                  <input type="range" min="0" max="100" value="47" data-postfx-slider="stateGlow" />
+                </label>
+              </div>
+            </div>
       </section>
     </main>
   </div>
@@ -1140,5 +1193,6 @@
   <script src="modules/word-peek.js"></script>
   <script src="modules/updates-panel.js"></script>
   <script src="modules/m01-pill-theme.js"></script>
+  <script src="modules/postfx.js"></script>
 </body>
 </html>

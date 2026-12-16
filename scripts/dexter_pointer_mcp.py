@@ -488,6 +488,13 @@ def parse_instruction_intent(instruction: str, target_text: str | None = None) -
     if target_text and target_text.strip():
         return kind, [target_text.strip()]
 
+    candidates: list[str] = []
+    # Quoted substrings are strong explicit UI labels (e.g. 'Click "Change Difficulty" in Mines').
+    for q in re.findall(r'["\']([^"\']{1,60})["\']', instruction):
+        q = q.strip()
+        if q and q not in candidates:
+            candidates.append(q)
+
     remainder = instruction.strip().strip("\"'")
     remainder = re.sub(
         r"^(please\s+)?(double[- ]?click|right[- ]?click|triple[- ]?click|click|press|tap|hit|select|choose|open)\s+(on\s+)?(the\s+)?",
@@ -495,23 +502,48 @@ def parse_instruction_intent(instruction: str, target_text: str | None = None) -
         remainder,
         flags=re.IGNORECASE,
     ).strip().strip("\"'")
-    candidates: list[str] = []
-    if remainder:
-        candidates.append(remainder)
+    # Strip trailing context clauses like "on the calculator", "in the Mines window", "to reveal it".
+    cleaned = re.sub(
+        r"\s+(in|on)\s+(the\s+)?[a-z0-9 _-]{2,40}(\s+(window|app|dialog|panel|toolbar|menu|grid|screen))?$",
+        "",
+        remainder,
+        flags=re.IGNORECASE,
+    ).strip()
+    cleaned = re.sub(r"\s+to\s+[a-z0-9 _-]{2,40}$", "", cleaned, flags=re.IGNORECASE).strip()
+
+    for base in (remainder, cleaned):
+        if not base:
+            continue
+        if base not in candidates:
+            candidates.append(base)
         stripped = re.sub(
-            r"\s+(button|link|tab|icon|menu item|menuitem|option|checkbox|check box|item|field|folder)$",
+            r"\s+(button|link|tab|icon|menu item|menuitem|option|checkbox|check box|item|field|folder|key|toggle)$",
             "",
-            remainder,
+            base,
             flags=re.IGNORECASE,
         ).strip()
-        if stripped and stripped != remainder:
+        if stripped and stripped not in candidates:
             candidates.append(stripped)
+        no_prefix = re.sub(
+            r"^(digit|number|key|symbol|button)\s+",
+            "",
+            stripped,
+            flags=re.IGNORECASE,
+        ).strip().strip("\"'")
+        if no_prefix and no_prefix not in candidates:
+            candidates.append(no_prefix)
     return kind, candidates
 
 
+_SYMBOL_LABELS = {"+", "-", "=", ".", "/", "*", "%", "\u2212", "\u00f7", "\u00d7"}
+
+
 def _normalize_label(text: Any) -> str:
-    s = str(text or "").lower().replace("&", "").replace("\u00d7", " x ")
-    s = re.sub(r"[^a-z0-9]+", " ", s)
+    raw = str(text or "").strip()
+    if raw in _SYMBOL_LABELS:
+        return "-" if raw == "\u2212" else ("x" if raw == "\u00d7" else raw)
+    s = raw.lower().replace("&", "").replace("\u00d7", " x ").replace("\u2212", "-")
+    s = re.sub(r"[^a-z0-9+\-=./%]+", " ", s)
     return " ".join(s.split())
 
 
@@ -524,10 +556,13 @@ def score_accessibility_element(el: dict[str, Any], candidates: list[str]) -> in
     best = 0
     for raw in candidates:
         target = _normalize_label(raw)
-        if len(target) < 2:
+        if not target:
             continue
         if label == target:
             score = 100
+        elif len(target) < 2:
+            # 1-char targets (e.g. "2", "+", "=") only match exact labels to avoid false positives.
+            continue
         elif label.startswith(target + " ") or label.startswith(target):
             score = 80
         elif target in label:
@@ -961,6 +996,14 @@ class CuaScreenCapture:
         data = self._call_cua("click", args, timeout=10.0)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         return data, elapsed_ms
+
+    def bring_to_front(self, *, pid: int, window_id: int | None = None) -> tuple[dict[str, Any], float]:
+        args: dict[str, Any] = {"pid": int(pid)}
+        if window_id is not None:
+            args["window_id"] = int(window_id)
+        t0 = time.perf_counter()
+        data = self._call_cua("bring_to_front", args, timeout=6.0)
+        return data, (time.perf_counter() - t0) * 1000.0
 
     def type_text(
         self,
@@ -1629,7 +1672,7 @@ TOOLS = [
                         "properties": {
                             "action": {
                                 "type": "string",
-                                "enum": ["act", "click", "double_click", "right_click", "type_text", "press_key", "hotkey", "sleep"],
+                                "enum": ["act", "click", "double_click", "right_click", "bring_to_front", "type_text", "press_key", "hotkey", "sleep"],
                                 "description": "Step action type (default 'act' when instruction is given).",
                             },
                             "instruction": {"type": "string"},
@@ -2145,6 +2188,19 @@ class DexterMcpRuntime:
         wanted = self.resolve_wanted_rect(
             display, args.get("view"), args.get("window_title"), args.get("pid"), instruction=instruction
         )
+        # Before Dexter vision runs, raise the target window via cua-driver's bring_to_front
+        # so an occluded window is actually visible in the screenshot (Mutter ignores xdotool).
+        try:
+            vis_win = None
+            if args.get("window_title") or args.get("pid") is not None:
+                vis_win = self.capture.resolve_window(window_title=args.get("window_title"), pid=args.get("pid"))
+            elif instruction:
+                vis_win = self.capture.infer_window_from_instruction(instruction, display=display)
+            if vis_win is not None:
+                self.capture.bring_to_front(pid=vis_win.pid, window_id=vis_win.window_id)
+                time.sleep(0.06)
+        except Exception:
+            pass
 
         if delivery == "cursor":
             mouse_backend = self.mouse()
@@ -2386,6 +2442,13 @@ class DexterMcpRuntime:
                     ms = max(0, min(int(raw_step.get("ms") or 100), 5000))
                     time.sleep(ms / 1000.0)
                     results.append({"step": idx, "action": "sleep", "ok": True, "ms": ms})
+                elif action == "bring_to_front":
+                    win = self.capture.resolve_window(window_title=step_title, pid=step_pid)
+                    if win is None:
+                        raise RuntimeError(f"Window not found for bring_to_front (window_title={step_title!r}, pid={step_pid!r})")
+                    _, btf_ms = self.capture.bring_to_front(pid=win.pid, window_id=win.window_id)
+                    disp_ms += btf_ms
+                    results.append({"step": idx, "action": "bring_to_front", "ok": True, "pid": win.pid, "title": win.title})
                 elif action in ("act", "click", "double_click", "right_click"):
                     instr = str(raw_step.get("instruction") or "").strip()
                     if not instr:

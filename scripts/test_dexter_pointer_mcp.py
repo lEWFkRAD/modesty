@@ -505,6 +505,35 @@ class DexterPointerMcpTests(unittest.TestCase):
         el = {"role": "push button", "label": "8 \u00d7 8\n10 mines", "element_token": "s1:0", "enabled": True}
         self.assertIsNotNone(dpm.find_best_accessibility_element([el], ["8 x 8"]))
 
+    def test_single_char_calculator_and_clause_stripping(self) -> None:
+        kind, cands = dpm.parse_instruction_intent("Click the digit 2 button on the calculator")
+        self.assertEqual(kind, "click")
+        self.assertIn("2", cands)
+
+        calc_els = [
+            {"role": "push button", "label": "2", "element_token": "s2:0", "enabled": True},
+            {"role": "push button", "label": "+", "element_token": "s2:1", "enabled": True},
+            {"role": "push button", "label": "\u2212", "element_token": "s2:2", "enabled": True},
+            {"role": "push button", "label": "=", "element_token": "s2:3", "enabled": True},
+            {"role": "push button", "label": "2045", "element_token": "s2:4", "enabled": True},
+        ]
+        m2 = dpm.find_best_accessibility_element(calc_els, cands)
+        self.assertIsNotNone(m2)
+        assert m2 is not None
+        self.assertEqual(m2["element_token"], "s2:0")
+
+        _, plus_cands = dpm.parse_instruction_intent("Click the + button on the calculator")
+        mp = dpm.find_best_accessibility_element(calc_els, plus_cands)
+        self.assertIsNotNone(mp)
+        assert mp is not None
+        self.assertEqual(mp["element_token"], "s2:1")
+
+        _, minus_cands = dpm.parse_instruction_intent("Click the - button")
+        mm = dpm.find_best_accessibility_element(calc_els, minus_cands)
+        self.assertIsNotNone(mm)
+        assert mm is not None
+        self.assertEqual(mm["element_token"], "s2:2")
+
     def test_handle_run_steps_batches_actions_and_verifies_visual_diff(self) -> None:
         rt = dpm.DexterMcpRuntime()
         win = dpm.WindowInfo(pid=77, window_id=9, title="Evince", app_name="Evince", bounds=dpm.Rect(0, 0, 1000, 800))

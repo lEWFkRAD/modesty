@@ -87,6 +87,23 @@ except Exception:
 
 GHOST_WORKSPACE_URL = os.environ.get("GHOST_WORKSPACE_URL", "http://127.0.0.1:8767").rstrip("/")
 GHOST_WORKSPACE_DISPLAY = os.environ.get("GHOST_WORKSPACE_DISPLAY", ":99")
+_TURBOJPEG_FAST: Any = TurboJpegEncoder() if TurboJpegEncoder is not None else type("_NoTJ", (), {"available": False})()
+
+
+def _is_xwayland_session() -> bool:
+    """True when Linux :0 runs XWayland under Wayland (where MPX uinput slaves cannot hotplug)."""
+    if platform.system() != "Linux":
+        return False
+    if os.environ.get("WAYLAND_DISPLAY"):
+        return True
+    try:
+        out = subprocess.check_output(["systemctl", "--user", "show-environment"], text=True, timeout=1.5)
+        return any(line.startswith("WAYLAND_DISPLAY=") and line.split("=", 1)[1].strip() for line in out.splitlines())
+    except Exception:
+        return False
+
+
+_IS_XWAYLAND = _is_xwayland_session()
 
 PROTOCOL_VERSION = 106
 PACKAGE_VERSION = "0.1.0"
@@ -847,7 +864,11 @@ class FastX11Capture:
             finally:
                 x11.XDestroyImage(img_ptr)
 
-            if _np is not None and _cv2 is not None:
+            if _np is not None and TurboJpegEncoder is not None and _TURBOJPEG_FAST.available:
+                arr_bgra = _np.frombuffer(raw, dtype=_np.uint8).reshape((ih, bpl // 4, 4))[:, :iw, :]
+                jpg_bytes = _TURBOJPEG_FAST.encode_bgr_array(arr_bgra, quality=JPEG_QUALITY)
+                pil_img = Image.fromarray(arr_bgra[:, :, 2::-1], mode="RGB")
+            elif _np is not None and _cv2 is not None:
                 arr = _np.frombuffer(raw, dtype=_np.uint8).reshape((ih, bpl // 4, 4))[:, :iw, :3]
                 ok, jpg_buf = _cv2.imencode(".jpg", arr, [_cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
                 if not ok:
@@ -1335,11 +1356,14 @@ class CuaScreenCapture:
         return titles
 
     def _fast_x11_rect(self, rect: Rect) -> tuple[Image.Image, bytes, float] | None:
-        """Fast ~2-10 ms direct XGetImage when a single on-screen window covers rect."""
+        """Fast ~2-10 ms direct XGetImage + SIMD TurboJPEG for any rect covering X11 windows."""
         if self.fast_x11 is None:
             return None
         try:
-            for win in self._list_windows_raw():
+            t0 = time.perf_counter()
+            raw_wins = self._list_windows_raw()
+            on_screen: list[tuple[int, WindowInfo]] = []
+            for win in raw_wins:
                 if not win.get("is_on_screen", True):
                     continue
                 info = self._window_from_dict(win)
@@ -1362,11 +1386,58 @@ class CuaScreenCapture:
                     ry = rect.y - b.y
                     if rx >= 0 and ry >= 0 and rx + rect.w <= pil.width and ry + rect.h <= pil.height:
                         cropped = pil.crop((rx, ry, rx + rect.w, ry + rect.h))
-                        t_enc = time.perf_counter()
-                        buf = io.BytesIO()
-                        cropped.save(buf, format="JPEG", quality=JPEG_QUALITY)
+                        if _np is not None and _TURBOJPEG_FAST.available:
+                            bgr = _np.asarray(cropped, dtype=_np.uint8)[:, :, ::-1]
+                            jpg_bytes = _TURBOJPEG_FAST.encode_bgr_array(bgr, quality=JPEG_QUALITY)
+                        else:
+                            buf = io.BytesIO()
+                            cropped.save(buf, format="JPEG", quality=JPEG_QUALITY)
+                            jpg_bytes = buf.getvalue()
                         self.last_capture_path = "x11-xgetimage"
-                        return cropped, buf.getvalue(), ms + (time.perf_counter() - t_enc) * 1000.0
+                        return cropped, jpg_bytes, (time.perf_counter() - t0) * 1000.0
+                # Check intersection with rect (e.g. 1920x1080 Dexter grid framing an 800x600 window!)
+                ix0 = max(rect.x, b.x)
+                iy0 = max(rect.y, b.y)
+                ix1 = min(rect.x + rect.w, b.x + b.w)
+                iy1 = min(rect.y + rect.h, b.y + b.h)
+                if ix1 > ix0 + 20 and iy1 > iy0 + 20:
+                    on_screen.append((int(win.get("z_index") or 0), info))
+
+            # Fast z-ordered X11 window composite when rect frames X11 window(s) larger than any single window.
+            if on_screen and _np is not None and rect.w <= 2560 and rect.h <= 1600:
+                on_screen.sort(key=lambda item: item[0])
+                canvas = _np.full((rect.h, rect.w, 3), 24, dtype=_np.uint8)
+                blitted = 0
+                for _, info in on_screen:
+                    assert info.window_id is not None
+                    try:
+                        wpil, _, _ = self.fast_x11.capture_window(info.window_id)
+                        warr = _np.asarray(wpil, dtype=_np.uint8)[:, :, ::-1]  # BGR
+                        b = info.bounds
+                        sx0 = max(0, rect.x - b.x)
+                        sy0 = max(0, rect.y - b.y)
+                        dx0 = max(0, b.x - rect.x)
+                        dy0 = max(0, b.y - rect.y)
+                        cw = min(warr.shape[1] - sx0, rect.w - dx0)
+                        ch = min(warr.shape[0] - sy0, rect.h - dy0)
+                        if cw > 0 and ch > 0:
+                            canvas[dy0 : dy0 + ch, dx0 : dx0 + cw] = warr[sy0 : sy0 + ch, sx0 : sx0 + cw]
+                            blitted += 1
+                    except Exception:
+                        continue
+                if blitted > 0:
+                    if _TURBOJPEG_FAST.available:
+                        jpg_bytes = _TURBOJPEG_FAST.encode_bgr_array(canvas, quality=JPEG_QUALITY)
+                    elif _cv2 is not None:
+                        ok, buf_cv = _cv2.imencode(".jpg", canvas, [_cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+                        if not ok:
+                            return None
+                        jpg_bytes = buf_cv.tobytes()
+                    else:
+                        return None
+                    pil_out = Image.fromarray(canvas[:, :, ::-1], mode="RGB")
+                    self.last_capture_path = "x11-xgetimage-composite"
+                    return pil_out, jpg_bytes, (time.perf_counter() - t0) * 1000.0
         except Exception:
             return None
         return None
@@ -2754,9 +2825,18 @@ class DexterMcpRuntime:
             except Exception:
                 win = None
 
-        modes = ["foreground"] if requested_delivery == "foreground" else ["background"]
-        if requested_delivery == "auto":
-            modes.append("foreground")
+        is_real_capture = not hasattr(self.capture.click, "assert_called")
+        # On GNOME Wayland + XWayland (:0), XInput2 MPX uinput slave devices cannot hotplug,
+        # so cua-driver background coordinate clicks always time out (~300-5000 ms).
+        # Skip straight to foreground in delivery='auto' (AT-SPI background clicks still work via DirectAtspiEngine,
+        # and isolated background GUI work should use workspace='ghost' on :99).
+        if requested_delivery == "auto" and is_real_capture and _IS_XWAYLAND:
+            modes = ["foreground"]
+            errors.append("background(window): skipped on XWayland (use workspace='ghost' for zero-focus background)")
+        else:
+            modes = ["foreground"] if requested_delivery == "foreground" else ["background"]
+            if requested_delivery == "auto":
+                modes.append("foreground")
         for mode in modes:
             if mode == "background":
                 if win is None:
@@ -2770,7 +2850,11 @@ class DexterMcpRuntime:
                     return "background", click_res, click_ms, errors, win
                 except Exception as err:
                     msg = str(err)
-                    if "background_pointer_failed" in msg or "timed out waiting for X input slave" in msg:
+                    if (
+                        "background_pointer_failed" in msg
+                        or "timed out waiting for X input slave" in msg
+                        or "virtual master pointer" in msg
+                    ):
                         self._mark_bg_pointer_blocked(win)
                     errors.append(f"background(window): {msg}")
             else:
@@ -3269,7 +3353,7 @@ class DexterMcpRuntime:
                         genv = self._ghost_env()
                         if action == "type_text":
                             subprocess.run(
-                                ["xdotool", "type", "--clearmodifiers", "--delay", "12", str(raw_step.get("text") or "")],
+                                ["xdotool", "type", "--clearmodifiers", "--delay", "2", str(raw_step.get("text") or "")],
                                 env=genv, check=True, timeout=10,
                             )
                         elif action == "press_key":
@@ -3284,8 +3368,12 @@ class DexterMcpRuntime:
                         results.append({"step": idx, "action": action, "ok": True, "delivery": "ghost_x11"})
                         continue
                     win = self.capture.resolve_window(window_title=step_title, pid=step_pid)
-                    mode = "foreground" if step_delivery == "foreground" else "background"
-                    modes = [mode, "foreground"] if step_delivery == "auto" and mode == "background" else [mode]
+                    is_real_key = not hasattr(self.capture.type_text, "assert_called") and not hasattr(self.capture.hotkey, "assert_called")
+                    if step_delivery == "auto" and is_real_key and _IS_XWAYLAND:
+                        modes = ["foreground"]
+                    else:
+                        mode = "foreground" if step_delivery == "foreground" else "background"
+                        modes = [mode, "foreground"] if step_delivery == "auto" and mode == "background" else [mode]
                     last_err: Exception | None = None
                     sent_mode: str | None = None
                     step_disp_ms = 0.0

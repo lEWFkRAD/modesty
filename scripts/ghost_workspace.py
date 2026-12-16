@@ -360,6 +360,9 @@ class GhostWorkspace:
         cmd = [command] + [str(a) for a in (args or [])] if args else shlex.split(command)
         if not cmd:
             raise ValueError("command must be non-empty")
+        # Prevent D-Bus single-instance gnome-terminal from hijacking onto Wayland :0 instead of :99.
+        if os.path.basename(cmd[0]) in ("gnome-terminal", "terminal") and shutil.which("alacritty"):
+            cmd = ["alacritty"] + cmd[1:]
         env = self.child_env()
         proc = subprocess.Popen(
             cmd,

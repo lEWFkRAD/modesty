@@ -479,21 +479,6 @@ pub async fn run_tui(
                     }
                 }
             }
-            Some(uev) = update_rx.recv() => {
-                if let Some((check, force)) = state.apply_update_event(uev) {
-                    spawn_github_install_task(&state, &runtime, check, force).await;
-                }
-                for _ in 0..16 {
-                    match update_rx.try_recv() {
-                        Ok(more) => {
-                            if let Some((check, force)) = state.apply_update_event(more) {
-                                spawn_github_install_task(&state, &runtime, check, force).await;
-                            }
-                        }
-                        Err(_) => break,
-                    }
-                }
-            }
             res = sentinel_rx.recv() => {
                 match res {
                     Ok(case) => state.upsert_sentinel_case(scrub_sentinel_case(&runtime, case)),

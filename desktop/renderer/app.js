@@ -128,7 +128,7 @@ function parseSseDataPayload(frame) {
   return dataLines.length ? dataLines.join('\n') : null;
 }
 
-const VALID_THEMES = ['rack', 'nocturne', 'nocturne-paper', 'instrument', 'daylight', 'oled', 'm01-pill'];
+const VALID_THEMES = ['rack', 'nocturne', 'nocturne-paper', 'instrument', 'daylight', 'oled', 'm01-pill', 'rose', 'sage', 'classic-light'];
 
 const VIEW_TITLES = {
   chat: 'Chat',
@@ -1695,17 +1695,27 @@ function toggleSidebar() {
   localStorage.setItem('modesty_sidebar_collapsed', collapsed ? '1' : '0');
 }
 
+// MOD-556: per-theme type scale (Classic Light x1.18, mirroring mobile MOD-548).
+// Applied inside applyReadingPrefs on top of the user's stored base size; the
+// stored preference itself is never rewritten by a theme.
+const THEME_TYPE_SCALE = { 'classic-light': 1.18 };
+let activeThemeTypeScale = 1;
+
 function applyTheme(name) {
   const normalized = name === 'm01-pill' ? 'nocturne' : name;
   const t = VALID_THEMES.includes(normalized) ? normalized : 'rack';
+  activeThemeTypeScale = THEME_TYPE_SCALE[t] || 1;
   document.documentElement.dataset.theme = t;
   document.body.dataset.theme = t;
+  try {
+    applyReadingPrefs(localStorage.getItem('modesty_font_size') || '15px', localStorage.getItem('modesty_col_width') || '820px', localStorage.getItem('modesty_live_tir') !== '0', localStorage.getItem('modesty_default_trace') !== '0');
+  } catch {}
   $$('[data-pick-theme]').forEach((el) => el.classList.toggle('active', el.dataset.pickTheme === t));
   studioEmit('theme:changed', t);
 }
 
 function applyReadingPrefs(fontSize, colWidth, liveTir, defaultTrace) {
-  const pxNum = Math.min(22, Math.max(12, parseFloat(fontSize) || 15));
+  const pxNum = Math.min(22, Math.max(12, (parseFloat(fontSize) || 15) * activeThemeTypeScale));
   const pxStr = `${Number(pxNum.toFixed(1))}px`;
   const uiPxStr = `${Number(Math.max(11, pxNum - 1).toFixed(1))}px`;
   document.documentElement.style.setProperty('--chat-font-size', pxStr);

@@ -1,0 +1,573 @@
+use crate::config::ThinkingLevel;
+use crate::scopes::{VerificationMode, VerificationProfile};
+use crate::sentinel::is_verification_tir_hop;
+use modesty_rsi::TirHopRecord;
+pub(crate) fn effective_compact_threshold(context_window: usize) -> usize {
+    let ctx = if context_window >= 16_384 {
+        context_window
+    } else {
+        262_144
+    };
+    ctx.saturating_mul(82)
+        .saturating_div(100)
+        .clamp(16_000, 1_000_000)
+}
+pub(crate) fn adaptive_reasoning_budget_cap(
+    base_cap: u32,
+    thinking: ThinkingLevel,
+    round: usize,
+    prompt: &str,
+    prior_has_tool_activity: bool,
+    has_active_goal_or_plan: bool,
+) -> Option<u32> {
+    adaptive_reasoning_budget_cap_with(
+        base_cap,
+        thinking,
+        round,
+        prompt,
+        prior_has_tool_activity,
+        has_active_goal_or_plan,
+        adaptive_reasoning_budget_disabled(),
+    )
+}
+pub(crate) fn adaptive_reasoning_budget_disabled() -> bool {
+    std::env::var("MODESTY_ADAPTIVE_REASONING_BUDGET")
+        .ok()
+        .is_some_and(|v| {
+            let t = v.trim();
+            t == "0" || t.eq_ignore_ascii_case("false") || t.eq_ignore_ascii_case("off")
+        })
+}
+pub(crate) fn adaptive_reasoning_budget_cap_with(
+    base_cap: u32,
+    thinking: ThinkingLevel,
+    round: usize,
+    prompt: &str,
+    prior_has_tool_activity: bool,
+    has_active_goal_or_plan: bool,
+    disabled: bool,
+) -> Option<u32> {
+    if thinking != ThinkingLevel::High || has_active_goal_or_plan {
+        return None;
+    }
+    if disabled {
+        return None;
+    }
+    let effective_base = if base_cap > 0 {
+        base_cap
+    } else {
+        crate::config::DEFAULT_REASONING_BUDGET_TOKENS
+    };
+    if round == 0 && !prior_has_tool_activity {
+        let trimmed = prompt.trim();
+        let looks_complex = trimmed.len() >= 160
+            || trimmed.contains("```")
+            || trimmed.contains('\n')
+            || trimmed.contains('/')
+            || trimmed.contains(".rs")
+            || trimmed.contains(".py")
+            || trimmed.contains(".ts")
+            || trimmed.contains(".swift")
+            || trimmed.contains(".kt");
+        if !looks_complex {
+            return Some(effective_base.min(3072));
+        }
+    }
+    if round >= 2 {
+        return Some(effective_base.min(6144));
+    }
+    None
+}
+pub(crate) fn should_emit_tir_bypass_nudge(
+    is_tir_model: bool,
+    nudge_already_sent: bool,
+    native_tir_hops: usize,
+    bypass_candidates: u32,
+    pending_nudge_present: bool,
+) -> bool {
+    is_tir_model
+        && !nudge_already_sent
+        && native_tir_hops == 0
+        && bypass_candidates >= 4
+        && !pending_nudge_present
+}
+pub(crate) fn tir_cap_reached(
+    empty_reply: bool,
+    is_tir_model: bool,
+    hops: &[TirHopRecord],
+    reasoning: &str,
+) -> bool {
+    if !empty_reply || !is_tir_model {
+        return false;
+    }
+    let capped_hop = hops.iter().any(|h| {
+        !h.ok
+            && h.latency_ms == 0.0
+            && (empty_reply
+                || h.summary.to_ascii_lowercase().contains("cap")
+                || h.summary.to_ascii_lowercase().contains("limit")
+                || h.summary.to_ascii_lowercase().contains("budget"))
+    });
+    capped_hop || reasoning.contains("maximum TIR calls reached")
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum VerifyStateUpdate {
+    Mutated(Vec<String>),
+    VerifyPassed,
+    VerifyFailed,
+}
+#[derive(Debug, Default)]
+pub(crate) struct TurnVerifyTracker {
+    pub mutated_paths: Vec<String>,
+    pub mutations_since_verify: usize,
+    pub last_verify_failed: bool,
+    pub created_deliverables: Vec<String>,
+    pub attached_paths: std::collections::HashSet<String>,
+    pub auto_verify_nudges_used: u8,
+    pub auto_repair_nudges_used: u8,
+    pub critic_nudges_used: u8,
+    pub saw_python_calc: bool,
+}
+impl TurnVerifyTracker {
+    pub fn record_mutation(&mut self, paths: &[String], is_write_file: bool) {
+        self.mutations_since_verify = self.mutations_since_verify.saturating_add(1);
+        self.last_verify_failed = false;
+        for p in paths {
+            let trimmed = p.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if !self.mutated_paths.iter().any(|x| x == trimmed) {
+                self.mutated_paths.push(trimmed.to_string());
+            }
+            if is_write_file
+                && is_deliverable_path(trimmed)
+                && !self.created_deliverables.iter().any(|x| x == trimmed)
+            {
+                self.created_deliverables.push(trimmed.to_string());
+            }
+        }
+    }
+    pub fn record_attach(&mut self, path: &str) {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            self.attached_paths.insert(trimmed.to_string());
+            if let Some(name) = std::path::Path::new(trimmed)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+            {
+                self.attached_paths.insert(name);
+            }
+        }
+    }
+    pub fn record_verify_outcome(&mut self, passed: bool) {
+        if passed {
+            self.mutations_since_verify = 0;
+            self.last_verify_failed = false;
+        } else {
+            self.last_verify_failed = true;
+        }
+    }
+    pub fn record_tir_hops(&mut self, hops: &[TirHopRecord], scope_name: &str) -> Option<bool> {
+        let is_accounting = scope_name.eq_ignore_ascii_case("accounting");
+        let mut last_result: Option<bool> = None;
+        for hop in hops {
+            let tool = hop.tool.trim().to_ascii_lowercase();
+            if tool == "python_calc" && hop.ok {
+                self.saw_python_calc = true;
+            }
+            let counts_as_verify = is_verification_tir_hop(hop)
+                || (is_accounting && matches!(tool.as_str(), "python_calc" | "tax_lookup"));
+            if counts_as_verify {
+                self.record_verify_outcome(hop.ok);
+                last_result = Some(hop.ok);
+            }
+        }
+        last_result
+    }
+    pub fn unattached_deliverables(&self) -> Vec<String> {
+        self.created_deliverables
+            .iter()
+            .filter(|p| {
+                if self.attached_paths.contains(p.as_str()) {
+                    return false;
+                }
+                let fname = std::path::Path::new(p)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string());
+                !fname.is_some_and(|n| self.attached_paths.contains(&n))
+            })
+            .cloned()
+            .collect()
+    }
+    pub fn next_gate_nudge(
+        &mut self,
+        profile: &VerificationProfile,
+        route_fast_direct: bool,
+        scope_name: &str,
+    ) -> Option<(&'static str, String)> {
+        if route_fast_direct || profile.mode == VerificationMode::Off {
+            return None;
+        }
+        let repair_cap = profile.max_repair_rounds.min(1);
+        if profile.mode == VerificationMode::EnforceAfterMutation
+            && self.last_verify_failed
+            && self.auto_repair_nudges_used < repair_cap
+        {
+            self.auto_repair_nudges_used = self.auto_repair_nudges_used.saturating_add(1);
+            return Some((
+                "verification_repaired",
+                "[Harness verification gate: your last verification check failed. Spend at most one focused repair pass to fix the root cause and re-run the check; if it still fails, stop and report the exact failure transparently.]".to_string(),
+            ));
+        }
+        if profile.mode == VerificationMode::EnforceAfterMutation
+            && self.mutations_since_verify > 0
+            && self.auto_verify_nudges_used == 0
+        {
+            self.auto_verify_nudges_used = 1;
+            let touched = if self.mutated_paths.is_empty() {
+                "workspace files".to_string()
+            } else {
+                self.mutated_paths
+                    .iter()
+                    .take(6)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let hint = if scope_name.eq_ignore_ascii_case("accounting") {
+                "re-verify totals/tie-out with `python_calc` (must tie at $0.00 or flag explicitly) and ensure outputs remain draft-tier"
+            } else if !profile.required_verify_tools.is_empty() {
+                "run the relevant test, syntax, or build check (e.g. `sandbox_test`, `cargo check`/`cargo test`, `pytest`, `node --check`)"
+            } else {
+                "verify your edits with concrete tool evidence"
+            };
+            return Some((
+                "verification_nudged",
+                format!(
+                    "[Harness verification gate: before finalizing, you modified {touched} without a passing verification check afterward. Please {hint} now, or explicitly disclose what could not be verified and why.]"
+                ),
+            ));
+        }
+        if profile.check_deliverable_attach && self.auto_verify_nudges_used == 0 {
+            let missing = self.unattached_deliverables();
+            if !missing.is_empty() {
+                self.auto_verify_nudges_used = 1;
+                let list = missing.into_iter().take(4).collect::<Vec<_>>().join(", ");
+                return Some((
+                    "deliverable_attach_nudged",
+                    format!(
+                        "[Harness check: you created deliverable file(s) ({list}) without calling `file_attach`. Call `file_attach` now if the user should see or keep them, or finish concisely if they are intermediate scratch files.]"
+                    ),
+                ));
+            }
+        }
+        None
+    }
+    pub fn next_epistemic_nudge(
+        &mut self,
+        profile: &VerificationProfile,
+        route_fast_direct: bool,
+        scope_name: &str,
+        reply_text: &str,
+        saw_verify_cmd: bool,
+        unresolved_failed_tools: &[String],
+    ) -> Option<(&'static str, String)> {
+        if route_fast_direct
+            || profile.mode != VerificationMode::EnforceAfterMutation
+            || self.auto_verify_nudges_used > 0
+        {
+            return None;
+        }
+        let lower = reply_text.to_ascii_lowercase();
+        if !saw_verify_cmd && claims_unbacked_verification(&lower) {
+            self.auto_verify_nudges_used = 1;
+            return Some((
+                "unbacked_verify_claim",
+                "[Harness epistemic check: your draft reply claims tests, builds, or tie-out verification passed, but no passing verification tool ran during this turn. Run the actual verification check now, or remove the unbacked claim and explicitly disclose what was not verified.]".to_string(),
+            ));
+        }
+        if !unresolved_failed_tools.is_empty() && !reply_discloses_error(&lower) {
+            self.auto_verify_nudges_used = 1;
+            let list = unresolved_failed_tools
+                .iter()
+                .take(4)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Some((
+                "silent_error_gloss",
+                format!(
+                    "[Harness epistemic check: tool(s) ({list}) failed during this turn without recovery, yet your draft reply does not mention any failure or caveat. Either resolve the error now or honestly disclose what failed and what remains open.]"
+                ),
+            ));
+        }
+        if scope_name.eq_ignore_ascii_case("accounting")
+            && profile.mode == VerificationMode::EnforceAfterMutation
+            && !self.saw_python_calc
+            && looks_like_uncomputed_accounting_totals(reply_text, &lower)
+        {
+            self.auto_verify_nudges_used = 1;
+            return Some((
+                "accounting_uncomputed_math",
+                "[Harness accounting check: your draft reply presents calculated dollar totals or reconciliations without calling `python_calc` during this turn. Recompute and verify the arithmetic with `python_calc` (must tie at $0.00 or flag explicitly) before finalizing.]".to_string(),
+            ));
+        }
+        None
+    }
+}
+pub(crate) fn claims_unbacked_verification(lower: &str) -> bool {
+    const HEDGES: &[&str] = &[
+        "not verified",
+        "unverified",
+        "did not run",
+        "didn't run",
+        "could not verify",
+        "unable to verify",
+        "not tested",
+        "untested",
+        "without running",
+    ];
+    if HEDGES.iter().any(|h| lower.contains(h)) {
+        return false;
+    }
+    const CLAIMS: &[&str] = &[
+        "all tests pass",
+        "all tests passed",
+        "tests pass cleanly",
+        "tests passed cleanly",
+        "cargo test passed",
+        "pytest passed",
+        "node --check passed",
+        "compiles cleanly",
+        "build succeeded",
+        "verified pass",
+        "ties at $0.00",
+        "ties to $0.00",
+        "reconciles to $0.00",
+    ];
+    CLAIMS.iter().any(|c| lower.contains(c))
+}
+pub(crate) fn reply_discloses_error(lower: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "error",
+        "fail",
+        "failed",
+        "failing",
+        "could not",
+        "couldn't",
+        "unable to",
+        "blocked",
+        "denied",
+        "timeout",
+        "timed out",
+        "warning",
+        "caveat",
+        "unverified",
+        "missing",
+        "not found",
+        "issue",
+    ];
+    MARKERS.iter().any(|m| lower.contains(m))
+}
+pub(crate) fn looks_like_uncomputed_accounting_totals(raw: &str, lower: &str) -> bool {
+    const SUMMARY_WORDS: &[&str] = &[
+        "total",
+        "subtotal",
+        "net ",
+        "balance",
+        "difference",
+        "variance",
+        "reconcil",
+        "tie-out",
+        "tie out",
+        "tax due",
+        "941",
+        "sum ",
+    ];
+    if !SUMMARY_WORDS.iter().any(|w| lower.contains(w)) {
+        return false;
+    }
+    let bytes = raw.as_bytes();
+    let mut dollar_nums = 0usize;
+    for i in 0..bytes.len().saturating_sub(1) {
+        if bytes[i] == b'$' && bytes[i + 1].is_ascii_digit() {
+            dollar_nums += 1;
+            if dollar_nums >= 3 {
+                return true;
+            }
+        }
+    }
+    false
+}
+pub(crate) fn is_likely_mutating_shell_cmd(command: &str) -> bool {
+    let lower = command.trim().to_ascii_lowercase();
+    if lower.is_empty() || is_verification_command(&lower) {
+        return false;
+    }
+    const PATTERNS: &[&str] = &[
+        "sed -i",
+        "git apply",
+        "patch ",
+        "tee ",
+        "set-content",
+        "add-content",
+        "out-file",
+        "cargo fix",
+        "rustfmt",
+        " > ",
+        " >> ",
+        "mv ",
+        "cp ",
+        "rm ",
+        "touch ",
+    ];
+    if PATTERNS.iter().any(|p| lower.contains(p)) {
+        return true;
+    }
+    (lower.contains("python") || lower.contains("node -e"))
+        && (lower.contains("write_text")
+            || lower.contains("write_bytes")
+            || lower.contains("writefilesync")
+            || lower.contains(".write("))
+}
+pub(crate) fn is_verification_command(cmd: &str) -> bool {
+    if crate::scopes::is_verification_command(cmd) {
+        return true;
+    }
+    let is_verify_script = |token: &str| {
+        let base = token.rsplit(['/', '\\']).next().unwrap_or(token);
+        base == "ci_local.py" || base == "verify_desktop.py" || base == "check.mjs"
+    };
+    cmd.to_ascii_lowercase()
+        .split([';', '&', '|', '\n'])
+        .any(|segment| {
+            let mut words = segment.split_whitespace();
+            let Some(first) = words.next() else {
+                return false;
+            };
+            if is_verify_script(first) {
+                return true;
+            }
+            if matches!(first, "python" | "python3" | "node") {
+                if let Some(second) = words.next() {
+                    if is_verify_script(second) {
+                        return true;
+                    }
+                }
+            }
+            match first {
+                "cargo" => matches!(words.next(), Some("fmt" | "kani")),
+                "bash" | "sh" => words.next() == Some("-n"),
+                "tlc" => true,
+                "swift" => words.next() == Some("test"),
+                _ => false,
+            }
+        })
+}
+pub(crate) fn is_verifiable_code_path(path: &str) -> bool {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return true; // fail-safe: no path -> still demand verification
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let file_name = lower.rsplit(['/', '\\']).next().unwrap_or(lower.as_str());
+    !matches!(
+        file_name.rsplit_once('.').map(|(_, ext)| ext),
+        Some("md" | "txt" | "log" | "csv" | "jsonl")
+    )
+}
+pub(crate) fn is_deliverable_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    [
+        ".html", ".htm", ".pdf", ".svg", ".png", ".jpg", ".jpeg", ".csv", ".xlsx", ".docx",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
+}
+pub(crate) fn format_turn_resource_meter(
+    round_completed: usize,
+    max_rounds: usize,
+    elapsed: std::time::Duration,
+    measured_ctx_tokens: u64,
+    estimated_ctx_tokens: usize,
+    compact_threshold_tokens: usize,
+) -> String {
+    let elapsed_secs = elapsed.as_secs();
+    let elapsed_str = format_compact_duration(elapsed_secs);
+    let ctx_tokens = if measured_ctx_tokens > 0 {
+        measured_ctx_tokens as usize
+    } else {
+        estimated_ctx_tokens
+    };
+    let ctx_k = (ctx_tokens as f64) / 1000.0;
+    let thresh_k = (compact_threshold_tokens.max(1000) as f64) / 1000.0;
+    let pct = ((ctx_tokens as f64 / compact_threshold_tokens.max(1) as f64) * 100.0)
+        .round()
+        .clamp(0.0, 999.0) as u32;
+    let remaining_rounds = max_rounds.saturating_sub(round_completed);
+    let warn = if remaining_rounds <= 3 {
+        " · wrap up soon"
+    } else if pct >= 85 {
+        " · context high"
+    } else {
+        ""
+    };
+    format!(
+        "\n[meter: round {round_completed}/{max_rounds} · elapsed {elapsed_str} · ctx ~{ctx_k:.1}k/{thresh_k:.0}k ({pct}%){warn}]"
+    )
+}
+pub(crate) fn format_subagent_resource_meter(
+    current_step: usize,
+    total_steps_cap: usize,
+    elapsed: std::time::Duration,
+    hard_wall_secs: u64,
+    estimated_ctx_tokens: usize,
+) -> String {
+    let elapsed_secs = elapsed.as_secs();
+    let remaining_secs = hard_wall_secs.saturating_sub(elapsed_secs);
+    let elapsed_str = format_compact_duration(elapsed_secs);
+    let wall_str = format_compact_duration(hard_wall_secs);
+    let rem_str = format_compact_duration(remaining_secs);
+    let ctx_k = (estimated_ctx_tokens as f64) / 1000.0;
+    let remaining_steps = total_steps_cap.saturating_sub(current_step);
+    let warn = if remaining_steps <= 2 || remaining_secs <= 60 {
+        " · wrap up soon"
+    } else {
+        ""
+    };
+    format!(
+        "\n[meter: step {current_step}/{total_steps_cap} · elapsed {elapsed_str}/{wall_str} ({rem_str} left) · ctx ~{ctx_k:.1}k{warn}]"
+    )
+}
+pub(crate) fn format_compact_duration(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        let m = secs / 60;
+        let s = secs % 60;
+        if s == 0 {
+            format!("{m}m")
+        } else {
+            format!("{m}m{s:02}s")
+        }
+    } else {
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        format!("{h}h{m:02}m")
+    }
+}
+const LEGACY_ADVICE: &str = "[Harness note: you have made 4+ outer read/shell tool calls in this turn with 0 native TIR hops. Use native TIR / read-only tools (`fs_inspect`, `read_file`, `search_files`, `sys_probe`, `kb_recall`, or `sandbox_shell`) — and avoid chaining `;`/`&&` in `terminal` — so reads stay in-GPU.]";
+const NEUTRAL_ADVICE: &str = "[Harness note: If repeated reads have not helped, try a different approach. If they have, use the evidence you gathered.]";
+pub(crate) fn tir_read_advice(mode: &str) -> Option<&'static str> {
+    let normalized = mode.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "silent" => None,
+        "neutral" => Some(NEUTRAL_ADVICE),
+        "" | "legacy" => Some(LEGACY_ADVICE),
+        _ => {
+            tracing::warn!(mode = %mode, "unknown MODESTY_TIR_ADVICE value; falling back to legacy");
+            Some(LEGACY_ADVICE)
+        }
+    }
+}

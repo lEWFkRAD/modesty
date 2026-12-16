@@ -1,0 +1,23 @@
+name = "cua-pointer"
+transport = "stdio"
+command = "python"
+args = ["C:\\dev\\modesty-collab\\modesty\\scripts\\dexter_pointer_mcp.py"]
+secret_scopes = []
+description = "Local Dexter-1-0.8B neural GUI pointer grounding, batched multi-step actions, and closed-loop mouse control with 6-clock CUA telemetry"
+enabled = true
+eager = false
+
+tools_include = [
+  "cua_pointer_status",
+  "cua_pointer_ground",
+  "cua_pointer_act",
+  "cua_pointer_run_steps",
+]
+
+read_only_tools = [
+  "cua_pointer_status",
+  "cua_pointer_ground",
+]
+
+[env]
+DEXTER_SERVER_URL = "ws://127.0.0.1:8766/ws"

@@ -33,9 +33,7 @@ use ratatui::{backend::CrosstermBackend, Terminal};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use modesty_core::{
-    BasaltStatus, ModestyRuntime, SentinelCase, SpeculateEvent, StreamEvent, UpdateProgressEvent,
-};
+use modesty_core::{BasaltStatus, ModestyRuntime, SentinelCase, StreamEvent, UpdateProgressEvent};
 
 pub(crate) static TERMINAL_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(crate) static PANIC_HOOK_INSTALLED: Once = Once::new();
@@ -212,9 +210,8 @@ pub(crate) use markdown::{
 pub(crate) use render::render;
 pub(crate) use state::{
     audit_verify_async, cycle_thinking, load_session_into_state, persist_model_thinking,
-    scrub_sentinel_case, scrub_stream_event, ActiveModal, AppState, EffectEntry, GhostRaceState,
-    LatestCheckpoint, PastedChunk, Role, SubagentChip, SubagentModalInput, UpdateModalState,
-    UpdatePhase,
+    scrub_sentinel_case, scrub_stream_event, ActiveModal, AppState, EffectEntry, LatestCheckpoint,
+    PastedChunk, Role, SubagentChip, SubagentModalInput, UpdateModalState, UpdatePhase,
 };
 pub(crate) use themes::{
     brighten_rgb, lerp_rgb, render_geometric_mouse_lines, MouseArtSize, Palette, TuiTheme,
@@ -308,7 +305,6 @@ pub async fn run_tui(
     }
 
     let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
-    let (spec_tx, mut spec_rx) = tokio::sync::mpsc::unbounded_channel::<SpeculateEvent>();
     let (update_tx, mut update_rx) = tokio::sync::mpsc::unbounded_channel::<UpdateProgressEvent>();
     state.update_tx = Some(update_tx);
     let mut sentinel_rx = runtime.sentinel_tx.subscribe();
@@ -409,7 +405,7 @@ pub async fn run_tui(
                 };
                 match ct_ev {
                     CtEvent::Key(key) => {
-                        handle_key(&mut state, key, &runtime, &ev_tx, &spec_tx).await;
+                        handle_key(&mut state, key, &runtime, &ev_tx).await;
                         if state.should_quit {
                             break Ok(());
                         }
@@ -422,16 +418,14 @@ pub async fn run_tui(
                             // Swallow mouse scroll while an approval modal is active.
                         } else if let Some(modal) = &mut state.modal {
                             match (modal, m.kind) {
-                                (ActiveModal::MorningDesk { scroll, .. }, MouseEventKind::ScrollUp)
-                                | (ActiveModal::Subagents { scroll, .. }, MouseEventKind::ScrollUp)
+                                (ActiveModal::Subagents { scroll, .. }, MouseEventKind::ScrollUp)
                                 | (ActiveModal::BackgroundTasks { output_scroll: scroll, .. }, MouseEventKind::ScrollUp) => {
                                     *scroll = scroll.saturating_sub(3);
                                 }
                                 (ActiveModal::Update(upd), MouseEventKind::ScrollUp) => {
                                     upd.scroll = upd.scroll.saturating_sub(3);
                                 }
-                                (ActiveModal::MorningDesk { scroll, .. }, MouseEventKind::ScrollDown)
-                                | (ActiveModal::Subagents { scroll, .. }, MouseEventKind::ScrollDown)
+                                (ActiveModal::Subagents { scroll, .. }, MouseEventKind::ScrollDown)
                                 | (ActiveModal::BackgroundTasks { output_scroll: scroll, .. }, MouseEventKind::ScrollDown) => {
                                     *scroll = scroll.saturating_add(3);
                                 }
@@ -466,15 +460,6 @@ pub async fn run_tui(
                             let scrubbed_more = scrub_stream_event(&runtime, more);
                             state.apply_event(&scrubbed_more);
                         }
-                        Err(_) => break,
-                    }
-                }
-            }
-            Some(sev) = spec_rx.recv() => {
-                state.apply_speculate_event(&sev);
-                for _ in 0..16 {
-                    match spec_rx.try_recv() {
-                        Ok(more) => state.apply_speculate_event(&more),
                         Err(_) => break,
                     }
                 }

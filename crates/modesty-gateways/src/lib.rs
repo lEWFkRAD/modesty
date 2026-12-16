@@ -16,7 +16,6 @@ pub mod attention;
 mod auth;
 mod connectors;
 mod doc_reader;
-mod excel;
 mod oauth;
 pub mod peers;
 pub mod peers_worker;
@@ -52,7 +51,6 @@ pub(crate) use routes::{
         api_rename_session, api_rsi_export, api_save_memory, api_save_settings, api_secrets_delete,
         api_secrets_list, api_secrets_set, api_sessions, api_set_auto_approve, read_git_short_rev,
     },
-    burrow::{api_burrow_home, api_burrow_jump, api_burrow_targets},
     harness::{
         api_subagent_control, api_subagent_detail, api_subagent_steer, api_subagents_list,
         api_subagents_spawn, api_task_kill, api_task_output, api_task_send, api_tasks_list,
@@ -73,10 +71,10 @@ pub(crate) use routes::{
     studio::{
         api_audit_verify, api_goal, api_goal_action, api_open_loop_create, api_open_loop_dismiss,
         api_open_loop_resolve, api_open_loops, api_orders, api_orders_init, api_orders_update,
-        api_proposals, api_scopes, api_sentinel_approve, api_sentinel_dismiss,
-        api_sentinel_rule_unmute, api_sentinels_cases, api_sentinels_stream, api_session_plan,
-        api_session_plan_step, api_set_scope_active, api_speculate, api_speculate_apply,
-        api_static_module, api_watch_status, api_watch_tick, api_webhook_sentinel, ScopeQuery,
+        api_scopes, api_sentinel_approve, api_sentinel_dismiss, api_sentinel_rule_unmute,
+        api_sentinels_cases, api_sentinels_stream, api_session_plan, api_session_plan_step,
+        api_set_scope_active, api_static_module, api_watch_status, api_watch_tick,
+        api_webhook_sentinel, ScopeQuery,
     },
     updates::{
         api_updates_check, api_updates_download, api_updates_manifest, api_updates_publish,
@@ -281,8 +279,6 @@ pub fn build_router_with_state(state: AppState) -> Router {
         )
         .route("/api/ask/{id}", post(api_ask_resolve))
         .route("/api/todos/{session}", get(api_todos_get))
-        .route("/api/speculate", post(api_speculate))
-        .route("/api/speculate/apply", post(api_speculate_apply))
         .route("/api/approvals", get(api_approvals))
         .route("/api/approvals/{id}/decide", post(api_decide))
         .route("/api/approvals/{id}/decide-stream", post(api_decide_stream))
@@ -349,10 +345,6 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/v1/models", get(api_openai_models))
         .route("/v1/chat/completions", post(api_openai_chat_completions))
         .route("/api/oneshot", post(api_oneshot))
-        .route("/api/excel/health", get(excel::api_excel_health))
-        .route("/api/excel/activity", get(excel::api_excel_activity))
-        .route("/api/excel/cancel", post(excel::api_excel_cancel))
-        .route("/api/excel/ingest", post(excel::api_excel_ingest))
         .route(
             "/api/doc-reader/status",
             get(doc_reader::api_doc_reader_status),
@@ -383,7 +375,6 @@ pub fn build_router_with_state(state: AppState) -> Router {
             "/api/sentinels/cases/{id}/dismiss",
             post(api_sentinel_dismiss),
         )
-        .route("/api/proposals", get(api_proposals))
         .route("/api/rsi", get(api_rsi))
         .route("/api/rsi/feedback", post(api_feedback))
         .route("/api/rsi/export", post(api_rsi_export))
@@ -422,9 +413,6 @@ pub fn build_router_with_state(state: AppState) -> Router {
             "/api/peers/messages/{msg_id}/reject",
             post(peers::api_peers_message_reject),
         )
-        .route("/api/burrow/targets", get(api_burrow_targets))
-        .route("/api/burrow/jump", post(api_burrow_jump))
-        .route("/api/burrow/home", post(api_burrow_home))
         .layer(axum::middleware::from_fn_with_state(
             runtime.clone(),
             extension_gate,
@@ -453,9 +441,7 @@ async fn extension_gate(
     let enabled = match path.strip_prefix("/api/").and_then(|p| p.split('/').next()) {
         Some("sites") => controls.sites_enabled,
         Some("peers") => controls.peers_enabled,
-        Some("orders" | "watch" | "loops" | "sentinels" | "proposals") => {
-            controls.proactivity_enabled
-        }
+        Some("orders" | "watch" | "loops" | "sentinels") => controls.proactivity_enabled,
         _ if path == "/api/webhook/sentinel" => controls.proactivity_enabled,
         _ => true,
     };

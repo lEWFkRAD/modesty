@@ -1,7 +1,7 @@
 use crate::*;
 use modesty_core::{
-    BackgroundTaskInfo, BackgroundTaskOutput, MorningDeskSnapshot, ScopeDefinition, SentinelCase,
-    SubagentDetail, SubagentInfo, ThinkingLevel, TodoItem, SUBAGENT_MAX_CONCURRENT,
+    BackgroundTaskInfo, BackgroundTaskOutput, ScopeDefinition, SentinelCase, SubagentDetail,
+    SubagentInfo, ThinkingLevel, TodoItem, SUBAGENT_MAX_CONCURRENT,
 };
 use modesty_effects::PendingApproval;
 use ratatui::{
@@ -11,7 +11,6 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Clear, List, ListItem, Paragraph, Wrap},
     Frame,
 };
-use serde_json::Value;
 use std::time::Instant;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -52,7 +51,6 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
     };
     let input_height = (input_wrapped_rows + 2).min(7).min(area.height);
     let seal_broken = state.audit_report.as_ref().is_some_and(|r| !r.ok);
-    let show_ghost = state.ghost_race.is_some() && area.height >= 10;
     let show_todos = !state.active_todos.is_empty() && area.height >= 8;
 
     let mut constraints = vec![Constraint::Length(1)];
@@ -60,9 +58,6 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
         constraints.push(Constraint::Length(1));
     }
     constraints.push(Constraint::Min(0));
-    if show_ghost {
-        constraints.push(Constraint::Length(2));
-    }
     if show_todos {
         constraints.push(Constraint::Length(1));
     }
@@ -92,11 +87,6 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
         render_sidebar(f, cols[1], state);
     } else {
         render_conversation(f, conv_area, state);
-    }
-
-    if show_ghost {
-        render_ghost_race(f, rows[idx], state);
-        idx += 1;
     }
 
     if show_todos {
@@ -285,18 +275,7 @@ pub(crate) fn render_top_bar(f: &mut Frame, area: Rect, state: &AppState) {
         ));
     }
 
-    // 4. Speculate K=4 mode badge if toggled on
-    if state.speculate_mode {
-        left_spans.push(Span::styled(" · ", Style::default().fg(pal.border)));
-        left_spans.push(Span::styled(
-            "[Spec ×4]",
-            Style::default()
-                .fg(pal.secondary)
-                .add_modifier(Modifier::BOLD),
-        ));
-    }
-
-    // 4b. Active Subagent Fleet badge (Ctrl+F)
+    // 4. Active Subagent Fleet badge (Ctrl+F)
     let active_subs = state
         .session_subagents
         .iter()
@@ -382,103 +361,6 @@ pub(crate) fn render_top_bar(f: &mut Frame, area: Rect, state: &AppState) {
     }
 
     f.render_widget(Paragraph::new(Line::from(left_spans)), area);
-}
-
-pub(crate) fn render_ghost_race(f: &mut Frame, area: Rect, state: &AppState) {
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-    let Some(race) = &state.ghost_race else {
-        return;
-    };
-    let pal = state.palette();
-    let pad_x: usize = if area.width >= 20 { 2 } else { 1 };
-    let usable = (area.width as usize).saturating_sub(pad_x * 2);
-
-    // Row 0: compact Ghost Race header
-    let status_tail = if race.active {
-        let spin = SPINNER_FRAMES[state.spinner_tick % SPINNER_FRAMES.len()];
-        format!(" {spin} racing 4 GPU slots ")
-    } else if let Some(ms) = race.elapsed_ms {
-        format!(" done ({:.1}s · Esc hide) ", ms as f64 / 1000.0)
-    } else {
-        " done (Esc hide) ".to_string()
-    };
-    let tail_w = display_width(&status_tail);
-    let max_preview = usable.saturating_sub(24 + tail_w);
-    let title = if race.prompt_preview.is_empty() || max_preview < 6 {
-        "─ Ghost Race (K=4) ".to_string()
-    } else {
-        let preview = truncate_to_width(&race.prompt_preview, max_preview);
-        format!("─ Ghost Race (K=4) · {preview} ")
-    };
-    let used = display_width(&title) + tail_w;
-    let fill = usable.saturating_sub(used);
-    let header_line = Line::from(vec![
-        Span::raw(" ".repeat(pad_x)),
-        Span::styled(
-            title,
-            Style::default()
-                .fg(pal.secondary)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("─".repeat(fill), Style::default().fg(pal.border)),
-        Span::styled(status_tail, Style::default().fg(pal.dim)),
-    ]);
-
-    // Row 1: 4 live lanes (`★ A: PASS | ✗ B: folded | ✗ C: folded | ⟳ D: running…`)
-    let mut lane_spans: Vec<Span<'static>> = vec![Span::raw(" ".repeat(pad_x))];
-    for (idx, lane) in race.lanes.iter().enumerate() {
-        if idx > 0 {
-            lane_spans.push(Span::styled(" | ", Style::default().fg(pal.border)));
-        }
-        let is_winner = race.winner_lane == Some(lane.lane) || lane.status == "winner";
-        let (badge, style) = if is_winner || lane.verified_pass || lane.status == "passed" {
-            let ms_suffix = if lane.elapsed_ms > 0 {
-                format!(" ({}ms)", lane.elapsed_ms)
-            } else {
-                String::new()
-            };
-            let tag = if lane.verified_pass || is_winner {
-                "PASS"
-            } else {
-                "WIN"
-            };
-            (
-                format!("★ {}: {}{}", lane.short_label, tag, ms_suffix),
-                Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
-            )
-        } else if lane.status == "folded" {
-            (
-                format!("✗ {}: folded", lane.short_label),
-                Style::default().fg(pal.dim),
-            )
-        } else if lane.status == "error" {
-            (
-                format!("✗ {}: error", lane.short_label),
-                Style::default().fg(pal.err),
-            )
-        } else if lane.status == "completed" {
-            (
-                format!("✓ {}: done", lane.short_label),
-                Style::default().fg(pal.muted),
-            )
-        } else {
-            let hops = if lane.tir_hops > 0 {
-                format!(" ({} hops)", lane.tir_hops)
-            } else {
-                String::new()
-            };
-            (
-                format!("⟳ {}: running…{}", lane.short_label, hops),
-                Style::default().fg(pal.accent),
-            )
-        };
-        lane_spans.push(Span::styled(badge, style));
-    }
-
-    let rows = vec![header_line, Line::from(lane_spans)];
-    f.render_widget(Paragraph::new(rows), area);
 }
 
 pub(crate) fn format_todo_summary(items: &[TodoItem]) -> Option<(usize, usize, String)> {
@@ -1218,24 +1100,19 @@ pub(crate) fn render_reactive_hairline(f: &mut Frame, area: Rect, state: &AppSta
         return;
     }
 
-    let spec_prefix = if state.speculate_mode {
-        "[Spec ×4] · "
-    } else {
-        ""
-    };
     let hint = if let Some(st) = &state.live_status {
         let orb = ORB_FRAMES[((anim * 5.0) as usize) % ORB_FRAMES.len()];
         let elapsed = state
             .turn_started
             .map(|t| format!(" {:.1}s", t.elapsed().as_secs_f64()))
             .unwrap_or_default();
-        format!("  {spec_prefix}{orb} {st}{elapsed} · esc")
+        format!("  {orb} {st}{elapsed} · esc")
     } else if state.scroll > 0 {
-        format!("  {spec_prefix}↑{} · end", state.scroll)
+        format!("  ↑{} · end", state.scroll)
     } else if state.latest_checkpoint.is_some() {
-        format!("  {spec_prefix}↵ send · /undo · /help")
+        "  ↵ send · /undo · /help".to_string()
     } else {
-        format!("  {spec_prefix}↵ send · /help")
+        "  ↵ send · /help".to_string()
     };
     let hint_w = Span::raw(&hint).width();
     let show_hint = usable > hint_w + 10;
@@ -1809,9 +1686,6 @@ pub(crate) fn render_modal(f: &mut Frame, area: Rect, modal: &mut ActiveModal, s
         ActiveModal::SentinelDrawer { cases, selected } => {
             render_sentinel_drawer(f, area, cases, *selected, pal);
         }
-        ActiveModal::MorningDesk { snapshot, scroll } => {
-            render_morning_desk_modal(f, area, snapshot, scroll, pal);
-        }
         ActiveModal::AskUser {
             question,
             options,
@@ -2289,339 +2163,6 @@ pub(crate) fn render_sentinel_drawer(
         ])),
         rows[2],
     );
-}
-
-pub(crate) fn format_staged_pack_gates(pack: &Value) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    let gates = pack.get("gates").unwrap_or(pack);
-    for (key, label) in [
-        ("tir_v41", "TIR-v4.1"),
-        ("tir", "TIR"),
-        ("bfcl_600", "BFCL-600"),
-        ("blind192", "Blind192"),
-        ("swe_bench", "SWE-bench"),
-        ("draft_tok_s", "Draft tok/s"),
-    ] {
-        if let Some(v) = gates.get(key) {
-            if let Some(f) = v.as_f64() {
-                if key == "draft_tok_s" {
-                    parts.push(format!("{label}: {f:.0}"));
-                } else {
-                    parts.push(format!("{label}: {f:.1}%"));
-                }
-            } else if let Some(s) = v.as_str() {
-                parts.push(format!("{label}: {s}"));
-            } else if let Some(b) = v.as_bool() {
-                parts.push(format!("{label}: {}", if b { "PASS" } else { "FAIL" }));
-            }
-        }
-    }
-    if parts.is_empty() {
-        if let Some(summary) = pack.get("summary").and_then(|v| v.as_str()) {
-            return summary.to_string();
-        }
-        return "staged metadata present".to_string();
-    }
-    parts.join(" · ")
-}
-
-pub(crate) fn render_morning_desk_modal(
-    f: &mut Frame,
-    area: Rect,
-    snapshot: &MorningDeskSnapshot,
-    scroll: &mut usize,
-    pal: Palette,
-) {
-    let Some(rect) = centered_modal_rect(area, 78, 48, 96, pct_of_dim(area.height, 80), 12, 30)
-    else {
-        return;
-    };
-    f.render_widget(Clear, rect);
-
-    let block = Block::default()
-        .title(" Morning Desk · Ctrl+D (↑/↓ scroll · r refresh · Esc close) ")
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(pal.accent));
-    let inner = block.inner(rect);
-    f.render_widget(block, rect);
-
-    let mut lines: Vec<Line<'static>> = Vec::new();
-
-    // 0. Chief-of-Staff Executive Brief
-    if let Some(ref brief) = snapshot.executive_brief {
-        lines.push(Line::from(Span::styled(
-            " ✦ Executive Brief",
-            Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
-        )));
-        lines.push(Line::from(Span::styled(
-            format!("   {}", sanitize_single_line(&brief.headline)),
-            Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
-        )));
-        for b in brief.bullets.iter().take(4) {
-            lines.push(Line::from(Span::styled(
-                format!("   • {}", sanitize_single_line(b)),
-                Style::default().fg(pal.muted),
-            )));
-        }
-        lines.push(Line::from(""));
-    }
-
-    // 1. Dream Journal / Staged Pack Gate Summary
-    lines.push(Line::from(Span::styled(
-        " ✦ Dream Journal & Staged Pack",
-        Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
-    )));
-    if let Some(latest) = snapshot.dream_entries.first() {
-        for l in sanitize_terminal_text(latest).lines().take(4) {
-            lines.push(Line::from(Span::styled(
-                format!("   {l}"),
-                Style::default().fg(pal.text),
-            )));
-        }
-    } else {
-        lines.push(Line::from(Span::styled(
-            "   No dream journal entries yet (~/.modesty/dream-journal.md).",
-            Style::default().fg(pal.dim),
-        )));
-    }
-    if let Some(pack) = &snapshot.staged_pack {
-        let pack_name = sanitize_single_line(
-            pack.get("pack")
-                .or_else(|| pack.get("pack_name"))
-                .or_else(|| pack.get("candidate_pack"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("staged candidate"),
-        );
-        let gate_summary = sanitize_single_line(&format_staged_pack_gates(pack));
-        lines.push(Line::from(vec![
-            Span::styled("   Staged Pack: ", Style::default().fg(pal.dim)),
-            Span::styled(
-                pack_name,
-                Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(format!(" — {gate_summary}"), Style::default().fg(pal.muted)),
-        ]));
-    } else {
-        lines.push(Line::from(Span::styled(
-            "   Staged Pack: none staged (waiting for nightly sleep consolidation).",
-            Style::default().fg(pal.dim),
-        )));
-    }
-
-    lines.push(Line::from(""));
-
-    // 2. Pending Harness / TIR Proposals
-    let pending_proposals: Vec<_> = snapshot
-        .proposals
-        .iter()
-        .filter(|p| p.status.is_empty() || p.status.eq_ignore_ascii_case("pending"))
-        .collect();
-    lines.push(Line::from(vec![
-        Span::styled(
-            " ✦ Pending Harness / TIR Proposals ",
-            Style::default()
-                .fg(pal.secondary)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!(
-                "({} pending / {} total)",
-                pending_proposals.len(),
-                snapshot.proposals.len()
-            ),
-            Style::default().fg(pal.muted),
-        ),
-    ]));
-    if pending_proposals.is_empty() {
-        lines.push(Line::from(Span::styled(
-            "   None pending.",
-            Style::default().fg(pal.dim),
-        )));
-    } else {
-        for p in pending_proposals.iter().take(6) {
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!("   • [{}] ", sanitize_single_line(&p.layer)),
-                    Style::default().fg(pal.tir),
-                ),
-                Span::styled(
-                    sanitize_single_line(&p.title),
-                    Style::default().fg(pal.text),
-                ),
-            ]));
-        }
-    }
-
-    lines.push(Line::from(""));
-
-    // 3. Model Learning Queue + Drafter Status (.bng + avg tok/s)
-    let included_count = snapshot
-        .frontier_queue
-        .iter()
-        .filter(|item| item.included)
-        .count();
-    lines.push(Line::from(vec![
-        Span::styled(
-            " ✦ Model Learning Queue ",
-            Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!(
-                "({} included / {} queued)",
-                included_count,
-                snapshot.frontier_queue.len()
-            ),
-            Style::default().fg(pal.muted),
-        ),
-    ]));
-    for item in snapshot.frontier_queue.iter().take(4) {
-        let mark = if item.included { "✓" } else { "○" };
-        let preview: String = sanitize_single_line(&item.prompt_preview)
-            .chars()
-            .take(58)
-            .collect();
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("   {mark} [{}] ", sanitize_single_line(&item.domain)),
-                Style::default().fg(if item.included { pal.ok } else { pal.dim }),
-            ),
-            Span::styled(preview, Style::default().fg(pal.muted)),
-        ]));
-    }
-
-    lines.push(Line::from(""));
-
-    lines.push(Line::from(Span::styled(
-        " ✦ Drafter & Speed (.bng status)",
-        Style::default().fg(pal.tir).add_modifier(Modifier::BOLD),
-    )));
-    if let Some(dr) = &snapshot.drafter_queue {
-        let avg_tok_s = dr
-            .get("avg_tok_s")
-            .and_then(|v| v.as_f64())
-            .map(|n| format!("{n:.1} tok/s"))
-            .unwrap_or_else(|| "—".to_string());
-        let avg_dl = dr
-            .get("avg_dl")
-            .and_then(|v| v.as_f64())
-            .map(|n| format!(" · avg dl {n:.2}"))
-            .unwrap_or_default();
-        let needs_refresh = dr
-            .get("needs_bng_refresh")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let bng_status = if needs_refresh {
-            "needs .bng refresh"
-        } else {
-            ".bng healthy"
-        };
-        lines.push(Line::from(vec![
-            Span::styled("   Avg speed: ", Style::default().fg(pal.dim)),
-            Span::styled(
-                format!("{avg_tok_s}{avg_dl}"),
-                Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("  ·  Status: ", Style::default().fg(pal.dim)),
-            Span::styled(
-                bng_status,
-                Style::default().fg(if needs_refresh { pal.warn } else { pal.ok }),
-            ),
-        ]));
-        if let Some(reason) = dr.get("reason").and_then(|v| v.as_str()) {
-            if !reason.trim().is_empty() {
-                lines.push(Line::from(Span::styled(
-                    format!("   {}", sanitize_single_line(reason)),
-                    Style::default().fg(pal.muted),
-                )));
-            }
-        }
-    } else {
-        lines.push(Line::from(Span::styled(
-            "   No drafter telemetry yet (~/.modesty/drafter_queue.json).",
-            Style::default().fg(pal.dim),
-        )));
-    }
-
-    lines.push(Line::from(""));
-    lines.push(Line::from(vec![
-        Span::styled(
-            " ✦ Watchstander, Goal & Open Loops ",
-            Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!(
-                "({} open loop(s) · {} pending approval(s))",
-                snapshot.open_loops.len(),
-                snapshot.pending_approvals_count
-            ),
-            Style::default().fg(pal.muted),
-        ),
-    ]));
-    if let Some(ref wt) = snapshot.watch_telemetry {
-        lines.push(Line::from(vec![
-            Span::styled("   Watch: ", Style::default().fg(pal.dim)),
-            Span::styled(
-                format!(
-                    "{} · BG budget {}/{} · {} active order(s)",
-                    sanitize_single_line(&wt.last_tick_outcome),
-                    wt.bg_loop_passes_used,
-                    wt.bg_loop_passes_cap,
-                    wt.active_orders_count
-                ),
-                Style::default().fg(pal.text),
-            ),
-        ]));
-    }
-    if let Some(ref g) = snapshot.active_goal {
-        if g.status == "active" {
-            let watch_tag = if g.watch_enabled {
-                "watch:on"
-            } else {
-                "watch:off"
-            };
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!("   Goal ({watch_tag}): "),
-                    Style::default().fg(pal.dim),
-                ),
-                Span::styled(sanitize_single_line(&g.text), Style::default().fg(pal.ok)),
-            ]));
-        }
-    }
-    for l in snapshot.open_loops.iter().take(4) {
-        let title: String = sanitize_single_line(&l.title).chars().take(60).collect();
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("   • [{}] ", sanitize_single_line(&l.priority)),
-                Style::default().fg(if l.priority == "high" {
-                    pal.warn
-                } else {
-                    pal.dim
-                }),
-            ),
-            Span::styled(title, Style::default().fg(pal.muted)),
-        ]));
-    }
-    if !snapshot.demoted_rules.is_empty() {
-        lines.push(Line::from(Span::styled(
-            format!(
-                "   Auto-muted noisy rule(s): {}",
-                snapshot.demoted_rules.len()
-            ),
-            Style::default().fg(pal.dim),
-        )));
-    }
-
-    let inner_w = (inner.width as usize).max(1);
-    let total_rows: usize = lines.iter().map(|l| wrapped_line_rows(l, inner_w)).sum();
-    let max_scroll = total_rows.saturating_sub(inner.height as usize);
-    *scroll = (*scroll).min(max_scroll);
-    let scroll_y = (*scroll).min(u16::MAX as usize) as u16;
-    let para = Paragraph::new(lines)
-        .wrap(Wrap { trim: false })
-        .scroll((scroll_y, 0));
-    f.render_widget(para, inner);
 }
 
 pub(crate) fn render_approval_modal(

@@ -2137,15 +2137,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "modesty-agy-mcp"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "modesty-cli"
 version = "0.1.0"
 dependencies = [
@@ -2264,13 +2255,6 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
-]
-
-[[package]]
-name = "modesty-hologram"
-version = "0.1.0"
-dependencies = [
- "libc",
 ]
 
 [[package]]

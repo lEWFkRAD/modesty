@@ -7,7 +7,6 @@ pub mod bg_tasks;
 pub mod checkpoints;
 pub mod config;
 pub mod decision;
-pub mod desk;
 pub mod github_update;
 pub mod updates;
 pub use modesty_llm::builtin_tools;
@@ -26,6 +25,7 @@ pub mod personas;
 pub mod runtime;
 pub mod scopes;
 pub mod senses;
+pub mod sentinel;
 pub mod sites;
 pub mod store;
 pub mod subagents;
@@ -52,12 +52,6 @@ pub use config::{
 pub use decision::{
     DecisionCandidate, DecisionClient, DecisionOutcome, DecisionPriority, DecisionRecord,
     SentinelTriageVerdict, TurnRouteVerdict,
-};
-pub use desk::{
-    extract_unified_diff, load_morning_desk, score_speculate_lane, synthesize_executive_brief,
-    toggle_frontier_queue_item, ExecutiveBrief, FrontierQueueItem, MorningDeskSnapshot,
-    NewSentinelCase, ProposalItem, SentinelCase, SpeculateApplyResult, SpeculateEvent,
-    SpeculateLaneResult, SpeculateOptions,
 };
 pub use events::{
     AskUserResponse, BasaltStatus, GoalLogEntry, GoalState, PlanState, PlanStep, StreamEvent,
@@ -110,6 +104,7 @@ pub use senses::{
     NativeHardwareSnapshot, NetworkReading, ProprioceptionConfig, ProprioceptionEngine,
     RuntimeBodyState, SenseHub, TurnSensePrologue,
 };
+pub use sentinel::{extract_unified_diff, NewSentinelCase, SentinelCase};
 pub use sites::{
     AdoptSiteRequest, CreateSiteRequest, LiveServeRoute, RouteMode, SiteExposure, SiteKind,
     SiteLogsResult, SiteProcessState, SiteProcessStatus, SiteRecord, SiteSource, SiteView,

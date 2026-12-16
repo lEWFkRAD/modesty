@@ -520,15 +520,7 @@ pub(crate) const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/think", "Set thinking level (off|low|medium|high|max)"),
     ("/harness", "Set harness mode (standard|minimal|auto)"),
     ("/scope", "Switch security compartment scope (or Ctrl+G)"),
-    (
-        "/speculate",
-        "Run K=4 speculative Ghost Race (/speculate <prompt>)",
-    ),
     ("/sentinels", "Open Sentinel Pulse drawer (or Ctrl+E)"),
-    (
-        "/morning",
-        "Open Morning Desk dream & triage brief (or Ctrl+D)",
-    ),
     ("/verify", "Verify SHA-256 audit log chain integrity"),
     ("/audit", "Verify SHA-256 chain & show recent audit entries"),
     ("/sessions", "Open session switcher modal"),

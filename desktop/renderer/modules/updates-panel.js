@@ -24,14 +24,7 @@
   };
 
   const { $, escHtml: esc } = window.ModestyUtils;
-
-  function formatBytes(n) {
-    const num = Number(n || 0);
-    if (!Number.isFinite(num) || num <= 0) return '';
-    if (num >= 1024 * 1024) return `${(num / (1024 * 1024)).toFixed(1)} MB`;
-    if (num >= 1024) return `${(num / 1024).toFixed(0)} KB`;
-    return `${num} B`;
-  }
+  const { formatBytes } = window.PanelShell;
 
   function activeUpdates() {
     const out = [];
@@ -74,11 +67,7 @@
       : '';
 
     banner.innerHTML = `
-      <span class="upd-banner-dot" aria-hidden="true"></span>
-      <span class="upd-banner-text"><strong>Update available:</strong> ${esc(summary)}${esc(notes)}</span>
-      <button type="button" class="btn-primary upd-banner-btn" id="upd-banner-install">Install Update</button>
-      <button type="button" class="btn-ghost upd-banner-btn" id="upd-banner-details">Details</button>
-      <button type="button" class="icon-btn upd-banner-dismiss" id="upd-banner-dismiss" title="Dismiss" aria-label="Dismiss update banner">✕</button>
+      <span class="upd-banner-dot" aria-hidden="true"></span><span class="upd-banner-text"><strong>Update available:</strong> ${esc(summary)}${esc(notes)}</span><button type="button" class="btn-primary upd-banner-btn" id="upd-banner-install">Install Update</button><button type="button" class="btn-ghost upd-banner-btn" id="upd-banner-details">Details</button><button type="button" class="icon-btn upd-banner-dismiss" id="upd-banner-dismiss" title="Dismiss" aria-label="Dismiss update banner">✕</button>
     `;
     banner.classList.remove('hidden');
 
@@ -157,11 +146,7 @@
           const shaShort = latest.sha256 ? `SHA-256 ${latest.sha256.slice(0, 12)}…` : '';
           const meta = [latest.channel, sizeStr, shaShort].filter(Boolean).join(' · ');
           return `
-            <div class="upd-release-row">
-              <div class="upd-release-head">
-                <strong>${esc(label)} v${esc(latest.version)}</strong>
-                <span class="upd-release-meta">${esc(meta)}</span>
-              </div>
+            <div class="upd-release-row"><div class="upd-release-head"><strong>${esc(label)} v${esc(latest.version)}</strong><span class="upd-release-meta">${esc(meta)}</span></div>
               ${latest.release_notes ? `<div class="upd-release-notes">${esc(latest.release_notes)}</div>` : ''}
             </div>
           `;

@@ -1,7 +1,7 @@
 # Modesty Repository Rules (`~/modesty`)
 
 ## Architecture (Source of Truth)
-- **Rust workspace:** 15 crates declared in root `Cargo.toml` (`modesty-core`, `modesty-gateways`, `modesty-llm`, `modesty-effects`, `modesty-secrets`, `modesty-jobs`, `modesty-plugins`, `modesty-peer`, `modesty-relay`, `modesty-rsi`, `modesty-tui`, `modesty-cli`, `modesty-desktop`, `modesty-hologram`, `modesty-agy-mcp`). Read `Cargo.toml` for the live crate list rather than guessing.
+- **Rust workspace:** 13 crates declared in root `Cargo.toml` (`modesty-core`, `modesty-gateways`, `modesty-llm`, `modesty-effects`, `modesty-secrets`, `modesty-jobs`, `modesty-plugins`, `modesty-peer`, `modesty-relay`, `modesty-rsi`, `modesty-tui`, `modesty-cli`, `modesty-desktop`). Read `Cargo.toml` for the live crate list rather than guessing.
 - **Desktop GUI:** Native Rust shell in `crates/modesty-desktop` (`tao` + `wry` WebView) loading plain HTML/CSS/JS from `desktop/renderer/` (`index.html`, `styles.css`, `app.js`, and `modules/*.js`). There is no Electron and no `desktop/package.json`.
 - **Curated themes:** 6 themes (`rack`, `nocturne`, `nocturne-paper`, `instrument`, `daylight`, `oled`), all WCAG 2.1 AA checked by `desktop/tests/ui-core.test.mjs`.
 - **Built-in tools:** Every built-in tool's metadata, fast-path dispatch eligibility, mutability, minimal-mode visibility, and subagent support lives in `crates/modesty-llm/src/builtin_tools.rs` (`BuiltinTool`). Update that single registry instead of adding parallel string lists.

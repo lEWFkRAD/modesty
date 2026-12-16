@@ -23,6 +23,7 @@ import http.server
 import json
 import os
 import shlex
+import shutil
 import signal
 import socketserver
 import subprocess

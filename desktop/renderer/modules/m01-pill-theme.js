@@ -43,6 +43,9 @@
     { id: 'nocturne-paper', label: 'PAPR', swatch: ['#f8f5ef', '#b4741d', '#1c1a17'] },
     { id: 'daylight', label: 'DAY', swatch: ['#fdfcfa', '#0f766e', '#e6dfd3'] },
     { id: 'oled', label: 'OLED', swatch: ['#000000', '#0a84ff', '#1c1c1e'] },
+    { id: 'rose', label: 'ROSE', swatch: ['#faf3ec', '#b03060', '#f2d7ce'] },
+    { id: 'sage', label: 'SAGE', swatch: ['#f6f5ec', '#43703f', '#a05228'] },
+    { id: 'classic-light', label: 'CLAS', swatch: ['#ffffff', '#123f73', '#14467f'] },
   ];
 
   const EFFORT_ITEMS = [

@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::config::ModestyConfig;
-use crate::desk::{NewSentinelCase, SpeculateLaneResult};
+use crate::sentinel::NewSentinelCase;
 
 const INTERACTIVE_TIMEOUT: Duration = Duration::from_millis(2500);
 const BACKGROUND_TIMEOUT: Duration = Duration::from_secs(8);
@@ -405,66 +405,6 @@ impl DecisionClient {
     }
 
     // -----------------------------------------------------------------------
-    // Consumer 3: Speculative K-Branch winner tie-breaker
-    // -----------------------------------------------------------------------
-
-    /// Choose the best candidate lane among closely-scored speculative branches.
-    /// Returns the index into `tied_lanes` and the `decision_id` only on a confident decision.
-    pub async fn break_speculate_tie(
-        &self,
-        task_prompt: &str,
-        tied_lanes: &[&SpeculateLaneResult],
-    ) -> Option<(usize, String)> {
-        if !self.is_enabled() || tied_lanes.len() < 2 || tied_lanes.len() > 8 {
-            return None;
-        }
-        const LETTERS: [&str; 8] = ["A", "B", "C", "D", "E", "F", "G", "H"];
-        let mut body = format!(
-            "Choose the single best candidate solution for the user's task. \
-             Prefer correctness, completeness, clean minimal diffs, and verified evidence.\n\n\
-             Task:\n{}\n\nCandidates:",
-            trunc(task_prompt, 600),
-        );
-        let mut cands: Vec<(&str, &str)> = Vec::with_capacity(tied_lanes.len());
-        let mut labels: Vec<String> = Vec::with_capacity(tied_lanes.len());
-        for (idx, lane) in tied_lanes.iter().enumerate() {
-            let letter = LETTERS[idx];
-            labels.push(format!("lane_{} ({})", lane.lane, lane.label));
-            body.push_str(&format!(
-                "\n\n--- Candidate {} (lane {}, verified_pass={}, score={:.2}) ---\nResponse:\n{}",
-                letter,
-                lane.lane,
-                lane.verified_pass,
-                lane.score,
-                trunc(&lane.content, 500),
-            ));
-            if let Some(ref diff) = lane.diff_preview {
-                body.push_str(&format!("\nDiff preview:\n{}", trunc(diff, 400)));
-            }
-        }
-        for (idx, lbl) in labels.iter().enumerate() {
-            cands.push((LETTERS[idx], lbl.as_str()));
-        }
-        let refs = vec!["modesty:speculate:tie-break".to_string()];
-        let rec = self
-            .decide_choice(
-                "modesty:speculate-winner",
-                &body,
-                &cands,
-                &refs,
-                DecisionPriority::Interactive,
-            )
-            .await?;
-        let winner = rec.decided_winner_id()?;
-        let pos = LETTERS.iter().position(|&l| l == winner)?;
-        if pos < tied_lanes.len() {
-            Some((pos, rec.decision_id))
-        } else {
-            None
-        }
-    }
-
-    // -----------------------------------------------------------------------
     // Consumer 4: Fast-path vs Deep-loop Qwen4 turn router
     // -----------------------------------------------------------------------
 
@@ -817,44 +757,6 @@ mod tests {
                 .detect_semantic_user_correction("I updated foo.rs", "actually check bar.rs", "s1")
                 .await
         );
-    }
-
-    #[tokio::test]
-    async fn speculate_tie_breaker_picks_decided_lane() {
-        let (url, _handle) = spawn_mock_adapter(json!({
-            "decision_id": "dec_spec_1",
-            "outcome": { "status": "decision", "winner_id": "B", "top_candidate_id": "B" }
-        }))
-        .await;
-        let client = DecisionClient::from_base_url(Some(url));
-        let l0 = SpeculateLaneResult {
-            lane: 0,
-            label: "greedy".into(),
-            temperature: 0.0,
-            status: "ok".into(),
-            verified_pass: true,
-            score: 1.0,
-            tir_hops: 1,
-            tir_errors: 0,
-            decode_tok_s: 100.0,
-            elapsed_ms: 500,
-            content: "verbose fix".into(),
-            reasoning: String::new(),
-            diff_preview: None,
-            reason: "verified".into(),
-        };
-        let l1 = SpeculateLaneResult {
-            lane: 1,
-            label: "balanced".into(),
-            content: "minimal clean fix".into(),
-            ..l0.clone()
-        };
-        let (idx, id) = client
-            .break_speculate_tie("fix null deref", &[&l0, &l1])
-            .await
-            .unwrap();
-        assert_eq!(idx, 1);
-        assert_eq!(id, "dec_spec_1");
     }
 
     #[tokio::test]

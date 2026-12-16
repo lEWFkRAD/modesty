@@ -14,7 +14,6 @@ use modesty_secrets::SecretRedactor;
 use crate::checkpoints::CheckpointInfo;
 use crate::config::{ModestyConfig, ThinkingLevel};
 use crate::decision::TurnRouteVerdict;
-use crate::desk::is_verification_tir_hop;
 use crate::events::StreamEvent;
 use crate::history::{
     clean_generated_session_title, compact_intra_turn_messages, compact_messages_on_overflow,
@@ -31,6 +30,7 @@ use crate::scopes::{
     enforce_scope_for_effect, enforce_scope_path_for_def, extract_diff_target_paths,
     should_record_rsi_for_scope, VerificationMode, VerificationProfile,
 };
+use crate::sentinel::is_verification_tir_hop;
 use crate::store::ChatMessage;
 use crate::tool_adapt;
 

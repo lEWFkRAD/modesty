@@ -241,22 +241,6 @@ async fn sovereign_studio_endpoints_end_to_end() {
     std::fs::create_dir_all(&data_dir).unwrap();
     std::fs::create_dir_all(&repo_dir).unwrap();
     std::fs::write(repo_dir.join("sample.txt"), "before\n").unwrap();
-    std::fs::write(
-        data_dir.join("dream-journal.md"),
-        "## Dream Test\nConsolidated 5 sessions.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        data_dir.join("rsi_frontier_queue.jsonl"),
-        "{\"id\":\"q1\",\"domain\":\"code\",\"prompt_preview\":\"test\",\"included\":true}\n",
-    )
-    .unwrap();
-    std::fs::create_dir_all(data_dir.join("proposals")).unwrap();
-    std::fs::write(
-        data_dir.join("proposals/p1.json"),
-        r#"{"id":"p1","title":"TIR fix","layer":"harness","status":"pending"}"#,
-    )
-    .unwrap();
 
     let cfg = ModestyConfig {
         data_dir: data_dir.to_string_lossy().to_string(),
@@ -377,17 +361,6 @@ async fn sovereign_studio_endpoints_end_to_end() {
         .unwrap();
     assert_eq!(av2["ok"], true);
     assert_eq!(av2["verified"], 1);
-
-    // 5. Proposals (no staged pack -> Rule Zero)
-    let props: Value = client
-        .get(format!("{base}/api/proposals"))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(props["count"], 1);
 
     server.abort();
     let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -1004,17 +977,14 @@ async fn public_host_auth_case_insensitive_cookie_and_csrf_guard() {
 }
 
 #[tokio::test]
-async fn speculate_apply_and_twilio_hmac() {
-    let tmp = std::env::temp_dir().join(format!("modesty-spec-twilio-{}", uuid::Uuid::new_v4()));
+async fn twilio_hmac_validation() {
+    let tmp = std::env::temp_dir().join(format!("modesty-twilio-{}", uuid::Uuid::new_v4()));
     let data_dir = tmp.join("data");
-    let repo_dir = tmp.join("repo");
     std::fs::create_dir_all(&data_dir).unwrap();
-    std::fs::create_dir_all(&repo_dir).unwrap();
-    std::fs::write(repo_dir.join("demo.txt"), "old\n").unwrap();
 
     let cfg = ModestyConfig {
         data_dir: data_dir.to_string_lossy().to_string(),
-        cwd: repo_dir.to_string_lossy().to_string(),
+        cwd: tmp.to_string_lossy().to_string(),
         ..Default::default()
     };
     let mut vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
@@ -1036,28 +1006,7 @@ async fn speculate_apply_and_twilio_hmac() {
         .unwrap_or_else(|_| reqwest::Client::new());
     let base = format!("http://{addr}");
 
-    // 1. POST /api/speculate/apply applies diff cleanly & audits
-    let diff = "--- a/demo.txt\n+++ b/demo.txt\n@@ -1,1 +1,1 @@\n-old\n+new\n";
-    let applied: Value = client
-        .post(format!("{base}/api/speculate/apply"))
-        .json(&json!({
-            "repo_dir": repo_dir.to_string_lossy(),
-            "diff": diff,
-            "verified_pass": true
-        }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(applied["ok"], true);
-    assert_eq!(
-        std::fs::read_to_string(repo_dir.join("demo.txt")).unwrap(),
-        "new\n"
-    );
-
-    // 2. Twilio webhook rejects missing/bad HMAC signature with 403, accepts valid HMAC-SHA1
+    // Twilio webhook rejects missing/bad HMAC signature with 403, accepts valid HMAC-SHA1
     let missing_sig = client
         .post(format!("{base}/api/sms/twilio"))
         .form(&[("From", "+15551234567"), ("Body", "/rsi")])
@@ -2384,7 +2333,7 @@ async fn sites_api_pin_update_list_delete_and_guard_funnel() {
 }
 
 #[tokio::test]
-async fn api_proactivity_orders_loops_watch_and_morning_desk_roundtrip() {
+async fn api_proactivity_orders_loops_and_watch_roundtrip() {
     let tmp = std::env::temp_dir().join(format!("modesty-proact-gw-{}", uuid::Uuid::new_v4()));
     let data_dir = tmp.join("data");
     std::fs::create_dir_all(&data_dir).unwrap();

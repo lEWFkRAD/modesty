@@ -35,7 +35,6 @@ use modesty_effects::{sha256_hex, EffectDecision, EffectRequest};
 use modesty_llm::{BasaltRequestOptions, ChatMessage, ToolCall};
 
 use crate::config::ModestyConfig;
-use crate::desk::{extract_unified_diff, NewSentinelCase, SentinelCase};
 use crate::orders::{
     effective_initiative_tier, is_within_quiet_hours, parse_trigger, write_text_atomic,
     DeliveryPolicy, InitiativeTier, OrderTrigger, OrdersFile, StandingOrder, ALLOWED_TIER2_ACTIONS,
@@ -43,6 +42,7 @@ use crate::orders::{
 use crate::runtime::milestone::{run_verify_cmd_with_drain, VerifyCmdOutcome};
 use crate::runtime::ModestyRuntime;
 use crate::scopes::ScopesFile;
+use crate::sentinel::{extract_unified_diff, NewSentinelCase, SentinelCase};
 use crate::store::NewOpenLoop;
 use crate::tool_adapt;
 

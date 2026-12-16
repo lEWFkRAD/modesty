@@ -9,9 +9,7 @@ use axum::{
     },
     Json,
 };
-use modesty_core::{
-    ModestyRuntime, NewSentinelCase, SentinelCase, SpeculateEvent, SpeculateOptions, ThinkingLevel,
-};
+use modesty_core::{ModestyRuntime, NewSentinelCase, SentinelCase};
 use modesty_effects::AuditVerifyReport;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -80,146 +78,6 @@ pub(crate) async fn api_audit_verify(
         .audit_verify()
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(report))
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct SpeculateReq {
-    session_id: Option<String>,
-    #[serde(default)]
-    message: Option<String>,
-    #[serde(default)]
-    prompt: Option<String>,
-    #[serde(default)]
-    k: Option<usize>,
-    #[serde(default)]
-    model: Option<String>,
-    #[serde(default)]
-    thinking_level: Option<String>,
-    #[serde(default)]
-    scope: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct SpeculateApplyReq {
-    #[serde(default)]
-    session_id: Option<String>,
-    #[serde(default)]
-    repo_dir: Option<String>,
-    diff: String,
-    #[serde(default)]
-    scope: Option<String>,
-    #[serde(default)]
-    verified_pass: bool,
-}
-
-pub(crate) async fn api_speculate(
-    State(rt): State<Arc<ModestyRuntime>>,
-    Json(req): Json<SpeculateReq>,
-) -> impl IntoResponse {
-    let prompt_text = req
-        .message
-        .or(req.prompt)
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    let k = req.k.unwrap_or(4);
-    let sid = req.session_id.filter(|s| !s.trim().is_empty());
-    let opts = SpeculateOptions {
-        model: req.model.filter(|s| !s.trim().is_empty()),
-        thinking_level: req
-            .thinking_level
-            .as_deref()
-            .and_then(ThinkingLevel::parse_str),
-        scope: req.scope.filter(|s| !s.trim().is_empty()),
-    };
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<SpeculateEvent>();
-    let rt_clone = rt.clone();
-
-    tokio::spawn(async move {
-        let send_error = |tx: &tokio::sync::mpsc::UnboundedSender<SpeculateEvent>, msg: String| {
-            let err_lane = modesty_core::SpeculateLaneResult {
-                lane: 0,
-                label: "Ghost A".to_string(),
-                temperature: 0.0,
-                status: "error".to_string(),
-                verified_pass: false,
-                score: -1000.0,
-                tir_hops: 0,
-                tir_errors: 1,
-                decode_tok_s: 0.0,
-                elapsed_ms: 0,
-                content: String::new(),
-                reasoning: String::new(),
-                diff_preview: None,
-                reason: msg,
-            };
-            let _ = tx.send(SpeculateEvent::SpeculateDone {
-                winner_lane: 0,
-                winner: err_lane.clone(),
-                lanes: vec![err_lane],
-                elapsed_ms: 0,
-            });
-        };
-
-        if prompt_text.is_empty() {
-            send_error(&tx, "prompt is empty".to_string());
-            return;
-        }
-        if let Err(e) = rt_clone
-            .speculate_k_branches_with_opts(sid.as_deref(), &prompt_text, k, opts, tx.clone())
-            .await
-        {
-            send_error(&tx, e.to_string());
-        }
-    });
-
-    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
-        rx.recv().await.map(|ev| {
-            let ev_name = match &ev {
-                SpeculateEvent::LaneStart { .. } => "lane_start",
-                SpeculateEvent::LaneUpdate { .. } => "lane_update",
-                SpeculateEvent::SpeculateDone { .. } => "speculate_done",
-            };
-            let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
-            (
-                Ok::<Event, Infallible>(Event::default().event(ev_name).data(data)),
-                rx,
-            )
-        })
-    });
-    let sse = Sse::new(stream).keep_alive(
-        KeepAlive::new()
-            .interval(Duration::from_secs(15))
-            .text("keepalive"),
-    );
-    (sse_response_headers(), sse).into_response()
-}
-
-pub(crate) async fn api_speculate_apply(
-    State(rt): State<Arc<ModestyRuntime>>,
-    Json(req): Json<SpeculateApplyReq>,
-) -> impl IntoResponse {
-    match rt
-        .apply_speculate_branch(
-            req.session_id.as_deref(),
-            req.repo_dir.as_deref(),
-            &req.diff,
-            req.scope.as_deref(),
-            req.verified_pass,
-        )
-        .await
-    {
-        Ok(res) => (StatusCode::OK, Json(json!(res))).into_response(),
-        Err(e) => {
-            let msg = e.to_string();
-            let status = if msg.to_ascii_lowercase().contains("scope") {
-                StatusCode::FORBIDDEN
-            } else {
-                StatusCode::BAD_REQUEST
-            };
-            (status, Json(json!({ "ok": false, "error": msg }))).into_response()
-        }
-    }
 }
 
 // --- Pillar 3: Ambient Sentinels ---
@@ -347,17 +205,6 @@ pub(crate) async fn api_sentinel_dismiss(
         .await
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
     Ok(Json(json!({ "ok": true, "case": case })))
-}
-
-// --- Pillars 1 & 4: Co-Evolution Proposals ---
-
-pub(crate) async fn api_proposals(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
-    let proposals = rt.morning_desk_snapshot().proposals;
-    let count = proposals.len();
-    Json(json!({
-        "proposals": proposals,
-        "count": count,
-    }))
 }
 
 // --- Static ES modules from desktop/renderer/modules/* ---

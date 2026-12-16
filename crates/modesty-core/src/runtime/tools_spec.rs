@@ -897,7 +897,8 @@ impl ModestyRuntime {
     }
 
     /// Derive the same task-state flags the ordinary turn loop uses, then build the lean
-    /// catalog. Speculative branches call this instead of requesting the full scoped catalog.
+    /// catalog for a session-aware profile (also exercised by catalog tests).
+    #[allow(dead_code)]
     pub(crate) async fn turn_tool_specs_for_session_and_profile(
         &self,
         scope: Option<&ScopeDefinition>,

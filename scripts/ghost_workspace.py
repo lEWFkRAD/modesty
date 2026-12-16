@@ -39,8 +39,9 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
 try:
-    from ghosthand_math import ShmDisplayCapture
+    from ghosthand_math import FastX11WindowIndex, ShmDisplayCapture
 except Exception:
+    FastX11WindowIndex = None  # type: ignore[assignment,misc]
     ShmDisplayCapture = None  # type: ignore[assignment,misc]
 
 DEFAULT_DISPLAY = os.environ.get("GHOST_WORKSPACE_DISPLAY", ":99")
@@ -181,6 +182,7 @@ class GhostWorkspace:
             raise RuntimeError(f"Failed to start or connect to Xvfb on {self.display}")
         self.dpy = dpy
         self.root = self.x11.XDefaultRootWindow(dpy)
+        self.fast_win_index = FastX11WindowIndex(display=self.display, ttl_s=0.35) if FastX11WindowIndex is not None else None
         if ShmDisplayCapture is not None:
             try:
                 self.shm_capture = ShmDisplayCapture(self.display, self.width, self.height)
@@ -264,6 +266,26 @@ class GhostWorkspace:
             return data, elapsed_ms
 
     def list_windows(self) -> list[dict[str, Any]]:
+        fwi = getattr(self, "fast_win_index", None)
+        if fwi is not None:
+            try:
+                rows = fwi.list_windows()
+                return [
+                    {
+                        "window_id": r["window_id"],
+                        "pid": r["pid"],
+                        "title": r["title"],
+                        "bounds": {
+                            "x": r["bounds"]["x"],
+                            "y": r["bounds"]["y"],
+                            "width": r["bounds"]["w"],
+                            "height": r["bounds"]["h"],
+                        },
+                    }
+                    for r in rows
+                ]
+            except Exception:
+                pass
         env = self.child_env()
         try:
             ids_raw = subprocess.check_output(

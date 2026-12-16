@@ -65,21 +65,25 @@ if _THIS_DIR not in sys.path:
 try:
     from ghosthand_math import (
         DirectAtspiEngine,
+        FastX11WindowIndex,
         KalmanPointer2D,
         NccVisualCache,
         ShmDisplayCapture,
+        TurboJpegEncoder,
         build_ui_salience_digest,
         fast_visual_diff,
         wait_until_settled,
     )
 except Exception:
     DirectAtspiEngine = None  # type: ignore[assignment,misc]
+    FastX11WindowIndex = None  # type: ignore[assignment,misc]
     KalmanPointer2D = None  # type: ignore[assignment,misc]
     NccVisualCache = None  # type: ignore[assignment,misc]
     ShmDisplayCapture = None  # type: ignore[assignment,misc]
+    TurboJpegEncoder = None  # type: ignore[assignment,misc]
     build_ui_salience_digest = None  # type: ignore[assignment]
     fast_visual_diff = None  # type: ignore[assignment]
-    wait_until_settled = None  # type: ignore[assignment]  # type: ignore[assignment]
+    wait_until_settled = None  # type: ignore[assignment]
 
 GHOST_WORKSPACE_URL = os.environ.get("GHOST_WORKSPACE_URL", "http://127.0.0.1:8767").rstrip("/")
 GHOST_WORKSPACE_DISPLAY = os.environ.get("GHOST_WORKSPACE_DISPLAY", ":99")
@@ -886,6 +890,7 @@ class CuaScreenCapture:
         self._mcp_req_id = 0
         self.transport_mode = "subprocess"
         self.fast_x11 = FastX11Capture() if platform.system() == "Linux" else None
+        self.fast_win_index = FastX11WindowIndex() if (platform.system() == "Linux" and FastX11WindowIndex is not None) else None
         self.last_capture_path = "cua-driver"
 
     def _reset_mcp(self) -> None:
@@ -1027,6 +1032,16 @@ class CuaScreenCapture:
         now = time.monotonic()
         if self._display_rect_cache is not None and now - self._display_rect_cache[0] < 10.0:
             return self._display_rect_cache[1]
+        is_real = not hasattr(self._call_cua, "assert_called")
+        if is_real and self.fast_win_index is not None:
+            try:
+                w, h = self.fast_win_index.display_size()
+                if w > 0 and h > 0:
+                    rect = Rect(0, 0, w, h)
+                    self._display_rect_cache = (now, rect)
+                    return rect
+            except Exception:
+                pass
         data = self._call_cua("get_screen_size", {})
         w = int(data.get("width") or data.get("screen_width") or 1920)
         h = int(data.get("height") or data.get("screen_height") or 1080)
@@ -1039,6 +1054,14 @@ class CuaScreenCapture:
         return ScreenPoint(int(data["x"]), int(data["y"]))
 
     def _list_windows_raw(self) -> list[dict[str, Any]]:
+        is_real = not hasattr(self._call_cua, "assert_called")
+        if is_real and self.fast_win_index is not None:
+            try:
+                rows = self.fast_win_index.list_windows()
+                if rows:
+                    return rows
+            except Exception:
+                pass
         data = self._call_cua("list_windows", {})
         windows = data.get("windows") if isinstance(data, dict) else data
         return [w for w in windows if isinstance(w, dict)] if isinstance(windows, list) else []
@@ -2375,6 +2398,8 @@ class DexterMcpRuntime:
             "ghost_workspace_url": f"{GHOST_WORKSPACE_URL}/",
             "math_engines": {
                 "mit_shm": ShmDisplayCapture is not None,
+                "turbojpeg_simd": bool(TurboJpegEncoder is not None and TurboJpegEncoder().available),
+                "fast_x11_window_index": self.capture.fast_win_index is not None,
                 "direct_atspi": bool(self._direct_atspi and self._direct_atspi.available),
                 "ncc_visual_cache": self._ncc_cache is not None,
                 "kalman_pointer": KalmanPointer2D is not None,

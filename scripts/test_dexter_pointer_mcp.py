@@ -711,6 +711,21 @@ class DexterPointerMcpTests(unittest.TestCase):
         self.assertEqual(digest["salient_controls"][0]["label"], "Result")
         self.assertEqual(digest["salient_controls"][1]["label"], "Near")
 
+    def test_turbojpeg_simd_encoder_roundtrip(self) -> None:
+        import ghosthand_math as gm
+        import numpy as np
+
+        enc = gm.TurboJpegEncoder()
+        if not enc.available:
+            self.skipTest("libturbojpeg not installed")
+        bgrx = np.full((120, 160, 4), 40, dtype=np.uint8)
+        bgrx[20:100, 30:130, :3] = (200, 120, 40)
+        jpg = enc.encode_bgr_array(bgrx, quality=80)
+        self.assertTrue(jpg.startswith(b"\xff\xd8"))
+        self.assertTrue(jpg.endswith(b"\xff\xd9"))
+        with Image.open(io.BytesIO(jpg)) as im:
+            self.assertEqual(im.size, (160, 120))
+
 
 if __name__ == "__main__":
     unittest.main()

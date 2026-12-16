@@ -7,6 +7,7 @@
   'use strict';
 
   window.StudioModules = window.StudioModules || {};
+  const { bindHotkey } = window.PanelShell;
 
   const LIGHT_THEMES = new Set(['daylight', 'nocturne-paper', 'instrument', 'glassos-light']);
 
@@ -396,13 +397,7 @@
 
       if (!state.loaded) {
         container.innerHTML = `
-          <div class="bw-panel-wrap">
-            <div class="bw-offline-card">
-              <div class="bw-offline-icon">${ICONS.monitor}</div>
-              <div class="bw-offline-title">Connecting to Preview…</div>
-              <p>Checking local preview server</p>
-            </div>
-          </div>
+          <div class="bw-panel-wrap"><div class="bw-offline-card"><div class="bw-offline-icon">${ICONS.monitor}</div><div class="bw-offline-title">Connecting to Preview…</div><p>Checking local preview server</p></div></div>
         `;
         probe().then(() => {
           if (state.mountedEl === container && host.getSplitState?.()?.tab === 'build-watch') {
@@ -416,26 +411,13 @@
         state.iframeEl = null;
         state.loadedUrl = '';
         container.innerHTML = `
-          <div class="bw-panel-wrap">
-            <div class="bw-toolbar">
-              <span class="bw-dot offline" aria-hidden="true"></span>
-              <span class="bw-toolbar-title">Preview Pane</span>
-              <span class="bw-toolbar-state">Offline</span>
-              <button type="button" class="bw-pill-btn" data-bw-act="probe" style="margin-left:auto">Retry</button>
-            </div>
-            <div class="bw-offline-card">
-              <div class="bw-offline-icon">${ICONS.monitor}</div>
-              <div class="bw-offline-title">Preview server isn't running</div>
-              <p>Start the local preview server to watch live web previews, source code, and file diffs as Modesty builds.</p>
-              <div class="bw-offline-actions">
+          <div class="bw-panel-wrap"><div class="bw-toolbar"><span class="bw-dot offline" aria-hidden="true"></span><span class="bw-toolbar-title">Preview Pane</span><span class="bw-toolbar-state">Offline</span><button type="button" class="bw-pill-btn" data-bw-act="probe" style="margin-left:auto">Retry</button></div><div class="bw-offline-card"><div class="bw-offline-icon">${ICONS.monitor}</div><div class="bw-offline-title">Preview server isn't running</div><p>Start the local preview server to watch live web previews, source code, and file diffs as Modesty builds.</p><div class="bw-offline-actions">
                 ${
                   state.canStart
                     ? `<button type="button" class="btn-primary small" data-bw-act="start" ${state.starting ? 'disabled' : ''}>${state.starting ? 'Starting…' : 'Start Preview'}</button>`
                     : `<span class="muted">Run <code>python3 ~/build-watch/server.py</code> on port 8777.</span>`
                 }
-              </div>
-            </div>
-          </div>
+              </div></div></div>
         `;
         wireContainer(container);
         return;
@@ -445,37 +427,9 @@
       let wrap = container.querySelector('.bw-panel-wrap[data-bw-live="1"]');
       if (!wrap) {
         container.innerHTML = `
-          <div class="bw-panel-wrap" data-bw-live="1">
-            <div class="bw-toolbar">
-              <div class="bw-toolbar-left">
-                <button type="button" class="bw-file-chip ${state.showFiles ? 'active' : ''}" data-bw-act="toggle-files" title="Toggle files drawer">
-                  <span class="bw-dot online" data-bw-dot aria-hidden="true"></span>
+          <div class="bw-panel-wrap" data-bw-live="1"><div class="bw-toolbar"><div class="bw-toolbar-left"><button type="button" class="bw-file-chip ${state.showFiles ? 'active' : ''}" data-bw-act="toggle-files" title="Toggle files drawer"><span class="bw-dot online" data-bw-dot aria-hidden="true"></span>
                   ${ICONS.files}
-                  <span class="bw-file-name is-empty" data-bw-filename>Waiting for build…</span>
-                  <span class="bw-file-count" data-bw-filecount hidden></span>
-                </button>
-                <span class="bw-live-badge" data-bw-live hidden><i aria-hidden="true"></i><span data-bw-live-txt>Building…</span></span>
-              </div>
-              <div class="bw-toolbar-right">
-                <div class="bw-seg" role="tablist" aria-label="Preview mode">
-                  <button type="button" class="${state.activeTab === 'preview' ? 'active' : ''}" data-bw-tab="preview" role="tab">Preview<span class="bw-err-badge" data-bw-errs hidden></span></button>
-                  <button type="button" class="${state.activeTab === 'code' ? 'active' : ''}" data-bw-tab="code" role="tab">Code</button>
-                  <button type="button" class="${state.activeTab === 'diff' ? 'active' : ''}" data-bw-tab="diff" role="tab">Diff</button>
-                </div>
-                <div class="bw-vp-group" data-bw-vp-group ${state.activeTab !== 'preview' ? 'hidden' : ''} aria-label="Viewport size">
-                  <button type="button" class="bw-icon-btn ${state.viewport === 'full' ? 'active' : ''}" data-bw-vp="full" title="Full width">${ICONS.vpFull}</button>
-                  <button type="button" class="bw-icon-btn ${state.viewport === 'tablet' ? 'active' : ''}" data-bw-vp="tablet" title="Tablet (768px)">${ICONS.vpTablet}</button>
-                  <button type="button" class="bw-icon-btn ${state.viewport === 'mobile' ? 'active' : ''}" data-bw-vp="mobile" title="Mobile (390px)">${ICONS.vpMobile}</button>
-                </div>
-                <span class="bw-sep" aria-hidden="true"></span>
-                <button type="button" class="bw-icon-btn ${state.showTimeline ? 'active' : ''}" data-bw-act="toggle-tl" title="Toggle event timeline" aria-label="Toggle event timeline">${ICONS.timeline}</button>
-                <button type="button" class="bw-icon-btn ${state.syncThread ? 'active' : ''}" data-bw-act="toggle-sync" title="Follow active chat" aria-label="Follow active chat">${ICONS.sync}</button>
-                <button type="button" class="bw-icon-btn" data-bw-act="reload" title="Reload preview" aria-label="Reload preview">${ICONS.reload}</button>
-                <button type="button" class="bw-icon-btn" data-bw-act="popout" title="Open page in browser" aria-label="Open page in browser">${ICONS.popout}</button>
-              </div>
-            </div>
-            <iframe class="bw-frame" id="bw-preview-iframe" sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-modals" allow="clipboard-write; fullscreen"></iframe>
-          </div>
+                  <span class="bw-file-name is-empty" data-bw-filename>Waiting for build…</span><span class="bw-file-count" data-bw-filecount hidden></span></button><span class="bw-live-badge" data-bw-live hidden><i aria-hidden="true"></i><span data-bw-live-txt>Building…</span></span></div><div class="bw-toolbar-right"><div class="bw-seg" role="tablist" aria-label="Preview mode"><button type="button" class="${state.activeTab === 'preview' ? 'active' : ''}" data-bw-tab="preview" role="tab">Preview<span class="bw-err-badge" data-bw-errs hidden></span></button><button type="button" class="${state.activeTab === 'code' ? 'active' : ''}" data-bw-tab="code" role="tab">Code</button><button type="button" class="${state.activeTab === 'diff' ? 'active' : ''}" data-bw-tab="diff" role="tab">Diff</button></div><div class="bw-vp-group" data-bw-vp-group ${state.activeTab !== 'preview' ? 'hidden' : ''} aria-label="Viewport size"><button type="button" class="bw-icon-btn ${state.viewport === 'full' ? 'active' : ''}" data-bw-vp="full" title="Full width">${ICONS.vpFull}</button><button type="button" class="bw-icon-btn ${state.viewport === 'tablet' ? 'active' : ''}" data-bw-vp="tablet" title="Tablet (768px)">${ICONS.vpTablet}</button><button type="button" class="bw-icon-btn ${state.viewport === 'mobile' ? 'active' : ''}" data-bw-vp="mobile" title="Mobile (390px)">${ICONS.vpMobile}</button></div><span class="bw-sep" aria-hidden="true"></span><button type="button" class="bw-icon-btn ${state.showTimeline ? 'active' : ''}" data-bw-act="toggle-tl" title="Toggle event timeline" aria-label="Toggle event timeline">${ICONS.timeline}</button><button type="button" class="bw-icon-btn ${state.syncThread ? 'active' : ''}" data-bw-act="toggle-sync" title="Follow active chat" aria-label="Follow active chat">${ICONS.sync}</button><button type="button" class="bw-icon-btn" data-bw-act="reload" title="Reload preview" aria-label="Reload preview">${ICONS.reload}</button><button type="button" class="bw-icon-btn" data-bw-act="popout" title="Open page in browser" aria-label="Open page in browser">${ICONS.popout}</button></div></div><iframe class="bw-frame" id="bw-preview-iframe" sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-modals" allow="clipboard-write; fullscreen"></iframe></div>
         `;
         wireContainer(container);
         wrap = container.querySelector('.bw-panel-wrap[data-bw-live="1"]');
@@ -620,12 +574,7 @@
       topBtn.onclick = () => toggle();
     }
 
-    document.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'w') {
-        e.preventDefault();
-        toggle();
-      }
-    });
+    bindHotkey('w', toggle);
 
     window.addEventListener('message', (ev) => {
       if (!state.iframeEl || ev.source !== state.iframeEl.contentWindow) return;

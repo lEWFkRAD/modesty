@@ -106,7 +106,7 @@ test('Document Reader placement, native theme framing, composer target, and shor
   assert.doesNotMatch(wp, /createElement\(\s*['"]style['"]\s*\)/, 'Word Peek styles must live in styles.css, not runtime <style> injection');
 });
 
-test('UX audit invariants: utils.js, ModalManager, drop-veil guard, 6 curated themes parity, typography, z-index', () => {
+test('UX audit invariants: utils.js, ModalManager, drop-veil guard, curated themes parity, typography, z-index', () => {
   const html = read('renderer/index.html');
   const css = read('renderer/styles.css');
   const app = read('renderer/app.js');
@@ -126,7 +126,7 @@ test('UX audit invariants: utils.js, ModalManager, drop-veil guard, 6 curated th
 
   assert.match(app, /hasActiveModalForDrop/, 'Global drag/drop must skip when a modal is open');
 
-  const expectedThemes = ['rack', 'nocturne', 'nocturne-paper', 'instrument', 'daylight', 'oled', 'm01-pill'];
+  const expectedThemes = ['rack', 'nocturne', 'nocturne-paper', 'instrument', 'daylight', 'rose', 'sage', 'classic-light', 'oled', 'm01-pill'];
   const dots = [...html.matchAll(/class="theme-dot"[^>]*data-pick-theme="([^"]+)"/g)].map((m) => m[1]);
   const cards = [...html.matchAll(/class="theme-card"[^>]*data-pick-theme="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(dots, expectedThemes, 'Sidebar theme dots should expose the 6 curated themes');

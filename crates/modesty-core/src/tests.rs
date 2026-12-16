@@ -4937,9 +4937,7 @@ fn queue_mock_manifest(name: &str) -> Option<PluginManifest> {
 async fn queue_mock_registry() -> Option<PluginRegistry> {
     let mut reg = PluginRegistry::new();
     for name in ["alpha", "beta"] {
-        let Some(manifest) = queue_mock_manifest(name) else {
-            return None;
-        };
+        let manifest = queue_mock_manifest(name)?;
         let mut client = McpStdioClient::spawn(&manifest, &std::collections::BTreeMap::new())
             .await
             .expect("spawn mock MCP server");
@@ -4991,7 +4989,7 @@ async fn mcp_cross_server_calls_run_concurrently_while_one_server_stays_ordered(
     let cross_waves = crate::parallel_tools::plan_tool_batch_waves(&cross);
     assert_eq!(cross_waves, vec![ToolBatchWave::PluginLane(vec![0, 1])]);
 
-    let clients = vec![
+    let clients = [
         reg.get_client("alpha").expect("alpha client"),
         reg.get_client("beta").expect("beta client"),
     ];

@@ -1,0 +1,240 @@
+/* Modesty Post-Processing Controller
+ * Lightweight GPU-composited optical stack (0% idle CPU, zero text blur):
+ *   - Selective Emissive Bloom (LEDs, active rings, scope, send button)
+ *   - Optical Vignette
+ *   - Micro-Scanlines
+ *   - Analog Film Grain (pre-baked 128x128 tile)
+ *   - Chromatic Fringe (subtle edge bezel split + momentary event pulse)
+ *   - Ambient State Edge Glow (reacts to idle / streaming / tools / approval)
+ */
+(() => {
+  'use strict';
+
+  const STORAGE_KEY = 'modesty_postfx_v3';
+
+  const DEFAULT_FX = {
+    glassOpacity: 78,
+    bloom: 16,
+    vignette: 78,
+    scanlines: 2,
+    grain: 2,
+    fringe: 12,
+    stateGlow: 47,
+  };
+
+  const PRESETS = {
+    default: { ...DEFAULT_FX },
+    clean: { glassOpacity: 100, bloom: 0, vignette: 0, scanlines: 0, grain: 0, fringe: 0, stateGlow: 0 },
+    crt: { glassOpacity: 76, bloom: 75, vignette: 68, scanlines: 65, grain: 45, fringe: 30, stateGlow: 60 },
+    overdrive: { glassOpacity: 72, bloom: 100, vignette: 60, scanlines: 40, grain: 35, fringe: 65, stateGlow: 95 },
+  };
+
+  function loadConfig() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return { ...DEFAULT_FX };
+      const parsed = JSON.parse(raw);
+      return {
+        glassOpacity: Math.max(20, clampPct(parsed.glassOpacity, DEFAULT_FX.glassOpacity)),
+        bloom: clampPct(parsed.bloom, DEFAULT_FX.bloom),
+        vignette: clampPct(parsed.vignette, DEFAULT_FX.vignette),
+        scanlines: clampPct(parsed.scanlines, DEFAULT_FX.scanlines),
+        grain: clampPct(parsed.grain, DEFAULT_FX.grain),
+        fringe: clampPct(parsed.fringe, DEFAULT_FX.fringe),
+        stateGlow: clampPct(parsed.stateGlow, DEFAULT_FX.stateGlow),
+      };
+    } catch {
+      return { ...DEFAULT_FX };
+    }
+  }
+
+  function clampPct(v, fallback) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(0, Math.min(100, Math.round(n)));
+  }
+
+  function saveConfig(cfg) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  function applyVars(cfg) {
+    const root = document.documentElement.style;
+    root.setProperty('--glass-alpha', (cfg.glassOpacity / 100).toFixed(2));
+    root.setProperty('--fx-bloom', (cfg.bloom / 100).toFixed(2));
+    root.setProperty('--fx-vignette', (cfg.vignette / 100).toFixed(2));
+    root.setProperty('--fx-scanlines', (cfg.scanlines / 100).toFixed(2));
+    root.setProperty('--fx-grain', (cfg.grain / 100).toFixed(2));
+    root.setProperty('--fx-fringe', (cfg.fringe / 100).toFixed(2));
+    root.setProperty('--fx-state-glow', (cfg.stateGlow / 100).toFixed(2));
+  }
+
+  function bakeGrainTile() {
+    try {
+      const c = document.createElement('canvas');
+      c.width = 128;
+      c.height = 128;
+      const ctx = c.getContext('2d');
+      if (!ctx) return '';
+      const img = ctx.createImageData(128, 128);
+      for (let i = 0; i < img.data.length; i += 4) {
+        const v = Math.floor(Math.random() * 255);
+        img.data[i] = v;
+        img.data[i + 1] = v;
+        img.data[i + 2] = v;
+        img.data[i + 3] = 255;
+      }
+      ctx.putImageData(img, 0, 0);
+      return c.toDataURL('image/png');
+    } catch {
+      return '';
+    }
+  }
+
+  function mountOverlays() {
+    if (document.getElementById('m01-postfx-stack')) return;
+    const stack = document.createElement('div');
+    stack.id = 'm01-postfx-stack';
+    stack.className = 'm01-postfx-stack';
+    stack.setAttribute('aria-hidden', 'true');
+    stack.innerHTML = `
+      <div class="pp-layer pp-grain" id="m01-pp-grain"></div>
+      <div class="pp-layer pp-scanlines"></div>
+      <div class="pp-layer pp-vignette"></div>
+      <div class="pp-layer pp-state-glow"></div>
+      <div class="pp-layer pp-fringe"></div>
+    `;
+    document.body.appendChild(stack);
+    const grainEl = document.getElementById('m01-pp-grain');
+    const tile = bakeGrainTile();
+    if (grainEl && tile) grainEl.style.backgroundImage = `url(${tile})`;
+  }
+
+  function detectHarnessState() {
+    const approvalAlert = document.getElementById('sidebar-approvals-alert');
+    if (approvalAlert && !approvalAlert.classList.contains('hidden')) {
+      return 'approval';
+    }
+    const cond = (document.getElementById('condition-pill')?.textContent || '').trim().toLowerCase();
+    if (/approv|confirm|gate|wait/.test(cond)) return 'approval';
+    if (/tool|exec|run|shell|read|search|build/.test(cond)) return 'tools';
+    if (/stream|think|generat|reply|working|busy/.test(cond)) return 'streaming';
+    const anyRunning = Boolean(document.querySelector('#sessions .session-item.running'));
+    if (anyRunning) return 'streaming';
+    return 'idle';
+  }
+
+  function syncHarnessState() {
+    document.body.dataset.postfxState = detectHarnessState();
+  }
+
+  function firePulse(cfg) {
+    if (!cfg || cfg.fringe <= 0) return;
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const app = document.querySelector('.workspace');
+    if (!app) return;
+    app.classList.remove('is-postfx-pulse');
+    void app.offsetWidth;
+    app.classList.add('is-postfx-pulse');
+  }
+
+  function syncSettingsUI(cfg) {
+    const card = document.getElementById('postfx-settings-card');
+    if (!card) return;
+    Object.entries(cfg).forEach(([key, val]) => {
+      const sl = card.querySelector(`[data-postfx-slider="${key}"]`);
+      const lbl = card.querySelector(`[data-postfx-val="${key}"]`);
+      if (sl && Number(sl.value) !== val) sl.value = String(val);
+      if (lbl) lbl.textContent = `${val}%`;
+    });
+    card.querySelectorAll('[data-postfx-preset]').forEach((btn) => {
+      const p = PRESETS[btn.dataset.postfxPreset];
+      if (!p) return;
+      const matches = Object.keys(DEFAULT_FX).every((k) => p[k] === cfg[k]);
+      btn.classList.toggle('active', matches);
+    });
+  }
+
+  function init() {
+    const cfg = loadConfig();
+    applyVars(cfg);
+    mountOverlays();
+    syncHarnessState();
+    syncSettingsUI(cfg);
+
+    let statePreviewTimer = 0;
+    const card = document.getElementById('postfx-settings-card');
+    if (card) {
+      card.addEventListener('input', (e) => {
+        const sl = e.target.closest('[data-postfx-slider]');
+        if (!sl) return;
+        const key = sl.dataset.postfxSlider;
+        cfg[key] = key === 'glassOpacity'
+          ? Math.max(20, clampPct(sl.value, DEFAULT_FX.glassOpacity))
+          : clampPct(sl.value, DEFAULT_FX[key]);
+        applyVars(cfg);
+        saveConfig(cfg);
+        syncSettingsUI(cfg);
+        if (key === 'stateGlow') {
+          document.body.dataset.postfxState = cfg.stateGlow > 0 ? 'streaming' : 'idle';
+          clearTimeout(statePreviewTimer);
+          statePreviewTimer = setTimeout(() => syncHarnessState(), 2400);
+        }
+      });
+      card.addEventListener('change', (e) => {
+        const sl = e.target.closest('[data-postfx-slider]');
+        if (sl && sl.dataset.postfxSlider === 'fringe') {
+          firePulse(cfg);
+        }
+      });
+      card.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-postfx-preset]');
+        if (!btn) return;
+        const preset = PRESETS[btn.dataset.postfxPreset];
+        if (!preset) return;
+        Object.assign(cfg, preset);
+        applyVars(cfg);
+        saveConfig(cfg);
+        syncSettingsUI(cfg);
+        firePulse(cfg);
+      });
+    }
+
+    // Momentary chromatic fringe pulse on send & exploding deck triggers
+    document.addEventListener('click', (e) => {
+      if (e.target.closest('#send') || e.target.closest('.m01-exp-trigger')) {
+        firePulse(cfg);
+      }
+    });
+
+    // Wayland/WebKitGTK keyboard focus recovery when clicking into composer
+    document.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('#msg') || (e.target.closest('.composer-shell') && !e.target.closest('button, .m01-exp-pill'))) {
+        if (window.modestyDesktop && typeof window.modestyDesktop.focusWebview === 'function') {
+          window.modestyDesktop.focusWebview().catch(() => {});
+        }
+        const msg = document.getElementById('msg');
+        if (msg && document.activeElement !== msg) {
+          setTimeout(() => msg.focus(), 0);
+        }
+      }
+    });
+
+    // Observe live harness state for ambient perimeter edge glow
+    const obs = new MutationObserver(() => syncHarnessState());
+    ['#condition-pill', '#sidebar-approvals-alert', '#sessions'].forEach((sel) => {
+      const el = document.querySelector(sel);
+      if (el) obs.observe(el, { attributes: true, childList: true, subtree: true, characterData: true });
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();

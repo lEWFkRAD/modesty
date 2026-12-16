@@ -1,7 +1,7 @@
 /* M-01 Exploding-Key Deck Controller (Desktop GUI — Universal across all themes)
- * Streamlined, zero-redundancy Teenage Engineering / M-01 hardware deck:
- *   Topbar Left  : [TH · SESSIONS]  [01 · MENU]
- *   Topbar Right : [FX · DECK]      (panels + 6-theme chassis strip)
+ * Familiar harness topbar layout with M-01 machined key aesthetics:
+ *   Topbar Left  : [CH · CHATS]     [PN · PANELS]   (threads + live workspace tools)
+ *   Topbar Right : [01 · SETTINGS]                  (views & config; themes live in General)
  *   Composer     : [+] left  ·  inline prompt  ·  [compact MODEL] [SEND] right
  *   Inspector    : [01 · SIDECAR]   (5 inspector lenses)
  */
@@ -9,14 +9,15 @@
   'use strict';
 
   const MODE_ITEMS = [
-    { id: 'chat', idx: '01', label: 'CHAT', triggerLabel: 'MENU', sub: 'Main thread', tone: 'coral', clickSel: '.nav-item[data-view="chat"]' },
-    { id: 'settings', idx: '02', label: 'GENERAL', sub: 'Prefs & host', tone: 'teal', clickSel: '.subnav-tab[data-subview="settings"]', parentView: 'settings' },
-    { id: 'memory', idx: '03', label: 'MEMORY', sub: 'Recall & notes', tone: 'sky', clickSel: '.subnav-tab[data-subview="memory"]', parentView: 'settings' },
-    { id: 'gateways', idx: '04', label: 'CHANNELS', sub: 'Gateways & bots', tone: 'teal', clickSel: '.subnav-tab[data-subview="gateways"]', parentView: 'settings' },
-    { id: 'plugins', idx: '05', label: 'CONNECTORS', sub: 'MCP & keys', tone: 'amber', clickSel: '.subnav-tab[data-subview="plugins"]', parentView: 'settings' },
-    { id: 'approvals', idx: '06', label: 'APPROVALS', sub: 'Safety gates', tone: 'coral', clickSel: '.subnav-tab[data-subview="approvals"]', parentView: 'settings' },
-    { id: 'audit', idx: '07', label: 'ACTIVITY', sub: 'SHA-256 log', tone: 'violet', clickSel: '.subnav-tab[data-subview="audit"]', parentView: 'settings' },
-    { id: 'rsi', idx: '08', label: 'TELEMETRY', sub: 'Engine & RSI', tone: 'teal', clickSel: '.subnav-tab[data-subview="rsi"]', parentView: 'settings' },
+    { id: 'chat', idx: '01', label: 'CHAT', triggerLabel: 'SETTINGS', sub: 'Main chat', tone: 'coral', clickSel: '.nav-item[data-view="chat"]' },
+    { id: 'settings', idx: '02', label: 'GENERAL', sub: 'Model & host', tone: 'teal', clickSel: '.subnav-tab[data-subview="settings"]', parentView: 'settings' },
+    { id: 'appearance', idx: '03', label: 'APPEARANCE', sub: 'Themes & fx', tone: 'amber', clickSel: '.subnav-tab[data-subview="appearance"]', parentView: 'settings' },
+    { id: 'memory', idx: '04', label: 'MEMORY', sub: 'Memory & notes', tone: 'sky', clickSel: '.subnav-tab[data-subview="memory"]', parentView: 'settings' },
+    { id: 'gateways', idx: '05', label: 'CHANNELS', sub: 'Telegram & bots', tone: 'teal', clickSel: '.subnav-tab[data-subview="gateways"]', parentView: 'settings' },
+    { id: 'plugins', idx: '06', label: 'MCP & TOOLS', sub: 'Plugins & keys', tone: 'amber', clickSel: '.subnav-tab[data-subview="plugins"]', parentView: 'settings' },
+    { id: 'approvals', idx: '07', label: 'PERMISSIONS', sub: 'Approval rules', tone: 'coral', clickSel: '.subnav-tab[data-subview="approvals"]', parentView: 'settings' },
+    { id: 'audit', idx: '08', label: 'AUDIT LOG', sub: 'Activity history', tone: 'violet', clickSel: '.subnav-tab[data-subview="audit"]', parentView: 'settings' },
+    { id: 'rsi', idx: '09', label: 'USAGE', sub: 'Engine & metrics', tone: 'teal', clickSel: '.subnav-tab[data-subview="rsi"]', parentView: 'settings' },
   ];
 
   const SIDECAR_ITEMS = [
@@ -28,33 +29,161 @@
   ];
 
   const PANEL_ACTIONS = [
-    { id: 'inspector', idx: '01', label: 'INSPECTOR', sub: 'Sidecar (Ctrl+\\)', tone: 'teal', targetSel: '#split-toggle-btn' },
-    { id: 'preview', idx: '02', label: 'PREVIEW', sub: 'Build watch', tone: 'sky', targetSel: '#build-watch-toggle-btn' },
-    { id: 'autoexec', idx: '03', label: 'EXEC MODE', sub: 'Confirm / Auto', tone: 'amber', targetSel: '#auto-exec-btn' },
-    { id: 'auditseal', idx: '04', label: 'AUDIT SEAL', sub: 'Verify chain', tone: 'teal', targetSel: '#audit-seal-pill' },
-    { id: 'subagents', idx: '05', label: 'SUBAGENTS', sub: 'Agent fleet', tone: 'violet', targetSel: '#subagents-pill-btn' },
-    { id: 'jobs', idx: '06', label: 'JOBS', sub: 'Durable runs', tone: 'coral', targetSel: '#jobs-pill-btn' },
-  ];
-
-  const THEME_CHOICES = [
-    { id: 'nocturne', label: 'NOCT', swatch: ['#272524', '#ff5442', '#6cf2ea'] },
-    { id: 'rack', label: 'RACK', swatch: ['#26262a', '#ff6556', '#3fbdb6'] },
-    { id: 'instrument', label: 'INST', swatch: ['#f2efe9', '#e85d2a', '#1d1d1b'] },
-    { id: 'nocturne-paper', label: 'PAPR', swatch: ['#f8f5ef', '#b4741d', '#1c1a17'] },
-    { id: 'daylight', label: 'DAY', swatch: ['#fdfcfa', '#0f766e', '#e6dfd3'] },
-    { id: 'oled', label: 'OLED', swatch: ['#000000', '#0a84ff', '#1c1c1e'] },
+    { id: 'inspector', idx: '01', label: 'INSPECTOR', sub: 'Diffs & trace', tone: 'teal', targetSel: '#split-toggle-btn' },
+    { id: 'preview', idx: '02', label: 'PREVIEW', sub: 'Live preview', tone: 'sky', targetSel: '#build-watch-toggle-btn' },
+    { id: 'autoexec', idx: '03', label: 'AUTO-APPROVE', sub: 'Ask / Auto', tone: 'amber', targetSel: '#auto-exec-btn' },
+    { id: 'auditseal', idx: '04', label: 'VERIFY LOG', sub: 'SHA-256 seal', tone: 'teal', targetSel: '#audit-seal-pill' },
+    { id: 'subagents', idx: '05', label: 'AGENTS', sub: 'Subagents', tone: 'violet', targetSel: '#subagents-pill-btn' },
+    { id: 'jobs', idx: '06', label: 'TASKS', sub: 'Background jobs', tone: 'coral', targetSel: '#jobs-pill-btn' },
   ];
 
   const EFFORT_ITEMS = [
-    { id: 'off', label: 'OFF', sub: 'Direct' },
-    { id: 'low', label: 'LOW', sub: '2K' },
-    { id: 'medium', label: 'MED', sub: '6K' },
-    { id: 'high', label: 'HIGH', sub: '12K' },
-    { id: 'max', label: 'MAX', sub: 'Full' },
+    { id: 'off', label: 'OFF', sub: 'Direct', readout: 'OFF · DIRECT', color: '#7f7c76' },
+    { id: 'low', label: 'LOW', sub: '2K', readout: 'LOW · 2K', color: '#3fbdb6' },
+    { id: 'medium', label: 'MED', sub: '6K', readout: 'MED · 6K', color: '#59a6ff' },
+    { id: 'high', label: 'HIGH', sub: '12K', readout: 'HIGH · 12K', color: '#f2b441' },
+    { id: 'max', label: 'MAX', sub: 'Full', readout: 'MAX · OVERDRIVE', color: '#ff5442' },
   ];
+
+  const SCOPE_FIRE_PAL = ['#0c0c0f', '#2b0908', '#5e120d', '#9c2214', '#d9401f', '#ff6556', '#f2b441', '#ffe484', '#ffffff'];
 
   let mounted = false;
   let syncRaf = 0;
+  let scopeState = null;
+  let suppressOutsideClose = false;
+
+  function setScopeRunning(active) {
+    if (!scopeState) return;
+    if (!active) {
+      if (scopeState.raf) {
+        cancelAnimationFrame(scopeState.raf);
+        scopeState.raf = 0;
+      }
+      return;
+    }
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      drawScopeFrame(scopeState, true);
+      return;
+    }
+    if (!scopeState.raf) {
+      const step = () => {
+        if (!scopeState || !scopeState.pill.classList.contains('is-expanded')) {
+          if (scopeState) scopeState.raf = 0;
+          return;
+        }
+        drawScopeFrame(scopeState, false);
+        scopeState.raf = requestAnimationFrame(step);
+      };
+      scopeState.raf = requestAnimationFrame(step);
+    }
+  }
+
+  function drawScopeFrame(s, staticSnap) {
+    const { canvas, ctx, fire, sparks } = s;
+    const w = canvas.width;
+    const h = canvas.height;
+    const lv = s.lv;
+    if (staticSnap) {
+      s.t = 42;
+      if (lv === 4) {
+        for (let iter = 0; iter < 32; iter++) {
+          for (let x = 0; x < w; x++) fire[(h - 1) * w + x] = 8;
+          for (let y = 0; y < h - 1; y++) {
+            for (let x = 0; x < w; x++) {
+              const src = fire[(y + 1) * w + x];
+              const decay = ((x * 7 + y * 13 + iter) % 3 === 0) ? 0 : 1;
+              const drift = ((x + y + iter) % 3) - 1;
+              const dstX = Math.max(0, Math.min(w - 1, x + drift));
+              fire[y * w + dstX] = Math.max(0, src - decay);
+            }
+          }
+        }
+      }
+    } else {
+      s.t += 1;
+    }
+    const t = s.t;
+    ctx.fillStyle = '#0b0b0e';
+    ctx.fillRect(0, 0, w, h);
+
+    if (lv === 4) {
+      if (!staticSnap) {
+        for (let x = 0; x < w; x++) fire[(h - 1) * w + x] = 8;
+        for (let y = 0; y < h - 1; y++) {
+          for (let x = 0; x < w; x++) {
+            const src = fire[(y + 1) * w + x];
+            const decay = Math.floor(Math.random() * 2.3);
+            const drift = Math.floor(Math.random() * 3) - 1;
+            const dstX = Math.max(0, Math.min(w - 1, x + drift));
+            fire[y * w + dstX] = Math.max(0, src - decay);
+          }
+        }
+      }
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const v = fire[y * w + x];
+          if (v > 0) {
+            ctx.fillStyle = SCOPE_FIRE_PAL[v];
+            ctx.fillRect(x, y, 1, 1);
+          }
+        }
+      }
+    } else if (lv === 0) {
+      ctx.fillStyle = '#26262a';
+      ctx.fillRect(0, Math.floor(h / 2), w, 1);
+      const rx = Math.floor((t * 0.5) % w);
+      ctx.fillStyle = '#7f7c76';
+      ctx.fillRect(rx, Math.floor(h / 2), 4, 1);
+    } else if (lv === 1) {
+      for (let x = 0; x < w; x++) {
+        const y = Math.round(h * 0.52 + Math.sin(x * 0.16 + t * 0.08) * 6);
+        ctx.fillStyle = '#3fbdb6';
+        ctx.fillRect(x, y, 1, 1);
+        if ((x + y) % 2 === 0) {
+          ctx.fillStyle = 'rgba(63,189,182,0.22)';
+          ctx.fillRect(x, y + 2, 1, h - y);
+        }
+      }
+    } else if (lv === 2) {
+      for (let x = 0; x < w; x += 2) {
+        const y1 = Math.round(h * 0.5 + Math.sin(x * 0.2 + t * 0.16) * 9);
+        const y2 = Math.round(h * 0.5 + Math.cos(x * 0.13 - t * 0.12) * 7);
+        ctx.fillStyle = '#3fbdb6';
+        ctx.fillRect(x, y2, 1, 1);
+        ctx.fillStyle = '#59a6ff';
+        ctx.fillRect(x, y1, 2, 1);
+      }
+    } else {
+      let prevY = Math.floor(h / 2);
+      for (let x = 0; x < w; x += 2) {
+        const noise = staticSnap ? Math.sin(x * 1.9) * 3.5 : (Math.random() - 0.5) * 7;
+        const jitter = Math.sin(x * 0.4 + t * 0.35) * 10 + noise;
+        const y = Math.max(2, Math.min(h - 3, Math.round(h / 2 + jitter)));
+        const minY = Math.min(prevY, y);
+        const maxY = Math.max(prevY, y);
+        ctx.fillStyle = '#f2b441';
+        ctx.fillRect(x, minY, 1, maxY - minY + 1);
+        ctx.fillStyle = '#ff6556';
+        ctx.fillRect(x + 1, y, 1, 1);
+        prevY = y;
+      }
+      if (!staticSnap && t % 2 === 0) {
+        sparks.push({ x: Math.random() * w, y: h / 2, vx: (Math.random() - 0.5) * 1.4, vy: -0.6 - Math.random(), life: 14 });
+      }
+      for (let i = sparks.length - 1; i >= 0; i--) {
+        const p = sparks[i];
+        p.x += p.vx;
+        p.y += p.vy;
+        p.life -= 1;
+        if (p.life <= 0) {
+          sparks.splice(i, 1);
+          continue;
+        }
+        ctx.fillStyle = p.life > 8 ? '#fff7d6' : '#ff6556';
+        ctx.fillRect(Math.round(p.x), Math.round(p.y), 1, 1);
+      }
+    }
+  }
 
   function isPillTheme() {
     return true;
@@ -87,6 +216,7 @@
         p.classList.remove('is-expanded');
         const tr = p.querySelector('.m01-exp-trigger');
         if (tr) tr.setAttribute('aria-expanded', 'false');
+        if (p.id === 'm01-desk-hw-pill') setScopeRunning(false);
       }
     });
   }
@@ -98,6 +228,7 @@
     pillEl.classList.toggle('is-expanded', next);
     const tr = pillEl.querySelector('.m01-exp-trigger');
     if (tr) tr.setAttribute('aria-expanded', next ? 'true' : 'false');
+    if (pillEl.id === 'm01-desk-hw-pill') setScopeRunning(next);
     if (next) {
       syncAllPills();
       const focusTarget = pillEl.querySelector('.m01-sess-search-input');
@@ -205,11 +336,11 @@
     const topLeft = document.querySelector('.topbar-left');
     const topRight = document.querySelector('.topbar-right');
 
-    // 1. SESSIONS CARTRIDGE (Topbar Left #1)
+    // 1. CHATS / SESSIONS CARTRIDGE (Topbar Left #1)
     if (topLeft && !document.getElementById('m01-desk-sessions-pill')) {
-      const sessPill = createPillShell('m01-desk-sessions-pill', 'M-01 // SESSIONS', 'CTRL+B · SCROLL', {
-        idx: 'TH',
-        name: 'SESSIONS',
+      const sessPill = createPillShell('m01-desk-sessions-pill', 'CHATS', 'CTRL+B · SCROLL', {
+        idx: 'CH',
+        name: 'CHATS',
         wide: true,
       });
       sessPill.setAttribute('data-tone', 'teal');
@@ -220,7 +351,7 @@
           <button type="button" class="m01-sess-cta" data-m01-new-chat="1">
             <span>+ NEW CHAT</span>
           </button>
-          <input type="text" class="m01-sess-search-input" placeholder="Filter threads…" aria-label="Filter threads" />
+          <input type="text" class="m01-sess-search-input" placeholder="Filter chats…" aria-label="Filter chats" />
         </div>
       `;
 
@@ -291,20 +422,65 @@
       topLeft.insertBefore(sessPill, topLeft.firstChild);
     }
 
-    // 2. WORKSPACE MODE CARTRIDGE (Topbar Left #2)
-    if (topLeft && !document.getElementById('m01-desk-mode-pill')) {
-      const modePill = createPillShell('m01-desk-mode-pill', 'M-01 // WORKSPACE MODE', 'SCROLL · ESC', {
+    // 2. PANELS & TOOLS DECK (Topbar Left #2 — Inspector, Preview, Auto-approve, Agents, Tasks)
+    if (topLeft && !document.getElementById('m01-desk-panels-pill')) {
+      const panelsPill = createPillShell('m01-desk-panels-pill', 'PANELS & TOOLS', 'WORKSPACE · ESC', {
+        idx: 'PN',
+        name: 'PANELS',
+      });
+      panelsPill.setAttribute('data-tone', 'amber');
+      const grid = panelsPill.querySelector('.m01-exp-grid');
+      grid.classList.add('cols-3');
+      grid.innerHTML = PANEL_ACTIONS.map((act, i) => {
+        const col = i % 3;
+        const row = Math.floor(i / 3);
+        const fx = -45 - col * 60;
+        const fy = -38 - row * 42;
+        return `
+        <button type="button" class="m01-exp-key" style="--k-i:${i};--k-fx:${fx}px;--k-fy:${fy}px;--k-r:0deg" data-m01-panel="${act.id}" data-tone="${act.tone}">
+          <span class="m01-ek-top">
+            <span class="m01-ek-idx">${act.idx}</span>
+            <span class="m01-ek-led is-${act.tone}" aria-hidden="true"></span>
+          </span>
+          <span class="m01-ek-label">${act.label}</span>
+          <span class="m01-ek-sub" data-m01-panel-sub="${act.id}">${act.sub}</span>
+        </button>
+      `;
+      }).join('');
+      grid.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-m01-panel]');
+        if (!btn) return;
+        const act = PANEL_ACTIONS.find((x) => x.id === btn.dataset.m01Panel);
+        if (!act) return;
+        const real = document.querySelector(act.targetSel);
+        closeAllPills();
+        if (real) real.click();
+        setTimeout(scheduleSync, 60);
+      });
+
+      const sessPill = document.getElementById('m01-desk-sessions-pill');
+      if (sessPill && sessPill.nextSibling) {
+        topLeft.insertBefore(panelsPill, sessPill.nextSibling);
+      } else {
+        topLeft.appendChild(panelsPill);
+      }
+    }
+
+    // 3. SETTINGS (Topbar Right — Views & Config; themes live inside Settings -> General)
+    if (topRight && !document.getElementById('m01-desk-mode-pill')) {
+      const modePill = createPillShell('m01-desk-mode-pill', 'SETTINGS', 'SCROLL · ESC', {
         idx: '01',
-        name: 'CHAT',
+        name: 'SETTINGS',
+        alignRight: true,
       });
       const grid = modePill.querySelector('.m01-exp-grid');
-      grid.classList.add('cols-4');
+      grid.classList.add('cols-3');
       grid.innerHTML = MODE_ITEMS.map((it, i) => {
-        const col = i % 4;
-        const row = Math.floor(i / 4);
-        const fx = -45 - col * 58;
-        const fy = -42 - row * 44;
-        const rot = (col - 1.5) * 3;
+        const col = i % 3;
+        const row = Math.floor(i / 3);
+        const fx = (2 - col) * 62 + 28;
+        const fy = -40 - row * 42;
+        const rot = (col - 1) * -2.5;
         return `
         <button type="button" class="m01-exp-key" style="--k-i:${i};--k-fx:${fx}px;--k-fy:${fy}px;--k-r:${rot}deg" data-m01-mode="${it.id}" data-tone="${it.tone}">
           <span class="m01-ek-top">
@@ -331,75 +507,7 @@
         activateMode(MODE_ITEMS[(curIdx + step + MODE_ITEMS.length) % MODE_ITEMS.length]);
       }, { passive: false });
 
-      const sessPill = document.getElementById('m01-desk-sessions-pill');
-      if (sessPill && sessPill.nextSibling) {
-        topLeft.insertBefore(modePill, sessPill.nextSibling);
-      } else {
-        topLeft.appendChild(modePill);
-      }
-    }
-
-    // 3. PANELS & CHASSIS DECK (Topbar Right — Sidecars + Theme Swatch Strip)
-    if (topRight && !document.getElementById('m01-desk-panels-pill')) {
-      const panelsPill = createPillShell('m01-desk-panels-pill', 'M-01 // PANELS & CHASSIS', 'SIDECARS · THEME', {
-        idx: 'FX',
-        name: 'DECK',
-        alignRight: true,
-      });
-      panelsPill.setAttribute('data-tone', 'amber');
-      const grid = panelsPill.querySelector('.m01-exp-grid');
-      grid.classList.add('cols-3');
-      grid.innerHTML = PANEL_ACTIONS.map((act, i) => {
-        const col = i % 3;
-        const row = Math.floor(i / 3);
-        const fx = (2 - col) * 65;
-        const fy = -38 - row * 42;
-        return `
-        <button type="button" class="m01-exp-key" style="--k-i:${i};--k-fx:${fx}px;--k-fy:${fy}px;--k-r:0deg" data-m01-panel="${act.id}" data-tone="${act.tone}">
-          <span class="m01-ek-top">
-            <span class="m01-ek-idx">${act.idx}</span>
-            <span class="m01-ek-led is-${act.tone}" aria-hidden="true"></span>
-          </span>
-          <span class="m01-ek-label">${act.label}</span>
-          <span class="m01-ek-sub" data-m01-panel-sub="${act.id}">${act.sub}</span>
-        </button>
-      `;
-      }).join('');
-      grid.addEventListener('click', (e) => {
-        const btn = e.target.closest('[data-m01-panel]');
-        if (!btn) return;
-        const act = PANEL_ACTIONS.find((x) => x.id === btn.dataset.m01Panel);
-        if (!act) return;
-        const real = document.querySelector(act.targetSel);
-        closeAllPills();
-        if (real) real.click();
-        setTimeout(scheduleSync, 60);
-      });
-
-      const foot = panelsPill.querySelector('.m01-exp-foot');
-      foot.innerHTML = `
-        <div class="m01-theme-strip">
-          <span class="m01-theme-strip-lbl">CHASSIS</span>
-          <div class="m01-theme-strip-keys">
-            ${THEME_CHOICES.map((th, i) => `
-              <button type="button" class="m01-th-btn" style="--k-i:${i}" data-m01-theme="${th.id}" title="Switch theme: ${th.label}">
-                <span class="m01-th-swatch">${th.swatch.map((c) => `<i style="background:${c}"></i>`).join('')}</span>
-                <span>${th.label}</span>
-              </button>
-            `).join('')}
-          </div>
-        </div>
-      `;
-      foot.addEventListener('click', (e) => {
-        const btn = e.target.closest('[data-m01-theme]');
-        if (!btn) return;
-        const realThemeBtn = document.querySelector(`.theme-dot[data-pick-theme="${btn.dataset.m01Theme}"]`);
-        closeAllPills();
-        if (realThemeBtn) realThemeBtn.click();
-        setTimeout(scheduleSync, 50);
-      });
-
-      topRight.appendChild(panelsPill);
+      topRight.appendChild(modePill);
     }
 
     // 4. INSPECTOR SIDECAR CARTRIDGE
@@ -438,10 +546,10 @@
       splitTabs.insertBefore(scPill, splitTabs.firstChild);
     }
 
-    // 5. COMPACT COMPOSER MODEL SELECTOR (Composer Right beside Send — explodes upward)
+    // 5. COMPACT COMPOSER MODEL SELECTOR (Dual-Column C2: Grouped Models + Pixel Scope Fader)
     const composerRight = document.querySelector('.composer-right');
     if (composerRight && !document.getElementById('m01-desk-hw-pill')) {
-      const hwPill = createPillShell('m01-desk-hw-pill', 'M-01 // MODEL & ENGINE', 'VRAM · KV · EFFORT', {
+      const hwPill = createPillShell('m01-desk-hw-pill', 'MODEL & THINKING', 'VRAM · KV · EFFORT', {
         idx: '',
         name: 'MODEL',
         alignRight: true,
@@ -449,32 +557,83 @@
       });
       hwPill.classList.add('is-compact');
       hwPill.setAttribute('data-tone', 'teal');
-      hwPill.querySelector('.m01-exp-extra').innerHTML = `
-        <div class="m01-hw-telemetry">
-          <div class="m01-hw-top">
-            <span class="m01-hw-model" id="m01-hw-model">qwen4-35b-a3b</span>
-            <span class="m01-hw-stats" id="m01-hw-stats">—°C · 256K</span>
-          </div>
-          <div class="m01-hw-bar-row">
-            <span>VRAM</span>
-            <div class="m01-hw-track"><div class="m01-hw-fill is-coral" id="m01-hw-vram-fill"></div></div>
-            <span id="m01-hw-vram-lbl">…</span>
-          </div>
-          <div class="m01-hw-bar-row">
-            <span>KV</span>
-            <div class="m01-hw-track"><div class="m01-hw-fill is-teal" id="m01-hw-kv-fill"></div></div>
-            <span id="m01-hw-kv-lbl">0%</span>
-          </div>
-          <div class="m01-hw-foot">
-            <span id="m01-hw-mcp">0 MCP</span>
-            <span class="m01-hw-tag">SELECT ACTIVE MODEL</span>
+
+      const deck = hwPill.querySelector('.m01-exp-deck');
+      deck.innerHTML = `
+        <div class="m01-hw-dual">
+          <div class="m01-hw-col m01-hw-models-col" id="m01-hw-models-list" role="group" aria-label="Models"></div>
+          <div class="m01-hw-col m01-hw-scope-col">
+            <div class="m01-scope-head">
+              <span class="m01-scope-lbl">THINKING</span>
+              <span class="m01-scope-val" id="m01-scope-val">HIGH · 12K</span>
+            </div>
+            <div class="m01-scope-vis">
+              <div class="m01-oled-frame">
+                <canvas class="m01-scope-canvas" id="m01-scope-canvas" width="72" height="36"></canvas>
+              </div>
+              <div class="m01-scope-ladder" id="m01-scope-ladder" aria-hidden="true">
+                <div class="m01-scope-rung"></div>
+                <div class="m01-scope-rung"></div>
+                <div class="m01-scope-rung"></div>
+                <div class="m01-scope-rung"></div>
+                <div class="m01-scope-rung"></div>
+              </div>
+            </div>
+            <div class="m01-fader-wrap">
+              <div class="m01-fader-track" id="m01-fader-track" role="slider" aria-label="Thinking effort" aria-valuemin="0" aria-valuemax="4" aria-valuenow="3" tabindex="0">
+                <div class="m01-fader-rail"><div class="m01-fader-fill" id="m01-fader-fill"></div></div>
+                <div class="m01-fader-detents" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+                <div class="m01-fader-thumb" id="m01-fader-thumb"></div>
+              </div>
+              <div class="m01-fader-ticks" role="group" aria-label="Thinking effort presets">
+                ${EFFORT_ITEMS.map((ef, i) => `
+                  <button type="button" class="m01-fader-tick" data-m01-effort="${ef.id}" data-step="${i}">${ef.label}</button>
+                `).join('')}
+              </div>
+            </div>
+            <div class="m01-hw-telem-foot">
+              <div class="m01-hw-telem-cell">
+                <div class="m01-hw-telem-row"><span>VRAM</span><span id="m01-hw-vram-lbl">…</span></div>
+                <div class="m01-hw-track"><div class="m01-hw-fill is-coral" id="m01-hw-vram-fill"></div></div>
+              </div>
+              <div class="m01-hw-telem-cell">
+                <div class="m01-hw-telem-row"><span id="m01-hw-stats">KV · —°C</span><span id="m01-hw-kv-lbl">0%</span></div>
+                <div class="m01-hw-track"><div class="m01-hw-fill is-teal" id="m01-hw-kv-fill"></div></div>
+              </div>
+            </div>
           </div>
         </div>
       `;
 
-      const grid = hwPill.querySelector('.m01-exp-grid');
-      grid.classList.add('cols-2');
-      grid.addEventListener('click', (e) => {
+      const canvas = deck.querySelector('#m01-scope-canvas');
+      if (canvas && canvas.getContext) {
+        scopeState = {
+          pill: hwPill,
+          canvas,
+          ctx: canvas.getContext('2d'),
+          lv: 3,
+          t: 0,
+          raf: 0,
+          fire: new Uint8Array(canvas.width * canvas.height),
+          sparks: [],
+        };
+      }
+
+      const applyEffortStep = (stepIdx) => {
+        const idx = Math.max(0, Math.min(EFFORT_ITEMS.length - 1, Math.round(stepIdx)));
+        const item = EFFORT_ITEMS[idx];
+        if (!item) return;
+        const realOpt = document.querySelector(`.think-opt[data-think="${item.id}"]`)
+          || document.querySelector(`.effort-menu-item[data-effort-pick="${item.id}"]`);
+        if (realOpt) {
+          suppressOutsideClose = true;
+          try { realOpt.click(); } finally { suppressOutsideClose = false; }
+        }
+        updateScopeUI(hwPill, idx);
+      };
+
+      const modelsCol = deck.querySelector('#m01-hw-models-list');
+      modelsCol.addEventListener('click', (e) => {
         const btn = e.target.closest('[data-m01-model-val]');
         if (!btn) return;
         const sel = document.getElementById('composer-model-select');
@@ -486,26 +645,41 @@
         setTimeout(scheduleSync, 50);
       });
 
-      const foot = hwPill.querySelector('.m01-exp-foot');
-      foot.innerHTML = `
-        <div class="m01-effort-strip">
-          ${EFFORT_ITEMS.map((ef) => `
-            <button type="button" class="m01-eff-key" data-m01-effort="${ef.id}">
-              <span>${ef.label}</span>
-              <small>${ef.sub}</small>
-            </button>
-          `).join('')}
-        </div>
-      `;
-      foot.addEventListener('click', (e) => {
+      const faderTrack = deck.querySelector('#m01-fader-track');
+      const pickFromX = (clientX) => {
+        const rect = faderTrack.getBoundingClientRect();
+        if (!rect.width) return;
+        const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+        applyEffortStep(ratio * (EFFORT_ITEMS.length - 1));
+      };
+      faderTrack.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+        if (faderTrack.setPointerCapture) faderTrack.setPointerCapture(e.pointerId);
+        pickFromX(e.clientX);
+        const onMove = (ev) => pickFromX(ev.clientX);
+        const onUp = () => {
+          faderTrack.removeEventListener('pointermove', onMove);
+          faderTrack.removeEventListener('pointerup', onUp);
+        };
+        faderTrack.addEventListener('pointermove', onMove);
+        faderTrack.addEventListener('pointerup', onUp);
+      });
+      faderTrack.addEventListener('keydown', (e) => {
+        if (!scopeState) return;
+        if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          applyEffortStep(scopeState.lv + 1);
+        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+          e.preventDefault();
+          applyEffortStep(scopeState.lv - 1);
+        }
+      });
+
+      deck.querySelector('.m01-fader-ticks').addEventListener('click', (e) => {
         const btn = e.target.closest('[data-m01-effort]');
         if (!btn) return;
-        const val = btn.dataset.m01Effort;
-        const realOpt = document.querySelector(`.think-opt[data-think="${val}"]`)
-          || document.querySelector(`.effort-menu-item[data-effort-pick="${val}"]`);
-        if (realOpt) realOpt.click();
-        closeAllPills();
-        setTimeout(scheduleSync, 50);
+        e.stopPropagation();
+        applyEffortStep(Number(btn.dataset.step));
       });
 
       const sendBtn = document.getElementById('send');
@@ -518,6 +692,7 @@
 
     // Crisp click-outside & keyboard dismissal (zero whole-window blur scrim)
     document.addEventListener('click', (e) => {
+      if (suppressOutsideClose) return;
       if (!e.target.closest('.m01-exp-pill')) closeAllPills();
     });
     document.addEventListener('keydown', (e) => {
@@ -572,7 +747,7 @@
     const activeNode = realNodes.find((n) => n.classList.contains('active'));
     const rawTitle = activeNode?.querySelector('.session-title')?.textContent?.trim() || '';
     const isGeneric = !rawTitle || /^(new chat|new session|chat)$/i.test(rawTitle);
-    const activeTitle = isGeneric ? 'SESSIONS' : rawTitle;
+    const activeTitle = isGeneric ? 'CHATS' : rawTitle;
     const anyRunning = realNodes.some((n) => n.classList.contains('running'));
 
     sessPill.setAttribute('data-tone', anyRunning ? 'coral' : 'teal');
@@ -616,6 +791,50 @@
     }).join('');
   }
 
+  function updateScopeUI(hwPill, stepIdx) {
+    const lv = Math.max(0, Math.min(EFFORT_ITEMS.length - 1, stepIdx));
+    const meta = EFFORT_ITEMS[lv] || EFFORT_ITEMS[3];
+    const pct = (lv / (EFFORT_ITEMS.length - 1)) * 100;
+    if (scopeState) {
+      scopeState.lv = lv;
+      if (hwPill.classList.contains('is-expanded') && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        drawScopeFrame(scopeState, true);
+      }
+    }
+    const valEl = document.getElementById('m01-scope-val');
+    const fillEl = document.getElementById('m01-fader-fill');
+    const thumbEl = document.getElementById('m01-fader-thumb');
+    const trackEl = document.getElementById('m01-fader-track');
+    const ladderEl = document.getElementById('m01-scope-ladder');
+    if (valEl) {
+      valEl.textContent = meta.readout;
+      valEl.style.color = meta.color;
+    }
+    if (fillEl) {
+      fillEl.style.width = `${pct}%`;
+      fillEl.style.background = meta.color;
+    }
+    if (thumbEl) {
+      thumbEl.style.left = `${pct}%`;
+      thumbEl.style.borderColor = meta.color;
+    }
+    if (trackEl) {
+      trackEl.setAttribute('aria-valuenow', String(lv));
+      trackEl.setAttribute('aria-valuetext', meta.readout);
+    }
+    if (ladderEl) {
+      Array.from(ladderEl.children).forEach((rung, i) => {
+        const lit = lv > 0 && i <= lv;
+        const c = EFFORT_ITEMS[Math.min(4, i + 1)].color;
+        rung.style.background = lit ? c : '';
+        rung.style.boxShadow = lit ? `0 0 8px ${c}` : '';
+      });
+    }
+    hwPill.querySelectorAll('[data-m01-effort]').forEach((b, i) => {
+      b.classList.toggle('is-active', i === lv);
+    });
+  }
+
   function syncHardwarePill() {
     const hwPill = document.getElementById('m01-desk-hw-pill');
     if (!hwPill) return;
@@ -624,10 +843,8 @@
       || document.getElementById('composer-model-select')?.value
       || 'qwen4-35b-a3b';
     const tempTxt = document.getElementById('temp-label')?.textContent?.trim() || '—°C';
-    const ctxTxt = document.getElementById('ctx-label')?.textContent?.trim() || '256K';
     const vramTxt = document.getElementById('vram-label')?.textContent?.trim() || '…';
     const kvTxt = document.getElementById('kv-label')?.textContent?.trim() || '0%';
-    const mcpTxt = document.getElementById('plugins-chip')?.textContent?.trim() || '0 MCP';
     const vramW = document.getElementById('vram-fill')?.style.width || '0%';
     const kvW = document.getElementById('kv-fill')?.style.width || '0%';
     const online = document.getElementById('conn-dot')?.classList.contains('ok')
@@ -643,42 +860,54 @@
     const activeEffortKey = document.querySelector('.think-opt.active')?.dataset.think
       || document.querySelector('.effort-menu-item.active')?.dataset.effortPick
       || 'high';
-    hwPill.querySelectorAll('[data-m01-effort]').forEach((b) => {
-      b.classList.toggle('is-active', b.dataset.m01Effort === activeEffortKey);
-    });
+    const activeEffortIdx = Math.max(0, EFFORT_ITEMS.findIndex((x) => x.id === activeEffortKey));
+    updateScopeUI(hwPill, activeEffortIdx);
 
-    const elModel = document.getElementById('m01-hw-model');
     const elStats = document.getElementById('m01-hw-stats');
     const elVramF = document.getElementById('m01-hw-vram-fill');
     const elVramL = document.getElementById('m01-hw-vram-lbl');
     const elKvF = document.getElementById('m01-hw-kv-fill');
     const elKvL = document.getElementById('m01-hw-kv-lbl');
-    const elMcp = document.getElementById('m01-hw-mcp');
-    if (elModel) elModel.textContent = modelTxt;
-    if (elStats) elStats.textContent = `${tempTxt} · ${ctxTxt}`;
+    if (elStats) elStats.textContent = `KV · ${tempTxt}`;
     if (elVramF) elVramF.style.width = vramW;
     if (elVramL) elVramL.textContent = vramTxt;
     if (elKvF) elKvF.style.width = kvW;
     if (elKvL) elKvL.textContent = kvTxt;
-    if (elMcp) elMcp.textContent = mcpTxt;
 
     const sel = document.getElementById('composer-model-select');
-    const grid = hwPill.querySelector('.m01-exp-grid');
-    if (sel && grid) {
-      const opts = Array.from(sel.options || []);
+    const modelsList = document.getElementById('m01-hw-models-list');
+    if (sel && modelsList) {
+      const opts = Array.from(sel.options || []).slice(0, 12);
       const curVal = sel.value;
-      grid.innerHTML = opts.slice(0, 10).map((opt, i) => {
-        const active = opt.value === curVal;
-        return `
-          <button type="button" class="m01-exp-key${active ? ' is-active' : ''}" style="--k-i:${i}" data-m01-model-val="${esc(opt.value)}" data-tone="${active ? 'teal' : 'sky'}">
-            <span class="m01-ek-top">
-              <span class="m01-ek-idx">${String(i + 1).padStart(2, '0')}</span>
-              <span class="m01-ek-led is-${active ? 'teal' : 'sky'}"></span>
-            </span>
-            <span class="m01-ek-label">${esc(shortModel(opt.textContent || opt.value, 18))}</span>
-            <span class="m01-ek-sub">${active ? 'Active engine' : 'Tap to switch'}</span>
-          </button>
-        `;
+      const groupOrder = [];
+      const byGroup = new Map();
+      opts.forEach((opt) => {
+        const gLabel = opt.parentElement && opt.parentElement.tagName === 'OPTGROUP'
+          ? opt.parentElement.label
+          : (opt.value.startsWith('nous/') ? 'Nous Portal'
+            : opt.value.startsWith('gemini/') ? 'Google Gemini'
+            : opt.value.startsWith('openrouter/') ? 'OpenRouter' : 'Local GPU');
+        if (!byGroup.has(gLabel)) {
+          byGroup.set(gLabel, []);
+          groupOrder.push(gLabel);
+        }
+        byGroup.get(gLabel).push(opt);
+      });
+
+      modelsList.innerHTML = groupOrder.map((gLabel) => {
+        const items = byGroup.get(gLabel);
+        const rows = items.map((opt) => {
+          const active = opt.value === curVal;
+          const cleanName = (opt.textContent || opt.value).replace(/\s*●\s*$/, '').trim();
+          const tone = active ? 'teal' : (gLabel === 'Local GPU' ? 'coral' : gLabel === 'Google Gemini' ? 'amber' : 'sky');
+          return `
+            <button type="button" class="m01-hw-mrow${active ? ' is-active' : ''}" data-m01-model-val="${esc(opt.value)}" data-tone="${tone}">
+              <span class="m01-ek-led is-${tone}" aria-hidden="true"></span>
+              <span class="m01-hw-mname">${esc(shortModel(cleanName, 24))}</span>
+            </button>
+          `;
+        }).join('');
+        return `<div class="m01-hw-mgrp">${esc(gLabel.toUpperCase())}</div>${rows}`;
       }).join('');
     }
   }
@@ -687,7 +916,7 @@
     syncSessionsDeck();
     syncHardwarePill();
 
-    // Sync Mode Pill
+    // Sync Settings & Appearance Pill (Topbar Right)
     const modePill = document.getElementById('m01-desk-mode-pill');
     if (modePill) {
       const curId = getCurrentModeId();
@@ -707,7 +936,7 @@
       });
     }
 
-    // Sync Panels & Chassis Deck
+    // Sync Panels & Tools Deck (Topbar Left)
     const panelsPill = document.getElementById('m01-desk-panels-pill');
     if (panelsPill) {
       const splitOpen = document.getElementById('split-toggle-btn')?.getAttribute('aria-pressed') === 'true';
@@ -725,10 +954,6 @@
         badge.textContent = String(activeCount);
         badge.classList.toggle('hidden', activeCount === 0);
       }
-      const curTheme = document.documentElement.dataset.theme || 'm01-pill';
-      panelsPill.querySelectorAll('[data-m01-theme]').forEach((k) => {
-        k.classList.toggle('is-active', k.dataset.m01Theme === curTheme);
-      });
     }
 
     // Sync Sidecar Inspector Pill

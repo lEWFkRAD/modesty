@@ -31,6 +31,7 @@ SCRIPTS_DIR = ROOT / "scripts"
 GATE_ORDER = ["fmt", "scripts", "desktop", "rust-test", "clippy", "rust-build"]
 
 SCRIPT_TEST_MODULES = [
+    "test_browser_mcp",
     "test_scripts_hardening",
     "test_web_extract",
     "test_rsi_v2",

@@ -106,7 +106,7 @@ test('Document Reader placement, native theme framing, composer target, and shor
   assert.doesNotMatch(wp, /createElement\(\s*['"]style['"]\s*\)/, 'Word Peek styles must live in styles.css, not runtime <style> injection');
 });
 
-test('UX audit invariants: utils.js, ModalManager, drop-veil guard, 6 curated themes parity, typography, z-index', () => {
+test('UX audit invariants: utils.js, ModalManager, drop-veil guard, curated themes parity, typography, z-index', () => {
   const html = read('renderer/index.html');
   const css = read('renderer/styles.css');
   const app = read('renderer/app.js');
@@ -126,7 +126,7 @@ test('UX audit invariants: utils.js, ModalManager, drop-veil guard, 6 curated th
 
   assert.match(app, /hasActiveModalForDrop/, 'Global drag/drop must skip when a modal is open');
 
-  const expectedThemes = ['rack', 'nocturne', 'nocturne-paper', 'instrument', 'daylight', 'oled'];
+  const expectedThemes = ['rack', 'nocturne', 'nocturne-paper', 'instrument', 'daylight', 'rose', 'sage', 'classic-light', 'oled', 'm01-pill'];
   const dots = [...html.matchAll(/class="theme-dot"[^>]*data-pick-theme="([^"]+)"/g)].map((m) => m[1]);
   const cards = [...html.matchAll(/class="theme-card"[^>]*data-pick-theme="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(dots, expectedThemes, 'Sidebar theme dots should expose the 6 curated themes');
@@ -299,4 +299,35 @@ test('Spiral idle spinner removed from empty state and topbar', () => {
   assert.ok(!html.includes('spiral-empty-vessel'), 'empty-state spiral vessel must stay removed');
   assert.ok(!html.includes('spiral-idle-icon.js'), 'spiral idle icon module must stay unmounted');
   assert.ok(!fs.existsSync(path.join(DESKTOP, 'renderer/modules/spiral-idle-icon.js')), 'spiral idle icon module file must stay deleted');
+});
+
+
+test('Glass chat tints the pane without fading its text or composer', () => {
+  const css = read('renderer/styles.css');
+  // MOD-553: glass rules are unconditional (Linux WebKitGTK never matched the
+  // old media wrapper); a reduced-transparency fallback must still exist.
+  const start = css.indexOf('body.glass-window:is([data-active-view="chat"], [data-active-view="appearance"])');
+  assert.ok(start >= 0, 'unconditional glass-window rules present');
+  const fallback = css.indexOf('@media (prefers-reduced-transparency: reduce)', start);
+  assert.ok(fallback > start, 'reduced-transparency fallback present');
+  const glass = css.slice(start, fallback);
+  assert.match(glass, /body\.glass-window\[data-active-view="chat"\] #chat-pane,\s*body\.glass-window\[data-active-view="appearance"\] #view-appearance\s*\{[^}]*var\(--glass-tint\)/);
+  assert.match(glass, /#chat-pane > \.composer-dock \{\s*background: transparent/);
+  assert.doesNotMatch(glass, /(?:^|\s)(?:opacity|filter)\s*:|[.#]composer-card|\.bubble/m);
+});
+
+
+test('Every selectable theme has a translucent chat tint', () => {
+  const themes = [...read('renderer/index.html').matchAll(/class="theme-dot" data-pick-theme="([^"]+)"/g)].map(m => m[1]);
+  assert.ok(themes.length > 0);
+  const css = read('renderer/styles.css');
+  for (const theme of themes) {
+    const rule = css.split('body.glass-window[data-theme="' + theme + '"] {')[1]?.split('}')[0];
+    assert.ok(rule && rule.includes('--glass-tint:'), theme);
+    // MOD-553: tint alpha is user-tunable via --glass-alpha (postfx Glass
+    // Opacity slider, default 0.78) or a literal percent in (0, 100).
+    const literal = Number(rule.match(/--glass-tint: rgb\([^/]+\/ (\d+)%\)/)?.[1]);
+    const tunable = rule.includes('var(--glass-alpha');
+    assert.ok(tunable || (literal > 0 && literal < 100), theme);
+  }
 });

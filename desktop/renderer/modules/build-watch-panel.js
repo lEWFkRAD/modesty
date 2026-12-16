@@ -9,7 +9,7 @@
   window.StudioModules = window.StudioModules || {};
   const { bindHotkey } = window.PanelShell;
 
-  const LIGHT_THEMES = new Set(['daylight', 'nocturne-paper', 'instrument', 'glassos-light']);
+  const LIGHT_THEMES = new Set(['daylight', 'nocturne-paper', 'instrument', 'glassos-light', 'rose', 'sage', 'classic-light']);
 
   const ICONS = {
     monitor:

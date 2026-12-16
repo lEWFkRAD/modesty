@@ -3,23 +3,29 @@
 
 Runs a long-lived Chromium 134 daemon (via Modesty's bundled Electron binary — zero
 extra downloads!) with persistent cookies/storage, multi-tab state, interactive
-@e1..@e120 DOM refs, trusted CDP mouse/keyboard input, full-page & annotated
-screenshots, console/network diagnostics, and strict dual-layer SSRF protection.
+@e1..@e250 DOM refs across iframes and shadow DOM, human-like mouse/keyboard/wheel
+input, file upload/download, JS dialog capture, network response capture, full-page
+and annotated screenshots, and strict dual-layer SSRF protection.
 
 Exposes stdio JSON-RPC 2.0 MCP tools:
   - browser_open        : Navigate active or new tab, return Markdown + interactive @eN refs
-  - browser_snapshot    : Inspect live tab state, scroll position, @eN refs & Markdown (no reload)
-  - browser_click       : Trusted CDP click on @eN ref or CSS selector (optional url)
-  - browser_type        : Trusted CDP typing into @eN ref or CSS selector, optional submit
+  - browser_snapshot    : Inspect live tab state, scroll position, @eN refs, frames & Markdown (no reload)
+  - browser_click       : Trusted CDP click on @eN ref, CSS selector, or x/y viewport coordinates
+  - browser_hover       : Natural mouse hover over an element (menus, tooltips)
+  - browser_drag        : Press-drag-release between elements or coordinates
+  - browser_type        : Character-by-character key typing into @eN ref/selector, optional clear/submit
   - browser_press       : Send keyboard keys / shortcuts (Enter, Tab, Escape, PageDown, etc.)
   - browser_select      : Choose dropdown option by value or visible label
-  - browser_scroll      : Scroll page or container (up/down/top/bottom) and refresh @eN refs
-  - browser_wait        : Wait dynamically for a selector or text to appear
+  - browser_scroll      : Scroll page (stepped mouse wheel) or container, refresh @eN refs
+  - browser_upload      : Attach local files to a file input via DOM.setFileInputFiles
+  - browser_wait        : Wait dynamically for a selector or text (main frame and iframes)
   - browser_navigate    : History back, forward, or reload
   - browser_tabs        : List, open, switch, or close tabs
   - browser_screenshot  : Capture PNG (viewport, full-page, or @eN annotated overlay)
   - browser_extract     : Extract clean Markdown + raw text for a selector or @eN ref
   - browser_eval        : Evaluate JS in the active tab via CDP Runtime.evaluate
+  - browser_network     : Read captured XHR/fetch/document responses with JSON/text bodies
+  - browser_downloads   : List or clear browser downloads
   - browser_cookies     : List cookie metadata (values redacted) or clear cookies/storage
   - browser_console     : Inspect browser console logs & failed network requests
 """
@@ -138,17 +144,42 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "browser_click",
         "description": (
-            "Perform a real Chromium CDP trusted mouse click on an interactive @eN ref (from browser_open/browser_snapshot) "
-            "or CSS selector on the active tab (or navigate to optional url first), then return updated state & @eN refs."
+            "Perform a real Chromium CDP trusted mouse click on an interactive @eN ref (from browser_open/browser_snapshot), "
+            "a CSS selector (including inside iframes and shadow DOM), or raw viewport x/y coordinates "
+            "(for canvas/closed shadow DOM). Moves the mouse like a person by default; supports left/right/middle "
+            "buttons and double/triple clicks, then returns updated state & @eN refs."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "selector": {"type": "string", "description": "Interactive ref (e.g. '@e5') or CSS selector to click."},
+                "selector": {"type": "string", "description": "Interactive ref (e.g. '@e5') or CSS selector to click. Omit when using x/y."},
+                "x": {"type": "number", "description": "Viewport X coordinate to click (requires y)."},
+                "y": {"type": "number", "description": "Viewport Y coordinate to click (requires x)."},
+                "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left", "description": "Mouse button (default left)."},
                 "tab_id": {"type": "string", "description": "Optional tab ID (defaults to active tab)."},
                 "url": {"type": "string", "description": "Optional http(s) URL to open before clicking."},
                 "double_click": {"type": "boolean", "description": "Perform a double-click (default false).", "default": False},
+                "click_count": {"type": "integer", "description": "Number of clicks 1-3 (overrides double_click).", "minimum": 1, "maximum": 3},
+                "human": {"type": "boolean", "description": "Move the pointer along a natural path with small timing delays (default true).", "default": True},
                 "wait_ms": {"type": "integer", "default": 800},
+                "allow_localhost": {"type": "boolean", "default": False},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "browser_hover",
+        "description": (
+            "Move the mouse over an interactive @eN ref or CSS selector (inside shadow DOM or iframes) without clicking, "
+            "so hover menus, tooltips and dropdowns open. Returns the updated page state."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "selector": {"type": "string", "description": "Interactive ref (e.g. '@e5') or CSS selector to hover."},
+                "tab_id": {"type": "string"},
+                "human": {"type": "boolean", "default": True},
+                "wait_ms": {"type": "integer", "default": 400},
                 "allow_localhost": {"type": "boolean", "default": False},
             },
             "required": ["selector"],
@@ -156,11 +187,87 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "browser_drag",
+        "description": (
+            "Press the left mouse button on a source element/point, drag along a natural path and release on a target "
+            "element/point (sliders, sortable lists, kanban cards, canvas). Accepts selectors or raw from_x/from_y and "
+            "to_x/to_y viewport coordinates."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "from_selector": {"type": "string", "description": "Drag source @eN ref or CSS selector."},
+                "to_selector": {"type": "string", "description": "Drag target @eN ref or CSS selector."},
+                "from_x": {"type": "number"},
+                "from_y": {"type": "number"},
+                "to_x": {"type": "number"},
+                "to_y": {"type": "number"},
+                "tab_id": {"type": "string"},
+                "human": {"type": "boolean", "default": True},
+                "wait_ms": {"type": "integer", "default": 500},
+                "allow_localhost": {"type": "boolean", "default": False},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "browser_upload",
+        "description": (
+            "Attach local files to a file input (selector or @eN ref, inside shadow DOM or iframes) using DOM.setFileInputFiles. "
+            "Paths must be existing files under the home directory or /tmp. Up to 10 files, 64 MB each."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "selector": {"type": "string", "description": "File input @eN ref, CSS selector, or label wrapping the input."},
+                "paths": {"type": "array", "items": {"type": "string"}, "description": "Absolute paths of files to attach."},
+                "tab_id": {"type": "string"},
+                "wait_ms": {"type": "integer", "default": 800},
+                "allow_localhost": {"type": "boolean", "default": False},
+            },
+            "required": ["selector", "paths"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "browser_network",
+        "description": (
+            "Read captured network activity (XHR/fetch/document requests with status, MIME type and JSON/text response bodies) "
+            "from the active tab, optionally filtered by URL substring. Useful for reading API responses behind SPA pages."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "tab_id": {"type": "string"},
+                "filter": {"type": "string", "description": "Case-insensitive URL substring filter."},
+                "include_body": {"type": "boolean", "default": True},
+                "limit": {"type": "integer", "default": 40},
+                "clear": {"type": "boolean", "default": False, "description": "Clear the buffer after reading."},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "browser_downloads",
+        "description": (
+            "List files downloaded by the browser (saved under ~/.modesty/scratch/browser-downloads with state and size) "
+            "or clear the list."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["list", "clear"], "default": "list"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "browser_type",
         "description": (
-            "Focus an input/textarea/contenteditable by @eN ref or CSS selector on the active tab, "
-            "optionally clear it, type text via real Chromium CDP Input.insertText, optionally press Enter to submit, "
-            "and return updated page state & @eN refs. Confirm with the user before submitting logins, forms, or purchases."
+            "Focus an input/textarea/contenteditable by @eN ref or CSS selector (including inside iframes and shadow DOM), "
+            "optionally clear it, type the text as individual key presses with human timing (set human=false for instant paste), "
+            "optionally press Enter to submit, and return updated page state & @eN refs. "
+            "Confirm with the user before submitting logins, forms, or purchases."
         ),
         "inputSchema": {
             "type": "object",
@@ -171,6 +278,7 @@ TOOLS: list[dict[str, Any]] = [
                 "url": {"type": "string", "description": "Optional http(s) URL to open before typing."},
                 "clear": {"type": "boolean", "description": "Clear existing value before typing (default true).", "default": True},
                 "submit": {"type": "boolean", "description": "Press Enter after typing (default false).", "default": False},
+                "human": {"type": "boolean", "description": "Type character-by-character with natural delays and pauses (default true).", "default": True},
                 "wait_ms": {"type": "integer", "default": 800},
                 "allow_localhost": {"type": "boolean", "default": False},
             },
@@ -217,7 +325,10 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "browser_scroll",
-        "description": "Scroll the active tab or a scrollable element ('down', 'up', 'top', 'bottom') and refresh @eN refs.",
+        "description": (
+            "Scroll the active tab or a scrollable element ('down', 'up', 'top', 'bottom') and refresh @eN refs. "
+            "Page scrolls use real mouse-wheel events in small steps by default; set human=false for instant jumps."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -225,6 +336,7 @@ TOOLS: list[dict[str, Any]] = [
                 "amount": {"type": "integer", "description": "Scroll delta in pixels (default 650).", "default": 650},
                 "selector": {"type": "string", "description": "Optional @eN ref or CSS selector of a scrollable container."},
                 "tab_id": {"type": "string"},
+                "human": {"type": "boolean", "description": "Use stepped mouse-wheel scrolling (default true).", "default": True},
                 "wait_ms": {"type": "integer", "default": 300},
             },
             "additionalProperties": False,
@@ -708,6 +820,8 @@ def _format_elements(elements: list[dict[str, Any]]) -> list[str]:
             parts.append("(disabled)")
         if not el.get("in_viewport", True):
             parts.append("(offscreen)")
+        if el.get("frame_url"):
+            parts.append("(in iframe)")
         lines.append(" ".join(parts))
     return lines
 
@@ -727,10 +841,27 @@ def _format_page_response(res: dict[str, Any], *, include_markdown: bool = True)
             "Anti-bot / CAPTCHA verification detected on this page. "
             "Stop and report the block to the user — do not attempt to bypass it."
         )
+    if res.get("frames") and len(res["frames"]) > 1:
+        out["frames"] = [
+            {
+                "url": f.get("url", ""),
+                "depth": f.get("depth", 0),
+                **({"error": f["error"]} if f.get("error") else {}),
+            }
+            for f in res["frames"][1:9]
+        ]
+    if res.get("frame_text"):
+        out["frame_text"] = res["frame_text"][:6000]
+    if res.get("has_password_field"):
+        out["has_password_field"] = True
+    if res.get("dialogs"):
+        out["dialogs"] = res["dialogs"]
     if include_markdown:
         out["markdown"] = _html_to_markdown(
             str(res.get("html") or ""), url, str(res.get("text") or "")
         )
+        if res.get("shadow_text"):
+            out["markdown"] = (out["markdown"] + "\n\n[shadow DOM]\n" + str(res["shadow_text"])[:4000]).strip()
     if res.get("links_top_15"):
         out["links_top_15"] = res["links_top_15"]
     if "console_error_count" in res:
@@ -741,6 +872,40 @@ def _format_page_response(res: dict[str, Any], *, include_markdown: bool = True)
 
 
 # ── Tool Dispatch ───────────────────────────────────────────────────────────
+
+_MAX_UPLOAD_FILES = 10
+_MAX_UPLOAD_BYTES = 64 * 1024 * 1024
+
+
+def _validate_upload_paths(raw: Any) -> list[str]:
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("browser_upload requires a non-empty 'paths' array")
+    if len(raw) > _MAX_UPLOAD_FILES:
+        raise ValueError(f"browser_upload accepts at most {_MAX_UPLOAD_FILES} files")
+    allowed_roots: list[Path] = [Path.home().resolve()]
+    for cand in (Path("/tmp"), SCRATCH_DIR):
+        try:
+            r = cand.resolve()
+            if r.exists():
+                allowed_roots.append(r)
+        except OSError:
+            pass
+    out: list[str] = []
+    for item in raw:
+        p = Path(str(item)).expanduser()
+        try:
+            rp = p.resolve(strict=True)
+        except OSError:
+            raise ValueError(f"Upload file not found: {item}")
+        if not rp.is_file():
+            raise ValueError(f"Upload path is not a regular file: {item}")
+        if not any(rp == root or root in rp.parents for root in allowed_roots):
+            raise ValueError(f"Upload path must be under the home directory or /tmp: {item}")
+        if rp.stat().st_size > _MAX_UPLOAD_BYTES:
+            raise ValueError(f"Upload file is larger than 64 MB: {item}")
+        out.append(str(rp))
+    return out
+
 
 def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     allow_localhost = bool(args.get("allow_localhost", False))
@@ -779,44 +944,147 @@ def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if name == "browser_click":
         selector = str(args.get("selector", "")).strip()
-        if not selector:
-            raise ValueError("browser_click requires 'selector' (e.g. '@e5' or CSS selector)")
-        res = DAEMON.request(
-            {
-                "action": "click",
-                "selector": selector,
-                "tab_id": tab_id,
-                "url": validated_url,
-                "double_click": bool(args.get("double_click", False)),
-                "wait_ms": wait_ms,
-                "allow_localhost": allow_localhost,
-            }
-        )
+        has_xy = "x" in args and "y" in args and args.get("x") is not None and args.get("y") is not None
+        if not selector and not has_xy:
+            raise ValueError("browser_click requires 'selector' (e.g. '@e5' or CSS selector) or x/y coordinates")
+        payload: dict[str, Any] = {
+            "action": "click",
+            "selector": selector,
+            "tab_id": tab_id,
+            "url": validated_url,
+            "double_click": bool(args.get("double_click", False)),
+            "button": str(args.get("button", "left")),
+            "wait_ms": wait_ms,
+            "allow_localhost": allow_localhost,
+        }
+        if has_xy:
+            payload["x"] = float(args["x"])
+            payload["y"] = float(args["y"])
+        if args.get("click_count") is not None:
+            payload["click_count"] = int(args["click_count"])
+        if "human" in args:
+            payload["human"] = bool(args["human"])
+        res = DAEMON.request(payload)
         out = _format_page_response(res, include_markdown=True)
-        out["clicked"] = res.get("clicked", selector)
+        out["clicked"] = res.get("clicked", selector or f"xy:{args.get('x')},{args.get('y')}")
         out["clicked_text"] = res.get("clicked_text", "")
+        if res.get("clicked_x") is not None:
+            out["clicked_x"] = res.get("clicked_x")
+            out["clicked_y"] = res.get("clicked_y")
+        if res.get("navigated"):
+            out["navigated"] = True
         return out
+
+    if name == "browser_hover":
+        selector = str(args.get("selector", "")).strip()
+        if not selector:
+            raise ValueError("browser_hover requires 'selector'")
+        payload = {
+            "action": "hover",
+            "selector": selector,
+            "tab_id": tab_id,
+            "wait_ms": int(args.get("wait_ms", 400)),
+            "allow_localhost": allow_localhost,
+        }
+        if "human" in args:
+            payload["human"] = bool(args["human"])
+        res = DAEMON.request(payload)
+        out = _format_page_response(res, include_markdown=True)
+        out["hovered"] = selector
+        return out
+
+    if name == "browser_drag":
+        payload = {
+            "action": "drag",
+            "tab_id": tab_id,
+            "wait_ms": wait_ms,
+            "allow_localhost": allow_localhost,
+        }
+        for key in ("from_selector", "to_selector"):
+            if args.get(key):
+                payload[key] = str(args[key])
+        for key in ("from_x", "from_y", "to_x", "to_y"):
+            if args.get(key) is not None:
+                payload[key] = float(args[key])
+        if "human" in args:
+            payload["human"] = bool(args["human"])
+        has_from = payload.get("from_selector") or ("from_x" in payload and "from_y" in payload)
+        has_to = payload.get("to_selector") or ("to_x" in payload and "to_y" in payload)
+        if not has_from or not has_to:
+            raise ValueError("browser_drag requires from_selector/from_x+from_y and to_selector/to_x+to_y")
+        res = DAEMON.request(payload)
+        out = _format_page_response(res, include_markdown=True)
+        out["drag_from"] = res.get("drag_from")
+        out["drag_to"] = res.get("drag_to")
+        return out
+
+    if name == "browser_upload":
+        selector = str(args.get("selector", "")).strip()
+        if not selector:
+            raise ValueError("browser_upload requires 'selector'")
+        paths = _validate_upload_paths(args.get("paths"))
+        payload = {
+            "action": "upload",
+            "selector": selector,
+            "paths": paths,
+            "tab_id": tab_id,
+            "wait_ms": wait_ms,
+            "allow_localhost": allow_localhost,
+        }
+        res = DAEMON.request(payload)
+        out = _format_page_response(res, include_markdown=True)
+        out["uploaded_into"] = selector
+        out["files"] = res.get("files", [])
+        return out
+
+    if name == "browser_network":
+        payload = {
+            "action": "network",
+            "tab_id": tab_id,
+            "filter": args.get("filter"),
+            "include_body": bool(args.get("include_body", True)),
+            "limit": int(args.get("limit", 40)),
+            "clear": bool(args.get("clear", False)),
+        }
+        res = DAEMON.request(payload)
+        res.pop("id", None)
+        return {
+            "tab_id": res.get("tab_id"),
+            "url": res.get("url", ""),
+            "count": res.get("count", 0),
+            "requests": res.get("requests", []),
+        }
+
+    if name == "browser_downloads":
+        res = DAEMON.request(
+            {"action": "downloads", "sub_action": str(args.get("action", "list"))}
+        )
+        res.pop("id", None)
+        return res
 
     if name == "browser_type":
         selector = str(args.get("selector", "")).strip()
         if not selector:
             raise ValueError("browser_type requires 'selector'")
-        res = DAEMON.request(
-            {
-                "action": "type",
-                "selector": selector,
-                "text": str(args.get("text", "")),
-                "tab_id": tab_id,
-                "url": validated_url,
-                "clear": bool(args.get("clear", True)),
-                "submit": bool(args.get("submit", False)),
-                "wait_ms": wait_ms,
-                "allow_localhost": allow_localhost,
-            }
-        )
+        payload = {
+            "action": "type",
+            "selector": selector,
+            "text": str(args.get("text", "")),
+            "tab_id": tab_id,
+            "url": validated_url,
+            "clear": bool(args.get("clear", True)),
+            "submit": bool(args.get("submit", False)),
+            "wait_ms": wait_ms,
+            "allow_localhost": allow_localhost,
+        }
+        if "human" in args:
+            payload["human"] = bool(args["human"])
+        res = DAEMON.request(payload)
         out = _format_page_response(res, include_markdown=True)
         out["typed_into"] = selector
         out["submitted"] = bool(args.get("submit", False))
+        if res.get("navigated"):
+            out["navigated"] = True
         return out
 
     if name == "browser_press":
@@ -854,16 +1122,17 @@ def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         return out
 
     if name == "browser_scroll":
-        res = DAEMON.request(
-            {
-                "action": "scroll",
-                "direction": str(args.get("direction", "down")),
-                "amount": int(args.get("amount", 650)),
-                "ref_or_selector": args.get("selector") or "",
-                "tab_id": tab_id,
-                "wait_ms": wait_ms,
-            }
-        )
+        payload = {
+            "action": "scroll",
+            "direction": str(args.get("direction", "down")),
+            "amount": int(args.get("amount", 650)),
+            "ref_or_selector": args.get("selector") or "",
+            "tab_id": tab_id,
+            "wait_ms": wait_ms,
+        }
+        if "human" in args:
+            payload["human"] = bool(args["human"])
+        res = DAEMON.request(payload)
         return _format_page_response(res, include_markdown=False)
 
     if name == "browser_wait":
@@ -1039,7 +1308,7 @@ def main() -> None:
                         "result": {
                             "protocolVersion": "2024-11-05",
                             "capabilities": {"tools": {}},
-                            "serverInfo": {"name": "modesty-browser", "version": "2.0.0"},
+                            "serverInfo": {"name": "modesty-browser", "version": "3.0.0"},
                         },
                     }
                 )

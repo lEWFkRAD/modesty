@@ -647,6 +647,70 @@ class DexterPointerMcpTests(unittest.TestCase):
         self.assertTrue(payload["visual_diff"]["changed"])
         rt.capture.bring_to_front.assert_called_once()
 
+    def test_math_ncc_cache_kalman_and_optimal_stopping(self) -> None:
+        import ghosthand_math as gm
+        import numpy as np
+
+        # 1. KalmanPointer2D reduces high-frequency jitter while tracking smooth motion
+        kf = gm.KalmanPointer2D(dt=1.0 / 30.0)
+        xs = [100 + i * 5 + ((-4) if i % 2 else 4) for i in range(12)]
+        ys = [200 + ((-3) if i % 2 else 3) for i in range(12)]
+        filtered = [kf.update(x, y) for x, y in zip(xs, ys)]
+        self.assertAlmostEqual(filtered[-1][1], 200.0, delta=3.5)
+        self.assertGreater(filtered[-1][0], 145.0)
+
+        # 2. NccVisualCache rejects flat background and locates textured button sub-ms
+        flat = np.full((300, 300, 3), 40, dtype=np.uint8)
+        cache = gm.NccVisualCache(rho_threshold=0.90)
+        self.assertFalse(cache.store("flat_btn", flat, 150, 150))
+
+        frame = np.full((300, 300, 3), 24, dtype=np.uint8)
+        # Draw textured button around (120, 140)
+        for dy in range(-18, 18):
+            for dx in range(-18, 18):
+                frame[140 + dy, 120 + dx] = ((dx * 7 + dy * 11) % 200 + 30, 140, 210)
+        self.assertTrue(cache.store("calc:7", frame, 120, 140))
+
+        # Shift button by (+20, -15) pixels -> NCC must still find exact new center!
+        shifted = np.full((300, 300, 3), 24, dtype=np.uint8)
+        shifted[140 - 15 - 18 : 140 - 15 + 18, 120 + 20 - 18 : 120 + 20 + 18] = frame[140 - 18 : 140 + 18, 120 - 18 : 120 + 18]
+        hit = cache.locate("calc:7", shifted)
+        self.assertIsNotNone(hit)
+        assert hit is not None
+        self.assertAlmostEqual(hit[0], 140, delta=2)
+        self.assertAlmostEqual(hit[1], 125, delta=2)
+        self.assertGreaterEqual(hit[2], 0.95)
+
+        # 3. fast_visual_diff returns exact spatial change_bbox
+        diff = gm.fast_visual_diff(frame, shifted)
+        self.assertTrue(diff["changed"])
+        self.assertIsNotNone(diff["change_bbox"])
+
+        # 4. Optimal stopping wait_until_settled stops early once UI stabilizes
+        frames = [frame, shifted, shifted, shifted, shifted]
+        idx = {"i": 0}
+        def grab():
+            i = min(idx["i"], len(frames) - 1)
+            idx["i"] += 1
+            return frames[i]
+        _, vdiff, settle_ms = gm.wait_until_settled(grab, frame, max_wait_ms=200.0, poll_ms=2.0, quiet_frames_needed=2)
+        self.assertTrue(vdiff["changed"])
+        self.assertLess(settle_ms, 80.0)
+
+        # 5. Information-theoretic salience digest prioritizes value changes and change_bbox proximity
+        digest = gm.build_ui_salience_digest(
+            [
+                {"role": "push button", "label": "Far", "frame": {"x": 900, "y": 900, "w": 40, "h": 40}},
+                {"role": "text", "label": "Result", "value": "42", "frame": {"x": 120, "y": 110, "w": 80, "h": 30}},
+                {"role": "push button", "label": "Near", "frame": {"x": 130, "y": 130, "w": 40, "h": 40}},
+            ],
+            change_bbox={"x": 110, "y": 100, "w": 80, "h": 60},
+            state_diff={"value_changes": [{"label": "Result", "before": "0", "after": "42"}], "added_elements": []},
+            max_items=3,
+        )
+        self.assertEqual(digest["salient_controls"][0]["label"], "Result")
+        self.assertEqual(digest["salient_controls"][1]["label"], "Near")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -34,6 +34,15 @@ from typing import Any
 import cv2
 import numpy as np
 
+_SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+try:
+    from ghosthand_math import ShmDisplayCapture
+except Exception:
+    ShmDisplayCapture = None  # type: ignore[assignment,misc]
+
 DEFAULT_DISPLAY = os.environ.get("GHOST_WORKSPACE_DISPLAY", ":99")
 DEFAULT_WIDTH = int(os.environ.get("GHOST_WORKSPACE_WIDTH", "1920"))
 DEFAULT_HEIGHT = int(os.environ.get("GHOST_WORKSPACE_HEIGHT", "1080"))
@@ -130,6 +139,7 @@ class GhostWorkspace:
         ]
         self.dpy: int | None = None
         self.root: int = 0
+        self.shm_capture: Any = None
 
     def child_env(self) -> dict[str, str]:
         env = os.environ.copy()
@@ -171,6 +181,11 @@ class GhostWorkspace:
             raise RuntimeError(f"Failed to start or connect to Xvfb on {self.display}")
         self.dpy = dpy
         self.root = self.x11.XDefaultRootWindow(dpy)
+        if ShmDisplayCapture is not None:
+            try:
+                self.shm_capture = ShmDisplayCapture(self.display, self.width, self.height)
+            except Exception:
+                self.shm_capture = None
 
         env = self.child_env()
         # Set clean obsidian backdrop
@@ -206,6 +221,12 @@ class GhostWorkspace:
                         proc.kill()
                     except Exception:
                         pass
+        if self.shm_capture is not None:
+            try:
+                self.shm_capture.close()
+            except Exception:
+                pass
+            self.shm_capture = None
         if self.dpy:
             try:
                 self.x11.XCloseDisplay(self.dpy)
@@ -214,6 +235,10 @@ class GhostWorkspace:
             self.dpy = None
 
     def capture_jpeg(self, quality: int = 80) -> tuple[bytes, float]:
+        if self.shm_capture is not None:
+            data, elapsed_ms = self.shm_capture.grab_jpeg_only(quality=quality)
+            self.last_capture_ms = round(elapsed_ms, 2)
+            return data, elapsed_ms
         with self.lock:
             if not self.dpy:
                 raise RuntimeError("Ghost workspace display not initialized")

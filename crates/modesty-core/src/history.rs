@@ -1117,7 +1117,10 @@ mod compaction_tests {
         msgs.push(mk_msg("user", "next question", None));
         msgs.push(mk_msg("assistant", "thinking", None));
         let saved = compact_messages_on_overflow(&mut msgs, 200_000);
-        assert!(saved > 0, "must drop oldest messages even below 200K when trim saved 0");
+        assert!(
+            saved > 0,
+            "must drop oldest messages even below 200K when trim saved 0"
+        );
         // Ensure zero orphaned tool messages remain anywhere in compacted history.
         let mut active_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
         for m in &msgs {
@@ -1152,12 +1155,16 @@ mod compaction_tests {
             json!({"type":"function","function":{"name":"terminal"}}),
             json!({"type":"function","function":{"name":"edit_file"}}),
         ];
-        let filtered = guard.filter_tools(&tools).expect("terminal should be suppressed");
+        let filtered = guard
+            .filter_tools(&tools)
+            .expect("terminal should be suppressed");
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0]["function"]["name"], "edit_file");
 
         // After a real file edit succeeds, terminal must be unlocked for re-testing.
-        assert!(guard.record_after_exec("edit_file", true, "edited a.rs").is_none());
+        assert!(guard
+            .record_after_exec("edit_file", true, "edited a.rs")
+            .is_none());
         assert!(guard.filter_tools(&tools).is_none());
     }
 

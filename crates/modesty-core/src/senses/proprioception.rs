@@ -385,7 +385,11 @@ fn parse_dashboard_rollup(val: &Value) -> Result<DashboardRollup, String> {
         .iter()
         .filter_map(|item| {
             let o = item.as_object()?;
-            let id = o.get("id").and_then(|v| v.as_str()).unwrap_or("?").to_string();
+            let id = o
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("?")
+                .to_string();
             let label = o
                 .get("label")
                 .and_then(|v| v.as_str())
@@ -496,7 +500,11 @@ impl ProprioceptionEngine {
         }
     }
 
-    async fn fetch_dashboard(&self, url: &str, timeout: Duration) -> Result<DashboardRollup, String> {
+    async fn fetch_dashboard(
+        &self,
+        url: &str,
+        timeout: Duration,
+    ) -> Result<DashboardRollup, String> {
         let resp = self
             .http
             .get(url)
@@ -542,8 +550,7 @@ impl ProprioceptionEngine {
         // Perform potentially slow I/O OUTSIDE any lock.
         let now = Instant::now();
         let hw = if cfg.hardware {
-            let hw_timeout =
-                Duration::from_secs_f64(cfg.hardware_timeout_seconds.clamp(0.2, 5.0));
+            let hw_timeout = Duration::from_secs_f64(cfg.hardware_timeout_seconds.clamp(0.2, 5.0));
             Some(telemetry::collect_native_hardware(cwd, hw_timeout).await)
         } else {
             None
@@ -705,8 +712,7 @@ impl ProprioceptionEngine {
 
         // --- First reading for this session ---
         if !state.initialized {
-            let (mut body, mut signal) =
-                baseline_body(snap, ctx_tokens, window, bucket_down);
+            let (mut body, mut signal) = baseline_body(snap, ctx_tokens, window, bucket_down);
             if let Some(ref p) = hw_pressure {
                 body.push_str(&format!(" Hardware pressure: {p}."));
                 signal = true;
@@ -735,18 +741,13 @@ impl ProprioceptionEngine {
 
         // 1. Optional dashboard system state transitions
         let mut transitions: Vec<(String, String, String)> = Vec::new();
-        if let (Some(ref old_map), Some(ref new_map)) = (&state.last_dash_systems, &cur_dash_systems)
+        if let (Some(ref old_map), Some(ref new_map)) =
+            (&state.last_dash_systems, &cur_dash_systems)
         {
             let all_ids: BTreeSet<&String> = old_map.keys().chain(new_map.keys()).collect();
             for id in all_ids {
-                let old_st = old_map
-                    .get(id)
-                    .map(|(_, s)| s.as_str())
-                    .unwrap_or("absent");
-                let new_st = new_map
-                    .get(id)
-                    .map(|(_, s)| s.as_str())
-                    .unwrap_or("absent");
+                let old_st = old_map.get(id).map(|(_, s)| s.as_str()).unwrap_or("absent");
+                let new_st = new_map.get(id).map(|(_, s)| s.as_str()).unwrap_or("absent");
                 if old_st != new_st {
                     let label = new_map
                         .get(id)
@@ -863,7 +864,10 @@ impl ProprioceptionEngine {
                 let (base, _) = baseline_body(snap, ctx_tokens, window, bucket_down);
                 base.replacen(
                     "First status reading this session:",
-                    &format!("Periodic reading — {}", frame.trim_end_matches(':').to_lowercase()),
+                    &format!(
+                        "Periodic reading — {}",
+                        frame.trim_end_matches(':').to_lowercase()
+                    ),
                     1,
                 )
             };
@@ -887,7 +891,9 @@ impl ProprioceptionEngine {
         let mut fresh_degradation = false;
         for edge in &degraded_edges {
             let can_bypass = match state.bypass_memory.get(edge) {
-                Some(prev_ts) => now.saturating_duration_since(*prev_ts).as_secs_f64() >= BYPASS_MEMORY_SECS,
+                Some(prev_ts) => {
+                    now.saturating_duration_since(*prev_ts).as_secs_f64() >= BYPASS_MEMORY_SECS
+                }
                 None => true,
             };
             if can_bypass {
@@ -909,9 +915,9 @@ impl ProprioceptionEngine {
             state.bypass_memory.insert(edge, now);
         }
         if state.bypass_memory.len() > 64 {
-            state
-                .bypass_memory
-                .retain(|_, ts| now.saturating_duration_since(*ts).as_secs_f64() < BYPASS_MEMORY_SECS);
+            state.bypass_memory.retain(|_, ts| {
+                now.saturating_duration_since(*ts).as_secs_f64() < BYPASS_MEMORY_SECS
+            });
         }
 
         let frame = CHANGE_FRAMES[state.emit_count % CHANGE_FRAMES.len()];
@@ -944,7 +950,10 @@ fn baseline_body(
             parts.push("engine status unreachable".to_string());
         } else if b.telemetry && !b.loaded {
             signal = true;
-            parts.push(format!("engine reachable but model '{}' not loaded", b.model));
+            parts.push(format!(
+                "engine reachable but model '{}' not loaded",
+                b.model
+            ));
         } else {
             parts.push(format!("engine ok ({})", b.model));
         }
@@ -1030,8 +1039,12 @@ pub fn render_body_state(
     lines.push(model_line);
     if let Some(ref b) = snap.basalt {
         if b.reachable {
-            let mut bits =
-                vec![if b.loaded { "loaded" } else { "reachable (unloaded)" }.to_string()];
+            let mut bits = vec![if b.loaded {
+                "loaded"
+            } else {
+                "reachable (unloaded)"
+            }
+            .to_string()];
             if b.telemetry && b.ctx > 0 {
                 bits.push(format!("ctx {}", fmt_tokens(b.ctx as usize)));
             }
@@ -1066,12 +1079,21 @@ pub fn render_body_state(
     if let Some(ref sc) = snap.runtime.active_scope {
         harness_bits.push(format!("scope={sc}"));
     }
-    harness_bits.push(format!("pending_approvals={}", snap.runtime.pending_approvals));
-    harness_bits.push(format!("open_sentinels={}", snap.runtime.open_sentinel_cases));
+    harness_bits.push(format!(
+        "pending_approvals={}",
+        snap.runtime.pending_approvals
+    ));
+    harness_bits.push(format!(
+        "open_sentinels={}",
+        snap.runtime.open_sentinel_cases
+    ));
     harness_bits.push(format!("bg_tasks={}", snap.runtime.running_bg_tasks));
     harness_bits.push(format!("subagents={}", snap.runtime.active_subagents));
     if let Some(hs) = snap.runtime.hindsight_reachable {
-        harness_bits.push(format!("hindsight={}", if hs { "ok" } else { "unreachable" }));
+        harness_bits.push(format!(
+            "hindsight={}",
+            if hs { "ok" } else { "unreachable" }
+        ));
     }
     lines.push(format!("  Harness: {}", harness_bits.join(", ")));
 

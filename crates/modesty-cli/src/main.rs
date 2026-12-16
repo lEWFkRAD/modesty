@@ -1753,10 +1753,7 @@ fn cmd_scope(cli: &Cli, action: ScopeAction) -> Result<()> {
                     };
                     println!(
                         "{:<14} {:<20} {:<14} {}",
-                        s.name,
-                        s.hindsight_bank,
-                        s.no_rsi_export,
-                        roots
+                        s.name, s.hindsight_bank, s.no_rsi_export, roots
                     );
                 }
             }
@@ -2135,13 +2132,15 @@ fn main() -> Result<()> {
                 Some(act) => tui_rt()?.block_on(update::run_update_cmd(&cfg, act)),
                 None => tui_rt()?.block_on(update::run_github_update_cli(
                     &cfg,
-                    repo,
-                    dest,
-                    force,
-                    check,
-                    skip_smoke,
-                    !no_desktop,
-                    json,
+                    update::GithubUpdateCliOpts {
+                        repo_override: repo,
+                        dest,
+                        force,
+                        check_only: check,
+                        skip_smoke,
+                        include_desktop: !no_desktop,
+                        as_json: json,
+                    },
                 )),
             };
         }
@@ -2368,8 +2367,9 @@ mod tests {
             })
         ));
 
-        let c16 = Cli::try_parse_from(["modesty", "update", "--check", "--repo", "lEWFkRAD/modesty"])
-            .unwrap();
+        let c16 =
+            Cli::try_parse_from(["modesty", "update", "--check", "--repo", "lEWFkRAD/modesty"])
+                .unwrap();
         assert!(matches!(
             c16.command,
             Some(Command::Update {
@@ -2380,8 +2380,8 @@ mod tests {
             }) if repo.as_deref() == Some("lEWFkRAD/modesty")
         ));
 
-        let c17 = Cli::try_parse_from(["modesty", "update", "install", "--github", "--force"])
-            .unwrap();
+        let c17 =
+            Cli::try_parse_from(["modesty", "update", "install", "--github", "--force"]).unwrap();
         assert!(matches!(
             c17.command,
             Some(Command::Update {

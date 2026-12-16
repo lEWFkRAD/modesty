@@ -7,9 +7,12 @@ pub mod bg_tasks;
 pub mod checkpoints;
 pub mod config;
 pub mod decision;
-pub mod desk;
 pub mod github_update;
 pub mod updates;
+pub use modesty_llm::builtin_tools;
+pub use modesty_llm::builtin_tools::{
+    BuiltinBaseMutability, BuiltinTool, BuiltinToolMeta, ALL_BUILTIN_TOOLS,
+};
 pub use modesty_llm::events;
 pub mod history;
 pub use modesty_jobs as jobs;
@@ -22,6 +25,7 @@ pub mod personas;
 pub mod runtime;
 pub mod scopes;
 pub mod senses;
+pub mod sentinel;
 pub mod sites;
 pub mod store;
 pub mod subagents;
@@ -49,15 +53,17 @@ pub use decision::{
     DecisionCandidate, DecisionClient, DecisionOutcome, DecisionPriority, DecisionRecord,
     SentinelTriageVerdict, TurnRouteVerdict,
 };
-pub use desk::{
-    extract_unified_diff, load_morning_desk, score_speculate_lane, synthesize_executive_brief,
-    toggle_frontier_queue_item, ExecutiveBrief, FrontierQueueItem, MorningDeskSnapshot,
-    NewSentinelCase, ProposalItem, SentinelCase, SpeculateApplyResult, SpeculateEvent,
-    SpeculateLaneResult, SpeculateOptions,
-};
 pub use events::{
     AskUserResponse, BasaltStatus, GoalLogEntry, GoalState, PlanState, PlanStep, StreamEvent,
     TirEventParser, TodoItem,
+};
+pub use github_update::{
+    check_github_release, check_github_release_for_target, github_asset_candidates,
+    github_desktop_assets_candidates, github_desktop_binary_candidates, install_github_release,
+    parse_sha256_from_checksum_text, resolve_github_token, validate_github_repo,
+    DesktopAssetsInstallResult, DesktopBinaryInstallResult, GithubInstallOptions,
+    GithubInstallResult, GithubReleaseAsset, GithubReleaseCheck, UpdateProgressEvent,
+    DEFAULT_GITHUB_API_URL, DEFAULT_GITHUB_REPO,
 };
 pub use history::{
     clean_generated_session_title, extract_live_html_draft, fold_completed_turns_history,
@@ -82,7 +88,10 @@ pub use parallel_tools::{
     ToolBatchWave, ToolMutability,
 };
 pub use personas::{persona_by_name, persona_names, Persona};
-pub use runtime::{annotate_plugin_tool_read_only, ModestyRuntime, PublicQaOptions, PublicQaReply, RuntimeMilestoneEffector};
+pub use runtime::{
+    annotate_plugin_tool_read_only, ModestyRuntime, PublicQaOptions, PublicQaReply,
+    RuntimeMilestoneEffector,
+};
 pub(crate) use scopes::resolve_tool_path;
 pub use scopes::{
     enforce_scope_path_for_def, enforce_scope_plugin_for_def, extract_diff_target_paths,
@@ -95,6 +104,7 @@ pub use senses::{
     NativeHardwareSnapshot, NetworkReading, ProprioceptionConfig, ProprioceptionEngine,
     RuntimeBodyState, SenseHub, TurnSensePrologue,
 };
+pub use sentinel::{extract_unified_diff, NewSentinelCase, SentinelCase};
 pub use sites::{
     AdoptSiteRequest, CreateSiteRequest, LiveServeRoute, RouteMode, SiteExposure, SiteKind,
     SiteLogsResult, SiteProcessState, SiteProcessStatus, SiteRecord, SiteSource, SiteView,
@@ -106,20 +116,13 @@ pub use store::{
 };
 pub use subagents::{
     filter_tools_for_subagent, filter_tools_for_subagent_with_allowlist,
-    resolve_subagent_persona_prompt, subagent_is_read_only, SubagentControl, SubagentDetail,
-    SubagentInfo, SubagentLiveEvent, SubagentManager, SubagentSpawnRequest, SubagentSteeringMsg,
-    SubagentSummaryCounts, SubagentTraceEvent, SUBAGENT_MAX_CONCURRENT, SUBAGENT_MAX_DEPTH,
+    filter_tools_for_subagent_with_policy, resolve_subagent_persona_prompt, subagent_is_read_only,
+    SubagentControl, SubagentDetail, SubagentInfo, SubagentLiveEvent, SubagentManager,
+    SubagentSpawnRequest, SubagentSteeringMsg, SubagentSummaryCounts, SubagentTraceEvent,
+    ToolAllowlist, SUBAGENT_MAX_CONCURRENT, SUBAGENT_MAX_DEPTH,
 };
 pub use tool_adapt::{ModelFamily, ModelProfile, ProviderKind};
 pub use tools_builtin::{BuiltinToolExecutor, ToolExecutionContext};
-pub use github_update::{
-    check_github_release, check_github_release_for_target, github_asset_candidates,
-    github_desktop_assets_candidates, github_desktop_binary_candidates, install_github_release,
-    parse_sha256_from_checksum_text, resolve_github_token, validate_github_repo,
-    DesktopAssetsInstallResult, DesktopBinaryInstallResult, GithubInstallOptions,
-    GithubInstallResult, GithubReleaseAsset, GithubReleaseCheck, UpdateProgressEvent,
-    DEFAULT_GITHUB_API_URL, DEFAULT_GITHUB_REPO,
-};
 pub use updates::{
     current_desktop_platform, current_server_platform, evaluate_update_check,
     find_matching_release, install_staged_binary, is_newer_version, load_manifest,

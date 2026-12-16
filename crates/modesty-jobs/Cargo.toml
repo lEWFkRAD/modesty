@@ -14,3 +14,6 @@ modesty-effects = { path = "../modesty-effects" }
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -284,10 +284,7 @@ impl ModestyRuntime {
         } else {
             out.push_str(&format!(
                 "- **Quiet hours:** {} · **Daily BG loop cap:** {} · **Urgent cap:** {}/hr\n",
-                snap.defaults
-                    .quiet_hours
-                    .as_deref()
-                    .unwrap_or("none"),
+                snap.defaults.quiet_hours.as_deref().unwrap_or("none"),
                 snap.defaults.max_daily_bg_loop_passes,
                 snap.defaults.max_urgent_alerts_per_hour
             ));
@@ -333,7 +330,11 @@ impl ModestyRuntime {
                     o.trigger,
                     o.delivery.as_str(),
                     lock,
-                    if o.title.is_empty() { &o.scope } else { &o.title }
+                    if o.title.is_empty() {
+                        &o.scope
+                    } else {
+                        &o.title
+                    }
                 ));
             }
         }
@@ -845,8 +846,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
             .await
             .map(|msgs| crate::history::estimate_messages_tokens(&msgs))
             .unwrap_or(0);
-        let report =
-            crate::senses::proprioception::render_body_state(&snap, ctx_tokens, &p, full);
+        let report = crate::senses::proprioception::render_body_state(&snap, ctx_tokens, &p, full);
         format!(
             "**Senses:** chronoception=`{}` ({}) · proprioception=`{}` (heartbeat=`{}`, firewall=`{}`)\n\n```text\n{report}\n```\n*Usage:* `/sense [full]` · `/sense chrono on|off|clock|gap` · `/sense proprio on|off|delta|always|quiet` · `/sense firewall on|off`",
             if c.enabled { "on" } else { "off" },

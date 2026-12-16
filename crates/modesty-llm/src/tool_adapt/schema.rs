@@ -143,8 +143,9 @@ pub fn adapt_messages_for_profile(messages: &[ChatMessage], profile: &ModelProfi
                         && prev.get("tool_calls").is_none()
                         && prev.get("content").is_some_and(Value::is_string);
                     if prev_is_plain_assistant {
-                        if let Some(prev_text) =
-                            prev.get_mut("content").and_then(|v| v.as_str().map(str::to_string))
+                        if let Some(prev_text) = prev
+                            .get_mut("content")
+                            .and_then(|v| v.as_str().map(str::to_string))
                         {
                             let merged = if prev_text.is_empty() {
                                 msg.content.clone()
@@ -177,12 +178,16 @@ pub fn adapt_messages_for_profile(messages: &[ChatMessage], profile: &ModelProfi
         if role == "tool" {
             let mut obj = Map::new();
             obj.insert("role".to_string(), Value::String("tool".to_string()));
-            let content = if msg.content.is_empty() {
-                "(empty tool output)".to_string()
+            if msg.images.as_ref().is_some_and(|v| !v.is_empty()) {
+                obj.insert("content".to_string(), serialize_message_content(msg));
             } else {
-                msg.content.clone()
-            };
-            obj.insert("content".to_string(), Value::String(content));
+                let content = if msg.content.is_empty() {
+                    "(empty tool output)".to_string()
+                } else {
+                    msg.content.clone()
+                };
+                obj.insert("content".to_string(), Value::String(content));
+            }
             if let Some(cid) = msg
                 .tool_call_id
                 .as_deref()
@@ -353,38 +358,8 @@ pub fn adapt_tools_for_profile(
 /// `list_dir`, `apply_verified_diff`, `session_stats`) that a frontier model handles directly
 /// through `terminal` and its visible turn meter.
 pub fn is_minimal_mode_allowed_tool(name: &str) -> bool {
-    if name.starts_with("mcp__") {
-        return true;
-    }
-    matches!(
-        name,
-        "terminal"
-            | "edit_file"
-            | "write_file"
-            | "bg_task"
-            | "subagent"
-            | "job"
-            | "file_attach"
-            | "ask_user"
-            | "web_search"
-            | "web_fetch"
-            | "self_rebuild"
-            | "memory_update"
-            | "hindsight_recall"
-            | "hindsight_retain"
-            | "hindsight_reflect"
-            | "load_skill"
-            | "mcp_plugin"
-            | "describe_tool"
-            | "plan_set"
-            | "plan_step"
-            | "goal_update"
-            | "search_session"
-            | "read_session"
-            | "body_state"
-            | "peer_list"
-            | "peer_message"
-    )
+    name.starts_with("mcp__")
+        || crate::BuiltinTool::from_name(name).is_some_and(|tool| tool.meta().minimal_mode_allowed)
 }
 
 /// Adapt tools for Freehand / minimal harness mode on non-TIR models:

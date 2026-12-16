@@ -1,0 +1,399 @@
+use super::fast_paths::{
+    is_direct_vision_inspect_prompt, is_trivial_greeting_or_phatic, phatic_fast_path_disabled,
+    strip_attached_image_markers,
+};
+use super::message::{system_message, user_message};
+use super::policy::TurnVerifyTracker;
+use super::round_loop::{TurnCounters, TurnRunner};
+use crate::config::ThinkingLevel;
+use crate::decision::TurnRouteVerdict;
+use crate::events::StreamEvent;
+use crate::history::{
+    estimate_messages_tokens, sanitize_tool_call_history, strip_completed_turns_ephemera,
+};
+use crate::llm::BasaltRequestOptions;
+use crate::runtime::ModestyRuntime;
+use crate::scopes::{ScopeDefinition, VerificationMode, VerificationProfile};
+use crate::store::ChatMessage;
+use crate::tool_adapt::ModelProfile;
+use anyhow::Result;
+use chrono::Utc;
+use std::borrow::Cow;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::Mutex;
+use uuid::Uuid;
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn prepare_runner<'a>(
+    rt: &'a ModestyRuntime,
+    session_id: &'a str,
+    prompt_label: &'a str,
+    force_auto: bool,
+    tx: UnboundedSender<StreamEvent>,
+    cancel_rx: tokio::sync::watch::Receiver<bool>,
+    images: Option<Vec<String>>,
+    model_override: Option<String>,
+    thinking_override: Option<ThinkingLevel>,
+) -> Result<TurnRunner<'a>> {
+    let active_scope = rt.resolve_scope(Some(session_id)).await?;
+    let scope_name = active_scope.as_ref().map(|s| s.name.clone());
+    let mut active_model = match model_override.as_ref() {
+        Some(m) if !m.trim().is_empty() => m.trim().to_string(),
+        _ => rt.active_model().await,
+    };
+    let mut active_thinking = match thinking_override {
+        Some(lvl) => lvl,
+        None => rt.active_thinking_level().await,
+    };
+    let mut history = rt.sessions.get_messages(session_id).await?;
+    let _ = sanitize_tool_call_history(&mut history);
+    let prior_history_len = history.len().saturating_sub(1);
+    let prior_has_tool_activity = history
+        .iter()
+        .take(prior_history_len)
+        .any(|m| m.role == "tool" || m.tool_calls.is_some());
+    let mut route_fast_direct = false;
+    let mut phatic_fast_path = false;
+    let mut vision_fast_path = false;
+    if model_override.is_none()
+        && thinking_override.is_none()
+        && active_model.eq_ignore_ascii_case("qwen4-35b-a3b")
+        && prompt_label != "[continued after approval]"
+    {
+        let clean = strip_attached_image_markers(prompt_label);
+        let has_images = images.as_ref().is_some_and(|v| !v.is_empty());
+        if has_images && is_direct_vision_inspect_prompt(&clean) {
+            tracing::info!(
+                session_id,
+                "vision inspect fast path -> qwen4-35b-a3b (thinking=none, tools=off, native vision)"
+            );
+            active_thinking = ThinkingLevel::Off;
+            vision_fast_path = true;
+        } else if !has_images
+            && !prior_has_tool_activity
+            && active_thinking != ThinkingLevel::Off
+            && !phatic_fast_path_disabled()
+            && is_trivial_greeting_or_phatic(&clean)
+        {
+            tracing::info!(
+                session_id,
+                "phatic greeting fast path -> qwen4-35b-a3b (thinking=low, reasoning_budget=96, prefix-cached)"
+            );
+            active_thinking = ThinkingLevel::Low;
+            phatic_fast_path = true;
+        } else if rt.config.decision_routing_enabled
+            && rt.decision.is_enabled()
+            && !prior_has_tool_activity
+        {
+            if let Some((TurnRouteVerdict::FastDirect, decision_id)) = rt
+                .decision
+                .route_turn(&clean, has_images, prior_history_len, session_id)
+                .await
+            {
+                tracing::info!(
+                    session_id,
+                    decision_id = %decision_id,
+                    has_images,
+                    prior_history_len,
+                    "decision router selected fast_direct -> qwen4-35b-a3b-fast (thinking=none)"
+                );
+                active_model = "qwen4-35b-a3b-fast".to_string();
+                active_thinking = ThinkingLevel::Off;
+                route_fast_direct = true;
+            }
+        }
+    }
+    let model_profile = rt.basalt.model_profile(&active_model);
+    let prompt_open_loops = if rt.config.extension_controls.proactivity_enabled {
+        let _ = rt.sessions.expire_stale_open_loops().await;
+        rt.sessions
+            .list_open_loops_for_prompt(
+                active_scope
+                    .as_ref()
+                    .map(|s| s.name.as_str())
+                    .unwrap_or("default"),
+                active_scope.as_ref().is_some_and(|s| s.no_rsi_export),
+                3,
+            )
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let has_active_plan = rt.load_plan(session_id).is_some();
+    let has_active_goal = rt.load_goal().is_some_and(|g| g.status == "active");
+    let tools = if vision_fast_path {
+        Cow::Owned(Vec::new())
+    } else {
+        rt.turn_tool_specs_for_profile(
+            active_scope.as_ref(),
+            has_active_plan,
+            has_active_goal,
+            !prompt_open_loops.is_empty(),
+            &model_profile,
+        )
+        .await
+    };
+    let basalt_opts = BasaltRequestOptions {
+        scope: scope_name.clone(),
+        session_header: Some(session_id.to_string()),
+        temperature: None,
+        disable_tir: vision_fast_path,
+        reasoning_budget_tokens_override: phatic_fast_path.then_some(96),
+        ..BasaltRequestOptions::default()
+    };
+    let (messages, outer_kv_tokens_saved, firewall_active) = assemble_turn_messages(
+        rt,
+        session_id,
+        prompt_label,
+        images,
+        active_scope.as_ref(),
+        &active_model,
+        &model_profile,
+        phatic_fast_path,
+        vision_fast_path,
+        &prompt_open_loops,
+        history,
+    )
+    .await?;
+    let verify_profile = active_scope
+        .as_ref()
+        .map(|s| s.effective_verification_profile())
+        .unwrap_or_else(|| VerificationProfile {
+            mode: VerificationMode::Advisory,
+            required_verify_tools: vec![],
+            check_deliverable_attach: true,
+            run_critic_on_deep_loop: false,
+            max_repair_rounds: 1,
+        });
+    let scope_name_str = active_scope
+        .as_ref()
+        .map(|s| s.name.as_str())
+        .unwrap_or("default")
+        .to_string();
+    let data_dir = rt.data_dir_path();
+    let turn_id = format!(
+        "{}-{}",
+        Utc::now().format("%Y%m%d%H%M%S"),
+        &Uuid::new_v4().to_string()[..6]
+    );
+    let turn_label: String = prompt_label.chars().take(80).collect();
+    let max_rounds = rt.config.max_tool_rounds.clamp(10, 200);
+    Ok(TurnRunner {
+        rt,
+        sid: session_id,
+        prompt_label,
+        force_auto,
+        tx,
+        cancel_rx,
+        active_scope,
+        scope_name,
+        scope_str: scope_name_str,
+        model: active_model,
+        thinking: active_thinking,
+        fast_direct: route_fast_direct,
+        mp: model_profile,
+        has_plan: has_active_plan,
+        has_goal: has_active_goal,
+        tools,
+        opts: basalt_opts,
+        profile: verify_profile,
+        tracker: TurnVerifyTracker::default(),
+        msgs: messages,
+        c: TurnCounters::default(),
+        started_at: std::time::Instant::now(),
+        started_iso: Utc::now().to_rfc3339(),
+        data_dir,
+        turn_id,
+        turn_label,
+        outer_saved: outer_kv_tokens_saved,
+        firewall: firewall_active,
+        prior_tool: prior_has_tool_activity,
+        max_rounds,
+        cp_created: Arc::new(AtomicBool::new(false)),
+        cp_lock: Arc::new(Mutex::new(())),
+        base_len: 0,
+        compact_threshold: 0,
+    })
+}
+#[allow(clippy::too_many_arguments)]
+async fn assemble_turn_messages(
+    rt: &ModestyRuntime,
+    session_id: &str,
+    prompt_label: &str,
+    images: Option<Vec<String>>,
+    active_scope: Option<&ScopeDefinition>,
+    active_model: &str,
+    model_profile: &ModelProfile,
+    phatic_fast_path: bool,
+    vision_fast_path: bool,
+    prompt_open_loops: &[crate::store::OpenLoop],
+    mut history: Vec<ChatMessage>,
+) -> Result<(Vec<ChatMessage>, u64, bool)> {
+    let (frozen_sys_prompt, memory_delta) = rt
+        .session_system_prompt_and_memory_delta_for_profile(session_id, active_scope, model_profile)
+        .await;
+    let tail_open_loops: &[crate::store::OpenLoop] = if phatic_fast_path || vision_fast_path {
+        &[]
+    } else {
+        prompt_open_loops
+    };
+    let mut dynamic_tail_note = rt.build_dynamic_tail_context_with_loops(
+        session_id,
+        memory_delta.as_deref(),
+        model_profile.is_tir,
+        tail_open_loops,
+    );
+    if phatic_fast_path {
+        dynamic_tail_note = Some(append_note(
+            dynamic_tail_note,
+            "[Conversational greeting — reply briefly and naturally without calling tools.]",
+        ));
+    } else if vision_fast_path {
+        dynamic_tail_note = Some(append_note(
+            dynamic_tail_note,
+            "[Direct visual inspection — the image is already attached to your native vision input. Describe or answer directly from what you see without calling terminal, python, or external vision tools.]",
+        ));
+    }
+    let outer_kv_tokens_saved = strip_completed_turns_ephemera(&mut history);
+    let insert_idx =
+        if !history.is_empty() && history.last().map(|m| m.role.as_str()) == Some("user") {
+            history.len() - 1
+        } else {
+            history.len()
+        };
+    let pinned_tail_notes =
+        rt.resolve_pinned_tail_notes(session_id, history.len(), insert_idx, dynamic_tail_note);
+    let sense_prologue = if prompt_label == "[continued after approval]" {
+        crate::senses::TurnSensePrologue::default()
+    } else {
+        let ctx_tokens_est = estimate_messages_tokens(&history);
+        let persisted_prev_wall = rt
+            .sessions
+            .previous_message_wall_time(session_id)
+            .await
+            .ok()
+            .flatten();
+        let basalt_cached = rt.basalt.cached_status().map(|(_, s)| s);
+        let runtime_state = rt
+            .collect_runtime_body_state(
+                Some(session_id),
+                active_model,
+                active_scope.map(|s| s.name.as_str()),
+                false,
+            )
+            .await;
+        rt.senses
+            .evaluate_turn_prologue(
+                session_id,
+                persisted_prev_wall,
+                &rt.config.cwd,
+                basalt_cached,
+                runtime_state,
+                ctx_tokens_est,
+            )
+            .await
+    };
+    let can_pin_last_user = insert_idx < history.len();
+    let mut pinned_parts: Vec<&str> = Vec::with_capacity(2);
+    if can_pin_last_user && sense_prologue.pin_chrono {
+        if let Some(ref block) = sense_prologue.chrono_block {
+            if !block.is_empty() {
+                pinned_parts.push(block.as_str());
+            }
+        }
+    }
+    let proprio_pinned = can_pin_last_user && sense_prologue.proprio_block.is_some();
+    if proprio_pinned {
+        if let Some(ref block) = sense_prologue.proprio_block {
+            if !block.is_empty() {
+                pinned_parts.push(block.as_str());
+            }
+        }
+    }
+    let combined_stamp = (!pinned_parts.is_empty()).then(|| pinned_parts.join("\n\n"));
+    let pinned_user_stamps =
+        rt.resolve_pinned_user_stamps(session_id, history.len(), insert_idx, combined_stamp);
+    let firewall_active =
+        sense_prologue.proprio_signal_fired && rt.senses.proprio_config().firewall_enabled;
+    let messages = compose_messages(
+        history,
+        frozen_sys_prompt,
+        pinned_tail_notes,
+        &pinned_user_stamps,
+        &sense_prologue,
+        can_pin_last_user,
+        proprio_pinned,
+        images,
+    );
+    Ok((messages, outer_kv_tokens_saved, firewall_active))
+}
+fn append_note(existing: Option<String>, note: &str) -> String {
+    match existing {
+        Some(existing) => format!("{existing}\n\n{note}"),
+        None => note.to_string(),
+    }
+}
+#[allow(clippy::too_many_arguments)]
+fn compose_messages(
+    history: Vec<ChatMessage>,
+    frozen_sys_prompt: String,
+    pinned_tail_notes: Vec<(usize, String)>,
+    pinned_user_stamps: &[(usize, String)],
+    sense_prologue: &crate::senses::TurnSensePrologue,
+    can_pin_last_user: bool,
+    proprio_pinned: bool,
+    images: Option<Vec<String>>,
+) -> Vec<ChatMessage> {
+    let mut messages = Vec::with_capacity(history.len() + pinned_tail_notes.len() + 16);
+    messages.push(system_message(frozen_sys_prompt));
+    let mut notes = pinned_tail_notes.into_iter().peekable();
+    for (idx, mut msg) in history.into_iter().enumerate() {
+        while let Some((n_idx, _)) = notes.peek() {
+            if *n_idx > idx {
+                break;
+            }
+            let (_, tail_ctx) = notes.next().unwrap();
+            messages.push(user_message(tail_ctx));
+        }
+        if msg.role == "user" {
+            for (s_idx, stamp) in pinned_user_stamps {
+                if *s_idx == idx {
+                    if !msg.content.is_empty() {
+                        msg.content.push_str("\n\n");
+                    }
+                    msg.content.push_str(stamp);
+                }
+            }
+        }
+        messages.push(msg);
+    }
+    for (_, tail_ctx) in notes {
+        messages.push(user_message(tail_ctx));
+    }
+    if let Some(last_user) = messages.iter_mut().rev().find(|m| m.role == "user") {
+        let append = |content: &mut String, block: &str| {
+            if !content.is_empty() {
+                content.push_str("\n\n");
+            }
+            content.push_str(block);
+        };
+        if !sense_prologue.pin_chrono || !can_pin_last_user {
+            if let Some(ref block) = sense_prologue.chrono_block {
+                append(&mut last_user.content, block);
+            }
+        }
+        if !proprio_pinned {
+            if let Some(ref block) = sense_prologue.proprio_block {
+                append(&mut last_user.content, block);
+            }
+        }
+    }
+    if let Some(imgs) = images.filter(|v| !v.is_empty()) {
+        if let Some(last_user) = messages.iter_mut().rev().find(|m| m.role == "user") {
+            last_user.images = Some(imgs);
+        }
+    }
+    messages
+}

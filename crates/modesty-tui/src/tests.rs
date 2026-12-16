@@ -1,20 +1,13 @@
 use crate::*;
-use crossterm::event::{
-        KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
-    };
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use modesty_core::{
-    BackgroundTaskInfo, BackgroundTaskOutput, ModelInfo, ModestyConfig,
-    ModestyRuntime, MorningDeskSnapshot, SentinelCase, SessionSummary,
-    SpeculateEvent, SpeculateLaneResult, StreamEvent, SubagentDetail, SubagentInfo, ThinkingLevel, TodoItem,
+    BackgroundTaskInfo, BackgroundTaskOutput, ModelInfo, ModestyConfig, ModestyRuntime,
+    SentinelCase, SessionSummary, StreamEvent, SubagentDetail, SubagentInfo, ThinkingLevel,
+    TodoItem,
 };
 use modesty_effects::{AuditVerifyReport, PendingApproval};
 use modesty_rsi::TurnTrace;
-use ratatui::{
-    layout::Rect,
-    style::Color,
-    text::Line, Terminal,
-};
-use serde_json::Value;
+use ratatui::{layout::Rect, style::Color, text::Line, Terminal};
 use std::time::{Duration, Instant};
 
 use modesty_effects::{EffectRequest, RiskTier};
@@ -300,9 +293,38 @@ fn brand_theme_is_default_with_variation6_palette() {
     // Legacy themes keep the terminal background (no forced paint).
     assert_eq!(TuiTheme::Instrument.palette().bg, Color::Reset);
     let lines = render_brand_emblem_lines(0.5);
-    assert_eq!(lines.len(), 7);
-    assert!(lines.iter().any(|l| l.to_string().contains("MODESTY")));
-    assert!(lines.iter().any(|l| l.to_string().contains("PRIV GATEWAY")));
+    assert_eq!(lines.len(), MOUSE_STANDARD_ROWS.len());
+    // Verify geometric mouse tiers are pure printable ASCII with exact mirror symmetry.
+    for (size, expected_rows, expected_w) in [
+        (MouseArtSize::Standard, 14usize, 36usize),
+        (MouseArtSize::Compact, 7usize, 26usize),
+    ] {
+        let rendered = render_geometric_mouse_lines(size, 0.5, false);
+        assert_eq!(rendered.len(), expected_rows);
+        for line in &rendered {
+            let s = line.to_string();
+            assert_eq!(s.len(), expected_w);
+            assert!(
+                s.bytes().all(|b| (32..=126).contains(&b)),
+                "geometric mouse tier {:?} must be pure ASCII: {:?}",
+                size,
+                s
+            );
+            let bytes = s.as_bytes();
+            for j in 0..(expected_w / 2) {
+                let a = bytes[j] == b' ';
+                let b = bytes[expected_w - 1 - j] == b' ';
+                assert_eq!(a, b, "asymmetric silhouette in {:?}: {:?}", size, s);
+            }
+        }
+        // NO_COLOR mode emits zero RGB colors.
+        let mono = render_geometric_mouse_lines(size, 0.5, true);
+        for line in &mono {
+            for span in &line.spans {
+                assert!(!matches!(span.style.fg, Some(Color::Rgb(_, _, _))));
+            }
+        }
+    }
 }
 
 #[test]
@@ -316,18 +338,44 @@ fn render_smoke_wide_narrow_and_modals() {
         ..Default::default()
     };
 
-    // 1. Wide welcome screen with mouse emblem + sidebar
+    // 1. Wide welcome screen with Standard geometric mouse emblem (36x14) + sidebar
     let emblem_lines = render_mouse_emblem_lines(0.5);
-    assert!(!emblem_lines.is_empty());
+    assert_eq!(emblem_lines.len(), MOUSE_STANDARD_ROWS.len());
     let mut wide = Terminal::new(TestBackend::new(120, 36)).unwrap();
     wide.draw(|f| render(f, &mut state)).unwrap();
+    let wide_text: String = wide
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(wide_text.contains("M O D E S T Y"));
+    assert!(wide_text.contains("*O@O*"));
     state.sidebar_visible = true;
     wide.draw(|f| render(f, &mut state)).unwrap();
     state.sidebar_visible = false;
 
-    // Compact terminal welcome screen fallback
+    // Classic 80x24 terminal welcome screen (Compact 26x7 geometric mouse with breathing room)
+    let mut std80 = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    std80.draw(|f| render(f, &mut state)).unwrap();
+    let std80_text: String = std80
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(std80_text.contains("M O D E S T Y"));
+    assert!(std80_text.contains("*O*"));
+
+    // Compact terminal welcome screen (Compact geometric mouse tier)
     let mut tiny = Terminal::new(TestBackend::new(50, 14)).unwrap();
     tiny.draw(|f| render(f, &mut state)).unwrap();
+
+    // Ultra-tiny pane fallback (1-line badge)
+    let mut micro = Terminal::new(TestBackend::new(30, 10)).unwrap();
+    micro.draw(|f| render(f, &mut state)).unwrap();
 
     // 2. Narrow streaming screen + markdown + slash hints
     state.push_user("Explain TIR");
@@ -352,6 +400,24 @@ fn render_smoke_wide_narrow_and_modals() {
     state.set_input("/th".into());
     let mut narrow = Terminal::new(TestBackend::new(64, 18)).unwrap();
     narrow.draw(|f| render(f, &mut state)).unwrap();
+
+    // Regression: the crowned mouse emblem must stay anchored above the
+    // transcript once a thread exists (64x18 pane fits the Compact tier).
+    let narrow_buf: String = narrow
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(
+        narrow_buf.contains("*O*+"),
+        "mouse emblem vanished during conversation"
+    );
+    assert!(
+        narrow_buf.contains("fs_inspect"),
+        "transcript must remain visible below the emblem band\n--- buffer ---\n{narrow_buf}"
+    );
 
     // 3. ModelPicker & scrolled SessionPicker & Approval modals
     state.modal = Some(ActiveModal::ModelPicker {
@@ -492,7 +558,6 @@ fn header_renders_living_scope_audit_seal_and_sentinels() {
             broken_id: None,
             message: "verified".into(),
         }),
-        speculate_mode: true,
         ..Default::default()
     };
     state.upsert_sentinel_case(SentinelCase {
@@ -518,7 +583,6 @@ fn header_renders_living_scope_audit_seal_and_sentinels() {
     assert!(txt.contains("No-Export]"), "got:\n{txt}");
     assert!(txt.contains("✓ Checked"), "got:\n{txt}");
     assert!(txt.contains("Sentinels: ▲C ✓L ✓F (1)"), "got:\n{txt}");
-    assert!(txt.contains("[Spec ×4]"), "got:\n{txt}");
 
     // Broken seal renders red warning and plain-English banner
     state.audit_report.as_mut().unwrap().ok = false;
@@ -532,107 +596,8 @@ fn header_renders_living_scope_audit_seal_and_sentinels() {
 }
 
 #[test]
-fn speculate_k4_ghost_race_updates_lanes_and_promotes_winner() {
-    use ratatui::backend::TestBackend;
-
-    let mut state = AppState {
-        speculate_mode: true,
-        ghost_race: Some(GhostRaceState::new_running("fix parser")),
-        ..Default::default()
-    };
-    state.apply_speculate_event(&SpeculateEvent::LaneStart {
-        lane: 0,
-        label: "Ghost A".into(),
-        temperature: 0.0,
-        session_header: "spec-1-lane-0".into(),
-    });
-    state.apply_speculate_event(&SpeculateEvent::LaneUpdate {
-        lane: 0,
-        label: "Ghost A".into(),
-        status: "passed".into(),
-        delta_preview: "VERIFIED PASS".into(),
-        tir_hops: 2,
-        tir_errors: 0,
-        decode_tok_s: 612.0,
-        verified_pass: true,
-    });
-    state.apply_speculate_event(&SpeculateEvent::LaneUpdate {
-        lane: 1,
-        label: "Ghost B".into(),
-        status: "folded".into(),
-        delta_preview: "failed test".into(),
-        tir_hops: 1,
-        tir_errors: 1,
-        decode_tok_s: 580.0,
-        verified_pass: false,
-    });
-    state.apply_speculate_event(&SpeculateEvent::LaneUpdate {
-        lane: 2,
-        label: "Ghost C".into(),
-        status: "folded".into(),
-        delta_preview: "rule broken".into(),
-        tir_hops: 1,
-        tir_errors: 1,
-        decode_tok_s: 570.0,
-        verified_pass: false,
-    });
-
-    let mut term = Terminal::new(TestBackend::new(120, 24)).unwrap();
-    term.draw(|f| render(f, &mut state)).unwrap();
-    let mid_txt = buffer_text(&term);
-    assert!(mid_txt.contains("Ghost Race (K=4)"), "got:\n{mid_txt}");
-    assert!(mid_txt.contains("★ A: PASS"), "got:\n{mid_txt}");
-    assert!(mid_txt.contains("✗ B: folded"), "got:\n{mid_txt}");
-    assert!(mid_txt.contains("✗ C: folded"), "got:\n{mid_txt}");
-    assert!(mid_txt.contains("⟳ D: running…"), "got:\n{mid_txt}");
-
-    let winner = SpeculateLaneResult {
-        lane: 0,
-        label: "Ghost A".into(),
-        temperature: 0.0,
-        status: "winner".into(),
-        verified_pass: true,
-        score: 140.0,
-        tir_hops: 2,
-        tir_errors: 0,
-        decode_tok_s: 612.0,
-        elapsed_ms: 420,
-        content: "Applied clean parser fix.\nVERIFIED PASS".into(),
-        reasoning: "Checked edge case".into(),
-        diff_preview: None,
-        reason: "VERIFIED PASS · 2 TIR hop(s), 0 errors".into(),
-    };
-    let folded_b = SpeculateLaneResult {
-        lane: 1,
-        label: "Ghost B".into(),
-        status: "folded".into(),
-        verified_pass: false,
-        score: 10.0,
-        ..winner.clone()
-    };
-    state.apply_speculate_event(&SpeculateEvent::SpeculateDone {
-        winner_lane: 0,
-        winner: winner.clone(),
-        lanes: vec![winner, folded_b],
-        elapsed_ms: 450,
-    });
-
-    let last = state
-        .messages
-        .last()
-        .expect("winner promoted to transcript");
-    assert_eq!(last.role, Some(Role::Assistant));
-    assert!(last.text.contains("Applied clean parser fix."));
-    assert!(last
-        .footer
-        .as_deref()
-        .unwrap_or("")
-        .contains("★ Ghost A won"));
-}
-
-#[test]
-fn scope_sentinel_and_morning_desk_modals_render_cleanly() {
-    use modesty_core::{FrontierQueueItem, ProposalItem, ScopesFile};
+fn scope_and_sentinel_modals_render_cleanly() {
+    use modesty_core::ScopesFile;
     use ratatui::backend::TestBackend;
 
     let mut term = Terminal::new(TestBackend::new(120, 34)).unwrap();
@@ -682,60 +647,6 @@ fn scope_sentinel_and_morning_desk_modals_render_cleanly() {
         sent_txt.contains(SENTINEL_SAFETY_FOOTER),
         "got:\n{sent_txt}"
     );
-
-    // 3. Morning Desk modal
-    state.modal = Some(ActiveModal::MorningDesk {
-        snapshot: Box::new(MorningDeskSnapshot {
-            dream_journal: "## Dream 8\nConsolidated 14 verified pairs.".into(),
-            dream_entries: vec!["## Dream 8\nConsolidated 14 verified pairs.".into()],
-            staged_pack: Some(serde_json::json!({
-                "pack": "inkling-v8.basalt",
-                "bfcl_600": 93.4,
-                "tir_v41": 100.0
-            })),
-            proposals: vec![ProposalItem {
-                id: "p1".into(),
-                file_name: "p1.json".into(),
-                title: "Fix TIR escaped quote parser".into(),
-                layer: "harness".into(),
-                status: "pending".into(),
-                summary: "shadow patch passes 20/20".into(),
-                created_at: "2026-12-01T03:00:00Z".into(),
-                diff: None,
-                repo_path: None,
-                raw: Value::Null,
-            }],
-            frontier_queue: vec![FrontierQueueItem {
-                id: "f1".into(),
-                index: 0,
-                included: true,
-                domain: "code".into(),
-                prompt_preview: "fix rust lifetime in parser".into(),
-                tags: vec![],
-                raw: Value::Null,
-            }],
-            drafter_queue: Some(serde_json::json!({
-                "avg_tok_s": 642.5,
-                "avg_dl": 2.8,
-                "needs_bng_refresh": false,
-                "reason": "Healthy decode speed."
-            })),
-            data_dir: "/tmp".into(),
-            ..Default::default()
-        }),
-        scroll: 0,
-    });
-    term.draw(|f| render(f, &mut state)).unwrap();
-    let desk_txt = buffer_text(&term);
-    assert!(desk_txt.contains("Morning Desk"), "got:\n{desk_txt}");
-    assert!(desk_txt.contains("inkling-v8.basalt"), "got:\n{desk_txt}");
-    assert!(desk_txt.contains("BFCL-600: 93.4%"), "got:\n{desk_txt}");
-    assert!(
-        desk_txt.contains("Fix TIR escaped quote parser"),
-        "got:\n{desk_txt}"
-    );
-    assert!(desk_txt.contains("642.5 tok/s"), "got:\n{desk_txt}");
-    assert!(desk_txt.contains(".bng healthy"), "got:\n{desk_txt}");
 }
 
 #[test]
@@ -1058,7 +969,10 @@ fn checkpoint_created_records_latest_and_surfaces_undo_hint() {
     term.draw(|f| render(f, &mut state)).unwrap();
     let txt = buffer_text(&term);
     assert!(txt.contains("/undo"), "got:\n{txt}");
-    assert!(txt.contains("checkpoint (/undo)"), "got:\n{txt}");
+    assert!(
+        txt.to_ascii_lowercase().contains("checkpoint (/undo)"),
+        "got:\n{txt}"
+    );
 }
 
 #[test]
@@ -1171,19 +1085,6 @@ fn modals_and_layout_do_not_panic_on_tiny_and_huge_terminals() {
                 cases: vec![],
                 selected: 0,
             },
-            ActiveModal::MorningDesk {
-                snapshot: Box::new(MorningDeskSnapshot {
-                    dream_journal: String::new(),
-                    dream_entries: vec![],
-                    staged_pack: None,
-                    proposals: vec![],
-                    frontier_queue: vec![],
-                    drafter_queue: None,
-                    data_dir: "/tmp".into(),
-                    ..Default::default()
-                }),
-                scroll: 999,
-            },
             ActiveModal::AskUser {
                 id: "ask-1".into(),
                 question: "Proceed?".into(),
@@ -1295,26 +1196,18 @@ async fn release_key_events_are_ignored_in_handle_key() {
     let vault = modesty_secrets::SecretVault::open_or_create_auto(&tmp, None).unwrap();
     let runtime = ModestyRuntime::init_with_passphrase(cfg, vault, None).unwrap();
     let (ev_tx, _ev_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (spec_tx, _spec_rx) = tokio::sync::mpsc::unbounded_channel();
 
     let mut state = AppState::default();
     let press = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
     let mut release = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
     release.kind = KeyEventKind::Release;
 
-    handle_key(&mut state, press, &runtime, &ev_tx, &spec_tx).await;
-    handle_key(&mut state, release, &runtime, &ev_tx, &spec_tx).await;
+    handle_key(&mut state, press, &runtime, &ev_tx).await;
+    handle_key(&mut state, release, &runtime, &ev_tx).await;
     assert_eq!(state.input, "a", "KeyEventKind::Release must be ignored");
 
     // Also test /goal is forwarded (not rejected as Unknown command)
-    handle_command(
-        &mut state,
-        "/goal ship audit fixes",
-        &runtime,
-        &ev_tx,
-        &spec_tx,
-    )
-    .await;
+    handle_command(&mut state, "/goal ship audit fixes", &runtime, &ev_tx).await;
     state.cancel_active_turn(Some(&runtime));
     assert!(
         !state
@@ -1596,7 +1489,10 @@ fn wrapped_input_cursor_matches_rendered_word_wrap_exactly() {
         .collect();
     assert_eq!(cursor_row_text, "line 8");
     assert_eq!(cursor_pos.x, 10);
-    assert!(tall.input_scroll > 0, "tall composer must scroll to keep cursor visible");
+    assert!(
+        tall.input_scroll > 0,
+        "tall composer must scroll to keep cursor visible"
+    );
 }
 
 #[test]
@@ -1784,7 +1680,9 @@ fn update_auto_install_triggers_on_checked_event() {
         target_arch: "x86_64".into(),
         asset: Some(modesty_core::GithubReleaseAsset {
             name: "modesty-Linux-X64".into(),
-            download_url: "https://github.com/lEWFkRAD/modesty/releases/download/v0.2.0/modesty-Linux-X64".into(),
+            download_url:
+                "https://github.com/lEWFkRAD/modesty/releases/download/v0.2.0/modesty-Linux-X64"
+                    .into(),
             size: 1000,
             sha256: None,
         }),
@@ -1795,7 +1693,8 @@ fn update_auto_install_triggers_on_checked_event() {
         desktop_assets_checksum_url: None,
         available_assets: vec!["modesty-Linux-X64".into()],
     };
-    let trigger = state.apply_update_event(modesty_core::UpdateProgressEvent::Checked(Box::new(check)));
+    let trigger =
+        state.apply_update_event(modesty_core::UpdateProgressEvent::Checked(Box::new(check)));
     assert!(trigger.is_some());
     let (triggered_check, force) = trigger.unwrap();
     assert_eq!(triggered_check.tag_name, "v0.2.0");

@@ -299,10 +299,7 @@ impl EffectRequest {
             EffectRequest::EditFile { path, .. } => format!("Edit file {}", path),
             EffectRequest::ExecCommand { command, .. } => format!("Exec: {}", command),
             EffectRequest::PluginTool {
-                plugin,
-                tool,
-                args,
-                ..
+                plugin, tool, args, ..
             } => {
                 let mut s = format!("Plugin {}.{}", plugin, tool);
                 // The tailscale_site tool can expose a site to the public
@@ -1783,7 +1780,10 @@ impl EffectEngine {
         let n = count.clamp(1, 5) as usize;
         let norm_dom = domain.map(str::trim).filter(|d| !d.is_empty());
         let norm_rec = normalize_recency(recency);
-        let summary = format!("public web_search(searxng-only): {}", q.chars().take(120).collect::<String>());
+        let summary = format!(
+            "public web_search(searxng-only): {}",
+            q.chars().take(120).collect::<String>()
+        );
 
         let sx_url = {
             let keys = self.search_keys.read().unwrap_or_else(|e| e.into_inner());

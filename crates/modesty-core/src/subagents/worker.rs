@@ -27,8 +27,9 @@ use crate::tool_adapt;
 
 use super::tools::execute_subagent_tool;
 use super::{
-    filter_tools_for_subagent_with_allowlist, resolve_subagent_persona_prompt, SubagentControl,
-    SubagentHandle, SubagentManager, SubagentSteeringMsg, SubagentWorkerCtx,
+    filter_tools_for_subagent_with_policy, resolve_subagent_persona_prompt, ProgressUpdate,
+    SubagentControl, SubagentHandle, SubagentManager, SubagentSteeringMsg, SubagentWorkerCtx,
+    ToolAllowlist,
 };
 
 pub(crate) fn scrub_with_rwlock(
@@ -41,41 +42,58 @@ pub(crate) fn scrub_with_rwlock(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Task configuration for a single subagent worker run.
+pub(crate) struct SubagentRunSpec {
+    pub id: String,
+    pub role: String,
+    pub persona: String,
+    pub prompt: String,
+    pub initial_messages: Option<Vec<ChatMessage>>,
+    pub read_only: bool,
+    pub max_steps: usize,
+    pub step_offset: usize,
+    pub prior_tir_hops: usize,
+    pub prior_tool_calls: usize,
+    pub execution_timeout_secs: u64,
+    pub ctx: SubagentWorkerCtx,
+    pub entries: Arc<std::sync::Mutex<HashMap<String, SubagentHandle>>>,
+    pub sessions: Option<Arc<SessionStore>>,
+    pub parent_tx: Option<UnboundedSender<StreamEvent>>,
+}
+
 pub(crate) async fn run_subagent_worker(
-    id: &str,
-    role: &str,
-    persona: &str,
-    prompt: &str,
-    initial_messages: Option<Vec<ChatMessage>>,
-    read_only: bool,
-    max_steps: usize,
-    step_offset: usize,
-    prior_tir_hops: usize,
-    prior_tool_calls: usize,
-    execution_timeout_secs: u64,
-    ctx: SubagentWorkerCtx,
-    entries: Arc<std::sync::Mutex<HashMap<String, SubagentHandle>>>,
-    sessions: Option<Arc<SessionStore>>,
-    parent_tx: Option<UnboundedSender<StreamEvent>>,
+    spec: SubagentRunSpec,
     mut steer_rx: tokio::sync::mpsc::UnboundedReceiver<SubagentSteeringMsg>,
     mut interrupt_rx: watch::Receiver<u64>,
     mut control_rx: watch::Receiver<SubagentControl>,
 ) -> (String, usize, usize, String, Vec<ChatMessage>) {
+    let SubagentRunSpec {
+        id,
+        role,
+        persona,
+        prompt,
+        initial_messages,
+        read_only,
+        max_steps,
+        step_offset,
+        prior_tir_hops,
+        prior_tool_calls,
+        execution_timeout_secs,
+        ctx,
+        entries,
+        sessions,
+        parent_tx,
+    } = spec;
+    let id = id.as_str();
+    let role = role.as_str();
+    let persona = persona.as_str();
+    let prompt = prompt.as_str();
     let sub_profile = ctx.basalt.model_profile(&ctx.active_model);
     let sub_minimal = ctx.config.harness_mode.is_minimal_for(&sub_profile);
-    let filtered_raw = filter_tools_for_subagent_with_allowlist(
-        &ctx.tools,
-        read_only,
-        ctx.allowed_tools.as_deref(),
-    );
-    let include_list_dir = !sub_minimal
-        && ctx.allowed_tools.as_deref().is_none_or(|allow| {
-            allow
-                .iter()
-                .any(|t| t.trim().eq_ignore_ascii_case("list_dir"))
-        });
-    let sub_tools = if sub_minimal && ctx.allowed_tools.is_none() {
+    let allowlist = ToolAllowlist::from_option_slice(ctx.allowed_tools.as_deref());
+    let filtered_raw = filter_tools_for_subagent_with_policy(&ctx.tools, read_only, &allowlist);
+    let include_list_dir = !sub_minimal && allowlist.allows("list_dir");
+    let sub_tools = if sub_minimal && allowlist.is_unrestricted() {
         tool_adapt::adapt_tools_for_profile_minimal(&filtered_raw, &sub_profile)
     } else {
         tool_adapt::adapt_tools_for_profile(&filtered_raw, &sub_profile, include_list_dir)
@@ -284,14 +302,16 @@ pub(crate) async fn run_subagent_worker(
             &entries,
             parent_tx.as_ref(),
             id,
-            "step",
-            format!("Step {current_step}/{total_steps_cap} · thinking…"),
-            String::new(),
-            None,
-            Some(current_step),
-            Some(total_tir_hops),
-            Some(total_tool_calls),
-            Some("running"),
+            ProgressUpdate {
+                kind: "step",
+                label: format!("Step {current_step}/{total_steps_cap} · thinking…"),
+                detail: String::new(),
+                ok: None,
+                step: Some(current_step),
+                tir_hops: Some(total_tir_hops),
+                tool_calls: Some(total_tool_calls),
+                status_override: Some("running"),
+            },
         );
 
         let sub_ctx = ctx
@@ -347,14 +367,16 @@ pub(crate) async fn run_subagent_worker(
                             &entries_fwd,
                             parent_tx_fwd.as_ref(),
                             &id_fwd,
-                            "tir_hop",
-                            format!("TIR {tool} ({:.0}ms)", latency_ms),
-                            clean_sum,
-                            Some(ok),
-                            None,
-                            Some(live_tir_hops),
-                            None,
-                            None,
+                            ProgressUpdate {
+                                kind: "tir_hop",
+                                label: format!("TIR {tool} ({:.0}ms)", latency_ms),
+                                detail: clean_sum,
+                                ok: Some(ok),
+                                step: None,
+                                tir_hops: Some(live_tir_hops),
+                                tool_calls: None,
+                                status_override: None,
+                            },
                         );
                     }
                     StreamEvent::ContentDelta { text } => {
@@ -370,14 +392,16 @@ pub(crate) async fn run_subagent_worker(
                             &entries_fwd,
                             parent_tx_fwd.as_ref(),
                             &id_fwd,
-                            "tool",
-                            format!("Preparing {tool} ({bytes} B)"),
-                            String::new(),
-                            None,
-                            None,
-                            None,
-                            None,
-                            None,
+                            ProgressUpdate {
+                                kind: "tool",
+                                label: format!("Preparing {tool} ({bytes} B)"),
+                                detail: String::new(),
+                                ok: None,
+                                step: None,
+                                tir_hops: None,
+                                tool_calls: None,
+                                status_override: None,
+                            },
                         );
                     }
                     _ => {}
@@ -423,11 +447,8 @@ pub(crate) async fn run_subagent_worker(
             sub_tx,
         );
 
-        // TurnCompletion carries several Vec payloads, so the unit variants are
-        // dwarfed by it; boxing would churn the borrow checker for a style point.
-        #[allow(clippy::large_enum_variant)]
         enum StreamOutcome {
-            Completed(Result<TurnCompletion>),
+            Completed(Box<Result<TurnCompletion>>),
             InterruptedForSteer,
             StoppedGracefully,
             TimedOut,
@@ -436,7 +457,7 @@ pub(crate) async fn run_subagent_worker(
         let outcome = tokio::select! {
             res = tokio::time::timeout_at(deadline, stream_fut) => {
                 match res {
-                    Ok(r) => StreamOutcome::Completed(r),
+                    Ok(r) => StreamOutcome::Completed(Box::new(r)),
                     Err(_) => StreamOutcome::TimedOut,
                 }
             }
@@ -464,74 +485,80 @@ pub(crate) async fn run_subagent_worker(
         let _ = fwd_handle.await;
 
         let comp = match outcome {
-            StreamOutcome::Completed(Ok(c)) => {
-                overflow_compacted_this_step = false;
-                transient_retries_this_step = 0;
-                c
-            }
-            StreamOutcome::Completed(Err(e)) => {
-                messages.truncate(base_len);
-                if is_context_overflow_error(&e) && !overflow_compacted_this_step {
-                    overflow_compacted_this_step = true;
-                    let saved = compact_messages_on_overflow(&mut messages, 200_000);
-                    if saved > 0 {
-                        continue;
-                    }
+            StreamOutcome::Completed(res) => match *res {
+                Ok(c) => {
+                    overflow_compacted_this_step = false;
+                    transient_retries_this_step = 0;
+                    c
                 }
-                if is_retryable_transient_error(&e)
-                    && transient_retries_this_step < SUBAGENT_MAX_TRANSIENT_RETRIES
-                {
-                    transient_retries_this_step += 1;
-                    let delay_ms = if cfg!(test) {
-                        50
-                    } else {
-                        1500 * (transient_retries_this_step as u64)
-                    };
-                    SubagentManager::record_progress(
+                Err(e) => {
+                    messages.truncate(base_len);
+                    if is_context_overflow_error(&e) && !overflow_compacted_this_step {
+                        overflow_compacted_this_step = true;
+                        let saved = compact_messages_on_overflow(&mut messages, 200_000);
+                        if saved > 0 {
+                            continue;
+                        }
+                    }
+                    if is_retryable_transient_error(&e)
+                        && transient_retries_this_step < SUBAGENT_MAX_TRANSIENT_RETRIES
+                    {
+                        transient_retries_this_step += 1;
+                        let delay_ms = if cfg!(test) {
+                            50
+                        } else {
+                            1500 * (transient_retries_this_step as u64)
+                        };
+                        SubagentManager::record_progress(
                         &entries,
                         parent_tx.as_ref(),
                         id,
-                        "retry",
-                        format!(
-                            "Transient LLM error, retrying ({transient_retries_this_step}/{SUBAGENT_MAX_TRANSIENT_RETRIES})"
-                        ),
-                        scrub_with_rwlock(&ctx.redactor, &e.to_string())
-                            .chars()
-                            .take(200)
-                            .collect(),
-                        None,
-                        Some(current_step),
-                        Some(total_tir_hops),
-                        Some(total_tool_calls),
-                        Some("running"),
+                        ProgressUpdate {
+                            kind: "retry",
+                            label: format!(
+                                "Transient LLM error, retrying ({transient_retries_this_step}/{SUBAGENT_MAX_TRANSIENT_RETRIES})"
+                            ),
+                            detail: scrub_with_rwlock(&ctx.redactor, &e.to_string())
+                                .chars()
+                                .take(200)
+                                .collect(),
+                            ok: None,
+                            step: Some(current_step),
+                            tir_hops: Some(total_tir_hops),
+                            tool_calls: Some(total_tool_calls),
+                            status_override: Some("running"),
+                        },
                     );
-                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                    continue;
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                        continue;
+                    }
+                    let err_msg =
+                        scrub_with_rwlock(&ctx.redactor, &format!("subagent request failed: {e}"));
+                    return (
+                        "error".to_string(),
+                        total_tir_hops,
+                        total_tool_calls,
+                        err_msg,
+                        messages,
+                    );
                 }
-                let err_msg =
-                    scrub_with_rwlock(&ctx.redactor, &format!("subagent request failed: {e}"));
-                return (
-                    "error".to_string(),
-                    total_tir_hops,
-                    total_tool_calls,
-                    err_msg,
-                    messages,
-                );
-            }
+            },
             StreamOutcome::InterruptedForSteer => {
                 messages.truncate(base_len);
                 SubagentManager::record_progress(
                     &entries,
                     parent_tx.as_ref(),
                     id,
-                    "steer",
-                    "Redirecting immediately on steering input".to_string(),
-                    String::new(),
-                    Some(true),
-                    Some(current_step),
-                    Some(total_tir_hops),
-                    Some(total_tool_calls),
-                    Some("running"),
+                    ProgressUpdate {
+                        kind: "steer",
+                        label: "Redirecting immediately on steering input".to_string(),
+                        detail: String::new(),
+                        ok: Some(true),
+                        step: Some(current_step),
+                        tir_hops: Some(total_tir_hops),
+                        tool_calls: Some(total_tool_calls),
+                        status_override: Some("running"),
+                    },
                 );
                 // Re-run this step with the new steering directive!
                 continue;
@@ -769,14 +796,16 @@ pub(crate) async fn run_subagent_worker(
                         &entries,
                         parent_tx.as_ref(),
                         id,
-                        "tool",
-                        item.call_label.clone(),
-                        String::new(),
-                        None,
-                        Some(current_step),
-                        Some(total_tir_hops),
-                        Some(total_tool_calls),
-                        None,
+                        ProgressUpdate {
+                            kind: "tool",
+                            label: item.call_label.clone(),
+                            detail: String::new(),
+                            ok: None,
+                            step: Some(current_step),
+                            tir_hops: Some(total_tir_hops),
+                            tool_calls: Some(total_tool_calls),
+                            status_override: None,
+                        },
                     );
                     let out = if let Some(ref block_msg) = item.loop_blocked_msg {
                         block_msg.clone()
@@ -815,14 +844,16 @@ pub(crate) async fn run_subagent_worker(
                             &entries,
                             parent_tx.as_ref(),
                             id,
-                            "tool",
-                            prepped[idx].call_label.clone(),
-                            String::new(),
-                            None,
-                            Some(current_step),
-                            Some(total_tir_hops),
-                            Some(total_tool_calls),
-                            None,
+                            ProgressUpdate {
+                                kind: "tool",
+                                label: prepped[idx].call_label.clone(),
+                                detail: String::new(),
+                                ok: None,
+                                step: Some(current_step),
+                                tir_hops: Some(total_tir_hops),
+                                tool_calls: Some(total_tool_calls),
+                                status_override: None,
+                            },
                         );
                     }
                     let wave_verify = last_verify_passed;
@@ -898,14 +929,16 @@ pub(crate) async fn run_subagent_worker(
                 &entries,
                 parent_tx.as_ref(),
                 id,
-                "tool_done",
-                format!("{} {}", if tool_ok { "✓" } else { "✗" }, item.call_label),
-                scrubbed.chars().take(500).collect(),
-                Some(tool_ok),
-                Some(current_step),
-                Some(total_tir_hops),
-                Some(total_tool_calls),
-                None,
+                ProgressUpdate {
+                    kind: "tool_done",
+                    label: format!("{} {}", if tool_ok { "✓" } else { "✗" }, item.call_label),
+                    detail: scrubbed.chars().take(500).collect(),
+                    ok: Some(tool_ok),
+                    step: Some(current_step),
+                    tir_hops: Some(total_tir_hops),
+                    tool_calls: Some(total_tool_calls),
+                    status_override: None,
+                },
             );
             messages.push(ChatMessage {
                 role: "tool".to_string(),

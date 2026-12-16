@@ -1696,7 +1696,8 @@ function toggleSidebar() {
 }
 
 function applyTheme(name) {
-  const t = VALID_THEMES.includes(name) ? name : 'rack';
+  const normalized = name === 'm01-pill' ? 'nocturne' : name;
+  const t = VALID_THEMES.includes(normalized) ? normalized : 'rack';
   document.documentElement.dataset.theme = t;
   document.body.dataset.theme = t;
   $$('[data-pick-theme]').forEach((el) => el.classList.toggle('active', el.dataset.pickTheme === t));

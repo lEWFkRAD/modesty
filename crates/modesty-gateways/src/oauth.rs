@@ -82,6 +82,13 @@ fn oauth_store() -> &'static Mutex<OAuthStore> {
     STORE.get_or_init(|| Mutex::new(OAuthStore::new()))
 }
 
+fn lock_oauth_store() -> std::sync::MutexGuard<'static, OAuthStore> {
+    oauth_store().lock().unwrap_or_else(|poisoned| {
+        tracing::warn!("OAuth store mutex was poisoned; recovering inner state");
+        poisoned.into_inner()
+    })
+}
+
 fn oauth_http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .user_agent("Modesty/0.1")
@@ -472,7 +479,7 @@ pub async fn api_connectors_oauth_start(
     });
 
     {
-        let mut store = oauth_store().lock().unwrap();
+        let mut store = lock_oauth_store();
         store.prune();
         if store.pending.len() >= MAX_PENDING_OAUTH {
             if let Some(oldest_key) = store
@@ -570,7 +577,7 @@ pub async fn api_connectors_oauth_callback(
     };
 
     let session = {
-        let mut store = oauth_store().lock().unwrap();
+        let mut store = lock_oauth_store();
         store.prune();
         store.pending.remove(state)
     };
@@ -776,7 +783,7 @@ pub async fn api_connectors_oauth_callback(
 }
 
 fn record_completed(state: &str, name: &str, ok: bool, tool_count: usize, error: Option<String>) {
-    let mut store = oauth_store().lock().unwrap();
+    let mut store = lock_oauth_store();
     store.prune();
     store.completed.insert(
         state.to_string(),
@@ -795,7 +802,7 @@ fn record_completed(state: &str, name: &str, ok: bool, tool_count: usize, error:
 }
 
 pub async fn api_connectors_oauth_status(Path(state): Path<String>) -> Json<Value> {
-    let mut store = oauth_store().lock().unwrap();
+    let mut store = lock_oauth_store();
     store.prune();
     if let Some(done) = store.completed.get(&state) {
         return Json(json!({
@@ -1143,5 +1150,19 @@ mod tests {
         assert!(validate_https_endpoint("https://127.0.0.1/mcp", "mcp").is_err());
         assert!(validate_https_endpoint("https://localhost/mcp", "mcp").is_err());
         assert!(validate_https_endpoint("https://169.254.169.254/latest", "mcp").is_err());
+    }
+
+    #[test]
+    fn lock_oauth_store_recovers_after_mutex_poisoning() {
+        let handle = std::thread::spawn(|| {
+            let _guard = oauth_store()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            panic!("intentional poison for recovery test");
+        });
+        assert!(handle.join().is_err());
+        let mut store = lock_oauth_store();
+        store.prune();
+        assert!(store.pending.is_empty());
     }
 }

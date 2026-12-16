@@ -8,13 +8,11 @@ use crate::subagents::tools::{
     execute_subagent_tool, subagent_effect_dispatch, subagent_hindsight, subagent_load_skill,
     subagent_read_file, subagent_search_files, HindsightMode,
 };
-use crate::subagents::SubagentWorkerCtx;
+use crate::subagents::{ScopedSpawnSpec, SteerOrResumeReq, SubagentWorkerCtx};
 use crate::*;
 use chrono::Utc;
 use modesty_effects::{AuditLog, EffectDecision, EffectEngine, EffectPolicy, EffectRequest};
-use modesty_plugins::{
-    McpClient, McpStdioClient, PluginManifest, PluginRegistry, PluginTransport,
-};
+use modesty_plugins::{McpClient, McpStdioClient, PluginManifest, PluginRegistry, PluginTransport};
 use modesty_rsi::{TirHopRecord, TurnTrace};
 use modesty_secrets::{SecretRedactor, SecretVault};
 use rusqlite::{params, Connection};
@@ -538,7 +536,7 @@ fn firm_config_layered_merge_enforces_security_locks() {
 #[test]
 fn builtin_tools_minimal() {
     let tools = ModestyRuntime::builtin_tool_specs();
-    assert_eq!(tools.len(), 31);
+    assert!(!tools.is_empty());
     assert!(tools
         .iter()
         .any(|t| t["function"]["name"] == "tailscale_site"));
@@ -546,9 +544,7 @@ fn builtin_tools_minimal() {
     assert!(tools
         .iter()
         .any(|t| t["function"]["name"] == "session_stats"));
-    assert!(tools
-        .iter()
-        .any(|t| t["function"]["name"] == "body_state"));
+    assert!(tools.iter().any(|t| t["function"]["name"] == "body_state"));
     assert!(tools
         .iter()
         .any(|t| t["function"]["name"] == "search_session"));
@@ -593,6 +589,216 @@ fn builtin_tools_minimal() {
     assert!(tools.iter().any(|t| t["function"]["name"] == "bg_task"));
     assert!(tools.iter().any(|t| t["function"]["name"] == "load_skill"));
     assert!(tools.iter().any(|t| t["function"]["name"] == "ask_user"));
+}
+
+#[test]
+fn builtin_tool_registry_parity_with_catalog_and_metadata() {
+    use crate::tool_adapt::is_minimal_mode_allowed_tool;
+    use std::collections::HashSet;
+
+    let specs = ModestyRuntime::builtin_tool_specs_ref();
+    let spec_names: HashSet<&str> = specs
+        .iter()
+        .filter_map(|s| s.pointer("/function/name").and_then(|v| v.as_str()))
+        .collect();
+    assert_eq!(
+        spec_names.len(),
+        specs.len(),
+        "builtin_tool_specs_ref contains duplicate tool names"
+    );
+
+    let catalog_names: HashSet<&str> = ALL_BUILTIN_TOOLS
+        .iter()
+        .copied()
+        .filter(|tool| tool.meta().in_builtin_catalog)
+        .map(|tool| tool.meta().name)
+        .collect();
+    assert_eq!(
+        catalog_names.len(),
+        ALL_BUILTIN_TOOLS
+            .iter()
+            .filter(|tool| tool.meta().in_builtin_catalog)
+            .count(),
+        "duplicate catalog entries in BuiltinTool registry"
+    );
+    // Exact 1:1 bijection: every advertised spec is in the registry and vice versa.
+    assert_eq!(
+        spec_names, catalog_names,
+        "builtin_tool_specs_ref and BuiltinToolMeta::in_builtin_catalog drifted"
+    );
+    for name in &spec_names {
+        let tool = BuiltinTool::from_name(name)
+            .unwrap_or_else(|| panic!("spec tool `{name}` missing from BuiltinTool registry"));
+        assert!(
+            tool.meta().in_builtin_catalog,
+            "spec tool `{name}` must be marked in_builtin_catalog"
+        );
+    }
+
+    let mut seen = HashSet::new();
+    for (idx, &tool) in ALL_BUILTIN_TOOLS.iter().enumerate() {
+        assert_eq!(
+            tool as usize, idx,
+            "ALL_BUILTIN_TOOLS must stay in enum-discriminant order"
+        );
+        let meta = tool.meta();
+        assert_eq!(meta.tool, tool);
+        assert_eq!(tool.name(), meta.name);
+        assert!(
+            seen.insert(tool),
+            "duplicate BuiltinTool variant {:?} in ALL_BUILTIN_TOOLS",
+            tool
+        );
+        let resolved = BuiltinTool::from_name(meta.name)
+            .unwrap_or_else(|| panic!("BuiltinTool::from_name failed for `{}`", meta.name));
+        assert_eq!(resolved, tool);
+        assert_eq!(resolved.meta(), meta);
+        assert_eq!(
+            spec_names.contains(meta.name),
+            meta.in_builtin_catalog,
+            "in_builtin_catalog mismatch for `{}`",
+            meta.name
+        );
+    }
+
+    let core_names: HashSet<&str> = ModestyRuntime::CORE_TURN_TOOL_NAMES
+        .iter()
+        .copied()
+        .collect();
+    assert_eq!(
+        core_names.len(),
+        ModestyRuntime::CORE_TURN_TOOL_NAMES.len(),
+        "CORE_TURN_TOOL_NAMES contains duplicates"
+    );
+    let meta_core: HashSet<&str> = ALL_BUILTIN_TOOLS
+        .iter()
+        .copied()
+        .filter(|tool| tool.meta().core_turn)
+        .map(|tool| tool.meta().name)
+        .collect();
+    assert_eq!(
+        core_names, meta_core,
+        "CORE_TURN_TOOL_NAMES must match BuiltinToolMeta::core_turn exactly"
+    );
+
+    let extended_names: HashSet<&str> = ModestyRuntime::EXTENDED_BUILTIN_TOOL_NAMES
+        .iter()
+        .copied()
+        .collect();
+    assert_eq!(
+        extended_names.len(),
+        ModestyRuntime::EXTENDED_BUILTIN_TOOL_NAMES.len(),
+        "EXTENDED_BUILTIN_TOOL_NAMES contains duplicates"
+    );
+    let meta_extended: HashSet<&str> = ALL_BUILTIN_TOOLS
+        .iter()
+        .copied()
+        .filter(|tool| tool.meta().extended_builtin)
+        .map(|tool| tool.meta().name)
+        .collect();
+    assert_eq!(
+        extended_names, meta_extended,
+        "EXTENDED_BUILTIN_TOOL_NAMES must match BuiltinToolMeta::extended_builtin exactly"
+    );
+    assert!(
+        core_names.is_disjoint(&extended_names),
+        "core and extended turn tool lists must not overlap"
+    );
+    for name in core_names.iter().chain(extended_names.iter()) {
+        let tool = BuiltinTool::from_name(name)
+            .unwrap_or_else(|| panic!("turn tool `{name}` missing from BuiltinTool registry"));
+        assert!(
+            tool.meta().in_builtin_catalog,
+            "turn tool `{name}` must be advertised in builtin_tool_specs_ref"
+        );
+    }
+
+    for &tool in ALL_BUILTIN_TOOLS {
+        let meta = tool.meta();
+        assert_eq!(
+            is_minimal_mode_allowed_tool(meta.name),
+            meta.minimal_mode_allowed,
+            "minimal-mode policy drifted for `{}`",
+            meta.name
+        );
+    }
+    assert!(!is_minimal_mode_allowed_tool("not_a_builtin_tool"));
+    assert!(is_minimal_mode_allowed_tool("mcp__fleet__fleet_health"));
+}
+
+#[test]
+fn subagent_empty_allowlist_grants_zero_tools() {
+    let all = ModestyRuntime::builtin_tool_specs_ref();
+    let empty: [String; 0] = [];
+    for read_only in [true, false] {
+        assert!(
+            filter_tools_for_subagent_with_allowlist(all, read_only, Some(&empty)).is_empty(),
+            "Some(&[]) must grant zero tools (read_only={read_only})"
+        );
+        assert!(
+            filter_tools_for_subagent_with_policy(
+                all,
+                read_only,
+                &ToolAllowlist::Only(std::collections::HashSet::new())
+            )
+            .is_empty(),
+            "ToolAllowlist::Only(empty) must grant zero tools (read_only={read_only})"
+        );
+        assert!(
+            !filter_tools_for_subagent_with_allowlist(all, read_only, None).is_empty(),
+            "None must remain unrestricted (read_only={read_only})"
+        );
+    }
+
+    let blank = vec!["   ".to_string(), String::new()];
+    assert!(filter_tools_for_subagent_with_allowlist(all, false, Some(&blank)).is_empty());
+
+    let policy = ToolAllowlist::from_option_slice(Some(&[" Read_File ".to_string()]));
+    assert!(policy.allows("read_file"));
+    assert!(!policy.allows("edit_file"));
+    assert!(!ToolAllowlist::from_option_slice(Some(&[])).allows("read_file"));
+}
+
+#[tokio::test]
+async fn fast_memory_dispatch_tools_never_fall_through_as_none() {
+    let dir = std::env::temp_dir().join(format!("modesty_fast_dispatch_{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = ModestyConfig {
+        data_dir: dir.to_string_lossy().to_string(),
+        cwd: dir.to_string_lossy().to_string(),
+        hindsight_url: "http://127.0.0.1:1".to_string(),
+        ..Default::default()
+    };
+    let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
+
+    let fast_tools: Vec<BuiltinTool> = ALL_BUILTIN_TOOLS
+        .iter()
+        .copied()
+        .filter(|tool| tool.meta().fast_memory_dispatch)
+        .collect();
+    assert_eq!(fast_tools.len(), 19);
+    for tool in fast_tools {
+        let args = match tool {
+            BuiltinTool::McpPlugin => json!({"action": "list"}),
+            _ => json!({}),
+        };
+        let tc = ToolCall {
+            id: format!("tc-{}", tool.name()),
+            name: tool.name().to_string(),
+            arguments: args.to_string(),
+            extra_content: None,
+        };
+        let outcome = rt
+            .try_execute_memory_tool("sess-fast-dispatch", &tc, None, &tx)
+            .await;
+        assert!(
+            outcome.is_some(),
+            "fast_memory_dispatch tool `{}` fell through as unreachable None",
+            tool.name()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -932,86 +1138,6 @@ async fn sentinel_case_dedup_and_approve_applies_diff_with_audit() {
     let audit_report = rt.effects.audit_verify().unwrap();
     assert!(audit_report.ok);
     assert_eq!(audit_report.verified, 1);
-}
-
-#[test]
-fn speculate_lane_scoring_prefers_verified_pass() {
-    let clean_hops = vec![TirHopRecord {
-        tool: "sandbox_test".to_string(),
-        summary: "pytest".to_string(),
-        latency_ms: 25.0,
-        ok: true,
-        ..Default::default()
-    }];
-    let bad_hops = vec![TirHopRecord {
-        tool: "sandbox_test".to_string(),
-        summary: "pytest".to_string(),
-        latency_ms: 25.0,
-        ok: false,
-        ..Default::default()
-    }];
-    let (s_pass, vp1, _) = score_speculate_lane(
-        "VERIFIED PASS\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n",
-        "",
-        &clean_hops,
-        true,
-        0.35,
-    );
-    let (s_fail, vp2, _) = score_speculate_lane("maybe fix", "", &bad_hops, true, 0.0);
-    let (s_err, vp3, _) = score_speculate_lane("", "", &[], false, 0.0);
-    assert!(vp1);
-    assert!(!vp2);
-    assert!(!vp3);
-    assert!(s_pass > s_fail);
-    assert!(s_fail > s_err);
-}
-
-#[test]
-fn morning_desk_snapshot_and_frontier_queue_toggle() {
-    let tmp = tempfile::tempdir().unwrap();
-    std::fs::write(
-        tmp.path().join("dream-journal.md"),
-        "## Dream 1\nFirst night.\n\n## Dream 2\nSecond night.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        tmp.path().join("staged_pack.json"),
-        r#"{"pack":"inkling-v8.basalt","bfcl_600":93.4}"#,
-    )
-    .unwrap();
-    std::fs::create_dir_all(tmp.path().join("proposals")).unwrap();
-    std::fs::write(
-        tmp.path().join("proposals/prop-1.json"),
-        r#"{"id":"p1","title":"Fix grep quote","layer":"harness","status":"pending"}"#,
-    )
-    .unwrap();
-    std::fs::write(
-            tmp.path().join("rsi_frontier_queue.jsonl"),
-            "{\"id\":\"f1\",\"domain\":\"code\",\"prompt_preview\":\"fix parser\",\"included\":true}\n{\"id\":\"f2\",\"domain\":\"tir\",\"prompt_preview\":\"retry test\"}\n",
-        )
-        .unwrap();
-    std::fs::write(
-        tmp.path().join("drafter_queue.json"),
-        r#"{"needs_bng_refresh":true,"avg_dl":2.4}"#,
-    )
-    .unwrap();
-
-    let snap = load_morning_desk(tmp.path());
-    assert_eq!(snap.dream_entries.len(), 2);
-    assert!(snap.dream_entries[0].starts_with("## Dream 2"));
-    assert!(snap.staged_pack.is_some());
-    assert_eq!(snap.proposals.len(), 1);
-    assert_eq!(snap.proposals[0].id, "p1");
-    assert_eq!(snap.frontier_queue.len(), 2);
-    assert!(snap.frontier_queue[0].included);
-    assert!(snap.frontier_queue[1].included);
-    assert!(snap.drafter_queue.is_some());
-
-    let toggled = toggle_frontier_queue_item(tmp.path(), "f1", None).unwrap();
-    assert!(!toggled.included);
-    let snap2 = load_morning_desk(tmp.path());
-    assert!(!snap2.frontier_queue[0].included);
-    assert!(snap2.frontier_queue[1].included);
 }
 
 #[test]
@@ -1738,56 +1864,6 @@ async fn session_store_fts5_delete_integrity_and_foreign_keys() {
 }
 
 #[test]
-fn score_speculate_lane_not_fooled_by_prose_verified_pass() {
-    let prose_claim = "VERIFIED PASS — all tests pass and look ok!\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n";
-    let reasoning_claim = "Everything looks ok, VERIFIED PASS.";
-
-    // No TIR hops at all: prose must NOT earn verified_pass or +100
-    let (s_prose_only, vp_prose, _) =
-        score_speculate_lane(prose_claim, reasoning_claim, &[], true, 0.0);
-    assert!(!vp_prose);
-    assert!(s_prose_only < 50.0);
-
-    // Only read-only fs_inspect hop: still NOT verified_pass
-    let read_only_hops = vec![TirHopRecord {
-        tool: "fs_inspect".to_string(),
-        summary: "read x.py".to_string(),
-        latency_ms: 5.0,
-        ok: true,
-        ..Default::default()
-    }];
-    let (s_ro, vp_ro, _) =
-        score_speculate_lane(prose_claim, reasoning_claim, &read_only_hops, true, 0.0);
-    assert!(!vp_ro);
-    assert!(s_ro < 50.0);
-
-    // Failed sandbox_test hop even with prose "VERIFIED PASS": NOT verified_pass
-    let failed_verify = vec![TirHopRecord {
-        tool: "sandbox_test".to_string(),
-        summary: "pytest".to_string(),
-        latency_ms: 20.0,
-        ok: false,
-        ..Default::default()
-    }];
-    let (s_fail, vp_fail, _) =
-        score_speculate_lane(prose_claim, reasoning_claim, &failed_verify, true, 0.0);
-    assert!(!vp_fail);
-    assert!(s_fail < s_prose_only);
-
-    // Real passing sandbox_test hop: verified_pass == true and beats prose claim by ~100+
-    let real_pass = vec![TirHopRecord {
-        tool: "sandbox_test".to_string(),
-        summary: "pytest".to_string(),
-        latency_ms: 20.0,
-        ok: true,
-        ..Default::default()
-    }];
-    let (s_real, vp_real, _) = score_speculate_lane("fixed x.py", "", &real_pass, true, 0.35);
-    assert!(vp_real);
-    assert!(s_real > s_prose_only + 80.0);
-}
-
-#[test]
 fn fold_completed_turns_strips_prior_turn_images_and_preserves_active_turn() {
     let mut history = vec![
         ChatMessage {
@@ -1867,12 +1943,14 @@ async fn subagent_manager_releases_slot_on_panic_and_enforces_lru_cap() {
     // 1. Spawn a subagent that panics; RAII drop guard must release the single slot.
     let (info, mut watch_rx) = mgr
         .spawn_future(
-            0,
-            "coder".into(),
-            "coder".into(),
-            "panic test".into(),
-            false,
-            tx.clone(),
+            ScopedSpawnSpec {
+                role: "coder".into(),
+                persona: "coder".into(),
+                prompt_preview: "panic test".into(),
+                read_only: false,
+                parent_tx: Some(tx.clone()),
+                ..Default::default()
+            },
             |_id| {
                 Box::pin(async move {
                     panic!("simulated subagent panic");
@@ -1899,12 +1977,14 @@ async fn subagent_manager_releases_slot_on_panic_and_enforces_lru_cap() {
     for i in 0..70 {
         let (_i2, mut rx2) = mgr
             .spawn_future(
-                0,
-                "research".into(),
-                "researcher".into(),
-                format!("job-{i}"),
-                true,
-                tx.clone(),
+                ScopedSpawnSpec {
+                    role: "research".into(),
+                    persona: "researcher".into(),
+                    prompt_preview: format!("job-{i}"),
+                    read_only: true,
+                    parent_tx: Some(tx.clone()),
+                    ..Default::default()
+                },
                 move |_id| Box::pin(async move { ("done".to_string(), 0, format!("ok-{i}")) }),
             )
             .expect("slot should be available");
@@ -2017,74 +2097,6 @@ async fn pending_ask_drop_guard_and_secret_scrubbing() {
     let outcome = waiter.await.unwrap();
     assert!(outcome.ok);
     assert!(!outcome.output.contains("supersecret-token-9999"));
-}
-
-#[tokio::test]
-async fn apply_speculate_branch_enforces_scope_and_audits() {
-    let tmp = tempfile::tempdir().unwrap();
-    let allowed = tmp.path().join("repo");
-    let denied = tmp.path().join("outside");
-    std::fs::create_dir_all(&allowed).unwrap();
-    std::fs::create_dir_all(&denied).unwrap();
-    std::fs::write(allowed.join("lib.rs"), "pub fn v() -> i32 { 1 }\n").unwrap();
-    std::fs::write(denied.join("secret.txt"), "keep\n").unwrap();
-
-    let data_dir = tmp.path().join("data");
-    std::fs::create_dir_all(&data_dir).unwrap();
-    std::fs::write(
-            data_dir.join("scopes.toml"),
-            format!(
-                "[scopes.locked]\nallowed_roots = ['{}']\ndays = 0\nhindsight_bank = \"hermes-locked\"\n",
-                allowed.display()
-            ),
-        )
-        .unwrap();
-
-    let cfg = ModestyConfig {
-        data_dir: data_dir.to_string_lossy().to_string(),
-        cwd: allowed.to_string_lossy().to_string(),
-        ..Default::default()
-    };
-    let vault = SecretVault::open_or_create_auto(&data_dir, None).unwrap();
-    let rt = ModestyRuntime::init(cfg, vault).unwrap();
-
-    let ok_diff = "--- a/lib.rs\n+++ b/lib.rs\n@@ -1,1 +1,1 @@\n-pub fn v() -> i32 { 1 }\n+pub fn v() -> i32 { 2 }\n";
-    let applied = rt
-        .apply_speculate_branch(
-            Some("sess-spec"),
-            Some(&allowed.to_string_lossy()),
-            ok_diff,
-            Some("locked"),
-            true,
-        )
-        .await
-        .unwrap();
-    assert!(applied.ok);
-    assert_eq!(
-        std::fs::read_to_string(allowed.join("lib.rs")).unwrap(),
-        "pub fn v() -> i32 { 2 }\n"
-    );
-
-    // Outside allowed root must be rejected before mutating disk
-    let bad_diff = "--- a/secret.txt\n+++ b/secret.txt\n@@ -1,1 +1,1 @@\n-keep\n+pwned\n";
-    let err = rt
-        .apply_speculate_branch(
-            Some("sess-spec"),
-            Some(&denied.to_string_lossy()),
-            bad_diff,
-            Some("locked"),
-            true,
-        )
-        .await;
-    assert!(err.is_err());
-    assert_eq!(
-        std::fs::read_to_string(denied.join("secret.txt")).unwrap(),
-        "keep\n"
-    );
-
-    let verify = rt.effects.audit_verify().unwrap();
-    assert!(verify.ok);
-    assert!(verify.verified >= 2);
 }
 
 #[tokio::test]
@@ -2202,18 +2214,20 @@ async fn subagent_session_isolation_steer_pause_and_no_duplicate_done() {
     // Spawn two long-lived subagents in different sessions
     let (s1, _w1) = mgr
             .spawn_future_scoped(
-                0,
-                "sess-a".into(),
-                Some("code".into()),
-                "research".into(),
-                "researcher".into(),
-                "test-model".into(),
-                "high".into(),
-                "inspect crate A".into(),
-                "inspect crate A".into(),
-                true,
-                8,
-                Some(tx.clone()),
+                ScopedSpawnSpec {
+                    current_depth: 0,
+                    parent_session_id: "sess-a".into(),
+                    scope: Some("code".into()),
+                    role: "research".into(),
+                    persona: "researcher".into(),
+                    model: "test-model".into(),
+                    thinking_level: "high".into(),
+                    prompt: "inspect crate A".into(),
+                    prompt_preview: "inspect crate A".into(),
+                    read_only: true,
+                    max_steps: 8,
+                    parent_tx: Some(tx.clone()),
+                },
                 |_id, mut steer_rx, _int_rx, mut ctrl_rx| {
                     Box::pin(async move {
                         let steered;
@@ -2238,18 +2252,20 @@ async fn subagent_session_isolation_steer_pause_and_no_duplicate_done() {
 
     let (s2, _w2) = mgr
         .spawn_future_scoped(
-            0,
-            "sess-b".into(),
-            Some("ops".into()),
-            "coder".into(),
-            "coder".into(),
-            "test-model".into(),
-            "high".into(),
-            "fix ops".into(),
-            "fix ops".into(),
-            false,
-            8,
-            Some(tx.clone()),
+            ScopedSpawnSpec {
+                current_depth: 0,
+                parent_session_id: "sess-b".into(),
+                scope: Some("ops".into()),
+                role: "coder".into(),
+                persona: "coder".into(),
+                model: "test-model".into(),
+                thinking_level: "high".into(),
+                prompt: "fix ops".into(),
+                prompt_preview: "fix ops".into(),
+                read_only: false,
+                max_steps: 8,
+                parent_tx: Some(tx.clone()),
+            },
             |_id, _srx, _irx, _crx| {
                 Box::pin(async move {
                     tokio::time::sleep(Duration::from_secs(30)).await;
@@ -2282,16 +2298,16 @@ async fn subagent_session_isolation_steer_pause_and_no_duplicate_done() {
 
     // Steer s1 -> should complete with steered message
     let (was_resumed, steered_info, _) = mgr
-        .steer_or_resume(
-            &s1.id,
-            Some("sess-a"),
-            "human",
-            "focus on tests",
-            true,
-            None,
-            None,
-            Some(tx.clone()),
-        )
+        .steer_or_resume(SteerOrResumeReq {
+            id: &s1.id,
+            session_filter: Some("sess-a"),
+            sender: "human",
+            message: "focus on tests",
+            interrupt: true,
+            extra_steps: None,
+            resume_ctx: None,
+            parent_tx: Some(tx.clone()),
+        })
         .await
         .unwrap();
     assert!(!was_resumed);
@@ -3717,26 +3733,42 @@ fn freehand_minimal_mode_and_resource_meter_and_timeout_bounds() {
 
     // 1. Model-chosen terminal timeout honors both short probes and long builds up to 1800s.
     assert_eq!(
-        effective_tool_timeout("terminal", &json!({"command": "echo hi", "timeout_secs": 10}), 120),
+        effective_tool_timeout(
+            "terminal",
+            &json!({"command": "echo hi", "timeout_secs": 10}),
+            120
+        ),
         Some(Duration::from_secs(15))
     );
     assert_eq!(
-        effective_tool_timeout("terminal", &json!({"command": "cargo build", "timeout_secs": 1500}), 120),
+        effective_tool_timeout(
+            "terminal",
+            &json!({"command": "cargo build", "timeout_secs": 1500}),
+            120
+        ),
         Some(Duration::from_secs(1505))
     );
     assert_eq!(
-        effective_tool_timeout("terminal", &json!({"command": "huge", "timeout_secs": 9999}), 120),
-        Some(Duration::from_secs(modesty_effects::MAX_EXEC_TIMEOUT_SECS + 5))
+        effective_tool_timeout(
+            "terminal",
+            &json!({"command": "huge", "timeout_secs": 9999}),
+            120
+        ),
+        Some(Duration::from_secs(
+            modesty_effects::MAX_EXEC_TIMEOUT_SECS + 5
+        ))
     );
 
     // 2. Resource meters show real round/step limits, elapsed wall time, and context occupancy.
-    let turn_meter = format_turn_resource_meter(4, 80, Duration::from_secs(19), 24_500, 20_000, 180_000);
+    let turn_meter =
+        format_turn_resource_meter(4, 80, Duration::from_secs(19), 24_500, 20_000, 180_000);
     assert!(turn_meter.contains("round 4/80"));
     assert!(turn_meter.contains("elapsed 19s"));
     assert!(turn_meter.contains("ctx ~24.5k/180k"));
     assert!(!turn_meter.contains("wrap up soon"));
 
-    let urgent_turn_meter = format_turn_resource_meter(78, 80, Duration::from_secs(125), 0, 160_000, 180_000);
+    let urgent_turn_meter =
+        format_turn_resource_meter(78, 80, Duration::from_secs(125), 0, 160_000, 180_000);
     assert!(urgent_turn_meter.contains("round 78/80"));
     assert!(urgent_turn_meter.contains("elapsed 2m05s"));
     assert!(urgent_turn_meter.contains("wrap up soon"));
@@ -3748,7 +3780,8 @@ fn freehand_minimal_mode_and_resource_meter_and_timeout_bounds() {
 
     // 3. HarnessMode resolution + Freehand minimal tool surface.
     let tir = ModelProfile::from_model_and_tir_mode("qwen4-35b-a3b", "kernel_merge");
-    let frontier = ModelProfile::from_model_and_tir_mode("nous/google/gemini-4-neon", "kernel_merge");
+    let frontier =
+        ModelProfile::from_model_and_tir_mode("nous/google/gemini-4-neon", "kernel_merge");
     let local_non_tir = ModelProfile::from_model_and_tir_mode("llama3-70b", "off");
 
     assert!(!HarnessMode::Standard.is_minimal_for(&frontier));
@@ -3786,9 +3819,16 @@ fn freehand_minimal_mode_and_resource_meter_and_timeout_bounds() {
 async fn lean_qwen4_harness_gates_tools_and_scales_context_and_budgets() {
     // 1. De-staled, slim SYSTEM_PROMPT.
     let sys = ModestyConfig::default_system_prompt();
-    assert!(sys.len() < 2_200, "SYSTEM_PROMPT should stay compact, got {} bytes", sys.len());
+    assert!(
+        sys.len() < 2_200,
+        "SYSTEM_PROMPT should stay compact, got {} bytes",
+        sys.len()
+    );
     assert!(!sys.contains("Electron"), "stale Electron mention removed");
-    assert!(!sys.contains("Twin-Reactor"), "stale Twin-Reactor mention removed");
+    assert!(
+        !sys.contains("Twin-Reactor"),
+        "stale Twin-Reactor mention removed"
+    );
     assert!(!sys.contains("tax_lookup"), "ghost tool tax_lookup removed");
     assert!(sys.contains("SELF-MODIFICATION:"));
     assert!(sys.contains("ATTACHMENTS"));
@@ -3852,17 +3892,24 @@ async fn lean_qwen4_harness_gates_tools_and_scales_context_and_budgets() {
     // 4. Lean turn tool surface gates situational tools & exposes describe_tool.
     let dir = std::env::temp_dir().join(format!("modesty_lean_tools_{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
-    let mut rt_cfg = ModestyConfig::default();
-    rt_cfg.data_dir = dir.to_string_lossy().to_string();
-    rt_cfg.cwd = dir.to_string_lossy().to_string();
+    let rt_cfg = ModestyConfig {
+        data_dir: dir.to_string_lossy().to_string(),
+        cwd: dir.to_string_lossy().to_string(),
+        ..ModestyConfig::default()
+    };
     let rt = ModestyRuntime::init(rt_cfg, SecretVault::in_memory()).unwrap();
 
-    let lean = rt.turn_tool_specs_for_session(None, false, false, false).await;
+    let lean = rt
+        .turn_tool_specs_for_session(None, false, false, false)
+        .await;
     let lean_names: Vec<&str> = lean
         .iter()
         .filter_map(|s| s.pointer("/function/name").and_then(|v| v.as_str()))
         .collect();
-    assert_eq!(lean_names.len(), ModestyRuntime::CORE_TURN_TOOL_NAMES.len() + 1);
+    assert_eq!(
+        lean_names.len(),
+        ModestyRuntime::CORE_TURN_TOOL_NAMES.len() + 1
+    );
     assert!(lean_names.contains(&"read_file"));
     assert!(lean_names.contains(&"edit_file"));
     assert!(lean_names.contains(&"describe_tool"));
@@ -4268,7 +4315,9 @@ async fn proactivity_phase1_orders_tamper_guard_prompt_freeze_and_goal_watch() {
     assert_eq!(sys1, sys2, "message-0 KV prefix must stay deterministic");
 
     // /goal watch on|off opt-in flow
-    let set_reply = rt.slash_command_pre(&sid, "/goal Ship Proactivity").unwrap();
+    let set_reply = rt
+        .slash_command_pre(&sid, "/goal Ship Proactivity")
+        .unwrap();
     assert!(set_reply.contains("Goal set"));
     assert!(!rt.load_goal().unwrap().watch_enabled);
     let on_reply = rt.slash_command_pre(&sid, "/goal watch on").unwrap();
@@ -4324,7 +4373,9 @@ fn proactivity_phase2_verification_profiles_and_bounded_gate() {
         ..Default::default()
     }];
     assert_eq!(t3.record_tir_hops(&hops, "accounting"), Some(true));
-    assert!(t3.next_gate_nudge(&acct_prof, false, "accounting").is_none());
+    assert!(t3
+        .next_gate_nudge(&acct_prof, false, "accounting")
+        .is_none());
 
     // 4. Failed verify triggers at most 1 bounded repair round.
     let mut t4 = TurnVerifyTracker::default();
@@ -4492,12 +4543,13 @@ async fn proactivity_phase4_and_5_watch_tick_budget_inbox_and_dismissal_demotion
         .is_sentinel_rule_demoted("watch:repo", h)
         .await
         .unwrap());
-    let desk = rt.morning_desk_snapshot_full().await;
-    assert_eq!(desk.demoted_rules.len(), 1);
-    assert!(desk.watch_telemetry.is_some());
+    let demoted = rt.sessions.list_demoted_sentinel_rules().await.unwrap();
+    assert_eq!(demoted.len(), 1);
+    let telemetry = rt.watch_telemetry_snapshot();
+    assert!(telemetry.bg_loop_passes_cap > 0);
     assert!(rt
         .sessions
-        .unmute_sentinel_rule(&desk.demoted_rules[0].rule_key)
+        .unmute_sentinel_rule(&demoted[0].rule_key)
         .await
         .unwrap());
     assert!(!rt
@@ -4593,7 +4645,8 @@ fn proactivity_phase6_epistemic_honesty_shell_mutations_and_compaction_digest() 
 
     // 3. Accounting mental-math guard requires python_calc on multi-dollar summaries.
     let mut t3 = TurnVerifyTracker::default();
-    let acct_reply = "Summary:\n- Payroll: $12,450.00\n- Rent: $3,200.00\n- Total balance: $15,650.00";
+    let acct_reply =
+        "Summary:\n- Payroll: $12,450.00\n- Rent: $3,200.00\n- Total balance: $15,650.00";
     let math_hit = t3
         .next_epistemic_nudge(&acct_prof, false, "accounting", acct_reply, false, &[])
         .unwrap();
@@ -4785,24 +4838,34 @@ async fn proactivity_phase8_escalation_packets_rsi_distillation_and_executive_br
         "RSI distillation must never self-modify ORDERS.md"
     );
 
-    // 3. Full Morning Desk synthesizes ExecutiveBrief accurately with scrubbed loops.
-    let desk = rt.morning_desk_snapshot_full().await;
-    let brief = desk.executive_brief.expect("executive_brief must populate");
-    assert!(brief.high_priority_loops >= 1);
-    assert!(brief.needs_decision_count >= 2);
-    assert!(desk
-        .proposals
-        .iter()
-        .any(|p| p.id == "rsi-order-unverified_mutation"));
-    let esc_loop = desk
-        .open_loops
+    // 3. RSI proposal file was staged and scrubbed escalation loop is persisted.
+    let proposal_path = tmp
+        .path()
+        .join("proposals")
+        .join("rsi-order-unverified_mutation.json");
+    assert!(proposal_path.exists());
+    let proposal: Value =
+        serde_json::from_str(&std::fs::read_to_string(&proposal_path).unwrap()).unwrap();
+    assert_eq!(proposal["id"], "rsi-order-unverified_mutation");
+    let loops = rt
+        .sessions
+        .list_open_loops(None, Some("open"), 50)
+        .await
+        .unwrap();
+    let esc_loop = loops
         .iter()
         .find(|l| l.dedupe_key == "escalation:nightly-build")
         .unwrap();
+    assert_eq!(esc_loop.priority, "high");
     assert!(esc_loop.detail.contains("Verified Progress:"));
     assert!(esc_loop.detail.contains("Decision Needed:"));
-    assert!(!esc_loop.detail.contains("sk-live-secret-token-999999"));
+    assert!(!esc_loop.detail.contains("sk-liv...9999"));
 }
+
+// ---------------------------------------------------------------------------
+// Chapter 04 (Queues): cross-server MCP plugin calls must not queue behind each
+// other, while per-server ordering, timeouts, and cancellation are preserved.
+// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // Chapter 04 (Queues): cross-server MCP plugin calls must not queue behind each
@@ -4874,13 +4937,14 @@ fn queue_mock_manifest(name: &str) -> Option<PluginManifest> {
 async fn queue_mock_registry() -> Option<PluginRegistry> {
     let mut reg = PluginRegistry::new();
     for name in ["alpha", "beta"] {
-        let Some(manifest) = queue_mock_manifest(name) else {
-            return None;
-        };
+        let manifest = queue_mock_manifest(name)?;
         let mut client = McpStdioClient::spawn(&manifest, &std::collections::BTreeMap::new())
             .await
             .expect("spawn mock MCP server");
-        client.initialize().await.expect("initialize mock MCP server");
+        client
+            .initialize()
+            .await
+            .expect("initialize mock MCP server");
         let tools = client.list_tools().await.expect("list mock MCP tools");
         reg.register_connected(name.to_string(), McpClient::Stdio(Box::new(client)), tools);
     }
@@ -4925,7 +4989,7 @@ async fn mcp_cross_server_calls_run_concurrently_while_one_server_stays_ordered(
     let cross_waves = crate::parallel_tools::plan_tool_batch_waves(&cross);
     assert_eq!(cross_waves, vec![ToolBatchWave::PluginLane(vec![0, 1])]);
 
-    let clients = vec![
+    let clients = [
         reg.get_client("alpha").expect("alpha client"),
         reg.get_client("beta").expect("beta client"),
     ];

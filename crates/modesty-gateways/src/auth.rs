@@ -5,16 +5,13 @@ use axum::{
     extract::{Path, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{
-        sse::{Event, KeepAlive, Sse}, IntoResponse,
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse,
     },
     Json,
 };
-use modesty_core::{
-    ModestyRuntime, StreamEvent,
-};
-use modesty_effects::{
-    AuditRecord, EffectOutcome, PendingApproval,
-};
+use modesty_core::{ModestyRuntime, StreamEvent};
+use modesty_effects::{AuditRecord, EffectOutcome, PendingApproval};
 use modesty_rsi::RsiScorecard;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -383,6 +380,11 @@ pub(crate) fn is_media_path(path: &str) -> bool {
         || path.starts_with("/api/raw/")
         || path == "/api/build-watch"
         || path.starts_with("/api/build-watch/")
+        // Remote TUI: the WebView page load and its WebSocket upgrade cannot
+        // set headers, so the paired token may arrive as ?token= (same
+        // treatment as /api/file media URLs). Bearer/cookie still work.
+        || path == "/tui"
+        || path == "/api/tui/ws"
 }
 
 pub(crate) fn is_static_pwa_shell_path(path: &str) -> bool {
@@ -1034,4 +1036,24 @@ pub(crate) async fn api_webhook(
     Ok(Json(
         json!({"session_id": session_id, "reply": reply, "trace": trace}),
     ))
+}
+
+#[cfg(test)]
+mod tui_media_path_tests {
+    use super::is_media_path;
+
+    #[test]
+    fn tui_paths_accept_query_token() {
+        assert!(is_media_path("/tui"));
+        assert!(is_media_path("/api/tui/ws"));
+    }
+
+    #[test]
+    fn non_media_paths_do_not_accept_query_token() {
+        assert!(!is_media_path("/api/sessions"));
+        assert!(!is_media_path("/api/chat"));
+        assert!(!is_media_path("/api/tui"));
+        assert!(!is_media_path("/tui-other"));
+        assert!(!is_media_path("/api/tui/ws/extra"));
+    }
 }

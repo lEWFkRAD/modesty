@@ -23,3 +23,6 @@ modesty-peer = { path = "../modesty-peer" }
 [dev-dependencies]
 reqwest.workspace = true
 tempfile.workspace = true
+
+[lints]
+workspace = true

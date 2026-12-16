@@ -33,9 +33,7 @@ use ratatui::{backend::CrosstermBackend, Terminal};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use modesty_core::{
-    BasaltStatus, ModestyRuntime, SentinelCase, SpeculateEvent, StreamEvent, UpdateProgressEvent,
-};
+use modesty_core::{BasaltStatus, ModestyRuntime, SentinelCase, StreamEvent, UpdateProgressEvent};
 
 pub(crate) static TERMINAL_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(crate) static PANIC_HOOK_INSTALLED: Once = Once::new();
@@ -205,17 +203,33 @@ mod themes;
 #[cfg(test)]
 mod tests;
 
-#[allow(unused_imports)]
-pub(crate) use input::*;
-#[allow(unused_imports)]
-pub(crate) use markdown::*;
-#[allow(unused_imports)]
-pub(crate) use render::*;
-#[allow(unused_imports)]
-pub(crate) use state::*;
-#[allow(unused_imports)]
-pub(crate) use themes::*;
+pub(crate) use input::{handle_key, handle_paste, short_id, spawn_github_install_task};
+pub(crate) use markdown::{
+    build_conversation_lines, format_subagent_chip, gradient_spans, sanitize_effect_line,
+};
+pub(crate) use render::render;
+pub(crate) use state::{
+    audit_verify_async, cycle_thinking, load_session_into_state, persist_model_thinking,
+    scrub_sentinel_case, scrub_stream_event, ActiveModal, AppState, EffectEntry, LatestCheckpoint,
+    PastedChunk, Role, SubagentChip, SubagentModalInput, UpdateModalState, UpdatePhase,
+};
+pub(crate) use themes::{
+    brighten_rgb, lerp_rgb, render_geometric_mouse_lines, MouseArtSize, Palette, TuiTheme,
+    BRAND_CORAL, BRAND_OFF_WHITE, BRAND_TEAL, INK_CURSORS, ORB_FRAMES, SEAL_BROKEN_BANNER,
+    SENTINEL_SAFETY_FOOTER, SLASH_COMMANDS, SPINNER_FRAMES,
+};
 
+#[cfg(test)]
+pub(crate) use input::{build_ask_user_submission, handle_command, is_runtime_forwarded_command};
+#[cfg(test)]
+pub(crate) use render::{
+    centered_modal_rect, compute_cursor_offset, format_todo_summary, pct_of_dim, wrapped_line_rows,
+};
+#[cfg(test)]
+pub(crate) use themes::{
+    render_brand_emblem_lines, render_mouse_emblem_lines, wcag_contrast_ratio, BRAND_CHARCOAL,
+    BRAND_CHARCOAL_BG, BRAND_STEEL, MOUSE_STANDARD_ROWS,
+};
 // ---------------------------------------------------------------------------
 // Public entry
 // ---------------------------------------------------------------------------
@@ -291,7 +305,6 @@ pub async fn run_tui(
     }
 
     let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
-    let (spec_tx, mut spec_rx) = tokio::sync::mpsc::unbounded_channel::<SpeculateEvent>();
     let (update_tx, mut update_rx) = tokio::sync::mpsc::unbounded_channel::<UpdateProgressEvent>();
     state.update_tx = Some(update_tx);
     let mut sentinel_rx = runtime.sentinel_tx.subscribe();
@@ -392,7 +405,7 @@ pub async fn run_tui(
                 };
                 match ct_ev {
                     CtEvent::Key(key) => {
-                        handle_key(&mut state, key, &runtime, &ev_tx, &spec_tx).await;
+                        handle_key(&mut state, key, &runtime, &ev_tx).await;
                         if state.should_quit {
                             break Ok(());
                         }
@@ -405,16 +418,14 @@ pub async fn run_tui(
                             // Swallow mouse scroll while an approval modal is active.
                         } else if let Some(modal) = &mut state.modal {
                             match (modal, m.kind) {
-                                (ActiveModal::MorningDesk { scroll, .. }, MouseEventKind::ScrollUp)
-                                | (ActiveModal::Subagents { scroll, .. }, MouseEventKind::ScrollUp)
+                                (ActiveModal::Subagents { scroll, .. }, MouseEventKind::ScrollUp)
                                 | (ActiveModal::BackgroundTasks { output_scroll: scroll, .. }, MouseEventKind::ScrollUp) => {
                                     *scroll = scroll.saturating_sub(3);
                                 }
                                 (ActiveModal::Update(upd), MouseEventKind::ScrollUp) => {
                                     upd.scroll = upd.scroll.saturating_sub(3);
                                 }
-                                (ActiveModal::MorningDesk { scroll, .. }, MouseEventKind::ScrollDown)
-                                | (ActiveModal::Subagents { scroll, .. }, MouseEventKind::ScrollDown)
+                                (ActiveModal::Subagents { scroll, .. }, MouseEventKind::ScrollDown)
                                 | (ActiveModal::BackgroundTasks { output_scroll: scroll, .. }, MouseEventKind::ScrollDown) => {
                                     *scroll = scroll.saturating_add(3);
                                 }
@@ -449,15 +460,6 @@ pub async fn run_tui(
                             let scrubbed_more = scrub_stream_event(&runtime, more);
                             state.apply_event(&scrubbed_more);
                         }
-                        Err(_) => break,
-                    }
-                }
-            }
-            Some(sev) = spec_rx.recv() => {
-                state.apply_speculate_event(&sev);
-                for _ in 0..16 {
-                    match spec_rx.try_recv() {
-                        Ok(more) => state.apply_speculate_event(&more),
                         Err(_) => break,
                     }
                 }
@@ -645,7 +647,10 @@ fn restart_into_updated_binary(exe: &std::path::Path, session_id: Option<&str>) 
     {
         use std::os::unix::process::CommandExt;
         let err = std::process::Command::new(exe).args(&args).exec();
-        anyhow::bail!("failed to exec updated Modesty binary {}: {err}", exe.display());
+        anyhow::bail!(
+            "failed to exec updated Modesty binary {}: {err}",
+            exe.display()
+        );
     }
     #[cfg(not(unix))]
     {

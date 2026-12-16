@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Unified atomic deploy + post-deploy smoke test for all Modesty services on onyx-linux.
 #
-# Builds the release workspace (modesty, modesty-relay, modesty-jobs, modesty-agy-mcp),
+# Builds the release workspace (modesty, modesty-relay, modesty-jobs),
 # atomically installs to Jeff's live binaries (+ modesty-demo and morgan when passwordless
 # sudo is available), restarts all units, verifies every endpoint's HTTP 200 + build_git_sha
 # parity + public Cloudflare hostnames, and rolls back automatically on failure.

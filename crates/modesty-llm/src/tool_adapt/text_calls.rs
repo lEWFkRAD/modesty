@@ -448,26 +448,29 @@ mod text_tool_call_tests {
     fn mangled_opener_is_rescued_like_the_2026_12_13_leak() {
         // Exact stored shape from the "Morning" session, 2026-12-13: prose
         // plus one text call whose opener lost the "<function" token.
-        let content = "The reviewer subagent stalled twice, so I did the review myself. Engine is fully read except the SSTable internals. Let me verify those last pieces before writing up findings.<tool_call>\n=read_file>\n<parameter=path>\n/home/user/kvstore/engine/src/lib.rs\n</parameter>\n</function>\n</tool_call>";
+        let content = "The reviewer subagent stalled twice, so I did the review myself. Engine is fully read except the SSTable internals. Let me verify those last pieces before writing up findings.<tool_call>\n=read_file>\n<parameter=path>\n/home/modesty-owner/kvstore/engine/src/lib.rs\n</parameter>\n</function>\n</tool_call>";
         let (cleaned, merged) = merge_extracted_text_tool_calls(content, Vec::new());
         assert!(cleaned.contains("stalled twice"));
         assert!(!cleaned.contains("<tool_call>"));
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].name, "read_file");
         let a0: Value = serde_json::from_str(&merged[0].arguments).unwrap();
-        assert_eq!(a0["path"], "/home/user/kvstore/engine/src/lib.rs");
+        assert_eq!(a0["path"], "/home/modesty-owner/kvstore/engine/src/lib.rs");
     }
 
     #[test]
     fn mangled_opener_triple_block_all_extracted() {
         // Three consecutive mangled calls in one completion (also 2026-12-13).
-        let content = "<tool_call>\n=read_file>\n<parameter=path>\n/home/user/kvstore/engine/src/manifest.rs\n</parameter>\n</function>\n</tool_call><tool_call>\n=read_file>\n<parameter=path>\n/home/user/kvstore/engine/src/manifest.rs\n</parameter>\n</function>\n</tool_call><tool_call>\n=read_file>\n<parameter=limit>\n260\n</parameter>\n<parameter=path>\n/home/user/kvstore/engine/src/sstable.rs\n</parameter>\n</function>\n</tool_call>";
+        let content = "<tool_call>\n=read_file>\n<parameter=path>\n/home/modesty-owner/kvstore/engine/src/manifest.rs\n</parameter>\n</function>\n</tool_call><tool_call>\n=read_file>\n<parameter=path>\n/home/modesty-owner/kvstore/engine/src/manifest.rs\n</parameter>\n</function>\n</tool_call><tool_call>\n=read_file>\n<parameter=limit>\n260\n</parameter>\n<parameter=path>\n/home/modesty-owner/kvstore/engine/src/sstable.rs\n</parameter>\n</function>\n</tool_call>";
         let (cleaned, calls) = extract_text_tool_calls(content).expect("should parse");
         assert_eq!(cleaned, "");
         assert_eq!(calls.len(), 3);
         assert!(calls.iter().all(|c| c.name == "read_file"));
         let a2: Value = serde_json::from_str(&calls[2].arguments).unwrap();
-        assert_eq!(a2["path"], "/home/user/kvstore/engine/src/sstable.rs");
+        assert_eq!(
+            a2["path"],
+            "/home/modesty-owner/kvstore/engine/src/sstable.rs"
+        );
         assert_eq!(a2["limit"], 260);
     }
 

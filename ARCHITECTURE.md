@@ -1,73 +1,134 @@
 # Modesty Architecture
 
-This document explains how Modesty's 8 Rust crates (240+ offline workspace tests), zero-build Electron desktop UI, and embedded iPhone PWA / native iOS companion fit together, why each boundary exists, and what performance & safety invariants govern changes.
+This document explains how Modesty's 15-crate Rust workspace, native Rust desktop shell, and embedded
+iPhone PWA fit together, why each boundary exists, and what performance and safety invariants govern
+changes. `Cargo.toml` is the authoritative crate inventory; desktop and runtime verification details
+live in `docs/VERIFICATION_MAP.md`.
 
 ## Design Philosophy: Thin Outer Membrane
 
-Traditional agent harnesses implement file reads, code search, math, and test sandboxes as outer HTTP tool-calling loops. Every small read forces a full prompt re-submission and round-trip latency.
+Traditional agent harnesses implement file reads, code search, math, and test sandboxes as outer HTTP
+tool-calling loops. Every small read forces a full prompt re-submission and round-trip latency.
 
 **Modesty separates cognition from side effects:**
 
-- **Inner Loop (Engine / GPU):** When talking to a Basalt TIR v4 backend (`X-Basalt-TIR: kernel_merge`), read-only inspection (`fs_inspect`, `kb_recall`, `sys_probe`), computation (`python_calc`), and shadow testing (`sandbox_shell`, `sandbox_patch`, `sandbox_test`, `sandbox_diff`) happen *inside a single GPU streaming turn*.
-- **Outer Membrane (Modesty in Rust):** Modesty handles everything that touches persistent state, credentials, or external networks—with deterministic KV-prefix preservation, scope isolation, policy enforcement, cryptographic auditability, redaction, and telemetry.
-- **Standard OpenAI Fallback:** Setting `tir_mode = "off"` runs Modesty cleanly against any standard OpenAI-compatible server (`vLLM`, `llama.cpp`, `SGLang`, cloud APIs) using Modesty's built-in outer tools.
-
----
+- **Inner Loop (Engine / GPU):** When talking to a Basalt TIR v4 backend (`X-Basalt-TIR: kernel_merge`),
+  read-only inspection (`fs_inspect`, `kb_recall`, `sys_probe`), computation (`python_calc`), and shadow
+  testing (`sandbox_shell`, `sandbox_patch`, `sandbox_test`, `sandbox_diff`) happen inside a single GPU
+  streaming turn.
+- **Outer Membrane (Modesty in Rust):** Modesty handles everything that touches persistent state,
+  credentials, or external networks: deterministic KV-prefix preservation, scope isolation, policy
+  enforcement, cryptographic auditability, redaction, and telemetry.
+- **Standard OpenAI Fallback:** Setting `tir_mode = "off"` runs Modesty against any standard
+  OpenAI-compatible server (`vLLM`, `llama.cpp`, `SGLang`, cloud APIs) using Modesty's built-in outer tools.
+- **Default Model:** The default model is `qwen4-35b-a3b` (`crates/modesty-core/src/config.rs`).
 
 ## Crate-by-Crate Breakdown
 
 ### 1. `modesty-secrets`
-- **Encryption & Memory Hygiene:** `XChaCha20-Poly1305` authenticated encryption with random 24-byte nonces. Supports either a `0600` local keyfile (`~/.modesty/master.key`) or passphrase derivation via `Argon2id`. Atomic writes via `.tmp` + `0600` chmod + rename, plus volatile byte/string zeroization (`zeroize_bytes`, `zeroize_string`) on drop, overwrite, removal, and save.
-- **Scoped Handles:** Plugins and gateways reference secrets via `secret://<scope>/<name>` and can only resolve scopes explicitly listed in their manifest's `secret_scopes`.
-- **Zero-Regex `SecretRedactor`:** A single-pass pure-Rust byte scanner scrubs all vault literals (`>= 6` chars) plus standard credential formats (`sk-...`, `ghp_...`, `xox[baprs]-...`, `Bearer ...`, PEM private keys). Clean strings hit a zero-allocation `Cow::Borrowed` fast path. Shared behind `Arc<RwLock<SecretRedactor>>` across `ModestyRuntime` and `EffectEngine`.
+- **Encryption and Memory Hygiene:** `XChaCha20-Poly1305` authenticated encryption with random 24-byte
+  nonces, a `0600` local keyfile (`~/.modesty/master.key`) or `Argon2id` passphrase derivation, atomic
+  writes, and volatile zeroization on drop, overwrite, removal, and save.
+- **Scoped Handles:** Plugins and gateways reference secrets via `secret://<scope>/<name>` and resolve
+  only scopes explicitly listed in their manifest's `secret_scopes`.
+- **Zero-Regex `SecretRedactor`:** A single-pass pure-Rust byte scanner scrubs vault literals and standard
+  credential formats. Clean strings use a zero-allocation `Cow::Borrowed` fast path. The redactor is
+  shared behind `Arc<RwLock<SecretRedactor>>` across `ModestyRuntime` and `EffectEngine`.
 
 ### 2. `modesty-effects`
-- **Policy Evaluation:** Every mutating tool call maps to an `EffectRequest` (`ApplyVerifiedDiff`, `WriteFile`, `EditFile`, `ExecCommand`, `PluginTool`, `SendMessage`, `SelfRebuild`) evaluated into `Auto`, `Confirm`, or `Deny`.
-- **Hard-Deny Precedence:** `deny_command_patterns` are checked case-insensitively with zero allocations before any auto-approve override can take effect.
-- **SSRF Guard (`is_blocked_ip`):** Blocks outbound fetches to loopback, RFC1918 private ranges, CGNAT, link-local / cloud metadata (`169.254.169.254`), IPv6 ULA, and IPv4-mapped IPv6 private addresses.
-- **Atomic Unified-Diff Applier:** Validates every target path against `..` traversal, absolute paths, and canonicalized symlink escapes outside `repo_dir`; plans all file updates in memory; snapshots originals into `~/.modesty/backups/<uuid>/`; and rolls back all written files if any write fails.
-- **Tamper-Evident Append-Only Audit Log:** SQLite database (`~/.modesty/audit.db`) in `WAL` mode with `BEFORE UPDATE` and `BEFORE DELETE` triggers that `RAISE(ABORT, 'audit_log is append-only')` plus per-row **SHA-256 hash chaining** verified on demand by `AuditLog::verify_chain()` (`POST /api/audit/verify`).
+- **Policy Evaluation:** Every mutating tool call maps to an `EffectRequest` evaluated into `Auto`,
+  `Confirm`, or `Deny`.
+- **Hard-Deny Precedence:** `deny_command_patterns` are checked case-insensitively before any
+  auto-approve override can take effect.
+- **SSRF Guard (`is_blocked_ip`):** Blocks outbound fetches to loopback, RFC1918 private ranges, CGNAT,
+  link-local and cloud metadata addresses, IPv6 ULA, and IPv4-mapped IPv6 private addresses.
+- **Atomic Unified-Diff Applier:** Validates every target path against `..` traversal, absolute paths,
+  and canonicalized symlink escapes outside `repo_dir`; snapshots originals into `~/.modesty/backups/`;
+  and rolls back written files if any write fails.
+- **Tamper-Evident Append-Only Audit Log:** SQLite database (`~/.modesty/audit.db`) in `WAL` mode with
+  `BEFORE UPDATE` and `BEFORE DELETE` triggers that abort plus per-row SHA-256 hash chaining verified by
+  `AuditLog::verify_chain()` (`POST /api/audit/verify`).
 
-### 3. `modesty-core`
-- **Typed Streaming Client (`BasaltClient`):**
-  - Sends borrowed `ChatCompletionPayload<'a>` structs (avoiding full-history `serde_json::Value` tree clones).
-  - Parses SSE frames via borrowed `SseChunk<'a>` deserialization and a single-drain cursor buffer over `tcp_nodelay(true)` keep-alive connections.
-  - Caches `X-Basalt-Kernel-Token`, `X-Basalt-TIR`, and `X-Basalt-Cwd` in default headers and caches `/status` responses for 1.5s to keep concurrent GUI polling sub-millisecond.
-- **Sovereign Workspace Scopes:** Separates workflows (`code`, `accounting`, `ops`, `personal`) with per-scope root confinement, persona defaults, and `no_rsi_export = true` zero-PII enforcement.
-- **Zero-Regex `TirEventParser`:** Scans streaming `reasoning_content` for TIR hop lines, `[tir:kv-rollback]`, and KV fold events in pure Rust without regex compilation overhead.
-- **KV Prefix Cache Preservation:**
-  - `compose_system_prompt()` hot-loads `SOUL.md`, `USER.md`, and `MEMORY.md` **once** at the start of a user turn and freezes the prompt across all tool rounds.
-  - `fold_completed_turns_history()` keeps the active turn verbatim (including `reasoning_content` and active tool outputs) while stripping prior turns' reasoning and folding stale `>2 KB` tool outputs.
-- **In-Memory Round Loop + Durable SQLite WAL:** Session history is loaded and folded once per turn, updated in memory across rounds, and every message is committed atomically to `~/.modesty/sessions.db` (indexed on `(session_id, id)` with FTS5 full-text search).
-- **Parallel Outer Tool Execution & Harness Ergonomics:** Independent tool calls execute concurrently via `futures_util::future::join_all` while preserving exact ordering; supports background task tracking, turn checkpoints & restore, interactive AskUser pauses, and per-session todo plans.
+### 3. `modesty-llm`
+- Shared LLM wire client, provider adaptation, SSE and TIR event parsing, and transport traits.
+- `BasaltClient` sends borrowed payloads, parses SSE frames with borrowed deserialization, uses
+  `tcp_nodelay(true)` keep-alive connections, and caches Basalt kernel headers and `/status` responses.
 
-### 4. `modesty-plugins`
-- Discovers TOML manifests in `~/.modesty/plugins/`.
-- Spawns enabled **stdio** and **Streamable HTTP** MCP servers concurrently via `tokio::task::JoinSet`, resolving only each plugin's authorized `secret_scopes` into its environment/headers.
-- Exposes discovered tools to the model as `mcp__<plugin>__<tool>`.
+### 4. `modesty-core`
+- **Sovereign Workspace Scopes:** Separates workflows (`code`, `accounting`, `ops`, `personal`) with
+  per-scope root confinement, persona defaults, and `no_rsi_export = true` zero-PII enforcement.
+- **Zero-Regex `TirEventParser`:** Scans streaming `reasoning_content` for TIR hop lines and KV events.
+- **KV Prefix Cache Preservation:** `compose_system_prompt()` hot-loads `SOUL.md`, `USER.md`, and
+  `MEMORY.md` once at turn start and freezes the prompt across tool rounds;
+  `fold_completed_turns_history()` keeps the active turn verbatim while stripping prior turns' reasoning
+  and folding stale large tool outputs.
+- **Durable SQLite WAL Session Store:** Session history is committed atomically to
+  `~/.modesty/sessions.db` with FTS5 search. The store also persists sentinels, open loops, todos, and
+  subagent runs. Schema migrations tolerate only duplicate-column errors and propagate real failures.
+- **Parallel Tool Execution and Harness Ergonomics:** Independent tool calls execute concurrently
+  while preserving ordering; supports background tasks, checkpoints, AskUser pauses, and session todos.
+- **Subagents and Personas:** Durable subagent delegation with live streaming and built-in personas.
 
-### 5. `modesty-rsi`
-- Stores scrubbed, zero-PII `TurnTrace` rows in `~/.modesty/rsi.db` (`WAL` mode, indexed on `ts DESC` and `(session_id, ts)`), strictly skipping any scope with `no_rsi_export = true`.
-- Automatically tags regression/diagnostic turns (`tir_bypass_burst`, `tir_error_retry`, `low_decode_tps`, `kv_rollback_spike`).
-- Computes TIR efficiency %, KV cache hit %, p90 client tools/turn, and median decode tok/s against pre-TIR baselines.
-- Streams prioritized JSONL exports through `BufWriter` (negative feedback & anomalous turns first) for offline training.
+### 5. `modesty-plugins`
+- Discovers TOML manifests in `~/.modesty/plugins/`, spawns enabled stdio and Streamable HTTP MCP
+  servers concurrently, resolves only authorized `secret_scopes`, and exposes tools as
+  `mcp__<plugin>__<tool>`.
+- Owns the MCP OAuth 2.1 + PKCE connector flow used by the gateways.
 
-### 6. `modesty-gateways`
-- **Hardened Axum HTTP/SSE API (`127.0.0.1:8790`):** Powers the Electron Desktop UI, embedded iPhone PWA, and native iOS companion:
-  - **Auth & Sessions:** Constant-time token verification (`constant_time_eq`), `POST /api/auth/login` issuing `HttpOnly; Secure; SameSite=Lax` cookies, `GET /api/auth/check`, and `Authorization: Bearer` support.
-  - **Mobile PWA & Native iOS:** `/manifest.json`, `/sw.js`, `/api/voice/stt`, `/api/voice/tts`, and APNs device token registration (`POST /api/push/register` in `src/push.rs`).
-  - **Core & Harness API:** `/api/health`, `/api/status`, `/api/personas`, `/api/models`, `/api/scopes`, `/api/sessions` CRUD, `/api/chat` (SSE), `/api/approvals/:id/decide(-stream)`, `/api/tasks/*`, `/api/checkpoints/*`, `/api/ask/:id`, `/api/todos/:session`, `/api/speculate/*`, `/api/settings`, `/api/policy/auto-approve`, `/api/memory`, `/api/secrets`, `/api/plugins`, `/api/audit` + `/api/audit/verify`, `/api/rsi/*`.
-  - **Sovereign Intelligence Bridges:** `/api/melange/*` (hash-verified timeline recordings & provenance), `/api/sentinels/*` (read-only background triage cases requiring explicit approval), `/api/morning-desk/*` (overnight brief & promotion controls), `/api/proposals`.
-  - **OpenAI Compatibility:** `GET /v1/models`, `POST /v1/chat/completions` (with bounded LRU/TTL session cache).
-- **Messaging Gateways:** Telegram long-polling bot (inline Approve/Deny keyboards), Discord REST channel poller, and fail-closed Twilio SMS webhook (`POST /api/sms/twilio`) enforcing pure-Rust RFC 2104 HMAC-SHA1 `X-Twilio-Signature` verification (`503` when unconfigured, `403` on missing/invalid signature).
+### 6. `modesty-rsi`
+- Stores scrubbed, zero-PII `TurnTrace` rows in `~/.modesty/rsi.db`, skipping scopes with
+  `no_rsi_export = true`.
+- Tags anomalies (`tir_bypass_burst`, `tir_error_retry`, `low_decode_tps`, `kv_rollback_spike`),
+  computes TIR efficiency and KV cache hit scorecards, and streams prioritized JSONL exports.
 
-### 7. `modesty-tui` & `modesty-cli`
-- `modesty-cli` parses arguments synchronously **before** creating any Tokio runtime:
-  - Pure sync subcommands (`--version`, `personas`, `secret`, `rsi`, `audit`, `portable`) spawn **zero** Tokio threads and skip plugin/TLS initialization.
-  - Interactive/one-shot subcommands (`tui`, `ask`, `status`, `plugins`) run on a single-threaded `current_thread` runtime.
-  - `modesty serve` runs on a 4–8 worker Tokio runtime (scaled via `available_parallelism`) and initializes MCP plugins asynchronously so the HTTP listener binds on `:8790` immediately.
+### 7. `modesty-jobs`
+- Durable long-running jobs with fenced leases, phase narratives, and crash-resumable state.
 
-### 8. Desktop GUI (`desktop/`)
-- Zero-build Electron wrapper (`main.js`, `preload.js`) + modular vanilla HTML/CSS/JS renderer (`renderer/index.html`, `renderer/styles.css`, `renderer/app.js`, and 14 modules in `renderer/modules/`), plus companion floating desktop widget (`widget-main.js`, `widget-preload.js`, `widget/`).
-- Ships 15 themes (**Rack**, **Nocturne**, **Nocturne Paper**, **Instrument**, **Barbatos**, **Tekkadan**, **GlassOS**, **GlassOS Light**, **Fireside**, **Obsidian**, **OLED**, **Matcha**, **Twilight**, **Daylight**, **Synthwave**), connects directly to `modesty serve` (`127.0.0.1:8790`), and auto-spawns `target/release/modesty serve` if not running.
-- Enforces `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, Content Security Policy, trusted-sender IPC verification, sandboxed `srcdoc` iframes for HTML/SVG previews, and strict path confinement (excluding sensitive credential directories) on local file previews.
+### 8. `modesty-peer` and `modesty-relay`
+- `modesty-peer` provides end-to-end encrypted peer-to-peer agent messaging primitives and a local
+  SQLite store.
+- `modesty-relay` is the zero-knowledge HTTP/SSE mailbox relay.
+
+### 9. `modesty-gateways`
+- **Hardened Axum HTTP/SSE API (`127.0.0.1:8790`):** Powers the native Desktop UI, embedded iPhone PWA,
+  and API clients. Includes constant-time token verification, cookie login/logout, CSRF and
+  Host/Origin guards, session CRUD, SSE chat, approvals, tasks, checkpoints, todos, settings, memory,
+  secrets, plugins, audit, RSI, sentinels, proposals, and peer routes.
+- **OpenAI Compatibility:** `GET /v1/models` and `POST /v1/chat/completions` with a bounded session cache.
+- **Messaging Gateways:** Telegram long-polling bot, Discord channel poller, and fail-closed
+  HMAC-SHA1-verified Twilio SMS webhook.
+- **Embedded Mobile PWA:** Self-contained single-page PWA served with `/manifest.webmanifest`, `/sw.js`,
+  cookie auth, and voice STT/TTS routes.
+
+### 10. `modesty-tui`
+- Native Ratatui terminal cockpit (`modesty tui`) with true-color themes, multiline input, model and
+  session pickers, collapsible telemetry sidebar, Markdown rendering, stream cancellation, and approval modal.
+- Terminal state is restored on drop, panic, and termination signals.
+
+### 11. `modesty-cli`
+- Parses arguments synchronously before creating any Tokio runtime.
+- Pure sync subcommands spawn zero Tokio threads; interactive and one-shot subcommands use a
+  single-threaded runtime; `modesty serve` runs a multi-worker runtime.
+
+### 12. `modesty-desktop`
+- Native Rust WebView shell built on `tao` and `wry`. It serves `desktop/renderer/index.html` and
+  `desktop/widget/widget.html` over the `modesty://` custom protocol.
+- Injects `bridge.js` for IPC, validates IPC senders, loads window icons from `desktop/`, and
+  canonicalizes local file preview paths against allowed roots.
+- Supports normal window mode and a floating widget mode (`--widget`).
+- The shell is native Rust with no separate browser runtime, no `main.js`, and no `preload.js`.
+
+### 13. `modesty-hologram` and `modesty-agy-mcp`
+- `modesty-hologram` is a small native Rust 3D mouse hologram binary.
+- `modesty-agy-mcp` is a single-file Rust MCP stdio plugin that delegates to the Antigravity CLI.
+
+### 14. Desktop GUI (`desktop/`)
+- Zero-build vanilla HTML, CSS, and JavaScript renderer in `desktop/renderer/` plus the floating widget
+  in `desktop/widget/`.
+- Ships 6 curated themes: `rack` (default), `nocturne`, `nocturne-paper`, `instrument`, `daylight`,
+  and `oled`.
+- Connects directly to `modesty serve` (`127.0.0.1:8790`) and auto-spawns `target/release/modesty serve`
+  if not running.
+- Enforces a Content Security Policy, sandboxed previews, and path confinement on local previews in the
+  native shell.
+- M-01 visual rule: machined rectangles only. No orbs, glowing blobs, or connector lines.

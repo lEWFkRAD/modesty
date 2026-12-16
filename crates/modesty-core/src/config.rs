@@ -275,7 +275,7 @@ pub struct ExtensionControlsConfig {
     #[serde(default = "default_true")]
     pub peers_enabled: bool,
     /// Proactivity authority-stack domain (watchstander ticks, daemon watch loop,
-    /// `/api/orders*`, `/api/watch*`, `/api/loops*`, `/api/sentinels*`, `/api/proposals`
+    /// `/api/orders*`, `/api/watch*`, `/api/loops*`, `/api/sentinels*`
     /// routes, `loop_track` tool, proactive alert dispatch).
     #[serde(default = "default_true")]
     pub proactivity_enabled: bool,

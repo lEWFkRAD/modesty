@@ -11,7 +11,6 @@
   <img src="https://img.shields.io/badge/Tests-333_Passing-3FBDB6?style=flat-square&labelColor=1B1B1F" alt="333 Passing Tests" />
   <img src="https://img.shields.io/badge/Engine-Barbatos_TIR_%2B_OpenAI-FF6556?style=flat-square&labelColor=1B1B1F" alt="Barbatos TIR + OpenAI" />
   <img src="https://img.shields.io/badge/Clients-Desktop_%C2%B7_TUI_%C2%B7_iOS_%C2%B7_Android_Port_%C2%B7_PWA-26262A?style=flat-square&labelColor=1B1B1F" alt="Desktop, TUI, iOS, Android Port, PWA" />
-  <img src="https://img.shields.io/badge/License-MIT-82868B?style=flat-square&labelColor=1B1B1F" alt="MIT License" />
 </p>
 
 <p align="center">
@@ -331,7 +330,7 @@ Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md), [CODE
 - **Barbatos**: the Onyx native-TIR inference engine Modesty runs on, built by Jeffrey A. Watts.
 - **TurboFit**: adaptive local-inference runtime and Hermes Agent provider by Christopher Hardwick (SouthpawIN); Jeffrey A. Watts is a contributor.
 
-Licensed under the [MIT License](LICENSE).
+Modesty is proprietary software. Copyright (c) 2026 Onyx Intelligence Systems LLC, all rights reserved. See [LICENSE](LICENSE) and [LICENSING.md](LICENSING.md).
 
 ## Beta Testing
 

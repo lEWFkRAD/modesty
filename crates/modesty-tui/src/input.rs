@@ -1,11 +1,9 @@
 use crate::*;
-use crossterm::event::{
-        KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
-    };
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use modesty_core::{
     check_github_release, install_github_release, resolve_github_token, validate_github_repo,
-    GithubInstallOptions, GithubReleaseCheck, ModestyRuntime, SentinelCase, SpeculateEvent,
-    StreamEvent, SubagentSpawnRequest, ThinkingLevel, UpdateProgressEvent,
+    GithubInstallOptions, GithubReleaseCheck, ModestyRuntime, SentinelCase, StreamEvent,
+    SubagentSpawnRequest, ThinkingLevel, UpdateProgressEvent,
 };
 use modesty_effects::AuditVerifyReport;
 use modesty_rsi::RsiStore;
@@ -21,7 +19,6 @@ pub(crate) async fn handle_key(
     key: KeyEvent,
     runtime: &Arc<ModestyRuntime>,
     ev_tx: &tokio::sync::mpsc::UnboundedSender<StreamEvent>,
-    spec_tx: &tokio::sync::mpsc::UnboundedSender<SpeculateEvent>,
 ) {
     // Ignore KeyEventKind::Release (prevents double-typing/double-toggles on Windows & Kitty).
     if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
@@ -240,40 +237,6 @@ pub(crate) async fn handle_key(
                     return;
                 }
             },
-            ActiveModal::MorningDesk { snapshot, scroll } => match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => return,
-                KeyCode::Up | KeyCode::Char('k') => {
-                    *scroll = scroll.saturating_sub(1);
-                    state.modal = Some(modal);
-                    return;
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    *scroll = scroll.saturating_add(1);
-                    state.modal = Some(modal);
-                    return;
-                }
-                KeyCode::PageUp => {
-                    *scroll = scroll.saturating_sub(8);
-                    state.modal = Some(modal);
-                    return;
-                }
-                KeyCode::PageDown => {
-                    *scroll = scroll.saturating_add(8);
-                    state.modal = Some(modal);
-                    return;
-                }
-                KeyCode::Char('r') | KeyCode::Char('R') => {
-                    let fresh = runtime.morning_desk_snapshot_full().await;
-                    **snapshot = fresh;
-                    *scroll = 0;
-                    state.modal = Some(modal);
-                    return;
-                }
-                _ => {
-                    state.modal = Some(modal);
-                    return;
-                }
-            },
             ActiveModal::AskUser {
                 id,
                 question: _,
@@ -423,7 +386,10 @@ pub(crate) async fn handle_key(
                                     *logs_scroll = 0;
                                 }
                                 Err(e) => {
-                                    state.push_system(format!("⚠ Site logs error for {}: {e}", target.id));
+                                    state.push_system(format!(
+                                        "⚠ Site logs error for {}: {e}",
+                                        target.id
+                                    ));
                                 }
                             }
                         } else {
@@ -460,7 +426,9 @@ pub(crate) async fn handle_key(
                         if target.managed {
                             let policy = runtime.effects.policy();
                             match runtime.sites.restart_site(&target.id, &policy).await {
-                                Ok(v) => state.push_system(format!("↻ Restarted {} ({})", v.name, v.url)),
+                                Ok(v) => {
+                                    state.push_system(format!("↻ Restarted {} ({})", v.name, v.url))
+                                }
                                 Err(e) => state.push_system(format!("⚠ Site restart failed: {e}")),
                             }
                             *snapshot = runtime.sites.list_snapshot().await;
@@ -1166,21 +1134,6 @@ pub(crate) async fn handle_key(
                 state.push_system(format!("◈ Thinking level → {}", next));
                 return;
             }
-            KeyCode::Char('S') | KeyCode::Char('s')
-                if matches!(key.code, KeyCode::Char('S'))
-                    || key.modifiers.contains(KeyModifiers::SHIFT) =>
-            {
-                state.speculate_mode = !state.speculate_mode;
-                state.push_system(format!(
-                    "⚡ Speculative K=4 Ghost Race mode {}",
-                    if state.speculate_mode {
-                        "ON ([Spec ×4] — prompts dispatch 4 concurrent Basalt lanes)"
-                    } else {
-                        "OFF (single-lane mode)"
-                    }
-                ));
-                return;
-            }
             KeyCode::Char('s') => {
                 open_session_picker(state, runtime).await;
                 return;
@@ -1191,10 +1144,6 @@ pub(crate) async fn handle_key(
             }
             KeyCode::Char('e') | KeyCode::Char('E') => {
                 open_sentinel_drawer(state, runtime).await;
-                return;
-            }
-            KeyCode::Char('d') | KeyCode::Char('D') => {
-                open_morning_desk(state, runtime).await;
                 return;
             }
             KeyCode::Char('f') | KeyCode::Char('F') => {
@@ -1257,8 +1206,6 @@ pub(crate) async fn handle_key(
                 state.cancel_active_turn(Some(runtime));
             } else if !state.input.is_empty() {
                 state.clear_input();
-            } else if state.ghost_race.is_some() {
-                state.ghost_race = None;
             }
         }
         KeyCode::Enter
@@ -1282,9 +1229,7 @@ pub(crate) async fn handle_key(
             state.clear_input();
             state.scroll = 0;
             if input.starts_with('/') {
-                handle_command(state, &input, runtime, ev_tx, spec_tx).await;
-            } else if state.speculate_mode {
-                launch_speculate_turn(state, &input, runtime, ev_tx, spec_tx).await;
+                handle_command(state, &input, runtime, ev_tx).await;
             } else {
                 launch_chat_turn(state, &input, runtime, ev_tx).await;
             }
@@ -1478,7 +1423,6 @@ pub(crate) async fn launch_chat_turn(
         state.set_input(input.to_string());
         return;
     }
-    state.ghost_race = None;
     state.push_user(runtime.scrub(input));
     state.send_pulse_at = Some(Instant::now());
     state.turn_active = true;
@@ -1500,53 +1444,6 @@ pub(crate) async fn launch_chat_turn(
         if let Err(e) = rt.run_turn(&sid, &prompt_owned, tx.clone()).await {
             let _ = tx.send(StreamEvent::Error {
                 message: e.to_string(),
-            });
-        }
-    }));
-}
-
-pub(crate) async fn launch_speculate_turn(
-    state: &mut AppState,
-    prompt: &str,
-    runtime: &Arc<ModestyRuntime>,
-    ev_tx: &tokio::sync::mpsc::UnboundedSender<StreamEvent>,
-    spec_tx: &tokio::sync::mpsc::UnboundedSender<SpeculateEvent>,
-) {
-    if state.is_streaming() {
-        state.set_toast_status(
-            "busy — press Esc to cancel active turn",
-            Duration::from_secs(4),
-        );
-        state.set_input(prompt.to_string());
-        return;
-    }
-    state.push_user(runtime.scrub(prompt));
-    state.send_pulse_at = Some(Instant::now());
-    state.turn_active = true;
-    state.live_status = Some("speculating K=4".to_string());
-    state.live_status_expires = None;
-    state.turn_started = Some(Instant::now());
-    state.ghost_race = Some(GhostRaceState::new_running(prompt));
-
-    let sid = match state.session_id.clone() {
-        Some(id) => id,
-        None => {
-            let id = runtime.create_session().await;
-            state.session_id = Some(id.clone());
-            id
-        }
-    };
-    let rt = runtime.clone();
-    let prompt_owned = prompt.to_string();
-    let stx = spec_tx.clone();
-    let etx = ev_tx.clone();
-    state.active_turn = Some(tokio::spawn(async move {
-        if let Err(e) = rt
-            .speculate_k_branches(Some(&sid), &prompt_owned, 4, stx)
-            .await
-        {
-            let _ = etx.send(StreamEvent::Error {
-                message: format!("Speculate K=4 failed: {e}"),
             });
         }
     }));
@@ -1624,14 +1521,6 @@ pub(crate) async fn open_sentinel_drawer(state: &mut AppState, runtime: &Arc<Mod
         .collect();
     state.open_sentinels = cases.clone();
     state.modal = Some(ActiveModal::SentinelDrawer { cases, selected: 0 });
-}
-
-pub(crate) async fn open_morning_desk(state: &mut AppState, runtime: &Arc<ModestyRuntime>) {
-    let snapshot = runtime.morning_desk_snapshot_full().await;
-    state.modal = Some(ActiveModal::MorningDesk {
-        snapshot: Box::new(snapshot),
-        scroll: 0,
-    });
 }
 
 pub(crate) async fn open_sites_modal(state: &mut AppState, runtime: &Arc<ModestyRuntime>) {
@@ -1730,7 +1619,9 @@ pub(crate) async fn open_update_modal(
     let trimmed = arg.map(str::trim).unwrap_or("");
     let (repo_raw, auto_install, force_install) = match trimmed.to_ascii_lowercase().as_str() {
         "" | "check" => (runtime.config.resolved_github_repo(), false, false),
-        "now" | "install" | "run" | "latest" => (runtime.config.resolved_github_repo(), true, false),
+        "now" | "install" | "run" | "latest" => {
+            (runtime.config.resolved_github_repo(), true, false)
+        }
         "force" | "reinstall" => (runtime.config.resolved_github_repo(), true, true),
         _ if trimmed.contains('/') => (trimmed.to_string(), false, false),
         _ => {
@@ -1947,7 +1838,6 @@ pub(crate) async fn handle_command(
     cmd: &str,
     runtime: &Arc<ModestyRuntime>,
     ev_tx: &tokio::sync::mpsc::UnboundedSender<StreamEvent>,
-    spec_tx: &tokio::sync::mpsc::UnboundedSender<SpeculateEvent>,
 ) {
     let parts: Vec<&str> = cmd.splitn(2, ' ').collect();
     let head = parts[0].to_lowercase();
@@ -1959,7 +1849,6 @@ pub(crate) async fn handle_command(
         "/quit" | "/exit" => state.should_quit = true,
         "/clear" => {
             state.messages.clear();
-            state.ghost_race = None;
             state.scroll = 0;
         }
         "/new" => {
@@ -2081,19 +1970,7 @@ pub(crate) async fn handle_command(
                 open_scope_picker(state, runtime);
             }
         }
-        "/speculate" => {
-            if let Some(prompt) = parts.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) {
-                launch_speculate_turn(state, prompt, runtime, ev_tx, spec_tx).await;
-            } else {
-                state.speculate_mode = !state.speculate_mode;
-                state.push_system(format!(
-                    "⚡ Speculative K=4 Ghost Race mode {} (or pass /speculate <prompt>)",
-                    if state.speculate_mode { "ON" } else { "OFF" }
-                ));
-            }
-        }
         "/sentinels" | "/sentinel" => open_sentinel_drawer(state, runtime).await,
-        "/morning" | "/desk" => open_morning_desk(state, runtime).await,
         "/verify" => {
             let rt = runtime.clone();
             match tokio::task::spawn_blocking(move || rt.effects.audit_verify()).await {
@@ -2366,8 +2243,8 @@ pub(crate) async fn handle_command(
         "/help" => {
             let mut text = String::from(
                 "── Shortcuts ──\n\
-                 • Ctrl+G scope switcher · Ctrl+Shift+S Speculate K=4\n\
-                 • Ctrl+E Sentinel Pulse drawer · Ctrl+D Morning Desk · Ctrl+M model picker\n\
+                 • Ctrl+G scope switcher · Ctrl+E Sentinel Pulse drawer\n\
+                 • Ctrl+M model picker\n\
                  • Ctrl+T cycle thinking · Ctrl+S sessions · Ctrl+B sidebar · Ctrl+A auto\n\
                  • Tab expand/collapse trace (or autocomplete /) · Esc cancel / close\n\
                  • Shift+Enter / Ctrl+J newline · Alt+↑/↓ input history · PgUp/PgDn scroll\n\

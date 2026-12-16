@@ -50,13 +50,7 @@ async fn disabled_native_domains_are_independent() {
         let paths: &[&str] = match domain {
             "sites" => &["sites", "sites/x/logs"],
             "peers" => &["peers/status", "peers/drafts"],
-            _ => &[
-                "watch/status",
-                "orders",
-                "loops",
-                "sentinels/cases",
-                "proposals",
-            ],
+            _ => &["watch/status", "orders", "loops", "sentinels/cases"],
         };
         for path in paths {
             let response = reqwest::get(format!("http://{addr}/api/{path}"))

@@ -340,7 +340,10 @@ pub fn contains_leak(text: &str) -> bool {
                 }
             }
             if i + 1 < words.len()
-                && matches!(words[i + 1].as_str(), "memory" | "server" | "systems" | "system")
+                && matches!(
+                    words[i + 1].as_str(),
+                    "memory" | "server" | "systems" | "system"
+                )
             {
                 return true;
             }
@@ -404,10 +407,7 @@ pub fn contains_leak(text: &str) -> bool {
                             words[k].as_str(),
                             "rough" | "tough" | "hard" | "busy" | "strained"
                         ) && k + 1 < words.len()
-                            && matches!(
-                                words[k + 1].as_str(),
-                                "one" | "day" | "time" | "stretch"
-                            )
+                            && matches!(words[k + 1].as_str(), "one" | "day" | "time" | "stretch")
                         {
                             return true;
                         }

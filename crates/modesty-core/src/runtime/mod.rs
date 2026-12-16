@@ -9,7 +9,7 @@ pub(crate) mod turn_loop;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 use chrono::Utc;
@@ -30,33 +30,30 @@ use crate::config::{
     HarnessMode, ModelInfo, ModestyConfig, ThinkingLevel,
 };
 use crate::decision::{DecisionClient, SentinelTriageVerdict};
-use crate::desk::{
-    extract_unified_diff, is_verification_tir_hop, load_morning_desk, score_speculate_lane,
-    toggle_frontier_queue_item, FrontierQueueItem, MorningDeskSnapshot, NewSentinelCase,
-    SentinelCase, SpeculateApplyResult, SpeculateEvent, SpeculateLaneResult, SpeculateOptions,
-};
 use crate::events::{AskUserResponse, PlanStep, StreamEvent, TodoItem};
-use crate::history::{sanitize_tool_call_history, strip_completed_turns_ephemera};
 use crate::jobs;
 use crate::llm::{BasaltClient, BasaltRequestOptions, ToolCall, TurnCompletion};
 use crate::memory::HindsightClient;
 use crate::parallel_tools::PluginCallTarget;
 use crate::scopes::{
-    enforce_scope_path_for_def, enforce_scope_plugin_for_def, extract_diff_target_paths,
-    resolve_tool_path, ScopeDefinition, ScopesFile,
+    enforce_scope_path_for_def, enforce_scope_plugin_for_def, resolve_tool_path, ScopeDefinition,
+    ScopesFile,
 };
 use crate::senses::{BodySnapshot, RuntimeBodyState, SenseHub};
+use crate::sentinel::{NewSentinelCase, SentinelCase};
 use crate::sites::TailscaleSitesManager;
 use crate::store::{ChatMessage, SessionStore};
 use crate::subagents::{
-    subagent_is_read_only, SubagentDetail, SubagentInfo, SubagentLiveEvent, SubagentManager,
-    SubagentSpawnRequest, SubagentSummaryCounts, SubagentWorkerCtx, SUBAGENT_MAX_CONCURRENT,
-    SUBAGENT_MAX_DEPTH,
+    subagent_is_read_only, SteerOrResumeReq, SubagentDetail, SubagentInfo, SubagentLiveEvent,
+    SubagentManager, SubagentSpawnRequest, SubagentSpawnSpec, SubagentSummaryCounts,
+    SubagentWorkerCtx, SUBAGENT_MAX_CONCURRENT, SUBAGENT_MAX_DEPTH,
 };
 use crate::tool_adapt;
 
 pub use milestone::RuntimeMilestoneEffector;
-pub use public_qa::{build_public_qa_system_prompt, extract_public_soul_voice, PublicQaOptions, PublicQaReply};
+pub use public_qa::{
+    build_public_qa_system_prompt, extract_public_soul_voice, PublicQaOptions, PublicQaReply,
+};
 
 pub(crate) fn plan_steps_to_todos(steps: &[PlanStep]) -> Vec<TodoItem> {
     steps
@@ -361,7 +358,9 @@ impl Drop for PassphraseBox {
 #[derive(Debug, Clone)]
 pub(crate) struct FrozenSessionPrompt {
     pub(crate) system_prompt: String,
-    pub(crate) memory_md_snapshot: String,
+    pub(crate) last_seen_memory_md: String,
+    pub(crate) user_md_snapshot: String,
+    pub(crate) soul_md_snapshot: String,
     pub(crate) scope_name: Option<String>,
     pub(crate) base_prompt: String,
     pub(crate) model_mode_key: String,
@@ -905,17 +904,17 @@ impl ModestyRuntime {
             .await?;
         let (info, _wrx) = self
             .subagents
-            .spawn(
-                0,
+            .spawn(SubagentSpawnSpec {
+                current_depth: 0,
                 role,
                 persona,
-                full_prompt,
+                prompt: full_prompt,
                 read_only,
-                req.max_steps,
-                req.execution_timeout_secs,
+                max_steps: req.max_steps,
+                execution_timeout_secs: req.execution_timeout_secs,
                 ctx,
                 parent_tx,
-            )
+            })
             .await?;
         Ok(info)
     }
@@ -953,16 +952,16 @@ impl ModestyRuntime {
             .await?;
         let (resumed, info, _wrx) = self
             .subagents
-            .steer_or_resume(
+            .steer_or_resume(SteerOrResumeReq {
                 id,
-                None,
+                session_filter: None,
                 sender,
                 message,
                 interrupt,
                 extra_steps,
-                Some(ctx),
+                resume_ctx: Some(ctx),
                 parent_tx,
-            )
+            })
             .await?;
         Ok((resumed, info))
     }
@@ -1709,516 +1708,6 @@ impl ModestyRuntime {
 
         resolved += self.sessions.expire_stale_open_loops().await.unwrap_or(0);
         Ok((upserted, resolved))
-    }
-
-    pub fn morning_desk_snapshot(&self) -> MorningDeskSnapshot {
-        let mut snap = load_morning_desk(&self.data_dir_path());
-        snap.watch_telemetry = Some(self.watch_telemetry_snapshot());
-        snap.active_goal = self.load_goal();
-        snap.pending_approvals_count = self.effects.pending_count();
-        snap.executive_brief = Some(crate::desk::synthesize_executive_brief(&snap));
-        snap
-    }
-
-    /// Full async 4-lane Morning Desk snapshot including synced open loops,
-    /// auto-demoted sentinel rules, active goal, pending approvals count,
-    /// watchstander budget telemetry, and synthesized Executive Brief (scrubbed).
-    pub async fn morning_desk_snapshot_full(&self) -> MorningDeskSnapshot {
-        let _ = self.sync_deterministic_open_loops().await;
-        let _ = self.distill_rsi_order_proposals();
-        let mut snap = self.morning_desk_snapshot();
-        let mut loops = self
-            .sessions
-            .list_open_loops(None, Some("open"), 50)
-            .await
-            .unwrap_or_default();
-        for l in &mut loops {
-            l.title = self.scrub(&l.title);
-            l.detail = self.scrub(&l.detail);
-        }
-        snap.open_loops = loops;
-        snap.demoted_rules = self
-            .sessions
-            .list_demoted_sentinel_rules()
-            .await
-            .unwrap_or_default();
-        snap.executive_brief = Some(crate::desk::synthesize_executive_brief(&snap));
-        snap
-    }
-
-    pub fn toggle_frontier_queue_item(
-        &self,
-        target_id: &str,
-        included: Option<bool>,
-    ) -> Result<FrontierQueueItem> {
-        toggle_frontier_queue_item(&self.data_dir_path(), target_id, included)
-    }
-
-    /// Fan out `k` (default 4, clamped 2..=4) concurrent speculative branches across Basalt slots
-    /// with distinct `X-Basalt-Session` headers and temperatures `(0.0, 0.35, 0.65, 0.85)`.
-    /// Streams `SpeculateEvent` updates and returns the highest-scoring winning branch.
-    pub async fn speculate_k_branches(
-        self: &Arc<Self>,
-        session_id: Option<&str>,
-        prompt: &str,
-        k: usize,
-        tx: UnboundedSender<SpeculateEvent>,
-    ) -> Result<SpeculateLaneResult> {
-        self.speculate_k_branches_with_opts(session_id, prompt, k, SpeculateOptions::default(), tx)
-            .await
-    }
-
-    /// Fan out `k` concurrent speculative branches with optional `model`, `thinking_level`,
-    /// and `scope` overrides. Enforces scope path & plugin filtering and scrubs all outputs.
-    pub async fn speculate_k_branches_with_opts(
-        self: &Arc<Self>,
-        session_id: Option<&str>,
-        prompt: &str,
-        k: usize,
-        opts: SpeculateOptions,
-        tx: UnboundedSender<SpeculateEvent>,
-    ) -> Result<SpeculateLaneResult> {
-        const TEMPS: [f32; 4] = [0.0, 0.35, 0.65, 0.85];
-        const LABELS: [&str; 4] = ["Ghost A", "Ghost B", "Ghost C", "Ghost D"];
-
-        let lane_count = if k == 0 { 4 } else { k.clamp(2, 4) };
-        let run_id = Uuid::new_v4().to_string();
-        let active_model = opts
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .unwrap_or(self.active_model().await);
-        let active_thinking = opts
-            .thinking_level
-            .unwrap_or(self.active_thinking_level().await);
-        let active_scope = if let Some(ref sc_override) = opts.scope {
-            let trimmed = sc_override.trim();
-            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
-                None
-            } else {
-                let file = self.checked_scopes()?;
-                let def = file
-                    .get(trimmed)
-                    .cloned()
-                    .ok_or_else(|| anyhow::anyhow!("unknown scope: {}", trimmed))?;
-                Some(def)
-            }
-        } else {
-            self.resolve_scope(session_id).await?
-        };
-        enforce_scope_path_for_def(active_scope.as_ref(), Path::new(&self.config.cwd))?;
-
-        let scope_name = active_scope.as_ref().map(|s| s.name.clone());
-        let spec_profile = self.basalt.model_profile(&active_model);
-        let frozen_sys_prompt = self
-            .compose_system_prompt_for_scope_and_profile(active_scope.as_ref(), &spec_profile)
-            .await;
-
-        let mut base_messages = vec![ChatMessage {
-            role: "system".to_string(),
-            content: frozen_sys_prompt,
-            reasoning_content: None,
-            tool_call_id: None,
-            name: None,
-            tool_calls: None,
-            images: None,
-            tir_hops: None,
-        }];
-        if let Some(sid) = session_id {
-            if let Ok(mut history) = self.sessions.get_messages(sid).await {
-                let _ = sanitize_tool_call_history(&mut history);
-                let _ = strip_completed_turns_ephemera(&mut history);
-                base_messages.extend(history);
-            }
-        }
-        base_messages.push(ChatMessage {
-            role: "user".to_string(),
-            content: prompt.to_string(),
-            reasoning_content: None,
-            tool_call_id: None,
-            name: None,
-            tool_calls: None,
-            images: None,
-            tir_hops: None,
-        });
-        let shared_messages = Arc::new(base_messages);
-        let shared_tools = Arc::new(
-            self.turn_tool_specs_for_session_and_profile(
-                active_scope.as_ref(),
-                session_id,
-                &spec_profile,
-            )
-            .await,
-        );
-        let t_all = Instant::now();
-
-        let mut handles = Vec::with_capacity(lane_count);
-        for lane in 0..lane_count {
-            let rt = Arc::clone(self);
-            let model = active_model.clone();
-            let msgs = Arc::clone(&shared_messages);
-            let tools = Arc::clone(&shared_tools);
-            let scope = scope_name.clone();
-            let spec_tx = tx.clone();
-            let temp = TEMPS[lane];
-            let label = LABELS[lane].to_string();
-            let sess_hdr = format!("spec-{}-lane-{}", &run_id[..8], lane);
-
-            handles.push(tokio::spawn(async move {
-                let t_lane = Instant::now();
-                let _ = spec_tx.send(SpeculateEvent::LaneStart {
-                    lane,
-                    label: label.clone(),
-                    temperature: temp,
-                    session_header: sess_hdr.clone(),
-                });
-
-                let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
-                let fwd_tx = spec_tx.clone();
-                let fwd_label = label.clone();
-                let fwd_rt = Arc::clone(&rt);
-                let fwd_handle = tokio::spawn(async move {
-                    let mut hops = 0usize;
-                    let mut errs = 0usize;
-                    let mut verified_hop_ok = false;
-                    let mut preview = String::new();
-                    let mut last_sent_len = 0usize;
-                    while let Some(ev) = ev_rx.recv().await {
-                        match ev {
-                            StreamEvent::TirHop {
-                                ok, tool, summary, ..
-                            } => {
-                                hops += 1;
-                                if !ok {
-                                    errs += 1;
-                                }
-                                let rec = TirHopRecord {
-                                    tool: tool.clone(),
-                                    summary: summary.clone(),
-                                    ok,
-                                    latency_ms: 0.0,
-                                    ..Default::default()
-                                };
-                                if is_verification_tir_hop(&rec) {
-                                    verified_hop_ok = ok;
-                                }
-                                let scrubbed_summary = fwd_rt.scrub(&summary);
-                                let _ = fwd_tx.send(SpeculateEvent::LaneUpdate {
-                                    lane,
-                                    label: fwd_label.clone(),
-                                    status: "running".to_string(),
-                                    delta_preview: format!("[{tool}] {scrubbed_summary}"),
-                                    tir_hops: hops,
-                                    tir_errors: errs,
-                                    decode_tok_s: 0.0,
-                                    verified_pass: verified_hop_ok,
-                                });
-                            }
-                            StreamEvent::ContentDelta { text } => {
-                                preview.push_str(&text);
-                                if preview.len().saturating_sub(last_sent_len) >= 160 {
-                                    last_sent_len = preview.len();
-                                    let tail: String = preview.chars().take(160).collect();
-                                    let scrubbed_tail = fwd_rt.scrub(&tail);
-                                    let _ = fwd_tx.send(SpeculateEvent::LaneUpdate {
-                                        lane,
-                                        label: fwd_label.clone(),
-                                        status: "running".to_string(),
-                                        delta_preview: scrubbed_tail,
-                                        tir_hops: hops,
-                                        tir_errors: errs,
-                                        decode_tok_s: 0.0,
-                                        verified_pass: verified_hop_ok,
-                                    });
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                });
-
-                let basalt_opts = BasaltRequestOptions {
-                    scope,
-                    session_header: Some(sess_hdr),
-                    temperature: Some(temp),
-                    ..BasaltRequestOptions::default()
-                };
-                let res = rt
-                    .basalt
-                    .stream_chat_with_options(
-                        &model,
-                        active_thinking,
-                        &msgs,
-                        &tools,
-                        &basalt_opts,
-                        ev_tx,
-                    )
-                    .await;
-                let _ = fwd_handle.await;
-                let elapsed_ms = t_lane.elapsed().as_millis() as u64;
-
-                let lane_result = match res {
-                    Ok(comp) => {
-                        let tir_hops = comp.tir_hops.len();
-                        let tir_errors = comp.tir_hops.iter().filter(|h| !h.ok).count();
-                        let scrubbed_content = rt.scrub(&comp.content);
-                        let scrubbed_reasoning = rt.scrub(&comp.reasoning);
-                        let (score, verified_pass, reason) = score_speculate_lane(
-                            &scrubbed_content,
-                            &scrubbed_reasoning,
-                            &comp.tir_hops,
-                            true,
-                            temp,
-                        );
-                        let scrubbed_reason = rt.scrub(&reason);
-                        let diff_preview = extract_unified_diff(&scrubbed_content);
-                        let status = if verified_pass { "passed" } else { "completed" }.to_string();
-                        let _ = spec_tx.send(SpeculateEvent::LaneUpdate {
-                            lane,
-                            label: label.clone(),
-                            status: status.clone(),
-                            delta_preview: scrubbed_reason.clone(),
-                            tir_hops,
-                            tir_errors,
-                            decode_tok_s: comp.decode_tok_s,
-                            verified_pass,
-                        });
-                        SpeculateLaneResult {
-                            lane,
-                            label,
-                            temperature: temp,
-                            status,
-                            verified_pass,
-                            score,
-                            tir_hops,
-                            tir_errors,
-                            decode_tok_s: comp.decode_tok_s,
-                            elapsed_ms,
-                            content: scrubbed_content,
-                            reasoning: scrubbed_reasoning,
-                            diff_preview,
-                            reason: scrubbed_reason,
-                        }
-                    }
-                    Err(e) => {
-                        let msg = rt.scrub(&e.to_string());
-                        let _ = spec_tx.send(SpeculateEvent::LaneUpdate {
-                            lane,
-                            label: label.clone(),
-                            status: "error".to_string(),
-                            delta_preview: msg.clone(),
-                            tir_hops: 0,
-                            tir_errors: 1,
-                            decode_tok_s: 0.0,
-                            verified_pass: false,
-                        });
-                        SpeculateLaneResult {
-                            lane,
-                            label,
-                            temperature: temp,
-                            status: "error".to_string(),
-                            verified_pass: false,
-                            score: -1000.0,
-                            tir_hops: 0,
-                            tir_errors: 1,
-                            decode_tok_s: 0.0,
-                            elapsed_ms,
-                            content: String::new(),
-                            reasoning: String::new(),
-                            diff_preview: None,
-                            reason: msg,
-                        }
-                    }
-                };
-                lane_result
-            }));
-        }
-
-        let joined = futures_util::future::join_all(handles).await;
-        let mut lanes: Vec<SpeculateLaneResult> =
-            joined.into_iter().filter_map(|r| r.ok()).collect();
-        lanes.sort_by_key(|l| l.lane);
-
-        if lanes.is_empty() {
-            anyhow::bail!("speculative tournament produced no lane results");
-        }
-
-        let mut winner_idx = lanes
-            .iter()
-            .enumerate()
-            .max_by(|(_, a), (_, b)| {
-                a.score
-                    .partial_cmp(&b.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .map(|(i, _)| i)
-            .unwrap_or(0);
-
-        // Consumer 3: When >= 2 non-error lanes share the top verification tier and sit
-        // within a close heuristic band (<= 0.15), consult the calibrated decision adapter
-        // to break the tie. On abstention or adapter unavailability, keep the heuristic winner.
-        if self.decision.is_enabled() && lanes.len() >= 2 {
-            let best_score = lanes[winner_idx].score;
-            let best_verified = lanes[winner_idx].verified_pass;
-            let tied_indices: Vec<usize> = lanes
-                .iter()
-                .enumerate()
-                .filter(|(_, l)| {
-                    l.status != "error"
-                        && l.verified_pass == best_verified
-                        && (best_score - l.score).abs() <= 0.15
-                })
-                .map(|(i, _)| i)
-                .collect();
-            if tied_indices.len() >= 2 {
-                let tied_refs: Vec<&SpeculateLaneResult> =
-                    tied_indices.iter().map(|&i| &lanes[i]).collect();
-                if let Some((picked_pos, decision_id)) =
-                    self.decision.break_speculate_tie(prompt, &tied_refs).await
-                {
-                    if let Some(&picked_idx) = tied_indices.get(picked_pos) {
-                        winner_idx = picked_idx;
-                        lanes[winner_idx].reason = format!(
-                            "{} (decision-harness tie-break: {})",
-                            lanes[winner_idx].reason, decision_id
-                        );
-                    }
-                }
-            }
-        }
-
-        for (i, lane) in lanes.iter_mut().enumerate() {
-            if i == winner_idx {
-                if lane.status != "error" {
-                    lane.status = "winner".to_string();
-                }
-            } else if lane.status != "error" {
-                lane.status = "folded".to_string();
-            }
-        }
-
-        let winner = lanes[winner_idx].clone();
-        let winner_lane = winner.lane;
-        let _ = tx.send(SpeculateEvent::SpeculateDone {
-            winner_lane,
-            winner: winner.clone(),
-            lanes,
-            elapsed_ms: t_all.elapsed().as_millis() as u64,
-        });
-        Ok(winner)
-    }
-
-    /// Apply a speculative branch's unified diff through `EffectEngine` with full scope path
-    /// enforcement (including every diff target file), a pre-apply git checkpoint, and
-    /// SHA-256 hash-chained audit logging.
-    pub async fn apply_speculate_branch(
-        &self,
-        session_id: Option<&str>,
-        repo_dir: Option<&str>,
-        diff: &str,
-        scope_id: Option<&str>,
-        verified_pass: bool,
-    ) -> Result<SpeculateApplyResult> {
-        let trimmed_diff = diff.trim();
-        if trimmed_diff.is_empty() {
-            anyhow::bail!("speculative branch diff is empty");
-        }
-        let extracted =
-            extract_unified_diff(trimmed_diff).unwrap_or_else(|| trimmed_diff.to_string());
-        let target_files = extract_diff_target_paths(&extracted);
-        if target_files.is_empty() {
-            anyhow::bail!(
-                "speculative branch diff does not contain valid unified diff file headers"
-            );
-        }
-
-        let target_repo = repo_dir
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|r| resolve_tool_path(&self.config.cwd, r))
-            .unwrap_or_else(|| resolve_tool_path(&self.config.cwd, "."));
-        let active_scope = if scope_id.is_some() {
-            self.resolve_scope_sync(scope_id)?
-        } else {
-            self.resolve_scope(session_id).await?
-        };
-
-        let audit_sid = session_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("speculate");
-
-        if let Err(e) = enforce_scope_path_for_def(active_scope.as_ref(), &target_repo) {
-            let _ = self.effects.record_custom_audit(
-                audit_sid,
-                "speculate_apply",
-                &format!("Blocked speculative apply on {}", target_repo.display()),
-                "scope_denied",
-                false,
-                &e.to_string(),
-            );
-            return Err(e);
-        }
-        for rel in &target_files {
-            let full = if rel.is_absolute() {
-                rel.clone()
-            } else {
-                target_repo.join(rel)
-            };
-            if let Err(e) = enforce_scope_path_for_def(active_scope.as_ref(), &full) {
-                let _ = self.effects.record_custom_audit(
-                    audit_sid,
-                    "speculate_apply",
-                    &format!("Blocked speculative apply touching {}", full.display()),
-                    "scope_denied",
-                    false,
-                    &e.to_string(),
-                );
-                return Err(e);
-            }
-        }
-
-        let cp_mgr = CheckpointManager::new(target_repo.clone());
-        let cp_sid = audit_sid.to_string();
-        let cp_turn = format!(
-            "speculate-{}-{}",
-            Utc::now().format("%Y%m%d%H%M%S"),
-            &Uuid::new_v4().to_string()[..6]
-        );
-        let checkpoint_ref = tokio::task::spawn_blocking(move || {
-            cp_mgr.create_checkpoint(&cp_sid, &cp_turn, "pre-speculate-apply")
-        })
-        .await
-        .ok()
-        .and_then(|r| r.ok())
-        .flatten()
-        .map(|c| c.ref_name);
-
-        let repo_str = target_repo.to_string_lossy().to_string();
-        let req = EffectRequest::ApplyVerifiedDiff {
-            repo_dir: repo_str.clone(),
-            diff: extracted,
-            verified_badge: verified_pass,
-        };
-        let outcome = self
-            .effects
-            .execute(audit_sid, &req, "speculate_apply")
-            .await;
-
-        Ok(SpeculateApplyResult {
-            ok: outcome.ok,
-            status: outcome.status,
-            output: self.scrub(&outcome.output),
-            audit_id: outcome.audit_id,
-            repo_dir: repo_str,
-            files_touched: target_files
-                .into_iter()
-                .map(|p| p.to_string_lossy().to_string())
-                .collect(),
-            checkpoint_ref,
-        })
     }
 
     pub async fn active_model(&self) -> String {

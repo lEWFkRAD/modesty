@@ -17,3 +17,6 @@ modesty-rsi = { path = "../modesty-rsi" }
 
 [dev-dependencies]
 modesty-secrets = { path = "../modesty-secrets" }
+
+[lints]
+workspace = true

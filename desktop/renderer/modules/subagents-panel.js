@@ -20,16 +20,14 @@
   };
 
   const esc = window.ModestyUtils.escHtml;
-
-  function fmtElapsed(ms) {
-    const n = Number(ms);
-    if (!Number.isFinite(n) || n <= 0) return '0.0s';
-    const sec = n / 1000;
-    if (sec < 60) return `${sec.toFixed(1)}s`;
-    const m = Math.floor(sec / 60);
-    const s = Math.floor(sec % 60);
-    return `${m}m${String(s).padStart(2, '0')}s`;
-  }
+  const {
+    formatElapsed: fmtElapsed,
+    postJson,
+    bindHotkey,
+    openModal,
+    closeModal,
+    createTimeoutLoop,
+  } = window.PanelShell;
 
   function isActiveStatus(status) {
     const s = String(status || '').toLowerCase();
@@ -76,12 +74,19 @@
       liveContent: '',
       streamAbort: null,
       streamForId: null,
-      pollTimer: null,
       tickTimer: null,
       pollSeq: 0,
       pollErrorCount: 0,
       inlineCards: new Map(), // id -> HTMLElement
     };
+
+    const poller = createTimeoutLoop(() => refresh(false), () => {
+      const anyActive = (state.summary.running || 0) + (state.summary.paused || 0) > 0;
+      const baseMs = anyActive ? 2500 : 9000;
+      return state.pollErrorCount > 0
+        ? Math.min(30000, 2500 * Math.pow(2, state.pollErrorCount - 1))
+        : baseMs;
+    });
 
     function currentSessionId() {
       const sid = host.getSessionId?.();
@@ -163,31 +168,11 @@
       card.className = `inline-sa-row tone-${tone}${watching ? ' watching' : ''}`;
       card.dataset.saId = info.id;
       card.innerHTML = `
-        <div class="inline-sa-main">
-          <div class="inline-sa-top">
-            <span class="sa-led tone-${tone}" aria-hidden="true"></span>
-            <span class="inline-sa-role">${esc(info.role || 'specialist')}</span>
-            <span class="sa-mode-tag ${info.read_only ? 'ro' : 'rw'}">${info.read_only ? 'RO' : 'RW'}</span>
-            <span class="inline-sa-sep">·</span>
-            <span class="inline-sa-status tone-${tone}">${esc(statusLabel(info.status))}</span>
-            <span class="inline-sa-telemetry">
-              <span>${esc(stepTxt)}</span>
-              <span>·</span>
-              <span>${info.tir_hops || 0}h</span>
-              <span>·</span>
-              <span data-sa-elapsed="${esc(info.id)}">${fmtElapsed(info.elapsed_ms)}</span>
-            </span>
-            <span class="inline-sa-cta ${watching ? 'active' : ''}">
-              <span>${watching ? 'Watching' : (active ? 'Watch' : 'View')}</span>
+        <div class="inline-sa-main"><div class="inline-sa-top"><span class="sa-led tone-${tone}" aria-hidden="true"></span><span class="inline-sa-role">${esc(info.role || 'specialist')}</span><span class="sa-mode-tag ${info.read_only ? 'ro' : 'rw'}">${info.read_only ? 'RO' : 'RW'}</span><span class="inline-sa-sep">·</span><span class="inline-sa-status tone-${tone}">${esc(statusLabel(info.status))}</span><span class="inline-sa-telemetry"><span>${esc(stepTxt)}</span><span>·</span><span>${info.tir_hops || 0}h</span><span>·</span><span data-sa-elapsed="${esc(info.id)}">${fmtElapsed(info.elapsed_ms)}</span></span><span class="inline-sa-cta ${watching ? 'active' : ''}"><span>${watching ? 'Watching' : (active ? 'Watch' : 'View')}</span>
               ${ICO.chev}
-            </span>
-          </div>
+            </span></div>
           ${promptTxt ? `<div class="inline-sa-prompt" title="${esc(promptTxt)}">${esc(promptTxt)}</div>` : ''}
-          <div class="inline-sa-foot">
-            <div class="inline-sa-track"><div class="sa-progress-fill tone-${tone}" style="width:${pct}%"></div></div>
-            <span class="inline-sa-act" title="${esc(activityTxt)}">${esc(activityTxt)}</span>
-          </div>
-        </div>
+          <div class="inline-sa-foot"><div class="inline-sa-track"><div class="sa-progress-fill tone-${tone}" style="width:${pct}%"></div></div><span class="inline-sa-act" title="${esc(activityTxt)}">${esc(activityTxt)}</span></div></div>
       `;
     }
 
@@ -271,27 +256,12 @@
         const stepTxt = s.max_steps > 0 ? `${s.step || 0}/${s.max_steps}` : statusLabel(s.status);
         const tip = [s.role, s.prompt_preview, s.last_activity].filter(Boolean).join(' — ');
         return `
-          <button type="button" class="sa-rail-pill tone-${tone}${watching ? ' watching' : ''}" data-sa-action="watch" data-sa-id="${esc(s.id)}" title="${esc(tip)}">
-            <span class="sa-led tone-${tone}" aria-hidden="true"></span>
-            <span class="sa-rail-role">${esc(s.role)}</span>
-            <span class="sa-rail-meta">${esc(stepTxt)}</span>
-            <span class="sa-rail-time" data-sa-elapsed="${esc(s.id)}">${fmtElapsed(s.elapsed_ms)}</span>
-          </button>
+          <button type="button" class="sa-rail-pill tone-${tone}${watching ? ' watching' : ''}" data-sa-action="watch" data-sa-id="${esc(s.id)}" title="${esc(tip)}"><span class="sa-led tone-${tone}" aria-hidden="true"></span><span class="sa-rail-role">${esc(s.role)}</span><span class="sa-rail-meta">${esc(stepTxt)}</span><span class="sa-rail-time" data-sa-elapsed="${esc(s.id)}">${fmtElapsed(s.elapsed_ms)}</span></button>
         `;
       }).join('');
 
       dock.innerHTML = `
-        <div class="sa-rail-inner">
-          <span class="sa-rail-label" title="Subagents spawned in this session">
-            <span class="sa-led ${activeCount > 0 ? 'tone-running' : 'tone-done'}" aria-hidden="true"></span>
-            <span>${activeCount > 0 ? `${activeCount} active` : `${items.length} agent${items.length === 1 ? '' : 's'}`}</span>
-          </span>
-          <div class="sa-rail-pills">${pillsHtml}</div>
-          <div class="sa-rail-tools">
-            <button type="button" class="sa-rail-icon-btn" data-sa-action="open-spawn" title="Delegate a subtask to a subagent">${ICO.plus}</button>
-            <button type="button" class="sa-rail-icon-btn" data-sa-action="open-fleet" title="Open Subagent Fleet (Ctrl+Shift+U)">${ICO.expand}</button>
-          </div>
-        </div>
+        <div class="sa-rail-inner"><span class="sa-rail-label" title="Subagents spawned in this session"><span class="sa-led ${activeCount > 0 ? 'tone-running' : 'tone-done'}" aria-hidden="true"></span><span>${activeCount > 0 ? `${activeCount} active` : `${items.length} agent${items.length === 1 ? '' : 's'}`}</span></span><div class="sa-rail-pills">${pillsHtml}</div><div class="sa-rail-tools"><button type="button" class="sa-rail-icon-btn" data-sa-action="open-spawn" title="Delegate a subtask to a subagent">${ICO.plus}</button><button type="button" class="sa-rail-icon-btn" data-sa-action="open-fleet" title="Open Subagent Fleet (Ctrl+Shift+U)">${ICO.expand}</button></div></div>
       `;
     }
 
@@ -307,36 +277,20 @@
         const liveBlocks = [];
         if (active && state.liveReasoning) {
           liveBlocks.push(`
-            <div class="sa-stream-box reasoning">
-              <div class="sa-stream-head"><span class="sa-led tone-running"></span><span>Thinking</span></div>
-              <pre data-sa-live-box="reasoning">${esc(state.liveReasoning.slice(-2400))}</pre>
-            </div>
+            <div class="sa-stream-box reasoning"><div class="sa-stream-head"><span class="sa-led tone-running"></span><span>Thinking</span></div><pre data-sa-live-box="reasoning">${esc(state.liveReasoning.slice(-2400))}</pre></div>
           `);
         }
         if (active && state.liveContent) {
           liveBlocks.push(`
-            <div class="sa-stream-box content">
-              <div class="sa-stream-head"><span class="sa-led tone-done"></span><span>Drafting</span></div>
-              <pre data-sa-live-box="content">${esc(state.liveContent.slice(-2400))}</pre>
-            </div>
+            <div class="sa-stream-box content"><div class="sa-stream-head"><span class="sa-led tone-done"></span><span>Drafting</span></div><pre data-sa-live-box="content">${esc(state.liveContent.slice(-2400))}</pre></div>
           `);
         }
         const rows = events.map((ev) => {
           const kindCls = ev.ok === false ? 'err' : (ev.kind === 'steer' ? 'steer' : (ev.kind === 'tir_hop' ? 'tir' : ''));
           return `
-            <div class="sa-timeline-item ${kindCls}">
-              <div class="sa-timeline-gutter">
-                <span class="sa-timeline-dot"></span>
-              </div>
-              <div class="sa-timeline-content">
-                <div class="sa-timeline-head">
-                  <span class="sa-timeline-kind">${esc(ev.kind)}</span>
-                  <span class="sa-timeline-lbl">${esc(ev.label)}</span>
-                  <span class="sa-timeline-ts">+${fmtElapsed(ev.elapsed_ms)}</span>
-                </div>
+            <div class="sa-timeline-item ${kindCls}"><div class="sa-timeline-gutter"><span class="sa-timeline-dot"></span></div><div class="sa-timeline-content"><div class="sa-timeline-head"><span class="sa-timeline-kind">${esc(ev.kind)}</span><span class="sa-timeline-lbl">${esc(ev.label)}</span><span class="sa-timeline-ts">+${fmtElapsed(ev.elapsed_ms)}</span></div>
                 ${ev.detail ? `<div class="sa-timeline-det">${esc(ev.detail)}</div>` : ''}
-              </div>
-            </div>
+              </div></div>
           `;
         }).join('');
         tabBody = `
@@ -354,10 +308,7 @@
           tabBody = `<div class="sa-empty-sub"><strong>Assigned task</strong><pre class="sa-msg-text">${esc(info.prompt || info.prompt_preview || '')}</pre></div>`;
         } else {
           tabBody = `<div class="sa-transcript">${visibleMsgs.map((m) => `
-            <div class="sa-msg role-${esc(m.role)}">
-              <div class="sa-msg-role">${esc(m.role)}${m.name ? ` · ${esc(m.name)}` : ''}</div>
-              <pre class="sa-msg-text">${esc(String(m.content || '').slice(0, 4000))}</pre>
-            </div>
+            <div class="sa-msg role-${esc(m.role)}"><div class="sa-msg-role">${esc(m.role)}${m.name ? ` · ${esc(m.name)}` : ''}</div><pre class="sa-msg-text">${esc(String(m.content || '').slice(0, 4000))}</pre></div>
           `).join('')}</div>`;
         }
       }
@@ -372,62 +323,32 @@
             const st = statusTone(s.status);
             const isSel = s.id === info.id;
             return `
-              <button type="button" class="sa-switcher-pill ${isSel ? 'active' : ''}" data-sa-switch="${esc(s.id)}" title="${esc(s.prompt_preview || s.role)}">
-                <span class="sa-led tone-${st}"></span>
-                <span>${esc(s.role)}</span>
-                <span class="sa-switcher-step">${s.step || 0}/${s.max_steps || 8}</span>
-              </button>
+              <button type="button" class="sa-switcher-pill ${isSel ? 'active' : ''}" data-sa-switch="${esc(s.id)}" title="${esc(s.prompt_preview || s.role)}"><span class="sa-led tone-${st}"></span><span>${esc(s.role)}</span><span class="sa-switcher-step">${s.step || 0}/${s.max_steps || 8}</span></button>
             `;
           }).join('')}
-          <button type="button" class="sa-switcher-pill add" data-sa-open-fleet="1" title="Open full Subagent Fleet">${ICO.expand}</button>
-        </div>
+          <button type="button" class="sa-switcher-pill add" data-sa-open-fleet="1" title="Open full Subagent Fleet">${ICO.expand}</button></div>
       ` : '';
 
       return `
         <div class="sa-detail-wrap${compact ? ' compact' : ''}">
           ${switcherHtml}
-          <div class="sa-detail-head">
-            <div class="sa-detail-title-row">
-              <span class="sa-led tone-${tone}"></span>
-              <h4>${esc(info.role)}</h4>
-              <span class="sa-mode-tag ${info.read_only ? 'ro' : 'rw'}">${info.read_only ? 'RO' : 'RW'}</span>
-              <span class="sa-status-pill tone-${tone}">${esc(statusLabel(info.status))}</span>
+          <div class="sa-detail-head"><div class="sa-detail-title-row"><span class="sa-led tone-${tone}"></span><h4>${esc(info.role)}</h4><span class="sa-mode-tag ${info.read_only ? 'ro' : 'rw'}">${info.read_only ? 'RO' : 'RW'}</span><span class="sa-status-pill tone-${tone}">${esc(statusLabel(info.status))}</span>
               ${active ? `
-                <div class="sa-inline-ctrls">
-                  <button type="button" class="sa-icon-ctrl" data-sa-ctrl="${info.status === 'paused' ? 'resume' : 'pause'}" title="${info.status === 'paused' ? 'Resume' : 'Pause'}">${info.status === 'paused' ? ICO.play : ICO.pause}</button>
-                  <button type="button" class="sa-icon-ctrl" data-sa-ctrl="stop" title="Stop gracefully &amp; summarize">${ICO.stop}</button>
-                  <button type="button" class="sa-icon-ctrl danger" data-sa-ctrl="kill" title="Kill immediately">${ICO.kill}</button>
-                </div>
+                <div class="sa-inline-ctrls"><button type="button" class="sa-icon-ctrl" data-sa-ctrl="${info.status === 'paused' ? 'resume' : 'pause'}" title="${info.status === 'paused' ? 'Resume' : 'Pause'}">${info.status === 'paused' ? ICO.play : ICO.pause}</button><button type="button" class="sa-icon-ctrl" data-sa-ctrl="stop" title="Stop gracefully &amp; summarize">${ICO.stop}</button><button type="button" class="sa-icon-ctrl danger" data-sa-ctrl="kill" title="Kill immediately">${ICO.kill}</button></div>
               ` : ''}
-            </div>
-            <div class="sa-detail-metrics">
-              <span>Step ${info.step || 0}/${info.max_steps || 8}</span>
-              <span>·</span>
-              <span>${info.tir_hops || 0} TIR</span>
-              <span>·</span>
-              <span>${info.tool_calls || 0} tools</span>
-              <span>·</span>
-              <span data-sa-elapsed="${esc(info.id)}">${fmtElapsed(info.elapsed_ms)}</span>
+            </div><div class="sa-detail-metrics"><span>Step ${info.step || 0}/${info.max_steps || 8}</span><span>·</span><span>${info.tir_hops || 0} TIR</span><span>·</span><span>${info.tool_calls || 0} tools</span><span>·</span><span data-sa-elapsed="${esc(info.id)}">${fmtElapsed(info.elapsed_ms)}</span>
               ${info.model ? `<span>·</span><span>${esc(info.model)}</span>` : ''}
-            </div>
-            <div class="sa-detail-track"><div class="sa-progress-fill tone-${tone}" style="width:${pct}%"></div></div>
+            </div><div class="sa-detail-track"><div class="sa-progress-fill tone-${tone}" style="width:${pct}%"></div></div>
             ${(info.prompt_preview || info.prompt) ? `<div class="sa-detail-prompt" title="${esc(info.prompt || info.prompt_preview || '')}">${esc(info.prompt_preview || info.prompt || '')}</div>` : ''}
           </div>
 
-          <div class="sa-detail-tabs">
-            <button type="button" class="sa-tab-btn ${state.tab === 'trace' ? 'active' : ''}" data-sa-tab="trace">Live Work <span class="sa-tab-n">${events.length}</span></button>
-            <button type="button" class="sa-tab-btn ${state.tab === 'summary' ? 'active' : ''}" data-sa-tab="summary">Summary</button>
-            <button type="button" class="sa-tab-btn ${state.tab === 'transcript' ? 'active' : ''}" data-sa-tab="transcript">Transcript <span class="sa-tab-n">${messages.filter((m) => m.role !== 'system').length}</span></button>
-          </div>
+          <div class="sa-detail-tabs"><button type="button" class="sa-tab-btn ${state.tab === 'trace' ? 'active' : ''}" data-sa-tab="trace">Live Work <span class="sa-tab-n">${events.length}</span></button><button type="button" class="sa-tab-btn ${state.tab === 'summary' ? 'active' : ''}" data-sa-tab="summary">Summary</button><button type="button" class="sa-tab-btn ${state.tab === 'transcript' ? 'active' : ''}" data-sa-tab="transcript">Transcript <span class="sa-tab-n">${messages.filter((m) => m.role !== 'system').length}</span></button></div>
 
           <div class="sa-detail-scroll">${tabBody}</div>
 
-          <form class="sa-steer-bar" data-sa-steer-form="1">
-            <input class="sa-steer-input" type="text" placeholder="${active ? 'Steer this subagent live…' : 'Send follow-up to continue…'}" autocomplete="off" />
+          <form class="sa-steer-bar" data-sa-steer-form="1"><input class="sa-steer-input" type="text" placeholder="${active ? 'Steer this subagent live…' : 'Send follow-up to continue…'}" autocomplete="off" />
             ${active ? `<label class="sa-int-toggle" title="Interrupt the in-flight step immediately"><input class="sa-steer-interrupt" type="checkbox" checked /><span>Now</span></label>` : ''}
-            <button type="submit" class="sa-steer-send" title="${active ? 'Send steering' : 'Continue subagent'}">${ICO.send}</button>
-          </form>
-        </div>
+            <button type="submit" class="sa-steer-send" title="${active ? 'Send steering' : 'Continue subagent'}">${ICO.send}</button></form></div>
       `;
     }
 
@@ -555,30 +476,7 @@
       backdrop.setAttribute('aria-modal', 'true');
       backdrop.setAttribute('aria-label', 'Subagent Fleet');
       backdrop.innerHTML = `
-        <div class="nocturne-modal wide subagents-modal">
-          <div class="nocturne-modal-head">
-            <div class="subagents-modal-title-wrap">
-              <h3>Subagent Fleet</h3>
-              <span class="subagents-modal-slots" id="sa-modal-slots">0/4 slots</span>
-            </div>
-            <div class="subagents-modal-head-actions">
-              <button type="button" class="btn-secondary small" id="sa-modal-spawn-btn">+ Spawn</button>
-              <button type="button" class="btn-secondary small" id="sa-modal-refresh-btn">Refresh</button>
-              <button type="button" class="icon-btn" id="sa-modal-close-btn" aria-label="Close" title="Close (Esc)">×</button>
-            </div>
-          </div>
-          <div class="subagents-modal-body">
-            <aside class="subagents-modal-list">
-              <div class="subagents-filter-bar" id="sa-filter-bar">
-                <button type="button" class="sa-filter-btn active" data-sa-filter="session">This Thread</button>
-                <button type="button" class="sa-filter-btn" data-sa-filter="active">Active</button>
-                <button type="button" class="sa-filter-btn" data-sa-filter="all">All</button>
-              </div>
-              <div class="subagents-list-items" id="sa-modal-list-items"></div>
-            </aside>
-            <section class="subagents-modal-detail" id="sa-modal-detail"></section>
-          </div>
-        </div>
+        <div class="nocturne-modal wide subagents-modal"><div class="nocturne-modal-head"><div class="subagents-modal-title-wrap"><h3>Subagent Fleet</h3><span class="subagents-modal-slots" id="sa-modal-slots">0/4 slots</span></div><div class="subagents-modal-head-actions"><button type="button" class="btn-secondary small" id="sa-modal-spawn-btn">+ Spawn</button><button type="button" class="btn-secondary small" id="sa-modal-refresh-btn">Refresh</button><button type="button" class="icon-btn" id="sa-modal-close-btn" aria-label="Close" title="Close (Esc)">×</button></div></div><div class="subagents-modal-body"><aside class="subagents-modal-list"><div class="subagents-filter-bar" id="sa-filter-bar"><button type="button" class="sa-filter-btn active" data-sa-filter="session">This Thread</button><button type="button" class="sa-filter-btn" data-sa-filter="active">Active</button><button type="button" class="sa-filter-btn" data-sa-filter="all">All</button></div><div class="subagents-list-items" id="sa-modal-list-items"></div></aside><section class="subagents-modal-detail" id="sa-modal-detail"></section></div></div>
       `;
       document.body.appendChild(backdrop);
 
@@ -627,43 +525,7 @@
         .concat(models.map((m) => `<option value="${esc(m.id || m.name)}">${esc(m.label || m.id || m.name)}</option>`))
         .join('');
       return `
-        <form id="sa-spawn-form" class="sa-spawn-form">
-          <div class="sa-detail-head">
-            <h4>Spawn Specialist Subagent</h4>
-            <p class="sa-detail-sub">Runs concurrently on its own GPU slot while you watch live background work and steer anytime.</p>
-          </div>
-          <div class="sa-preset-row">
-            <button type="button" class="sa-preset-chip" data-sa-role-preset="researcher">Researcher (RO)</button>
-            <button type="button" class="sa-preset-chip" data-sa-role-preset="coder">Coder (RW)</button>
-            <button type="button" class="sa-preset-chip" data-sa-role-preset="security-reviewer">Security Reviewer (RO)</button>
-            <button type="button" class="sa-preset-chip" data-sa-role-preset="accountant">Accountant</button>
-          </div>
-          <div class="sa-form-grid">
-            <label class="sa-field">
-              <span>Role / Specialist</span>
-              <input id="sa-spawn-role" type="text" value="researcher" required />
-            </label>
-            <label class="sa-field">
-              <span>Max Steps</span>
-              <input id="sa-spawn-steps" type="number" min="1" max="20" value="8" />
-            </label>
-            <label class="sa-field">
-              <span>Model Override</span>
-              <select id="sa-spawn-model">${modelOptions}</select>
-            </label>
-            <label class="sa-field sa-field-check">
-              <input id="sa-spawn-ro" type="checkbox" checked />
-              <span>Read-only (no file mutations)</span>
-            </label>
-          </div>
-          <label class="sa-field">
-            <span>Subtask Prompt</span>
-            <textarea id="sa-spawn-prompt" rows="5" placeholder="Describe the focused task, target files, and what you want returned…"></textarea>
-          </label>
-          <div class="sa-form-actions">
-            <button type="submit" class="btn-primary">Launch Subagent</button>
-          </div>
-        </form>
+        <form id="sa-spawn-form" class="sa-spawn-form"><div class="sa-detail-head"><h4>Spawn Specialist Subagent</h4><p class="sa-detail-sub">Runs concurrently on its own GPU slot while you watch live background work and steer anytime.</p></div><div class="sa-preset-row"><button type="button" class="sa-preset-chip" data-sa-role-preset="researcher">Researcher (RO)</button><button type="button" class="sa-preset-chip" data-sa-role-preset="coder">Coder (RW)</button><button type="button" class="sa-preset-chip" data-sa-role-preset="security-reviewer">Security Reviewer (RO)</button><button type="button" class="sa-preset-chip" data-sa-role-preset="accountant">Accountant</button></div><div class="sa-form-grid"><label class="sa-field"><span>Role / Specialist</span><input id="sa-spawn-role" type="text" value="researcher" required /></label><label class="sa-field"><span>Max Steps</span><input id="sa-spawn-steps" type="number" min="1" max="20" value="8" /></label><label class="sa-field"><span>Model Override</span><select id="sa-spawn-model">${modelOptions}</select></label><label class="sa-field sa-field-check"><input id="sa-spawn-ro" type="checkbox" checked /><span>Read-only (no file mutations)</span></label></div><label class="sa-field"><span>Subtask Prompt</span><textarea id="sa-spawn-prompt" rows="5" placeholder="Describe the focused task, target files, and what you want returned…"></textarea></label><div class="sa-form-actions"><button type="submit" class="btn-primary">Launch Subagent</button></div></form>
       `;
     }
 
@@ -693,16 +555,7 @@
             const pct = s.max_steps > 0 ? Math.min(100, Math.round(((s.step || 0) / s.max_steps) * 100)) : (active ? 15 : 100);
             const sel = s.id === state.selectedId;
             return `
-              <button type="button" class="sa-list-row ${sel ? 'selected' : ''}" data-sa-select="${esc(s.id)}">
-                <div class="sa-list-row-top">
-                  <span class="sa-led tone-${tone}"></span>
-                  <span class="sa-list-role">${esc(s.role)}</span>
-                  <span class="sa-mode-tag ${s.read_only ? 'ro' : 'rw'}">${s.read_only ? 'RO' : 'RW'}</span>
-                  <span class="sa-list-time" data-sa-elapsed="${esc(s.id)}">${fmtElapsed(s.elapsed_ms)}</span>
-                </div>
-                <div class="sa-list-track"><div class="sa-progress-fill tone-${tone}" style="width:${pct}%"></div></div>
-                <div class="sa-list-sub">${esc(s.last_activity || s.prompt_preview || statusLabel(s.status))}</div>
-              </button>
+              <button type="button" class="sa-list-row ${sel ? 'selected' : ''}" data-sa-select="${esc(s.id)}"><div class="sa-list-row-top"><span class="sa-led tone-${tone}"></span><span class="sa-list-role">${esc(s.role)}</span><span class="sa-mode-tag ${s.read_only ? 'ro' : 'rw'}">${s.read_only ? 'RO' : 'RW'}</span><span class="sa-list-time" data-sa-elapsed="${esc(s.id)}">${fmtElapsed(s.elapsed_ms)}</span></div><div class="sa-list-track"><div class="sa-progress-fill tone-${tone}" style="width:${pct}%"></div></div><div class="sa-list-sub">${esc(s.last_activity || s.prompt_preview || statusLabel(s.status))}</div></button>
             `;
           }).join('');
         }
@@ -981,25 +834,18 @@
     }
 
     function schedulePoll() {
-      if (state.pollTimer) clearTimeout(state.pollTimer);
-      const anyActive = (state.summary.running || 0) + (state.summary.paused || 0) > 0;
-      const baseMs = anyActive ? 2500 : 9000;
-      const ms = state.pollErrorCount > 0
-        ? Math.min(30000, 2500 * Math.pow(2, state.pollErrorCount - 1))
-        : baseMs;
-      state.pollTimer = setTimeout(() => refresh(false), ms);
+      poller.schedule();
     }
 
     async function sendSteer(id, message, interrupt) {
       if (!id || !message) return false;
       try {
-        const res = await host.apiFetch(`/api/subagents/${encodeURIComponent(id)}/steer`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message, interrupt: Boolean(interrupt) }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.ok) {
+        const { ok, data } = await postJson(
+          host.apiFetch,
+          `/api/subagents/${encodeURIComponent(id)}/steer`,
+          { message, interrupt: Boolean(interrupt) },
+        );
+        if (!ok || !data.ok) {
           host.showToast?.(data.error || 'Failed to steer subagent', 'err');
           return false;
         }
@@ -1024,13 +870,12 @@
     async function sendControl(id, control) {
       if (!id || !control) return;
       try {
-        const res = await host.apiFetch(`/api/subagents/${encodeURIComponent(id)}/control`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ control }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.ok) {
+        const { ok, data } = await postJson(
+          host.apiFetch,
+          `/api/subagents/${encodeURIComponent(id)}/control`,
+          { control },
+        );
+        if (!ok || !data.ok) {
           host.showToast?.(data.error || `Failed to ${control} subagent`, 'err');
           return;
         }
@@ -1046,16 +891,11 @@
 
     async function spawnDirect(payload) {
       try {
-        const res = await host.apiFetch('/api/subagents/spawn', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            session_id: currentSessionId(),
-            ...payload,
-          }),
+        const { ok, data } = await postJson(host.apiFetch, '/api/subagents/spawn', {
+          session_id: currentSessionId(),
+          ...payload,
         });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.ok) {
+        if (!ok || !data.ok) {
           host.showToast?.(data.error || 'Failed to spawn subagent', 'err');
           return null;
         }
@@ -1078,8 +918,7 @@
       const backdrop = ensureModal();
       state.open = true;
       state.spawnOpen = Boolean(openSpawn);
-      backdrop.classList.remove('hidden');
-      window.StudioModules?.ModalManager?.open?.(backdrop, close, { initialFocus: '#sa-modal-close-btn' });
+      openModal(backdrop, close, { initialFocus: '#sa-modal-close-btn' });
       if (targetId) {
         state.selectedId = targetId;
         const sid = currentSessionId();
@@ -1105,10 +944,7 @@
       state.open = false;
       if (!state.sideOpen) stopDetailStream();
       const backdrop = document.getElementById('subagents-modal');
-      if (backdrop) {
-        backdrop.classList.add('hidden');
-        window.StudioModules?.ModalManager?.close?.(backdrop);
-      }
+      if (backdrop) closeModal(backdrop);
     }
 
     function handleSubagentStart(ev, msgRow) {
@@ -1188,14 +1024,10 @@
       pillBtn.onclick = () => open(null, false);
     }
 
-    document.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'u') {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        if (state.open) close();
-        else open(null, false);
-      }
-    });
+    bindHotkey('u', () => {
+      if (state.open) close();
+      else open(null, false);
+    }, { stop: true });
 
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) {

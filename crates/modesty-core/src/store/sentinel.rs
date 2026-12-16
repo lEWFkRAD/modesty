@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use modesty_effects::sha256_hex;
 
-use crate::desk::{NewSentinelCase, SentinelCase};
+use crate::sentinel::{NewSentinelCase, SentinelCase};
 
 use super::SessionStore;
 

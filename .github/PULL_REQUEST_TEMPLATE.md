@@ -16,7 +16,7 @@ safety invariants gets called out here explicitly.
 - [ ] `cargo fmt --all -- --check` passes
 - [ ] `cargo test --workspace` passes
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings` passes
-- [ ] `npm --prefix desktop run check` passes (if `desktop/` changed)
+- [ ] `node desktop/check.mjs && node --test desktop/tests/*.test.mjs` passes (if `desktop/` changed)
 - [ ] Added or updated unit/integration tests for new behavior
 - [ ] CI is green on this PR
 

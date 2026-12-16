@@ -4946,160 +4946,6 @@ async fn queue_mock_registry() -> Option<PluginRegistry> {
     Some(reg)
 }
 
-#[tokio::test]
-async fn mcp_cross_server_calls_run_concurrently_while_one_server_stays_ordered() {
-    let Some(mut reg) = queue_mock_registry().await else {
-        eprintln!("skipping: python3 unavailable for mock MCP servers");
-        return;
-    };
-
-    // Turn-loop style descriptor resolution from trusted registry metadata.
-    let alpha_desc = crate::parallel_tools::describe_batch_call(
-        0,
-        "/ws",
-        "mcp__alpha__work",
-        &json!({"ms": 150}),
-        crate::runtime::resolve_plugin_call_target(&reg, "mcp__alpha__work", &json!({"ms": 150}))
-            .as_ref(),
-        false,
-    );
-    let beta_target =
-        crate::runtime::resolve_plugin_call_target(&reg, "mcp__beta__work", &json!({"ms": 150}))
-            .expect("beta target resolves");
-    assert_eq!(alpha_desc.plugin.as_deref(), Some("alpha"));
-    assert!(!beta_target.read_only);
-
-    // Two different servers in one batch: one lane, no cross-server queue.
-    let cross = vec![
-        alpha_desc.clone(),
-        crate::parallel_tools::describe_batch_call(
-            1,
-            "/ws",
-            "mcp__beta__work",
-            &json!({"ms": 150}),
-            Some(&beta_target),
-            false,
-        ),
-    ];
-    let cross_waves = crate::parallel_tools::plan_tool_batch_waves(&cross);
-    assert_eq!(cross_waves, vec![ToolBatchWave::PluginLane(vec![0, 1])]);
-
-    let clients = [
-        reg.get_client("alpha").expect("alpha client"),
-        reg.get_client("beta").expect("beta client"),
-    ];
-    let (_cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
-    let t0 = std::time::Instant::now();
-    let report = crate::parallel_tools::execute_waves_cancellable(
-        &cross_waves,
-        2,
-        4,
-        &mut cancel_rx,
-        |idx| {
-            let client = clients[idx].clone();
-            async move {
-                tokio::time::timeout(
-                    Duration::from_secs(20),
-                    PluginRegistry::call_tool_detached(client, "work", json!({"ms": 150})),
-                )
-                .await
-                .map(|r| r.unwrap_or_else(|e| format!("error: {e}")))
-                .unwrap_or_else(|_| "error: timed out".to_string())
-            }
-        },
-        |_, _| {},
-    )
-    .await;
-    let cross_elapsed = t0.elapsed();
-    assert!(!report.cancelled);
-    let outs: Vec<String> = report
-        .outcomes
-        .into_iter()
-        .map(|o| match o {
-            CallSlotOutcome::Completed(v) => v,
-            other => panic!("expected Completed, got {other:?}"),
-        })
-        .collect();
-    assert_eq!(outs, vec!["pong-alpha-150", "pong-beta-150"]);
-    assert!(
-        cross_elapsed < Duration::from_millis(290),
-        "two 150ms servers must overlap ({cross_elapsed:?}); a shared queue would need 300ms"
-    );
-
-    // Same server twice in one batch: successive lanes, strictly ordered, no overlap.
-    let same = vec![
-        crate::parallel_tools::describe_batch_call(
-            0,
-            "/ws",
-            "mcp__alpha__work",
-            &json!({"ms": 120}),
-            Some(&PluginCallTarget {
-                plugin: "alpha".to_string(),
-                read_only: false,
-            }),
-            false,
-        ),
-        crate::parallel_tools::describe_batch_call(
-            1,
-            "/ws",
-            "mcp__alpha__work",
-            &json!({"ms": 120}),
-            Some(&PluginCallTarget {
-                plugin: "alpha".to_string(),
-                read_only: false,
-            }),
-            false,
-        ),
-    ];
-    let same_waves = crate::parallel_tools::plan_tool_batch_waves(&same);
-    assert_eq!(
-        same_waves,
-        vec![
-            ToolBatchWave::PluginLane(vec![0]),
-            ToolBatchWave::PluginLane(vec![1]),
-        ]
-    );
-    let alpha_client = reg.get_client("alpha").expect("alpha client");
-    let (_cancel_tx2, mut cancel_rx) = tokio::sync::watch::channel(false);
-    let t1 = std::time::Instant::now();
-    let report = crate::parallel_tools::execute_waves_cancellable(
-        &same_waves,
-        2,
-        4,
-        &mut cancel_rx,
-        |_idx| {
-            let client = alpha_client.clone();
-            async move {
-                tokio::time::timeout(
-                    Duration::from_secs(20),
-                    PluginRegistry::call_tool_detached(client, "work", json!({"ms": 120})),
-                )
-                .await
-                .map(|r| r.unwrap_or_else(|e| format!("error: {e}")))
-                .unwrap_or_else(|_| "error: timed out".to_string())
-            }
-        },
-        |_, _| {},
-    )
-    .await;
-    let same_elapsed = t1.elapsed();
-    let outs: Vec<String> = report
-        .outcomes
-        .into_iter()
-        .map(|o| match o {
-            CallSlotOutcome::Completed(v) => v,
-            other => panic!("expected Completed, got {other:?}"),
-        })
-        .collect();
-    assert_eq!(outs, vec!["pong-alpha-120", "pong-alpha-120"]);
-    assert!(
-        same_elapsed >= Duration::from_millis(230),
-        "same-server calls must serialize ({same_elapsed:?})"
-    );
-
-    reg.shutdown_all().await;
-}
-
 // ---------------------------------------------------------------------------
 // Chapter 04 (Queues): cross-server MCP plugin calls must not queue behind each
 // other, while per-server ordering, timeouts, and cancellation are preserved.
@@ -5176,7 +5022,10 @@ async fn queue_mock_registry() -> Option<PluginRegistry> {
         let mut client = McpStdioClient::spawn(&manifest, &std::collections::BTreeMap::new())
             .await
             .expect("spawn mock MCP server");
-        client.initialize().await.expect("initialize mock MCP server");
+        client
+            .initialize()
+            .await
+            .expect("initialize mock MCP server");
         let tools = client.list_tools().await.expect("list mock MCP tools");
         reg.register_connected(name.to_string(), McpClient::Stdio(Box::new(client)), tools);
     }

@@ -123,14 +123,6 @@ pub use subagents::{
 };
 pub use tool_adapt::{ModelFamily, ModelProfile, ProviderKind};
 pub use tools_builtin::{BuiltinToolExecutor, ToolExecutionContext};
-pub use github_update::{
-    check_github_release, check_github_release_for_target, github_asset_candidates,
-    github_desktop_assets_candidates, github_desktop_binary_candidates, install_github_release,
-    parse_sha256_from_checksum_text, resolve_github_token, validate_github_repo,
-    DesktopAssetsInstallResult, DesktopBinaryInstallResult, GithubInstallOptions,
-    GithubInstallResult, GithubReleaseAsset, GithubReleaseCheck, UpdateProgressEvent,
-    DEFAULT_GITHUB_API_URL, DEFAULT_GITHUB_REPO,
-};
 pub use updates::{
     current_desktop_platform, current_server_platform, evaluate_update_check,
     find_matching_release, install_staged_binary, is_newer_version, load_manifest,

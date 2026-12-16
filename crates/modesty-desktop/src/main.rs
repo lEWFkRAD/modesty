@@ -1225,6 +1225,8 @@ mod tests {
         ] {
             assert!(!allow_navigation(url), "{url}");
         }
+    }
+
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
 

@@ -254,10 +254,35 @@ async fn check_cua_risk_gate(
     Some(ToolExecResult::Pending { approval })
 }
 
+fn cua_output_visually_verified(output: &str) -> bool {
+    let trimmed = output.trim();
+    let Some(start) = trimmed.find('{') else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&trimmed[start..]) else {
+        return false;
+    };
+    let changed = val
+        .get("visual_diff")
+        .and_then(|vd| vd.get("changed"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !changed {
+        return false;
+    }
+    let failed_steps = val.get("steps_failed").and_then(Value::as_u64).unwrap_or(0);
+    let aborted = val
+        .get("aborted_user_input")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    failed_steps == 0 && !aborted
+}
+
 /// Post-dispatch CuaGate step-completion annotation for mutating CUA actions.
 /// Appends a compact `[CuaGate] step_done=yes|no decision_id=...` note to the
 /// tool result so the model can see the fast yes/no micro-check without waiting
-/// for another main-model round. Only runs when `:8015` returns a decision.
+/// for another main-model round. Skips the `:8015` round-trip (~220 ms) when
+/// the CUA tool already confirmed a clean `visual_diff.changed == true`.
 async fn annotate_cua_step_gate(
     env: &ToolCallEnv<'_>,
     eff: &EffectRequest,
@@ -266,7 +291,16 @@ async fn annotate_cua_step_gate(
     let Some((plugin, tool)) = cua_plugin_tool_target(eff) else {
         return;
     };
-    if !outcome.ok || !env.rt.decision.is_enabled() {
+    if !outcome.ok {
+        return;
+    }
+    if cua_output_visually_verified(&outcome.output) {
+        outcome
+            .output
+            .push_str("\n\n[CuaGate] step_done=yes source=visual_diff");
+        return;
+    }
+    if !env.rt.decision.is_enabled() {
         return;
     }
     let goal = env.turn_goal.trim();
@@ -914,6 +948,51 @@ mod cua_gate_tests {
         };
         annotate_cua_step_gate(&env, &read_only_eff, &mut ro_outcome).await;
         assert_eq!(ro_outcome.output, "ground");
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn cua_step_gate_skips_adapter_when_visual_diff_already_verified() {
+        let (url, seen, handle) = spawn_decision_mock("no", "decision").await;
+        let (_dir, rt, sid, tx, cp_flag, cp_lock) = make_gate_fixture(&url).await;
+        let goal = "Click Night Mode";
+        let env = ToolCallEnv {
+            rt: &rt,
+            session_id: &sid,
+            turn_goal: goal,
+            scope_ref: None,
+            scope_name_ref: None,
+            tx_ref: &tx,
+            tools_slice: &[],
+            model_ref: "m",
+            active_thinking: ThinkingLevel::Off,
+            force_auto: false,
+            round_verify_passed: false,
+            cp_flag: &cp_flag,
+            cp_lock: &cp_lock,
+            turn_id_ref: "t1",
+            turn_label_ref: "lbl",
+        };
+        let args = json!({"instruction": "Click Night Mode"});
+        let eff = cua_act_request(&args);
+        let mut outcome = EffectOutcome {
+            ok: true,
+            status: "ok".to_string(),
+            output: json!({
+                "outcome": "completed",
+                "visual_diff": {"changed": true, "changed_pct": 18.5, "mean_delta": 40.0}
+            })
+            .to_string(),
+            audit_id: "audit_vd".to_string(),
+        };
+        annotate_cua_step_gate(&env, &eff, &mut outcome).await;
+        assert!(outcome
+            .output
+            .contains("[CuaGate] step_done=yes source=visual_diff"));
+        assert!(
+            seen.lock().await.is_empty(),
+            "adapter must not be called when visual_diff already verified change"
+        );
         handle.abort();
     }
 }

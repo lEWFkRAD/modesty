@@ -694,6 +694,48 @@ pub(crate) fn is_polling_tool_call(tool_name: &str, args: &Value) -> bool {
     false
 }
 
+/// True for stateful GUI computer-use actions where repeating identical arguments
+/// (e.g. clicking Rotate twice, stepping through pages, toggling a panel on/off)
+/// mutates UI state rather than spinning on a read-only no-op.
+pub(crate) fn is_stateful_cua_tool_call(tool_name: &str, args: &Value) -> bool {
+    let is_cua_action_name = |plugin: &str, tool: &str| -> bool {
+        if !modesty_plugins::cua_telemetry::is_cua_tool(plugin, tool) {
+            return false;
+        }
+        !matches!(
+            tool,
+            "cua_pointer_status"
+                | "cua_pointer_ground"
+                | "get_screen_size"
+                | "list_windows"
+                | "list_apps"
+                | "get_desktop_state"
+                | "get_window_state"
+                | "get_cursor_position"
+                | "verify_state"
+                | "clipboard_read"
+        )
+    };
+    if let Some(rest) = tool_name.strip_prefix("mcp__") {
+        if let Some((plugin, tool)) = rest.split_once("__") {
+            return is_cua_action_name(plugin, tool);
+        }
+    }
+    if tool_name == "mcp_plugin" {
+        let action = args
+            .get("action")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if action.eq_ignore_ascii_case("call") {
+            let plugin = args.get("plugin").and_then(|v| v.as_str()).unwrap_or("");
+            let tool = args.get("tool").and_then(|v| v.as_str()).unwrap_or("");
+            return is_cua_action_name(plugin, tool);
+        }
+    }
+    false
+}
+
 /// Per-turn tool-call doom-loop circuit breaker.
 ///
 /// Catches identical `(tool, canonical_args)` repetition streaks and identical
@@ -717,6 +759,7 @@ impl ToolLoopGuard {
     const CONSECUTIVE_CALL_LIMIT: usize = 3;
     const TOTAL_SAME_CALL_LIMIT: usize = 3;
     const POLLING_CONSECUTIVE_LIMIT: usize = 12;
+    const CUA_STATEFUL_CONSECUTIVE_LIMIT: usize = 8;
     const CONSECUTIVE_ERROR_LIMIT: usize = 3;
     const MAX_TOTAL_TRIPS: usize = 4;
     const RECENT_SIG_WINDOW: usize = 20;
@@ -754,6 +797,7 @@ impl ToolLoopGuard {
         let canon_args = canonical_json_string(args);
         let sig = format!("{tool_name}::{canon_args}");
         let polling = is_polling_tool_call(tool_name, args);
+        let cua_stateful = !polling && is_stateful_cua_tool_call(tool_name, args);
 
         if self.last_call_sig.as_deref() == Some(sig.as_str()) {
             self.consecutive_same_call += 1;
@@ -773,15 +817,19 @@ impl ToolLoopGuard {
         let already_suppressed = self.suppressed_tools.contains(tool_name);
         let consec_limit = if polling {
             Self::POLLING_CONSECUTIVE_LIMIT
+        } else if cua_stateful {
+            Self::CUA_STATEFUL_CONSECUTIVE_LIMIT
         } else {
             Self::CONSECUTIVE_CALL_LIMIT
         };
         let total_limit = if polling {
             Self::POLLING_CONSECUTIVE_LIMIT + 4
+        } else if cua_stateful {
+            Self::CUA_STATEFUL_CONSECUTIVE_LIMIT + 4
         } else {
             Self::TOTAL_SAME_CALL_LIMIT
         };
-        let cycle_period = if polling {
+        let cycle_period = if polling || cua_stateful {
             None
         } else {
             self.detect_recent_cycle()
@@ -1184,5 +1232,42 @@ mod compaction_tests {
             detect_stream_repetition_loop(&real_loop).is_some(),
             "real word repetition loop must still trip guard"
         );
+    }
+
+    #[test]
+    fn loop_guard_allows_repeated_stateful_cua_clicks_up_to_safety_cap() {
+        let mut guard = ToolLoopGuard::default();
+        let deferred_click = json!({
+            "action": "call",
+            "plugin": "cua-pointer",
+            "tool": "cua_pointer_act",
+            "arguments": {"instruction": "Click the Rotate button", "pid": 1234}
+        });
+        for i in 1..=7 {
+            assert!(
+                guard
+                    .check_before_exec("mcp_plugin", &deferred_click)
+                    .is_none(),
+                "stateful CUA click #{i} should not trip 3-call loop guard"
+            );
+        }
+        assert!(
+            guard
+                .check_before_exec("mcp_plugin", &deferred_click)
+                .is_some(),
+            "8th identical consecutive CUA click must still trip safety cap"
+        );
+
+        // Read-only CUA tools still use the strict 3-call limit.
+        let mut guard_ro = ToolLoopGuard::default();
+        let ro_call = json!({
+            "action": "call",
+            "plugin": "cua-pointer",
+            "tool": "cua_pointer_status",
+            "arguments": {}
+        });
+        assert!(guard_ro.check_before_exec("mcp_plugin", &ro_call).is_none());
+        assert!(guard_ro.check_before_exec("mcp_plugin", &ro_call).is_none());
+        assert!(guard_ro.check_before_exec("mcp_plugin", &ro_call).is_some());
     }
 }

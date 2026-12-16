@@ -35,6 +35,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -44,6 +45,21 @@ import msgpack
 from PIL import Image, ImageChops
 import websockets.exceptions
 import websockets.sync.client
+
+import importlib
+
+try:
+    import numpy as _np
+except Exception:
+    _np = None  # type: ignore[assignment]
+
+try:
+    _cv2: Any = importlib.import_module("cv2")
+except Exception:
+    _cv2 = None  # type: ignore[assignment]
+
+GHOST_WORKSPACE_URL = os.environ.get("GHOST_WORKSPACE_URL", "http://127.0.0.1:8767").rstrip("/")
+GHOST_WORKSPACE_DISPLAY = os.environ.get("GHOST_WORKSPACE_DISPLAY", ":99")
 
 PROTOCOL_VERSION = 106
 PACKAGE_VERSION = "0.1.0"
@@ -198,8 +214,10 @@ class MouseBackend:
 class LinuxXTestMouse(MouseBackend):
     name = "linux-xtest"
 
-    def __init__(self) -> None:
-        resolve_linux_x11_env()
+    def __init__(self, display: str | None = None) -> None:
+        if display is None:
+            resolve_linux_x11_env()
+        self.display_name = display
         self.x11 = ctypes.CDLL("libX11.so.6")
         self.xtst = ctypes.CDLL("libXtst.so.6")
 
@@ -225,9 +243,10 @@ class LinuxXTestMouse(MouseBackend):
             ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong
         ]
 
-        self.dpy = self.x11.XOpenDisplay(None)
+        dpy_arg = display.encode() if display else None
+        self.dpy = self.x11.XOpenDisplay(dpy_arg)
         if not self.dpy:
-            raise RuntimeError("XOpenDisplay failed; check DISPLAY and XAUTHORITY")
+            raise RuntimeError(f"XOpenDisplay({display!r}) failed; check DISPLAY and XAUTHORITY")
         self.root = self.x11.XDefaultRootWindow(self.dpy)
         self._left_held = False
         self._right_held = False
@@ -631,6 +650,195 @@ def visual_diff_images(
     }
 
 
+def snapshot_ax_state(
+    elements: list[dict[str, Any]],
+    *,
+    window_title: str = "",
+    same_pid_titles: list[str] | None = None,
+) -> dict[str, Any]:
+    """Compact semantic snapshot of an AT-SPI2/UIA element tree for post-action diffing."""
+    items: dict[tuple[str, str], tuple[str, bool]] = {}
+    for el in elements:
+        if not isinstance(el, dict):
+            continue
+        role = str(el.get("role") or "").strip()
+        label = str(el.get("label") or el.get("name") or "").strip()[:80]
+        val = str(el.get("value") or "").strip()[:120]
+        enabled = bool(el.get("enabled", True))
+        if not role and not label and not val:
+            continue
+        key = (role, label)
+        items[key] = (val, enabled)
+    return {
+        "title": window_title,
+        "same_pid_titles": list(same_pid_titles or []),
+        "items": items,
+    }
+
+
+def diff_ax_state(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+    """Structured semantic UI diff: added/removed controls, changed values, modal dialogs."""
+    b_items: dict[tuple[str, str], tuple[str, bool]] = before.get("items") or {}
+    a_items: dict[tuple[str, str], tuple[str, bool]] = after.get("items") or {}
+    b_keys = set(b_items.keys())
+    a_keys = set(a_items.keys())
+
+    added = [f"{r}:{l}" for (r, l) in sorted(a_keys - b_keys)][:6]
+    removed = [f"{r}:{l}" for (r, l) in sorted(b_keys - a_keys)][:6]
+    value_changes: list[dict[str, Any]] = []
+    for k in sorted(b_keys & a_keys):
+        bv, be = b_items[k]
+        av, ae = a_items[k]
+        if bv != av or be != ae:
+            entry: dict[str, Any] = {"role": k[0], "label": k[1]}
+            if bv != av:
+                entry["before"] = bv
+                entry["after"] = av
+            if be != ae:
+                entry["enabled"] = ae
+            value_changes.append(entry)
+            if len(value_changes) >= 4:
+                break
+
+    b_titles = set(before.get("same_pid_titles") or [])
+    a_titles = list(after.get("same_pid_titles") or [])
+    new_modals = [t for t in a_titles if t not in b_titles and t]
+    title_changed = str(before.get("title") or "") != str(after.get("title") or "")
+    changed = bool(added or removed or value_changes or new_modals or title_changed)
+    return {
+        "changed": changed,
+        "title_changed": title_changed,
+        "modal_opened": new_modals[0] if new_modals else None,
+        "added_elements": added,
+        "removed_elements": removed,
+        "value_changes": value_changes,
+    }
+
+
+class _XImageStruct(ctypes.Structure):
+    _fields_ = [
+        ("width", ctypes.c_int),
+        ("height", ctypes.c_int),
+        ("xoffset", ctypes.c_int),
+        ("format", ctypes.c_int),
+        ("data", ctypes.c_void_p),
+        ("byte_order", ctypes.c_int),
+        ("bitmap_unit", ctypes.c_int),
+        ("bitmap_bit_order", ctypes.c_int),
+        ("bitmap_pad", ctypes.c_int),
+        ("depth", ctypes.c_int),
+        ("bytes_per_line", ctypes.c_int),
+        ("bits_per_pixel", ctypes.c_int),
+        ("red_mask", ctypes.c_ulong),
+        ("green_mask", ctypes.c_ulong),
+        ("blue_mask", ctypes.c_ulong),
+    ]
+
+
+class _XWinAttrs(ctypes.Structure):
+    _fields_ = [
+        ("x", ctypes.c_int), ("y", ctypes.c_int), ("width", ctypes.c_int), ("height", ctypes.c_int),
+        ("border_width", ctypes.c_int), ("depth", ctypes.c_int), ("visual", ctypes.c_void_p),
+        ("root", ctypes.c_ulong), ("c_class", ctypes.c_int), ("bit_gravity", ctypes.c_int),
+        ("win_gravity", ctypes.c_int), ("backing_store", ctypes.c_int), ("backing_planes", ctypes.c_ulong),
+        ("backing_pixel", ctypes.c_ulong), ("save_under", ctypes.c_int), ("colormap", ctypes.c_ulong),
+        ("map_installed", ctypes.c_int), ("map_state", ctypes.c_int), ("all_event_masks", ctypes.c_long),
+        ("your_event_mask", ctypes.c_long), ("do_not_propagate_mask", ctypes.c_long),
+        ("override_redirect", ctypes.c_int), ("screen", ctypes.c_void_p),
+    ]
+
+
+_X11_ERR_TYPE = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+_X11_ERR_CB = _X11_ERR_TYPE(lambda _dpy, _ev: 0)
+
+
+class FastX11Capture:
+    """Direct libX11 XGetImage + numpy/cv2 capture (~2-15 ms/frame, 30+ Hz)."""
+
+    def __init__(self, display: str | None = None) -> None:
+        self.display_name = display
+        self._lock = threading.Lock()
+        self._x11: Any = None
+        self._dpy: int | None = None
+        self._root: int = 0
+
+    def _ensure(self) -> tuple[Any, int, int]:
+        if self._dpy and self._x11 is not None:
+            return self._x11, self._dpy, self._root
+        if platform.system() != "Linux":
+            raise RuntimeError("FastX11Capture is Linux-only")
+        if self.display_name is None:
+            resolve_linux_x11_env()
+        x11 = ctypes.CDLL("libX11.so.6")
+        x11.XSetErrorHandler.argtypes = [_X11_ERR_TYPE]
+        x11.XSetErrorHandler.restype = ctypes.c_void_p
+        x11.XSetErrorHandler(_X11_ERR_CB)
+        x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        x11.XDefaultRootWindow.restype = ctypes.c_ulong
+        x11.XGetWindowAttributes.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(_XWinAttrs)]
+        x11.XGetWindowAttributes.restype = ctypes.c_int
+        x11.XGetImage.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
+            ctypes.c_uint, ctypes.c_uint, ctypes.c_ulong, ctypes.c_int,
+        ]
+        x11.XGetImage.restype = ctypes.POINTER(_XImageStruct)
+        x11.XDestroyImage.argtypes = [ctypes.POINTER(_XImageStruct)]
+        dpy = x11.XOpenDisplay(self.display_name.encode() if self.display_name else None)
+        if not dpy:
+            raise RuntimeError(f"XOpenDisplay({self.display_name!r}) failed")
+        root = x11.XDefaultRootWindow(dpy)
+        self._x11 = x11
+        self._dpy = dpy
+        self._root = root
+        return x11, dpy, root
+
+    def _grab_drawable(self, drawable: int, x: int, y: int, w: int, h: int) -> tuple[Image.Image, bytes, float]:
+        with self._lock:
+            x11, dpy, _ = self._ensure()
+            t0 = time.perf_counter()
+            img_ptr = x11.XGetImage(dpy, drawable, int(x), int(y), int(w), int(h), 0xFFFFFFFF, 2)
+            if not img_ptr:
+                raise RuntimeError("XGetImage returned NULL")
+            try:
+                im = img_ptr.contents
+                iw, ih, bpl = int(im.width), int(im.height), int(im.bytes_per_line)
+                if iw <= 0 or ih <= 0 or not im.data:
+                    raise RuntimeError("XGetImage returned empty buffer")
+                raw = ctypes.string_at(im.data, bpl * ih)
+            finally:
+                x11.XDestroyImage(img_ptr)
+
+            if _np is not None and _cv2 is not None:
+                arr = _np.frombuffer(raw, dtype=_np.uint8).reshape((ih, bpl // 4, 4))[:, :iw, :3]
+                ok, jpg_buf = _cv2.imencode(".jpg", arr, [_cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+                if not ok:
+                    raise RuntimeError("cv2.imencode failed")
+                jpg_bytes = jpg_buf.tobytes()
+                pil_img = Image.fromarray(arr[:, :, ::-1], mode="RGB")
+            else:
+                pil_img = Image.frombuffer("RGB", (iw, ih), raw, "raw", "BGRX", bpl, 1).copy()
+                buf = io.BytesIO()
+                pil_img.save(buf, format="JPEG", quality=JPEG_QUALITY)
+                jpg_bytes = buf.getvalue()
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            return pil_img, jpg_bytes, elapsed_ms
+
+    def capture_window(self, window_id: int) -> tuple[Image.Image, bytes, float]:
+        x11, dpy, _ = self._ensure()
+        attrs = _XWinAttrs()
+        if not x11.XGetWindowAttributes(dpy, int(window_id), ctypes.byref(attrs)):
+            raise RuntimeError(f"XGetWindowAttributes failed for window_id={window_id}")
+        if attrs.width <= 0 or attrs.height <= 0:
+            raise RuntimeError(f"window_id={window_id} has zero dimensions")
+        return self._grab_drawable(int(window_id), 0, 0, attrs.width, attrs.height)
+
+    def capture_root_rect(self, rect: Rect) -> tuple[Image.Image, bytes, float]:
+        _, _, root = self._ensure()
+        return self._grab_drawable(root, rect.x, rect.y, rect.w, rect.h)
+
+
 class CuaScreenCapture:
     def __init__(self) -> None:
         self.cua_bin = resolve_cua_driver_bin()
@@ -644,6 +852,8 @@ class CuaScreenCapture:
         self._mcp_proc: subprocess.Popen[str] | None = None
         self._mcp_req_id = 0
         self.transport_mode = "subprocess"
+        self.fast_x11 = FastX11Capture() if platform.system() == "Linux" else None
+        self.last_capture_path = "cua-driver"
 
     def _reset_mcp(self) -> None:
         proc = self._mcp_proc
@@ -1059,15 +1269,65 @@ class CuaScreenCapture:
         data = self._call_cua("hotkey", args, timeout=10.0)
         return data, (time.perf_counter() - t0) * 1000.0
 
+    def same_pid_window_titles(self, pid: int) -> list[str]:
+        titles: list[str] = []
+        for win in self._list_windows_raw():
+            if win.get("pid") == pid and win.get("is_on_screen", True):
+                t = str(win.get("title") or win.get("name") or "").strip()
+                if t:
+                    titles.append(t)
+        return titles
+
+    def _fast_x11_rect(self, rect: Rect) -> tuple[Image.Image, bytes, float] | None:
+        """Fast ~2-10 ms direct XGetImage when a single on-screen window covers rect."""
+        if self.fast_x11 is None:
+            return None
+        try:
+            for win in self._list_windows_raw():
+                if not win.get("is_on_screen", True):
+                    continue
+                info = self._window_from_dict(win)
+                if info is None or info.window_id is None:
+                    continue
+                b = info.bounds
+                if b.x == rect.x and b.y == rect.y and b.w == rect.w and b.h == rect.h:
+                    pil, jpg, ms = self.fast_x11.capture_window(info.window_id)
+                    if pil.width == rect.w and pil.height == rect.h:
+                        self.last_capture_path = "x11-xgetimage"
+                        return pil, jpg, ms
+                elif (
+                    b.x <= rect.x
+                    and b.y <= rect.y
+                    and b.x + b.w >= rect.x + rect.w
+                    and b.y + b.h >= rect.y + rect.h
+                ):
+                    pil, _, ms = self.fast_x11.capture_window(info.window_id)
+                    rx = rect.x - b.x
+                    ry = rect.y - b.y
+                    if rx >= 0 and ry >= 0 and rx + rect.w <= pil.width and ry + rect.h <= pil.height:
+                        cropped = pil.crop((rx, ry, rx + rect.w, ry + rect.h))
+                        t_enc = time.perf_counter()
+                        buf = io.BytesIO()
+                        cropped.save(buf, format="JPEG", quality=JPEG_QUALITY)
+                        self.last_capture_path = "x11-xgetimage"
+                        return cropped, buf.getvalue(), ms + (time.perf_counter() - t_enc) * 1000.0
+        except Exception:
+            return None
+        return None
+
     def capture_full_image(self) -> tuple[Image.Image, float]:
         t0 = time.perf_counter()
         self._call_cua("get_desktop_state", {"screenshot_out_file": self.tmp_path})
         with Image.open(self.tmp_path) as im:
             rgb = im.convert("RGB")
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        self.last_capture_path = self.transport_mode
         return rgb, elapsed_ms
 
     def capture_rect_image(self, rect: Rect) -> tuple[Image.Image, float]:
+        fast = self._fast_x11_rect(rect)
+        if fast is not None:
+            return fast[0], fast[2]
         rgb, cap_ms = self.capture_full_image()
         box = (
             max(0, rect.x),
@@ -1078,6 +1338,9 @@ class CuaScreenCapture:
         return rgb.crop(box), cap_ms
 
     def capture_rect_jpeg(self, rect: Rect) -> tuple[bytes, float]:
+        fast = self._fast_x11_rect(rect)
+        if fast is not None:
+            return fast[1], fast[2]
         cropped, cap_ms = self.capture_rect_image(rect)
         t0 = time.perf_counter()
         buf = io.BytesIO()
@@ -1645,6 +1908,15 @@ TOOLS = [
                     "type": "boolean",
                     "description": "Compute fast before/after pixel-diff on the target window/region and report visual_diff.changed (default true).",
                 },
+                "auto_heal": {
+                    "type": "boolean",
+                    "description": "If an AX background click produces neither visual_diff nor state_diff change, auto-raise and retry once in-place (default true).",
+                },
+                "workspace": {
+                    "type": "string",
+                    "enum": ["desktop", "ghost"],
+                    "description": "'desktop' (default) drives the main monitor; 'ghost' drives the isolated :99 Ghost Workspace at 30 Hz without touching the physical mouse or screen.",
+                },
             },
             "required": ["instruction"],
             "additionalProperties": False,
@@ -1707,8 +1979,34 @@ TOOLS = [
                 "verify_final": {"type": "boolean", "description": "Compute net before/after pixel-diff across the whole batch (default true)."},
                 "return_image": {"type": "boolean", "description": "Attach one post-batch JPEG screenshot (default true)."},
                 "safety": {"type": "boolean", "description": "Pause/abort on user pointer movement or double-Esc kill switch (default true)."},
+                "workspace": {"type": "string", "enum": ["desktop", "ghost"], "description": "'desktop' (default) or 'ghost' (isolated :99 Ghost Workspace)."},
             },
             "required": ["steps"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False},
+    },
+    {
+        "name": "cua_ghost_workspace",
+        "description": (
+            "Control the isolated Ghost Workspace virtual desktop (Xvfb :99 + Openbox + 20 FPS MJPEG live viewer "
+            "at http://127.0.0.1:8767/). Launch, list, inspect, screenshot, or close GUI apps completely off the "
+            "user's physical monitor, then drive them at 30 Hz by passing workspace='ghost' to cua_pointer_act or cua_pointer_run_steps."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["status", "list_windows", "launch", "close", "screenshot"],
+                    "description": "Ghost Workspace action.",
+                },
+                "command": {"type": "string", "description": "Executable or shell command for action='launch' (e.g. 'gnome-calculator')."},
+                "args": {"type": "array", "items": {"type": "string"}, "description": "Optional argv list for action='launch'."},
+                "pid": {"type": "integer", "description": "PID to close for action='close'."},
+                "all": {"type": "boolean", "description": "Close all launched apps for action='close'."},
+            },
+            "required": ["action"],
             "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": False},
@@ -1723,7 +2021,154 @@ class DexterMcpRuntime:
         self.client = DexterClient(self.ws_url, self.api_key)
         self.capture = CuaScreenCapture()
         self._mouse: MouseBackend | None = None
+        self._ghost_mouse: MouseBackend | None = None
+        self._ghost_x11: FastX11Capture | None = None
         self._bg_pointer_unsupported: dict[tuple[int, int], float] = {}
+
+    def _ghost_http_json(self, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        url = f"{GHOST_WORKSPACE_URL}{path}"
+        if body is None:
+            req = urllib.request.Request(url, method="GET")
+        else:
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+        with urllib.request.urlopen(req, timeout=8.0) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def _ghost_capture(self) -> FastX11Capture:
+        if self._ghost_x11 is None:
+            self._ghost_x11 = FastX11Capture(display=GHOST_WORKSPACE_DISPLAY)
+        return self._ghost_x11
+
+    def _ghost_mouse_backend(self) -> MouseBackend:
+        if self._ghost_mouse is None:
+            self._ghost_mouse = LinuxXTestMouse(display=GHOST_WORKSPACE_DISPLAY)
+        return self._ghost_mouse
+
+    def _ghost_env(self) -> dict[str, str]:
+        env = os.environ.copy()
+        env.pop("WAYLAND_DISPLAY", None)
+        env.pop("XAUTHORITY", None)
+        env["DISPLAY"] = GHOST_WORKSPACE_DISPLAY
+        return env
+
+    def handle_ghost_workspace(self, args: dict[str, Any]) -> dict[str, Any]:
+        action = str(args.get("action") or "status").strip().lower()
+        t0 = time.perf_counter()
+        if action == "status":
+            data = self._ghost_http_json("/health")
+            return {
+                "content": [{"type": "text", "text": json.dumps(data, indent=2)}],
+                "_meta": {"cua_timings": {"observation_ms": round((time.perf_counter() - t0) * 1000.0, 3)}},
+            }
+        if action == "list_windows":
+            data = self._ghost_http_json("/windows")
+            return {
+                "content": [{"type": "text", "text": json.dumps(data, indent=2)}],
+                "_meta": {"cua_timings": {"observation_ms": round((time.perf_counter() - t0) * 1000.0, 3)}},
+            }
+        if action == "launch":
+            cmd = str(args.get("command") or "").strip()
+            if not cmd:
+                raise ValueError("command is required for action='launch'")
+            data = self._ghost_http_json("/launch", {"command": cmd, "args": args.get("args")})
+            data["viewer_url"] = f"{GHOST_WORKSPACE_URL}/"
+            return {
+                "content": [{"type": "text", "text": json.dumps(data, indent=2)}],
+                "_meta": {"cua_timings": {"dispatch_ms": round((time.perf_counter() - t0) * 1000.0, 3)}},
+            }
+        if action == "close":
+            data = self._ghost_http_json("/close", {"pid": args.get("pid"), "all": bool(args.get("all"))})
+            return {
+                "content": [{"type": "text", "text": json.dumps(data, indent=2)}],
+                "_meta": {"cua_timings": {"dispatch_ms": round((time.perf_counter() - t0) * 1000.0, 3)}},
+            }
+        if action == "screenshot":
+            health = self._ghost_http_json("/health")
+            w, h = int(health.get("width", 1920)), int(health.get("height", 1080))
+            _, jpg, ms = self._ghost_capture().capture_root_rect(Rect(0, 0, w, h))
+            return {
+                "content": [
+                    {"type": "text", "text": json.dumps({"display": GHOST_WORKSPACE_DISPLAY, "width": w, "height": h, "capture_ms": round(ms, 2), "viewer_url": f"{GHOST_WORKSPACE_URL}/"}, indent=2)},
+                    {"type": "image", "data": base64.b64encode(jpg).decode("ascii"), "mimeType": "image/jpeg"},
+                ],
+                "_meta": {"cua_timings": {"observation_ms": round(ms, 3)}},
+            }
+        raise ValueError(f"Unknown ghost workspace action: {action!r}")
+
+    def _handle_ghost_act(self, args: dict[str, Any]) -> dict[str, Any]:
+        instruction = str(args.get("instruction") or "").strip()
+        if not instruction:
+            raise ValueError("instruction must be non-empty")
+        end_rule = str(args.get("end") or "release")
+        timeout_s = float(args.get("timeout_s") or DEFAULT_TIMEOUT_S)
+        return_image = bool(args.get("return_image", True))
+        verify = bool(args.get("verify", True))
+
+        health = self._ghost_http_json("/health")
+        display = Rect(0, 0, int(health.get("width", 1920)), int(health.get("height", 1080)))
+        wanted = display
+        if isinstance(args.get("view"), dict):
+            wanted = Rect.from_map(args["view"]).clamp_inside(display)
+        else:
+            needle = str(args.get("window_title") or "").strip().lower()
+            target_pid = args.get("pid")
+            for w in health.get("windows") or []:
+                if target_pid is not None and w.get("pid") != target_pid:
+                    continue
+                if needle and needle not in str(w.get("title") or "").lower():
+                    continue
+                if needle or target_pid is not None:
+                    b = w.get("bounds") or {}
+                    if b.get("width", 0) > 40 and b.get("height", 0) > 40:
+                        wanted = Rect(int(b["x"]), int(b["y"]), int(b["width"]), int(b["height"])).clamp_inside(display)
+                        break
+
+        gx = self._ghost_capture()
+        gmouse = self._ghost_mouse_backend()
+        before_img: Image.Image | None = None
+        if verify:
+            before_img, _, _ = gx.capture_root_rect(wanted)
+
+        def ghost_jpeg_provider(rect: Rect) -> tuple[bytes, float]:
+            _, jpg, ms = gx.capture_root_rect(rect)
+            return jpg, ms
+
+        res = self.client.run_episode(
+            instruction=instruction,
+            display=display,
+            wanted=wanted,
+            mouse=gmouse,
+            jpeg_provider=ghost_jpeg_provider,
+            end_rule=end_rule,
+            timeout_s=timeout_s,
+        )
+        payload = dict(res)
+        payload["workspace"] = "ghost"
+        payload["display"] = GHOST_WORKSPACE_DISPLAY
+        payload["viewer_url"] = f"{GHOST_WORKSPACE_URL}/"
+        payload["instruction"] = instruction
+        payload["strategy"] = "ghost_dexter_xtest"
+        payload["delivery"] = "ghost_cursor"
+        payload["capture_backend"] = "x11-xgetimage-30hz"
+
+        timings = dict(payload.get("timings") or {})
+        post_jpeg: bytes | None = None
+        if return_image or (verify and before_img is not None):
+            post_img, post_jpg, fb_ms = gx.capture_root_rect(wanted)
+            timings["feedback_ms"] = round(fb_ms, 3)
+            if verify and before_img is not None:
+                payload["visual_diff"] = visual_diff_images(before_img, post_img)
+            if return_image:
+                post_jpeg = post_jpg
+        blocks: list[dict[str, Any]] = [{"type": "text", "text": json.dumps(payload, indent=2)}]
+        if post_jpeg is not None:
+            blocks.append({"type": "image", "data": base64.b64encode(post_jpeg).decode("ascii"), "mimeType": "image/jpeg"})
+        return {"content": blocks, "_meta": {"cua_timings": timings}}
 
     def _bg_pointer_blocked(self, win: WindowInfo) -> bool:
         key = (win.pid, win.window_id or 0)
@@ -1780,6 +2225,9 @@ class DexterMcpRuntime:
             "cursor": {"x": cursor.x, "y": cursor.y},
             "mouse_backend": mouse_name,
             "capture_backend": self.capture.transport_mode,
+            "fast_capture": "x11-xgetimage" if self.capture.fast_x11 is not None else "disabled",
+            "last_capture_path": self.capture.last_capture_path,
+            "ghost_workspace_url": f"{GHOST_WORKSPACE_URL}/",
             "warmed_sizes": warmed,
         }
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
@@ -1899,6 +2347,11 @@ class DexterMcpRuntime:
             info["error"] = f"get_window_state failed: {err}"
             return None, info
         elements = state.get("elements") or []
+        before_ax = snapshot_ax_state(
+            elements,
+            window_title=win.title,
+            same_pid_titles=self.capture.same_pid_window_titles(win.pid),
+        )
         info["elements"] = len(elements)
         info["walk_ms"] = round(walk_ms, 3)
         info["truncated"] = bool(state.get("truncated"))
@@ -1938,6 +2391,24 @@ class DexterMcpRuntime:
                     delivery_mode=mode,
                 )
                 total_ms = (time.perf_counter() - t0) * 1000.0
+                state_diff: dict[str, Any] | None = None
+                if bool(args.get("verify", True)):
+                    try:
+                        after_win = self.capture.resolve_window(pid=win.pid) or win
+                        after_state, _ = self.capture.get_window_state(
+                            pid=after_win.pid,
+                            window_id=after_win.window_id,
+                            max_elements=int(args.get("ax_max_elements") or 250),
+                            timeout_ms=min(timeout_ms, 500),
+                        )
+                        after_ax = snapshot_ax_state(
+                            after_state.get("elements") or [],
+                            window_title=after_win.title,
+                            same_pid_titles=self.capture.same_pid_window_titles(win.pid),
+                        )
+                        state_diff = diff_ax_state(before_ax, after_ax)
+                    except Exception:
+                        state_diff = None
                 info["delivery"] = mode
                 return {
                     "strategy": "accessibility",
@@ -1959,6 +2430,7 @@ class DexterMcpRuntime:
                     "click_x": center_x,
                     "click_y": center_y,
                     "click_result": click_res,
+                    "state_diff": state_diff,
                     "elapsed_s": round(time.perf_counter() - t0, 3),
                     "timings": {
                         "observation_ms": round(max(0.0, total_ms - click_ms), 3),
@@ -2143,6 +2615,8 @@ class DexterMcpRuntime:
         return {"content": blocks, "_meta": {"cua_timings": timings}}
 
     def handle_act(self, args: dict[str, Any]) -> dict[str, Any]:
+        if str(args.get("workspace") or "desktop").strip().lower() == "ghost":
+            return self._handle_ghost_act(args)
         instruction = str(args.get("instruction") or "").strip()
         if not instruction:
             raise ValueError("instruction must be non-empty")
@@ -2157,6 +2631,7 @@ class DexterMcpRuntime:
             raise ValueError("delivery must be 'auto', 'background', 'foreground', or 'cursor'")
         safety_enabled = bool(args.get("safety", True))
         verify = bool(args.get("verify", True))
+        auto_heal = bool(args.get("auto_heal", True))
         timeout_s = float(args.get("timeout_s") or DEFAULT_TIMEOUT_S)
         kind, candidates = parse_instruction_intent(instruction, args.get("target_text"))
 
@@ -2178,7 +2653,41 @@ class DexterMcpRuntime:
                 ax_payload["instruction"] = instruction
                 ax_payload["action_intent"] = kind
                 ax_payload["ax_attempt"] = ax_attempt
-                return self._build_action_response(ax_payload, args, before_image=before_img)
+                resp = self._build_action_response(ax_payload, args, before_image=before_img)
+                # Self-heal once in-place if a background AX click caused neither visual nor semantic change.
+                if (
+                    auto_heal
+                    and verify
+                    and strategy == "auto"
+                    and delivery == "auto"
+                    and ax_payload.get("delivery") == "background"
+                ):
+                    vd_changed = bool((ax_payload.get("visual_diff") or {}).get("changed"))
+                    sd_changed = bool((ax_payload.get("state_diff") or {}).get("changed"))
+                    cx, cy = ax_payload.get("click_x"), ax_payload.get("click_y")
+                    win_info = ax_payload.get("window") or {}
+                    if not vd_changed and not sd_changed and cx is not None and cy is not None and win_info.get("pid"):
+                        try:
+                            self.capture.bring_to_front(pid=int(win_info["pid"]), window_id=win_info.get("window_id"))
+                            time.sleep(0.05)
+                            _, fg_ms = self.capture.click(
+                                scope="desktop",
+                                x=int(cx),
+                                y=int(cy),
+                                button=str(ax_payload.get("click_button") or "left"),
+                                count=int(ax_payload.get("click_count") or 1),
+                                delivery_mode="foreground",
+                            )
+                            ax_payload["healed"] = True
+                            ax_payload["heal_reason"] = "no_visual_or_ax_change_after_background_click"
+                            ax_payload["delivery"] = "foreground_healed"
+                            ax_payload["timings"]["dispatch_ms"] = round(
+                                float(ax_payload["timings"].get("dispatch_ms") or 0.0) + fg_ms, 3
+                            )
+                            return self._build_action_response(ax_payload, args, before_image=before_img)
+                        except Exception:
+                            pass
+                return resp
             if strategy == "ax":
                 raise RuntimeError(
                     f"accessibility action failed: {ax_attempt.get('error') or ax_attempt.get('skipped') or 'no matching element'}"
@@ -2405,10 +2914,21 @@ class DexterMcpRuntime:
         verify_final = bool(args.get("verify_final", True))
         return_image = bool(args.get("return_image", True))
         safety_enabled = bool(args.get("safety", True))
+        workspace = str(args.get("workspace") or "desktop").strip().lower()
+        is_ghost = workspace == "ghost"
 
         t_start = time.perf_counter()
         before_img: Image.Image | None = None
-        if verify_final:
+        ghost_rect: Rect | None = None
+        if is_ghost:
+            health = self._ghost_http_json("/health")
+            ghost_rect = Rect(0, 0, int(health.get("width", 1920)), int(health.get("height", 1080)))
+            if verify_final:
+                try:
+                    before_img, _, _ = self._ghost_capture().capture_root_rect(ghost_rect)
+                except Exception:
+                    before_img = None
+        elif verify_final:
             try:
                 disp = self.capture.display_rect()
                 want = self.resolve_wanted_rect(disp, default_view, default_title, default_pid)
@@ -2464,6 +2984,7 @@ class DexterMcpRuntime:
                         "safety": safety_enabled,
                         "return_image": False,
                         "verify": verify_each,
+                        "workspace": workspace,
                     }
                     if raw_step.get("target_text"):
                         step_args["target_text"] = raw_step["target_text"]
@@ -2498,6 +3019,25 @@ class DexterMcpRuntime:
                         aborted = True
                         break
                 elif action in ("type_text", "press_key", "hotkey"):
+                    if is_ghost:
+                        t_k0 = time.perf_counter()
+                        genv = self._ghost_env()
+                        if action == "type_text":
+                            subprocess.run(
+                                ["xdotool", "type", "--clearmodifiers", "--delay", "12", str(raw_step.get("text") or "")],
+                                env=genv, check=True, timeout=10,
+                            )
+                        elif action == "press_key":
+                            key = str(raw_step.get("key") or "").strip()
+                            mods = [str(m) for m in (raw_step.get("modifiers") or [])]
+                            combo = "+".join(mods + [key]) if mods else key
+                            subprocess.run(["xdotool", "key", "--clearmodifiers", combo], env=genv, check=True, timeout=10)
+                        else:
+                            keys = [str(k) for k in (raw_step.get("keys") or [])]
+                            subprocess.run(["xdotool", "key", "--clearmodifiers", "+".join(keys)], env=genv, check=True, timeout=10)
+                        disp_ms += (time.perf_counter() - t_k0) * 1000.0
+                        results.append({"step": idx, "action": action, "ok": True, "delivery": "ghost_x11"})
+                        continue
                     win = self.capture.resolve_window(window_title=step_title, pid=step_pid)
                     mode = "foreground" if step_delivery == "foreground" else "background"
                     modes = [mode, "foreground"] if step_delivery == "auto" and mode == "background" else [mode]
@@ -2556,6 +3096,7 @@ class DexterMcpRuntime:
 
         summary_payload: dict[str, Any] = {
             "mode": "run_steps",
+            "workspace": workspace,
             "steps_requested": len(steps),
             "steps_executed": len(results),
             "steps_succeeded": sum(1 for r in results if r.get("ok")),
@@ -2569,6 +3110,21 @@ class DexterMcpRuntime:
                 "dispatch_ms": round(disp_ms, 3),
             },
         }
+        if is_ghost and ghost_rect is not None:
+            summary_payload["viewer_url"] = f"{GHOST_WORKSPACE_URL}/"
+            post_jpeg: bytes | None = None
+            timings = dict(summary_payload["timings"])
+            if return_image or (verify_final and before_img is not None):
+                post_img, post_jpg, fb_ms = self._ghost_capture().capture_root_rect(ghost_rect)
+                timings["feedback_ms"] = round(fb_ms, 3)
+                if verify_final and before_img is not None:
+                    summary_payload["visual_diff"] = visual_diff_images(before_img, post_img)
+                if return_image:
+                    post_jpeg = post_jpg
+            blocks: list[dict[str, Any]] = [{"type": "text", "text": json.dumps(summary_payload, indent=2)}]
+            if post_jpeg is not None:
+                blocks.append({"type": "image", "data": base64.b64encode(post_jpeg).decode("ascii"), "mimeType": "image/jpeg"})
+            return {"content": blocks, "_meta": {"cua_timings": timings}}
         return self._build_action_response(
             summary_payload,
             {
@@ -2590,6 +3146,8 @@ class DexterMcpRuntime:
             return self.handle_act(args)
         if name == "cua_pointer_run_steps":
             return self.handle_run_steps(args)
+        if name == "cua_ghost_workspace":
+            return self.handle_ghost_workspace(args)
         raise ValueError(f"Unknown tool: {name}")
 
 

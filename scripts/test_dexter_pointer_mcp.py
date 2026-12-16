@@ -587,6 +587,66 @@ class DexterPointerMcpTests(unittest.TestCase):
         self.assertEqual(rt.capture.click.call_count, 2)
         rt.capture.hotkey.assert_called_once()
 
+    def test_ax_state_diff_detects_value_change_and_modal(self) -> None:
+        before = dpm.snapshot_ax_state(
+            [
+                {"role": "text", "label": "display", "value": "2045", "enabled": True},
+                {"role": "push button", "label": "Save", "enabled": True},
+            ],
+            window_title="Calculator",
+            same_pid_titles=["Calculator"],
+        )
+        after = dpm.snapshot_ax_state(
+            [
+                {"role": "text", "label": "display", "value": "3565", "enabled": True},
+                {"role": "push button", "label": "Save", "enabled": True},
+                {"role": "push button", "label": "Close", "enabled": True},
+            ],
+            window_title="Calculator",
+            same_pid_titles=["Calculator", "Properties"],
+        )
+        diff = dpm.diff_ax_state(before, after)
+        self.assertTrue(diff["changed"])
+        self.assertEqual(diff["modal_opened"], "Properties")
+        self.assertIn("push button:Close", diff["added_elements"])
+        self.assertEqual(diff["value_changes"][0]["before"], "2045")
+        self.assertEqual(diff["value_changes"][0]["after"], "3565")
+
+    def test_handle_act_auto_heals_noop_background_click(self) -> None:
+        rt = dpm.DexterMcpRuntime()
+        win = dpm.WindowInfo(pid=88, window_id=12, title="App", app_name="app", bounds=dpm.Rect(0, 0, 800, 600))
+        state = {
+            "elements": [
+                {
+                    "role": "push button",
+                    "label": "Apply",
+                    "element_token": "s1:0",
+                    "enabled": True,
+                    "frame": {"x": 100, "y": 100, "w": 80, "h": 40},
+                }
+            ],
+            "truncated": False,
+        }
+        same_im = Image.new("RGB", (160, 90), (20, 20, 20))
+        changed_im = Image.new("RGB", (160, 90), (220, 220, 220))
+        rt.capture.display_rect = mock.Mock(return_value=dpm.Rect(0, 0, 800, 600))  # type: ignore[method-assign]
+        rt.capture.resolve_window = mock.Mock(return_value=win)  # type: ignore[method-assign]
+        rt.capture.same_pid_window_titles = mock.Mock(return_value=["App"])  # type: ignore[method-assign]
+        rt.capture.get_window_state = mock.Mock(return_value=(state, 5.0))  # type: ignore[method-assign]
+        rt.capture.bring_to_front = mock.Mock(return_value=({}, 4.0))  # type: ignore[method-assign]
+        rt.capture.click = mock.Mock(return_value=({"summary": "ok"}, 6.0))  # type: ignore[method-assign]
+        rt.capture.capture_rect_image = mock.Mock(side_effect=[(same_im, 3.0), (same_im, 3.0), (changed_im, 3.0)])  # type: ignore[method-assign]
+
+        out = rt.call_tool(
+            "cua_pointer_act",
+            {"instruction": "Click Apply", "pid": 88, "return_image": False, "verify": True, "auto_heal": True},
+        )
+        payload = json.loads(out["content"][0]["text"])
+        self.assertTrue(payload.get("healed"))
+        self.assertEqual(payload.get("delivery"), "foreground_healed")
+        self.assertTrue(payload["visual_diff"]["changed"])
+        rt.capture.bring_to_front.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

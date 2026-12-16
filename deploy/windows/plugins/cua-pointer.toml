@@ -3,7 +3,7 @@ transport = "stdio"
 command = "python"
 args = ["C:\\dev\\modesty-collab\\modesty\\scripts\\dexter_pointer_mcp.py"]
 secret_scopes = []
-description = "Local Dexter-1-0.8B neural GUI pointer grounding, batched multi-step actions, and closed-loop mouse control with 6-clock CUA telemetry"
+description = "Ghosthand: local Dexter-1-0.8B neural GUI pointer, 30 Hz capture, batched run_steps, AT-SPI/UIA state-diff + auto-heal, and isolated Ghost Workspace"
 enabled = true
 eager = false
 
@@ -12,6 +12,7 @@ tools_include = [
   "cua_pointer_ground",
   "cua_pointer_act",
   "cua_pointer_run_steps",
+  "cua_ghost_workspace",
 ]
 
 read_only_tools = [

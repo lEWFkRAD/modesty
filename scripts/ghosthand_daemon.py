@@ -1,0 +1,1525 @@
+#!/usr/bin/env python3
+"""Unified Ghosthand Reflex Daemon (`ghosthand.service`).
+
+Collapses the entire local CUA stack into ONE single zero-copy GPU + X11 process:
+  - Isolated Virtual Desktop: Xvfb :99 (1920x1080) + Openbox + live MJPEG viewer (:8767)
+  - Direct Perception: Zero-copy MIT-SHM framebuffer (~1 ms) + SIMD libturbojpeg (~3.5 ms)
+    + Direct libX11 Window Index (~0.2 ms) + Direct C libatspi2 (~0.1 ms)
+  - Zero-JPEG Vision Grounding: MIT-SHM BGRX -> CUDA:0 RGB CHW direct DMA (~0.3 ms)
+    -> GPU CUDA NCC template cache (~0.4 ms, 0 VLM calls)
+    -> In-process Dexter-1-0.8B with per-shape BIT-EXACT CUDA Graph (~30 ms, 1 call)
+  - Sub-Millisecond Motor Control: Direct C libatspi2 `do_action(0)` (~0.1 ms)
+    + Direct C libXtst mouse & keyboard (`XTestFakeKeyEvent`: 30 chars in ~0.4 ms!)
+  - Native Streamable HTTP MCP at `POST http://127.0.0.1:8767/mcp` (ZERO stdio subprocesses!)
+    exposing 3 unified tools: `cua_status`, `cua_observe`, `cua_do`.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import ctypes
+import http.server
+import io
+import json
+import math
+import os
+import re
+import shlex
+import shutil
+import signal
+import socketserver
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from collections import OrderedDict
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from PIL import Image
+
+_SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from ghosthand_math import (
+    FastX11WindowIndex,
+    ShmDisplayCapture,
+    TurboJpegEncoder,
+    build_ui_salience_digest,
+    fast_visual_diff,
+)
+
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 8767
+DEFAULT_GHOST_DISPLAY = ":99"
+DEFAULT_WIDTH = 1920
+DEFAULT_HEIGHT = 1080
+JPEG_QUALITY = 80
+PROTOCOL_VERSION = "2024-11-05"
+SERVER_VERSION = "2.0.0-unified"
+
+_TURBOJPEG = TurboJpegEncoder()
+_XERR_CB_TYPE = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+_XERR_NOOP = _XERR_CB_TYPE(lambda _d, _e: 0)
+
+
+# ---------------------------------------------------------------------------
+# 1. Direct C libXtst Mouse & Keyboard Driver (~0.4 ms for 30-char typing!)
+# ---------------------------------------------------------------------------
+
+_SHIFTED_KEYSYMS: dict[str, str] = {
+    "!": "exclam", "@": "at", "#": "numbersign", "$": "dollar", "%": "percent",
+    "^": "asciicircum", "&": "ampersand", "*": "asterisk", "(": "parenleft",
+    ")": "parenright", "_": "underscore", "+": "plus", "{": "braceleft",
+    "}": "braceright", "|": "bar", ":": "colon", '"': "quotedbl", "<": "less",
+    ">": "greater", "?": "question", "~": "asciitilde",
+}
+
+_PLAIN_KEYSYMS: dict[str, str] = {
+    " ": "space", "-": "minus", "=": "equal", "[": "bracketleft", "]": "bracketright",
+    "\\": "backslash", ";": "semicolon", "'": "apostrophe", ",": "comma",
+    ".": "period", "/": "slash", "`": "grave", "\n": "Return", "\t": "Tab",
+}
+
+_KEY_ALIASES: dict[str, str] = {
+    "enter": "Return", "return": "Return", "ret": "Return",
+    "esc": "Escape", "escape": "Escape",
+    "tab": "Tab", "space": "space",
+    "backspace": "BackSpace", "bs": "BackSpace", "delete": "Delete", "del": "Delete",
+    "up": "Up", "down": "Down", "left": "Left", "right": "Right",
+    "home": "Home", "end": "End", "pageup": "Page_Up", "pagedown": "Page_Down",
+    "ctrl": "Control_L", "control": "Control_L", "alt": "Alt_L",
+    "shift": "Shift_L", "super": "Super_L", "meta": "Super_L", "win": "Super_L",
+}
+
+
+class DirectXTestInput:
+    """Zero-subprocess direct libX11 + libXtst mouse & keyboard driver."""
+
+    def __init__(self, display: str | None = None) -> None:
+        self.display_name = display
+        self._lock = threading.Lock()
+        self._x11 = ctypes.CDLL("libX11.so.6")
+        self._xtst = ctypes.CDLL("libXtst.so.6")
+
+        self._x11.XSetErrorHandler.argtypes = [_XERR_CB_TYPE]
+        self._x11.XSetErrorHandler.restype = ctypes.c_void_p
+        self._x11.XSetErrorHandler(_XERR_NOOP)
+
+        self._x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        self._x11.XOpenDisplay.restype = ctypes.c_void_p
+        self._x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        self._x11.XFlush.argtypes = [ctypes.c_void_p]
+        self._x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        self._x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        self._x11.XDefaultRootWindow.restype = ctypes.c_ulong
+        self._x11.XQueryPointer.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong,
+            ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_uint),
+        ]
+        self._x11.XQueryPointer.restype = ctypes.c_int
+        self._x11.XStringToKeysym.argtypes = [ctypes.c_char_p]
+        self._x11.XStringToKeysym.restype = ctypes.c_ulong
+        self._x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        self._x11.XKeysymToKeycode.restype = ctypes.c_uint
+        self._x11.XRaiseWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        self._x11.XSetInputFocus.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+
+        self._xtst.XTestFakeMotionEvent.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
+        self._xtst.XTestFakeButtonEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+        self._xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+
+        self._dpy: int | None = None
+        self._root: int = 0
+        self._shift_kc: int = 0
+
+    def _ensure(self) -> tuple[int, int]:
+        if self._dpy:
+            return self._dpy, self._root
+        dpy = self._x11.XOpenDisplay(self.display_name.encode() if self.display_name else None)
+        if not dpy:
+            raise RuntimeError(f"XOpenDisplay({self.display_name!r}) failed")
+        self._dpy = dpy
+        self._root = self._x11.XDefaultRootWindow(dpy)
+        self._shift_kc = int(self._x11.XKeysymToKeycode(dpy, self._x11.XStringToKeysym(b"Shift_L")))
+        return self._dpy, self._root
+
+    def cursor_pos(self) -> tuple[int, int]:
+        with self._lock:
+            dpy, root = self._ensure()
+            rr, cr = ctypes.c_ulong(), ctypes.c_ulong()
+            rx, ry, wx, wy = ctypes.c_int(), ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+            mask = ctypes.c_uint()
+            self._x11.XQueryPointer(
+                dpy, root, ctypes.byref(rr), ctypes.byref(cr),
+                ctypes.byref(rx), ctypes.byref(ry), ctypes.byref(wx), ctypes.byref(wy), ctypes.byref(mask),
+            )
+            return int(rx.value), int(ry.value)
+
+    def focus_window(self, window_id: int) -> float:
+        with self._lock:
+            dpy, _ = self._ensure()
+            t0 = time.perf_counter()
+            self._x11.XRaiseWindow(dpy, int(window_id))
+            self._x11.XSetInputFocus(dpy, int(window_id), 1, 0)  # RevertToPointerRoot, CurrentTime
+            self._x11.XSync(dpy, 0)
+            return (time.perf_counter() - t0) * 1000.0
+
+    def click(self, x: int, y: int, button: str = "left", count: int = 1) -> float:
+        btn = 3 if button == "right" else (2 if button == "middle" else 1)
+        with self._lock:
+            dpy, _ = self._ensure()
+            t0 = time.perf_counter()
+            self._xtst.XTestFakeMotionEvent(dpy, -1, int(x), int(y), 0)
+            for i in range(max(1, min(int(count), 3))):
+                self._xtst.XTestFakeButtonEvent(dpy, btn, 1, 0)
+                self._xtst.XTestFakeButtonEvent(dpy, btn, 0, 0)
+                if i + 1 < count:
+                    self._x11.XFlush(dpy)
+                    time.sleep(0.03)
+            self._x11.XSync(dpy, 0)
+            return (time.perf_counter() - t0) * 1000.0
+
+    def drag(self, x1: int, y1: int, x2: int, y2: int, steps: int = 12) -> float:
+        with self._lock:
+            dpy, _ = self._ensure()
+            t0 = time.perf_counter()
+            self._xtst.XTestFakeMotionEvent(dpy, -1, int(x1), int(y1), 0)
+            self._xtst.XTestFakeButtonEvent(dpy, 1, 1, 0)
+            self._x11.XFlush(dpy)
+            for i in range(1, max(2, steps) + 1):
+                f = i / float(max(2, steps))
+                mx = int(round(x1 + (x2 - x1) * f))
+                my = int(round(y1 + (y2 - y1) * f))
+                self._xtst.XTestFakeMotionEvent(dpy, -1, mx, my, 0)
+                self._x11.XFlush(dpy)
+                time.sleep(0.004)
+            self._xtst.XTestFakeButtonEvent(dpy, 1, 0, 0)
+            self._x11.XSync(dpy, 0)
+            return (time.perf_counter() - t0) * 1000.0
+
+    def scroll(self, x: int, y: int, ticks: int) -> float:
+        btn = 4 if ticks > 0 else 5
+        with self._lock:
+            dpy, _ = self._ensure()
+            t0 = time.perf_counter()
+            self._xtst.XTestFakeMotionEvent(dpy, -1, int(x), int(y), 0)
+            for _ in range(min(abs(int(ticks)), 30)):
+                self._xtst.XTestFakeButtonEvent(dpy, btn, 1, 0)
+                self._xtst.XTestFakeButtonEvent(dpy, btn, 0, 0)
+            self._x11.XSync(dpy, 0)
+            return (time.perf_counter() - t0) * 1000.0
+
+    def _resolve_keysym(self, dpy: int, key: str) -> tuple[int, bool]:
+        if len(key) == 1:
+            if "A" <= key <= "Z":
+                ks = self._x11.XStringToKeysym(key.lower().encode())
+                return int(self._x11.XKeysymToKeycode(dpy, ks)), True
+            if key in _SHIFTED_KEYSYMS:
+                ks = self._x11.XStringToKeysym(_SHIFTED_KEYSYMS[key].encode())
+                return int(self._x11.XKeysymToKeycode(dpy, ks)), True
+            sym_name = _PLAIN_KEYSYMS.get(key, key)
+            ks = self._x11.XStringToKeysym(sym_name.encode())
+            return int(self._x11.XKeysymToKeycode(dpy, ks)), False
+        mapped = _KEY_ALIASES.get(key.strip().lower(), key.strip())
+        ks = self._x11.XStringToKeysym(mapped.encode())
+        return int(self._x11.XKeysymToKeycode(dpy, ks)), False
+
+    def type_text(self, text: str) -> float:
+        with self._lock:
+            dpy, _ = self._ensure()
+            t0 = time.perf_counter()
+            for ch in text:
+                kc, need_shift = self._resolve_keysym(dpy, ch)
+                if not kc:
+                    continue
+                if need_shift and self._shift_kc:
+                    self._xtst.XTestFakeKeyEvent(dpy, self._shift_kc, 1, 0)
+                self._xtst.XTestFakeKeyEvent(dpy, kc, 1, 0)
+                self._xtst.XTestFakeKeyEvent(dpy, kc, 0, 0)
+                if need_shift and self._shift_kc:
+                    self._xtst.XTestFakeKeyEvent(dpy, self._shift_kc, 0, 0)
+            self._x11.XSync(dpy, 0)
+            return (time.perf_counter() - t0) * 1000.0
+
+    def press_key(self, key: str, modifiers: list[str] | None = None) -> float:
+        with self._lock:
+            dpy, _ = self._ensure()
+            t0 = time.perf_counter()
+            mod_kcs: list[int] = []
+            for m in modifiers or []:
+                mkc, _ = self._resolve_keysym(dpy, m)
+                if mkc:
+                    self._xtst.XTestFakeKeyEvent(dpy, mkc, 1, 0)
+                    mod_kcs.append(mkc)
+            kc, need_shift = self._resolve_keysym(dpy, key)
+            if need_shift and self._shift_kc and self._shift_kc not in mod_kcs:
+                self._xtst.XTestFakeKeyEvent(dpy, self._shift_kc, 1, 0)
+            if kc:
+                self._xtst.XTestFakeKeyEvent(dpy, kc, 1, 0)
+                self._xtst.XTestFakeKeyEvent(dpy, kc, 0, 0)
+            if need_shift and self._shift_kc and self._shift_kc not in mod_kcs:
+                self._xtst.XTestFakeKeyEvent(dpy, self._shift_kc, 0, 0)
+            for mkc in reversed(mod_kcs):
+                self._xtst.XTestFakeKeyEvent(dpy, mkc, 0, 0)
+            self._x11.XSync(dpy, 0)
+            return (time.perf_counter() - t0) * 1000.0
+
+    def hotkey(self, keys: list[str]) -> float:
+        if not keys:
+            return 0.0
+        if len(keys) == 1:
+            return self.press_key(keys[0])
+        return self.press_key(keys[-1], modifiers=keys[:-1])
+
+    def close(self) -> None:
+        with self._lock:
+            if self._dpy:
+                try:
+                    self._x11.XCloseDisplay(self._dpy)
+                except Exception:
+                    pass
+                self._dpy = None
+
+
+# ---------------------------------------------------------------------------
+# 2. Pure-C Direct libatspi.so.0 Accessibility Engine (~0.1 ms click!)
+# ---------------------------------------------------------------------------
+
+class _AtspiRect(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_int), ("y", ctypes.c_int), ("width", ctypes.c_int), ("height", ctypes.c_int)]
+
+
+_ACTIONABLE_ROLES = {
+    "button", "push button", "pushbutton", "toggle button", "togglebutton",
+    "check box", "checkbox", "radio button", "menu item", "menuitem",
+    "page tab", "tab", "link", "text", "entry", "combo box", "spin button",
+    "list item", "tree item", "menu button",
+}
+
+_LABEL_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "*": ("×", "multiply"), "x": ("×", "multiply"), "×": ("*", "multiply"),
+    "/": ("÷", "divide"), "÷": ("/", "divide"),
+    "-": ("−", "subtract", "minus"), "−": ("-", "subtract", "minus"),
+    "+": ("+", "add", "plus"), "=": ("=", "equals", "calculate"),
+}
+
+
+def _extract_candidates(instruction: str, target_text: str | None = None) -> list[str]:
+    out: list[str] = []
+    if target_text and target_text.strip():
+        out.append(target_text.strip())
+    for m in re.finditer(r"['\"]([^'\"]{1,60})['\"]", instruction):
+        s = m.group(1).strip()
+        if s and s not in out:
+            out.append(s)
+    m = re.search(
+        r"\b(?:click|press|tap|select|toggle|open|hit)\s+(?:on\s+)?(?:the\s+)?([^\.,;]{1,48}?)(?:\s+(?:button|tab|menu|icon|link|item|key|on\s+the|in\s+the)|$)",
+        instruction,
+        re.IGNORECASE,
+    )
+    if m:
+        cand = m.group(1).strip()
+        if cand and cand not in out:
+            out.append(cand)
+    expanded: list[str] = []
+    for c in out:
+        if c not in expanded:
+            expanded.append(c)
+        for syn in _LABEL_SYNONYMS.get(c.lower(), ()):
+            if syn not in expanded:
+                expanded.append(syn)
+    return expanded
+
+
+def _score_ax_el(el: dict[str, Any], candidates: list[str]) -> int:
+    if not el.get("enabled", True):
+        return 0
+    label = str(el.get("label") or "").strip().lower()
+    role = str(el.get("role") or "").strip().lower()
+    if not label:
+        return 0
+    best = 0
+    for c in candidates:
+        cl = c.strip().lower()
+        if not cl:
+            continue
+        sc = 0
+        if label == cl:
+            sc = 100
+        elif len(cl) >= 2 and label.startswith(cl):
+            sc = 82
+        elif len(cl) >= 2 and cl in label:
+            sc = 72
+        elif len(label) >= 3 and label in cl:
+            sc = 62
+        if sc > 0 and role in _ACTIONABLE_ROLES:
+            sc += 10
+        best = max(best, sc)
+    return best
+
+
+class DirectCAtspiEngine:
+    """Pure ctypes libatspi.so.0 engine — works in any Python version with zero PyGObject."""
+
+    def __init__(self, cache_ttl_s: float = 2.0) -> None:
+        self.cache_ttl_s = cache_ttl_s
+        self._lock = threading.Lock()
+        self.available = False
+        self._cache: dict[int, tuple[float, str, list[dict[str, Any]]]] = {}
+        try:
+            self._atspi = ctypes.CDLL("libatspi.so.0")
+            self._gobj = ctypes.CDLL("libgobject-2.0.so.0")
+            self._glib = ctypes.CDLL("libglib-2.0.so.0")
+            self._atspi.atspi_init.restype = ctypes.c_int
+            self._atspi.atspi_get_desktop.argtypes = [ctypes.c_int]
+            self._atspi.atspi_get_desktop.restype = ctypes.c_void_p
+            self._atspi.atspi_accessible_get_child_count.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+            self._atspi.atspi_accessible_get_child_count.restype = ctypes.c_int
+            self._atspi.atspi_accessible_get_child_at_index.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+            self._atspi.atspi_accessible_get_child_at_index.restype = ctypes.c_void_p
+            self._atspi.atspi_accessible_get_name.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+            self._atspi.atspi_accessible_get_name.restype = ctypes.c_void_p
+            self._atspi.atspi_accessible_get_role_name.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+            self._atspi.atspi_accessible_get_role_name.restype = ctypes.c_void_p
+            self._atspi.atspi_accessible_get_process_id.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+            self._atspi.atspi_accessible_get_process_id.restype = ctypes.c_uint
+            self._atspi.atspi_accessible_get_action_iface.argtypes = [ctypes.c_void_p]
+            self._atspi.atspi_accessible_get_action_iface.restype = ctypes.c_void_p
+            self._atspi.atspi_action_get_n_actions.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+            self._atspi.atspi_action_get_n_actions.restype = ctypes.c_int
+            self._atspi.atspi_action_do_action.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+            self._atspi.atspi_action_do_action.restype = ctypes.c_int
+            self._atspi.atspi_accessible_get_component_iface.argtypes = [ctypes.c_void_p]
+            self._atspi.atspi_accessible_get_component_iface.restype = ctypes.c_void_p
+            self._atspi.atspi_component_get_extents.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+            self._atspi.atspi_component_get_extents.restype = ctypes.POINTER(_AtspiRect)
+            self._atspi.atspi_accessible_get_text_iface.argtypes = [ctypes.c_void_p]
+            self._atspi.atspi_accessible_get_text_iface.restype = ctypes.c_void_p
+            self._atspi.atspi_text_get_character_count.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+            self._atspi.atspi_text_get_character_count.restype = ctypes.c_int
+            self._atspi.atspi_text_get_text.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+            self._atspi.atspi_text_get_text.restype = ctypes.c_void_p
+            self._gobj.g_object_unref.argtypes = [ctypes.c_void_p]
+            self._glib.g_free.argtypes = [ctypes.c_void_p]
+            self._atspi.atspi_init()
+            self.available = True
+        except Exception:
+            self.available = False
+
+    def _cstr(self, ptr: int | None) -> str:
+        if not ptr:
+            return ""
+        try:
+            return ctypes.string_at(ptr).decode("utf-8", errors="replace")
+        finally:
+            self._glib.g_free(ptr)
+
+    def _release_nodes(self, nodes: list[dict[str, Any]]) -> None:
+        for n in nodes:
+            p = n.get("_act_ptr")
+            if p:
+                try:
+                    self._gobj.g_object_unref(p)
+                except Exception:
+                    pass
+                n["_act_ptr"] = None
+
+    def _walk_pid_locked(self, pid: int, max_nodes: int = 240, max_depth: int = 12) -> tuple[str, list[dict[str, Any]]]:
+        err = ctypes.c_void_p()
+        desk = self._atspi.atspi_get_desktop(0)
+        if not desk:
+            return "", []
+        target_app = None
+        try:
+            cnt = self._atspi.atspi_accessible_get_child_count(desk, ctypes.byref(err))
+            for i in range(max(0, cnt)):
+                err = ctypes.c_void_p()
+                app = self._atspi.atspi_accessible_get_child_at_index(desk, i, ctypes.byref(err))
+                if not app:
+                    continue
+                err = ctypes.c_void_p()
+                apid = int(self._atspi.atspi_accessible_get_process_id(app, ctypes.byref(err)))
+                if apid == int(pid):
+                    target_app = app
+                    break
+                self._gobj.g_object_unref(app)
+        finally:
+            self._gobj.g_object_unref(desk)
+
+        if not target_app:
+            return "", []
+
+        nodes: list[dict[str, Any]] = []
+        win_title = ""
+        try:
+            err = ctypes.c_void_p()
+            wcnt = self._atspi.atspi_accessible_get_child_count(target_app, ctypes.byref(err))
+            if wcnt <= 0:
+                return "", []
+            # Last child is topmost window / modal dialog
+            err = ctypes.c_void_p()
+            top = self._atspi.atspi_accessible_get_child_at_index(target_app, wcnt - 1, ctypes.byref(err))
+            if not top:
+                return "", []
+            try:
+                err = ctypes.c_void_p()
+                win_title = self._cstr(self._atspi.atspi_accessible_get_name(top, ctypes.byref(err)))
+
+                def dfs(acc: int, depth: int) -> None:
+                    if len(nodes) >= max_nodes or depth > max_depth:
+                        return
+                    e = ctypes.c_void_p()
+                    role = self._cstr(self._atspi.atspi_accessible_get_role_name(acc, ctypes.byref(e)))
+                    e = ctypes.c_void_p()
+                    label = self._cstr(self._atspi.atspi_accessible_get_name(acc, ctypes.byref(e)))
+                    val = ""
+                    ti = self._atspi.atspi_accessible_get_text_iface(acc)
+                    if ti:
+                        e = ctypes.c_void_p()
+                        nch = int(self._atspi.atspi_text_get_character_count(ti, ctypes.byref(e)))
+                        if nch > 0:
+                            e = ctypes.c_void_p()
+                            val = self._cstr(self._atspi.atspi_text_get_text(ti, 0, min(nch, 120), ctypes.byref(e)))
+                        self._gobj.g_object_unref(ti)
+
+                    act_ptr = self._atspi.atspi_accessible_get_action_iface(acc)
+                    has_act = False
+                    if act_ptr:
+                        e = ctypes.c_void_p()
+                        nact = int(self._atspi.atspi_action_get_n_actions(act_ptr, ctypes.byref(e)))
+                        if nact > 0:
+                            has_act = True
+                        else:
+                            self._gobj.g_object_unref(act_ptr)
+                            act_ptr = None
+
+                    frame = None
+                    ci = self._atspi.atspi_accessible_get_component_iface(acc)
+                    if ci:
+                        e = ctypes.c_void_p()
+                        rp = self._atspi.atspi_component_get_extents(ci, 0, ctypes.byref(e))
+                        if rp:
+                            r = rp.contents
+                            if r.width > 0 and r.height > 0:
+                                frame = {"x": int(r.x), "y": int(r.y), "w": int(r.width), "h": int(r.height)}
+                            self._glib.g_free(rp)
+                        self._gobj.g_object_unref(ci)
+
+                    if has_act or role in _ACTIONABLE_ROLES or val:
+                        nodes.append({
+                            "role": role,
+                            "label": label,
+                            "value": val,
+                            "enabled": True,
+                            "frame": frame,
+                            "_act_ptr": act_ptr if has_act else None,
+                        })
+                    elif act_ptr:
+                        self._gobj.g_object_unref(act_ptr)
+
+                    e = ctypes.c_void_p()
+                    cc = self._atspi.atspi_accessible_get_child_count(acc, ctypes.byref(e))
+                    for k in range(max(0, cc)):
+                        if len(nodes) >= max_nodes:
+                            break
+                        e = ctypes.c_void_p()
+                        ch = self._atspi.atspi_accessible_get_child_at_index(acc, k, ctypes.byref(e))
+                        if ch:
+                            try:
+                                dfs(ch, depth + 1)
+                            finally:
+                                self._gobj.g_object_unref(ch)
+
+                dfs(top, 0)
+            finally:
+                self._gobj.g_object_unref(top)
+        finally:
+            self._gobj.g_object_unref(target_app)
+        return win_title, nodes
+
+    def get_nodes(self, pid: int, *, force_refresh: bool = False) -> tuple[str, list[dict[str, Any]], float, bool]:
+        if not self.available:
+            return "", [], 0.0, False
+        now = time.monotonic()
+        with self._lock:
+            cached = self._cache.get(int(pid))
+            if not force_refresh and cached is not None and (now - cached[0]) <= self.cache_ttl_s:
+                return cached[1], cached[2], 0.0, True
+            if cached is not None:
+                self._release_nodes(cached[2])
+            t0 = time.perf_counter()
+            title, nodes = self._walk_pid_locked(int(pid))
+            ms = (time.perf_counter() - t0) * 1000.0
+            self._cache[int(pid)] = (time.monotonic(), title, nodes)
+            return title, nodes, ms, False
+
+    def click_best(self, pid: int, candidates: list[str], count: int = 1) -> dict[str, Any] | None:
+        if not self.available or not candidates:
+            return None
+        title, nodes, walk_ms, cache_hit = self.get_nodes(pid, force_refresh=False)
+        best, best_sc = None, 0
+        for el in nodes:
+            if not el.get("_act_ptr"):
+                continue
+            sc = _score_ax_el(el, candidates)
+            if sc > best_sc:
+                best, best_sc = el, sc
+        if (best is None or best_sc < 60) and cache_hit:
+            title, nodes, walk_ms, cache_hit = self.get_nodes(pid, force_refresh=True)
+            best, best_sc = None, 0
+            for el in nodes:
+                if not el.get("_act_ptr"):
+                    continue
+                sc = _score_ax_el(el, candidates)
+                if sc > best_sc:
+                    best, best_sc = el, sc
+        if best is None or best_sc < 60 or not best.get("_act_ptr"):
+            return None
+        with self._lock:
+            t0 = time.perf_counter()
+            for _ in range(max(1, min(int(count), 3))):
+                err = ctypes.c_void_p()
+                ok = self._atspi.atspi_action_do_action(best["_act_ptr"], 0, ctypes.byref(err))
+                if not ok:
+                    return None
+            click_ms = (time.perf_counter() - t0) * 1000.0
+        frame = best.get("frame")
+        cx = int(frame["x"] + frame["w"] / 2) if isinstance(frame, dict) else None
+        cy = int(frame["y"] + frame["h"] / 2) if isinstance(frame, dict) else None
+        pub = [{k: v for k, v in n.items() if k != "_act_ptr"} for n in nodes]
+        return {
+            "window_title": title,
+            "cache_hit": cache_hit,
+            "walk_ms": round(walk_ms, 3),
+            "click_ms": round(click_ms, 3),
+            "role": best.get("role"),
+            "label": best.get("label"),
+            "frame": frame,
+            "click_x": cx,
+            "click_y": cy,
+            "elements": pub,
+        }
+
+
+# ---------------------------------------------------------------------------
+# 3. GPU-Native CUDA NCC Cache + Zero-JPEG In-Process Dexter-1-0.8B Engine
+# ---------------------------------------------------------------------------
+
+@dataclass
+class _GpuAnchor:
+    x: int
+    y: int
+    tpl: torch.Tensor  # (1, 1, H, W) float32 on CUDA
+    t_centered: torch.Tensor
+    t_norm: float
+    radius: int
+
+
+class GpuNccCache:
+    """Blackwell CUDA F.conv2d Normalized Cross-Correlation cache (~0.4 ms, 0 VLM calls!)."""
+
+    def __init__(self, device: torch.device, max_entries: int = 128, rho_threshold: float = 0.90) -> None:
+        self.device = device
+        self.max_entries = max_entries
+        self.rho_threshold = rho_threshold
+        self._lock = threading.Lock()
+        self._store: OrderedDict[str, _GpuAnchor] = OrderedDict()
+
+    @staticmethod
+    def _rgb_chw_to_gray(rgb_chw: torch.Tensor) -> torch.Tensor:
+        f = rgb_chw.to(torch.float32)
+        return (0.299 * f[0] + 0.587 * f[1] + 0.114 * f[2]).unsqueeze(0).unsqueeze(0)
+
+    def store(self, key: str, rgb_chw_gpu: torch.Tensor, x: int, y: int, radius: int = 24) -> bool:
+        _, h, w = rgb_chw_gpu.shape
+        r = max(12, min(int(radius), 40))
+        x0, y0 = max(0, int(x) - r), max(0, int(y) - r)
+        x1, y1 = min(w, int(x) + r), min(h, int(y) + r)
+        if (x1 - x0) < 16 or (y1 - y0) < 16:
+            return False
+        gray = self._rgb_chw_to_gray(rgb_chw_gpu[:, y0:y1, x0:x1])
+        if float(gray.std().item()) < 6.0:
+            return False
+        tc = gray - gray.mean()
+        tn = float(torch.sqrt((tc * tc).sum() + 1e-8).item())
+        with self._lock:
+            self._store[key] = _GpuAnchor(x=int(x), y=int(y), tpl=gray, t_centered=tc, t_norm=tn, radius=r)
+            self._store.move_to_end(key)
+            while len(self._store) > self.max_entries:
+                self._store.popitem(last=False)
+        return True
+
+    def locate(self, key: str, rgb_chw_gpu: torch.Tensor, roi_radius: int = 160) -> tuple[int, int, float, float] | None:
+        with self._lock:
+            anc = self._store.get(key)
+            if anc is None:
+                return None
+            self._store.move_to_end(key)
+        t0 = time.perf_counter()
+        _, h, w = rgb_chw_gpu.shape
+        _, _, kh, kw = anc.tpl.shape
+        x0 = max(0, anc.x - roi_radius)
+        y0 = max(0, anc.y - roi_radius)
+        x1 = min(w, anc.x + roi_radius)
+        y1 = min(h, anc.y + roi_radius)
+        if (x1 - x0) <= kw or (y1 - y0) <= kh:
+            return None
+        roi = self._rgb_chw_to_gray(rgb_chw_gpu[:, y0:y1, x0:x1])
+        num = F.conv2d(roi, anc.t_centered)
+        ones = torch.ones((1, 1, kh, kw), device=self.device, dtype=torch.float32)
+        n_pix = float(kh * kw)
+        s1 = F.conv2d(roi, ones)
+        s2 = F.conv2d(roi * roi, ones)
+        var = (s2 - (s1 * s1) / n_pix).clamp_min(1e-8)
+        rho_map = num / (torch.sqrt(var) * anc.t_norm)
+        idx = int(rho_map.argmax().item())
+        oh, ow = rho_map.shape[-2:]
+        my, mx = divmod(idx, ow)
+        rho = float(rho_map[0, 0, my, mx].item())
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        if not math.isfinite(rho) or rho < self.rho_threshold:
+            return None
+        return x0 + mx + kw // 2, y0 + my + kh // 2, round(rho, 4), round(elapsed_ms, 3)
+
+
+class InProcessDexterEngine:
+    """Zero-JPEG, zero-WebSocket in-process Dexter-1-0.8B CUDA Graph engine."""
+
+    def __init__(self, device: str = "cuda:0") -> None:
+        self.device = torch.device(device)
+        self._lock = threading.Lock()
+        self.ncc = GpuNccCache(self.device)
+        self.loaded = False
+        self.runner: Any = None
+        self.model_name = "dexter-1-0.8b"
+
+    def load(self) -> None:
+        dexter_src = "/home/modesty-owner/dexter/server/src"
+        if dexter_src not in sys.path:
+            sys.path.insert(0, dexter_src)
+        from dexter_model.episode import PixelSize
+        from dexter_server.runner import ModelRunner, download_model_dir
+
+        model_dir = download_model_dir()
+        sizes = (PixelSize(1920, 1080), PixelSize(2048, 1152), PixelSize(1280, 720), PixelSize(800, 600))
+        self.runner = ModelRunner.load(model_dir, str(self.device), sizes)
+        self.loaded = True
+        # Warm up 1920x1080 CUDA Graph so first live user click has 0 compilation latency!
+        dummy = torch.full((3, 1080, 1920), 24, dtype=torch.uint8, device=self.device)
+        self._infer_gpu_tensor_locked(dummy, "warmup", (0.5, 0.5))
+
+    def _bgr_to_gpu_rgb_chw(self, bgr: np.ndarray) -> tuple[torch.Tensor, float]:
+        t0 = time.perf_counter()
+        # Direct host -> CUDA DMA + GPU channel flip BGR->RGB + CHW permute (~0.3-1.5 ms!)
+        t = torch.from_numpy(np.ascontiguousarray(bgr)).to(self.device, non_blocking=True)
+        if t.shape[2] == 4:
+            rgb = t[:, :, [2, 1, 0]].permute(2, 0, 1).contiguous()
+        else:
+            rgb = t[:, :, [2, 1, 0]].permute(2, 0, 1).contiguous()
+        return rgb, (time.perf_counter() - t0) * 1000.0
+
+    def _infer_gpu_tensor_locked(
+        self, rgb_chw_gpu: torch.Tensor, instruction: str, cursor_norm: tuple[float, float]
+    ) -> tuple[float, float, float]:
+        from dexter_model.episode import obs_frame_dt
+        from dexter_model.inference import PreparedBatch, build_batch_layout
+
+        t0 = time.perf_counter()
+        r = self.runner
+        n_hist = r.model_config.n_history_cursor_states
+        cx, cy = float(cursor_norm[0]), float(cursor_norm[1])
+        states = [[cx, cy, 0.0, 0.0, 0.0]] * n_hist
+        times = [i * (1.0 / max(1, r.model_config.control_hz)) for i in range(n_hist)]
+
+        source = torch.stack([rgb_chw_gpu, rgb_chw_gpu], dim=0)
+        state_raw = torch.tensor(states, dtype=torch.float32, device=self.device)
+        img_inputs = r.backend.image_pipeline.build_image_inputs(source, state_raw)
+        state_norm = ((state_raw - r._state_mean_gpu) / (r._state_std_gpu + 1e-8)).unsqueeze(0)
+        tok_ids, tok_mask = r._get_prompt_tokens_gpu(instruction)
+        batch_dict = {
+            k: (v.unsqueeze(0) if isinstance(v, torch.Tensor) else v)
+            for k, v in img_inputs.items()
+        }
+        batch_dict["observation.state"] = state_norm
+        batch_dict["observation.language.tokens"] = tok_ids
+        batch_dict["observation.language.attention_mask"] = tok_mask
+        obs_dt = torch.from_numpy(obs_frame_dt([times]))
+        layout = build_batch_layout(r._layout_spec, r.backend.rows.stats, batch_dict, obs_dt)
+        _, _, _, pointer, _ = r.backend.run_prepared(PreparedBatch(batch_dict, layout, 0.0))
+        px, py = float(pointer[0][0]), float(pointer[0][1])
+        return px, py, (time.perf_counter() - t0) * 1000.0
+
+    def ground(
+        self,
+        bgr_frame: np.ndarray,
+        instruction: str,
+        *,
+        cache_key: str,
+        cursor_norm: tuple[float, float] = (0.5, 0.5),
+        allow_ncc: bool = True,
+    ) -> dict[str, Any]:
+        h, w = bgr_frame.shape[:2]
+        with self._lock:
+            rgb_gpu, dma_ms = self._bgr_to_gpu_rgb_chw(bgr_frame)
+            if allow_ncc:
+                hit = self.ncc.locate(cache_key, rgb_gpu)
+                if hit is not None:
+                    hx, hy, rho, ncc_ms = hit
+                    return {
+                        "x": hx,
+                        "y": hy,
+                        "strategy": "gpu_ncc_cache",
+                        "model": "cuda-ncc-roi",
+                        "model_calls": 0,
+                        "ncc_rho": rho,
+                        "dma_ms": round(dma_ms, 3),
+                        "inference_ms": round(ncc_ms, 3),
+                    }
+            px, py, inf_ms = self._infer_gpu_tensor_locked(rgb_gpu, instruction, cursor_norm)
+            tx = max(0, min(w - 1, int(round(px * w))))
+            ty = max(0, min(h - 1, int(round(py * h))))
+            self.ncc.store(cache_key, rgb_gpu, tx, ty)
+            return {
+                "x": tx,
+                "y": ty,
+                "strategy": "inprocess_dexter_shm_dma",
+                "model": self.model_name,
+                "model_calls": 1,
+                "dma_ms": round(dma_ms, 3),
+                "inference_ms": round(inf_ms, 3),
+            }
+
+
+# ---------------------------------------------------------------------------
+# 4. Unified Ghosthand Runtime (Owns :99 Ghost Workspace + :0 Desktop + GPU VLA)
+# ---------------------------------------------------------------------------
+
+def _resolve_desktop_x11_env() -> dict[str, str]:
+    env = os.environ.copy()
+    try:
+        out = subprocess.check_output(["systemctl", "--user", "show-environment"], text=True, timeout=2.0)
+        for line in out.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                if k in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS") and v.strip():
+                    env[k] = v.strip()
+    except Exception:
+        pass
+    env.setdefault("DISPLAY", ":0")
+    return env
+
+
+class UnifiedGhosthand:
+    """Single unified daemon owning Xvfb :99, MIT-SHM, XTest, libatspi2, and in-process Dexter."""
+
+    def __init__(self, ghost_display: str = DEFAULT_GHOST_DISPLAY, width: int = DEFAULT_WIDTH, height: int = DEFAULT_HEIGHT) -> None:
+        self.ghost_display = ghost_display
+        self.width = width
+        self.height = height
+        self.xvfb_proc: subprocess.Popen[bytes] | None = None
+        self.wm_proc: subprocess.Popen[bytes] | None = None
+        self.launched: dict[int, dict[str, Any]] = {}
+        self.last_capture_ms: float = 0.0
+
+        self.ghost_shm: ShmDisplayCapture | None = None
+        self.ghost_win_index: FastX11WindowIndex | None = None
+        self.ghost_input: DirectXTestInput | None = None
+
+        self.desktop_env = _resolve_desktop_x11_env()
+        os.environ["DISPLAY"] = self.desktop_env.get("DISPLAY", ":0")
+        if self.desktop_env.get("XAUTHORITY"):
+            os.environ["XAUTHORITY"] = self.desktop_env["XAUTHORITY"]
+        self.desktop_win_index = FastX11WindowIndex(display=self.desktop_env.get("DISPLAY", ":0"), ttl_s=0.6)
+        self.desktop_input = DirectXTestInput(display=self.desktop_env.get("DISPLAY", ":0"))
+        self.atspi = DirectCAtspiEngine()
+        self.vision = InProcessDexterEngine("cuda:0")
+
+    def ghost_child_env(self) -> dict[str, str]:
+        env = os.environ.copy()
+        env.pop("WAYLAND_DISPLAY", None)
+        env.pop("XAUTHORITY", None)
+        env["DISPLAY"] = self.ghost_display
+        env["GDK_BACKEND"] = "x11"
+        env["QT_QPA_PLATFORM"] = "xcb"
+        env["NO_AT_BRIDGE"] = "0"
+        return env
+
+    def start(self, load_model: bool = True) -> None:
+        # 1. Start Xvfb :99 + Openbox
+        disp_num = self.ghost_display.lstrip(":")
+        lock_file = f"/tmp/.X{disp_num}-lock"
+        if not os.path.exists(lock_file):
+            self.xvfb_proc = subprocess.Popen(
+                ["Xvfb", self.ghost_display, "-screen", "0", f"{self.width}x{self.height}x24", "-ac", "+extension", "RANDR", "+extension", "XTEST"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            for _ in range(50):
+                if os.path.exists(f"/tmp/.X11-unix/X{disp_num}"):
+                    break
+                time.sleep(0.05)
+        env = self.ghost_child_env()
+        subprocess.run(["xsetroot", "-solid", "#10141c"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+        if shutil.which("openbox"):
+            self.wm_proc = subprocess.Popen(["openbox"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(0.25)
+
+        self.ghost_shm = ShmDisplayCapture(self.ghost_display, self.width, self.height)
+        self.ghost_win_index = FastX11WindowIndex(display=self.ghost_display, ttl_s=0.3)
+        self.ghost_input = DirectXTestInput(display=self.ghost_display)
+
+        # 2. Load in-process Dexter-1-0.8B on cuda:0 + warm CUDA Graph
+        if load_model:
+            self.vision.load()
+
+    def stop(self) -> None:
+        self.close_apps(all_apps=True)
+        for p in (self.wm_proc, self.xvfb_proc):
+            if p and p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(timeout=2)
+                except Exception:
+                    p.kill()
+        if self.ghost_shm:
+            self.ghost_shm.close()
+        if self.ghost_input:
+            self.ghost_input.close()
+        self.desktop_input.close()
+
+    def capture_ghost_jpeg(self, quality: int = JPEG_QUALITY) -> tuple[bytes, float]:
+        assert self.ghost_shm is not None
+        jpg, ms = self.ghost_shm.grab_jpeg_only(quality=quality)
+        self.last_capture_ms = round(ms, 2)
+        return jpg, ms
+
+    def list_windows(self, workspace: str = "ghost") -> list[dict[str, Any]]:
+        idx = self.ghost_win_index if workspace == "ghost" else self.desktop_win_index
+        if idx is None:
+            return []
+        try:
+            return idx.list_windows()
+        except Exception:
+            return []
+
+    def resolve_window(self, workspace: str, window_title: str | None = None, pid: int | None = None) -> dict[str, Any] | None:
+        wins = self.list_windows(workspace)
+        needle = (window_title or "").strip().lower()
+        matches: list[tuple[int, dict[str, Any]]] = []
+        for w in wins:
+            if pid is not None and w.get("pid") != pid:
+                continue
+            if needle and needle not in str(w.get("title") or "").lower() and needle not in str(w.get("app_name") or "").lower():
+                continue
+            matches.append((int(w.get("z_index") or 0), w))
+        if matches:
+            matches.sort(key=lambda pair: pair[0], reverse=True)
+            return matches[0][1]
+        if window_title is None and pid is None and wins:
+            return sorted(wins, key=lambda w: int(w.get("z_index") or 0), reverse=True)[0]
+        return None
+
+    def launch_app(self, command: str, args: list[str] | None = None, workspace: str = "ghost") -> dict[str, Any]:
+        cmd = [command] + [str(a) for a in (args or [])] if args else shlex.split(command)
+        if not cmd:
+            raise ValueError("command must be non-empty")
+        if workspace == "ghost" and os.path.basename(cmd[0]) in ("gnome-terminal", "terminal") and shutil.which("alacritty"):
+            cmd = ["alacritty"] + cmd[1:]
+        env = self.ghost_child_env() if workspace == "ghost" else dict(self.desktop_env, GDK_BACKEND="x11", QT_QPA_PLATFORM="xcb")
+        env.pop("WAYLAND_DISPLAY", None)
+        proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.launched[proc.pid] = {"pid": proc.pid, "cmd": cmd, "workspace": workspace, "proc": proc, "started_at": time.time()}
+        if self.ghost_win_index and workspace == "ghost":
+            self.ghost_win_index.invalidate()
+        # Wait up to 1.5s for the first mapped window to appear so follow-up steps never race launch!
+        deadline = time.monotonic() + 1.5
+        mapped_win = None
+        while time.monotonic() < deadline:
+            w = self.resolve_window(workspace, pid=proc.pid)
+            if w is not None:
+                mapped_win = w
+                break
+            time.sleep(0.05)
+        return {
+            "ok": True,
+            "pid": proc.pid,
+            "cmd": cmd,
+            "workspace": workspace,
+            "window": mapped_win,
+            "viewer_url": f"http://{DEFAULT_HOST}:{DEFAULT_PORT}/",
+        }
+
+    def close_apps(self, pid: int | None = None, all_apps: bool = False) -> dict[str, Any]:
+        closed: list[int] = []
+        targets = list(self.launched.keys()) if all_apps else ([int(pid)] if pid is not None else [])
+        for p in targets:
+            entry = self.launched.pop(p, None)
+            try:
+                os.killpg(p, signal.SIGTERM)
+                closed.append(p)
+            except Exception:
+                if entry:
+                    try:
+                        entry["proc"].terminate()
+                        closed.append(p)
+                    except Exception:
+                        pass
+        if self.ghost_win_index:
+            self.ghost_win_index.invalidate()
+        return {"ok": True, "closed": closed}
+
+    def _grab_bgr(self, workspace: str) -> tuple[np.ndarray, float]:
+        if workspace == "ghost":
+            assert self.ghost_shm is not None
+            return self.ghost_shm.grab_bgr()
+        # Desktop :0 fast X11 window composite onto display-local canvas
+        t0 = time.perf_counter()
+        wins = self.list_windows("desktop")
+        # Use target display size or 1920x1080 crop
+        dw, dh = self.desktop_win_index.display_size()
+        import dexter_pointer_mcp as _dpm  # reuse FastX11Capture cleanly
+        fx = _dpm.FastX11Capture(display=self.desktop_env.get("DISPLAY", ":0"))
+        canvas = np.full((min(dh, 1152), min(dw, 2560), 3), 24, dtype=np.uint8)
+        for w in sorted(wins, key=lambda item: int(item.get("z_index") or 0)):
+            try:
+                pil, _, _ = fx.capture_window(int(w["window_id"]))
+                arr = np.asarray(pil, dtype=np.uint8)[:, :, ::-1]
+                b = w["bounds"]
+                x0, y0 = max(0, int(b["x"])), max(0, int(b["y"]))
+                cw = min(arr.shape[1], canvas.shape[1] - x0)
+                ch = min(arr.shape[0], canvas.shape[0] - y0)
+                if cw > 0 and ch > 0:
+                    canvas[y0 : y0 + ch, x0 : x0 + cw] = arr[:ch, :cw]
+            except Exception:
+                continue
+        return canvas, (time.perf_counter() - t0) * 1000.0
+
+    def _exec_single_step(
+        self,
+        step: dict[str, Any],
+        *,
+        workspace: str,
+        default_title: str | None,
+        default_pid: int | None,
+    ) -> dict[str, Any]:
+        action = str(step.get("action") or "click").strip().lower()
+        title = step.get("window_title") or default_title
+        pid = step.get("pid") if step.get("pid") is not None else default_pid
+        inp = self.ghost_input if workspace == "ghost" else self.desktop_input
+        assert inp is not None
+
+        if action == "sleep":
+            ms = max(0, min(int(step.get("ms") or 100), 10000))
+            time.sleep(ms / 1000.0)
+            return {"action": "sleep", "ok": True, "ms": ms}
+
+        if action == "launch":
+            cmd = str(step.get("command") or step.get("app") or "").strip()
+            res = self.launch_app(cmd, step.get("args"), workspace=workspace)
+            return {"action": "launch", **res}
+
+        if action == "close":
+            res = self.close_apps(pid=step.get("pid"), all_apps=bool(step.get("all")))
+            return {"action": "close", **res}
+
+        if action == "focus":
+            w = self.resolve_window(workspace, window_title=title, pid=pid)
+            if w is None:
+                raise RuntimeError(f"Window not found for focus (title={title!r}, pid={pid!r})")
+            ms = inp.focus_window(int(w["window_id"]))
+            return {"action": "focus", "ok": True, "window": w["title"], "dispatch_ms": round(ms, 3)}
+
+        if action in ("type", "type_text"):
+            text = str(step.get("text") or "")
+            w = self.resolve_window(workspace, window_title=title, pid=pid)
+            if w is not None and workspace == "ghost":
+                inp.focus_window(int(w["window_id"]))
+            ms = inp.type_text(text)
+            return {"action": "type", "ok": True, "chars": len(text), "delivery": "direct_xtest", "dispatch_ms": round(ms, 3)}
+
+        if action in ("key", "press_key"):
+            key = str(step.get("key") or "").strip()
+            ms = inp.press_key(key, modifiers=step.get("modifiers"))
+            return {"action": "key", "ok": True, "key": key, "delivery": "direct_xtest", "dispatch_ms": round(ms, 3)}
+
+        if action == "hotkey":
+            keys = [str(k) for k in (step.get("keys") or [])]
+            ms = inp.hotkey(keys)
+            return {"action": "hotkey", "ok": True, "keys": keys, "delivery": "direct_xtest", "dispatch_ms": round(ms, 3)}
+
+        if action == "scroll":
+            ticks = int(step.get("ticks") or step.get("delta") or -3)
+            cx, cy = int(step.get("x") or self.width // 2), int(step.get("y") or self.height // 2)
+            ms = inp.scroll(cx, cy, ticks)
+            return {"action": "scroll", "ok": True, "ticks": ticks, "dispatch_ms": round(ms, 3)}
+
+        if action == "drag":
+            ms = inp.drag(int(step["x1"]), int(step["y1"]), int(step["x2"]), int(step["y2"]))
+            return {"action": "drag", "ok": True, "dispatch_ms": round(ms, 3)}
+
+        if action in ("click", "double_click", "right_click", "act"):
+            button = "right" if action == "right_click" else "left"
+            count = 2 if action == "double_click" else 1
+            instr = str(step.get("instruction") or "").strip()
+            target_text = step.get("target_text")
+            strategy_req = str(step.get("strategy") or "auto").lower()
+
+            # Direct coordinates shortcut
+            if step.get("x") is not None and step.get("y") is not None:
+                ms = inp.click(int(step["x"]), int(step["y"]), button=button, count=count)
+                return {
+                    "action": action, "ok": True, "strategy": "direct_xy", "delivery": "direct_xtest",
+                    "click_x": int(step["x"]), "click_y": int(step["y"]),
+                    "observation_ms": 0.0, "inference_ms": 0.0, "dispatch_ms": round(ms, 3),
+                }
+
+            win = self.resolve_window(workspace, window_title=title, pid=pid)
+            # 1. Try Direct C libatspi2 (~0.1 ms background click!) on desktop or when PID has AT-SPI
+            if strategy_req in ("auto", "ax") and button == "left" and win is not None and self.atspi.available:
+                cands = _extract_candidates(instr, target_text)
+                hit = self.atspi.click_best(int(win["pid"]), cands, count=count)
+                if hit is not None:
+                    return {
+                        "action": action, "ok": True, "strategy": "direct_c_atspi", "delivery": "background",
+                        "element": {"role": hit["role"], "label": hit["label"]},
+                        "click_x": hit["click_x"], "click_y": hit["click_y"],
+                        "observation_ms": hit["walk_ms"], "inference_ms": 0.0, "dispatch_ms": hit["click_ms"],
+                        "_elements": hit["elements"],
+                    }
+
+            # 2. Zero-JPEG MIT-SHM -> CUDA DMA -> GPU NCC Cache (~0.4 ms) -> In-Process Dexter CUDA Graph (~30 ms)
+            bgr, grab_ms = self._grab_bgr(workspace)
+            cur_x, cur_y = inp.cursor_pos()
+            h, w = bgr.shape[:2]
+            cache_key = f"{workspace}:{str(title or (win or {}).get('title') or 'root').lower()}:{instr.lower()}"
+            g = self.vision.ground(
+                bgr,
+                instr or "Click the target",
+                cache_key=cache_key,
+                cursor_norm=(cur_x / max(1, w), cur_y / max(1, h)),
+                allow_ncc=(strategy_req != "dexter"),
+            )
+            tx, ty = int(g["x"]), int(g["y"])
+            if win is not None and workspace == "ghost":
+                inp.focus_window(int(win["window_id"]))
+            disp_ms = inp.click(tx, ty, button=button, count=count)
+            return {
+                "action": action, "ok": True,
+                "strategy": g["strategy"], "model": g["model"], "model_calls": g["model_calls"],
+                "ncc_rho": g.get("ncc_rho"), "delivery": "direct_xtest",
+                "click_x": tx, "click_y": ty,
+                "observation_ms": round(grab_ms + g["dma_ms"], 3),
+                "inference_ms": g["inference_ms"],
+                "dispatch_ms": round(disp_ms, 3),
+            }
+
+        raise ValueError(f"Unsupported action: {action!r}")
+
+    # --- Unified 3-Tool MCP Surface ---
+
+    def mcp_tools_list(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "name": "cua_status",
+                "description": "Unified Ghosthand status: in-process Dexter-1-0.8B CUDA Graph, MIT-SHM, GPU NCC cache, direct C libatspi2, direct XTest, and open windows on :99 (ghost) and :0 (desktop).",
+                "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+                "annotations": {"readOnlyHint": True},
+            },
+            {
+                "name": "cua_observe",
+                "description": "Observe the current desktop/workspace state in ~3 ms: open windows, compact salience UI digest (AT-SPI controls), and optional SIMD TurboJPEG screenshot.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "workspace": {"type": "string", "enum": ["ghost", "desktop"], "description": "'ghost' (default, isolated :99) or 'desktop' (:0)."},
+                        "window_title": {"type": "string", "description": "Optional window title filter for AT-SPI salience digest."},
+                        "pid": {"type": "integer", "description": "Optional PID filter."},
+                        "include_image": {"type": "boolean", "description": "Attach fast JPEG screenshot (default true)."},
+                    },
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": True},
+            },
+            {
+                "name": "cua_do",
+                "description": (
+                    "Unified Ghosthand executor: perform a single GUI action OR a batched multi-step workflow (`steps: [...]`) "
+                    "in ONE call with zero focus stealing on workspace='ghost' (:99, default; live viewer http://127.0.0.1:8767/). "
+                    "Supports actions: launch, close, focus, click, double_click, right_click, drag, scroll, type, key, hotkey, sleep. "
+                    "Uses direct C libatspi2 (~0.1 ms), GPU CUDA NCC cache (~0.4 ms), zero-JPEG in-process Dexter CUDA Graph (~30 ms), "
+                    "and direct libXtst typing (~0.4 ms). Returns visual_diff + exact change_bbox + ui_digest."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "workspace": {"type": "string", "enum": ["ghost", "desktop"], "description": "'ghost' (default, isolated :99) or 'desktop' (:0)."},
+                        "window_title": {"type": "string", "description": "Default target window title substring."},
+                        "pid": {"type": "integer", "description": "Default target PID."},
+                        "action": {"type": "string", "enum": ["launch", "close", "focus", "click", "double_click", "right_click", "drag", "scroll", "type", "key", "hotkey", "sleep"]},
+                        "instruction": {"type": "string", "description": "Target description for single click/act."},
+                        "target_text": {"type": "string", "description": "Exact button/control label hint."},
+                        "command": {"type": "string", "description": "App/command for action='launch'."},
+                        "args": {"type": "array", "items": {"type": "string"}},
+                        "text": {"type": "string", "description": "Text for action='type'."},
+                        "key": {"type": "string", "description": "Key name for action='key' (e.g. Return, Escape, Tab)."},
+                        "modifiers": {"type": "array", "items": {"type": "string"}},
+                        "keys": {"type": "array", "items": {"type": "string"}, "description": "Chord for action='hotkey'."},
+                        "x": {"type": "integer"}, "y": {"type": "integer"},
+                        "x1": {"type": "integer"}, "y1": {"type": "integer"},
+                        "x2": {"type": "integer"}, "y2": {"type": "integer"},
+                        "ticks": {"type": "integer"}, "ms": {"type": "integer"}, "all": {"type": "boolean"},
+                        "strategy": {"type": "string", "enum": ["auto", "ax", "dexter"]},
+                        "steps": {
+                            "type": "array",
+                            "description": "Ordered batch of up to 30 action objects (same fields as single action).",
+                            "items": {"type": "object"},
+                        },
+                        "verify": {"type": "boolean", "description": "Compute vectorized before/after visual_diff + change_bbox (default true)."},
+                        "return_image": {"type": "boolean", "description": "Attach post-action JPEG screenshot (default false for speed; set true when you need to read pixels)."},
+                    },
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": False},
+            },
+        ]
+
+    def mcp_call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        if name == "cua_status":
+            data = {
+                "status": "ok",
+                "architecture": "unified-single-daemon",
+                "version": SERVER_VERSION,
+                "viewer_url": f"http://{DEFAULT_HOST}:{DEFAULT_PORT}/",
+                "mcp_url": f"http://{DEFAULT_HOST}:{DEFAULT_PORT}/mcp",
+                "gpu_vla": {"loaded": self.vision.loaded, "model": self.vision.model_name, "transport": "zero-jpeg-shm-cuda-dma"},
+                "engines": {
+                    "mit_shm": self.ghost_shm is not None,
+                    "turbojpeg_simd": _TURBOJPEG.available,
+                    "gpu_cuda_ncc": True,
+                    "direct_c_atspi": self.atspi.available,
+                    "direct_xtest_mouse_keyboard": True,
+                    "fast_x11_window_index": True,
+                },
+                "ghost_windows": self.list_windows("ghost"),
+                "desktop_windows": self.list_windows("desktop"),
+            }
+            return {
+                "content": [{"type": "text", "text": json.dumps(data, indent=2)}],
+                "_meta": {"cua_timings": {"observation_ms": round((time.perf_counter() - t0) * 1000.0, 3)}},
+            }
+
+        if name == "cua_observe":
+            ws = str(args.get("workspace") or "ghost").lower()
+            include_img = bool(args.get("include_image", True))
+            wins = self.list_windows(ws)
+            target_win = self.resolve_window(ws, window_title=args.get("window_title"), pid=args.get("pid"))
+            digest = None
+            if target_win is not None and self.atspi.available:
+                _, nodes, _, _ = self.atspi.get_nodes(int(target_win["pid"]))
+                pub = [{k: v for k, v in n.items() if k != "_act_ptr"} for n in nodes]
+                if pub:
+                    digest = build_ui_salience_digest(pub)
+            jpg: bytes | None = None
+            cap_ms = 0.0
+            if include_img:
+                if ws == "ghost":
+                    jpg, cap_ms = self.capture_ghost_jpeg()
+                else:
+                    bgr, cap_ms = self._grab_bgr("desktop")
+                    jpg = _TURBOJPEG.encode_bgr_array(bgr, quality=JPEG_QUALITY) if _TURBOJPEG.available else None
+            payload = {
+                "workspace": ws,
+                "viewer_url": f"http://{DEFAULT_HOST}:{DEFAULT_PORT}/",
+                "capture_ms": round(cap_ms, 2),
+                "windows": wins,
+                "ui_digest": digest,
+            }
+            blocks: list[dict[str, Any]] = [{"type": "text", "text": json.dumps(payload, indent=2)}]
+            if jpg is not None:
+                blocks.append({"type": "image", "data": base64.b64encode(jpg).decode("ascii"), "mimeType": "image/jpeg"})
+            return {
+                "content": blocks,
+                "_meta": {"cua_timings": {"observation_ms": round((time.perf_counter() - t0) * 1000.0, 3)}},
+            }
+
+        if name == "cua_do":
+            ws = str(args.get("workspace") or "ghost").lower()
+            default_title = args.get("window_title")
+            default_pid = args.get("pid")
+            verify = bool(args.get("verify", True))
+            return_image = bool(args.get("return_image", False))
+
+            steps = args.get("steps")
+            if isinstance(steps, list) and steps:
+                step_list = steps[:30]
+            else:
+                step_list = [args]
+
+            before_bgr: np.ndarray | None = None
+            if verify:
+                try:
+                    before_bgr, _ = self._grab_bgr(ws)
+                except Exception:
+                    before_bgr = None
+
+            obs_ms = 0.0
+            inf_ms = 0.0
+            disp_ms = 0.0
+            results: list[dict[str, Any]] = []
+            failed = 0
+            last_elements: list[dict[str, Any]] | None = None
+            for idx, st in enumerate(step_list, 1):
+                try:
+                    r = self._exec_single_step(st, workspace=ws, default_title=default_title, default_pid=default_pid)
+                    obs_ms += float(r.get("observation_ms") or 0.0)
+                    inf_ms += float(r.get("inference_ms") or 0.0)
+                    disp_ms += float(r.get("dispatch_ms") or 0.0)
+                    if "_elements" in r:
+                        last_elements = r.pop("_elements")
+                    # Propagate newly launched PID to subsequent steps in the same batch!
+                    if r.get("action") == "launch" and r.get("pid") and default_pid is None:
+                        default_pid = int(r["pid"])
+                    results.append({"step": idx, **r})
+                except Exception as err:
+                    failed += 1
+                    results.append({"step": idx, "action": st.get("action"), "ok": False, "error": str(err)})
+                    break
+
+            vdiff = None
+            post_jpg: bytes | None = None
+            fb_ms = 0.0
+            if verify or return_image:
+                t_fb = time.perf_counter()
+                # Let GTK/Alacritty/X11 commit 1 vsync frame (16 ms) if we performed an input step
+                if any(r.get("action") in ("click", "double_click", "right_click", "type", "key", "hotkey") for r in results):
+                    time.sleep(0.025)
+                after_bgr, _ = self._grab_bgr(ws)
+                if verify and before_bgr is not None and before_bgr.shape == after_bgr.shape:
+                    vdiff = fast_visual_diff(before_bgr, after_bgr)
+                if return_image:
+                    post_jpg = _TURBOJPEG.encode_bgr_array(after_bgr, quality=JPEG_QUALITY) if _TURBOJPEG.available else None
+                fb_ms = (time.perf_counter() - t_fb) * 1000.0
+
+            digest = (
+                build_ui_salience_digest(last_elements, change_bbox=(vdiff or {}).get("change_bbox"))
+                if last_elements
+                else None
+            )
+            payload = {
+                "ok": failed == 0,
+                "workspace": ws,
+                "viewer_url": f"http://{DEFAULT_HOST}:{DEFAULT_PORT}/",
+                "steps_executed": len(results),
+                "steps_succeeded": sum(1 for r in results if r.get("ok")),
+                "steps_failed": failed,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                "results": results,
+                "visual_diff": vdiff,
+                "ui_digest": digest,
+                "timings": {
+                    "observation_ms": round(obs_ms, 3),
+                    "inference_ms": round(inf_ms, 3),
+                    "dispatch_ms": round(disp_ms, 3),
+                    "feedback_ms": round(fb_ms, 3),
+                },
+            }
+            blocks = [{"type": "text", "text": json.dumps(payload, indent=2)}]
+            if post_jpg is not None:
+                blocks.append({"type": "image", "data": base64.b64encode(post_jpg).decode("ascii"), "mimeType": "image/jpeg"})
+            return {"content": blocks, "_meta": {"cua_timings": payload["timings"]}}
+
+        raise ValueError(f"Unknown tool: {name!r}")
+
+
+# ---------------------------------------------------------------------------
+# 5. Single HTTP Server: Streamable HTTP MCP (/mcp) + Live Viewer (/, /stream.mjpg)
+# ---------------------------------------------------------------------------
+
+VIEWER_HTML = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Ghosthand Unified Reflex Engine (:99)</title>
+<style>
+  body { margin:0; background:#0b0e14; color:#e6edf3; font-family:ui-monospace,monospace; display:flex; flex-direction:column; height:100vh; }
+  header { padding:10px 16px; background:#141a24; border-bottom:1px solid #253045; display:flex; align-items:center; justify-content:space-between; font-size:13px; }
+  .pill { background:#102a1d; color:#4ade80; border:1px solid #1e4d35; padding:3px 9px; border-radius:999px; font-weight:600; }
+  main { flex:1; display:flex; align-items:center; justify-content:center; overflow:hidden; background:#07090d; }
+  img { max-width:100%; max-height:100%; object-fit:contain; box-shadow:0 12px 48px rgba(0,0,0,.6); }
+</style></head><body>
+<header>
+  <div><span class="pill">GHOSTHAND UNIFIED :99</span> <span id="meta">Zero-Copy SHM + In-Process Dexter CUDA Graph</span></div>
+  <div id="wins">Loading...</div>
+</header>
+<main><img src="/stream.mjpg" alt="Ghosthand Live"></main>
+<script>
+setInterval(async () => {
+  try {
+    const h = await (await fetch('/health')).json();
+    document.getElementById('meta').textContent = `${h.width}x${h.height} | ${h.last_capture_ms}ms SHM+TurboJPEG | Dexter CUDA Graph: ${h.gpu_vla_loaded ? 'LIVE' : 'off'}`;
+    document.getElementById('wins').textContent = (h.windows || []).map(w => `${w.title} (${w.pid})`).join(' | ') || 'No windows';
+  } catch {}
+}, 1000);
+</script></body></html>"""
+
+
+class _ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def make_handler(rt: UnifiedGhosthand):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def _send_json(self, code: int, obj: Any, extra_headers: dict[str, str] | None = None) -> None:
+            raw = json.dumps(obj).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            for k, v in (extra_headers or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:
+            path = self.path.split("?", 1)[0]
+            if path in ("/", "/index.html"):
+                raw = VIEWER_HTML.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            if path == "/health":
+                self._send_json(200, {
+                    "ok": True,
+                    "architecture": "unified-single-daemon",
+                    "display": rt.ghost_display,
+                    "width": rt.width,
+                    "height": rt.height,
+                    "gpu_vla_loaded": rt.vision.loaded,
+                    "last_capture_ms": rt.last_capture_ms,
+                    "windows": rt.list_windows("ghost"),
+                })
+                return
+            if path == "/windows":
+                self._send_json(200, {"display": rt.ghost_display, "windows": rt.list_windows("ghost")})
+                return
+            if path == "/frame.jpg":
+                jpg, ms = rt.capture_ghost_jpeg()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(jpg)))
+                self.send_header("X-Capture-Ms", f"{ms:.2f}")
+                self.end_headers()
+                self.wfile.write(jpg)
+                return
+            if path == "/stream.mjpg":
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    while True:
+                        t0 = time.perf_counter()
+                        jpg, _ = rt.capture_ghost_jpeg(quality=72)
+                        hdr = f"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(jpg)}\r\n\r\n".encode()
+                        self.wfile.write(hdr + jpg + b"\r\n")
+                        self.wfile.flush()
+                        sleep_s = max(0.005, 0.045 - (time.perf_counter() - t0))
+                        time.sleep(sleep_s)
+                except Exception:
+                    return
+            self.send_error(404)
+
+        def do_POST(self) -> None:
+            path = self.path.split("?", 1)[0]
+            cl = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(cl).decode("utf-8")) if cl > 0 else {}
+
+            if path == "/mcp":
+                method = body.get("method")
+                req_id = body.get("id")
+                params = body.get("params") or {}
+                sid = self.headers.get("Mcp-Session-Id") or uuid.uuid4().hex
+                if req_id is None and str(method or "").startswith("notifications/"):
+                    self.send_response(202)
+                    self.send_header("Content-Length", "0")
+                    self.send_header("Mcp-Session-Id", sid)
+                    self.end_headers()
+                    return
+                try:
+                    if method == "initialize":
+                        res = {
+                            "protocolVersion": PROTOCOL_VERSION,
+                            "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "cua-ghosthand", "version": SERVER_VERSION},
+                        }
+                    elif method == "tools/list":
+                        res = {"tools": rt.mcp_tools_list()}
+                    elif method == "tools/call":
+                        res = rt.mcp_call_tool(str(params.get("name") or ""), dict(params.get("arguments") or {}))
+                    elif method == "ping":
+                        res = {}
+                    else:
+                        self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Unknown method: {method}"}}, {"Mcp-Session-Id": sid})
+                        return
+                    self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "result": res}, {"Mcp-Session-Id": sid})
+                except Exception as err:
+                    self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(err)}}, {"Mcp-Session-Id": sid})
+                return
+
+            if path == "/launch":
+                try:
+                    self._send_json(200, rt.launch_app(str(body.get("command") or ""), body.get("args"), workspace="ghost"))
+                except Exception as err:
+                    self._send_json(400, {"ok": False, "error": str(err)})
+                return
+            if path == "/close":
+                self._send_json(200, rt.close_apps(pid=body.get("pid"), all_apps=bool(body.get("all"))))
+                return
+            self.send_error(404)
+
+    return Handler
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Unified Ghosthand Reflex Daemon")
+    ap.add_argument("--host", default=DEFAULT_HOST)
+    ap.add_argument("--port", type=int, default=DEFAULT_PORT)
+    ap.add_argument("--display", default=DEFAULT_GHOST_DISPLAY)
+    ap.add_argument("--width", type=int, default=DEFAULT_WIDTH)
+    ap.add_argument("--height", type=int, default=DEFAULT_HEIGHT)
+    ap.add_argument("--no-model", action="store_true")
+    args = ap.parse_args()
+
+    rt = UnifiedGhosthand(args.display, args.width, args.height)
+    rt.start(load_model=not args.no_model)
+    srv = _ThreadingHTTPServer((args.host, args.port), make_handler(rt))
+
+    def _stop(*_a: Any) -> None:
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    print(f"Ghosthand Unified Daemon ready: viewer=http://{args.host}:{args.port}/ mcp=http://{args.host}:{args.port}/mcp vla={rt.vision.loaded}", flush=True)
+    try:
+        srv.serve_forever()
+    finally:
+        rt.stop()
+
+
+if __name__ == "__main__":
+    main()

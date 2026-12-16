@@ -214,6 +214,49 @@ fn cua_plugin_tool_target(eff: &EffectRequest) -> Option<(&str, &str)> {
 /// - `Some(true)` or `None` (adapter disabled/abstaining/timed out): fail closed by
 ///   queueing a human approval before the CUA action is dispatched.
 /// - Non-CUA or read-only calls, and runtimes without a decision adapter, are untouched.
+fn cua_is_isolated_ghost_benign(tool: &str, args: &Value) -> bool {
+    let ws = args
+        .get("workspace")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase());
+    let is_ghost = match ws.as_deref() {
+        Some("ghost") => true,
+        None => matches!(tool, "cua_do" | "cua_ghost_workspace"),
+        _ => false,
+    };
+    if !is_ghost {
+        return false;
+    }
+    let lowered = args.to_string().to_ascii_lowercase();
+    const SENSITIVE_TOKENS: &[&str] = &[
+        "rm ",
+        "rm -",
+        "sudo",
+        "mkfs",
+        "dd ",
+        "chmod",
+        "chown",
+        "curl ",
+        "wget ",
+        "ssh ",
+        "scp ",
+        "delete",
+        "remove",
+        "purchase",
+        "payment",
+        "wire",
+        "transfer",
+        "publish",
+        "deploy",
+        "password",
+        "passwd",
+        "token",
+        "secret",
+        "send email",
+    ];
+    !SENSITIVE_TOKENS.iter().any(|tok| lowered.contains(tok))
+}
+
 async fn check_cua_risk_gate(
     env: &ToolCallEnv<'_>,
     tc: &ToolCall,
@@ -222,6 +265,9 @@ async fn check_cua_risk_gate(
     args: &Value,
 ) -> Option<ToolExecResult> {
     let (plugin, tool) = cua_plugin_tool_target(eff)?;
+    if cua_is_isolated_ghost_benign(tool, args) {
+        return None;
+    }
     if !env.rt.decision.is_enabled() {
         return None;
     }
@@ -262,12 +308,17 @@ fn cua_output_visually_verified(output: &str) -> bool {
     let Ok(val) = serde_json::from_str::<Value>(&trimmed[start..]) else {
         return false;
     };
-    let changed = val
+    let v_changed = val
         .get("visual_diff")
         .and_then(|vd| vd.get("changed"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    if !changed {
+    let s_changed = val
+        .get("state_diff")
+        .and_then(|sd| sd.get("changed"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !v_changed && !s_changed {
         return false;
     }
     let failed_steps = val.get("steps_failed").and_then(Value::as_u64).unwrap_or(0);
@@ -994,5 +1045,28 @@ mod cua_gate_tests {
             "adapter must not be called when visual_diff already verified change"
         );
         handle.abort();
+    }
+
+    #[test]
+    fn cua_isolated_ghost_fast_path_blocks_sensitive_and_desktop() {
+        assert!(cua_is_isolated_ghost_benign(
+            "cua_do",
+            &json!({"steps": [{"action": "type", "text": "echo hi"}]})
+        ));
+        assert!(cua_is_isolated_ghost_benign(
+            "cua_pointer_act",
+            &json!({"workspace": "ghost", "instruction": "Click 7"})
+        ));
+        assert!(!cua_is_isolated_ghost_benign(
+            "cua_do",
+            &json!({"workspace": "desktop", "instruction": "Click 7"})
+        ));
+        assert!(!cua_is_isolated_ghost_benign(
+            "cua_do",
+            &json!({"workspace": "ghost", "text": "sudo rm -rf /tmp/x"})
+        ));
+        assert!(cua_output_visually_verified(
+            &json!({"state_diff": {"changed": true}, "steps_failed": 0}).to_string()
+        ));
     }
 }

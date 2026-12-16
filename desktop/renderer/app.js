@@ -139,6 +139,7 @@ const VIEW_TITLES = {
   audit: 'Activity Log',
   plugins: 'Connectors & Keys',
   settings: 'Settings',
+  appearance: 'Appearance',
 };
 
 function isAsciiHeaderValue(val) {
@@ -1818,7 +1819,7 @@ function resetChatView() {
   syncEmptyChatLayout();
 }
 
-const SETTINGS_SUBVIEWS = new Set(['settings', 'memory', 'rsi', 'gateways', 'plugins', 'audit', 'approvals']);
+const SETTINGS_SUBVIEWS = new Set(['settings', 'appearance', 'memory', 'rsi', 'gateways', 'plugins', 'audit', 'approvals']);
 
 function switchView(name) {
   const inSettingsHub = SETTINGS_SUBVIEWS.has(name);
@@ -1842,7 +1843,7 @@ function switchView(name) {
   if (name === 'rsi') loadRsi();
   if (name === 'audit') loadAudit();
   if (name === 'plugins') loadPluginsAndVault();
-  if (name === 'settings') loadSettings();
+  if (name === 'settings' || name === 'appearance') loadSettings();
 }
 
 /* ── Status & Sessions ──────────────────────────────────────────────────── */

@@ -64,7 +64,7 @@
             <svg viewBox="0 0 16 16" width="14" height="14"><path d="M3 3.5h10a1.5 1.5 0 011.5 1.5v6A1.5 1.5 0 0113 12.5H6.5L3 15v-2.5A1.5 1.5 0 011.5 11V5A1.5 1.5 0 013 3.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
             <span class="nav-lbl">Chat</span>
           </button>
-          <button class="nav-item" data-view="settings" title="Settings — General, Memory, Channels, Keys &amp; Plugins, Approvals, Activity Log, Briefing">
+          <button class="nav-item" data-view="settings" title="Settings — General, Appearance, Memory, Channels, Keys &amp; Plugins, Approvals, Activity Log, Briefing">
             <svg viewBox="0 0 16 16" width="14" height="14"><circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M12.2 3.8l-1.1 1.1M4.9 11.1l-1.1 1.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
             <span class="nav-lbl">Settings</span>
             <span class="nav-badge ok hidden" id="sidebar-update-badge" title="Update available">1</span>
@@ -151,6 +151,7 @@
       <nav class="settings-subnav hidden" id="settings-subnav" aria-label="Settings sections">
         <div class="settings-subnav-inner">
           <button type="button" class="subnav-tab active" data-subview="settings">General</button>
+          <button type="button" class="subnav-tab" data-subview="appearance">Appearance</button>
           <button type="button" class="subnav-tab" data-subview="memory">Memory</button>
           <button type="button" class="subnav-tab" data-subview="gateways">
             <span>Channels</span>
@@ -585,121 +586,19 @@
             <div class="page-intro row-between">
               <div>
                 <h2>General</h2>
-                <p>Appearance, model connection, permissions, and phone pairing.</p>
+                <p>Model connection, permissions, and phone pairing. Appearance has its own page.</p>
               </div>
               <button class="btn-ghost" id="refresh-settings">Reload</button>
             </div>
 
-            <div class="panel-card">
+                        <div class="panel-card">
               <div class="card-head">
                 <div>
-                  <h3>Appearance</h3>
+                  <h3>Desktop Companion</h3>
                 </div>
               </div>
-              <div class="theme-grid theme-grid-compact">
-                <button class="theme-card" data-pick-theme="rack">
-                  <div class="theme-swatch"><span style="background:#26262a"></span><span style="background:#ff6556"></span><span style="background:#3fbdb6"></span></div>
-                  <div class="theme-card-name">Rack</div>
-                </button>
-                <button class="theme-card" data-pick-theme="nocturne">
-                  <div class="theme-swatch"><span style="background:#272524"></span><span style="background:#ff5442"></span><span style="background:#6cf2ea"></span></div>
-                  <div class="theme-card-name">Nocturne</div>
-                </button>
-                <button class="theme-card" data-pick-theme="nocturne-paper">
-                  <div class="theme-swatch"><span style="background:#f8f5ef"></span><span style="background:#b4741d"></span><span style="background:#1c1a17"></span></div>
-                  <div class="theme-card-name">Paper</div>
-                </button>
-                <button class="theme-card" data-pick-theme="instrument">
-                  <div class="theme-swatch"><span style="background:#f2efe9"></span><span style="background:#e85d2a"></span><span style="background:#1d1d1b"></span></div>
-                  <div class="theme-card-name">Instrument</div>
-                </button>
-                <button class="theme-card" data-pick-theme="daylight">
-                  <div class="theme-swatch"><span style="background:#fdfcfa"></span><span style="background:#0f766e"></span><span style="background:#e6dfd3"></span></div>
-                  <div class="theme-card-name">Daylight</div>
-                </button>
-                <button class="theme-card" data-pick-theme="rose">
-                  <div class="theme-swatch"><span style="background:#faf3ec"></span><span style="background:#b03060"></span><span style="background:#f2d7ce"></span></div>
-                  <div class="theme-card-name">Rose</div>
-                </button>
-                <button class="theme-card" data-pick-theme="sage">
-                  <div class="theme-swatch"><span style="background:#f6f5ec"></span><span style="background:#43703f"></span><span style="background:#a05228"></span></div>
-                  <div class="theme-card-name">Sage</div>
-                </button>
-                <button class="theme-card" data-pick-theme="classic-light">
-                  <div class="theme-swatch"><span style="background:#ffffff"></span><span style="background:#123f73"></span><span style="background:#14467f"></span></div>
-                  <div class="theme-card-name">Classic Light</div>
-                </button>
-                <button class="theme-card" data-pick-theme="oled">
-                  <div class="theme-swatch"><span style="background:#000000"></span><span style="background:#0a84ff"></span><span style="background:#1c1c1e"></span></div>
-                  <div class="theme-card-name">OLED</div>
-                </button>
-                <button class="theme-card" data-pick-theme="m01-pill">
-                  <div class="theme-swatch"><span style="background:#1c1b1a"></span><span style="background:#ff5442"></span><span style="background:#6cf2ea"></span></div>
-                  <div class="theme-card-name">M-01 Pill <span class="exp-tag">EXP</span></div>
-                </button>
-              </div>
-
-              <div class="form-grid two-col">
-                <label>
-                  <span>Text Size</span>
-                  <select id="set-font-size">
-                    <option value="12.5px">Extra Compact (12.5px)</option>
-                    <option value="14px">Compact (14px)</option>
-                    <option value="15px">Default (15px)</option>
-                    <option value="16.5px">Comfortable (16.5px)</option>
-                    <option value="18px">Large (18px)</option>
-                    <option value="20px">Extra Large (20px)</option>
-                  </select>
-                </label>
-                <label>
-                  <span>Column Width</span>
-                  <select id="set-col-width">
-                    <option value="720px">Narrow (720px)</option>
-                    <option value="820px">Balanced (820px)</option>
-                    <option value="980px">Wide (980px)</option>
-                    <option value="100%">Full Width</option>
-                  </select>
-                </label>
-              </div>
-
-              <label>
-                <span>Interface Scale</span>
-                <select id="set-ui-scale">
-                  <option value="0.9">Small (90%)</option>
-                  <option value="1">Default (100%)</option>
-                  <option value="1.1">Large (110%)</option>
-                  <option value="1.25">Bigger (125%)</option>
-                  <option value="1.5">Huge (150%)</option>
-                </select>
-                <div class="toggle-sub">Scales the whole desktop interface immediately. Tip: Shift + Scroll anywhere resizes UI &amp; text live (Ctrl+0 resets).</div>
-              </label>
-
               <div class="toggle-list">
-                <label class="toggle-row">
-                  <div>
-                    <div class="toggle-title">Expand thinking while streaming</div>
-                    <div class="toggle-sub">Automatically collapses once the answer begins.</div>
-                  </div>
-                  <input type="checkbox" id="set-default-trace" checked />
-                </label>
-                <label class="toggle-row">
-                  <div>
-                    <div class="toggle-title">Show live tool steps</div>
-                    <div class="toggle-sub">Display step timings and activity bar above replies.</div>
-                  </div>
-                  <input type="checkbox" id="set-live-tir" checked />
-                </label>
-                <div class="toggle-row" id="glass-window-row">
-                  <div>
-                    <div class="toggle-title">Translucent window</div>
-                    <div class="toggle-sub">Requires relaunch.</div>
-                  </div>
-                  <div class="glass-row-controls">
-                    <button type="button" class="btn-primary btn-xs hidden" id="relaunch-glass-btn">Relaunch</button>
-                    <input type="checkbox" id="set-glass-window" />
-                  </div>
-                </div>
-                <div class="toggle-row" id="hologram-mouse-row">
+<div class="toggle-row" id="hologram-mouse-row">
                   <div>
                     <div class="toggle-title">Native Desktop Hologram</div>
                     <div class="toggle-sub">Launch the lightweight native Rust <code>modesty-hologram</code> companion on your desktop.</div>
@@ -708,10 +607,10 @@
                     <button type="button" class="btn-ghost" id="btn-launch-desktop-hologram" title="Launch native modesty-hologram companion">Launch Native Hologram ↗</button>
                   </div>
                 </div>
-                              </div>
+              </div>
             </div>
 
-            <div class="panel-card">
+<div class="panel-card">
               <div class="card-head">
                 <div>
                   <h3>Model &amp; Engine</h3>
@@ -879,14 +778,7 @@
                 <span class="disclosure-chev" aria-hidden="true">▾</span>
               </summary>
               <div class="toggle-list" style="margin-top: 10px;">
-                <label class="toggle-row">
-                  <div>
-                    <div class="toggle-title">Sidebar theme dots</div>
-                    <div class="toggle-sub">Quick color dots next to the logo.</div>
-                  </div>
-                  <input type="checkbox" id="chrome-theme-dots" />
-                </label>
-                <label class="toggle-row">
+                                <label class="toggle-row">
                   <div>
                     <div class="toggle-title">Topbar inspector buttons</div>
                     <div class="toggle-sub">Always show Preview (<code>Ctrl+Shift+W</code>) and Inspector (<code>Ctrl+\</code>) icons.</div>
@@ -963,6 +855,224 @@
                 <button class="btn-ghost" id="set-open-repo">Open Modesty Repo</button>
               </div>
             </details>
+          </div>
+        </div>
+      </section>
+
+      <!-- APPEARANCE SETTINGS VIEW -->
+      <section class="view" id="view-appearance">
+        <div class="page-scroll">
+          <div class="page-column">
+            <div class="page-intro row-between">
+              <div>
+                <h2>Appearance</h2>
+                <p>Themes, typography, and how the window presents itself. Changes apply immediately.</p>
+              </div>
+            </div>
+
+            <div class="panel-card">
+              <div class="card-head">
+                <div>
+                  <h3>Theme</h3>
+                  <div class="card-sub">Each preview is rendered in that theme’s own colors and fonts.</div>
+                </div>
+              </div>
+              <div class="theme-grid theme-grid-appearance">
+                <button class="theme-card" data-pick-theme="rack">
+                  <div class="theme-preview" data-preview-theme="rack" aria-hidden="true">
+                    <div class="tp-panel">
+                      <div class="tp-title">Modesty</div>
+                      <div class="tp-body">Reading should feel easy.</div>
+                      <div class="tp-chip">Accent</div>
+                    </div>
+                  </div>
+                  <div class="theme-card-name">Rack</div>
+                  <div class="theme-card-fonts">Chakra Petch</div>
+                </button>
+                <button class="theme-card" data-pick-theme="nocturne">
+                  <div class="theme-preview" data-preview-theme="nocturne" aria-hidden="true">
+                    <div class="tp-panel">
+                      <div class="tp-title">Modesty</div>
+                      <div class="tp-body">Reading should feel easy.</div>
+                      <div class="tp-chip">Accent</div>
+                    </div>
+                  </div>
+                  <div class="theme-card-name">Nocturne</div>
+                  <div class="theme-card-fonts">Chakra Petch</div>
+                </button>
+                <button class="theme-card" data-pick-theme="nocturne-paper">
+                  <div class="theme-preview" data-preview-theme="nocturne-paper" aria-hidden="true">
+                    <div class="tp-panel">
+                      <div class="tp-title">Modesty</div>
+                      <div class="tp-body">Reading should feel easy.</div>
+                      <div class="tp-chip">Accent</div>
+                    </div>
+                  </div>
+                  <div class="theme-card-name">Paper</div>
+                  <div class="theme-card-fonts">Chakra Petch</div>
+                </button>
+                <button class="theme-card" data-pick-theme="instrument">
+                  <div class="theme-preview" data-preview-theme="instrument" aria-hidden="true">
+                    <div class="tp-panel">
+                      <div class="tp-title">Modesty</div>
+                      <div class="tp-body">Reading should feel easy.</div>
+                      <div class="tp-chip">Accent</div>
+                    </div>
+                  </div>
+                  <div class="theme-card-name">Instrument</div>
+                  <div class="theme-card-fonts">Chakra Petch</div>
+                </button>
+                <button class="theme-card" data-pick-theme="daylight">
+                  <div class="theme-preview" data-preview-theme="daylight" aria-hidden="true">
+                    <div class="tp-panel">
+                      <div class="tp-title">Modesty</div>
+                      <div class="tp-body">Reading should feel easy.</div>
+                      <div class="tp-chip">Accent</div>
+                    </div>
+                  </div>
+                  <div class="theme-card-name">Daylight</div>
+                  <div class="theme-card-fonts">Chakra Petch</div>
+                </button>
+                <button class="theme-card" data-pick-theme="rose">
+                  <div class="theme-preview" data-preview-theme="rose" aria-hidden="true">
+                    <div class="tp-panel">
+                      <div class="tp-title">Modesty</div>
+                      <div class="tp-body">Reading should feel easy.</div>
+                      <div class="tp-chip">Accent</div>
+                    </div>
+                  </div>
+                  <div class="theme-card-name">Rose</div>
+                  <div class="theme-card-fonts">Fraunces · Nunito</div>
+                </button>
+                <button class="theme-card" data-pick-theme="sage">
+                  <div class="theme-preview" data-preview-theme="sage" aria-hidden="true">
+                    <div class="tp-panel">
+                      <div class="tp-title">Modesty</div>
+                      <div class="tp-body">Reading should feel easy.</div>
+                      <div class="tp-chip">Accent</div>
+                    </div>
+                  </div>
+                  <div class="theme-card-name">Sage</div>
+                  <div class="theme-card-fonts">Lora · Karla</div>
+                </button>
+                <button class="theme-card" data-pick-theme="classic-light">
+                  <div class="theme-preview" data-preview-theme="classic-light" aria-hidden="true">
+                    <div class="tp-panel">
+                      <div class="tp-title">Modesty</div>
+                      <div class="tp-body">Reading should feel easy.</div>
+                      <div class="tp-chip">Accent</div>
+                    </div>
+                  </div>
+                  <div class="theme-card-name">Classic Light</div>
+                  <div class="theme-card-fonts">Atkinson Hyperlegible</div>
+                </button>
+                <button class="theme-card" data-pick-theme="oled">
+                  <div class="theme-preview" data-preview-theme="oled" aria-hidden="true">
+                    <div class="tp-panel">
+                      <div class="tp-title">Modesty</div>
+                      <div class="tp-body">Reading should feel easy.</div>
+                      <div class="tp-chip">Accent</div>
+                    </div>
+                  </div>
+                  <div class="theme-card-name">OLED</div>
+                  <div class="theme-card-fonts">Chakra Petch</div>
+                </button>
+                <button class="theme-card" data-pick-theme="m01-pill">
+                  <div class="theme-preview" data-preview-theme="m01-pill" aria-hidden="true">
+                    <div class="tp-panel">
+                      <div class="tp-title">Modesty</div>
+                      <div class="tp-body">Reading should feel easy.</div>
+                      <div class="tp-chip">Accent</div>
+                    </div>
+                  </div>
+                  <div class="theme-card-name">M-01 Pill <span class="exp-tag">EXP</span></div>
+                  <div class="theme-card-fonts">Chakra Petch</div>
+                </button>
+              </div>
+            </div>
+
+            <div class="panel-card">
+              <div class="card-head">
+                <div>
+                  <h3>Text &amp; Layout</h3>
+                </div>
+              </div>
+              <div class="form-grid two-col">
+                <label>
+                  <span>Text Size</span>
+                  <select id="set-font-size">
+                    <option value="12.5px">Extra Compact (12.5px)</option>
+                    <option value="14px">Compact (14px)</option>
+                    <option value="15px">Default (15px)</option>
+                    <option value="16.5px">Comfortable (16.5px)</option>
+                    <option value="18px">Large (18px)</option>
+                    <option value="20px">Extra Large (20px)</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Column Width</span>
+                  <select id="set-col-width">
+                    <option value="720px">Narrow (720px)</option>
+                    <option value="820px">Balanced (820px)</option>
+                    <option value="980px">Wide (980px)</option>
+                    <option value="100%">Full Width</option>
+                  </select>
+                </label>
+              </div>
+
+              <label>
+                <span>Interface Scale</span>
+                <select id="set-ui-scale">
+                  <option value="0.9">Small (90%)</option>
+                  <option value="1">Default (100%)</option>
+                  <option value="1.1">Large (110%)</option>
+                  <option value="1.25">Bigger (125%)</option>
+                  <option value="1.5">Huge (150%)</option>
+                </select>
+                <div class="toggle-sub">Scales the whole desktop interface immediately. Tip: Shift + Scroll anywhere resizes UI &amp; text live (Ctrl+0 resets).</div>
+              </label>
+            </div>
+
+            <div class="panel-card">
+              <div class="card-head">
+                <div>
+                  <h3>Display</h3>
+                </div>
+              </div>
+              <div class="toggle-list">
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Expand thinking while streaming</div>
+                    <div class="toggle-sub">Automatically collapses once the answer begins.</div>
+                  </div>
+                  <input type="checkbox" id="set-default-trace" checked />
+                </label>
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Show live tool steps</div>
+                    <div class="toggle-sub">Display step timings and activity bar above replies.</div>
+                  </div>
+                  <input type="checkbox" id="set-live-tir" checked />
+                </label>
+                <div class="toggle-row" id="glass-window-row">
+                  <div>
+                    <div class="toggle-title">Translucent window</div>
+                    <div class="toggle-sub">Requires relaunch.</div>
+                  </div>
+                  <div class="glass-row-controls">
+                    <button type="button" class="btn-primary btn-xs hidden" id="relaunch-glass-btn">Relaunch</button>
+                    <input type="checkbox" id="set-glass-window" />
+                  </div>
+                </div>
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Sidebar theme dots</div>
+                    <div class="toggle-sub">Quick color dots next to the logo.</div>
+                  </div>
+                  <input type="checkbox" id="chrome-theme-dots" />
+                </label>
+              </div>
+            </div>
           </div>
         </div>
       </section>

@@ -5049,3 +5049,34 @@ body[data-theme="rose"], body[data-theme="sage"], body[data-theme="classic-light
   body.glass-window[data-active-view="chat"] { background-image: url("modesty://localhost/__wallpaper"); background-size: cover; background-position: center; background-repeat: no-repeat; }
   body.glass-window[data-active-view="chat"] #chat-pane { -webkit-backdrop-filter: blur(22px) saturate(130%); backdrop-filter: blur(22px) saturate(130%); }
 }
+
+/* MOD-563: Appearance settings page — full theme cards with live previews.
+   Preview tiles use each theme's own palette/font values (copied from its
+   token block above) so a card looks the same in every active theme. */
+#view-appearance .theme-grid-appearance { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+#view-appearance .theme-card { display: flex; flex-direction: column; gap: 7px; padding: 10px; }
+.theme-card-fonts { font-size: 11px; color: var(--text-dim); letter-spacing: 0.01em; }
+.theme-preview { border-radius: 8px; padding: 7px; background: #888; }
+.theme-preview .tp-panel { border-radius: 6px; padding: 8px 9px; display: flex; flex-direction: column; gap: 3px; align-items: flex-start; }
+.theme-preview .tp-title { font-size: 13px; font-weight: 700; line-height: 1.25; }
+.theme-preview .tp-body { font-size: 11px; line-height: 1.35; opacity: 0.92; }
+.theme-preview .tp-chip { margin-top: 4px; font-size: 9.5px; font-weight: 700; letter-spacing: 0.04em; padding: 2px 7px; border-radius: 99px; }
+.theme-preview[data-preview-theme="rack"] { background: #2a2827; --tp-panel: #363331; --tp-text: #ece8e0; --tp-accent: #ff5442; --tp-display: "Chakra Petch", "Inter", "Segoe UI", sans-serif; --tp-sans: "Chakra Petch", "Inter", "Ubuntu Sans", "Lato", "Noto Sans", sans-serif; }
+.theme-preview[data-preview-theme="nocturne"] { background: #272524; --tp-panel: #2f2c2a; --tp-text: #ece8e0; --tp-accent: #ff5442; --tp-display: "Chakra Petch", "Inter", "Segoe UI", sans-serif; --tp-sans: "Chakra Petch", "Inter", "Ubuntu Sans", "Lato", "Noto Sans", sans-serif; }
+.theme-preview[data-preview-theme="nocturne-paper"] { background: #f8f5ef; --tp-panel: #ffffff; --tp-text: #1c1a17; --tp-accent: #92580e; --tp-display: "Chakra Petch", "Inter", "Segoe UI", sans-serif; --tp-sans: "Chakra Petch", "Inter", "Ubuntu Sans", "Lato", "Noto Sans", sans-serif; }
+.theme-preview[data-preview-theme="instrument"] { background: #dfded9; --tp-panel: #eeede8; --tp-text: #161614; --tp-accent: #a6300c; --tp-display: "Chakra Petch", "Inter", "Segoe UI", sans-serif; --tp-sans: "Chakra Petch", "Inter", "Ubuntu Sans", "Lato", "Noto Sans", sans-serif; }
+.theme-preview[data-preview-theme="daylight"] { background: #fdfcfa; --tp-panel: #ffffff; --tp-text: #1b1917; --tp-accent: #0f766e; --tp-display: "Chakra Petch", "Inter", "Segoe UI", sans-serif; --tp-sans: "Chakra Petch", "Inter", "Ubuntu Sans", "Lato", "Noto Sans", sans-serif; }
+.theme-preview[data-preview-theme="rose"] { background: #faf3ec; --tp-panel: #fff9f4; --tp-text: #4a2c36; --tp-accent: #b03060; --tp-display: "Fraunces", Georgia, "Times New Roman", serif; --tp-sans: "Nunito", "Chakra Petch", "Inter", sans-serif; border-radius: 12px; }
+.theme-preview[data-preview-theme="rose"] .tp-panel { border-radius: 10px; }
+.theme-preview[data-preview-theme="sage"] { background: #f6f5ec; --tp-panel: #fcfbf4; --tp-text: #2e3b2c; --tp-accent: #43703f; --tp-display: "Lora", Georgia, "Times New Roman", serif; --tp-sans: "Karla", "Chakra Petch", "Inter", sans-serif; border-radius: 11px; }
+.theme-preview[data-preview-theme="sage"] .tp-panel { border-radius: 9px; }
+.theme-preview[data-preview-theme="classic-light"] { background: #ffffff; --tp-panel: #f7f9fc; --tp-text: #0f2447; --tp-accent: #123f73; --tp-display: "Atkinson Hyperlegible", "Chakra Petch", "Inter", sans-serif; --tp-sans: "Atkinson Hyperlegible", "Chakra Petch", "Inter", sans-serif; border-radius: 10px; }
+.theme-preview[data-preview-theme="classic-light"] .tp-panel { border-radius: 8px; }
+.theme-preview[data-preview-theme="classic-light"] .tp-title { font-size: 15px; }
+.theme-preview[data-preview-theme="classic-light"] .tp-body { font-size: 13px; }
+.theme-preview[data-preview-theme="oled"] { background: #000000; --tp-panel: #1c1c1e; --tp-text: #ffffff; --tp-accent: #0a84ff; --tp-display: "Chakra Petch", "Inter", "Segoe UI", sans-serif; --tp-sans: "Chakra Petch", "Inter", "Ubuntu Sans", "Lato", "Noto Sans", sans-serif; }
+.theme-preview[data-preview-theme="m01-pill"] { background: #272524; --tp-panel: #2f2c2a; --tp-text: #ece8e0; --tp-accent: #ff5442; --tp-display: "Chakra Petch", "Inter", "Segoe UI", sans-serif; --tp-sans: "Chakra Petch", "Inter", "Ubuntu Sans", "Lato", "Noto Sans", sans-serif; }
+.theme-preview .tp-panel { background: var(--tp-panel); color: var(--tp-text); }
+.theme-preview .tp-title { font-family: var(--tp-display); }
+.theme-preview .tp-body { font-family: var(--tp-sans); }
+.theme-preview .tp-chip { background: var(--tp-accent); color: var(--tp-panel); font-family: var(--tp-sans); }

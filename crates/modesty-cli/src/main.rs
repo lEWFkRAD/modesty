@@ -280,9 +280,10 @@ enum Command {
         action: ScopeAction,
     },
     /// List or restore git tree workspace checkpoints for a session
+    /// (bare `modesty checkpoint` lists the most recent session's checkpoints)
     Checkpoint {
         #[command(subcommand)]
-        action: CheckpointAction,
+        action: Option<CheckpointAction>,
     },
     /// Durable long-running jobs: journal-backed, resumable multi-hour tasks
     Jobs {
@@ -1765,11 +1766,32 @@ fn cmd_scope(cli: &Cli, action: ScopeAction) -> Result<()> {
     Ok(())
 }
 
-fn cmd_checkpoint(cli: &Cli, action: CheckpointAction) -> Result<()> {
+fn cmd_checkpoint(cli: &Cli, action: Option<CheckpointAction>) -> Result<()> {
     let cfg = load_config(cli)?;
+    let mgr = CheckpointManager::new(PathBuf::from(&cfg.cwd));
     match action {
-        CheckpointAction::List { session, json } => {
-            let mgr = CheckpointManager::new(PathBuf::from(&cfg.cwd));
+        // Bare `modesty checkpoint`: list the most recent session's checkpoints.
+        None => {
+            let sessions = mgr.list_sessions()?;
+            match sessions.first() {
+                Some(session) => {
+                    let items = mgr.list_checkpoints(session)?;
+                    if items.is_empty() {
+                        println!("(no checkpoints for session '{session}')");
+                    } else {
+                        println!("session: {session}");
+                        println!("{:<28} {:<12} REF", "TURN_ID", "TREE");
+                        for cp in items {
+                            let end = cp.tree_hash.floor_char_boundary(cp.tree_hash.len().min(10));
+                            let short = &cp.tree_hash[..end];
+                            println!("{:<28} {:<12} {}", cp.turn_id, short, cp.ref_name);
+                        }
+                    }
+                }
+                None => println!("(no checkpoints yet — run a turn first, or use `modesty checkpoint list <session>`)"),
+            }
+        }
+        Some(CheckpointAction::List { session, json }) => {
             let items = mgr.list_checkpoints(&session)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&items)?);
@@ -1784,7 +1806,7 @@ fn cmd_checkpoint(cli: &Cli, action: CheckpointAction) -> Result<()> {
                 }
             }
         }
-        CheckpointAction::Restore { session, turn } => {
+        Some(CheckpointAction::Restore { session, turn }) => {
             let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
             std::fs::create_dir_all(&data_dir)?;
             let pw = passphrase(cli);
@@ -2278,7 +2300,7 @@ mod tests {
         assert!(matches!(
             c5.command,
             Some(Command::Checkpoint {
-                action: CheckpointAction::List { ref session, json: true }
+                action: Some(CheckpointAction::List { ref session, json: true })
             }) if session == "sess-1"
         ));
 
@@ -2287,8 +2309,15 @@ mod tests {
         assert!(matches!(
             c6.command,
             Some(Command::Checkpoint {
-                action: CheckpointAction::Restore { ref session, ref turn }
+                action: Some(CheckpointAction::Restore { ref session, ref turn })
             }) if session == "sess-1" && turn == "turn-2"
+        ));
+
+        // bare `modesty checkpoint` parses with action: None (lists most recent session)
+        let c6b = Cli::try_parse_from(["modesty", "checkpoint"]).unwrap();
+        assert!(matches!(
+            c6b.command,
+            Some(Command::Checkpoint { action: None })
         ));
 
         let c7 = Cli::try_parse_from(["modesty", "ui"]).unwrap();

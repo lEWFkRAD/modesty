@@ -298,6 +298,54 @@ impl CheckpointManager {
         Ok(items)
     }
 
+    /// Enumerate session ids that have at least one checkpoint ref, most recent first.
+    /// A ref is `refs/modesty/checkpoints/<session>/<turn_id>`; the session
+    /// component is the first path segment after the prefix. Sorted by git creatordate
+    /// so the caller can pick the most recent session.
+    pub fn list_sessions(&self) -> Result<Vec<String>> {
+        let Some(root) = self.git_root() else {
+            return Ok(Vec::new());
+        };
+        let prefix = "refs/modesty/checkpoints/";
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["for-each-ref", "--sort=creatordate", "--format=%(refname)", prefix])
+            .output()
+            .context("git for-each-ref failed")?;
+        if !out.status.success() {
+            return Ok(Vec::new());
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut seen: Vec<String> = Vec::new();
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Some(rest) = trimmed.strip_prefix(prefix) else {
+                continue;
+            };
+            let Some(session) = rest.split('/').next() else {
+                continue;
+            };
+            if session.is_empty() {
+                continue;
+            }
+            // refs are sorted oldest-first by creatordate; insert at front so the
+            // most recent session ends up first.
+            seen.insert(0, session.to_string());
+        }
+        // dedupe, preserving most-recent-first order
+        let mut result: Vec<String> = Vec::new();
+        for s in seen {
+            if !result.contains(&s) {
+                result.push(s);
+            }
+        }
+        Ok(result)
+    }
+
     /// Restore the working tree to a previously saved checkpoint tree hash.
     /// Always saves a safety backup ref of the current working tree first, and restores
     /// using a temporary `GIT_INDEX_FILE` so the user's real `.git/index` stays intact.
@@ -387,5 +435,63 @@ impl CheckpointManager {
             backup_ref,
             message,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn init_temp_repo() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+        let out = Command::new("git")
+            .arg("init")
+            .arg(&root)
+            .output()
+            .expect("git init");
+        assert!(out.status.success(), "git init failed: {:?}", out);
+        for (k, v) in [
+            ("user.email", "test@example.com"),
+            ("user.name", "Test"),
+            ("commit.gpgsign", "false"),
+        ] {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["config", k, v])
+                .output()
+                .expect("git config");
+            assert!(out.status.success());
+        }
+        (dir, root)
+    }
+
+    #[test]
+    fn list_sessions_returns_most_recent_first() {
+        let (_dir, root) = init_temp_repo();
+        let mgr = CheckpointManager::new(root.clone());
+
+        // create checkpoints for two sessions; beta's last checkpoint is created last
+        mgr.create_checkpoint("alpha", "turn-a1", "dummy").expect("alpha turn-a1");
+        mgr.create_checkpoint("alpha", "turn-a2", "dummy").expect("alpha turn-a2");
+        // ensure a distinct creatordate ordering (git creatordate is second-granularity)
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        mgr.create_checkpoint("beta", "turn-b1", "dummy").expect("beta turn-b1");
+        mgr.create_checkpoint("beta", "turn-b2", "dummy").expect("beta turn-b2");
+
+        let sessions = mgr.list_sessions().expect("list_sessions");
+        assert_eq!(sessions.len(), 2, "expected two sessions, got {sessions:?}");
+        assert_eq!(sessions[0], "beta", "most recent session should come first");
+        assert_eq!(sessions[1], "alpha");
+    }
+
+    #[test]
+    fn list_sessions_empty_repo_returns_empty() {
+        let (_dir, root) = init_temp_repo();
+        let mgr = CheckpointManager::new(root);
+        let sessions = mgr.list_sessions().expect("list_sessions");
+        assert!(sessions.is_empty());
     }
 }

@@ -510,7 +510,7 @@ def parse_instruction_intent(instruction: str, target_text: str | None = None) -
 
 
 def _normalize_label(text: Any) -> str:
-    s = str(text or "").lower().replace("&", "")
+    s = str(text or "").lower().replace("&", "").replace("\u00d7", " x ")
     s = re.sub(r"[^a-z0-9]+", " ", s)
     return " ".join(s.split())
 
@@ -822,6 +822,47 @@ class CuaScreenCapture:
     def find_window_rect(self, *, window_title: str | None = None, pid: int | None = None) -> Rect | None:
         info = self.resolve_window(window_title=window_title, pid=pid)
         return info.bounds if info is not None else None
+
+    def infer_window_from_instruction(
+        self, instruction: str, *, display: Rect | None = None
+    ) -> WindowInfo | None:
+        """Infer the intended on-screen window when the caller omits pid/window_title.
+
+        Prevents ultrawide center-cropping (e.g. 4096x1152 -> x=955..3141) from
+        missing windows parked on the left or right third of the monitor.
+        """
+        lower = instruction.lower()
+        windows = self._list_windows_raw()
+        matched: list[tuple[int, int, WindowInfo]] = []
+        non_chat: list[tuple[int, WindowInfo]] = []
+        for win in windows:
+            if not win.get("is_on_screen", True):
+                continue
+            info = self._window_from_dict(win)
+            if info is None:
+                continue
+            z = int(win.get("z_index") or 0)
+            app_low = info.app_name.lower()
+            title_low = info.title.lower()
+            if not any(k in app_low or k in title_low for k in ("hermes", "modesty")):
+                non_chat.append((z, info))
+            score = 0
+            if len(title_low) >= 3 and title_low in lower:
+                score = max(score, 100 + len(title_low))
+            for tok in re.findall(r"[a-z0-9]{4,}", f"{title_low} {app_low}"):
+                if tok in ("gnome", "window", "application", "desktop", "linux", "nousresearch"):
+                    continue
+                if tok in lower:
+                    score = max(score, 60 + len(tok))
+            if score > 0:
+                matched.append((score, z, info))
+        if matched:
+            matched.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            return matched[0][2]
+        if display is not None and display.w > display.h * 2.2 and non_chat:
+            non_chat.sort(key=lambda item: item[0], reverse=True)
+            return non_chat[0][1]
+        return None
 
     def window_for_point(self, x: int, y: int) -> WindowInfo | None:
         hits: list[tuple[int, WindowInfo]] = []
@@ -1660,6 +1701,7 @@ class DexterMcpRuntime:
         view: dict[str, Any] | None,
         window_title: str | None,
         pid: int | None,
+        instruction: str | None = None,
     ) -> Rect:
         if isinstance(view, dict):
             return Rect.from_map(view).clamp_inside(display)
@@ -1668,6 +1710,10 @@ class DexterMcpRuntime:
             if found is None:
                 raise RuntimeError(f"Window not found (window_title={window_title!r}, pid={pid!r})")
             return found.clamp_inside(display)
+        if instruction:
+            inferred = self.capture.infer_window_from_instruction(instruction, display=display)
+            if inferred is not None:
+                return inferred.bounds.clamp_inside(display)
         return display
 
     def handle_status(self, _args: dict[str, Any]) -> dict[str, Any]:
@@ -1705,7 +1751,9 @@ class DexterMcpRuntime:
             raise ValueError("instruction must be non-empty")
         max_steps = max(1, min(int(args.get("max_steps") or 8), 20))
         display = self.capture.display_rect()
-        wanted = self.resolve_wanted_rect(display, args.get("view"), args.get("window_title"), args.get("pid"))
+        wanted = self.resolve_wanted_rect(
+            display, args.get("view"), args.get("window_title"), args.get("pid"), instruction=instruction
+        )
 
         # Capture once and run virtual-cursor dry-run for fast read-only grounding.
         with self.client.lock:
@@ -1773,7 +1821,13 @@ class DexterMcpRuntime:
         info["attempted"] = True
         t0 = time.perf_counter()
         try:
-            win = self.capture.resolve_window(window_title=args.get("window_title"), pid=args.get("pid"))
+            win = None
+            if args.get("window_title") or args.get("pid") is not None:
+                win = self.capture.resolve_window(window_title=args.get("window_title"), pid=args.get("pid"))
+            elif args.get("instruction"):
+                win = self.capture.infer_window_from_instruction(str(args.get("instruction")))
+            if win is None:
+                win = self.capture.resolve_window(window_title=args.get("window_title"), pid=args.get("pid"))
         except Exception as err:
             info["found"] = False
             info["error"] = f"window lookup failed: {err}"
@@ -2016,7 +2070,13 @@ class DexterMcpRuntime:
 
         if return_image or (verify and before_image is not None):
             display = self.capture.display_rect()
-            wanted = self.resolve_wanted_rect(display, args.get("view"), args.get("window_title"), args.get("pid"))
+            wanted = self.resolve_wanted_rect(
+                display,
+                args.get("view"),
+                args.get("window_title"),
+                args.get("pid"),
+                instruction=payload.get("instruction") or args.get("instruction"),
+            )
             post_img, fb_ms = self.capture.capture_rect_image(wanted)
             timings["feedback_ms"] = round(fb_ms, 3)
             if verify and before_image is not None:
@@ -2061,7 +2121,9 @@ class DexterMcpRuntime:
         if verify:
             try:
                 disp0 = self.capture.display_rect()
-                want0 = self.resolve_wanted_rect(disp0, args.get("view"), args.get("window_title"), args.get("pid"))
+                want0 = self.resolve_wanted_rect(
+                    disp0, args.get("view"), args.get("window_title"), args.get("pid"), instruction=instruction
+                )
                 before_img, _ = self.capture.capture_rect_image(want0)
             except Exception:
                 before_img = None
@@ -2080,7 +2142,9 @@ class DexterMcpRuntime:
                 )
 
         display = self.capture.display_rect()
-        wanted = self.resolve_wanted_rect(display, args.get("view"), args.get("window_title"), args.get("pid"))
+        wanted = self.resolve_wanted_rect(
+            display, args.get("view"), args.get("window_title"), args.get("pid"), instruction=instruction
+        )
 
         if delivery == "cursor":
             mouse_backend = self.mouse()

@@ -468,6 +468,43 @@ class DexterPointerMcpTests(unittest.TestCase):
         self.assertEqual(win.window_id, 1002)
         self.assertEqual(win.title, "Properties")
 
+    def test_infer_window_from_instruction_and_unicode_times_label(self) -> None:
+        cap = dpm.CuaScreenCapture()
+        cap._list_windows_raw = mock.Mock(  # type: ignore[method-assign]
+            return_value=[
+                {
+                    "pid": 100,
+                    "window_id": 1,
+                    "title": "Hermes",
+                    "app_name": "com.nousresearch.hermes",
+                    "bounds": {"x": 2201, "y": 37, "width": 955, "height": 1131},
+                    "is_on_screen": True,
+                    "z_index": 1,
+                },
+                {
+                    "pid": 200,
+                    "window_id": 2,
+                    "title": "Mines",
+                    "app_name": "Gnome-mines",
+                    "bounds": {"x": 3087, "y": -14, "width": 1061, "height": 1227},
+                    "is_on_screen": True,
+                    "z_index": 0,
+                },
+            ]
+        )
+        win = cap.infer_window_from_instruction(
+            "Click an unrevealed cell in the Minesweeper grid",
+            display=dpm.Rect(0, 0, 4096, 1152),
+        )
+        self.assertIsNotNone(win)
+        assert win is not None
+        self.assertEqual(win.pid, 200)
+        self.assertEqual(win.title, "Mines")
+
+        # Unicode × in "8 × 8\n10 mines" must match ASCII "8 x 8"
+        el = {"role": "push button", "label": "8 \u00d7 8\n10 mines", "element_token": "s1:0", "enabled": True}
+        self.assertIsNotNone(dpm.find_best_accessibility_element([el], ["8 x 8"]))
+
     def test_handle_run_steps_batches_actions_and_verifies_visual_diff(self) -> None:
         rt = dpm.DexterMcpRuntime()
         win = dpm.WindowInfo(pid=77, window_id=9, title="Evince", app_name="Evince", bounds=dpm.Rect(0, 0, 1000, 800))

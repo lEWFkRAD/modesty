@@ -259,6 +259,7 @@ class AlwaysOnVoiceDaemon:
         tts_voice: str = DEFAULT_TTS_VOICE,
         sight_url: str = DEFAULT_SIGHT_URL,
         ghosthand_url: str = DEFAULT_GHOSTHAND_URL,
+        reflex_url: str = "",
         device: int | str | None = None,
         wake_word_only: bool = True,
     ) -> None:
@@ -267,6 +268,11 @@ class AlwaysOnVoiceDaemon:
         self.tts_voice = tts_voice
         self.sight_url = sight_url
         self.ghosthand_url = ghosthand_url
+        # Optional streaming reflex loop endpoint (ghosthand_stream.py --resident). When set,
+        # fall-through GUI-action goals are handed to the hot continuous loop
+        # (`POST {reflex_url}/goal`) and run incrementally, falling back to the
+        # one-shot /act_intent path if the reflex loop is not reachable.
+        self.reflex_url = reflex_url.rstrip("/")
         self.modesty_url, self.modesty_token = _load_modesty_config()
         self._modesty_session_id: str | None = None
         self.device = device
@@ -333,6 +339,14 @@ class AlwaysOnVoiceDaemon:
                 timeout=1.5,
             )
             return f"uinput:type ({to_type})"
+        # Everything else is a Ghosthand intent (open apps, click buttons, VLM actions).
+        # If the streaming reflex loop is reachable, hand the goal to its hot
+        # continuous loop and let it run incrementally; otherwise fall back to the
+        # one-shot /act_intent path.
+        if self.reflex_url:
+            queued = _http_post_json(f"{self.reflex_url}/goal", {"text": cmd}, timeout=3.0)
+            if queued is not None:
+                return f"reflex:goal queued={bool(queued.get('ok'))}"
         res = _http_post_json(
             f"{self.ghosthand_url}/act_intent",
             {"goal": cmd, "workspace": "desktop", "verify": True},
@@ -732,6 +746,8 @@ def main() -> None:
     ap.add_argument("--tts-voice", default=DEFAULT_TTS_VOICE)
     ap.add_argument("--sight-url", default=DEFAULT_SIGHT_URL)
     ap.add_argument("--ghosthand-url", default=DEFAULT_GHOSTHAND_URL)
+    ap.add_argument("--reflex-url", default=os.environ.get("MODESTY_REFLEX_URL", ""),
+                    help="Streaming reflex loop endpoint (ghosthand_stream.py --resident); fall-through voice goals route here when reachable")
     ap.add_argument("--wake-word-only", action="store_true", default=True, help="Ignore all speech without 'Ghosthand' wake word (default)")
     ap.add_argument("--allow-dictate", action="store_true", help="Enable unprompted Look-to-Dictate without wake word")
     ap.add_argument("--selftest", action="store_true")
@@ -746,6 +762,7 @@ def main() -> None:
         tts_voice=args.tts_voice,
         sight_url=args.sight_url,
         ghosthand_url=args.ghosthand_url,
+        reflex_url=args.reflex_url,
         wake_word_only=(not args.allow_dictate),
     )
     daemon.start()

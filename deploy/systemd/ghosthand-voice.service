@@ -4,7 +4,7 @@ After=pipewire.service ghosthand-sight.service onyx-gpu-sidecar.service
 
 [Service]
 Type=simple
-ExecStart=/home/modesty-owner/.venvs/ghosthand-sight/bin/python /home/modesty-owner/modesty/scripts/ghosthand_voice.py --host 127.0.0.1 --port 8768 --wake-word-only
+ExecStart=/home/modesty-owner/.venvs/ghosthand-sight/bin/python /home/modesty-owner/modesty/scripts/ghosthand_voice.py --host 127.0.0.1 --port 8768 --wake-word-only --reflex-url http://127.0.0.1:8771
 Restart=on-failure
 RestartSec=3
 Environment=PYTHONUNBUFFERED=1

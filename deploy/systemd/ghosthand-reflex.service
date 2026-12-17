@@ -1,0 +1,17 @@
+[Unit]
+Description=Ghosthand Streaming Reflex Loop (resident control :8771)
+After=ghosthand.service
+Wants=ghosthand.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/modesty-owner/modesty/scripts
+ExecStart=/home/modesty-owner/dexter/server/.venv/bin/python /home/modesty-owner/modesty/scripts/ghosthand_stream.py --resident --control-port 8771 --session voice-demo
+Restart=on-failure
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+StandardOutput=append:/tmp/gh_reflex.log
+StandardError=append:/tmp/gh_reflex.log
+
+[Install]
+WantedBy=default.target

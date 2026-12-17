@@ -195,7 +195,9 @@ _KNOWN_KEYS = sorted(
      "Insert", "space", "Space", "Tab", "Home", "End", "Left", "Right",
      "Down", "Up", "ctrl", "control", "Ctrl", "Control", "alt", "Alt",
      "shift", "Shift", "cmd", "super", "Super", "meta", "Meta", "esc",
-     "Esc", "enter", "Enter"] + [f"F{i}" for i in range(1, 13)],
+     "Esc", "enter", "Enter", "escape", "return", "backspace", "delete",
+     "insert", "home", "end", "page_up", "page_down", "left", "right",
+     "up", "down", "tab"] + [f"F{i}" for i in range(1, 13)] + [f"f{i}" for i in range(1, 13)],
     key=len, reverse=True)
 _VERB_START = re.compile(
     r"(double_click|right_click|click|type|key|hotkey|scroll|wait|done)(?![A-Za-z])",
@@ -245,7 +247,9 @@ def _parse_one(s: str):
     if verb == "type":
         return {"action": "type", "text": rest.strip()}, ""
     if verb in ("click", "double_click", "right_click"):
-        mm = re.match(rf"\s*({_NUM})[\s,]+({_NUM})", rest)
+        # Tolerate bracketed coords ("click [960, 540]"): take the first
+        # two numbers found in the rest of the segment.
+        mm = re.search(rf"({_NUM})\D+?({_NUM})", rest)
         if not mm:
             return {"__skip__": True}, ""
         x, y = float(mm.group(1)), float(mm.group(2))

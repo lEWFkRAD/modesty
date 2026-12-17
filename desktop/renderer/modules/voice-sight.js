@@ -45,6 +45,7 @@
   let sightControlCursor = false;
   let sightHudActive = false;
   let sightAutoFocus = false;
+  let sightHandControl = true;
   let dictateAtGaze = false;
   let sightLastPinchTs = 0;
   let sightPollTimer = null;
@@ -218,6 +219,7 @@
 
     const statusEl = el('vs-status-text');
     const snapEl = el('vs-snap-pill');
+    const handBtn = el('vs-hand-btn');
     const dictateBtn = el('vs-dictate-btn');
     const autoFocusBtn = el('vs-autofocus-btn');
     const modeBtn = el('vs-mode-btn');
@@ -234,6 +236,11 @@
     if (opts && typeof opts.snap === 'string' && snapEl) {
       snapEl.textContent = opts.snap;
       snapEl.classList.toggle('hidden', !opts.snap);
+    }
+    if (handBtn) {
+      handBtn.classList.toggle('hidden', !(sightActive && sightUsingDaemon));
+      handBtn.classList.toggle('active', sightHandControl);
+      handBtn.textContent = sightHandControl ? 'Hand: ON' : 'Hand: off';
     }
     if (dictateBtn) {
       dictateBtn.classList.toggle('hidden', !(voiceActive || sightActive));
@@ -772,6 +779,29 @@
     updateStrip({});
   }
 
+  async function toggleHandControl() {
+    sightHandControl = !sightHandControl;
+    if (sightUsingDaemon) {
+      try {
+        const res = await sightPost('/mode', {
+          mode: sightMode,
+          hand_control: sightHandControl,
+          gaze_jump: true,
+        });
+        if (res && typeof res.hand_control === 'boolean') {
+          sightHandControl = res.hand_control;
+        }
+        host?.showToast?.(
+          sightHandControl
+            ? 'AAA Hand Control ON — raise hand to Gaze-Jump + glide, pinch to click/drag, 2 fingers to scroll, fist to clutch.'
+            : 'Hand Control paused.',
+          'info',
+        );
+      } catch {}
+    }
+    updateStrip({});
+  }
+
   async function toggleAutoFocus() {
     sightAutoFocus = !sightAutoFocus;
     if (sightUsingDaemon) {
@@ -1045,6 +1075,7 @@
     host = studioHost;
     wireControl('desktop-mic-btn', toggleVoice);
     wireControl('desktop-sight-btn', toggleSight, { refocus: true, postHudRefocus: true });
+    wireControl('vs-hand-btn', toggleHandControl);
     wireControl('vs-dictate-btn', toggleDictateAtGaze);
     wireControl('vs-autofocus-btn', toggleAutoFocus);
     wireControl('vs-mode-btn', cycleSightMode);

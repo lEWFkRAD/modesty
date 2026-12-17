@@ -1,0 +1,273 @@
+"""Vision detectors: MediaPipe Tasks (Face+Iris+Blendshapes+Hand) & OpenCV fallback."""
+from __future__ import annotations
+
+import math
+import os
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from .ipc import DEFAULT_MODEL_DIR
+
+try:
+    import cv2  # type: ignore
+except Exception:
+    cv2 = None
+
+
+@dataclass
+class RawSightObservation:
+    ts: float = 0.0
+    gaze_feat: list[float] | None = None  # [iris_x, iris_y, yaw, pitch, blend_lr, blend_ud]
+    gaze_conf: float = 0.0
+    blink_score: float = 0.0
+    hand_nx: float | None = None
+    hand_ny: float | None = None
+    hand_conf: float = 0.0
+    pinch_strength: float = 0.0
+    mid_pinch_strength: float = 0.0
+    palm_scale: float = 0.14
+    two_finger_scroll: bool = False
+    fist_clutch: bool = False
+    open_palm: bool = False
+    pointing: bool = False
+    backend: str = "mediapipe-tasks"
+    debug_pts: dict[str, Any] = field(default_factory=dict, repr=False)
+
+
+class MediaPipeTasksSightDetector:
+    """Stationary-frame FaceLandmarker (478+iris+blendshapes+roll derotation) +
+    adaptive-rate downscaled HandLandmarker (21 joints, orientation-invariant gestures)."""
+
+    def __init__(self, model_dir: Path = DEFAULT_MODEL_DIR, *, run_hands: bool = True) -> None:
+        self.available = False
+        self.run_hands = bool(run_hands)
+        self._face_lm: Any = None
+        self._hand_lm: Any = None
+        self._mp: Any = None
+        self._ts_ms = 0
+        self._hand_frame_idx = 0
+        self._last_hand_seen_ts = 0.0
+        self._last_hand_obs: tuple[Any, ...] | None = None
+        self.error: str | None = None
+        face_model = model_dir / "face_landmarker.task"
+        hand_model = model_dir / "hand_landmarker.task"
+        if not face_model.is_file() or (self.run_hands and not hand_model.is_file()):
+            self.error = f"missing .task models in {model_dir}"
+            return
+        try:
+            import mediapipe as mp  # type: ignore
+            from mediapipe.tasks import python as mp_python  # type: ignore
+            from mediapipe.tasks.python import vision  # type: ignore
+
+            self._mp = mp
+            self._face_lm = vision.FaceLandmarker.create_from_options(
+                vision.FaceLandmarkerOptions(
+                    base_options=mp_python.BaseOptions(model_asset_path=str(face_model)),
+                    running_mode=vision.RunningMode.VIDEO,
+                    num_faces=1,
+                    min_face_detection_confidence=0.4,
+                    min_face_presence_confidence=0.4,
+                    min_tracking_confidence=0.4,
+                    output_face_blendshapes=True,
+                    output_facial_transformation_matrixes=True,
+                )
+            )
+            if self.run_hands:
+                self._hand_lm = vision.HandLandmarker.create_from_options(
+                    vision.HandLandmarkerOptions(
+                        base_options=mp_python.BaseOptions(model_asset_path=str(hand_model)),
+                        running_mode=vision.RunningMode.VIDEO,
+                        num_hands=1,
+                        min_hand_detection_confidence=0.45,
+                        min_hand_presence_confidence=0.45,
+                        min_tracking_confidence=0.45,
+                    )
+                )
+            self.available = True
+        except Exception as err:
+            self.error = str(err)
+            self.available = False
+
+    def process(self, bgr: np.ndarray, *, force_hands: bool = False) -> RawSightObservation:
+        obs = RawSightObservation(ts=time.monotonic(), backend="mediapipe-tasks")
+        if not self.available or cv2 is None or bgr is None or bgr.size == 0:
+            return obs
+
+        fh, fw = bgr.shape[:2]
+        self._ts_ms = max(self._ts_ms + 1, int(obs.ts * 1000))
+
+        # 1) Stationary full-frame FaceLandmarker (consistent focal length & VIDEO tracker!)
+        face_rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        face_mp_img = self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=face_rgb)
+        fres = self._face_lm.detect_for_video(face_mp_img, self._ts_ms)
+        if fres.face_landmarks:
+            lm = fres.face_landmarks[0]
+            if len(lm) >= 478:
+                def eye_ratio_local(inner: int, outer: int, top: int, bot: int, iris: int) -> tuple[float, float]:
+                    ex = lm[outer].x - lm[inner].x
+                    ey = lm[outer].y - lm[inner].y
+                    elen2 = max(1e-8, ex * ex + ey * ey)
+                    rx = ((lm[iris].x - lm[inner].x) * ex + (lm[iris].y - lm[inner].y) * ey) / elen2
+                    vx = lm[bot].x - lm[top].x
+                    vy = lm[bot].y - lm[top].y
+                    vlen2 = max(1e-8, vx * vx + vy * vy)
+                    ry = ((lm[iris].x - lm[top].x) * vx + (lm[iris].y - lm[top].y) * vy) / vlen2
+                    return max(-0.2, min(1.2, rx)), max(-0.2, min(1.2, ry))
+
+                lx, ly = eye_ratio_local(33, 133, 159, 145, 468)
+                rx, ry = eye_ratio_local(362, 263, 386, 374, 473)
+                iris_x = (lx + rx) * 0.5
+                iris_y = (ly + ry) * 0.5
+
+                yaw, pitch = 0.0, 0.0
+                if fres.facial_transformation_matrixes:
+                    mat = np.asarray(fres.facial_transformation_matrixes[0], dtype=np.float64)
+                    if mat.shape == (4, 4):
+                        yaw = float(math.atan2(mat[0, 2], max(1e-5, abs(float(mat[2, 2])))))
+                        pitch = float(math.asin(max(-1.0, min(1.0, float(mat[1, 2])))))
+
+                blr, bud, blink_score = 0.0, 0.0, 0.0
+                if fres.face_blendshapes:
+                    bs = {c.category_name: float(c.score) for c in fres.face_blendshapes[0]}
+                    look_right = 0.5 * (bs.get("eyeLookOutRight", 0.0) + bs.get("eyeLookInLeft", 0.0))
+                    look_left = 0.5 * (bs.get("eyeLookOutLeft", 0.0) + bs.get("eyeLookInRight", 0.0))
+                    look_down = 0.5 * (bs.get("eyeLookDownLeft", 0.0) + bs.get("eyeLookDownRight", 0.0))
+                    look_up = 0.5 * (bs.get("eyeLookUpLeft", 0.0) + bs.get("eyeLookUpRight", 0.0))
+                    blr = look_right - look_left
+                    bud = look_down - look_up
+                    blink_score = max(bs.get("eyeBlinkLeft", 0.0), bs.get("eyeBlinkRight", 0.0))
+
+                # Head-roll derotation keeps gaze aligned with monitor when tilting ear-to-shoulder
+                roll = math.atan2(
+                    (lm[263].y - lm[33].y) * float(fh),
+                    max(1e-5, (lm[263].x - lm[33].x) * float(fw)),
+                )
+                if 0.03 < abs(roll) < 0.85:
+                    cr_r, sr_r = math.cos(-roll), math.sin(-roll)
+                    dix, diy = iris_x - 0.5, iris_y - 0.5
+                    iris_x = 0.5 + (dix * cr_r - diy * sr_r)
+                    iris_y = 0.5 + (dix * sr_r + diy * cr_r)
+                    blr, bud = (blr * cr_r - bud * sr_r), (blr * sr_r + bud * cr_r)
+
+                obs.gaze_feat = [iris_x, iris_y, yaw, pitch, blr, bud]
+                obs.gaze_conf = 0.94
+                obs.blink_score = blink_score
+                obs.debug_pts["irises"] = [(lm[468].x, lm[468].y), (lm[473].x, lm[473].y)]
+
+        # 2) Adaptive-rate downscaled HandLandmarker (10Hz idle -> full FPS when hand enters)
+        if self.run_hands and self._hand_lm is not None:
+            self._hand_frame_idx += 1
+            hand_active = force_hands or ((obs.ts - self._last_hand_seen_ts) <= 1.2)
+            if hand_active or (self._hand_frame_idx % 3 == 0):
+                hw = 512
+                hh = max(180, int(round(fh * (hw / float(max(1, fw))))))
+                small_h = cv2.resize(bgr, (hw, hh), interpolation=cv2.INTER_LINEAR)
+                hand_rgb = cv2.cvtColor(small_h, cv2.COLOR_BGR2RGB)
+                hand_mp_img = self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=hand_rgb)
+                hres = self._hand_lm.detect_for_video(hand_mp_img, self._ts_ms)
+                if hres.hand_landmarks:
+                    self._last_hand_seen_ts = obs.ts
+                    hlm = hres.hand_landmarks[0]
+                    wrist = hlm[0]
+                    thumb_tip = hlm[4]
+                    idx_mcp, idx_pip, idx_tip = hlm[5], hlm[6], hlm[8]
+                    mid_mcp, mid_pip, mid_tip = hlm[9], hlm[10], hlm[12]
+                    ring_mcp, ring_pip, ring_tip = hlm[13], hlm[14], hlm[16]
+                    pinky_mcp, pinky_pip, pinky_tip = hlm[17], hlm[18], hlm[20]
+
+                    aspect = float(hw) / float(max(1, hh))
+                    def _dist(a: Any, b: Any) -> float:
+                        return math.hypot((a.x - b.x) * aspect, a.y - b.y)
+
+                    palm_scale = max(0.03, _dist(mid_mcp, wrist))
+                    obs.palm_scale = palm_scale
+
+                    pinch_dist = _dist(thumb_tip, idx_tip) / palm_scale
+                    mid_pinch_dist = _dist(thumb_tip, mid_tip) / palm_scale
+                    obs.pinch_strength = max(0.0, min(1.0, (0.46 - pinch_dist) / 0.24))
+                    obs.mid_pinch_strength = max(0.0, min(1.0, (0.44 - mid_pinch_dist) / 0.22))
+
+                    def _extended(mcp: Any, pip: Any, tip: Any) -> bool:
+                        return _dist(tip, wrist) > _dist(pip, wrist) * 1.07 and _dist(tip, wrist) > _dist(mcp, wrist) * 1.18
+
+                    def _curled(pip: Any, tip: Any) -> bool:
+                        return _dist(tip, wrist) < _dist(pip, wrist) * 1.03
+
+                    ext_index = _extended(idx_mcp, idx_pip, idx_tip)
+                    ext_mid = _extended(mid_mcp, mid_pip, mid_tip)
+                    ext_ring = _extended(ring_mcp, ring_pip, ring_tip)
+                    ext_pinky = _extended(pinky_mcp, pinky_pip, pinky_tip)
+                    curled_index = _curled(idx_pip, idx_tip)
+                    curled_mid = _curled(mid_pip, mid_tip)
+                    curled_ring = _curled(ring_pip, ring_tip)
+                    curled_pinky = _curled(pinky_pip, pinky_tip)
+
+                    obs.open_palm = (
+                        ext_index and ext_mid and ext_ring and ext_pinky
+                        and obs.pinch_strength < 0.25 and obs.mid_pinch_strength < 0.25
+                    )
+                    obs.two_finger_scroll = (
+                        ext_index and ext_mid and curled_ring and curled_pinky
+                        and obs.pinch_strength < 0.30 and obs.mid_pinch_strength < 0.30
+                    )
+                    obs.fist_clutch = (
+                        curled_index and curled_mid and curled_ring and curled_pinky
+                        and obs.pinch_strength < 0.50 and obs.mid_pinch_strength < 0.50
+                    )
+                    obs.pointing = (not obs.open_palm) and (not obs.fist_clutch)
+
+                    anchor_x = 1.0 - (idx_mcp.x * 0.45 + mid_mcp.x * 0.40 + wrist.x * 0.15)
+                    anchor_y = idx_mcp.y * 0.45 + mid_mcp.y * 0.40 + wrist.y * 0.15
+                    obs.hand_nx = max(0.0, min(1.0, anchor_x))
+                    obs.hand_ny = max(0.0, min(1.0, anchor_y))
+                    obs.hand_conf = 0.96
+                    obs.debug_pts["hand"] = [(p.x, p.y) for p in hlm]
+                    self._last_hand_obs = (
+                        obs.hand_nx, obs.hand_ny, obs.hand_conf, obs.pinch_strength,
+                        obs.mid_pinch_strength, obs.palm_scale, obs.two_finger_scroll,
+                        obs.fist_clutch, obs.open_palm, obs.pointing, obs.debug_pts["hand"],
+                    )
+                else:
+                    self._last_hand_obs = None
+            elif self._last_hand_obs is not None and (obs.ts - self._last_hand_seen_ts) <= 0.18:
+                (
+                    obs.hand_nx, obs.hand_ny, obs.hand_conf, obs.pinch_strength,
+                    obs.mid_pinch_strength, obs.palm_scale, obs.two_finger_scroll,
+                    obs.fist_clutch, obs.open_palm, obs.pointing, hpts,
+                ) = self._last_hand_obs
+                obs.debug_pts["hand"] = hpts
+
+        return obs
+
+
+class OpenCvSightDetector:
+    """Minimal fallback detector when MediaPipe Tasks models are absent."""
+
+    def __init__(self) -> None:
+        self.available = cv2 is not None
+        self._face_cascade = None
+        if cv2 is not None:
+            haar_root = getattr(cv2, "data", None)
+            base = getattr(haar_root, "haarcascades", "") if haar_root else ""
+            face_xml = os.path.join(base, "haarcascade_frontalface_default.xml")
+            if os.path.isfile(face_xml):
+                self._face_cascade = cv2.CascadeClassifier(face_xml)
+
+    def process(self, bgr: np.ndarray, *, force_hands: bool = False) -> RawSightObservation:
+        obs = RawSightObservation(ts=time.monotonic(), backend="opencv-fallback")
+        if cv2 is None or bgr is None or bgr.size == 0 or self._face_cascade is None:
+            return obs
+        h, w = bgr.shape[:2]
+        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        faces = self._face_cascade.detectMultiScale(gray, 1.15, 4, minSize=(48, 48))
+        if len(faces) > 0:
+            fx, fy, fw, fh = max(faces, key=lambda r: int(r[2]) * int(r[3]))
+            hx = (fx + fw * 0.5) / float(max(1, w))
+            hy = (fy + fh * 0.5) / float(max(1, h))
+            obs.gaze_feat = [hx, hy, 0.5 - hx, 0.5 - hy, 0.0, 0.0]
+            obs.gaze_conf = 0.45
+        return obs

@@ -1,0 +1,190 @@
+"""IPC, shared memory, display geometry, and HTTP pointer push helpers for Ghosthand Sight."""
+from __future__ import annotations
+
+import http.client
+import json
+import mmap
+import os
+import re
+import struct
+import subprocess
+import threading
+import time
+import urllib.parse
+from pathlib import Path
+from typing import Any
+
+DEFAULT_CAMERA = 0
+DEFAULT_GHOSTHAND_URL = "http://127.0.0.1:8767"
+DEFAULT_PORT = 8769
+DEFAULT_CALIBRATION_PATH = Path.home() / ".modesty" / "ghosthand_gaze_cal.json"
+DEFAULT_AUX_CALIBRATION_PATH = Path.home() / ".modesty" / "ghosthand_gaze_cal_aux.json"
+DEFAULT_MODEL_DIR = Path.home() / ".modesty" / "models" / "sight"
+
+SHM_POINTER_PATH = "/dev/shm/ghosthand_sight_ptr"
+# Lock-free 40-byte seqlock struct: seq(I), nx(f), ny(f), conf(f), pinch(f), src(B), gest(B), flags(H), ts(d), pub_ts(d)
+SHM_POINTER_FMT = "<IffffBBHdd"
+SHM_POINTER_SIZE = struct.calcsize(SHM_POINTER_FMT)
+
+HAND_STATE_NAMES = (
+    "off", "idle", "gaze_jump", "glide", "freeze",
+    "click", "drag", "right_click", "scroll", "clutch", "paused",
+)
+
+
+def detect_screen_geometry() -> tuple[int, int]:
+    """Auto-detect physical monitor width x height (e.g. 4096x1152 on 49" 32:9)."""
+    try:
+        env_w = int(os.environ.get("SIGHT_SCREEN_W") or 0)
+        env_h = int(os.environ.get("SIGHT_SCREEN_H") or 0)
+        if env_w > 0 and env_h > 0:
+            return env_w, env_h
+    except ValueError:
+        pass
+    try:
+        env = os.environ.copy()
+        env.setdefault("DISPLAY", ":0")
+        out = subprocess.check_output(["xrandr", "--listmonitors"], env=env, text=True, timeout=2.0)
+        m = re.search(r"(\d+)/\d+x(\d+)/\d+", out)
+        if m:
+            return int(m.group(1)), int(m.group(2))
+    except Exception:
+        pass
+    return 1920, 1080
+
+
+def resolve_graphical_env() -> dict[str, str]:
+    """Resolve active Wayland/X11 user session environment for overlays & gsettings."""
+    env = os.environ.copy()
+    try:
+        out = subprocess.check_output(["systemctl", "--user", "show-environment"], text=True, timeout=2.0)
+        for line in out.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                if k in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS") and v.strip():
+                    env[k] = v.strip()
+    except Exception:
+        pass
+    env.setdefault("DISPLAY", ":0")
+    return env
+
+
+class PointerPusher:
+    """Keep-alive HTTP/1.1 pusher forwarding fused pointer payloads to Ghosthand (:8767)."""
+
+    def __init__(self, ghosthand_url: str) -> None:
+        parsed = urllib.parse.urlsplit(ghosthand_url)
+        self.host = parsed.hostname or "127.0.0.1"
+        self.port = parsed.port or 8767
+        self._conn: http.client.HTTPConnection | None = None
+        self._lock = threading.Lock()
+
+    def push(self, payload: dict[str, Any]) -> bool:
+        body = json.dumps(payload).encode("utf-8")
+        with self._lock:
+            for attempt in range(2):
+                try:
+                    if self._conn is None:
+                        self._conn = http.client.HTTPConnection(self.host, self.port, timeout=0.35)
+                    self._conn.request(
+                        "POST",
+                        "/pointer/update",
+                        body=body,
+                        headers={"Content-Type": "application/json", "Connection": "keep-alive"},
+                    )
+                    resp = self._conn.getresponse()
+                    resp.read()
+                    return 200 <= resp.status < 300
+                except Exception:
+                    try:
+                        if self._conn is not None:
+                            self._conn.close()
+                    except Exception:
+                        pass
+                    self._conn = None
+                    if attempt == 0:
+                        continue
+        return False
+
+
+class ShmPointerPublisher:
+    """Lock-free POSIX /dev/shm seqlock publisher (~0.005 ms) for VSync reticle & gesture pill."""
+
+    _SRC_IDS = {"none": 0, "gaze": 1, "hand": 2, "fused": 3}
+    _GEST_IDS = {
+        "idle": 0, "pointing": 1, "pinch_hold": 2, "pinch_click": 3,
+        "open_palm": 4, "open_palm_stop": 5, "double_blink": 6,
+    }
+    _HAND_STATE_IDS = {name: i for i, name in enumerate(HAND_STATE_NAMES)}
+
+    def __init__(self, path: str = SHM_POINTER_PATH) -> None:
+        self.path = path
+        self._fd: int | None = None
+        self._mm: mmap.mmap | None = None
+        self._seq = 0
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+            os.ftruncate(fd, SHM_POINTER_SIZE)
+            self._fd = fd
+            self._mm = mmap.mmap(fd, SHM_POINTER_SIZE)
+        except OSError:
+            self._fd = None
+            self._mm = None
+
+    def publish(
+        self,
+        st: Any,
+        *,
+        voice_state: str = "idle",
+        auto_focus: bool = False,
+        hand_state: str = "off",
+    ) -> None:
+        if self._mm is None:
+            return
+        src_id = self._SRC_IDS.get(st.source, 0)
+        gest_id = self._GEST_IDS.get(st.gesture, 0)
+        hs_id = self._HAND_STATE_IDS.get(hand_state, 0) & 0x0F
+        flags = hs_id << 8
+        if st.confidence >= 0.25:
+            flags |= 1
+        if voice_state == "listening":
+            flags |= 2
+        elif voice_state == "wake":
+            flags |= 4
+        if auto_focus:
+            flags |= 8
+        self._seq = (self._seq + 1) & 0x7FFFFFFE
+        odd = self._seq | 1
+        even = (odd + 1) & 0x7FFFFFFE
+        self._seq = even
+        try:
+            self._mm[0:4] = struct.pack("<I", odd)
+            self._mm[4:SHM_POINTER_SIZE] = struct.pack(
+                "<ffffBBHdd",
+                float(st.nx),
+                float(st.ny),
+                float(st.confidence),
+                float(st.pinch_strength),
+                src_id,
+                gest_id,
+                flags,
+                float(st.ts),
+                float(time.monotonic()),
+            )
+            self._mm[0:4] = struct.pack("<I", even)
+        except Exception:
+            pass
+
+    def close(self) -> None:
+        try:
+            if self._mm is not None:
+                self._mm.close()
+        except Exception:
+            pass
+        try:
+            if self._fd is not None:
+                os.close(self._fd)
+        except Exception:
+            pass
+        self._mm = None
+        self._fd = None

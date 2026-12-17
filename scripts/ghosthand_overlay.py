@@ -44,6 +44,10 @@ SHM_POINTER_FMT = "<IffffBBHdd"
 SHM_POINTER_SIZE = struct.calcsize(SHM_POINTER_FMT)
 _SHM_SRC_NAMES = ("none", "gaze", "hand", "fused")
 _SHM_GEST_NAMES = ("idle", "pointing", "pinch_hold", "pinch_click", "open_palm", "open_palm_stop", "double_blink")
+_SHM_HAND_STATES = (
+    "off", "idle", "gaze_jump", "glide", "freeze",
+    "click", "drag", "right_click", "scroll", "clutch", "paused",
+)
 
 CAL_POINTS = [
     # 5x3 (15-point) super-ultrawide grid covering the outer 30% left, middle, and outer 30% right!
@@ -529,9 +533,189 @@ class FullscreenCalibratorWindow(Gtk.Window):
         return True
 
 
+class HandGesturePillWindow(Gtk.Window):
+    """Sleek 228x38 click-through top-center pill that ONLY appears while your hand is raised."""
+
+    PILL_W = 228
+    PILL_H = 38
+    _STYLE = {
+        "gaze_jump":   ("GAZE ZONE LOCKED",   (0.22, 0.74, 0.97)),
+        "glide":       ("FINE TUNE",          (0.98, 0.75, 0.14)),
+        "freeze":      ("AIM LOCKED",         (0.38, 0.85, 0.98)),
+        "click":       ("CLICK",              (0.29, 0.87, 0.50)),
+        "drag":        ("DRAGGING",           (0.16, 0.86, 0.56)),
+        "right_click": ("RIGHT CLICK",        (0.55, 0.58, 1.00)),
+        "scroll":      ("2-FINGER SCROLL",    (0.75, 0.52, 0.99)),
+        "clutch":      ("RE-AIM (LOOK+OPEN)", (0.64, 0.71, 0.80)),
+        "paused":      ("HAND PAUSED",        (0.97, 0.44, 0.52)),
+    }
+
+    def __init__(self) -> None:
+        is_x11 = os.environ.get("GDK_BACKEND", "").lower() == "x11"
+        super().__init__(type=Gtk.WindowType.POPUP if is_x11 else Gtk.WindowType.TOPLEVEL)
+        self.set_title("Ghosthand Hand Gesture Pill")
+        self.set_decorated(False)
+        self.set_app_paintable(True)
+        self.set_keep_above(True)
+        self.set_skip_taskbar_hint(True)
+        self.set_skip_pager_hint(True)
+        self.set_accept_focus(False)
+        self.set_focus_on_map(False)
+        if not is_x11:
+            self.set_type_hint(Gdk.WindowTypeHint.NOTIFICATION)
+        self.stick()
+
+        screen = self.get_screen()
+        visual = screen.get_rgba_visual()
+        if visual is not None:
+            self.set_visual(visual)
+
+        self._stop = threading.Event()
+        self._shm_fd: int | None = None
+        self._shm_mm: mmap.mmap | None = None
+        self._hand_state = "idle"
+        self._voice_state = "idle"
+        self._visible_alpha = 0.0
+
+        self.connect("draw", self._on_draw)
+        self.connect("realize", self._apply_click_through)
+        self.connect("map-event", self._apply_click_through)
+        self.connect("configure-event", self._apply_click_through)
+        self.connect("destroy", self._on_destroy)
+
+        display = Gdk.Display.get_default()
+        mon = display.get_primary_monitor() or display.get_monitor(0)
+        geo = mon.get_geometry()
+        self.set_default_size(self.PILL_W, self.PILL_H)
+        self.set_size_request(self.PILL_W, self.PILL_H)
+        self.resize(self.PILL_W, self.PILL_H)
+        self.move(geo.x + (geo.width - self.PILL_W) // 2, geo.y + geo.height - self.PILL_H - 18)
+
+        self._open_shm()
+        GLib.timeout_add(20, self._tick)
+
+    def _open_shm(self) -> None:
+        if self._shm_mm is not None:
+            return
+        try:
+            if os.path.exists(SHM_POINTER_PATH):
+                fd = os.open(SHM_POINTER_PATH, os.O_RDONLY)
+                self._shm_fd = fd
+                self._shm_mm = mmap.mmap(fd, SHM_POINTER_SIZE, access=mmap.ACCESS_READ)
+        except OSError:
+            self._shm_fd = None
+            self._shm_mm = None
+
+    def _apply_click_through(self, *_args: Any) -> bool:
+        gdk_win = self.get_window()
+        if gdk_win is not None:
+            empty = cairo.Region()
+            gdk_win.input_shape_combine_region(empty, 0, 0)
+            gdk_win.set_pass_through(True)
+            self.input_shape_combine_region(empty)
+        return False
+
+    def _on_destroy(self, *_args: Any) -> None:
+        self._stop.set()
+        try:
+            if self._shm_mm is not None:
+                self._shm_mm.close()
+        except Exception:
+            pass
+        try:
+            if self._shm_fd is not None:
+                os.close(self._shm_fd)
+        except Exception:
+            pass
+        Gtk.main_quit()
+
+    def _read_state(self) -> tuple[str, str]:
+        if self._shm_mm is None:
+            self._open_shm()
+            if self._shm_mm is None:
+                return "idle", "idle"
+        for _ in range(3):
+            raw = self._shm_mm[:SHM_POINTER_SIZE]
+            seq1, _nx, _ny, _conf, _pinch, _src, _gest, flags, _ts, pub_ts = struct.unpack(SHM_POINTER_FMT, raw)
+            if seq1 & 1:
+                continue
+            seq2 = struct.unpack("<I", self._shm_mm[0:4])[0]
+            if seq1 != seq2:
+                continue
+            if (time.monotonic() - pub_ts) > 1.2:
+                return "idle", "idle"
+            hs_id = (flags >> 8) & 0x0F
+            hs = _SHM_HAND_STATES[hs_id] if hs_id < len(_SHM_HAND_STATES) else "idle"
+            vs = "wake" if (flags & 4) else ("listening" if (flags & 2) else "idle")
+            return hs, vs
+        return self._hand_state, self._voice_state
+
+    def _tick(self) -> bool:
+        if self._stop.is_set():
+            return False
+        hs, vs = self._read_state()
+        self._hand_state = hs
+        self._voice_state = vs
+        active = (hs in self._STYLE) or (vs == "wake")
+        target_alpha = 1.0 if active else 0.0
+        # Smooth fast fade-in / graceful fade-out
+        prev = self._visible_alpha
+        self._visible_alpha += (target_alpha - self._visible_alpha) * (0.45 if active else 0.22)
+        if self._visible_alpha < 0.01:
+            self._visible_alpha = 0.0
+        if self._visible_alpha > 0.0 or prev > 0.0:
+            self.queue_draw()
+        return True
+
+    def _on_draw(self, _widget: Gtk.Widget, cr: cairo.Context) -> bool:
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.0)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+
+        a = self._visible_alpha
+        if a <= 0.01:
+            return True
+
+        if self._voice_state == "wake":
+            label, (r, g, b) = "GHOSTHAND WAKE", (0.75, 0.42, 1.00)
+        else:
+            label, (r, g, b) = self._STYLE.get(self._hand_state, ("HAND GLIDE", (0.98, 0.75, 0.14)))
+
+        w, h = float(self.PILL_W), float(self.PILL_H)
+        rad = h * 0.5
+        # Rounded obsidian glass pill
+        cr.new_sub_path()
+        cr.arc(w - rad, rad, rad - 1.5, -math.pi * 0.5, math.pi * 0.5)
+        cr.arc(rad, rad, rad - 1.5, math.pi * 0.5, math.pi * 1.5)
+        cr.close_path()
+        cr.set_source_rgba(0.06, 0.09, 0.14, 0.88 * a)
+        cr.fill_preserve()
+        cr.set_source_rgba(r, g, b, 0.70 * a)
+        cr.set_line_width(1.6)
+        cr.stroke()
+
+        # Glowing status dot
+        cr.set_source_rgba(r, g, b, 0.28 * a)
+        cr.arc(20.0, rad, 8.5, 0, 2 * math.pi)
+        cr.fill()
+        cr.set_source_rgba(r, g, b, 1.0 * a)
+        cr.arc(20.0, rad, 4.5, 0, 2 * math.pi)
+        cr.fill()
+
+        # Crisp label
+        cr.select_font_face("monospace", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        cr.set_font_size(12.5)
+        ext = cr.text_extents(label)
+        cr.set_source_rgba(0.95, 0.97, 1.0, 0.96 * a)
+        cr.move_to(35.0, rad + ext.height * 0.36)
+        cr.show_text(label)
+        return True
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Ghosthand Full-Screen Native Overlay")
-    ap.add_argument("--mode", choices=["hud", "calibrate", "recenter"], default="hud")
+    ap.add_argument("--mode", choices=["hud", "pill", "calibrate", "recenter"], default="hud")
     args = ap.parse_args()
     signal.signal(signal.SIGINT, lambda *_: Gtk.main_quit())
     signal.signal(signal.SIGTERM, lambda *_: Gtk.main_quit())
@@ -541,6 +725,8 @@ def main() -> None:
         win = FullscreenCalibratorWindow(recenter_only=False)
     elif args.mode == "recenter":
         win = FullscreenCalibratorWindow(recenter_only=True)
+    elif args.mode == "pill":
+        win = HandGesturePillWindow()
     else:
         win = FullscreenHudWindow()
     win.show_all()

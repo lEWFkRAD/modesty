@@ -195,6 +195,23 @@
               <!-- Live Task Checklist Strip (Harness Ergonomics) -->
               <div class="todo-strip hidden" id="todo-strip" aria-live="polite"></div>
 
+              <!-- Live Voice & Eye/Hand Sight HUD Strip -->
+              <div class="voice-sight-strip hidden" id="voice-sight-strip" aria-live="polite">
+                <span class="vs-status" id="vs-status-text">🎙 Live voice ready</span>
+                <span class="vs-snap-pill hidden" id="vs-snap-pill"></span>
+                <div class="vs-controls">
+                  <button type="button" class="vs-chip hidden" id="vs-dictate-btn" title="Look at any terminal or text box and speak to type into it; say &quot;Ghosthand ...&quot; for commands">Dictate: ON</button>
+                  <button type="button" class="vs-chip hidden" id="vs-autofocus-btn" title="Automatically make whichever window you look at the active window (yields whenever you move your mouse)">Focus: ON</button>
+                  <button type="button" class="vs-chip hidden" id="vs-mode-btn" title="Cycle Eye/Hand fusion mode">Eyes + Pinch</button>
+                  <button type="button" class="vs-chip hidden" id="vs-hud-btn" title="Toggle full-screen transparent reticle across ALL apps &amp; monitors">HUD: off</button>
+                  <button type="button" class="vs-chip hidden" id="vs-cursor-btn" title="Move your real OS mouse cursor with your eyes/hand (hold open palm to pause)">Cursor: off</button>
+                  <button type="button" class="vs-chip hidden" id="vs-pinch-btn" title="Toggle thumb-index pinch to click">Pinch: off</button>
+                  <button type="button" class="vs-chip hidden" id="vs-recenter-btn" title="Look at the center of your monitor and click to instantly snap out any gaze drift">Recenter</button>
+                  <button type="button" class="vs-chip hidden" id="vs-cal-btn" title="Full-screen 15-point ultrawide eye-gaze calibration across your entire monitor">Calibrate</button>
+                  <button type="button" class="vs-chip" id="vs-sim-btn" title="Stream cursor position as simulated finger pointer to test Joint Attention immediately">Point Test</button>
+                </div>
+              </div>
+
               <div class="composer-card" id="composer-card">
                 <div class="composer-hairline" id="composer-hairline" aria-hidden="true"></div>
                 <div class="attach-tray hidden" id="attach-tray" aria-label="Pending attachments"></div>
@@ -244,6 +261,12 @@
                     </label>
                   </div>
                   <div class="composer-right">
+                    <button type="button" class="composer-ico-btn" id="desktop-sight-btn" title="Camera Eye/Hand Pointer (Ctrl+Shift+E) — look or point &amp; say 'click that'" aria-label="Camera eye and hand pointer">
+                      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                    </button>
+                    <button type="button" class="composer-ico-btn" id="desktop-mic-btn" title="Live Streaming Voice (Ctrl+Shift+V) — hands-free VAD + Ghosthand" aria-label="Live voice control">
+                      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+                    </button>
                     <button class="send-btn" id="send" title="Send (Enter)" aria-label="Send message">
                       <svg id="send-ico" viewBox="0 0 16 16" width="15" height="15"><path d="M8 13V3.5M4 7.2L8 3.2l4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
                       <svg id="stop-ico" class="hidden" viewBox="0 0 16 16" width="13" height="13"><rect x="3.5" y="3.5" width="9" height="9" rx="1.8" fill="currentColor"/></svg>
@@ -1192,6 +1215,7 @@
   <script src="modules/document-reader.js"></script>
   <script src="modules/word-peek.js"></script>
   <script src="modules/updates-panel.js"></script>
+  <script src="modules/voice-sight.js"></script>
   <script src="modules/m01-pill-theme.js"></script>
   <script src="modules/postfx.js"></script>
 </body>

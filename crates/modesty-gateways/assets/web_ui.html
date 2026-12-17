@@ -933,7 +933,10 @@ if (location.pathname === '/modesty') {
       <input type="file" id="file-picker" multiple style="display:none"/>
       <button id="attach-btn" class="composer-ico-btn" type="button" title="Attach photos or files" aria-label="Attach photos or files">+</button>
       <textarea id="msg" rows="1" placeholder="ask modesty anything…"></textarea>
-      <button id="mic-btn" class="composer-ico-btn" type="button" title="Voice input (tap to talk)" aria-label="Voice input">
+      <button id="sight-btn" class="composer-ico-btn" type="button" title="Camera Eye/Hand Pointer (point at screen + say 'click that')" aria-label="Camera pointer">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+      </button>
+      <button id="mic-btn" class="composer-ico-btn" type="button" title="Live Voice Stream (tap for hands-free VAD + Ghosthand)" aria-label="Voice input">
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
       </button>
       <button id="send" type="button" title="Send" aria-label="Send">↑</button>
@@ -2617,7 +2620,277 @@ async function toggleMic() {
   mic.classList.add('recording'); document.body.classList.add('recording');
   speechRec.start();
 }
-$('#mic-btn').onclick = toggleMic;
+
+/* ── Live Streaming Voice (/api/voice/stream) + Earcons + Camera Sight ── */
+let voiceWs = null;
+let voiceAudioCtx = null;
+let voiceStream = null;
+let voiceProcNode = null;
+let voiceLiveActive = false;
+let earconCtx = null;
+
+function playEarcon(kind = 'confirm') {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    if (!earconCtx) earconCtx = new AC();
+    if (earconCtx.state === 'suspended') earconCtx.resume().catch(() => {});
+    const now = earconCtx.currentTime;
+    const osc = earconCtx.createOscillator();
+    const gain = earconCtx.createGain();
+    osc.connect(gain);
+    gain.connect(earconCtx.destination);
+    if (kind === 'error') {
+      osc.frequency.setValueAtTime(240, now);
+      gain.gain.setValueAtTime(0.08, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+      osc.start(now); osc.stop(now + 0.085);
+    } else if (kind === 'stop') {
+      osc.frequency.setValueAtTime(380, now);
+      osc.frequency.exponentialRampToValueAtTime(220, now + 0.06);
+      gain.gain.setValueAtTime(0.09, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+      osc.start(now); osc.stop(now + 0.07);
+    } else if (kind === 'ask') {
+      osc.frequency.setValueAtTime(587, now);
+      osc.frequency.setValueAtTime(784, now + 0.045);
+      gain.gain.setValueAtTime(0.07, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.10);
+      osc.start(now); osc.stop(now + 0.11);
+    } else {
+      osc.frequency.setValueAtTime(880, now);
+      osc.frequency.exponentialRampToValueAtTime(1320, now + 0.045);
+      gain.gain.setValueAtTime(0.07, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+      osc.start(now); osc.stop(now + 0.06);
+    }
+  } catch (e) {}
+}
+
+function downsampleTo16kPcm16(float32, srcRate) {
+  const ratio = srcRate / 16000;
+  const outLen = Math.max(1, Math.floor(float32.length / ratio));
+  const out = new Int16Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const s = Math.max(-1, Math.min(1, float32[Math.floor(i * ratio)] || 0));
+    out[i] = s < 0 ? s * 32768 : s * 32767;
+  }
+  return out.buffer;
+}
+
+function stopLiveVoice() {
+  voiceLiveActive = false;
+  const mic = $('#mic-btn');
+  if (mic) mic.classList.remove('recording', 'transcribing');
+  document.body.classList.remove('recording');
+  if (voiceProcNode) { try { voiceProcNode.disconnect(); } catch (e) {} voiceProcNode = null; }
+  if (voiceAudioCtx) { try { voiceAudioCtx.close(); } catch (e) {} voiceAudioCtx = null; }
+  if (voiceStream) { try { voiceStream.getTracks().forEach(t => t.stop()); } catch (e) {} voiceStream = null; }
+  if (voiceWs) { try { voiceWs.close(); } catch (e) {} voiceWs = null; }
+}
+
+async function startLiveVoiceStream() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC || !navigator.mediaDevices?.getUserMedia || !window.WebSocket) return false;
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const tok = (typeof authToken !== 'undefined' && authToken) ? ('?token=' + encodeURIComponent(authToken)) : '';
+  const wsUrl = `${proto}//${location.host}/api/voice/stream${tok}`;
+  return new Promise(async (resolve) => {
+    let settled = false;
+    try {
+      voiceStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }
+      });
+    } catch (e) {
+      resolve(false);
+      return;
+    }
+    const ws = new WebSocket(wsUrl);
+    ws.binaryType = 'arraybuffer';
+    voiceWs = ws;
+    const openTimer = setTimeout(() => {
+      if (!settled) { settled = true; stopLiveVoice(); resolve(false); }
+    }, 2500);
+    ws.onopen = () => {
+      clearTimeout(openTimer);
+      voiceLiveActive = true;
+      const mic = $('#mic-btn');
+      if (mic) mic.classList.add('recording');
+      document.body.classList.add('recording');
+      haptic(14);
+      ws.send(JSON.stringify({ type: 'config', workspace: 'ghost', direct_ghosthand: true, silence_ms: 280 }));
+      voiceAudioCtx = new AC();
+      const src = voiceAudioCtx.createMediaStreamSource(voiceStream);
+      voiceProcNode = voiceAudioCtx.createScriptProcessor(2048, 1, 1);
+      voiceProcNode.onaudioprocess = (ev) => {
+        if (!voiceLiveActive || ws.readyState !== 1) return;
+        const buf = downsampleTo16kPcm16(ev.inputBuffer.getChannelData(0), voiceAudioCtx.sampleRate);
+        ws.send(buf);
+      };
+      src.connect(voiceProcNode);
+      voiceProcNode.connect(voiceAudioCtx.destination);
+      if (!settled) { settled = true; resolve(true); }
+    };
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(String(ev.data || '{}'));
+        const ta = $('#msg');
+        if (msg.type === 'vad' && msg.barge_in) {
+          stopVoicePlayback();
+        } else if (msg.type === 'partial' && msg.text && ta) {
+          ta.placeholder = '🎙 ' + msg.text;
+        } else if (msg.type === 'ghosthand_acted') {
+          playEarcon(msg.earcon || 'confirm');
+          haptic(10);
+          if (ta) ta.placeholder = `⚡ ${msg.text} (${msg.total_ms || 0}ms)`;
+          if (msg.needs_confirmation && msg.result?.spoken) {
+            speakText(msg.result.spoken);
+          }
+        } else if (msg.type === 'cancelled') {
+          stopVoicePlayback();
+          playEarcon('stop');
+          if (ta) ta.placeholder = '⏹ stopped';
+        } else if (msg.type === 'pointer_ack' && msg.snapped) {
+          updateSightBadge(msg.snapped.label || msg.snapped.role || '');
+        } else if (msg.type === 'final' && msg.text && ta) {
+          ta.placeholder = 'ask modesty anything…';
+          ta.value = (ta.value ? ta.value.trimEnd() + ' ' : '') + msg.text;
+          autoGrowInput();
+          if (autoSendVoice && !isBusy) send();
+        }
+      } catch (e) {}
+    };
+    ws.onerror = ws.onclose = () => {
+      clearTimeout(openTimer);
+      if (!settled) { settled = true; stopLiveVoice(); resolve(false); }
+      else if (voiceLiveActive) { stopLiveVoice(); }
+    };
+  });
+}
+
+async function toggleMicLiveOrFallback() {
+  unlockTtsAudio();
+  if (voiceLiveActive) {
+    haptic(12);
+    if (voiceWs && voiceWs.readyState === 1) {
+      try { voiceWs.send(JSON.stringify({ type: 'flush' })); } catch (e) {}
+    }
+    setTimeout(stopLiveVoice, 120);
+    return;
+  }
+  const ok = await startLiveVoiceStream();
+  if (!ok) {
+    await toggleMic();
+  }
+}
+
+/* ── Camera Sight (Browser Eye/Hand Pointing -> Ghosthand) ── */
+let sightActive = false;
+let sightStream = null;
+let sightTimer = null;
+let sightHudEl = null;
+let sightSmoothX = 0.5, sightSmoothY = 0.5;
+
+function updateSightBadge(label) {
+  if (!sightHudEl) return;
+  const b = sightHudEl.querySelector('.sight-snap');
+  if (b) b.textContent = label ? ('SNAP: ' + label) : 'pointing…';
+}
+
+function stopSightMode() {
+  sightActive = false;
+  const btn = $('#sight-btn');
+  if (btn) btn.classList.remove('recording');
+  if (sightTimer) { clearInterval(sightTimer); sightTimer = null; }
+  if (sightStream) { try { sightStream.getTracks().forEach(t => t.stop()); } catch (e) {} sightStream = null; }
+  if (sightHudEl) { sightHudEl.remove(); sightHudEl = null; }
+}
+
+async function toggleSightMode() {
+  if (sightActive) { stopSightMode(); return; }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    alert('Camera access requires HTTPS or Tailscale Serve.');
+    return;
+  }
+  try {
+    sightStream = await navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240, facingMode: 'user' } });
+  } catch (e) {
+    alert('Camera permission denied or unavailable.');
+    return;
+  }
+  sightActive = true;
+  const btn = $('#sight-btn');
+  if (btn) btn.classList.add('recording');
+  const video = document.createElement('video');
+  video.srcObject = sightStream;
+  video.muted = true;
+  video.playsInline = true;
+  await video.play();
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 160; canvas.height = 120;
+  const cctx = canvas.getContext('2d', { willReadFrequently: true });
+  let prevFrame = null;
+
+  sightHudEl = document.createElement('div');
+  sightHudEl.style.cssText = 'position:fixed;bottom:84px;right:16px;z-index:999;background:rgba(12,24,38,0.88);border:1px solid #38bdf8;border-radius:12px;padding:6px 10px;color:#e0f2fe;font:12px ui-monospace,monospace;display:flex;align-items:center;gap:8px;backdrop-filter:blur(8px);';
+  sightHudEl.innerHTML = '<span style="width:8px;height:8px;border-radius:50%;background:#38bdf8;display:inline-block"></span><span class="sight-snap">Sight active</span>';
+  document.body.appendChild(sightHudEl);
+
+  sightTimer = setInterval(() => {
+    if (!sightActive || video.readyState < 2) return;
+    cctx.drawImage(video, 0, 0, 160, 120);
+    const frame = cctx.getImageData(0, 0, 160, 120).data;
+    // Fast motion + bright-skin fingertip/head centroid tracking (mirrored X)
+    let sx = 0, sy = 0, wsum = 0;
+    if (prevFrame) {
+      for (let y = 4; y < 116; y += 2) {
+        for (let x = 4; x < 156; x += 2) {
+          const i = (y * 160 + x) * 4;
+          const r = frame[i], g = frame[i + 1], b = frame[i + 2];
+          const diff = Math.abs(r - prevFrame[i]) + Math.abs(g - prevFrame[i + 1]) + Math.abs(b - prevFrame[i + 2]);
+          const isSkin = r > 85 && g > 38 && b > 20 && r > g && r > b && (r - g) > 12;
+          const weight = (diff > 36 ? 2.5 : 0) + (isSkin && y < 90 ? 0.5 : 0);
+          if (weight > 0) {
+            sx += (1.0 - x / 160.0) * weight;
+            sy += (y / 120.0) * weight;
+            wsum += weight;
+          }
+        }
+      }
+    }
+    prevFrame = new Uint8ClampedArray(frame);
+    if (wsum < 25) return;
+    const nx = Math.max(0, Math.min(1, sx / wsum));
+    const ny = Math.max(0, Math.min(1, sy / wsum));
+    sightSmoothX = sightSmoothX * 0.65 + nx * 0.35;
+    sightSmoothY = sightSmoothY * 0.65 + ny * 0.35;
+    const payload = {
+      type: 'pointer',
+      nx: Number(sightSmoothX.toFixed(4)),
+      ny: Number(sightSmoothY.toFixed(4)),
+      source: 'hand',
+      confidence: Math.min(0.95, wsum / 160.0),
+      gesture: 'point',
+      workspace: 'ghost',
+    };
+    if (voiceWs && voiceWs.readyState === 1) {
+      voiceWs.send(JSON.stringify(payload));
+    } else {
+      apiFetch('/api/ghosthand/pointer', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).then(r => r.json()).then(d => {
+        if (d?.pointer?.snapped) updateSightBadge(d.pointer.snapped.label || d.pointer.snapped.role || '');
+      }).catch(() => {});
+    }
+  }, 60);
+}
+
+$('#mic-btn').onclick = toggleMicLiveOrFallback;
+const sightBtnEl = $('#sight-btn');
+if (sightBtnEl) sightBtnEl.onclick = toggleSightMode;
 
 /* Status, Sessions & Controls Sync */
 let lastRenderedSessionId = null;

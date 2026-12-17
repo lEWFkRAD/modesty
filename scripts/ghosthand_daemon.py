@@ -52,6 +52,7 @@ from ghosthand_math import (
     TurboJpegEncoder,
     build_ui_salience_digest,
     fast_visual_diff,
+    wait_until_settled,
 )
 
 DEFAULT_HOST = "127.0.0.1"
@@ -60,10 +61,38 @@ DEFAULT_GHOST_DISPLAY = ":99"
 DEFAULT_WIDTH = 1920
 DEFAULT_HEIGHT = 1080
 JPEG_QUALITY = 80
+MODEL_IMAGE_MAX_SIDE = 1280
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_VERSION = "2.0.0-unified"
+SERVER_VERSION = "2.1.0-unified-fastvoice"
 
 _TURBOJPEG = TurboJpegEncoder()
+
+
+def _downscale_bgr_for_model(bgr: np.ndarray, max_side: int = MODEL_IMAGE_MAX_SIDE) -> np.ndarray:
+    """Cap image long edge to max_side (default 1280px) before sending to an LLM."""
+    h, w = bgr.shape[:2]
+    long_edge = max(h, w)
+    if max_side <= 0 or long_edge <= max_side:
+        return bgr
+    scale = max_side / float(long_edge)
+    nw, nh = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+    try:
+        import cv2  # type: ignore
+        return cv2.resize(bgr, (nw, nh), interpolation=cv2.INTER_AREA)
+    except Exception:
+        rgb = bgr[:, :, :3][:, :, ::-1]
+        resized = Image.fromarray(rgb).resize((nw, nh), Image.Resampling.BILINEAR)
+        return np.asarray(resized, dtype=np.uint8)[:, :, ::-1]
+
+
+def _encode_model_jpeg(bgr: np.ndarray, *, max_side: int = MODEL_IMAGE_MAX_SIDE, quality: int = JPEG_QUALITY) -> bytes | None:
+    scaled = _downscale_bgr_for_model(bgr, max_side=max_side)
+    if _TURBOJPEG.available:
+        return _TURBOJPEG.encode_bgr_array(scaled, quality=quality)
+    buf = io.BytesIO()
+    rgb = scaled[:, :, :3][:, :, ::-1]
+    Image.fromarray(rgb).save(buf, format="JPEG", quality=quality)
+    return buf.getvalue()
 _XERR_CB_TYPE = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
 _XERR_NOOP = _XERR_CB_TYPE(lambda _d, _e: 0)
 
@@ -584,6 +613,27 @@ class DirectCAtspiEngine:
                     best, best_sc = el, sc
         if best is None or best_sc < 60 or not best.get("_act_ptr"):
             return None
+        # Pre-click target re-verification (audit #4): if we matched from a cached
+        # tree, verify the action interface still reports >= 1 live action before
+        # dispatching; if stale/gone, force-refresh once and re-match.
+        verified_live = True
+        if cache_hit:
+            with self._lock:
+                ver_err = ctypes.c_void_p()
+                nact = int(self._atspi.atspi_action_get_n_actions(best["_act_ptr"], ctypes.byref(ver_err)))
+                verified_live = (not ver_err.value) and nact > 0
+            if not verified_live:
+                title, nodes, walk_ms, cache_hit = self.get_nodes(pid, force_refresh=True)
+                best, best_sc = None, 0
+                for el in nodes:
+                    if not el.get("_act_ptr"):
+                        continue
+                    sc = _score_ax_el(el, candidates)
+                    if sc > best_sc:
+                        best, best_sc = el, sc
+                if best is None or best_sc < 60 or not best.get("_act_ptr"):
+                    return None
+                verified_live = True
         with self._lock:
             t0 = time.perf_counter()
             for _ in range(max(1, min(int(count), 3))):
@@ -599,6 +649,7 @@ class DirectCAtspiEngine:
         return {
             "window_title": title,
             "cache_hit": cache_hit,
+            "target_reverified": verified_live,
             "walk_ms": round(walk_ms, 3),
             "click_ms": round(click_ms, 3),
             "role": best.get("role"),
@@ -842,6 +893,27 @@ class UnifiedGhosthand:
         self.desktop_input = DirectXTestInput(display=self.desktop_env.get("DISPLAY", ":0"))
         self.atspi = DirectCAtspiEngine()
         self.vision = InProcessDexterEngine("cuda:0")
+        self._prewarm_lock = threading.Lock()
+        self._prewarm_cache: dict[str, dict[str, Any]] = {}
+        self._recent_context: list[dict[str, Any]] = []
+        self._pointer_lock = threading.Lock()
+        self._pointer_state: dict[str, Any] = {
+            "nx": 0.5,
+            "ny": 0.5,
+            "x": width // 2,
+            "y": height // 2,
+            "confidence": 0.0,
+            "source": "none",
+            "gesture": "idle",
+            "pinch_strength": 0.0,
+            "gaze": None,
+            "hand": None,
+            "snapped": None,
+            "ts": 0.0,
+            "workspace": "ghost",
+        }
+        self._drag_anchor: tuple[int, int] | None = None
+        self._cancel_requested = threading.Event()
 
     def ghost_child_env(self) -> dict[str, str]:
         env = os.environ.copy()
@@ -859,7 +931,7 @@ class UnifiedGhosthand:
         lock_file = f"/tmp/.X{disp_num}-lock"
         if not os.path.exists(lock_file):
             self.xvfb_proc = subprocess.Popen(
-                ["Xvfb", self.ghost_display, "-screen", "0", f"{self.width}x{self.height}x24", "-ac", "+extension", "RANDR", "+extension", "XTEST"],
+                ["Xvfb", self.ghost_display, "-screen", "0", f"{self.width}x{self.height}x24", "-ac", "-noreset", "+extension", "RANDR", "+extension", "XTEST"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -868,10 +940,11 @@ class UnifiedGhosthand:
                     break
                 time.sleep(0.05)
         env = self.ghost_child_env()
-        subprocess.run(["xsetroot", "-solid", "#10141c"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
         if shutil.which("openbox"):
             self.wm_proc = subprocess.Popen(["openbox"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            time.sleep(0.25)
+            time.sleep(0.35)
+        # Set root background AFTER openbox connects (and with Xvfb -noreset) so it never resets to #000000
+        subprocess.run(["xsetroot", "-solid", "#141b26"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
 
         self.ghost_shm = ShmDisplayCapture(self.ghost_display, self.width, self.height)
         self.ghost_win_index = FastX11WindowIndex(display=self.ghost_display, ttl_s=0.3)
@@ -1124,7 +1197,559 @@ class UnifiedGhosthand:
 
         raise ValueError(f"Unsupported action: {action!r}")
 
-    # --- Unified 3-Tool MCP Surface ---
+    # ------------------------------------------------------------------
+    # Multimodal Eye-Gaze + Hand-Pointing + Magnetic AT-SPI Snapper
+    # ------------------------------------------------------------------
+
+    def _workspace_dims(self, workspace: str) -> tuple[int, int]:
+        if workspace == "desktop":
+            try:
+                dw, dh = self.desktop_win_index.display_size()
+                if dw > 0 and dh > 0:
+                    return int(dw), int(dh)
+            except Exception:
+                pass
+        return int(self.width), int(self.height)
+
+    def snap_pointer_to_control(
+        self,
+        nx: float,
+        ny: float,
+        *,
+        workspace: str = "ghost",
+        source: str = "gaze",
+    ) -> dict[str, Any] | None:
+        """Magnetically snap normalized eye/hand coordinates to the closest salient UI control."""
+        sw, sh = self._workspace_dims(workspace)
+        px = max(0, min(sw - 1, int(round(nx * sw))))
+        py = max(0, min(sh - 1, int(round(ny * sh))))
+        snap_radius = 150.0 if source == "gaze" else 100.0
+        _, digest, _, _ = self._get_hot_digest(workspace, max_age_s=2.0)
+        controls = (digest or {}).get("salient_controls") or []
+        best: dict[str, Any] | None = None
+        best_dist = snap_radius + 1.0
+        for ctrl in controls:
+            cx, cy = ctrl.get("cx"), ctrl.get("cy")
+            if not isinstance(cx, (int, float)) or not isinstance(cy, (int, float)):
+                frame = ctrl.get("frame")
+                if isinstance(frame, dict) and frame.get("w", 0) > 0 and frame.get("h", 0) > 0:
+                    cx = frame["x"] + frame["w"] * 0.5
+                    cy = frame["y"] + frame["h"] * 0.5
+                else:
+                    continue
+            # Prefer exact hit inside bounding box (dist = 0)
+            frame = ctrl.get("frame")
+            if isinstance(frame, dict):
+                fx, fy, fw, fh = frame.get("x", 0), frame.get("y", 0), frame.get("w", 0), frame.get("h", 0)
+                if fx <= px <= fx + fw and fy <= py <= fy + fh:
+                    dist = 0.0
+                else:
+                    dist = math.hypot(px - float(cx), py - float(cy))
+            else:
+                dist = math.hypot(px - float(cx), py - float(cy))
+            if dist < best_dist:
+                best_dist = dist
+                best = {
+                    "label": ctrl.get("label") or ctrl.get("value") or "",
+                    "role": ctrl.get("role") or "",
+                    "cx": int(round(float(cx))),
+                    "cy": int(round(float(cy))),
+                    "frame": frame,
+                    "distance_px": round(dist, 1),
+                    "snap_confidence": round(max(0.0, 1.0 - dist / max(snap_radius, 1.0)), 3),
+                }
+        return best
+
+    def update_pointer(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Ingest live 30-60 Hz eye-gaze / hand-pointing coordinates and optional gestures."""
+        nx = max(0.0, min(1.0, float(body.get("nx", 0.5))))
+        ny = max(0.0, min(1.0, float(body.get("ny", 0.5))))
+        ws = str(body.get("workspace") or "ghost").lower()
+        source = str(body.get("source") or "gaze")
+        conf = max(0.0, min(1.0, float(body.get("confidence", 0.8))))
+        gesture = str(body.get("gesture") or "idle")
+        pinch_strength = max(0.0, min(1.0, float(body.get("pinch_strength", 0.0))))
+        gesture_click = bool(body.get("gesture_click", False))
+
+        sw, sh = self._workspace_dims(ws)
+        px = max(0, min(sw - 1, int(round(nx * sw))))
+        py = max(0, min(sh - 1, int(round(ny * sh))))
+        snapped = self.snap_pointer_to_control(nx, ny, workspace=ws, source=source) if conf >= 0.25 else None
+
+        state = {
+            "nx": round(nx, 4),
+            "ny": round(ny, 4),
+            "x": px,
+            "y": py,
+            "confidence": round(conf, 3),
+            "source": source,
+            "gesture": gesture,
+            "pinch_strength": round(pinch_strength, 3),
+            "gaze": body.get("gaze"),
+            "hand": body.get("hand"),
+            "snapped": snapped,
+            "ts": time.monotonic(),
+            "workspace": ws,
+        }
+        with self._pointer_lock:
+            self._pointer_state = state
+
+        triggered: dict[str, Any] | None = None
+        if gesture == "open_palm_stop":
+            self._cancel_requested.set()
+            triggered = {"action": "cancel", "ok": True, "earcon": "stop"}
+        elif gesture_click and gesture == "pinch_click" and conf >= 0.35:
+            tx = int(snapped["cx"]) if snapped else px
+            ty = int(snapped["cy"]) if snapped else py
+            self._drag_anchor = (tx, ty)
+            step = (
+                {"action": "click", "target_text": snapped["label"], "instruction": f"click {snapped['label']}"}
+                if snapped and snapped.get("label")
+                else {"action": "click", "x": tx, "y": ty}
+            )
+            try:
+                res = self._exec_single_step(step, workspace=ws, default_title=None, default_pid=None)
+                res.pop("_elements", None)
+                triggered = {"action": "pinch_click", "ok": bool(res.get("ok", True)), "snapped": snapped, "res": res, "earcon": "confirm"}
+            except Exception as err:
+                triggered = {"action": "pinch_click", "ok": False, "error": str(err), "earcon": "error"}
+
+        return {"ok": True, "pointer": state, "triggered": triggered}
+
+    def get_pointer(self, max_age_s: float = 3.0) -> dict[str, Any]:
+        with self._pointer_lock:
+            st = dict(self._pointer_state)
+        age = max(0.0, time.monotonic() - float(st.get("ts") or 0.0)) if st.get("ts") else 9999.0
+        st["age_ms"] = round(age * 1000.0, 1)
+        st["fresh"] = age <= max_age_s and float(st.get("confidence") or 0.0) >= 0.2
+        ws = str(st.get("workspace") or "ghost")
+        try:
+            win = self.resolve_window(ws)
+        except Exception:
+            win = None
+        if win is not None:
+            st["window"] = {"title": win.get("title") or "", "pid": win.get("pid")}
+        return st
+
+    def sight_read_region(
+        self,
+        *,
+        x: int | None = None,
+        y: int | None = None,
+        radius: int = 240,
+        workspace: str = "ghost",
+    ) -> dict[str, Any]:
+        """Foveated read-only inspection around the user's eye-gaze / fingertip pointer.
+
+        Designed for Barbatos in-loop TIR (<5 ms): collects AT-SPI controls and
+        visible text inside `[x-radius, x+radius] x [y-radius, y+radius]` without
+        sending a full 1080p screenshot into model context.
+        """
+        t0 = time.perf_counter()
+        ws = (workspace or "ghost").lower()
+        ptr = self.get_pointer(max_age_s=5.0)
+        cx = int(x) if x is not None else int(ptr.get("x") or self.width // 2)
+        cy = int(y) if y is not None else int(ptr.get("y") or self.height // 2)
+        r = max(40, min(int(radius), 600))
+        x0, y0 = max(0, cx - r), max(0, cy - r)
+        x1, y1 = min(self.width, cx + r), min(self.height, cy + r)
+
+        target_win = self.resolve_window(ws)
+        nearby: list[dict[str, Any]] = []
+        texts: list[str] = []
+        if target_win is not None and self.atspi.available:
+            _, nodes, _, _ = self.atspi.get_nodes(int(target_win["pid"]))
+            for n in nodes:
+                frame = n.get("frame")
+                if not isinstance(frame, dict):
+                    continue
+                ncx = frame.get("x", 0) + frame.get("w", 0) * 0.5
+                ncy = frame.get("y", 0) + frame.get("h", 0) * 0.5
+                if x0 <= ncx <= x1 and y0 <= ncy <= y1:
+                    dist = round(math.hypot(ncx - cx, ncy - cy), 1)
+                    lbl = str(n.get("label") or "").strip()
+                    val = str(n.get("value") or "").strip()
+                    nearby.append({
+                        "role": n.get("role") or "",
+                        "label": lbl,
+                        "value": val[:160],
+                        "cx": int(round(ncx)),
+                        "cy": int(round(ncy)),
+                        "distance_px": dist,
+                    })
+                    for txt in (lbl, val):
+                        if txt and txt not in texts and len(texts) < 12:
+                            texts.append(txt[:160])
+            nearby.sort(key=lambda item: item["distance_px"])
+
+        snapped = ptr.get("snapped") or self.snap_pointer_to_control(
+            cx / float(max(1, self.width)),
+            cy / float(max(1, self.height)),
+            workspace=ws,
+            source=str(ptr.get("source") or "gaze"),
+        )
+        return {
+            "ok": True,
+            "workspace": ws,
+            "region": {"x": cx, "y": cy, "radius": r, "bbox": [x0, y0, x1, y1]},
+            "window": {"title": target_win.get("title") or "", "pid": target_win.get("pid")} if target_win else None,
+            "pointer": ptr,
+            "snapped": snapped,
+            "nearby_controls": nearby[:12],
+            "nearby_text": texts,
+            "read_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+    def _resolve_deictic_step(self, goal: str, workspace: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """Resolve voice commands with pointing/gaze words ('click that', 'type foo here', 'scroll there')."""
+        low = goal.strip().lower().rstrip(".!?")
+        deictic_re = re.compile(r"\b(this|that|here|there|it)\b", re.I)
+        if not deictic_re.search(low):
+            return None
+        ptr = self.get_pointer(max_age_s=4.0)
+        if not ptr.get("fresh"):
+            return None
+        snapped = ptr.get("snapped") or self.snap_pointer_to_control(
+            float(ptr["nx"]), float(ptr["ny"]), workspace=workspace, source=str(ptr.get("source") or "gaze")
+        )
+        tx = int(snapped["cx"]) if snapped else int(ptr["x"])
+        ty = int(snapped["cy"]) if snapped else int(ptr["y"])
+        target_label = str(snapped.get("label") or "") if snapped else ""
+
+        # "type <text> here/there"
+        m_type = re.match(r"^(?:please\s+)?type\s+(.+?)\s+(?:here|there|in\s+(?:this|that))$", goal.strip(), re.I)
+        if m_type:
+            txt = m_type.group(1).strip().strip("\"'")
+            return (
+                {"action": "deictic_type", "x": tx, "y": ty, "text": txt, "target_text": target_label or None},
+                {"pointer": ptr, "snapped": snapped},
+            )
+        # "scroll up/down here/there"
+        m_scr = re.match(r"^(?:please\s+)?scroll\s+(up|down)(?:\s+(?:here|there|on\s+(?:this|that)))?$", low)
+        if m_scr:
+            ticks = 5 if m_scr.group(1) == "up" else -5
+            return ({"action": "scroll", "x": tx, "y": ty, "ticks": ticks}, {"pointer": ptr, "snapped": snapped})
+        # "drag this over there" / "drop here"
+        if re.search(r"\b(drag|move|drop)\b", low) and self._drag_anchor is not None:
+            ax, ay = self._drag_anchor
+            return ({"action": "drag", "x1": ax, "y1": ay, "x2": tx, "y2": ty}, {"pointer": ptr, "snapped": snapped})
+        # "right click that" / "double click that" / "click that" / "open this" / "select that"
+        if re.search(r"\b(right[\s-]?click)\b", low):
+            return ({"action": "right_click", "x": tx, "y": ty}, {"pointer": ptr, "snapped": snapped})
+        if re.search(r"\b(double[\s-]?click)\b", low):
+            return ({"action": "double_click", "x": tx, "y": ty}, {"pointer": ptr, "snapped": snapped})
+        if re.search(r"\b(click|press|tap|hit|open|select|toggle|push|put|focus)\b", low):
+            step: dict[str, Any] = (
+                {"action": "click", "target_text": target_label, "instruction": f"click {target_label}"}
+                if target_label
+                else {"action": "click", "x": tx, "y": ty}
+            )
+            return (step, {"pointer": ptr, "snapped": snapped})
+        return None
+
+    def prewarm(self, workspace: str = "ghost", window_title: str | None = None, pid: int | None = None) -> dict[str, Any]:
+        """Speculatively refresh window list + AT-SPI salience digest while the user is still speaking."""
+        t0 = time.perf_counter()
+        ws = (workspace or "ghost").lower()
+        wins = self.list_windows(ws)
+        target_win = self.resolve_window(ws, window_title=window_title, pid=pid)
+        digest = None
+        if target_win is not None and self.atspi.available:
+            _, nodes, _, _ = self.atspi.get_nodes(int(target_win["pid"]), force_refresh=True)
+            pub = [{k: v for k, v in n.items() if k != "_act_ptr"} for n in nodes]
+            if pub:
+                digest = build_ui_salience_digest(pub)
+        snap = {
+            "ts": time.monotonic(),
+            "workspace": ws,
+            "windows": wins,
+            "target_win": target_win,
+            "digest": digest,
+        }
+        with self._prewarm_lock:
+            self._prewarm_cache[ws] = snap
+        return {
+            "ok": True,
+            "workspace": ws,
+            "windows": len(wins),
+            "salient_controls": len((digest or {}).get("salient_controls") or []),
+            "prewarm_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+    def _get_hot_digest(
+        self,
+        workspace: str,
+        window_title: str | None = None,
+        pid: int | None = None,
+        max_age_s: float = 1.2,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, float, bool]:
+        """Return (target_win, digest, observe_ms, prewarm_hit)."""
+        t0 = time.perf_counter()
+        if window_title is None and pid is None:
+            with self._prewarm_lock:
+                snap = self._prewarm_cache.get(workspace)
+            if snap is not None and (time.monotonic() - float(snap.get("ts") or 0.0)) <= max_age_s:
+                return snap.get("target_win"), snap.get("digest"), round((time.perf_counter() - t0) * 1000.0, 3), True
+        target_win = self.resolve_window(workspace, window_title=window_title, pid=pid)
+        digest = None
+        if target_win is not None and self.atspi.available:
+            _, nodes, _, _ = self.atspi.get_nodes(int(target_win["pid"]))
+            pub = [{k: v for k, v in n.items() if k != "_act_ptr"} for n in nodes]
+            if pub:
+                digest = build_ui_salience_digest(pub)
+        return target_win, digest, round((time.perf_counter() - t0) * 1000.0, 3), False
+
+    @staticmethod
+    def _parse_direct_voice_step(goal: str) -> dict[str, Any] | None:
+        """Zero-LLM parser for unambiguous non-control GUI actions (scroll/type/key/hotkey/focus/launch/close)."""
+        s = re.sub(r"^\s*(?:please\s+)?(?:(?:ghost|gui|desktop)\s+)", "", goal.strip(), flags=re.I).strip()
+        if not s:
+            return None
+        low = s.lower().rstrip(".!?")
+        if low in ("scroll down", "page down"):
+            return {"action": "scroll", "ticks": -5}
+        if low in ("scroll up", "page up"):
+            return {"action": "scroll", "ticks": 5}
+        m_scr = re.match(r"^scroll\s+(up|down)(?:\s+(\d+))?$", low)
+        if m_scr:
+            amt = int(m_scr.group(2) or 4)
+            return {"action": "scroll", "ticks": amt if m_scr.group(1) == "up" else -amt}
+        m_type = re.match(r"^type\s+(.+)$", s, re.I)
+        if m_type:
+            txt = m_type.group(1).strip()
+            if len(txt) >= 2 and txt[0] == txt[-1] and txt[0] in ("'", '"'):
+                txt = txt[1:-1]
+            return {"action": "type", "text": txt}
+        m_hk = re.match(r"^(?:hotkey|shortcut)\s+(.+)$", s, re.I)
+        if m_hk:
+            raw = re.sub(r"\s+plus\s+", "+", m_hk.group(1).strip(), flags=re.I)
+            keys = [k.strip() for k in re.split(r"[+\s]+", raw) if k.strip()]
+            if keys:
+                return {"action": "hotkey", "keys": keys}
+        m_key = re.match(r"^(?:press|hit)\s+(enter|return|escape|esc|tab|space|backspace|up|down|left|right|home|end)$", low)
+        if m_key:
+            return {"action": "key", "key": m_key.group(1)}
+        m_focus = re.match(r"^(?:focus|switch\s+to)\s+(.+)$", s, re.I)
+        if m_focus:
+            return {"action": "focus", "window_title": m_focus.group(1).strip().strip("\"'")}
+        m_launch = re.match(r"^(?:launch|open\s+app)\s+(.+)$", s, re.I)
+        if m_launch:
+            return {"action": "launch", "command": m_launch.group(1).strip().strip("\"'")}
+        if low in ("close all apps", "close workspace", "quit all apps"):
+            return {"action": "close", "all": True}
+        return None
+
+    def act_intent(
+        self,
+        goal: str,
+        *,
+        workspace: str = "ghost",
+        window_title: str | None = None,
+        pid: int | None = None,
+        act_min_confidence: float = 0.70,
+        verify: bool = True,
+        allow_vision_fallback: bool = True,
+    ) -> dict[str, Any]:
+        """Collapsed observe -> Tier 0 / Barbatos logprobs decide -> immediate execute in ONE call."""
+        t0 = time.perf_counter()
+        ws = (workspace or "ghost").lower()
+        goal = goal.strip()
+        if not goal:
+            raise ValueError("act_intent requires a non-empty 'goal'")
+
+        import ghosthand_decider as _decider
+
+        # Risk gate applies even to direct/deictic commands.
+        if _decider.RISKY.search(goal.lower()):
+            return {
+                "ok": True,
+                "executed": False,
+                "needs_confirmation": True,
+                "reason": "risky goal",
+                "workspace": ws,
+                "goal": goal,
+                "spoken": f"That sounds risky ({goal}). Say yes to confirm.",
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+        # Tier 0-Deictic: Eyes + Hand Pointing fusion ("click that", "type hello here", "scroll there") -> <1 ms!
+        deictic = self._resolve_deictic_step(goal, ws)
+        if deictic is not None:
+            dstep, dmeta = deictic
+            snapped = dmeta.get("snapped") or {}
+            if snapped.get("label") and _decider.RISKY.search(str(snapped["label"]).lower()):
+                return {
+                    "ok": True,
+                    "executed": False,
+                    "needs_confirmation": True,
+                    "reason": "risky snapped target",
+                    "workspace": ws,
+                    "goal": goal,
+                    "snapped": snapped,
+                    "spoken": f"You're pointing at {snapped['label']}. Say yes to confirm.",
+                    "earcon": "ask",
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                }
+            if dstep.get("action") == "deictic_type":
+                r_clk = self._exec_single_step({"action": "click", "x": dstep["x"], "y": dstep["y"]}, workspace=ws, default_title=window_title, default_pid=pid)
+                r_typ = self._exec_single_step({"action": "type", "text": dstep["text"]}, workspace=ws, default_title=window_title, default_pid=pid)
+                res = {"ok": bool(r_clk.get("ok") and r_typ.get("ok")), "click": r_clk, "type": r_typ, "strategy": "deictic_pointer_type"}
+            else:
+                res = self._exec_single_step(dstep, workspace=ws, default_title=window_title, default_pid=pid)
+                res.pop("_elements", None)
+                if dstep.get("x") is not None and dstep.get("y") is not None:
+                    self._drag_anchor = (int(dstep["x"]), int(dstep["y"]))
+                elif snapped.get("cx") is not None and snapped.get("cy") is not None:
+                    self._drag_anchor = (int(snapped["cx"]), int(snapped["cy"]))
+            return {
+                "ok": bool(res.get("ok", True)),
+                "executed": True,
+                "needs_confirmation": False,
+                "workspace": ws,
+                "goal": goal,
+                "decision": {
+                    "chosen": "DEICTIC",
+                    "confidence": float((dmeta.get("pointer") or {}).get("confidence") or 0.95),
+                    "source": f"deictic_{(dmeta.get('pointer') or {}).get('source', 'pointer')}",
+                    "decision_ms": 0.0,
+                },
+                "pointer": dmeta.get("pointer"),
+                "snapped": snapped or None,
+                "chosen_action": dstep,
+                "execution": res,
+                "earcon": "confirm" if res.get("ok", True) else "error",
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+        # Tier 0A: Direct non-control command (scroll/type/key/hotkey/focus/launch) -> <1 ms!
+        direct_step = self._parse_direct_voice_step(goal)
+        if direct_step is not None:
+            res = self._exec_single_step(direct_step, workspace=ws, default_title=window_title, default_pid=pid)
+            self._recent_context.append({"ts": time.time(), "goal": goal, "action": direct_step.get("action"), "res": res})
+            self._recent_context = self._recent_context[-8:]
+            return {
+                "ok": bool(res.get("ok", True)),
+                "executed": True,
+                "needs_confirmation": False,
+                "workspace": ws,
+                "goal": goal,
+                "decision": {"chosen": "DIRECT", "confidence": 0.99, "source": "tier0_command", "decision_ms": 0.0},
+                "chosen_action": direct_step,
+                "execution": res,
+                "earcon": "confirm",
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+        # Observe (uses hot prewarmed digest when fresh -> ~0 ms!).
+        target_win, digest, obs_ms, prewarm_hit = self._get_hot_digest(ws, window_title=window_title, pid=pid)
+        options = _decider.options_from_digest(digest or {"salient_controls": []}, goal)
+
+        # Tier 0B / Tier 1: direct label match (<0.2 ms) or 1-token Barbatos logprobs (~20 ms).
+        t_dec = time.perf_counter()
+        decision = _decider.score_options(goal, options, act_min_confidence=act_min_confidence)
+        dec_ms = round((time.perf_counter() - t_dec) * 1000.0, 2)
+
+        chosen = decision.get("chosen")
+        chosen_action: dict[str, Any] | None = None
+        if chosen is not None:
+            for opt in options:
+                if opt.get("label") == chosen:
+                    chosen_action = opt.get("action")
+                    break
+
+        if chosen_action is None or str(chosen_action.get("type") or "").lower() == "wait":
+            # Optional Tier 2 visual grounding fallback when no AT-SPI controls matched a direct click command.
+            click_m = _decider._DIRECT_VERB_RE.match(goal)
+            if allow_vision_fallback and click_m and self.vision.loaded:
+                step = {"action": "click", "instruction": goal, "target_text": click_m.group("target").strip()}
+                res = self._exec_single_step(step, workspace=ws, default_title=window_title, default_pid=pid)
+                return {
+                    "ok": bool(res.get("ok", True)),
+                    "executed": True,
+                    "needs_confirmation": False,
+                    "workspace": ws,
+                    "goal": goal,
+                    "decision": {"chosen": "VISION", "confidence": 0.85, "source": "tier2_vision", "decision_ms": dec_ms},
+                    "chosen_action": step,
+                    "execution": res,
+                    "earcon": "confirm",
+                    "timings_ms": {"observation_ms": obs_ms, "decision_ms": dec_ms, "prewarm_hit": prewarm_hit},
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                }
+            return {
+                "ok": True,
+                "executed": False,
+                "needs_confirmation": True,
+                "reason": decision.get("reason") or "no confident match",
+                "workspace": ws,
+                "goal": goal,
+                "decision": decision,
+                "options": options,
+                "earcon": "ask",
+                "timings_ms": {"observation_ms": obs_ms, "decision_ms": dec_ms, "prewarm_hit": prewarm_hit},
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+        # Execute chosen action immediately in-process!
+        target_label = str(chosen_action.get("target") or "")
+        step: dict[str, Any] = {
+            "action": str(chosen_action.get("type") or "click"),
+            "instruction": f"click {target_label}" if target_label else goal,
+            "target_text": target_label or None,
+        }
+        before_bgr: np.ndarray | None = None
+        if verify:
+            try:
+                before_bgr, _ = self._grab_bgr(ws)
+            except Exception:
+                before_bgr = None
+
+        exec_pid = pid if pid is not None else (int(target_win["pid"]) if target_win and target_win.get("pid") else None)
+        res = self._exec_single_step(step, workspace=ws, default_title=window_title, default_pid=exec_pid)
+        res.pop("_elements", None)
+
+        vdiff = None
+        settle_ms = 0.0
+        if verify and before_bgr is not None:
+            try:
+                _, vdiff, settle_ms = wait_until_settled(
+                    lambda: self._grab_bgr(ws)[0],
+                    before_bgr,
+                    max_wait_ms=80.0,
+                    poll_ms=4.0,
+                    quiet_frames_needed=2,
+                )
+            except Exception:
+                vdiff = None
+
+        # Invalidate prewarm cache since we just mutated the UI.
+        with self._prewarm_lock:
+            self._prewarm_cache.pop(ws, None)
+        self._recent_context.append({"ts": time.time(), "goal": goal, "target": target_label, "strategy": res.get("strategy")})
+        self._recent_context = self._recent_context[-8:]
+
+        return {
+            "ok": bool(res.get("ok", True)),
+            "executed": True,
+            "needs_confirmation": False,
+            "workspace": ws,
+            "goal": goal,
+            "decision": decision,
+            "chosen_action": chosen_action,
+            "execution": res,
+            "visual_diff": vdiff,
+            "earcon": "confirm" if res.get("ok", True) else "error",
+            "timings_ms": {
+                "observation_ms": obs_ms,
+                "decision_ms": dec_ms,
+                "dispatch_ms": float(res.get("dispatch_ms") or 0.0),
+                "settle_ms": round(settle_ms, 2),
+                "prewarm_hit": prewarm_hit,
+            },
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+    # --- Unified 5-Tool MCP Surface ---
 
     def mcp_tools_list(self) -> list[dict[str, Any]]:
         return [
@@ -1190,7 +1815,67 @@ class UnifiedGhosthand:
                 },
                 "annotations": {"readOnlyHint": False},
             },
-        ]
+        {
+            "name": "cua_decide",
+            "description": (
+                "Fast action decider: observe the workspace (~3 ms AT-SPI salience digest), build labeled action options from the "
+                "visible controls, and score them via Tier 0 direct match (<0.2 ms) or ONE Barbatos forward pass (~25 ms). "
+                "Returns the chosen option (or 'ask' when below the confidence gate / risky goal)."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "goal": {"type": "string", "description": "What the agent is trying to accomplish next."},
+                    "workspace": {"type": "string", "enum": ["ghost", "desktop"], "description": "'ghost' (default, isolated :99) or 'desktop' (:0)."},
+                    "window_title": {"type": "string", "description": "Optional window title filter for the AT-SPI digest."},
+                    "pid": {"type": "integer", "description": "Optional PID filter."},
+                    "act_min_confidence": {"type": "number", "description": "Confidence gate threshold (default 0.70). Below it, returns ask."},
+                },
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "cua_act_intent",
+            "description": (
+                "Single-hop observe + decide + execute for voice/fast GUI control. Runs Tier 0 direct match (<1 ms) or "
+                "one Barbatos logprob forward pass (~25 ms), re-verifies target presence, and executes immediately in-process "
+                "if confident and non-risky."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "goal": {"type": "string", "description": "Natural-language GUI intent (e.g. 'click OK', 'scroll down', 'focus terminal')."},
+                    "workspace": {"type": "string", "enum": ["ghost", "desktop"]},
+                    "window_title": {"type": "string"},
+                    "pid": {"type": "integer"},
+                    "act_min_confidence": {"type": "number"},
+                    "verify": {"type": "boolean"},
+                },
+                "required": ["goal"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": False},
+        },
+        {
+            "name": "cua_sight_region",
+            "description": (
+                "Foveated read-only inspection around the user's live eye-gaze / fingertip pointer: returns the "
+                "snapped control, active window, and nearby AT-SPI labels/text values in <5 ms."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workspace": {"type": "string", "enum": ["ghost", "desktop"]},
+                    "x": {"type": "integer"},
+                    "y": {"type": "integer"},
+                    "radius": {"type": "integer"},
+                },
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True},
+        },
+    ]
 
     def mcp_call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         t0 = time.perf_counter()
@@ -1232,11 +1917,8 @@ class UnifiedGhosthand:
             jpg: bytes | None = None
             cap_ms = 0.0
             if include_img:
-                if ws == "ghost":
-                    jpg, cap_ms = self.capture_ghost_jpeg()
-                else:
-                    bgr, cap_ms = self._grab_bgr("desktop")
-                    jpg = _TURBOJPEG.encode_bgr_array(bgr, quality=JPEG_QUALITY) if _TURBOJPEG.available else None
+                bgr, cap_ms = self._grab_bgr(ws)
+                jpg = _encode_model_jpeg(bgr, max_side=MODEL_IMAGE_MAX_SIDE, quality=JPEG_QUALITY)
             payload = {
                 "workspace": ws,
                 "viewer_url": f"http://{DEFAULT_HOST}:{DEFAULT_PORT}/",
@@ -1300,14 +1982,22 @@ class UnifiedGhosthand:
             fb_ms = 0.0
             if verify or return_image:
                 t_fb = time.perf_counter()
-                # Let GTK/Alacritty/X11 commit 1 vsync frame (16 ms) if we performed an input step
-                if any(r.get("action") in ("click", "double_click", "right_click", "type", "key", "hotkey") for r in results):
-                    time.sleep(0.025)
-                after_bgr, _ = self._grab_bgr(ws)
-                if verify and before_bgr is not None and before_bgr.shape == after_bgr.shape:
-                    vdiff = fast_visual_diff(before_bgr, after_bgr)
+                did_input = any(r.get("action") in ("click", "double_click", "right_click", "type", "key", "hotkey") for r in results)
+                if verify and did_input and before_bgr is not None:
+                    # Optimal-stopping settle detector (exits in ~4-15 ms instead of fixed 25 ms sleep!)
+                    after_bgr, vdiff, _ = wait_until_settled(
+                        lambda: self._grab_bgr(ws)[0],
+                        before_bgr,
+                        max_wait_ms=80.0,
+                        poll_ms=4.0,
+                        quiet_frames_needed=2,
+                    )
+                else:
+                    after_bgr, _ = self._grab_bgr(ws)
+                    if verify and before_bgr is not None and before_bgr.shape == after_bgr.shape:
+                        vdiff = fast_visual_diff(before_bgr, after_bgr)
                 if return_image:
-                    post_jpg = _TURBOJPEG.encode_bgr_array(after_bgr, quality=JPEG_QUALITY) if _TURBOJPEG.available else None
+                    post_jpg = _encode_model_jpeg(after_bgr, max_side=MODEL_IMAGE_MAX_SIDE, quality=JPEG_QUALITY)
                 fb_ms = (time.perf_counter() - t_fb) * 1000.0
 
             digest = (
@@ -1338,6 +2028,80 @@ class UnifiedGhosthand:
                 blocks.append({"type": "image", "data": base64.b64encode(post_jpg).decode("ascii"), "mimeType": "image/jpeg"})
             return {"content": blocks, "_meta": {"cua_timings": payload["timings"]}}
 
+        if name == "cua_decide":
+            goal = str(args.get("goal") or "").strip()
+            if not goal:
+                raise ValueError("cua_decide requires a non-empty 'goal'")
+            ws = str(args.get("workspace") or "ghost")
+            window_title = args.get("window_title")
+            pid_filter = args.get("pid")
+            act_min_confidence = float(args.get("act_min_confidence") or 0.70)
+
+            # Observe: reuse the same AT-SPI salience digest path as cua_observe.
+            t_obs = time.perf_counter()
+            target_win = self.resolve_window(ws, window_title=window_title, pid=pid_filter)
+            digest = None
+            if target_win is not None and self.atspi.available:
+                _, nodes, _, _ = self.atspi.get_nodes(int(target_win["pid"]))
+                pub = [{k: v for k, v in n.items() if k != "_act_ptr"} for n in nodes]
+                if pub:
+                    digest = build_ui_salience_digest(pub)
+            obs_ms = (time.perf_counter() - t_obs) * 1000.0
+            salient = (digest or {}).get("salient_controls") or []
+
+            # Build labeled action options from the visible controls.
+            import ghosthand_decider as _decider
+            options = _decider.options_from_digest(digest or {"salient_controls": []}, goal)
+            t_dec = time.perf_counter()
+            decision = _decider.score_options(goal, options, act_min_confidence=act_min_confidence)
+            dec_ms = (time.perf_counter() - t_dec) * 1000.0
+
+            chosen = decision.get("chosen")
+            chosen_action = None
+            if chosen is not None:
+                for opt in options:
+                    if opt.get("label") == chosen:
+                        chosen_action = opt.get("action")
+                        break
+
+            payload = {
+                "ok": True,
+                "workspace": ws,
+                "goal": goal,
+                "decision": decision,
+                "chosen_action": chosen_action,
+                "options": options,
+                "salient_controls": salient,
+                "timings_ms": {"observation_ms": round(obs_ms, 3), "decision_ms": round(dec_ms, 3)},
+            }
+            return {"content": [{"type": "text", "text": json.dumps(payload, indent=2)}], "_meta": {"cua_timings": payload["timings_ms"]}}
+
+        if name == "cua_act_intent":
+            payload = self.act_intent(
+                str(args.get("goal") or ""),
+                workspace=str(args.get("workspace") or "ghost"),
+                window_title=args.get("window_title"),
+                pid=args.get("pid"),
+                act_min_confidence=float(args.get("act_min_confidence") or 0.70),
+                verify=bool(args.get("verify", True)),
+            )
+            return {
+                "content": [{"type": "text", "text": json.dumps(payload, indent=2)}],
+                "_meta": {"cua_timings": payload.get("timings_ms") or {}},
+            }
+
+        if name == "cua_sight_region":
+            payload = self.sight_read_region(
+                x=args.get("x"),
+                y=args.get("y"),
+                radius=int(args.get("radius") or 240),
+                workspace=str(args.get("workspace") or "ghost"),
+            )
+            return {
+                "content": [{"type": "text", "text": json.dumps(payload, indent=2)}],
+                "_meta": {"cua_timings": {"observation_ms": payload.get("read_ms", 0.0)}},
+            }
+
         raise ValueError(f"Unknown tool: {name!r}")
 
 
@@ -1349,24 +2113,123 @@ VIEWER_HTML = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Ghosthand Unified Reflex Engine (:99)</title>
 <style>
   body { margin:0; background:#0b0e14; color:#e6edf3; font-family:ui-monospace,monospace; display:flex; flex-direction:column; height:100vh; }
-  header { padding:10px 16px; background:#141a24; border-bottom:1px solid #253045; display:flex; align-items:center; justify-content:space-between; font-size:13px; }
+  header { padding:8px 14px; background:#141a24; border-bottom:1px solid #253045; display:flex; align-items:center; justify-content:space-between; gap:10px; font-size:12px; flex-wrap:wrap; }
+  .row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
   .pill { background:#102a1d; color:#4ade80; border:1px solid #1e4d35; padding:3px 9px; border-radius:999px; font-weight:600; }
-  main { flex:1; display:flex; align-items:center; justify-content:center; overflow:hidden; background:#07090d; }
-  img { max-width:100%; max-height:100%; object-fit:contain; box-shadow:0 12px 48px rgba(0,0,0,.6); }
+  .pill-sight { background:#0c2233; color:#38bdf8; border:1px solid #1e4d6b; padding:3px 9px; border-radius:999px; font-weight:600; }
+  .btn { background:#1d2738; color:#e6edf3; border:1px solid #334155; padding:4px 10px; border-radius:6px; font:inherit; cursor:pointer; }
+  .btn:hover { background:#27354c; border-color:#475569; }
+  .btn.active { background:#0c2b44; color:#38bdf8; border-color:#38bdf8; }
+  main { flex:1; display:flex; align-items:center; justify-content:center; overflow:hidden; background:#07090d; position:relative; }
+  .stage { position:relative; max-width:100%; max-height:100%; display:inline-block; }
+  img { max-width:100vw; max-height:calc(100vh - 50px); object-fit:contain; box-shadow:0 12px 48px rgba(0,0,0,.6); display:block; }
+  canvas#hud { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+  .empty-card { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); background:rgba(15,23,36,0.92); border:1px solid #2a3a52; border-radius:12px; padding:20px 24px; text-align:center; max-width:480px; box-shadow:0 16px 48px rgba(0,0,0,0.65); }
+  .empty-card h3 { margin:0 0 8px 0; font-size:15px; color:#f1f5f9; }
+  .empty-card p { margin:0 0 14px 0; font-size:12px; color:#94a3b8; line-height:1.5; }
+  .empty-card .actions { display:flex; gap:8px; justify-content:center; flex-wrap:wrap; }
+  .hidden { display:none !important; }
 </style></head><body>
 <header>
-  <div><span class="pill">GHOSTHAND UNIFIED :99</span> <span id="meta">Zero-Copy SHM + In-Process Dexter CUDA Graph</span></div>
-  <div id="wins">Loading...</div>
+  <div class="row">
+    <span class="pill">GHOSTHAND UNIFIED :99</span>
+    <span id="sight-pill" class="pill-sight">SIGHT: idle</span>
+    <button id="tab-ghost" class="btn active" onclick="setView('ghost')">Ghost Desktop (:99)</button>
+    <button id="tab-cams" class="btn" onclick="setView('cams')">Dual Sight Cameras</button>
+    <span id="meta" style="color:#94a3b8;">Zero-Copy SHM + In-Process Dexter CUDA Graph</span>
+  </div>
+  <div class="row">
+    <button class="btn" onclick="launchApp('alacritty')">+ Terminal</button>
+    <button class="btn" onclick="launchApp('firefox')">+ Firefox</button>
+    <span id="wins" style="color:#94a3b8;">Loading...</span>
+  </div>
 </header>
-<main><img src="/stream.mjpg" alt="Ghosthand Live"></main>
+<main>
+  <div class="stage" id="stage-ghost">
+    <img id="feed" src="/stream.mjpg" alt="Ghosthand Live">
+    <canvas id="hud"></canvas>
+    <div id="empty-card" class="empty-card hidden">
+      <h3>Ghosthand Isolated Desktop (:99) is Ready</h3>
+      <p>No apps are open in the isolated <code>:99</code> workspace yet (your full-screen Sight eye/hand pointer runs directly on your main monitor). Launch a test app here or inspect your live cameras:</p>
+      <div class="actions">
+        <button class="btn" onclick="launchApp('alacritty')">Open Terminal (:99)</button>
+        <button class="btn" onclick="launchApp('firefox')">Open Firefox (:99)</button>
+        <button class="btn" onclick="setView('cams')">View Dual Cameras</button>
+      </div>
+    </div>
+  </div>
+  <div class="stage hidden" id="stage-cams">
+    <img id="cam-feed" alt="Dual Sight Cameras (BRIO + C920)" style="min-width:640px; min-height:180px; border:1px solid #253045; border-radius:8px;">
+  </div>
+</main>
 <script>
+let screenW = 1920, screenH = 1080, activeView = 'ghost', camTimer = null;
+const hud = document.getElementById('hud');
+const ctx = hud.getContext('2d');
+const feed = document.getElementById('feed');
+const camFeed = document.getElementById('cam-feed');
+function setView(v) {
+  activeView = v;
+  document.getElementById('tab-ghost').classList.toggle('active', v === 'ghost');
+  document.getElementById('tab-cams').classList.toggle('active', v === 'cams');
+  document.getElementById('stage-ghost').classList.toggle('hidden', v !== 'ghost');
+  document.getElementById('stage-cams').classList.toggle('hidden', v !== 'cams');
+  if (camTimer) { clearInterval(camTimer); camTimer = null; }
+  if (v === 'cams') {
+    const refresh = () => { camFeed.src = 'http://127.0.0.1:8769/preview.jpg?t=' + Date.now(); };
+    refresh();
+    camTimer = setInterval(refresh, 100);
+  }
+}
+async function launchApp(command) {
+  try {
+    document.getElementById('wins').textContent = 'Launching ' + command + '...';
+    await fetch('/launch', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({command}) });
+    setView('ghost');
+  } catch (e) { console.error(e); }
+}
+function drawHud(p) {
+  const rect = feed.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  if (hud.width !== Math.round(rect.width) || hud.height !== Math.round(rect.height)) {
+    hud.width = Math.round(rect.width); hud.height = Math.round(rect.height);
+  }
+  ctx.clearRect(0, 0, hud.width, hud.height);
+  if (!p || !p.fresh) return;
+  const sx = hud.width / screenW, sy = hud.height / screenH;
+  if (p.snapped && p.snapped.frame) {
+    const f = p.snapped.frame;
+    ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 2.5;
+    ctx.fillStyle = 'rgba(74,222,128,0.14)';
+    ctx.fillRect(f.x * sx, f.y * sy, f.w * sx, f.h * sy);
+    ctx.strokeRect(f.x * sx, f.y * sy, f.w * sx, f.h * sy);
+    ctx.fillStyle = '#4ade80'; ctx.font = 'bold 12px ui-monospace,monospace';
+    ctx.fillText(`SNAP: ${p.snapped.label || p.snapped.role}`, f.x * sx + 4, Math.max(14, f.y * sy - 5));
+  }
+  const px = p.nx * hud.width, py = p.ny * hud.height;
+  const color = p.source === 'hand' ? '#fbbf24' : (p.source === 'fused' ? '#c084fc' : '#38bdf8');
+  ctx.beginPath(); ctx.arc(px, py, p.gesture === 'pinch_click' ? 18 : 11, 0, Math.PI * 2);
+  ctx.strokeStyle = color; ctx.lineWidth = 2.5; ctx.stroke();
+  ctx.beginPath(); ctx.arc(px, py, 3, 0, Math.PI * 2); ctx.fillStyle = color; ctx.fill();
+}
 setInterval(async () => {
   try {
     const h = await (await fetch('/health')).json();
+    screenW = h.width || 1920; screenH = h.height || 1080;
+    const wins = h.windows || [];
     document.getElementById('meta').textContent = `${h.width}x${h.height} | ${h.last_capture_ms}ms SHM+TurboJPEG | Dexter CUDA Graph: ${h.gpu_vla_loaded ? 'LIVE' : 'off'}`;
-    document.getElementById('wins').textContent = (h.windows || []).map(w => `${w.title} (${w.pid})`).join(' | ') || 'No windows';
+    document.getElementById('wins').textContent = wins.map(w => `${w.title} (${w.pid})`).join(' | ') || 'No windows on :99';
+    document.getElementById('empty-card').classList.toggle('hidden', wins.length > 0);
   } catch {}
 }, 1000);
+setInterval(async () => {
+  try {
+    const r = await (await fetch('/pointer')).json();
+    const p = r.pointer;
+    document.getElementById('sight-pill').textContent = p && p.fresh ? `SIGHT: ${p.source} (${p.gesture})` : 'SIGHT: idle';
+    if (activeView === 'ghost') drawHud(p);
+  } catch {}
+}, 50);
 </script></body></html>"""
 
 
@@ -1385,12 +2248,23 @@ def make_handler(rt: UnifiedGhosthand):
         def _send_json(self, code: int, obj: Any, extra_headers: dict[str, str] | None = None) -> None:
             raw = json.dumps(obj).encode("utf-8")
             self.send_response(code)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
             for k, v in (extra_headers or {}).items():
                 self.send_header(k, v)
             self.end_headers()
             self.wfile.write(raw)
+
+        def do_OPTIONS(self) -> None:
+            self.send_response(204)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
         def do_GET(self) -> None:
             path = self.path.split("?", 1)[0]
@@ -1402,20 +2276,32 @@ def make_handler(rt: UnifiedGhosthand):
                 self.end_headers()
                 self.wfile.write(raw)
                 return
-            if path == "/health":
+            if path in ("/health", "/status"):
                 self._send_json(200, {
                     "ok": True,
                     "architecture": "unified-single-daemon",
+                    "version": SERVER_VERSION,
                     "display": rt.ghost_display,
                     "width": rt.width,
                     "height": rt.height,
                     "gpu_vla_loaded": rt.vision.loaded,
                     "last_capture_ms": rt.last_capture_ms,
+                    "engines": {
+                        "mit_shm": rt.ghost_shm is not None,
+                        "turbojpeg_simd": _TURBOJPEG.available,
+                        "gpu_cuda_ncc": True,
+                        "direct_c_atspi": rt.atspi.available,
+                        "direct_xtest_mouse_keyboard": True,
+                        "fast_x11_window_index": True,
+                    },
                     "windows": rt.list_windows("ghost"),
                 })
                 return
             if path == "/windows":
                 self._send_json(200, {"display": rt.ghost_display, "windows": rt.list_windows("ghost")})
+                return
+            if path in ("/pointer", "/sight/pointer"):
+                self._send_json(200, {"ok": True, "pointer": rt.get_pointer()})
                 return
             if path == "/frame.jpg":
                 jpg, ms = rt.capture_ghost_jpeg()
@@ -1489,6 +2375,86 @@ def make_handler(rt: UnifiedGhosthand):
                 return
             if path == "/close":
                 self._send_json(200, rt.close_apps(pid=body.get("pid"), all_apps=bool(body.get("all"))))
+                return
+            if path == "/prewarm":
+                try:
+                    self._send_json(200, rt.prewarm(
+                        workspace=str(body.get("workspace") or "ghost"),
+                        window_title=body.get("window_title"),
+                        pid=body.get("pid"),
+                    ))
+                except Exception as err:
+                    self._send_json(400, {"ok": False, "error": str(err)})
+                return
+            if path == "/observe":
+                try:
+                    res = rt.mcp_call_tool("cua_observe", body)
+                    txt = (res.get("content") or [{}])[0].get("text") or "{}"
+                    obj = json.loads(txt)
+                    obj["ok"] = True
+                    self._send_json(200, obj)
+                except Exception as err:
+                    self._send_json(400, {"ok": False, "error": str(err)})
+                return
+            if path == "/do":
+                try:
+                    res = rt.mcp_call_tool("cua_do", body)
+                    txt = (res.get("content") or [{}])[0].get("text") or "{}"
+                    self._send_json(200, json.loads(txt))
+                except Exception as err:
+                    self._send_json(400, {"ok": False, "error": str(err)})
+                return
+            if path == "/decide":
+                try:
+                    res = rt.mcp_call_tool("cua_decide", body)
+                    txt = (res.get("content") or [{}])[0].get("text") or "{}"
+                    self._send_json(200, json.loads(txt))
+                except Exception as err:
+                    self._send_json(400, {"ok": False, "error": str(err)})
+                return
+            if path == "/act_intent":
+                try:
+                    self._send_json(200, rt.act_intent(
+                        str(body.get("goal") or ""),
+                        workspace=str(body.get("workspace") or "ghost"),
+                        window_title=body.get("window_title"),
+                        pid=body.get("pid"),
+                        act_min_confidence=float(body.get("act_min_confidence") or 0.70),
+                        verify=bool(body.get("verify", True)),
+                    ))
+                except Exception as err:
+                    self._send_json(400, {"ok": False, "error": str(err)})
+                return
+            if path == "/pointer/update":
+                try:
+                    self._send_json(200, rt.update_pointer(body))
+                except Exception as err:
+                    self._send_json(400, {"ok": False, "error": str(err)})
+                return
+            if path == "/sight/read_region":
+                try:
+                    self._send_json(200, rt.sight_read_region(
+                        x=body.get("x"),
+                        y=body.get("y"),
+                        radius=int(body.get("radius") or 240),
+                        workspace=str(body.get("workspace") or "ghost"),
+                    ))
+                except Exception as err:
+                    self._send_json(400, {"ok": False, "error": str(err)})
+                return
+            if path == "/cancel":
+                rt._cancel_requested.set()
+                self._send_json(200, {"ok": True, "cancelled": True})
+                return
+            if path == "/route_intent":
+                try:
+                    import ghosthand_decider as _decider
+                    ws = str(body.get("workspace") or "ghost")
+                    has_wins = bool(rt.list_windows(ws))
+                    out = _decider.route_voice_intent(str(body.get("utterance") or body.get("text") or ""), has_active_windows=has_wins)
+                    self._send_json(200, {"ok": True, **out})
+                except Exception as err:
+                    self._send_json(400, {"ok": False, "error": str(err)})
                 return
             self.send_error(404)
 

@@ -385,6 +385,7 @@ pub(crate) fn is_media_path(path: &str) -> bool {
         // treatment as /api/file media URLs). Bearer/cookie still work.
         || path == "/tui"
         || path == "/api/tui/ws"
+        || path == "/api/voice/stream"
 }
 
 pub(crate) fn is_static_pwa_shell_path(path: &str) -> bool {
@@ -1046,6 +1047,7 @@ mod tui_media_path_tests {
     fn tui_paths_accept_query_token() {
         assert!(is_media_path("/tui"));
         assert!(is_media_path("/api/tui/ws"));
+        assert!(is_media_path("/api/voice/stream"));
     }
 
     #[test]

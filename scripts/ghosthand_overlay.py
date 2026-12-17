@@ -1,0 +1,551 @@
+#!/usr/bin/env python3
+"""Ghosthand Full-Screen Native Overlay (`ghosthand_overlay.py`) — GTK3 + Cairo on GNOME Wayland/X11.
+
+Covers the ENTIRE physical monitor (e.g. 4096x1152 49" ultrawide) — not just one window!
+
+Two modes:
+  1. `--mode hud` (default): 100% click-through transparent RGBA overlay floating over
+     ALL apps on every workspace. Draws the live glowing eye-gaze / hand-pointing
+     reticle, pinch-click ripple, and lime magnetic AT-SPI snap bounding box.
+  2. `--mode calibrate`: Full-screen 9-point (3x3) eye-gaze calibration spanning the
+     entire physical monitor (4%..96% X, 8%..92% Y) with a live annotated camera preview
+     thumbnail so calibration maps 1:1 to all 49 inches.
+
+Usage:
+    python3 ghosthand_overlay.py --mode hud
+    python3 ghosthand_overlay.py --mode calibrate
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import mmap
+import os
+import signal
+import struct
+import threading
+import time
+import urllib.request
+from typing import Any
+
+import cairo
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
+
+SIGHT_URL = os.environ.get("MODESTY_SIGHT_URL", "http://127.0.0.1:8769").rstrip("/")
+GHOSTHAND_URL = os.environ.get("MODESTY_GHOSTHAND_URL", "http://127.0.0.1:8767").rstrip("/")
+SHM_POINTER_PATH = "/dev/shm/ghosthand_sight_ptr"
+SHM_POINTER_FMT = "<IffffBBHdd"
+SHM_POINTER_SIZE = struct.calcsize(SHM_POINTER_FMT)
+_SHM_SRC_NAMES = ("none", "gaze", "hand", "fused")
+_SHM_GEST_NAMES = ("idle", "pointing", "pinch_hold", "pinch_click", "open_palm", "open_palm_stop", "double_blink")
+
+CAL_POINTS = [
+    # 5x3 (15-point) super-ultrawide grid covering the outer 30% left, middle, and outer 30% right!
+    (0.03, 0.08, "Top Far-Left"),
+    (0.26, 0.08, "Top Mid-Left"),
+    (0.50, 0.08, "Top Center"),
+    (0.74, 0.08, "Top Mid-Right"),
+    (0.97, 0.08, "Top Far-Right"),
+    (0.03, 0.50, "Mid Far-Left"),
+    (0.26, 0.50, "Mid Left"),
+    (0.50, 0.50, "Center"),
+    (0.74, 0.50, "Mid Right"),
+    (0.97, 0.50, "Mid Far-Right"),
+    (0.03, 0.92, "Bottom Far-Left"),
+    (0.26, 0.92, "Bottom Mid-Left"),
+    (0.50, 0.92, "Bottom Center"),
+    (0.74, 0.92, "Bottom Mid-Right"),
+    (0.97, 0.92, "Bottom Far-Right"),
+]
+
+
+def _http_json(url: str, body: dict[str, Any] | None = None, timeout: float = 0.35) -> dict[str, Any] | None:
+    try:
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"Content-Type": "application/json"} if data is not None else {}
+        req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except Exception:
+        return None
+
+
+def _http_bytes(url: str, timeout: float = 0.4) -> bytes | None:
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            return r.read()
+    except Exception:
+        return None
+
+
+def _apply_transparent_css() -> None:
+    """Prevent GTK3 Adwaita dark theme from painting an opaque dark window background."""
+    css = Gtk.CssProvider()
+    css.load_from_data(b"window, window.background { background-color: transparent; background-image: none; }")
+    screen = Gdk.Screen.get_default()
+    if screen is not None:
+        Gtk.StyleContext.add_provider_for_screen(screen, css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+
+class FullscreenHudWindow(Gtk.Window):
+    """Tiny 64x64 floating click-through RGBA reticle that glides across the whole monitor.
+
+    Instead of covering the entire 4096x1152 desktop with a giant window (which can steal
+    clicks/focus on GNOME Wayland/XWayland), this uses a tiny 64x64 override-redirect
+    ring that repositions to (px-32, py-32) AND clears its X11 ShapeInput region so
+    100% of mouse clicks, drags, and typing pass straight to every app with ZERO Alt-Tab!
+    """
+
+    RETICLE_BOX = 64
+
+    def __init__(self) -> None:
+        is_x11 = os.environ.get("GDK_BACKEND", "").lower() == "x11"
+        super().__init__(type=Gtk.WindowType.POPUP if is_x11 else Gtk.WindowType.TOPLEVEL)
+        self.set_title("Ghosthand Sight Reticle")
+        self.set_decorated(False)
+        self.set_app_paintable(True)
+        self.set_keep_above(True)
+        self.set_skip_taskbar_hint(True)
+        self.set_skip_pager_hint(True)
+        self.set_accept_focus(False)
+        self.set_focus_on_map(False)
+        self.set_type_hint(Gdk.WindowTypeHint.NOTIFICATION)
+        self.stick()
+
+        screen = self.get_screen()
+        visual = screen.get_rgba_visual()
+        if visual is not None:
+            self.set_visual(visual)
+
+        self._ptr_lock = threading.Lock()
+        self._ptr: dict[str, Any] | None = None
+        self._pinch_flash_until = 0.0
+        self._focus_flash_until = 0.0
+        self._stop = threading.Event()
+        self._last_pos: tuple[int, int] | None = None
+        self._last_move_ts = time.monotonic()
+        self._shm_fd: int | None = None
+        self._shm_mm: mmap.mmap | None = None
+
+        self.connect("draw", self._on_draw)
+        self.connect("realize", self._apply_click_through)
+        self.connect("map-event", self._apply_click_through)
+        self.connect("configure-event", self._apply_click_through)
+        self.connect("destroy", self._on_destroy)
+
+        display = Gdk.Display.get_default()
+        mon = display.get_primary_monitor() or display.get_monitor(0)
+        geo = mon.get_geometry()
+        self._mon_x = geo.x
+        self._mon_y = geo.y
+        self._mon_w = geo.width
+        self._mon_h = geo.height
+
+        self.set_default_size(self.RETICLE_BOX, self.RETICLE_BOX)
+        self.set_size_request(self.RETICLE_BOX, self.RETICLE_BOX)
+        self.resize(self.RETICLE_BOX, self.RETICLE_BOX)
+        self.move(self._mon_x + self._mon_w // 2 - self.RETICLE_BOX // 2, self._mon_y + self._mon_h // 2 - self.RETICLE_BOX // 2)
+
+        self._open_shm()
+        # Single clean 60Hz timer (never stack tick_callback + timeout_add or hide/show_all flicker!)
+        GLib.timeout_add(16, self._tick_redraw)
+
+    def _open_shm(self) -> None:
+        if self._shm_mm is not None:
+            return
+        try:
+            if os.path.exists(SHM_POINTER_PATH):
+                fd = os.open(SHM_POINTER_PATH, os.O_RDONLY)
+                self._shm_fd = fd
+                self._shm_mm = mmap.mmap(fd, SHM_POINTER_SIZE, access=mmap.ACCESS_READ)
+        except OSError:
+            self._shm_fd = None
+            self._shm_mm = None
+
+    def _read_shm_ptr(self) -> dict[str, Any] | None:
+        if self._shm_mm is None:
+            self._open_shm()
+            if self._shm_mm is None:
+                return None
+        for _ in range(3):
+            raw = self._shm_mm[:SHM_POINTER_SIZE]
+            seq1, nx, ny, conf, pinch, src_id, gest_id, flags, ts, pub_ts = struct.unpack(SHM_POINTER_FMT, raw)
+            if seq1 & 1:
+                continue
+            seq2 = struct.unpack("<I", self._shm_mm[0:4])[0]
+            if seq1 != seq2:
+                continue
+            fresh = bool(flags & 1) and ((time.monotonic() - pub_ts) <= 1.2)
+            voice_state = "wake" if (flags & 4) else ("listening" if (flags & 2) else "idle")
+            gest = _SHM_GEST_NAMES[gest_id] if gest_id < len(_SHM_GEST_NAMES) else "idle"
+            if gest == "pinch_click":
+                self._pinch_flash_until = time.monotonic() + 0.25
+            elif gest == "double_blink":
+                self._focus_flash_until = time.monotonic() + 0.35
+            return {
+                "nx": nx,
+                "ny": ny,
+                "confidence": conf,
+                "pinch_strength": pinch,
+                "source": _SHM_SRC_NAMES[src_id] if src_id < len(_SHM_SRC_NAMES) else "gaze",
+                "gesture": gest,
+                "fresh": fresh,
+                "voice_state": voice_state,
+                "ts": ts,
+            }
+        return None
+
+    def _apply_click_through(self, *_args: Any) -> bool:
+        gdk_win = self.get_window()
+        if gdk_win is not None:
+            empty = cairo.Region()
+            gdk_win.input_shape_combine_region(empty, 0, 0)
+            gdk_win.set_pass_through(True)
+            self.input_shape_combine_region(empty)
+        return False
+
+    def _on_destroy(self, *_args: Any) -> None:
+        self._stop.set()
+        try:
+            if self._shm_mm is not None:
+                self._shm_mm.close()
+        except Exception:
+            pass
+        try:
+            if self._shm_fd is not None:
+                os.close(self._shm_fd)
+        except Exception:
+            pass
+        Gtk.main_quit()
+
+    def _tick_redraw(self) -> bool:
+        if self._stop.is_set():
+            return False
+        p = self._read_shm_ptr()
+        if p is not None:
+            self._ptr = p
+        else:
+            p = self._ptr
+        if not p or not p.get("fresh"):
+            # Paint transparent instead of hide()/show_all() unmap/remap which flickers on XWayland!
+            self.queue_draw()
+            return True
+        px = int(round(max(0.0, min(1.0, float(p.get("nx", 0.5)))) * self._mon_w))
+        py = int(round(max(0.0, min(1.0, float(p.get("ny", 0.5)))) * self._mon_h))
+        half = self.RETICLE_BOX // 2
+        tx = self._mon_x + max(0, min(self._mon_w - self.RETICLE_BOX, px - half))
+        ty = self._mon_y + max(0, min(self._mon_h - self.RETICLE_BOX, py - half))
+        if self._last_pos is None or abs(tx - self._last_pos[0]) >= 2 or abs(ty - self._last_pos[1]) >= 2:
+            if self._last_pos is None or math.hypot(tx - self._last_pos[0], ty - self._last_pos[1]) > 18:
+                self._last_move_ts = time.monotonic()
+            self._last_pos = (tx, ty)
+            self.move(tx, ty)
+        self.queue_draw()
+        return True
+
+    def _on_draw(self, _widget: Gtk.Widget, cr: cairo.Context) -> bool:
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.0)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+
+        p = self._ptr
+        if not p or not p.get("fresh"):
+            return True
+
+        cx = self.RETICLE_BOX * 0.5
+        cy = self.RETICLE_BOX * 0.5
+        src = str(p.get("source") or "gaze")
+        vstate = str(p.get("voice_state") or "idle")
+        now = time.monotonic()
+        flashing = now < self._pinch_flash_until
+        focus_flash = now < self._focus_flash_until
+        # Dim gently when quietly reading (>1.8s still, idle voice) so it never clutters text
+        still_s = now - self._last_move_ts
+        alpha_mul = 0.42 if (vstate == "idle" and not flashing and not focus_flash and src == "gaze" and still_s > 1.8) else 1.0
+
+        if flashing:
+            r, g, b = 0.29, 0.87, 0.50
+        elif focus_flash:
+            r, g, b = 0.99, 0.80, 0.16
+        elif vstate == "wake":
+            r, g, b = 0.75, 0.42, 1.00
+        elif vstate == "listening":
+            r, g, b = 0.95, 0.98, 1.00
+        elif src == "hand":
+            r, g, b = 0.98, 0.75, 0.14
+        elif src == "fused":
+            r, g, b = 0.75, 0.52, 0.99
+        else:
+            r, g, b = 0.22, 0.74, 0.97
+
+        pulse = 2.5 * math.sin(now * 9.0) if vstate in ("listening", "wake") else 0.0
+        radius = (22.0 if (flashing or focus_flash) else 14.0) + pulse
+        cr.set_source_rgba(r, g, b, 0.20 * alpha_mul)
+        cr.arc(cx, cy, radius + 6.0, 0, 2 * math.pi)
+        cr.fill()
+
+        cr.set_source_rgba(r, g, b, 0.92 * alpha_mul)
+        cr.set_line_width(2.8 if vstate != "idle" else 2.4)
+        cr.arc(cx, cy, radius, 0, 2 * math.pi)
+        cr.stroke()
+
+        cr.set_source_rgba(r, g, b, 1.0 * alpha_mul)
+        cr.arc(cx, cy, 3.0, 0, 2 * math.pi)
+        cr.fill()
+
+        return True
+
+
+class FullscreenCalibratorWindow(Gtk.Window):
+    """Full-screen 15-point (5x3) calibrator OR 1-point center Recenter bullseye."""
+
+    def __init__(self, recenter_only: bool = False) -> None:
+        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        self._recenter_only = recenter_only
+        self._points = [(0.50, 0.50, "Center")] if recenter_only else CAL_POINTS
+        self.set_title("Ghosthand Sight Recenter" if recenter_only else "Ghosthand Sight 15-Point Calibration")
+        self.set_decorated(False)
+        self.set_app_paintable(True)
+        self.set_keep_above(True)
+        self.stick()
+
+        screen = self.get_screen()
+        visual = screen.get_rgba_visual()
+        if visual is not None:
+            self.set_visual(visual)
+
+        self._idx = 0
+        self._status = (
+            "Look right at the center bullseye and press Space or Click (Esc cancels)"
+            if recenter_only
+            else "Aim cameras at your face (check green LOCK below), look at the dot & press Space / Click (15 pts, Esc cancels)"
+        )
+        self._cam_status = "Checking cameras..."
+        self._cam_both_ok = False
+        self._done_at: float | None = None
+        self._preview_pixbuf: GdkPixbuf.Pixbuf | None = None
+        self._stop = threading.Event()
+
+        if not recenter_only:
+            _http_json(f"{SIGHT_URL}/calibrate/reset", {})
+
+        self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.KEY_PRESS_MASK)
+        self.connect("draw", self._on_draw)
+        self.connect("button-press-event", self._on_click)
+        self.connect("key-press-event", self._on_key)
+        self.connect("destroy", self._on_destroy)
+
+        display = Gdk.Display.get_default()
+        mon = display.get_primary_monitor() or display.get_monitor(0)
+        geo = mon.get_geometry()
+        self.move(geo.x, geo.y)
+        self.set_default_size(geo.width, geo.height)
+        self.fullscreen()
+
+        threading.Thread(target=self._preview_loop, daemon=True).start()
+        GLib.timeout_add(60, self._tick)
+
+    def _on_destroy(self, *_args: Any) -> None:
+        self._stop.set()
+        Gtk.main_quit()
+
+    def _preview_loop(self) -> None:
+        while not self._stop.is_set():
+            h = _http_json(f"{SIGHT_URL}/health", timeout=0.25)
+            if h:
+                c0 = bool(h.get("face_cam0"))
+                c1 = bool(h.get("face_cam1"))
+                self._cam_both_ok = c0 and c1
+                s0 = "BRIO 4K: LOCKED" if c0 else "BRIO 4K: NO FACE"
+                s1 = "C920: LOCKED" if c1 else "C920: NO FACE"
+                self._cam_status = f"{s0}   |   {s1}"
+            jpg = _http_bytes(f"{SIGHT_URL}/preview.jpg", timeout=0.35)
+            if jpg:
+                try:
+                    loader = GdkPixbuf.PixbufLoader.new_with_type("jpeg")
+                    loader.write(jpg)
+                    loader.close()
+                    pb = loader.get_pixbuf()
+                    if pb is not None:
+                        aspect = pb.get_width() / float(max(1, pb.get_height()))
+                        th = 200
+                        tw = max(280, min(740, int(round(th * aspect))))
+                        self._preview_pixbuf = pb.scale_simple(tw, th, GdkPixbuf.InterpType.BILINEAR)
+                except Exception:
+                    pass
+            time.sleep(0.16)
+
+    def _tick(self) -> bool:
+        if self._stop.is_set():
+            return False
+        if self._done_at is not None and time.monotonic() >= self._done_at:
+            self.destroy()
+            return False
+        self.queue_draw()
+        return True
+
+    def _capture_current(self) -> None:
+        if self._done_at is not None or self._idx >= len(self._points):
+            return
+        nx, ny, label = self._points[self._idx]
+        if self._recenter_only:
+            res = _http_json(f"{SIGHT_URL}/calibrate/recenter", {"nx": nx, "ny": ny}, timeout=1.0)
+            if not res or not res.get("ok"):
+                self._status = "⚠ No eyes detected (or calibrate first) — look at center & retry"
+                self.queue_draw()
+                return
+            self._idx += 1
+            self._status = "✓ Gaze recentered to exact screen center!"
+            _http_json(f"{SIGHT_URL}/overlay/hud", {"enabled": True}, timeout=0.5)
+            self._done_at = time.monotonic() + 0.9
+            self.queue_draw()
+            return
+        res = _http_json(f"{SIGHT_URL}/calibrate/point", {"nx": nx, "ny": ny}, timeout=1.0)
+        if not res or not res.get("ok"):
+            self._status = f"⚠ {(res or {}).get('error', 'No eyes detected — look at the dot and retry')}"
+            self.queue_draw()
+            return
+        self._idx += 1
+        if self._idx >= len(self._points):
+            sol = _http_json(f"{SIGHT_URL}/calibrate/solve", {}, timeout=1.0)
+            if sol and sol.get("ok"):
+                rmse_pct = float(sol.get("rmse_norm") or 0.0) * 100.0
+                c0 = (sol.get("cam0") or {}).get("ok")
+                c1 = (sol.get("cam1") or {}).get("ok")
+                cams_lbl = "Dual-Cam" if (c0 and c1) else ("BRIO" if c0 else "Aux Cam")
+                self._status = f"✓ {cams_lbl} full-screen calibration complete! (RMSE {rmse_pct:.1f}%)"
+                # Automatically turn on the transparent full-screen reticle HUD so tracking is immediately visible!
+                _http_json(f"{SIGHT_URL}/overlay/hud", {"enabled": True}, timeout=0.5)
+            else:
+                self._status = f"⚠ Solve failed: {(sol or {}).get('error', 'unknown')}"
+            self._done_at = time.monotonic() + 1.4
+        else:
+            _, _, nxt = self._points[self._idx]
+            self._status = f"Point {self._idx + 1}/{len(self._points)} ({nxt}) — look at the glowing dot & press Space / Click"
+        self.queue_draw()
+
+    def _on_click(self, _w: Gtk.Widget, _ev: Gdk.EventButton) -> bool:
+        self._capture_current()
+        return True
+
+    def _on_key(self, _w: Gtk.Widget, ev: Gdk.EventKey) -> bool:
+        key = Gdk.keyval_name(ev.keyval) or ""
+        if key == "Escape":
+            self.destroy()
+            return True
+        if key in ("space", "Return", "KP_Enter"):
+            self._capture_current()
+            return True
+        return False
+
+    def _on_draw(self, _w: Gtk.Widget, cr: cairo.Context) -> bool:
+        w = self.get_allocated_width()
+        h = self.get_allocated_height()
+
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0.03, 0.05, 0.09, 0.86)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+
+        # Draw faint guide dots for all calibration targets
+        for i, (gx, gy, _) in enumerate(self._points):
+            px, py = gx * w, gy * h
+            if i < self._idx:
+                cr.set_source_rgba(0.29, 0.87, 0.50, 0.75)
+                cr.arc(px, py, 8.0, 0, 2 * math.pi)
+                cr.fill()
+            elif i > self._idx:
+                cr.set_source_rgba(0.6, 0.7, 0.85, 0.25)
+                cr.arc(px, py, 6.0, 0, 2 * math.pi)
+                cr.fill()
+
+        # Active glowing dot
+        if self._idx < len(self._points):
+            nx, ny, _ = self._points[self._idx]
+            px, py = nx * w, ny * h
+            pulse = 22.0 + 4.0 * math.sin(time.monotonic() * 6.0)
+            cr.set_source_rgba(0.22, 0.74, 0.97, 0.26)
+            cr.arc(px, py, pulse + 10.0, 0, 2 * math.pi)
+            cr.fill()
+            cr.set_source_rgba(0.22, 0.74, 0.97, 0.95)
+            cr.set_line_width(3.0)
+            cr.arc(px, py, pulse, 0, 2 * math.pi)
+            cr.stroke()
+            cr.set_source_rgba(0.29, 0.87, 0.50, 1.0)
+            cr.arc(px, py, 5.0, 0, 2 * math.pi)
+            cr.fill()
+
+        # Prompt banner at top-center
+        cr.select_font_face("monospace", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        cr.set_font_size(18.0)
+        ext = cr.text_extents(self._status)
+        bx = (w - ext.width) * 0.5
+        by = 56.0
+        cr.set_source_rgba(0.08, 0.12, 0.19, 0.92)
+        cr.rectangle(bx - 18, by - ext.height - 10, ext.width + 36, ext.height + 20)
+        cr.fill()
+        cr.set_source_rgba(0.92, 0.96, 1.0, 1.0)
+        cr.move_to(bx, by)
+        cr.show_text(self._status)
+
+        # Mini live camera preview + live dual-cam lock badge at bottom-center
+        if self._preview_pixbuf is not None:
+            pw = self._preview_pixbuf.get_width()
+            ph = self._preview_pixbuf.get_height()
+            cx = (w - pw) * 0.5
+            cy = h - ph - 32.0
+            # Camera lock status pill directly above preview
+            cr.select_font_face("monospace", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+            cr.set_font_size(14.0)
+            cext = cr.text_extents(self._cam_status)
+            cbx = (w - cext.width) * 0.5
+            cby = cy - 14.0
+            cr.set_source_rgba(0.06, 0.10, 0.16, 0.92)
+            cr.rectangle(cbx - 14, cby - cext.height - 6, cext.width + 28, cext.height + 14)
+            cr.fill()
+            if self._cam_both_ok:
+                cr.set_source_rgba(0.29, 0.87, 0.50, 1.0)
+            elif "LOCKED" in self._cam_status:
+                cr.set_source_rgba(0.98, 0.75, 0.14, 1.0)
+            else:
+                cr.set_source_rgba(0.97, 0.44, 0.44, 1.0)
+            cr.move_to(cbx, cby)
+            cr.show_text(self._cam_status)
+
+            Gdk.cairo_set_source_pixbuf(cr, self._preview_pixbuf, cx, cy)
+            cr.paint()
+            cr.set_source_rgba(0.22, 0.74, 0.97, 0.75)
+            cr.set_line_width(2.0)
+            cr.rectangle(cx, cy, pw, ph)
+            cr.stroke()
+
+        return True
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Ghosthand Full-Screen Native Overlay")
+    ap.add_argument("--mode", choices=["hud", "calibrate", "recenter"], default="hud")
+    args = ap.parse_args()
+    signal.signal(signal.SIGINT, lambda *_: Gtk.main_quit())
+    signal.signal(signal.SIGTERM, lambda *_: Gtk.main_quit())
+
+    _apply_transparent_css()
+    if args.mode == "calibrate":
+        win = FullscreenCalibratorWindow(recenter_only=False)
+    elif args.mode == "recenter":
+        win = FullscreenCalibratorWindow(recenter_only=True)
+    else:
+        win = FullscreenHudWindow()
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

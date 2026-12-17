@@ -1,0 +1,13 @@
+[Unit]
+Description=Ghosthand Wake-Word-Only PipeWire Voice Daemon ('Ghosthand ...' :8768)
+After=pipewire.service ghosthand-sight.service onyx-gpu-sidecar.service
+
+[Service]
+Type=simple
+ExecStart=/home/modesty-owner/.venvs/ghosthand-sight/bin/python /home/modesty-owner/modesty/scripts/ghosthand_voice.py --host 127.0.0.1 --port 8768 --wake-word-only
+Restart=on-failure
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

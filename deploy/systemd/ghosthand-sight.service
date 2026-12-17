@@ -1,0 +1,12 @@
+[Unit]
+Description=Ghosthand Sight (Logitech BRIO 4K 1080p60 MediaPipe Eye-Gaze & Hand Tracker)
+After=graphical-session.target ghosthand.service
+
+[Service]
+Type=simple
+ExecStart=/home/modesty-owner/.venvs/ghosthand-sight/bin/python /home/modesty-owner/modesty/scripts/ghosthand_sight.py --camera 2 --fps 60 --workspace desktop --mode eyes_pinch --ghosthand-url http://127.0.0.1:8767
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

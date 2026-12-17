@@ -4626,6 +4626,8 @@ async function init() {
   // Wire Sovereign Studio host & initialize all 6 zero-build modules
   const studioHost = {
     getApi: () => API,
+    getApiToken: () => API_TOKEN,
+    sendCurrentMessage: () => send(),
     getClientOrigin: () => CLIENT_ORIGIN,
     getHeaders: buildHeaders,
     apiFetch,
@@ -4683,6 +4685,7 @@ async function init() {
   window.StudioModules?.SitesPanel?.init?.(studioHost);
   window.StudioModules?.SplitChat?.init?.(studioHost);
   window.StudioModules?.UpdatesPanel?.init?.(studioHost);
+  window.StudioModules?.VoiceSight?.init?.(studioHost);
 
   $$('.nav-item').forEach((b) => { b.onclick = () => switchView(b.dataset.view); });
   $$('.subnav-tab').forEach((b) => { b.onclick = () => switchView(b.dataset.subview); });

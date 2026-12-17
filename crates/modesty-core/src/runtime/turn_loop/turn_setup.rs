@@ -389,6 +389,9 @@ fn compose_messages(
                 append(&mut last_user.content, block);
             }
         }
+        if let Some(ref block) = sense_prologue.attention_block {
+            append(&mut last_user.content, block);
+        }
     }
     if let Some(imgs) = images.filter(|v| !v.is_empty()) {
         if let Some(last_user) = messages.iter_mut().rev().find(|m| m.role == "user") {

@@ -14,6 +14,7 @@
 //! - **Fail-closed & low-latency**: sensor failures are data, never exceptions into the
 //!   turn loop; snapshot collection uses stale-while-revalidate outside locks.
 
+pub mod attention;
 pub mod chronoception;
 pub mod firewall;
 pub mod proprioception;
@@ -22,6 +23,7 @@ pub mod telemetry;
 #[cfg(test)]
 mod tests;
 
+pub use attention::{AttentionConfig, AttentionEngine, AttentionReading};
 pub use chronoception::{ChronoceptionConfig, ChronoceptionEngine};
 pub use firewall::scrub as scrub_leaked_self_narration;
 pub use proprioception::{
@@ -48,14 +50,19 @@ pub struct TurnSensePrologue {
     /// True when a proprioception self-signal actually fired this turn — activates the
     /// scoped output honesty firewall for this turn's final assistant reply.
     pub proprio_signal_fired: bool,
+    /// Ephemeral `<user-attention ... />` block from live camera eye-gaze / fingertip pointer.
+    /// Never persisted into history so KV prefix caches remain append-only and hot.
+    pub attention_block: Option<String>,
 }
 
 /// Process-wide sense hub owned by `ModestyRuntime`.
 pub struct SenseHub {
     pub chrono: ChronoceptionEngine,
     pub proprio: ProprioceptionEngine,
+    pub attention: AttentionEngine,
     pub chrono_cfg: std::sync::RwLock<ChronoceptionConfig>,
     pub proprio_cfg: std::sync::RwLock<ProprioceptionConfig>,
+    pub attention_cfg: std::sync::RwLock<AttentionConfig>,
 }
 
 impl SenseHub {
@@ -63,9 +70,18 @@ impl SenseHub {
         Arc::new(Self {
             chrono: ChronoceptionEngine::new(),
             proprio: ProprioceptionEngine::new(),
+            attention: AttentionEngine::new(),
             chrono_cfg: std::sync::RwLock::new(chrono_cfg),
             proprio_cfg: std::sync::RwLock::new(proprio_cfg),
+            attention_cfg: std::sync::RwLock::new(AttentionConfig::default()),
         })
+    }
+
+    pub fn attention_config(&self) -> AttentionConfig {
+        self.attention_cfg
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn chrono_config(&self) -> ChronoceptionConfig {
@@ -135,6 +151,11 @@ impl SenseHub {
                 out.proprio_block = Some(hb);
                 out.proprio_signal_fired = true;
             }
+        }
+
+        let attention_cfg = self.attention_config();
+        if attention_cfg.enabled {
+            out.attention_block = self.attention.build_attention_block(&attention_cfg).await;
         }
 
         out

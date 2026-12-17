@@ -23,6 +23,7 @@ mod push;
 mod routes;
 mod sse_coalesce;
 mod telegram;
+mod voice_stream;
 mod web;
 
 #[cfg(test)]
@@ -209,7 +210,49 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/sessions/{id}/plan/step", post(api_session_plan_step))
         .route("/api/voice/stt", post(api_voice_stt))
         .route("/api/voice/tts", post(api_voice_tts))
+        .route("/api/voice/tts/stream", post(voice_stream::api_voice_tts_stream))
+        .route("/api/voice/stream", get(voice_stream::api_voice_stream_ws))
         .route("/api/voice/voices", get(api_voice_voices))
+        .route(
+            "/api/ghosthand/pointer",
+            get(voice_stream::api_ghosthand_pointer_get).post(voice_stream::api_ghosthand_pointer_post),
+        )
+        .route(
+            "/api/ghosthand/intent",
+            post(voice_stream::api_ghosthand_intent_post),
+        )
+        .route(
+            "/api/ghosthand/prewarm",
+            post(voice_stream::api_ghosthand_prewarm_post),
+        )
+        .route(
+            "/api/ghosthand/sight/health",
+            get(voice_stream::api_sight_health),
+        )
+        .route(
+            "/api/ghosthand/sight/start",
+            post(voice_stream::api_sight_start),
+        )
+        .route(
+            "/api/ghosthand/sight/stop",
+            post(voice_stream::api_sight_stop),
+        )
+        .route(
+            "/api/ghosthand/sight/mode",
+            post(voice_stream::api_sight_mode),
+        )
+        .route(
+            "/api/ghosthand/sight/calibrate/point",
+            post(voice_stream::api_sight_cal_point),
+        )
+        .route(
+            "/api/ghosthand/sight/calibrate/solve",
+            post(voice_stream::api_sight_cal_solve),
+        )
+        .route(
+            "/api/ghosthand/sight/calibrate/reset",
+            post(voice_stream::api_sight_cal_reset),
+        )
         .route("/api/personas", get(api_personas))
         .route("/api/models", get(api_models))
         .route("/api/models/favorite", post(api_toggle_favorite_model))

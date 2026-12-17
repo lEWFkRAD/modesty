@@ -1,6 +1,7 @@
 """IPC, shared memory, display geometry, and HTTP pointer push helpers for Ghosthand Sight."""
 from __future__ import annotations
 
+import fcntl
 import http.client
 import json
 import mmap
@@ -69,8 +70,25 @@ def resolve_graphical_env() -> dict[str, str]:
     return env
 
 
+def unlock_v4l2_fps(camera_index: int) -> bool:
+    """Disable V4L2 exposure_auto_priority (0x009a0903) so Logitech BRIO runs true 60 FPS indoors."""
+    VIDIOC_S_CTRL = 0xC008561C
+    V4L2_CID_EXPOSURE_AUTO_PRIORITY = 0x009A0903
+    try:
+        fd = os.open(f"/dev/video{int(camera_index)}", os.O_RDWR | os.O_NONBLOCK)
+        try:
+            buf = bytearray(struct.pack("Ii", V4L2_CID_EXPOSURE_AUTO_PRIORITY, 0))
+            fcntl.ioctl(fd, VIDIOC_S_CTRL, buf)
+            return True
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+
+
 class PointerPusher:
-    """Keep-alive HTTP/1.1 pusher forwarding fused pointer payloads to Ghosthand (:8767)."""
+    """Keep-alive HTTP/1.1 pusher forwarding fused pointer payloads to Ghosthand (:8767)
+    and capturing live AT-SPI magnetic snap control targets from the response!"""
 
     def __init__(self, ghosthand_url: str) -> None:
         parsed = urllib.parse.urlsplit(ghosthand_url)
@@ -78,6 +96,8 @@ class PointerPusher:
         self.port = parsed.port or 8767
         self._conn: http.client.HTTPConnection | None = None
         self._lock = threading.Lock()
+        self.last_snapped: dict[str, Any] | None = None
+        self.last_snapped_ts: float = 0.0
 
     def push(self, payload: dict[str, Any]) -> bool:
         body = json.dumps(payload).encode("utf-8")
@@ -93,8 +113,17 @@ class PointerPusher:
                         headers={"Content-Type": "application/json", "Connection": "keep-alive"},
                     )
                     resp = self._conn.getresponse()
-                    resp.read()
-                    return 200 <= resp.status < 300
+                    raw = resp.read()
+                    if 200 <= resp.status < 300:
+                        try:
+                            d = json.loads(raw.decode("utf-8"))
+                            sn = (d.get("pointer") or {}).get("snapped")
+                            self.last_snapped = sn if isinstance(sn, dict) else None
+                            self.last_snapped_ts = time.monotonic()
+                        except Exception:
+                            pass
+                        return True
+                    return False
                 except Exception:
                     try:
                         if self._conn is not None:
@@ -138,6 +167,7 @@ class ShmPointerPublisher:
         voice_state: str = "idle",
         auto_focus: bool = False,
         hand_state: str = "off",
+        snap_locked: bool = False,
     ) -> None:
         if self._mm is None:
             return
@@ -153,6 +183,8 @@ class ShmPointerPublisher:
             flags |= 4
         if auto_focus:
             flags |= 8
+        if snap_locked:
+            flags |= 16
         self._seq = (self._seq + 1) & 0x7FFFFFFE
         odd = self._seq | 1
         even = (odd + 1) & 0x7FFFFFFE

@@ -157,6 +157,17 @@ class MediaPipeTasksSightDetector:
                 obs.gaze_conf = 0.94
                 obs.blink_score = blink_score
                 obs.debug_pts["irises"] = [(lm[468].x, lm[468].y), (lm[473].x, lm[473].y)]
+                # Export padded normalized eye boxes for BRIO 850nm IR PCCR pupil-glint fusion!
+                def _eye_box(c1: int, c2: int, top: int, bot: int) -> tuple[float, float, float, float]:
+                    ex0, ex1 = min(lm[c1].x, lm[c2].x), max(lm[c1].x, lm[c2].x)
+                    ey0, ey1 = min(lm[top].y, lm[bot].y), max(lm[top].y, lm[bot].y)
+                    pad_x = max(0.012, (ex1 - ex0) * 0.45)
+                    pad_y = max(0.015, (ey1 - ey0) * 1.15)
+                    return (
+                        max(0.0, ex0 - pad_x), max(0.0, ey0 - pad_y),
+                        min(1.0, ex1 + pad_x), min(1.0, ey1 + pad_y),
+                    )
+                obs.debug_pts["eye_boxes"] = [_eye_box(33, 133, 159, 145), _eye_box(362, 263, 386, 374)]
 
         # 2) Adaptive-rate downscaled HandLandmarker (10Hz idle -> full FPS when hand enters)
         if self.run_hands and self._hand_lm is not None:

@@ -18,7 +18,10 @@ from .ipc import (
     ShmPointerPublisher,
     detect_screen_geometry,
     resolve_graphical_env,
+    unlock_v4l2_fps,
 )
+from .ir_gaze import BrioIrGazeTracker, IrGazeSample, extract_pccr_from_eye_crop
+from .parallel_hand import ParallelHandWorker
 from .uinput_io import (
     GnomeFocusController,
     PhysicalMouseWatcher,
@@ -28,6 +31,7 @@ from .uinput_io import (
 )
 
 __all__ = [
+    "BrioIrGazeTracker",
     "DEFAULT_AUX_CALIBRATION_PATH",
     "DEFAULT_CALIBRATION_PATH",
     "DEFAULT_CAMERA",
@@ -38,10 +42,12 @@ __all__ = [
     "GnomeFocusController",
     "HAND_STATE_NAMES",
     "HandTrackpadController",
+    "IrGazeSample",
     "MediaPipeTasksSightDetector",
     "OneEuroFilter1D",
     "OneEuroFilter2D",
     "OpenCvSightDetector",
+    "ParallelHandWorker",
     "PhysicalMouseWatcher",
     "PointerPusher",
     "RawSightObservation",
@@ -55,5 +61,7 @@ __all__ = [
     "UinputKeyboard",
     "UinputRelativeMouse",
     "detect_screen_geometry",
+    "extract_pccr_from_eye_crop",
     "resolve_graphical_env",
+    "unlock_v4l2_fps",
 ]

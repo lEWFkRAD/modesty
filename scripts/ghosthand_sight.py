@@ -33,6 +33,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from sight import (  # noqa: E402
+    BrioIrGazeTracker,
     DEFAULT_AUX_CALIBRATION_PATH,
     DEFAULT_CALIBRATION_PATH,
     DEFAULT_CAMERA,
@@ -46,6 +47,7 @@ from sight import (  # noqa: E402
     OneEuroFilter1D,
     OneEuroFilter2D,
     OpenCvSightDetector,
+    ParallelHandWorker,
     PhysicalMouseWatcher,
     PointerPusher,
     RawSightObservation,
@@ -60,6 +62,7 @@ from sight import (  # noqa: E402
     UinputRelativeMouse,
     detect_screen_geometry,
     resolve_graphical_env,
+    unlock_v4l2_fps,
 )
 
 try:
@@ -89,10 +92,14 @@ class SightDaemon:
         auto_focus: bool = False,
         hand_control: bool = True,
         gaze_jump: bool = True,
+        ir_camera: int | None = None,
     ) -> None:
         self.camera = camera
         self.hand_camera = hand_camera
         self.stereo_cameras = [int(c) for c in (stereo_cameras or [])]
+        # Opt-in dedicated IR camera (--ir-camera N); Logitech BRIO hardware-multiplexes
+        # its onboard RGB (/dev/video2) and IR (/dev/video4) on one UVC ISP so don't auto-open both.
+        self.ir_camera = ir_camera
         self.ghosthand_url = ghosthand_url
         self.workspace = workspace
         self.fps = max(5, min(int(fps), 90))
@@ -145,6 +152,12 @@ class SightDaemon:
 
         mp_det = MediaPipeTasksSightDetector(run_hands=True)
         self.detector: Any = mp_det if mp_det.available else OpenCvSightDetector()
+        self.hand_worker: ParallelHandWorker | None = ParallelHandWorker() if mp_det.available else None
+        self.ir_tracker: BrioIrGazeTracker | None = (
+            BrioIrGazeTracker(device_index=self.ir_camera) if self.ir_camera is not None else None
+        )
+        self.ir_glint_locked: bool = False
+        self.v4l2_fps_unlocked: bool = False
         self.aux_detector: Any = None
         self._aux_obs_lock = threading.Lock()
         self._aux_obs: RawSightObservation | None = None
@@ -177,6 +190,11 @@ class SightDaemon:
         self.mouse_watcher.start()
         if self.auto_focus:
             self.focus_ctl.set_enabled(True)
+        if self.hand_worker is not None and self.hand_worker.start():
+            if hasattr(self.detector, "run_hands"):
+                self.detector.run_hands = False
+        if self.ir_tracker is not None:
+            self.ir_tracker.start()
         if self.hand_ctl.enabled:
             self.set_pill_overlay(True)
         self._push_thread = threading.Thread(target=self._push_loop, daemon=True)
@@ -193,6 +211,10 @@ class SightDaemon:
     def stop(self) -> None:
         self._stop.set()
         self._push_event.set()
+        if self.hand_worker is not None:
+            self.hand_worker.stop()
+        if self.ir_tracker is not None:
+            self.ir_tracker.stop()
         self.mouse_watcher.stop()
         self.focus_ctl.set_enabled(False)
         self.set_hud_overlay(False)
@@ -238,6 +260,7 @@ class SightDaemon:
             voice_state=self._voice_state,
             auto_focus=self.auto_focus,
             hand_state=self.hand_ctl.state,
+            snap_locked=self.hand_ctl.snap_locked,
         )
         return {
             "ok": True,
@@ -451,10 +474,16 @@ class SightDaemon:
             return None
         if hasattr(cv2, "VideoWriter_fourcc"):
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        # Double-buffering (2) prevents V4L2 UVC from dropping every alternate frame at 60 FPS
+        # (single-buffering=1 stalls DMA while userspace holds the buffer, halving 60Hz -> 30Hz!).
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 2)
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        unlocked = unlock_v4l2_fps(idx)
         cap.set(cv2.CAP_PROP_FPS, fps)
+        unlocked = unlock_v4l2_fps(idx) or unlocked
+        if idx == self.camera:
+            self.v4l2_fps_unlocked = unlocked
         return cap
 
     def _run_aux_loop(self, cam_idx: int) -> None:
@@ -509,7 +538,21 @@ class SightDaemon:
                 if not ok or frame is None:
                     time.sleep(0.05)
                     continue
+                if self.hand_worker is not None and self.hand_worker.active:
+                    self.hand_worker.submit(frame, t0)
                 obs = self.detector.process(frame, force_hands=(self.fusion.mode == "hand_ray"))
+                if self.hand_worker is not None and self.hand_worker.active:
+                    self.hand_worker.apply_latest(obs, obs.ts)
+                if self.ir_tracker is not None and self.ir_tracker.active:
+                    self.ir_tracker.update_eye_boxes(obs.debug_pts.get("eye_boxes"))
+                    ir_s = self.ir_tracker.get_sample(max_age_s=0.25)
+                    self.ir_glint_locked = bool(ir_s and ir_s.glint_locked)
+                    if ir_s is not None and ir_s.conf >= 0.45 and obs.gaze_feat is not None and len(obs.gaze_feat) >= 2:
+                        w_ir = 0.25 if ir_s.glint_locked else 0.15
+                        obs.gaze_feat[0] = obs.gaze_feat[0] * (1.0 - w_ir) + ir_s.iris_x * w_ir
+                        obs.gaze_feat[1] = obs.gaze_feat[1] * (1.0 - w_ir) + ir_s.iris_y * w_ir
+                else:
+                    self.ir_glint_locked = False
                 with self._aux_obs_lock:
                     aux, aux_fr = self._aux_obs, self._aux_frame
                 aux_fresh = aux if (aux is not None and (obs.ts - aux.ts) <= 0.18) else None
@@ -533,10 +576,21 @@ class SightDaemon:
                     if dt_win > 0.05:
                         self.live_fps = round((len(self._fps_ts_deque) - 1) / dt_win, 1)
 
-                # 1. Gaze-Bounded 1:1 Hand Fine-Tuner
+                # 1. Gaze-Bounded 1:1 Hand Fine-Tuner (pure EV_REL + AT-SPI magnetic aim-assist)
                 gaze_xy = (st.gaze_nx, st.gaze_ny) if (st.gaze_nx is not None and st.gaze_ny is not None and st.gaze_conf > 0.25) else None
                 phys_active = (now_m - self.mouse_watcher.last_move_ts) < 1.2
-                hand_state = self.hand_ctl.update(obs, gaze_xy, now_m, physical_mouse_active=phys_active)
+                snapped = (
+                    self.pusher.last_snapped
+                    if (self.pusher.last_snapped is not None and (now_m - self.pusher.last_snapped_ts) <= 0.45)
+                    else None
+                )
+                hand_state = self.hand_ctl.update(
+                    obs,
+                    gaze_xy,
+                    now_m,
+                    physical_mouse_active=phys_active,
+                    snapped=snapped,
+                )
                 if hand_state not in ("off", "idle") and self.hand_ctl.fine_xy is not None:
                     st.nx, st.ny = self.hand_ctl.fine_xy
                     st.source = "fused"
@@ -545,7 +599,13 @@ class SightDaemon:
                 if self._voice_state != "idle" and (now_m - self._voice_state_ts) > 6.0:
                     self._voice_state = "idle"
                 # 2. Lock-free /dev/shm publish (~0.005 ms)
-                self.shm.publish(st, voice_state=self._voice_state, auto_focus=self.auto_focus, hand_state=hand_state)
+                self.shm.publish(
+                    st,
+                    voice_state=self._voice_state,
+                    auto_focus=self.auto_focus,
+                    hand_state=hand_state,
+                    snap_locked=self.hand_ctl.snap_locked,
+                )
 
                 # 3. Lazy on-demand /preview.jpg
                 if self.frames_processed <= 3 or (now_m - self._preview_requested_ts) <= 2.5:
@@ -617,6 +677,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Ghosthand Sight (MediaPipe Tasks Eye-Gaze + Hand Fine-Tuner)")
     ap.add_argument("--camera", type=int, default=DEFAULT_CAMERA)
     ap.add_argument("--hand-camera", type=int, default=None)
+    ap.add_argument("--ir-camera", type=int, default=None)
     ap.add_argument("--stereo-cameras", default="")
     ap.add_argument("--ghosthand-url", default=DEFAULT_GHOSTHAND_URL)
     ap.add_argument("--workspace", choices=["desktop", "ghost"], default="desktop")
@@ -646,6 +707,7 @@ def main() -> None:
         gesture_click=args.gesture_click,
         hand_control=(not args.no_hand_control),
         gaze_jump=(not args.no_gaze_jump),
+        ir_camera=args.ir_camera,
     )
     daemon.start()
 
@@ -703,6 +765,16 @@ def main() -> None:
                     "gaze_jump": daemon.hand_ctl.gaze_jump,
                     "hand_state": daemon.hand_ctl.state,
                     "hand_sensitivity": daemon.hand_ctl.sensitivity,
+                    "pinch_threshold": daemon.hand_ctl.pinch_threshold,
+                    "magnetic_snap": daemon.hand_ctl.magnetic_snap,
+                    "snap_locked": daemon.hand_ctl.snap_locked,
+                    "snap_label": daemon.hand_ctl.snap_label,
+                    "hand_metrics": daemon.hand_ctl.metrics(),
+                    "parallel_hand": bool(daemon.hand_worker and daemon.hand_worker.active),
+                    "v4l2_fps_unlocked": daemon.v4l2_fps_unlocked,
+                    "ir_active": bool(daemon.ir_tracker and daemon.ir_tracker.active),
+                    "ir_frames": daemon.ir_tracker.frames if daemon.ir_tracker else 0,
+                    "ir_glint_locked": daemon.ir_glint_locked,
                     "control_cursor": daemon.control_cursor,
                     "auto_focus": daemon.auto_focus,
                     "voice_state": daemon._voice_state,
@@ -841,6 +913,10 @@ def main() -> None:
                     daemon.hand_ctl.gaze_jump = bool(body["gaze_jump"])
                 if "hand_sensitivity" in body:
                     daemon.hand_ctl.sensitivity = max(0.35, min(2.5, float(body["hand_sensitivity"])))
+                if "pinch_threshold" in body:
+                    daemon.hand_ctl.pinch_threshold = max(0.45, min(0.92, float(body["pinch_threshold"])))
+                if "magnetic_snap" in body:
+                    daemon.hand_ctl.magnetic_snap = bool(body["magnetic_snap"])
                 self._json(200, {
                     "ok": True,
                     "mode": mode,
@@ -850,6 +926,8 @@ def main() -> None:
                     "hand_control": daemon.hand_ctl.enabled,
                     "gaze_jump": daemon.hand_ctl.gaze_jump,
                     "hand_sensitivity": daemon.hand_ctl.sensitivity,
+                    "pinch_threshold": daemon.hand_ctl.pinch_threshold,
+                    "magnetic_snap": daemon.hand_ctl.magnetic_snap,
                 })
                 return
             if p == "/overlay/hud":

@@ -280,9 +280,10 @@ enum Command {
         action: ScopeAction,
     },
     /// List or restore git tree workspace checkpoints for a session
+    /// (bare `modesty checkpoint` lists the most recent session's checkpoints)
     Checkpoint {
         #[command(subcommand)]
-        action: CheckpointAction,
+        action: Option<CheckpointAction>,
     },
     /// Durable long-running jobs: journal-backed, resumable multi-hour tasks
     Jobs {
@@ -1762,11 +1763,60 @@ fn cmd_scope(cli: &Cli, action: ScopeAction) -> Result<()> {
     Ok(())
 }
 
-fn cmd_checkpoint(cli: &Cli, action: CheckpointAction) -> Result<()> {
+/// Pick the most recently used session that has checkpoint refs.
+/// Prefers sessions.db recency (updated_at DESC, strictly read-only) when
+/// the store exists; otherwise falls back to the checkpoint manager's own
+/// recency heuristic (max turn id per session).
+fn most_recent_checkpoint_session(mgr: &CheckpointManager, cfg: &ModestyConfig) -> Option<String> {
+    let db_path = ModestyConfig::expand_path(&cfg.data_dir).join("sessions.db");
+    if db_path.exists() {
+        if let Ok(store) = modesty_core::store::SessionStore::open(&db_path) {
+            if let Ok(rt) = current_thread_rt() {
+                if let Ok(db_sessions) = rt.block_on(store.list_sessions()) {
+                    let with_checkpoints: std::collections::HashSet<String> =
+                        mgr.list_sessions().unwrap_or_default().into_iter().collect();
+                    for s in db_sessions {
+                        let sanitized = CheckpointManager::sanitize_ref_component(&s.id);
+                        if with_checkpoints.contains(&sanitized) {
+                            return Some(sanitized);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    mgr.list_sessions().ok().and_then(|v| v.into_iter().next())
+}
+
+fn cmd_checkpoint(cli: &Cli, action: Option<CheckpointAction>) -> Result<()> {
     let cfg = load_config(cli)?;
+    let mgr = CheckpointManager::new(PathBuf::from(&cfg.cwd));
     match action {
-        CheckpointAction::List { session, json } => {
-            let mgr = CheckpointManager::new(PathBuf::from(&cfg.cwd));
+        // Bare `modesty checkpoint`: list the most recent session's checkpoints.
+        // Recency prefers sessions.db (updated_at DESC, strictly read-only) when
+        // the store exists; otherwise falls back to the checkpoint manager's
+        // own recency heuristic (max turn id per session).
+        None => {
+            let session = most_recent_checkpoint_session(&mgr, &cfg);
+            match session {
+                Some(session) => {
+                    let items = mgr.list_checkpoints(&session)?;
+                    if items.is_empty() {
+                        println!("(no checkpoints for session '{session}')");
+                    } else {
+                        println!("session: {session}");
+                        println!("{:<28} {:<12} REF", "TURN_ID", "TREE");
+                        for cp in items {
+                            let end = cp.tree_hash.floor_char_boundary(cp.tree_hash.len().min(10));
+                            let short = &cp.tree_hash[..end];
+                            println!("{:<28} {:<12} {}", cp.turn_id, short, cp.ref_name);
+                        }
+                    }
+                }
+                None => println!("(no checkpoints yet — run a turn first, or use `modesty checkpoint list <session>`)"),
+            }
+        }
+        Some(CheckpointAction::List { session, json }) => {
             let items = mgr.list_checkpoints(&session)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&items)?);
@@ -1781,7 +1831,7 @@ fn cmd_checkpoint(cli: &Cli, action: CheckpointAction) -> Result<()> {
                 }
             }
         }
-        CheckpointAction::Restore { session, turn } => {
+        Some(CheckpointAction::Restore { session, turn }) => {
             let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
             std::fs::create_dir_all(&data_dir)?;
             let pw = passphrase(cli);
@@ -2277,7 +2327,7 @@ mod tests {
         assert!(matches!(
             c5.command,
             Some(Command::Checkpoint {
-                action: CheckpointAction::List { ref session, json: true }
+                action: Some(CheckpointAction::List { ref session, json: true })
             }) if session == "sess-1"
         ));
 
@@ -2286,8 +2336,15 @@ mod tests {
         assert!(matches!(
             c6.command,
             Some(Command::Checkpoint {
-                action: CheckpointAction::Restore { ref session, ref turn }
+                action: Some(CheckpointAction::Restore { ref session, ref turn })
             }) if session == "sess-1" && turn == "turn-2"
+        ));
+
+        // bare `modesty checkpoint` parses with action: None (lists most recent session)
+        let c6b = Cli::try_parse_from(["modesty", "checkpoint"]).unwrap();
+        assert!(matches!(
+            c6b.command,
+            Some(Command::Checkpoint { action: None })
         ));
 
         let c7 = Cli::try_parse_from(["modesty", "ui"]).unwrap();

@@ -350,12 +350,10 @@ fn compose_messages(
     messages.push(system_message(frozen_sys_prompt));
     let mut notes = pinned_tail_notes.into_iter().peekable();
     for (idx, mut msg) in history.into_iter().enumerate() {
-        while let Some((n_idx, _)) = notes.peek() {
-            if *n_idx > idx {
-                break;
+        while notes.peek().is_some_and(|(n_idx, _)| *n_idx <= idx) {
+            if let Some((_, tail_ctx)) = notes.next() {
+                messages.push(user_message(tail_ctx));
             }
-            let (_, tail_ctx) = notes.next().unwrap();
-            messages.push(user_message(tail_ctx));
         }
         if msg.role == "user" {
             for (s_idx, stamp) in pinned_user_stamps {

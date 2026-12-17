@@ -558,80 +558,46 @@ impl RsiStore {
             CREATE INDEX IF NOT EXISTS idx_turns_session ON turns(session_id, ts);
             CREATE INDEX IF NOT EXISTS idx_turns_ts ON turns(ts DESC);",
         )?;
-        let _ = conn.execute(
-            "ALTER TABLE turns ADD COLUMN cached_prompt_tokens INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
-        if conn
-            .execute(
-                "ALTER TABLE turns ADD COLUMN cache_tracked INTEGER NOT NULL DEFAULT 0",
+        let ensure_column = |column: &str, col_def: &str| -> Result<bool> {
+            let mut stmt = conn.prepare("PRAGMA table_info(turns)")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let name: String = row.get(1)?;
+                if name == column {
+                    return Ok(false);
+                }
+            }
+            drop(rows);
+            drop(stmt);
+            conn.execute(
+                &format!("ALTER TABLE turns ADD COLUMN {column} {col_def}"),
                 [],
-            )
-            .is_ok()
-        {
-            let _ = conn.execute(
+            )?;
+            Ok(true)
+        };
+        ensure_column("cached_prompt_tokens", "INTEGER NOT NULL DEFAULT 0")?;
+        if ensure_column("cache_tracked", "INTEGER NOT NULL DEFAULT 0")? {
+            conn.execute(
                 "UPDATE turns SET cache_tracked = 1 \
                  WHERE cache_tracked = 0 \
                    AND rowid >= (SELECT MIN(rowid) FROM turns WHERE cached_prompt_tokens > 0)",
                 [],
-            );
+            )?;
         }
-        let _ = conn.execute(
-            "ALTER TABLE turns ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE turns ADD COLUMN anomaly_tags TEXT NOT NULL DEFAULT '[]'",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE turns ADD COLUMN scope TEXT NOT NULL DEFAULT ''",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE turns ADD COLUMN exportable INTEGER NOT NULL DEFAULT 1",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE turns ADD COLUMN outer_kv_tokens_saved INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE turns ADD COLUMN tir_bypass_candidates INTEGER NOT NULL DEFAULT -1",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE turns ADD COLUMN outcome_status TEXT NOT NULL DEFAULT ''",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE turns ADD COLUMN tool_error_count INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE turns ADD COLUMN tool_recovery_count INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE turns ADD COLUMN verify_cmd_passed INTEGER NOT NULL DEFAULT -1",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE turns ADD COLUMN user_corrected_next INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE turns ADD COLUMN turn_wall_ms INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE turns ADD COLUMN context_tokens INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE turns ADD COLUMN peak_prompt_tokens INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
+        ensure_column("reasoning_tokens", "INTEGER NOT NULL DEFAULT 0")?;
+        ensure_column("anomaly_tags", "TEXT NOT NULL DEFAULT '[]'")?;
+        ensure_column("scope", "TEXT NOT NULL DEFAULT ''")?;
+        ensure_column("exportable", "INTEGER NOT NULL DEFAULT 1")?;
+        ensure_column("outer_kv_tokens_saved", "INTEGER NOT NULL DEFAULT 0")?;
+        ensure_column("tir_bypass_candidates", "INTEGER NOT NULL DEFAULT -1")?;
+        ensure_column("outcome_status", "TEXT NOT NULL DEFAULT ''")?;
+        ensure_column("tool_error_count", "INTEGER NOT NULL DEFAULT 0")?;
+        ensure_column("tool_recovery_count", "INTEGER NOT NULL DEFAULT 0")?;
+        ensure_column("verify_cmd_passed", "INTEGER NOT NULL DEFAULT -1")?;
+        ensure_column("user_corrected_next", "INTEGER NOT NULL DEFAULT 0")?;
+        ensure_column("turn_wall_ms", "INTEGER NOT NULL DEFAULT 0")?;
+        ensure_column("context_tokens", "INTEGER NOT NULL DEFAULT 0")?;
+        ensure_column("peak_prompt_tokens", "INTEGER NOT NULL DEFAULT 0")?;
         Ok(Self {
             conn: Mutex::new(conn),
         })

@@ -149,10 +149,10 @@ impl SessionStore {
                             info.summary = "Subagent was interrupted when Modesty restarted. Send a follow-up message to resume it.".to_string();
                         }
                         if let Ok(updated_json) = serde_json::to_string(&info) {
-                            let _ = conn.execute(
+                            conn.execute(
                                 "UPDATE subagent_runs SET info_json = ?1, updated_at = ?2 WHERE id = ?3",
                                 params![updated_json, now, id],
-                            );
+                            )?;
                             count += 1;
                         }
                     }

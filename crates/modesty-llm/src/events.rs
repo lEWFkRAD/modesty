@@ -291,9 +291,10 @@ impl TirEventParser {
             hop.push(' ');
             hop.push_str(line);
             if Self::ends_with_ms(hop) || hop.len() > 1024 {
-                let block = self.active_hop.take().unwrap();
-                if let Some(ev) = self.parse_hop_block(&block) {
-                    out.push(ev);
+                if let Some(block) = self.active_hop.take() {
+                    if let Some(ev) = self.parse_hop_block(&block) {
+                        out.push(ev);
+                    }
                 }
             }
             return;

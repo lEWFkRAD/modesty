@@ -168,11 +168,10 @@ impl SessionStore {
                     }
                 }
                 if !cleaned.is_empty() {
-                    if let Ok(mut title_stmt) = tx.prepare_cached(
+                    let mut title_stmt = tx.prepare_cached(
                         "UPDATE sessions SET title = ?1 WHERE id = ?2 AND (title = '' OR title = 'New session')",
-                    ) {
-                        let _ = title_stmt.execute(params![cleaned, session_id]);
-                    }
+                    )?;
+                    title_stmt.execute(params![cleaned, session_id])?;
                 }
             }
             tx.commit()?;

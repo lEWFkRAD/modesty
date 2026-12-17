@@ -710,18 +710,26 @@ impl AuditLog {
             END;",
         )?;
         // Non-destructive migration for existing ~/.modesty/audit.db databases
-        let _ = conn.execute(
-            "ALTER TABLE audit_log ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE audit_log ADD COLUMN entry_hash TEXT NOT NULL DEFAULT ''",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE audit_log ADD COLUMN hash_version INTEGER NOT NULL DEFAULT 1",
-            [],
-        );
+        let ensure_audit_column = |column: &str, col_def: &str| -> Result<()> {
+            let mut stmt = conn.prepare("PRAGMA table_info(audit_log)")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let name: String = row.get(1)?;
+                if name == column {
+                    return Ok(());
+                }
+            }
+            drop(rows);
+            drop(stmt);
+            conn.execute(
+                &format!("ALTER TABLE audit_log ADD COLUMN {column} {col_def}"),
+                [],
+            )?;
+            Ok(())
+        };
+        ensure_audit_column("prev_hash", "TEXT NOT NULL DEFAULT ''")?;
+        ensure_audit_column("entry_hash", "TEXT NOT NULL DEFAULT ''")?;
+        ensure_audit_column("hash_version", "INTEGER NOT NULL DEFAULT 1")?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -2517,15 +2525,19 @@ impl WebCache {
              VALUES (?1, ?2, ?3, ?4)",
             params![key, kind, payload, now],
         )?;
-        let _ = conn.execute(
+        if let Err(err) = conn.execute(
             "DELETE FROM web_cache WHERE created_at < ?1",
             params![prune_before],
-        );
+        ) {
+            eprintln!("modesty-effects: web_cache age prune failed: {err}");
+        }
         // Cap total web_cache rows to prevent unbounded disk growth.
-        let _ = conn.execute(
+        if let Err(err) = conn.execute(
             "DELETE FROM web_cache WHERE cache_key NOT IN (SELECT cache_key FROM web_cache ORDER BY created_at DESC LIMIT 2000)",
             [],
-        );
+        ) {
+            eprintln!("modesty-effects: web_cache size-cap prune failed: {err}");
+        }
         Ok(())
     }
 

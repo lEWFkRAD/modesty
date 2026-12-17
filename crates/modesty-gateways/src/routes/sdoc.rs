@@ -242,7 +242,9 @@ pub(crate) fn parse_sdoc_lenient(input: &str) -> Option<SdocDoc> {
 
         if let Some(ref mut blk) = current {
             if trimmed == "@end" {
-                blocks.push(current.take().unwrap());
+                if let Some(done) = current.take() {
+                    blocks.push(done);
+                }
             } else {
                 let preserve_raw = blk.block_type == "code" || blk.block_type == "diagram";
                 if preserve_raw {

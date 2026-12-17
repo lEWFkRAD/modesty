@@ -481,6 +481,7 @@ pub(crate) async fn api_chat(
                 images_opt,
                 req_model,
                 req_thinking,
+                None,
                 tx.clone(),
             )
             .await

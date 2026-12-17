@@ -716,6 +716,9 @@ pub(crate) struct OpenAiChatReq {
     model: Option<String>,
     messages: Vec<OpenAiChatMessage>,
     user: Option<String>,
+    /// Optional per-request completion cap from the caller (OpenAI `max_tokens`).
+    /// Clamped against the runtime cap in `api_openai_chat_completions`.
+    pub(crate) max_tokens: Option<u32>,
 }
 
 pub(crate) fn resolve_openai_scope_and_persona(
@@ -1068,8 +1071,19 @@ pub(crate) async fn api_openai_chat_completions(
     } else {
         Some(user_images)
     };
+    // F-09: honor the caller's max_tokens cap, clamped against the runtime cap.
+    // Absent cap -> None -> the runtime configured cap applies as before.
+    let max_tokens_cap = req.max_tokens.map(|m| m.min(rt.config.max_tokens));
     let trace = rt
-        .run_turn_with_overrides(&sid, effective_text, images_opt, model_override.clone(), None, tx)
+        .run_turn_with_overrides(
+            &sid,
+            effective_text,
+            images_opt,
+            model_override.clone(),
+            None,
+            max_tokens_cap,
+            tx,
+        )
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 

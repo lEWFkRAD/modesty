@@ -1885,6 +1885,26 @@ fn openai_bridge_session_key_is_unique_per_headerless_request() {
 }
 
 #[test]
+fn openai_bridge_max_tokens_deserializes_from_caller_request() {
+    // F-09: the caller's max_tokens cap must reach the bridge request struct
+    // (it was silently dropped before -- no such field existed).
+    let req: OpenAiChatReq = serde_json::from_value(json!({
+        "model": "humility",
+        "messages": [{"role": "user", "content": "hi"}],
+        "max_tokens": 64
+    }))
+    .unwrap();
+    assert_eq!(req.max_tokens, Some(64));
+
+    // Absent cap stays None so the runtime configured cap applies as before.
+    let req2: OpenAiChatReq = serde_json::from_value(json!({
+        "messages": [{"role": "user", "content": "hi"}]
+    }))
+    .unwrap();
+    assert_eq!(req2.max_tokens, None);
+}
+
+#[test]
 fn discord_mention_filter_and_strip() {
     let bot_id = "1579348775099695184";
     let roles = vec!["1579350784007479389".to_string()];

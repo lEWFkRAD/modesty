@@ -168,8 +168,13 @@
     state.lastError = '';
     renderSettingsCard();
     try {
-      const api = state.host?.api;
-      if (!api) throw new Error('Gateway API not ready');
+      const apiFetch = state.host?.apiFetch;
+      if (!apiFetch) throw new Error('Gateway API not ready');
+      const api = async (path) => {
+        const res = await apiFetch(path);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      };
       const ch = encodeURIComponent(state.channel);
 
       const deskParams = new URLSearchParams({

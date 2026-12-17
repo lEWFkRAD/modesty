@@ -88,19 +88,28 @@ class HandCalibrator:
             self.box_y0 = max(0.02, min(0.85, y0))
             self.box_y1 = max(self.box_y0 + 0.10, min(0.98, y1))
 
-        if len(open_pinch_dists) >= 4:
-            self.open_pinch_dist = float(np.clip(np.median(open_pinch_dists), 0.28, 1.20))
-        if open_mid_dists and len(open_mid_dists) >= 4:
-            self.open_mid_dist = float(np.clip(np.median(open_mid_dists), 0.28, 1.25))
+        if len(open_pinch_dists) >= 2:
+            valid_open = [float(v) for v in open_pinch_dists if 0.24 <= float(v) <= 0.95]
+            if valid_open:
+                self.open_pinch_dist = float(np.clip(np.median(valid_open), 0.30, 0.90))
+        if open_mid_dists and len(open_mid_dists) >= 2:
+            valid_mid = [float(v) for v in open_mid_dists if 0.24 <= float(v) <= 1.00]
+            if valid_mid:
+                self.open_mid_dist = float(np.clip(np.median(valid_mid), 0.30, 0.95))
+            else:
+                self.open_mid_dist = max(0.32, self.open_pinch_dist * 0.96)
         else:
             self.open_mid_dist = max(0.32, self.open_pinch_dist * 0.96)
-        if len(closed_pinch_dists) >= 4:
-            closed_med = float(np.clip(np.median(closed_pinch_dists), 0.04, 0.55))
+        if len(closed_pinch_dists) >= 2:
+            valid_closed = [float(v) for v in closed_pinch_dists if 0.02 <= float(v) <= 0.45]
+            closed_med = float(np.clip(np.median(valid_closed), 0.04, 0.40)) if valid_closed else max(0.08, self.open_pinch_dist - 0.28)
             if (self.open_pinch_dist - closed_med) < 0.08:
                 closed_med = max(0.06, self.open_pinch_dist - 0.18)
             self.closed_pinch_dist = closed_med
-        if palm_scales and len(palm_scales) >= 4:
-            self.median_palm_scale = float(np.clip(np.median(palm_scales), 0.055, 0.36))
+        if palm_scales and len(palm_scales) >= 2:
+            valid_ps = [float(v) for v in palm_scales if 0.06 <= float(v) <= 0.36]
+            if valid_ps:
+                self.median_palm_scale = float(np.clip(np.median(valid_ps), 0.065, 0.34))
 
         self.calibrated = True
         self._save()

@@ -81,8 +81,13 @@ impl<'a> TurnRunner<'a> {
             if !wrap.content.is_empty() {
                 c.final_content = wrap.content.clone();
             }
-            let assistant = assistant_message(wrap.content, wrap.reasoning, None, wrap.tir_hops);
-            let _ = self.rt.sessions.append_message(self.sid, &assistant).await;
+            // Duplicate-output guard: never persist a wrap-up that repeats an
+            // assistant message already produced in this same turn.
+            if !c.loop_guard.has_seen_assistant_output(&wrap.content) {
+                let assistant =
+                    assistant_message(wrap.content, wrap.reasoning, None, wrap.tir_hops);
+                let _ = self.rt.sessions.append_message(self.sid, &assistant).await;
+            }
         }
     }
     fn build_trace(&mut self) -> TurnTrace {

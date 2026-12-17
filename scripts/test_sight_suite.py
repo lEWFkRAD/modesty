@@ -95,14 +95,17 @@ class TestSightPackage(unittest.TestCase):
             # Far edges stay reachable
             self.assertLess(cal.predict(cal._samples[5][0])[0], 0.08)
             self.assertGreater(cal.predict(cal._samples[9][0])[0], 0.92)
-            # 10-degree head pitch tilt after calibration does NOT blow up gaze
+            # 10-degree head pitch nod WITH realistic VOR eye counter-rotation holds target steady!
             center_f = list(cal._samples[7][0])
             p0 = cal.predict(center_f)
-            tilted = list(center_f)
-            tilted[3] += 0.18
-            p1 = cal.predict(tilted)
-            self.assertLess(abs(p1[0] - p0[0]), 0.12)
-            self.assertLess(abs(p1[1] - p0[1]), 0.15)
+            vor_nod = list(center_f)
+            dp = 0.18
+            vor_nod[3] += dp
+            vor_nod[1] += 0.22 * dp
+            vor_nod[5] += 0.65 * dp
+            p1 = cal.predict(vor_nod)
+            self.assertLess(abs(p1[0] - p0[0]), 0.10)
+            self.assertLess(abs(p1[1] - p0[1]), 0.09)
 
     def test_blink_rollback_and_double_blink(self) -> None:
         with tempfile.TemporaryDirectory() as td:

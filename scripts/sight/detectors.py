@@ -110,19 +110,31 @@ class MediaPipeTasksSightDetector:
         if fres.face_landmarks:
             lm = fres.face_landmarks[0]
             if len(lm) >= 478:
-                def eye_ratio_local(inner: int, outer: int, top: int, bot: int, iris: int) -> tuple[float, float]:
-                    ex = lm[outer].x - lm[inner].x
-                    ey = lm[outer].y - lm[inner].y
-                    elen2 = max(1e-8, ex * ex + ey * ey)
-                    rx = ((lm[iris].x - lm[inner].x) * ex + (lm[iris].y - lm[inner].y) * ey) / elen2
-                    vx = lm[bot].x - lm[top].x
-                    vy = lm[bot].y - lm[top].y
-                    vlen2 = max(1e-8, vx * vx + vy * vy)
-                    ry = ((lm[iris].x - lm[top].x) * vx + (lm[iris].y - lm[top].y) * vy) / vlen2
+                aspect = float(fw) / float(max(1, fh))
+
+                def eye_ratio_isotropic(inner: int, outer: int, iris: int) -> tuple[float, float]:
+                    """Compute iris offset in isotropic pixel space using the rigid skull eye-corner frame.
+
+                    Scaling both axes by eye width (instead of eyelid height) eliminates 16:9 aspect
+                    warping during head roll AND removes eyelid droop/squint distortion on vertical gaze.
+                    """
+                    ix0, iy0 = lm[inner].x * aspect, lm[inner].y
+                    ox0, oy0 = lm[outer].x * aspect, lm[outer].y
+                    px, py = lm[iris].x * aspect, lm[iris].y
+                    ex, ey = ox0 - ix0, oy0 - iy0
+                    elen = max(1e-4, math.hypot(ex, ey))
+                    ux, uy = ex / elen, ey / elen
+                    # Exact 90-degree downward perpendicular in image coordinates (+X right, +Y down)
+                    vx, vy = -uy, ux
+                    if vy < 0.0:
+                        vx, vy = -vx, -vy
+                    mx, my = 0.5 * (ix0 + ox0), 0.5 * (iy0 + oy0)
+                    rx = 0.5 + ((px - mx) * ux + (py - my) * uy) / elen
+                    ry = 0.5 + ((px - mx) * vx + (py - my) * vy) / (elen * 0.45)
                     return max(-0.2, min(1.2, rx)), max(-0.2, min(1.2, ry))
 
-                lx, ly = eye_ratio_local(33, 133, 159, 145, 468)
-                rx, ry = eye_ratio_local(362, 263, 386, 374, 473)
+                lx, ly = eye_ratio_isotropic(33, 133, 468)
+                rx, ry = eye_ratio_isotropic(362, 263, 473)
                 iris_x = (lx + rx) * 0.5
                 iris_y = (ly + ry) * 0.5
 
@@ -144,17 +156,21 @@ class MediaPipeTasksSightDetector:
                     bud = look_down - look_up
                     blink_score = max(bs.get("eyeBlinkLeft", 0.0), bs.get("eyeBlinkRight", 0.0))
 
-                # Head-roll derotation keeps gaze aligned with monitor when tilting ear-to-shoulder
+                # Exact world-space head-roll compensation (rotates head-local eye vectors by +roll
+                # into monitor-aligned coordinates so ear-to-shoulder head tilts stay locked on target!)
                 roll = math.atan2(
                     (lm[263].y - lm[33].y) * float(fh),
                     max(1e-5, (lm[263].x - lm[33].x) * float(fw)),
                 )
-                if 0.03 < abs(roll) < 0.85:
-                    cr_r, sr_r = math.cos(-roll), math.sin(-roll)
+                if 0.02 < abs(roll) < 0.95:
+                    cr_r, sr_r = math.cos(roll), math.sin(roll)
                     dix, diy = iris_x - 0.5, iris_y - 0.5
                     iris_x = 0.5 + (dix * cr_r - diy * sr_r)
                     iris_y = 0.5 + (dix * sr_r + diy * cr_r)
-                    blr, bud = (blr * cr_r - bud * sr_r), (blr * sr_r + bud * cr_r)
+                    # blr has opposite X sign to unmirrored image X (+blr = subject right = -image X)
+                    blr_w = blr * cr_r + bud * sr_r
+                    bud_w = -blr * sr_r + bud * cr_r
+                    blr, bud = blr_w, bud_w
 
                 obs.gaze_feat = [iris_x, iris_y, yaw, pitch, blr, bud]
                 obs.gaze_conf = 0.94

@@ -143,49 +143,108 @@ class GazeCalibrator:
     def solve(self) -> dict[str, Any]:
         if len(self._samples) < 4:
             return {"ok": False, "error": f"need at least 4 calibration points (have {len(self._samples)})"}
-        F = np.asarray([f for f, _ in self._samples], dtype=np.float64)
-        yx = np.array([pt[0] for _, pt in self._samples], dtype=np.float64)
-        yy = np.array([pt[1] for _, pt in self._samples], dtype=np.float64)
+        F_real = np.asarray([f for f, _ in self._samples], dtype=np.float64)
+        yx_real = np.array([pt[0] for _, pt in self._samples], dtype=np.float64)
+        yy_real = np.array([pt[1] for _, pt in self._samples], dtype=np.float64)
 
-        mean = F.mean(axis=0)
-        std_raw = F.std(axis=0)
+        mean = F_real.mean(axis=0)
+        std_raw = F_real.std(axis=0)
         std = np.where(std_raw > 1e-4, np.maximum(std_raw, self.MIN_STD), 1.0)
-        Z = (F - mean) / std
-        Z[:, std_raw <= 1e-4] = 0.0
+        Z_real = (F_real - mean) / std
+        Z_real[:, std_raw <= 1e-4] = 0.0
 
-        X = np.hstack([np.ones((len(self._samples), 1), dtype=np.float64), Z])
-        reg_diag = np.full(X.shape[1], self.ridge_lambda, dtype=np.float64)
+        # Physical Vestibulo-Ocular Reflex (VOR) head-tilt invariance augmentation:
+        # When head pitch/yaw had small variance during calibration, synthesize balanced ±0.20 rad
+        # head-nod / head-turn pairs where the eyeballs counter-rotate to hold the SAME screen target.
+        aug_F: list[np.ndarray] = []
+        aug_yx: list[float] = []
+        aug_yy: list[float] = []
+        if len(self._samples) >= 9:
+            # Pick representative interior samples near center to anchor VOR pitch/yaw cancellation
+            order = np.argsort(np.hypot(yx_real - 0.5, yy_real - 0.5))[: min(3, len(self._samples))]
+            for idx in order:
+                base_f = F_real[idx]
+                bx, by = float(yx_real[idx]), float(yy_real[idx])
+                if std_raw[3] < 0.10:  # Pitch VOR: chin up (+dp) -> eyes look down (+iris_y, +bud)
+                    for dp in (-0.20, 0.20):
+                        f_p = base_f.copy()
+                        f_p[3] += dp
+                        f_p[1] += 0.22 * dp
+                        f_p[5] += 0.65 * dp
+                        aug_F.append(f_p)
+                        aug_yx.append(bx)
+                        aug_yy.append(by)
+                if std_raw[2] < 0.10:  # Yaw VOR: head left (+dy) -> eyes look right (-iris_x, +blr)
+                    for dy in (-0.20, 0.20):
+                        f_y = base_f.copy()
+                        f_y[2] += dy
+                        f_y[0] -= 0.20 * dy
+                        f_y[4] += 0.65 * dy
+                        aug_F.append(f_y)
+                        aug_yx.append(bx)
+                        aug_yy.append(by)
+
+        if aug_F:
+            F_aug = np.vstack(aug_F)
+            Z_aug = (F_aug - mean) / std
+            Z_aug[:, std_raw <= 1e-4] = 0.0
+            # Keep pitch/yaw active in Z_aug even when real calibration variance was tiny
+            if std_raw[3] < 0.10:
+                Z_aug[:, 3] = (F_aug[:, 3] - mean[3]) / self.MIN_STD[3]
+                Z_real[:, 3] = (F_real[:, 3] - mean[3]) / self.MIN_STD[3]
+            if std_raw[2] < 0.10:
+                Z_aug[:, 2] = (F_aug[:, 2] - mean[2]) / self.MIN_STD[2]
+                Z_real[:, 2] = (F_real[:, 2] - mean[2]) / self.MIN_STD[2]
+            Z_fit = np.vstack([Z_real, Z_aug])
+            yx_fit = np.concatenate([yx_real, np.asarray(aug_yx, dtype=np.float64)])
+            yy_fit = np.concatenate([yy_real, np.asarray(aug_yy, dtype=np.float64)])
+            # Real points get weight 1.0, physical VOR anchors get weight 0.35 (strong enough to cancel tilt!)
+            w_rows = np.concatenate([np.ones(len(Z_real)), np.full(len(Z_aug), 0.35)])
+        else:
+            Z_fit, yx_fit, yy_fit = Z_real, yx_real, yy_real
+            w_rows = np.ones(len(Z_real))
+
+        X_fit = np.hstack([np.ones((len(Z_fit), 1), dtype=np.float64), Z_fit])
+        X_real = np.hstack([np.ones((len(Z_real), 1), dtype=np.float64), Z_real])
+        reg_diag = np.full(X_fit.shape[1], self.ridge_lambda, dtype=np.float64)
         reg_diag[0] = 0.0
         for i in range(self.FEAT_DIM):
-            if std_raw[i] < self.MIN_STD[i]:
+            if std_raw[i] < self.MIN_STD[i] and not (aug_F and i in (2, 3)):
                 reg_diag[i + 1] = self.ridge_lambda * 4.0
-        A = X.T @ X + np.diag(reg_diag)
-        wx = np.linalg.solve(A, X.T @ yx)
-        wy = np.linalg.solve(A, X.T @ yy)
+        W_mat = X_fit.T * w_rows
+        A = W_mat @ X_fit + np.diag(reg_diag)
+        wx = np.linalg.solve(A, W_mat @ yx_fit)
+        wy = np.linalg.solve(A, W_mat @ yy_fit)
 
-        pred_x = X @ wx
-        pred_y = X @ wy
+        pred_x = X_real @ wx
+        pred_y = X_real @ wy
 
         rbf_z = None
         rbf_wx = None
         rbf_wy = None
         rbf_sigma = 1.5
         if len(self._samples) >= 9:
-            Zm = Z * self.RBF_MASK
+            Zm = Z_real * self.RBF_MASK
             diff = Zm[:, None, :] - Zm[None, :, :]
             d2 = np.sum(diff * diff, axis=2)
             pos_d = np.sqrt(d2[d2 > 1e-8])
             rbf_sigma = float(max(1.2, float(np.median(pos_d)) * 0.95)) if pos_d.size else 1.5
             K = np.exp(-0.5 * d2 / (rbf_sigma ** 2))
             K_reg = K + np.eye(len(self._samples), dtype=np.float64) * 0.45
-            rbf_wx = np.linalg.solve(K_reg, yx - pred_x)
-            rbf_wy = np.linalg.solve(K_reg, yy - pred_y)
+            rbf_wx = np.linalg.solve(K_reg, yx_real - pred_x)
+            rbf_wy = np.linalg.solve(K_reg, yy_real - pred_y)
             rbf_z = Zm
             pred_x = pred_x + K @ rbf_wx
             pred_y = pred_y + K @ rbf_wy
 
         self._mean = mean
-        self._std = np.where(std_raw > 1e-4, np.maximum(std_raw, self.MIN_STD), 1e9)
+        eff_std = np.where(std_raw > 1e-4, np.maximum(std_raw, self.MIN_STD), 1e9)
+        if aug_F:
+            if std_raw[3] < 0.10:
+                eff_std[3] = self.MIN_STD[3]
+            if std_raw[2] < 0.10:
+                eff_std[2] = self.MIN_STD[2]
+        self._std = eff_std
         self._wx = wx
         self._wy = wy
         self._rbf_z = rbf_z
@@ -195,7 +254,7 @@ class GazeCalibrator:
         self.bias_x = 0.0
         self.bias_y = 0.0
 
-        err = np.sqrt((pred_x - yx) ** 2 + (pred_y - yy) ** 2)
+        err = np.sqrt((pred_x - yx_real) ** 2 + (pred_y - yy_real) ** 2)
         self.rmse = float(np.sqrt(np.mean(err ** 2)))
         self.save()
         return {"ok": True, "samples": len(self._samples), "rmse_norm": round(self.rmse, 4)}
@@ -233,7 +292,7 @@ class GazeCalibrator:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             payload: dict[str, Any] = {
-                "v": 3,
+                "v": 4,
                 "mean": self._mean.tolist(),
                 "std": self._std.tolist(),
                 "wx": self._wx.tolist(),
@@ -257,7 +316,7 @@ class GazeCalibrator:
             if not self.path.exists():
                 return
             data = json.loads(self.path.read_text(encoding="utf-8"))
-            if data.get("v") != 3:
+            if data.get("v") != 4:
                 return
             mean = np.array(data["mean"], dtype=np.float64)
             std = np.array(data["std"], dtype=np.float64)

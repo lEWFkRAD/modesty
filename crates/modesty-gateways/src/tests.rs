@@ -2500,3 +2500,19 @@ fn openai_bridge_model_field_validation() {
     // empty/whitespace model -> None
     assert_eq!(resolve_openai_model(Some("   "), &routable).unwrap(), None);
 }
+
+/// MOD-518 (F-01): health status treats an unconfigured memory service as neutral —
+/// a memory-less device goes green; a configured-but-down memory service
+/// stays degraded.
+#[test]
+fn health_status_unconfigured_memory_is_neutral() {
+    // basalt ok + memory healthy -> healthy
+    assert_eq!(health_status(true, true, true, true), "healthy");
+    // basalt ok + memory NOT configured -> healthy (THE FIX)
+    assert_eq!(health_status(true, true, false, false), "healthy");
+    // basalt ok + memory configured but down -> degraded (preserved)
+    assert_eq!(health_status(true, true, false, true), "degraded");
+    // basalt unreachable -> down regardless of memory (preserved)
+    assert_eq!(health_status(false, false, false, false), "down");
+    assert_eq!(health_status(false, false, true, true), "down");
+}

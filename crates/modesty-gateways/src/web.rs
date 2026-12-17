@@ -856,6 +856,25 @@ pub(crate) fn read_system_memory_mib() -> (f64, f64, f64, f64) {
     )
 }
 
+/// Health status decision (MOD-518 / F-01): an *unconfigured* memory service is
+/// neutral — a device that never had one is running as configured, not
+/// degraded. A configured-but-down memory service still degrades the gateway.
+pub(crate) fn health_status(
+    basalt_ok: bool,
+    basalt_reachable: bool,
+    hindsight_healthy: bool,
+    hindsight_configured: bool,
+) -> &'static str {
+    let memory_ok = hindsight_healthy || !hindsight_configured;
+    if basalt_ok && memory_ok {
+        "healthy"
+    } else if basalt_reachable {
+        "degraded"
+    } else {
+        "down"
+    }
+}
+
 pub(crate) async fn api_health(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
     let basalt = rt.basalt.fetch_status().await;
     let hindsight = rt.hindsight.status().await;
@@ -896,14 +915,12 @@ pub(crate) async fn api_health(State(rt): State<Arc<ModestyRuntime>>) -> Json<Va
 
     let uptime_secs = gateway_start().elapsed().as_secs();
 
-    let basalt_ok = basalt.reachable && basalt.loaded;
-    let status = if basalt_ok && hindsight.healthy {
-        "healthy"
-    } else if basalt.reachable {
-        "degraded"
-    } else {
-        "down"
-    };
+    let status = health_status(
+        basalt.reachable && basalt.loaded,
+        basalt.reachable,
+        hindsight.healthy,
+        hindsight.configured,
+    );
 
     Json(json!({
         "ok": basalt.reachable,
@@ -929,6 +946,7 @@ pub(crate) async fn api_health(State(rt): State<Arc<ModestyRuntime>>) -> Json<Va
         "firm_config_active": rt.config.firm_config_active,
         "hindsight": {
             "healthy": hindsight.healthy,
+            "configured": hindsight.configured,
             "bank": hindsight.bank,
             "shared_bank": hindsight.shared_bank,
             "database": hindsight.database,

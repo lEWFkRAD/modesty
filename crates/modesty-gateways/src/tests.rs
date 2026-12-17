@@ -1856,6 +1856,35 @@ fn openai_scope_and_persona_resolution_for_kindle_journal() {
 }
 
 #[test]
+fn openai_bridge_session_key_is_unique_per_headerless_request() {
+    // F-02/N-01: explicit session identifiers are honored, in priority order.
+    let mut h = HeaderMap::new();
+    h.insert("x-modesty-session-id", HeaderValue::from_static("kindle-journal-daily"));
+    assert_eq!(resolve_openai_session_key(&h, Some("user-b")), "kindle-journal-daily");
+
+    let mut h2 = HeaderMap::new();
+    h2.insert("x-hermes-session-key", HeaderValue::from_static("hermes-key-1"));
+    assert_eq!(resolve_openai_session_key(&h2, None), "hermes-key-1");
+
+    // The OpenAI `user` field is the last explicit fallback.
+    assert_eq!(resolve_openai_session_key(&HeaderMap::new(), Some("user-b")), "user-b");
+
+    // Whitespace-only header values are treated as absent.
+    let mut h_ws = HeaderMap::new();
+    h_ws.insert("x-modesty-session-id", HeaderValue::from_static("   "));
+    assert!(resolve_openai_session_key(&h_ws, None).starts_with("oai-bridge-"));
+
+    // Headerless requests get a fresh unique key every time: sharing a
+    // single key made concurrent bridge requests cancel each
+    // other's in-flight turns and return 200 with empty content.
+    let a = resolve_openai_session_key(&HeaderMap::new(), None);
+    let b = resolve_openai_session_key(&HeaderMap::new(), None);
+    assert_ne!(a, b);
+    assert!(a.starts_with("oai-bridge-"));
+    assert!(b.starts_with("oai-bridge-"));
+}
+
+#[test]
 fn discord_mention_filter_and_strip() {
     let bot_id = "1579348775099695184";
     let roles = vec!["1579350784007479389".to_string()];

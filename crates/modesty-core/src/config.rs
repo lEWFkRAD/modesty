@@ -235,11 +235,11 @@ pub struct ModestyConfig {
     #[serde(default)]
     pub proprioception: ProprioceptionConfig,
     /// MOD-262: independent on/off switches for the trusted native extension
-    /// domains (sites / peers / proactivity). Each disabled domain is hard-denied at
-    /// every reachable entry point — agent tool dispatch, gateway HTTP routes, CLI
-    /// subcommands, and background worker/daemon startup — and its tools are hidden
-    /// from the turn catalog and `describe_tool`. Defaults to all enabled; see
-    /// `docs/mod262-extension-controls.md` for restart semantics and limits.
+    /// domains (sites, peers, proactivity). Each disabled domain is hard-denied at
+    /// every reachable entry point (agent tool dispatch, gateway HTTP routes, CLI
+    /// subcommands, and background worker/daemon startup) and its tools are hidden
+    /// from the turn catalog and `describe_tool`. Defaults to all enabled. Restart
+    /// the gateway and running clients after changing these process-level settings.
     #[serde(default)]
     pub extension_controls: ExtensionControlsConfig,
 }

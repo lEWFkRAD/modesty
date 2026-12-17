@@ -1,6 +1,6 @@
 # Modesty Architecture
 
-This document explains how Modesty's 15-crate Rust workspace, native Rust desktop shell, and embedded
+This document explains how Modesty's 13-crate Rust workspace, native Rust desktop shell, and embedded
 iPhone PWA fit together, why each boundary exists, and what performance and safety invariants govern
 changes. `Cargo.toml` is the authoritative crate inventory; desktop and runtime verification details
 live in `docs/VERIFICATION_MAP.md`.
@@ -118,11 +118,7 @@ tool-calling loops. Every small read forces a full prompt re-submission and roun
 - Supports normal window mode and a floating widget mode (`--widget`).
 - The shell is native Rust with no separate browser runtime, no `main.js`, and no `preload.js`.
 
-### 13. `modesty-hologram` and `modesty-agy-mcp`
-- `modesty-hologram` is a small native Rust 3D mouse hologram binary.
-- `modesty-agy-mcp` is a single-file Rust MCP stdio plugin that delegates to the Antigravity CLI.
-
-### 14. Desktop GUI (`desktop/`)
+### 13. Desktop GUI (`desktop/`)
 - Zero-build vanilla HTML, CSS, and JavaScript renderer in `desktop/renderer/` plus the floating widget
   in `desktop/widget/`.
 - Ships 6 curated themes: `rack` (default), `nocturne`, `nocturne-paper`, `instrument`, `daylight`,

@@ -60,7 +60,7 @@ python3 scripts/ci_local.py --offline
 
 ## Project Layout
 
-Modesty is a 15-crate Rust workspace. `Cargo.toml` is the authoritative crate inventory.
+Modesty is a 13-crate Rust workspace. `Cargo.toml` is the authoritative crate inventory.
 
 - `crates/modesty-secrets`: encrypted vault (`vault.enc`) and zero-regex `SecretRedactor`
 - `crates/modesty-effects`: policy engine, atomic verified-diff applier, append-only SQLite audit log
@@ -74,8 +74,6 @@ Modesty is a 15-crate Rust workspace. `Cargo.toml` is the authoritative crate in
 - `crates/modesty-cli`: CLI entrypoint with lazy Tokio runtime startup
 - `crates/modesty-peer`: encrypted peer-to-peer agent messaging primitives
 - `crates/modesty-relay`: zero-knowledge HTTP/SSE mailbox relay
-- `crates/modesty-agy-mcp`: MCP stdio plugin bridging the Antigravity CLI
-- `crates/modesty-hologram`: native Rust 3D mouse hologram binary
 - `crates/modesty-desktop`: native Rust WebView desktop shell (`tao` and `wry`)
 - `desktop/`: zero-build vanilla HTML/CSS/JS renderer and floating widget with 6 curated themes
 

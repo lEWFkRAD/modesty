@@ -3,7 +3,7 @@
 //! Architecture reference: `docs/modesty-architecture-transformation-3d.html`, chapter
 //! "Stream" ("Send text in small bursts ... send the first text immediately, then group
 //! adjacent text of the same kind for up to 16 ms ... flush pending text before approvals,
-//! errors and completion"), and `docs/modesty-architecture-audit-2026-12-12.md` §3.1.
+//! errors and completion").
 //!
 //! Rules implemented here:
 //!

@@ -7,8 +7,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Rust-10_Crates-26262A?style=flat-square&logo=rust&logoColor=E9E6DD&labelColor=1B1B1F" alt="Rust 10 Crates" />
-  <img src="https://img.shields.io/badge/Tests-333_Passing-3FBDB6?style=flat-square&labelColor=1B1B1F" alt="333 Passing Tests" />
+  <img src="https://img.shields.io/badge/Rust-13_Crates-26262A?style=flat-square&logo=rust&logoColor=E9E6DD&labelColor=1B1B1F" alt="Rust 13 Crates" />
+  <img src="https://img.shields.io/badge/Tests-542_Passing-3FBDB6?style=flat-square&labelColor=1B1B1F" alt="542 Passing Tests" />
   <img src="https://img.shields.io/badge/Engine-Barbatos_TIR_%2B_OpenAI-FF6556?style=flat-square&labelColor=1B1B1F" alt="Barbatos TIR + OpenAI" />
   <img src="https://img.shields.io/badge/Clients-Desktop_%C2%B7_TUI_%C2%B7_iOS_%C2%B7_Android_Port_%C2%B7_PWA-26262A?style=flat-square&labelColor=1B1B1F" alt="Desktop, TUI, iOS, Android Port, PWA" />
   <img src="https://img.shields.io/badge/License-MIT-82868B?style=flat-square&labelColor=1B1B1F" alt="MIT License" />
@@ -44,7 +44,7 @@ Modesty owns the seven things an LLM engine should never do directly:
 3. **KV-Cache-Preserving Agent Loop, Subagents & Durable Jobs (`modesty-core`)** — Frozen per-turn system prompts, harness-side **Outer KV-Fold**, Sovereign Workspace Scopes (`code`, `accounting`, `ops`, `personal`), native **Subagent Delegation** (`spawn` / `wait` / `list` / `inspect` / `steer` / `pause` / `resume` / `stop` / `kill`) with SQLite `subagent_runs` persistence & live SSE delta streaming, crash-resumable **Durable Long-Running Jobs** (`jobs.db`) with fenced leases & phase narratives, **Parallel Tool-Call Batches** (wave scheduler with grouped TIR batch UI, MOD-76), and SQLite WAL + FTS5 session storage. (The jobs engine is built and chaos-tested; wiring a job tool into the live gateway turn loop is not yet enabled.)
 4. **RSI Telemetry & Export (`modesty-rsi`)** — Zero-PII turn telemetry (enforcing `no_rsi_export = true` on sensitive scopes like `accounting`), automatic anomaly tagging (`tir_bypass_burst`, `tir_error_retry`, `low_decode_tps`, `kv_rollback_spike`), TIR efficiency & KV hit scorecards, and prioritized JSONL export for offline MoE/LoRA self-improvement. (The telemetry and export path is what runs today; the promotion gates for closing the self-improvement loop are parked.)
 5. **MCP Plugins, Provider Presets, Peer Messaging, Preview Panels & Multi-Channel Gateways (`modesty-plugins`, `modesty-gateways`, `modesty-peer`, `modesty-relay`)** — Parallel stdio & Streamable HTTP MCP client, native **Gemini provider preset** (`gemini/...` shorthand routing, per-model reasoning-effort clamping, vault secret resolution, thought-signature round-tripping, MOD-50), end-to-end encrypted **peer-to-peer agent messaging** (`modesty-peer`) over a zero-knowledge mailbox **relay** (`modesty-relay`, live at relay.onyxisystems.com), hardened Axum HTTP/SSE daemon on `127.0.0.1:8790`, OpenAI-compatible `/v1/chat/completions`, authenticated reverse proxy & auto-discovery for **Promarchus Build Watch** (`/api/preview-panels`, `/api/build-watch/*`), Artifact Library (`/api/artifacts`), embedded iPhone PWA, native APNs push, Telegram, Discord, and HMAC-SHA1-verified Twilio SMS.
-6. **Sovereign Cockpit Across Every Surface (`desktop/`, `modesty-tui`, `modesty-mobile`)** — Designed around the **Variation 6 "Modular Rack & Circuit Grid"** industrial design system (Charcoal anodized panels, Coral `#FF6556`, LED Teal `#3FBDB6`, Chakra Petch typography) across a zero-build Electron Desktop GUI, a native Ratatui TUI, an embedded iPhone PWA, and a native SwiftUI + Rust UniFFI iOS/iPadOS/watchOS/CarPlay app.
+6. **Sovereign Cockpit Across Every Surface (`modesty-desktop`, `desktop/`, `modesty-tui`, `modesty-mobile`):** Built around the **Variation 6 "Modular Rack & Circuit Grid"** industrial design system (Charcoal anodized panels, Coral `#FF6556`, LED Teal `#3FBDB6`, Chakra Petch typography) across a native Rust WebView desktop app (`tao` + `wry` loading plain HTML/CSS/JS), a native Ratatui TUI, an embedded iPhone PWA, and a native SwiftUI + Rust UniFFI iOS/iPadOS/watchOS/CarPlay app.
 7. **Portable Leash (`modesty portable`)** — Stamp a self-contained USB drive with the binary, encrypted local `data/` directory, and desktop launchers so your workspace travels with you while your inference rig stays home.
 
 ---
@@ -89,7 +89,7 @@ Publish static dashboards, HTML bundles, and supervised local web apps directly 
 
 | Metric | Modesty (`v0.1`) | Notes |
 | --- | ---: | --- |
-| **Workspace test suite** | **333 tests** | `cargo test --workspace` verified on main `05f3d26`, 2026-12-07 (333 passed, `0` failures) across all 10 Rust crates |
+| **Workspace test suite** | **542 tests** | `cargo test --workspace` (542 passed, `0` failures) across all 13 Rust crates |
 | **Release binary size** | **12.6 MB** (Linux x86_64) | v0.1.0 release assets: Linux x86_64 12.6 MB, macOS ARM64 11.3 MB, Windows x64 16.3 MB. Single static-SQLite stripped binary (`lto = "fat"`, `panic = "abort"`, zero `regex` crates) with full TUI, Gateways, Subagents, Durable Jobs, PWA & Build Watch proxy |
 | **`modesty serve` cold-to-ready** | **11.1 ms** | Binds HTTP/SSE on `:8790` + async background MCP startup |
 | **`modesty serve` idle RSS** | **7.45 MiB** | Lean 2-worker Tokio runtime (**3 OS threads** total) |
@@ -114,7 +114,7 @@ These results predate the current default model. The shipped default is now `qwe
 
 ```mermaid
 flowchart LR
-  UI["Desktop (Rack V6 + 13 Themes) / Native iOS & Watch / TUI / PWA / Telegram / Discord / SMS"]
+  UI["Desktop (Native Rust tao/wry · 6 Curated Themes) / Native iOS & Watch / TUI / PWA / Telegram / Discord / SMS"]
   GW["modesty-gateways (:8790 Axum HTTP + SSE + Subagent SSE + /api/build-watch/* Proxy + APNs)"]
   CORE["modesty-core (Scopes · Subagent Fleet · Durable Jobs · Outer KV-Fold · SQLite WAL+FTS5)"]
   BARBATOS["Barbatos Engine (Looped-MoE · Native TIR · Qwen4 standalone in production) or any OpenAI API"]
@@ -141,21 +141,24 @@ flowchart LR
   SEC -. scrubs .-> RSI
 ```
 
-### Workspace Crates (10 Rust Crates + Desktop UI)
+### Workspace Crates (13 Rust Crates + Desktop UI)
 
 | Crate | Purpose |
 | --- | --- |
 | [`modesty-secrets`](crates/modesty-secrets) | XChaCha20-Poly1305 encrypted vault (`vault.enc`), Argon2id or `0600` keyfile unlock, volatile secret zeroization on drop/overwrite, scoped `secret://scope/name` resolution, single-pass zero-regex `SecretRedactor` |
 | [`modesty-effects`](crates/modesty-effects) | Tiered after-effect policy (`Auto` / `Confirm` / `Deny`), hard-deny destructive patterns, SSRF private-IP blocking (`is_blocked_ip`), atomic unified-diff applier with symlink escape checks & rollback backups, SHA-256 hash-chained append-only SQLite `audit.db` |
+| [`modesty-jobs`](crates/modesty-jobs) | Crash-resumable durable long-running jobs (`jobs.db`) with fenced leases and phase narratives |
 | [`modesty-rsi`](crates/modesty-rsi) | Zero-PII trajectory store (`rsi.db`), strict `no_rsi_export` scope isolation, automatic anomaly tagging, TIR efficiency & KV hit scorecards, prioritized JSONL export, offline trainer hook |
-| [`modesty-plugins`](crates/modesty-plugins) | Parallel MCP client (**stdio** + **Streamable HTTP**) loading manifests from `~/.modesty/plugins/` with scoped secret injection |
-| [`modesty-core`](crates/modesty-core) | Typed SSE client (Barbatos native TIR `kernel_merge` + OpenAI-compatible), zero-regex `TirEventParser`, Sovereign Workspace Scopes, native **Subagent Fleet** (`subagent_runs` + live SSE fan-out + mid-flight steering), parallel tool-call batches (wave scheduler + grouped TIR batch UI), crash-resumable **Durable Jobs** (`jobs.db`), SQLite WAL+FTS5 `SessionStore`, outer KV-fold, built-in personas, Hindsight & Markdown memory |
-| [`modesty-gateways`](crates/modesty-gateways) | Hardened Axum HTTP/SSE API (`127.0.0.1:8790`), constant-time auth & `HttpOnly; Secure; SameSite=Lax` cookies, `/api/subagents/*`, `/api/jobs/*`, `/api/artifacts/*`, `/api/preview-panels`, authenticated `/api/build-watch/*` reverse proxy & on-demand launcher, embedded iPhone PWA, APNs push (`/api/push/register`), Melange/Sentinels/Morning Desk/Ghost Race routes, OpenAI-compatible `/v1/models` & `/v1/chat/completions`, Telegram, Discord, and Twilio SMS |
+| [`modesty-llm`](crates/modesty-llm) | Shared LLM wire client (`BasaltClient`), provider presets, SSE and TIR event parsing, built-in tool registry (`BuiltinTool`), and transport traits |
+| [`modesty-plugins`](crates/modesty-plugins) | Parallel MCP client (**stdio** + **Streamable HTTP**) loading manifests from `~/.modesty/plugins/` with scoped secret injection and OAuth 2.1 + PKCE connector flow |
+| [`modesty-core`](crates/modesty-core) | Sovereign Workspace Scopes, native **Subagent Fleet** (`subagent_runs` + live SSE fan-out + mid-flight steering), parallel tool-call batches (wave scheduler + grouped TIR batch UI), SQLite WAL+FTS5 `SessionStore`, outer KV-fold, built-in personas, Hindsight & Markdown memory |
+| [`modesty-gateways`](crates/modesty-gateways) | Hardened Axum HTTP/SSE API (`127.0.0.1:8790`), constant-time auth & `HttpOnly; Secure; SameSite=Lax` cookies, `/api/subagents/*`, `/api/jobs/*`, `/api/artifacts/*`, `/api/preview-panels`, authenticated `/api/build-watch/*` reverse proxy & on-demand launcher, embedded iPhone PWA, APNs push (`/api/push/register`), Sentinel & Proactivity routes, OpenAI-compatible `/v1/models` & `/v1/chat/completions`, Telegram, Discord, and Twilio SMS |
 | [`modesty-tui`](crates/modesty-tui) | Native Ratatui terminal cockpit with **Variation 6 Rack** default theme + 4 additional palettes, `Ctrl+F` Subagent Fleet cockpit, Model/Session pickers, Thinking cycler, collapsible GPU/TIR sidebar, multiline editor, and `y`/`a`/`n` approval modal |
 | [`modesty-cli`](crates/modesty-cli) | Single `modesty` binary with lazy Tokio initialization (`tui`, `ask`, `serve`, `portable`, `status`, `secret`, `rsi`, `audit`, `plugins`, `personas`) |
 | [`modesty-peer`](crates/modesty-peer) | End-to-end encrypted peer-to-peer agent messaging primitives (contact cards, P-256 crypto, envelopes) and local SQLite store (see [`docs/peer-messaging-spec.md`](docs/peer-messaging-spec.md)) |
 | [`modesty-relay`](crates/modesty-relay) | Zero-knowledge HTTP/SSE mailbox relay for peer-to-peer messaging; the relay service runs live at relay.onyxisystems.com |
-| [`desktop/`](desktop) | Lightweight, zero-build Electron desktop GUI with **13 themes** (Variation 6 **Rack** default), Multi-Pane Split Chat, session-scoped Subagent rail & `#split-inspector` live background watcher, embedded **Build Watch** preview tab (`Ctrl+Shift+W`), Durable Jobs, Artifact Library, Scope Frame, Melange Ribbon, Morning Desk, Ghost Race, and full harness controls |
+| [`modesty-desktop`](crates/modesty-desktop) | Native Rust WebView desktop shell built on `tao` and `wry`, serving `desktop/renderer/` and `desktop/widget/` over the `modesty://` custom protocol with IPC bridge and auto-spawned local daemon |
+| [`desktop/`](desktop) | Zero-build vanilla HTML, CSS, and JavaScript renderer + floating widget with **6 curated themes** (`rack` default, `nocturne`, `nocturne-paper`, `instrument`, `daylight`, `oled`), Multi-Pane Split Chat, session-scoped Subagent rail & `#split-inspector` live background watcher, embedded **Build Watch** preview tab (`Ctrl+Shift+W`), Durable Jobs, Scope Frame, Tailscale Sites, Peers, Connectors, Document Reader, and Voice/Sight controls |
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) and [desktop/BRAND.md](desktop/BRAND.md) for deeper technical and visual design specs.
 
@@ -166,7 +169,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) and [desktop/BRAND.md](desktop/BRAND.md) 
 ### Prerequisites
 
 - **Rust 1.80+** (`cargo`, `rustc`)
-- **Node.js 20+** (only needed for the optional Electron desktop GUI in `desktop/`)
+- **WebKitGTK / GTK 3 dev libraries on Linux** (`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`) when building `modesty-desktop`
+- **Node.js 20+** (optional, only needed to run `node desktop/check.mjs` and `node --test desktop/tests/*.test.mjs`)
 - A **[Barbatos](https://github.com/lEWFkRAD/barbatos)** or OpenAI-compatible backend (defaults to `http://127.0.0.1:8010/v1`)
 
 ### Build & Run the Rust Harness
@@ -175,8 +179,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) and [desktop/BRAND.md](desktop/BRAND.md) 
 git clone https://github.com/lEWFkRAD/modesty.git
 cd modesty
 
-# Run all 333 workspace tests (verified on main, 2026-12-07)
-cargo test --offline
+# Run all 542 workspace tests
+cargo test --workspace --offline
 
 # Build the optimized single-binary release
 cargo build --release
@@ -233,23 +237,22 @@ Built-in personas can be selected via `--persona <name>` or `persona = "..."` in
 
 ## Desktop, TUI, iOS & Android
 
-### Desktop App (`desktop/`)
+### Native Desktop App (`crates/modesty-desktop` + `desktop/`)
 
-Modesty ships a zero-build Electron desktop cockpit—no bundler step, instant startup:
+Modesty ships a native Rust WebView desktop shell (`tao` and `wry`) that loads plain HTML, CSS, and JavaScript directly from `desktop/renderer/` and `desktop/widget/` with no Electron runtime and no bundler step:
 
 ```bash
-cd desktop
-npm install
-npm start
+cargo build --release -p modesty-desktop
+./target/release/modesty-desktop
 ```
 
 Highlights:
-- **13 Themes** led by **Rack (Modesty V6)** (matte anodized charcoal, `#FF6556` coral, `#3FBDB6` LED teal, Chakra Petch) alongside **Nocturne**, **Paper**, **Instrument**, **OLED**, **Fireside**, **Obsidian**, **GlassOS**, **GlassOS Frost**, **Matcha**, **Twilight**, **Daylight**, and **Synthwave**.
-- **Session-Scoped Subagent Rail & Live Watcher** — Sleek inline Rack task rows inside assistant turns, a slim centered composer rail strictly scoped to the active session, side-by-side live reasoning/content streaming inside `#split-inspector`, and a full Fleet manager (`Ctrl+Shift+A`) to spawn, steer, pause, resume, or stop subagents.
-- **Embedded Build Watch Preview Panel (`Ctrl+Shift+W`)** — Live Promarchus Build Watch tab inside `#split-inspector` with view switcher pills (`Overview`, `3D Deck`, `Timeline`, `Artifacts`, `Changes`, `Diff`, `Web`), Sync Thread toggle, and 1-click on-demand server start.
-- **Multi-Pane Split Chat & Omnibox (`Ctrl+K`)** — Run parallel sessions side-by-side, jump to any thread/command/subagent/preview view instantly via the Omnibox.
-- **Sovereign Workspace Modules** — `scope-frame.js` (isolated scopes with visual privacy banners), `melange-ribbon.js` (hash-verified timeline recordings & provenance), `morning-desk.js` (overnight Sentinel briefs & RSI promotion queue), `ghost-race.js` (speculative branch previews), `jobs-panel.js` (durable background jobs), `artifacts-panel.js` (Artifact Library), and `harness-ergonomics.js` (checkpoints, AskUser prompts, todos).
-- **Live & Replayed `ReasoningPanel`** — Expands cleanly while thinking (live elapsed timer & TIR hop pills), collapses when the final answer arrives, and replays saved `reasoning_content` on reopened threads.
+- **6 Curated Themes:** `rack` (default, Variation 6 matte anodized charcoal with `#FF6556` coral and `#3FBDB6` LED teal), `nocturne`, `nocturne-paper`, `instrument`, `daylight`, and `oled`. All 6 pass WCAG 2.1 AA contrast checks in `desktop/tests/ui-core.test.mjs`.
+- **Session-Scoped Subagent Rail & Live Watcher:** Inline Rack task rows inside assistant turns, a slim centered composer rail strictly scoped to the active session, side-by-side live reasoning/content streaming inside `#split-inspector`, and a full Fleet manager (`Ctrl+Shift+A`) to spawn, steer, pause, resume, or stop subagents.
+- **Embedded Build Watch Preview Panel (`Ctrl+Shift+W`):** Live Promarchus Build Watch tab inside `#split-inspector` with view switcher pills (`Overview`, `3D Deck`, `Timeline`, `Artifacts`, `Changes`, `Diff`, `Web`), Sync Thread toggle, and 1-click on-demand server start.
+- **Multi-Pane Split Chat & Omnibox (`Ctrl+K`):** Run parallel sessions side-by-side and jump to any thread, command, subagent, or preview view via `omnibox.js` and `split-chat.js`.
+- **Modular Vanilla JS Panels (`desktop/renderer/modules/`):** `scope-frame.js` (isolated workspace scopes with privacy banners), `jobs-panel.js` (durable background jobs), `subagents-panel.js` (subagent fleet controls), `build-watch-panel.js` (Build Watch integration), `sites-panel.js` (Tailscale hosted sites), `peers-panel.js` (encrypted peer messaging), `connectors-panel.js` (MCP and OAuth connectors), `document-reader.js` (native document reader), `voice-sight.js` (voice and Ghosthand sight controls), and `harness-ergonomics.js` (checkpoints, AskUser prompts, todos).
+- **Live & Replayed `ReasoningPanel`:** Expands cleanly while thinking (live elapsed timer & TIR hop pills), collapses when the final answer arrives, and replays saved `reasoning_content` on reopened threads.
 
 ### Native TUI (`modesty tui`)
 
@@ -317,10 +320,6 @@ Modesty enforces **hard, fail-closed safety invariants** (detailed in [SECURITY.
 
 ---
 
-## In Development
-
-- **`modesty-agy-mcp`** (MOD-51): a single-file Rust MCP stdio plugin that delegates to the `agy` CLI. PR #36 is open and not merged, so it is not part of the shipped harness yet.
-
 ## Contributing & License
 
 Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md) before opening a pull request.
@@ -365,7 +364,7 @@ cargo build --release
 ### What You Get
 
 - **Single Rust binary** (v0.1.0 assets: 12.6 MB Linux x86_64, 11.3 MB macOS ARM64, 16.3 MB Windows x64) — no Python/Node runtime required for the core harness
-- **Desktop GUI** (Electron), **native TUI**, **iOS companion app**, and an **Android port in progress**
+- **Native Rust Desktop GUI** (`modesty-desktop` on `tao` and `wry`), **native TUI**, **iOS companion app**, and an **Android port in progress**
 - **Durable long-running jobs** with crash-resumable state
 - **Subagent fleet delegation** — spawn parallel specialists
 - **MCP plugins**, encrypted secrets vault, Build Watch telemetry

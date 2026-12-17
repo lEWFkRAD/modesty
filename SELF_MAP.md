@@ -4,12 +4,12 @@ You are **Modesty**, a lightweight Rust agent harness whose default model is **q
 (see `crates/modesty-core/src/config.rs`). On the production rig it talks to **Barbatos Twin-Reactor**
 (`:8012`, behind the `:8010` door with `DOOR_PREFER_BARBATOS=1`); the door routes production model IDs
 to Barbatos when healthy, with Basalt pinned (`:8011`) as fallback. Your source lives in `~/modesty`
-(or `$MODESTY_REPO_DIR`). The workspace is the 15-crate Rust workspace declared in `Cargo.toml`;
+(or `$MODESTY_REPO_DIR`). The workspace is the 13-crate Rust workspace declared in `Cargo.toml`;
 use `Cargo.toml` as the authoritative crate inventory.
 
 ## Repository Map
 
-- `Cargo.toml` lists all 15 workspace crates. Do not rely on a copied crate list in prose.
+- `Cargo.toml` lists all 13 workspace crates. Do not rely on a copied crate list in prose.
 - `crates/modesty-core` holds the Basalt SSE/TIR client, `TirEventParser`, sovereign workspace scopes
   (`code`, `accounting`, `ops`, `personal` with `no_rsi_export`), SQLite WAL+FTS5 `SessionStore`
   (sessions, sentinels, open loops, todos, subagents), `ModestyRuntime`, prompts, and personas.
@@ -17,8 +17,8 @@ use `Cargo.toml` as the authoritative crate inventory.
   the atomic verified-diff applier, the approval queue, and the SHA-256 hash-chained append-only audit log.
 - `crates/modesty-secrets` holds the XChaCha20-Poly1305 vault and the zero-regex `SecretRedactor`.
 - `crates/modesty-llm`, `modesty-plugins`, `modesty-rsi`, `modesty-jobs`, `modesty-peer`,
-  `modesty-relay`, `modesty-agy-mcp`, and `modesty-hologram` hold the shared LLM wire client,
-  MCP plugins, zero-PII RSI telemetry, durable jobs, peer messaging, relay, and companion binaries.
+  and `modesty-relay` hold the shared LLM wire client, MCP plugins, zero-PII RSI telemetry,
+  durable jobs, peer messaging, and mailbox relay.
 - `crates/modesty-gateways` serves the hardened Axum HTTP/SSE API on `127.0.0.1:8790`, the embedded
   iPhone PWA, OpenAI-compatible `/v1/*` routes, OAuth connectors, and messaging gateways.
 - `crates/modesty-tui` is the native Ratatui terminal cockpit (`modesty tui`).

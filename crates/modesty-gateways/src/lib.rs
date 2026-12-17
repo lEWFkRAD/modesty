@@ -186,6 +186,10 @@ pub fn build_router_with_state(state: AppState) -> Router {
             "/api/updates/upload/{platform}/{version}/{filename}",
             axum::routing::put(api_updates_upload),
         )
+        .route(
+            "/api/client-diagnostics",
+            post(routes::diagnostics::api_client_diagnostics),
+        )
         .route("/api/pairing", get(api_pairing))
         .route("/api/pairing.svg", get(api_pairing_svg))
         .route("/api/auth/login", post(api_auth_login))

@@ -3,18 +3,26 @@ use anyhow::Result;
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse, Response,
+    },
     Json,
 };
+use futures_util::{Stream, StreamExt};
 use modesty_core::{
     ChatMessage, MemorySnapshot, ModestyConfig, ModestyRuntime, SessionSummary, StreamEvent,
     ThinkingLevel,
 };
 use modesty_effects::{EffectDecision, EffectPolicy};
-use modesty_rsi::RsiTrainConfig;
+use modesty_rsi::{RsiTrainConfig, TurnTrace};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::convert::Infallible;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// One artifact in the server-side Artifact Library (`GET /api/artifacts`).
 /// Field names mirror the iOS `ArtifactItem` model (ArtifactLibrary.swift)
@@ -711,6 +719,12 @@ pub(crate) struct OpenAiChatMessage {
     content: Value,
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct OpenAiStreamOptions {
+    #[serde(default)]
+    pub(crate) include_usage: bool,
+}
+
 #[derive(Deserialize)]
 pub(crate) struct OpenAiChatReq {
     model: Option<String>,
@@ -719,6 +733,12 @@ pub(crate) struct OpenAiChatReq {
     /// Optional per-request completion cap from the caller (OpenAI `max_tokens`).
     /// Clamped against the runtime cap in `api_openai_chat_completions`.
     pub(crate) max_tokens: Option<u32>,
+    /// F-03 / MOD-529: when true, emit OpenAI `chat.completion.chunk` SSE events.
+    #[serde(default)]
+    pub(crate) stream: bool,
+    /// Optional OpenAI `stream_options` (supports `include_usage: true`).
+    #[serde(default)]
+    pub(crate) stream_options: Option<OpenAiStreamOptions>,
 }
 
 pub(crate) fn resolve_openai_scope_and_persona(
@@ -949,12 +969,212 @@ pub(crate) fn resolve_openai_model(
         .ok_or_else(|| format!("unknown model '{}' — see GET /v1/models", m))
 }
 
+fn openai_usage_json(trace: &TurnTrace) -> Value {
+    json!({
+        "prompt_tokens": trace.prompt_tokens,
+        "completion_tokens": trace.completion_tokens,
+        "total_tokens": trace.prompt_tokens + trace.completion_tokens,
+        "prompt_tokens_details": {
+            "cached_tokens": trace.cached_prompt_tokens,
+        },
+        "completion_tokens_details": {
+            "reasoning_tokens": trace.reasoning_tokens,
+        },
+    })
+}
+
+/// Cancels the in-flight runtime turn when a streaming HTTP client disconnects
+/// before the turn finishes. Disarmed once `Done`, `Error`, or channel EOF occurs.
+struct OpenAiSseCancelGuard {
+    rt: Option<Arc<ModestyRuntime>>,
+    session_id: String,
+    disarmed: bool,
+}
+
+impl OpenAiSseCancelGuard {
+    fn new(rt: Option<Arc<ModestyRuntime>>, session_id: String) -> Self {
+        Self {
+            rt,
+            session_id,
+            disarmed: false,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.disarmed = true;
+    }
+}
+
+impl Drop for OpenAiSseCancelGuard {
+    fn drop(&mut self) {
+        if !self.disarmed {
+            if let Some(ref rt) = self.rt {
+                rt.cancel_active_turn(&self.session_id);
+            }
+        }
+    }
+}
+
+pub(crate) struct OpenAiSseMeta {
+    pub(crate) completion_id: String,
+    pub(crate) created: i64,
+    pub(crate) model: String,
+    pub(crate) session_id: String,
+    pub(crate) active_scope: Option<String>,
+    pub(crate) include_usage: bool,
+}
+
+struct OpenAiSseState {
+    rx: tokio::sync::mpsc::UnboundedReceiver<StreamEvent>,
+    meta: OpenAiSseMeta,
+    emitted_role: bool,
+    emitted_content: bool,
+    terminal_queued: bool,
+    pending: VecDeque<String>,
+    cancel_guard: OpenAiSseCancelGuard,
+}
+
+impl OpenAiSseState {
+    fn chunk_payload(
+        &self,
+        delta: Value,
+        finish_reason: Option<&str>,
+        include_session_meta: bool,
+    ) -> String {
+        let mut obj = json!({
+            "id": self.meta.completion_id,
+            "object": "chat.completion.chunk",
+            "created": self.meta.created,
+            "model": self.meta.model,
+            "choices": [{
+                "index": 0,
+                "delta": delta,
+                "finish_reason": finish_reason,
+            }],
+        });
+        if include_session_meta {
+            obj["modesty_session_id"] = json!(self.meta.session_id);
+            obj["modesty_scope"] = json!(self.meta.active_scope);
+        }
+        obj.to_string()
+    }
+
+    fn usage_chunk_payload(&self, trace: &TurnTrace) -> String {
+        json!({
+            "id": self.meta.completion_id,
+            "object": "chat.completion.chunk",
+            "created": self.meta.created,
+            "model": self.meta.model,
+            "choices": [],
+            "usage": openai_usage_json(trace),
+        })
+        .to_string()
+    }
+}
+
+/// Maps runtime `StreamEvent`s into OpenAI `chat.completion.chunk` SSE data
+/// payloads ending with `[DONE]`.
+pub(crate) fn openai_chat_sse_stream(
+    rx: tokio::sync::mpsc::UnboundedReceiver<StreamEvent>,
+    meta: OpenAiSseMeta,
+    cancel_runtime: Option<Arc<ModestyRuntime>>,
+) -> impl Stream<Item = String> {
+    let cancel_guard = OpenAiSseCancelGuard::new(cancel_runtime, meta.session_id.clone());
+    let state = OpenAiSseState {
+        rx,
+        meta,
+        emitted_role: false,
+        emitted_content: false,
+        terminal_queued: false,
+        pending: VecDeque::new(),
+        cancel_guard,
+    };
+
+    futures_util::stream::unfold(state, |mut st| async move {
+        loop {
+            if let Some(next_payload) = st.pending.pop_front() {
+                return Some((next_payload, st));
+            }
+            if st.terminal_queued {
+                return None;
+            }
+            if !st.emitted_role {
+                st.emitted_role = true;
+                let role_chunk =
+                    st.chunk_payload(json!({ "role": "assistant", "content": "" }), None, true);
+                return Some((role_chunk, st));
+            }
+
+            match st.rx.recv().await {
+                Some(StreamEvent::ContentDelta { text }) => {
+                    if !text.is_empty() {
+                        st.emitted_content = true;
+                        let payload = st.chunk_payload(json!({ "content": text }), None, false);
+                        return Some((payload, st));
+                    }
+                }
+                Some(StreamEvent::ReasoningDelta { text }) => {
+                    if !text.is_empty() {
+                        let payload =
+                            st.chunk_payload(json!({ "reasoning_content": text }), None, false);
+                        return Some((payload, st));
+                    }
+                }
+                Some(StreamEvent::Done { trace }) => {
+                    st.cancel_guard.disarm();
+                    if !st.emitted_content && !trace.response_preview.trim().is_empty() {
+                        st.emitted_content = true;
+                        st.pending.push_back(st.chunk_payload(
+                            json!({ "content": trace.response_preview }),
+                            None,
+                            false,
+                        ));
+                    }
+                    st.pending
+                        .push_back(st.chunk_payload(json!({}), Some("stop"), true));
+                    if st.meta.include_usage {
+                        st.pending.push_back(st.usage_chunk_payload(&trace));
+                    }
+                    st.pending.push_back("[DONE]".to_string());
+                    st.terminal_queued = true;
+                }
+                Some(StreamEvent::Error { message }) => {
+                    st.cancel_guard.disarm();
+                    st.pending.push_back(
+                        json!({
+                            "error": {
+                                "message": message,
+                                "type": "server_error",
+                                "code": null,
+                            }
+                        })
+                        .to_string(),
+                    );
+                    st.pending.push_back("[DONE]".to_string());
+                    st.terminal_queued = true;
+                }
+                Some(_) => {
+                    // Internal runtime events (tool progress, TIR hops, checkpoints, etc.)
+                    // are not part of the OpenAI chat.completion.chunk wire schema.
+                }
+                None => {
+                    st.cancel_guard.disarm();
+                    st.pending
+                        .push_back(st.chunk_payload(json!({}), Some("stop"), true));
+                    st.pending.push_back("[DONE]".to_string());
+                    st.terminal_queued = true;
+                }
+            }
+        }
+    })
+}
+
 /// OpenAI-compatible chat completions endpoint (e.g. for Kindle Scribe Pages / Notebook Bridge).
 pub(crate) async fn api_openai_chat_completions(
     State(rt): State<Arc<ModestyRuntime>>,
     headers: HeaderMap,
     Json(req): Json<OpenAiChatReq>,
-) -> Result<Json<Value>, (StatusCode, String)> {
+) -> Result<Response, (StatusCode, String)> {
     let last_user_msg = req.messages.iter().rev().find(|m| m.role == "user");
     let user_text = last_user_msg
         .map(|m| extract_openai_text(&m.content))
@@ -1074,12 +1294,78 @@ pub(crate) async fn api_openai_chat_completions(
     // F-09: honor the caller's max_tokens cap, clamped against the runtime cap.
     // Absent cap -> None -> the runtime configured cap applies as before.
     let max_tokens_cap = req.max_tokens.map(|m| m.min(rt.config.max_tokens));
+    let active_scope = rt.sessions.get_session_scope(&sid).await.ok().flatten();
+    let model = match model_override.clone() {
+        Some(m) => m,
+        None => rt.active_model().await,
+    };
+
+    if req.stream {
+        let include_usage = req
+            .stream_options
+            .as_ref()
+            .is_some_and(|opts| opts.include_usage);
+        let completion_id = format!("chatcmpl-{}", uuid::Uuid::new_v4());
+        let created = chrono::Utc::now().timestamp();
+        let rt_turn = rt.clone();
+        let sid_turn = sid.clone();
+        let text_turn = effective_text.to_string();
+        tokio::spawn(async move {
+            if let Err(e) = rt_turn
+                .run_turn_with_overrides(
+                    &sid_turn,
+                    &text_turn,
+                    images_opt,
+                    model_override,
+                    None,
+                    max_tokens_cap,
+                    tx.clone(),
+                )
+                .await
+            {
+                let scrubbed = rt_turn.scrub(&e.to_string());
+                let _ = tx.send(StreamEvent::Error { message: scrubbed });
+            }
+        });
+
+        let mut resp_headers = sse_response_headers();
+        if let Ok(val) = HeaderValue::from_str(&sid) {
+            resp_headers.insert(HeaderName::from_static("x-modesty-session-id"), val);
+        }
+        if let Some(ref sc) = active_scope {
+            if let Ok(val) = HeaderValue::from_str(sc) {
+                resp_headers.insert(HeaderName::from_static("x-modesty-scope"), val);
+            }
+        }
+
+        let stream = openai_chat_sse_stream(
+            rx,
+            OpenAiSseMeta {
+                completion_id,
+                created,
+                model,
+                session_id: sid,
+                active_scope,
+                include_usage,
+            },
+            Some(rt),
+        )
+        .map(|payload| Ok::<Event, Infallible>(Event::default().data(payload)));
+
+        let sse = Sse::new(stream).keep_alive(
+            KeepAlive::new()
+                .interval(Duration::from_secs(15))
+                .text("keepalive"),
+        );
+        return Ok((resp_headers, sse).into_response());
+    }
+
     let trace = rt
         .run_turn_with_overrides(
             &sid,
             effective_text,
             images_opt,
-            model_override.clone(),
+            model_override,
             None,
             max_tokens_cap,
             tx,
@@ -1101,10 +1387,6 @@ pub(crate) async fn api_openai_chat_completions(
     } else {
         content
     };
-    let model = match model_override {
-        Some(m) => m,
-        None => rt.active_model().await,
-    };
     let mut message = json!({
         "role": "assistant",
         "content": reply,
@@ -1112,7 +1394,6 @@ pub(crate) async fn api_openai_chat_completions(
     if !reasoning.trim().is_empty() {
         message["reasoning_content"] = json!(reasoning);
     }
-    let active_scope = rt.sessions.get_session_scope(&sid).await.ok().flatten();
     Ok(Json(json!({
         "id": format!("chatcmpl-{}", trace.id),
         "object": "chat.completion",
@@ -1125,18 +1406,9 @@ pub(crate) async fn api_openai_chat_completions(
             "message": message,
             "finish_reason": "stop",
         }],
-        "usage": {
-            "prompt_tokens": trace.prompt_tokens,
-            "completion_tokens": trace.completion_tokens,
-            "total_tokens": trace.prompt_tokens + trace.completion_tokens,
-            "prompt_tokens_details": {
-                "cached_tokens": trace.cached_prompt_tokens,
-            },
-            "completion_tokens_details": {
-                "reasoning_tokens": trace.reasoning_tokens,
-            },
-        }
-    })))
+        "usage": openai_usage_json(&trace),
+    }))
+    .into_response())
 }
 
 pub(crate) async fn api_plugins(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {

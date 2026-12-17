@@ -1,0 +1,56 @@
+[15:52:24 +0s] === modesty stress battery v2 start (pid 9768, target 7200s) ===
+[15:52:24 +0s] PHASE 0: build identity + config snapshot
+[15:52:24 +0s] build_git_sha=80f86f7 gw_status=degraded hindsight_healthy=False
+[15:52:24 +0s] PHASE A: API surface sweep (GET) — 104 routes
+[15:52:28 +4s] ANOMALY[http_5xx]: GET /api/build-watch -> 503 <!doctype html><html><body style="background:#1b1b1f;color:#e9e6dd;font-family:sans-serif;padding:24px"><h3>Build Watch is offline</h3><p>Click <b>Sta
+[15:52:30 +6s] ANOMALY[http_5xx]: GET /api/excel/health -> 503 {"error":"excel adapter token not configured"}
+[15:53:09 +45s] ANOMALY[http_timeout_or_conn_fail]: GET /api/sentinels/stream -> TimeoutError: timed out
+[15:53:18 +54s] PHASE A done: 104 routes probed
+[15:53:18 +54s] PHASE B: idle-model performance benchmark (cold -> warm matrix)
+[15:53:41 +77s] ANOMALY[maxtok_overrun]: max_tokens=10 -> completion_tokens=190 (finish_reason=stop)
+[15:53:45 +81s] ANOMALY[maxtok_overrun]: max_tokens=64 -> completion_tokens=149 (finish_reason=stop)
+[15:54:26 +122s] PHASE B done
+[15:54:26 +122s] PHASE C: malformed input / robustness fuzz
+[15:55:06 +162s] PHASE C done
+[15:55:06 +162s] PHASE D: CLI surface (full binary path)
+[15:55:12 +168s] ANOMALY[cli_nonzero_exit]: /home/peer-host/work/modesty/target/release/modesty jobs -> exit 2 Durable long-running jobs: journal-backed, resumable multi-hour tasks
+
+Usage: modesty jobs [OPTIONS] <COMMAND>
+
+Commands
+[15:55:13 +169s] ANOMALY[cli_nonzero_exit]: /home/peer-host/work/modesty/target/release/modesty rsi -> exit 2 RSI telemetry, JSONL export, and closed-loop trainer
+
+Usage: modesty rsi [OPTIONS] <COMMAND>
+
+Commands:
+  status     
+  
+[15:55:15 +171s] ANOMALY[cli_nonzero_exit]: /home/peer-host/work/modesty/target/release/modesty scope -> exit 2 Inspect Sovereign compartmented scopes (~/.modesty/scopes.toml)
+
+Usage: modesty scope [OPTIONS] <COMMAND>
+
+Commands:
+  l
+[15:55:22 +178s] PHASE D done
+[15:55:22 +178s] PHASE E: WAL sizes -> checkpoint -> WAL sizes (F-08 verification)
+[15:55:22 +178s] checkpoint exit=2 
+[15:55:22 +178s] journal: 6 lines, 0 err/warn lines
+[15:55:22 +178s] PHASE F: concurrency sweep — 3 trials per N (empty-200 distribution)
+[15:55:25 +181s] conc N=2 trial=0: served=1 empty200=1 errs=0 wall=3.0s
+[15:55:28 +184s] conc N=2 trial=1: served=1 empty200=1 errs=0 wall=0.6s
+[15:55:32 +188s] conc N=2 trial=2: served=1 empty200=1 errs=0 wall=0.5s
+[15:55:36 +192s] conc N=4 trial=0: served=3 empty200=1 errs=0 wall=1.4s
+[15:55:40 +196s] conc N=4 trial=1: served=3 empty200=1 errs=0 wall=1.2s
+[15:55:45 +201s] conc N=4 trial=2: served=3 empty200=1 errs=0 wall=1.5s
+[15:55:50 +206s] conc N=6 trial=0: served=5 empty200=1 errs=0 wall=2.0s
+[15:55:55 +210s] conc N=6 trial=1: served=5 empty200=1 errs=0 wall=1.6s
+[15:55:59 +215s] conc N=6 trial=2: served=5 empty200=1 errs=0 wall=1.2s
+[15:56:04 +220s] conc N=8 trial=0: served=7 empty200=1 errs=0 wall=2.7s
+[15:56:09 +225s] conc N=8 trial=1: served=7 empty200=1 errs=0 wall=1.7s
+[15:56:14 +230s] conc N=8 trial=2: served=7 empty200=1 errs=0 wall=2.0s
+[15:56:17 +233s] PHASE F done: aggregate {"2": {"empty200_counts": [1, 1, 1], "served_counts": [1, 1, 1], "wall_s": [3.0, 0.6, 0.5]}, "4": {"empty200_counts": [1, 1, 1], "served_counts": [3, 3, 3], "wall_s": [1.4, 1.2, 1.5]}, "6": {"empty200_counts": [1, 1, 1], "served_counts": [5, 5, 5], "wall_s": [2.0, 1.6, 1.2]}, "8": {"empty200_counts": [1, 1, 1], "served_counts": [7, 7, 7], "wall_s": [2.7, 1.7, 2.0]}}
+[15:56:17 +233s] PHASE G: approval pipeline — approve then deny
+[15:56:20 +236s] [approve] decided approve=True -> {"ok":true,"status":"ok","output":"---\n","audit_id":"7c7c6563-a9ee-4b89-b111-f4932e63ecf4"}
+[15:56:24 +240s] [deny] decided approve=False -> {"ok":false,"status":"denied","output":"denied by user","audit_id":"9b3f415d-617b-4842-a7d3-2d85364d4d1b"}
+[15:56:26 +242s] PHASE G done
+[15:56:26 +242s] SOAK: stretching to 7200s total with periodic light load

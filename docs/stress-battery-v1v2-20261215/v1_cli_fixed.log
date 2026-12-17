@@ -1,0 +1,268 @@
+=== modesty status ===
+Modesty Status
+  endpoint:     http://127.0.0.1:18085/v1
+  model:        humility (thinking=high)
+  tir_mode:     off
+  kernel_token: missing
+  basalt:       humility (loaded=true, ctx=131072)
+  gpu_vram:     22704.0 / 24576.0 MiB (36°C)
+  plugins:      0 configured plugin(s)
+
+RSI Scorecard (last 27 turns)
+  TIR hops: 0 (ok 0 / err 0) | TIR efficiency: 100.0%
+  KV: 0 rollbacks, 0 tokens reclaimed, 0 folds, 0 tokens saved | Cache hit: 60.3%
+  Client tools/turn: mean 0.00 (pre-TIR 9.9), p90 0 (pre-TIR 21), bursts>=5: 0.0% (pre-TIR 49.3%)
+  Median decode: 7.4 tok/s | Anomalous turns: 25
+  Verified diffs: 0 | feedback good 0 / bad 0
+
+[exit: 0]
+=== modesty models ===
+Active model:    humility
+Thinking level:  high (options: off, low, medium, high, max)
+
+Available models (1):
+ * humility                 basalt (128K ctx) [loaded]
+[exit: 0]
+=== modesty personas ===
+Built-in personas (mirroring Hermes profiles):
+  modesty              Default Modesty harness persona (self-modifiable harness).
+  coder                Build-and-fix worker. One task in, verified result out.
+  researcher           Evidence gatherer. Findings with sources, gaps stated plainly.
+  security-reviewer    Security-focused reviewer. Threats, risks, and concrete fixes.
+  accountant           Finance/accounting analyst. Ledgers, reconciliations, tax-adjacent checks.
+
+Select with: modesty --persona <name> ...
+[exit: 0]
+=== modesty plugins ===
+Manifests (0):
+Active MCP tools (0):
+[exit: 0]
+=== modesty jobs ===
+Durable long-running jobs: journal-backed, resumable multi-hour tasks
+
+Usage: modesty jobs [OPTIONS] <COMMAND>
+
+Commands:
+  create   Create a job from a plan JSON file (does not run it)
+  run      Run or continue a job in the foreground
+  resume   Resume a job with scope revalidation and version pin checks
+  status   Show the journal-derived state of a job
+  list     List all jobs and their states
+  approve  Approve a confirm-first step (human action)
+  deny     Deny a confirm-first step (human action)
+  control  Set the control flag: run | pause | stop | kill
+  verify   Run the independent verifier for a job parked at its verify step
+  tick     One scheduler tick: heartbeat, then resume resumable jobs
+  reports  Step summaries and the completion report for a job
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <CONFIG>
+          Path to TOML config file
+      --cwd <CWD>
+          Working directory passed to Basalt TIR
+      --passphrase-env <PASSPHRASE_ENV>
+          Env var holding optional vault passphrase [default: MODESTY_VAULT_PASSPHRASE]
+      --auto-approve
+          Auto-approve non-denied writes and commands (YOLO / AUTO-EXEC mode)
+      --persona <PERSONA>
+          Built-in persona to use (e.g. coder, researcher, security-reviewer, accountant)
+      --model <MODEL>
+[exit: 0]
+=== modesty rsi ===
+RSI telemetry, JSONL export, and closed-loop trainer
+
+Usage: modesty rsi [OPTIONS] <COMMAND>
+
+Commands:
+  status  
+  export  
+  train   
+  triage  Run the Pillar 4 Co-Evolution Router to classify anomalies into Harness, RLVR, and Drafter queues
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <CONFIG>
+          Path to TOML config file
+      --cwd <CWD>
+          Working directory passed to Basalt TIR
+      --passphrase-env <PASSPHRASE_ENV>
+          Env var holding optional vault passphrase [default: MODESTY_VAULT_PASSPHRASE]
+      --auto-approve
+          Auto-approve non-denied writes and commands (YOLO / AUTO-EXEC mode)
+      --persona <PERSONA>
+          Built-in persona to use (e.g. coder, researcher, security-reviewer, accountant)
+      --model <MODEL>
+          Override active model ID (e.g. inkling2-mini)
+      --thinking <THINKING>
+          Thinking / reasoning effort level (off, low, medium, high, max)
+      --data-dir <DATA_DIR>
+          Override data directory (portable mode, per-drive state). Wins over MODESTY_DATA_DIR and any config.toml data_dir
+      --base-url <BASE_URL>
+          Override Basalt base URL (e.g. a cloudflare tunnel). Wins over MODESTY_BASE_URL and any config.toml base_url
+[exit: 0]
+=== modesty audit ===
+(no audit records yet)
+[exit: 0]
+=== modesty scope ===
+Inspect Sovereign compartmented scopes (~/.modesty/scopes.toml)
+
+Usage: modesty scope [OPTIONS] <COMMAND>
+
+Commands:
+  list  List configured scopes with isolation, Hindsight bank, and export flags
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <CONFIG>
+          Path to TOML config file
+      --cwd <CWD>
+          Working directory passed to Basalt TIR
+      --passphrase-env <PASSPHRASE_ENV>
+          Env var holding optional vault passphrase [default: MODESTY_VAULT_PASSPHRASE]
+      --auto-approve
+          Auto-approve non-denied writes and commands (YOLO / AUTO-EXEC mode)
+      --persona <PERSONA>
+          Built-in persona to use (e.g. coder, researcher, security-reviewer, accountant)
+      --model <MODEL>
+          Override active model ID (e.g. inkling2-mini)
+      --thinking <THINKING>
+          Thinking / reasoning effort level (off, low, medium, high, max)
+      --data-dir <DATA_DIR>
+          Override data directory (portable mode, per-drive state). Wins over MODESTY_DATA_DIR and any config.toml data_dir
+      --base-url <BASE_URL>
+          Override Basalt base URL (e.g. a cloudflare tunnel). Wins over MODESTY_BASE_URL and any config.toml base_url
+  -h, --help
+          Print help
+[exit: 0]
+=== modesty checkpoint ===
+List or restore git tree workspace checkpoints for a session
+
+Usage: modesty checkpoint [OPTIONS] <COMMAND>
+
+Commands:
+  list     List saved git tree checkpoints for a session
+  restore  Restore workspace files to a saved session checkpoint (saves a safety backup ref first)
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <CONFIG>
+          Path to TOML config file
+      --cwd <CWD>
+          Working directory passed to Basalt TIR
+      --passphrase-env <PASSPHRASE_ENV>
+          Env var holding optional vault passphrase [default: MODESTY_VAULT_PASSPHRASE]
+      --auto-approve
+          Auto-approve non-denied writes and commands (YOLO / AUTO-EXEC mode)
+      --persona <PERSONA>
+          Built-in persona to use (e.g. coder, researcher, security-reviewer, accountant)
+      --model <MODEL>
+          Override active model ID (e.g. inkling2-mini)
+      --thinking <THINKING>
+          Thinking / reasoning effort level (off, low, medium, high, max)
+      --data-dir <DATA_DIR>
+          Override data directory (portable mode, per-drive state). Wins over MODESTY_DATA_DIR and any config.toml data_dir
+      --base-url <BASE_URL>
+          Override Basalt base URL (e.g. a cloudflare tunnel). Wins over MODESTY_BASE_URL and any config.toml base_url
+  -h, --help
+          Print help
+[exit: 0]
+=== modesty secret --help ===
+Manage encrypted secrets vault (~/.modesty/vault.enc)
+
+Usage: modesty secret [OPTIONS] <COMMAND>
+
+Commands:
+  set   
+  list  
+  rm    
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <CONFIG>
+          Path to TOML config file
+      --cwd <CWD>
+          Working directory passed to Basalt TIR
+      --passphrase-env <PASSPHRASE_ENV>
+          Env var holding optional vault passphrase [default: MODESTY_VAULT_PASSPHRASE]
+      --auto-approve
+          Auto-approve non-denied writes and commands (YOLO / AUTO-EXEC mode)
+      --persona <PERSONA>
+          Built-in persona to use (e.g. coder, researcher, security-reviewer, accountant)
+      --model <MODEL>
+          Override active model ID (e.g. inkling2-mini)
+      --thinking <THINKING>
+          Thinking / reasoning effort level (off, low, medium, high, max)
+      --data-dir <DATA_DIR>
+          Override data directory (portable mode, per-drive state). Wins over MODESTY_DATA_DIR and any config.toml data_dir
+      --base-url <BASE_URL>
+          Override Basalt base URL (e.g. a cloudflare tunnel). Wins over MODESTY_BASE_URL and any config.toml base_url
+  -h, --help
+[exit: 0]
+=== modesty portable --help ===
+Prepare a portable drive layout: binary + data dir + launcher
+
+Usage: modesty portable [OPTIONS] <DIR>
+
+Arguments:
+  <DIR>  Target directory on the drive (e.g. /mnt/usb/modesty)
+
+Options:
+      --base-url <BASE_URL>
+          Basalt base URL to bake into the drive config (e.g. tunnel URL)
+      --config <CONFIG>
+          Path to TOML config file
+      --cwd <CWD>
+          Working directory passed to Basalt TIR
+      --desktop
+          Also stamp a .desktop icon launcher for file-manager double-click
+      --binary <BINARY>
+          Copy a specific binary onto the drive instead of the running one (e.g. a Windows .exe built on another machine)
+      --passphrase-env <PASSPHRASE_ENV>
+          Env var holding optional vault passphrase [default: MODESTY_VAULT_PASSPHRASE]
+      --auto-approve
+          Auto-approve non-denied writes and commands (YOLO / AUTO-EXEC mode)
+      --persona <PERSONA>
+          Built-in persona to use (e.g. coder, researcher, security-reviewer, accountant)
+      --model <MODEL>
+          Override active model ID (e.g. inkling2-mini)
+      --thinking <THINKING>
+          Thinking / reasoning effort level (off, low, medium, high, max)
+      --data-dir <DATA_DIR>
+          Override data directory (portable mode, per-drive state). Wins over MODESTY_DATA_DIR and any config.toml data_dir
+[exit: 0]
+=== modesty ui --help ===
+Launch the Sovereign Studio Electron desktop UI
+
+Usage: modesty ui [OPTIONS] [ARGS]...
+
+Arguments:
+  [ARGS]...  Optional extra arguments forwarded to desktop/launch.sh
+
+Options:
+      --config <CONFIG>
+          Path to TOML config file
+      --cwd <CWD>
+          Working directory passed to Basalt TIR
+      --passphrase-env <PASSPHRASE_ENV>
+          Env var holding optional vault passphrase [default: MODESTY_VAULT_PASSPHRASE]
+      --auto-approve
+          Auto-approve non-denied writes and commands (YOLO / AUTO-EXEC mode)
+      --persona <PERSONA>
+          Built-in persona to use (e.g. coder, researcher, security-reviewer, accountant)
+      --model <MODEL>
+          Override active model ID (e.g. inkling2-mini)
+      --thinking <THINKING>
+          Thinking / reasoning effort level (off, low, medium, high, max)
+      --data-dir <DATA_DIR>
+          Override data directory (portable mode, per-drive state). Wins over MODESTY_DATA_DIR and any config.toml data_dir
+      --base-url <BASE_URL>
+          Override Basalt base URL (e.g. a cloudflare tunnel). Wins over MODESTY_BASE_URL and any config.toml base_url
+  -h, --help
+          Print help
+[exit: 0]
+=== modesty ask ===
+PONG-CLI-OK
+▲ 0 steps · 57 tok/s · KV ▪▫▫▫▫▫▫▫▫▫▫▫ 7219 tok
+
+[exit: 0]

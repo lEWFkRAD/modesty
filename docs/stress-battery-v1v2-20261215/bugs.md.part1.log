@@ -1,0 +1,2 @@
+- **http_5xx** (+4s): `GET /api/build-watch -> 503 <!doctype html><html><body style="background:#1b1b1f;color:#e9e6dd;font-family:sans-serif;padding:24px"><h3>Build Watch is offline</h3><p>Click <b>Sta`
+- **http_5xx** (+7s): `GET /api/excel/health -> 503 {"error":"excel adapter token not configured"}`

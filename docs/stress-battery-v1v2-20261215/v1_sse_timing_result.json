@@ -1,0 +1,24 @@
+[
+ {
+  "endpoint": "/api/chat-stream",
+  "ttft_s": 5.71,
+  "wall_s": 5.95,
+  "n_lines": 84,
+  "event_kinds": [
+   "reasoning_delta",
+   "content_delta",
+   "done"
+  ]
+ },
+ {
+  "endpoint": "/api/chat",
+  "ttft_s": 13.76,
+  "wall_s": 14.35,
+  "n_lines": 186,
+  "event_kinds": [
+   "reasoning_delta",
+   "content_delta",
+   "done"
+  ]
+ }
+]

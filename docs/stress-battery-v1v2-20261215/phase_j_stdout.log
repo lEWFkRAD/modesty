@@ -1,0 +1,13 @@
+[16:50:22 +0s] === phase J start (session isolation + cancel timing) ===
+[16:50:22 +0s] J1: session isolation at effort=medium — 2 concurrent requests, distinct session ids
+[16:50:24 +1s] J1 trial=0: empties=0/2 served=2/2 walls=[1207.5, 1415.1] cts=[30, 31]
+[16:50:26 +3s] J1 trial=1: empties=0/2 served=2/2 walls=[1202.2, 1402.2] cts=[24, 31]
+[16:50:28 +6s] J1 trial=2: empties=0/2 served=2/2 walls=[1216.9, 1365.8] cts=[31, 24]
+[16:50:29 +7s] J2: cancel-timing contract at effort=medium — staggered same-session, 5 trials x 3 requests
+[16:50:32 +10s] J2 trial=0: cancel walls=[303.1, 304.2] served_wall=2431.4ms served_ct=31
+[16:50:34 +12s] J2 trial=1: cancel walls=[303.3, 303.8] served_wall=427.5ms served_ct=25
+[16:50:36 +14s] J2 trial=2: cancel walls=[303.3, 302.6] served_wall=491.8ms served_ct=39
+[16:50:39 +16s] J2 trial=3: cancel walls=[302.2, 302.4] served_wall=471.6ms served_ct=45
+[16:50:41 +18s] J2 trial=4: cancel walls=[303.8, 304.2] served_wall=421.9ms served_ct=35
+[16:50:42 +19s] J2 verdict: cancelled-turn unwind wall_ms n=10 p50=303.3 p95=304.2 min=302.2 max=304.2
+[16:50:42 +19s] === phase J complete: 19.5s, 0 anomalies ===

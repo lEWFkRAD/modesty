@@ -300,8 +300,16 @@ impl CheckpointManager {
 
     /// Enumerate session ids that have at least one checkpoint ref, most recent first.
     /// A ref is `refs/modesty/checkpoints/<session>/<turn_id>`; the session
-    /// component is the first path segment after the prefix. Sorted by git creatordate
-    /// so the caller can pick the most recent session.
+    /// component is the first path segment after the prefix.
+    ///
+    /// Recency is derived from the per-session MAXIMUM turn id: turn ids are
+    /// timestamp-prefixed (`%Y%m%d%H%M%S`-uuid6), so the largest turn id is a
+    /// chronological heuristic for the most recently checkpointed session.
+    /// Note that git's `creatordate` is EMPTY for the tree-pointing refs this
+    /// manager writes, so `--sort=creatordate` degenerates to a no-op and
+    /// refname-order enumeration cannot be trusted for recency. Callers with
+    /// sessions.db access should prefer its `updated_at` ordering (see the
+    /// CLI bare-checkpoint path).
     pub fn list_sessions(&self) -> Result<Vec<String>> {
         let Some(root) = self.git_root() else {
             return Ok(Vec::new());
@@ -310,14 +318,14 @@ impl CheckpointManager {
         let out = std::process::Command::new("git")
             .arg("-C")
             .arg(&root)
-            .args(["for-each-ref", "--sort=creatordate", "--format=%(refname)", prefix])
+            .args(["for-each-ref", "--format=%(refname)", prefix])
             .output()
             .context("git for-each-ref failed")?;
         if !out.status.success() {
             return Ok(Vec::new());
         }
         let text = String::from_utf8_lossy(&out.stdout);
-        let mut seen: Vec<String> = Vec::new();
+        let mut max_turn: std::collections::HashMap<String, String> = std::collections::HashMap::new();
         for line in text.lines() {
             let trimmed = line.trim();
             if trimmed.is_empty() {
@@ -326,24 +334,27 @@ impl CheckpointManager {
             let Some(rest) = trimmed.strip_prefix(prefix) else {
                 continue;
             };
-            let Some(session) = rest.split('/').next() else {
+            let mut parts = rest.split('/');
+            let Some(session) = parts.next() else {
                 continue;
             };
             if session.is_empty() {
                 continue;
             }
-            // refs are sorted oldest-first by creatordate; insert at front so the
-            // most recent session ends up first.
-            seen.insert(0, session.to_string());
-        }
-        // dedupe, preserving most-recent-first order
-        let mut result: Vec<String> = Vec::new();
-        for s in seen {
-            if !result.contains(&s) {
-                result.push(s);
+            let Some(turn_id) = parts.next() else {
+                continue;
+            };
+            if turn_id.is_empty() {
+                continue;
+            }
+            let entry = max_turn.entry(session.to_string()).or_insert_with(|| turn_id.to_string());
+            if turn_id > entry.as_str() {
+                *entry = turn_id.to_string();
             }
         }
-        Ok(result)
+        let mut sessions: Vec<(String, String)> = max_turn.into_iter().collect();
+        sessions.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        Ok(sessions.into_iter().map(|(s, _)| s).collect())
     }
 
     /// Restore the working tree to a previously saved checkpoint tree hash.
@@ -473,18 +484,21 @@ mod tests {
         let (_dir, root) = init_temp_repo();
         let mgr = CheckpointManager::new(root.clone());
 
-        // create checkpoints for two sessions; beta's last checkpoint is created last
-        mgr.create_checkpoint("alpha", "turn-a1", "dummy").expect("alpha turn-a1");
-        mgr.create_checkpoint("alpha", "turn-a2", "dummy").expect("alpha turn-a2");
-        // ensure a distinct creatordate ordering (git creatordate is second-granularity)
-        std::thread::sleep(std::time::Duration::from_millis(1100));
-        mgr.create_checkpoint("beta", "turn-b1", "dummy").expect("beta turn-b1");
-        mgr.create_checkpoint("beta", "turn-b2", "dummy").expect("beta turn-b2");
+        // create the alphabetically-LAST session FIRST, then the
+        // alphabetically-FIRST session LAST, with timestamp-prefixed turn ids.
+        mgr.create_checkpoint("zeta", "20261216000000-z1", "dummy").expect("zeta turn");
+        mgr.create_checkpoint("alpha", "20261216000001-a1", "dummy").expect("alpha turn-a1");
+        mgr.create_checkpoint("alpha", "20261216000002-a2", "dummy").expect("alpha turn-a2");
 
         let sessions = mgr.list_sessions().expect("list_sessions");
-        assert_eq!(sessions.len(), 2, "expected two sessions, got {sessions:?}");
-        assert_eq!(sessions[0], "beta", "most recent session should come first");
-        assert_eq!(sessions[1], "alpha");
+        assert_eq!(sessions, vec!["alpha".to_string(), "zeta".to_string()],
+            "most recently checkpointed session should come first, got {sessions:?}");
+
+        // within-session ordering: newest turn id first
+        let checkpoints = mgr.list_checkpoints("alpha").expect("list_checkpoints");
+        let turn_ids: Vec<&str> = checkpoints.iter().map(|c| c.turn_id.as_str()).collect();
+        assert_eq!(turn_ids, vec!["20261216000002-a2", "20261216000001-a1"],
+            "checkpoints should be newest-first, got {turn_ids:?}");
     }
 
     #[test]

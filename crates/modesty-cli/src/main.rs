@@ -1766,16 +1766,44 @@ fn cmd_scope(cli: &Cli, action: ScopeAction) -> Result<()> {
     Ok(())
 }
 
+/// Pick the most recently used session that has checkpoint refs.
+/// Prefers sessions.db recency (updated_at DESC, strictly read-only) when
+/// the store exists; otherwise falls back to the checkpoint manager's own
+/// recency heuristic (max turn id per session).
+fn most_recent_checkpoint_session(mgr: &CheckpointManager, cfg: &ModestyConfig) -> Option<String> {
+    let db_path = ModestyConfig::expand_path(&cfg.data_dir).join("sessions.db");
+    if db_path.exists() {
+        if let Ok(store) = modesty_core::store::SessionStore::open(&db_path) {
+            if let Ok(rt) = current_thread_rt() {
+                if let Ok(db_sessions) = rt.block_on(store.list_sessions()) {
+                    let with_checkpoints: std::collections::HashSet<String> =
+                        mgr.list_sessions().unwrap_or_default().into_iter().collect();
+                    for s in db_sessions {
+                        let sanitized = CheckpointManager::sanitize_ref_component(&s.id);
+                        if with_checkpoints.contains(&sanitized) {
+                            return Some(sanitized);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    mgr.list_sessions().ok().and_then(|v| v.into_iter().next())
+}
+
 fn cmd_checkpoint(cli: &Cli, action: Option<CheckpointAction>) -> Result<()> {
     let cfg = load_config(cli)?;
     let mgr = CheckpointManager::new(PathBuf::from(&cfg.cwd));
     match action {
         // Bare `modesty checkpoint`: list the most recent session's checkpoints.
+        // Recency prefers sessions.db (updated_at DESC, strictly read-only) when
+        // the store exists; otherwise falls back to the checkpoint manager's
+        // own recency heuristic (max turn id per session).
         None => {
-            let sessions = mgr.list_sessions()?;
-            match sessions.first() {
+            let session = most_recent_checkpoint_session(&mgr, &cfg);
+            match session {
                 Some(session) => {
-                    let items = mgr.list_checkpoints(session)?;
+                    let items = mgr.list_checkpoints(&session)?;
                     if items.is_empty() {
                         println!("(no checkpoints for session '{session}')");
                     } else {

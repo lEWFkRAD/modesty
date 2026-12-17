@@ -220,6 +220,7 @@ class AlwaysOnVoiceDaemon:
         self.sight_url = sight_url
         self.ghosthand_url = ghosthand_url
         self.modesty_url, self.modesty_token = _load_modesty_config()
+        self._modesty_session_id: str | None = None
         self.device = device
         self.wake_word_only = bool(wake_word_only)
         self.paused = False
@@ -340,11 +341,19 @@ class AlwaysOnVoiceDaemon:
         headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
         if self.modesty_token:
             headers["Authorization"] = f"Bearer {self.modesty_token}"
-        body = json.dumps({"session_id": "mouse-companion", "message": full_msg, "stream": True}).encode("utf-8")
+        req_payload: dict[str, Any] = {
+            "message": full_msg,
+            "origin": "hologram-voice",
+            "stream": True,
+        }
+        if self._modesty_session_id:
+            req_payload["session_id"] = self._modesty_session_id
+        body = json.dumps(req_payload).encode("utf-8")
         reply_chunks: list[str] = []
+        err_msg: str | None = None
         try:
             req = urllib.request.Request(f"{self.modesty_url}/api/chat", data=body, headers=headers, method="POST")
-            with urllib.request.urlopen(req, timeout=60.0) as resp:
+            with urllib.request.urlopen(req, timeout=90.0) as resp:
                 for raw_line in resp:
                     line = raw_line.decode("utf-8", errors="ignore").strip()
                     if not line.startswith("data:"):
@@ -356,6 +365,8 @@ class AlwaysOnVoiceDaemon:
                         ev = json.loads(payload_s)
                     except Exception:
                         continue
+                    if not self._modesty_session_id and ev.get("session_id"):
+                        self._modesty_session_id = str(ev["session_id"])
                     kind = ev.get("event") or ev.get("type") or ""
                     if kind == "reasoning_delta":
                         _write_hologram_voice_feed("thinking", "THINKING...", "".join(reply_chunks), False)
@@ -363,22 +374,28 @@ class AlwaysOnVoiceDaemon:
                         tool = str(ev.get("tool") or "tool").upper()
                         _write_hologram_voice_feed("working", f"TOOL: {tool}", "".join(reply_chunks), False)
                     elif kind == "content_delta":
-                        chunk = str(ev.get("text") or "")
+                        chunk = str(ev.get("text") or ev.get("delta") or "")
                         if chunk:
                             reply_chunks.append(chunk)
                             _write_hologram_voice_feed("replying", "REPLYING...", "".join(reply_chunks), False)
+                    elif kind == "error":
+                        err_msg = str(ev.get("message") or ev.get("error") or "Modesty error")
+                        _write_hologram_voice_feed("idle", "ERROR", err_msg, False)
+                        break
                     elif kind == "done":
                         break
         except Exception as err:
             _write_hologram_voice_feed("idle", "OFFLINE", f"Modesty gateway unreachable: {err}", False)
             return f"modesty:error ({err})"
 
+        if err_msg and not reply_chunks:
+            return f"modesty:error ({err_msg})"
         reply = "".join(reply_chunks).strip()
         if reply:
             _write_hologram_voice_feed("replying", "SPEAKING...", reply, True)
             self._speak_tts(reply)
             _write_hologram_voice_feed("idle", "READY", reply, False)
-            return f"modesty:replied ({len(reply)} chars)"
+            return f"modesty:replied ({len(reply)} chars, sid={self._modesty_session_id})"
         _write_hologram_voice_feed("idle", "READY", "Done!", True)
         return "modesty:done"
 

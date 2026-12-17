@@ -71,7 +71,6 @@ $Hash = (Get-FileHash -Path $DestBin -Algorithm SHA256).Hash.ToLowerInvariant()
 Copy-Item -Path (Join-Path $ScriptDir "config.staff.toml") -Destination (Join-Path $ReleaseDir "config.firm.toml") -Force
 Copy-Item -Path (Join-Path $ScriptDir "scopes.staff.toml") -Destination (Join-Path $ReleaseDir "scopes.staff.toml") -Force
 Copy-Item -Path (Join-Path $ScriptDir "update-modesty.ps1") -Destination (Join-Path $ReleaseDir "update-modesty.ps1") -Force
-Copy-Item -Path (Join-Path $ScriptDir "wire-excel-modesty.ps1") -Destination (Join-Path $ReleaseDir "wire-excel-modesty.ps1") -Force
 Copy-Item -Path (Join-Path $ScriptDir "ModestyDesktop.psm1") -Destination (Join-Path $ReleaseDir "ModestyDesktop.psm1") -Force
 
 foreach ($p in @("anydoc-mcp.toml", "openaccountants.toml", "zvec-grep.toml", "cua-history.toml")) {

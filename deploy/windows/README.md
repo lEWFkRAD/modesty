@@ -43,12 +43,7 @@ Add `-EnableSage50` only on authorized accounting machines.
 powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\publish-release.ps1 -PromoteCanaryToStable
 ```
 
-### 4. Wire the Excel task-pane add-in to Modesty
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\wire-excel-modesty.ps1
-```
-
-### 5. Deploy zero-SSH HTTP team-wiki on WINHOST
+### 4. Deploy zero-SSH HTTP team-wiki on WINHOST
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\install-team-wiki-server.ps1 -IssueFor @("userb","robin","cameron","casey","reception")
 ```

@@ -42,7 +42,6 @@ foreach ($hostName in $Targets) {
     & ssh -o ConnectTimeout=6 -o BatchMode=yes $hostName "New-Item -ItemType Directory -Force -Path `"$remoteStage\plugins`" | Out-Null"
     & scp -q $BinaryPath "${hostName}:.modesty/staging/modesty.exe"
     & scp -q (Join-Path $ScriptDir "install-staff.ps1") "${hostName}:.modesty/staging/install-staff.ps1"
-    & scp -q (Join-Path $ScriptDir "wire-excel-modesty.ps1") "${hostName}:.modesty/staging/wire-excel-modesty.ps1"
     & scp -q (Join-Path $ScriptDir "config.staff.toml") "${hostName}:.modesty/staging/config.staff.toml"
     & scp -q (Join-Path $ScriptDir "scopes.staff.toml") "${hostName}:.modesty/staging/scopes.staff.toml"
     & scp -q -r (Join-Path $ScriptDir "plugins") "${hostName}:.modesty/staging/"

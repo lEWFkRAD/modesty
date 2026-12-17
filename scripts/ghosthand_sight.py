@@ -44,6 +44,7 @@ from sight import (  # noqa: E402
     GnomeFocusController,
     HandCalibrator,
     HandTrackpadController,
+    HologramBoundsReader,
     MediaPipeTasksSightDetector,
     OneEuroFilter1D,
     OneEuroFilter2D,
@@ -121,6 +122,11 @@ class SightDaemon:
         )
         self.pusher = PointerPusher(ghosthand_url)
         self.shm = ShmPointerPublisher()
+        self.hologram_reader = HologramBoundsReader()
+        self.hologram_rect: tuple[float, float, float, float] | None = None
+        self.looking_at_hologram: bool = False
+        self._hologram_look_until: float = 0.0
+        self._last_work_target: dict[str, Any] | None = None
         self.uinput = UinputAbsolutePointer()
         self.rel_mouse = UinputRelativeMouse()
         self.hand_ctl = HandTrackpadController(
@@ -223,6 +229,7 @@ class SightDaemon:
         self.set_hud_overlay(False)
         self.set_pill_overlay(False)
         self._stop_proc(self._cal_proc)
+        self.hologram_reader.close()
         self.shm.close()
         self.rel_mouse.close()
         self.uinput.close()
@@ -264,10 +271,14 @@ class SightDaemon:
             auto_focus=self.auto_focus,
             hand_state=self.hand_ctl.state,
             snap_locked=self.hand_ctl.snap_locked,
+            looking_at_hologram=self.looking_at_hologram,
         )
         return {
             "ok": True,
             "voice_state": self._voice_state,
+            "addressed_modesty": bool(self.looking_at_hologram),
+            "hologram_active": self.hologram_rect is not None,
+            "last_work_target": dict(self._last_work_target) if self._last_work_target else None,
             "latched": [round(self._latched_xy[0], 4), round(self._latched_xy[1], 4)] if self._latched_xy else None,
         }
 
@@ -613,6 +624,29 @@ class SightDaemon:
                     st.source = "fused"
                     st.confidence = max(st.confidence, 0.96)
 
+                # 1b. Holographic 3D Mouse Eye-Contact Detection + Pre-Glance Work-Target Memory
+                hrect = self.hologram_reader.read_rect(max_age_s=1.5)
+                self.hologram_rect = hrect
+                if hrect is not None and gaze_xy is not None:
+                    hx0, hy0, hx1, hy1 = hrect
+                    gx, gy = gaze_xy
+                    # Generous padded ultrawide eye-contact hitbox around the 3D holographic mouse
+                    if (hx0 - 0.065) <= gx <= (hx1 + 0.065) and (hy0 - 0.11) <= gy <= (hy1 + 0.11):
+                        self._hologram_look_until = now_m + 0.45
+                self.looking_at_hologram = (hrect is not None) and (now_m <= self._hologram_look_until)
+
+                # Continuously remember what the user was working on right BEFORE glancing at the 3D mouse!
+                if not self.looking_at_hologram and st.confidence >= 0.30:
+                    self._last_work_target = {
+                        "nx": round(float(st.nx), 4),
+                        "ny": round(float(st.ny), 4),
+                        "x": int(round(float(st.nx) * self.screen_w)),
+                        "y": int(round(float(st.ny) * self.screen_h)),
+                        "source": st.source,
+                        "snapped": snapped,
+                        "ts": round(now_m, 3),
+                    }
+
                 if self._voice_state != "idle" and (now_m - self._voice_state_ts) > 6.0:
                     self._voice_state = "idle"
                 # 2. Lock-free /dev/shm publish (~0.005 ms)
@@ -622,6 +656,7 @@ class SightDaemon:
                     auto_focus=self.auto_focus,
                     hand_state=hand_state,
                     snap_locked=self.hand_ctl.snap_locked,
+                    looking_at_hologram=self.looking_at_hologram,
                 )
 
                 # 3. Lazy on-demand /preview.jpg
@@ -797,6 +832,10 @@ def main() -> None:
                     "control_cursor": daemon.control_cursor,
                     "auto_focus": daemon.auto_focus,
                     "voice_state": daemon._voice_state,
+                    "hologram_active": daemon.hologram_rect is not None,
+                    "hologram_rect": [round(v, 4) for v in daemon.hologram_rect] if daemon.hologram_rect else None,
+                    "looking_at_hologram": daemon.looking_at_hologram,
+                    "last_work_target": daemon._last_work_target,
                     "gesture_click": daemon.gesture_click,
                     "uinput_error": daemon.uinput.error,
                     "raw_gaze_feat": [round(v, 4) for v in daemon.fusion.state.last_gaze_feat]

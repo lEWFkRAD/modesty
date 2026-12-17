@@ -576,6 +576,7 @@ class HandGesturePillWindow(Gtk.Window):
         self._hand_state = "idle"
         self._voice_state = "idle"
         self._snap_locked = False
+        self._looking_hologram = False
         self._visible_alpha = 0.0
 
         self.connect("draw", self._on_draw)
@@ -630,11 +631,11 @@ class HandGesturePillWindow(Gtk.Window):
             pass
         Gtk.main_quit()
 
-    def _read_state(self) -> tuple[str, str, bool]:
+    def _read_state(self) -> tuple[str, str, bool, bool]:
         if self._shm_mm is None:
             self._open_shm()
             if self._shm_mm is None:
-                return "idle", "idle", False
+                return "idle", "idle", False, False
         for _ in range(3):
             raw = self._shm_mm[:SHM_POINTER_SIZE]
             seq1, _nx, _ny, _conf, _pinch, _src, _gest, flags, _ts, pub_ts = struct.unpack(SHM_POINTER_FMT, raw)
@@ -644,22 +645,24 @@ class HandGesturePillWindow(Gtk.Window):
             if seq1 != seq2:
                 continue
             if (time.monotonic() - pub_ts) > 1.2:
-                return "idle", "idle", False
+                return "idle", "idle", False, False
             hs_id = (flags >> 8) & 0x0F
             hs = _SHM_HAND_STATES[hs_id] if hs_id < len(_SHM_HAND_STATES) else "idle"
             vs = "wake" if (flags & 4) else ("listening" if (flags & 2) else "idle")
             snap = bool(flags & 16)
-            return hs, vs, snap
-        return self._hand_state, self._voice_state, self._snap_locked
+            holo = bool(flags & 32)
+            return hs, vs, snap, holo
+        return self._hand_state, self._voice_state, self._snap_locked, self._looking_hologram
 
     def _tick(self) -> bool:
         if self._stop.is_set():
             return False
-        hs, vs, snap = self._read_state()
+        hs, vs, snap, holo = self._read_state()
         self._hand_state = hs
         self._voice_state = vs
         self._snap_locked = snap
-        active = (hs in self._STYLE) or (vs == "wake")
+        self._looking_hologram = holo
+        active = (hs in self._STYLE) or (vs == "wake") or holo
         target_alpha = 1.0 if active else 0.0
         # Smooth fast fade-in / graceful fade-out
         prev = self._visible_alpha
@@ -682,6 +685,9 @@ class HandGesturePillWindow(Gtk.Window):
 
         if self._voice_state == "wake":
             label, (r, g, b) = "GHOSTHAND WAKE", (0.75, 0.42, 1.00)
+        elif self._looking_hologram and self._hand_state not in self._STYLE:
+            label = "HEARING YOU · MODESTY" if self._voice_state == "listening" else "LOOKING AT MODESTY"
+            r, g, b = (0.24, 0.88, 0.98)
         else:
             label, (r, g, b) = self._STYLE.get(self._hand_state, ("HAND GLIDE", (0.98, 0.75, 0.14)))
             if self._snap_locked and self._hand_state in ("glide", "freeze"):

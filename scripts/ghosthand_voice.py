@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import http.server
+import io
 import json
 import os
 import queue
@@ -27,6 +28,8 @@ import socketserver
 import threading
 import time
 import urllib.request
+import wave
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -40,11 +43,17 @@ SAMPLE_RATE = 16000
 BLOCK_SAMPLES = 320  # 20 ms frames
 DEFAULT_PORT = 8768
 DEFAULT_STT_URL = os.environ.get("MODESTY_STT_URL", "http://127.0.0.1:8120/stt/pcm")
+DEFAULT_TTS_URL = os.environ.get("MODESTY_TTS_URL", "http://127.0.0.1:8120/tts")
 DEFAULT_SIGHT_URL = os.environ.get("MODESTY_SIGHT_URL", "http://127.0.0.1:8769").rstrip("/")
 DEFAULT_GHOSTHAND_URL = os.environ.get("MODESTY_GHOSTHAND_URL", "http://127.0.0.1:8767").rstrip("/")
+HOLOGRAM_VOICE_FEED_PATH = "/dev/shm/modesty_hologram_voice.json"
 
 _WAKE_RE = re.compile(
     r"^\s*(?:(?:hey|ok|okay|yo)[\s,]+)?(?:ghost\s*-?\s*hands?)\b[\s,:.\-!]*",
+    re.IGNORECASE,
+)
+_MODESTY_WAKE_RE = re.compile(
+    r"^\s*(?:(?:hey|ok|okay|yo)[\s,]+)?(?:modesty)\b[\s,:.\-!]*",
     re.IGNORECASE,
 )
 
@@ -58,6 +67,61 @@ def strip_wake_word(text: str) -> str | None:
     if not m:
         return None
     return s[m.end() :].strip()
+
+
+def strip_modesty_wake_word(text: str) -> str | None:
+    """Return prompt remainder if transcript begins with 'Modesty'."""
+    s = (text or "").strip()
+    if not s:
+        return None
+    m = _MODESTY_WAKE_RE.match(s)
+    if not m:
+        return None
+    return s[m.end() :].strip()
+
+
+def _load_modesty_config() -> tuple[str, str]:
+    url = os.environ.get("MODESTY_URL", "").strip()
+    token = os.environ.get("MODESTY_TOKEN", "").strip()
+    if not url or not token:
+        try:
+            prefs = Path.home() / ".modesty" / "desktop-prefs.json"
+            if prefs.is_file():
+                d = json.loads(prefs.read_text(encoding="utf-8"))
+                if not url and d.get("gatewayUrl"):
+                    url = str(d["gatewayUrl"]).strip()
+                if not token and d.get("gatewayToken"):
+                    token = str(d["gatewayToken"]).strip()
+        except Exception:
+            pass
+    if not url:
+        url = "http://127.0.0.1:8790"
+    return url.rstrip("/"), token
+
+
+def _write_hologram_voice_feed(mode: str, status: str = "", reply: str = "", celebrate: bool = False) -> None:
+    try:
+        tmp = HOLOGRAM_VOICE_FEED_PATH + ".tmp"
+        payload = json.dumps(
+            {"mode": mode, "status": status[:48], "reply": reply[-420:], "celebrate": bool(celebrate)},
+            ensure_ascii=False,
+        )
+        Path(tmp).write_text(payload, encoding="utf-8")
+        os.replace(tmp, HOLOGRAM_VOICE_FEED_PATH)
+    except Exception:
+        pass
+
+
+def _clean_for_tts(text: str) -> str:
+    s = re.sub(r"```[\s\S]*?```", " ", text or "")
+    s = re.sub(r"`([^`]+)`", r"\1", s)
+    s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+    s = re.sub(r"[*_#>~]+", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    if len(s) > 420:
+        cut = s[:420].rfind(".")
+        s = s[: cut + 1] if cut > 140 else s[:420]
+    return s
 
 
 def _http_post_json(url: str, body: dict[str, Any], timeout: float = 2.0) -> dict[str, Any] | None:
@@ -145,14 +209,17 @@ class AlwaysOnVoiceDaemon:
         self,
         *,
         stt_url: str = DEFAULT_STT_URL,
+        tts_url: str = DEFAULT_TTS_URL,
         sight_url: str = DEFAULT_SIGHT_URL,
         ghosthand_url: str = DEFAULT_GHOSTHAND_URL,
         device: int | str | None = None,
         wake_word_only: bool = True,
     ) -> None:
         self.stt_url = stt_url
+        self.tts_url = tts_url
         self.sight_url = sight_url
         self.ghosthand_url = ghosthand_url
+        self.modesty_url, self.modesty_token = _load_modesty_config()
         self.device = device
         self.wake_word_only = bool(wake_word_only)
         self.paused = False
@@ -161,6 +228,9 @@ class AlwaysOnVoiceDaemon:
         self.utterances = 0
         self.last_transcript = ""
         self.last_action = ""
+        self._tts_speaking = False
+        self._speech_latch_lock = threading.Lock()
+        self._speech_latch: dict[str, Any] = {}
         self._stop = threading.Event()
         self._audio_q: queue.Queue[bytes] = queue.Queue(maxsize=250)
         self._thread: threading.Thread | None = None
@@ -219,20 +289,132 @@ class AlwaysOnVoiceDaemon:
         )
         return f"ghosthand:act_intent ok={bool((res or {}).get('executed'))}"
 
-    def _handle_utterance(self, pcm_bytes: bytes) -> None:
+    def _speak_tts(self, text: str) -> None:
+        spoken = _clean_for_tts(text)
+        if not spoken or sd is None:
+            return
+        try:
+            body = json.dumps({"text": spoken, "voice": "af_heart", "speed": 1.05}).encode("utf-8")
+            req = urllib.request.Request(
+                self.tts_url,
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=10.0) as resp:
+                wav_bytes = resp.read()
+            if not wav_bytes:
+                return
+            with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+                sr = wf.getframerate()
+                ch = wf.getnchannels()
+                raw = wf.readframes(wf.getnframes())
+            pcm = np.frombuffer(raw, dtype=np.int16)
+            if ch > 1:
+                pcm = pcm.reshape(-1, ch)
+            self._tts_speaking = True
+            try:
+                sd.play(pcm, samplerate=sr, blocking=True)
+            finally:
+                time.sleep(0.15)
+                self._tts_speaking = False
+        except Exception:
+            self._tts_speaking = False
+
+    def _talk_to_modesty(self, prompt: str, work_target: dict[str, Any] | None, *, via_hologram: bool = False) -> str:
+        ctx_bits: list[str] = []
+        if via_hologram:
+            ctx_bits.append("User made eye contact with your 3D holographic mouse to speak directly to you.")
+        if isinstance(work_target, dict):
+            nx = work_target.get("nx")
+            ny = work_target.get("ny")
+            sn = work_target.get("snapped") if isinstance(work_target.get("snapped"), dict) else None
+            if sn and (sn.get("label") or sn.get("role")):
+                lbl = sn.get("label") or sn.get("role")
+                ctx_bits.append(f"Immediately prior pointer/gaze target: '{lbl}' ({sn.get('role') or 'control'}) at ({nx}, {ny}).")
+            elif nx is not None and ny is not None:
+                ctx_bits.append(f"Immediately prior pointer/gaze location: normalized ({nx}, {ny}).")
+        full_msg = f"<user-attention>{' '.join(ctx_bits)}</user-attention>\n{prompt}" if ctx_bits else prompt
+
+        _write_hologram_voice_feed("thinking", "THINKING...", "", False)
+        headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+        if self.modesty_token:
+            headers["Authorization"] = f"Bearer {self.modesty_token}"
+        body = json.dumps({"session_id": "mouse-companion", "message": full_msg, "stream": True}).encode("utf-8")
+        reply_chunks: list[str] = []
+        try:
+            req = urllib.request.Request(f"{self.modesty_url}/api/chat", data=body, headers=headers, method="POST")
+            with urllib.request.urlopen(req, timeout=60.0) as resp:
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", errors="ignore").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    payload_s = line[5:].strip()
+                    if not payload_s or payload_s == "[DONE]":
+                        continue
+                    try:
+                        ev = json.loads(payload_s)
+                    except Exception:
+                        continue
+                    kind = ev.get("event") or ev.get("type") or ""
+                    if kind == "reasoning_delta":
+                        _write_hologram_voice_feed("thinking", "THINKING...", "".join(reply_chunks), False)
+                    elif kind in ("tool_call_progress", "tir_hop"):
+                        tool = str(ev.get("tool") or "tool").upper()
+                        _write_hologram_voice_feed("working", f"TOOL: {tool}", "".join(reply_chunks), False)
+                    elif kind == "content_delta":
+                        chunk = str(ev.get("text") or "")
+                        if chunk:
+                            reply_chunks.append(chunk)
+                            _write_hologram_voice_feed("replying", "REPLYING...", "".join(reply_chunks), False)
+                    elif kind == "done":
+                        break
+        except Exception as err:
+            _write_hologram_voice_feed("idle", "OFFLINE", f"Modesty gateway unreachable: {err}", False)
+            return f"modesty:error ({err})"
+
+        reply = "".join(reply_chunks).strip()
+        if reply:
+            _write_hologram_voice_feed("replying", "SPEAKING...", reply, True)
+            self._speak_tts(reply)
+            _write_hologram_voice_feed("idle", "READY", reply, False)
+            return f"modesty:replied ({len(reply)} chars)"
+        _write_hologram_voice_feed("idle", "READY", "Done!", True)
+        return "modesty:done"
+
+    def _handle_utterance(self, pcm_bytes: bytes, latch: dict[str, Any] | None = None) -> None:
         try:
             text, stt_ms = _stt_pcm(pcm_bytes, self.stt_url)
             if not text:
                 return
             self.utterances += 1
             self.last_transcript = text
+            latch = latch or {}
+            addressed_hologram = bool(latch.get("addressed_modesty"))
+            work_target = latch.get("last_work_target")
+
+            # 1) Explicit "Ghosthand ..." command anywhere on screen
             cmd = strip_wake_word(text)
             if cmd is not None:
                 if cmd:
                     _http_post_json(f"{self.sight_url}/voice_state", {"state": "wake", "latch": False}, timeout=0.2)
                     act = self._dispatch_command(cmd)
                     self.last_action = f"wake:{act} ({stt_ms:.0f}ms)"
-            elif not self.wake_word_only:
+                return
+
+            # 2) Looking at the 3D Holographic Mouse (zero wake word!) OR explicit "Modesty ..."
+            modesty_prompt = strip_modesty_wake_word(text)
+            if addressed_hologram or modesty_prompt is not None:
+                prompt = modesty_prompt if modesty_prompt else text
+                if prompt:
+                    _http_post_json(f"{self.sight_url}/voice_state", {"state": "wake", "latch": False}, timeout=0.2)
+                    act = self._talk_to_modesty(prompt, work_target, via_hologram=addressed_hologram)
+                    tag = "hologram_gaze" if addressed_hologram else "modesty_wake"
+                    self.last_action = f"{tag}:{act} ({stt_ms:.0f}ms)"
+                return
+
+            # 3) Optional unprompted dictation (off by default in wake_word_only mode)
+            if not self.wake_word_only:
                 res = _http_post_json(
                     f"{self.sight_url}/uinput/dictate",
                     {"text": text, "click_to_focus": True, "auto_enter": False},
@@ -253,12 +435,17 @@ class AlwaysOnVoiceDaemon:
             return
 
         def cb(indata: Any, _frames: int, _t: Any, _status: Any) -> None:
-            if self.paused:
+            if self.paused or self._tts_speaking:
                 return
             try:
                 self._audio_q.put_nowait(bytes(indata))
             except queue.Full:
                 pass
+
+        def _latch_speech_start() -> None:
+            res = _http_post_json(f"{self.sight_url}/voice_state", {"state": "listening", "latch": True}, timeout=0.25)
+            with self._speech_latch_lock:
+                self._speech_latch = res if isinstance(res, dict) else {}
 
         vad = AdaptiveSpeechVad()
         pre_ring: list[bytes] = []
@@ -286,19 +473,19 @@ class AlwaysOnVoiceDaemon:
                         for pre in pre_ring:
                             buf.extend(pre)
                         buf.extend(chunk)
-                        # Speech-Start Gaze Latch!
-                        threading.Thread(
-                            target=_http_post_json,
-                            args=(f"{self.sight_url}/voice_state", {"state": "listening", "latch": True}, 0.2),
-                            daemon=True,
-                        ).start()
+                        with self._speech_latch_lock:
+                            self._speech_latch = {}
+                        # Speech-Start Gaze & Hologram Eye-Contact Latch!
+                        threading.Thread(target=_latch_speech_start, daemon=True).start()
                     elif vad.speaking or tr == "ready":
                         if len(buf) < SAMPLE_RATE * 2 * 18:
                             buf.extend(chunk)
                         if tr == "ready":
                             utt = bytes(buf)
                             buf.clear()
-                            threading.Thread(target=self._handle_utterance, args=(utt,), daemon=True).start()
+                            with self._speech_latch_lock:
+                                latch_snap = dict(self._speech_latch)
+                            threading.Thread(target=self._handle_utterance, args=(utt, latch_snap), daemon=True).start()
                     else:
                         pre_ring.append(chunk)
                         if len(pre_ring) > 8:  # 160ms pre-roll so first syllable is never clipped!

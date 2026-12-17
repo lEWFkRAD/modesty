@@ -28,6 +28,11 @@ SHM_POINTER_PATH = "/dev/shm/ghosthand_sight_ptr"
 SHM_POINTER_FMT = "<IffffBBHdd"
 SHM_POINTER_SIZE = struct.calcsize(SHM_POINTER_FMT)
 
+SHM_HOLOGRAM_RECT_PATH = "/dev/shm/modesty_hologram_rect"
+# Lock-free 32-byte seqlock struct: seq(I), nx0(f), ny0(f), nx1(f), ny1(f), flags(I), pub_ts(d)
+SHM_HOLOGRAM_RECT_FMT = "<IffffId"
+SHM_HOLOGRAM_RECT_SIZE = struct.calcsize(SHM_HOLOGRAM_RECT_FMT)
+
 HAND_STATE_NAMES = (
     "off", "idle", "gaze_jump", "glide", "freeze",
     "click", "drag", "right_click", "scroll", "clutch", "paused",
@@ -169,6 +174,7 @@ class ShmPointerPublisher:
         auto_focus: bool = False,
         hand_state: str = "off",
         snap_locked: bool = False,
+        looking_at_hologram: bool = False,
     ) -> None:
         if self._mm is None:
             return
@@ -186,6 +192,8 @@ class ShmPointerPublisher:
             flags |= 8
         if snap_locked:
             flags |= 16
+        if looking_at_hologram:
+            flags |= 32
         self._seq = (self._seq + 1) & 0x7FFFFFFE
         odd = self._seq | 1
         even = (odd + 1) & 0x7FFFFFFE
@@ -207,6 +215,75 @@ class ShmPointerPublisher:
             self._mm[0:4] = struct.pack("<I", even)
         except Exception:
             pass
+
+    def close(self) -> None:
+        try:
+            if self._mm is not None:
+                self._mm.close()
+        except Exception:
+            pass
+        try:
+            if self._fd is not None:
+                os.close(self._fd)
+        except Exception:
+            pass
+        self._mm = None
+        self._fd = None
+
+
+class HologramBoundsReader:
+    """Lock-free POSIX /dev/shm reader for live 3D holographic mouse screen bounds."""
+
+    def __init__(self, path: str = SHM_HOLOGRAM_RECT_PATH) -> None:
+        self.path = path
+        self._fd: int | None = None
+        self._mm: mmap.mmap | None = None
+        self._last_retry: float = 0.0
+
+    def _ensure_open(self, now: float) -> bool:
+        if self._mm is not None:
+            return True
+        if (now - self._last_retry) < 1.0:
+            return False
+        self._last_retry = now
+        try:
+            if not os.path.exists(self.path):
+                return False
+            fd = os.open(self.path, os.O_RDONLY)
+            if os.fstat(fd).st_size < SHM_HOLOGRAM_RECT_SIZE:
+                os.close(fd)
+                return False
+            self._fd = fd
+            self._mm = mmap.mmap(fd, SHM_HOLOGRAM_RECT_SIZE, access=mmap.ACCESS_READ)
+            return True
+        except OSError:
+            self._fd = None
+            self._mm = None
+            return False
+
+    def read_rect(self, max_age_s: float = 1.5) -> tuple[float, float, float, float] | None:
+        now = time.monotonic()
+        if not self._ensure_open(now) or self._mm is None:
+            return None
+        for _ in range(3):
+            try:
+                raw = self._mm[:SHM_HOLOGRAM_RECT_SIZE]
+                seq1, nx0, ny0, nx1, ny1, flags, pub_ts = struct.unpack(SHM_HOLOGRAM_RECT_FMT, raw)
+                if seq1 & 1:
+                    continue
+                seq2 = struct.unpack("<I", self._mm[0:4])[0]
+                if seq1 != seq2:
+                    continue
+                if not (flags & 1):  # visible bit
+                    return None
+                if abs(now - pub_ts) > max_age_s:
+                    return None
+                if nx1 <= nx0 or ny1 <= ny0:
+                    return None
+                return (float(nx0), float(ny0), float(nx1), float(ny1))
+            except Exception:
+                return None
+        return None
 
     def close(self) -> None:
         try:

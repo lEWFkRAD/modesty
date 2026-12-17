@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import struct
 import sys
 import tempfile
 import time
@@ -20,8 +21,10 @@ from sight import (  # noqa: E402
     GazeCalibrator,
     HandCalibrator,
     HandTrackpadController,
+    HologramBoundsReader,
     ParallelHandWorker,
     RawSightObservation,
+    SHM_HOLOGRAM_RECT_FMT,
     SightFusionEngine,
     extract_pccr_from_eye_crop,
 )
@@ -314,6 +317,28 @@ class TestSightPackage(unittest.TestCase):
         self.assertEqual(gv.strip_wake_word("Ghosthand click that"), "click that")
         self.assertEqual(gv.strip_wake_word("Hey ghost hand, scroll down"), "scroll down")
         self.assertIsNone(gv.strip_wake_word("normal desk conversation"))
+        self.assertEqual(gv.strip_modesty_wake_word("Hey Modesty, what is this error?"), "what is this error?")
+        self.assertEqual(gv.strip_modesty_wake_word("Modesty summarize this"), "summarize this")
+        self.assertIsNone(gv.strip_modesty_wake_word("hello world"))
+        self.assertEqual(gv._clean_for_tts("Look at `foo()` and **bold** ```py\nx=1\n```"), "Look at foo() and bold")
+
+    def test_hologram_bounds_shm_reader(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "holo_rect"
+            now = time.monotonic()
+            p.write_bytes(struct.pack(SHM_HOLOGRAM_RECT_FMT, 4, 0.80, 0.65, 0.96, 0.94, 1, now))
+            rdr = HologramBoundsReader(path=str(p))
+            try:
+                rect = rdr.read_rect(max_age_s=2.0)
+                self.assertIsNotNone(rect)
+                assert rect is not None
+                self.assertAlmostEqual(rect[0], 0.80, places=3)
+                self.assertAlmostEqual(rect[3], 0.94, places=3)
+                # Hidden flag (0) returns None cleanly
+                p.write_bytes(struct.pack(SHM_HOLOGRAM_RECT_FMT, 6, 0.80, 0.65, 0.96, 0.94, 0, now))
+                self.assertIsNone(rdr.read_rect(max_age_s=2.0))
+            finally:
+                rdr.close()
 
 
 if __name__ == "__main__":

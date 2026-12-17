@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import sys
 import tempfile
 import unittest
@@ -83,7 +84,9 @@ class UrlPolicyTests(unittest.TestCase):
         ]:
             with self.assertRaises(ValueError, msg=bad):
                 browser_mcp.validate_url(bad)
-        self.assertTrue(browser_mcp.validate_url("https://example.com/"))
+        fake_public_dns = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
+        with mock.patch.object(browser_mcp.socket, "getaddrinfo", return_value=fake_public_dns):
+            self.assertTrue(browser_mcp.validate_url("https://example.com/"))
         self.assertEqual(
             browser_mcp.validate_url("http://127.0.0.1:8080/x", allow_localhost=True),
             "http://127.0.0.1:8080/x",

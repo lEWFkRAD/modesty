@@ -39,10 +39,11 @@ SCRIPT_TEST_MODULES = [
     "test_ci_local",
     "test_triage_loop",
     "test_modesty_sentinel",
+    "test_sight_suite",
     "connectors.test_connectors",
 ]
 
-SCRIPT_DEPENDENCY_MODULES = ["bs4", "html2text", "pymupdf"]
+SCRIPT_DEPENDENCY_MODULES = ["bs4", "html2text", "pymupdf", "numpy"]
 
 
 def _run(cmd: list[str], cwd: Path, log: list[str]) -> bool:

@@ -702,6 +702,8 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
         f.render_widget(p, inner);
         state.max_scroll = 0;
         state.scroll = 0;
+        state.transcript_area = None;
+        state.selection = None;
         return;
     }
 
@@ -772,6 +774,24 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
         .wrap(Wrap { trim: false })
         .scroll((sub_offset.min(u16::MAX as usize) as u16, 0));
     f.render_widget(para, msg_area);
+
+    // Mouse text selection: record the transcript pane rect for the event loop, then
+    // paint the active drag-selection highlight over the painted cells.
+    state.transcript_area = Some(msg_area);
+    if let Some(sel) = state.selection {
+        if !sel.is_empty() {
+            let sel_style = selection_style(&state.palette());
+            paint_selection_highlight(
+                f,
+                msg_area,
+                &lines,
+                &row_counts,
+                top_visual_row,
+                (sel.anchor, sel.ext),
+                sel_style,
+            );
+        }
+    }
 }
 
 pub(crate) fn bar_meter(pct: u32, width: usize) -> String {

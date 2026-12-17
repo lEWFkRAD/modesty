@@ -7,6 +7,7 @@ Type=simple
 ExecStart=/home/modesty-owner/.venvs/ghosthand-sight/bin/python /home/modesty-owner/modesty/scripts/ghosthand_sight.py --camera 2 --fps 60 --workspace desktop --mode eyes_pinch --ghosthand-url http://127.0.0.1:8767
 Restart=on-failure
 RestartSec=2
+TimeoutStopSec=5
 
 [Install]
 WantedBy=default.target

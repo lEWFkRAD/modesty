@@ -237,7 +237,7 @@ class SightDaemon:
         self.keyboard.close()
         for t in (self._thread, self._aux_thread, self._push_thread):
             if t is not None:
-                t.join(timeout=1.5)
+                t.join(timeout=0.8)
 
     def _push_loop(self) -> None:
         while not self._stop.is_set():
@@ -1050,12 +1050,23 @@ def main() -> None:
             self._json(404, {"ok": False, "error": "not found"})
 
     srv = _ThreadingHTTPServer((args.host, args.port), Handler)
-    signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=srv.shutdown, daemon=True).start())
-    signal.signal(signal.SIGINT, lambda *_: threading.Thread(target=srv.shutdown, daemon=True).start())
+    shutdown_started = threading.Event()
+
+    def _request_shutdown(_signum: int, _frame: Any) -> None:
+        if shutdown_started.is_set():
+            return
+        shutdown_started.set()
+        daemon._stop.set()
+        daemon._push_event.set()
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _request_shutdown)
+    signal.signal(signal.SIGINT, _request_shutdown)
     print(f"Ghosthand Sight ({daemon.backend_name}) ready on http://{args.host}:{args.port} -> {args.ghosthand_url}", flush=True)
     try:
-        srv.serve_forever()
+        srv.serve_forever(poll_interval=0.2)
     finally:
+        srv.server_close()
         daemon.stop()
 
 

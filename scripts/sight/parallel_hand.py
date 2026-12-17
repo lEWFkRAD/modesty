@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 import multiprocessing as mp
+import signal
 import struct
 import time
 from multiprocessing import shared_memory
@@ -39,6 +40,8 @@ def _hand_worker_main(
     stop_event: Any,
 ) -> None:
     """Isolated OS process running MediaPipe HandLandmarker with zero GIL contention."""
+    signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
+    signal.signal(signal.SIGINT, lambda *_: stop_event.set())
     import mediapipe as mp_lib  # type: ignore
     from mediapipe.tasks import python as mp_python  # type: ignore
     from mediapipe.tasks.python import vision  # type: ignore
@@ -235,9 +238,13 @@ class ParallelHandWorker:
                 pass
         if self._proc is not None:
             try:
-                self._proc.join(timeout=1.5)
+                self._proc.join(timeout=1.0)
                 if self._proc.is_alive():
                     self._proc.terminate()
+                    self._proc.join(timeout=0.5)
+                if self._proc.is_alive():
+                    self._proc.kill()
+                    self._proc.join(timeout=0.5)
             except Exception:
                 pass
             self._proc = None

@@ -125,6 +125,7 @@ class SightDaemon:
         self.hologram_reader = HologramBoundsReader()
         self.hologram_rect: tuple[float, float, float, float] | None = None
         self.looking_at_hologram: bool = False
+        self._hologram_dwell_start: float = 0.0
         self._hologram_look_until: float = 0.0
         self._last_work_target: dict[str, Any] | None = None
         self.uinput = UinputAbsolutePointer()
@@ -624,15 +625,22 @@ class SightDaemon:
                     st.source = "fused"
                     st.confidence = max(st.confidence, 0.96)
 
-                # 1b. Holographic 3D Mouse Eye-Contact Detection + Pre-Glance Work-Target Memory
+                # 1b. Holographic 3D Mouse Eye-Contact Detection (requires >=0.22s intentional gaze dwell!)
                 hrect = self.hologram_reader.read_rect(max_age_s=1.5)
                 self.hologram_rect = hrect
+                in_holo_hit = False
                 if hrect is not None and gaze_xy is not None:
                     hx0, hy0, hx1, hy1 = hrect
                     gx, gy = gaze_xy
-                    # Generous padded ultrawide eye-contact hitbox around the 3D holographic mouse
                     if (hx0 - 0.065) <= gx <= (hx1 + 0.065) and (hy0 - 0.11) <= gy <= (hy1 + 0.11):
+                        in_holo_hit = True
+                if in_holo_hit:
+                    if self._hologram_dwell_start <= 0.0:
+                        self._hologram_dwell_start = now_m
+                    if (now_m - self._hologram_dwell_start) >= 0.22:
                         self._hologram_look_until = now_m + 0.45
+                else:
+                    self._hologram_dwell_start = 0.0
                 self.looking_at_hologram = (hrect is not None) and (now_m <= self._hologram_look_until)
 
                 # Continuously remember what the user was working on right BEFORE glancing at the 3D mouse!

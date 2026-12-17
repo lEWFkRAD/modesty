@@ -102,6 +102,7 @@ class HandTrackpadController:
 
         self.snap_locked: bool = False
         self.snap_label: str = ""
+        self.face_guard_active: bool = False
         self._last_metrics: dict[str, Any] = {
             "hand_detected": False,
             "hand_nx": None,
@@ -219,8 +220,29 @@ class HandTrackpadController:
             "scroll": bool(obs.two_finger_scroll),
             "snap_locked": bool(self.snap_locked),
             "snap_label": self.snap_label,
+            "face_guard": bool(self.face_guard_active),
             "calibrated": self.calibrator.calibrated,
         }
+
+    @staticmethod
+    def _is_touching_face_or_beard(obs: RawSightObservation, ps: float) -> bool:
+        """Suppress hand interaction when touching face/chin/beard (hand inside face+beard box at face depth)."""
+        if obs.face_box is None or obs.hand_nx is None or obs.hand_ny is None:
+            return False
+        fx0, fy0, fx1, fy1 = obs.face_box
+        fw = max(0.08, fx1 - fx0)
+        fh = max(0.10, fy1 - fy0)
+        hx, hy = float(obs.hand_nx), float(obs.hand_ny)
+        # Generous padding around cheeks + extended downward zone covering chin, beard, and neck
+        in_face_beard = (
+            (fx0 - fw * 0.38) <= hx <= (fx1 + fw * 0.38)
+            and (fy0 - fh * 0.15) <= hy <= (fy1 + fh * 0.65)
+        )
+        if not in_face_beard:
+            return False
+        # Depth check: a hand touching beard/face is at face depth (palm_scale <= face_width * 0.98);
+        # a hand extended well forward toward the camera has much larger palm_scale.
+        return ps <= (fw * 0.98)
 
     def update(
         self,
@@ -235,6 +257,13 @@ class HandTrackpadController:
         ps = max(0.055, min(0.38, float(obs.palm_scale or self.calibrator.median_palm_scale)))
         pinch = self.calibrator.score_pinch(obs.pinch_dist if obs.pinch_dist > 0.0 else None, obs.pinch_strength) if has_hand else 0.0
         mid_pinch = self.calibrator.score_mid_pinch(obs.mid_pinch_dist if obs.mid_pinch_dist > 0.0 else None, obs.mid_pinch_strength) if has_hand else 0.0
+
+        # Beard / chin / face-touch guard (never triggers while calibrating so wizard always sees hand)
+        self.face_guard_active = False
+        if has_hand and not self.calibrating:
+            if ps < 0.068 or self._is_touching_face_or_beard(obs, ps):
+                self.face_guard_active = True
+                has_hand = False
 
         # During interactive Hand Calibration wizard: record live metrics, never move/click OS cursor!
         if self.calibrating:
@@ -326,13 +355,13 @@ class HandTrackpadController:
                 self._prev_hand_xy = (hx, hy)
                 self._prev_hand_ts = now
 
-        # 2. Fresh hand raise -> smooth settle + optional 1-shot Gaze-Zone Jump
+        # 2. Fresh hand raise -> require 5 clean frames (~83ms) outside face/beard zone before engaging
         if self._reanchor_armed:
-            if self._hand_seen_frames < 3:
+            if self._hand_seen_frames < 5:
                 self._prev_hand_xy = (hx, hy)
                 self._prev_hand_ts = now
                 self._record_metrics(obs, ps, pinch, mid_pinch, True)
-                self.state = "glide"
+                self.state = "idle"
                 return self.state
             self._reanchor_armed = False
             self._jump_to_gaze(hx, hy, gaze_xy if self.gaze_jump else None, now, force_abs=self.gaze_jump)

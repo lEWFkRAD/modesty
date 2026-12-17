@@ -175,10 +175,32 @@ def _stt_pcm(pcm16_bytes: bytes, stt_url: str, language: str = "en") -> tuple[st
         return "", (time.perf_counter() - t0) * 1000.0
 
 
-class AdaptiveSpeechVad:
-    """20ms frame speech VAD with adaptive noise floor + keyboard-clack ZCR filter."""
+_NOISE_FILLERS = frozenset({
+    "you", "yeah", "yes", "yep", "no", "nah", "ok", "okay", "um", "uh", "hmm", "hm",
+    "oh", "ah", "huh", "hey", "hi", "bye", "thanks", "thank you", "thank you very much",
+    "thanks for watching", "all right", "alright", "right", "so", "well", "and", "the",
+    "i", "a", "it", "that", "this", "what", "whoa", "wow", "oops", "sorry",
+})
 
-    def __init__(self, short_silence_ms: int = 300, long_silence_ms: int = 480) -> None:
+
+def is_background_noise_transcript(text: str) -> bool:
+    """Reject tiny 1-word filler hallucinations caused by room noise, coughs, or desk bumps."""
+    cleaned = re.sub(r"[^a-z0-9\s']", " ", (text or "").lower()).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    if not cleaned or len(cleaned) < 3:
+        return True
+    if cleaned in _NOISE_FILLERS:
+        return True
+    words = cleaned.split()
+    if len(words) == 1 and len(words[0]) <= 3:
+        return True
+    return False
+
+
+class AdaptiveSpeechVad:
+    """20ms frame speech VAD with adaptive noise floor + background noise/clack rejection."""
+
+    def __init__(self, short_silence_ms: int = 340, long_silence_ms: int = 520) -> None:
         self.short_silence_ms = short_silence_ms
         self.long_silence_ms = long_silence_ms
         self.noise_rms = 0.008
@@ -198,17 +220,17 @@ class AdaptiveSpeechVad:
         rms = float(np.sqrt(np.mean(x * x)) + 1e-9)
         zc = float(np.mean(np.abs(np.diff(np.signbit(x)))))
         frame_ms = int(round(1000.0 * x.size / float(SAMPLE_RATE)))
-        # Human speech ZCR lives in [0.015 .. 0.38]; pure hiss/clicks sit outside or are <60ms
-        thresh = max(0.014, self.noise_rms * 2.8)
-        voiced = (rms >= thresh) and (0.012 <= zc <= 0.40)
+        # Stricter threshold (3.4x room noise, min 0.022) & tighter human speech ZCR [0.018..0.34]
+        thresh = max(0.022, self.noise_rms * 3.4)
+        voiced = (rms >= thresh) and (0.018 <= zc <= 0.34)
 
         if not self.speaking:
             if not voiced:
-                self.noise_rms = self.noise_rms * 0.96 + rms * 0.04
+                self.noise_rms = self.noise_rms * 0.94 + min(rms, 0.04) * 0.06
                 self.consecutive_voiced = 0
                 return "none"
             self.consecutive_voiced += 1
-            if self.consecutive_voiced >= 3:  # 60ms continuous speech rejects keystroke spikes!
+            if self.consecutive_voiced >= 6:  # 120ms sustained human speech rejects knocks/coughs/fans!
                 self.speaking = True
                 self.speech_ms = self.consecutive_voiced * frame_ms
                 self.silence_ms = 0
@@ -222,7 +244,7 @@ class AdaptiveSpeechVad:
         self.silence_ms += frame_ms
         end_ms = self.short_silence_ms if self.speech_ms <= 1600 else self.long_silence_ms
         if self.silence_ms >= end_ms:
-            had_speech = self.speech_ms >= 180
+            had_speech = self.speech_ms >= 280
             self.reset()
             return "ready" if had_speech else "none"
         return "none"
@@ -577,6 +599,9 @@ class AlwaysOnVoiceDaemon:
             modesty_prompt = strip_modesty_wake_word(text)
             if addressed_hologram or modesty_prompt is not None:
                 prompt = modesty_prompt if modesty_prompt else text
+                if addressed_hologram and modesty_prompt is None and is_background_noise_transcript(prompt):
+                    self.last_action = f"ignored:noise_filler ({prompt})"
+                    return
                 if prompt:
                     _http_post_json(f"{self.sight_url}/voice_state", {"state": "wake", "latch": False}, timeout=0.2)
                     act = self._talk_to_modesty(prompt, work_target, via_hologram=addressed_hologram)
@@ -683,14 +708,14 @@ def _selftest() -> None:
     for _ in range(5):
         assert vad.push(quiet) == "none"
     started = False
-    for _ in range(5):
+    for _ in range(8):
         if vad.push(speech) == "start":
             started = True
     assert started
     for _ in range(12):
         vad.push(speech)
     ended = False
-    for _ in range(20):
+    for _ in range(25):
         if vad.push(quiet) == "ready":
             ended = True
             break

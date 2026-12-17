@@ -161,15 +161,15 @@ class TestSightPackage(unittest.TestCase):
             abs_p, rel_m = FakeAbsPointer(), FakeRelMouse()
             ctl = HandTrackpadController(abs_p, rel_m, calibrator=hcal, screen_w=4096, screen_h=1152, enabled=True, gaze_jump=True)
 
-            # Gaze zone lock on hand raise -> 1-shot EV_ABS jump
-            for t in (1.00, 1.02, 1.04):
+            # Gaze zone lock on hand raise -> 1-shot EV_ABS jump after 5 deliberate frames
+            for t in (1.00, 1.02, 1.04, 1.06, 1.08):
                 st = ctl.update(RawSightObservation(ts=t, hand_nx=0.32, hand_ny=0.50, hand_conf=0.96), (0.08, 0.50), t)
             self.assertEqual(st, "gaze_jump")
             self.assertEqual(abs_p.moves, [(0.08, 0.50)])
             self.assertEqual(len(rel_m.moves), 0)
 
             # Full-screen reach: sweeping across comfort box reaches far right (> 0.80) using PURE EV_REL (zero extra abs moves!)
-            t = 1.06
+            t = 1.10
             for i in range(1, 20):
                 t += 0.017
                 ctl.update(RawSightObservation(ts=t, hand_nx=0.32 + i * 0.02, hand_ny=0.50, hand_conf=0.96), (0.08, 0.50), t)
@@ -254,14 +254,14 @@ class TestSightPackage(unittest.TestCase):
             hcal = HandCalibrator(path=Path(td) / "hand_cal.json")
             abs_p, rel_m = FakeAbsPointer(), FakeRelMouse()
             ctl = HandTrackpadController(abs_p, rel_m, calibrator=hcal, screen_w=4096, screen_h=1152, enabled=True, gaze_jump=True, magnetic_snap=True)
-            for t in (1.00, 1.02, 1.04):
+            for t in (1.00, 1.02, 1.04, 1.06, 1.08):
                 ctl.update(RawSightObservation(ts=t, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96), (0.50, 0.50), t)
             # Cursor anchored at (2048, 576). Control is 24px away at (2072, 576).
             ctrl_snap = {"cx": 2072, "cy": 576, "label": "Submit", "role": "push button"}
             ctl.update(
-                RawSightObservation(ts=1.08, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96),
+                RawSightObservation(ts=1.12, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96),
                 (0.50, 0.50),
-                1.08,
+                1.12,
                 snapped=ctrl_snap,
             )
             self.assertTrue(ctl.snap_locked)
@@ -271,9 +271,9 @@ class TestSightPackage(unittest.TestCase):
 
             # Pre-pinch onset snaps the remaining distance straight onto (2072, 576) before freezing!
             st_pre = ctl.update(
-                RawSightObservation(ts=1.12, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96, pinch_strength=0.48),
+                RawSightObservation(ts=1.16, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96, pinch_strength=0.48),
                 (0.50, 0.50),
-                1.12,
+                1.16,
                 snapped=ctrl_snap,
             )
             self.assertEqual(st_pre, "freeze")
@@ -313,6 +313,46 @@ class TestSightPackage(unittest.TestCase):
             worker.stop()
             self.assertFalse(worker.active)
 
+    def test_beard_and_face_touch_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            hcal = HandCalibrator(path=Path(td) / "hand_cal.json")
+            abs_p, rel_m = FakeAbsPointer(), FakeRelMouse()
+            ctl = HandTrackpadController(abs_p, rel_m, calibrator=hcal, screen_w=4096, screen_h=1152, enabled=True, gaze_jump=True)
+            face_box = (0.42, 0.25, 0.58, 0.52)  # face_w=0.16, chin=0.52, beard zone down to ~0.69
+            # Hand stroking beard right below chin at face depth (palm_scale=0.12 <= 0.16*0.98) MUST be ignored!
+            for i in range(10):
+                t = 1.0 + i * 0.02
+                st = ctl.update(
+                    RawSightObservation(
+                        ts=t,
+                        face_box=face_box,
+                        hand_nx=0.50,
+                        hand_ny=0.58,
+                        hand_conf=0.96,
+                        palm_scale=0.12,
+                        pinch_strength=0.90,
+                        fist_clutch=True,
+                    ),
+                    (0.50, 0.50),
+                    t,
+                )
+                self.assertEqual(st, "idle")
+                self.assertTrue(ctl.face_guard_active)
+            self.assertEqual(abs_p.moves, [])
+            self.assertEqual(rel_m.moves, [])
+            self.assertEqual(rel_m.clicks, [])
+
+            # Hand moved out to the side (clear of face/beard) engages cleanly!
+            for i in range(5):
+                t = 1.5 + i * 0.02
+                st2 = ctl.update(
+                    RawSightObservation(ts=t, face_box=face_box, hand_nx=0.76, hand_ny=0.58, hand_conf=0.96, palm_scale=0.13),
+                    (0.50, 0.50),
+                    t,
+                )
+            self.assertEqual(st2, "gaze_jump")
+            self.assertFalse(ctl.face_guard_active)
+
     def test_wake_word_only_parser(self) -> None:
         self.assertEqual(gv.strip_wake_word("Ghosthand click that"), "click that")
         self.assertEqual(gv.strip_wake_word("Hey ghost hand, scroll down"), "scroll down")
@@ -321,6 +361,9 @@ class TestSightPackage(unittest.TestCase):
         self.assertEqual(gv.strip_modesty_wake_word("Modesty summarize this"), "summarize this")
         self.assertIsNone(gv.strip_modesty_wake_word("hello world"))
         self.assertEqual(gv._clean_for_tts("Look at `foo()` and **bold** ```py\nx=1\n```"), "Look at foo() and bold")
+        self.assertTrue(gv.is_background_noise_transcript("Yeah."))
+        self.assertTrue(gv.is_background_noise_transcript("Thank you."))
+        self.assertFalse(gv.is_background_noise_transcript("Check my email."))
 
     def test_hologram_bounds_shm_reader(self) -> None:
         with tempfile.TemporaryDirectory() as td:

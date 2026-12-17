@@ -24,6 +24,7 @@ class RawSightObservation:
     gaze_feat: list[float] | None = None  # [iris_x, iris_y, yaw, pitch, blend_lr, blend_ud]
     gaze_conf: float = 0.0
     blink_score: float = 0.0
+    face_box: tuple[float, float, float, float] | None = None  # mirrored (fx0, fy0, fx1, fy1) matching hand_nx/ny
     hand_nx: float | None = None
     hand_ny: float | None = None
     hand_conf: float = 0.0
@@ -158,6 +159,15 @@ class MediaPipeTasksSightDetector:
                 obs.gaze_feat = [iris_x, iris_y, yaw, pitch, blr, bud]
                 obs.gaze_conf = 0.94
                 obs.blink_score = blink_score
+                # Mirrored normalized face bounding box matching hand_nx/hand_ny (used by beard/face-touch guard)
+                m_xs = (1.0 - lm[234].x, 1.0 - lm[454].x, 1.0 - lm[10].x, 1.0 - lm[152].x)
+                f_ys = (lm[10].y, lm[152].y, lm[234].y, lm[454].y)
+                obs.face_box = (
+                    max(0.0, min(m_xs)),
+                    max(0.0, min(f_ys)),
+                    min(1.0, max(m_xs)),
+                    min(1.0, max(f_ys)),
+                )
                 obs.debug_pts["irises"] = [(lm[468].x, lm[468].y), (lm[473].x, lm[473].y)]
                 # Export padded normalized eye boxes for BRIO 850nm IR PCCR pupil-glint fusion!
                 def _eye_box(c1: int, c2: int, top: int, bot: int) -> tuple[float, float, float, float]:

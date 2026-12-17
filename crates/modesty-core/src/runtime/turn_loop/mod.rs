@@ -48,7 +48,7 @@ impl ModestyRuntime {
         images: Option<Vec<String>>,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
-        self.run_turn_with_overrides(session_id, user_text, images, None, None, tx)
+        self.run_turn_with_overrides(session_id, user_text, images, None, None, None, tx)
             .await
     }
     pub async fn run_turn_with_overrides(
@@ -58,6 +58,7 @@ impl ModestyRuntime {
         images: Option<Vec<String>>,
         model_override: Option<String>,
         thinking_override: Option<ThinkingLevel>,
+        max_tokens_override: Option<u32>,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
         self.run_turn_inner(
@@ -66,6 +67,7 @@ impl ModestyRuntime {
             images,
             model_override,
             thinking_override,
+            max_tokens_override,
             false,
             tx,
         )
@@ -87,7 +89,7 @@ impl ModestyRuntime {
         images: Option<Vec<String>>,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
-        self.run_turn_inner(session_id, user_text, images, None, None, true, tx)
+        self.run_turn_inner(session_id, user_text, images, None, None, None, true, tx)
             .await
     }
     pub async fn continue_turn(
@@ -105,6 +107,7 @@ impl ModestyRuntime {
             cancel_rx,
             None,
             None,
+            None,
         )
         .await
     }
@@ -116,6 +119,7 @@ impl ModestyRuntime {
         images: Option<Vec<String>>,
         model_override: Option<String>,
         thinking_override: Option<ThinkingLevel>,
+        max_tokens_override: Option<u32>,
         force_auto: bool,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
@@ -141,6 +145,7 @@ impl ModestyRuntime {
             cancel_rx,
             model_override,
             thinking_override,
+            max_tokens_override,
         )
         .await
     }
@@ -155,6 +160,7 @@ impl ModestyRuntime {
         cancel_rx: tokio::sync::watch::Receiver<bool>,
         model_override: Option<String>,
         thinking_override: Option<ThinkingLevel>,
+        max_tokens_override: Option<u32>,
     ) -> Result<TurnTrace> {
         if let Some(reply) = self.slash_command_pre_async(session_id, prompt_label).await {
             return self
@@ -171,6 +177,7 @@ impl ModestyRuntime {
             images,
             model_override,
             thinking_override,
+            max_tokens_override,
         )
         .await?;
         runner.execute_rounds().await?;

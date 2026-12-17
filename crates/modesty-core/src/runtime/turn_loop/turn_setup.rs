@@ -35,6 +35,7 @@ pub(super) async fn prepare_runner<'a>(
     images: Option<Vec<String>>,
     model_override: Option<String>,
     thinking_override: Option<ThinkingLevel>,
+    max_tokens_override: Option<u32>,
 ) -> Result<TurnRunner<'a>> {
     let active_scope = rt.resolve_scope(Some(session_id)).await?;
     let scope_name = active_scope.as_ref().map(|s| s.name.clone());
@@ -141,6 +142,7 @@ pub(super) async fn prepare_runner<'a>(
         temperature: None,
         disable_tir: vision_fast_path,
         reasoning_budget_tokens_override: phatic_fast_path.then_some(96),
+        max_tokens_override,
         ..BasaltRequestOptions::default()
     };
     let (messages, outer_kv_tokens_saved, firewall_active) = assemble_turn_messages(

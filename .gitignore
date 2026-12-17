@@ -5,10 +5,12 @@
 venv/
 **/__pycache__/
 *.py[cod]
+.pytest_cache/
 
-# Stray root HTML & scratch outputs (keep desktop/renderer/index.html & reports/*.html)
+# Stray root HTML & scratch outputs (keep desktop/renderer/index.html)
 /*.html
 /scratch/
+/rsi_out/
 
 # Databases & local state
 *.db
@@ -29,6 +31,11 @@ master.key
 **/*.last-good
 *.log
 *.tmp
+*.bak
+*.bak-*
+*.orig
+*.rej
+*~
 .DS_Store
 
 # Xcode / Swift artifacts

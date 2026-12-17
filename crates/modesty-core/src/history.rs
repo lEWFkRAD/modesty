@@ -1318,7 +1318,8 @@ mod compaction_tests {
             "8th identical consecutive CUA click must still trip safety cap"
         );
 
-        // Read-only CUA tools still use the strict 3-call limit.
+        // Read-only CUA tools use the strict duplicate limit: the first
+        // consecutive identical repeat is already blocked.
         let mut guard_ro = ToolLoopGuard::default();
         let ro_call = json!({
             "action": "call",
@@ -1327,7 +1328,7 @@ mod compaction_tests {
             "arguments": {}
         });
         assert!(guard_ro.check_before_exec("mcp_plugin", &ro_call).is_none());
-        assert!(guard_ro.check_before_exec("mcp_plugin", &ro_call).is_none());
+        assert!(guard_ro.check_before_exec("mcp_plugin", &ro_call).is_some());
         assert!(guard_ro.check_before_exec("mcp_plugin", &ro_call).is_some());
     }
 }

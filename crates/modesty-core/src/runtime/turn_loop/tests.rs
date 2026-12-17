@@ -180,6 +180,98 @@ mod turn_loop_transport_tests {
         }
     }
     #[tokio::test]
+    async fn duplicate_greeting_loop_track_turn_persists_one_assistant_message() {
+        // Regression for the 2026-12-17 duplicate-greeting loop (session
+        // 37b1290a…): model greets + calls loop_track {action:"list"}, gets the
+        // result, then generates the SAME greeting + the SAME call again.
+        // The turn must end with exactly ONE assistant message persisted.
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = test_config(&dir, "off");
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let greeting = "Hi there! Great to see you — how can I help you today?";
+        let mut first = text_completion(greeting, "");
+        first.tool_calls.push(ToolCall {
+            id: "call_loop_1".into(),
+            name: "loop_track".into(),
+            arguments: json!({"action": "list"}).to_string(),
+            extra_content: None,
+        });
+        let mut second = text_completion(
+            "  hi   there! great to see you —\nHOW CAN I HELP YOU TODAY? ",
+            "",
+        );
+        second.tool_calls.push(ToolCall {
+            id: "call_loop_2".into(),
+            name: "loop_track".into(),
+            arguments: json!({"action": "list"}).to_string(),
+            extra_content: None,
+        });
+        let transport = Arc::new(InMemoryTransport::new(vec![
+            ScriptedResponse::Ok(first),
+            ScriptedResponse::Ok(second),
+            ScriptedResponse::Ok(text_completion("This reply must never be generated.", "")),
+        ]));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+        let sid = rt.create_session().await;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn(&sid, "Hi", tx).await.unwrap();
+        assert_eq!(
+            transport.recorded.lock().unwrap().len(),
+            2,
+            "turn must end at the duplicate generation, not consume a third response"
+        );
+        let history = rt.sessions.get_messages(&sid).await.unwrap();
+        let assistant_count = history.iter().filter(|m| m.role == "assistant").count();
+        assert_eq!(
+            assistant_count, 1,
+            "exactly one assistant message may be persisted, got history: {history:?}"
+        );
+        let tool_count = history.iter().filter(|m| m.role == "tool").count();
+        assert_eq!(tool_count, 1, "loop_track must execute exactly once");
+    }
+    #[tokio::test]
+    async fn loop_track_with_different_args_still_completes_multi_step_turn() {
+        // Control: same tool, DIFFERENT arguments across rounds is legitimate
+        // multi-step work and must run to a normal final reply.
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = test_config(&dir, "off");
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let mut first = text_completion("Let me check your open loops first.", "");
+        first.tool_calls.push(ToolCall {
+            id: "call_loop_1".into(),
+            name: "loop_track".into(),
+            arguments: json!({"action": "list"}).to_string(),
+            extra_content: None,
+        });
+        let mut second = text_completion("No open loops found, so I will add that follow-up now.", "");
+        second.tool_calls.push(ToolCall {
+            id: "call_loop_2".into(),
+            name: "loop_track".into(),
+            arguments: json!({"action": "add", "title": "Follow up on the greeting"})
+                .to_string(),
+            extra_content: None,
+        });
+        let transport = Arc::new(InMemoryTransport::new(vec![
+            ScriptedResponse::Ok(first),
+            ScriptedResponse::Ok(second),
+            ScriptedResponse::Ok(text_completion("Done — your follow-up is tracked.", "")),
+        ]));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+        let sid = rt.create_session().await;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn(&sid, "Track a follow-up for me", tx).await.unwrap();
+        assert_eq!(transport.recorded.lock().unwrap().len(), 3);
+        let history = rt.sessions.get_messages(&sid).await.unwrap();
+        let tool_count = history.iter().filter(|m| m.role == "tool").count();
+        assert_eq!(tool_count, 2, "both distinct loop_track calls must execute");
+        let last_assistant = history
+            .iter()
+            .rev()
+            .find(|m| m.role == "assistant")
+            .expect("final assistant reply persisted");
+        assert!(last_assistant.content.contains("follow-up is tracked"));
+    }
+    #[tokio::test]
     async fn turn_loop_compacts_and_retries_on_typed_context_overflow_without_sockets() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = test_config(&dir, "off");

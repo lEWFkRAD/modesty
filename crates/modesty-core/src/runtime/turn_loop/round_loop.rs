@@ -176,6 +176,36 @@ impl<'a> TurnRunner<'a> {
                 continue;
             }
             self.c.empty_retries.reset_consecutive();
+            // Duplicate-output guard: a generation that repeats (after
+            // whitespace/case normalization) an assistant message already
+            // produced in this same turn is a loop, not progress. End the turn
+            // without persisting or executing it when it is a final text, or
+            // when every tool call it carries is itself a duplicate of a call
+            // already made this turn. A repeated preamble alongside NEW tool
+            // calls is legitimate multi-step work and is left alone.
+            if self.c.loop_guard.note_assistant_output(&resp.content) {
+                let all_calls_duplicate = !resp.tool_calls.is_empty()
+                    && resp.tool_calls.iter().all(|tc| {
+                        let norm = tool_adapt::normalize_tool_call(tc);
+                        let trimmed = norm.arguments.trim();
+                        let args = if trimmed.is_empty() {
+                            json!({})
+                        } else {
+                            serde_json::from_str::<Value>(trimmed).unwrap_or(json!({}))
+                        };
+                        self.c.loop_guard.is_duplicate_call(&norm.name, &args)
+                    });
+                if resp.tool_calls.is_empty() || all_calls_duplicate {
+                    self.reason(
+                        "\n[Harness: duplicate assistant reply detected — ending turn]\n"
+                            .to_string(),
+                    );
+                    if !self.c.extra_tags.iter().any(|t| t == "duplicate_output_guard") {
+                        self.c.extra_tags.push("duplicate_output_guard".to_string());
+                    }
+                    break;
+                }
+            }
             let calls = (!resp.tool_calls.is_empty())
                 .then(|| tool_adapt::tool_calls_to_openai_value(&resp.tool_calls));
             let msg = assistant_message(

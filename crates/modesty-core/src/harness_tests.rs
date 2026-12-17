@@ -17,16 +17,14 @@ fn loop_guard_breaks_identical_calls_and_suppresses_stuck_tool() {
     assert!(g
         .check_before_exec("mcp__browser__browser_snapshot", &a1)
         .is_none());
-    assert!(g
-        .check_before_exec("mcp__browser__browser_snapshot", &a2)
-        .is_none());
-    // 3rd identical call trips the breaker
-    let block1 = g.check_before_exec("mcp__browser__browser_snapshot", &a1);
+    // 2nd CONSECUTIVE identical call (same canonical args, key order differs)
+    // is a duplicate and is blocked on first repeat.
+    let block1 = g.check_before_exec("mcp__browser__browser_snapshot", &a2);
     assert!(block1.is_some());
     assert!(g
         .filter_tools(&[json!({"function": {"name": "mcp__browser__browser_snapshot"}})])
         .is_none());
-    // 4th identical call suppresses the stuck tool from future schemas
+    // 3rd identical call suppresses the stuck tool from future schemas
     let block2 = g.check_before_exec("mcp__browser__browser_snapshot", &a1);
     assert!(block2.is_some());
     let tools = vec![
@@ -63,6 +61,45 @@ fn loop_guard_breaks_consecutive_identical_errors_with_varying_args() {
     assert!(g
         .suppressed_tools
         .contains("mcp__browser__browser_snapshot"));
+}
+
+#[test]
+fn loop_guard_blocks_first_consecutive_identical_repeat_but_not_different_args() {
+    // Regression for the duplicate-greeting loop (2026-12-17): the model called
+    // loop_track {action:"list"} again immediately after receiving its result.
+    let mut g = ToolLoopGuard::default();
+    let list = json!({"action": "list"});
+    assert!(g.check_before_exec("loop_track", &list).is_none());
+    // Identical consecutive repeat: blocked, and the message says it already ran.
+    let blocked = g.check_before_exec("loop_track", &list);
+    assert!(blocked
+        .as_deref()
+        .is_some_and(|m| m.contains("already made earlier in this turn")));
+    assert!(g.is_duplicate_call("loop_track", &list));
+
+    // Control: same tool with DIFFERENT arguments is never blocked as a duplicate.
+    let mut g2 = ToolLoopGuard::default();
+    assert!(g2.check_before_exec("loop_track", &list).is_none());
+    let add = json!({"action": "add", "title": "follow up"});
+    assert!(g2.check_before_exec("loop_track", &add).is_none());
+    assert!(!g2.is_duplicate_call("loop_track", &json!({"action": "resolve", "id": "x"})));
+    // A non-consecutive repeat of the first call (other work ran in between)
+    // is still allowed once; only the consecutive/total limits apply.
+    assert!(g2.check_before_exec("loop_track", &list).is_none());
+}
+
+#[test]
+fn loop_guard_duplicate_output_detection_normalizes_case_and_whitespace() {
+    let mut g = ToolLoopGuard::default();
+    let greeting = "Hi there! Great to see you — how can I help you today?";
+    assert!(!g.note_assistant_output(greeting));
+    // Same text with different case and whitespace is a duplicate.
+    assert!(g.note_assistant_output("  hi   there! great to see you —\nHOW CAN I HELP YOU TODAY? "));
+    assert!(g.has_seen_assistant_output(greeting));
+    // Different text and short fragments are not duplicates.
+    assert!(!g.note_assistant_output("Sure, let me look into that for you right away."));
+    assert!(!g.note_assistant_output("OK"));
+    assert!(!g.note_assistant_output("OK"));
 }
 
 #[test]

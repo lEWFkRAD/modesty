@@ -639,6 +639,17 @@ pub fn fold_completed_turns_history_with_stats(
     (folded_count, bytes_saved / 4)
 }
 
+/// Normalize assistant text for duplicate-output detection: lowercase with all
+/// whitespace runs collapsed, so a re-generated reply that differs only in
+/// case or spacing still counts as the same message.
+pub(crate) fn normalize_assistant_output(content: &str) -> String {
+    content
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
 /// Canonicalize a JSON value with recursively sorted object keys so identical tool
 /// arguments hash to the exact same string regardless of key order or whitespace.
 pub(crate) fn canonical_json_string(val: &Value) -> String {
@@ -750,13 +761,19 @@ pub(crate) struct ToolLoopGuard {
     recent_sigs: std::collections::VecDeque<String>,
     per_tool_error_streaks: HashMap<String, (String, usize)>,
     recent_preambles: std::collections::VecDeque<String>,
+    seen_outputs: Vec<String>,
     tool_trip_counts: HashMap<String, usize>,
     pub(crate) suppressed_tools: std::collections::HashSet<String>,
     total_trips: usize,
 }
 
 impl ToolLoopGuard {
-    const CONSECUTIVE_CALL_LIMIT: usize = 3;
+    // A second CONSECUTIVE call with identical (tool, canonical args) in the same
+    // turn is a duplicate: nothing ran in between that could change its result, so
+    // it is blocked on first repeat instead of executing again. Non-consecutive
+    // repeats still use TOTAL_SAME_CALL_LIMIT, and polling / stateful tools keep
+    // their higher limits.
+    const CONSECUTIVE_CALL_LIMIT: usize = 2;
     const TOTAL_SAME_CALL_LIMIT: usize = 3;
     const POLLING_CONSECUTIVE_LIMIT: usize = 12;
     const CUA_STATEFUL_CONSECUTIVE_LIMIT: usize = 8;
@@ -854,6 +871,20 @@ impl ToolLoopGuard {
             self.suppressed_tools.insert(tool_name.to_string());
         }
 
+        if cycle_period.is_none()
+            && !already_suppressed
+            && total_hits < total_limit
+            && self.consecutive_same_call >= consec_limit
+        {
+            return Some(format!(
+                "[HARNESS LOOP GUARD: Blocked duplicate call to `{tool_name}` with identical arguments. \
+                 This exact call was already made earlier in this turn and its result is above — \
+                 re-running it will not produce new information. \
+                 Either switch to a different tool or different arguments to make progress, \
+                 or answer the user directly with what you have.]"
+            ));
+        }
+
         if let Some(p) = cycle_period {
             return Some(format!(
                 "[HARNESS LOOP GUARD: Blocked repeating {p}-step tool call cycle involving `{tool_name}`. \
@@ -882,6 +913,35 @@ impl ToolLoopGuard {
         if *trips_for_tool >= 3 {
             self.suppressed_tools.insert(tool_name.to_string());
         }
+    }
+
+    /// True when this exact (tool, canonical args) call already ran earlier in
+    /// this turn. Read-only peek: does not mutate guard state.
+    pub(crate) fn is_duplicate_call(&self, tool_name: &str, args: &Value) -> bool {
+        let sig = format!("{tool_name}::{}", canonical_json_string(args));
+        self.total_call_counts.get(&sig).copied().unwrap_or(0) >= 1
+    }
+
+    /// Record an assistant generation for this turn and report whether it
+    /// duplicates (exact after whitespace/case normalization) an assistant
+    /// message already produced in this same turn. Short fragments (< 16
+    /// normalized chars) are ignored so brief interjections are never flagged.
+    pub(crate) fn note_assistant_output(&mut self, content: &str) -> bool {
+        let norm = normalize_assistant_output(content);
+        if norm.chars().count() < 16 {
+            return false;
+        }
+        if self.seen_outputs.iter().any(|s| s == &norm) {
+            return true;
+        }
+        self.seen_outputs.push(norm);
+        false
+    }
+
+    /// Read-only peek matching `note_assistant_output`'s normalization.
+    pub(crate) fn has_seen_assistant_output(&self, content: &str) -> bool {
+        let norm = normalize_assistant_output(content);
+        norm.chars().count() >= 16 && self.seen_outputs.iter().any(|s| s == &norm)
     }
 
     /// Detect when the model repeats the exact same assistant preamble text across

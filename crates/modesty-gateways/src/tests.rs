@@ -2462,3 +2462,21 @@ async fn api_proactivity_orders_loops_and_watch_roundtrip() {
     server.abort();
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+
+/// N-03: the OAI bridge must validate the caller's `model` field, not ignore it.
+#[test]
+fn openai_bridge_model_field_validation() {
+    let routable = vec!["humility".to_string(), "qwen4-35b-a3b".to_string()];
+    // unknown model -> Err (400 at the endpoint)
+    assert!(resolve_openai_model(Some("totally-bogus-model-xyz"), &routable).is_err());
+    // valid model, case-insensitive -> canonical ID
+    assert_eq!(
+        resolve_openai_model(Some("HUMILITY"), &routable).unwrap().as_deref(),
+        Some("humility")
+    );
+    // absent model -> None (runtime default applies)
+    assert_eq!(resolve_openai_model(None, &routable).unwrap(), None);
+    // empty/whitespace model -> None
+    assert_eq!(resolve_openai_model(Some("   "), &routable).unwrap(), None);
+}

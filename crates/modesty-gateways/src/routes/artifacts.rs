@@ -927,6 +927,25 @@ pub(crate) async fn api_openai_models(State(rt): State<Arc<ModestyRuntime>>) -> 
     }))
 }
 
+/// N-03: resolve the caller's requested `model` against the routable model list
+/// (same source as GET /v1/models). Returns the canonical model ID, or
+/// None when the caller did not request one. Errs when the requested
+/// model is unknown — the bridge no longer silently ignores `model`.
+pub(crate) fn resolve_openai_model(
+    requested: Option<&str>,
+    routable: &[String],
+) -> Result<Option<String>, String> {
+    let Some(m) = requested.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    routable
+        .iter()
+        .find(|id| id.eq_ignore_ascii_case(m))
+        .cloned()
+        .map(Some)
+        .ok_or_else(|| format!("unknown model '{}' — see GET /v1/models", m))
+}
+
 /// OpenAI-compatible chat completions endpoint (e.g. for Kindle Scribe Pages / Notebook Bridge).
 pub(crate) async fn api_openai_chat_completions(
     State(rt): State<Arc<ModestyRuntime>>,
@@ -950,7 +969,14 @@ pub(crate) async fn api_openai_chat_completions(
         trimmed
     };
 
-    let session_key=resolve_openai_session_key(&headers, req.user.as_deref());
+    // N-03: honor the caller's `model` field — validate it against the
+    // routable model list (same source as GET /v1/models) and route the turn
+    // onto it per-turn. Never mutate global live_model (see below).
+    let routable: Vec<String> = rt.list_models().await.into_iter().map(|m| m.id).collect();
+    let model_override = resolve_openai_model(req.model.as_deref(), &routable)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
+    let session_key = resolve_openai_session_key(&headers, req.user.as_deref());
 
     let (req_scope, req_persona) = resolve_openai_scope_and_persona(&headers, &session_key, &rt)?;
 
@@ -1043,7 +1069,7 @@ pub(crate) async fn api_openai_chat_completions(
         Some(user_images)
     };
     let trace = rt
-        .run_turn_with_images(&sid, effective_text, images_opt, tx)
+        .run_turn_with_overrides(&sid, effective_text, images_opt, model_override.clone(), None, tx)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
@@ -1061,13 +1087,8 @@ pub(crate) async fn api_openai_chat_completions(
     } else {
         content
     };
-    let model = match req
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(m) => m.to_string(),
+    let model = match model_override {
+        Some(m) => m,
         None => rt.active_model().await,
     };
     let mut message = json!({

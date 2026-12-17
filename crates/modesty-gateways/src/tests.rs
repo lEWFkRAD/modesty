@@ -2518,3 +2518,122 @@ fn health_status_unconfigured_memory_is_neutral() {
     assert_eq!(health_status(false, false, false, false), "down");
     assert_eq!(health_status(false, false, true, true), "down");
 }
+
+/// POST /api/client-diagnostics: an authenticated payload lands on disk
+/// byte-identical; an unauthenticated POST (public host, no token) is
+/// rejected by the same token gate as every other /api route and writes
+/// nothing; malformed JSON is 400 and oversized bodies are 413, both
+/// writing nothing.
+#[tokio::test]
+async fn client_diagnostics_stores_authenticated_payload_verbatim() {
+    use crate::routes::diagnostics::store_client_diagnostics;
+
+    // Unit level: the store helper itself is byte-identical + validating.
+    let unit_dir = std::env::temp_dir().join(format!("modesty-diag-unit-{}", uuid::Uuid::new_v4()));
+    let unit_payload = b"{\"b\":1,  \"a\" : [ true, null ] }";
+    let unit_name = store_client_diagnostics(&unit_dir, unit_payload).unwrap();
+    assert_eq!(
+        std::fs::read(unit_dir.join(&unit_name)).unwrap(),
+        unit_payload
+    );
+    assert!(store_client_diagnostics(&unit_dir, b"{not json").is_err());
+    let _ = std::fs::remove_dir_all(&unit_dir);
+
+    // HTTP level: full router behind the public-host token gate.
+    std::env::set_var("MODESTY_PUBLIC_HOST", "modesty.onyxisystems.com");
+    let tmp = std::env::temp_dir().join(format!("modesty-diag-http-{}", uuid::Uuid::new_v4()));
+    let data_dir = tmp.join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::write(data_dir.join("gateway_token"), "diag-secret-token\n").unwrap();
+    let diag_dir = tmp.join("diagnostics");
+    std::env::set_var("MODESTY_DIAGNOSTICS_DIR", &diag_dir);
+
+    let cfg = ModestyConfig {
+        data_dir: data_dir.to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
+    let rt = ModestyRuntime::init(cfg, vault).unwrap();
+    let app = build_router(rt);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let url = format!("http://{addr}/api/client-diagnostics");
+    // Deliberately non-canonical JSON: reserialization would change bytes.
+    let payload = "{\"synthetic\":true,  \"kind\" : \"diag-test\" ,\"z\":[3,2,1]}";
+
+    // (b) Unauthenticated POST on the public host -> 401, nothing written.
+    let unauth = client
+        .post(&url)
+        .header("Host", "modesty.onyxisystems.com")
+        .header("Content-Type", "application/json")
+        .body(payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        !diag_dir.exists() || std::fs::read_dir(&diag_dir).unwrap().next().is_none(),
+        "unauthenticated POST must not write any file"
+    );
+
+    // (a) Authenticated POST -> 200 with filename; file is byte-identical.
+    let ok = client
+        .post(&url)
+        .header("Host", "modesty.onyxisystems.com")
+        .header("Authorization", "Bearer diag-secret-token")
+        .header("Content-Type", "application/json")
+        .body(payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), StatusCode::OK);
+    let resp: Value = ok.json().await.unwrap();
+    let filename = resp["filename"].as_str().expect("filename in response");
+    assert!(filename.starts_with("client-diagnostics-"));
+    let stored = std::fs::read(diag_dir.join(filename)).unwrap();
+    assert_eq!(
+        stored,
+        payload.as_bytes(),
+        "stored payload must be verbatim"
+    );
+    let files_before = std::fs::read_dir(&diag_dir).unwrap().count();
+    assert_eq!(files_before, 1);
+
+    // Malformed JSON with a valid token -> 400, nothing new written.
+    let bad = client
+        .post(&url)
+        .header("Host", "modesty.onyxisystems.com")
+        .header("Authorization", "Bearer diag-secret-token")
+        .header("Content-Type", "application/json")
+        .body("{definitely not json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(std::fs::read_dir(&diag_dir).unwrap().count(), files_before);
+
+    // Oversized body with a valid token -> 413, nothing new written.
+    let huge = " ".repeat(crate::routes::diagnostics::MAX_CLIENT_DIAGNOSTICS_BYTES + 1);
+    let too_big = client
+        .post(&url)
+        .header("Host", "modesty.onyxisystems.com")
+        .header("Authorization", "Bearer diag-secret-token")
+        .header("Content-Type", "application/json")
+        .body(huge)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(too_big.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(std::fs::read_dir(&diag_dir).unwrap().count(), files_before);
+
+    server.abort();
+    std::env::remove_var("MODESTY_DIAGNOSTICS_DIR");
+    let _ = std::fs::remove_dir_all(&tmp);
+}

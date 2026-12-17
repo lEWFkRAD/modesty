@@ -719,9 +719,315 @@ class HandGesturePillWindow(Gtk.Window):
         return True
 
 
+class HandCalibratorWindow(Gtk.Window):
+    """Interactive 10-second full-screen Hand Calibration wizard (comfort box + open/closed pinch)."""
+
+    def __init__(self) -> None:
+        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        self.set_title("Ghosthand Hand Calibration")
+        self.set_decorated(False)
+        self.set_app_paintable(True)
+        self.set_keep_above(True)
+
+        screen = self.get_screen()
+        visual = screen.get_rgba_visual()
+        if visual is not None:
+            self.set_visual(visual)
+
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._phase = "box"  # box -> open -> closed -> done
+        self._phase_started_ts: float = 0.0
+        self._done_at: float = 0.0
+        self._status_msg = "Raise your hand in front of the camera to begin"
+        self._summary_msg = ""
+
+        self._hand_detected = False
+        self._hand_xy: tuple[float, float] = (0.5, 0.5)
+        self._pinch_dist = 0.0
+        self._mid_pinch_dist = 0.0
+        self._palm_scale = 0.14
+
+        self._box_pts: list[tuple[float, float]] = []
+        self._trail: list[tuple[float, float]] = []
+        self._open_dists: list[float] = []
+        self._open_mid_dists: list[float] = []
+        self._closed_dists: list[float] = []
+        self._palm_scales: list[float] = []
+        self._open_med_est: float = 0.50
+
+        self.connect("draw", self._on_draw)
+        self.connect("key-press-event", self._on_key)
+        self.connect("button-press-event", self._on_click)
+        self.connect("destroy", self._on_destroy)
+        self.add_events(Gdk.EventMask.KEY_PRESS_MASK | Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.fullscreen()
+
+        _http_json(f"{SIGHT_URL}/calibrate/hand/start", {}, timeout=0.6)
+        self._poll_thread = threading.Thread(target=self._poll_loop, daemon=True)
+        self._poll_thread.start()
+        GLib.timeout_add(33, self._tick)
+
+    def _on_destroy(self, *_args: Any) -> None:
+        self._stop.set()
+        _http_json(f"{SIGHT_URL}/calibrate/hand/stop", {}, timeout=0.4)
+        Gtk.main_quit()
+
+    def _poll_loop(self) -> None:
+        while not self._stop.is_set():
+            h = _http_json(f"{SIGHT_URL}/health", timeout=0.35)
+            if h and isinstance(h.get("hand_metrics"), dict):
+                hm = h["hand_metrics"]
+                det = bool(hm.get("hand_detected"))
+                hx = hm.get("hand_nx")
+                hy = hm.get("hand_ny")
+                pdist = float(hm.get("pinch_dist") or 0.0)
+                mpdist = float(hm.get("mid_pinch_dist") or 0.0)
+                ps = float(hm.get("palm_scale") or 0.14)
+                now = time.monotonic()
+                with self._lock:
+                    self._hand_detected = det and hx is not None and hy is not None
+                    if self._hand_detected:
+                        self._hand_xy = (float(hx), float(hy))
+                        self._pinch_dist = pdist
+                        self._mid_pinch_dist = mpdist
+                        self._palm_scale = ps
+                        self._ingest_sample_locked(now)
+            time.sleep(0.035)
+
+    def _ingest_sample_locked(self, now: float) -> None:
+        if self._phase == "done":
+            return
+        if self._phase_started_ts <= 0.0:
+            self._phase_started_ts = now
+        if self._phase == "box":
+            self._box_pts.append(self._hand_xy)
+            self._trail.append(self._hand_xy)
+            if len(self._trail) > 90:
+                self._trail = self._trail[-90:]
+            if self._palm_scale > 0.04:
+                self._palm_scales.append(self._palm_scale)
+            elapsed = now - self._phase_started_ts
+            if elapsed >= 4.5 and len(self._box_pts) >= 25:
+                self._advance_phase_locked(now)
+        elif self._phase == "open":
+            if self._pinch_dist > 0.15:
+                self._open_dists.append(self._pinch_dist)
+            if self._mid_pinch_dist > 0.15:
+                self._open_mid_dists.append(self._mid_pinch_dist)
+            if self._palm_scale > 0.04:
+                self._palm_scales.append(self._palm_scale)
+            if len(self._open_dists) >= 24:
+                s = sorted(self._open_dists)
+                self._open_med_est = s[len(s) // 2]
+                self._advance_phase_locked(now)
+        elif self._phase == "closed":
+            # Only record once fingers actually pinch clearly closer than open baseline
+            if 0.02 < self._pinch_dist < max(0.38, self._open_med_est * 0.78):
+                self._closed_dists.append(self._pinch_dist)
+            if len(self._closed_dists) >= 16:
+                self._solve_locked(now)
+
+    def _advance_phase_locked(self, now: float) -> None:
+        if self._phase == "box":
+            self._phase = "open"
+            self._phase_started_ts = now
+        elif self._phase == "open":
+            if self._open_dists:
+                s = sorted(self._open_dists)
+                self._open_med_est = s[len(s) // 2]
+            self._phase = "closed"
+            self._phase_started_ts = now
+        elif self._phase == "closed":
+            self._solve_locked(now)
+
+    def _solve_locked(self, now: float) -> None:
+        self._phase = "done"
+        payload = {
+            "box_pts": [[round(x, 4), round(y, 4)] for x, y in self._box_pts],
+            "open_pinch_dists": [round(v, 4) for v in self._open_dists],
+            "open_mid_dists": [round(v, 4) for v in self._open_mid_dists],
+            "closed_pinch_dists": [round(v, 4) for v in self._closed_dists],
+            "palm_scales": [round(v, 4) for v in self._palm_scales],
+        }
+        res = _http_json(f"{SIGHT_URL}/calibrate/hand/solve", payload, timeout=1.0)
+        if res and res.get("ok"):
+            bw = int(round(float(res.get("box_w") or 0.4) * 100))
+            bh = int(round(float(res.get("box_h") or 0.35) * 100))
+            od = float(res.get("open_pinch_dist") or 0.5)
+            cd = float(res.get("closed_pinch_dist") or 0.18)
+            self._summary_msg = f"✓ Hand calibrated! Comfort box {bw}%×{bh}% · Pinch {od:.2f} → {cd:.2f} · Full-screen reach active"
+        else:
+            self._summary_msg = "⚠ Hand calibration could not save — try again with hand clearly visible"
+        self._done_at = now + 2.0
+
+    def _on_key(self, _w: Gtk.Widget, ev: Gdk.EventKey) -> bool:
+        key = Gdk.keyval_name(ev.keyval) or ""
+        if key == "Escape":
+            self.destroy()
+            return True
+        if key in ("space", "Return", "KP_Enter"):
+            with self._lock:
+                if self._phase != "done":
+                    self._advance_phase_locked(time.monotonic())
+            return True
+        return False
+
+    def _on_click(self, _w: Gtk.Widget, _ev: Gdk.EventButton) -> bool:
+        with self._lock:
+            if self._phase != "done":
+                self._advance_phase_locked(time.monotonic())
+        return True
+
+    def _tick(self) -> bool:
+        if self._stop.is_set():
+            return False
+        if self._done_at > 0.0 and time.monotonic() >= self._done_at:
+            self.destroy()
+            return False
+        self.queue_draw()
+        return True
+
+    def _on_draw(self, _w: Gtk.Widget, cr: cairo.Context) -> bool:
+        w = float(self.get_allocated_width())
+        h = float(self.get_allocated_height())
+
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0.03, 0.05, 0.09, 0.88)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+
+        with self._lock:
+            phase = self._phase
+            det = self._hand_detected
+            hx, hy = self._hand_xy
+            pdist = self._pinch_dist
+            open_med = self._open_med_est
+            box_pts = list(self._box_pts)
+            trail = list(self._trail)
+            n_open = len(self._open_dists)
+            n_closed = len(self._closed_dists)
+            started = self._phase_started_ts
+            summary = self._summary_msg
+
+        now = time.monotonic()
+        if phase == "box":
+            title = "HAND CALIBRATION · STEP 1/3 — COMFORT BOX"
+            sub = "Sweep your hand comfortably to your LEFT, RIGHT, TOP & BOTTOM edges (auto-advances, or Space)"
+            prog = min(1.0, ((now - started) / 4.5) if (started > 0 and box_pts) else 0.0)
+            accent = (0.22, 0.74, 0.97)
+        elif phase == "open":
+            title = "HAND CALIBRATION · STEP 2/3 — RELAXED OPEN HAND"
+            sub = "Hold your hand naturally open in your aiming posture (do NOT pinch)"
+            prog = min(1.0, n_open / 24.0)
+            accent = (0.98, 0.75, 0.14)
+        elif phase == "closed":
+            title = "HAND CALIBRATION · STEP 3/3 — PINCH & HOLD"
+            sub = "Pinch your THUMB + INDEX tips together cleanly and hold until the bar fills"
+            prog = min(1.0, n_closed / 16.0)
+            accent = (0.29, 0.87, 0.50)
+        else:
+            title = "HAND CALIBRATION COMPLETE"
+            sub = summary
+            prog = 1.0
+            accent = (0.29, 0.87, 0.50)
+
+        # Header title & subtitle
+        cr.select_font_face("monospace", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        cr.set_font_size(22.0)
+        ext = cr.text_extents(title)
+        cr.set_source_rgba(accent[0], accent[1], accent[2], 1.0)
+        cr.move_to((w - ext.width) * 0.5, 92.0)
+        cr.show_text(title)
+
+        cr.set_font_size(15.5)
+        sext = cr.text_extents(sub)
+        cr.set_source_rgba(0.90, 0.95, 1.0, 0.95)
+        cr.move_to((w - sext.width) * 0.5, 128.0)
+        cr.show_text(sub)
+
+        # Center interactive visualizer card
+        cw, ch = min(760.0, w * 0.72), min(430.0, h * 0.55)
+        cx, cy = (w - cw) * 0.5, (h - ch) * 0.5 + 12.0
+        cr.set_source_rgba(0.06, 0.10, 0.16, 0.94)
+        cr.rectangle(cx, cy, cw, ch)
+        cr.fill()
+        cr.set_source_rgba(accent[0], accent[1], accent[2], 0.65)
+        cr.set_line_width(2.0)
+        cr.rectangle(cx, cy, cw, ch)
+        cr.stroke()
+
+        # Subtle guide grid
+        cr.set_source_rgba(0.5, 0.65, 0.85, 0.12)
+        cr.set_line_width(1.0)
+        for frac in (0.25, 0.50, 0.75):
+            cr.move_to(cx + cw * frac, cy)
+            cr.line_to(cx + cw * frac, cy + ch)
+            cr.move_to(cx, cy + ch * frac)
+            cr.line_to(cx + cw, cy + ch * frac)
+        cr.stroke()
+
+        # Draw expanding comfort box & motion trail
+        if box_pts:
+            xs = [p[0] for p in box_pts]
+            ys = [p[1] for p in box_pts]
+            bx0, bx1 = min(xs), max(xs)
+            by0, by1 = min(ys), max(ys)
+            cr.set_source_rgba(0.29, 0.87, 0.50, 0.14)
+            cr.rectangle(cx + bx0 * cw, cy + by0 * ch, max(4.0, (bx1 - bx0) * cw), max(4.0, (by1 - by0) * ch))
+            cr.fill()
+            cr.set_source_rgba(0.29, 0.87, 0.50, 0.85)
+            cr.set_line_width(2.2)
+            cr.rectangle(cx + bx0 * cw, cy + by0 * ch, max(4.0, (bx1 - bx0) * cw), max(4.0, (by1 - by0) * ch))
+            cr.stroke()
+
+        if len(trail) >= 2 and phase == "box":
+            cr.set_source_rgba(0.22, 0.74, 0.97, 0.55)
+            cr.set_line_width(2.5)
+            cr.move_to(cx + trail[0][0] * cw, cy + trail[0][1] * ch)
+            for tx, ty in trail[1:]:
+                cr.line_to(cx + tx * cw, cy + ty * ch)
+            cr.stroke()
+
+        # Live glowing hand dot inside card
+        if det:
+            px, py = cx + hx * cw, cy + hy * ch
+            cr.set_source_rgba(accent[0], accent[1], accent[2], 0.28)
+            cr.arc(px, py, 20.0, 0, 2 * math.pi)
+            cr.fill()
+            cr.set_source_rgba(accent[0], accent[1], accent[2], 1.0)
+            cr.arc(px, py, 8.0, 0, 2 * math.pi)
+            cr.fill()
+        else:
+            msg = "Waiting for hand in camera view..."
+            mext = cr.text_extents(msg)
+            cr.set_source_rgba(0.98, 0.60, 0.42, 0.95)
+            cr.move_to(cx + (cw - mext.width) * 0.5, cy + ch * 0.5)
+            cr.show_text(msg)
+
+        # Live Pinch Distance meter below card
+        my = cy + ch + 28.0
+        mw, mh = cw, 16.0
+        cr.set_source_rgba(0.10, 0.15, 0.24, 0.95)
+        cr.rectangle(cx, my, mw, mh)
+        cr.fill()
+        cr.set_source_rgba(accent[0], accent[1], accent[2], 0.95)
+        cr.rectangle(cx, my, mw * max(0.0, min(1.0, prog)), mh)
+        cr.fill()
+
+        # Telemetry readout & controls hint
+        cr.set_font_size(13.5)
+        info = f"Hand: {'LOCKED' if det else 'NOT SEEN'}   |   Thumb-Index Gap: {pdist:.2f} (open ref: {open_med:.2f})   |   Space: Next · Esc: Cancel"
+        iext = cr.text_extents(info)
+        cr.set_source_rgba(0.75, 0.84, 0.95, 0.90)
+        cr.move_to((w - iext.width) * 0.5, my + 44.0)
+        cr.show_text(info)
+        return True
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Ghosthand Full-Screen Native Overlay")
-    ap.add_argument("--mode", choices=["hud", "pill", "calibrate", "recenter"], default="hud")
+    ap.add_argument("--mode", choices=["hud", "pill", "calibrate", "recenter", "hand_calibrate"], default="hud")
     args = ap.parse_args()
     signal.signal(signal.SIGINT, lambda *_: Gtk.main_quit())
     signal.signal(signal.SIGTERM, lambda *_: Gtk.main_quit())
@@ -731,6 +1037,8 @@ def main() -> None:
         win = FullscreenCalibratorWindow(recenter_only=False)
     elif args.mode == "recenter":
         win = FullscreenCalibratorWindow(recenter_only=True)
+    elif args.mode == "hand_calibrate":
+        win = HandCalibratorWindow()
     elif args.mode == "pill":
         win = HandGesturePillWindow()
     else:

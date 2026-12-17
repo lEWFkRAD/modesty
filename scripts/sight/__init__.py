@@ -2,12 +2,14 @@
 from .detectors import MediaPipeTasksSightDetector, OpenCvSightDetector, RawSightObservation
 from .filters import GazeCalibrator, OneEuroFilter1D, OneEuroFilter2D
 from .fusion import SightFusionEngine, SightState
+from .hand_calibrator import HandCalibrator
 from .hand_control import HandTrackpadController
 from .ipc import (
     DEFAULT_AUX_CALIBRATION_PATH,
     DEFAULT_CALIBRATION_PATH,
     DEFAULT_CAMERA,
     DEFAULT_GHOSTHAND_URL,
+    DEFAULT_HAND_CALIBRATION_PATH,
     DEFAULT_MODEL_DIR,
     DEFAULT_PORT,
     HAND_STATE_NAMES,
@@ -36,11 +38,13 @@ __all__ = [
     "DEFAULT_CALIBRATION_PATH",
     "DEFAULT_CAMERA",
     "DEFAULT_GHOSTHAND_URL",
+    "DEFAULT_HAND_CALIBRATION_PATH",
     "DEFAULT_MODEL_DIR",
     "DEFAULT_PORT",
     "GazeCalibrator",
     "GnomeFocusController",
     "HAND_STATE_NAMES",
+    "HandCalibrator",
     "HandTrackpadController",
     "IrGazeSample",
     "MediaPipeTasksSightDetector",

@@ -46,6 +46,7 @@
   let sightHudActive = false;
   let sightAutoFocus = false;
   let sightHandControl = true;
+  let sightGazeJump = true;
   let dictateAtGaze = false;
   let sightLastPinchTs = 0;
   let sightPollTimer = null;
@@ -220,12 +221,14 @@
     const statusEl = el('vs-status-text');
     const snapEl = el('vs-snap-pill');
     const handBtn = el('vs-hand-btn');
+    const gazeJumpBtn = el('vs-gazejump-btn');
     const dictateBtn = el('vs-dictate-btn');
     const autoFocusBtn = el('vs-autofocus-btn');
     const modeBtn = el('vs-mode-btn');
     const hudBtn = el('vs-hud-btn');
     const cursorBtn = el('vs-cursor-btn');
     const recenterBtn = el('vs-recenter-btn');
+    const handCalBtn = el('vs-handcal-btn');
     const calBtn = el('vs-cal-btn');
     const pinchBtn = el('vs-pinch-btn');
     const simBtn = el('vs-sim-btn');
@@ -241,6 +244,11 @@
       handBtn.classList.toggle('hidden', !(sightActive && sightUsingDaemon));
       handBtn.classList.toggle('active', sightHandControl);
       handBtn.textContent = sightHandControl ? 'Hand: ON' : 'Hand: off';
+    }
+    if (gazeJumpBtn) {
+      gazeJumpBtn.classList.toggle('hidden', !(sightActive && sightUsingDaemon && sightHandControl));
+      gazeJumpBtn.classList.toggle('active', sightGazeJump);
+      gazeJumpBtn.textContent = sightGazeJump ? 'Gaze Jump: ON' : 'Gaze Jump: off';
     }
     if (dictateBtn) {
       dictateBtn.classList.toggle('hidden', !(voiceActive || sightActive));
@@ -269,6 +277,9 @@
     }
     if (recenterBtn) {
       recenterBtn.classList.toggle('hidden', !(sightActive && sightUsingDaemon));
+    }
+    if (handCalBtn) {
+      handCalBtn.classList.toggle('hidden', !(sightActive && sightUsingDaemon));
     }
     if (calBtn) {
       calBtn.classList.toggle('hidden', !(sightActive && sightUsingDaemon));
@@ -691,6 +702,9 @@
       sightMode = daemonInfo.mode || 'eyes_pinch';
       sightPinchClick = Boolean(daemonInfo.gesture_click);
       sightControlCursor = Boolean(daemonInfo.control_cursor);
+      sightAutoFocus = Boolean(daemonInfo.auto_focus);
+      sightHandControl = daemonInfo.hand_control !== false;
+      sightGazeJump = daemonInfo.gaze_jump !== false;
       sightHudActive = Boolean(daemonInfo.hud_running);
       // Automatically turn on the full-screen transparent HUD overlay across the entire monitor
       if (!sightHudActive) {
@@ -786,20 +800,57 @@
         const res = await sightPost('/mode', {
           mode: sightMode,
           hand_control: sightHandControl,
-          gaze_jump: true,
+          gaze_jump: sightGazeJump,
         });
         if (res && typeof res.hand_control === 'boolean') {
           sightHandControl = res.hand_control;
         }
         host?.showToast?.(
           sightHandControl
-            ? 'AAA Hand Control ON — raise hand to Gaze-Jump + glide, pinch to click/drag, 2 fingers to scroll, fist to clutch.'
+            ? 'Full-Screen Air Trackpad ON — glide across the entire screen, pinch to click/drag, 2 fingers to scroll, hold fist to re-aim.'
             : 'Hand Control paused.',
           'info',
         );
       } catch {}
     }
     updateStrip({});
+  }
+
+  async function toggleGazeJump() {
+    sightGazeJump = !sightGazeJump;
+    if (sightUsingDaemon) {
+      try {
+        const res = await sightPost('/mode', {
+          mode: sightMode,
+          gaze_jump: sightGazeJump,
+        });
+        if (res && typeof res.gaze_jump === 'boolean') {
+          sightGazeJump = res.gaze_jump;
+        }
+        host?.showToast?.(
+          sightGazeJump
+            ? 'Gaze Jump ON — raising hand or holding Fist jumps cursor to where you look.'
+            : 'Gaze Jump OFF — pure full-screen Air Trackpad mode.',
+          'info',
+        );
+      } catch {}
+    }
+    updateStrip({});
+  }
+
+  async function launchHandCalibration() {
+    if (!sightUsingDaemon) return;
+    try {
+      const r = await fetch(`${SIGHT_DAEMON_URL}/overlay/hand_calibrate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const d = await r.json();
+      if (d && d.ok) {
+        host?.showToast?.('Hand Calibration started — sweep your comfort zone, hold open, then pinch!', 'info');
+      }
+    } catch {}
   }
 
   async function toggleAutoFocus() {
@@ -1076,6 +1127,7 @@
     wireControl('desktop-mic-btn', toggleVoice);
     wireControl('desktop-sight-btn', toggleSight, { refocus: true, postHudRefocus: true });
     wireControl('vs-hand-btn', toggleHandControl);
+    wireControl('vs-gazejump-btn', toggleGazeJump);
     wireControl('vs-dictate-btn', toggleDictateAtGaze);
     wireControl('vs-autofocus-btn', toggleAutoFocus);
     wireControl('vs-mode-btn', cycleSightMode);
@@ -1083,6 +1135,7 @@
     wireControl('vs-cursor-btn', toggleControlCursor);
     wireControl('vs-pinch-btn', togglePinchClick);
     wireControl('vs-recenter-btn', recenterGaze, { refocus: false });
+    wireControl('vs-handcal-btn', launchHandCalibration, { refocus: false });
     wireControl('vs-cal-btn', startCalibration, { refocus: false });
     wireControl('vs-sim-btn', toggleSimPoint);
     window.addEventListener('mousemove', handleSimMouseMove, { passive: true });

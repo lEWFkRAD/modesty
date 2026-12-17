@@ -42,6 +42,7 @@ from sight import (  # noqa: E402
     DEFAULT_PORT,
     GazeCalibrator,
     GnomeFocusController,
+    HandCalibrator,
     HandTrackpadController,
     MediaPipeTasksSightDetector,
     OneEuroFilter1D,
@@ -111,6 +112,7 @@ class SightDaemon:
 
         self.calibrator = GazeCalibrator(path=DEFAULT_CALIBRATION_PATH)
         self.aux_calibrator = GazeCalibrator(path=DEFAULT_AUX_CALIBRATION_PATH)
+        self.hand_calibrator = HandCalibrator()
         self.fusion = SightFusionEngine(
             mode=mode,
             calibrator=self.calibrator,
@@ -124,6 +126,7 @@ class SightDaemon:
         self.hand_ctl = HandTrackpadController(
             self.uinput,
             self.rel_mouse,
+            calibrator=self.hand_calibrator,
             screen_w=self.screen_w,
             screen_h=self.screen_h,
             enabled=hand_control,
@@ -348,6 +351,20 @@ class SightDaemon:
                 stderr=subprocess.DEVNULL,
             )
             return {"ok": True, "pid": self._cal_proc.pid, "mode": mode, "screen": [self.screen_w, self.screen_h]}
+
+    def launch_hand_calibration(self) -> dict[str, Any]:
+        with self._overlay_lock:
+            self._stop_proc(self._hud_proc)
+            self._hud_proc = None
+            self._stop_proc(self._cal_proc)
+            env = resolve_graphical_env()
+            self._cal_proc = subprocess.Popen(
+                ["/usr/bin/python3", str(OVERLAY_SCRIPT), "--mode", "hand_calibrate"],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return {"ok": True, "pid": self._cal_proc.pid, "mode": "hand_calibrate", "screen": [self.screen_w, self.screen_h]}
 
     def dictate_at_gaze(
         self,
@@ -762,6 +779,8 @@ def main() -> None:
                     "hud_running": daemon.hud_running(),
                     "pill_running": daemon.pill_running(),
                     "hand_control": daemon.hand_ctl.enabled,
+                    "hand_calibrated": daemon.hand_calibrator.calibrated,
+                    "hand_calibration": daemon.hand_calibrator.summary(),
                     "gaze_jump": daemon.hand_ctl.gaze_jump,
                     "hand_state": daemon.hand_ctl.state,
                     "hand_sensitivity": daemon.hand_ctl.sensitivity,
@@ -813,6 +832,9 @@ def main() -> None:
             if p == "/overlay/recenter":
                 self._json(200, daemon.launch_fullscreen_calibration(recenter_only=True))
                 return
+            if p == "/overlay/hand_calibrate":
+                self._json(200, daemon.launch_hand_calibration())
+                return
             self._json(404, {"ok": False, "error": "not found"})
 
         def do_POST(self) -> None:
@@ -855,6 +877,37 @@ def main() -> None:
                 r0 = daemon.calibrator.recenter(feat, tx, ty) if feat else {"ok": False}
                 r1 = daemon.aux_calibrator.recenter(aux_feat, tx, ty) if aux_feat else {"ok": False}
                 self._json(200, {"ok": bool(r0.get("ok") or r1.get("ok")), "cam0": r0, "cam1": r1})
+                return
+            if p == "/calibrate/hand/start":
+                daemon.hand_ctl.calibrating = True
+                self._json(200, {"ok": True, "calibrating": True})
+                return
+            if p == "/calibrate/hand/stop":
+                daemon.hand_ctl.calibrating = False
+                daemon.hand_ctl.reset()
+                self._json(200, {"ok": True, "calibrating": False})
+                return
+            if p == "/calibrate/hand/solve":
+                box_pts = [(float(pt[0]), float(pt[1])) for pt in (body.get("box_pts") or []) if len(pt) >= 2]
+                open_d = [float(v) for v in (body.get("open_pinch_dists") or [])]
+                mid_d = [float(v) for v in (body.get("open_mid_dists") or [])]
+                closed_d = [float(v) for v in (body.get("closed_pinch_dists") or [])]
+                ps_list = [float(v) for v in (body.get("palm_scales") or [])]
+                res = daemon.hand_calibrator.fit_from_session(
+                    box_pts=box_pts,
+                    open_pinch_dists=open_d,
+                    open_mid_dists=mid_d,
+                    closed_pinch_dists=closed_d,
+                    palm_scales=ps_list,
+                )
+                daemon.hand_ctl.calibrating = False
+                daemon.hand_ctl.reset()
+                self._json(200, res)
+                return
+            if p == "/calibrate/hand/reset":
+                daemon.hand_calibrator.reset()
+                daemon.hand_ctl.reset()
+                self._json(200, {"ok": True, **daemon.hand_calibrator.summary()})
                 return
             if p == "/uinput/dictate":
                 self._json(200, daemon.dictate_at_gaze(
@@ -924,6 +977,8 @@ def main() -> None:
                     "control_cursor": daemon.control_cursor,
                     "auto_focus": daemon.auto_focus,
                     "hand_control": daemon.hand_ctl.enabled,
+                    "hand_calibrated": daemon.hand_calibrator.calibrated,
+                    "hand_calibration": daemon.hand_calibrator.summary(),
                     "gaze_jump": daemon.hand_ctl.gaze_jump,
                     "hand_sensitivity": daemon.hand_ctl.sensitivity,
                     "pinch_threshold": daemon.hand_ctl.pinch_threshold,
@@ -941,6 +996,9 @@ def main() -> None:
                 return
             if p == "/overlay/recenter":
                 self._json(200, daemon.launch_fullscreen_calibration(recenter_only=True))
+                return
+            if p == "/overlay/hand_calibrate":
+                self._json(200, daemon.launch_hand_calibration())
                 return
             self._json(404, {"ok": False, "error": "not found"})
 

@@ -26,8 +26,8 @@ except Exception:
 HAND_W = 512
 HAND_H = 288
 HAND_FRAME_BYTES = HAND_W * HAND_H * 3
-# Result struct: seq(I), ts(d), nx(f), ny(f), conf(f), pinch(f), mid_pinch(f), palm_scale(f), flags(I)
-HAND_RES_FMT = "<IdffffffI"
+# Result struct: seq(I), ts(d), nx(f), ny(f), conf(f), pinch(f), mid_pinch(f), pinch_dist(f), mid_pinch_dist(f), palm_scale(f), flags(I)
+HAND_RES_FMT = "<IdffffffffI"
 HAND_RES_SIZE = struct.calcsize(HAND_RES_FMT)
 
 
@@ -74,7 +74,7 @@ def _hand_worker_main(
             mp_img = mp_lib.Image(image_format=mp_lib.ImageFormat.SRGB, data=rgb)
             hres = hand_lm.detect_for_video(mp_img, ts_ms)
 
-            nx, ny, conf, pinch, mid_pinch, palm_scale, flags = 0.0, 0.0, 0.0, 0.0, 0.0, 0.14, 0
+            nx, ny, conf, pinch, mid_pinch, pinch_dist, mid_pinch_dist, palm_scale, flags = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.14, 0
             if hres.hand_landmarks:
                 hlm = hres.hand_landmarks[0]
                 wrist = hlm[0]
@@ -91,10 +91,10 @@ def _hand_worker_main(
                 mid_pinch = max(0.0, min(1.0, (0.44 - mid_pinch_dist) / 0.22))
 
                 def _ext(mcp: Any, pip: Any, tip: Any) -> bool:
-                    return _dist(tip, wrist) > _dist(pip, wrist) * 1.07 and _dist(tip, wrist) > _dist(mcp, wrist) * 1.18
+                    return _dist(tip, wrist) > _dist(pip, wrist) * 1.12 and _dist(tip, wrist) > _dist(mcp, wrist) * 1.24
 
                 def _curled(pip: Any, tip: Any) -> bool:
-                    return _dist(tip, wrist) < _dist(pip, wrist) * 1.03
+                    return _dist(tip, wrist) < _dist(pip, wrist) * 0.96
 
                 ext_i = _ext(idx_mcp, idx_pip, idx_tip)
                 ext_m = _ext(mid_mcp, mid_pip, mid_tip)
@@ -105,9 +105,9 @@ def _hand_worker_main(
                 cur_r = _curled(ring_pip, ring_tip)
                 cur_p = _curled(pinky_pip, pinky_tip)
 
-                open_palm = ext_i and ext_m and ext_r and ext_p and pinch < 0.25 and mid_pinch < 0.25
-                two_scroll = ext_i and ext_m and cur_r and cur_p and pinch < 0.30 and mid_pinch < 0.30
-                fist = cur_i and cur_m and cur_r and cur_p and pinch < 0.50 and mid_pinch < 0.50
+                open_palm = ext_i and ext_m and ext_r and ext_p and pinch_dist > 0.36 and mid_pinch_dist > 0.36
+                two_scroll = ext_i and ext_m and cur_r and cur_p and pinch_dist > 0.38 and mid_pinch_dist > 0.38
+                fist = cur_i and cur_m and cur_r and cur_p
                 pointing = (not open_palm) and (not fist)
 
                 nx = max(0.0, min(1.0, 1.0 - (idx_mcp.x * 0.45 + mid_mcp.x * 0.40 + wrist.x * 0.15)))
@@ -127,7 +127,9 @@ def _hand_worker_main(
             even = (odd + 1) & 0x7FFFFFFE
             seq = even
             r_shm.buf[0:4] = struct.pack("<I", odd)
-            r_shm.buf[4:HAND_RES_SIZE] = struct.pack("<dffffffI", now, nx, ny, conf, pinch, mid_pinch, palm_scale, flags)
+            r_shm.buf[4:HAND_RES_SIZE] = struct.pack(
+                "<dffffffffI", now, nx, ny, conf, pinch, mid_pinch, pinch_dist, mid_pinch_dist, palm_scale, flags
+            )
             r_shm.buf[0:4] = struct.pack("<I", even)
     finally:
         try:
@@ -197,7 +199,7 @@ class ParallelHandWorker:
             return
         for _ in range(3):
             raw = bytes(self._r_shm.buf[:HAND_RES_SIZE])
-            seq1, ts, nx, ny, conf, pinch, mid_pinch, palm_scale, flags = struct.unpack(HAND_RES_FMT, raw)
+            seq1, ts, nx, ny, conf, pinch, mid_pinch, pdist, mpdist, palm_scale, flags = struct.unpack(HAND_RES_FMT, raw)
             if seq1 & 1:
                 continue
             seq2 = struct.unpack("<I", bytes(self._r_shm.buf[0:4]))[0]
@@ -210,6 +212,8 @@ class ParallelHandWorker:
                 obs.hand_conf = float(conf)
                 obs.pinch_strength = float(pinch)
                 obs.mid_pinch_strength = float(mid_pinch)
+                obs.pinch_dist = float(pdist)
+                obs.mid_pinch_dist = float(mpdist)
                 obs.palm_scale = float(palm_scale)
                 obs.open_palm = bool(flags & 1)
                 obs.two_finger_scroll = bool(flags & 2)

@@ -29,6 +29,8 @@ class RawSightObservation:
     hand_conf: float = 0.0
     pinch_strength: float = 0.0
     mid_pinch_strength: float = 0.0
+    pinch_dist: float = 0.0
+    mid_pinch_dist: float = 0.0
     palm_scale: float = 0.14
     two_finger_scroll: bool = False
     fist_clutch: bool = False
@@ -199,14 +201,16 @@ class MediaPipeTasksSightDetector:
 
                     pinch_dist = _dist(thumb_tip, idx_tip) / palm_scale
                     mid_pinch_dist = _dist(thumb_tip, mid_tip) / palm_scale
+                    obs.pinch_dist = pinch_dist
+                    obs.mid_pinch_dist = mid_pinch_dist
                     obs.pinch_strength = max(0.0, min(1.0, (0.46 - pinch_dist) / 0.24))
                     obs.mid_pinch_strength = max(0.0, min(1.0, (0.44 - mid_pinch_dist) / 0.22))
 
                     def _extended(mcp: Any, pip: Any, tip: Any) -> bool:
-                        return _dist(tip, wrist) > _dist(pip, wrist) * 1.07 and _dist(tip, wrist) > _dist(mcp, wrist) * 1.18
+                        return _dist(tip, wrist) > _dist(pip, wrist) * 1.12 and _dist(tip, wrist) > _dist(mcp, wrist) * 1.24
 
                     def _curled(pip: Any, tip: Any) -> bool:
-                        return _dist(tip, wrist) < _dist(pip, wrist) * 1.03
+                        return _dist(tip, wrist) < _dist(pip, wrist) * 0.96
 
                     ext_index = _extended(idx_mcp, idx_pip, idx_tip)
                     ext_mid = _extended(mid_mcp, mid_pip, mid_tip)
@@ -219,15 +223,14 @@ class MediaPipeTasksSightDetector:
 
                     obs.open_palm = (
                         ext_index and ext_mid and ext_ring and ext_pinky
-                        and obs.pinch_strength < 0.25 and obs.mid_pinch_strength < 0.25
+                        and pinch_dist > 0.36 and mid_pinch_dist > 0.36
                     )
                     obs.two_finger_scroll = (
                         ext_index and ext_mid and curled_ring and curled_pinky
-                        and obs.pinch_strength < 0.30 and obs.mid_pinch_strength < 0.30
+                        and pinch_dist > 0.38 and mid_pinch_dist > 0.38
                     )
                     obs.fist_clutch = (
                         curled_index and curled_mid and curled_ring and curled_pinky
-                        and obs.pinch_strength < 0.50 and obs.mid_pinch_strength < 0.50
                     )
                     obs.pointing = (not obs.open_palm) and (not obs.fist_clutch)
 
@@ -239,7 +242,8 @@ class MediaPipeTasksSightDetector:
                     obs.debug_pts["hand"] = [(p.x, p.y) for p in hlm]
                     self._last_hand_obs = (
                         obs.hand_nx, obs.hand_ny, obs.hand_conf, obs.pinch_strength,
-                        obs.mid_pinch_strength, obs.palm_scale, obs.two_finger_scroll,
+                        obs.mid_pinch_strength, obs.pinch_dist, obs.mid_pinch_dist,
+                        obs.palm_scale, obs.two_finger_scroll,
                         obs.fist_clutch, obs.open_palm, obs.pointing, obs.debug_pts["hand"],
                     )
                 else:
@@ -247,7 +251,8 @@ class MediaPipeTasksSightDetector:
             elif self._last_hand_obs is not None and (obs.ts - self._last_hand_seen_ts) <= 0.18:
                 (
                     obs.hand_nx, obs.hand_ny, obs.hand_conf, obs.pinch_strength,
-                    obs.mid_pinch_strength, obs.palm_scale, obs.two_finger_scroll,
+                    obs.mid_pinch_strength, obs.pinch_dist, obs.mid_pinch_dist,
+                    obs.palm_scale, obs.two_finger_scroll,
                     obs.fist_clutch, obs.open_palm, obs.pointing, hpts,
                 ) = self._last_hand_obs
                 obs.debug_pts["hand"] = hpts

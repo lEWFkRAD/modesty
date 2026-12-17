@@ -18,6 +18,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
 import ghosthand_voice as gv  # noqa: E402
 from sight import (  # noqa: E402
     GazeCalibrator,
+    HandCalibrator,
     HandTrackpadController,
     ParallelHandWorker,
     RawSightObservation,
@@ -125,95 +126,164 @@ class TestSightPackage(unittest.TestCase):
             st_b2 = eng.update(RawSightObservation(ts=1.50, gaze_feat=dip, gaze_conf=0.94, blink_score=0.65))
             self.assertEqual(st_b2.gesture, "double_blink")
 
+    def test_hand_calibrator_persistence_and_scoring(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "hand_cal.json"
+            cal = HandCalibrator(path=p)
+            pts = [(x, y) for x in np.linspace(0.30, 0.70, 6) for y in np.linspace(0.35, 0.70, 5)]
+            res = cal.fit_from_session(
+                box_pts=pts,
+                open_pinch_dists=[0.58, 0.60, 0.62, 0.59, 0.61],
+                open_mid_dists=[0.55, 0.57, 0.56, 0.58],
+                closed_pinch_dists=[0.16, 0.18, 0.17, 0.19],
+                palm_scales=[0.15, 0.16, 0.15, 0.16],
+            )
+            self.assertTrue(res["ok"])
+            self.assertTrue(cal.calibrated)
+            self.assertAlmostEqual(cal.box_w, 0.37, delta=0.05)
+            # Resting open hand stays strictly 0.0; closed pinch hits 1.0
+            self.assertEqual(cal.score_pinch(0.60), 0.0)
+            self.assertEqual(cal.score_pinch(0.54), 0.0)
+            self.assertGreaterEqual(cal.score_pinch(0.18), 0.95)
+            # Reloads cleanly from disk
+            cal2 = HandCalibrator(path=p)
+            self.assertTrue(cal2.calibrated)
+            self.assertAlmostEqual(cal2.open_pinch_dist, cal.open_pinch_dist, places=3)
+
     def test_hand_fine_tuner_gestures_and_bounds(self) -> None:
-        abs_p, rel_m = FakeAbsPointer(), FakeRelMouse()
-        ctl = HandTrackpadController(abs_p, rel_m, screen_w=4096, screen_h=1152, enabled=True, gaze_jump=True)
+        with tempfile.TemporaryDirectory() as td:
+            hcal = HandCalibrator(path=Path(td) / "hand_cal.json")
+            hcal.box_x0, hcal.box_x1 = 0.30, 0.70
+            hcal.box_y0, hcal.box_y1 = 0.30, 0.70
+            abs_p, rel_m = FakeAbsPointer(), FakeRelMouse()
+            ctl = HandTrackpadController(abs_p, rel_m, calibrator=hcal, screen_w=4096, screen_h=1152, enabled=True, gaze_jump=True)
 
-        # Gaze zone lock on hand raise -> 1-shot EV_ABS jump
-        for t in (1.00, 1.03, 1.06):
-            st = ctl.update(RawSightObservation(ts=t, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96), (0.20, 0.50), t)
-        self.assertEqual(st, "gaze_jump")
-        self.assertEqual(abs_p.moves, [(0.20, 0.50)])
-        self.assertEqual(len(rel_m.moves), 0)
+            # Gaze zone lock on hand raise -> 1-shot EV_ABS jump
+            for t in (1.00, 1.02, 1.04):
+                st = ctl.update(RawSightObservation(ts=t, hand_nx=0.32, hand_ny=0.50, hand_conf=0.96), (0.08, 0.50), t)
+            self.assertEqual(st, "gaze_jump")
+            self.assertEqual(abs_p.moves, [(0.08, 0.50)])
+            self.assertEqual(len(rel_m.moves), 0)
 
-        # Fine-tuning uses PURE EV_REL (zero extra abs_p.moves!) and respects +/-720px horizontal bound
-        ctl.update(RawSightObservation(ts=1.10, hand_nx=0.95, hand_ny=0.50, hand_conf=0.96), (0.20, 0.50), 1.10)
-        self.assertEqual(len(abs_p.moves), 1)
-        self.assertGreater(len(rel_m.moves), 0)
-        self.assertGreater(rel_m.moves[-1][0], 0)
-        assert ctl.fine_xy is not None
-        self.assertLessEqual(ctl.fine_xy[0], 0.20 + (720.0 / 4096.0) + 0.002)
-        self.assertGreater(ctl.fine_xy[0], 0.25)
+            # Full-screen reach: sweeping across comfort box reaches far right (> 0.80) using PURE EV_REL (zero extra abs moves!)
+            t = 1.06
+            for i in range(1, 20):
+                t += 0.017
+                ctl.update(RawSightObservation(ts=t, hand_nx=0.32 + i * 0.02, hand_ny=0.50, hand_conf=0.96), (0.08, 0.50), t)
+            self.assertEqual(len(abs_p.moves), 1)
+            self.assertGreater(len(rel_m.moves), 5)
+            assert ctl.fine_xy is not None
+            self.assertGreater(ctl.fine_xy[0], 0.80)  # Breaks past old +/-720px cage to reach full 4096px monitor!
 
-        # Fist re-aim jumps Gaze Zone to new target via 1-shot EV_ABS
-        self.assertEqual(
-            ctl.update(RawSightObservation(ts=1.80, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96, fist_clutch=True), (0.85, 0.45), 1.80),
-            "clutch",
-        )
-        self.assertEqual(
-            ctl.update(RawSightObservation(ts=1.85, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96, fist_clutch=False), (0.85, 0.45), 1.85),
-            "gaze_jump",
-        )
-        self.assertEqual(abs_p.moves[-1], (0.85, 0.45))
+            # 2-frame glitchy fist MUST NOT trigger clutch or teleport cursor!
+            for k in range(2):
+                t += 0.017
+                st_g = ctl.update(RawSightObservation(ts=t, hand_nx=0.70, hand_ny=0.50, hand_conf=0.96, fist_clutch=True), (0.10, 0.50), t)
+                self.assertNotEqual(st_g, "clutch")
+            t += 0.017
+            ctl.update(RawSightObservation(ts=t, hand_nx=0.70, hand_ny=0.50, hand_conf=0.96, fist_clutch=False), (0.10, 0.50), t)
+            self.assertEqual(len(abs_p.moves), 1)  # Zero accidental teleport!
 
-        # Tap click, hold drag, middle-pinch right-click, 2-finger scroll all route through pure EV_REL mouse!
-        ctl.update(RawSightObservation(ts=2.00, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96, pinch_strength=0.82), None, 2.00)
-        self.assertEqual(
-            ctl.update(RawSightObservation(ts=2.10, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96, pinch_strength=0.10), None, 2.10),
-            "click",
-        )
-        self.assertEqual(rel_m.clicks, [("left", 1)])
-        self.assertEqual(abs_p.clicks, [])
-        ctl.update(RawSightObservation(ts=2.40, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96, pinch_strength=0.82), None, 2.40)
-        self.assertEqual(
-            ctl.update(RawSightObservation(ts=2.70, hand_nx=0.54, hand_ny=0.52, hand_conf=0.96, pinch_strength=0.82), None, 2.70),
-            "drag",
-        )
-        self.assertEqual(rel_m.left, [True])
-        ctl.update(RawSightObservation(ts=2.75, hand_nx=0.54, hand_ny=0.52, hand_conf=0.96, pinch_strength=0.10), None, 2.75)
-        self.assertEqual(rel_m.left, [True, False])
-        self.assertEqual(
-            ctl.update(RawSightObservation(ts=3.30, hand_nx=0.54, hand_ny=0.52, hand_conf=0.96, mid_pinch_strength=0.85), None, 3.30),
-            "right_click",
-        )
-        self.assertIn(("right", 1), rel_m.clicks)
-        ctl.update(RawSightObservation(ts=3.70, hand_nx=0.54, hand_ny=0.52, hand_conf=0.96, two_finger_scroll=True), None, 3.70)
-        ctl.update(RawSightObservation(ts=3.74, hand_nx=0.54, hand_ny=0.58, hand_conf=0.96, two_finger_scroll=True), None, 3.74)
-        self.assertEqual(
-            ctl.update(RawSightObservation(ts=3.78, hand_nx=0.54, hand_ny=0.64, hand_conf=0.96, two_finger_scroll=True), None, 3.78),
-            "scroll",
-        )
-        self.assertGreaterEqual(len(rel_m.scrolls), 1)
+            # Deliberate sustained fist (>=6 frames & >=180ms hold) enters clutch & jumps on open
+            for k in range(18):
+                t += 0.02
+                st_f = ctl.update(RawSightObservation(ts=t, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96, fist_clutch=True), (0.85, 0.45), t)
+            self.assertEqual(st_f, "clutch")
+            t += 0.02
+            self.assertEqual(
+                ctl.update(RawSightObservation(ts=t, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96, fist_clutch=False), (0.85, 0.45), t),
+                "gaze_jump",
+            )
+            self.assertEqual(abs_p.moves[-1], (0.85, 0.45))
+
+            # Debounced tap click (2-frame press -> release), hold drag (>=280ms), debounced right-click (3 frames), debounced scroll (5 frames)
+            t += 0.05
+            ctl.update(RawSightObservation(ts=t, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96, pinch_strength=0.85), None, t)
+            t += 0.02
+            ctl.update(RawSightObservation(ts=t, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96, pinch_strength=0.85), None, t)
+            t += 0.04
+            self.assertEqual(
+                ctl.update(RawSightObservation(ts=t, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96, pinch_strength=0.10), None, t),
+                "click",
+            )
+            self.assertEqual(rel_m.clicks, [("left", 1)])
+            self.assertEqual(abs_p.clicks, [])
+
+            # Hold drag
+            t += 0.10
+            ctl.update(RawSightObservation(ts=t, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96, pinch_strength=0.85), None, t)
+            t += 0.02
+            ctl.update(RawSightObservation(ts=t, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96, pinch_strength=0.85), None, t)
+            t += 0.30
+            self.assertEqual(
+                ctl.update(RawSightObservation(ts=t, hand_nx=0.54, hand_ny=0.52, hand_conf=0.96, pinch_strength=0.85), None, t),
+                "drag",
+            )
+            self.assertEqual(rel_m.left, [True])
+            t += 0.03
+            ctl.update(RawSightObservation(ts=t, hand_nx=0.54, hand_ny=0.52, hand_conf=0.96, pinch_strength=0.10), None, t)
+            self.assertEqual(rel_m.left, [True, False])
+
+            # Middle-pinch right-click (3 sustained frames)
+            t += 0.10
+            for _ in range(3):
+                t += 0.02
+                st_r = ctl.update(RawSightObservation(ts=t, hand_nx=0.54, hand_ny=0.52, hand_conf=0.96, mid_pinch_strength=0.85), None, t)
+            self.assertEqual(st_r, "right_click")
+            self.assertIn(("right", 1), rel_m.clicks)
+            t += 0.02
+            ctl.update(RawSightObservation(ts=t, hand_nx=0.54, hand_ny=0.52, hand_conf=0.96, mid_pinch_strength=0.05), None, t)
+
+            # Debounced 2-finger scroll (>=5 frames)
+            for k in range(8):
+                t += 0.02
+                st_s = ctl.update(
+                    RawSightObservation(ts=t, hand_nx=0.54, hand_ny=0.52 + k * 0.02, hand_conf=0.96, two_finger_scroll=True),
+                    None,
+                    t,
+                )
+            self.assertEqual(st_s, "scroll")
+            self.assertGreaterEqual(len(rel_m.scrolls), 1)
+
+            # Calibrating mode pauses OS cursor moves while streaming raw metrics
+            moves_before = len(rel_m.moves)
+            ctl.calibrating = True
+            t += 0.02
+            ctl.update(RawSightObservation(ts=t, hand_nx=0.62, hand_ny=0.42, hand_conf=0.96, pinch_dist=0.55), None, t)
+            self.assertEqual(len(rel_m.moves), moves_before)
+            self.assertAlmostEqual(ctl.metrics()["pinch_dist"], 0.55, places=2)
 
     def test_magnetic_aim_assist_pull_and_pre_pinch_snap(self) -> None:
-        abs_p, rel_m = FakeAbsPointer(), FakeRelMouse()
-        ctl = HandTrackpadController(abs_p, rel_m, screen_w=4096, screen_h=1152, enabled=True, gaze_jump=True, magnetic_snap=True)
-        for t in (1.00, 1.03, 1.06):
-            ctl.update(RawSightObservation(ts=t, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96), (0.50, 0.50), t)
-        # Cursor anchored at (2048, 576). Control is 24px away at (2072, 576).
-        ctrl_snap = {"cx": 2072, "cy": 576, "label": "Submit", "role": "push button"}
-        ctl.update(
-            RawSightObservation(ts=1.10, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96),
-            (0.50, 0.50),
-            1.10,
-            snapped=ctrl_snap,
-        )
-        self.assertTrue(ctl.snap_locked)
-        self.assertEqual(ctl.snap_label, "Submit")
-        self.assertGreater(len(rel_m.moves), 0)
-        self.assertGreater(rel_m.moves[-1][0], 0)  # gentle pull toward +X
+        with tempfile.TemporaryDirectory() as td:
+            hcal = HandCalibrator(path=Path(td) / "hand_cal.json")
+            abs_p, rel_m = FakeAbsPointer(), FakeRelMouse()
+            ctl = HandTrackpadController(abs_p, rel_m, calibrator=hcal, screen_w=4096, screen_h=1152, enabled=True, gaze_jump=True, magnetic_snap=True)
+            for t in (1.00, 1.02, 1.04):
+                ctl.update(RawSightObservation(ts=t, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96), (0.50, 0.50), t)
+            # Cursor anchored at (2048, 576). Control is 24px away at (2072, 576).
+            ctrl_snap = {"cx": 2072, "cy": 576, "label": "Submit", "role": "push button"}
+            ctl.update(
+                RawSightObservation(ts=1.08, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96),
+                (0.50, 0.50),
+                1.08,
+                snapped=ctrl_snap,
+            )
+            self.assertTrue(ctl.snap_locked)
+            self.assertEqual(ctl.snap_label, "Submit")
+            self.assertGreater(len(rel_m.moves), 0)
+            self.assertGreater(rel_m.moves[-1][0], 0)
 
-        # Pre-pinch onset snaps the remaining distance straight onto (2072, 576) before freezing!
-        st_pre = ctl.update(
-            RawSightObservation(ts=1.15, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96, pinch_strength=0.48),
-            (0.50, 0.50),
-            1.15,
-            snapped=ctrl_snap,
-        )
-        self.assertEqual(st_pre, "freeze")
-        assert ctl.fine_xy is not None
-        self.assertAlmostEqual(ctl.fine_xy[0] * 4096.0, 2072.0, delta=1.5)
-        self.assertAlmostEqual(ctl.fine_xy[1] * 1152.0, 576.0, delta=1.5)
+            # Pre-pinch onset snaps the remaining distance straight onto (2072, 576) before freezing!
+            st_pre = ctl.update(
+                RawSightObservation(ts=1.12, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96, pinch_strength=0.48),
+                (0.50, 0.50),
+                1.12,
+                snapped=ctrl_snap,
+            )
+            self.assertEqual(st_pre, "freeze")
+            assert ctl.fine_xy is not None
+            self.assertAlmostEqual(ctl.fine_xy[0] * 4096.0, 2072.0, delta=1.5)
+            self.assertAlmostEqual(ctl.fine_xy[1] * 1152.0, 576.0, delta=1.5)
 
     def test_ir_pccr_pupil_and_glint_extraction(self) -> None:
         # Synthetic 40x60 8-bit 850nm IR eye crop: mid-gray sclera, dark pupil at (38, 22), bright glint at (34, 19)

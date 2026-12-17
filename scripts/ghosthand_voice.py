@@ -43,10 +43,13 @@ SAMPLE_RATE = 16000
 BLOCK_SAMPLES = 320  # 20 ms frames
 DEFAULT_PORT = 8768
 DEFAULT_STT_URL = os.environ.get("MODESTY_STT_URL", "http://127.0.0.1:8120/stt/pcm")
-DEFAULT_TTS_URL = os.environ.get("MODESTY_TTS_URL", "http://127.0.0.1:8120/tts")
+DEFAULT_TTS_URL = os.environ.get("MODESTY_TTS_URL", "http://127.0.0.1:8122/tts")
+DEFAULT_TTS_FALLBACK_URL = os.environ.get("MODESTY_TTS_FALLBACK_URL", "http://127.0.0.1:8120/tts")
+DEFAULT_TTS_VOICE = os.environ.get("MODESTY_TTS_VOICE", "joi")
 DEFAULT_SIGHT_URL = os.environ.get("MODESTY_SIGHT_URL", "http://127.0.0.1:8769").rstrip("/")
 DEFAULT_GHOSTHAND_URL = os.environ.get("MODESTY_GHOSTHAND_URL", "http://127.0.0.1:8767").rstrip("/")
 HOLOGRAM_VOICE_FEED_PATH = "/dev/shm/modesty_hologram_voice.json"
+VOICE_SESSION_FILE = Path.home() / ".modesty" / "hologram_voice_session.txt"
 
 _WAKE_RE = re.compile(
     r"^\s*(?:(?:hey|ok|okay|yo)[\s,]+)?(?:ghost\s*-?\s*hands?)\b[\s,:.\-!]*",
@@ -112,16 +115,37 @@ def _write_hologram_voice_feed(mode: str, status: str = "", reply: str = "", cel
         pass
 
 
-def _clean_for_tts(text: str) -> str:
+def _clean_for_tts(text: str, max_chars: int = 560) -> str:
     s = re.sub(r"```[\s\S]*?```", " ", text or "")
     s = re.sub(r"`([^`]+)`", r"\1", s)
     s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+    s = re.sub(r"(?m)^\s*[-*•]+\s+", "", s)
     s = re.sub(r"[*_#>~]+", " ", s)
     s = re.sub(r"\s+", " ", s).strip()
-    if len(s) > 420:
-        cut = s[:420].rfind(".")
-        s = s[: cut + 1] if cut > 140 else s[:420]
+    if len(s) > max_chars:
+        cut = s[:max_chars].rfind(".")
+        s = s[: cut + 1] if cut > 140 else s[:max_chars]
     return s
+
+
+def _pop_complete_sentences(buf: str) -> tuple[list[str], str]:
+    """Extract ready-to-speak sentences from streaming buffer while keeping partial tail."""
+    out: list[str] = []
+    cur = buf
+    while True:
+        m = re.search(r"([.!?]+(?:\s+|$)|\n+)", cur)
+        if not m:
+            break
+        piece = cur[: m.end()].strip()
+        rest = cur[m.end() :]
+        if len(piece) >= 24 or ("\n" in m.group(0) and len(piece) >= 12):
+            cleaned = _clean_for_tts(piece, max_chars=260)
+            if cleaned:
+                out.append(cleaned)
+            cur = rest
+        else:
+            break
+    return out, cur
 
 
 def _http_post_json(url: str, body: dict[str, Any], timeout: float = 2.0) -> dict[str, Any] | None:
@@ -210,6 +234,7 @@ class AlwaysOnVoiceDaemon:
         *,
         stt_url: str = DEFAULT_STT_URL,
         tts_url: str = DEFAULT_TTS_URL,
+        tts_voice: str = DEFAULT_TTS_VOICE,
         sight_url: str = DEFAULT_SIGHT_URL,
         ghosthand_url: str = DEFAULT_GHOSTHAND_URL,
         device: int | str | None = None,
@@ -217,6 +242,7 @@ class AlwaysOnVoiceDaemon:
     ) -> None:
         self.stt_url = stt_url
         self.tts_url = tts_url
+        self.tts_voice = tts_voice
         self.sight_url = sight_url
         self.ghosthand_url = ghosthand_url
         self.modesty_url, self.modesty_token = _load_modesty_config()
@@ -229,6 +255,8 @@ class AlwaysOnVoiceDaemon:
         self.utterances = 0
         self.last_transcript = ""
         self.last_action = ""
+        self.last_tts_ms: float = 0.0
+        self.tts_error: str | None = None
         self._tts_speaking = False
         self._speech_latch_lock = threading.Lock()
         self._speech_latch: dict[str, Any] = {}
@@ -290,22 +318,31 @@ class AlwaysOnVoiceDaemon:
         )
         return f"ghosthand:act_intent ok={bool((res or {}).get('executed'))}"
 
-    def _speak_tts(self, text: str) -> None:
-        spoken = _clean_for_tts(text)
-        if not spoken or sd is None:
+    def _synth_qwen_wav(self, spoken: str) -> bytes | None:
+        t0 = time.perf_counter()
+        payload = json.dumps({"input": spoken, "text": spoken, "voice": self.tts_voice, "speed": 1.0}).encode("utf-8")
+        urls = [self.tts_url]
+        if DEFAULT_TTS_FALLBACK_URL and DEFAULT_TTS_FALLBACK_URL != self.tts_url:
+            urls.append(DEFAULT_TTS_FALLBACK_URL)
+        last_err: str | None = None
+        for url in urls:
+            try:
+                req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+                with urllib.request.urlopen(req, timeout=25.0) as resp:
+                    wav_bytes = resp.read()
+                if wav_bytes and len(wav_bytes) > 44:
+                    self.last_tts_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                    self.tts_error = None
+                    return wav_bytes
+            except Exception as err:
+                last_err = str(err)
+        self.tts_error = last_err
+        return None
+
+    def _play_wav_bytes(self, wav_bytes: bytes) -> None:
+        if not wav_bytes or sd is None:
             return
         try:
-            body = json.dumps({"text": spoken, "voice": "af_heart", "speed": 1.05}).encode("utf-8")
-            req = urllib.request.Request(
-                self.tts_url,
-                data=body,
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=10.0) as resp:
-                wav_bytes = resp.read()
-            if not wav_bytes:
-                return
             with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
                 sr = wf.getframerate()
                 ch = wf.getnchannels()
@@ -314,18 +351,82 @@ class AlwaysOnVoiceDaemon:
             if ch > 1:
                 pcm = pcm.reshape(-1, ch)
             self._tts_speaking = True
+            sd.play(pcm, samplerate=sr, blocking=True)
+        except Exception as err:
+            self.tts_error = str(err)
+
+    def _ensure_modesty_session(self, *, force_new: bool = False) -> str | None:
+        if not force_new and self._modesty_session_id:
+            return self._modesty_session_id
+        headers = {"Content-Type": "application/json"}
+        if self.modesty_token:
+            headers["Authorization"] = f"Bearer {self.modesty_token}"
+
+        # 1) Reuse persisted Hologram Voice session across restarts if it still exists
+        if not force_new and VOICE_SESSION_FILE.is_file():
             try:
-                sd.play(pcm, samplerate=sr, blocking=True)
-            finally:
-                time.sleep(0.15)
-                self._tts_speaking = False
+                saved = VOICE_SESSION_FILE.read_text(encoding="utf-8").strip()
+                if saved:
+                    chk = urllib.request.Request(
+                        f"{self.modesty_url}/api/sessions/{saved}/messages",
+                        headers=headers,
+                        method="GET",
+                    )
+                    with urllib.request.urlopen(chk, timeout=2.5) as r:
+                        if 200 <= r.status < 300:
+                            self._modesty_session_id = saved
+                            return saved
+            except Exception:
+                pass
+
+        # 2) Create ONE persistent session & give it a clean title in the sidebar
+        try:
+            body = json.dumps({"origin": "hologram-voice"}).encode("utf-8")
+            req = urllib.request.Request(f"{self.modesty_url}/api/sessions", data=body, headers=headers, method="POST")
+            with urllib.request.urlopen(req, timeout=3.0) as resp:
+                d = json.loads(resp.read().decode("utf-8"))
+                sid = d.get("id") or d.get("session_id")
+                if sid:
+                    sid = str(sid).strip()
+                    self._modesty_session_id = sid
+                    try:
+                        VOICE_SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
+                        VOICE_SESSION_FILE.write_text(sid, encoding="utf-8")
+                    except Exception:
+                        pass
+                    try:
+                        ren = urllib.request.Request(
+                            f"{self.modesty_url}/api/sessions/{sid}",
+                            data=json.dumps({"title": "Hologram Voice"}).encode("utf-8"),
+                            headers=headers,
+                            method="PATCH",
+                        )
+                        urllib.request.urlopen(ren, timeout=2.0).read()
+                    except Exception:
+                        pass
+                    return sid
         except Exception:
-            self._tts_speaking = False
+            pass
+        return None
 
     def _talk_to_modesty(self, prompt: str, work_target: dict[str, Any] | None, *, via_hologram: bool = False) -> str:
+        low = prompt.lower().strip(" .,!?")
+        if low in ("new session", "new chat", "start a new session", "start a new chat", "fresh session"):
+            new_sid = self._ensure_modesty_session(force_new=True)
+            msg = "Started a fresh conversation."
+            _write_hologram_voice_feed("replying", "NEW CHAT", msg, True)
+            wav_b = self._synth_qwen_wav(msg)
+            if wav_b:
+                try:
+                    self._play_wav_bytes(wav_b)
+                finally:
+                    time.sleep(0.15)
+                    self._tts_speaking = False
+            _write_hologram_voice_feed("idle", "READY", msg, False)
+            return f"modesty:new_session ({new_sid})"
         ctx_bits: list[str] = []
         if via_hologram:
-            ctx_bits.append("User made eye contact with your 3D holographic mouse to speak directly to you.")
+            ctx_bits.append("User made eye contact with your 3D holographic mouse to speak directly to you. Keep your spoken response concise and natural.")
         if isinstance(work_target, dict):
             nx = work_target.get("nx")
             ny = work_target.get("ny")
@@ -338,6 +439,7 @@ class AlwaysOnVoiceDaemon:
         full_msg = f"<user-attention>{' '.join(ctx_bits)}</user-attention>\n{prompt}" if ctx_bits else prompt
 
         _write_hologram_voice_feed("thinking", "THINKING...", "", False)
+        sid = self._ensure_modesty_session()
         headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
         if self.modesty_token:
             headers["Authorization"] = f"Bearer {self.modesty_token}"
@@ -346,14 +448,54 @@ class AlwaysOnVoiceDaemon:
             "origin": "hologram-voice",
             "stream": True,
         }
-        if self._modesty_session_id:
-            req_payload["session_id"] = self._modesty_session_id
+        if sid:
+            req_payload["session_id"] = sid
         body = json.dumps(req_payload).encode("utf-8")
+
+        # Sentence-pipelined Qwen3-TTS Joi synthesis & playback (speaks sentence 1 while sentence 2 streams!)
+        synth_q: queue.Queue[str | None] = queue.Queue()
+        play_q: queue.Queue[bytes | None] = queue.Queue()
+
+        def _synth_worker() -> None:
+            while True:
+                sent = synth_q.get()
+                if sent is None:
+                    play_q.put(None)
+                    return
+                wav_b = self._synth_qwen_wav(sent)
+                if wav_b:
+                    play_q.put(wav_b)
+
+        def _play_worker() -> None:
+            played_any = False
+            try:
+                while True:
+                    wav_b = play_q.get()
+                    if wav_b is None:
+                        return
+                    played_any = True
+                    self._play_wav_bytes(wav_b)
+            finally:
+                if played_any:
+                    time.sleep(0.16)
+                self._tts_speaking = False
+
+        t_synth = threading.Thread(target=_synth_worker, daemon=True)
+        t_play = threading.Thread(target=_play_worker, daemon=True)
+        t_synth.start()
+        t_play.start()
+
         reply_chunks: list[str] = []
+        tts_buf = ""
+        tts_chars_queued = 0
+        MAX_TTS_CHARS = 580
         err_msg: str | None = None
         try:
             req = urllib.request.Request(f"{self.modesty_url}/api/chat", data=body, headers=headers, method="POST")
             with urllib.request.urlopen(req, timeout=90.0) as resp:
+                hdr_sid = resp.headers.get("X-Session-Id") or resp.headers.get("x-session-id")
+                if not self._modesty_session_id and hdr_sid:
+                    self._modesty_session_id = str(hdr_sid).strip()
                 for raw_line in resp:
                     line = raw_line.decode("utf-8", errors="ignore").strip()
                     if not line.startswith("data:"):
@@ -377,7 +519,14 @@ class AlwaysOnVoiceDaemon:
                         chunk = str(ev.get("text") or ev.get("delta") or "")
                         if chunk:
                             reply_chunks.append(chunk)
-                            _write_hologram_voice_feed("replying", "REPLYING...", "".join(reply_chunks), False)
+                            _write_hologram_voice_feed("replying", "SPEAKING...", "".join(reply_chunks), False)
+                            if tts_chars_queued < MAX_TTS_CHARS:
+                                tts_buf += chunk
+                                sents, tts_buf = _pop_complete_sentences(tts_buf)
+                                for s in sents:
+                                    if tts_chars_queued < MAX_TTS_CHARS:
+                                        synth_q.put(s)
+                                        tts_chars_queued += len(s)
                     elif kind == "error":
                         err_msg = str(ev.get("message") or ev.get("error") or "Modesty error")
                         _write_hologram_voice_feed("idle", "ERROR", err_msg, False)
@@ -385,17 +534,22 @@ class AlwaysOnVoiceDaemon:
                     elif kind == "done":
                         break
         except Exception as err:
+            synth_q.put(None)
             _write_hologram_voice_feed("idle", "OFFLINE", f"Modesty gateway unreachable: {err}", False)
             return f"modesty:error ({err})"
+
+        tail = _clean_for_tts(tts_buf, max_chars=260)
+        if tail and tts_chars_queued < MAX_TTS_CHARS:
+            synth_q.put(tail)
+        synth_q.put(None)
+        t_play.join(timeout=60.0)
 
         if err_msg and not reply_chunks:
             return f"modesty:error ({err_msg})"
         reply = "".join(reply_chunks).strip()
         if reply:
-            _write_hologram_voice_feed("replying", "SPEAKING...", reply, True)
-            self._speak_tts(reply)
-            _write_hologram_voice_feed("idle", "READY", reply, False)
-            return f"modesty:replied ({len(reply)} chars, sid={self._modesty_session_id})"
+            _write_hologram_voice_feed("idle", "READY", reply, True)
+            return f"modesty:replied+qwen_tts ({len(reply)} chars, tts={self.last_tts_ms:.0f}ms)"
         _write_hologram_voice_feed("idle", "READY", "Done!", True)
         return "modesty:done"
 
@@ -549,6 +703,8 @@ def main() -> None:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     ap.add_argument("--stt-url", default=DEFAULT_STT_URL)
+    ap.add_argument("--tts-url", default=DEFAULT_TTS_URL)
+    ap.add_argument("--tts-voice", default=DEFAULT_TTS_VOICE)
     ap.add_argument("--sight-url", default=DEFAULT_SIGHT_URL)
     ap.add_argument("--ghosthand-url", default=DEFAULT_GHOSTHAND_URL)
     ap.add_argument("--wake-word-only", action="store_true", default=True, help="Ignore all speech without 'Ghosthand' wake word (default)")
@@ -561,6 +717,8 @@ def main() -> None:
 
     daemon = AlwaysOnVoiceDaemon(
         stt_url=args.stt_url,
+        tts_url=args.tts_url,
+        tts_voice=args.tts_voice,
         sight_url=args.sight_url,
         ghosthand_url=args.ghosthand_url,
         wake_word_only=(not args.allow_dictate),
@@ -599,6 +757,11 @@ def main() -> None:
                     "mic_error": daemon.mic_error,
                     "paused": daemon.paused,
                     "wake_word_only": daemon.wake_word_only,
+                    "tts_url": daemon.tts_url,
+                    "tts_voice": daemon.tts_voice,
+                    "last_tts_ms": daemon.last_tts_ms,
+                    "tts_error": daemon.tts_error,
+                    "session_id": daemon._modesty_session_id,
                     "utterances": daemon.utterances,
                     "last_transcript": daemon.last_transcript,
                     "last_action": daemon.last_action,

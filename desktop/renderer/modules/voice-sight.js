@@ -163,7 +163,7 @@
       const r = await host.apiFetch('/api/voice/tts/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, voice: 'af_heart', speed: 1.0 }),
+        body: JSON.stringify({ text, voice: 'joi', speed: 1.0 }),
         signal: ac.signal,
       });
       if (!r.ok) return;

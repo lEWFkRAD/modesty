@@ -247,6 +247,31 @@ class DirectXTestInput:
             self._x11.XSync(dpy, 0)
             return (time.perf_counter() - t0) * 1000.0
 
+    def move(self, x: int, y: int) -> float:
+        """Move the pointer without clicking (hover / positioning)."""
+        with self._lock:
+            dpy, _ = self._ensure()
+            t0 = time.perf_counter()
+            self._xtst.XTestFakeMotionEvent(dpy, -1, int(x), int(y), 0)
+            self._x11.XFlush(dpy)
+            return (time.perf_counter() - t0) * 1000.0
+
+    def hold(self, x: int, y: int, button: str = "left", ms: int = 500) -> float:
+        """Press and hold a mouse button at (x, y) for ms milliseconds, then release."""
+        btn = 3 if button == "right" else (2 if button == "middle" else 1)
+        dur = max(0.05, min(int(ms), 5000) / 1000.0)
+        with self._lock:
+            dpy, _ = self._ensure()
+            t0 = time.perf_counter()
+            self._xtst.XTestFakeMotionEvent(dpy, -1, int(x), int(y), 0)
+            self._x11.XFlush(dpy)
+            self._xtst.XTestFakeButtonEvent(dpy, btn, 1, 0)
+            self._x11.XFlush(dpy)
+            time.sleep(dur)
+            self._xtst.XTestFakeButtonEvent(dpy, btn, 0, 0)
+            self._x11.XSync(dpy, 0)
+            return (time.perf_counter() - t0) * 1000.0
+
     def _resolve_keysym(self, dpy: int, key: str) -> tuple[int, bool]:
         if len(key) == 1:
             if "A" <= key <= "Z":
@@ -1139,8 +1164,21 @@ class UnifiedGhosthand:
             ms = inp.drag(int(step["x1"]), int(step["y1"]), int(step["x2"]), int(step["y2"]))
             return {"action": "drag", "ok": True, "dispatch_ms": round(ms, 3)}
 
-        if action in ("click", "double_click", "right_click", "act"):
-            button = "right" if action == "right_click" else "left"
+        if action in ("move", "hover"):
+            cx, cy = int(step.get("x") or self.width // 2), int(step.get("y") or self.height // 2)
+            ms = inp.move(cx, cy)
+            return {"action": "move", "ok": True, "x": cx, "y": cy, "dispatch_ms": round(ms, 3)}
+
+        if action in ("hold", "long_press"):
+            btn = step.get("button") or "left"
+            btn = "right" if btn == "right" else ("middle" if btn == "middle" else "left")
+            cx, cy = int(step.get("x") or self.width // 2), int(step.get("y") or self.height // 2)
+            ms_hold = max(50, min(int(step.get("ms") or 500), 5000))
+            ms = inp.hold(cx, cy, button=btn, ms=ms_hold)
+            return {"action": "hold", "ok": True, "button": btn, "ms": ms_hold, "dispatch_ms": round(ms, 3)}
+
+        if action in ("click", "double_click", "right_click", "middle_click", "act"):
+            button = "right" if action == "right_click" else ("middle" if action == "middle_click" else "left")
             count = 2 if action == "double_click" else 1
             instr = str(step.get("instruction") or "").strip()
             target_text = step.get("target_text")
@@ -1438,6 +1476,10 @@ class UnifiedGhosthand:
             return ({"action": "right_click", "x": tx, "y": ty}, {"pointer": ptr, "snapped": snapped})
         if re.search(r"\b(double[\s-]?click)\b", low):
             return ({"action": "double_click", "x": tx, "y": ty}, {"pointer": ptr, "snapped": snapped})
+        if re.search(r"\b(hold|long[\s-]?press)\b", low):
+            return ({"action": "hold", "x": tx, "y": ty, "ms": 600}, {"pointer": ptr, "snapped": snapped})
+        if re.search(r"\bmiddle[\s-]?click\b", low):
+            return ({"action": "middle_click", "x": tx, "y": ty}, {"pointer": ptr, "snapped": snapped})
         if re.search(r"\b(click|press|tap|hit|open|select|toggle|push|put|focus)\b", low):
             step: dict[str, Any] = (
                 {"action": "click", "target_text": target_label, "instruction": f"click {target_label}"}
@@ -1535,6 +1577,11 @@ class UnifiedGhosthand:
         m_launch = re.match(r"^(?:launch|open\s+app)\s+(.+)$", s, re.I)
         if m_launch:
             return {"action": "launch", "command": m_launch.group(1).strip().strip("\"'")}
+        m_open_app = re.match(r"^open\s+(terminal|calculator|files|browser)$", low)
+        if m_open_app:
+            cmd = {"terminal": "gnome-terminal", "calculator": "gnome-calculator",
+                   "files": "nautilus", "browser": "firefox"}[m_open_app.group(1)]
+            return {"action": "launch", "command": cmd}
         if low in ("close all apps", "close workspace", "quit all apps"):
             return {"action": "close", "all": True}
         return None
@@ -1779,7 +1826,7 @@ class UnifiedGhosthand:
                 "description": (
                     "Unified Ghosthand executor: perform a single GUI action OR a batched multi-step workflow (`steps: [...]`) "
                     "in ONE call with zero focus stealing on workspace='ghost' (:99, default; live viewer http://127.0.0.1:8767/). "
-                    "Supports actions: launch, close, focus, click, double_click, right_click, drag, scroll, type, key, hotkey, sleep. "
+                    "Supports actions: launch, close, focus, click, double_click, right_click, middle_click, move (hover), hold (long-press), drag, scroll, type, key, hotkey, sleep. "
                     "Uses direct C libatspi2 (~0.1 ms), GPU CUDA NCC cache (~0.4 ms), zero-JPEG in-process Dexter CUDA Graph (~30 ms), "
                     "and direct libXtst typing (~0.4 ms). Returns visual_diff + exact change_bbox + ui_digest."
                 ),
@@ -1789,7 +1836,8 @@ class UnifiedGhosthand:
                         "workspace": {"type": "string", "enum": ["ghost", "desktop"], "description": "'ghost' (default, isolated :99) or 'desktop' (:0)."},
                         "window_title": {"type": "string", "description": "Default target window title substring."},
                         "pid": {"type": "integer", "description": "Default target PID."},
-                        "action": {"type": "string", "enum": ["launch", "close", "focus", "click", "double_click", "right_click", "drag", "scroll", "type", "key", "hotkey", "sleep"]},
+                        "action": {"type": "string", "enum": ["launch", "close", "focus", "click", "double_click", "right_click", "middle_click", "move", "hold", "drag", "scroll", "type", "key", "hotkey", "sleep"]},
+                        "button": {"type": "string", "enum": ["left", "right", "middle"], "description": "Mouse button for hold/middle_click steps (default left)."},
                         "instruction": {"type": "string", "description": "Target description for single click/act."},
                         "target_text": {"type": "string", "description": "Exact button/control label hint."},
                         "command": {"type": "string", "description": "App/command for action='launch'."},

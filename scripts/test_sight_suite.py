@@ -175,28 +175,31 @@ class TestSightPackage(unittest.TestCase):
             assert ctl.fine_xy is not None
             self.assertGreater(ctl.fine_xy[0], 0.80)  # Breaks past old +/-720px cage to reach full 4096px monitor!
 
-            # 2-frame glitchy fist MUST NOT trigger clutch or teleport cursor!
+            # 2-frame glitchy fist MUST NOT fire right-click or teleport cursor!
             for k in range(2):
                 t += 0.017
                 st_g = ctl.update(RawSightObservation(ts=t, hand_nx=0.70, hand_ny=0.50, hand_conf=0.96, fist_clutch=True), (0.10, 0.50), t)
-                self.assertNotEqual(st_g, "clutch")
+                self.assertNotEqual(st_g, "right_click")
             t += 0.017
             ctl.update(RawSightObservation(ts=t, hand_nx=0.70, hand_ny=0.50, hand_conf=0.96, fist_clutch=False), (0.10, 0.50), t)
-            self.assertEqual(len(abs_p.moves), 1)  # Zero accidental teleport!
+            self.assertEqual(len(abs_p.moves), 1)
+            self.assertEqual(rel_m.clicks, [])
 
-            # Deliberate sustained fist (>=6 frames & >=180ms hold) enters clutch & jumps on open
-            for k in range(18):
-                t += 0.02
+            # Deliberate Fist squeeze (>=5 consecutive frames) fires crisp Right Click!
+            t += 0.60
+            for k in range(5):
+                t += 0.017
                 st_f = ctl.update(RawSightObservation(ts=t, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96, fist_clutch=True), (0.85, 0.45), t)
-            self.assertEqual(st_f, "clutch")
-            t += 0.02
-            self.assertEqual(
-                ctl.update(RawSightObservation(ts=t, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96, fist_clutch=False), (0.85, 0.45), t),
-                "gaze_jump",
-            )
-            self.assertEqual(abs_p.moves[-1], (0.85, 0.45))
+            self.assertEqual(st_f, "right_click")
+            self.assertIn(("right", 1), rel_m.clicks)
+            # Holding fist stays frozen (no duplicate right clicks!) until hand opens
+            t += 0.017
+            ctl.update(RawSightObservation(ts=t, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96, fist_clutch=True), (0.85, 0.45), t)
+            self.assertEqual(rel_m.clicks.count(("right", 1)), 1)
+            t += 0.017
+            ctl.update(RawSightObservation(ts=t, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96, fist_clutch=False), (0.85, 0.45), t)
 
-            # Debounced tap click (2-frame press -> release), hold drag (>=280ms), debounced right-click (3 frames), debounced scroll (5 frames)
+            # Debounced tap click (2-frame press -> release) and hold drag (>=280ms)
             t += 0.05
             ctl.update(RawSightObservation(ts=t, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96, pinch_strength=0.85), None, t)
             t += 0.02
@@ -206,7 +209,7 @@ class TestSightPackage(unittest.TestCase):
                 ctl.update(RawSightObservation(ts=t, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96, pinch_strength=0.10), None, t),
                 "click",
             )
-            self.assertEqual(rel_m.clicks, [("left", 1)])
+            self.assertIn(("left", 1), rel_m.clicks)
             self.assertEqual(abs_p.clicks, [])
 
             # Hold drag
@@ -223,16 +226,6 @@ class TestSightPackage(unittest.TestCase):
             t += 0.03
             ctl.update(RawSightObservation(ts=t, hand_nx=0.54, hand_ny=0.52, hand_conf=0.96, pinch_strength=0.10), None, t)
             self.assertEqual(rel_m.left, [True, False])
-
-            # Middle-pinch right-click (3 sustained frames)
-            t += 0.10
-            for _ in range(3):
-                t += 0.02
-                st_r = ctl.update(RawSightObservation(ts=t, hand_nx=0.54, hand_ny=0.52, hand_conf=0.96, mid_pinch_strength=0.85), None, t)
-            self.assertEqual(st_r, "right_click")
-            self.assertIn(("right", 1), rel_m.clicks)
-            t += 0.02
-            ctl.update(RawSightObservation(ts=t, hand_nx=0.54, hand_ny=0.52, hand_conf=0.96, mid_pinch_strength=0.05), None, t)
 
             # Debounced 2-finger scroll (>=5 frames)
             for k in range(8):

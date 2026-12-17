@@ -88,11 +88,9 @@ class HandTrackpadController:
         self._last_hand_ts = 0.0
         self._reanchor_armed = True
         self._fist_streak = 0
-        self._fist_enter_ts = 0.0
-        self._fist_active = False
+        self._fist_clicked = False
         self._scroll_streak = 0
         self._pinch_streak = 0
-        self._mid_pinch_streak = 0
         self._flash_state: str | None = None
         self._flash_until = 0.0
 
@@ -100,7 +98,6 @@ class HandTrackpadController:
         self._pinch_start_ts = 0.0
         self._pre_pinch_snapped = False
         self._dragging = False
-        self._mid_pinch_down = False
         self._last_rclick_ts = 0.0
 
         self.snap_locked: bool = False
@@ -148,13 +145,10 @@ class HandTrackpadController:
         self._scroll_acc_x = 0.0
         self._pinch_down = False
         self._pre_pinch_snapped = False
-        self._mid_pinch_down = False
         self._fist_streak = 0
-        self._fist_enter_ts = 0.0
-        self._fist_active = False
+        self._fist_clicked = False
         self._scroll_streak = 0
         self._pinch_streak = 0
-        self._mid_pinch_streak = 0
         self._hand_seen_frames = 0
         self._reanchor_armed = True
         self.snap_locked = False
@@ -273,12 +267,10 @@ class HandTrackpadController:
                 self._release_drag()
                 self._pinch_down = False
                 self._pre_pinch_snapped = False
-                self._mid_pinch_down = False
                 self._fist_streak = 0
-                self._fist_active = False
+                self._fist_clicked = False
                 self._scroll_streak = 0
                 self._pinch_streak = 0
-                self._mid_pinch_streak = 0
                 self._hand_seen_frames = 0
                 self._prev_hand_xy = None
             if absent_s > 0.65:
@@ -308,31 +300,29 @@ class HandTrackpadController:
             dt = 0.0167
             ux, uy, box_speed = 0.0, 0.0, 0.0
 
-        # 1. Debounced Fist = Intentional Re-Aim Clutch (6 consecutive frames to enter, >=180ms hold to jump!)
+        # 1. Debounced Fist -> Right Click (5 consecutive frames ~83ms, freezes aim while closed!)
         if obs.fist_clutch and not self._dragging and not self._pinch_down:
             self._fist_streak += 1
-            if self._fist_streak >= 6:
-                if not self._fist_active:
-                    self._fist_active = True
-                    self._fist_enter_ts = now
-                self._scroll_streak = 0
-                self._prev_hand_xy = (hx, hy)
-                self._prev_hand_ts = now
-                self.snap_locked = False
-                self.snap_label = ""
+            self._scroll_streak = 0
+            self._prev_hand_xy = (hx, hy)
+            self._prev_hand_ts = now
+            if self._fist_streak >= 5 and not self._fist_clicked and (now - self._last_rclick_ts) >= 0.55:
+                self._fist_clicked = True
+                self._last_rclick_ts = now
+                self.rel_mouse.click("right", 1)
+                self._flash_state = "right_click"
+                self._flash_until = now + 0.38
                 self._record_metrics(obs, ps, pinch, mid_pinch, True)
-                self.state = "clutch"
+                self.state = "right_click"
+                return self.state
+            if self._fist_streak >= 3:
+                self._record_metrics(obs, ps, pinch, mid_pinch, True)
+                self.state = "right_click" if (self._flash_state == "right_click" and now < self._flash_until) else "freeze"
                 return self.state
         else:
             self._fist_streak = 0
-            if self._fist_active:
-                held_s = now - self._fist_enter_ts
-                self._fist_active = False
-                if held_s >= 0.18 and self.gaze_jump and gaze_xy is not None:
-                    self._jump_to_gaze(hx, hy, gaze_xy, now, force_abs=True)
-                    self._record_metrics(obs, ps, pinch, mid_pinch, True)
-                    self.state = "gaze_jump"
-                    return self.state
+            if self._fist_clicked:
+                self._fist_clicked = False
                 self._prev_hand_xy = (hx, hy)
                 self._prev_hand_ts = now
 
@@ -389,33 +379,7 @@ class HandTrackpadController:
             self._scroll_acc_y = 0.0
             self._scroll_acc_x = 0.0
 
-        # 4. Debounced Middle+Thumb Pinch -> Right Click (requires index clearly open & 3-frame hold!)
-        if mid_pinch >= 0.45 and pinch < 0.25 and not self._dragging and not self._pinch_down:
-            if mid_pinch >= 0.74:
-                self._mid_pinch_streak += 1
-                if self._mid_pinch_streak >= 3 and not self._mid_pinch_down and (now - self._last_rclick_ts) >= 0.55:
-                    self._mid_pinch_down = True
-                    self._last_rclick_ts = now
-                    self.rel_mouse.click("right", 1)
-                    self._flash_state = "right_click"
-                    self._flash_until = now + 0.35
-                    self._prev_hand_xy = (hx, hy)
-                    self._prev_hand_ts = now
-                    self._record_metrics(obs, ps, pinch, mid_pinch, True)
-                    self.state = "right_click"
-                    return self.state
-            else:
-                self._mid_pinch_streak = 0
-            self._prev_hand_xy = (hx, hy)
-            self._prev_hand_ts = now
-            self._record_metrics(obs, ps, pinch, mid_pinch, True)
-            self.state = "freeze"
-            return self.state
-        elif mid_pinch <= 0.30:
-            self._mid_pinch_down = False
-            self._mid_pinch_streak = 0
-
-        # 5. Calibrated Index+Thumb Pinch -> Pre-Freeze -> Debounced Tap Click / Hold Drag
+        # 4. Calibrated Index+Thumb Pinch -> Pre-Freeze -> Debounced Tap Click / Hold Drag
         pre_pinch_thresh = max(0.32, self.pinch_threshold - 0.28)
         release_thresh = max(0.26, self.pinch_threshold - 0.34)
         # Motion-guard: during rapid swipes, require a firmer pinch to prevent swipe-click misfires

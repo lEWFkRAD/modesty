@@ -44,18 +44,17 @@ impl Selection {
     }
 }
 
-/// A visual row of the wrapped transcript.
-struct VisualRow {
-    text: String,
-}
+/// A visual row of the wrapped transcript: the row's plain text.
+type VisualRow = String;
 
 /// Word-wrap one logical conversation line into visual rows at `width`,
 /// mirroring `wrapped_line_rows` exactly so selection coordinates line up
-/// with what the renderer actually painted.
-fn visual_rows_of_line(line: &Line<'_>, width: usize) -> Vec<VisualRow> {
+/// with what the renderer actually painted. This is the single wrap implementation;
+/// `wrapped_line_rows` in render.rs delegates here.
+pub(crate) fn visual_rows_of_line(line: &Line<'_>, width: usize) -> Vec<VisualRow> {
     let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
     if width == 0 {
-        return vec![VisualRow { text }];
+        return vec![text];
     }
     let mut rows: Vec<VisualRow> = Vec::new();
     let mut cur = String::new();
@@ -89,9 +88,7 @@ fn visual_rows_of_line(line: &Line<'_>, width: usize) -> Vec<VisualRow> {
             continue;
         }
         if col > 0 && col + w > width {
-            rows.push(VisualRow {
-                text: std::mem::take(&mut cur),
-            });
+            rows.push(std::mem::take(&mut cur));
             col = 0;
         }
         if w <= width {
@@ -106,9 +103,7 @@ fn visual_rows_of_line(line: &Line<'_>, width: usize) -> Vec<VisualRow> {
                     continue;
                 }
                 if col > 0 && col + gw > width {
-                    rows.push(VisualRow {
-                        text: std::mem::take(&mut cur),
-                    });
+                    rows.push(std::mem::take(&mut cur));
                     col = 0;
                 }
                 col += gw;
@@ -120,7 +115,7 @@ fn visual_rows_of_line(line: &Line<'_>, width: usize) -> Vec<VisualRow> {
         }
     }
     if !cur.is_empty() || rows.is_empty() {
-        rows.push(VisualRow { text: cur });
+        rows.push(cur);
     }
     rows
 }
@@ -153,7 +148,7 @@ pub(crate) fn selected_text(state: &AppState, width: usize) -> Option<String> {
     let (start, end) = sel.ordered();
     let lines = build_conversation_lines(state);
     // Each `VisualRow` is exactly one visual (wrapped) row of the transcript, so the
-    // absolute row counter advances by one per visual row — never by the row's width.
+    // absolute row counter advances by one per visual row, never by the row's width.
     let mut abs_row = 0usize;
     let mut picked: Vec<String> = Vec::new();
     'outer: for line in &lines {
@@ -163,8 +158,12 @@ pub(crate) fn selected_text(state: &AppState, width: usize) -> Option<String> {
             }
             if abs_row >= start.row {
                 let cs = if abs_row == start.row { start.col } else { 0 };
-                let ce = if abs_row == end.row { end.col + 1 } else { usize::MAX };
-                picked.push(slice_row_cols(&vr.text, cs, ce));
+                let ce = if abs_row == end.row {
+                    end.col + 1
+                } else {
+                    usize::MAX
+                };
+                picked.push(slice_row_cols(&vr, cs, ce));
             }
             abs_row += 1;
         }
@@ -181,10 +180,10 @@ pub(crate) fn selected_text(state: &AppState, width: usize) -> Option<String> {
 
 /// Selection band style derived from the active theme: the theme's own `border`
 /// seam color as a subtle highlight background with the normal text color kept
-/// readable on top — so the selection blends into the established palette
-/// (charcoal seam on Brand, anodized seam on Signal, synth grid on Terminal, …)
-///instead of flashing a bright accent block. Falls back to terminal REVERSED
-/// when the palette has no truecolor border (monochrome / NO_COLOR).
+/// readable on top, so the selection blends into the established palette
+/// (charcoal seam on Brand, anodized seam on Signal, synth grid on Terminal).
+/// Falls back to terminal REVERSED when the palette has no truecolor border
+/// (monochrome / NO_COLOR).
 pub(crate) fn selection_style(pal: &Palette) -> Style {
     match rgb_of(pal.border) {
         Some(_) => Style::default().bg(pal.border).fg(pal.text),
@@ -194,26 +193,24 @@ pub(crate) fn selection_style(pal: &Palette) -> Style {
 
 /// Paint the active selection onto the frame buffer with `style` (see `selection_style`).
 /// Rows outside the viewport are clipped away. `top_visual_row` is the
-/// absolute transcript row at the top of the viewport; `first_idx`/`prefix_rows` locate
-/// where the visible slice starts in the full line list (the renderer's viewport slice).
+/// absolute transcript row at the top of the viewport; `lines`/`row_counts`
+/// are the renderer's full wrapped line list and per-line row counts, and the
+/// visible slice starts at `msg_area`.
 pub fn paint_selection_highlight(
     f: &mut ratatui::Frame<'_>,
     msg_area: Rect,
     lines: &[Line<'static>],
     row_counts: &[usize],
     top_visual_row: usize,
-    sel: (SelPos, SelPos),
+    sel: &Selection,
     style: Style,
 ) {
-    if sel.0 == sel.1 || lines.is_empty() {
+    if sel.is_empty() || lines.is_empty() {
         return;
     }
     // Order the endpoints so an upward drag (anchor below ext) highlights identically
-    // to a downward one — `selected_text` orders too, keeping copy and highlight in sync.
-    let (mut start, mut end) = sel;
-    if (start.row, start.col) > (end.row, end.col) {
-        std::mem::swap(&mut start, &mut end);
-    }
+    // to a downward one; `selected_text` orders too, keeping copy and highlight in sync.
+    let (start, end) = sel.ordered();
     let width = msg_area.width.max(1) as usize;
     let height = msg_area.height as usize;
 
@@ -229,24 +226,21 @@ pub fn paint_selection_highlight(
         first_idx = i + 1;
     }
 
-    // Absolute transcript row of each logical line's first visual row, per the
-    // renderer's row accounting (precomputed once — no per-line rescan).
-    let mut line_abs: Vec<usize> = Vec::with_capacity(row_counts.len() + 1);
-    let mut acc = 0usize;
-    for &rc in row_counts {
-        line_abs.push(acc);
-        acc += rc;
-    }
-
-    let mut abs_row = line_abs[first_idx];
-    for li in first_idx..lines.len() {
+    // Absolute transcript row of the viewport's first visible line, per the
+    // renderer's row accounting (precomputed once, no per-line rescan).
+    let mut abs_row: usize = row_counts[..first_idx].iter().sum();
+    for line in &lines[first_idx..] {
         if abs_row > end.row {
             break;
         }
-        for _vr in visual_rows_of_line(&lines[li], width) {
+        for _vr in visual_rows_of_line(line, width) {
             if abs_row >= start.row && abs_row <= end.row {
                 let cs = if abs_row == start.row { start.col } else { 0 };
-                let ce = if abs_row == end.row { end.col + 1 } else { usize::MAX };
+                let ce = if abs_row == end.row {
+                    end.col + 1
+                } else {
+                    usize::MAX
+                };
                 let x0 = msg_area.left() + cs.min(width) as u16;
                 let x1 = msg_area.left() + ce.min(width) as u16;
                 if x1 > x0 && abs_row >= top_visual_row {
@@ -259,9 +253,6 @@ pub fn paint_selection_highlight(
             }
             abs_row += 1;
         }
-        // Defensive: keep aligned with the renderer's row accounting even if the wrap
-        // produced a different number of rows than expected.
-        abs_row = abs_row.max(line_abs[li] + row_counts[li]);
     }
 }
 
@@ -301,11 +292,13 @@ pub(crate) fn copy_to_clipboard(text: &str) -> Result<(), String> {
         return Ok(());
     }
 
-    // 2. OSC 52 escape sequence — the one clipboard path that works inside tmux/ssh and most modern
+    // 2. OSC 52 escape sequence, the one clipboard path that works inside tmux/ssh and most modern
     //    terminals. Terminals without support simply ignore it.
     let encoded = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
     let mut out = std::io::stdout().lock();
-    let _ = write!(out, "\x1b]52;c;{encoded}\x07");
+    if write!(out, "\x1b]52;c;{encoded}\x07").is_err() {
+        return Err("stdout write failed".to_string());
+    }
     let _ = out.flush();
     Ok(())
 }
@@ -356,7 +349,10 @@ pub(crate) fn selection_mouse_down(state: &mut AppState, m: &MouseEvent) {
     let Some(pos) = mouse_to_selpos(state, m) else {
         return;
     };
-    state.selection = Some(Selection { anchor: pos, ext: pos });
+    state.selection = Some(Selection {
+        anchor: pos,
+        ext: pos,
+    });
 }
 
 /// Left-button drag: extend the selection from the anchor to the cursor.
@@ -367,7 +363,10 @@ pub(crate) fn selection_mouse_drag(state: &mut AppState, m: &MouseEvent) {
     if let Some(sel) = state.selection.as_mut() {
         sel.ext = pos;
     } else {
-        state.selection = Some(Selection { anchor: pos, ext: pos });
+        state.selection = Some(Selection {
+            anchor: pos,
+            ext: pos,
+        });
     }
 }
 
@@ -402,7 +401,7 @@ pub(crate) fn clear_selection(state: &mut AppState) {
 }
 
 /// Shared tail of drag-up and manual copy: extract the selected text, attempt the
-/// clipboard copy, and toast the outcome. Clipboard failure is never fatal —
+/// clipboard copy, and toast the outcome. Clipboard failure is never fatal;
 /// the selection stays live so the user can retry with Ctrl+Y.
 fn finalize_selection(state: &mut AppState) {
     let Some(area) = state.transcript_area else {

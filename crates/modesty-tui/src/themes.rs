@@ -577,7 +577,10 @@ pub(crate) const SLASH_COMMANDS: &[(&str, &str)] = &[
         "Check & install latest Modesty build from GitHub (/update [now|force|check])",
     ),
     ("/clear", "Clear screen messages in current view"),
-    ("/copy", "Copy the current mouse selection to the clipboard (or Ctrl+Y)"),
+    (
+        "/copy",
+        "Copy the current mouse selection to the clipboard (or Ctrl+Y)",
+    ),
     ("/help", "Show all keyboard shortcuts & commands"),
     ("/quit", "Exit Modesty TUI"),
 ];

@@ -1743,7 +1743,9 @@ fn mouse_drag_selects_transcript_text_and_manual_copy_toasts() {
     // Render one frame so the renderer records the transcript pane rect.
     let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
     term.draw(|f| render(f, &mut s)).unwrap();
-    let area = s.transcript_area.expect("transcript_area must be set after render");
+    let area = s
+        .transcript_area
+        .expect("transcript_area must be set after render");
 
     // Left-button down starts the selection anchor, drag extends it.
     handle_mouse(
@@ -1764,7 +1766,10 @@ fn mouse_drag_selects_transcript_text_and_manual_copy_toasts() {
             modifiers: KeyModifiers::NONE,
         },
     );
-    assert!(s.selection.is_some(), "drag must create an active selection");
+    assert!(
+        s.selection.is_some(),
+        "drag must create an active selection"
+    );
 
     // Manual copy path: clipboard backend always resolves (OSC 52), so the toast confirms.
     copy_selection_manual(&mut s);
@@ -1776,7 +1781,10 @@ fn mouse_drag_selects_transcript_text_and_manual_copy_toasts() {
 
     // Esc clears the selection.
     clear_selection(&mut s);
-    assert!(s.selection.is_none(), "clear_selection must drop the selection");
+    assert!(
+        s.selection.is_none(),
+        "clear_selection must drop the selection"
+    );
 }
 
 #[test]
@@ -1793,7 +1801,7 @@ fn copy_selection_manual_without_selection_hints() {
 #[test]
 fn selection_spans_multiple_visual_rows() {
     // Regression: the absolute row counter must advance by one per visual row,
-    // not by the row's display width — otherwise selections past the first row
+    // not by the row's display width, otherwise selections past the first row
     // silently collapse to a single row.
     use ratatui::backend::TestBackend;
     let mut s = AppState::default();
@@ -1804,14 +1812,16 @@ fn selection_spans_multiple_visual_rows() {
 
     let mut term = Terminal::new(TestBackend::new(60, 20)).unwrap();
     term.draw(|f| render(f, &mut s)).unwrap();
-    let area = s.transcript_area.expect("transcript_area must be set after render");
+    let area = s
+        .transcript_area
+        .expect("transcript_area must be set after render");
 
     s.selection = Some(Selection {
         anchor: crate::selection::SelPos { row: 0, col: 4 },
         ext: crate::selection::SelPos { row: 2, col: 20 },
     });
-    let txt = crate::selection::selected_text(&s, area.width as usize)
-        .expect("selection must resolve");
+    let txt =
+        crate::selection::selected_text(&s, area.width as usize).expect("selection must resolve");
     assert!(txt.contains("llo"), "row 0 tail missing: {txt:?}");
     assert!(
         txt.contains("the quick brown fox"),
@@ -1833,7 +1843,9 @@ fn selection_highlights_and_copies_identically_when_dragged_upward() {
 
     let mut term = Terminal::new(TestBackend::new(60, 20)).unwrap();
     term.draw(|f| render(f, &mut s)).unwrap();
-    let area = s.transcript_area.expect("transcript_area must be set after render");
+    let area = s
+        .transcript_area
+        .expect("transcript_area must be set after render");
 
     // Upward drag: anchor on a lower row, ext on a higher row.
     s.selection = Some(Selection {
@@ -1848,7 +1860,7 @@ fn selection_highlights_and_copies_identically_when_dragged_upward() {
     let mut highlighted = 0usize;
     for y in area.top()..area.bottom() {
         for x in area.left()..area.right() {
-            let cell = buf.get(x, y);
+            let cell = &buf[(x, y)];
             if cell.modifier.contains(ratatui::style::Modifier::REVERSED)
                 || cell.bg == s.palette().border
             {

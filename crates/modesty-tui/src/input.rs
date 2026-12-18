@@ -1118,6 +1118,12 @@ pub(crate) async fn handle_key(
                 }
                 return;
             }
+            KeyCode::Char('y') | KeyCode::Char('Y') => {
+                // Manual copy of the current mouse selection (retry path when the
+                // automatic clipboard copy failed).
+                copy_selection_manual(state);
+                return;
+            }
             KeyCode::Char('q') => {
                 state.should_quit = true;
                 return;
@@ -1204,6 +1210,8 @@ pub(crate) async fn handle_key(
         KeyCode::Esc => {
             if state.is_streaming() {
                 state.cancel_active_turn(Some(runtime));
+            } else if state.selection.is_some() {
+                clear_selection(state);
             } else if !state.input.is_empty() {
                 state.clear_input();
             }
@@ -1851,6 +1859,9 @@ pub(crate) async fn handle_command(
             state.messages.clear();
             state.scroll = 0;
         }
+        "/copy" => {
+            copy_selection_manual(state);
+        }
         "/new" => {
             state.reset_turn_state_for_session_change();
             let id = runtime.create_session().await;
@@ -2248,6 +2259,7 @@ pub(crate) async fn handle_command(
                  • Ctrl+T cycle thinking · Ctrl+S sessions · Ctrl+B sidebar · Ctrl+A auto\n\
                  • Tab expand/collapse trace (or autocomplete /) · Esc cancel / close\n\
                  • Shift+Enter / Ctrl+J newline · Alt+↑/↓ input history · PgUp/PgDn scroll\n\
+                 • Drag with mouse to select text · Ctrl+Y or /copy to copy selection\n\
                  \n── Commands ──",
             );
             for (c, desc) in SLASH_COMMANDS {

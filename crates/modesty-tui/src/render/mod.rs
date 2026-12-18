@@ -1,0 +1,449 @@
+mod conversation;
+mod input_bar;
+mod modals;
+mod modals_sites_update;
+mod modals_subagents;
+mod sidebar;
+
+use self::conversation::render_conversation;
+use self::input_bar::{input_text_width, render_input, render_slash_hints, wrap_input_layout};
+use self::modals::{render_approval_modal, render_modal};
+use self::sidebar::render_sidebar;
+
+#[cfg(test)]
+pub(crate) use self::conversation::wrapped_line_rows;
+#[cfg(test)]
+pub(crate) use self::input_bar::compute_cursor_offset;
+#[cfg(test)]
+pub(crate) use self::modals::{centered_modal_rect, pct_of_dim};
+
+use crate::*;
+use modesty_core::{ScopeDefinition, ThinkingLevel, TodoItem, SUBAGENT_MAX_CONCURRENT};
+use ratatui::{
+    layout::{Constraint, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Paragraph},
+    Frame,
+};
+use unicode_width::UnicodeWidthStr;
+
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
+
+pub(crate) fn scope_accent_color(scope: Option<&ScopeDefinition>, pal: Palette) -> Color {
+    match scope.map(|s| s.accent_hint.as_str()) {
+        Some("gold") => Color::Rgb(234, 189, 88),
+        Some("slate") => Color::Rgb(138, 188, 230),
+        Some("sage") => pal.ok,
+        Some("amber") => pal.accent,
+        _ => pal.muted,
+    }
+}
+
+pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
+    let area = f.area();
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    // Paint the theme base first (Brand: Charcoal N-01; legacy themes use
+    // Color::Reset and keep the terminal's own background).
+    let pal = state.palette();
+    if pal.bg != Color::Reset {
+        f.render_widget(Block::default().style(Style::default().bg(pal.bg)), area);
+    }
+    let input_text_w = input_text_width(area.width);
+    let input_wrapped_rows = if state.input.is_empty() {
+        1u16
+    } else {
+        wrap_input_layout(&state.input, input_text_w, 0)
+            .lines
+            .len()
+            .clamp(1, 5) as u16
+    };
+    let input_height = (input_wrapped_rows + 2).min(7).min(area.height);
+    let seal_broken = state.audit_report.as_ref().is_some_and(|r| !r.ok);
+    let show_todos = !state.active_todos.is_empty() && area.height >= 8;
+
+    let mut constraints = vec![Constraint::Length(1)];
+    if seal_broken && area.height >= 3 {
+        constraints.push(Constraint::Length(1));
+    }
+    constraints.push(Constraint::Min(0));
+    if show_todos {
+        constraints.push(Constraint::Length(1));
+    }
+    if area.height >= 2 {
+        constraints.push(Constraint::Length(input_height));
+    }
+
+    let rows = Layout::vertical(constraints).split(area);
+    let mut idx = 0usize;
+
+    render_top_bar(f, rows[idx], state);
+    idx += 1;
+
+    if seal_broken && area.height >= 3 {
+        render_broken_seal_banner(f, rows[idx], pal);
+        idx += 1;
+    }
+
+    let conv_area = rows[idx];
+    idx += 1;
+
+    let show_sidebar = state.sidebar_visible && area.width >= 88;
+    if show_sidebar {
+        let cols =
+            Layout::horizontal([Constraint::Min(56), Constraint::Length(27)]).split(conv_area);
+        render_conversation(f, cols[0], state);
+        render_sidebar(f, cols[1], state);
+    } else {
+        render_conversation(f, conv_area, state);
+    }
+
+    if show_todos {
+        render_todo_strip(f, rows[idx], state);
+        idx += 1;
+    }
+
+    if area.height >= 2 && idx < rows.len() {
+        render_input(f, rows[idx], state);
+    }
+
+    // Slash command completion popover right above the reactive hairline
+    if state.input.starts_with('/') && !state.input.contains(' ') && state.modal.is_none() {
+        render_slash_hints(f, conv_area, state);
+    }
+
+    if let Some(mut modal) = state.modal.take() {
+        render_modal(f, area, &mut modal, state);
+        state.modal = Some(modal);
+    }
+    if let Some(p) = state.pending() {
+        render_approval_modal(
+            f,
+            area,
+            p,
+            state.pending_queue.len(),
+            state.is_approval_armed(),
+            state.pending_auto_confirm,
+            pal,
+        );
+    }
+}
+
+pub(crate) fn render_broken_seal_banner(f: &mut Frame, area: Rect, pal: Palette) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let line = Line::from(vec![
+        Span::styled(
+            "  ⚠ SEAL BROKEN: ",
+            Style::default()
+                .fg(pal.accent_fg)
+                .bg(pal.err)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!(" {SEAL_BROKEN_BANNER}"),
+            Style::default().fg(pal.err).add_modifier(Modifier::BOLD),
+        ),
+    ]);
+    f.render_widget(Paragraph::new(line), area);
+}
+
+pub(crate) fn render_top_bar(f: &mut Frame, area: Rect, state: &AppState) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let pal = state.palette();
+    let anim = state.anim_secs();
+    let gpu_txt = match &state.basalt {
+        Some(b)
+            if b.reachable
+                && b.telemetry
+                && b.vram_used_mib.is_finite()
+                && b.vram_total_mib > 0.0
+                && b.temp_c.is_finite() =>
+        {
+            format!("{:.1}GiB · {:.0}°C", b.vram_used_mib / 1024.0, b.temp_c)
+        }
+        // Telemetry served but no GPU memory reported (CPU-only engine).
+        Some(b) if b.reachable && b.telemetry => "no GPU".to_string(),
+        // Reachable but the backend serves no /status (remote front end): the
+        // numbers are unknown, not zero.
+        Some(b) if b.reachable => "remote".to_string(),
+        _ => "offline".to_string(),
+    };
+    let sid = state
+        .session_id
+        .as_deref()
+        .map(short_id)
+        .unwrap_or_else(|| "—".to_string());
+
+    let think_color = match state.thinking_level {
+        ThinkingLevel::Off => pal.dim,
+        ThinkingLevel::Low => pal.ok,
+        ThinkingLevel::Medium => pal.tir,
+        ThinkingLevel::High => pal.accent,
+        ThinkingLevel::Max => pal.secondary,
+    };
+
+    let glyph = if state.is_streaming() && state.motion_enabled {
+        ORB_FRAMES[((anim * 5.0) as usize) % ORB_FRAMES.len()]
+    } else {
+        "✧"
+    };
+    let glyph_color = if state.is_streaming() && state.motion_enabled {
+        let phase = ((anim * 3.6).sin() + 1.0) * 0.5;
+        lerp_rgb(pal.accent, pal.secondary, phase)
+    } else {
+        pal.accent
+    };
+
+    let mut left_spans = vec![
+        Span::raw(" "),
+        Span::styled(glyph, Style::default().fg(glyph_color)),
+        Span::raw(" "),
+    ];
+    left_spans.extend(gradient_spans(
+        "modesty",
+        pal.accent,
+        pal.tir,
+        pal.secondary,
+        Style::default().add_modifier(Modifier::BOLD),
+    ));
+
+    // 1. Living Scope Frame badge
+    let scope_name = state
+        .active_scope
+        .as_ref()
+        .map(|s| {
+            if !s.label.trim().is_empty() {
+                s.label.as_str()
+            } else {
+                s.name.as_str()
+            }
+        })
+        .unwrap_or("Default");
+    let no_export = state.active_scope.as_ref().is_some_and(|s| s.no_rsi_export);
+    let scope_label = if no_export {
+        format!("[Scope: {scope_name} 🔒 No-Export]")
+    } else {
+        format!("[Scope: {scope_name}]")
+    };
+    let scope_color = scope_accent_color(state.active_scope.as_ref(), pal);
+    left_spans.push(Span::styled(" · ", Style::default().fg(pal.border)));
+    left_spans.push(Span::styled(
+        scope_label,
+        Style::default()
+            .fg(scope_color)
+            .add_modifier(Modifier::BOLD),
+    ));
+
+    // 2. Live Audit Seal
+    left_spans.push(Span::styled(" · ", Style::default().fg(pal.border)));
+    match &state.audit_report {
+        Some(r) if r.ok => {
+            left_spans.push(Span::styled("✓ Checked", Style::default().fg(pal.ok)));
+        }
+        Some(_) => {
+            left_spans.push(Span::styled(
+                "⚠ Seal Broken",
+                Style::default().fg(pal.err).add_modifier(Modifier::BOLD),
+            ));
+        }
+        None => {
+            left_spans.push(Span::styled("○ Unchecked", Style::default().fg(pal.dim)));
+        }
+    }
+
+    // 3. Accessible Sentinel Status Indicators (WCAG 1.4.1: distinct shapes + domain letters, not color-only)
+    let (code_alert, ledger_alert, fleet_alert) = state.sentinel_domain_alerts();
+    let open_count = state.open_sentinels.len();
+    left_spans.push(Span::styled(" · ", Style::default().fg(pal.border)));
+    left_spans.push(Span::styled("Sentinels: ", Style::default().fg(pal.dim)));
+    for (i, (alert, dom)) in [(code_alert, "C"), (ledger_alert, "L"), (fleet_alert, "F")]
+        .into_iter()
+        .enumerate()
+    {
+        if i > 0 {
+            left_spans.push(Span::raw(" "));
+        }
+        let (shape, col) = if alert {
+            ("▲", pal.warn)
+        } else {
+            ("✓", pal.ok)
+        };
+        left_spans.push(Span::styled(
+            format!("{shape}{dom}"),
+            Style::default().fg(col),
+        ));
+    }
+    if open_count > 0 {
+        left_spans.push(Span::styled(
+            format!(" ({open_count})"),
+            Style::default().fg(pal.warn).add_modifier(Modifier::BOLD),
+        ));
+    }
+
+    // 4. Active Subagent Fleet badge (Ctrl+F)
+    let active_subs = state
+        .session_subagents
+        .iter()
+        .filter(|s| s.status == "running" || s.status == "paused")
+        .count();
+    let paused_subs = state
+        .session_subagents
+        .iter()
+        .filter(|s| s.status == "paused")
+        .count();
+    if active_subs > 0 {
+        left_spans.push(Span::styled(" · ", Style::default().fg(pal.border)));
+        let badge_txt = if paused_subs > 0 && paused_subs == active_subs {
+            format!("⏸ {paused_subs} paused (^f)")
+        } else {
+            format!("⚡ {active_subs}/{SUBAGENT_MAX_CONCURRENT} agents (^f)")
+        };
+        left_spans.push(Span::styled(
+            badge_txt,
+            Style::default()
+                .fg(if paused_subs > 0 && paused_subs == active_subs {
+                    pal.warn
+                } else {
+                    pal.accent
+                })
+                .add_modifier(Modifier::BOLD),
+        ));
+    } else if !state.session_subagents.is_empty() {
+        left_spans.push(Span::styled(" · ", Style::default().fg(pal.border)));
+        left_spans.push(Span::styled(
+            format!("◈ {} agents (^f)", state.session_subagents.len()),
+            Style::default().fg(pal.ok),
+        ));
+    }
+
+    let total_w = area.width as usize;
+    let cur_w: usize = left_spans
+        .iter()
+        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+        .sum();
+
+    // Secondary telemetry (model, thinking, auto, approval) when room permits
+    let think_label = format!("think:{}", state.thinking_level);
+    let model_seg_w = 3
+        + UnicodeWidthStr::width(state.active_model.as_str())
+        + 3
+        + UnicodeWidthStr::width(think_label.as_str());
+    if cur_w + model_seg_w + 4 <= total_w {
+        left_spans.extend([
+            Span::styled(" · ", Style::default().fg(pal.border)),
+            Span::styled(state.active_model.clone(), Style::default().fg(pal.muted)),
+            Span::styled(" · ", Style::default().fg(pal.border)),
+            Span::styled(think_label, Style::default().fg(think_color)),
+        ]);
+    }
+    if state.auto_approve {
+        left_spans.push(Span::styled(" · ", Style::default().fg(pal.border)));
+        left_spans.push(Span::styled("auto", Style::default().fg(pal.warn)));
+    }
+    if state.pending().is_some() {
+        left_spans.push(Span::styled(" · ", Style::default().fg(pal.border)));
+        left_spans.push(Span::styled(
+            "approval required",
+            Style::default().fg(pal.err).add_modifier(Modifier::BOLD),
+        ));
+    }
+
+    let right_text = if state.last_tok_s > 0.0 && state.last_tok_s.is_finite() {
+        format!("{:.0} tok/s · {gpu_txt} · #{sid} ", state.last_tok_s)
+    } else {
+        format!("{gpu_txt} · #{sid} ")
+    };
+    let left_width: usize = left_spans
+        .iter()
+        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+        .sum();
+    let right_width = UnicodeWidthStr::width(right_text.as_str());
+
+    if left_width + right_width + 2 <= total_w {
+        let gap = total_w - left_width - right_width;
+        left_spans.push(Span::raw(" ".repeat(gap)));
+        left_spans.push(Span::styled(right_text, Style::default().fg(pal.dim)));
+    }
+
+    f.render_widget(Paragraph::new(Line::from(left_spans)), area);
+}
+
+pub(crate) fn format_todo_summary(items: &[TodoItem]) -> Option<(usize, usize, String)> {
+    if items.is_empty() {
+        return None;
+    }
+    let total = items.len();
+    let done = items
+        .iter()
+        .filter(|it| {
+            it.status.eq_ignore_ascii_case("completed") || it.status.eq_ignore_ascii_case("done")
+        })
+        .count();
+    let active = items
+        .iter()
+        .find(|it| it.status.eq_ignore_ascii_case("in_progress"))
+        .or_else(|| {
+            items.iter().find(|it| {
+                !it.status.eq_ignore_ascii_case("completed")
+                    && !it.status.eq_ignore_ascii_case("done")
+            })
+        })
+        .map(|it| it.content.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "all done".to_string());
+    Some((done, total, active))
+}
+
+pub(crate) fn render_todo_strip(f: &mut Frame, area: Rect, state: &AppState) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let Some((done, total, active)) = format_todo_summary(&state.active_todos) else {
+        return;
+    };
+    let pal = state.palette();
+    let pad_x: usize = if area.width >= 20 { 2 } else { 1 };
+    let usable = (area.width as usize).saturating_sub(pad_x * 2);
+    if usable < 6 {
+        return;
+    }
+
+    let count_label = format!("✓ {done}/{total} tasks");
+    let sep = " · ";
+    let prefix_w = display_width(&count_label) + display_width(sep);
+    let max_active_w = usable.saturating_sub(prefix_w);
+
+    let active_display = if max_active_w == 0 {
+        String::new()
+    } else {
+        let cleaned = sanitize_single_line(&active);
+        truncate_to_width(&cleaned, max_active_w)
+    };
+
+    let count_color = if done == total { pal.ok } else { pal.accent };
+    let mut spans = vec![
+        Span::raw(" ".repeat(pad_x)),
+        Span::styled(
+            count_label,
+            Style::default()
+                .fg(count_color)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if !active_display.is_empty() {
+        spans.push(Span::styled(sep, Style::default().fg(pal.border)));
+        spans.push(Span::styled(
+            active_display,
+            Style::default().fg(if done == total { pal.ok } else { pal.text }),
+        ));
+    }
+    f.render_widget(Paragraph::new(Line::from(spans)), area);
+}

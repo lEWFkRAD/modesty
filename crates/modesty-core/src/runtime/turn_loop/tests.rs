@@ -607,26 +607,29 @@ mod turn_loop_transport_tests {
             .await
             .unwrap();
 
-        let calls = transport.recorded.lock().unwrap();
-        assert!(calls.len() >= 2, "expected tool round + final round");
-        let second = &calls[1];
-        let sent_tool = second
-            .messages
-            .iter()
-            .find(|m| m.role == "tool")
-            .expect("tool message sent on next round");
-        assert!(
-            !sent_tool.content.contains("[meter:"),
-            "tool message sent to model must not contain the meter: {}",
-            sent_tool.content
-        );
-        assert!(
-            second
+        let sent_tool_content = {
+            let calls = transport.recorded.lock().unwrap();
+            assert!(calls.len() >= 2, "expected tool round + final round");
+            let second = &calls[1];
+            let sent_tool = second
                 .messages
                 .iter()
-                .any(|m| m.role == "user" && m.content.contains("[meter:")),
-            "meter should ride a transient ephemeral user message"
-        );
+                .find(|m| m.role == "tool")
+                .expect("tool message sent on next round");
+            assert!(
+                !sent_tool.content.contains("[meter:"),
+                "tool message sent to model must not contain the meter: {}",
+                sent_tool.content
+            );
+            assert!(
+                second
+                    .messages
+                    .iter()
+                    .any(|m| m.role == "user" && m.content.contains("[meter:")),
+                "meter should ride a transient ephemeral user message"
+            );
+            sent_tool.content.clone()
+        };
 
         let persisted = rt.sessions.get_messages(&sid).await.unwrap();
         let stored_tool = persisted
@@ -634,7 +637,7 @@ mod turn_loop_transport_tests {
             .find(|m| m.role == "tool")
             .expect("persisted tool message");
         assert_eq!(
-            sent_tool.content, stored_tool.content,
+            sent_tool_content, stored_tool.content,
             "in-turn tool message must be byte-identical to sessions.db"
         );
         assert!(

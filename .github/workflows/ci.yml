@@ -140,18 +140,18 @@ jobs:
           python-version: "3.12"
 
       - name: Install script dependencies
-        run: pip install beautifulsoup4 html2text pymupdf numpy
+        run: pip install beautifulsoup4 html2text pymupdf numpy msgpack pillow websockets
 
       - name: Run all script regression tests
         working-directory: scripts
         run: |
-          python -m unittest test_scripts_hardening test_web_extract test_rsi_v2 test_team_wiki_http_mcp test_ci_local test_triage_loop test_modesty_sentinel connectors.test_connectors -v
+          python -m unittest test_scripts_hardening test_web_extract test_rsi_v2 test_team_wiki_http_mcp test_ci_local test_triage_loop test_modesty_sentinel test_dexter_pointer_mcp connectors.test_connectors -v
 
       - name: Run Linux-only offline script tests
         if: runner.os == 'Linux'
         working-directory: scripts
         run: |
-          python -m unittest test_browser_mcp test_sight_suite -v
+          python -m unittest test_browser_mcp test_sight_suite test_ghosthand_multimodal test_w3_cua -v
 
   ci-gate:
     name: CI Gate (all jobs must pass)

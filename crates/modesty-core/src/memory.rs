@@ -651,7 +651,7 @@ pub fn prune_scratch_dir(data_dir: &Path, max_age_secs: u64, max_total_bytes: u6
 
     let mut total: u64 = remaining.iter().map(|f| f.size).sum();
     if total > max_total_bytes {
-        remaining.sort_by(|a, b| a.mtime.cmp(&b.mtime));
+        remaining.sort_by_key(|a| a.mtime);
         for f in remaining.iter() {
             if total <= max_total_bytes {
                 break;

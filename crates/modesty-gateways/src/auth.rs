@@ -4,10 +4,7 @@ use axum::{
     body::Body,
     extract::{Path, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
-    response::{
-        sse::{Event, KeepAlive, Sse},
-        IntoResponse,
-    },
+    response::IntoResponse,
     Json,
 };
 use modesty_core::{ModestyRuntime, StreamEvent};
@@ -16,7 +13,6 @@ use modesty_rsi::RsiScorecard;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
-use std::convert::Infallible;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -982,38 +978,6 @@ pub(crate) async fn api_decide(
         Ok(outcome) => Ok(Json(outcome)),
         Err(e) => Err((axum::http::StatusCode::BAD_REQUEST, e.to_string())),
     }
-}
-
-pub(crate) async fn api_decide_stream(
-    State(rt): State<Arc<ModestyRuntime>>,
-    Path(id): Path<String>,
-    Json(body): Json<DecideRequest>,
-) -> impl IntoResponse {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
-    let rt_clone = rt.clone();
-    let approve = body.approve;
-    tokio::spawn(async move {
-        if let Err(e) = rt_clone.decide_and_continue(&id, approve, tx.clone()).await {
-            let _ = tx.send(StreamEvent::Error {
-                message: e.to_string(),
-            });
-        }
-    });
-    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
-        rx.recv().await.map(|ev| {
-            let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
-            (
-                Ok::<Event, Infallible>(Event::default().event("stream").data(data)),
-                rx,
-            )
-        })
-    });
-    let sse = Sse::new(stream).keep_alive(
-        KeepAlive::new()
-            .interval(Duration::from_secs(15))
-            .text("keepalive"),
-    );
-    (sse_response_headers(), sse).into_response()
 }
 
 pub(crate) async fn api_audit(State(rt): State<Arc<ModestyRuntime>>) -> Json<Vec<AuditRecord>> {

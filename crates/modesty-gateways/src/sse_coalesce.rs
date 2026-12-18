@@ -16,11 +16,14 @@
 //! 5. Merging only concatenates the exact incoming `String` bytes, so the client sees
 //!    the same text, in the same order, as the uncoalesced stream.
 
+#[cfg(test)]
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
 use futures_util::Stream;
 use modesty_core::StreamEvent;
+#[cfg(test)]
 use tokio::sync::mpsc::UnboundedReceiver;
 
 /// Coalescing window for adjacent text deltas. 16 ms is one frame at 60 Hz; the audit
@@ -127,6 +130,7 @@ pub(crate) fn encode_stream_event(ev: &StreamEvent) -> String {
     serde_json::to_string(ev).unwrap_or_else(|_| "{}".to_string())
 }
 
+#[cfg(test)]
 struct EgressState {
     rx: UnboundedReceiver<StreamEvent>,
     sid: String,
@@ -140,6 +144,7 @@ struct EgressState {
 /// Yields serialized JSON payloads (the caller wraps them in `Event::default()
 /// .event("stream")`), forwards live Build Watch drafts per emitted event, and flushes
 /// pending text on control events and at EOF.
+#[cfg(test)]
 pub(crate) fn sse_payload_stream(
     rx: UnboundedReceiver<StreamEvent>,
     sid: String,

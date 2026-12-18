@@ -1015,6 +1015,7 @@ mod tests {
         assert_eq!(id, "dec_risk_no");
     }
 
+    #[test]
     fn cua_action_is_low_risk_only_for_exact_allowlist() {
         assert!(cua_action_is_explicitly_low_risk(
             "cua_do",

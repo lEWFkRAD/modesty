@@ -250,12 +250,14 @@ fn hardware_pressure_detects_vram_temp_disk_and_ram() {
 #[tokio::test]
 async fn proprioception_stale_while_revalidate_never_blocks_turn_path() {
     let eng = ProprioceptionEngine::new();
-    let mut cfg = ProprioceptionConfig::default();
     // Deliberately enable native hardware probes to prove cold start does
     // not await them before returning.
-    cfg.hardware = true;
-    cfg.hardware_timeout_seconds = 5.0;
-    cfg.cache_ttl_seconds = 1;
+    let mut cfg = ProprioceptionConfig {
+        hardware: true,
+        hardware_timeout_seconds: 5.0,
+        cache_ttl_seconds: 1,
+        ..Default::default()
+    };
 
     let started = Instant::now();
     let cold = eng
@@ -312,8 +314,10 @@ async fn proprioception_stale_while_revalidate_never_blocks_turn_path() {
 #[tokio::test]
 async fn proprioception_force_still_collects_synchronously() {
     let eng = ProprioceptionEngine::new();
-    let mut cfg = ProprioceptionConfig::default();
-    cfg.hardware = false;
+    let cfg = ProprioceptionConfig {
+        hardware: false,
+        ..Default::default()
+    };
     eng.seed_cached_snapshot_for_test(calm_snapshot(), Duration::from_secs(5));
     let forced = eng
         .get_snapshot("/", None, RuntimeBodyState::default(), &cfg, true)

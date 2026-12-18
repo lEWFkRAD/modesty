@@ -40,10 +40,13 @@ SCRIPT_TEST_MODULES = [
     "test_triage_loop",
     "test_modesty_sentinel",
     "test_sight_suite",
+    "test_dexter_pointer_mcp",
+    "test_ghosthand_multimodal",
+    "test_w3_cua",
     "connectors.test_connectors",
 ]
 
-SCRIPT_DEPENDENCY_MODULES = ["bs4", "html2text", "pymupdf", "numpy"]
+SCRIPT_DEPENDENCY_MODULES = ["bs4", "html2text", "pymupdf", "numpy", "msgpack", "PIL", "websockets"]
 
 
 def _run(cmd: list[str], cwd: Path, log: list[str]) -> bool:
@@ -113,7 +116,7 @@ def _select_python(log: list[str]) -> str | None:
                 log.append(f"NOTE: using {candidate} (first Python lacked test dependencies)")
             return candidate
     log.append(
-        "FAIL: python dependencies missing (beautifulsoup4, html2text, pymupdf); "
+        "FAIL: python dependencies missing (beautifulsoup4, html2text, pymupdf, numpy, msgpack, pillow, websockets); "
         "install them or run with a Python that has them"
     )
     return None

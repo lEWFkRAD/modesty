@@ -1,0 +1,59 @@
+{
+ "wall_s": 1.91,
+ "results": [
+  {
+   "i": 0,
+   "status": 200,
+   "lat_ms": 1906.8,
+   "usage": {
+    "completion_tokens": 50,
+    "completion_tokens_details": {
+     "reasoning_tokens": 35
+    },
+    "prompt_tokens": 9757,
+    "prompt_tokens_details": {
+     "cached_tokens": 9731
+    },
+    "total_tokens": 9807
+   },
+   "fin": "stop",
+   "content": "PONG-CONC-0"
+  },
+  {
+   "i": 1,
+   "status": 200,
+   "lat_ms": 1279.9,
+   "usage": {
+    "completion_tokens": 91,
+    "completion_tokens_details": {
+     "reasoning_tokens": 61
+    },
+    "prompt_tokens": 9732,
+    "prompt_tokens_details": {
+     "cached_tokens": 7158
+    },
+    "total_tokens": 9823
+   },
+   "fin": "stop",
+   "content": "PONG-CONC-1"
+  },
+  {
+   "i": 2,
+   "status": 200,
+   "lat_ms": 12.7,
+   "usage": {
+    "completion_tokens": 0,
+    "completion_tokens_details": {
+     "reasoning_tokens": 0
+    },
+    "prompt_tokens": 0,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    },
+    "total_tokens": 0
+   },
+   "fin": "stop",
+   "content": ""
+  }
+ ]
+}

@@ -1,21 +1,32 @@
-MIT License
+Copyright (c) 2026 Onyx Intelligence Systems LLC. All rights reserved.
 
-Copyright (c) 2026 Modesty Contributors
+PROPRIETARY AND CONFIDENTIAL
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+This software and its associated documentation, source code, and materials
+(collectively, the "Software") are the proprietary property of Onyx
+Intelligence Systems LLC.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+No license, express or implied, is granted to any person or entity to use,
+copy, modify, merge, publish, distribute, sublicense, sell, or otherwise
+exploit the Software, in whole or in part, except under a separate written
+license agreement executed by Onyx Intelligence Systems LLC.
+
+Unauthorized copying, distribution, modification, or use of the Software,
+via any medium, is strictly prohibited.
+
+Access to the Software by authorized collaborators is granted solely for
+work performed on behalf of Onyx Intelligence Systems LLC and does not
+transfer any ownership interest or license right beyond that work.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL
+ONYX INTELLIGENCE SYSTEMS LLC BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER
+LIABILITY ARISING FROM OR IN CONNECTION WITH THE SOFTWARE.
+
+Note on prior versions: Versions of this software released before
+2026-12-15 were distributed under the MIT License. Those specific versions
+remain governed by the MIT License under which they were released. This
+notice applies to all versions, branches, and materials released on or
+after 2026-12-15, and to all materials in this repository not covered by a
+prior public release.

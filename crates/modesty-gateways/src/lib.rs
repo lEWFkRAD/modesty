@@ -225,6 +225,10 @@ pub fn build_router_with_state(state: AppState) -> Router {
             "/api/updates/upload/{platform}/{version}/{filename}",
             axum::routing::put(api_updates_upload),
         )
+        .route(
+            "/api/client-diagnostics",
+            post(routes::diagnostics::api_client_diagnostics),
+        )
         .route("/api/pairing", get(api_pairing))
         .route("/api/pairing.svg", get(api_pairing_svg))
         .route(
@@ -560,6 +564,10 @@ pub fn build_router_with_state(state: AppState) -> Router {
             "/api/peers/messages/{msg_id}/reject",
             post(peers::api_peers_message_reject),
         )
+        .layer(axum::middleware::from_fn_with_state(
+            runtime.clone(),
+            extension_gate,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             runtime.clone(),
             extension_gate,

@@ -4880,6 +4880,11 @@ async fn proactivity_phase8_escalation_packets_rsi_distillation_and_executive_br
 // other, while per-server ordering, timeouts, and cancellation are preserved.
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Chapter 04 (Queues): cross-server MCP plugin calls must not queue behind each
+// other, while per-server ordering, timeouts, and cancellation are preserved.
+// ---------------------------------------------------------------------------
+
 const QUEUE_MOCK_MCP_SERVER: &str = r#"
 import sys, json, time
 SERVER = sys.argv[1] if len(sys.argv) > 1 else "unknown"

@@ -94,15 +94,17 @@ tool-calling loops. Every small read forces a full prompt re-submission and roun
   and API clients. Includes constant-time token verification, cookie login/logout, CSRF and
   Host/Origin guards, session CRUD, SSE chat, approvals, tasks, checkpoints, todos, settings, memory,
   secrets, plugins, audit, RSI, sentinels, proposals, and peer routes.
-- **OpenAI Compatibility:** `GET /v1/models` and `POST /v1/chat/completions` with a bounded session cache.
+- **OpenAI Compatibility:** `GET /v1/models` and `POST /v1/chat/completions` (streaming SSE `stream: true` and non-streaming, caller `model` & `max_tokens` overrides, per-request session isolation).
+- **Client Diagnostics:** `POST /api/client-diagnostics` stores client crash JSON verbatim for mobile/desktop triage.
 - **Messaging Gateways:** Telegram long-polling bot, Discord channel poller, and fail-closed
   HMAC-SHA1-verified Twilio SMS webhook.
 - **Embedded Mobile PWA:** Self-contained single-page PWA served with `/manifest.webmanifest`, `/sw.js`,
   cookie auth, and voice STT/TTS routes.
 
 ### 10. `modesty-tui`
-- Native Ratatui terminal cockpit (`modesty tui`) with true-color themes, multiline input, model and
-  session pickers, collapsible telemetry sidebar, Markdown rendering, stream cancellation, and approval modal.
+- Native Ratatui terminal cockpit (`modesty tui`) with 7 true-color themes, mouse-drag text selection
+  with clipboard copy, multiline input, model and session pickers, collapsible telemetry sidebar,
+  Markdown rendering, stream cancellation, and approval modal.
 - Terminal state is restored on drop, panic, and termination signals.
 
 ### 11. `modesty-cli`
@@ -121,8 +123,9 @@ tool-calling loops. Every small read forces a full prompt re-submission and roun
 ### 13. Desktop GUI (`desktop/`)
 - Zero-build vanilla HTML, CSS, and JavaScript renderer in `desktop/renderer/` plus the floating widget
   in `desktop/widget/`.
-- Ships 6 curated themes: `rack` (default), `nocturne`, `nocturne-paper`, `instrument`, `daylight`,
-  and `oled`.
+- Ships 10 curated themes: `rack` (default), `nocturne`, `nocturne-paper`, `instrument`, `daylight`,
+  `rose`, `sage`, `classic-light`, `oled`, and `m01-pill` (with per-theme fonts, post-FX stack, and
+  a dedicated Appearance settings page).
 - Connects directly to `modesty serve` (`127.0.0.1:8790`) and auto-spawns `target/release/modesty serve`
   if not running.
 - Enforces a Content Security Policy, sandboxed previews, and path confinement on local previews in the

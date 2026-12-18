@@ -435,68 +435,11 @@ pub(crate) fn render_todo_strip(f: &mut Frame, area: Rect, state: &AppState) {
     f.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-/// Computes visual rows occupied by `line` when word-wrapped to `width`,
-/// using Unicode display width (handles width-2 CJK/emoji, combining marks, tabs).
+/// Computes visual rows occupied by `line` when word-wrapped to `width`.
+/// Delegates to the single shared wrap implementation in selection.rs so the
+/// renderer's row accounting and the selection painter can never diverge.
 pub(crate) fn wrapped_line_rows(line: &Line<'_>, width: usize) -> usize {
-    if width == 0 {
-        return 1;
-    }
-    let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-    if text.is_empty() {
-        return 1;
-    }
-    let mut rows = 1usize;
-    let mut col = 0usize;
-    let mut chars = text.char_indices().peekable();
-    while let Some(&(start, first)) = chars.peek() {
-        let is_ws = first.is_whitespace();
-        let mut end = start + first.len_utf8();
-        chars.next();
-        while let Some(&(idx, ch)) = chars.peek() {
-            if ch.is_whitespace() != is_ws {
-                break;
-            }
-            end = idx + ch.len_utf8();
-            chars.next();
-        }
-        let chunk = &text[start..end];
-        let w = display_width(chunk);
-        if w == 0 {
-            continue;
-        }
-        if is_ws {
-            if col + w <= width {
-                col += w;
-            } else {
-                col = width;
-            }
-            continue;
-        }
-        if col > 0 && col + w > width {
-            rows += 1;
-            col = 0;
-        }
-        if w <= width {
-            col += w;
-        } else {
-            // Break overlong word grapheme-by-grapheme so width-2 glyphs never split across rows.
-            for g in chunk.graphemes(true) {
-                let gw = display_width(g).min(width);
-                if gw == 0 {
-                    continue;
-                }
-                if col > 0 && col + gw > width {
-                    rows += 1;
-                    col = 0;
-                }
-                col += gw;
-                if col >= width {
-                    col = width;
-                }
-            }
-        }
-    }
-    rows
+    crate::selection::visual_rows_of_line(line, width).len()
 }
 
 pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppState) {
@@ -702,6 +645,8 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
         f.render_widget(p, inner);
         state.max_scroll = 0;
         state.scroll = 0;
+        state.transcript_area = None;
+        state.selection = None;
         return;
     }
 
@@ -772,6 +717,24 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
         .wrap(Wrap { trim: false })
         .scroll((sub_offset.min(u16::MAX as usize) as u16, 0));
     f.render_widget(para, msg_area);
+
+    // Mouse text selection: record the transcript pane rect for the event loop, then
+    // paint the active drag-selection highlight over the painted cells.
+    state.transcript_area = Some(msg_area);
+    if let Some(sel) = state.selection {
+        if !sel.is_empty() {
+            let sel_style = selection_style(&state.palette());
+            paint_selection_highlight(
+                f,
+                msg_area,
+                &lines,
+                &row_counts,
+                top_visual_row,
+                &sel,
+                sel_style,
+            );
+        }
+    }
 }
 
 pub(crate) fn bar_meter(pct: u32, width: usize) -> String {

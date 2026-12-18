@@ -1,3 +1,8 @@
+use crate::routes::artifacts::{
+    openai_chat_sse_stream, resolve_openai_model, resolve_openai_session_key, OpenAiChatReq,
+    OpenAiSseMeta,
+};
+use crate::web::health_status;
 use crate::*;
 use axum::{
     http::{header, HeaderMap, HeaderValue, StatusCode},
@@ -2021,6 +2026,67 @@ fn openai_scope_and_persona_resolution_for_kindle_journal() {
 }
 
 #[test]
+fn openai_bridge_session_key_is_unique_per_headerless_request() {
+    // F-02/N-01: explicit session identifiers are honored, in priority order.
+    let mut h = HeaderMap::new();
+    h.insert(
+        "x-modesty-session-id",
+        HeaderValue::from_static("kindle-journal-daily"),
+    );
+    assert_eq!(
+        resolve_openai_session_key(&h, Some("user-b")),
+        "kindle-journal-daily"
+    );
+
+    let mut h2 = HeaderMap::new();
+    h2.insert(
+        "x-hermes-session-key",
+        HeaderValue::from_static("hermes-key-1"),
+    );
+    assert_eq!(resolve_openai_session_key(&h2, None), "hermes-key-1");
+
+    // The OpenAI `user` field is the last explicit fallback.
+    assert_eq!(
+        resolve_openai_session_key(&HeaderMap::new(), Some("user-b")),
+        "user-b"
+    );
+
+    // Whitespace-only header values are treated as absent.
+    let mut h_ws = HeaderMap::new();
+    h_ws.insert("x-modesty-session-id", HeaderValue::from_static("   "));
+    assert!(resolve_openai_session_key(&h_ws, None).starts_with("oai-bridge-"));
+
+    // Headerless requests get a fresh unique key every time: sharing a
+    // single key made concurrent bridge requests cancel each
+    // other's in-flight turns and return 200 with empty content.
+    let a = resolve_openai_session_key(&HeaderMap::new(), None);
+    let b = resolve_openai_session_key(&HeaderMap::new(), None);
+    assert_ne!(a, b);
+    assert!(a.starts_with("oai-bridge-"));
+    assert!(b.starts_with("oai-bridge-"));
+}
+
+#[test]
+fn openai_bridge_max_tokens_deserializes_from_caller_request() {
+    // F-09: the caller's max_tokens cap must reach the bridge request struct
+    // (it was silently dropped before -- no such field existed).
+    let req: OpenAiChatReq = serde_json::from_value(json!({
+        "model": "humility",
+        "messages": [{"role": "user", "content": "hi"}],
+        "max_tokens": 64
+    }))
+    .unwrap();
+    assert_eq!(req.max_tokens, Some(64));
+
+    // Absent cap stays None so the runtime configured cap applies as before.
+    let req2: OpenAiChatReq = serde_json::from_value(json!({
+        "messages": [{"role": "user", "content": "hi"}]
+    }))
+    .unwrap();
+    assert_eq!(req2.max_tokens, None);
+}
+
+#[test]
 fn discord_mention_filter_and_strip() {
     let bot_id = "1579348775099695184";
     let roles = vec!["1579350784007479389".to_string()];
@@ -2596,5 +2662,520 @@ async fn api_proactivity_orders_loops_and_watch_roundtrip() {
     assert!(tick_res["report"]["outcome"].is_string());
 
     server.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// N-03: the OAI bridge must validate the caller's `model` field, not ignore it.
+#[test]
+fn openai_bridge_model_field_validation() {
+    let routable = vec!["humility".to_string(), "qwen4-35b-a3b".to_string()];
+    // unknown model -> Err (400 at the endpoint)
+    assert!(resolve_openai_model(Some("totally-bogus-model-xyz"), &routable).is_err());
+    // valid model, case-insensitive -> canonical ID
+    assert_eq!(
+        resolve_openai_model(Some("HUMILITY"), &routable)
+            .unwrap()
+            .as_deref(),
+        Some("humility")
+    );
+    // absent model -> None (runtime default applies)
+    assert_eq!(resolve_openai_model(None, &routable).unwrap(), None);
+    // empty/whitespace model -> None
+    assert_eq!(resolve_openai_model(Some("   "), &routable).unwrap(), None);
+}
+
+/// MOD-518 (F-01): health status treats an unconfigured memory service as neutral —
+/// a memory-less device goes green; a configured-but-down memory service
+/// stays degraded.
+#[test]
+fn health_status_unconfigured_memory_is_neutral() {
+    // basalt ok + memory healthy -> healthy
+    assert_eq!(health_status(true, true, true, true), "healthy");
+    // basalt ok + memory NOT configured -> healthy (THE FIX)
+    assert_eq!(health_status(true, true, false, false), "healthy");
+    // basalt ok + memory configured but down -> degraded (preserved)
+    assert_eq!(health_status(true, true, false, true), "degraded");
+    // basalt unreachable -> down regardless of memory (preserved)
+    assert_eq!(health_status(false, false, false, false), "down");
+    assert_eq!(health_status(false, false, true, true), "down");
+}
+
+/// POST /api/client-diagnostics: an authenticated payload lands on disk
+/// byte-identical; an unauthenticated POST (public host, no token) is
+/// rejected by the same token gate as every other /api route and writes
+/// nothing; malformed JSON is 400 and oversized bodies are 413, both
+/// writing nothing.
+#[tokio::test]
+async fn client_diagnostics_stores_authenticated_payload_verbatim() {
+    use crate::routes::diagnostics::store_client_diagnostics;
+
+    // Unit level: the store helper itself is byte-identical + validating.
+    let unit_dir = std::env::temp_dir().join(format!("modesty-diag-unit-{}", uuid::Uuid::new_v4()));
+    let unit_payload = b"{\"b\":1,  \"a\" : [ true, null ] }";
+    let unit_name = store_client_diagnostics(&unit_dir, unit_payload).unwrap();
+    assert_eq!(
+        std::fs::read(unit_dir.join(&unit_name)).unwrap(),
+        unit_payload
+    );
+    assert!(store_client_diagnostics(&unit_dir, b"{not json").is_err());
+    let _ = std::fs::remove_dir_all(&unit_dir);
+
+    // HTTP level: full router behind the public-host token gate.
+    std::env::set_var("MODESTY_PUBLIC_HOST", "modesty.onyxisystems.com");
+    let tmp = std::env::temp_dir().join(format!("modesty-diag-http-{}", uuid::Uuid::new_v4()));
+    let data_dir = tmp.join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::write(data_dir.join("gateway_token"), "diag-secret-token\n").unwrap();
+    let diag_dir = tmp.join("diagnostics");
+    std::env::set_var("MODESTY_DIAGNOSTICS_DIR", &diag_dir);
+
+    let cfg = ModestyConfig {
+        data_dir: data_dir.to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
+    let rt = ModestyRuntime::init(cfg, vault).unwrap();
+    let app = build_router(rt);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let url = format!("http://{addr}/api/client-diagnostics");
+    // Deliberately non-canonical JSON: reserialization would change bytes.
+    let payload = "{\"synthetic\":true,  \"kind\" : \"diag-test\" ,\"z\":[3,2,1]}";
+
+    // (b) Unauthenticated POST on the public host -> 401, nothing written.
+    let unauth = client
+        .post(&url)
+        .header("Host", "modesty.onyxisystems.com")
+        .header("Content-Type", "application/json")
+        .body(payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        !diag_dir.exists() || std::fs::read_dir(&diag_dir).unwrap().next().is_none(),
+        "unauthenticated POST must not write any file"
+    );
+
+    // (a) Authenticated POST -> 200 with filename; file is byte-identical.
+    let ok = client
+        .post(&url)
+        .header("Host", "modesty.onyxisystems.com")
+        .header("Authorization", "Bearer diag-secret-token")
+        .header("Content-Type", "application/json")
+        .body(payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), StatusCode::OK);
+    let resp: Value = ok.json().await.unwrap();
+    let filename = resp["filename"].as_str().expect("filename in response");
+    assert!(filename.starts_with("client-diagnostics-"));
+    let stored = std::fs::read(diag_dir.join(filename)).unwrap();
+    assert_eq!(
+        stored,
+        payload.as_bytes(),
+        "stored payload must be verbatim"
+    );
+    let files_before = std::fs::read_dir(&diag_dir).unwrap().count();
+    assert_eq!(files_before, 1);
+
+    // Malformed JSON with a valid token -> 400, nothing new written.
+    let bad = client
+        .post(&url)
+        .header("Host", "modesty.onyxisystems.com")
+        .header("Authorization", "Bearer diag-secret-token")
+        .header("Content-Type", "application/json")
+        .body("{definitely not json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(std::fs::read_dir(&diag_dir).unwrap().count(), files_before);
+
+    // Oversized body with a valid token -> 413, nothing new written.
+    let huge = " ".repeat(crate::routes::diagnostics::MAX_CLIENT_DIAGNOSTICS_BYTES + 1);
+    let too_big = client
+        .post(&url)
+        .header("Host", "modesty.onyxisystems.com")
+        .header("Authorization", "Bearer diag-secret-token")
+        .header("Content-Type", "application/json")
+        .body(huge)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(too_big.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(std::fs::read_dir(&diag_dir).unwrap().count(), files_before);
+
+    server.abort();
+    std::env::remove_var("MODESTY_DIAGNOSTICS_DIR");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn openai_bridge_stream_fields_deserialize() {
+    let default_req: OpenAiChatReq = serde_json::from_value(json!({
+        "messages": [{"role": "user", "content": "hi"}]
+    }))
+    .unwrap();
+    assert!(!default_req.stream);
+    assert!(default_req.stream_options.is_none());
+
+    let stream_req: OpenAiChatReq = serde_json::from_value(json!({
+        "messages": [{"role": "user", "content": "hi"}],
+        "stream": true,
+        "stream_options": {"include_usage": true}
+    }))
+    .unwrap();
+    assert!(stream_req.stream);
+    assert!(stream_req.stream_options.unwrap().include_usage);
+}
+
+fn sample_turn_trace(preview: &str) -> modesty_rsi::TurnTrace {
+    modesty_rsi::TurnTrace {
+        id: "trace-1".to_string(),
+        ts: "2026-12-17T00:00:00Z".to_string(),
+        session_id: "sess-1".to_string(),
+        model: "qwen4-35b-a3b".to_string(),
+        prompt_preview: "hello".to_string(),
+        response_preview: preview.to_string(),
+        prompt_tokens: 12,
+        completion_tokens: 5,
+        context_tokens: 17,
+        peak_prompt_tokens: 12,
+        cached_prompt_tokens: 4,
+        reasoning_tokens: 2,
+        decode_tok_s: 50.0,
+        tir_hops: Vec::new(),
+        kv_rollbacks: 0,
+        kv_tokens_reclaimed: 0,
+        kv_folds: 0,
+        kv_tokens_saved: 0,
+        outer_kv_tokens_saved: 0,
+        client_tool_calls: 0,
+        tir_bypass_candidates: None,
+        verified_diff_applied: false,
+        user_feedback: None,
+        anomaly_tags: Vec::new(),
+        outcome_status: "success".to_string(),
+        tool_error_count: 0,
+        tool_recovery_count: 0,
+        verify_cmd_passed: None,
+        user_corrected_next: false,
+        turn_wall_ms: 100,
+    }
+}
+
+#[tokio::test]
+async fn openai_bridge_sse_stream_maps_deltas_usage_and_done() {
+    use futures_util::StreamExt;
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tx.send(StreamEvent::ReasoningDelta {
+        text: "thinking ".to_string(),
+    })
+    .unwrap();
+    tx.send(StreamEvent::TodoUpdated { items: Vec::new() })
+        .unwrap();
+    tx.send(StreamEvent::ContentDelta {
+        text: "Hello ".to_string(),
+    })
+    .unwrap();
+    tx.send(StreamEvent::ContentDelta {
+        text: "world".to_string(),
+    })
+    .unwrap();
+    tx.send(StreamEvent::Done {
+        trace: sample_turn_trace("Hello world"),
+    })
+    .unwrap();
+    drop(tx);
+
+    let payloads: Vec<String> = openai_chat_sse_stream(
+        rx,
+        OpenAiSseMeta {
+            completion_id: "chatcmpl-test".to_string(),
+            created: 1_700_000_000,
+            model: "qwen4-35b-a3b".to_string(),
+            session_id: "sess-1".to_string(),
+            active_scope: Some("personal".to_string()),
+            include_usage: true,
+        },
+        None,
+    )
+    .collect()
+    .await;
+
+    assert_eq!(payloads.len(), 7);
+    assert_eq!(payloads[6], "[DONE]");
+
+    let role: Value = serde_json::from_str(&payloads[0]).unwrap();
+    assert_eq!(role["id"], "chatcmpl-test");
+    assert_eq!(role["object"], "chat.completion.chunk");
+    assert_eq!(role["choices"][0]["delta"]["role"], "assistant");
+    assert_eq!(role["modesty_session_id"], "sess-1");
+    assert_eq!(role["modesty_scope"], "personal");
+
+    let reason: Value = serde_json::from_str(&payloads[1]).unwrap();
+    assert_eq!(
+        reason["choices"][0]["delta"]["reasoning_content"],
+        "thinking "
+    );
+
+    let c1: Value = serde_json::from_str(&payloads[2]).unwrap();
+    assert_eq!(c1["choices"][0]["delta"]["content"], "Hello ");
+    let c2: Value = serde_json::from_str(&payloads[3]).unwrap();
+    assert_eq!(c2["choices"][0]["delta"]["content"], "world");
+
+    let stop: Value = serde_json::from_str(&payloads[4]).unwrap();
+    assert_eq!(stop["choices"][0]["finish_reason"], "stop");
+
+    let usage: Value = serde_json::from_str(&payloads[5]).unwrap();
+    assert_eq!(usage["choices"], json!([]));
+    assert_eq!(usage["usage"]["prompt_tokens"], 12);
+    assert_eq!(usage["usage"]["completion_tokens"], 5);
+    assert_eq!(usage["usage"]["total_tokens"], 17);
+    assert_eq!(usage["usage"]["prompt_tokens_details"]["cached_tokens"], 4);
+    assert_eq!(
+        usage["usage"]["completion_tokens_details"]["reasoning_tokens"],
+        2
+    );
+}
+
+#[tokio::test]
+async fn openai_bridge_sse_stream_handles_preview_fallback_and_errors() {
+    use futures_util::StreamExt;
+
+    // Preview fallback when Done arrives without any ContentDelta.
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tx.send(StreamEvent::Done {
+        trace: sample_turn_trace("fallback answer"),
+    })
+    .unwrap();
+    drop(tx);
+    let payloads: Vec<String> = openai_chat_sse_stream(
+        rx,
+        OpenAiSseMeta {
+            completion_id: "chatcmpl-fb".to_string(),
+            created: 1_700_000_001,
+            model: "qwen4-35b-a3b".to_string(),
+            session_id: "sess-fb".to_string(),
+            active_scope: None,
+            include_usage: false,
+        },
+        None,
+    )
+    .collect()
+    .await;
+    assert_eq!(payloads.len(), 4);
+    let fb: Value = serde_json::from_str(&payloads[1]).unwrap();
+    assert_eq!(fb["choices"][0]["delta"]["content"], "fallback answer");
+    let stop: Value = serde_json::from_str(&payloads[2]).unwrap();
+    assert_eq!(stop["choices"][0]["finish_reason"], "stop");
+    assert_eq!(payloads[3], "[DONE]");
+
+    // Mid-turn error emits in-band error object + [DONE].
+    let (tx_err, rx_err) = tokio::sync::mpsc::unbounded_channel();
+    tx_err
+        .send(StreamEvent::Error {
+            message: "backend timeout".to_string(),
+        })
+        .unwrap();
+    drop(tx_err);
+    let err_payloads: Vec<String> = openai_chat_sse_stream(
+        rx_err,
+        OpenAiSseMeta {
+            completion_id: "chatcmpl-err".to_string(),
+            created: 1_700_000_002,
+            model: "qwen4-35b-a3b".to_string(),
+            session_id: "sess-err".to_string(),
+            active_scope: None,
+            include_usage: false,
+        },
+        None,
+    )
+    .collect()
+    .await;
+    assert_eq!(err_payloads.len(), 3);
+    let err_obj: Value = serde_json::from_str(&err_payloads[1]).unwrap();
+    assert_eq!(err_obj["error"]["message"], "backend timeout");
+    assert_eq!(err_payloads[2], "[DONE]");
+}
+
+#[tokio::test]
+async fn openai_bridge_http_stream_true_emits_sse_and_preserves_non_streaming() {
+    use axum::routing::{get, post};
+
+    // Mock upstream OpenAI backend on 127.0.0.1:0.
+    let mock_app = axum::Router::new()
+        .route(
+            "/v1/models",
+            get(|| async {
+                Json(json!({
+                    "object": "list",
+                    "data": [{ "id": "mock-qwen", "object": "model", "owned_by": "test" }]
+                }))
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(|| async {
+                let body = concat!(
+                    "data: {\"id\":\"cmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"mock-qwen\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"finish_reason\":null}]}\n\n",
+                    "data: {\"id\":\"cmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"mock-qwen\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"lo!\"},\"finish_reason\":null}]}\n\n",
+                    "data: {\"id\":\"cmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"mock-qwen\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                    body,
+                )
+            }),
+        );
+
+    let mock_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = mock_listener.local_addr().unwrap();
+    let mock_server = tokio::spawn(async move {
+        let _ = axum::serve(mock_listener, mock_app).await;
+    });
+
+    let tmp = std::env::temp_dir().join(format!("modesty-oai-sse-{}", uuid::Uuid::new_v4()));
+    let data_dir = tmp.join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let cfg = ModestyConfig {
+        base_url: format!("http://{mock_addr}/v1"),
+        model: "mock-qwen".to_string(),
+        data_dir: data_dir.to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
+    let rt = ModestyRuntime::init(cfg, vault).unwrap();
+    let app = build_router(rt);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = reqwest::Client::new();
+    let url = format!("http://{addr}/v1/chat/completions");
+
+    // 1. Pre-turn validation still fails with 400 (not text/event-stream) when stream: true.
+    let bad = client
+        .post(&url)
+        .json(&json!({
+            "model": "no-such-model",
+            "stream": true,
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+    let bad_ct = bad
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(!bad_ct.starts_with("text/event-stream"));
+
+    // 2. stream: true returns text/event-stream with chat.completion.chunk frames and [DONE].
+    let sse_resp = client
+        .post(&url)
+        .json(&json!({
+            "model": "mock-qwen",
+            "stream": true,
+            "stream_options": {"include_usage": true},
+            "messages": [{"role": "user", "content": "say hello"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+    let sse_ct = sse_resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        sse_ct.starts_with("text/event-stream"),
+        "expected text/event-stream, got {sse_ct}"
+    );
+    assert_eq!(
+        sse_resp
+            .headers()
+            .get("x-accel-buffering")
+            .and_then(|v| v.to_str().ok()),
+        Some("no")
+    );
+    assert!(sse_resp.headers().get("x-modesty-session-id").is_some());
+
+    let sse_body = sse_resp.text().await.unwrap();
+    let data_lines: Vec<&str> = sse_body
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .collect();
+    assert!(
+        data_lines.len() >= 4,
+        "expected at least 4 SSE data lines, got {data_lines:?}"
+    );
+    assert_eq!(data_lines.last().copied(), Some("[DONE]"));
+
+    let mut combined = String::new();
+    let mut saw_stop = false;
+    let mut saw_usage = false;
+    for raw in &data_lines[..data_lines.len() - 1] {
+        let chunk: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(chunk["object"], "chat.completion.chunk");
+        assert_eq!(chunk["model"], "mock-qwen");
+        if let Some(arr) = chunk["choices"].as_array() {
+            if let Some(first) = arr.first() {
+                if let Some(txt) = first["delta"]["content"].as_str() {
+                    combined.push_str(txt);
+                }
+                if first["finish_reason"] == "stop" {
+                    saw_stop = true;
+                }
+            }
+        }
+        if chunk.get("usage").is_some() {
+            saw_usage = true;
+        }
+    }
+    assert_eq!(combined, "Hello!");
+    assert!(saw_stop, "expected finish_reason=stop chunk");
+    assert!(saw_usage, "expected trailing usage chunk");
+
+    // 3. stream: false still returns application/json chat.completion.
+    let json_resp = client
+        .post(&url)
+        .json(&json!({
+            "model": "mock-qwen",
+            "stream": false,
+            "messages": [{"role": "user", "content": "say hello"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(json_resp.status(), StatusCode::OK);
+    let json_ct = json_resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(json_ct.starts_with("application/json"));
+    let body: Value = json_resp.json().await.unwrap();
+    assert_eq!(body["object"], "chat.completion");
+    assert_eq!(body["choices"][0]["message"]["content"], "Hello!");
+
+    server.abort();
+    mock_server.abort();
     let _ = std::fs::remove_dir_all(&tmp);
 }

@@ -298,6 +298,68 @@ impl CheckpointManager {
         Ok(items)
     }
 
+    /// Enumerate session ids that have at least one checkpoint ref, most recent first.
+    /// A ref is `refs/modesty/checkpoints/<session>/<turn_id>`; the session
+    /// component is the first path segment after the prefix.
+    ///
+    /// Recency is derived from the per-session MAXIMUM turn id: turn ids are
+    /// timestamp-prefixed (`%Y%m%d%H%M%S`-uuid6), so the largest turn id is a
+    /// chronological heuristic for the most recently checkpointed session.
+    /// Note that git's `creatordate` is EMPTY for the tree-pointing refs this
+    /// manager writes, so `--sort=creatordate` degenerates to a no-op and
+    /// refname-order enumeration cannot be trusted for recency. Callers with
+    /// sessions.db access should prefer its `updated_at` ordering (see the
+    /// CLI bare-checkpoint path).
+    pub fn list_sessions(&self) -> Result<Vec<String>> {
+        let Some(root) = self.git_root() else {
+            return Ok(Vec::new());
+        };
+        let prefix = "refs/modesty/checkpoints/";
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["for-each-ref", "--format=%(refname)", prefix])
+            .output()
+            .context("git for-each-ref failed")?;
+        if !out.status.success() {
+            return Ok(Vec::new());
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut max_turn: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Some(rest) = trimmed.strip_prefix(prefix) else {
+                continue;
+            };
+            let mut parts = rest.split('/');
+            let Some(session) = parts.next() else {
+                continue;
+            };
+            if session.is_empty() {
+                continue;
+            }
+            let Some(turn_id) = parts.next() else {
+                continue;
+            };
+            if turn_id.is_empty() {
+                continue;
+            }
+            let entry = max_turn
+                .entry(session.to_string())
+                .or_insert_with(|| turn_id.to_string());
+            if turn_id > entry.as_str() {
+                *entry = turn_id.to_string();
+            }
+        }
+        let mut sessions: Vec<(String, String)> = max_turn.into_iter().collect();
+        sessions.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        Ok(sessions.into_iter().map(|(s, _)| s).collect())
+    }
+
     /// Restore the working tree to a previously saved checkpoint tree hash.
     /// Always saves a safety backup ref of the current working tree first, and restores
     /// using a temporary `GIT_INDEX_FILE` so the user's real `.git/index` stays intact.
@@ -387,5 +449,75 @@ impl CheckpointManager {
             backup_ref,
             message,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn init_temp_repo() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+        let out = Command::new("git")
+            .arg("init")
+            .arg(&root)
+            .output()
+            .expect("git init");
+        assert!(out.status.success(), "git init failed: {:?}", out);
+        for (k, v) in [
+            ("user.email", "test@example.com"),
+            ("user.name", "Test"),
+            ("commit.gpgsign", "false"),
+        ] {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["config", k, v])
+                .output()
+                .expect("git config");
+            assert!(out.status.success());
+        }
+        (dir, root)
+    }
+
+    #[test]
+    fn list_sessions_returns_most_recent_first() {
+        let (_dir, root) = init_temp_repo();
+        let mgr = CheckpointManager::new(root.clone());
+
+        // create the alphabetically-LAST session FIRST, then the
+        // alphabetically-FIRST session LAST, with timestamp-prefixed turn ids.
+        mgr.create_checkpoint("zeta", "20261216000000-z1", "dummy")
+            .expect("zeta turn");
+        mgr.create_checkpoint("alpha", "20261216000001-a1", "dummy")
+            .expect("alpha turn-a1");
+        mgr.create_checkpoint("alpha", "20261216000002-a2", "dummy")
+            .expect("alpha turn-a2");
+
+        let sessions = mgr.list_sessions().expect("list_sessions");
+        assert_eq!(
+            sessions,
+            vec!["alpha".to_string(), "zeta".to_string()],
+            "most recently checkpointed session should come first, got {sessions:?}"
+        );
+
+        // within-session ordering: newest turn id first
+        let checkpoints = mgr.list_checkpoints("alpha").expect("list_checkpoints");
+        let turn_ids: Vec<&str> = checkpoints.iter().map(|c| c.turn_id.as_str()).collect();
+        assert_eq!(
+            turn_ids,
+            vec!["20261216000002-a2", "20261216000001-a1"],
+            "checkpoints should be newest-first, got {turn_ids:?}"
+        );
+    }
+
+    #[test]
+    fn list_sessions_empty_repo_returns_empty() {
+        let (_dir, root) = init_temp_repo();
+        let mgr = CheckpointManager::new(root);
+        let sessions = mgr.list_sessions().expect("list_sessions");
+        assert!(sessions.is_empty());
     }
 }

@@ -608,8 +608,11 @@ pub(crate) async fn api_chat(
                 &sid,
                 &full_msg,
                 images_opt,
-                req_model,
-                req_thinking,
+                modesty_core::TurnOverrides {
+                    model: req_model,
+                    thinking: req_thinking,
+                    max_tokens: None,
+                },
                 tx.clone(),
             )
             .await

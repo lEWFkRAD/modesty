@@ -17,8 +17,8 @@ saying so in the open:
 ## Branches & pull requests
 - `main` is protected by process: **no direct pushes to main.** Every
   change lands through a pull request.
-- Branch names: `jeff/<slug>` for Jeff's work, `nicho/<slug>` for Nicho's
-  (e.g. `nicho/3090-prefill`). One topic per branch, small focused diffs.
+- Branch names: `jeff/<slug>` for Jeff's work, `nicho/<slug>` for Nicho's,
+  `glizzy/<slug>` for Glizzy's (e.g. `nicho/3090-prefill`). One topic per branch, small focused diffs.
 - PRs use the template: what / why / how tested / risk. Evidence beats
   claims — a visual or on-device change needs a real screenshot or device
   result, not a log line.

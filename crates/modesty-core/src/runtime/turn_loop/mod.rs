@@ -31,6 +31,15 @@ pub(super) use policy::{is_verifiable_code_path, is_verification_command, tir_re
 use tokio::sync::mpsc::UnboundedSender;
 use turn_setup::{prepare_runner, TurnStartParams};
 use uuid::Uuid;
+
+/// Optional per-turn model, thinking level, and token-cap overrides.
+#[derive(Debug, Default, Clone)]
+pub struct TurnOverrides {
+    pub model: Option<String>,
+    pub thinking: Option<ThinkingLevel>,
+    pub max_tokens: Option<u32>,
+}
+
 impl ModestyRuntime {
     pub async fn run_turn(
         &self,
@@ -48,7 +57,7 @@ impl ModestyRuntime {
         images: Option<Vec<String>>,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
-        self.run_turn_with_overrides(session_id, user_text, images, None, None, tx)
+        self.run_turn_with_overrides(session_id, user_text, images, TurnOverrides::default(), tx)
             .await
     }
     pub async fn run_turn_with_overrides(
@@ -56,8 +65,7 @@ impl ModestyRuntime {
         session_id: &str,
         user_text: &str,
         images: Option<Vec<String>>,
-        model_override: Option<String>,
-        thinking_override: Option<ThinkingLevel>,
+        overrides: TurnOverrides,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
         self.run_turn_inner(TurnStartParams {
@@ -65,8 +73,9 @@ impl ModestyRuntime {
             prompt_label: user_text,
             force_auto: false,
             images,
-            model_override,
-            thinking_override,
+            model_override: overrides.model,
+            thinking_override: overrides.thinking,
+            max_tokens_override: overrides.max_tokens,
             tx,
         })
         .await
@@ -94,6 +103,7 @@ impl ModestyRuntime {
             images,
             model_override: None,
             thinking_override: None,
+            max_tokens_override: None,
             tx,
         })
         .await
@@ -112,6 +122,7 @@ impl ModestyRuntime {
                 images: None,
                 model_override: None,
                 thinking_override: None,
+                max_tokens_override: None,
                 tx,
             },
             cancel_rx,

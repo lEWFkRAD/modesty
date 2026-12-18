@@ -197,6 +197,7 @@ pub(crate) fn truncate_to_width(s: &str, max_width: usize) -> String {
 mod input;
 mod markdown;
 mod render;
+mod selection;
 mod state;
 mod themes;
 
@@ -208,13 +209,17 @@ pub(crate) use markdown::{
     build_conversation_lines, format_subagent_chip, gradient_spans, sanitize_effect_line,
 };
 pub(crate) use render::render;
+pub(crate) use selection::{
+    clear_selection, copy_selection_manual, handle_mouse, paint_selection_highlight,
+    selection_style, Selection,
+};
 pub(crate) use state::{
     audit_verify_async, cycle_thinking, load_session_into_state, persist_model_thinking,
     scrub_sentinel_case, scrub_stream_event, ActiveModal, AppState, EffectEntry, LatestCheckpoint,
     PastedChunk, Role, SubagentChip, SubagentModalInput, UpdateModalState, UpdatePhase,
 };
 pub(crate) use themes::{
-    brighten_rgb, lerp_rgb, render_geometric_mouse_lines, MouseArtSize, Palette, TuiTheme,
+    brighten_rgb, lerp_rgb, render_geometric_mouse_lines, rgb_of, MouseArtSize, Palette, TuiTheme,
     BRAND_CORAL, BRAND_OFF_WHITE, BRAND_TEAL, INK_CURSORS, ORB_FRAMES, SEAL_BROKEN_BANNER,
     SENTINEL_SAFETY_FOOTER, SLASH_COMMANDS, SPINNER_FRAMES,
 };
@@ -435,7 +440,10 @@ pub async fn run_tui(
                                 _ => {}
                             }
                         } else {
-                            match m.kind {
+                            // Left-button drag-selection over the transcript; wheel scroll keeps its own handling.
+                            let kind = m.kind;
+                            handle_mouse(&mut state, m);
+                            match kind {
                                 MouseEventKind::ScrollUp => {
                                     state.scroll = state.scroll.saturating_add(3).min(state.max_scroll);
                                 }

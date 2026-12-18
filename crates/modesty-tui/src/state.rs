@@ -6,6 +6,7 @@ use modesty_core::{
     ThinkingLevel, TodoItem, UpdateProgressEvent,
 };
 use modesty_effects::{AuditVerifyReport, PendingApproval};
+use ratatui::layout::Rect;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -330,6 +331,11 @@ pub(crate) struct AppState {
     pub(crate) history_idx: Option<usize>,
     pub(crate) scroll: usize,
     pub(crate) max_scroll: usize,
+    /// Absolute terminal rect of the transcript pane (set by the renderer each frame);
+    /// mouse selection coordinates are resolved against it.
+    pub(crate) transcript_area: Option<Rect>,
+    /// Active mouse drag-selection over the transcript (None when idle).
+    pub(crate) selection: Option<Selection>,
     pub(crate) thinking_visible: bool,
     pub(crate) sidebar_visible: bool,
     pub(crate) motion_enabled: bool,
@@ -394,6 +400,8 @@ impl Default for AppState {
             history_idx: None,
             scroll: 0,
             max_scroll: 0,
+            transcript_area: None,
+            selection: None,
             thinking_visible: false,
             sidebar_visible: false,
             motion_enabled: true,
@@ -1337,6 +1345,7 @@ impl AppState {
         self.kv_used = 0;
         self.rollbacks = 0;
         self.folds = 0;
+        self.selection = None;
         self.session_subagents.clear();
         self.active_todos.clear();
         self.latest_checkpoint = None;

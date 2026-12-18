@@ -32,6 +32,7 @@ pub(super) struct TurnStartParams<'a> {
     pub(super) images: Option<Vec<String>>,
     pub(super) model_override: Option<String>,
     pub(super) thinking_override: Option<ThinkingLevel>,
+    pub(super) max_tokens_override: Option<u32>,
     pub(super) tx: UnboundedSender<StreamEvent>,
 }
 
@@ -69,6 +70,7 @@ pub(super) async fn prepare_runner<'a>(
         images,
         model_override,
         thinking_override,
+        max_tokens_override,
         tx,
     } = params;
     let active_scope = rt.resolve_scope(Some(session_id)).await?;
@@ -176,6 +178,7 @@ pub(super) async fn prepare_runner<'a>(
         temperature: None,
         disable_tir: vision_fast_path,
         reasoning_budget_tokens_override: phatic_fast_path.then_some(512),
+        max_tokens_override,
         ..BasaltRequestOptions::default()
     };
     let (messages, outer_kv_tokens_saved, firewall_active) = assemble_turn_messages(

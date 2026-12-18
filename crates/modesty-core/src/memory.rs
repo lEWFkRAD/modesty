@@ -23,6 +23,10 @@ pub struct HindsightStatus {
     pub shared_bank: Option<String>,
     pub auto_retain: bool,
     pub healthy: bool,
+    /// True when a memory service URL is configured (MOD-518 / F-01).
+    /// Distinguishes "not configured" (neutral) from "configured but down".
+    #[serde(default)]
+    pub configured: bool,
     pub database: String,
 }
 
@@ -83,6 +87,7 @@ impl HindsightClient {
             shared_bank: self.shared_bank.clone(),
             auto_retain: self.auto_retain,
             healthy: false,
+            configured: !self.base_url.is_empty(),
             database: String::new(),
         };
         if self.base_url.is_empty() {

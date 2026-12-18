@@ -32,8 +32,8 @@ use `Cargo.toml` as the authoritative crate inventory.
   `app.js`, `assets/`, and `modules/`.
 - `desktop/widget/` holds the companion floating widget (`widget.html`, `widget.js`, `widget.css`),
   served by `modesty-desktop --widget`.
-- The UI ships 6 curated themes: `rack` (default), `nocturne`, `nocturne-paper`, `instrument`,
-  `daylight`, and `oled`.
+- The UI ships 10 curated themes: `rack` (default), `nocturne`, `nocturne-paper`, `instrument`,
+  `daylight`, `rose`, `sage`, `classic-light`, `oled`, and `m01-pill`.
 - It connects to `modesty serve` on `http://127.0.0.1:8790` and auto-spawns the daemon if needed.
 - M-01 visual rules: machined rectangles only. No orbs, glowing blobs, or connector lines between panels.
 - Runtime and verification details for the desktop live in `docs/VERIFICATION_MAP.md`.

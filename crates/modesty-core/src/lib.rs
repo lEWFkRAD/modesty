@@ -90,7 +90,7 @@ pub use parallel_tools::{
 pub use personas::{persona_by_name, persona_names, Persona};
 pub use runtime::{
     annotate_plugin_tool_read_only, ModestyRuntime, PublicQaOptions, PublicQaReply,
-    RuntimeMilestoneEffector,
+    RuntimeMilestoneEffector, TurnOverrides,
 };
 pub(crate) use scopes::resolve_tool_path;
 pub use scopes::{

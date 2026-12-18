@@ -191,9 +191,9 @@ class TestSightPackage(unittest.TestCase):
             self.assertEqual(len(abs_p.moves), 1)
             self.assertEqual(rel_m.clicks, [])
 
-            # Deliberate Fist squeeze (>=5 consecutive frames) fires crisp Right Click!
+            # Deliberate Fist squeeze (>=10 consecutive frames) fires crisp Right Click!
             t += 0.60
-            for k in range(5):
+            for k in range(10):
                 t += 0.017
                 st_f = ctl.update(RawSightObservation(ts=t, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96, fist_clutch=True), (0.85, 0.45), t)
             self.assertEqual(st_f, "right_click")

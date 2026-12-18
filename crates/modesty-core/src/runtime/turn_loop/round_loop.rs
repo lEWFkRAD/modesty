@@ -200,7 +200,12 @@ impl<'a> TurnRunner<'a> {
                         "\n[Harness: duplicate assistant reply detected — ending turn]\n"
                             .to_string(),
                     );
-                    if !self.c.extra_tags.iter().any(|t| t == "duplicate_output_guard") {
+                    if !self
+                        .c
+                        .extra_tags
+                        .iter()
+                        .any(|t| t == "duplicate_output_guard")
+                    {
                         self.c.extra_tags.push("duplicate_output_guard".to_string());
                     }
                     break;

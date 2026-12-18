@@ -243,12 +243,12 @@ mod turn_loop_transport_tests {
             arguments: json!({"action": "list"}).to_string(),
             extra_content: None,
         });
-        let mut second = text_completion("No open loops found, so I will add that follow-up now.", "");
+        let mut second =
+            text_completion("No open loops found, so I will add that follow-up now.", "");
         second.tool_calls.push(ToolCall {
             id: "call_loop_2".into(),
             name: "loop_track".into(),
-            arguments: json!({"action": "add", "title": "Follow up on the greeting"})
-                .to_string(),
+            arguments: json!({"action": "add", "title": "Follow up on the greeting"}).to_string(),
             extra_content: None,
         });
         let transport = Arc::new(InMemoryTransport::new(vec![
@@ -259,7 +259,9 @@ mod turn_loop_transport_tests {
         rt.basalt.set_transport_override(Some(transport.clone()));
         let sid = rt.create_session().await;
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        rt.run_turn(&sid, "Track a follow-up for me", tx).await.unwrap();
+        rt.run_turn(&sid, "Track a follow-up for me", tx)
+            .await
+            .unwrap();
         assert_eq!(transport.recorded.lock().unwrap().len(), 3);
         let history = rt.sessions.get_messages(&sid).await.unwrap();
         let tool_count = history.iter().filter(|m| m.role == "tool").count();

@@ -210,12 +210,16 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/sessions/{id}/plan/step", post(api_session_plan_step))
         .route("/api/voice/stt", post(api_voice_stt))
         .route("/api/voice/tts", post(api_voice_tts))
-        .route("/api/voice/tts/stream", post(voice_stream::api_voice_tts_stream))
+        .route(
+            "/api/voice/tts/stream",
+            post(voice_stream::api_voice_tts_stream),
+        )
         .route("/api/voice/stream", get(voice_stream::api_voice_stream_ws))
         .route("/api/voice/voices", get(api_voice_voices))
         .route(
             "/api/ghosthand/pointer",
-            get(voice_stream::api_ghosthand_pointer_get).post(voice_stream::api_ghosthand_pointer_post),
+            get(voice_stream::api_ghosthand_pointer_get)
+                .post(voice_stream::api_ghosthand_pointer_post),
         )
         .route(
             "/api/ghosthand/intent",

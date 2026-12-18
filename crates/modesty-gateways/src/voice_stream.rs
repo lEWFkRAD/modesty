@@ -3,8 +3,8 @@
 //! Serves ALL clients identically — PC desktop, web browser/PWA, iOS/Android mobile app,
 //! and Discord voice bridge:
 //!   - `GET  /api/voice/stream`       Binary 16kHz PCM16 streaming STT with adaptive VAD,
-//!                                    speculative Ghosthand `/prewarm`, deictic `/act_intent`,
-//!                                    barge-in, and multiplexed live pointer/gaze/hand frames.
+//!     speculative Ghosthand `/prewarm`, deictic `/act_intent`,
+//!     barge-in, and multiplexed live pointer/gaze/hand frames.
 //!   - `POST /api/voice/tts/stream`   Chunked streaming TTS passthrough (falls back to `/tts`).
 //!   - `GET  /api/ghosthand/pointer`  Current fused eye-gaze + hand-pointing state & magnetic snap.
 //!   - `POST /api/ghosthand/pointer`  Push live gaze/hand/touch pointer + gestures to Ghosthand.
@@ -132,7 +132,7 @@ impl AdaptiveVad {
         let mut prev_pos = false;
         let mut zcr_count = 0_usize;
 
-        for (i, pair) in bytes.chunks_exact(2).enumerate() {
+        for (i, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
             let s = i16::from_le_bytes([pair[0], pair[1]]) as f32 / 32768.0;
             sum_sq += (s as f64) * (s as f64);
             let pos = s >= 0.0;
@@ -328,7 +328,12 @@ async fn transcribe_pcm16(pcm: &[u8], language: Option<&str>, partial: bool) -> 
 
 async fn ghosthand_post(path: &str, payload: Value) -> Option<Value> {
     let url = format!("{}{}", ghosthand_base_url(), path);
-    let resp = ghosthand_http().post(&url).json(&payload).send().await.ok()?;
+    let resp = ghosthand_http()
+        .post(&url)
+        .json(&payload)
+        .send()
+        .await
+        .ok()?;
     if !resp.status().is_success() {
         return None;
     }
@@ -366,7 +371,8 @@ pub(crate) fn strip_wake_word(text: &str, wake_word: &str) -> Option<String> {
             break;
         }
     }
-    let after_lead = &low[rest_offset..].trim_start_matches(|c: char| c.is_whitespace() || c == ',');
+    let after_lead =
+        &low[rest_offset..].trim_start_matches(|c: char| c.is_whitespace() || c == ',');
     let lead_delta = low.len() - after_lead.len();
 
     let w = wake_word.trim().to_ascii_lowercase();
@@ -394,7 +400,9 @@ pub(crate) fn strip_wake_word(text: &str, wake_word: &str) -> Option<String> {
             if boundary_ok {
                 let start_idx = lead_delta + v.len();
                 let cmd = trimmed[start_idx..]
-                    .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ':' | '.' | '-' | '!'))
+                    .trim_start_matches(|c: char| {
+                        c.is_whitespace() || matches!(c, ',' | ':' | '.' | '-' | '!')
+                    })
                     .trim();
                 return Some(cmd.to_string());
             }
@@ -410,12 +418,18 @@ async fn try_wayland_uinput_command(cmd: &str) -> Option<Value> {
     let low = cmd
         .trim()
         .to_ascii_lowercase()
-        .trim_end_matches(|c: char| matches!(c, '.' | '!' | '?'))
+        .trim_end_matches(['.', '!', '?'])
         .trim()
         .to_string();
     if matches!(
         low.as_str(),
-        "click" | "click that" | "click here" | "click this" | "click there" | "tap that" | "tap here"
+        "click"
+            | "click that"
+            | "click here"
+            | "click this"
+            | "click there"
+            | "tap that"
+            | "tap here"
     ) {
         return sight_post("/uinput/click", json!({"button": "left", "count": 1})).await;
     }
@@ -432,11 +446,19 @@ async fn try_wayland_uinput_command(cmd: &str) -> Option<Value> {
         return sight_post("/uinput/click", json!({"button": "right", "count": 1})).await;
     }
     if low.starts_with("scroll down") {
-        let ticks = if low.contains("lot") || low.contains("page") { -10 } else { -5 };
+        let ticks = if low.contains("lot") || low.contains("page") {
+            -10
+        } else {
+            -5
+        };
         return sight_post("/uinput/scroll", json!({"ticks": ticks})).await;
     }
     if low.starts_with("scroll up") {
-        let ticks = if low.contains("lot") || low.contains("page") { 10 } else { 5 };
+        let ticks = if low.contains("lot") || low.contains("page") {
+            10
+        } else {
+            5
+        };
         return sight_post("/uinput/scroll", json!({"ticks": ticks})).await;
     }
     if matches!(low.as_str(), "press enter" | "hit enter" | "enter") {
@@ -493,7 +515,11 @@ async fn handle_voice_ws(mut socket: WebSocket) {
                     last_partial_at = Instant::now();
                     // Speech-Start Gaze Latch: freeze target (nx, ny) & pulse floating reticle white!
                     tokio::spawn(async move {
-                        let _ = sight_post("/voice_state", json!({"state": "listening", "latch": true})).await;
+                        let _ = sight_post(
+                            "/voice_state",
+                            json!({"state": "listening", "latch": true}),
+                        )
+                        .await;
                     });
                     let _ = socket
                         .send(Message::Text(
@@ -504,10 +530,10 @@ async fn handle_voice_ws(mut socket: WebSocket) {
                         .await;
                 }
 
-                if vad.is_speaking() || transition == VadTransition::UtteranceReady {
-                    if pcm_buf.len() + bytes.len() <= MAX_UTTERANCE_BYTES {
-                        pcm_buf.extend_from_slice(&bytes);
-                    }
+                if (vad.is_speaking() || transition == VadTransition::UtteranceReady)
+                    && pcm_buf.len() + bytes.len() <= MAX_UTTERANCE_BYTES
+                {
+                    pcm_buf.extend_from_slice(&bytes);
                 }
 
                 // Rolling speculative partial STT while user is still talking (~380 ms cadence)
@@ -531,7 +557,11 @@ async fn handle_voice_ws(mut socket: WebSocket) {
                             // If user started speaking the wake word, turn reticle electric purple immediately!
                             if strip_wake_word(&partial_txt, &wake_word).is_some() {
                                 tokio::spawn(async move {
-                                    let _ = sight_post("/voice_state", json!({"state": "wake", "latch": false})).await;
+                                    let _ = sight_post(
+                                        "/voice_state",
+                                        json!({"state": "wake", "latch": false}),
+                                    )
+                                    .await;
                                 });
                             }
                             // Speculatively prewarm Ghosthand while user is still speaking!
@@ -542,11 +572,9 @@ async fn handle_voice_ws(mut socket: WebSocket) {
                                 prewarmed_this_utterance = true;
                                 let ws_clone = workspace.clone();
                                 tokio::spawn(async move {
-                                    let _ = ghosthand_post(
-                                        "/prewarm",
-                                        json!({"workspace": ws_clone}),
-                                    )
-                                    .await;
+                                    let _ =
+                                        ghosthand_post("/prewarm", json!({"workspace": ws_clone}))
+                                            .await;
                                 });
                             }
                         }
@@ -557,9 +585,7 @@ async fn handle_voice_ws(mut socket: WebSocket) {
                     let utterance = std::mem::take(&mut pcm_buf);
                     let _ = socket
                         .send(Message::Text(
-                            json!({"type": "vad", "speaking": false})
-                                .to_string()
-                                .into(),
+                            json!({"type": "vad", "speaking": false}).to_string().into(),
                         ))
                         .await;
                     finalize_and_dispatch(
@@ -573,7 +599,9 @@ async fn handle_voice_ws(mut socket: WebSocket) {
                     )
                     .await;
                     tokio::spawn(async move {
-                        let _ = sight_post("/voice_state", json!({"state": "idle", "latch": false})).await;
+                        let _ =
+                            sight_post("/voice_state", json!({"state": "idle", "latch": false}))
+                                .await;
                     });
                 }
             }
@@ -1051,7 +1079,12 @@ async fn sight_get(path: &str) -> Option<Value> {
 
 async fn sight_post(path: &str, payload: Value) -> Option<Value> {
     let url = format!("{}{}", sight_base_url(), path);
-    let resp = ghosthand_http().post(&url).json(&payload).send().await.ok()?;
+    let resp = ghosthand_http()
+        .post(&url)
+        .json(&payload)
+        .send()
+        .await
+        .ok()?;
     if !resp.status().is_success() {
         return None;
     }
@@ -1115,7 +1148,9 @@ pub(crate) async fn api_sight_start(body: Option<Json<Value>>) -> Json<Value> {
             *slot = Some(child);
         }
         Err(err) => {
-            return Json(json!({"ok": false, "error": format!("failed to spawn sight daemon: {err}")}));
+            return Json(
+                json!({"ok": false, "error": format!("failed to spawn sight daemon: {err}")}),
+            );
         }
     }
     for _ in 0..25 {
@@ -1227,7 +1262,10 @@ mod tests {
             strip_wake_word("OK ghost-hand: explain this error", "ghosthand").as_deref(),
             Some("explain this error")
         );
-        assert_eq!(strip_wake_word("git status and run tests", "ghosthand"), None);
+        assert_eq!(
+            strip_wake_word("git status and run tests", "ghosthand"),
+            None
+        );
     }
 
     #[test]

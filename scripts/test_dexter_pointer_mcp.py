@@ -213,6 +213,7 @@ class DexterPointerMcpTests(unittest.TestCase):
         try:
             with mock.patch.dict("os.environ", {"DEXTER_SERVER_URL": url}):
                 rt = dpm.DexterMcpRuntime()
+                self.addCleanup(rt.close)
                 jpeg = _make_jpeg()
                 rt.capture.display_rect = mock.Mock(return_value=dpm.Rect(0, 0, 1000, 800))  # type: ignore[method-assign]
                 rt.capture.capture_rect_jpeg = mock.Mock(return_value=(jpeg, 11.2))  # type: ignore[method-assign]
@@ -225,7 +226,7 @@ class DexterPointerMcpTests(unittest.TestCase):
                 self.assertAlmostEqual(timings["observation_ms"], 11.2, places=2)
                 self.assertAlmostEqual(timings["inference_ms"], 12.5, places=2)
                 self.assertEqual(timings["dispatch_ms"], 0.0)
-                rt.client.close()
+                rt.close()
         finally:
             server.stop()
 
@@ -292,6 +293,7 @@ class DexterPointerMcpTests(unittest.TestCase):
 
     def test_handle_act_accessibility_first_background(self) -> None:
         rt = dpm.DexterMcpRuntime()
+        self.addCleanup(rt.close)
         win = dpm.WindowInfo(pid=42, window_id=7, title="Test", app_name="test", bounds=dpm.Rect(0, 0, 800, 600))
         state = {
             "elements": [
@@ -351,6 +353,7 @@ class DexterPointerMcpTests(unittest.TestCase):
         try:
             with mock.patch.dict("os.environ", {"DEXTER_SERVER_URL": url}):
                 rt = dpm.DexterMcpRuntime()
+                self.addCleanup(rt.close)
                 rt._mouse = FakeMouse()
                 jpeg = _make_jpeg()
                 win = dpm.WindowInfo(pid=42, window_id=7, title="Canvas App", app_name="canvas", bounds=dpm.Rect(0, 0, 1000, 800))
@@ -373,7 +376,7 @@ class DexterPointerMcpTests(unittest.TestCase):
                 self.assertEqual(payload["click_y"], 400)
                 self.assertFalse(payload["ax_attempt"]["found"])
                 self.assertEqual(out["_meta"]["cua_timings"]["inference_ms"], 12.5)
-                rt.client.close()
+                rt.close()
         finally:
             server.stop()
 
@@ -536,6 +539,7 @@ class DexterPointerMcpTests(unittest.TestCase):
 
     def test_handle_run_steps_batches_actions_and_verifies_visual_diff(self) -> None:
         rt = dpm.DexterMcpRuntime()
+        self.addCleanup(rt.close)
         win = dpm.WindowInfo(pid=77, window_id=9, title="Evince", app_name="Evince", bounds=dpm.Rect(0, 0, 1000, 800))
         state = {
             "elements": [
@@ -614,6 +618,7 @@ class DexterPointerMcpTests(unittest.TestCase):
 
     def test_handle_act_auto_heals_noop_background_click(self) -> None:
         rt = dpm.DexterMcpRuntime()
+        self.addCleanup(rt.close)
         win = dpm.WindowInfo(pid=88, window_id=12, title="App", app_name="app", bounds=dpm.Rect(0, 0, 800, 600))
         state = {
             "elements": [

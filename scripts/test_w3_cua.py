@@ -77,7 +77,10 @@ def _request(url, *, method="GET", headers=None, data=None):
             raw = resp.read()
             return resp.status, dict(resp.headers), raw
     except HTTPError as exc:
-        return exc.code, dict(exc.headers), exc.read()
+        try:
+            return exc.code, dict(exc.headers), exc.read()
+        finally:
+            exc.close()
 
 
 class GhosthandAuthCorsLaunchTests(unittest.TestCase):
@@ -96,6 +99,7 @@ class GhosthandAuthCorsLaunchTests(unittest.TestCase):
     def tearDown(self):
         self.server.shutdown()
         self.server.server_close()
+        self.thread.join(timeout=2.0)
 
     def test_auth_required_on_get_and_post(self):
         code, headers, body = _request(self.base + "/health")
@@ -232,6 +236,7 @@ class GhosthandAuthCorsLaunchTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 server.server_close()
+                t.join(timeout=2.0)
 
     def test_token_file_creation_0600_and_env_override(self):
         with tempfile.TemporaryDirectory() as td:
@@ -278,14 +283,17 @@ class ClientWiringTests(unittest.TestCase):
         port = srv.server_address[1]
         t = threading.Thread(target=srv.serve_forever, daemon=True)
         t.start()
+        pusher = gs.AuthenticatedPointerPusher(f"http://127.0.0.1:{port}", auth_token=token)
+        bad = gs.AuthenticatedPointerPusher(f"http://127.0.0.1:{port}", auth_token="wrong")
         try:
-            pusher = gs.AuthenticatedPointerPusher(f"http://127.0.0.1:{port}", auth_token=token)
             self.assertTrue(pusher.push({"nx": 0.5, "ny": 0.5}))
-            bad = gs.AuthenticatedPointerPusher(f"http://127.0.0.1:{port}", auth_token="wrong")
             self.assertFalse(bad.push({"nx": 0.5, "ny": 0.5}))
         finally:
+            pusher.close()
+            bad.close()
             srv.shutdown()
             srv.server_close()
+            t.join(timeout=2.0)
 
     def test_stream_execute_action_sends_bearer(self):
         rt = _FakeRuntime()
@@ -312,6 +320,7 @@ class ClientWiringTests(unittest.TestCase):
                 os.environ["GHOSTHAND_AUTH_TOKEN"] = old
             srv.shutdown()
             srv.server_close()
+            t.join(timeout=2.0)
 
 
 class BrowserUploadHardeningTests(unittest.TestCase):

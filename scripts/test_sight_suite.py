@@ -2,6 +2,7 @@
 """Unit test suite for the modular Ghosthand Sight + Voice package."""
 from __future__ import annotations
 
+import importlib.util
 import math
 import struct
 import sys
@@ -300,6 +301,8 @@ class TestSightPackage(unittest.TestCase):
         self.assertGreater(pdy, 0.02)  # pupil is below glint
 
     def test_parallel_hand_worker_lifecycle(self) -> None:
+        if importlib.util.find_spec("mediapipe") is None:
+            self.skipTest("mediapipe not installed in active Python environment")
         worker = ParallelHandWorker()
         if not worker.model_path.is_file():
             self.skipTest("hand_landmarker.task not installed")

@@ -142,6 +142,15 @@ class PointerPusher:
                         continue
         return False
 
+    def close(self) -> None:
+        with self._lock:
+            if self._conn is not None:
+                try:
+                    self._conn.close()
+                except Exception:
+                    pass
+                self._conn = None
+
 
 class ShmPointerPublisher:
     """Lock-free POSIX /dev/shm seqlock publisher (~0.005 ms) for VSync reticle & gesture pill."""

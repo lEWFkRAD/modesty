@@ -919,14 +919,24 @@ class CuaScreenCapture:
         self._mcp_proc = None
         self.transport_mode = "subprocess"
         if proc is not None:
+            for stream in (proc.stdin, proc.stdout):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
             try:
                 proc.terminate()
                 proc.wait(timeout=1.5)
             except Exception:
                 try:
                     proc.kill()
+                    proc.wait(timeout=1.0)
                 except Exception:
                     pass
+
+    def close(self) -> None:
+        self._reset_mcp()
 
     def _ensure_mcp(self) -> subprocess.Popen[str]:
         if self._mcp_proc is not None and self._mcp_proc.poll() is None:
@@ -2164,6 +2174,10 @@ class DexterMcpRuntime:
         self._direct_atspi = DirectAtspiEngine() if DirectAtspiEngine is not None else None
         self._ncc_cache = NccVisualCache() if NccVisualCache is not None else None
         self._bg_pointer_unsupported: dict[tuple[int, int], float] = {}
+
+    def close(self) -> None:
+        self.client.close()
+        self.capture.close()
 
     def _ghost_http_json(self, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         url = f"{GHOST_WORKSPACE_URL}{path}"

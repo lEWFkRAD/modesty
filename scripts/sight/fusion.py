@@ -68,9 +68,10 @@ class SightFusionEngine:
         self.calibrator = calibrator or GazeCalibrator()
         self.aux_calibrator = aux_calibrator
         self.screen_aspect = max(1.0, float(screen_aspect))
-        self._gaze_filter = OneEuroFilter2D(min_cutoff=0.35, beta=0.04)
+        self._gaze_filter = OneEuroFilter2D(min_cutoff=0.55, beta=0.14)
         self._hand_filter = OneEuroFilter2D(min_cutoff=0.85, beta=0.07)
         self._fixation_xy: tuple[float, float] | None = None
+        self.last_saccade_ts: float = 0.0
         self._recent_gaze_feats: collections.deque[tuple[float, list[float]]] = collections.deque(maxlen=8)
         self._recent_aux_gaze_feats: collections.deque[tuple[float, list[float]]] = collections.deque(maxlen=8)
         self.face_cam0: bool = False
@@ -201,6 +202,18 @@ class SightFusionEngine:
                 self._last_valid_gaze_ts = now
                 clamped_x = max(0.0, min(1.0, raw_gx))
                 clamped_y = max(0.0, min(1.0, raw_gy))
+                # Instant Saccade Snap: when eyes jump across the monitor (>0.065 norm),
+                # reset the One-Euro filter so gaze lands in 1 frame (~16-30ms) instead of
+                # lagging 300ms behind when you glance at the 3D mouse or another window!
+                if self._fixation_xy is not None:
+                    raw_jump = math.hypot(
+                        (clamped_x - self._fixation_xy[0]) / 0.065,
+                        (clamped_y - self._fixation_xy[1]) / 0.085,
+                    )
+                    if raw_jump >= 1.0:
+                        self._gaze_filter.reset()
+                        self._fixation_xy = (clamped_x, clamped_y)
+                        self.last_saccade_ts = now
                 gx, gy = self._gaze_filter.filter(clamped_x, clamped_y, now)
                 gx, gy = max(0.0, min(1.0, gx)), max(0.0, min(1.0, gy))
                 if self._fixation_xy is None:
@@ -208,8 +221,8 @@ class SightFusionEngine:
                 else:
                     dx = gx - self._fixation_xy[0]
                     dy = gy - self._fixation_xy[1]
-                    dist = math.hypot(dx / 0.022, dy / 0.036)
-                    alpha = 0.06 if dist < 1.0 else (0.25 if dist < 2.2 else 1.0)
+                    dist = math.hypot(dx / 0.020, dy / 0.032)
+                    alpha = 0.08 if dist < 1.0 else (0.35 if dist < 2.0 else 1.0)
                     self._fixation_xy = (
                         self._fixation_xy[0] + dx * alpha,
                         self._fixation_xy[1] + dy * alpha,

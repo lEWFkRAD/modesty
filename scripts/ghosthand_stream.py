@@ -75,11 +75,29 @@ class _NoDelayHTTPAdapter(HTTPAdapter):
         return super().init_poolmanager(*args, **kwargs)
 
 
-def _make_nodelay_session() -> requests.Session:
+def _load_ghosthand_bearer() -> Optional[str]:
+    import os
+    from pathlib import Path
+    tok = (os.environ.get("GHOSTHAND_AUTH_TOKEN") or "").strip()
+    if not tok:
+        try:
+            p = Path(os.environ.get("GHOSTHAND_TOKEN_FILE") or (Path.home() / ".modesty" / "ghosthand_token"))
+            if p.is_file():
+                tok = p.read_text(encoding="utf-8").strip()
+        except OSError:
+            tok = ""
+    return f"Bearer {tok}" if tok else None
+
+
+def _make_nodelay_session(*, with_ghosthand_auth: bool = False) -> requests.Session:
     s = requests.Session()
     adapter = _NoDelayHTTPAdapter(pool_connections=8, pool_maxsize=16)
     s.mount("http://", adapter)
     s.mount("https://", adapter)
+    if with_ghosthand_auth:
+        auth = _load_ghosthand_bearer()
+        if auth:
+            s.headers["Authorization"] = auth
     return s
 
 DAEMON_URL_DEFAULT = "http://127.0.0.1:8767"
@@ -126,22 +144,28 @@ screen and structured UI controls (when available) and you are given the user's 
 Respond with ONE action per line and nothing else. No markdown, no prose, no \
 explanations. Use exactly these commands:
 
-click_id <N>           (preferred when a matching control [N] is listed in UI controls)
-click <x> <y>          (pixel coordinates in the attached screenshot)
+click_id <N>                  (preferred when a matching control [N] is listed in UI controls)
+click_target <description>    (semantic target grounded natively by AT-SPI / CUDA NCC / Dexter; e.g. click_target Send button)
+double_click_target <desc>
+right_click_target <desc>
+click <x> <y>                 (pixel coordinates in the attached screenshot or ROI crop)
 double_click <x> <y>
 right_click <x> <y>
-type <text>            (the rest of the line is typed verbatim)
-key <KeyName>          (e.g. key Return, key Tab, key Escape)
-hotkey <k1>+<k2>       (e.g. hotkey ctrl+s)
-scroll <ticks>         (negative scrolls down)
-wait <ms>              (pause, e.g. wait 300)
-done                   (emit this alone when the goal is complete)
+type <text>                   (the rest of the line is typed verbatim)
+key <KeyName>                 (e.g. key Return, key Tab, key Escape)
+hotkey <k1>+<k2>              (e.g. hotkey ctrl+s)
+scroll <ticks>                (negative scrolls down)
+wait <ms>                     (pause, e.g. wait 300)
+look_full                     (zoom out to the full multi-monitor display if your target isn't in the current foveated view)
+done                          (emit this alone when the goal is complete)
 
-Write each action on its own line. Each line runs the instant you write it, so \
-do not batch or number them. Prefer `click_id <N>` whenever a numbered UI control \
-matches your target. The moment the goal is complete, emit exactly one line `done` \
-and stop; never emit anything after `done`. If one action finishes the goal, emit \
-that action and then `done`."""
+Write each action on its own line. Each line executes the instant you stream it. \
+Action chunking: when multiple consecutive steps are already visible on screen \
+(for example clicking a text field, typing into it, and pressing Return), emit the \
+entire cohesive burst on consecutive lines in ONE turn instead of stopping after \
+one click (e.g. `click_id 4`, `type hello`, `key Return`, `done`). Prefer `click_id <N>` \
+for listed controls and `click_target <desc>` for visible buttons/icons whose exact \
+pixels are clearer semantically. The moment the goal is complete, emit `done` and stop."""
 
 
 # --------------------------------------------------------------------------- #
@@ -153,6 +177,28 @@ def _now_ms() -> float:
 
 def _log(msg: str) -> None:
     print(f"[stream {time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+_HOLOGRAM_VOICE_FEED_PATH = "/dev/shm/modesty_hologram_voice.json"
+
+
+def _publish_hologram_reflex(mode: str, status: str, detail: str = "", celebrate: bool = False) -> None:
+    """Stream non-intrusive live Ghosthand reflex status to the 3D mouse (skips if Modesty voice call is active)."""
+    try:
+        p = Path(_HOLOGRAM_VOICE_FEED_PATH)
+        if p.is_file():
+            cur = json.loads(p.read_text(encoding="utf-8"))
+            cur_st = str(cur.get("status") or "").upper()
+            if any(tok in cur_st for tok in ("IN CALL", "SPEAKING", "THINKING", "APPROVAL")):
+                return
+        tmp = _HOLOGRAM_VOICE_FEED_PATH + f".reflex.{os.getpid()}.tmp"
+        Path(tmp).write_text(
+            json.dumps({"mode": mode, "status": status[:48], "reply": detail[:220], "celebrate": bool(celebrate)}),
+            encoding="utf-8",
+        )
+        os.replace(tmp, _HOLOGRAM_VOICE_FEED_PATH)
+    except Exception:
+        pass
 
 
 # --------------------------------------------------------------------------- #
@@ -325,7 +371,7 @@ _KNOWN_KEYS = sorted(
      "up", "down", "tab"] + [f"F{i}" for i in range(1, 13)] + [f"f{i}" for i in range(1, 13)],
     key=len, reverse=True)
 _VERB_START = re.compile(
-    r"(double_click_id|right_click_id|click_id|double_click|right_click|click|type|key|hotkey|scroll|wait|done)(?![A-Za-z_])",
+    r"(double_click_target|right_click_target|click_target|double_click_id|right_click_id|click_id|double_click|right_click|look_full|click|type|key|hotkey|scroll|wait|done)(?![A-Za-z_])",
     re.IGNORECASE)
 _VERB_JAM = re.compile(r"(click|hotkey|scroll|wait|done|key)", re.IGNORECASE)
 _NUM = r"-?\d+(?:\.\d+)?"
@@ -369,8 +415,16 @@ def _parse_one(s: str):
     rest = s[m.end():]
     if verb == "done":
         return {"__done__": True}, ""
+    if verb == "look_full":
+        return {"__look_full__": True}, ""
     if verb == "type":
         return {"action": "type", "text": rest.strip()}, ""
+    if verb in ("click_target", "double_click_target", "right_click_target"):
+        desc = rest.strip().strip('"').strip("'")
+        if not desc:
+            return {"__skip__": True}, ""
+        base_action = verb[:-7]
+        return {"action": base_action, "instruction": f"{base_action} {desc}", "target_text": desc}, ""
     if verb in ("click_id", "double_click_id", "right_click_id"):
         mm = re.match(r"\s*\[?(\d+)\]?", rest)
         if not mm:
@@ -451,6 +505,8 @@ def _payload_str(payload: dict) -> str:
     if a in ("click", "double_click", "right_click"):
         if "control_id" in payload:
             return f"{a}_id {payload.get('control_id')}"
+        if payload.get("target_text") and "x" not in payload:
+            return f"{a}_target {payload.get('target_text')}"
         return f"{a} {payload.get('x')} {payload.get('y')}"
     if a == "key":
         return f"key {payload.get('key')}"
@@ -493,6 +549,9 @@ class ToolCallFilter:
             line = "hotkey " + "+".join(vals)
         elif f in ("key", "press_key") and vals:
             line = f"key {vals[0]}"
+        elif f in ("click_target", "double_click_target", "right_click_target") and vals:
+            desc = by_name.get("target") or by_name.get("description") or by_name.get("text") or vals[0]
+            line = f"{f} {desc}"
         elif f in ("click_id", "double_click_id", "right_click_id") and vals:
             line = f"{f} {vals[0]}"
         elif f in ("click", "double_click", "right_click"):
@@ -506,6 +565,8 @@ class ToolCallFilter:
             line = f"wait {vals[0]}"
         elif f == "scroll" and vals:
             line = f"scroll {vals[0]}"
+        elif f == "look_full":
+            line = "look_full"
         elif f == "done":
             line = "done"
         if line:
@@ -570,7 +631,7 @@ class ToolCallFilter:
         _log(f"rejected garbled action segment in line: {line!r}")
 
 
-_EXEC_SESSION = _make_nodelay_session()
+_EXEC_SESSION = _make_nodelay_session(with_ghosthand_auth=True)
 
 
 def execute_action(
@@ -579,12 +640,14 @@ def execute_action(
     *,
     session: Optional[requests.Session] = None,
     workspace: str = "ghost",
+    mode: str = "drive",
     verify: bool = False,
 ) -> dict:
     """Run one action immediately via the daemon's /do (cua_do) endpoint using TCP_NODELAY keep-alive HTTP."""
     url = daemon_url.rstrip("/") + "/do"
     body = dict(payload)
     body.setdefault("workspace", workspace)
+    body.setdefault("mode", mode)
     body.setdefault("verify", verify)
     sess = session or _EXEC_SESSION
     try:
@@ -600,8 +663,10 @@ def resolve_control_payload(
     *,
     scale_x: float = 1.0,
     scale_y: float = 1.0,
+    offset_x: int = 0,
+    offset_y: int = 0,
 ) -> Optional[dict]:
-    """Translate `click_id <N>` into native AT-SPI coords, or scale image-space `click <x> <y>` to display space."""
+    """Translate `click_id <N>` into native AT-SPI coords, or map screenshot/delta-ROI `click <x> <y>` to display space."""
     if "control_id" in payload:
         cid = int(payload["control_id"])
         ctrl = controls_by_id.get(cid)
@@ -615,10 +680,10 @@ def resolve_control_payload(
             out["instruction"] = f"{payload['action']} {lbl}"
         return out
     if payload.get("action") in ("click", "double_click", "right_click") and "x" in payload and "y" in payload:
-        if abs(scale_x - 1.0) > 1e-4 or abs(scale_y - 1.0) > 1e-4:
+        if offset_x != 0 or offset_y != 0 or abs(scale_x - 1.0) > 1e-4 or abs(scale_y - 1.0) > 1e-4:
             scaled = dict(payload)
-            scaled["x"] = int(round(float(payload["x"]) * scale_x))
-            scaled["y"] = int(round(float(payload["y"]) * scale_y))
+            scaled["x"] = int(offset_x) + int(round(float(payload["x"]) * scale_x))
+            scaled["y"] = int(offset_y) + int(round(float(payload["y"]) * scale_y))
             return scaled
     return payload
 
@@ -662,20 +727,45 @@ def _format_snapshot_context(snap: dict) -> tuple[str, dict[int, dict]]:
 class _OrderedActionExecutor:
     """Non-blocking ordered action worker with zero-verify burst execution and TCP_NODELAY keep-alive."""
 
-    def __init__(self, daemon_url: str, workspace: str, cancel_event: threading.Event) -> None:
+    def __init__(
+        self,
+        daemon_url: str,
+        workspace: str,
+        cancel_event: threading.Event,
+        *,
+        mode: str = "drive",
+        steer_event: Optional[threading.Event] = None,
+    ) -> None:
         self.daemon_url = daemon_url
         self.workspace = workspace
+        self.mode = mode
         self.cancel_event = cancel_event
-        self._session = _make_nodelay_session()
+        self.steer_event = steer_event
+        self._session = _make_nodelay_session(with_ghosthand_auth=True)
         self._q: queue.Queue = queue.Queue()
         self.executed_count = 0
+        self.last_bot_action_ts: float = 0.0
+        self.last_click_xy: Optional[tuple[int, int]] = None
+        self.payloads: list[dict] = []
         self.results: list[dict] = []
         self._t = threading.Thread(target=self._worker, daemon=True, name="reflex-exec")
         self._t.start()
 
     def submit(self, payload: dict, raw_line: str) -> None:
-        if not self.cancel_event.is_set():
+        if not self.cancel_event.is_set() and not (self.steer_event and self.steer_event.is_set()):
             self._q.put((payload, raw_line))
+
+    def flush_pending(self) -> int:
+        """Drop queued not-yet-started actions (e.g., on mid-flight voice steering)."""
+        dropped = 0
+        while not self._q.empty():
+            try:
+                self._q.get_nowait()
+                self._q.task_done()
+                dropped += 1
+            except queue.Empty:
+                break
+        return dropped
 
     def _worker(self) -> None:
         while True:
@@ -685,35 +775,37 @@ class _OrderedActionExecutor:
                 return
             payload, raw_line = item
             try:
-                if self.cancel_event.is_set():
+                if self.cancel_event.is_set() or (self.steer_event and self.steer_event.is_set()):
                     continue
                 t_exec = _now_ms()
+                self.last_bot_action_ts = time.monotonic()
                 res = execute_action(
                     self.daemon_url,
                     payload,
                     session=self._session,
                     workspace=self.workspace,
+                    mode=self.mode,
                     verify=False,
                 )
+                self.last_bot_action_ts = time.monotonic()
                 self.executed_count += 1
+                self.payloads.append(dict(payload))
+                if payload.get("action") in ("click", "double_click", "right_click") and "x" in payload and "y" in payload:
+                    self.last_click_xy = (int(payload["x"]), int(payload["y"]))
                 self.results.append({
                     "cmd": _payload_str(payload),
                     "status": res.get("status"),
                     "exec_ms": round(_now_ms() - t_exec, 2),
                     "at_ms": t_exec,
                 })
-                _log(f"action -> {_payload_str(payload)!r} ({res.get('status')}, {_now_ms() - t_exec:.1f}ms)")
+                _publish_hologram_reflex("working", f"REFLEX: {_payload_str(payload)[:26]}", self.mode.upper())
+                _log(f"action [{self.mode}] -> {_payload_str(payload)!r} ({res.get('status')}, {_now_ms() - t_exec:.1f}ms)")
             finally:
                 self._q.task_done()
 
     def drain_and_close(self, timeout_s: float = 15.0) -> None:
         if self.cancel_event.is_set():
-            while not self._q.empty():
-                try:
-                    self._q.get_nowait()
-                    self._q.task_done()
-                except queue.Empty:
-                    break
+            self.flush_pending()
         self._q.put(None)
         self._t.join(timeout=timeout_s)
 
@@ -744,18 +836,48 @@ class ReflexLoop:
         self.jpeg_quality = max(40, min(95, int(jpeg_quality)))
         self.fast_bypass = bool(fast_bypass)
         self._session = _make_nodelay_session()
-        self._daemon_session = _make_nodelay_session()
+        self._daemon_session = _make_nodelay_session(with_ghosthand_auth=True)
         self._ghosthand_headers = ghosthand_auth_headers()
         self.cancel_event = threading.Event()
+        self._steer_event = threading.Event()
+        self._steer_queue: queue.Queue[str] = queue.Queue()
         self.active_goal: Optional[str] = None
+        self.active_mode: str = "drive"
         self._last_daemon_cancel_seq: int = 0
+        self._last_daemon_takeover_seq: int = 0
         self.session_warmed: bool = False
         self.last_warm_ms: float = 0.0
         self.last_goal_metrics: Optional[dict] = None
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        from ghosthand_macros import MacroMemory
+        self.macros = MacroMemory()
 
     def cancel(self) -> None:
         """Immediately abort the active reflex goal and stop pending actions."""
         self.cancel_event.set()
+        self._steer_event.clear()
+
+    def steer(self, text: str) -> bool:
+        """Inject a mid-flight voice steering correction into the active hot KV session."""
+        clean = str(text or "").strip()
+        if not clean or self.active_goal is None:
+            return False
+        self._steer_queue.put(clean)
+        self._steer_event.set()
+        _log(f"mid-flight steer queued: {clean!r}")
+        return True
+
+    def _drain_steers(self) -> list[str]:
+        items: list[str] = []
+        while not self._steer_queue.empty():
+            try:
+                items.append(self._steer_queue.get_nowait())
+            except queue.Empty:
+                break
+        self._steer_event.clear()
+        return items
 
     def warm_session(self) -> bool:
         """Pre-warm Barbatos X-Basalt-Session KV prefix for SYSTEM_PROMPT so Goal 1 Round 1 hits 100% cache."""
@@ -815,20 +937,35 @@ class ReflexLoop:
             pass
         return None
 
-    def _get_snapshot(self, ws: str, *, wait: bool = False, max_wait_ms: float = 220.0) -> Optional[dict]:
-        """Single collapsed zero-copy daemon snapshot (~2-4ms) replacing 3 serial HTTP calls + PIL decode."""
+    def _get_snapshot(
+        self,
+        ws: str,
+        *,
+        wait: bool = False,
+        max_wait_ms: float = 220.0,
+        use_prefetch: bool = False,
+        roi_crop: bool = True,
+        foveate: Optional[bool] = None,
+        zoom_xy: Optional[tuple[int, int]] = None,
+    ) -> Optional[dict]:
+        """Single collapsed zero-copy daemon snapshot (~0.1ms on prefetch hit, ~2-4ms fresh)."""
         if wait:
             url = (
                 f"{self.daemon_url}/reflex/wait_snapshot"
                 f"?workspace={ws}&max_side={self.react_max_side}&quality={self.jpeg_quality}"
-                f"&max_wait_ms={int(max_wait_ms)}&poll_ms=5"
+                f"&max_wait_ms={int(max_wait_ms)}&poll_ms=5&roi_crop={1 if roi_crop else 0}"
             )
             timeout = max(2.0, (max_wait_ms / 1000.0) + 1.5)
         else:
             url = (
                 f"{self.daemon_url}/reflex/snapshot"
                 f"?workspace={ws}&max_side={self.model_max_side}&quality={self.jpeg_quality}"
+                f"&use_prefetch={1 if use_prefetch else 0}"
             )
+            if foveate is not None:
+                url += f"&foveate={1 if foveate else 0}"
+            if zoom_xy is not None:
+                url += f"&zoom_x={int(zoom_xy[0])}&zoom_y={int(zoom_xy[1])}"
             timeout = 2.0
         try:
             r = self._daemon_session.get(url, headers=self._ghosthand_headers, timeout=timeout)
@@ -866,6 +1003,9 @@ class ReflexLoop:
                 if self.cancel_event.is_set():
                     _log("stream aborted via cancel")
                     break
+                if self._steer_event.is_set():
+                    _log("stream interrupted for mid-flight voice steering")
+                    break
                 if not raw:
                     continue
                 line = raw.decode("utf-8", "ignore")
@@ -893,33 +1033,98 @@ class ReflexLoop:
                 line_buf += piece
                 while "\n" in line_buf:
                     complete, line_buf = line_buf.split("\n", 1)
-                    if on_line is not None and not self.cancel_event.is_set():
+                    if on_line is not None and not self.cancel_event.is_set() and not self._steer_event.is_set():
                         on_line(complete)
-                        if early_exit is not None and early_exit.get("done"):
+                        if early_exit is not None and (early_exit.get("done") or early_exit.get("look_full")):
                             return "".join(content_parts), ((t_first - t_start) if t_first else 0.0), (_now_ms() - t_start)
         t_end = _now_ms()
-        if line_buf.strip() and on_line is not None and not self.cancel_event.is_set():
+        if line_buf.strip() and on_line is not None and not self.cancel_event.is_set() and not self._steer_event.is_set():
             on_line(line_buf)
         return "".join(content_parts), ((t_first - t_start) if t_first else 0.0), (t_end - t_start)
 
-    def run_goal(self, goal: str, eyes: Optional[Eyes] = None, workspace: str = "ghost") -> dict:
+    def _start_mouse_takeover_guard(
+        self,
+        executor: _OrderedActionExecutor,
+        stop_evt: threading.Event,
+        takeover_flag: dict,
+    ) -> Optional[threading.Thread]:
+        """Instant physical mouse-nudge takeover during desktop Drive Mode (zero /dev/input permissions needed)."""
+        try:
+            scripts_dir = str(Path(__file__).resolve().parent)
+            if scripts_dir not in sys.path:
+                sys.path.insert(0, scripts_dir)
+            from sight.uinput_io import DesktopCursorReader
+        except Exception:
+            return None
+        reader = DesktopCursorReader()
+        if not reader.available:
+            return None
+        init = reader.query_px()
+        if init is None:
+            reader.close()
+            return None
+
+        def _watch() -> None:
+            last_x, last_y = init[0], init[1]
+            try:
+                while not stop_evt.is_set() and not self.cancel_event.is_set():
+                    stop_evt.wait(0.06)
+                    if stop_evt.is_set() or self.cancel_event.is_set():
+                        break
+                    st = reader.query_px()
+                    if st is None:
+                        continue
+                    cx, cy, _ = st
+                    # Ignore cursor moves right after Ghosthand's own XTest click
+                    if (time.monotonic() - executor.last_bot_action_ts) < 0.45:
+                        last_x, last_y = cx, cy
+                        continue
+                    dist = ((cx - last_x) ** 2 + (cy - last_y) ** 2) ** 0.5
+                    last_x, last_y = cx, cy
+                    if dist >= 85.0:
+                        takeover_flag["reason"] = "mouse_nudge"
+                        self.cancel_event.set()
+                        _log(f"human mouse takeover detected (delta={dist:.0f}px) — halting goal")
+                        break
+            finally:
+                reader.close()
+
+        t = threading.Thread(target=_watch, daemon=True, name="mouse-takeover")
+        t.start()
+        return t
+
+    def run_goal(self, goal: str, eyes: Optional[Eyes] = None, workspace: str = "ghost", mode: Optional[str] = None) -> dict:
         """Run one goal through the zero-bottleneck streaming reflex loop."""
         ws = (workspace or "ghost").lower()
+        eff_mode = (mode or ("background" if ws == "ghost" else "drive")).strip().lower()
+        if eff_mode not in ("drive", "background", "coach"):
+            eff_mode = "background" if ws == "ghost" else "drive"
         self.cancel_event.clear()
+        self._drain_steers()
         self.active_goal = goal
+        self.active_mode = eff_mode
         t_goal_start = _now_ms()
         metrics: dict = {
             "goal": goal,
             "workspace": ws,
+            "mode": eff_mode,
             "actions": [],
             "rounds": 0,
+            "steers": [],
+            "roi_crops": 0,
+            "recoveries": 0,
+            "foveated": False,
+            "macro_replay": False,
+            "from_prefetch": False,
             "tier0_bypass": False,
             "cancelled": False,
+            "takeover": False,
             "started_ms": t_goal_start,
         }
+        _publish_hologram_reflex("working", f"GHOSTHAND: {eff_mode.upper()}", goal[:80])
 
-        # 0) Zero-VLM Tier-0/1 fast bypass (~1-5ms for direct/deictic/AT-SPI goals!)
-        fast = self._try_tier0_bypass(goal, ws)
+        # 0) Zero-VLM Tier-0/1 fast bypass (~1-5ms for direct/deictic/AT-SPI goals; skipped in coach mode!)
+        fast = None if eff_mode == "coach" else self._try_tier0_bypass(goal, ws)
         if fast is not None:
             self.active_goal = None
             wall_ms = round(_now_ms() - t_goal_start, 2)
@@ -932,27 +1137,106 @@ class ReflexLoop:
                 metrics["done"] = True
                 metrics["first_action_ms"] = wall_ms
                 metrics["actions"] = [{"cmd": str(fast.get("chosen_action") or goal), "status": 200, "exec_ms": wall_ms, "at_ms": _now_ms()}]
+                _publish_hologram_reflex("idle", f"DONE ({wall_ms:.0f}ms)", goal[:80], celebrate=True)
             self.last_goal_metrics = metrics
             return metrics
 
-        done_flag = {"done": False}
-        state_ref: dict = {"by_id": {}, "scale_x": 1.0, "scale_y": 1.0}
-        executor = _OrderedActionExecutor(self.daemon_url, ws, self.cancel_event)
+        done_flag = {"done": False, "look_full": False}
+        takeover_flag: dict = {}
+        state_ref: dict = {"by_id": {}, "scale_x": 1.0, "scale_y": 1.0, "offset_x": 0, "offset_y": 0}
+        executor = _OrderedActionExecutor(
+            self.daemon_url,
+            ws,
+            self.cancel_event,
+            mode=eff_mode,
+            steer_event=self._steer_event,
+        )
+        guard_stop = threading.Event()
+        guard_thread = (
+            self._start_mouse_takeover_guard(executor, guard_stop, takeover_flag)
+            if (ws == "desktop" and eff_mode == "drive")
+            else None
+        )
+        active_app = "any"
         try:
-            # 1) Single collapsed zero-copy snapshot (MIT-SHM + TurboJPEG + AT-SPI + gaze + cancel_seq)
-            snap = self._get_snapshot(ws, wait=False)
+            # 1) Single collapsed zero-copy snapshot (consumes speech-start speculative prefetch if warm!)
+            snap = self._get_snapshot(ws, wait=False, use_prefetch=True)
+            roi_r1 = None
+            roi_kind_r1 = None
+            dw, dh = DISPLAY_W, DISPLAY_H
             if snap is not None:
                 self._last_daemon_cancel_seq = int(snap.get("cancel_seq") or self._last_daemon_cancel_seq)
+                self._last_daemon_takeover_seq = int(snap.get("takeover_seq") or self._last_daemon_takeover_seq)
+                metrics["from_prefetch"] = bool(snap.get("from_prefetch"))
+                if snap.get("prefetch_age_ms") is not None:
+                    metrics["prefetch_age_ms"] = snap.get("prefetch_age_ms")
+                aw = snap.get("active_window") if isinstance(snap.get("active_window"), dict) else {}
+                active_app = str(aw.get("app_name") or aw.get("title") or "any")
+                dw = int(snap.get("display_w") or DISPLAY_W)
+                dh = int(snap.get("display_h") or DISPLAY_H)
+
+                # 1b) Self-Healing Procedural Macro Replay (<15ms, 0 VLM tokens!)
+                if eff_mode != "coach":
+                    cached_steps = self.macros.lookup(ws, active_app, goal)
+                    if cached_steps:
+                        _publish_hologram_reflex("working", "MACRO REPLAY", goal[:80])
+                        all_ok = True
+                        replay_actions: list[dict] = []
+                        for st_step in cached_steps:
+                            if self.cancel_event.is_set():
+                                all_ok = False
+                                break
+                            t_st = _now_ms()
+                            r_st = execute_action(
+                                self.daemon_url,
+                                st_step,
+                                session=self._daemon_session,
+                                workspace=ws,
+                                mode=eff_mode,
+                                verify=False,
+                            )
+                            ok_st = (r_st.get("status") == 200) and ('"ok": true' in str(r_st.get("body") or "").lower() or '"ok":true' in str(r_st.get("body") or "").lower())
+                            replay_actions.append({
+                                "cmd": _payload_str(st_step),
+                                "status": r_st.get("status"),
+                                "exec_ms": round(_now_ms() - t_st, 2),
+                                "at_ms": t_st,
+                            })
+                            if not ok_st:
+                                all_ok = False
+                                break
+                        if all_ok and replay_actions:
+                            metrics["macro_replay"] = True
+                            metrics["actions"] = replay_actions
+                            metrics["done"] = True
+                            metrics["wall_ms"] = round(_now_ms() - t_goal_start, 2)
+                            metrics["first_action_ms"] = round(replay_actions[0]["at_ms"] - t_goal_start, 2)
+                            self.last_goal_metrics = metrics
+                            _publish_hologram_reflex("idle", f"MACRO ({metrics['wall_ms']:.0f}ms)", goal[:80], celebrate=True)
+                            _log(f"macro replay succeeded in {metrics['wall_ms']:.1f}ms ({len(replay_actions)} steps)")
+                            return metrics
+                        # Self-heal: UI drifted -> invalidate macro and fall through seamlessly to VLM!
+                        self.macros.invalidate(ws, active_app, goal)
+                        _log(f"macro replay drifted for {goal!r}; invalidated & escalating to VLM")
+
                 ui_ctx, controls_by_id = _format_snapshot_context(snap)
                 state_ref["by_id"] = controls_by_id
                 state_ref["scale_x"] = float(snap.get("scale_x") or 1.0)
                 state_ref["scale_y"] = float(snap.get("scale_y") or 1.0)
+                roi_r1 = snap.get("roi")
+                roi_kind_r1 = snap.get("roi_kind")
+                if isinstance(roi_r1, list) and len(roi_r1) == 4:
+                    state_ref["offset_x"] = int(roi_r1[0])
+                    state_ref["offset_y"] = int(roi_r1[1])
+                    metrics["foveated"] = (roi_kind_r1 == "foveated")
+                else:
+                    state_ref["offset_x"] = 0
+                    state_ref["offset_y"] = 0
                 img_b64 = snap.get("image_b64")
                 sw = int(snap.get("send_w") or DISPLAY_W)
                 sh = int(snap.get("send_h") or DISPLAY_H)
                 metrics["snapshot_ms"] = snap.get("capture_ms", 0.0)
             else:
-                # Back-compat fallback if daemon doesn't expose /reflex/snapshot
                 ui_ctx = ""
                 img_b64 = None
                 sw, sh = DISPLAY_W, DISPLAY_H
@@ -963,11 +1247,14 @@ class ReflexLoop:
                         sw, sh = grabbed[2], grabbed[3]
 
             def on_line(line: str) -> None:
-                if self.cancel_event.is_set():
+                if self.cancel_event.is_set() or self._steer_event.is_set():
                     return
                 for payload in parse_commands(line):
                     if payload.get("__done__"):
                         done_flag["done"] = True
+                        return
+                    if payload.get("__look_full__"):
+                        done_flag["look_full"] = True
                         return
                     if payload.get("__skip__"):
                         continue
@@ -976,12 +1263,29 @@ class ReflexLoop:
                         state_ref["by_id"],
                         scale_x=state_ref["scale_x"],
                         scale_y=state_ref["scale_y"],
+                        offset_x=state_ref["offset_x"],
+                        offset_y=state_ref["offset_y"],
                     )
                     if resolved is None:
                         continue
                     executor.submit(resolved, line)
+                    if eff_mode == "coach" and resolved.get("action") in ("click", "double_click", "right_click"):
+                        done_flag["done"] = True
+                        return
 
-            goal_text = f"Workspace: {ws} | Screenshot: {sw}x{sh}\nGoal: {goal}\n"
+            goal_text = f"Workspace: {ws} | Mode: {eff_mode} | Screenshot: {sw}x{sh}\nGoal: {goal}\n"
+            if isinstance(roi_r1, list) and len(roi_r1) == 4:
+                goal_text += (
+                    f"Foveated high-res view ({sw}x{sh} cropped from offset {roi_r1[0]},{roi_r1[1]} "
+                    f"size {roi_r1[2]}x{roi_r1[3]} of full {dw}x{dh} display). Pixel `click <x> <y>` is relative "
+                    f"to this view; `click_id N` uses full screen. Emit `look_full` if the target is on another monitor.\n"
+                )
+            if eff_mode == "coach":
+                goal_text += (
+                    "COACH MODE (dry-run highlight): Do NOT perform edits. Emit ONE "
+                    "`click_id N`, `click_target <desc>`, or `click <x> <y>` for the target to "
+                    "highlight on screen for the user, then emit `done`.\n"
+                )
             if ui_ctx:
                 goal_text += f"\n{ui_ctx}\n"
             goal_text += "\nExecute it. One action per line. Emit `done` when finished."
@@ -1011,19 +1315,60 @@ class ReflexLoop:
             assistant_buffer.append(content)
             done = done_flag["done"]
 
-            # Follow-up react rounds: server-side 5ms MIT-SHM settle + folded screenshot prefix
+            # Follow-up react rounds: steering + look_full + stuck-loop zoom recovery + 5ms settle + Delta-ROI
             round_idx = 0
-            while not done and not self.cancel_event.is_set() and round_idx < self.max_react_rounds:
+            no_change_streak = 0
+            while (not done or self._steer_event.is_set() or done_flag["look_full"]) and not self.cancel_event.is_set() and round_idx < self.max_react_rounds:
                 round_idx += 1
-                executor._q.join()
-                acted_last_round = executor.executed_count > prev_exec
-                prev_exec = executor.executed_count
+                steers = self._drain_steers() if self._steer_event.is_set() or not self._steer_queue.empty() else []
+                wants_full = bool(done_flag.get("look_full"))
+                done_flag["look_full"] = False
+                recovery_zoom = False
 
-                snap = self._get_snapshot(ws, wait=True, max_wait_ms=(220.0 if acted_last_round else 60.0))
+                if steers:
+                    steer_text = "; ".join(steers)
+                    metrics["steers"].append(steer_text)
+                    _publish_hologram_reflex("working", "STEERED", steer_text[:80])
+                    executor.flush_pending()
+                    done_flag["done"] = False
+                    done = False
+                    executor._q.join()
+                    prev_exec = executor.executed_count
+                    snap = self._get_snapshot(ws, wait=False, use_prefetch=False)
+                elif wants_full:
+                    executor._q.join()
+                    prev_exec = executor.executed_count
+                    snap = self._get_snapshot(ws, wait=False, use_prefetch=False, foveate=False)
+                else:
+                    executor._q.join()
+                    acted_last_round = executor.executed_count > prev_exec
+                    prev_exec = executor.executed_count
+                    snap = self._get_snapshot(ws, wait=True, max_wait_ms=(220.0 if acted_last_round else 60.0), roi_crop=True)
+                    if snap is not None and not snap.get("changed") and acted_last_round:
+                        no_change_streak += 1
+                        if no_change_streak >= 2 and executor.last_click_xy is not None:
+                            zsnap = self._get_snapshot(ws, wait=False, use_prefetch=False, zoom_xy=executor.last_click_xy)
+                            if zsnap is not None:
+                                snap = zsnap
+                                recovery_zoom = True
+                                metrics["recoveries"] += 1
+                                no_change_streak = 0
+                                _log(f"stuck-loop recovery: zoomed 960x640 around {executor.last_click_xy}")
+                    else:
+                        no_change_streak = 0
+
                 if self.cancel_event.is_set():
                     break
+                roi = None
                 if snap is not None:
                     cur_cancel_seq = int(snap.get("cancel_seq") or self._last_daemon_cancel_seq)
+                    cur_takeover_seq = int(snap.get("takeover_seq") or self._last_daemon_takeover_seq)
+                    if cur_takeover_seq > self._last_daemon_takeover_seq:
+                        self._last_daemon_takeover_seq = cur_takeover_seq
+                        takeover_flag["reason"] = "daemon_takeover"
+                        self.cancel_event.set()
+                        _log("goal cancelled by human takeover (double-Esc / takeover)")
+                        break
                     if cur_cancel_seq > self._last_daemon_cancel_seq:
                         self._last_daemon_cancel_seq = cur_cancel_seq
                         self.cancel_event.set()
@@ -1033,7 +1378,15 @@ class ReflexLoop:
                     state_ref["by_id"] = controls_by_id
                     state_ref["scale_x"] = float(snap.get("scale_x") or 1.0)
                     state_ref["scale_y"] = float(snap.get("scale_y") or 1.0)
-                    img_b64 = snap.get("image_b64") if snap.get("changed") else None
+                    roi = snap.get("roi")
+                    if isinstance(roi, list) and len(roi) == 4:
+                        state_ref["offset_x"] = int(roi[0])
+                        state_ref["offset_y"] = int(roi[1])
+                        metrics["roi_crops"] += 1
+                    else:
+                        state_ref["offset_x"] = 0
+                        state_ref["offset_y"] = 0
+                    img_b64 = snap.get("image_b64") if (snap.get("changed") or steers or wants_full or recovery_zoom) else None
                     sw = int(snap.get("send_w") or DISPLAY_W)
                     sh = int(snap.get("send_h") or DISPLAY_H)
                 else:
@@ -1051,15 +1404,35 @@ class ReflexLoop:
                         m["content"] = [{"type": "text", "text": digest}]
 
                 messages.append({"role": "assistant", "content": "".join(assistant_buffer)})
-                if not img_b64:
-                    msg_txt = "The screen has not visibly changed. If the goal is complete emit `done`, otherwise emit the next action line."
-                    if ui_ctx:
-                        msg_txt += f"\n\n{ui_ctx}"
-                    messages.append({"role": "user", "content": msg_txt})
+                if steers:
+                    msg_txt = (
+                        f"User interrupted mid-task with a correction: \"{'; '.join(steers)}\"\n"
+                        f"Fresh screen ({sw}x{sh}). Immediately adapt to this instruction and continue, or emit `done`."
+                    )
+                elif wants_full:
+                    msg_txt = f"Full panoramic display ({sw}x{sh}). Locate the target across all monitors and continue, or emit `done`."
+                elif recovery_zoom and isinstance(roi, list) and len(roi) == 4:
+                    msg_txt = (
+                        f"RECOVERY ZOOM ({sw}x{sh} cropped from {roi[0]},{roi[1]} size {roi[2]}x{roi[3]}): "
+                        f"Previous clicks had no visual effect. Do NOT repeat the same pixel — use `click_target <desc>`, "
+                        f"`click_id N`, a corrected coordinate in this zoomed view, or a hotkey."
+                    )
+                elif not img_b64:
+                    msg_txt = "The screen has not visibly changed. If the goal is complete emit `done`, otherwise try `click_target <desc>` or a different action."
+                elif isinstance(roi, list) and len(roi) == 4:
+                    msg_txt = (
+                        f"Updated region ONLY ({sw}x{sh} cropped from offset {roi[0]},{roi[1]} size {roi[2]}x{roi[3]}). "
+                        f"Pixel `click <x> <y>` coordinates are relative to this crop; `click_id N` uses full screen. "
+                        f"Continue with the next action line, or `done` if finished."
+                    )
                 else:
                     msg_txt = f"The screen updated ({sw}x{sh}). Continue with the next action line, or `done` if finished."
-                    if ui_ctx:
-                        msg_txt += f"\n\n{ui_ctx}"
+                if ui_ctx:
+                    msg_txt += f"\n\n{ui_ctx}"
+
+                if not img_b64:
+                    messages.append({"role": "user", "content": msg_txt})
+                else:
                     messages.append({
                         "role": "user",
                         "content": [
@@ -1073,6 +1446,9 @@ class ReflexLoop:
                 assistant_buffer.append(content)
                 done = done_flag["done"]
         finally:
+            guard_stop.set()
+            if guard_thread is not None:
+                guard_thread.join(timeout=0.5)
             executor.drain_and_close()
             if eyes is not None:
                 eyes.set_active(False)
@@ -1080,10 +1456,20 @@ class ReflexLoop:
 
         metrics["actions"] = executor.results
         metrics["cancelled"] = self.cancel_event.is_set()
+        metrics["takeover"] = bool(takeover_flag.get("reason"))
+        if takeover_flag.get("reason"):
+            metrics["takeover_reason"] = takeover_flag["reason"]
         metrics["done"] = done_flag["done"]
         metrics["wall_ms"] = round(_now_ms() - t_goal_start, 1)
         if metrics["actions"]:
             metrics["first_action_ms"] = round(metrics["actions"][0]["at_ms"] - t_goal_start, 1)
+        # Record successful semantic trajectories into Ghosthand Muscle Memory for <15ms future replay!
+        if metrics["done"] and not metrics["cancelled"] and not metrics["steers"] and eff_mode != "coach" and executor.payloads:
+            metrics["macro_recorded"] = self.macros.record(ws, active_app, goal, executor.payloads)
+        if metrics["cancelled"]:
+            _publish_hologram_reflex("idle", "PAUSED (TAKEOVER)" if metrics["takeover"] else "CANCELLED", goal[:80])
+        elif metrics["done"]:
+            _publish_hologram_reflex("idle", f"DONE ({metrics['wall_ms']:.0f}ms)", goal[:80], celebrate=True)
         self.last_goal_metrics = metrics
         return metrics
 
@@ -1113,6 +1499,7 @@ class _ControlHandler(BaseHTTPRequestHandler):
             self._send(200, {
                 "ok": True,
                 "active_goal": reflex.active_goal if reflex else None,
+                "active_mode": reflex.active_mode if reflex else None,
                 "workspace": eyes.workspace,
                 "idle_paused": not eyes.is_active,
                 "session_warmed": reflex.session_warmed if reflex else False,
@@ -1120,10 +1507,13 @@ class _ControlHandler(BaseHTTPRequestHandler):
                 "model_max_side": reflex.model_max_side if reflex else DISPLAY_W,
                 "react_max_side": reflex.react_max_side if reflex else DISPLAY_W,
                 "last_goal_metrics": reflex.last_goal_metrics if reflex else None,
+                "macros": reflex.macros.summary() if reflex else None,
                 "frames_seen": eyes.frames_seen,
                 "frames_changed": eyes.frames_changed,
                 "salient_age_ms": (_now_ms() - eyes.salient_ms) if eyes.salient_ms else None,
             })
+        elif self.path == "/macros":
+            self._send(200, {"ok": True, **(reflex.macros.summary() if reflex else {"count": 0})})
         else:
             self._send(404, {"error": "not found"})
 
@@ -1136,14 +1526,38 @@ class _ControlHandler(BaseHTTPRequestHandler):
                 workspace = str(body.get("workspace") or "ghost").strip().lower()
                 if workspace not in ("ghost", "desktop"):
                     workspace = "ghost"
+                raw_mode = body.get("mode")
+                mode = str(raw_mode).strip().lower() if raw_mode else ("background" if workspace == "ghost" else "drive")
+                if mode not in ("drive", "background", "coach"):
+                    mode = "background" if workspace == "ghost" else "drive"
             except Exception:
                 goal = ""
                 workspace = "ghost"
+                mode = "background"
             if not goal:
                 self._send(400, {"error": "need text"})
                 return
-            self.server.goal_queue.put((goal, workspace))  # type: ignore[attr-defined]
-            self._send(200, {"ok": True, "queued": goal, "workspace": workspace})
+            self.server.goal_queue.put((goal, workspace, mode))  # type: ignore[attr-defined]
+            self._send(200, {"ok": True, "queued": goal, "workspace": workspace, "mode": mode})
+        elif self.path == "/steer":
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads(self.rfile.read(length) or b"{}")
+                steer_text = str(body.get("text") or body.get("steer") or "").strip()
+            except Exception:
+                steer_text = ""
+            if not steer_text:
+                self._send(400, {"ok": False, "error": "need text"})
+                return
+            reflex = getattr(self.server, "reflex", None)
+            if reflex is not None and reflex.steer(steer_text):
+                self._send(200, {"ok": True, "steered": True, "text": steer_text, "active_goal": reflex.active_goal})
+            else:
+                self._send(409, {"ok": False, "steered": False, "error": "no active goal"})
+        elif self.path == "/macros/clear":
+            reflex = getattr(self.server, "reflex", None)
+            cleared = reflex.macros.clear() if reflex is not None else 0
+            self._send(200, {"ok": True, "cleared": cleared})
         elif self.path == "/cancel":
             reflex = getattr(self.server, "reflex", None)
             if reflex is not None:
@@ -1218,10 +1632,15 @@ def resident(args) -> int:
             item = server.goal_queue.get()  # type: ignore[attr-defined]
             if item is None:
                 break
-            goal, ws = item if isinstance(item, tuple) else (str(item), "ghost")
-            _log(f"goal [{ws}]: {goal!r}")
+            if isinstance(item, tuple) and len(item) == 3:
+                goal, ws, mode = item
+            elif isinstance(item, tuple) and len(item) == 2:
+                goal, ws, mode = item[0], item[1], None
+            else:
+                goal, ws, mode = str(item), "ghost", None
+            _log(f"goal [{ws}/{mode or 'auto'}]: {goal!r}")
             try:
-                metrics = reflex.run_goal(goal, eyes, workspace=ws)
+                metrics = reflex.run_goal(goal, eyes, workspace=ws, mode=mode)
             except Exception as exc:
                 _log(f"goal failed: {exc!r}")
                 continue

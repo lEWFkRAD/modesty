@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import base64
 import ctypes
+import gc
 import hmac
 import http.server
 import io
@@ -851,6 +852,91 @@ class DirectCAtspiEngine:
             "elements": pub,
         }
 
+    def find_best(self, pid: int, candidates: list[str]) -> dict[str, Any] | None:
+        """Read-only AT-SPI target lookup (for Coaching / dry-run mode without clicking)."""
+        if not self.available or not candidates:
+            return None
+        title, nodes, walk_ms, cache_hit = self.get_nodes(pid, force_refresh=False)
+        best, best_sc = None, 0
+        for el in nodes:
+            frame = el.get("frame")
+            if not isinstance(frame, dict) or frame.get("w", 0) <= 0 or frame.get("h", 0) <= 0:
+                continue
+            sc = _score_ax_el(el, candidates)
+            if sc > best_sc:
+                best, best_sc = el, sc
+        if (best is None or best_sc < 60) and cache_hit:
+            title, nodes, walk_ms, cache_hit = self.get_nodes(pid, force_refresh=True)
+            best, best_sc = None, 0
+            for el in nodes:
+                frame = el.get("frame")
+                if not isinstance(frame, dict) or frame.get("w", 0) <= 0 or frame.get("h", 0) <= 0:
+                    continue
+                sc = _score_ax_el(el, candidates)
+                if sc > best_sc:
+                    best, best_sc = el, sc
+        if best is None or best_sc < 60:
+            return None
+        frame = best.get("frame")
+        cx = int(frame["x"] + frame["w"] / 2)
+        cy = int(frame["y"] + frame["h"] / 2)
+        pub = [{k: v for k, v in n.items() if k != "_act_ptr"} for n in nodes]
+        return {
+            "window_title": title,
+            "walk_ms": round(walk_ms, 3),
+            "role": best.get("role"),
+            "label": best.get("label"),
+            "frame": frame,
+            "click_x": cx,
+            "click_y": cy,
+            "elements": pub,
+        }
+
+    def click_at(self, pid: int, x: int, y: int, count: int = 1) -> dict[str, Any] | None:
+        """Background AT-SPI do_action(0) on the smallest actionable element containing (x, y)."""
+        if not self.available:
+            return None
+        title, nodes, walk_ms, cache_hit = self.get_nodes(pid, force_refresh=False)
+        best = None
+        best_area = 10**12
+        for el in nodes:
+            if not el.get("_act_ptr"):
+                continue
+            frame = el.get("frame")
+            if not isinstance(frame, dict):
+                continue
+            fx, fy, fw, fh = frame.get("x", 0), frame.get("y", 0), frame.get("w", 0), frame.get("h", 0)
+            if fw <= 0 or fh <= 0:
+                continue
+            if fx <= x <= fx + fw and fy <= y <= fy + fh:
+                area = fw * fh
+                if area < best_area:
+                    best, best_area = el, area
+        if best is None or not best.get("_act_ptr"):
+            return None
+        with self._lock:
+            t0 = time.perf_counter()
+            for _ in range(max(1, min(int(count), 3))):
+                err = ctypes.c_void_p()
+                ok = self._atspi.atspi_action_do_action(best["_act_ptr"], 0, ctypes.byref(err))
+                if not ok:
+                    return None
+            click_ms = (time.perf_counter() - t0) * 1000.0
+        frame = best.get("frame")
+        pub = [{k: v for k, v in n.items() if k != "_act_ptr"} for n in nodes]
+        return {
+            "window_title": title,
+            "cache_hit": cache_hit,
+            "walk_ms": round(walk_ms, 3),
+            "click_ms": round(click_ms, 3),
+            "role": best.get("role"),
+            "label": best.get("label"),
+            "frame": frame,
+            "click_x": int(x),
+            "click_y": int(y),
+            "elements": pub,
+        }
+
 
 # ---------------------------------------------------------------------------
 # 3. GPU-Native CUDA NCC Cache + Zero-JPEG In-Process Dexter-1-0.8B Engine
@@ -943,6 +1029,46 @@ class InProcessDexterEngine:
         self.loaded = False
         self.runner: Any = None
         self.model_name = "dexter-1-0.8b"
+        self.allow_lazy_load: bool = True
+        self.idle_unload_s: float = 300.0
+        self.last_used_ts: float = 0.0
+        self._reaper_stop = threading.Event()
+        self._reaper_thread: threading.Thread | None = None
+
+    def start_reaper(self) -> None:
+        if self._reaper_thread is not None or self.idle_unload_s <= 0:
+            return
+        self._reaper_stop.clear()
+        self._reaper_thread = threading.Thread(target=self._reaper_loop, daemon=True, name="vla-idle-reaper")
+        self._reaper_thread.start()
+
+    def stop_reaper(self) -> None:
+        self._reaper_stop.set()
+
+    def _reaper_loop(self) -> None:
+        while not self._reaper_stop.wait(timeout=30.0):
+            self.unload_if_idle()
+
+    def unload(self) -> bool:
+        with self._lock:
+            if not self.loaded and self.runner is None:
+                return False
+            self.runner = None
+            self.loaded = False
+        gc.collect()
+        try:
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+        return True
+
+    def unload_if_idle(self) -> bool:
+        if not self.loaded or self.idle_unload_s <= 0:
+            return False
+        if (time.monotonic() - self.last_used_ts) >= self.idle_unload_s:
+            return self.unload()
+        return False
 
     def load(self) -> None:
         dexter_src = "/home/modesty-owner/dexter/server/src"
@@ -955,6 +1081,7 @@ class InProcessDexterEngine:
         sizes = (PixelSize(1920, 1080), PixelSize(2048, 1152), PixelSize(1280, 720), PixelSize(800, 600))
         self.runner = ModelRunner.load(model_dir, str(self.device), sizes)
         self.loaded = True
+        self.last_used_ts = time.monotonic()
         # Warm up 1920x1080 CUDA Graph so first live user click has 0 compilation latency!
         dummy = torch.full((3, 1080, 1920), 24, dtype=torch.uint8, device=self.device)
         self._infer_gpu_tensor_locked(dummy, "warmup", (0.5, 0.5))
@@ -1026,6 +1153,11 @@ class InProcessDexterEngine:
                         "dma_ms": round(dma_ms, 3),
                         "inference_ms": round(ncc_ms, 3),
                     }
+            if not self.loaded:
+                if not self.allow_lazy_load:
+                    raise RuntimeError("GPU VLA model disabled (--no-model)")
+                self.load()
+            self.last_used_ts = time.monotonic()
             px, py, inf_ms = self._infer_gpu_tensor_locked(rgb_gpu, instruction, cursor_norm)
             tx = max(0, min(w - 1, int(round(px * w))))
             ty = max(0, min(h - 1, int(round(py * h))))
@@ -1058,6 +1190,83 @@ def _resolve_desktop_x11_env() -> dict[str, str]:
         pass
     env.setdefault("DISPLAY", ":0")
     return env
+
+
+def compute_delta_roi(
+    w: int,
+    h: int,
+    change_bbox: list[int] | tuple[int, int, int, int] | None,
+    *,
+    area_thresh: float = 0.28,
+    pad: int = 96,
+    min_w: int = 320,
+    min_h: int = 240,
+) -> tuple[int, int, int, int] | None:
+    """Compute a padded delta-vision ROI crop (rx0, ry0, rw, rh) when <area_thresh of display changed.
+
+    Returns None when the change covers too much of the display (caller should send full frame).
+    """
+    if not change_bbox or len(change_bbox) != 4 or w <= 0 or h <= 0:
+        return None
+    x0 = max(0, min(int(w), int(change_bbox[0])))
+    y0 = max(0, min(int(h), int(change_bbox[1])))
+    x1 = max(0, min(int(w), int(change_bbox[2])))
+    y1 = max(0, min(int(h), int(change_bbox[3])))
+    if x1 <= x0 or y1 <= y0:
+        return None
+    full_area = float(w * h)
+    if float((x1 - x0) * (y1 - y0)) / full_area >= area_thresh:
+        return None
+    rx0 = max(0, x0 - pad)
+    ry0 = max(0, y0 - pad)
+    rx1 = min(int(w), x1 + pad)
+    ry1 = min(int(h), y1 + pad)
+    # Enforce minimum readable crop dimensions centered on the change box
+    if (rx1 - rx0) < min_w and w >= min_w:
+        cx = (rx0 + rx1) // 2
+        rx0 = max(0, min(int(w) - min_w, cx - min_w // 2))
+        rx1 = rx0 + min_w
+    if (ry1 - ry0) < min_h and h >= min_h:
+        cy = (ry0 + ry1) // 2
+        ry0 = max(0, min(int(h) - min_h, cy - min_h // 2))
+        ry1 = ry0 + min_h
+    rw = rx1 - rx0
+    rh = ry1 - ry0
+    if rw <= 0 or rh <= 0 or float(rw * rh) / full_area >= 0.50:
+        return None
+    return (int(rx0), int(ry0), int(rw), int(rh))
+
+
+def compute_foveated_roi(
+    w: int,
+    h: int,
+    *,
+    focus_x: int | None = None,
+    focus_y: int | None = None,
+    zoom: bool = False,
+) -> tuple[int, int, int, int] | None:
+    """Compute a high-resolution foveated crop for super-ultrawide/dual displays or stuck-click zoom recovery.
+
+    - When `zoom=True` and `(focus_x, focus_y)` is given: returns a crisp 960x640 crop centered on the target.
+    - When `w / h > 2.2` (e.g. 4096x1152 dual-monitor): returns a 16:9-proportioned viewport (~2048x1152)
+      centered horizontally on gaze / cursor / active window so text stays 2x sharper (4x pixels) at 1280px max_side.
+    """
+    if w <= 0 or h <= 0:
+        return None
+    if zoom and focus_x is not None and focus_y is not None:
+        zw = min(int(w), 960)
+        zh = min(int(h), 640)
+        rx0 = max(0, min(int(w) - zw, int(focus_x) - zw // 2))
+        ry0 = max(0, min(int(h) - zh, int(focus_y) - zh // 2))
+        return (rx0, ry0, zw, zh)
+    if (float(w) / float(h)) > 2.2:
+        vw = min(int(w), max(1280, int(round(h * 1.78))))
+        if vw >= int(w * 0.92):
+            return None
+        fx = int(focus_x) if focus_x is not None else (w // 2)
+        rx0 = max(0, min(int(w) - vw, fx - vw // 2))
+        return (rx0, 0, vw, int(h))
+    return None
 
 
 class UnifiedGhosthand:
@@ -1106,8 +1315,13 @@ class UnifiedGhosthand:
         self._drag_anchor: tuple[int, int] | None = None
         self._cancel_requested = threading.Event()
         self._cancel_seq: int = 0
+        self._takeover_seq: int = 0
         self._reflex_lock = threading.Lock()
         self._last_reflex_bgr: dict[str, np.ndarray] = {}
+        self._prefetch_snap: dict[str, tuple[float, int, int, dict[str, Any]]] = {}
+        self._coach_lock = threading.Lock()
+        self._coach_proc: subprocess.Popen[bytes] | None = None
+        self._coach_shm_path = "/dev/shm/ghosthand_coach.json"
 
     def ghost_child_env(self) -> dict[str, str]:
         env = os.environ.copy()
@@ -1150,7 +1364,7 @@ class UnifiedGhosthand:
 
     def stop(self) -> None:
         self.close_apps(all_apps=True)
-        for p in (self.wm_proc, self.xvfb_proc):
+        for p in (self._coach_proc, self.wm_proc, self.xvfb_proc):
             if p and p.poll() is None:
                 p.terminate()
                 try:
@@ -1191,13 +1405,49 @@ class UnifiedGhosthand:
         changed: bool = True,
         change_bbox: list[int] | None = None,
         include_image: bool = True,
+        roi_crop: bool = False,
+        foveate: bool = False,
+        zoom_xy: tuple[int, int] | None = None,
         capture_ms: float = 0.0,
     ) -> dict[str, Any]:
         h, w = bgr.shape[:2]
         send_w, send_h = int(w), int(h)
+        roi_list: list[int] | None = None
+        roi_kind: str | None = None
+        src_w, src_h = int(w), int(h)
+        ptr = self.get_pointer()
         img_b64: str | None = None
         if include_image:
-            scaled = _downscale_bgr_for_model(bgr, max_side=max_side) if max_side > 0 else bgr
+            src_bgr = bgr
+            chosen_roi: tuple[int, int, int, int] | None = None
+            if zoom_xy is not None:
+                chosen_roi = compute_foveated_roi(w, h, focus_x=zoom_xy[0], focus_y=zoom_xy[1], zoom=True)
+                if chosen_roi is not None:
+                    roi_kind = "zoom"
+            elif roi_crop and change_bbox:
+                chosen_roi = compute_delta_roi(w, h, change_bbox)
+                if chosen_roi is not None:
+                    roi_kind = "delta"
+            elif foveate and (float(w) / float(max(1, h))) > 2.2:
+                fx: int | None = None
+                if isinstance(ptr, dict) and ptr.get("fresh") and ptr.get("x") is not None:
+                    fx = int(ptr["x"])
+                else:
+                    try:
+                        inp = self.desktop_input if ws == "desktop" else self.ghost_input
+                        if inp is not None:
+                            fx = int(inp.cursor_pos()[0])
+                    except Exception:
+                        fx = None
+                chosen_roi = compute_foveated_roi(w, h, focus_x=fx, zoom=False)
+                if chosen_roi is not None:
+                    roi_kind = "foveated"
+            if chosen_roi is not None:
+                rx0, ry0, rw, rh = chosen_roi
+                src_bgr = bgr[ry0 : ry0 + rh, rx0 : rx0 + rw]
+                roi_list = [rx0, ry0, rw, rh]
+                src_w, src_h = rw, rh
+            scaled = _downscale_bgr_for_model(src_bgr, max_side=max_side) if max_side > 0 else src_bgr
             send_h, send_w = int(scaled.shape[0]), int(scaled.shape[1])
             if _TURBOJPEG.available:
                 jpg = _TURBOJPEG.encode_bgr_array(scaled, quality=quality)
@@ -1207,6 +1457,13 @@ class UnifiedGhosthand:
                 img_b64 = base64.b64encode(jpg).decode("ascii")
         _, digest, _, _ = self._get_hot_digest(ws, max_age_s=2.0)
         controls = ((digest or {}).get("salient_controls") or [])[:25]
+        active_win = None
+        try:
+            wobj = self.resolve_window(ws)
+            if isinstance(wobj, dict):
+                active_win = {"title": str(wobj.get("title") or ""), "app_name": str(wobj.get("app_name") or ""), "pid": wobj.get("pid")}
+        except Exception:
+            active_win = None
         return {
             "ok": True,
             "workspace": ws,
@@ -1214,33 +1471,81 @@ class UnifiedGhosthand:
             "display_h": int(h),
             "send_w": send_w,
             "send_h": send_h,
-            "scale_x": round(float(w) / float(max(1, send_w)), 6),
-            "scale_y": round(float(h) / float(max(1, send_h)), 6),
+            "scale_x": round(float(src_w) / float(max(1, send_w)), 6),
+            "scale_y": round(float(src_h) / float(max(1, send_h)), 6),
+            "roi": roi_list,
+            "roi_kind": roi_kind,
             "changed": bool(changed),
             "change_bbox": change_bbox,
             "cancel_seq": self._cancel_seq,
-            "pointer": self.get_pointer(),
+            "takeover_seq": self._takeover_seq,
+            "pointer": ptr,
+            "active_window": active_win,
             "salient_controls": controls,
             "image_b64": img_b64,
             "capture_ms": round(capture_ms, 2),
         }
 
-    def reflex_snapshot(self, workspace: str = "ghost", *, max_side: int = 1280, quality: int = 72) -> dict[str, Any]:
-        """Single collapsed zero-copy MIT-SHM capture + downscale + TurboJPEG + AT-SPI + gaze pointer."""
-        t0 = time.perf_counter()
+    def reflex_snapshot(
+        self,
+        workspace: str = "ghost",
+        *,
+        max_side: int = 1280,
+        quality: int = 72,
+        prefetch: bool = False,
+        use_prefetch: bool = False,
+        foveate: bool | None = None,
+        zoom_xy: tuple[int, int] | None = None,
+        prefetch_ttl_s: float = 3.5,
+    ) -> dict[str, Any]:
+        """Single collapsed zero-copy MIT-SHM capture + foveated/delta ROI + TurboJPEG + AT-SPI + gaze pointer."""
         ws = (workspace or "ghost").lower()
+        eff_foveate = (ws == "desktop") if foveate is None else bool(foveate)
+        if use_prefetch and not prefetch and zoom_xy is None:
+            with self._reflex_lock:
+                cached = self._prefetch_snap.pop(ws, None)
+            if cached is not None:
+                ts, c_max_side, c_fov, payload = cached
+                age_s = time.monotonic() - ts
+                if age_s <= prefetch_ttl_s and c_max_side == max_side and bool(c_fov) == eff_foveate:
+                    out = dict(payload)
+                    out["cancel_seq"] = self._cancel_seq
+                    out["takeover_seq"] = self._takeover_seq
+                    out["pointer"] = self.get_pointer()
+                    out["from_prefetch"] = True
+                    out["prefetch_age_ms"] = round(age_s * 1000.0, 2)
+                    return out
+
+        t0 = time.perf_counter()
         bgr, _ = self._grab_bgr(ws)
         with self._reflex_lock:
             self._last_reflex_bgr[ws] = bgr.copy()
-        return self._build_reflex_payload(
+        payload = self._build_reflex_payload(
             bgr,
             ws,
             max_side=max_side,
             quality=quality,
             changed=True,
             include_image=True,
+            roi_crop=False,
+            foveate=eff_foveate,
+            zoom_xy=zoom_xy,
             capture_ms=(time.perf_counter() - t0) * 1000.0,
         )
+        payload["from_prefetch"] = False
+        if prefetch:
+            with self._reflex_lock:
+                self._prefetch_snap[ws] = (time.monotonic(), max_side, int(eff_foveate), payload)
+            return {
+                "ok": True,
+                "prefetched": True,
+                "workspace": ws,
+                "foveated": payload.get("roi_kind") == "foveated",
+                "roi": payload.get("roi"),
+                "capture_ms": payload["capture_ms"],
+                "controls": len(payload.get("salient_controls") or []),
+            }
+        return payload
 
     def reflex_wait_snapshot(
         self,
@@ -1250,8 +1555,9 @@ class UnifiedGhosthand:
         quality: int = 72,
         max_wait_ms: float = 220.0,
         poll_ms: float = 5.0,
+        roi_crop: bool = True,
     ) -> dict[str, Any]:
-        """Server-side 5ms MIT-SHM settle detector returning downscaled frame + controls the instant UI settles."""
+        """Server-side 5ms MIT-SHM settle detector returning delta-ROI or downscaled frame + controls."""
         t0 = time.perf_counter()
         ws = (workspace or "ghost").lower()
         with self._reflex_lock:
@@ -1278,8 +1584,72 @@ class UnifiedGhosthand:
             changed=changed,
             change_bbox=(vdiff or {}).get("change_bbox"),
             include_image=changed,
+            roi_crop=roi_crop,
             capture_ms=(time.perf_counter() - t0) * 1000.0,
         )
+
+    def coach_highlight(
+        self,
+        *,
+        x: int = 0,
+        y: int = 0,
+        label: str = "",
+        kind: str = "coach",
+        ttl_s: float = 4.5,
+        clear: bool = False,
+    ) -> dict[str, Any]:
+        """Show (or clear) a lightweight click-through coaching ring or risky-action countdown pill."""
+        now = time.time()
+        ttl = max(0.2, min(float(ttl_s), 30.0))
+        payload = {
+            "x": int(x),
+            "y": int(y),
+            "label": str(label or "")[:140],
+            "kind": str(kind or "coach"),
+            "expires_at": 0.0 if clear else (now + ttl),
+            "clear": bool(clear),
+            "ts": now,
+        }
+        tmp_path = f"{self._coach_shm_path}.tmp.{os.getpid()}"
+        with self._coach_lock:
+            with open(tmp_path, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh)
+            os.replace(tmp_path, self._coach_shm_path)
+            if not clear:
+                if self._coach_proc is None or self._coach_proc.poll() is not None:
+                    overlay_py = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ghosthand_overlay.py")
+                    py_bin = "/usr/bin/python3" if os.path.exists("/usr/bin/python3") else sys.executable
+                    if os.path.exists(overlay_py):
+                        env = dict(self.desktop_env)
+                        env.setdefault("DISPLAY", ":0")
+                        try:
+                            self._coach_proc = subprocess.Popen(
+                                [py_bin, overlay_py, "--mode", "coach", "--coach-file", self._coach_shm_path],
+                                env=env,
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                                start_new_session=True,
+                            )
+                        except Exception:
+                            self._coach_proc = None
+        return {"ok": True, **payload, "ttl_s": round(ttl, 2)}
+
+    def trigger_takeover(self, reason: str = "human_takeover") -> dict[str, Any]:
+        """Immediate human-takeover kill-switch (double-Esc or physical mouse nudge)."""
+        self._cancel_requested.set()
+        self._cancel_seq += 1
+        self._takeover_seq += 1
+        try:
+            self.coach_highlight(clear=True)
+        except Exception:
+            pass
+        return {
+            "ok": True,
+            "takeover": True,
+            "reason": str(reason or "human_takeover"),
+            "takeover_seq": self._takeover_seq,
+            "cancel_seq": self._cancel_seq,
+        }
 
     def list_windows(self, workspace: str = "ghost") -> list[dict[str, Any]]:
         idx = self.ghost_win_index if workspace == "ghost" else self.desktop_win_index
@@ -1391,10 +1761,12 @@ class UnifiedGhosthand:
         workspace: str,
         default_title: str | None,
         default_pid: int | None,
+        mode: str = "drive",
     ) -> dict[str, Any]:
         action = str(step.get("action") or "click").strip().lower()
         title = step.get("window_title") or default_title
         pid = step.get("pid") if step.get("pid") is not None else default_pid
+        eff_mode = str(step.get("mode") or mode or "drive").strip().lower()
         inp = self.ghost_input if workspace == "ghost" else self.desktop_input
         assert inp is not None
 
@@ -1466,17 +1838,87 @@ class UnifiedGhosthand:
             instr = str(step.get("instruction") or "").strip()
             target_text = step.get("target_text")
             strategy_req = str(step.get("strategy") or "auto").lower()
+            win = self.resolve_window(workspace, window_title=title, pid=pid)
+
+            # Coach / Dry-Run mode: resolve exact target pixels and draw an on-screen highlight instead of clicking!
+            if eff_mode == "coach":
+                label = str(target_text or instr or "Click here").strip()
+                if step.get("x") is not None and step.get("y") is not None:
+                    tx, ty = int(step["x"]), int(step["y"])
+                    self.coach_highlight(x=tx, y=ty, label=label, kind="coach", ttl_s=float(step.get("ttl_s") or 5.0))
+                    return {
+                        "action": action, "ok": True, "mode": "coach", "strategy": "direct_xy",
+                        "delivery": "coach_overlay", "click_x": tx, "click_y": ty, "label": label,
+                        "observation_ms": 0.0, "inference_ms": 0.0, "dispatch_ms": 0.0,
+                    }
+                if strategy_req in ("auto", "ax") and win is not None and self.atspi.available:
+                    cands = _extract_candidates(instr, target_text)
+                    hit = self.atspi.find_best(int(win["pid"]), cands)
+                    if hit is not None:
+                        lbl = str(hit.get("label") or label)
+                        self.coach_highlight(x=hit["click_x"], y=hit["click_y"], label=lbl, kind="coach", ttl_s=float(step.get("ttl_s") or 5.0))
+                        return {
+                            "action": action, "ok": True, "mode": "coach", "strategy": "direct_c_atspi",
+                            "delivery": "coach_overlay", "element": {"role": hit["role"], "label": hit["label"]},
+                            "click_x": hit["click_x"], "click_y": hit["click_y"], "label": lbl,
+                            "observation_ms": hit["walk_ms"], "inference_ms": 0.0, "dispatch_ms": 0.0,
+                            "_elements": hit["elements"],
+                        }
+                bgr, grab_ms = self._grab_bgr(workspace)
+                cur_x, cur_y = inp.cursor_pos()
+                h, w = bgr.shape[:2]
+                cache_key = f"{workspace}:{str(title or (win or {}).get('title') or 'root').lower()}:{instr.lower()}"
+                g = self.vision.ground(
+                    bgr,
+                    instr or "Locate the target",
+                    cache_key=cache_key,
+                    cursor_norm=(cur_x / max(1, w), cur_y / max(1, h)),
+                    allow_ncc=(strategy_req != "dexter"),
+                )
+                tx, ty = int(g["x"]), int(g["y"])
+                self.coach_highlight(x=tx, y=ty, label=label, kind="coach", ttl_s=float(step.get("ttl_s") or 5.0))
+                return {
+                    "action": action, "ok": True, "mode": "coach", "strategy": g["strategy"],
+                    "model": g["model"], "model_calls": g["model_calls"], "delivery": "coach_overlay",
+                    "click_x": tx, "click_y": ty, "label": label,
+                    "observation_ms": round(grab_ms + g["dma_ms"], 3),
+                    "inference_ms": g["inference_ms"], "dispatch_ms": 0.0,
+                }
 
             # Direct coordinates shortcut
             if step.get("x") is not None and step.get("y") is not None:
-                ms = inp.click(int(step["x"]), int(step["y"]), button=button, count=count)
+                tx, ty = int(step["x"]), int(step["y"])
+                # Background mode on desktop: try zero-cursor-hijack AT-SPI click_at first, else save+restore cursor!
+                if eff_mode == "background" and workspace == "desktop" and button == "left":
+                    if win is not None and self.atspi.available:
+                        hit = self.atspi.click_at(int(win["pid"]), tx, ty, count=count)
+                        if hit is not None:
+                            return {
+                                "action": action, "ok": True, "mode": "background",
+                                "strategy": "atspi_xy_background", "delivery": "background",
+                                "element": {"role": hit["role"], "label": hit["label"]},
+                                "click_x": tx, "click_y": ty,
+                                "observation_ms": hit["walk_ms"], "inference_ms": 0.0, "dispatch_ms": hit["click_ms"],
+                                "_elements": hit["elements"],
+                            }
+                    saved_x, saved_y = inp.cursor_pos()
+                    ms = inp.click(tx, ty, button=button, count=count)
+                    try:
+                        inp.move(saved_x, saved_y)
+                    except Exception:
+                        pass
+                    return {
+                        "action": action, "ok": True, "mode": "background", "strategy": "direct_xy_restore",
+                        "delivery": "direct_xtest_restored", "click_x": tx, "click_y": ty,
+                        "observation_ms": 0.0, "inference_ms": 0.0, "dispatch_ms": round(ms, 3),
+                    }
+                ms = inp.click(tx, ty, button=button, count=count)
                 return {
                     "action": action, "ok": True, "strategy": "direct_xy", "delivery": "direct_xtest",
-                    "click_x": int(step["x"]), "click_y": int(step["y"]),
+                    "click_x": tx, "click_y": ty,
                     "observation_ms": 0.0, "inference_ms": 0.0, "dispatch_ms": round(ms, 3),
                 }
 
-            win = self.resolve_window(workspace, window_title=title, pid=pid)
             # 1. Try Direct C libatspi2 (~0.1 ms background click!) on desktop or when PID has AT-SPI
             if strategy_req in ("auto", "ax") and button == "left" and win is not None and self.atspi.available:
                 cands = _extract_candidates(instr, target_text)
@@ -1505,11 +1947,18 @@ class UnifiedGhosthand:
             tx, ty = int(g["x"]), int(g["y"])
             if win is not None and workspace == "ghost":
                 inp.focus_window(int(win["window_id"]))
+            saved_pos = inp.cursor_pos() if (eff_mode == "background" and workspace == "desktop") else None
             disp_ms = inp.click(tx, ty, button=button, count=count)
+            if saved_pos is not None:
+                try:
+                    inp.move(saved_pos[0], saved_pos[1])
+                except Exception:
+                    pass
             return {
                 "action": action, "ok": True,
                 "strategy": g["strategy"], "model": g["model"], "model_calls": g["model_calls"],
-                "ncc_rho": g.get("ncc_rho"), "delivery": "direct_xtest",
+                "ncc_rho": g.get("ncc_rho"),
+                "delivery": "direct_xtest_restored" if saved_pos is not None else "direct_xtest",
                 "click_x": tx, "click_y": ty,
                 "observation_ms": round(grab_ms + g["dma_ms"], 3),
                 "inference_ms": g["inference_ms"],
@@ -1651,6 +2100,7 @@ class UnifiedGhosthand:
             win = None
         if win is not None:
             st["window"] = {"title": win.get("title") or "", "pid": win.get("pid")}
+        st["takeover_seq"] = getattr(self, "_takeover_seq", 0)
         return st
 
     def sight_read_region(
@@ -2283,6 +2733,7 @@ class UnifiedGhosthand:
             ws = str(args.get("workspace") or "ghost").lower()
             default_title = args.get("window_title")
             default_pid = args.get("pid")
+            default_mode = str(args.get("mode") or ("background" if ws == "ghost" else "drive")).lower()
             verify = bool(args.get("verify", True))
             return_image = bool(args.get("return_image", False))
 
@@ -2307,7 +2758,13 @@ class UnifiedGhosthand:
             last_elements: list[dict[str, Any]] | None = None
             for idx, st in enumerate(step_list, 1):
                 try:
-                    r = self._exec_single_step(st, workspace=ws, default_title=default_title, default_pid=default_pid)
+                    r = self._exec_single_step(
+                        st,
+                        workspace=ws,
+                        default_title=default_title,
+                        default_pid=default_pid,
+                        mode=default_mode,
+                    )
                     obs_ms += float(r.get("observation_ms") or 0.0)
                     inf_ms += float(r.get("inference_ms") or 0.0)
                     disp_ms += float(r.get("dispatch_ms") or 0.0)
@@ -2713,16 +3170,32 @@ def make_handler(
                 quality = int((qs.get("quality") or ["72"])[0])
                 try:
                     if path == "/reflex/snapshot":
-                        payload = rt.reflex_snapshot(workspace=ws, max_side=max_side, quality=quality)
+                        prefetch = (qs.get("prefetch") or ["0"])[0].lower() in ("1", "true", "yes")
+                        use_prefetch = (qs.get("use_prefetch") or ["0"])[0].lower() in ("1", "true", "yes")
+                        fov_raw = qs.get("foveate")
+                        foveate = None if not fov_raw else (fov_raw[0].lower() not in ("0", "false", "no"))
+                        zx_raw, zy_raw = qs.get("zoom_x"), qs.get("zoom_y")
+                        zoom_xy = (int(zx_raw[0]), int(zy_raw[0])) if (zx_raw and zy_raw) else None
+                        payload = rt.reflex_snapshot(
+                            workspace=ws,
+                            max_side=max_side,
+                            quality=quality,
+                            prefetch=prefetch,
+                            use_prefetch=use_prefetch,
+                            foveate=foveate,
+                            zoom_xy=zoom_xy,
+                        )
                     else:
                         max_wait_ms = float((qs.get("max_wait_ms") or ["220"])[0])
                         poll_ms = float((qs.get("poll_ms") or ["5"])[0])
+                        roi_crop = (qs.get("roi_crop") or ["1"])[0].lower() not in ("0", "false", "no")
                         payload = rt.reflex_wait_snapshot(
                             workspace=ws,
                             max_side=max_side,
                             quality=quality,
                             max_wait_ms=max_wait_ms,
                             poll_ms=poll_ms,
+                            roi_crop=roi_crop,
                         )
                     self._send_json(200, payload)
                 except Exception as err:
@@ -2911,6 +3384,25 @@ def make_handler(
                 rt._cancel_seq += 1
                 self._send_json(200, {"ok": True, "cancelled": True, "cancel_seq": rt._cancel_seq})
                 return
+            if path == "/takeover":
+                self._send_json(200, rt.trigger_takeover(reason=str(body.get("reason") or "human_takeover")))
+                return
+            if path == "/coach/highlight":
+                try:
+                    self._send_json(200, rt.coach_highlight(
+                        x=int(body.get("x") or 0),
+                        y=int(body.get("y") or 0),
+                        label=str(body.get("label") or ""),
+                        kind=str(body.get("kind") or "coach"),
+                        ttl_s=float(body.get("ttl_s") or 4.5),
+                        clear=bool(body.get("clear", False)),
+                    ))
+                except Exception as err:
+                    self._send_json(400, {"ok": False, "error": str(err)})
+                return
+            if path == "/coach/clear":
+                self._send_json(200, rt.coach_highlight(clear=True))
+                return
             if path == "/route_intent":
                 try:
                     import ghosthand_decider as _decider
@@ -2934,6 +3426,8 @@ def main() -> None:
     ap.add_argument("--width", type=int, default=DEFAULT_WIDTH)
     ap.add_argument("--height", type=int, default=DEFAULT_HEIGHT)
     ap.add_argument("--no-model", action="store_true")
+    ap.add_argument("--eager-model", action="store_true", help="eagerly load Dexter-1-0.8B at boot instead of lazy-loading on first Tier-2 call")
+    ap.add_argument("--vla-idle-unload", type=float, default=300.0, help="seconds of idle before unloading Dexter-1-0.8B from VRAM (0 disables)")
     ap.add_argument("--no-auth", action="store_true", help="disable bearer-token auth (local testing only)")
     ap.add_argument("--token-file", default=None, help="override bearer token file path")
     args = ap.parse_args()
@@ -2941,7 +3435,11 @@ def main() -> None:
     require_auth = not args.no_auth
     auth_token = load_or_create_auth_token(token_path=args.token_file) if require_auth else None
     rt = UnifiedGhosthand(args.display, args.width, args.height)
-    rt.start(load_model=not args.no_model)
+    rt.vision.allow_lazy_load = not args.no_model
+    rt.vision.idle_unload_s = max(0.0, float(args.vla_idle_unload))
+    rt.start(load_model=(bool(args.eager_model) and not args.no_model))
+    if rt.vision.allow_lazy_load:
+        rt.vision.start_reaper()
     srv = _ThreadingHTTPServer(
         (args.host, args.port),
         make_handler(rt, auth_token=auth_token, require_auth=require_auth),

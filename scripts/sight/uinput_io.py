@@ -610,15 +610,20 @@ class PhysicalKeyboardWatcher:
 
 
 class DesktopCursorReader:
-    """Zero-subprocess X11/XWayland desktop pointer query for online click-to-recenter."""
+    """Zero-subprocess X11/XWayland desktop pointer & Escape-key query (zero /dev/input permissions needed)."""
 
-    def __init__(self, screen_w: int, screen_h: int) -> None:
+    def __init__(self, screen_w: int = 1920, screen_h: int = 1080) -> None:
         self.screen_w = max(1, int(screen_w))
         self.screen_h = max(1, int(screen_h))
         self._x11: Any = None
         self._dpy: int | None = None
         self._root: int = 0
         self._failed: bool = False
+        self._keymap_buf = (ctypes.c_char * 32)()
+
+    @property
+    def available(self) -> bool:
+        return self._ensure()
 
     def _ensure(self) -> bool:
         if self._dpy:
@@ -640,6 +645,8 @@ class DesktopCursorReader:
                 ctypes.POINTER(ctypes.c_uint),
             ]
             x11.XQueryPointer.restype = ctypes.c_int
+            x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_char * 32]
+            x11.XQueryKeymap.restype = ctypes.c_int
             env = resolve_graphical_env()
             disp = (env.get("DISPLAY") or ":0").encode("utf-8")
             dpy = x11.XOpenDisplay(disp)
@@ -654,7 +661,8 @@ class DesktopCursorReader:
             self._failed = True
             return False
 
-    def query_norm(self) -> tuple[float, float] | None:
+    def query_px(self) -> tuple[int, int, bool] | None:
+        """Return (root_x, root_y, left_button_down) in desktop pixels via XQueryPointer."""
         if not self._ensure() or not self._dpy or not self._x11:
             return None
         try:
@@ -670,11 +678,35 @@ class DesktopCursorReader:
             )
             if not ok:
                 return None
-            nx = max(0.0, min(1.0, float(rx.value) / float(self.screen_w)))
-            ny = max(0.0, min(1.0, float(ry.value) / float(self.screen_h)))
-            return nx, ny
+            left_down = bool(int(mask.value) & 0x100)  # X11 Button1Mask
+            return int(rx.value), int(ry.value), left_down
         except Exception:
             return None
+
+    def query_escape_down(self) -> bool:
+        """Return True if the physical Escape key (X11 keycode 9) is currently pressed."""
+        if not self._ensure() or not self._dpy or not self._x11:
+            return False
+        try:
+            self._x11.XQueryKeymap(self._dpy, self._keymap_buf)
+            # X11 standard evdev keycode for Escape is 9 -> byte 1 (9 // 8), bit 1 (9 % 8)
+            return bool(self._keymap_buf[1][0] & 0x02)
+        except Exception:
+            return False
+
+    def query_norm(self) -> tuple[float, float] | None:
+        res = self.query_state()
+        return (res[0], res[1]) if res is not None else None
+
+    def query_state(self) -> tuple[float, float, bool] | None:
+        """Return (nx, ny, left_button_down) via zero-subprocess XQueryPointer."""
+        px = self.query_px()
+        if px is None:
+            return None
+        rx, ry, left_down = px
+        nx = max(0.0, min(1.0, float(rx) / float(self.screen_w)))
+        ny = max(0.0, min(1.0, float(ry) / float(self.screen_h)))
+        return nx, ny, left_down
 
     def close(self) -> None:
         if self._dpy and self._x11:

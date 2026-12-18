@@ -106,8 +106,23 @@ class PointerPusher:
         self.last_snapped: dict[str, Any] | None = None
         self.last_snapped_ts: float = 0.0
 
+    def _auth_header(self) -> str | None:
+        tok = (os.environ.get("GHOSTHAND_AUTH_TOKEN") or "").strip()
+        if not tok:
+            try:
+                p = Path(os.environ.get("GHOSTHAND_TOKEN_FILE") or (Path.home() / ".modesty" / "ghosthand_token"))
+                if p.is_file():
+                    tok = p.read_text(encoding="utf-8").strip()
+            except OSError:
+                tok = ""
+        return f"Bearer {tok}" if tok else None
+
     def push(self, payload: dict[str, Any]) -> bool:
         body = json.dumps(payload).encode("utf-8")
+        headers = {"Content-Type": "application/json", "Connection": "keep-alive"}
+        auth = self._auth_header()
+        if auth:
+            headers["Authorization"] = auth
         with self._lock:
             for attempt in range(2):
                 try:
@@ -117,7 +132,7 @@ class PointerPusher:
                         "POST",
                         "/pointer/update",
                         body=body,
-                        headers={"Content-Type": "application/json", "Connection": "keep-alive"},
+                        headers=headers,
                     )
                     resp = self._conn.getresponse()
                     raw = resp.read()

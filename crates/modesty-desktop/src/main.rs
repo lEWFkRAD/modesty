@@ -12,7 +12,7 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Icon, Window, WindowBuilder};
 use wry::http::header::{HeaderValue, CONTENT_TYPE};
 use wry::http::{Response, StatusCode};
-use wry::{NewWindowResponse, WebView, WebViewBuilder};
+use wry::{NewWindowResponse, PermissionKind, PermissionResponse, WebView, WebViewBuilder};
 
 const BRIDGE_JS: &str = include_str!("bridge.js");
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -1106,6 +1106,15 @@ fn main() -> wry::Result<()> {
 
     let builder = WebViewBuilder::new()
         .with_user_agent(format!("ModestyDesktop/{APP_VERSION}"))
+        // WebKitGTK denies getUserMedia (mic/camera) unless the embedder
+        // grants it; without a handler every media request fails with
+        // "request is not allowed by the user agent".
+        .with_permission_handler(|kind| match kind {
+            PermissionKind::Microphone
+            | PermissionKind::Camera
+            | PermissionKind::DisplayCapture => PermissionResponse::Allow,
+            _ => PermissionResponse::Deny,
+        })
         .with_transparent(widget_mode || glass_window)
         .with_clipboard(true)
         .with_focused(true)

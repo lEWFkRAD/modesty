@@ -225,8 +225,10 @@ class SightDaemon:
         self.hologram_reader = HologramBoundsReader()
         self.hologram_rect: tuple[float, float, float, float] | None = None
         self.looking_at_hologram: bool = False
+        self._in_holo_hit_raw: bool = False
         self._hologram_dwell_start: float = 0.0
         self._hologram_look_until: float = 0.0
+        self._last_hologram_look_ts: float = 0.0
         self._last_work_target: dict[str, Any] | None = None
         self.uinput = UinputAbsolutePointer()
         self.rel_mouse = UinputRelativeMouse()
@@ -247,6 +249,15 @@ class SightDaemon:
         self.mouse_watcher = PhysicalMouseWatcher()
         self.kbd_watcher = PhysicalKeyboardWatcher()
         self.cursor_reader = DesktopCursorReader(self.screen_w, self.screen_h)
+        self._last_xptr_xy: tuple[float, float] | None = None
+        self._last_xptr_down: bool = False
+        self._last_xptr_move_ts: float = 0.0
+        self._last_xptr_poll_ts: float = 0.0
+        self._last_esc_down: bool = False
+        self._last_esc_press_ts: float = 0.0
+        self._last_esc_fire_ts: float = 0.0
+        self._last_esc_poll_ts: float = 0.0
+        self.double_esc_count: int = 0
         self.focus_ctl = GnomeFocusController()
 
         self._dictate_lock = threading.Lock()
@@ -388,6 +399,46 @@ class SightDaemon:
             if t is not None:
                 t.join(timeout=0.8)
 
+    def _check_double_esc(self, now_m: float) -> None:
+        """25 Hz zero-permission XQueryKeymap double-Esc kill-switch (fires takeover/cancel across the stack)."""
+        if (now_m - self._last_esc_poll_ts) < 0.04:
+            return
+        self._last_esc_poll_ts = now_m
+        esc_down = self.cursor_reader.query_escape_down()
+        if esc_down and not self._last_esc_down:
+            if self._last_esc_press_ts > 0.0 and (now_m - self._last_esc_press_ts) <= 0.55:
+                if (now_m - self._last_esc_fire_ts) >= 1.0:
+                    self._last_esc_fire_ts = now_m
+                    self._last_esc_press_ts = 0.0
+                    self.double_esc_count += 1
+                    threading.Thread(target=self._fire_double_esc_takeover, daemon=True, name="double-esc").start()
+            else:
+                self._last_esc_press_ts = now_m
+        self._last_esc_down = esc_down
+
+    def _fire_double_esc_takeover(self) -> None:
+        """Broadcast instant human takeover to Ghosthand daemon (:8767), Reflex loop (:8771), and Voice (:8768)."""
+        targets = [
+            (self.ghosthand_url, "/takeover", {"reason": "double_escape"}, True),
+            ("http://127.0.0.1:8771", "/cancel", {}, False),
+            ("http://127.0.0.1:8768", "/cancel_action", {"reason": "double_escape"}, False),
+        ]
+        auth_hdr = getattr(self.pusher, "_auth_header", None)
+        for base, path, body, use_auth in targets:
+            try:
+                u = urllib.parse.urlparse(base)
+                conn = http.client.HTTPConnection(u.hostname or "127.0.0.1", u.port or 80, timeout=0.6)
+                data = json.dumps(body).encode("utf-8")
+                hdrs = {"Content-Type": "application/json", "Content-Length": str(len(data))}
+                if use_auth and auth_hdr:
+                    hdrs["Authorization"] = auth_hdr
+                conn.request("POST", path, body=data, headers=hdrs)
+                resp = conn.getresponse()
+                resp.read()
+                conn.close()
+            except Exception:
+                pass
+
     def _push_loop(self) -> None:
         while not self._stop.is_set():
             self._push_event.wait(timeout=0.1)
@@ -423,11 +474,16 @@ class SightDaemon:
             snap_locked=self.hand_ctl.snap_locked,
             looking_at_hologram=self.looking_at_hologram,
         )
+        recently_looked_holo = (
+            self.hologram_rect is not None
+            and (self.looking_at_hologram or (self._last_hologram_look_ts > 0.0 and (now - self._last_hologram_look_ts) <= 1.5))
+        )
         return {
             "ok": True,
             "voice_state": self._voice_state,
-            "addressed_modesty": bool(self.looking_at_hologram),
+            "addressed_modesty": bool(recently_looked_holo),
             "hologram_active": self.hologram_rect is not None,
+            "hologram_look_age_ms": round((now - self._last_hologram_look_ts) * 1000.0, 1) if self._last_hologram_look_ts > 0.0 else None,
             "last_work_target": dict(self._last_work_target) if self._last_work_target else None,
             "latched": [round(self._latched_xy[0], 4), round(self._latched_xy[1], 4)] if self._latched_xy else None,
         }
@@ -709,11 +765,14 @@ class SightDaemon:
             int(round(cap.get(cv2.CAP_PROP_FPS) or 0)),
         ]
         period = 1.0 / float(self.fps)
+        mid_period = 1.0 / 20.0
+        idle_period = 1.0 / 10.0
+        last_infer_ts = 0.0
         try:
             while not self._stop.is_set():
                 t0 = time.monotonic()
-                ok, frame = cap.read()
-                if not ok or frame is None:
+                # Use zero-decode cap.grab() so skipped idle V4L2 frames don't burn CPU on MJPG decode!
+                if not cap.grab():
                     time.sleep(0.05)
                     continue
                 need_hands = (
@@ -721,6 +780,30 @@ class SightDaemon:
                     or self.hand_ctl.calibrating
                     or self.fusion.mode in ("hand_ray", "fused")
                 )
+                full_rate = (
+                    need_hands
+                    or self.hud_running()
+                    or self.control_cursor
+                    or self.auto_focus
+                )
+                mid_rate = (
+                    (self._voice_state != "idle")
+                    or self.looking_at_hologram
+                    or self._in_holo_hit_raw
+                    or (t0 - self._preview_requested_ts) <= 3.0
+                )
+                target_period = period if full_rate else (mid_period if mid_rate else idle_period)
+                self._check_double_esc(t0)
+                if not full_rate and (t0 - last_infer_ts) < target_period:
+                    rem = period - (time.monotonic() - t0)
+                    if rem > 0.001:
+                        time.sleep(rem)
+                    continue
+                ok, frame = cap.retrieve()
+                if not ok or frame is None:
+                    time.sleep(0.02)
+                    continue
+                last_infer_ts = t0
                 if need_hands and self.hand_worker is not None and self.hand_worker.active:
                     self.hand_worker.submit(frame, t0)
                 obs = self.detector.process(frame, force_hands=(need_hands and self.fusion.mode == "hand_ray"))
@@ -761,7 +844,23 @@ class SightDaemon:
 
                 # 1. Gaze-Bounded 1:1 Hand Fine-Tuner (pure EV_REL + AT-SPI magnetic aim-assist)
                 gaze_xy = (st.gaze_nx, st.gaze_ny) if (st.gaze_nx is not None and st.gaze_ny is not None and st.gaze_conf > 0.25) else None
-                phys_active = (now_m - self.mouse_watcher.last_move_ts) < 1.2
+                # Zero-permission XQueryPointer fallback tracks physical mouse movement & clicks
+                # even when /dev/input/by-id/* is restricted to the `input` group!
+                xptr_click_xy: tuple[float, float] | None = None
+                if (now_m - self._last_xptr_poll_ts) >= 0.04:
+                    self._last_xptr_poll_ts = now_m
+                    xst = self.cursor_reader.query_state()
+                    if xst is not None:
+                        xnx, xny, xdown = xst
+                        if self._last_xptr_xy is not None:
+                            if math.hypot(xnx - self._last_xptr_xy[0], xny - self._last_xptr_xy[1]) > 0.003:
+                                self._last_xptr_move_ts = now_m
+                        self._last_xptr_xy = (xnx, xny)
+                        if xdown and not self._last_xptr_down:
+                            xptr_click_xy = (xnx, xny)
+                        self._last_xptr_down = xdown
+
+                phys_active = (now_m - max(self.mouse_watcher.last_move_ts, self._last_xptr_move_ts)) < 1.2
                 kbd_active = (now_m - self.kbd_watcher.last_key_ts) < 1.6
                 snapped = (
                     self.pusher.last_snapped
@@ -783,26 +882,28 @@ class SightDaemon:
 
                 # 1a. Zero-effort online gaze drift adaptation on intentional physical or snapped clicks
                 if self.online_drift and self.calibrator.calibrated and obs.gaze_feat is not None and obs.blink_score < 0.22:
-                    click_xy: tuple[float, float] | None = self.hand_ctl.consume_click_xy()
+                    click_xy: tuple[float, float] | None = self.hand_ctl.consume_click_xy() or xptr_click_xy
                     if click_xy is None and self.mouse_watcher.consume_click() is not None:
                         click_xy = self.cursor_reader.query_norm()
                     if click_xy is not None:
                         self.calibrator.adapt_bias(obs.gaze_feat, click_xy[0], click_xy[1])
 
-                # 1b. Holographic 3D Mouse Eye-Contact Detection (requires >=0.22s intentional gaze dwell!)
+                # 1b. Holographic 3D Mouse Eye-Contact Detection (0.14s dwell + 1.4s hold for natural glance-and-talk!)
                 hrect = self.hologram_reader.read_rect(max_age_s=1.5)
                 self.hologram_rect = hrect
                 in_holo_hit = False
                 if hrect is not None and gaze_xy is not None:
                     hx0, hy0, hx1, hy1 = hrect
                     gx, gy = gaze_xy
-                    if (hx0 - 0.065) <= gx <= (hx1 + 0.065) and (hy0 - 0.11) <= gy <= (hy1 + 0.11):
+                    if (hx0 - 0.075) <= gx <= (hx1 + 0.075) and (hy0 - 0.12) <= gy <= (hy1 + 0.12):
                         in_holo_hit = True
+                self._in_holo_hit_raw = in_holo_hit
                 if in_holo_hit:
                     if self._hologram_dwell_start <= 0.0:
                         self._hologram_dwell_start = now_m
-                    if (now_m - self._hologram_dwell_start) >= 0.22:
-                        self._hologram_look_until = now_m + 0.45
+                    if (now_m - self._hologram_dwell_start) >= 0.14:
+                        self._hologram_look_until = now_m + 1.40
+                        self._last_hologram_look_ts = now_m
                 else:
                     self._hologram_dwell_start = 0.0
                 self.looking_at_hologram = (hrect is not None) and (now_m <= self._hologram_look_until)
@@ -1014,6 +1115,7 @@ def main() -> None:
                     "looking_at_hologram": daemon.looking_at_hologram,
                     "last_work_target": daemon._last_work_target,
                     "gesture_click": daemon.gesture_click,
+                    "double_esc_count": daemon.double_esc_count,
                     "uinput_error": daemon.uinput.error,
                     "raw_gaze_feat": [round(v, 4) for v in daemon.fusion.state.last_gaze_feat]
                     if daemon.fusion.state.last_gaze_feat

@@ -1029,9 +1029,222 @@ class HandCalibratorWindow(Gtk.Window):
         return True
 
 
+class CoachOverlayWindow(Gtk.Window):
+    """Lightweight click-through on-screen coaching ring + risky-action countdown pill.
+
+    Reads `/dev/shm/ghosthand_coach.json` and auto-exits immediately once `expires_at` passes
+    or `clear: true` is written (0% idle CPU/compositor overhead).
+    """
+
+    COACH_W = 380
+    COACH_H = 128
+    PILL_W = 500
+    PILL_H = 56
+    RING_CX = 52.0
+    RING_CY = 64.0
+
+    def __init__(self, coach_file: str = "/dev/shm/ghosthand_coach.json") -> None:
+        is_x11 = os.environ.get("GDK_BACKEND", "").lower() == "x11"
+        super().__init__(type=Gtk.WindowType.POPUP if is_x11 else Gtk.WindowType.TOPLEVEL)
+        self._coach_file = coach_file
+        self.set_title("Ghosthand Coach Overlay")
+        self.set_decorated(False)
+        self.set_app_paintable(True)
+        self.set_keep_above(True)
+        self.set_skip_taskbar_hint(True)
+        self.set_skip_pager_hint(True)
+        self.set_accept_focus(False)
+        self.set_focus_on_map(False)
+        if not is_x11:
+            self.set_type_hint(Gdk.WindowTypeHint.NOTIFICATION)
+        self.stick()
+
+        screen = self.get_screen()
+        visual = screen.get_rgba_visual()
+        if visual is not None:
+            self.set_visual(visual)
+
+        display = Gdk.Display.get_default()
+        mon = display.get_primary_monitor() or display.get_monitor(0)
+        geo = mon.get_geometry()
+        self._geo_x, self._geo_y = geo.x, geo.y
+        self._geo_w, self._geo_h = geo.width, geo.height
+
+        self._state: dict[str, Any] = {}
+        self._kind: str = ""
+        self._last_pos: tuple[int, int] | None = None
+        self._started_at: float = time.time()
+
+        self.connect("draw", self._on_draw)
+        self.connect("realize", self._apply_click_through)
+        self.connect("map-event", self._apply_click_through)
+        self.connect("configure-event", self._apply_click_through)
+        self.connect("destroy", lambda *_: Gtk.main_quit())
+
+        self.set_default_size(self.COACH_W, self.COACH_H)
+        self.resize(self.COACH_W, self.COACH_H)
+        self._read_and_position()
+        GLib.timeout_add(33, self._tick)
+
+    def _apply_click_through(self, *_args: Any) -> bool:
+        gdk_win = self.get_window()
+        if gdk_win is not None:
+            try:
+                gdk_win.input_shape_combine_region(cairo.Region(), 0, 0)
+            except Exception:
+                pass
+        return False
+
+    def _read_and_position(self) -> bool:
+        try:
+            with open(self._coach_file, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except Exception:
+            return False
+        if not isinstance(data, dict) or data.get("clear"):
+            return False
+        now = time.time()
+        exp = float(data.get("expires_at") or 0.0)
+        if exp <= now:
+            return False
+        self._state = data
+        kind = str(data.get("kind") or "coach")
+        if kind == "countdown":
+            w, h = self.PILL_W, self.PILL_H
+            wx = self._geo_x + (self._geo_w - w) // 2
+            wy = self._geo_y + 28
+        else:
+            w, h = self.COACH_W, self.COACH_H
+            tx = int(data.get("x") or (self._geo_w // 2))
+            ty = int(data.get("y") or (self._geo_h // 2))
+            wx = max(self._geo_x, min(self._geo_x + self._geo_w - w, tx - int(self.RING_CX)))
+            wy = max(self._geo_y, min(self._geo_y + self._geo_h - h, ty - int(self.RING_CY)))
+        if kind != self._kind:
+            self._kind = kind
+            self.set_size_request(w, h)
+            self.resize(w, h)
+        if self._last_pos != (wx, wy):
+            self._last_pos = (wx, wy)
+            self.move(wx, wy)
+        return True
+
+    def _tick(self) -> bool:
+        if not self._read_and_position():
+            self.destroy()
+            return False
+        self.queue_draw()
+        return True
+
+    @staticmethod
+    def _rounded_rect(cr: cairo.Context, x: float, y: float, w: float, h: float, r: float) -> None:
+        cr.new_sub_path()
+        cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+        cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+        cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+        cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
+        cr.close_path()
+
+    def _on_draw(self, _w: Gtk.Widget, cr: cairo.Context) -> bool:
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.0)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+
+        st = self._state
+        if not st:
+            return True
+        now = time.time()
+        rem = max(0.0, float(st.get("expires_at") or 0.0) - now)
+        kind = str(st.get("kind") or "coach")
+        label = str(st.get("label") or ("Action" if kind == "countdown" else "Click here"))
+
+        if kind == "countdown":
+            w, h = float(self.PILL_W), float(self.PILL_H)
+            self._rounded_rect(cr, 2.0, 2.0, w - 4.0, h - 4.0, 14.0)
+            cr.set_source_rgba(0.11, 0.06, 0.08, 0.94)
+            cr.fill_preserve()
+            pulse = 0.65 + 0.35 * math.sin(now * 9.0)
+            cr.set_source_rgba(0.98, 0.36, 0.28, pulse)
+            cr.set_line_width(2.4)
+            cr.stroke()
+
+            # Animated progress bar at bottom
+            total = max(1.0, float(st.get("expires_at") or now) - float(st.get("ts") or self._started_at))
+            frac = max(0.0, min(1.0, rem / total))
+            cr.set_source_rgba(0.98, 0.45, 0.25, 0.90)
+            self._rounded_rect(cr, 14.0, h - 9.0, max(6.0, (w - 28.0) * frac), 4.0, 2.0)
+            cr.fill()
+
+            # Warning dot + label
+            cr.set_source_rgba(0.99, 0.55, 0.22, 1.0)
+            cr.arc(26.0, 25.0, 6.5, 0, 2 * math.pi)
+            cr.fill()
+
+            cr.select_font_face("sans-serif", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+            cr.set_font_size(14.0)
+            cr.set_source_rgba(1.0, 0.96, 0.94, 0.98)
+            txt = f"{label[:46]}  ({int(math.ceil(rem))}s)"
+            cr.move_to(42.0, 25.0)
+            cr.show_text(txt)
+
+            cr.set_font_size(11.0)
+            cr.set_source_rgba(0.95, 0.72, 0.65, 0.90)
+            cr.move_to(42.0, 41.0)
+            cr.show_text("Say STOP or press Esc twice to cancel")
+            return True
+
+        # Coaching target ring + arrow + tooltip card
+        cx, cy = self.RING_CX, self.RING_CY
+        pulse = 5.0 * math.sin(now * 7.5)
+        r_outer = 28.0 + pulse
+
+        cr.set_source_rgba(0.18, 0.84, 0.96, 0.22)
+        cr.arc(cx, cy, r_outer + 8.0, 0, 2 * math.pi)
+        cr.fill()
+
+        cr.set_source_rgba(0.22, 0.88, 0.62, 0.96)
+        cr.set_line_width(3.2)
+        cr.arc(cx, cy, r_outer, 0, 2 * math.pi)
+        cr.stroke()
+
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.98)
+        cr.arc(cx, cy, 4.5, 0, 2 * math.pi)
+        cr.fill()
+
+        # Pointer arrow from tooltip to ring
+        bx, by = 104.0, 32.0
+        bw, bh = float(self.COACH_W) - bx - 8.0, 64.0
+        cr.set_source_rgba(0.22, 0.88, 0.62, 0.95)
+        cr.set_line_width(2.5)
+        cr.move_to(bx, cy)
+        cr.line_to(cx + 22.0, cy)
+        cr.stroke()
+
+        # Tooltip pill
+        self._rounded_rect(cr, bx, by, bw, bh, 12.0)
+        cr.set_source_rgba(0.06, 0.11, 0.18, 0.93)
+        cr.fill_preserve()
+        cr.set_source_rgba(0.22, 0.88, 0.62, 0.85)
+        cr.set_line_width(1.8)
+        cr.stroke()
+
+        cr.select_font_face("sans-serif", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        cr.set_font_size(11.0)
+        cr.set_source_rgba(0.32, 0.92, 0.72, 0.95)
+        cr.move_to(bx + 14.0, by + 22.0)
+        cr.show_text("GHOSTHAND COACH")
+
+        cr.set_font_size(14.0)
+        cr.set_source_rgba(0.95, 0.98, 1.0, 0.98)
+        cr.move_to(bx + 14.0, by + 44.0)
+        cr.show_text(label[:34])
+        return True
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Ghosthand Full-Screen Native Overlay")
-    ap.add_argument("--mode", choices=["hud", "pill", "calibrate", "recenter", "hand_calibrate"], default="hud")
+    ap.add_argument("--mode", choices=["hud", "pill", "coach", "calibrate", "recenter", "hand_calibrate"], default="hud")
+    ap.add_argument("--coach-file", default="/dev/shm/ghosthand_coach.json")
     args = ap.parse_args()
     signal.signal(signal.SIGINT, lambda *_: Gtk.main_quit())
     signal.signal(signal.SIGTERM, lambda *_: Gtk.main_quit())
@@ -1045,6 +1258,8 @@ def main() -> None:
         win = HandCalibratorWindow()
     elif args.mode == "pill":
         win = HandGesturePillWindow()
+    elif args.mode == "coach":
+        win = CoachOverlayWindow(coach_file=args.coach_file)
     else:
         win = FullscreenHudWindow()
     win.show_all()

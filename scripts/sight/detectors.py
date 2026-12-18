@@ -104,20 +104,27 @@ class MediaPipeTasksSightDetector:
         fh, fw = bgr.shape[:2]
         self._ts_ms = max(self._ts_ms + 1, int(obs.ts * 1000))
 
-        # 1) Stationary full-frame FaceLandmarker (consistent focal length & VIDEO tracker!)
-        face_rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        # 1) Stationary downscaled FaceLandmarker (640x360 cuts pixel bandwidth 4x with identical normalized coords!)
+        if fw > 640:
+            face_w = 640
+            face_h = max(180, int(round(fh * (face_w / float(fw)))))
+            face_bgr = cv2.resize(bgr, (face_w, face_h), interpolation=cv2.INTER_LINEAR)
+        else:
+            face_bgr = bgr
+            face_w, face_h = fw, fh
+        face_rgb = cv2.cvtColor(face_bgr, cv2.COLOR_BGR2RGB)
         face_mp_img = self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=face_rgb)
         fres = self._face_lm.detect_for_video(face_mp_img, self._ts_ms)
         if fres.face_landmarks:
             lm = fres.face_landmarks[0]
             if len(lm) >= 478:
-                aspect = float(fw) / float(max(1, fh))
+                aspect = float(face_w) / float(max(1, face_h))
 
                 def eye_ratio_isotropic(inner: int, outer: int, iris: int) -> tuple[float, float]:
-                    """Compute iris offset in isotropic pixel space using the rigid skull eye-corner frame.
+                    """Compute iris offset in isotropic eye-width units using the rigid skull eye-corner frame.
 
-                    Scaling both axes by eye width (instead of eyelid height) eliminates 16:9 aspect
-                    warping during head roll AND removes eyelid droop/squint distortion on vertical gaze.
+                    Returns isotropic (dx, dy) offsets centered at 0.0 so head-roll derotation is exact
+                    (no anisotropic X/Y warping when tilting head!).
                     """
                     ix0, iy0 = lm[inner].x * aspect, lm[inner].y
                     ox0, oy0 = lm[outer].x * aspect, lm[outer].y
@@ -130,14 +137,14 @@ class MediaPipeTasksSightDetector:
                     if vy < 0.0:
                         vx, vy = -vx, -vy
                     mx, my = 0.5 * (ix0 + ox0), 0.5 * (iy0 + oy0)
-                    rx = 0.5 + ((px - mx) * ux + (py - my) * uy) / elen
-                    ry = 0.5 + ((px - mx) * vx + (py - my) * vy) / (elen * 0.45)
-                    return max(-0.2, min(1.2, rx)), max(-0.2, min(1.2, ry))
+                    dx_iso = ((px - mx) * ux + (py - my) * uy) / elen
+                    dy_iso = ((px - mx) * vx + (py - my) * vy) / elen
+                    return dx_iso, dy_iso
 
-                lx, ly = eye_ratio_isotropic(33, 133, 468)
-                rx, ry = eye_ratio_isotropic(362, 263, 473)
-                iris_x = (lx + rx) * 0.5
-                iris_y = (ly + ry) * 0.5
+                ldx, ldy = eye_ratio_isotropic(33, 133, 468)
+                rdx, rdy = eye_ratio_isotropic(362, 263, 473)
+                dix_iso = (ldx + rdx) * 0.5
+                diy_iso = (ldy + rdy) * 0.5
 
                 yaw, pitch = 0.0, 0.0
                 if fres.facial_transformation_matrixes:
@@ -157,21 +164,24 @@ class MediaPipeTasksSightDetector:
                     bud = look_down - look_up
                     blink_score = max(bs.get("eyeBlinkLeft", 0.0), bs.get("eyeBlinkRight", 0.0))
 
-                # Exact world-space head-roll compensation (rotates head-local eye vectors by +roll
-                # into monitor-aligned coordinates so ear-to-shoulder head tilts stay locked on target!)
+                # Exact isotropic world-space head-roll compensation BEFORE vertical 0.45 scaling
+                # so ear-to-shoulder head tilts stay locked without diagonal X/Y warping!
                 roll = math.atan2(
-                    (lm[263].y - lm[33].y) * float(fh),
-                    max(1e-5, (lm[263].x - lm[33].x) * float(fw)),
+                    (lm[263].y - lm[33].y) * float(face_h),
+                    max(1e-5, (lm[263].x - lm[33].x) * float(face_w)),
                 )
                 if 0.02 < abs(roll) < 0.95:
                     cr_r, sr_r = math.cos(roll), math.sin(roll)
-                    dix, diy = iris_x - 0.5, iris_y - 0.5
-                    iris_x = 0.5 + (dix * cr_r - diy * sr_r)
-                    iris_y = 0.5 + (dix * sr_r + diy * cr_r)
+                    rx_iso = dix_iso * cr_r - diy_iso * sr_r
+                    ry_iso = dix_iso * sr_r + diy_iso * cr_r
+                    dix_iso, diy_iso = rx_iso, ry_iso
                     # blr has opposite X sign to unmirrored image X (+blr = subject right = -image X)
                     blr_w = blr * cr_r + bud * sr_r
                     bud_w = -blr * sr_r + bud * cr_r
                     blr, bud = blr_w, bud_w
+
+                iris_x = max(-0.2, min(1.2, 0.5 + dix_iso))
+                iris_y = max(-0.2, min(1.2, 0.5 + diy_iso / 0.45))
 
                 # Normalized head-translation & depth features for ultrawide parallax compensation:
                 # leaning left/right (face_cx), slouching (face_cy), or closer/further (iod)

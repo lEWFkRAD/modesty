@@ -338,11 +338,271 @@ class TestSightAndReflexUpgrades(unittest.TestCase):
             self.assertEqual(calls[-1], ("http://127.0.0.1:8769/mode", {"hand_control": False}))
 
             self.assertEqual(d._dispatch_command("stop"), "ghosthand:cancel")
-            urls = [u for u, _ in calls[-2:]]
+            urls = [u for u, _ in calls[-3:]]
             self.assertIn("http://127.0.0.1:8771/cancel", urls)
             self.assertIn("http://127.0.0.1:8767/cancel", urls)
+            self.assertIn("http://127.0.0.1:8767/coach/clear", urls)
+
+            self.assertEqual(d._dispatch_command("copy"), "uinput:ctrl+c")
+            self.assertEqual(calls[-1], ("http://127.0.0.1:8769/uinput/key", {"key": "c", "ctrl": True}))
         finally:
             gvoice._http_post_json = orig_post  # type: ignore[assignment]
+
+    def test_spectral_vad_and_phonetic_wake_words(self) -> None:
+        import ghosthand_voice as gvoice
+
+        # Phonetic wake-word aliases & persistent convo hang-up phrases
+        self.assertEqual(gvoice.strip_wake_word("Hey go stand, scroll down"), "scroll down")
+        self.assertEqual(gvoice.strip_wake_word("ghost and click that"), "click that")
+        self.assertEqual(gvoice.strip_modesty_wake_word("Hey modesti, summarize this"), "summarize this")
+        for phrase in ("I'm done", "im done", "hang up", "end the call", "thanks, that's all", "goodbye"):
+            self.assertIsNotNone(gvoice._HANGUP_RE.match(phrase), phrase)
+        self.assertIsNone(gvoice._HANGUP_RE.match("open Chrome on my desktop"))
+
+        # Spectral VAD rejects 70 Hz fan rumble and broadband white noise, detects 420 Hz speech!
+        vad = gvoice.AdaptiveSpeechVad()
+        t = np.arange(gvoice.BLOCK_SAMPLES, dtype=np.float32) / gvoice.SAMPLE_RATE
+        rumble = (np.sin(2 * np.pi * 70.0 * t) * 9000.0).astype(np.int16)
+        rng = np.random.default_rng(7)
+        white = (rng.normal(0.0, 0.15, size=gvoice.BLOCK_SAMPLES).clip(-1.0, 1.0) * 32767.0).astype(np.int16)
+        for _ in range(10):
+            self.assertEqual(vad.push(rumble), "none")
+        for _ in range(10):
+            self.assertEqual(vad.push(white), "none")
+
+        voice = ((np.sin(2 * np.pi * 420.0 * t) * 0.6 + np.sin(2 * np.pi * 840.0 * t) * 0.4) * 7000.0).astype(np.int16)
+        quiet = np.zeros(gvoice.BLOCK_SAMPLES, dtype=np.int16)
+        started = any(vad.push(voice) == "start" for _ in range(6))
+        self.assertTrue(started)
+        for _ in range(10):
+            vad.push(voice)
+        ended = any(vad.push(quiet) == "ready" for _ in range(20))
+        self.assertTrue(ended)
+
+    def test_gaze_saccade_snap(self) -> None:
+        cal_path = Path("/tmp/test_ghosthand_saccade_cal.json")
+        cal = sight.GazeCalibrator(path=cal_path)
+        cal.reset()
+        for feat, nx, ny in [
+            ([0.2, 0.5, -0.2, 0.0, -0.4, 0.0], 0.10, 0.50),
+            ([0.5, 0.5, 0.0, 0.0, 0.0, 0.0], 0.50, 0.50),
+            ([0.8, 0.5, 0.2, 0.0, 0.4, 0.0], 0.90, 0.50),
+            ([0.5, 0.2, 0.0, -0.2, 0.0, -0.4], 0.50, 0.15),
+            ([0.5, 0.8, 0.0, 0.2, 0.0, 0.4], 0.50, 0.85),
+        ]:
+            cal.add_sample(feat, nx, ny)
+        cal.solve()
+        eng = sight.SightFusionEngine(mode="eyes_pinch", calibrator=cal, screen_aspect=4096.0 / 1152.0)
+        # Fixate on left side
+        for i in range(5):
+            st_l = eng.update(sight.RawSightObservation(ts=1.0 + i * 0.02, gaze_feat=[0.2, 0.5, -0.2, 0.0, -0.4, 0.0], gaze_conf=0.94))
+        self.assertLess(st_l.nx, 0.20)
+        # Sudden saccade to far right -> must snap in ONE frame instead of lagging!
+        st_r = eng.update(sight.RawSightObservation(ts=1.12, gaze_feat=[0.8, 0.5, 0.2, 0.0, 0.4, 0.0], gaze_conf=0.94))
+        self.assertGreater(st_r.nx, 0.80)
+        cal.reset()
+
+    def test_delta_roi_crop_and_offset_mapping(self) -> None:
+        import ghosthand_daemon as daemon
+        import ghosthand_stream as gstream
+
+        # Small localized change on a 4096x1152 monitor produces a compact padded ROI
+        roi = daemon.compute_delta_roi(4096, 1152, [1200, 400, 1340, 460])
+        self.assertIsNotNone(roi)
+        rx0, ry0, rw, rh = roi  # type: ignore[misc]
+        self.assertLessEqual(rx0, 1200)
+        self.assertLessEqual(ry0, 400)
+        self.assertGreaterEqual(rw, 320)
+        self.assertGreaterEqual(rh, 240)
+        self.assertLess(rw * rh, 4096 * 1152 * 0.25)
+
+        # Large screen change (>28%) returns None so caller sends full frame
+        self.assertIsNone(daemon.compute_delta_roi(1920, 1080, [0, 0, 1500, 800]))
+
+        # ROI crop coordinate mapping adds (offset_x, offset_y) after scaling
+        mapped = gstream.resolve_control_payload(
+            {"action": "click", "x": 100, "y": 50},
+            {},
+            scale_x=2.0,
+            scale_y=2.0,
+            offset_x=1100,
+            offset_y=300,
+        )
+        self.assertEqual(mapped, {"action": "click", "x": 1300, "y": 400})
+
+    def test_speculative_click_target_and_tool_filter(self) -> None:
+        import ghosthand_stream as gstream
+
+        cmds = gstream.parse_commands('click_target "Send button"')
+        self.assertEqual(cmds, [{"action": "click", "instruction": "click Send button", "target_text": "Send button"}])
+        self.assertEqual(gstream._payload_str(cmds[0]), "click_target Send button")
+
+        dbl = gstream.parse_commands("double_click_target Inbox folder")
+        self.assertEqual(dbl, [{"action": "double_click", "instruction": "double_click Inbox folder", "target_text": "Inbox folder"}])
+
+        emitted: list[str] = []
+        flt = gstream.ToolCallFilter(emitted.append)
+        flt.feed("<tool_call><function=click_target><parameter=description>Submit</parameter></function></tool_call>")
+        self.assertEqual(emitted, ["click_target Submit"])
+
+    def test_reflex_mid_flight_steer_and_flush(self) -> None:
+        import ghosthand_stream as gstream
+
+        rl = gstream.ReflexLoop("http://127.0.0.1:8767", "http://127.0.0.1:8012", "qwen4-35b-a3b")
+        # Steering when idle returns False
+        self.assertFalse(rl.steer("wait, click the second one"))
+        # Steering while active queues text and triggers _steer_event
+        rl.active_goal = "open settings"
+        self.assertTrue(rl.steer("no, click Privacy instead"))
+        self.assertTrue(rl._steer_event.is_set())
+        drained = rl._drain_steers()
+        self.assertEqual(drained, ["no, click Privacy instead"])
+        self.assertFalse(rl._steer_event.is_set())
+
+    def test_voice_coach_steering_and_risky_countdown(self) -> None:
+        import ghosthand_voice as gvoice
+
+        self.assertEqual(gvoice.strip_coach_intent("show me where the export button is"), "the export button is")
+        self.assertEqual(gvoice.strip_coach_intent("point to Settings"), "Settings")
+        self.assertEqual(gvoice.strip_coach_intent("highlight the search bar"), "search bar")
+        self.assertIsNone(gvoice.strip_coach_intent("open Chrome"))
+
+        posts: list[tuple[str, dict]] = []
+        orig_post = gvoice._http_post_json
+        orig_get = gvoice._http_get_json
+        try:
+            def _fake_post(url: str, body: dict, timeout: float = 2.0):
+                posts.append((url, body))
+                if url.endswith("/steer"):
+                    return {"ok": True, "steered": True}
+                return {"ok": True}
+
+            def _fake_get(url: str, timeout: float = 1.0):
+                if url.endswith("/status"):
+                    return {"ok": True, "active_goal": "open settings"}
+                return {"ok": True}
+
+            gvoice._http_post_json = _fake_post  # type: ignore[assignment]
+            gvoice._http_get_json = _fake_get  # type: ignore[assignment]
+
+            d = gvoice.AlwaysOnVoiceDaemon(reflex_url="http://127.0.0.1:8771")
+            # 1) Coach mode routes to /goal with mode="coach"
+            res_coach = d._dispatch_command("show me where Settings is")
+            self.assertTrue(res_coach.startswith("reflex:coach"))
+            self.assertEqual(posts[-1][0], "http://127.0.0.1:8771/goal")
+            self.assertEqual(posts[-1][1].get("mode"), "coach")
+
+            # 2) Active reflex goal triggers mid-flight /steer instead of queuing a new goal
+            res_steer = d._dispatch_command("no click the second one")
+            self.assertEqual(res_steer, "reflex:steered (no click the second one)")
+            self.assertEqual(posts[-1], ("http://127.0.0.1:8771/steer", {"text": "no click the second one"}))
+
+            # 3) Background prefix sets mode="background" when idle
+            gvoice._http_get_json = lambda url, timeout=1.0: {"ok": True, "active_goal": None}  # type: ignore[assignment]
+            res_bg = d._dispatch_command("in the background on desktop open calculator")
+            self.assertIn("desktop/background", res_bg)
+            self.assertEqual(posts[-1][1].get("mode"), "background")
+        finally:
+            gvoice._http_post_json = orig_post  # type: ignore[assignment]
+            gvoice._http_get_json = orig_get  # type: ignore[assignment]
+
+    def test_daemon_prefetch_cache_and_takeover(self) -> None:
+        import json
+        import threading
+        import ghosthand_daemon as daemon
+
+        # Verify trigger_takeover increments both cancel_seq and takeover_seq and writes clear=True
+        fake = object.__new__(daemon.UnifiedGhosthand)
+        fake._cancel_requested = threading.Event()
+        fake._cancel_seq = 0
+        fake._takeover_seq = 0
+        fake._coach_lock = threading.Lock()
+        fake._coach_proc = None
+        fake._coach_shm_path = "/tmp/test_ghosthand_coach_clear.json"
+        out = fake.trigger_takeover("double_escape")
+        self.assertTrue(out["takeover"])
+        self.assertEqual(out["takeover_seq"], 1)
+        self.assertEqual(out["cancel_seq"], 1)
+        self.assertTrue(fake._cancel_requested.is_set())
+        saved = json.loads(Path("/tmp/test_ghosthand_coach_clear.json").read_text(encoding="utf-8"))
+        self.assertTrue(saved["clear"])
+        Path("/tmp/test_ghosthand_coach_clear.json").unlink(missing_ok=True)
+
+    def test_foveated_ultrawide_and_zoom_roi(self) -> None:
+        import ghosthand_daemon as daemon
+        import ghosthand_stream as gstream
+
+        # 4096x1152 ultrawide foveates cleanly to ~2051x1152 around gaze/cursor x
+        fov = daemon.compute_foveated_roi(4096, 1152, focus_x=3100)
+        self.assertIsNotNone(fov)
+        rx0, ry0, rw, rh = fov  # type: ignore[misc]
+        self.assertEqual(ry0, 0)
+        self.assertEqual(rh, 1152)
+        self.assertGreaterEqual(rw, 1900)
+        self.assertLessEqual(rw, 2200)
+        self.assertLessEqual(rx0, 3100)
+        self.assertGreaterEqual(rx0 + rw, 3100)
+
+        # Standard 16:9 display returns None (full frame already sharp)
+        self.assertIsNone(daemon.compute_foveated_roi(1920, 1080, focus_x=960))
+
+        # Stuck-loop zoom returns 960x640 centered on target
+        zm = daemon.compute_foveated_roi(4096, 1152, focus_x=1800, focus_y=600, zoom=True)
+        self.assertEqual(zm, (1320, 280, 960, 640))
+
+        # look_full command parsing + ToolCallFilter
+        self.assertEqual(gstream.parse_commands("look_full"), [{"__look_full__": True}])
+        out: list[str] = []
+        gstream.ToolCallFilter(out.append).feed("<tool_call><function=look_full></function></tool_call>")
+        self.assertEqual(out, ["look_full"])
+
+    def test_barge_in_detector_rejects_echo_triggers_on_speech(self) -> None:
+        import ghosthand_voice as gvoice
+
+        det = gvoice.BargeInDetector(required_frames=10, warmup_frames=8)
+        t = np.arange(gvoice.BLOCK_SAMPLES, dtype=np.float32) / gvoice.SAMPLE_RATE
+        # Steady far-field speaker echo (~0.04 amplitude) must NOT self-interrupt TTS
+        echo = ((np.sin(2 * np.pi * 450.0 * t) * 0.6 + np.sin(2 * np.pi * 900.0 * t) * 0.4) * 1400.0).astype(np.int16)
+        for _ in range(30):
+            self.assertFalse(det.push(echo, tts_out_rms=0.18))
+
+        # Strong near-field human voice (~0.35 amplitude) sustained >= 200ms MUST trigger barge-in
+        human = ((np.sin(2 * np.pi * 380.0 * t) * 0.6 + np.sin(2 * np.pi * 760.0 * t) * 0.4) * 12000.0).astype(np.int16)
+        triggered = any(det.push(human, tts_out_rms=0.12) for _ in range(14))
+        self.assertTrue(triggered)
+
+    def test_macro_memory_record_lookup_and_self_heal(self) -> None:
+        import ghosthand_macros as gm
+
+        mpath = Path("/tmp/test_ghosthand_macros_store.json")
+        mpath.unlink(missing_ok=True)
+        mem = gm.MacroMemory(path=mpath)
+
+        # Raw pixel clicks without target_text are rejected (too brittle across window moves)
+        self.assertFalse(mem.record("desktop", "chrome", "click random", [{"action": "click", "x": 120, "y": 240}]))
+
+        # Semantic steps record cleanly and match normalized goal strings
+        ok = mem.record(
+            "desktop",
+            "chrome",
+            "Search for weather!",
+            [
+                {"action": "click", "x": 500, "y": 100, "target_text": "Address bar"},
+                {"action": "type", "text": "weather"},
+                {"action": "key", "key": "Return"},
+            ],
+        )
+        self.assertTrue(ok)
+        steps = mem.lookup("desktop", "Chrome", "search for weather")
+        self.assertIsNotNone(steps)
+        self.assertEqual(len(steps), 3)  # type: ignore[arg-type]
+        self.assertNotIn("x", steps[0])  # type: ignore[index]
+        self.assertEqual(steps[0]["target_text"], "Address bar")  # type: ignore[index]
+
+        # Self-healing invalidation evicts drifted macro
+        self.assertTrue(mem.invalidate("desktop", "chrome", "search for weather"))
+        self.assertIsNone(mem.lookup("desktop", "chrome", "search for weather"))
+        mpath.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

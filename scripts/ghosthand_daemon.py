@@ -917,7 +917,7 @@ class UnifiedGhosthand:
         self.desktop_win_index = FastX11WindowIndex(display=self.desktop_env.get("DISPLAY", ":0"), ttl_s=0.6)
         self.desktop_input = DirectXTestInput(display=self.desktop_env.get("DISPLAY", ":0"))
         self.atspi = DirectCAtspiEngine()
-        self.vision = InProcessDexterEngine("cuda:0")
+        self.vision = InProcessDexterEngine("cuda:0" if torch.cuda.is_available() else "cpu")
         self._prewarm_lock = threading.Lock()
         self._prewarm_cache: dict[str, dict[str, Any]] = {}
         self._recent_context: list[dict[str, Any]] = []
@@ -1032,6 +1032,8 @@ class UnifiedGhosthand:
             raise ValueError("command must be non-empty")
         if workspace == "ghost" and os.path.basename(cmd[0]) in ("gnome-terminal", "terminal") and shutil.which("alacritty"):
             cmd = ["alacritty"] + cmd[1:]
+        elif workspace == "ghost" and os.path.basename(cmd[0]) == "alacritty" and not shutil.which("alacritty") and shutil.which("xterm"):
+            cmd = ["xterm"] + cmd[1:]
         env = self.ghost_child_env() if workspace == "ghost" else dict(self.desktop_env, GDK_BACKEND="x11", QT_QPA_PLATFORM="xcb")
         env.pop("WAYLAND_DISPLAY", None)
         proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
@@ -2180,7 +2182,7 @@ VIEWER_HTML = """<!doctype html>
 </style></head><body>
 <header>
   <div class="row">
-    <span class="pill">GHOSTHAND UNIFIED :99</span>
+    <span class="pill">GHOSTHAND UNIFIED :99 &middot; __HOST__</span>
     <span id="sight-pill" class="pill-sight">SIGHT: idle</span>
     <button id="tab-ghost" class="btn active" onclick="setView('ghost')">Ghost Desktop (:99)</button>
     <button id="tab-cams" class="btn" onclick="setView('cams')">Dual Sight Cameras</button>
@@ -2317,7 +2319,7 @@ def make_handler(rt: UnifiedGhosthand):
         def do_GET(self) -> None:
             path = self.path.split("?", 1)[0]
             if path in ("/", "/index.html"):
-                raw = VIEWER_HTML.encode("utf-8")
+                raw = VIEWER_HTML.replace("__HOST__", os.uname().nodename).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))

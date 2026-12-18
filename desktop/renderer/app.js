@@ -4631,6 +4631,11 @@ async function init() {
     getClientOrigin: () => CLIENT_ORIGIN,
     getHeaders: buildHeaders,
     apiFetch,
+    api: async (path, opts) => {
+      const r = await apiFetch(path, opts);
+      if (!r.ok) throw new Error("Gateway API request failed (" + r.status + "): " + path);
+      return r.json();
+    },
     getSessionId: () => currentSession,
     setSessionId: (id) => { currentSession = id; },
     getActiveScope: () => window.StudioModules?.ScopeFrame?.getActive?.() || { name: 'code', label: 'Code', no_rsi_export: false },

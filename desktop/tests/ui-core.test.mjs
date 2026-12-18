@@ -57,6 +57,9 @@ test('Native Rust modesty-desktop security, bridge, and widget invariants', () =
   assert.match(rustMain, /"--widget"/, 'Rust shell must support --widget mode');
   assert.match(rustMain, /hostname_str/, 'Rust shell must expose clientOrigin hostname');
   assert.match(bridge, /window\.modestyDesktop\s*=/, 'Bridge must expose window.modestyDesktop');
+  assert.match(bridge, /focusWebview\s*:\s*\(\)\s*=>\s*invoke\('focus_webview'\)/, 'Bridge must expose focusWebview() for Wayland/WebKitGTK keyboard focus recovery');
+  assert.match(rustMain, /"focus_webview"/, 'Rust shell must handle focus_webview IPC');
+  assert.match(rustMain, /UserEvent::FocusWebView/, 'Rust shell must focus WebView after page load');
   assert.match(bridge, /window\.modestyWidget\s*=/, 'Bridge must expose window.modestyWidget');
 });
 

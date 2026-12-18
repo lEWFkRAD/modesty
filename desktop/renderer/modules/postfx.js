@@ -211,15 +211,17 @@
       }
     });
 
-    // Wayland/WebKitGTK keyboard focus recovery when clicking into composer
+    // Wayland/WebKitGTK keyboard focus recovery when clicking into composer or any text field
     document.addEventListener('pointerdown', (e) => {
-      if (e.target.closest('#msg') || (e.target.closest('.composer-shell') && !e.target.closest('button, .m01-exp-pill'))) {
+      const editable = e.target.closest('input, textarea, select, [contenteditable="true"]');
+      const inComposer = e.target.closest('#msg') || (e.target.closest('.composer-shell') && !e.target.closest('button, .m01-exp-pill'));
+      if (editable || inComposer) {
         if (window.modestyDesktop && typeof window.modestyDesktop.focusWebview === 'function') {
           window.modestyDesktop.focusWebview().catch(() => {});
         }
-        const msg = document.getElementById('msg');
-        if (msg && document.activeElement !== msg) {
-          setTimeout(() => msg.focus(), 0);
+        const target = editable || document.getElementById('msg');
+        if (target && document.activeElement !== target) {
+          setTimeout(() => target.focus(), 0);
         }
       }
     });

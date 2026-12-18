@@ -34,6 +34,7 @@ enum UserEvent {
     Ipc { id: u64, cmd: String, args: Value },
     IpcReply { id: u64, ok: bool, payload: Value },
     OpenExternal(String),
+    FocusWebView,
 }
 
 struct AppConfig {
@@ -884,6 +885,11 @@ fn handle_ipc(ctx: IpcCtx<'_>, id: u64, cmd: &str, args: Value) {
             send_ipc_reply(webview, id, true, &Value::Bool(true));
             *control_flow = ControlFlow::Exit;
         }
+        "focus_webview" => {
+            window.set_focus();
+            let _ = webview.focus();
+            send_ipc_reply(webview, id, true, &Value::Bool(true));
+        }
         _ => send_ipc_reply(
             webview,
             id,
@@ -1074,6 +1080,14 @@ fn main() -> wry::Result<()> {
             let _ = ext_proxy.send_event(UserEvent::OpenExternal(url));
             NewWindowResponse::Deny
         })
+        .with_on_page_load_handler({
+            let load_proxy = proxy.clone();
+            move |ev, _| {
+                if matches!(ev, wry::PageLoadEvent::Finished) {
+                    let _ = load_proxy.send_event(UserEvent::FocusWebView);
+                }
+            }
+        })
         .with_url(start_url);
 
     #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -1085,6 +1099,8 @@ fn main() -> wry::Result<()> {
         let vbox = window.default_vbox().expect("GTK default vbox missing");
         builder.build_gtk(vbox)?
     };
+
+    let _ = webview.focus();
 
     if !widget_mode && (initial_scale - 1.0).abs() > 0.001 {
         let _ = webview.zoom(initial_scale);
@@ -1113,11 +1129,21 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(UserEvent::OpenExternal(url)) => {
                 let _ = handle_open_path(&url);
             }
+            Event::UserEvent(UserEvent::FocusWebView) => {
+                window.set_focus();
+                let _ = webview.focus();
+                let _ = webview.evaluate_script(
+                    "if (document.body?.dataset?.activeView === 'chat') { const m = document.getElementById('msg'); if (m && document.activeElement !== m) m.focus(); }",
+                );
+            }
             Event::WindowEvent {
                 event: WindowEvent::Focused(true),
                 ..
             } => {
                 let _ = webview.focus();
+                let _ = webview.evaluate_script(
+                    "const ae = document.activeElement; const isSightCtrl = ae && (ae.id === 'desktop-sight-btn' || ae.id === 'desktop-mic-btn' || ae.classList?.contains('vs-chip')); if ((!ae || ae === document.body || isSightCtrl) && document.body?.dataset?.activeView === 'chat') { document.getElementById('msg')?.focus(); }",
+                );
             }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,

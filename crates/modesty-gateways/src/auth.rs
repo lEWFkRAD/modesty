@@ -757,7 +757,9 @@ pub(crate) async fn csrf_origin_guard(
         if let Some(orig) = origin {
             let is_null_or_file = orig.eq_ignore_ascii_case("null")
                 || orig.eq_ignore_ascii_case("file://")
-                || orig.eq_ignore_ascii_case("modesty://localhost");
+                || orig.eq_ignore_ascii_case("modesty://localhost")
+                || orig.eq_ignore_ascii_case("http://modesty.localhost")
+                || orig.eq_ignore_ascii_case("https://modesty.localhost");
             if is_null_or_file {
                 if !(has_valid_bearer() || is_electron_loopback()) {
                     return (StatusCode::FORBIDDEN, "forbidden cross-origin request")
@@ -776,6 +778,33 @@ pub(crate) async fn csrf_origin_guard(
     next.run(req).await
 }
 
+/// Return the canonical static CORS origin for native Modesty Desktop WebViews
+/// targeting any allowed gateway host (loopback, Tailscale, or public Cloudflare host).
+/// Never reflects arbitrary origins and never enables credentialed cookie CORS;
+/// public hosts still enforce Bearer token auth in `public_host_token_gate` and `csrf_origin_guard`.
+pub(crate) fn desktop_cors_origin(headers: &HeaderMap) -> Option<&'static str> {
+    let host_ok = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .is_none_or(is_allowed_host_header);
+    if !host_ok {
+        return None;
+    }
+    let origin = headers
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)?;
+    if origin.eq_ignore_ascii_case("modesty://localhost") {
+        Some("modesty://localhost")
+    } else if origin.eq_ignore_ascii_case("http://modesty.localhost") {
+        Some("http://modesty.localhost")
+    } else if origin.eq_ignore_ascii_case("https://modesty.localhost") {
+        Some("https://modesty.localhost")
+    } else {
+        None
+    }
+}
+
 /// Apply standard defensive response headers across gateway routes.
 pub(crate) async fn security_headers_middleware(
     req: axum::http::Request<Body>,
@@ -786,28 +815,17 @@ pub(crate) async fn security_headers_middleware(
         || path.starts_with("/api/build-watch/")
         || path == "/api/file"
         || path.starts_with("/api/raw/");
-    let allow_desktop_cors = !is_public_host(req.headers())
-        && req
-            .headers()
-            .get(header::HOST)
-            .and_then(|v| v.to_str().ok())
-            .map(normalize_host)
-            .is_some_and(is_loopback_host)
-        && req
-            .headers()
-            .get(header::ORIGIN)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|o| o.eq_ignore_ascii_case("modesty://localhost"));
-    let mut resp = if allow_desktop_cors && *req.method() == Method::OPTIONS {
+    let desktop_cors = desktop_cors_origin(req.headers());
+    let mut resp = if desktop_cors.is_some() && *req.method() == Method::OPTIONS {
         StatusCode::NO_CONTENT.into_response()
     } else {
         next.run(req).await
     };
     let h = resp.headers_mut();
-    if allow_desktop_cors {
+    if let Some(allowed_origin) = desktop_cors {
         h.insert(
             header::ACCESS_CONTROL_ALLOW_ORIGIN,
-            HeaderValue::from_static("modesty://localhost"),
+            HeaderValue::from_static(allowed_origin),
         );
         h.insert(
             header::ACCESS_CONTROL_ALLOW_METHODS,
@@ -818,6 +836,10 @@ pub(crate) async fn security_headers_middleware(
             HeaderValue::from_static(
                 "Authorization, Content-Type, X-CSRF-Token, X-Basalt-Scope, X-Modesty-Client",
             ),
+        );
+        h.insert(
+            header::ACCESS_CONTROL_MAX_AGE,
+            HeaderValue::from_static("600"),
         );
         h.entry(header::VARY)
             .or_insert_with(|| HeaderValue::from_static("Origin"));

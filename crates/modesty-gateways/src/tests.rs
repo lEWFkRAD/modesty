@@ -1580,6 +1580,54 @@ async fn security_hardening_csrf_dns_rebinding_xml_logout_and_fcm() {
         .unwrap();
     assert_eq!(null_pub_bearer.status(), StatusCode::OK);
 
+    // 2b. Native Modesty Desktop WebView CORS (modesty://localhost) works on public host
+    // with preflight OPTIONS returning 204 and authenticated GET returning ACAO.
+    let desktop_preflight = client
+        .request(reqwest::Method::OPTIONS, format!("{base}/api/status"))
+        .header("Host", "modesty.onyxisystems.com")
+        .header("Origin", "modesty://localhost")
+        .header("Access-Control-Request-Method", "GET")
+        .header("Access-Control-Request-Headers", "authorization")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(desktop_preflight.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        desktop_preflight
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+        Some("modesty://localhost")
+    );
+    let desktop_get = client
+        .get(format!("{base}/api/health"))
+        .header("Host", "modesty.onyxisystems.com")
+        .header("Origin", "modesty://localhost")
+        .header("Authorization", "Bearer tok+secret/42")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(desktop_get.status(), StatusCode::OK);
+    assert_eq!(
+        desktop_get
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+        Some("modesty://localhost")
+    );
+    let evil_preflight = client
+        .request(reqwest::Method::OPTIONS, format!("{base}/api/status"))
+        .header("Host", "modesty.onyxisystems.com")
+        .header("Origin", "https://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_ne!(evil_preflight.status(), StatusCode::NO_CONTENT);
+    assert!(evil_preflight
+        .headers()
+        .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+        .is_none());
+
     // 3. Origin: null on loopback requires Electron UA (or valid Bearer)
     let null_local_browser = client
         .post(format!("{base}/api/sessions"))

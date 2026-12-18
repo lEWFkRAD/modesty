@@ -145,23 +145,24 @@ pub fn open_identity_and_store(data_dir: &Path) -> Result<(PeerIdentity, PeerSto
     Ok((identity, store))
 }
 
+fn build_peer_http_client(timeout: Option<Duration>) -> reqwest::Client {
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10));
+    if let Some(t) = timeout {
+        builder = builder.timeout(t);
+    }
+    builder.build().unwrap_or_else(|_| reqwest::Client::new())
+}
+
 /// Builds a redirect-disabled HTTP client for peer relay requests (prevents 3xx SSRF).
 pub fn peer_http_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(20))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+    build_peer_http_client(Some(Duration::from_secs(20)))
 }
 
 /// Builds a redirect-disabled HTTP client suitable for long-lived SSE mailbox streams.
 pub fn peer_sse_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(10))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+    build_peer_http_client(None)
 }
 
 /// Validates a relay URL syntactically and resolves its DNS addresses to ensure none

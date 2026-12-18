@@ -36,6 +36,26 @@ pub use telegram::{
     run_telegram_gateway,
 };
 
+/// Build a `reqwest::Client` with explicit connect/request timeouts and optional
+/// redirect suppression. Preserves each caller's exact timeout and redirect policy.
+pub(crate) fn build_http_client(
+    connect_timeout: Option<Duration>,
+    timeout: Option<Duration>,
+    no_redirect: bool,
+) -> reqwest::Client {
+    let mut builder = reqwest::Client::builder();
+    if let Some(ct) = connect_timeout {
+        builder = builder.connect_timeout(ct);
+    }
+    if let Some(t) = timeout {
+        builder = builder.timeout(t);
+    }
+    if no_redirect {
+        builder = builder.redirect(reqwest::redirect::Policy::none());
+    }
+    builder.build().unwrap_or_else(|_| reqwest::Client::new())
+}
+
 pub(crate) use attachments::{
     api_cancel_session_turn, api_chat, api_push_register, decode_upload_b64,
     spawn_bounded_event_bridge, sse_payload_stream_bounded, sse_response_headers,

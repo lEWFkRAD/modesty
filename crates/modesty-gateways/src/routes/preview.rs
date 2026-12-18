@@ -173,12 +173,11 @@ pub(crate) fn build_watch_server_path() -> Option<PathBuf> {
 pub(crate) fn build_watch_http_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .connect_timeout(Duration::from_millis(800))
-            .timeout(Duration::from_secs(15))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
+        crate::build_http_client(
+            Some(Duration::from_millis(800)),
+            Some(Duration::from_secs(15)),
+            true,
+        )
     })
 }
 

@@ -181,16 +181,6 @@ async fn execute_tool_call(
         }
     }
 }
-fn truncate_cua_gate_text(text: &str, max_chars: usize) -> String {
-    let trimmed = text.trim();
-    if trimmed.chars().count() <= max_chars {
-        trimmed.to_string()
-    } else {
-        let mut out: String = trimmed.chars().take(max_chars).collect();
-        out.push_str(" [...]");
-        out
-    }
-}
 
 fn cua_plugin_tool_target(eff: &EffectRequest) -> Option<(&str, &str)> {
     let EffectRequest::PluginTool {
@@ -227,7 +217,7 @@ async fn check_cua_risk_gate(
         return None;
     }
     let args_text = env.rt.scrub(&args.to_string());
-    let action = truncate_cua_gate_text(
+    let action = crate::truncate_with_ellipsis(
         &format!("plugin {plugin}.{tool} args={args_text}"),
         crate::decision::CUA_GATE_MAX_ACTION_CHARS,
     );
@@ -236,7 +226,7 @@ async fn check_cua_risk_gate(
     } else {
         format!(
             "User task: {}",
-            truncate_cua_gate_text(
+            crate::truncate_with_ellipsis(
                 env.turn_goal,
                 crate::decision::CUA_GATE_MAX_OBSERVATION_CHARS
             )
@@ -319,7 +309,7 @@ async fn annotate_cua_step_gate(
     }
     let observation = format!(
         "tool {plugin}.{tool} result: {}",
-        truncate_cua_gate_text(&outcome.output, 600)
+        crate::truncate_with_ellipsis(&outcome.output, 600)
     );
     if let Some((done, decision_id)) = env
         .rt

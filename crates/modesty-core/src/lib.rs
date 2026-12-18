@@ -137,3 +137,16 @@ pub use watchstander::{
     WatchLeaseGuard, WatchTelemetrySnapshot, WatchTickOptions, WatchTickReport,
     DEFAULT_BG_MAX_TEMP_C,
 };
+
+/// Trim surrounding whitespace and clip to `max_chars` Unicode scalar values,
+/// appending `" [...]"` when truncated.
+pub(crate) fn truncate_with_ellipsis(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_string()
+    } else {
+        let mut out: String = trimmed.chars().take(max_chars).collect();
+        out.push_str(" [...]");
+        out
+    }
+}

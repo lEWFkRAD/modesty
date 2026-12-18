@@ -147,11 +147,11 @@ fn discover_local_doc_reader(rt: &ModestyRuntime) -> Option<LocalDocReaderConfig
 }
 
 fn doc_http_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(60))
-        .connect_timeout(Duration::from_secs(4))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+    crate::build_http_client(
+        Some(Duration::from_secs(4)),
+        Some(Duration::from_secs(60)),
+        false,
+    )
 }
 
 async fn has_anydoc_plugin(rt: &ModestyRuntime) -> bool {

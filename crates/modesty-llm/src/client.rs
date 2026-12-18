@@ -134,6 +134,15 @@ impl Clone for BasaltClient {
     }
 }
 
+fn build_pooled_http_client(connect_timeout: Duration) -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(connect_timeout)
+        .tcp_nodelay(true)
+        .pool_max_idle_per_host(16)
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
 #[derive(Default)]
 struct StreamTelemetry {
     tir_hops: Vec<TirHopRecord>,
@@ -163,18 +172,8 @@ impl BasaltClient {
             .map(ToString::to_string);
         let default_tir_header = reqwest::header::HeaderValue::from_str(&config.tir_mode).ok();
         let default_cwd_header = reqwest::header::HeaderValue::from_str(&config.cwd).ok();
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .tcp_nodelay(true)
-            .pool_max_idle_per_host(16)
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
-        let external_http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(15))
-            .tcp_nodelay(true)
-            .pool_max_idle_per_host(16)
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let http = build_pooled_http_client(Duration::from_secs(10));
+        let external_http = build_pooled_http_client(Duration::from_secs(15));
         let base = config.base_url.trim_end_matches('/');
         Self {
             status_url: format!("{base}/status"),

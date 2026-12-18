@@ -256,11 +256,11 @@ async fn sovereign_studio_endpoints_end_to_end() {
         let _ = axum::serve(listener, app).await;
     });
 
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    let client = crate::build_http_client(
+        Some(Duration::from_secs(10)),
+        Some(Duration::from_secs(30)),
+        false,
+    );
     let base = format!("http://{addr}");
 
     // 1. Scopes GET & POST active
@@ -497,11 +497,11 @@ async fn harness_ergonomics_http_routes_end_to_end() {
         let _ = axum::serve(listener, app).await;
     });
 
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    let client = crate::build_http_client(
+        Some(Duration::from_secs(10)),
+        Some(Duration::from_secs(30)),
+        false,
+    );
     let base = format!("http://{addr}");
 
     // 1. GET /api/todos/:session
@@ -717,11 +717,11 @@ async fn serve_file_denylist_traversal_and_security_headers() {
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    let client = crate::build_http_client(
+        Some(Duration::from_secs(10)),
+        Some(Duration::from_secs(30)),
+        false,
+    );
     let base = format!("http://{addr}");
 
     // Hard denylist: master.key, vault.enc, apns_key.p8, gateway_token, *.db, ../ traversal -> 403
@@ -843,10 +843,7 @@ async fn public_host_auth_case_insensitive_cookie_and_csrf_guard() {
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = crate::build_http_client(None, None, true);
     let base = format!("http://{addr}");
 
     // 1. Case-insensitive public host WITHOUT token -> 401
@@ -999,11 +996,11 @@ async fn twilio_hmac_validation() {
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    let client = crate::build_http_client(
+        Some(Duration::from_secs(10)),
+        Some(Duration::from_secs(30)),
+        false,
+    );
     let base = format!("http://{addr}");
 
     // Twilio webhook rejects missing/bad HMAC signature with 403, accepts valid HMAC-SHA1
@@ -1121,11 +1118,11 @@ async fn jobs_api_endpoints_work_end_to_end() {
         axum::serve(listener, app).await.unwrap();
     });
     let base = format!("http://{addr}");
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    let client = crate::build_http_client(
+        Some(Duration::from_secs(10)),
+        Some(Duration::from_secs(30)),
+        false,
+    );
 
     // 1. GET /api/jobs
     let list: Value = client
@@ -1282,11 +1279,11 @@ async fn subagents_api_endpoints_work_end_to_end() {
         let _ = axum::serve(listener, app).await;
     });
 
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    let client = crate::build_http_client(
+        Some(Duration::from_secs(10)),
+        Some(Duration::from_secs(30)),
+        false,
+    );
     let base = format!("http://{addr}");
 
     // 1. GET /api/subagents?session_id=sess-xyz
@@ -1364,10 +1361,7 @@ async fn subagents_api_endpoints_work_end_to_end() {
     assert_eq!(strip_token_from_query(Some("token=secret123")), "");
 
     // 7. GET /api/build-watch strips ?token= on 307 redirect and sets nosniff
-    let no_redir = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let no_redir = crate::build_http_client(None, None, true);
     let redir = no_redir
         .get(format!("{base}/api/build-watch?token=abc&view=build"))
         .send()
@@ -1677,10 +1671,7 @@ async fn security_hardening_csrf_dns_rebinding_xml_logout_and_fcm() {
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = crate::build_http_client(None, None, true);
     let base = format!("http://{addr}");
 
     // 1. Origin: null rejected on public host (cookie auth & even Electron UA)

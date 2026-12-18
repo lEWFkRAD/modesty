@@ -168,11 +168,11 @@ async fn read_bounded_body(resp: reqwest::Response, limit: usize) -> String {
 
 fn push_client() -> &'static reqwest::Client {
     PUSH_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(15))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
+        crate::build_http_client(
+            Some(Duration::from_secs(5)),
+            Some(Duration::from_secs(15)),
+            false,
+        )
     })
 }
 

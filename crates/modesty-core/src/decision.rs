@@ -23,6 +23,7 @@ use serde_json::{json, Value};
 
 use crate::config::ModestyConfig;
 use crate::sentinel::NewSentinelCase;
+use crate::truncate_with_ellipsis as trunc;
 
 const INTERACTIVE_TIMEOUT: Duration = Duration::from_millis(2500);
 const BACKGROUND_TIMEOUT: Duration = Duration::from_secs(8);
@@ -785,17 +786,6 @@ impl DecisionClient {
         let action = format!("plugin cua tool={} args={serialized}", tool.trim());
         self.cua_action_risk_verdict(&action, observation, evidence_refs, session_id)
             .await
-    }
-}
-
-fn trunc(s: &str, max_chars: usize) -> String {
-    let trimmed = s.trim();
-    if trimmed.chars().count() <= max_chars {
-        trimmed.to_string()
-    } else {
-        let mut out: String = trimmed.chars().take(max_chars).collect();
-        out.push_str(" [...]");
-        out
     }
 }
 

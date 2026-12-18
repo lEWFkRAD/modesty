@@ -254,11 +254,11 @@ pub(crate) struct VoiceTtsReq {
 pub(crate) fn voice_http() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(4))
-            .timeout(Duration::from_secs(18))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
+        crate::build_http_client(
+            Some(Duration::from_secs(4)),
+            Some(Duration::from_secs(18)),
+            false,
+        )
     })
 }
 

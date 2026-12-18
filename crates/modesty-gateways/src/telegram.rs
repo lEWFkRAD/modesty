@@ -651,11 +651,11 @@ pub async fn run_discord_gateway(
     channel_ids: Vec<String>,
     allowed_user_ids: Vec<String>,
 ) -> Result<()> {
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    let client = crate::build_http_client(
+        Some(Duration::from_secs(10)),
+        Some(Duration::from_secs(30)),
+        false,
+    );
     let auth = format!("Bot {bot_token}");
 
     // Fetch our own bot user ID so we never reply to ourselves.
@@ -1031,10 +1031,7 @@ pub async fn run_telegram_gateway(
     bot_token: String,
     allowed_chat_ids: Vec<i64>,
 ) -> Result<()> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(45))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    let client = crate::build_http_client(None, Some(Duration::from_secs(45)), false);
     let base = format!("https://api.telegram.org/bot{bot_token}");
 
     // Load configured parse mode (defaults to Markdown)

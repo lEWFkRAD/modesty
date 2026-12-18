@@ -952,33 +952,44 @@ pub async fn autostart_configured_gateways(runtime: Arc<ModestyRuntime>) {
     autostart_configured_gateways_with_state(AppState::new(runtime)).await;
 }
 
+/// Merge `config.toml` `telegram_allowed_chat_ids` with vault `telegram/allowed_chats`,
+/// preserving first-seen order and deduplicating.
+pub(crate) fn merge_allowed_chat_ids(
+    config_ids: &[i64],
+    vault_ids: impl IntoIterator<Item = i64>,
+) -> Vec<i64> {
+    let mut out = Vec::new();
+    for id in config_ids.iter().copied().chain(vault_ids) {
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// Telegram chat allowlist decision. Fails closed: an empty allowlist denies every chat.
+pub(crate) fn telegram_chat_allowed(allowed: &[i64], chat_id: i64) -> bool {
+    !allowed.is_empty() && allowed.contains(&chat_id)
+}
+
 pub async fn autostart_configured_gateways_with_state(state: AppState) {
     let runtime = state.runtime.clone();
+    let config_allowed = runtime.config.telegram_allowed_chat_ids.clone();
     let (tg, dc) = {
         let vault = runtime.vault.read().await;
+        let vault_allowed = parse_i64_csv(
+            vault
+                .get_unscoped("telegram", "allowed_chats")
+                .unwrap_or(""),
+        );
+        let merged_allowed = merge_allowed_chat_ids(&config_allowed, vault_allowed);
         let tg = vault
             .get_unscoped("telegram", "bot_token")
-            .map(|t| {
-                (
-                    t.to_string(),
-                    parse_i64_csv(
-                        vault
-                            .get_unscoped("telegram", "allowed_chats")
-                            .unwrap_or(""),
-                    ),
-                )
-            })
+            .map(|t| (t.to_string(), merged_allowed.clone()))
             .or_else(|| {
-                std::env::var("TELEGRAM_BOT_TOKEN").ok().map(|tok| {
-                    (
-                        tok,
-                        parse_i64_csv(
-                            vault
-                                .get_unscoped("telegram", "allowed_chats")
-                                .unwrap_or(""),
-                        ),
-                    )
-                })
+                std::env::var("TELEGRAM_BOT_TOKEN")
+                    .ok()
+                    .map(|tok| (tok, merged_allowed.clone()))
             });
         let dc = vault.get_unscoped("discord", "bot_token").map(|t| {
             (
@@ -1699,7 +1710,14 @@ pub(crate) async fn handle_telegram_update(
         let key = (chat_id, thread_id.unwrap_or(0));
         let mode = resolve_mode(chat_modes, key).await;
         let data = cq["data"].as_str().unwrap_or("").to_string();
-        if !allowed.is_empty() && !allowed.contains(&chat_id) {
+        if !telegram_chat_allowed(allowed, chat_id) {
+            if allowed.is_empty() {
+                warn!(
+                    "telegram rejecting callback because allowed_chat_ids is empty (chat_id={chat_id})"
+                );
+            } else {
+                warn!("telegram ignored callback from non-allowlisted chat_id={chat_id}");
+            }
             return;
         }
         let _ = client
@@ -1802,8 +1820,14 @@ pub(crate) async fn handle_telegram_update(
     }
 
     // Enforce chat allowlist BEFORE downloading images, changing modes, or running `/photo`!
-    if !allowed.is_empty() && !allowed.contains(&chat_id) {
-        warn!("telegram ignored message from non-allowlisted chat_id={chat_id}");
+    if !telegram_chat_allowed(allowed, chat_id) {
+        if allowed.is_empty() {
+            warn!(
+                "telegram rejecting message because allowed_chat_ids is empty (chat_id={chat_id})"
+            );
+        } else {
+            warn!("telegram ignored message from non-allowlisted chat_id={chat_id}");
+        }
         return;
     }
 
@@ -2084,5 +2108,32 @@ pub(crate) async fn handle_telegram_update(
             )
             .await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn telegram_allowlist_fails_closed_when_empty() {
+        assert!(!telegram_chat_allowed(&[], 12345));
+        assert!(!telegram_chat_allowed(&[], 0));
+    }
+
+    #[test]
+    fn telegram_allowlist_allows_matching_and_denies_non_matching() {
+        let allowed = [111i64, 222];
+        assert!(telegram_chat_allowed(&allowed, 111));
+        assert!(telegram_chat_allowed(&allowed, 222));
+        assert!(!telegram_chat_allowed(&allowed, 333));
+    }
+
+    #[test]
+    fn merge_allowed_chat_ids_merges_config_and_vault_deduped() {
+        let merged = merge_allowed_chat_ids(&[10, 20], vec![20, 30, 10, 40]);
+        assert_eq!(merged, vec![10, 20, 30, 40]);
+        assert_eq!(merge_allowed_chat_ids(&[], vec![5, 5]), vec![5]);
+        assert_eq!(merge_allowed_chat_ids(&[7], vec![]), vec![7]);
     }
 }

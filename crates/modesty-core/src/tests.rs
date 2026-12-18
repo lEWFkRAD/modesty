@@ -61,7 +61,7 @@ fn thinking_level_parsing_and_budgets() {
     assert_eq!(ThinkingLevel::Medium.budget_tokens(12288), Some(8192));
     assert_eq!(ThinkingLevel::High.budget_tokens(12288), Some(12288));
     assert_eq!(ThinkingLevel::Max.reasoning_budget_flag(), Some(-1));
-    assert_eq!(ThinkingLevel::Max.budget_tokens(12288), None);
+    assert_eq!(ThinkingLevel::Max.budget_tokens(12288), Some(12288));
 }
 
 #[test]
@@ -2938,7 +2938,10 @@ fn empty_retry_directive_never_repeats_pass1_and_pass2() {
                     assert!(d2.strip_prior_reasoning);
                     assert!(d2.disable_tir);
                     if had_reasoning {
-                        assert!(d1.strip_prior_reasoning);
+                        assert_eq!(
+                            d1.strip_prior_reasoning, !after_tool,
+                            "pass 1 keeps in-turn reasoning after a tool result"
+                        );
                         assert_eq!(d2.thinking_override, Some(ThinkingLevel::Off));
                     }
                 }
@@ -2948,7 +2951,7 @@ fn empty_retry_directive_never_repeats_pass1_and_pass2() {
 }
 
 #[tokio::test]
-async fn reasoning_only_after_tool_error_escalates_strips_prior_reasoning_and_audits() {
+async fn reasoning_only_after_tool_error_keeps_prior_reasoning_pass1_strips_pass2_and_audits() {
     let tmp = tempfile::tempdir().unwrap();
     let data_dir = tmp.path().join("data");
     std::fs::create_dir_all(&data_dir).unwrap();
@@ -3002,8 +3005,9 @@ async fn reasoning_only_after_tool_error_escalates_strips_prior_reasoning_and_au
         s1.write_all(resp1.as_bytes()).await.unwrap();
         drop(s1);
 
-        // Round 2 (Pass 1/2): strips prior reasoning_content, steps effort high->low, temp 0.7->0.8,
-        // uses tool-result-aware nudge, keeps tool_calls and tool error intact. Still return reasoning-only.
+        // Round 2 (Pass 1/2): keeps in-turn reasoning_content for KV prefix stability,
+        // steps effort high->low, temp 0.7->0.8, uses tool-result-aware nudge, keeps
+        // tool_calls and tool error intact. Still returns reasoning-only.
         let (mut s2, _) = listener.accept().await.unwrap();
         let (h2, b2) = read_mock_http_request(&mut s2).await;
         let req2: Value = serde_json::from_str(&b2).unwrap();
@@ -3012,8 +3016,8 @@ async fn reasoning_only_after_tool_error_escalates_strips_prior_reasoning_and_au
         assert!(!h2.to_ascii_lowercase().contains("x-basalt-tir: off"));
         let msgs2 = req2["messages"].as_array().unwrap();
         assert!(
-            msgs2.iter().all(|m| m.get("reasoning_content").is_none()),
-            "prior reasoning_content must be stripped on retry pass 1: {msgs2:?}"
+            msgs2.iter().any(|m| m.get("reasoning_content").is_some()),
+            "pass 1 after a tool result must keep prior reasoning_content: {msgs2:?}"
         );
         assert!(msgs2.iter().any(|m| m["role"] == "tool"));
         let nudge1 = msgs2.last().unwrap()["content"]
@@ -3834,13 +3838,13 @@ async fn lean_qwen4_harness_gates_tools_and_scales_context_and_budgets() {
     assert!(sys.contains("ATTACHMENTS"));
     assert!(sys.contains("AUTHORITY:"));
 
-    // 2. Default context window matches 256K Barbatos, compaction scales to 82%.
+    // 2. Default context window matches 256K Barbatos, compaction scales to 70%.
     let cfg = ModestyConfig::default();
     assert_eq!(cfg.proprioception.context_window, 262_144);
     assert!(cfg.eager_plugins.is_empty());
     assert_eq!(
         crate::runtime::turn_loop::effective_compact_threshold(262_144),
-        214_958
+        183_500
     );
 
     // 3. Adaptive reasoning budget caps short round-0 questions and deep follow-ups.
@@ -3908,17 +3912,26 @@ async fn lean_qwen4_harness_gates_tools_and_scales_context_and_budgets() {
         .collect();
     assert_eq!(
         lean_names.len(),
-        ModestyRuntime::CORE_TURN_TOOL_NAMES.len() + 1
+        ModestyRuntime::CORE_TURN_TOOL_NAMES.len() + 5
     );
     assert!(lean_names.contains(&"read_file"));
     assert!(lean_names.contains(&"edit_file"));
     assert!(lean_names.contains(&"describe_tool"));
-    assert!(!lean_names.contains(&"plan_set"));
-    assert!(!lean_names.contains(&"goal_update"));
+    // Situational tools stay stably present (not gated by per-session mutable state)
+    // so the tool block at system message 0 never invalidates the session KV prefix.
+    assert!(lean_names.contains(&"plan_set"));
+    assert!(lean_names.contains(&"plan_step"));
+    assert!(lean_names.contains(&"goal_update"));
+    assert!(lean_names.contains(&"loop_track"));
     assert!(!lean_names.contains(&"tailscale_site"));
     assert!(!lean_names.contains(&"subagent"));
 
     let with_plan_goal = rt.turn_tool_specs_for_session(None, true, true, true).await;
+    assert_eq!(
+        serde_json::to_vec(&*lean).unwrap(),
+        serde_json::to_vec(&*with_plan_goal).unwrap(),
+        "tool surface must not change with mutable plan/goal/loop state"
+    );
     let pg_names: Vec<&str> = with_plan_goal
         .iter()
         .filter_map(|s| s.pointer("/function/name").and_then(|v| v.as_str()))
@@ -4926,6 +4939,7 @@ fn queue_mock_manifest(name: &str) -> Option<PluginManifest> {
         read_only_tools: vec![],
         connector_id: None,
         oauth: None,
+        allow_ssh_agent: false,
     })
 }
 

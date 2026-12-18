@@ -1455,6 +1455,132 @@ fn build_watch_url_query_and_path_hardening() {
 }
 
 #[tokio::test]
+async fn chat_sse_client_disconnect_cancels_active_turn() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::AsyncReadExt;
+
+    // Mock LLM server: accept the request, count it, then hang (no response)
+    // until the gateway cancels the turn.
+    let hits = Arc::new(AtomicUsize::new(0));
+    let llm_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let llm_addr = llm_listener.local_addr().unwrap();
+    let hits_srv = Arc::clone(&hits);
+    let llm = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = llm_listener.accept().await else {
+                break;
+            };
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                tokio::time::sleep(Duration::from_secs(15)).await;
+            });
+        }
+    });
+
+    let tmp = std::env::temp_dir().join(format!("modesty-sse-cancel-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let mut cfg = ModestyConfig {
+        data_dir: tmp.join("data").to_string_lossy().to_string(),
+        cwd: tmp.to_string_lossy().to_string(),
+        base_url: format!("http://{llm_addr}/v1"),
+        model: "llama3-70b".to_string(),
+        tir_mode: "off".to_string(),
+        ..Default::default()
+    };
+    cfg.proprioception.hardware = false;
+    let rt = ModestyRuntime::init(cfg, modesty_secrets::SecretVault::in_memory()).unwrap();
+    let sid = rt.create_session().await;
+    let app = build_router(Arc::clone(&rt));
+    let gw_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_addr = gw_listener.local_addr().unwrap();
+    let gw = tokio::spawn(async move {
+        let _ = axum::serve(gw_listener, app).await;
+    });
+
+    let client = reqwest::Client::new();
+    let resp = client
+        .post(format!("http://{gw_addr}/api/chat"))
+        .json(&json!({ "session_id": sid, "message": "hello there" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // Wait until the turn is genuinely active and the LLM request is in flight.
+    let mut active = false;
+    for _ in 0..100 {
+        if rt.active_session_ids().iter().any(|s| s == &sid) && hits.load(Ordering::SeqCst) > 0 {
+            active = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(active, "turn should be active and awaiting the LLM");
+
+    // Drop the SSE response (HTTP client disconnect).
+    drop(resp);
+
+    let mut cancelled = false;
+    for _ in 0..150 {
+        if rt.active_session_ids().is_empty() {
+            cancelled = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        cancelled,
+        "active turn must be cancelled when the SSE client disconnects"
+    );
+
+    llm.abort();
+    gw.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn gateway_enforces_per_route_json_body_limit() {
+    let tmp = std::env::temp_dir().join(format!("modesty-body-limit-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let cfg = ModestyConfig {
+        data_dir: tmp.join("data").to_string_lossy().to_string(),
+        cwd: tmp.to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let rt = ModestyRuntime::init(cfg, modesty_secrets::SecretVault::in_memory()).unwrap();
+    let app = build_router(rt);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let big = format!(
+        "{{\"token\":\"{}\",\"platform\":\"apns\",\"pad\":\"{}\"}}",
+        "a".repeat(64),
+        "x".repeat(2 * 1024 * 1024)
+    );
+    let client = reqwest::Client::new();
+    let resp = client
+        .post(format!("http://{addr}/api/push/register"))
+        .header("content-type", "application/json")
+        .body(big)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "JSON routes must enforce a tighter body cap than the 160 MiB upload default"
+    );
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
 async fn telegram_photo_rejected_for_non_allowlisted_user() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 

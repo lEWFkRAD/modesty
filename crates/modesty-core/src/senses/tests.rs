@@ -247,6 +247,81 @@ fn hardware_pressure_detects_vram_temp_disk_and_ram() {
 // Proprioception delta heartbeat & rate-limiting tests
 // ---------------------------------------------------------------------------
 
+#[tokio::test]
+async fn proprioception_stale_while_revalidate_never_blocks_turn_path() {
+    let eng = ProprioceptionEngine::new();
+    let mut cfg = ProprioceptionConfig::default();
+    // Deliberately enable native hardware probes to prove cold start does
+    // not await them before returning.
+    cfg.hardware = true;
+    cfg.hardware_timeout_seconds = 5.0;
+    cfg.cache_ttl_seconds = 1;
+
+    let started = Instant::now();
+    let cold = eng
+        .get_snapshot("/", None, RuntimeBodyState::default(), &cfg, false)
+        .await;
+    // Cold start must return the lightweight snapshot immediately, never a
+    // probe-derived hardware snapshot, and schedule a background refresh.
+    assert!(
+        cold.hardware.is_none(),
+        "cold start must not synchronously run hardware probes"
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(400),
+        "cold start blocked for {:?}",
+        started.elapsed()
+    );
+
+    // A stale cached snapshot is served immediately with its prior hardware
+    // data; refresh happens in the background. Use a separate engine with
+    // probes disabled so the background refresh is deterministic and fast.
+    cfg.hardware = false;
+    let stale_eng = ProprioceptionEngine::new();
+    let stale = calm_snapshot();
+    stale_eng.seed_cached_snapshot_for_test(stale.clone(), Duration::from_secs(120));
+    let started = Instant::now();
+    let served = stale_eng
+        .get_snapshot("/", None, RuntimeBodyState::default(), &cfg, false)
+        .await;
+    assert!(
+        started.elapsed() < Duration::from_millis(200),
+        "stale snapshot blocked for {:?}",
+        started.elapsed()
+    );
+    assert!(
+        served.hardware.is_some(),
+        "stale-while-revalidate must return the cached snapshot, not an empty one"
+    );
+    assert_eq!(
+        served.hardware.as_ref().unwrap().gpus[0].name,
+        stale.hardware.as_ref().unwrap().gpus[0].name
+    );
+
+    // Let the background refresh land; the next read is fresh (no probes).
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let fresh = stale_eng
+        .get_snapshot("/", None, RuntimeBodyState::default(), &cfg, false)
+        .await;
+    assert!(
+        fresh.hardware.is_none(),
+        "background refresh with hardware=false should replace cached hardware"
+    );
+}
+
+#[tokio::test]
+async fn proprioception_force_still_collects_synchronously() {
+    let eng = ProprioceptionEngine::new();
+    let mut cfg = ProprioceptionConfig::default();
+    cfg.hardware = false;
+    eng.seed_cached_snapshot_for_test(calm_snapshot(), Duration::from_secs(5));
+    let forced = eng
+        .get_snapshot("/", None, RuntimeBodyState::default(), &cfg, true)
+        .await;
+    // force bypasses cache and performs a live collection (hardware off -> None)
+    assert!(forced.hardware.is_none());
+}
+
 #[test]
 fn proprioception_all_green_baseline_is_silent_and_transitions_emit() {
     let eng = ProprioceptionEngine::new();

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
@@ -530,6 +531,11 @@ const OFFLOAD_READ_FILE_MAX_LINES: usize = 500;
 const OFFLOAD_HEAD_LINES: usize = 45;
 const OFFLOAD_TAIL_LINES: usize = 20;
 const SCRATCH_RETENTION_SECS: u64 = 7 * 24 * 60 * 60;
+const SCRATCH_MAX_TOTAL_BYTES: u64 = 150 * 1024 * 1024;
+const SCRATCH_GC_INTERVAL_SECS: u64 = 10 * 60;
+/// Unix-epoch seconds of the last scratch GC sweep; throttles recursive GC so it runs at
+/// most once every 10 minutes and never adds latency to every offload.
+static LAST_SCRATCH_GC_EPOCH_SECS: AtomicU64 = AtomicU64::new(0);
 
 fn offload_thresholds_for_tool(tool_name: &str) -> (usize, usize) {
     match tool_name {
@@ -562,6 +568,123 @@ fn sanitize_filename_token(raw: &str, max_len: usize) -> String {
     }
 }
 
+struct ScratchFileMeta {
+    path: PathBuf,
+    size: u64,
+    mtime: SystemTime,
+}
+
+const SCRATCH_WALK_MAX_DEPTH: usize = 16;
+
+fn collect_scratch_entries(
+    dir: &Path,
+    depth: usize,
+    files: &mut Vec<ScratchFileMeta>,
+    subdirs: &mut Vec<PathBuf>,
+) {
+    if depth > SCRATCH_WALK_MAX_DEPTH {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        // symlink_metadata does not follow symlinks, so we never traverse or delete targets
+        // outside the scratch tree.
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let ft = meta.file_type();
+        if ft.is_dir() {
+            subdirs.push(path.clone());
+            collect_scratch_entries(&path, depth + 1, files, subdirs);
+        } else if ft.is_file() {
+            let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            files.push(ScratchFileMeta {
+                path,
+                size: meta.len(),
+                mtime,
+            });
+        }
+    }
+}
+
+fn prune_empty_scratch_dirs(subdirs: &mut [PathBuf]) {
+    // Deepest directories first so nested empty trees collapse cleanly in one pass.
+    subdirs.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+    for dir in subdirs.iter() {
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
+/// Recursively prune `<data_dir>/scratch/`:
+/// 1. delete every regular file older than `max_age_secs`;
+/// 2. if remaining bytes still exceed `max_total_bytes`, delete oldest files first until
+///    the tree is under budget;
+/// 3. remove empty subdirectories (including nested dirs such as `kv_viz/`).
+///
+/// Returns `(removed_files, remaining_bytes)`. Best-effort and never follows symlinks.
+pub fn prune_scratch_dir(data_dir: &Path, max_age_secs: u64, max_total_bytes: u64) -> (usize, u64) {
+    let scratch_dir = data_dir.join("scratch");
+    if !scratch_dir.is_dir() {
+        return (0, 0);
+    }
+    let now = SystemTime::now();
+    let mut files = Vec::new();
+    let mut subdirs = Vec::new();
+    collect_scratch_entries(&scratch_dir, 0, &mut files, &mut subdirs);
+
+    let mut removed = 0usize;
+    let mut remaining: Vec<ScratchFileMeta> = Vec::with_capacity(files.len());
+    for f in files {
+        let expired = match now.duration_since(f.mtime) {
+            Ok(age) => age.as_secs() > max_age_secs,
+            Err(_) => false,
+        };
+        if expired && std::fs::remove_file(&f.path).is_ok() {
+            removed += 1;
+            continue;
+        }
+        remaining.push(f);
+    }
+
+    let mut total: u64 = remaining.iter().map(|f| f.size).sum();
+    if total > max_total_bytes {
+        remaining.sort_by(|a, b| a.mtime.cmp(&b.mtime));
+        for f in remaining.iter() {
+            if total <= max_total_bytes {
+                break;
+            }
+            if std::fs::remove_file(&f.path).is_ok() {
+                removed += 1;
+                total = total.saturating_sub(f.size);
+            }
+        }
+    }
+
+    prune_empty_scratch_dirs(&mut subdirs);
+    (removed, total)
+}
+
+fn maybe_prune_scratch_dir(data_dir: &Path) {
+    let now_secs = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let last = LAST_SCRATCH_GC_EPOCH_SECS.load(Ordering::Relaxed);
+    if last != 0 && now_secs.saturating_sub(last) < SCRATCH_GC_INTERVAL_SECS {
+        return;
+    }
+    if LAST_SCRATCH_GC_EPOCH_SECS
+        .compare_exchange(last, now_secs, Ordering::AcqRel, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    let _ = prune_scratch_dir(data_dir, SCRATCH_RETENTION_SECS, SCRATCH_MAX_TOTAL_BYTES);
+}
+
 pub(crate) fn set_mode_0600(#[allow(unused_variables)] path: &Path) {
     #[cfg(unix)]
     {
@@ -571,7 +694,9 @@ pub(crate) fn set_mode_0600(#[allow(unused_variables)] path: &Path) {
 }
 
 /// Offload oversized tool output (> 6144 bytes or > 120 lines) to `<data_dir>/scratch/` (`0o600`),
-/// pruning scratch files older than 7 days, and returning a compact head+tail preview pointing to disk.
+/// running the rate-limited recursive scratch GC, and returning a compact head+tail preview
+/// pointing to disk. If the scratch write fails, returns a bounded truncation notice inline
+/// (never a fabricated file path).
 pub fn offload_large_tool_output(
     data_dir: &Path,
     session_id: &str,
@@ -586,40 +711,28 @@ pub fn offload_large_tool_output(
         return scrubbed_output.to_string();
     }
 
+    maybe_prune_scratch_dir(data_dir);
+
     let scratch_dir = data_dir.join("scratch");
-    let _ = std::fs::create_dir_all(&scratch_dir);
-
-    // Best-effort prune of scratch files older than 7 days
-    let now = SystemTime::now();
-    if let Ok(entries) = std::fs::read_dir(&scratch_dir) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if !p.is_file() {
-                continue;
-            }
-            if let Ok(meta) = entry.metadata() {
-                if let Ok(mtime) = meta.modified() {
-                    if let Ok(age) = now.duration_since(mtime) {
-                        if age.as_secs() > SCRATCH_RETENTION_SECS {
-                            let _ = std::fs::remove_file(&p);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     let sess8 = sanitize_filename_token(session_id, 8);
     let tool_tok = sanitize_filename_token(tool_name, 24);
     let short_uuid = &Uuid::new_v4().to_string()[..8];
     let file_path = scratch_dir.join(format!("{sess8}_{tool_tok}_{short_uuid}.txt"));
-    if std::fs::write(&file_path, scrubbed_output).is_ok() {
-        set_mode_0600(&file_path);
-    }
+    let write_result = std::fs::create_dir_all(&scratch_dir)
+        .and_then(|_| std::fs::write(&file_path, scrubbed_output));
+    let offload_error = match write_result {
+        Ok(()) => {
+            set_mode_0600(&file_path);
+            None
+        }
+        Err(e) => Some(e.to_string()),
+    };
 
     let kb = total_bytes as f64 / 1024.0;
-    if total_lines > OFFLOAD_HEAD_LINES + OFFLOAD_TAIL_LINES {
-        let omitted = total_lines - OFFLOAD_HEAD_LINES - OFFLOAD_TAIL_LINES;
+    let build_preview = |compact_head: &str, compact_tail: &str, notice: String| {
+        format!("{compact_head}\n{notice}\n{compact_tail}")
+    };
+    let (head, tail) = if total_lines > OFFLOAD_HEAD_LINES + OFFLOAD_TAIL_LINES {
         let head = lines[..OFFLOAD_HEAD_LINES]
             .iter()
             .map(|l| {
@@ -644,20 +757,39 @@ pub fn offload_large_tool_output(
             })
             .collect::<Vec<_>>()
             .join("\n");
-        format!(
-            "{head}\n[... {omitted} lines / {kb:.1} KB offloaded to {} — use read_file or search_files to inspect specific lines ...]\n{tail}",
-            file_path.display()
-        )
+        (head, tail)
     } else {
         // Few very long lines (e.g. minified JSON > 6 KB)
         let head_end = scrubbed_output.floor_char_boundary(2800.min(total_bytes));
         let tail_start = scrubbed_output.ceil_char_boundary(total_bytes.saturating_sub(1000));
-        let head = &scrubbed_output[..head_end];
-        let tail = &scrubbed_output[tail_start..];
-        format!(
-            "{head}\n[... {total_lines} lines / {kb:.1} KB offloaded to {} — use read_file or search_files to inspect specific lines ...]\n{tail}",
-            file_path.display()
+        (
+            scrubbed_output[..head_end].to_string(),
+            scrubbed_output[tail_start..].to_string(),
         )
+    };
+
+    match offload_error {
+        None => {
+            let label = if total_lines > OFFLOAD_HEAD_LINES + OFFLOAD_TAIL_LINES {
+                format!(
+                    "[... {} lines / {kb:.1} KB offloaded to {} — use read_file or search_files to inspect specific lines ...]",
+                    total_lines - OFFLOAD_HEAD_LINES - OFFLOAD_TAIL_LINES,
+                    file_path.display()
+                )
+            } else {
+                format!(
+                    "[... {total_lines} lines / {kb:.1} KB offloaded to {} — use read_file or search_files to inspect specific lines ...]",
+                    file_path.display()
+                )
+            };
+            build_preview(&head, &tail, label)
+        }
+        Some(err) => {
+            let label = format!(
+                "[... {total_lines} lines / {kb:.1} KB truncated inline — scratch offload write failed: {err} ...]"
+            );
+            build_preview(&head, &tail, label)
+        }
     }
 }
 
@@ -693,5 +825,110 @@ pub(crate) fn format_loaded_skill(reg: &SkillRegistry, name: &str) -> (bool, Str
                 ),
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod scratch_gc_tests {
+    use super::*;
+    use std::fs::File;
+
+    fn write_aged(path: &Path, bytes: &[u8], age_secs: u64) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, bytes).unwrap();
+        let when = SystemTime::now() - Duration::from_secs(age_secs);
+        let f = File::options().write(true).open(path).unwrap();
+        f.set_modified(when).unwrap();
+    }
+
+    #[test]
+    fn prune_scratch_dir_is_recursive_prunes_age_and_empty_subdirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scratch = tmp.path().join("scratch");
+        // Old top-level + old nested files in kv_viz/ should be deleted.
+        write_aged(&scratch.join("old-top.txt"), b"old", 8 * 24 * 3600);
+        write_aged(
+            &scratch.join("kv_viz").join("old-viz.dat"),
+            b"oldviz",
+            8 * 24 * 3600,
+        );
+        // Fresh nested file stays alive (and keeps its directory).
+        write_aged(&scratch.join("kv_viz").join("fresh.dat"), b"fresh", 60);
+        // Fresh file in a directory whose only other file is old -> that old file is removed
+        // and the now-empty directory collapses.
+        write_aged(
+            &scratch.join("stale-dir").join("only.bin"),
+            b"1234",
+            9 * 24 * 3600,
+        );
+
+        let (removed, remaining) = prune_scratch_dir(tmp.path(), 7 * 24 * 3600, 150 * 1024 * 1024);
+        assert_eq!(removed, 3);
+        assert_eq!(remaining, 5);
+        assert!(!scratch.join("old-top.txt").exists());
+        assert!(!scratch.join("kv_viz").join("old-viz.dat").exists());
+        assert!(scratch.join("kv_viz").join("fresh.dat").exists());
+        assert!(!scratch.join("stale-dir").exists());
+    }
+
+    #[test]
+    fn prune_scratch_dir_enforces_total_byte_budget_oldest_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scratch = tmp.path().join("scratch");
+        // Three fresh 1000-byte files with distinct mtimes; budget 1500 keeps newest only.
+        write_aged(
+            &scratch.join("nested").join("a-oldest.bin"),
+            &[b'a'; 1000],
+            300,
+        );
+        write_aged(&scratch.join("b-middle.bin"), &[b'b'; 1000], 200);
+        write_aged(&scratch.join("c-newest.bin"), &[b'c'; 1000], 100);
+
+        let (removed, remaining) = prune_scratch_dir(tmp.path(), 7 * 24 * 3600, 1500);
+        assert_eq!(removed, 2);
+        assert_eq!(remaining, 1000);
+        assert!(scratch.join("c-newest.bin").exists());
+        assert!(!scratch.join("b-middle.bin").exists());
+        assert!(!scratch.join("nested").exists());
+    }
+
+    #[test]
+    fn offload_runs_recursive_gc_and_failure_returns_truncation_notice() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scratch = tmp.path().join("scratch");
+        write_aged(
+            &scratch.join("kv_viz").join("old.bin"),
+            b"old",
+            8 * 24 * 3600,
+        );
+        LAST_SCRATCH_GC_EPOCH_SECS.store(0, Ordering::Relaxed);
+
+        let big = "line\n".repeat(400);
+        let out = offload_large_tool_output(tmp.path(), "sess-12345678", "terminal", &big);
+        assert!(out.contains("offloaded to"), "unexpected output: {out}");
+        assert!(
+            !scratch.join("kv_viz").exists(),
+            "old nested scratch files must be GC'd"
+        );
+
+        // Force a write failure: make <data_dir>/scratch a regular file so create_dir_all fails.
+        let bad = tempfile::tempdir().unwrap();
+        std::fs::write(bad.path().join("scratch"), b"not a directory").unwrap();
+        LAST_SCRATCH_GC_EPOCH_SECS.store(0, Ordering::Relaxed);
+        let out = offload_large_tool_output(bad.path(), "sess-12345678", "terminal", &big);
+        assert!(
+            out.contains("scratch offload write failed"),
+            "expected failure notice, got: {out}"
+        );
+        assert!(
+            !out.contains("offloaded to"),
+            "must not claim a file exists: {out}"
+        );
+        assert!(
+            !out.contains("sess-12345678_terminal_"),
+            "must not report a fabricated scratch path: {out}"
+        );
     }
 }

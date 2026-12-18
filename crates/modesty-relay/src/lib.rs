@@ -34,6 +34,15 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::sync::{mpsc, Notify};
 
+/// Lock a mutex, recovering the inner guard if a prior holder panicked.
+/// Under `panic = "abort"` a poisoned-mutex `.expect()` would otherwise abort the daemon.
+fn lock_or_recover<'a, T>(mutex: &'a Mutex<T>, name: &'static str) -> std::sync::MutexGuard<'a, T> {
+    mutex.lock().unwrap_or_else(|poisoned| {
+        tracing::warn!("modesty-relay {name} mutex poisoned; recovering inner state");
+        poisoned.into_inner()
+    })
+}
+
 pub use store::{EnqueueOutcome, RelayStore, StoredEnvelope};
 
 const CHALLENGE_TTL_SECS: u64 = 60;
@@ -169,7 +178,7 @@ impl RelayState {
 
     /// Obtain (or create) the wakeup notifier for `recipient`'s mailbox.
     fn get_or_create_notifier(&self, recipient: &str) -> Arc<Notify> {
-        let mut notifiers = self.notifiers.lock().expect("notifiers mutex poisoned");
+        let mut notifiers = lock_or_recover(&self.notifiers, "notifiers");
         Arc::clone(
             notifiers
                 .entry(recipient.to_string())
@@ -180,7 +189,7 @@ impl RelayState {
     /// Wake any live SSE streams listening on `recipient`'s mailbox.
     fn notify_mailbox(&self, recipient: &str) {
         let notifier = {
-            let notifiers = self.notifiers.lock().expect("notifiers mutex poisoned");
+            let notifiers = lock_or_recover(&self.notifiers, "notifiers");
             notifiers.get(recipient).cloned()
         };
         if let Some(notifier) = notifier {
@@ -201,7 +210,7 @@ impl RelayState {
         let cutoff = now
             .checked_sub(Duration::from_secs(RATE_WINDOW_SECS))
             .unwrap_or(now);
-        let mut map = limiter.lock().expect("rate_limiter mutex poisoned");
+        let mut map = lock_or_recover(limiter, "rate_limiter");
 
         if !map.contains_key(key) && map.len() >= MAX_RATE_LIMITER_KEYS {
             prune_rate_map(&mut map, cutoff);
@@ -263,7 +272,7 @@ impl RelayState {
         }
         let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
         let now = Instant::now();
-        let mut sessions = self.sessions.lock().expect("sessions mutex poisoned");
+        let mut sessions = lock_or_recover(&self.sessions, "sessions");
         let expired = {
             let sess = sessions.get(&digest)?;
             if sess.token_hash.ct_eq(&digest).unwrap_u8() != 1 {
@@ -289,14 +298,14 @@ impl RelayState {
         let now = Instant::now();
 
         let expired_challenges = {
-            let mut map = self.challenges.lock().expect("challenges mutex poisoned");
+            let mut map = lock_or_recover(&self.challenges, "challenges");
             let before = map.len();
             map.retain(|_, c| now <= c.expires_at);
             before - map.len()
         };
 
         let expired_sessions = {
-            let mut map = self.sessions.lock().expect("sessions mutex poisoned");
+            let mut map = lock_or_recover(&self.sessions, "sessions");
             let before = map.len();
             map.retain(|_, s| now <= s.expires_at);
             before - map.len()
@@ -312,14 +321,14 @@ impl RelayState {
                 &self.auth_rate_limiter,
                 &self.mailbox_rate_limiter,
             ] {
-                let mut map = limiter.lock().expect("rate_limiter mutex poisoned");
+                let mut map = lock_or_recover(limiter, "rate_limiter");
                 pruned += prune_rate_map(&mut map, cutoff);
             }
             pruned
         };
 
         let pruned_channels = {
-            let mut map = self.notifiers.lock().expect("notifiers mutex poisoned");
+            let mut map = lock_or_recover(&self.notifiers, "notifiers");
             let before = map.len();
             map.retain(|_, notifier| Arc::strong_count(notifier) > 1);
             before - map.len()
@@ -557,7 +566,7 @@ async fn post_auth_challenge(
     let expires_at = now + Duration::from_secs(CHALLENGE_TTL_SECS);
 
     {
-        let mut challenges = state.challenges.lock().expect("challenges mutex poisoned");
+        let mut challenges = lock_or_recover(&state.challenges, "challenges");
         if challenges.len() >= MAX_PENDING_CHALLENGES {
             challenges.retain(|_, c| now <= c.expires_at);
         }
@@ -623,7 +632,7 @@ async fn post_auth_session(
 
     let now = Instant::now();
     let challenge = {
-        let mut challenges = state.challenges.lock().expect("challenges mutex poisoned");
+        let mut challenges = lock_or_recover(&state.challenges, "challenges");
         challenges.remove(&req.nonce)
     };
 
@@ -671,7 +680,7 @@ async fn post_auth_session(
     let expires_at = now + Duration::from_secs(SESSION_TTL_SECS);
 
     {
-        let mut sessions = state.sessions.lock().expect("sessions mutex poisoned");
+        let mut sessions = lock_or_recover(&state.sessions, "sessions");
         if sessions.len() >= MAX_ACTIVE_SESSIONS {
             sessions.retain(|_, s| now <= s.expires_at);
         }

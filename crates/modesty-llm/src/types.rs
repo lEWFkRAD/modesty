@@ -69,20 +69,23 @@ impl ThinkingLevel {
         }
     }
 
-    /// Per-turn reasoning token cap (`None` when thinking is off or unbounded `max`).
+    /// Per-turn reasoning token cap (`None` only when thinking is off).
+    ///
+    /// `Max` must send an explicit budget token count too: leaving it omitted makes the
+    /// server fall back to its own default think cap (e.g. Barbatos' 6144), which is
+    /// silently *smaller* than the explicit budget `High` sends.
     pub fn budget_tokens(self, configured_cap: u32) -> Option<u32> {
         match self {
             ThinkingLevel::Off => None,
             ThinkingLevel::Low => Some(1024),
             ThinkingLevel::Medium => Some(8192),
-            ThinkingLevel::High => {
+            ThinkingLevel::High | ThinkingLevel::Max => {
                 if configured_cap > 0 {
                     Some(configured_cap)
                 } else {
                     Some(DEFAULT_REASONING_BUDGET_TOKENS)
                 }
             }
-            ThinkingLevel::Max => None,
         }
     }
 }
@@ -90,6 +93,27 @@ impl ThinkingLevel {
 impl std::fmt::Display for ThinkingLevel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+#[cfg(test)]
+mod thinking_budget_tests {
+    use super::*;
+
+    #[test]
+    fn max_sends_explicit_budget_not_smaller_than_high() {
+        assert_eq!(ThinkingLevel::High.budget_tokens(12288), Some(12288));
+        assert_eq!(
+            ThinkingLevel::Max.budget_tokens(12288),
+            Some(12288),
+            "max must not omit reasoning_budget_tokens and fall back to a smaller server cap"
+        );
+        assert_eq!(
+            ThinkingLevel::Max.budget_tokens(0),
+            Some(DEFAULT_REASONING_BUDGET_TOKENS)
+        );
+        assert_eq!(ThinkingLevel::Max.budget_tokens(16384), Some(16384));
+        assert_eq!(ThinkingLevel::Off.budget_tokens(12288), None);
     }
 }
 

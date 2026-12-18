@@ -98,6 +98,10 @@ pub struct PluginManifest {
     /// Tokens themselves are NEVER stored here — they live in `vault.enc` as `secret://<scope>/oauth_*`.
     #[serde(default)]
     pub oauth: Option<PluginOAuthConfig>,
+    /// When `true`, forward the host's `SSH_AUTH_SOCK` into the stdio plugin process.
+    /// Defaults to `false` so plugins cannot use the operator's ssh-agent unless explicitly opted in.
+    #[serde(default)]
+    pub allow_ssh_agent: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -283,7 +287,6 @@ impl McpStdioClient {
             "XAUTHORITY",
             "XDG_RUNTIME_DIR",
             "DBUS_SESSION_BUS_ADDRESS",
-            "SSH_AUTH_SOCK",
             "MODESTY_REPO_DIR",
             "MODESTY_DATA_DIR",
             // Essential Windows OS runtime vars (Winsock, TLS, Python, AppData, Temp).
@@ -306,6 +309,11 @@ impl McpStdioClient {
         ] {
             if let Ok(v) = std::env::var(safe_var) {
                 cmd.env(safe_var, v);
+            }
+        }
+        if manifest.allow_ssh_agent {
+            if let Ok(v) = std::env::var("SSH_AUTH_SOCK") {
+                cmd.env("SSH_AUTH_SOCK", v);
             }
         }
         for (k, v) in resolved_env {
@@ -525,6 +533,8 @@ fn save_mcp_image_block(data_b64: &str, mime_type: &str) -> Option<PathBuf> {
 }
 
 fn format_tool_call_result(plugin: &str, tool: &str, result: &Value) -> Result<String> {
+    const IMAGE_ERROR_PLACEHOLDER: &str =
+        "[tool_image_error: oversized or undecodable image omitted]";
     let mut text = String::new();
     if let Some(content) = result.get("content").and_then(|c| c.as_array()) {
         for item in content {
@@ -539,23 +549,54 @@ fn format_tool_call_result(plugin: &str, tool: &str, result: &Value) -> Result<S
                         .get("mimeType")
                         .and_then(|v| v.as_str())
                         .unwrap_or("image/png");
-                    if let Some(path) = save_mcp_image_block(data_b64, mime) {
-                        if !text.is_empty() {
-                            text.push('\n');
-                        }
-                        text.push_str(&format!("[tool_image_path: {}]", path.display()));
+                    if !text.is_empty() {
+                        text.push('\n');
                     }
+                    if let Some(path) = save_mcp_image_block(data_b64, mime) {
+                        text.push_str(&format!("[tool_image_path: {}]", path.display()));
+                    } else {
+                        text.push_str(IMAGE_ERROR_PLACEHOLDER);
+                    }
+                } else {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(IMAGE_ERROR_PLACEHOLDER);
                 }
             }
         }
     }
     if text.is_empty() {
-        text = result.to_string();
+        // Never dump raw base64 image payloads (including error-only image blocks) into history.
+        text = scrub_inline_image_data(result).to_string();
     }
     if result.get("isError").and_then(|v| v.as_bool()) == Some(true) {
         return Err(anyhow!("MCP tool '{}.{}' failed: {}", plugin, tool, text));
     }
     Ok(text)
+}
+
+/// Recursively replace inline image `data` payloads with a marker before any
+/// fallback stringification so base64 blobs never enter conversation history.
+fn scrub_inline_image_data(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                if k == "data" && v.is_string() {
+                    out.insert(
+                        k.clone(),
+                        Value::String("[tool_image_error: image data omitted]".to_string()),
+                    );
+                } else {
+                    out.insert(k.clone(), scrub_inline_image_data(v));
+                }
+            }
+            Value::Object(out)
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(scrub_inline_image_data).collect()),
+        other => other.clone(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1842,6 +1883,7 @@ for line in sys.stdin:
             read_only_tools: vec![],
             connector_id: None,
             oauth: None,
+            allow_ssh_agent: false,
         };
 
         let mut client = McpStdioClient::spawn(&manifest, &BTreeMap::new())
@@ -1884,6 +1926,7 @@ for line in sys.stdin:
             read_only_tools: vec![],
             connector_id: None,
             oauth: None,
+            allow_ssh_agent: false,
         });
         reg.register_manifest(PluginManifest {
             name: "fs__local".into(),
@@ -1902,6 +1945,7 @@ for line in sys.stdin:
             read_only_tools: vec![],
             connector_id: None,
             oauth: None,
+            allow_ssh_agent: false,
         });
 
         let (p1, t1) = reg.resolve_qualified("mcp__fs__local__read").unwrap();
@@ -1950,6 +1994,7 @@ for line in sys.stdin:
             read_only_tools: vec![],
             connector_id: None,
             oauth: None,
+            allow_ssh_agent: false,
         });
         reg.register_manifest(PluginManifest {
             name: "heavy".into(),
@@ -1968,6 +2013,7 @@ for line in sys.stdin:
             read_only_tools: vec![],
             connector_id: None,
             oauth: None,
+            allow_ssh_agent: false,
         });
         reg.tools.push(PluginToolDef {
             plugin: "fleet".into(),
@@ -2104,6 +2150,7 @@ for line in sys.stdin:
             read_only_tools: vec!["override_read".into()],
             connector_id: Some("custom_stdio".into()),
             oauth: None,
+            allow_ssh_agent: false,
         };
 
         let tested = PluginRegistry::test_manifest_connection(&manifest, &BTreeMap::new())
@@ -2294,6 +2341,7 @@ for line in sys.stdin:
             read_only_tools: vec![],
             connector_id: None,
             oauth: None,
+            allow_ssh_agent: false,
         };
         let mut client = McpStdioClient::spawn(&manifest, &BTreeMap::new())
             .await
@@ -2416,5 +2464,149 @@ for line in sys.stdin:
         assert_eq!(rec.clocks.app_response_ms, None);
         assert_eq!(rec.clocks.feedback_ms, None);
         server.abort();
+    }
+
+    #[test]
+    fn manifest_allow_ssh_agent_defaults_false_and_parses_opt_in() {
+        let default_manifest: PluginManifest = toml::from_str(
+            r#"
+name = "mock"
+transport = "stdio"
+command = "true"
+"#,
+        )
+        .unwrap();
+        assert!(!default_manifest.allow_ssh_agent);
+
+        let opted_in: PluginManifest = toml::from_str(
+            r#"
+name = "mock"
+transport = "stdio"
+command = "true"
+allow_ssh_agent = true
+"#,
+        )
+        .unwrap();
+        assert!(opted_in.allow_ssh_agent);
+    }
+
+    #[tokio::test]
+    async fn ssh_auth_sock_not_forwarded_by_default_but_opt_in_forwards() {
+        let command = if cfg!(windows) { "python" } else { "python3" };
+        if std::process::Command::new(command)
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_err()
+        {
+            eprintln!("skipping: python3 unavailable for mock MCP server");
+            return;
+        }
+        let script = r#"
+import os, sys, json
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method == "initialize":
+        resp = {"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": "2024-11-05", "capabilities": {}, "serverInfo": {"name": "mock", "version": "0.1"}}}
+    elif method == "tools/call":
+        resp = {"jsonrpc": "2.0", "id": msg["id"], "result": {"content": [{"type": "text", "text": os.environ.get("SSH_AUTH_SOCK", "<unset>")}]}}
+    else:
+        continue
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#;
+        let base_manifest = PluginManifest {
+            name: "sock-test".into(),
+            transport: PluginTransport::Stdio,
+            command: command.to_string(),
+            args: vec!["-u".to_string(), "-c".to_string(), script.to_string()],
+            url: None,
+            headers: BTreeMap::new(),
+            env: BTreeMap::new(),
+            secret_scopes: vec![],
+            description: "ssh sock test".into(),
+            enabled: true,
+            eager: false,
+            cwd: None,
+            tools_include: vec![],
+            read_only_tools: vec![],
+            connector_id: None,
+            oauth: None,
+            allow_ssh_agent: false,
+        };
+
+        let previous = std::env::var("SSH_AUTH_SOCK").ok();
+        std::env::set_var("SSH_AUTH_SOCK", "/tmp/modesty-test-agent.sock");
+
+        let mut client = McpStdioClient::spawn(&base_manifest, &BTreeMap::new())
+            .await
+            .unwrap();
+        client.initialize().await.unwrap();
+        let out = client.call_tool("sock", json!({})).await.unwrap();
+        assert_eq!(
+            out, "<unset>",
+            "SSH_AUTH_SOCK must not be forwarded by default"
+        );
+        client.shutdown().await;
+
+        let opted_in = PluginManifest {
+            allow_ssh_agent: true,
+            ..base_manifest
+        };
+        let mut client = McpStdioClient::spawn(&opted_in, &BTreeMap::new())
+            .await
+            .unwrap();
+        client.initialize().await.unwrap();
+        let out = client.call_tool("sock", json!({})).await.unwrap();
+        assert_eq!(out, "/tmp/modesty-test-agent.sock");
+        client.shutdown().await;
+
+        match previous {
+            Some(v) => std::env::set_var("SSH_AUTH_SOCK", v),
+            None => std::env::remove_var("SSH_AUTH_SOCK"),
+        }
+    }
+
+    #[test]
+    fn format_tool_call_result_omits_undecodable_image_blocks() {
+        let placeholder = "[tool_image_error: oversized or undecodable image omitted]";
+        let bad_data = "!!!not-valid-base64!!!";
+        let result = json!({
+            "content": [{"type": "image", "data": bad_data, "mimeType": "image/png"}]
+        });
+        let out = format_tool_call_result("mock", "shot", &result).unwrap();
+        assert_eq!(out, placeholder);
+        assert!(!out.contains(bad_data));
+
+        let error_result = json!({
+            "isError": true,
+            "content": [{"type": "image", "data": bad_data, "mimeType": "image/png"}]
+        });
+        let err = format_tool_call_result("mock", "shot", &error_result).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains(placeholder), "got: {msg}");
+        assert!(!msg.contains(bad_data), "raw image data leaked: {msg}");
+    }
+
+    #[test]
+    fn format_tool_call_result_scrubs_data_on_is_error_fallback() {
+        let bad_data = "RAW_BASE64_SHOULD_NOT_LEAK";
+        let result = json!({
+            "isError": true,
+            "content": [{"type": "image", "mimeType": "image/png"}]
+        });
+        let err = format_tool_call_result("mock", "shot", &result).unwrap_err();
+        assert!(err.to_string().contains("tool_image_error"));
+
+        let bare = json!({"isError": true, "data": bad_data});
+        let err = format_tool_call_result("mock", "shot", &bare).unwrap_err();
+        let msg = err.to_string();
+        assert!(!msg.contains(bad_data), "raw data leaked: {msg}");
+        assert!(msg.contains("image data omitted"), "got: {msg}");
     }
 }

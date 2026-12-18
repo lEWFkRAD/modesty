@@ -2,19 +2,26 @@ use crate::*;
 use anyhow::Result;
 use axum::{
     body::Body,
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::{header, HeaderMap, StatusCode},
-    response::{Html, IntoResponse},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        Html, IntoResponse,
+    },
     Json,
 };
+use futures_util::StreamExt;
 use modesty_core::{
-    normalize_session_origin, BasaltStatus, ModestyConfig, ModestyRuntime, ThinkingLevel,
+    normalize_session_origin, BasaltStatus, ModestyConfig, ModestyRuntime, StreamEvent,
+    ThinkingLevel,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::convert::Infallible;
 use std::path::Path as FsPath;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+use tokio::sync::mpsc;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct UploadedFile {
@@ -1299,4 +1306,49 @@ pub(crate) async fn api_nous_usage() -> Json<Value> {
         text.as_deref(),
         chrono::Utc::now().timestamp(),
     ))
+}
+
+/// SSE approval-decision stream with bounded event buffering and client-disconnect
+/// cancellation. If the client drops the stream, the in-flight continuation turn
+/// for the approval's session is cancelled instead of running to completion.
+pub(crate) async fn api_decide_stream(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+    Json(body): Json<DecideRequest>,
+) -> impl IntoResponse {
+    let (turn_tx, turn_rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
+    let (sse_tx, sse_rx) = mpsc::channel::<StreamEvent>(crate::SSE_CHANNEL_CAPACITY);
+    let session_id = rt
+        .effects
+        .list_pending()
+        .into_iter()
+        .find(|p| p.id == id)
+        .map(|p| p.session_id)
+        .unwrap_or_default();
+    let stream_sid = session_id.clone();
+    let _bridge = crate::spawn_bounded_event_bridge(turn_rx, sse_tx, session_id, rt.clone());
+    let rt_clone = rt.clone();
+    let approve = body.approve;
+    tokio::spawn(async move {
+        if let Err(e) = rt_clone
+            .decide_and_continue(&id, approve, turn_tx.clone())
+            .await
+        {
+            let _ = turn_tx.send(StreamEvent::Error {
+                message: e.to_string(),
+            });
+        }
+    });
+    let stream = crate::sse_payload_stream_bounded(
+        sse_rx,
+        stream_sid,
+        crate::sse_coalesce::TEXT_DELTA_FLUSH_WINDOW,
+    )
+    .map(|data| Ok::<Event, Infallible>(Event::default().event("stream").data(data)));
+    let sse = Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("keepalive"),
+    );
+    (crate::sse_response_headers(), sse).into_response()
 }

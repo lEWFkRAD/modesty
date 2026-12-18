@@ -8,7 +8,7 @@ pub(crate) fn effective_compact_threshold(context_window: usize) -> usize {
     } else {
         262_144
     };
-    ctx.saturating_mul(82)
+    ctx.saturating_mul(70)
         .saturating_div(100)
         .clamp(16_000, 1_000_000)
 }

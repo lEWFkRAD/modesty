@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,6 +23,54 @@ use crate::types::{
     BasaltRequestOptions, ChatMessage, LlmClientConfig, ModelInfo, RouterApiKeys, ThinkingLevel,
     ToolCall, TurnCompletion,
 };
+
+/// True when a completed stream is actually an in-stream provider error delivered over
+/// HTTP 200 (e.g. Barbatos emits `ContentDelta("\n[barbatos qwen4 error: ...]")` with
+/// `finish_reason="error"` instead of an SSE error envelope).
+pub fn is_inline_provider_error(finish_reason: Option<&str>, content: &str) -> bool {
+    finish_reason == Some("error")
+        || (content.trim_start().starts_with("[barbatos")
+            && content.to_ascii_lowercase().contains("error:"))
+}
+
+/// Classify an in-stream provider error into a typed [`LlmError`]. Context-overflow wording
+/// maps to [`LlmError::ContextOverflow`] so the turn loop can compact and retry instead of
+/// persisting the error text as an assistant reply.
+pub fn classify_in_stream_error(
+    provider: &str,
+    finish_reason: Option<&str>,
+    content: &str,
+) -> Option<LlmError> {
+    if !is_inline_provider_error(finish_reason, content) {
+        return None;
+    }
+    let snippet: String = content.trim().chars().take(280).collect();
+    Some(if crate::error::is_context_overflow_text(content) {
+        if snippet.is_empty() {
+            LlmError::ContextOverflow {
+                provider: provider.to_string(),
+                status: 200,
+                body: "in-stream context overflow".to_string(),
+            }
+        } else {
+            LlmError::ContextOverflow {
+                provider: provider.to_string(),
+                status: 200,
+                body: snippet,
+            }
+        }
+    } else {
+        LlmError::HttpStatus {
+            provider: provider.to_string(),
+            status: 200,
+            body: if snippet.is_empty() {
+                "in-stream provider error".to_string()
+            } else {
+                snippet
+            },
+        }
+    })
+}
 
 /// Build a Bearer `Authorization` header value marked sensitive so tokens are never logged.
 pub(crate) fn bearer_auth_header(token: &str) -> reqwest::header::HeaderValue {
@@ -1028,10 +1077,11 @@ impl BasaltClient {
                     .unwrap_or(self.config.reasoning_budget_tokens);
                 // MOD-50 Correction 6 + MOD-76: strip Gemini `extra_content`/`thought_signature`
                 // and harness-only `tir_hops` metadata before replaying to Barbatos.
-                let wire_messages = tool_adapt::strip_extra_content_for_replay(messages);
+                let wire_messages: Cow<'_, [ChatMessage]> =
+                    tool_adapt::strip_extra_content_for_replay(messages);
                 let payload = ChatCompletionPayload {
                     model: trimmed_model,
-                    messages: &wire_messages,
+                    messages: wire_messages.as_ref(),
                     tools,
                     stream: true,
                     stream_options: StreamOptionsPayload {
@@ -1339,7 +1389,14 @@ impl BasaltClient {
                                     t_first_tok = Some(Instant::now());
                                 }
                                 content.push_str(&c);
-                                if allow_text_tool_calls {
+                                // Withhold Barbatos' in-stream error payload from the live
+                                // content stream; it is surfaced as a typed error below.
+                                let inline_error_payload =
+                                    content.trim_start().starts_with("[barbatos")
+                                        && content.to_ascii_lowercase().contains("error:");
+                                if inline_error_payload {
+                                    // do not forward as assistant prose
+                                } else if allow_text_tool_calls {
                                     let fwd = content_gate.next_forward(&content);
                                     if !fwd.is_empty() {
                                         let _ = tx.send(StreamEvent::ContentDelta {
@@ -1355,7 +1412,7 @@ impl BasaltClient {
                         }
                         if let Some(arr) = d.tool_calls {
                             for (fallback_idx, item) in arr.into_iter().enumerate() {
-                                let (idx, name_just_arrived, args_len, entry_name, entry_args_opt) =
+                                let (idx, name_just_arrived, args_len, entry_name, args_updated) =
                                     accumulate_tool_call_delta(&mut tc_acc, fallback_idx, item);
                                 if name_just_arrived {
                                     tc_last_progress.insert(idx, 0);
@@ -1367,7 +1424,7 @@ impl BasaltClient {
                                         preview_html: None,
                                     });
                                 }
-                                if let Some(entry_args) = entry_args_opt {
+                                if args_updated {
                                     let last = *tc_last_progress.get(&idx).unwrap_or(&0);
                                     if !entry_name.is_empty()
                                         && args_len.saturating_sub(last) >= 256
@@ -1377,8 +1434,12 @@ impl BasaltClient {
                                         let (preview_path, preview_html) = if last_pv == 0
                                             || args_len.saturating_sub(last_pv) >= 512
                                         {
+                                            let args_str = tc_acc
+                                                .get(&idx)
+                                                .map(|tc| tc.arguments.as_str())
+                                                .unwrap_or("");
                                             if let Some((pp, html)) =
-                                                extract_live_html_draft(&entry_name, &entry_args)
+                                                extract_live_html_draft(&entry_name, args_str)
                                             {
                                                 tc_last_preview.insert(idx, args_len);
                                                 (pp, Some(html))
@@ -1491,6 +1552,16 @@ impl BasaltClient {
             raw_buf.clear();
         }
         if let Some(err) = inline_stream_err {
+            if !err.is_retryable_transient() {
+                let _ = tx.send(StreamEvent::Error {
+                    message: err.to_string(),
+                });
+            }
+            return Err(err.into());
+        }
+        if let Some(err) =
+            classify_in_stream_error(provider_label, finish_reason.as_deref(), &content)
+        {
             if !err.is_retryable_transient() {
                 let _ = tx.send(StreamEvent::Error {
                     message: err.to_string(),
@@ -2033,5 +2104,28 @@ mod llm_tests {
         assert_eq!(comp.tir_hops[0].tool, "python_calc");
         // Legacy kiln_loop_passes remains independent from barbatos_loop_passes (3).
         assert_eq!(comp.kiln_loop_passes, 270);
+    }
+}
+
+#[cfg(test)]
+mod inline_stream_error_tests {
+    use super::{classify_in_stream_error, is_inline_provider_error};
+    use crate::error::LlmError;
+
+    #[test]
+    fn barbatos_overflow_payload_classifies_as_context_overflow() {
+        let content = "[barbatos qwen4 error: Qwen4SlotStateGpu context overflow in prefill: pos=327220 + rows=512 > max_ctx=327680]";
+        assert!(is_inline_provider_error(Some("error"), content));
+        let err = classify_in_stream_error("basalt", Some("error"), content)
+            .expect("overflow payload must be an error");
+        assert!(matches!(err, LlmError::ContextOverflow { .. }));
+
+        // Negative: plain assistant prose is never classified as an error.
+        assert!(classify_in_stream_error("basalt", Some("stop"), "all done").is_none());
+        // finish_reason=error alone is enough even without the Barbatos prefix.
+        let e2 = classify_in_stream_error("basalt", Some("error"), "generation failed")
+            .expect("finish_reason=error must be surfaced");
+        assert!(!e2.is_retryable_transient());
+        assert!(matches!(e2, LlmError::HttpStatus { status: 200, .. }));
     }
 }

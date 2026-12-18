@@ -91,6 +91,10 @@ PROFILE_DIR = Path(
     os.environ.get("MODESTY_BROWSER_PROFILE_DIR", str(Path.home() / ".modesty" / "browser-profile"))
 )
 DAEMON_PREFIX = "__MODESTY_BROWSER_RESP__:"
+# Hard ceiling for a single browser action. Must stay comfortably below
+# Modesty's 30s MCP stdio client timeout so we can return a clean timeout error
+# rather than having the client drop/kill the stdio transport mid-request.
+MAX_ACTION_TIMEOUT_S = 25.0
 
 _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 _NAT64_NET = ipaddress.ip_network("64:ff9b::/96")
@@ -707,7 +711,11 @@ class BrowserDaemon:
             self.stop()
             raise RuntimeError(f"Browser daemon failed to initialize: {ready}")
 
-    def request(self, payload: dict[str, Any], timeout_s: float = 35.0) -> dict[str, Any]:
+    def request(self, payload: dict[str, Any], timeout_s: float = MAX_ACTION_TIMEOUT_S) -> dict[str, Any]:
+        # Keep every browser action under Modesty's 30s MCP stdio client cap so
+        # we can return a structured timeout error instead of the transport
+        # being killed mid-call.
+        timeout_s = max(0.1, min(float(timeout_s), MAX_ACTION_TIMEOUT_S))
         self.ensure_started()
         assert self._proc is not None and self._proc.stdin is not None
         self._req_seq += 1
@@ -720,7 +728,10 @@ class BrowserDaemon:
         except TimeoutError:
             # Daemon may still be processing the timed-out command; restart cleanly so IDs stay in sync
             self.stop()
-            raise
+            raise TimeoutError(
+                f"Browser action timed out after {timeout_s:.1f}s "
+                f"(limit {MAX_ACTION_TIMEOUT_S:.1f}s); browser daemon restarted"
+            ) from None
         except Exception:
             # If the daemon crashed mid-call, tear down cleanly so next call auto-recovers
             if self._proc is None or self._proc.poll() is not None:
@@ -876,6 +887,53 @@ def _format_page_response(res: dict[str, Any], *, include_markdown: bool = True)
 _MAX_UPLOAD_FILES = 10
 _MAX_UPLOAD_BYTES = 64 * 1024 * 1024
 
+# Sensitive directories/names that browser_upload must never exfiltrate even
+# when they live under an otherwise-allowed root such as $HOME or /tmp.
+_SENSITIVE_DIR_PARTS = frozenset({
+    ".ssh", ".aws", ".gnupg", ".modesty", ".hermes", ".config",
+    ".kube", ".docker", ".password-store", ".pki", ".mozilla",
+    ".local/share/keyrings",
+})
+_SENSITIVE_FILE_NAMES = frozenset({
+    ".env", ".git-credentials", ".netrc", "authorized_keys", "known_hosts",
+    "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "shadow", "gshadow",
+    "sudoers", "master.key", "vault.enc",
+})
+_SENSITIVE_SUFFIXES = (
+    ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx",
+    ".gpg", ".asc", ".enc",
+)
+_SENSITIVE_SYSTEM_ROOTS = (
+    "/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/sudoers.d",
+    "/etc/ssh", "/proc", "/sys", "/dev", "/boot", "/root",
+)
+
+
+def _upload_path_block_reason(rp: Path) -> str | None:
+    """Return a human-readable reason when rp is a sensitive path, else None."""
+    for root in _SENSITIVE_SYSTEM_ROOTS:
+        root_path = Path(root)
+        if rp == root_path or root_path in rp.parents:
+            return f"sensitive system path {root}"
+    lowered_parts = [part.lower() for part in rp.parts]
+    for part in lowered_parts:
+        if part in _SENSITIVE_DIR_PARTS:
+            return f"sensitive directory '{part}'"
+    if "/.local/share/keyrings" in str(rp).replace("\\", "/"):
+        return "sensitive directory '.local/share/keyrings'"
+    name = rp.name.lower()
+    if name in _SENSITIVE_FILE_NAMES:
+        return f"sensitive filename '{rp.name}'"
+    if name.startswith(".env.") or name.endswith(".env"):
+        return f"sensitive environment file '{rp.name}'"
+    if name.startswith("id_") and name.split(".")[0] in {"id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"}:
+        return f"sensitive key file '{rp.name}'"
+    if any(name.endswith(sfx) for sfx in _SENSITIVE_SUFFIXES):
+        return f"sensitive file extension '{rp.suffix}'"
+    if "token" in name or "secret" in name or "credential" in name:
+        return f"sensitive credential-like filename '{rp.name}'"
+    return None
+
 
 def _validate_upload_paths(raw: Any) -> list[str]:
     if not isinstance(raw, list) or not raw:
@@ -894,9 +952,15 @@ def _validate_upload_paths(raw: Any) -> list[str]:
     for item in raw:
         p = Path(str(item)).expanduser()
         try:
+            # strict=True follows symlinks so a benign link cannot alias a secret.
             rp = p.resolve(strict=True)
         except OSError:
             raise ValueError(f"Upload file not found: {item}")
+        block = _upload_path_block_reason(rp)
+        if block:
+            raise ValueError(
+                f"Upload path is blocked by security policy ({block}): {item}"
+            )
         if not rp.is_file():
             raise ValueError(f"Upload path is not a regular file: {item}")
         if not any(rp == root or root in rp.parents for root in allowed_roots):
@@ -1138,7 +1202,10 @@ def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "browser_wait":
         if not args.get("selector") and not args.get("text"):
             raise ValueError("browser_wait requires 'selector' and/or 'text'")
-        timeout_ms = int(args.get("timeout_ms", 10000))
+        # Cap wait + timeout below MAX_ACTION_TIMEOUT_S so we return a clean
+        # timeout error before Modesty's 30s MCP client cap.
+        timeout_ms = max(100, min(int(args.get("timeout_ms", 10000)), 20000))
+        wait_timeout_s = min(MAX_ACTION_TIMEOUT_S, max(5.0, timeout_ms / 1000.0 + 2.0))
         res = DAEMON.request(
             {
                 "action": "wait",
@@ -1147,7 +1214,7 @@ def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 "timeout_ms": timeout_ms,
                 "tab_id": tab_id,
             },
-            timeout_s=max(30.0, timeout_ms / 1000.0 + 10.0),
+            timeout_s=wait_timeout_s,
         )
         out = _format_page_response(res, include_markdown=False)
         out["matched"] = bool(res.get("matched"))

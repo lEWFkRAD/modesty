@@ -805,9 +805,9 @@ impl ModestyRuntime {
     pub(crate) async fn turn_tool_specs_for_session(
         &self,
         scope: Option<&ScopeDefinition>,
-        has_active_plan: bool,
-        has_active_goal: bool,
-        has_open_loops: bool,
+        _has_active_plan: bool,
+        _has_active_goal: bool,
+        _has_open_loops: bool,
     ) -> Cow<'static, [Value]> {
         let eager_all = std::env::var("MODESTY_EAGER_BUILTIN_TOOLS")
             .ok()
@@ -835,19 +835,20 @@ impl ModestyRuntime {
         let filtered_plugins = Self::filter_plugin_specs_for_scope(plugin_specs, scope);
 
         let mut specs: Vec<Value> =
-            Vec::with_capacity(Self::CORE_TURN_TOOL_NAMES.len() + 6 + filtered_plugins.len());
+            Vec::with_capacity(Self::CORE_TURN_TOOL_NAMES.len() + 8 + filtered_plugins.len());
         for spec in Self::builtin_tool_specs_ref() {
             let name = spec
                 .pointer("/function/name")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
+            // Freeze the turn tool surface against per-session mutable state
+            // (`has_active_plan`/`has_active_goal`/`has_open_loops`): the schema block is
+            // appended to system message 0, so adding/removing tools mid-session invalidates
+            // the whole session KV prefix. These tools stay stably present (loop_track still
+            // honors the config-level proactivity control).
             let include = Self::CORE_TURN_TOOL_NAMES.contains(&name)
-                || (has_active_plan && matches!(name, "plan_set" | "plan_step"))
-                || (has_active_goal && name == "goal_update")
-                // MOD-262: loop_track belongs to the proactivity domain; hide it when disabled.
-                || (has_open_loops
-                    && name == "loop_track"
-                    && self.extended_tool_enabled_for_controls(name))
+                || matches!(name, "plan_set" | "plan_step" | "goal_update")
+                || (name == "loop_track" && self.extended_tool_enabled_for_controls(name))
                 || (has_deferred_plugins && name == "mcp_plugin");
             if include {
                 specs.push(spec.clone());

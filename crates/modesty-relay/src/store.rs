@@ -4,6 +4,15 @@ use std::sync::Mutex;
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 
+/// Lock the store connection mutex, recovering if a prior holder panicked instead of
+/// aborting the relay under `panic = "abort"`.
+fn lock_or_recover<'a, T>(mutex: &'a Mutex<T>, name: &'static str) -> std::sync::MutexGuard<'a, T> {
+    mutex.lock().unwrap_or_else(|poisoned| {
+        tracing::warn!("modesty-relay {name} mutex poisoned; recovering inner state");
+        poisoned.into_inner()
+    })
+}
+
 /// A stored envelope row in the relay mailbox SQLite table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredEnvelope {
@@ -121,7 +130,7 @@ impl RelayStore {
         let ttl_i64 = i64::try_from(ttl_secs).unwrap_or(i64::MAX);
         let expires_at = now_ts.saturating_add(ttl_i64);
 
-        let mut conn = self.conn.lock().expect("relay store mutex poisoned");
+        let mut conn = lock_or_recover(&self.conn, "relay store");
         let tx = conn.transaction().context("begin enqueue transaction")?;
 
         // Idempotency check first so duplicates return Duplicate even if mailbox is now full.
@@ -210,7 +219,7 @@ impl RelayStore {
             return Ok(Vec::new());
         }
         let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
-        let conn = self.conn.lock().expect("relay store mutex poisoned");
+        let conn = lock_or_recover(&self.conn, "relay store");
         let mut stmt = conn
             .prepare(
                 "SELECT seq_id, msg_id, recipient, sender, payload_json, payload_bytes, created_at, expires_at
@@ -250,7 +259,7 @@ impl RelayStore {
         if msg_ids.is_empty() {
             return Ok(0);
         }
-        let mut conn = self.conn.lock().expect("relay store mutex poisoned");
+        let mut conn = lock_or_recover(&self.conn, "relay store");
         let tx = conn.transaction().context("begin ack transaction")?;
         let mut deleted = 0usize;
         {
@@ -269,7 +278,7 @@ impl RelayStore {
 
     /// Delete all envelopes whose `expires_at <= now_ts`.
     pub fn sweep_expired(&self, now_ts: i64) -> Result<usize> {
-        let conn = self.conn.lock().expect("relay store mutex poisoned");
+        let conn = lock_or_recover(&self.conn, "relay store");
         let deleted = conn
             .execute(
                 "DELETE FROM envelopes WHERE expires_at <= ?1",
@@ -283,6 +292,33 @@ impl RelayStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn poisoned_store_mutex_recovers_instead_of_aborting() {
+        let store = std::sync::Arc::new(RelayStore::open_in_memory().unwrap());
+        let poisoner = std::sync::Arc::clone(&store);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoner.conn.lock().unwrap();
+            panic!("intentional poison");
+        })
+        .join();
+        assert!(store.conn.is_poisoned());
+        let out = store
+            .enqueue_at(
+                "m1_alice",
+                "m1_bob",
+                "msg-poison",
+                r#"{"ok":true}"#,
+                MailboxQuota {
+                    ttl_secs: 3600,
+                    max_msgs: 10,
+                    max_bytes: 1024,
+                },
+                2000,
+            )
+            .expect("store recovers from poisoned mutex");
+        assert!(matches!(out, EnqueueOutcome::Stored { .. }));
+    }
 
     #[test]
     fn enqueue_list_ack_and_isolation() {

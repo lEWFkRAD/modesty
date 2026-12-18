@@ -18,12 +18,14 @@ from __future__ import annotations
 import argparse
 import base64
 import ctypes
+import hmac
 import http.server
 import io
 import json
 import math
 import os
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -32,9 +34,11 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -65,7 +69,169 @@ MODEL_IMAGE_MAX_SIDE = 1280
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_VERSION = "2.1.0-unified-fastvoice"
 
+DEFAULT_TOKEN_PATH = Path.home() / ".modesty" / "ghosthand_token"
+MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024
+# Strict allowlist for the legacy /launch endpoint (disabled by default). The
+# endpoint never runs a shell; command must be a single allowlisted executable.
+LAUNCH_ALLOWED_EXECUTABLES = frozenset({
+    "xterm",
+    "alacritty",
+    "gnome-terminal",
+    "firefox",
+    "chromium",
+    "chromium-browser",
+    "google-chrome",
+    "nautilus",
+    "thunar",
+    "gedit",
+    "mousepad",
+    "galculator",
+    "gnome-calculator",
+    "libreoffice",
+    "soffice",
+})
+_LAUNCH_FORBIDDEN_ARGS = frozenset({"-e", "--", "-x", "-c", "--command", "-exec"})
+
 _TURBOJPEG = TurboJpegEncoder()
+
+
+def _default_token_path(env: Any = None) -> Path:
+    env = os.environ if env is None else env
+    override = (env.get("GHOSTHAND_TOKEN_FILE") or "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".modesty" / "ghosthand_token"
+
+
+def load_ghosthand_auth_token(
+    env: Any = None,
+    token_path: str | os.PathLike[str] | None = None,
+) -> str | None:
+    """Read the Ghosthand bearer token from env or the 0600 token file."""
+    env = os.environ if env is None else env
+    from_env = (env.get("GHOSTHAND_AUTH_TOKEN") or "").strip()
+    if from_env:
+        return from_env
+    path = Path(token_path) if token_path is not None else _default_token_path(env)
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return token or None
+
+
+def load_or_create_auth_token(
+    env: Any = None,
+    token_path: str | os.PathLike[str] | None = None,
+) -> str:
+    """Load the bearer token, or generate one into a 0600 file."""
+    existing = load_ghosthand_auth_token(env=env, token_path=token_path)
+    if existing:
+        return existing
+    env = os.environ if env is None else env
+    path = Path(token_path) if token_path is not None else _default_token_path(env)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
+    token = secrets.token_urlsafe(32)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(token + "\n")
+    finally:
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    return token
+
+
+def _bearer_token(auth_header: str | None) -> str | None:
+    if not auth_header:
+        return None
+    parts = auth_header.strip().split(None, 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return None
+    token = parts[1].strip()
+    return token or None
+
+
+def check_bearer_auth(headers: Any, expected_token: str | None) -> bool:
+    """Constant-time bearer-token check; fail closed on missing/empty token."""
+    if not expected_token:
+        return False
+    provided = _bearer_token(headers.get("Authorization"))
+    if not provided:
+        return False
+    return hmac.compare_digest(provided, expected_token)
+
+
+def allowed_cors_origin(origin: str | None) -> str | None:
+    """Return the origin if it is a loopback Modesty origin, else None."""
+    if not origin:
+        return None
+    origin = origin.strip()
+    if origin == "modesty://localhost":
+        return origin
+    try:
+        parsed = urllib.parse.urlsplit(origin)
+    except ValueError:
+        return None
+    if parsed.scheme != "http" or parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        return None
+    host = (parsed.hostname or "").lower()
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        return None
+    return origin
+
+
+def validate_launch_target(command: str, args: Any = None) -> str:
+    """Validate a /launch request; returns the executable or raises.
+
+    Raises PermissionError for non-allowlisted executables/command-execution
+    flags, ValueError for malformed input, FileNotFoundError if unresolvable.
+    """
+    cmd_text = str(command or "").strip()
+    if not cmd_text:
+        raise ValueError("command must be non-empty")
+    if any(ch in cmd_text for ch in ("\x00", "\n", "\r")):
+        raise ValueError("command contains control characters")
+    if args is not None and not isinstance(args, list):
+        raise ValueError("args must be a JSON array")
+    if args is None:
+        try:
+            parts = shlex.split(cmd_text)
+        except ValueError as err:
+            raise ValueError(f"invalid command: {err}") from err
+        if len(parts) != 1:
+            raise PermissionError(
+                "launch accepts a single allowlisted executable; pass args separately"
+            )
+        exe_candidate = parts[0]
+    else:
+        if any(ch.isspace() for ch in cmd_text):
+            raise PermissionError("launch command must be a single executable path")
+        exe_candidate = cmd_text
+        for raw_arg in args:
+            arg = str(raw_arg)
+            if any(ch in arg for ch in ("\x00", "\n", "\r")):
+                raise ValueError("launch args contain control characters")
+            if arg in _LAUNCH_FORBIDDEN_ARGS or arg.startswith("--execute="):
+                raise PermissionError("launch args may not request command execution")
+    base = os.path.basename(exe_candidate)
+    if base not in LAUNCH_ALLOWED_EXECUTABLES:
+        raise PermissionError(f"executable is not allowlisted: {base or exe_candidate!r}")
+    if os.path.isabs(exe_candidate):
+        if not (os.path.isfile(exe_candidate) and os.access(exe_candidate, os.X_OK)):
+            raise FileNotFoundError(f"executable not found or not executable: {exe_candidate}")
+        resolved = exe_candidate
+    else:
+        resolved = shutil.which(exe_candidate)
+        if not resolved:
+            raise FileNotFoundError(f"executable not found: {exe_candidate}")
+    return resolved
 
 
 def _downscale_bgr_for_model(bgr: np.ndarray, max_side: int = MODEL_IMAGE_MAX_SIDE) -> np.ndarray:
@@ -2283,24 +2449,77 @@ setInterval(async () => {
 </script></body></html>"""
 
 
+def _render_viewer_html(token: str | None = None) -> str:
+    html = VIEWER_HTML.replace("__HOST__", os.uname().nodename)
+    if token:
+        inject = (
+            "<script>(function(){"
+            f"const t={json.dumps(token)};"
+            "const of=window.fetch;"
+            "window.fetch=function(u,o){o=o||{};"
+            "const h=new Headers(o.headers||{});"
+            "h.set('Authorization','Bearer '+t);"
+            "o.headers=h;return of(u,o);};"
+            "})();</script>"
+        )
+        html = html.replace("</head>", inject + "</head>", 1)
+    return html
+
+
 class _ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
 
-def make_handler(rt: UnifiedGhosthand):
+def make_handler(
+    rt: UnifiedGhosthand,
+    *,
+    auth_token: str | None = None,
+    require_auth: bool = True,
+    allow_launch: bool | None = None,
+):
+    if require_auth and not auth_token:
+        auth_token = load_or_create_auth_token()
+    if allow_launch is None:
+        allow_launch = os.environ.get("GHOSTHAND_ALLOW_LAUNCH") == "1"
+
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
 
+        def _authorized(self) -> bool:
+            if not require_auth:
+                return True
+            return check_bearer_auth(self.headers, auth_token)
+
+        def _require_auth(self) -> bool:
+            if self._authorized():
+                return True
+            self._send_json(
+                401,
+                {"ok": False, "error": "unauthorized: bearer token required"},
+                {"WWW-Authenticate": "Bearer"},
+            )
+            return False
+
+        def _cors_headers(self) -> dict[str, str]:
+            origin = allowed_cors_origin(self.headers.get("Origin"))
+            if not origin:
+                return {}
+            return {
+                "Access-Control-Allow-Origin": origin,
+                "Vary": "Origin",
+                "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+                "Access-Control-Allow-Headers": "Content-Type, Authorization",
+            }
+
         def _send_json(self, code: int, obj: Any, extra_headers: dict[str, str] | None = None) -> None:
             raw = json.dumps(obj).encode("utf-8")
             self.send_response(code)
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            for k, v in self._cors_headers().items():
+                self.send_header(k, v)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
             for k, v in (extra_headers or {}).items():
@@ -2310,18 +2529,20 @@ def make_handler(rt: UnifiedGhosthand):
 
         def do_OPTIONS(self) -> None:
             self.send_response(204)
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            for k, v in self._cors_headers().items():
+                self.send_header(k, v)
             self.send_header("Content-Length", "0")
             self.end_headers()
 
         def do_GET(self) -> None:
+            if not self._require_auth():
+                return
             path = self.path.split("?", 1)[0]
             if path in ("/", "/index.html"):
-                raw = VIEWER_HTML.replace("__HOST__", os.uname().nodename).encode("utf-8")
+                raw = _render_viewer_html(auth_token if require_auth else None).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
                 self.wfile.write(raw)
@@ -2381,9 +2602,25 @@ def make_handler(rt: UnifiedGhosthand):
             self.send_error(404)
 
         def do_POST(self) -> None:
+            if not self._require_auth():
+                return
             path = self.path.split("?", 1)[0]
-            cl = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(cl).decode("utf-8")) if cl > 0 else {}
+            try:
+                cl = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                self._send_json(400, {"ok": False, "error": "invalid Content-Length"})
+                return
+            if cl < 0 or cl > MAX_REQUEST_BODY_BYTES:
+                self._send_json(413, {"ok": False, "error": "request body too large"})
+                return
+            try:
+                body = json.loads(self.rfile.read(cl).decode("utf-8")) if cl > 0 else {}
+            except (ValueError, UnicodeDecodeError) as err:
+                self._send_json(400, {"ok": False, "error": f"invalid JSON body: {err}"})
+                return
+            if not isinstance(body, dict):
+                self._send_json(400, {"ok": False, "error": "JSON body must be an object"})
+                return
 
             if path == "/mcp":
                 method = body.get("method")
@@ -2418,8 +2655,22 @@ def make_handler(rt: UnifiedGhosthand):
                 return
 
             if path == "/launch":
+                if not allow_launch:
+                    self._send_json(
+                        403,
+                        {
+                            "ok": False,
+                            "error": "/launch is disabled; set GHOSTHAND_ALLOW_LAUNCH=1 to enable",
+                        },
+                    )
+                    return
                 try:
+                    validate_launch_target(str(body.get("command") or ""), body.get("args"))
                     self._send_json(200, rt.launch_app(str(body.get("command") or ""), body.get("args"), workspace="ghost"))
+                except PermissionError as err:
+                    self._send_json(403, {"ok": False, "error": str(err)})
+                except (ValueError, FileNotFoundError) as err:
+                    self._send_json(400, {"ok": False, "error": str(err)})
                 except Exception as err:
                     self._send_json(400, {"ok": False, "error": str(err)})
                 return
@@ -2519,18 +2770,26 @@ def main() -> None:
     ap.add_argument("--width", type=int, default=DEFAULT_WIDTH)
     ap.add_argument("--height", type=int, default=DEFAULT_HEIGHT)
     ap.add_argument("--no-model", action="store_true")
+    ap.add_argument("--no-auth", action="store_true", help="disable bearer-token auth (local testing only)")
+    ap.add_argument("--token-file", default=None, help="override bearer token file path")
     args = ap.parse_args()
 
+    require_auth = not args.no_auth
+    auth_token = load_or_create_auth_token(token_path=args.token_file) if require_auth else None
     rt = UnifiedGhosthand(args.display, args.width, args.height)
     rt.start(load_model=not args.no_model)
-    srv = _ThreadingHTTPServer((args.host, args.port), make_handler(rt))
+    srv = _ThreadingHTTPServer(
+        (args.host, args.port),
+        make_handler(rt, auth_token=auth_token, require_auth=require_auth),
+    )
 
     def _stop(*_a: Any) -> None:
         threading.Thread(target=srv.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
-    print(f"Ghosthand Unified Daemon ready: viewer=http://{args.host}:{args.port}/ mcp=http://{args.host}:{args.port}/mcp vla={rt.vision.loaded}", flush=True)
+    auth_note = "auth=on" if require_auth else "auth=OFF"
+    print(f"Ghosthand Unified Daemon ready: viewer=http://{args.host}:{args.port}/ mcp=http://{args.host}:{args.port}/mcp vla={rt.vision.loaded} {auth_note}", flush=True)
     try:
         srv.serve_forever()
     finally:

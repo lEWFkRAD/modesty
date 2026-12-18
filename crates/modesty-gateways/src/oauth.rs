@@ -742,6 +742,7 @@ pub async fn api_connectors_oauth_callback(
             scope: tok.scope.or(sess.scope),
             expires_at,
         }),
+        allow_ssh_agent: false,
     };
 
     let path = manifest_file_path_for(&rt.plugins_dir(), &sess.plugin_name);
@@ -1109,6 +1110,7 @@ pub async fn api_connectors_github_import_gh(
         read_only_tools: vec![],
         connector_id: Some("github".to_string()),
         oauth: None,
+        allow_ssh_agent: false,
     };
 
     let path = manifest_file_path_for(&rt.plugins_dir(), "github");

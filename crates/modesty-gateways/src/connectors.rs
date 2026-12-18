@@ -986,6 +986,7 @@ async fn build_template_manifest(
         read_only_tools: req.read_only_tools.clone(),
         connector_id: Some(tpl.id.to_string()),
         oauth: None,
+        allow_ssh_agent: false,
     })
 }
 
@@ -1088,6 +1089,7 @@ async fn build_custom_http_manifest(
         read_only_tools: req.read_only_tools.clone(),
         connector_id: Some("custom_http".to_string()),
         oauth: None,
+        allow_ssh_agent: false,
     })
 }
 
@@ -1169,6 +1171,7 @@ async fn build_custom_stdio_manifest(
         read_only_tools: req.read_only_tools.clone(),
         connector_id: Some("custom_stdio".to_string()),
         oauth: None,
+        allow_ssh_agent: false,
     })
 }
 

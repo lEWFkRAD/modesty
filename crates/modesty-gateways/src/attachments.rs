@@ -1,4 +1,4 @@
-use crate::sse_coalesce::{sse_payload_stream, TEXT_DELTA_FLUSH_WINDOW};
+use crate::sse_coalesce::{encode_stream_event, SseDeltaCoalescer, TEXT_DELTA_FLUSH_WINDOW};
 use crate::*;
 use axum::{
     extract::{Path, State},
@@ -13,10 +13,12 @@ use futures_util::StreamExt;
 use modesty_core::{ModestyConfig, ModestyRuntime, StreamEvent, ThinkingLevel};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc::{self, UnboundedReceiver};
 use tracing::warn;
 
 pub(crate) fn sanitize_upload_name(raw: &str) -> String {
@@ -377,6 +379,130 @@ pub(crate) fn sse_response_headers() -> HeaderMap {
     headers
 }
 
+/// Maximum number of queued `StreamEvent`s per SSE response. Slow or stalled
+/// clients never accumulate an unbounded event queue in memory: the bridge
+/// cancels the underlying turn when the bounded channel is full or the client
+/// disconnects.
+pub(crate) const SSE_CHANNEL_CAPACITY: usize = 256;
+
+/// Forward a turn's unbounded runtime event stream into a bounded SSE channel.
+/// Dropping the SSE receiver (HTTP client disconnect) cancels the session's
+/// active turn, and a full channel cancels it instead of buffering without bound.
+pub(crate) fn spawn_bounded_event_bridge(
+    mut rx: UnboundedReceiver<StreamEvent>,
+    tx: mpsc::Sender<StreamEvent>,
+    sid: String,
+    rt: Arc<ModestyRuntime>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                biased;
+                _ = tx.closed() => {
+                    // The HTTP client went away. Retry briefly to close the race
+                    // where the response drops just before the turn registers.
+                    if !sid.is_empty() {
+                        for _ in 0..40 {
+                            if rt.cancel_active_turn(&sid) {
+                                break;
+                            }
+                            if rx.is_closed() {
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(25)).await;
+                        }
+                    }
+                    break;
+                }
+                ev = rx.recv() => {
+                    let Some(ev) = ev else { break; };
+                    match tx.try_send(ev) {
+                        Ok(()) => {}
+                        Err(mpsc::error::TrySendError::Closed(_)) => {
+                            if !sid.is_empty() {
+                                let _ = rt.cancel_active_turn(&sid);
+                            }
+                            break;
+                        }
+                        Err(mpsc::error::TrySendError::Full(_)) => {
+                            // Slow/stalled client exceeded the bounded queue;
+                            // cancel rather than buffer without bound.
+                            if !sid.is_empty() {
+                                let _ = rt.cancel_active_turn(&sid);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+struct BoundedEgressState {
+    rx: mpsc::Receiver<StreamEvent>,
+    sid: String,
+    coalescer: SseDeltaCoalescer,
+    ready: VecDeque<StreamEvent>,
+    closed: bool,
+}
+
+/// Bounded-channel equivalent of `sse_coalesce::sse_payload_stream`.
+pub(crate) fn sse_payload_stream_bounded(
+    rx: mpsc::Receiver<StreamEvent>,
+    sid: String,
+    window: Duration,
+) -> impl futures_util::Stream<Item = String> {
+    futures_util::stream::unfold(
+        BoundedEgressState {
+            rx,
+            sid,
+            coalescer: SseDeltaCoalescer::new(window),
+            ready: VecDeque::new(),
+            closed: false,
+        },
+        |mut st| async move {
+            loop {
+                if let Some(ev) = st.ready.pop_front() {
+                    crate::forward_build_watch_draft(&st.sid, &ev);
+                    return Some((encode_stream_event(&ev), st));
+                }
+                if st.closed {
+                    st.ready.extend(st.coalescer.flush_pending());
+                    if st.ready.is_empty() {
+                        return None;
+                    }
+                    continue;
+                }
+                match st.coalescer.deadline() {
+                    Some(deadline) => {
+                        tokio::select! {
+                            biased;
+                            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
+                                st.ready.extend(st.coalescer.flush_pending());
+                            }
+                            incoming = st.rx.recv() => match incoming {
+                                Some(ev) => st.ready.extend(st.coalescer.push(ev, Instant::now())),
+                                None => {
+                                    st.closed = true;
+                                    st.ready.extend(st.coalescer.flush_pending());
+                                }
+                            },
+                        }
+                    }
+                    None => match st.rx.recv().await {
+                        Some(ev) => st.ready.extend(st.coalescer.push(ev, Instant::now())),
+                        None => {
+                            st.closed = true;
+                            st.ready.extend(st.coalescer.flush_pending());
+                        }
+                    },
+                }
+            }
+        },
+    )
+}
+
 pub(crate) async fn api_cancel_session_turn(
     State(rt): State<Arc<ModestyRuntime>>,
     Path(id): Path<String>,
@@ -470,9 +596,12 @@ pub(crate) async fn api_chat(
         Some(vision_images)
     };
 
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
-    let rt_clone = rt.clone();
+    let (turn_tx, turn_rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
+    let (sse_tx, sse_rx) = mpsc::channel::<StreamEvent>(SSE_CHANNEL_CAPACITY);
     let stream_sid = sid.clone();
+    let _bridge = spawn_bounded_event_bridge(turn_rx, sse_tx, sid.clone(), rt.clone());
+    let rt_clone = rt.clone();
+    let tx = turn_tx;
     tokio::spawn(async move {
         match rt_clone
             .run_turn_with_overrides(
@@ -513,7 +642,7 @@ pub(crate) async fn api_chat(
     });
     // Coalesce adjacent text deltas (first one immediate, then batches of up to 16 ms)
     // while flushing pending text before any control event; see `sse_coalesce`.
-    let stream = sse_payload_stream(rx, stream_sid, TEXT_DELTA_FLUSH_WINDOW)
+    let stream = sse_payload_stream_bounded(sse_rx, stream_sid, TEXT_DELTA_FLUSH_WINDOW)
         .map(|data| Ok::<Event, Infallible>(Event::default().event("stream").data(data)));
     let sse = Sse::new(stream).keep_alive(
         KeepAlive::new()

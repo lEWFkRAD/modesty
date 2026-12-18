@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import argparse
 import collections
+import http.client
 import http.server
 import json
 import math
+import os
 import re
 import signal
 import socketserver
@@ -23,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -76,6 +79,80 @@ OVERLAY_SCRIPT = _SCRIPTS_DIR / "ghosthand_overlay.py"
 _PointerPusher = PointerPusher
 
 
+def load_ghosthand_auth_token(
+    env: Any = None,
+    token_path: str | os.PathLike[str] | None = None,
+) -> str | None:
+    """Read the Ghosthand bearer token from env or ~/.modesty/ghosthand_token."""
+    env = os.environ if env is None else env
+    from_env = (env.get("GHOSTHAND_AUTH_TOKEN") or "").strip()
+    if from_env:
+        return from_env
+    override = (env.get("GHOSTHAND_TOKEN_FILE") or "").strip()
+    path = (
+        Path(token_path)
+        if token_path is not None
+        else (Path(override).expanduser() if override else Path.home() / ".modesty" / "ghosthand_token")
+    )
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return token or None
+
+
+def ghosthand_auth_headers(
+    env: Any = None,
+    token_path: str | os.PathLike[str] | None = None,
+) -> dict[str, str]:
+    token = load_ghosthand_auth_token(env=env, token_path=token_path)
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
+class AuthenticatedPointerPusher(PointerPusher):
+    """PointerPusher that attaches Ghosthand's bearer token to every push."""
+
+    def __init__(self, ghosthand_url: str, auth_token: str | None = None) -> None:
+        super().__init__(ghosthand_url)
+        self.auth_token = auth_token if auth_token is not None else load_ghosthand_auth_token()
+
+    def push(self, payload: dict[str, Any]) -> bool:
+        body = json.dumps(payload).encode("utf-8")
+        headers = {"Content-Type": "application/json", "Connection": "keep-alive"}
+        token = self.auth_token or load_ghosthand_auth_token()
+        if token:
+            self.auth_token = token
+            headers["Authorization"] = f"Bearer {token}"
+        with self._lock:
+            for attempt in range(2):
+                try:
+                    if self._conn is None:
+                        self._conn = http.client.HTTPConnection(self.host, self.port, timeout=0.35)
+                    self._conn.request("POST", "/pointer/update", body=body, headers=headers)
+                    resp = self._conn.getresponse()
+                    raw = resp.read()
+                    if 200 <= resp.status < 300:
+                        try:
+                            d = json.loads(raw.decode("utf-8"))
+                            sn = (d.get("pointer") or {}).get("snapped")
+                            self.last_snapped = sn if isinstance(sn, dict) else None
+                            self.last_snapped_ts = time.monotonic()
+                        except Exception:
+                            pass
+                        return True
+                    return False
+                except Exception:
+                    try:
+                        if self._conn is not None:
+                            self._conn.close()
+                    except Exception:
+                        pass
+                    self._conn = None
+                    if attempt == 0:
+                        continue
+        return False
+
+
 class SightDaemon:
     """Camera capture loop, Sight fusion, Hand Fine-Tuner, overlay manager, and uinput bridge."""
 
@@ -95,6 +172,7 @@ class SightDaemon:
         hand_control: bool = True,
         gaze_jump: bool = True,
         ir_camera: int | None = None,
+        auth_token: str | None = None,
     ) -> None:
         self.camera = camera
         self.hand_camera = hand_camera
@@ -103,6 +181,7 @@ class SightDaemon:
         # its onboard RGB (/dev/video2) and IR (/dev/video4) on one UVC ISP so don't auto-open both.
         self.ir_camera = ir_camera
         self.ghosthand_url = ghosthand_url
+        self.ghosthand_auth_token = auth_token if auth_token is not None else load_ghosthand_auth_token()
         self.workspace = workspace
         self.fps = max(5, min(int(fps), 90))
         self.gesture_click = gesture_click
@@ -120,7 +199,7 @@ class SightDaemon:
             aux_calibrator=self.aux_calibrator,
             screen_aspect=self.screen_aspect,
         )
-        self.pusher = PointerPusher(ghosthand_url)
+        self.pusher = AuthenticatedPointerPusher(ghosthand_url, auth_token=self.ghosthand_auth_token)
         self.shm = ShmPointerPublisher()
         self.hologram_reader = HologramBoundsReader()
         self.hologram_rect: tuple[float, float, float, float] | None = None

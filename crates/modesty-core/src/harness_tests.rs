@@ -14,21 +14,23 @@ fn loop_guard_breaks_identical_calls_and_suppresses_stuck_tool() {
     let mut g = ToolLoopGuard::default();
     let a1 = json!({"tab_id": "default", "depth": 1});
     let a2 = json!({"depth": 1, "tab_id": "default"}); // different key order, same canonical args
+                                                       // Use a non-exempt browser action; snapshot is repeatable read-only and uses the
+                                                       // higher 8/16 bound instead of the strict duplicate block.
     assert!(g
-        .check_before_exec("mcp__browser__browser_snapshot", &a1)
+        .check_before_exec("mcp__browser__browser_click", &a1)
         .is_none());
     // 2nd CONSECUTIVE identical call (same canonical args, key order differs)
     // is a duplicate and is blocked on first repeat.
-    let block1 = g.check_before_exec("mcp__browser__browser_snapshot", &a2);
+    let block1 = g.check_before_exec("mcp__browser__browser_click", &a2);
     assert!(block1.is_some());
     assert!(g
-        .filter_tools(&[json!({"function": {"name": "mcp__browser__browser_snapshot"}})])
+        .filter_tools(&[json!({"function": {"name": "mcp__browser__browser_click"}})])
         .is_none());
     // 3rd identical call suppresses the stuck tool from future schemas
-    let block2 = g.check_before_exec("mcp__browser__browser_snapshot", &a1);
+    let block2 = g.check_before_exec("mcp__browser__browser_click", &a1);
     assert!(block2.is_some());
     let tools = vec![
-        json!({"function": {"name": "mcp__browser__browser_snapshot"}}),
+        json!({"function": {"name": "mcp__browser__browser_click"}}),
         json!({"function": {"name": "read_file"}}),
     ];
     let filtered = g
@@ -38,10 +40,10 @@ fn loop_guard_breaks_identical_calls_and_suppresses_stuck_tool() {
     assert_eq!(filtered[0]["function"]["name"], "read_file");
     // Additional trips force wrap-up
     assert!(g
-        .check_before_exec("mcp__browser__browser_snapshot", &a1)
+        .check_before_exec("mcp__browser__browser_click", &a1)
         .is_some());
     assert!(g
-        .check_before_exec("mcp__browser__browser_snapshot", &a1)
+        .check_before_exec("mcp__browser__browser_click", &a1)
         .is_some());
     assert!(g.should_force_wrap_up());
 }
@@ -325,12 +327,14 @@ fn loop_guard_catches_multi_step_tool_cycles_and_malformed_calls() {
         .as_deref()
         .is_some_and(|m| m.contains("3-step tool call cycle")));
 
-    // Malformed calls increment trips and force wrap-up instead of spinning 80 rounds
+    // Malformed calls suppress the tool after repeats but do not escalate wrap-up
+    // (a truncated JSON payload is a formatting failure, not a stuck-tool loop).
     let mut g2 = ToolLoopGuard::default();
     for _ in 0..4 {
         g2.record_malformed_call("edit_file");
     }
-    assert!(g2.should_force_wrap_up());
+    assert!(g2.suppressed_tools.contains("edit_file"));
+    assert!(!g2.should_force_wrap_up());
 }
 
 #[test]
@@ -366,6 +370,7 @@ async fn annotate_plugin_tool_read_only_uses_manifest_and_fails_closed() {
         read_only_tools: vec!["stripe_get_balance".into()],
         connector_id: Some("stripe".into()),
         oauth: None,
+        allow_ssh_agent: false,
     });
     let mutex = tokio::sync::Mutex::new(reg);
 

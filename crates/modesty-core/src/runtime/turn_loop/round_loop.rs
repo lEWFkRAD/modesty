@@ -1,4 +1,4 @@
-use super::fast_paths::extract_tool_result_images;
+use super::fast_paths::{extract_tool_result_images, fold_earlier_in_turn_images};
 use super::message::{assistant_message, tool_message, user_message};
 use super::policy::{
     adaptive_reasoning_budget_cap, effective_compact_threshold, format_turn_resource_meter,
@@ -97,6 +97,11 @@ enum RoundErrorRetry {
     Continue,
     Cancelled,
 }
+enum RoundRecovery {
+    Continue,
+    Cancelled,
+    Fatal(anyhow::Error),
+}
 pub(super) struct TurnRunner<'a> {
     pub(super) rt: &'a ModestyRuntime,
     pub(super) sid: &'a str,
@@ -132,6 +137,11 @@ pub(super) struct TurnRunner<'a> {
     pub(super) cp_lock: Arc<Mutex<()>>,
     pub(super) base_len: usize,
     pub(super) compact_threshold: usize,
+    pub(super) tool_schema_tokens: usize,
+    /// Resource-meter line queued for the next transient round ephemeral.
+    /// Never appended to persisted tool messages (keeps prompt history byte-
+    /// identical to sessions.db so the KV prefix cache stays warm).
+    pub(super) pending_resource_meter: Option<String>,
 }
 impl<'a> TurnRunner<'a> {
     fn reason(&self, text: String) {
@@ -208,6 +218,18 @@ impl<'a> TurnRunner<'a> {
                     {
                         self.c.extra_tags.push("duplicate_output_guard".to_string());
                     }
+                    // Persist the streamed reply before ending so the session history never
+                    // drops an assistant message that the client already saw live. Drop the
+                    // duplicate tool calls (intentionally not executed) to avoid orphan
+                    // tool_calls without matching tool results.
+                    let dup_msg = assistant_message(
+                        resp.content.clone(),
+                        resp.reasoning.clone(),
+                        None,
+                        resp.tir_hops.clone(),
+                    );
+                    self.persist(&dup_msg).await?;
+                    self.msgs.push(dup_msg);
                     break;
                 }
             }
@@ -263,6 +285,12 @@ impl<'a> TurnRunner<'a> {
         }
         Ok(())
     }
+    /// Non-CUA decision-adapter checks (semantic correction, completeness
+    /// critic) are gated on `decision_routing_enabled`; the CUA safety gates in
+    /// `tool_waves` intentionally remain active whenever the adapter is reachable.
+    fn semantic_decision_checks_enabled(&self) -> bool {
+        self.rt.config.decision_routing_enabled && self.rt.decision.is_enabled()
+    }
     fn note_turn_correction(&self) {
         if self.prompt_label == "[continued after approval]"
             || !should_record_rsi_for_scope(self.active_scope.as_ref())
@@ -271,7 +299,7 @@ impl<'a> TurnRunner<'a> {
         }
         if modesty_rsi::detect_user_correction(self.prompt_label) {
             let _ = self.rt.rsi.mark_previous_turn_corrected(self.sid);
-        } else if self.rt.decision.is_enabled()
+        } else if self.semantic_decision_checks_enabled()
             && !self.prompt_label.trim().is_empty()
             && self.prompt_label.len() <= 600
         {
@@ -309,7 +337,9 @@ impl<'a> TurnRunner<'a> {
             .and_then(|v| v.trim().parse::<usize>().ok())
             .map(|n| n.clamp(8_000, 1_000_000))
             .unwrap_or_else(|| effective_compact_threshold(live_ctx));
-        if estimate_messages_tokens(&self.msgs) <= self.compact_threshold {
+        let estimated =
+            estimate_messages_tokens(&self.msgs).saturating_add(self.tool_schema_tokens);
+        if estimated <= self.compact_threshold {
             return;
         }
         let keep_tail = if self.msgs.len() > 8 { 4 } else { 6 };
@@ -333,6 +363,9 @@ impl<'a> TurnRunner<'a> {
         }
     }
     fn prepare_round_ephemerals(&mut self, round: usize) -> (Option<EmptyRetryDirective>, usize) {
+        // Keep only the newest in-turn image frame as a real image so Barbatos' KV
+        // snapshot can grow past earlier screenshots on every subsequent round.
+        fold_earlier_in_turn_images(&mut self.msgs);
         self.base_len = self.msgs.len();
         let retry = self.c.empty_retry.take();
         if let Some(ref r) = retry {
@@ -340,6 +373,12 @@ impl<'a> TurnRunner<'a> {
         }
         if let Some(nudge) = self.c.tir_nudge.take() {
             self.msgs.push(user_message(nudge));
+        }
+        if let Some(meter) = self.pending_resource_meter.take() {
+            // Transient only: pushed after `base_len` and truncated after the
+            // round, so it never mutates persisted tool messages or leaks into
+            // the next turn's history rebuild.
+            self.msgs.push(user_message(meter.trim_start().to_string()));
         }
         if round + 3 == self.max_rounds {
             self.msgs.push(user_message(
@@ -359,6 +398,14 @@ impl<'a> TurnRunner<'a> {
             .and_then(|d| d.thinking_override)
             .unwrap_or(self.thinking);
         let mut opts = self.opts.clone();
+        // A retry that changes the thinking tier must not inherit the previous tier's
+        // explicit budget override (e.g. the phatic 512-token cap surviving into an
+        // Off/Low retry), otherwise the retry changes nothing but sampling.
+        if let Some(r) = retry {
+            if r.thinking_override.is_some_and(|t| t != self.thinking) {
+                opts.reasoning_budget_tokens_override = None;
+            }
+        }
         if self.mp.is_tir && opts.reasoning_budget_tokens_override.is_none() {
             opts.reasoning_budget_tokens_override = adaptive_reasoning_budget_cap(
                 self.rt.config.reasoning_budget_tokens,
@@ -410,8 +457,10 @@ impl<'a> TurnRunner<'a> {
                 (self.tx.clone(), None)
             };
             let res_opt = {
-                let filtered = self.c.loop_guard.filter_tools(&self.tools);
-                let tools: &[Value] = filtered.as_deref().unwrap_or_else(|| self.tools.as_ref());
+                // Keep the tool schema fixed for the whole turn: mutating it mid-turn
+                // invalidates the session prefix. The loop guard already blocks duplicate
+                // calls at dispatch time.
+                let tools: &[Value] = self.tools.as_ref();
                 let mut cancelled = false;
                 let res = tokio::select! {
                     biased;
@@ -437,6 +486,23 @@ impl<'a> TurnRunner<'a> {
             };
             match res {
                 Ok(mut c) => {
+                    if let Some(err) = self.inline_completion_error(&c) {
+                        match self
+                            .recover_stream_error(
+                                err,
+                                round,
+                                &mut image_fallback,
+                                &mut transient_retries,
+                                &mut overflow_tried,
+                                ephemeral_count,
+                            )
+                            .await?
+                        {
+                            RoundRecovery::Continue => continue,
+                            RoundRecovery::Cancelled => return Ok(None),
+                            RoundRecovery::Fatal(e) => return Err(e),
+                        }
+                    }
                     let echo = self.c.tool_echo.take().is_some_and(|prev| {
                         c.tool_calls.is_empty() && c.content == prev && buffered.concat() == prev
                     });
@@ -477,35 +543,75 @@ impl<'a> TurnRunner<'a> {
                     return Ok(Some(c));
                 }
                 Err(e) => {
-                    if is_context_overflow_error(&e) && !overflow_tried {
-                        overflow_tried = true;
-                        let saved = compact_messages_on_overflow(&mut self.msgs, 200_000);
-                        if saved > 0 {
-                            self.base_len = self.msgs.len().saturating_sub(ephemeral_count);
-                            let c = &mut self.c;
-                            c.outer_compactions = c.outer_compactions.saturating_add(1);
-                            c.outer_compaction_saved =
-                                c.outer_compaction_saved.saturating_add((saved / 4) as u64);
-                            self.reason(format!(
-                                "\n[Harness: context limit hit — compacted ~{} tokens and retrying round]\n",
-                                saved / 4
-                            ));
-                            if let Some(digest) = self.rt.compact_orders_digest() {
-                                self.msgs.push(user_message(digest));
-                            }
-                            continue;
-                        }
-                    }
                     match self
-                        .maybe_retry_error(&e, round, &mut image_fallback, &mut transient_retries)
-                        .await
+                        .recover_stream_error(
+                            e,
+                            round,
+                            &mut image_fallback,
+                            &mut transient_retries,
+                            &mut overflow_tried,
+                            ephemeral_count,
+                        )
+                        .await?
                     {
-                        Some(RoundErrorRetry::Continue) => continue,
-                        Some(RoundErrorRetry::Cancelled) => return Ok(None),
-                        None => return Err(e),
+                        RoundRecovery::Continue => continue,
+                        RoundRecovery::Cancelled => return Ok(None),
+                        RoundRecovery::Fatal(e) => return Err(e),
                     }
                 }
             }
+        }
+    }
+    /// Detect a completion that is actually an in-stream provider error (e.g. Barbatos
+    /// reporting context overflow as assistant text over HTTP 200).
+    fn inline_completion_error(&self, c: &TurnCompletion) -> Option<anyhow::Error> {
+        crate::llm::client::classify_in_stream_error(
+            "basalt",
+            c.finish_reason.as_deref(),
+            &c.content,
+        )
+        .map(anyhow::Error::new)
+    }
+    /// Shared recovery for transport errors and in-stream provider errors: context overflow
+    /// compacts against the live context threshold and retries; other errors fall through to
+    /// transient retry classification.
+    #[allow(clippy::too_many_arguments)]
+    async fn recover_stream_error(
+        &mut self,
+        e: anyhow::Error,
+        round: usize,
+        image_fallback: &mut bool,
+        transient_retries: &mut u32,
+        overflow_tried: &mut bool,
+        ephemeral_count: usize,
+    ) -> Result<RoundRecovery> {
+        if is_context_overflow_error(&e) && !*overflow_tried {
+            *overflow_tried = true;
+            let live_threshold = self.compact_threshold.max(1);
+            let saved = compact_messages_on_overflow(&mut self.msgs, live_threshold);
+            if saved > 0 {
+                self.base_len = self.msgs.len().saturating_sub(ephemeral_count);
+                let c = &mut self.c;
+                c.outer_compactions = c.outer_compactions.saturating_add(1);
+                c.outer_compaction_saved =
+                    c.outer_compaction_saved.saturating_add((saved / 4) as u64);
+                self.reason(format!(
+                    "\n[Harness: context limit hit — compacted ~{} tokens and retrying round]\n",
+                    saved / 4
+                ));
+                if let Some(digest) = self.rt.compact_orders_digest() {
+                    self.msgs.push(user_message(digest));
+                }
+                return Ok(RoundRecovery::Continue);
+            }
+        }
+        match self
+            .maybe_retry_error(&e, round, image_fallback, transient_retries)
+            .await
+        {
+            Some(RoundErrorRetry::Continue) => Ok(RoundRecovery::Continue),
+            Some(RoundErrorRetry::Cancelled) => Ok(RoundRecovery::Cancelled),
+            None => Ok(RoundRecovery::Fatal(e)),
         }
     }
     async fn maybe_retry_error(
@@ -825,7 +931,7 @@ impl<'a> TurnRunner<'a> {
             && self.tracker.critic_nudges_used == 0
             && self.tracker.auto_verify_nudges_used == 0
             && (round >= 2 || self.tracker.mutated_paths.len() >= 3)
-            && self.rt.decision.is_enabled())
+            && self.semantic_decision_checks_enabled())
         {
             return Ok(false);
         }
@@ -1090,7 +1196,7 @@ impl<'a> TurnRunner<'a> {
             && self.rt.config.resource_meter_enabled
             && self.msgs.last().is_some_and(|m| m.role == "tool")
         {
-            let est = estimate_messages_tokens(&self.msgs);
+            let est = estimate_messages_tokens(&self.msgs).saturating_add(self.tool_schema_tokens);
             let meter = format_turn_resource_meter(
                 round + 1,
                 self.max_rounds,
@@ -1099,9 +1205,10 @@ impl<'a> TurnRunner<'a> {
                 est,
                 self.compact_threshold,
             );
-            if let Some(last) = self.msgs.last_mut() {
-                last.content.push_str(&meter);
-            }
+            // Do NOT mutate the tool message content: it is already persisted
+            // and appended verbatim to future prompts. Queue the meter for the
+            // next round's transient ephemeral tail instead.
+            self.pending_resource_meter = Some(meter);
         }
         Ok(ToolRoundResult {
             cancelled: report.cancelled,

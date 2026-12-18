@@ -11,10 +11,10 @@
 //! Without those files, sending quietly no-ops, so the gateway is safe to run
 //! before the key is installed.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex as StdMutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use futures_util::stream::{self, StreamExt};
@@ -29,8 +29,12 @@ const APNS_PROD_HOST: &str = "https://api.push.apple.com";
 const APNS_SANDBOX_HOST: &str = "https://api.sandbox.push.apple.com";
 const MAX_PUSH_TOKENS: usize = 32;
 const PUSH_CONCURRENCY_LIMIT: usize = 8;
+const APNS_ERROR_BODY_LIMIT: usize = 4096;
+const PUSH_FAILURE_BACKOFF_BASE_SECS: u64 = 30;
+const PUSH_FAILURE_BACKOFF_MAX_SECS: u64 = 60 * 60;
 
 static TOKENS_LOCK: OnceLock<StdMutex<()>> = OnceLock::new();
+static PUSH_COOLDOWN: OnceLock<StdMutex<PushCooldownTracker>> = OnceLock::new();
 static PUSH_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 type CachedApnsJwt = (String, String, String, u64);
 static JWT_CACHE: OnceLock<Mutex<Option<CachedApnsJwt>>> = OnceLock::new();
@@ -48,6 +52,118 @@ pub struct PushTokenRecord {
 
 fn tokens_lock() -> &'static StdMutex<()> {
     TOKENS_LOCK.get_or_init(|| StdMutex::new(()))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ApnsSendOutcome {
+    Success,
+    PruneToken,
+    Failure,
+}
+
+/// Classify an APNs HTTP response. In addition to `410 Gone`, APNs reports
+/// permanently invalid device tokens as HTTP `400` with a JSON `reason` such as
+/// `BadDeviceToken`, `Unregistered`, or `DeviceTokenNotForTopic`; those tokens
+/// should be pruned instead of retried forever.
+fn classify_apns_response(status: reqwest::StatusCode, body: &str) -> ApnsSendOutcome {
+    if status.is_success() {
+        return ApnsSendOutcome::Success;
+    }
+    if status == reqwest::StatusCode::GONE {
+        return ApnsSendOutcome::PruneToken;
+    }
+    if status == reqwest::StatusCode::BAD_REQUEST
+        && (body.contains("BadDeviceToken")
+            || body.contains("Unregistered")
+            || body.contains("DeviceTokenNotForTopic"))
+    {
+        return ApnsSendOutcome::PruneToken;
+    }
+    ApnsSendOutcome::Failure
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TokenFailureState {
+    consecutive: u32,
+    next_attempt_at: Instant,
+}
+
+#[derive(Debug, Default)]
+struct PushCooldownTracker {
+    failures: HashMap<String, TokenFailureState>,
+}
+
+fn push_backoff_delay(consecutive: u32) -> Duration {
+    let exp = consecutive.saturating_sub(1).min(10);
+    let secs = PUSH_FAILURE_BACKOFF_BASE_SECS
+        .saturating_mul(1u64 << exp)
+        .min(PUSH_FAILURE_BACKOFF_MAX_SECS);
+    Duration::from_secs(secs)
+}
+
+impl PushCooldownTracker {
+    fn is_cooling(&self, token: &str, now: Instant) -> bool {
+        self.failures
+            .get(token)
+            .is_some_and(|f| now < f.next_attempt_at)
+    }
+
+    fn record_failure(&mut self, token: &str, now: Instant) -> Duration {
+        let consecutive = self
+            .failures
+            .get(token)
+            .map(|f| f.consecutive.saturating_add(1))
+            .unwrap_or(1);
+        let delay = push_backoff_delay(consecutive);
+        if self.failures.len() >= 256 && !self.failures.contains_key(token) {
+            self.failures.retain(|_, f| f.next_attempt_at > now);
+        }
+        self.failures.insert(
+            token.to_string(),
+            TokenFailureState {
+                consecutive,
+                next_attempt_at: now + delay,
+            },
+        );
+        delay
+    }
+
+    fn record_success(&mut self, token: &str) {
+        self.failures.remove(token);
+    }
+
+    fn forget(&mut self, token: &str) {
+        self.failures.remove(token);
+    }
+
+    #[cfg(test)]
+    fn consecutive_failures(&self, token: &str) -> u32 {
+        self.failures.get(token).map(|f| f.consecutive).unwrap_or(0)
+    }
+}
+
+fn push_cooldown() -> &'static StdMutex<PushCooldownTracker> {
+    PUSH_COOLDOWN.get_or_init(|| StdMutex::new(PushCooldownTracker::default()))
+}
+
+async fn read_bounded_body(resp: reqwest::Response, limit: usize) -> String {
+    use futures_util::StreamExt as _;
+    let mut stream = resp.bytes_stream();
+    let mut buf = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let Ok(chunk) = chunk else {
+            break;
+        };
+        let remaining = limit.saturating_sub(buf.len());
+        if remaining == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+        if buf.len() >= limit {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&buf).to_string()
 }
 
 fn push_client() -> &'static reqwest::Client {
@@ -220,6 +336,11 @@ pub fn register_token_for_platform(
     if let Ok(text) = serde_json::to_string_pretty(&records) {
         let _ = write_tokens_atomic(data_dir, &text);
     }
+    // A fresh registration clears any prior failure cooldown for this token.
+    push_cooldown()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .record_success(token);
     Ok(plat)
 }
 
@@ -263,6 +384,10 @@ fn prune_tokens_sync(data_dir: &Path, stale: &HashSet<String>) {
     if kept.len() != orig_len {
         if let Ok(text) = serde_json::to_string_pretty(&kept) {
             let _ = write_tokens_atomic(data_dir, &text);
+        }
+        let mut cooldown = push_cooldown().lock().unwrap_or_else(|e| e.into_inner());
+        for token in stale {
+            cooldown.forget(token);
         }
     }
 }
@@ -360,12 +485,23 @@ async fn send_apns_alert_payload(data_dir: PathBuf, payload_val: serde_json::Val
     let Some(cfg) = cfg_opt else {
         return;
     };
+    let now = Instant::now();
+    let had_records = !records.is_empty();
     let apns_tokens: Vec<String> = records
         .into_iter()
         .filter(|r| r.platform == "apns" && is_valid_apns_token(&r.token))
         .map(|r| r.token)
+        .filter(|token| {
+            !push_cooldown()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_cooling(token, now)
+        })
         .collect();
     if apns_tokens.is_empty() {
+        if had_records {
+            tracing::debug!("push: all APNs tokens are in failure cooldown; skipping push");
+        }
         return;
     }
 
@@ -392,19 +528,49 @@ async fn send_apns_alert_payload(data_dir: PathBuf, payload_val: serde_json::Val
                     .send()
                     .await
                 {
-                    Ok(resp) if resp.status().is_success() => None,
                     Ok(resp) => {
                         let status = resp.status();
-                        let body = resp.text().await.unwrap_or_default();
-                        tracing::warn!("push: APNs answered {status}: {body}");
-                        if status == reqwest::StatusCode::GONE {
-                            Some(token)
-                        } else {
-                            None
+                        if status.is_success() {
+                            push_cooldown()
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .record_success(&token);
+                            return None;
+                        }
+                        let body = read_bounded_body(resp, APNS_ERROR_BODY_LIMIT).await;
+                        match classify_apns_response(status, &body) {
+                            ApnsSendOutcome::PruneToken => {
+                                tracing::warn!(
+                                    "push: APNs answered {status} for invalid token; pruning: {body}"
+                                );
+                                push_cooldown()
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .forget(&token);
+                                Some(token)
+                            }
+                            ApnsSendOutcome::Failure | ApnsSendOutcome::Success => {
+                                let delay = push_cooldown()
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .record_failure(&token, Instant::now());
+                                tracing::warn!(
+                                    "push: APNs answered {status} (cooldown {}s): {body}",
+                                    delay.as_secs()
+                                );
+                                None
+                            }
                         }
                     }
                     Err(e) => {
-                        tracing::warn!("push: APNs request failed: {e}");
+                        let delay = push_cooldown()
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .record_failure(&token, Instant::now());
+                        tracing::warn!(
+                            "push: APNs request failed (cooldown {}s): {e}",
+                            delay.as_secs()
+                        );
                         None
                     }
                 }
@@ -520,5 +686,94 @@ mod tests {
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].token, tok);
         assert_eq!(parsed[0].platform, "apns");
+    }
+
+    #[test]
+    fn apns_400_invalid_token_reasons_are_pruned_but_other_failures_are_retained() {
+        assert_eq!(
+            classify_apns_response(reqwest::StatusCode::OK, r#"{"reason":"ok"}"#),
+            ApnsSendOutcome::Success
+        );
+        assert_eq!(
+            classify_apns_response(reqwest::StatusCode::GONE, r#"{"reason":"Unregistered"}"#),
+            ApnsSendOutcome::PruneToken
+        );
+        assert_eq!(
+            classify_apns_response(
+                reqwest::StatusCode::BAD_REQUEST,
+                r#"{"reason":"BadDeviceToken"}"#
+            ),
+            ApnsSendOutcome::PruneToken
+        );
+        assert_eq!(
+            classify_apns_response(
+                reqwest::StatusCode::BAD_REQUEST,
+                r#"{"reason":"Unregistered"}"#
+            ),
+            ApnsSendOutcome::PruneToken
+        );
+        assert_eq!(
+            classify_apns_response(
+                reqwest::StatusCode::BAD_REQUEST,
+                r#"{"reason":"DeviceTokenNotForTopic"}"#
+            ),
+            ApnsSendOutcome::PruneToken
+        );
+        // A generic 400/500 must NOT prune a healthy token; it enters cooldown instead.
+        assert_eq!(
+            classify_apns_response(
+                reqwest::StatusCode::BAD_REQUEST,
+                r#"{"reason":"BadCollapseId"}"#
+            ),
+            ApnsSendOutcome::Failure
+        );
+        assert_eq!(
+            classify_apns_response(reqwest::StatusCode::INTERNAL_SERVER_ERROR, "oops"),
+            ApnsSendOutcome::Failure
+        );
+
+        // End-to-end prune path through the token registry.
+        let tmp = std::env::temp_dir().join(format!("modesty-apns-prune-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let tok = "ab".repeat(32);
+        assert!(register_token(&tmp, &tok));
+        let mut stale = HashSet::new();
+        stale.insert(tok.clone());
+        prune_tokens_sync(&tmp, &stale);
+        assert!(load_records(&tmp).is_empty());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn push_failure_cooldown_backs_off_and_suppresses_repeated_attempts() {
+        let mut tracker = PushCooldownTracker::default();
+        let tok = "cd".repeat(32);
+        let t0 = Instant::now();
+
+        assert!(!tracker.is_cooling(&tok, t0));
+        let d1 = tracker.record_failure(&tok, t0);
+        assert_eq!(d1, Duration::from_secs(30));
+        assert_eq!(tracker.consecutive_failures(&tok), 1);
+        assert!(tracker.is_cooling(&tok, t0 + Duration::from_secs(29)));
+        assert!(!tracker.is_cooling(&tok, t0 + Duration::from_secs(30)));
+
+        let t1 = t0 + Duration::from_secs(30);
+        let d2 = tracker.record_failure(&tok, t1);
+        assert_eq!(d2, Duration::from_secs(60));
+        assert_eq!(tracker.consecutive_failures(&tok), 2);
+        assert!(tracker.is_cooling(&tok, t1 + Duration::from_secs(59)));
+
+        // Backoff is capped so a dead endpoint does not overflow or sleep forever.
+        let mut t = t1;
+        for _ in 0..20 {
+            t += tracker.record_failure(&tok, t);
+        }
+        let capped = tracker.record_failure(&tok, t);
+        assert_eq!(capped, Duration::from_secs(PUSH_FAILURE_BACKOFF_MAX_SECS));
+
+        // A successful send clears the failure state and lets the token through again.
+        tracker.record_success(&tok);
+        assert_eq!(tracker.consecutive_failures(&tok), 0);
+        assert!(!tracker.is_cooling(&tok, t));
     }
 }

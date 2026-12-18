@@ -148,12 +148,16 @@ pub(crate) struct SseChunk<'a> {
 
 /// Assemble a streamed OpenAI-style tool-call delta (potentially interleaved across parallel
 /// calls by `index`) into `tc_acc`. Returns `(slot_index, name_just_arrived, args_len,
-/// entry_name, updated_args_if_changed)`.
+/// entry_name, args_updated)`.
+///
+/// Arguments are appended in place and the accumulated string is never cloned here.
+/// Callers that need the full argument payload read `tc_acc[idx].arguments` only when
+/// their progress/preview threshold is crossed.
 pub fn accumulate_tool_call_delta(
     tc_acc: &mut BTreeMap<usize, ToolCall>,
     fallback_idx: usize,
     item: SseToolCallDelta<'_>,
-) -> (usize, bool, usize, String, Option<String>) {
+) -> (usize, bool, usize, String, bool) {
     let idx = if let Some(explicit) = item.index {
         explicit
     } else if let Some(cid) = item.id.as_deref().filter(|s| !s.is_empty()) {
@@ -239,7 +243,7 @@ pub fn accumulate_tool_call_delta(
     }
 
     let mut name_just_arrived = false;
-    let mut updated_args: Option<String> = None;
+    let mut args_updated = false;
     if let Some(func) = item.function {
         if let Some(name) = func.name {
             let was_empty = entry.name.is_empty();
@@ -254,18 +258,77 @@ pub fn accumulate_tool_call_delta(
                 Value::Null => {}
                 other => entry.arguments.push_str(&other.to_string()),
             }
-            updated_args = Some(entry.arguments.clone());
+            args_updated = true;
         }
     }
 
     let args_len = entry.arguments.len();
     let entry_name = entry.name.clone();
-    (idx, name_just_arrived, args_len, entry_name, updated_args)
+    (idx, name_just_arrived, args_len, entry_name, args_updated)
 }
 
 #[cfg(test)]
 mod bm_wire_tests {
-    use super::SseUsage;
+    use super::{accumulate_tool_call_delta, SseFunctionDelta, SseToolCallDelta, SseUsage};
+    use crate::types::ToolCall;
+    use serde_json::Value;
+    use std::borrow::Cow;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn accumulate_tool_call_delta_streams_args_without_cloning_payload() {
+        let mut acc: BTreeMap<usize, ToolCall> = BTreeMap::new();
+        let first = SseToolCallDelta {
+            index: Some(0),
+            id: Some(Cow::Borrowed("call_0")),
+            function: Some(SseFunctionDelta {
+                name: Some(Cow::Borrowed("write_file")),
+                arguments: Some(Value::String("{\"path\":".into())),
+            }),
+            extra_content: None,
+            thought_signature: None,
+        };
+        let (idx, name_just, args_len, name, args_updated) =
+            accumulate_tool_call_delta(&mut acc, 0, first);
+        assert_eq!(idx, 0);
+        assert!(name_just);
+        assert_eq!(name, "write_file");
+        assert_eq!(args_len, 8);
+        assert!(args_updated);
+
+        let second = SseToolCallDelta {
+            index: Some(0),
+            id: None,
+            function: Some(SseFunctionDelta {
+                name: None,
+                arguments: Some(Value::String("\"a.txt\"}".into())),
+            }),
+            extra_content: None,
+            thought_signature: None,
+        };
+        let (_, name_just, args_len, _, args_updated) =
+            accumulate_tool_call_delta(&mut acc, 0, second);
+        assert!(!name_just);
+        assert!(args_updated);
+        assert_eq!(args_len, 16);
+        assert_eq!(acc[&0].arguments, "{\"path\":\"a.txt\"}");
+
+        let no_args = SseToolCallDelta {
+            index: Some(0),
+            id: None,
+            function: Some(SseFunctionDelta {
+                name: None,
+                arguments: None,
+            }),
+            extra_content: None,
+            thought_signature: None,
+        };
+        let (_, _, _, _, args_updated) = accumulate_tool_call_delta(&mut acc, 0, no_args);
+        assert!(
+            !args_updated,
+            "delta without arguments must report no update"
+        );
+    }
 
     #[test]
     fn bm_wire_native_usage_is_not_legacy_work() {

@@ -291,7 +291,10 @@ fn empty_retry_escalates_monotonically_and_non_tir_fallback_keeps_tir() {
                 );
                 assert!(!tir_pass1.disable_tir);
                 assert!(!outer_pass1.disable_tir);
-                assert_eq!(tir_pass1.strip_prior_reasoning, had_reasoning);
+                assert_eq!(
+                    tir_pass1.strip_prior_reasoning,
+                    had_reasoning && !after_tool
+                );
                 if had_reasoning {
                     assert_ne!(
                         tir_pass1.nudge, outer_pass1.nudge,

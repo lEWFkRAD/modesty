@@ -8,6 +8,7 @@ use super::round_loop::{TurnCounters, TurnRunner};
 use crate::config::ThinkingLevel;
 use crate::decision::TurnRouteVerdict;
 use crate::events::StreamEvent;
+use crate::history::estimate_tool_schema_tokens;
 use crate::history::{
     estimate_messages_tokens, sanitize_tool_call_history, strip_completed_turns_ephemera,
 };
@@ -46,7 +47,7 @@ pub(super) async fn prepare_runner<'a>(
         Some(lvl) => lvl,
         None => rt.active_thinking_level().await,
     };
-    let mut history = rt.sessions.get_messages(session_id).await?;
+    let mut history = rt.sessions.get_messages_for_prompt(session_id, 1).await?;
     let _ = sanitize_tool_call_history(&mut history);
     let prior_history_len = history.len().saturating_sub(1);
     let prior_has_tool_activity = history
@@ -78,7 +79,7 @@ pub(super) async fn prepare_runner<'a>(
         {
             tracing::info!(
                 session_id,
-                "phatic greeting fast path -> qwen4-35b-a3b (thinking=low, reasoning_budget=96, prefix-cached)"
+                "phatic greeting fast path -> qwen4-35b-a3b (thinking=low, reasoning_budget=512, prefix-cached)"
             );
             active_thinking = ThinkingLevel::Low;
             phatic_fast_path = true;
@@ -140,7 +141,7 @@ pub(super) async fn prepare_runner<'a>(
         session_header: Some(session_id.to_string()),
         temperature: None,
         disable_tir: vision_fast_path,
-        reasoning_budget_tokens_override: phatic_fast_path.then_some(96),
+        reasoning_budget_tokens_override: phatic_fast_path.then_some(512),
         ..BasaltRequestOptions::default()
     };
     let (messages, outer_kv_tokens_saved, firewall_active) = assemble_turn_messages(
@@ -180,6 +181,7 @@ pub(super) async fn prepare_runner<'a>(
     );
     let turn_label: String = prompt_label.chars().take(80).collect();
     let max_rounds = rt.config.max_tool_rounds.clamp(10, 200);
+    let tool_schema_tokens = estimate_tool_schema_tokens(tools.as_ref());
     Ok(TurnRunner {
         rt,
         sid: session_id,
@@ -215,6 +217,8 @@ pub(super) async fn prepare_runner<'a>(
         cp_lock: Arc::new(Mutex::new(())),
         base_len: 0,
         compact_threshold: 0,
+        tool_schema_tokens,
+        pending_resource_meter: None,
     })
 }
 #[allow(clippy::too_many_arguments)]

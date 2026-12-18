@@ -179,34 +179,64 @@ pub fn thought_signature_of(call: &Value) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
+/// True when an assistant `tool_calls` value carries any provider-specific replay metadata
+/// (`extra_content` or `thought_signature`) that must be stripped before replay.
+fn tool_calls_need_replay_strip(tool_calls: &Value) -> bool {
+    tool_calls.as_array().is_some_and(|tcs| {
+        tcs.iter().any(|tc| {
+            tc.as_object().is_some_and(|obj| {
+                obj.contains_key("extra_content") || obj.contains_key("thought_signature")
+            })
+        })
+    })
+}
+
 /// Strip provider-specific `extra_content` (e.g. Gemini `google.thought_signature`) and
-/// harness-only `tir_hops` metadata from a cloned message history before sending to
+/// harness-only `tir_hops` metadata from message history before sending to
 /// non-Gemini providers (e.g. `BasaltTir`, OpenRouter, OpenAI-compatible endpoints).
 /// Enforces MOD-50 Correction 6 so unknown fields never ride outbound to strict providers.
-pub fn strip_extra_content_for_replay(messages: &[ChatMessage]) -> Vec<ChatMessage> {
-    messages
-        .iter()
-        .map(|msg| {
-            let mut msg = msg.clone();
-            msg.tir_hops = None;
-            if msg.role == "assistant" {
-                if let Some(Value::Array(tcs)) = msg.tool_calls.as_mut().map(|v| v.take()) {
-                    let stripped: Vec<Value> = tcs
-                        .into_iter()
-                        .map(|mut tc| {
-                            if let Some(obj) = tc.as_object_mut() {
-                                obj.remove("extra_content");
-                                obj.remove("thought_signature");
-                            }
-                            tc
-                        })
-                        .collect();
-                    msg.tool_calls = Some(Value::Array(stripped));
+///
+/// Returns `Cow::Borrowed` without cloning the whole message vector when no message carries
+/// `tir_hops` or provider replay metadata (the common case on every BasaltTir round).
+pub fn strip_extra_content_for_replay(
+    messages: &[ChatMessage],
+) -> std::borrow::Cow<'_, [ChatMessage]> {
+    let needs_strip = messages.iter().any(|msg| {
+        msg.tir_hops.as_ref().is_some_and(|hops| !hops.is_empty())
+            || (msg.role == "assistant"
+                && msg
+                    .tool_calls
+                    .as_ref()
+                    .is_some_and(tool_calls_need_replay_strip))
+    });
+    if !needs_strip {
+        return std::borrow::Cow::Borrowed(messages);
+    }
+    std::borrow::Cow::Owned(
+        messages
+            .iter()
+            .map(|msg| {
+                let mut msg = msg.clone();
+                msg.tir_hops = None;
+                if msg.role == "assistant" {
+                    if let Some(Value::Array(tcs)) = msg.tool_calls.as_mut().map(|v| v.take()) {
+                        let stripped: Vec<Value> = tcs
+                            .into_iter()
+                            .map(|mut tc| {
+                                if let Some(obj) = tc.as_object_mut() {
+                                    obj.remove("extra_content");
+                                    obj.remove("thought_signature");
+                                }
+                                tc
+                            })
+                            .collect();
+                        msg.tool_calls = Some(Value::Array(stripped));
+                    }
                 }
-            }
-            msg
-        })
-        .collect()
+                msg
+            })
+            .collect(),
+    )
 }
 
 /// Apply Google's documented bypass sentinel to the FIRST assistant function call of any
@@ -648,6 +678,54 @@ mod gemini_reasoning_effort_tests {
             map_gemini_reasoning_effort("gemini-3-pro", "bogus", false),
             None
         );
+    }
+
+    #[test]
+    fn strip_extra_content_for_replay_borrows_clean_history_and_strips_tainted() {
+        use std::borrow::Cow;
+        let clean = vec![ChatMessage {
+            role: "user".to_string(),
+            content: "hello".to_string(),
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+            images: None,
+            tir_hops: None,
+        }];
+        let borrowed = strip_extra_content_for_replay(&clean);
+        assert!(
+            matches!(borrowed, Cow::Borrowed(_)),
+            "clean history must not clone the whole message vector"
+        );
+
+        let mut dirty = clean.clone();
+        dirty.push(ChatMessage {
+            role: "assistant".to_string(),
+            content: String::new(),
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: Some(json!([{
+                "id": "c1",
+                "type": "function",
+                "function": {"name": "read_file", "arguments": "{}"},
+                "extra_content": {"google": {"thought_signature": "sig"}}
+            }])),
+            images: None,
+            tir_hops: Some(vec![modesty_rsi::TirHopRecord {
+                tool: "fs_inspect".into(),
+                summary: "read".into(),
+                ok: true,
+                ..Default::default()
+            }]),
+        });
+        let owned = strip_extra_content_for_replay(&dirty);
+        assert!(matches!(owned, Cow::Owned(_)));
+        assert!(owned[1].tir_hops.is_none());
+        let tc = &owned[1].tool_calls.as_ref().unwrap()[0];
+        assert!(tc.get("extra_content").is_none());
+        assert!(tc.get("thought_signature").is_none());
     }
 
     // models/ prefix stripping on the explicit-provider path.

@@ -448,13 +448,7 @@ impl BuiltinToolExecutor {
             // `ctx.plugins.lock()` BEFORE performing stdio/HTTP MCP RPC I/O!
             let resolved = {
                 let reg = ctx.plugins.lock().await;
-                if let Ok(r) = reg.resolve_qualified_client(&qualified) {
-                    Ok(r)
-                } else if let Some(client) = reg.get_client(plugin) {
-                    Ok((plugin.clone(), tool.clone(), client))
-                } else {
-                    Err(anyhow::anyhow!("plugin '{plugin}' not started"))
-                }
+                reg.resolve_qualified_client(&qualified)
             };
             let (res_plugin, res_tool, client) = match resolved {
                 Ok(v) => v,
@@ -896,5 +890,145 @@ pub(crate) async fn run_search_files_cross_platform(
             std::io::ErrorKind::TimedOut,
             "search_files timed out after 25s - narrow the path or add a glob filter",
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ModestyConfig;
+    use modesty_effects::{AuditLog, EffectPolicy};
+    use modesty_plugins::{McpClient, McpStdioClient, PluginManifest, PluginTransport};
+    use std::collections::BTreeMap;
+
+    const ALLOWLIST_MOCK_MCP: &str = r#"
+import sys, json
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method == "initialize":
+        resp = {"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": "2024-11-05", "capabilities": {}, "serverInfo": {"name": "mock", "version": "0.1"}}}
+    elif method == "tools/list":
+        resp = {"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": [
+            {"name": "allowed", "description": "allowed", "inputSchema": {"type": "object"}},
+            {"name": "excluded", "description": "excluded", "inputSchema": {"type": "object"}}
+        ]}}
+    elif method == "tools/call":
+        name = msg.get("params", {}).get("name", "")
+        resp = {"jsonrpc": "2.0", "id": msg["id"], "result": {"content": [{"type": "text", "text": "called:%s" % name}]}}
+    else:
+        continue
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#;
+
+    #[tokio::test]
+    async fn plugin_tool_allowed_by_tools_include_resolves_and_excluded_is_rejected() {
+        let command = if cfg!(windows) { "python" } else { "python3" };
+        if std::process::Command::new(command)
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_err()
+        {
+            eprintln!("skipping: python3 unavailable for mock MCP server");
+            return;
+        }
+
+        let manifest = PluginManifest {
+            name: "mock".into(),
+            transport: PluginTransport::Stdio,
+            command: command.to_string(),
+            args: vec![
+                "-u".to_string(),
+                "-c".to_string(),
+                ALLOWLIST_MOCK_MCP.to_string(),
+            ],
+            url: None,
+            headers: BTreeMap::new(),
+            env: BTreeMap::new(),
+            secret_scopes: vec![],
+            description: "allowlist mock".into(),
+            enabled: true,
+            eager: false,
+            cwd: None,
+            tools_include: vec!["allowed".into()],
+            read_only_tools: vec![],
+            connector_id: None,
+            oauth: None,
+            allow_ssh_agent: false,
+        };
+        let mut client = McpStdioClient::spawn(&manifest, &BTreeMap::new())
+            .await
+            .expect("spawn mock server");
+        client.initialize().await.expect("initialize mock server");
+        let tools = client.list_tools().await.expect("list mock tools");
+
+        let mut reg = PluginRegistry::new();
+        reg.register_manifest(manifest);
+        reg.register_connected(
+            "mock".to_string(),
+            McpClient::Stdio(Box::new(client)),
+            tools,
+        );
+
+        let config = ModestyConfig::default();
+        let redactor = Arc::new(std::sync::RwLock::new(SecretRedactor::new(vec![])));
+        let audit = Arc::new(AuditLog::in_memory().expect("in-memory audit log"));
+        let effects =
+            EffectEngine::new(EffectPolicy::default(), audit, Arc::clone(&redactor), None);
+        let hindsight = HindsightClient::new(&config);
+        let plugins = Mutex::new(reg);
+        let ctx = ToolExecutionContext {
+            session_id: "allowlist-test",
+            session_title: None,
+            cwd: ".",
+            data_dir: PathBuf::from("."),
+            scope: None,
+            effects: &effects,
+            plugins: &plugins,
+            hindsight: &hindsight,
+            hindsight_shared_bank: None,
+            redactor: &redactor,
+        };
+
+        let allowed_req = EffectRequest::PluginTool {
+            plugin: "mock".into(),
+            tool: "allowed".into(),
+            args: serde_json::json!({}),
+            read_only: true,
+        };
+        let allowed =
+            BuiltinToolExecutor::execute_effect_with_plugins(&ctx, &allowed_req, "auto").await;
+        assert!(
+            allowed.ok,
+            "allowed tool should resolve: {}",
+            allowed.output
+        );
+        assert_eq!(allowed.output, "called:allowed");
+
+        let excluded_req = EffectRequest::PluginTool {
+            plugin: "mock".into(),
+            tool: "excluded".into(),
+            args: serde_json::json!({}),
+            read_only: true,
+        };
+        let excluded =
+            BuiltinToolExecutor::execute_effect_with_plugins(&ctx, &excluded_req, "auto").await;
+        assert!(!excluded.ok, "excluded tool must be rejected");
+        assert!(
+            excluded.output.contains("tools_include allowlist"),
+            "expected allowlist error, got: {}",
+            excluded.output
+        );
+        assert!(
+            !excluded.output.contains("called:excluded"),
+            "excluded tool must not be invoked; got: {}",
+            excluded.output
+        );
     }
 }

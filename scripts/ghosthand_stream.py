@@ -44,12 +44,14 @@ import argparse
 import base64
 import io
 import json
+import os
 import re
 import sys
 import threading
 import time
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Optional
 
 import numpy as np
@@ -59,6 +61,33 @@ from PIL import Image
 DAEMON_URL_DEFAULT = "http://127.0.0.1:8767"
 MODEL_URL_DEFAULT = "http://127.0.0.1:8012"
 MODEL_NAME_DEFAULT = "qwen4-35b-a3b"
+
+
+def _default_token_path(env=None) -> Path:
+    env = os.environ if env is None else env
+    override = (env.get("GHOSTHAND_TOKEN_FILE") or "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".modesty" / "ghosthand_token"
+
+
+def load_ghosthand_auth_token(env=None, token_path=None) -> Optional[str]:
+    """Read the Ghosthand bearer token from env or ~/.modesty/ghosthand_token."""
+    env = os.environ if env is None else env
+    from_env = (env.get("GHOSTHAND_AUTH_TOKEN") or "").strip()
+    if from_env:
+        return from_env
+    path = Path(token_path) if token_path is not None else _default_token_path(env)
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return token or None
+
+
+def ghosthand_auth_headers(env=None, token_path=None) -> dict[str, str]:
+    token = load_ghosthand_auth_token(env=env, token_path=token_path)
+    return {"Authorization": f"Bearer {token}"} if token else {}
 
 # The daemon display is 1920x1080 and we send frames at that resolution, so the
 # model reasons in display space and coordinates map 1:1 to actions.
@@ -137,10 +166,14 @@ class Eyes:
     def run(self, stop: threading.Event) -> None:
         period = 1.0 / max(self.fps, 0.5)
         url = self.daemon_url.rstrip("/") + "/frame.jpg"
+        auth_headers = ghosthand_auth_headers()
         while not stop.is_set():
             t0 = _now_ms()
             try:
-                r = self._session.get(url, timeout=3.0)
+                r = self._session.get(url, headers=auth_headers, timeout=3.0)
+                if r.status_code == 401:
+                    auth_headers = ghosthand_auth_headers()
+                    r = self._session.get(url, headers=auth_headers, timeout=3.0)
                 if r.status_code != 200 or not r.content:
                     stop.wait(period)
                     continue
@@ -439,7 +472,7 @@ def execute_action(daemon_url: str, payload: dict) -> dict:
     """Run one action immediately via the daemon's /do (cua_do) endpoint."""
     url = daemon_url.rstrip("/") + "/do"
     try:
-        r = requests.post(url, json=payload, timeout=15.0)
+        r = requests.post(url, json=payload, headers=ghosthand_auth_headers(), timeout=15.0)
         return {"status": r.status_code, "body": (r.text or "")[:200]}
     except Exception as exc:
         return {"status": -1, "error": repr(exc)}
@@ -461,6 +494,20 @@ class ReflexLoop:
         # continuous without a fresh cold request per frame.
         self.session_id = session_id
         self._session = requests.Session()  # keep-alive: one open connection to the provider
+        self._ghosthand_headers = ghosthand_auth_headers()
+
+    def _fetch_frame(self) -> tuple[Optional[bytes], float]:
+        """GET /frame.jpg from Ghosthand with the bearer token, refreshing on 401."""
+        url = self.daemon_url.rstrip("/") + "/frame.jpg"
+        try:
+            r = self._session.get(url, headers=self._ghosthand_headers, timeout=5.0)
+            if r.status_code == 401:
+                self._ghosthand_headers = ghosthand_auth_headers()
+                r = self._session.get(url, headers=self._ghosthand_headers, timeout=5.0)
+            return (r.content, _now_ms()) if r.status_code == 200 else (None, 0.0)
+        except Exception as exc:
+            _log(f"frame fetch error {exc!r}")
+            return (None, 0.0)
 
     def _stream(self, messages: list, max_tokens: int, on_line) -> tuple[str, float, float]:
         """Stream one completion, invoking `on_line(text)` for every
@@ -552,8 +599,7 @@ class ReflexLoop:
         frame = eyes.take_salient()
         if frame is None:
             # Nothing captured yet; grab one directly so we always have a frame to send.
-            r = self._session.get(self.daemon_url.rstrip("/") + "/frame.jpg", timeout=5.0)
-            frame = (r.content, _now_ms()) if r.status_code == 200 else (None, 0.0)
+            frame = self._fetch_frame()
 
         messages = [{"role": "system", "content": SYSTEM_PROMPT}]
         if frame[0]:
@@ -788,6 +834,7 @@ class TurnBasedLoop:
         self.daemon_url = daemon_url.rstrip("/")
         self.model = model_name
         self._session = requests.Session()
+        self._ghosthand_headers = ghosthand_auth_headers()
 
     def run_goal(self, goal: str, eyes: Eyes, max_turns: int) -> dict:
         metrics = {"turns": 0, "actions": [], "started_ms": _now_ms()}
@@ -861,8 +908,7 @@ def continuous(args) -> int:
     # Seed one frame so round 1 has a screen to send.
     frame = eyes.take_salient()
     if frame is None:
-        r = reflex._session.get(reflex.daemon_url + "/frame.jpg", timeout=5.0)
-        frame = (r.content, _now_ms()) if r.status_code == 200 else (None, 0.0)
+        frame = reflex._fetch_frame()
 
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     if frame[0]:

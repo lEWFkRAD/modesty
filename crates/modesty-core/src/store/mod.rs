@@ -18,11 +18,11 @@ mod todos;
 pub use loops::{NewOpenLoop, OpenLoop};
 pub use sentinel::SentinelSuppressionRule;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 
 /// Add a column to an existing table, tolerating only the expected "duplicate column name"
@@ -146,17 +146,50 @@ pub struct SessionReadResult {
 #[derive(Clone)]
 pub struct SessionStore {
     pub(crate) conn: Arc<Mutex<Connection>>,
+    /// Dedicated read-only WAL connection used for read-heavy queries (session lists,
+    /// FTS search, message hydration) so they never contend with appends on `conn`.
+    /// `None` for `:memory:` stores and whenever the read-only open fails.
+    pub(crate) reader: Option<Arc<Mutex<Connection>>>,
+    /// Base data directory (parent of `sessions.db`); image attachments are offloaded under
+    /// `<data_dir>/attachments/<session_id>/`. `None` for in-memory stores.
+    pub(crate) data_dir: Arc<Option<PathBuf>>,
 }
 
 impl SessionStore {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
         }
         let conn = Connection::open(path)?;
         Self::init_schema(&conn)?;
+        let reader = match Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ) {
+            Ok(rconn) => {
+                // Read-only pragmas only: journal_mode / checkpoints would fail on a RO handle.
+                let _ = rconn.execute_batch(
+                    "PRAGMA busy_timeout = 5000;
+                     PRAGMA temp_store = MEMORY;
+                     PRAGMA cache_size = -8000;",
+                );
+                Some(Arc::new(Mutex::new(rconn)))
+            }
+            Err(_) => None,
+        };
+        let data_dir = path.parent().map(|p| {
+            if p.as_os_str().is_empty() {
+                PathBuf::from(".")
+            } else {
+                p.to_path_buf()
+            }
+        });
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            reader,
+            data_dir: Arc::new(data_dir),
         })
     }
 
@@ -165,6 +198,8 @@ impl SessionStore {
         Self::init_schema(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            reader: None,
+            data_dir: Arc::new(None),
         })
     }
 
@@ -182,6 +217,27 @@ impl SessionStore {
         })
         .await
         .context("session store blocking task panicked")?
+    }
+
+    /// Execute a read-only SQLite closure on the dedicated WAL reader connection (falling
+    /// back to the writer for `:memory:` DBs) so long FTS/list queries never block appends.
+    pub(crate) async fn with_reader<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    {
+        match &self.reader {
+            Some(reader) => {
+                let conn = Arc::clone(reader);
+                tokio::task::spawn_blocking(move || {
+                    let mut guard = conn.lock().unwrap_or_else(|e| e.into_inner());
+                    f(&mut guard)
+                })
+                .await
+                .context("session store reader task panicked")?
+            }
+            None => self.with_conn(f).await,
+        }
     }
 
     fn init_schema(conn: &Connection) -> Result<()> {

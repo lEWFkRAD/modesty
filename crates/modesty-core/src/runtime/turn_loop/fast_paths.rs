@@ -1,3 +1,5 @@
+use crate::store::ChatMessage;
+
 pub(crate) fn strip_attached_image_markers(prompt: &str) -> String {
     let base = match prompt.find("[Attached image") {
         Some(idx) => &prompt[..idx],
@@ -154,6 +156,46 @@ pub(crate) fn is_direct_vision_inspect_prompt(clean_prompt: &str) -> bool {
     ];
     INSPECT_PHRASES.iter().any(|p| norm.contains(p))
 }
+/// Fold earlier in-turn image attachments down to a brief text digest so only the newest
+/// frame remains a real image. Barbatos never snapshots image tokens, so leaving an early
+/// screenshot in the prompt pins the KV cache at the first image token and forces a full
+/// re-prefill every subsequent round of the turn. Mirrors the `6def350b` reflex-loop fix.
+///
+/// Idempotent: messages whose images were already folded have `images = None` and are not
+/// touched again. Returns the number of messages folded.
+pub(crate) fn fold_earlier_in_turn_images(msgs: &mut [ChatMessage]) -> usize {
+    let Some(newest_idx) = msgs
+        .iter()
+        .rposition(|m| m.images.as_ref().is_some_and(|v| !v.is_empty()))
+    else {
+        return 0;
+    };
+    let mut folded = 0usize;
+    for (idx, msg) in msgs.iter_mut().enumerate() {
+        if idx == newest_idx {
+            continue;
+        }
+        let Some(imgs) = msg.images.take() else {
+            continue;
+        };
+        if imgs.is_empty() {
+            continue;
+        }
+        let digest = format!(
+            "[earlier image folded: {} image(s) removed from hot prefix to keep KV cache warm]",
+            imgs.len()
+        );
+        if msg.content.trim().is_empty() {
+            msg.content = digest;
+        } else {
+            msg.content.push_str("\n\n");
+            msg.content.push_str(&digest);
+        }
+        folded += 1;
+    }
+    folded
+}
+
 pub(crate) fn extract_tool_result_images(
     output: &str,
     data_dir: &std::path::Path,

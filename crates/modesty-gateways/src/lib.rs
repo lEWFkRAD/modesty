@@ -37,12 +37,14 @@ pub use telegram::{
 };
 
 pub(crate) use attachments::{
-    api_cancel_session_turn, api_chat, api_push_register, decode_upload_b64, sse_response_headers,
+    api_cancel_session_turn, api_chat, api_push_register, decode_upload_b64,
+    spawn_bounded_event_bridge, sse_payload_stream_bounded, sse_response_headers,
+    SSE_CHANNEL_CAPACITY,
 };
 pub(crate) use auth::{
     api_approvals, api_audit, api_auth_check, api_auth_login, api_auth_logout, api_decide,
-    api_decide_stream, api_feedback, api_rsi, api_webhook, compute_twilio_signature,
-    constant_time_eq, csrf_origin_guard, host_header_guard, is_public_host, load_gateway_token,
+    api_feedback, api_rsi, api_webhook, compute_twilio_signature, constant_time_eq,
+    csrf_origin_guard, host_header_guard, is_public_host, load_gateway_token,
     public_host_token_gate, security_headers_middleware,
 };
 pub(crate) use routes::{
@@ -87,12 +89,12 @@ pub(crate) use telegram::{
     api_sms_twilio, gw_state,
 };
 pub(crate) use web::{
-    api_health, api_icon_dark_png, api_icon_light_png, api_icon_png, api_icon_svg, api_manifest,
-    api_models, api_nous_usage, api_pairing, api_pairing_svg, api_personas, api_senses,
-    api_set_model, api_status, api_sw_js, api_toggle_favorite_model, api_voice_stt, api_voice_tts,
-    api_voice_voices, extract_session_origin, root, AutoApproveReq, ChatRequest, CreateSessionReq,
-    DecideRequest, FeedbackRequest, SecretSetReq, SessionCreated, SessionQuery, UploadedFile,
-    WebhookRequest,
+    api_decide_stream, api_health, api_icon_dark_png, api_icon_light_png, api_icon_png,
+    api_icon_svg, api_manifest, api_models, api_nous_usage, api_pairing, api_pairing_svg,
+    api_personas, api_senses, api_set_model, api_status, api_sw_js, api_toggle_favorite_model,
+    api_voice_stt, api_voice_tts, api_voice_voices, extract_session_origin, root, AutoApproveReq,
+    ChatRequest, CreateSessionReq, DecideRequest, FeedbackRequest, SecretSetReq, SessionCreated,
+    SessionQuery, UploadedFile, WebhookRequest,
 };
 
 #[cfg(test)]
@@ -163,6 +165,22 @@ pub fn build_router(runtime: Arc<ModestyRuntime>) -> Router {
     build_router_with_state(AppState::new(runtime))
 }
 
+/// Per-route body caps. The outer 160 MiB default stays for binary upload
+/// routes (updates/desktop assets), while JSON and audio routes get tighter
+/// caps so a single authenticated request cannot pin hundreds of MiB.
+const JSON_BODY_LIMIT: usize = 1024 * 1024;
+const CHAT_BODY_LIMIT: usize = 16 * 1024 * 1024;
+const VOICE_STT_BODY_LIMIT: usize = 12 * 1024 * 1024;
+const VOICE_TTS_BODY_LIMIT: usize = 1024 * 1024;
+const DOC_READER_BODY_LIMIT: usize = 36 * 1024 * 1024;
+const UPLOAD_BODY_LIMIT: usize = 160 * 1024 * 1024;
+
+fn json_limited(
+    route: axum::routing::MethodRouter<AppState>,
+) -> axum::routing::MethodRouter<AppState> {
+    route.layer(axum::extract::DefaultBodyLimit::max(JSON_BODY_LIMIT))
+}
+
 pub fn build_router_with_state(state: AppState) -> Router {
     let runtime = state.runtime.clone();
     Router::new()
@@ -189,30 +207,58 @@ pub fn build_router_with_state(state: AppState) -> Router {
         )
         .route("/api/pairing", get(api_pairing))
         .route("/api/pairing.svg", get(api_pairing_svg))
-        .route("/api/auth/login", post(api_auth_login))
+        .route(
+            "/api/auth/login",
+            post(api_auth_login).layer(axum::extract::DefaultBodyLimit::max(JSON_BODY_LIMIT)),
+        )
         .route("/api/auth/logout", post(api_auth_logout))
         .route("/api/auth/check", get(api_auth_check))
         .route("/api/file", get(api_file))
         .route("/api/raw/{*rest}", get(api_raw))
-        .route("/api/goal", get(api_goal).post(api_goal_action))
-        .route("/api/orders", get(api_orders).put(api_orders_update))
-        .route("/api/orders/init", post(api_orders_init))
+        .route(
+            "/api/goal",
+            json_limited(get(api_goal).post(api_goal_action)),
+        )
+        .route(
+            "/api/orders",
+            json_limited(get(api_orders).put(api_orders_update)),
+        )
+        .route("/api/orders/init", json_limited(post(api_orders_init)))
         .route("/api/watch/status", get(api_watch_status))
-        .route("/api/watch/tick", post(api_watch_tick))
-        .route("/api/loops", get(api_open_loops).post(api_open_loop_create))
-        .route("/api/loops/{id}/resolve", post(api_open_loop_resolve))
-        .route("/api/loops/{id}/dismiss", post(api_open_loop_dismiss))
+        .route("/api/watch/tick", json_limited(post(api_watch_tick)))
+        .route(
+            "/api/loops",
+            json_limited(get(api_open_loops).post(api_open_loop_create)),
+        )
+        .route(
+            "/api/loops/{id}/resolve",
+            json_limited(post(api_open_loop_resolve)),
+        )
+        .route(
+            "/api/loops/{id}/dismiss",
+            json_limited(post(api_open_loop_dismiss)),
+        )
         .route(
             "/api/sentinels/rules/{rule_key}/unmute",
-            post(api_sentinel_rule_unmute),
+            json_limited(post(api_sentinel_rule_unmute)),
         )
         .route("/api/sessions/{id}/plan", get(api_session_plan))
-        .route("/api/sessions/{id}/plan/step", post(api_session_plan_step))
-        .route("/api/voice/stt", post(api_voice_stt))
-        .route("/api/voice/tts", post(api_voice_tts))
+        .route(
+            "/api/sessions/{id}/plan/step",
+            json_limited(post(api_session_plan_step)),
+        )
+        .route(
+            "/api/voice/stt",
+            post(api_voice_stt).layer(axum::extract::DefaultBodyLimit::max(VOICE_STT_BODY_LIMIT)),
+        )
+        .route(
+            "/api/voice/tts",
+            post(api_voice_tts).layer(axum::extract::DefaultBodyLimit::max(VOICE_TTS_BODY_LIMIT)),
+        )
         .route(
             "/api/voice/tts/stream",
-            post(voice_stream::api_voice_tts_stream),
+            post(voice_stream::api_voice_tts_stream)
+                .layer(axum::extract::DefaultBodyLimit::max(VOICE_TTS_BODY_LIMIT)),
         )
         .route("/api/voice/stream", get(voice_stream::api_voice_stream_ws))
         .route("/api/voice/voices", get(api_voice_voices))
@@ -261,29 +307,47 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/models", get(api_models))
         .route("/api/models/favorite", post(api_toggle_favorite_model))
         .route("/api/model/favorite", post(api_toggle_favorite_model))
-        .route("/api/model", post(api_set_model))
+        .route("/api/model", json_limited(post(api_set_model)))
         .route("/api/status", get(api_status))
         .route("/api/senses", get(api_senses))
         .route("/api/nous/usage", get(api_nous_usage))
         .route("/api/artifacts", get(api_artifacts))
         .route("/api/sdoc", get(routes::sdoc::api_sdoc_list))
-        .route("/api/sdoc/render", post(routes::sdoc::api_sdoc_render))
+        .route(
+            "/api/sdoc/render",
+            json_limited(post(routes::sdoc::api_sdoc_render)),
+        )
         .route("/api/sdoc/query", get(routes::sdoc::api_sdoc_query))
-        .route("/api/sdoc/digest", post(routes::sdoc::api_sdoc_digest))
+        .route(
+            "/api/sdoc/digest",
+            json_limited(post(routes::sdoc::api_sdoc_digest)),
+        )
         .route("/tui", get(routes::tui::api_tui_page))
         .route("/api/tui/ws", get(routes::tui::api_tui_ws))
         .route("/api/scopes", get(api_scopes))
         .route("/api/scopes/active", post(api_set_scope_active))
-        .route("/api/sessions", get(api_sessions).post(api_create_session))
+        .route(
+            "/api/sessions",
+            json_limited(get(api_sessions).post(api_create_session)),
+        )
         .route(
             "/api/sessions/{id}",
-            patch(api_rename_session).delete(api_delete_session),
+            json_limited(patch(api_rename_session).delete(api_delete_session)),
         )
         .route("/api/sessions/{id}/cancel", post(api_cancel_session_turn))
         .route("/api/sessions/{id}/messages", get(api_messages))
-        .route("/api/chat", post(api_chat))
-        .route("/api/push/register", post(api_push_register))
-        .route("/api/chat-stream", post(api_chat))
+        .route(
+            "/api/chat",
+            post(api_chat).layer(axum::extract::DefaultBodyLimit::max(CHAT_BODY_LIMIT)),
+        )
+        .route(
+            "/api/push/register",
+            post(api_push_register).layer(axum::extract::DefaultBodyLimit::max(JSON_BODY_LIMIT)),
+        )
+        .route(
+            "/api/chat-stream",
+            post(api_chat).layer(axum::extract::DefaultBodyLimit::max(CHAT_BODY_LIMIT)),
+        )
         .route("/api/tasks", get(api_tasks_list))
         .route("/api/tasks/{id}/output", get(api_task_output))
         .route("/api/tasks/{id}/send", post(api_task_send))
@@ -327,14 +391,23 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/ask/{id}", post(api_ask_resolve))
         .route("/api/todos/{session}", get(api_todos_get))
         .route("/api/approvals", get(api_approvals))
-        .route("/api/approvals/{id}/decide", post(api_decide))
-        .route("/api/approvals/{id}/decide-stream", post(api_decide_stream))
-        .route("/api/policy/auto-approve", post(api_set_auto_approve))
+        .route("/api/approvals/{id}/decide", json_limited(post(api_decide)))
+        .route(
+            "/api/approvals/{id}/decide-stream",
+            json_limited(post(api_decide_stream)),
+        )
+        .route(
+            "/api/policy/auto-approve",
+            json_limited(post(api_set_auto_approve)),
+        )
         .route(
             "/api/settings",
-            get(api_get_settings).post(api_save_settings),
+            json_limited(get(api_get_settings).post(api_save_settings)),
         )
-        .route("/api/memory", get(api_get_memory).post(api_save_memory))
+        .route(
+            "/api/memory",
+            json_limited(get(api_get_memory).post(api_save_memory)),
+        )
         .route("/api/plugins", get(api_plugins))
         .route("/api/connectors", get(connectors::api_connectors_list))
         .route(
@@ -390,15 +463,19 @@ pub fn build_router_with_state(state: AppState) -> Router {
             delete(connectors::api_connectors_delete),
         )
         .route("/v1/models", get(api_openai_models))
-        .route("/v1/chat/completions", post(api_openai_chat_completions))
-        .route("/api/oneshot", post(api_oneshot))
+        .route(
+            "/v1/chat/completions",
+            json_limited(post(api_openai_chat_completions)),
+        )
+        .route("/api/oneshot", json_limited(post(api_oneshot)))
         .route(
             "/api/doc-reader/status",
             get(doc_reader::api_doc_reader_status),
         )
         .route(
             "/api/doc-reader/upload",
-            post(doc_reader::api_doc_reader_upload),
+            post(doc_reader::api_doc_reader_upload)
+                .layer(axum::extract::DefaultBodyLimit::max(DOC_READER_BODY_LIMIT)),
         )
         .route(
             "/api/doc-reader/asset/{job_id}/{filename}",
@@ -408,7 +485,10 @@ pub fn build_router_with_state(state: AppState) -> Router {
             "/api/doc-reader/cancel/{job_id}",
             post(doc_reader::api_doc_reader_cancel),
         )
-        .route("/api/secrets", get(api_secrets_list).post(api_secrets_set))
+        .route(
+            "/api/secrets",
+            json_limited(get(api_secrets_list).post(api_secrets_set)),
+        )
         .route("/api/secrets/{scope}/{name}", delete(api_secrets_delete))
         .route("/api/audit", get(api_audit))
         .route("/api/audit/verify", post(api_audit_verify))
@@ -423,7 +503,7 @@ pub fn build_router_with_state(state: AppState) -> Router {
             post(api_sentinel_dismiss),
         )
         .route("/api/rsi", get(api_rsi))
-        .route("/api/rsi/feedback", post(api_feedback))
+        .route("/api/rsi/feedback", json_limited(post(api_feedback)))
         .route("/api/rsi/export", post(api_rsi_export))
         .route("/api/webhook/sentinel", post(api_webhook_sentinel))
         .route("/api/webhook/{trigger}", post(api_webhook))
@@ -474,7 +554,7 @@ pub fn build_router_with_state(state: AppState) -> Router {
         ))
         .layer(axum::middleware::from_fn(host_header_guard))
         .layer(axum::middleware::from_fn(security_headers_middleware))
-        .layer(axum::extract::DefaultBodyLimit::max(160 * 1024 * 1024))
+        .layer(axum::extract::DefaultBodyLimit::max(UPLOAD_BODY_LIMIT))
         .with_state(state)
 }
 

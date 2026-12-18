@@ -220,7 +220,10 @@ pub(crate) fn build_empty_retry_directive(
             "[Harness note: your previous step returned an empty response with no tool call. Proceed directly: call a tool if you still need data, or output your final answer now.]".to_string()
         };
         EmptyRetryDirective {
-            strip_prior_reasoning: had_reasoning,
+            // Pass 1 keeps in-turn reasoning when the previous step followed a tool
+            // result: the Qwen4 template renders current-turn reasoning, so stripping it
+            // invalidates the warm KV prefix. Pass 2 (below) still strips.
+            strip_prior_reasoning: had_reasoning && !after_tool_result,
             thinking_override,
             temperature_override: Some(round_temp_2dp(next_temp)),
             disable_tir: false,
@@ -302,16 +305,112 @@ impl EmptyRetryTracker {
     }
 }
 
-/// Rough token estimate (~4 chars/token) across message content, reasoning, and tool calls.
+/// Approximate bytes a JSON value occupies when serialized, without allocating a String.
+fn json_value_byte_len(val: &Value) -> usize {
+    fn number_len(n: &serde_json::Number) -> usize {
+        if let Some(i) = n.as_i64() {
+            let mut v = i.unsigned_abs();
+            let mut len = 1usize;
+            while v >= 10 {
+                v /= 10;
+                len += 1;
+            }
+            return len + usize::from(i < 0);
+        }
+        if let Some(u) = n.as_u64() {
+            let mut v = u;
+            let mut len = 1usize;
+            while v >= 10 {
+                v /= 10;
+                len += 1;
+            }
+            return len;
+        }
+        n.to_string().len()
+    }
+    fn string_len(s: &str) -> usize {
+        let mut len = s.len() + 2;
+        for b in s.bytes() {
+            if matches!(b, b'"' | b'\\' | b'\n' | b'\r' | b'\t') {
+                len += 1;
+            } else if b < 0x20 {
+                len += 5;
+            }
+        }
+        len
+    }
+    match val {
+        Value::Null => 4,
+        Value::Bool(true) => 4,
+        Value::Bool(false) => 5,
+        Value::Number(n) => number_len(n),
+        Value::String(s) => string_len(s),
+        Value::Array(items) => {
+            let mut len = 2usize;
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    len += 1;
+                }
+                len += json_value_byte_len(item);
+            }
+            len
+        }
+        Value::Object(map) => {
+            let mut len = 2usize;
+            for (i, (k, v)) in map.iter().enumerate() {
+                if i > 0 {
+                    len += 1;
+                }
+                len += string_len(k) + 1 + json_value_byte_len(v);
+            }
+            len
+        }
+    }
+}
+
+/// Convert character/byte estimate to tokens at ~3.2 chars/token (code/JSON-heavy prompts
+/// tokenize denser than the old optimistic `/4`), avoiding floating point.
+pub(crate) fn bytes_to_estimated_tokens(bytes: usize) -> usize {
+    bytes.saturating_mul(10) / 32
+}
+
+/// Hidden tool-schema bytes Barbatos injects into the system message (Tier-0 + Tier-1 TIR
+/// kernel schemas + batch suffix) which Modesty never sees in `msgs`.
+pub(crate) const TIR_TOOL_SCHEMA_RESERVE_BYTES: usize = 6 * 1024;
+
+/// Estimated token reserve for the serialized outer tool schemas plus Barbatos' hidden TIR
+/// tool schemas. Compute once per turn from the fixed tool surface.
+pub fn estimate_tool_schema_tokens(tools: &[Value]) -> usize {
+    let mut bytes = TIR_TOOL_SCHEMA_RESERVE_BYTES + 2;
+    for (i, tool) in tools.iter().enumerate() {
+        if i > 0 {
+            bytes += 1;
+        }
+        bytes += json_value_byte_len(tool);
+    }
+    bytes_to_estimated_tokens(bytes)
+}
+
+/// Estimate per-message tokens (~3.2 chars/token) across content, reasoning, and tool calls
+/// without allocating a serialized string for `tool_calls`.
+pub fn estimate_message_tokens(msg: &ChatMessage) -> usize {
+    let bytes = msg.content.len()
+        + msg.reasoning_content.as_deref().map_or(0, str::len)
+        + msg.tool_calls.as_ref().map_or(0, json_value_byte_len);
+    bytes_to_estimated_tokens(bytes)
+}
+
+/// Rough token estimate (~3.2 chars/token) across message content, reasoning, and tool calls.
 pub fn estimate_messages_tokens(msgs: &[ChatMessage]) -> usize {
-    msgs.iter()
+    let bytes: usize = msgs
+        .iter()
         .map(|m| {
-            (m.content.len()
+            m.content.len()
                 + m.reasoning_content.as_deref().map_or(0, str::len)
-                + m.tool_calls.as_ref().map_or(0, |v| v.to_string().len()))
-                / 4
+                + m.tool_calls.as_ref().map_or(0, json_value_byte_len)
         })
-        .sum()
+        .sum();
+    bytes_to_estimated_tokens(bytes)
 }
 
 const TOOL_CALL_ARG_COMPACT_THRESHOLD: usize = 1024;
@@ -418,6 +517,45 @@ fn compact_tool_calls_value(tool_calls: &mut Value) -> usize {
     saved_chars
 }
 
+/// Compact a single message in place (reasoning, oversized tool-call arguments, long tool
+/// output or long prose), returning approximate characters saved.
+fn compact_single_message(msg: &mut ChatMessage) -> usize {
+    let mut saved_chars = 0usize;
+    if let Some(r) = msg.reasoning_content.take() {
+        saved_chars += r.len();
+    }
+    if let Some(tc) = msg.tool_calls.as_mut() {
+        saved_chars += compact_tool_calls_value(tc);
+    }
+    if msg.role == "tool" && msg.content.len() > 800 {
+        let old_len = msg.content.len();
+        let head_end = msg.content.floor_char_boundary(360.min(old_len));
+        let tail_start = msg.content.ceil_char_boundary(old_len.saturating_sub(240));
+        let head = &msg.content[..head_end];
+        let tail = &msg.content[tail_start..];
+        let compacted = format!(
+            "{head}\n... [compacted {old_len} chars from earlier round to stay within context window; use read_session to inspect verbatim] ...\n{tail}"
+        );
+        saved_chars += old_len.saturating_sub(compacted.len());
+        msg.content = compacted;
+    }
+    // Long conversation messages (not just tool output) are what actually fill a multi-hour
+    // session. Trim those too, keeping head + tail so decisions and conclusions survive.
+    if msg.role != "tool" && msg.content.len() > 2400 {
+        let old_len = msg.content.len();
+        let head_end = msg.content.floor_char_boundary(800.min(old_len));
+        let tail_start = msg.content.ceil_char_boundary(old_len.saturating_sub(400));
+        let head = &msg.content[..head_end];
+        let tail = &msg.content[tail_start..];
+        let compacted = format!(
+            "{head}\n... [compacted {old_len} chars from earlier message to stay within context window; use read_session to inspect verbatim] ...\n{tail}"
+        );
+        saved_chars += old_len.saturating_sub(compacted.len());
+        msg.content = compacted;
+    }
+    saved_chars
+}
+
 /// Compact earlier tool outputs, oversized tool-call arguments, and long messages in-place while
 /// preserving the system prompt (index 0) and the last `keep_tail` messages verbatim. Returns
 /// approximate characters saved.
@@ -425,41 +563,14 @@ pub(crate) fn compact_intra_turn_messages(msgs: &mut [ChatMessage], keep_tail: u
     let cutoff = msgs.len().saturating_sub(keep_tail);
     let mut saved_chars = 0usize;
     for msg in msgs.iter_mut().take(cutoff).skip(1) {
-        if let Some(r) = msg.reasoning_content.take() {
-            saved_chars += r.len();
-        }
-        if let Some(tc) = msg.tool_calls.as_mut() {
-            saved_chars += compact_tool_calls_value(tc);
-        }
-        if msg.role == "tool" && msg.content.len() > 800 {
-            let old_len = msg.content.len();
-            let head_end = msg.content.floor_char_boundary(360.min(old_len));
-            let tail_start = msg.content.ceil_char_boundary(old_len.saturating_sub(240));
-            let head = &msg.content[..head_end];
-            let tail = &msg.content[tail_start..];
-            let compacted = format!(
-                "{head}\n... [compacted {old_len} chars from earlier round to stay within context window; use read_session to inspect verbatim] ...\n{tail}"
-            );
-            saved_chars += old_len.saturating_sub(compacted.len());
-            msg.content = compacted;
-        }
-        // Long conversation messages (not just tool output) are what actually fill a multi-hour
-        // session. Trim those too, keeping head + tail so decisions and conclusions survive.
-        if msg.role != "tool" && msg.content.len() > 2400 {
-            let old_len = msg.content.len();
-            let head_end = msg.content.floor_char_boundary(800.min(old_len));
-            let tail_start = msg.content.ceil_char_boundary(old_len.saturating_sub(400));
-            let head = &msg.content[..head_end];
-            let tail = &msg.content[tail_start..];
-            let compacted = format!(
-                "{head}\n... [compacted {old_len} chars from earlier message to stay within context window; use read_session to inspect verbatim] ...\n{tail}"
-            );
-            saved_chars += old_len.saturating_sub(compacted.len());
-            msg.content = compacted;
-        }
+        saved_chars += compact_single_message(msg);
     }
     saved_chars
 }
+
+/// A single tail message above this estimated token size may be compacted even when it sits
+/// inside the verbatim `keep_tail` window during an overflow recovery.
+const OVERSIZED_TAIL_MESSAGE_TOKENS: usize = 8_000;
 
 /// Emergency context-overflow compaction shared between main turns and subagents:
 /// first trims earlier messages in-place, and if the history still exceeds `drop_threshold_tokens`
@@ -471,6 +582,17 @@ pub(crate) fn compact_messages_on_overflow(
     drop_threshold_tokens: usize,
 ) -> usize {
     let mut saved = compact_intra_turn_messages(msgs, 4);
+    // If the prompt still exceeds the live threshold, allow trimming an oversized tail
+    // message (e.g. a 24 KB read_file or 64 KB subagent result inside the keep_tail window)
+    // that in-place earlier trimming cannot touch.
+    if estimate_messages_tokens(msgs) > drop_threshold_tokens && msgs.len() > 1 {
+        let start = msgs.len().saturating_sub(4).max(1);
+        for msg in msgs[start..].iter_mut() {
+            if estimate_message_tokens(msg) > OVERSIZED_TAIL_MESSAGE_TOKENS {
+                saved += compact_single_message(msg);
+            }
+        }
+    }
     let needs_drop =
         msgs.len() > 6 && (estimate_messages_tokens(msgs) > drop_threshold_tokens || saved == 0);
     if needs_drop {
@@ -684,6 +806,24 @@ pub(crate) fn canonical_json_string(val: &Value) -> String {
     }
 }
 
+/// Read-only tools that are legitimately repeated with identical arguments during normal
+/// work (a snapshot after each click, re-reading a file after an edit, health/agent probes).
+/// They still trip a runaway guard, but only at the higher CUA-style bounds instead of the
+/// strict 2-consecutive / 3-total duplicate-call block.
+pub(crate) fn is_read_only_repeatable_tool(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "browser_snapshot"
+            | "mcp__browser__browser_snapshot"
+            | "read_file"
+            | "search_files"
+            | "sys_probe"
+            | "fs_inspect"
+            | "mcp__fleet__fleet_list_agents"
+            | "mcp__fleet__fleet_health"
+    )
+}
+
 pub(crate) fn is_polling_tool_call(tool_name: &str, args: &Value) -> bool {
     if matches!(
         tool_name,
@@ -777,6 +917,8 @@ impl ToolLoopGuard {
     const TOTAL_SAME_CALL_LIMIT: usize = 3;
     const POLLING_CONSECUTIVE_LIMIT: usize = 12;
     const CUA_STATEFUL_CONSECUTIVE_LIMIT: usize = 8;
+    const READONLY_REPEATABLE_CONSECUTIVE_LIMIT: usize = 8;
+    const READONLY_REPEATABLE_TOTAL_LIMIT: usize = 16;
     const CONSECUTIVE_ERROR_LIMIT: usize = 3;
     const MAX_TOTAL_TRIPS: usize = 4;
     const RECENT_SIG_WINDOW: usize = 20;
@@ -815,6 +957,8 @@ impl ToolLoopGuard {
         let sig = format!("{tool_name}::{canon_args}");
         let polling = is_polling_tool_call(tool_name, args);
         let cua_stateful = !polling && is_stateful_cua_tool_call(tool_name, args);
+        let read_only_repeatable =
+            !polling && !cua_stateful && is_read_only_repeatable_tool(tool_name);
 
         if self.last_call_sig.as_deref() == Some(sig.as_str()) {
             self.consecutive_same_call += 1;
@@ -836,6 +980,8 @@ impl ToolLoopGuard {
             Self::POLLING_CONSECUTIVE_LIMIT
         } else if cua_stateful {
             Self::CUA_STATEFUL_CONSECUTIVE_LIMIT
+        } else if read_only_repeatable {
+            Self::READONLY_REPEATABLE_CONSECUTIVE_LIMIT
         } else {
             Self::CONSECUTIVE_CALL_LIMIT
         };
@@ -843,10 +989,12 @@ impl ToolLoopGuard {
             Self::POLLING_CONSECUTIVE_LIMIT + 4
         } else if cua_stateful {
             Self::CUA_STATEFUL_CONSECUTIVE_LIMIT + 4
+        } else if read_only_repeatable {
+            Self::READONLY_REPEATABLE_TOTAL_LIMIT
         } else {
             Self::TOTAL_SAME_CALL_LIMIT
         };
-        let cycle_period = if polling || cua_stateful {
+        let cycle_period = if polling || cua_stateful || read_only_repeatable {
             None
         } else {
             self.detect_recent_cycle()
@@ -903,8 +1051,11 @@ impl ToolLoopGuard {
 
     /// Record a malformed or truncated tool-call JSON argument error so repeated broken
     /// calls cannot bypass the loop guard and spin for all `max_tool_rounds`.
+    ///
+    /// These do not count toward `total_trips` wrap-up escalation: a few truncated JSON
+    /// payloads (e.g. large `write_file` bodies) are a formatting failure, not the
+    /// repeated-stuck-tool loop the wrap-up turn exists for.
     pub(crate) fn record_malformed_call(&mut self, tool_name: &str) {
-        self.total_trips += 1;
         let trips_for_tool = self
             .tool_trip_counts
             .entry(tool_name.to_string())
@@ -1330,5 +1481,115 @@ mod compaction_tests {
         assert!(guard_ro.check_before_exec("mcp_plugin", &ro_call).is_none());
         assert!(guard_ro.check_before_exec("mcp_plugin", &ro_call).is_some());
         assert!(guard_ro.check_before_exec("mcp_plugin", &ro_call).is_some());
+    }
+
+    #[test]
+    fn token_estimate_uses_32_chars_per_token_and_counts_tool_calls() {
+        let text = mk_msg("user", &"x".repeat(320), None);
+        assert_eq!(estimate_messages_tokens(&[text]), 100);
+
+        let args = json!([{
+            "id": "c1",
+            "type": "function",
+            "function": {"name": "write_file", "arguments": "y".repeat(320)}
+        }]);
+        let with_tc = mk_msg("assistant", "", Some(args));
+        assert!(
+            estimate_message_tokens(&with_tc) >= 100,
+            "tool_calls bytes must be counted in the estimate"
+        );
+        let reserve = estimate_tool_schema_tokens(&[]);
+        assert!(
+            reserve >= (TIR_TOOL_SCHEMA_RESERVE_BYTES * 10 / 32),
+            "tool schema reserve must include hidden TIR schemas: {reserve}"
+        );
+        let with_outer = estimate_tool_schema_tokens(&[json!({
+            "type": "function",
+            "function": {"name": "read_file", "parameters": {"type": "object"}}
+        })]);
+        assert!(with_outer > reserve);
+    }
+
+    #[test]
+    fn overflow_compaction_trims_an_oversized_tail_message() {
+        let huge_tool = format!("HEAD_{}_TAIL", "z".repeat(60_000));
+        let mut msgs = vec![
+            mk_msg("system", "sys", None),
+            mk_msg("user", "read big file", None),
+            mk_msg("assistant", "calling tool", None),
+            mk_msg("tool", &huge_tool, None),
+        ];
+        let before = estimate_messages_tokens(&msgs);
+        // Threshold lower than the single huge tail message; len <= 6 so only tail
+        // trimming (not old-message dropping) can reduce it.
+        let saved = compact_messages_on_overflow(&mut msgs, 1_000);
+        assert!(saved > 0, "oversized tail message must be compacted");
+        assert!(estimate_messages_tokens(&msgs) < before);
+        assert!(msgs.last().unwrap().content.contains("compacted"));
+        assert_eq!(msgs.len(), 4, "no messages should be dropped here");
+
+        // Negative: a small tail message stays verbatim.
+        let mut small = vec![
+            mk_msg("system", "sys", None),
+            mk_msg("user", "hi", None),
+            mk_msg("assistant", "hello", None),
+            mk_msg("tool", "small output", None),
+        ];
+        let saved_small = compact_messages_on_overflow(&mut small, 1_000_000);
+        assert_eq!(saved_small, 0);
+        assert_eq!(small.last().unwrap().content, "small output");
+    }
+
+    #[test]
+    fn empty_retry_pass1_keeps_reasoning_after_tool_result_and_strips_on_pass2() {
+        let pass1_post_tool =
+            build_empty_retry_directive(1, true, true, ThinkingLevel::High, None, true, true);
+        assert!(
+            !pass1_post_tool.strip_prior_reasoning,
+            "pass 1 after a tool result must keep in-turn reasoning for KV prefix stability"
+        );
+        let pass1_no_tool =
+            build_empty_retry_directive(1, true, false, ThinkingLevel::High, None, true, true);
+        assert!(pass1_no_tool.strip_prior_reasoning);
+        let pass2 =
+            build_empty_retry_directive(2, true, true, ThinkingLevel::High, None, true, true);
+        assert!(pass2.strip_prior_reasoning, "pass 2 always strips");
+    }
+
+    #[test]
+    fn loop_guard_exempts_repeatable_read_only_tools_and_does_not_escalate_malformed() {
+        let mut guard = ToolLoopGuard::default();
+        let snapshot = json!({"tab_id": "default"});
+        for i in 1..=7 {
+            assert!(
+                guard
+                    .check_before_exec("mcp__browser__browser_snapshot", &snapshot)
+                    .is_none(),
+                "repeatable read-only snapshot #{i} must be allowed"
+            );
+        }
+        assert!(
+            guard
+                .check_before_exec("mcp__browser__browser_snapshot", &snapshot)
+                .is_some(),
+            "8th consecutive identical snapshot must still trip the safety cap"
+        );
+
+        // Negative: non-exempt duplicate tool still blocks on first consecutive repeat.
+        let mut guard2 = ToolLoopGuard::default();
+        let loop_args = json!({"action": "list"});
+        assert!(guard2.check_before_exec("loop_track", &loop_args).is_none());
+        assert!(guard2.check_before_exec("loop_track", &loop_args).is_some());
+
+        // Malformed JSON calls suppress the tool at 3 but never trigger wrap-up escalation.
+        let mut guard3 = ToolLoopGuard::default();
+        for _ in 0..4 {
+            guard3.record_malformed_call("write_file");
+        }
+        assert!(guard3.suppressed_tools.contains("write_file"));
+        assert!(
+            !guard3.should_force_wrap_up(),
+            "malformed JSON must not count toward total_trips wrap-up escalation"
+        );
     }
 }

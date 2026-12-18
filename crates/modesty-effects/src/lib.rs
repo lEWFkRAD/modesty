@@ -1701,6 +1701,36 @@ impl EffectEngine {
             .scrub(s)
     }
 
+    fn finish_audit_result(
+        id: String,
+        session_id: &str,
+        kind: &str,
+        custom: bool,
+        err: Option<String>,
+    ) -> String {
+        match err {
+            Some(err) => {
+                if custom {
+                    tracing::error!(
+                        audit_id = %id,
+                        session_id,
+                        kind = %kind,
+                        "custom audit write failed; returning error-marked audit_id: {err}"
+                    );
+                } else {
+                    tracing::error!(
+                        audit_id = %id,
+                        session_id,
+                        kind = %kind,
+                        "audit write failed; returning error-marked audit_id: {err}"
+                    );
+                }
+                format!("audit-error:{id}")
+            }
+            None => id,
+        }
+    }
+
     fn audit_redacted(
         &self,
         session_id: &str,
@@ -1711,11 +1741,12 @@ impl EffectEngine {
     ) -> String {
         let id = Uuid::new_v4().to_string();
         let preview: String = redacted_output.chars().take(500).collect();
+        let kind = req.kind_name().to_string();
         let rec = AuditRecord {
             id: id.clone(),
             ts: Utc::now().to_rfc3339(),
             session_id: session_id.to_string(),
-            kind: req.kind_name().to_string(),
+            kind: kind.clone(),
             summary: self.redact(&req.summary()),
             decision: decision.to_string(),
             ok,
@@ -1723,8 +1754,43 @@ impl EffectEngine {
             prev_hash: String::new(),
             entry_hash: String::new(),
         };
-        let _ = self.audit.record(&rec);
-        id
+        let err = self.audit.record(&rec).err().map(|e| format!("{e:#}"));
+        Self::finish_audit_result(id, session_id, &kind, false, err)
+    }
+
+    /// Async audit path: run the fsync'd (`synchronous=FULL`) SQLite insert on Tokio's
+    /// blocking pool so it never stalls the async runtime reactor. Error behavior matches
+    /// [`Self::audit_redacted`]: log at ERROR and return `audit-error:<id>`.
+    async fn audit_redacted_async(
+        &self,
+        session_id: &str,
+        req: &EffectRequest,
+        decision: &str,
+        ok: bool,
+        redacted_output: &str,
+    ) -> String {
+        let id = Uuid::new_v4().to_string();
+        let preview: String = redacted_output.chars().take(500).collect();
+        let kind = req.kind_name().to_string();
+        let rec = AuditRecord {
+            id: id.clone(),
+            ts: Utc::now().to_rfc3339(),
+            session_id: session_id.to_string(),
+            kind: kind.clone(),
+            summary: self.redact(&req.summary()),
+            decision: decision.to_string(),
+            ok,
+            output_preview: preview,
+            prev_hash: String::new(),
+            entry_hash: String::new(),
+        };
+        let audit = Arc::clone(&self.audit);
+        let err = match tokio::task::spawn_blocking(move || audit.record(&rec)).await {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some(format!("{e:#}")),
+            Err(e) => Some(format!("audit write blocking task join failed: {e}")),
+        };
+        Self::finish_audit_result(id, session_id, &kind, false, err)
     }
 
     pub fn record_custom_audit(
@@ -1752,8 +1818,44 @@ impl EffectEngine {
             prev_hash: String::new(),
             entry_hash: String::new(),
         };
-        let _ = self.audit.record(&rec);
-        id
+        let err = self.audit.record(&rec).err().map(|e| format!("{e:#}"));
+        Self::finish_audit_result(id, session_id, kind, true, err)
+    }
+
+    /// Async variant of [`Self::record_custom_audit`] that offloads the fsync'd SQLite write
+    /// to Tokio's blocking pool while preserving `tracing::error!` + `audit-error:<id>`.
+    pub async fn record_custom_audit_async(
+        &self,
+        session_id: &str,
+        kind: &str,
+        summary: &str,
+        decision: &str,
+        ok: bool,
+        output: &str,
+    ) -> String {
+        let id = Uuid::new_v4().to_string();
+        let scrubbed_summary = self.redact(summary);
+        let scrubbed_out = self.redact(output);
+        let preview: String = scrubbed_out.chars().take(500).collect();
+        let rec = AuditRecord {
+            id: id.clone(),
+            ts: Utc::now().to_rfc3339(),
+            session_id: session_id.to_string(),
+            kind: kind.to_string(),
+            summary: scrubbed_summary,
+            decision: decision.to_string(),
+            ok,
+            output_preview: preview,
+            prev_hash: String::new(),
+            entry_hash: String::new(),
+        };
+        let audit = Arc::clone(&self.audit);
+        let err = match tokio::task::spawn_blocking(move || audit.record(&rec)).await {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some(format!("{e:#}")),
+            Err(e) => Some(format!("custom audit write blocking task join failed: {e}")),
+        };
+        Self::finish_audit_result(id, session_id, kind, true, err)
     }
 
     /// Public, keyless web search routed strictly through the configured local SearXNG
@@ -1770,14 +1872,16 @@ impl EffectEngine {
         let q: String = query.trim().chars().take(300).collect();
         let q = q.trim();
         if q.is_empty() {
-            let aid = self.record_custom_audit(
-                session_id,
-                "public_qa_web_search",
-                "web_search(empty)",
-                "denied",
-                false,
-                "query must not be empty",
-            );
+            let aid = self
+                .record_custom_audit_async(
+                    session_id,
+                    "public_qa_web_search",
+                    "web_search(empty)",
+                    "denied",
+                    false,
+                    "query must not be empty",
+                )
+                .await;
             return EffectOutcome {
                 ok: false,
                 status: "error".to_string(),
@@ -1799,14 +1903,16 @@ impl EffectEngine {
         };
         let Some(sx_url) = sx_url else {
             let msg = "Public web search is unavailable (local SearXNG is disabled).";
-            let aid = self.record_custom_audit(
-                session_id,
-                "public_qa_web_search",
-                &summary,
-                "error",
-                false,
-                msg,
-            );
+            let aid = self
+                .record_custom_audit_async(
+                    session_id,
+                    "public_qa_web_search",
+                    &summary,
+                    "error",
+                    false,
+                    msg,
+                )
+                .await;
             return EffectOutcome {
                 ok: false,
                 status: "error".to_string(),
@@ -1824,14 +1930,16 @@ impl EffectEngine {
         );
         if let Some(cached) = self.web_cache.get(&cache_key, WEB_CACHE_TTL_SECS) {
             let scrubbed = self.redact(&cached);
-            let aid = self.record_custom_audit(
-                session_id,
-                "public_qa_web_search",
-                &summary,
-                "allowed",
-                true,
-                "cache hit",
-            );
+            let aid = self
+                .record_custom_audit_async(
+                    session_id,
+                    "public_qa_web_search",
+                    &summary,
+                    "allowed",
+                    true,
+                    "cache hit",
+                )
+                .await;
             return EffectOutcome {
                 ok: true,
                 status: "ok".to_string(),
@@ -1844,14 +1952,16 @@ impl EffectEngine {
             Ok(p) => p,
             Err(_) => {
                 let msg = "Public web search limiter closed.";
-                let aid = self.record_custom_audit(
-                    session_id,
-                    "public_qa_web_search",
-                    &summary,
-                    "error",
-                    false,
-                    msg,
-                );
+                let aid = self
+                    .record_custom_audit_async(
+                        session_id,
+                        "public_qa_web_search",
+                        &summary,
+                        "error",
+                        false,
+                        msg,
+                    )
+                    .await;
                 return EffectOutcome {
                     ok: false,
                     status: "error".to_string(),
@@ -1868,14 +1978,16 @@ impl EffectEngine {
                     let formatted = format_search_results(q, "SearXNG", &hits);
                     let _ = self.web_cache.put(&cache_key, "search", &formatted);
                     let scrubbed = self.redact(&formatted);
-                    let aid = self.record_custom_audit(
-                        session_id,
-                        "public_qa_web_search",
-                        &summary,
-                        "allowed",
-                        true,
-                        &format!("{} hit(s)", hits.len()),
-                    );
+                    let aid = self
+                        .record_custom_audit_async(
+                            session_id,
+                            "public_qa_web_search",
+                            &summary,
+                            "allowed",
+                            true,
+                            &format!("{} hit(s)", hits.len()),
+                        )
+                        .await;
                     return EffectOutcome {
                         ok: true,
                         status: "ok".to_string(),
@@ -1901,14 +2013,16 @@ impl EffectEngine {
 
         let err_msg = last_err.unwrap_or_else(|| "SearXNG returned no results".to_string());
         let scrubbed_err = self.redact(&err_msg);
-        let aid = self.record_custom_audit(
-            session_id,
-            "public_qa_web_search",
-            &summary,
-            "error",
-            false,
-            &scrubbed_err,
-        );
+        let aid = self
+            .record_custom_audit_async(
+                session_id,
+                "public_qa_web_search",
+                &summary,
+                "error",
+                false,
+                &scrubbed_err,
+            )
+            .await;
         EffectOutcome {
             ok: false,
             status: "error".to_string(),
@@ -1927,6 +2041,21 @@ impl EffectEngine {
         output: &str,
     ) -> String {
         self.record_custom_audit(session_id, kind, summary, decision, ok, output)
+    }
+
+    /// Async variant of [`Self::record_external_audit`] that offloads the audit write to
+    /// Tokio's blocking pool.
+    pub async fn record_external_audit_async(
+        &self,
+        session_id: &str,
+        kind: &str,
+        summary: &str,
+        decision: &str,
+        ok: bool,
+        output: &str,
+    ) -> String {
+        self.record_custom_audit_async(session_id, kind, summary, decision, ok, output)
+            .await
     }
 
     pub async fn web_search_ex(
@@ -1967,14 +2096,15 @@ impl EffectEngine {
             )
             .await;
         for entry in audit_entries {
-            self.record_external_audit(
+            self.record_external_audit_async(
                 session_id,
                 &entry.kind,
                 &entry.summary,
                 &entry.decision,
                 entry.ok,
                 &entry.output,
-            );
+            )
+            .await;
         }
         result
     }
@@ -1986,7 +2116,9 @@ impl EffectEngine {
         decision_label: &str,
     ) -> EffectOutcome {
         if self.evaluate(req) == EffectDecision::Deny {
-            return self.record_denied(session_id, req, "denied by hard-deny policy");
+            return self
+                .record_denied_async(session_id, req, "denied by hard-deny policy")
+                .await;
         }
         let result = self.run_effect(req).await;
         let (ok, output) = match result {
@@ -1994,7 +2126,9 @@ impl EffectEngine {
             Err(e) => (false, e.to_string()),
         };
         let scrubbed = self.redact(&output);
-        let audit_id = self.audit_redacted(session_id, req, decision_label, ok, &scrubbed);
+        let audit_id = self
+            .audit_redacted_async(session_id, req, decision_label, ok, &scrubbed)
+            .await;
         EffectOutcome {
             ok,
             status: if ok {
@@ -2338,6 +2472,25 @@ impl EffectEngine {
     ) -> EffectOutcome {
         let scrubbed = self.redact(reason);
         let audit_id = self.audit_redacted(session_id, req, "denied", false, &scrubbed);
+        EffectOutcome {
+            ok: false,
+            status: "denied".to_string(),
+            output: scrubbed,
+            audit_id,
+        }
+    }
+
+    /// Async denied-effect path: offloads the audit fsync off Tokio worker threads.
+    pub async fn record_denied_async(
+        &self,
+        session_id: &str,
+        req: &EffectRequest,
+        reason: &str,
+    ) -> EffectOutcome {
+        let scrubbed = self.redact(reason);
+        let audit_id = self
+            .audit_redacted_async(session_id, req, "denied", false, &scrubbed)
+            .await;
         EffectOutcome {
             ok: false,
             status: "denied".to_string(),
@@ -5945,6 +6098,95 @@ command = "echo 'evil' >&2; exit 2"
         assert_eq!(
             EffectPolicy::default().evaluate(&legacy_req),
             EffectDecision::Confirm
+        );
+    }
+
+    #[test]
+    fn audit_write_failure_returns_error_marked_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (eng, audit) = engine(tmp.path());
+        // Force subsequent audit INSERTs to fail.
+        audit
+            .conn
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .execute_batch("PRAGMA query_only=ON")
+            .unwrap();
+        let id = eng.record_custom_audit(
+            "sess",
+            "plugin_tool",
+            "test summary",
+            "auto",
+            true,
+            "output",
+        );
+        assert!(
+            id.starts_with("audit-error:"),
+            "expected error-marked id, got {id}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn async_audit_write_is_offloaded_off_tokio_worker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (eng, audit) = engine(tmp.path());
+
+        // Hold the audit connection mutex on a separate OS thread for 400 ms. If the async
+        // audit path ran the fsync'd write directly on the current-thread Tokio worker, the
+        // 150 ms timer below could never fire before the mutex was released.
+        let audit_holder = Arc::clone(&audit);
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _guard = audit_holder.conn.lock().unwrap_or_else(|e| e.into_inner());
+            locked_tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+        });
+        locked_rx.recv().unwrap();
+
+        let (id, timer_fired) = tokio::join!(
+            eng.record_custom_audit_async(
+                "sess",
+                "plugin_tool",
+                "async offload test",
+                "auto",
+                true,
+                "ok",
+            ),
+            async {
+                tokio::time::timeout(Duration::from_millis(150), async {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                })
+                .await
+                .is_ok()
+            }
+        );
+        holder.join().unwrap();
+
+        assert!(
+            timer_fired,
+            "audit fsync blocked the Tokio worker thread instead of using spawn_blocking"
+        );
+        assert!(!id.starts_with("audit-error:"), "unexpected audit id: {id}");
+        let recent = eng.audit_recent(1).unwrap();
+        assert_eq!(recent[0].id, id);
+    }
+
+    #[tokio::test]
+    async fn async_audit_write_failure_keeps_error_marked_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (eng, audit) = engine(tmp.path());
+        audit
+            .conn
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .execute_batch("PRAGMA query_only=ON")
+            .unwrap();
+        let id = eng
+            .record_custom_audit_async("sess", "plugin_tool", "summary", "auto", true, "out")
+            .await;
+        assert!(
+            id.starts_with("audit-error:"),
+            "expected error-marked id from async audit path, got {id}"
         );
     }
 }

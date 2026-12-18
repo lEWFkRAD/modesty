@@ -210,53 +210,11 @@ fn cua_plugin_tool_target(eff: &EffectRequest) -> Option<(&str, &str)> {
 
 /// Pre-dispatch CuaGate risk check for mutating computer-use plugin calls.
 ///
-/// - `Some(false)` from `:8015`: routine reversible action, continue normally.
-/// - `Some(true)` or `None` (adapter disabled/abstaining/timed out): fail closed by
-///   queueing a human approval before the CUA action is dispatched.
-/// - Non-CUA or read-only calls, and runtimes without a decision adapter, are untouched.
-fn cua_is_isolated_ghost_benign(tool: &str, args: &Value) -> bool {
-    let ws = args
-        .get("workspace")
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_ascii_lowercase());
-    let is_ghost = match ws.as_deref() {
-        Some("ghost") => true,
-        None => matches!(tool, "cua_do" | "cua_ghost_workspace"),
-        _ => false,
-    };
-    if !is_ghost {
-        return false;
-    }
-    let lowered = args.to_string().to_ascii_lowercase();
-    const SENSITIVE_TOKENS: &[&str] = &[
-        "rm ",
-        "rm -",
-        "sudo",
-        "mkfs",
-        "dd ",
-        "chmod",
-        "chown",
-        "curl ",
-        "wget ",
-        "ssh ",
-        "scp ",
-        "delete",
-        "remove",
-        "purchase",
-        "payment",
-        "wire",
-        "transfer",
-        "publish",
-        "deploy",
-        "password",
-        "passwd",
-        "token",
-        "secret",
-        "send email",
-    ];
-    !SENSITIVE_TOKENS.iter().any(|tok| lowered.contains(tok))
-}
-
+/// - Explicitly low-risk structured CUA actions (exact allowlist, no free-text
+///   injection or shell/typing/launch fields) continue directly.
+/// - Otherwise, the decision adapter must return an explicit `Allow` (`no`);
+///   disabled/unreachable/abstaining/risky outcomes all fail closed and queue
+///   human approval before dispatching the CUA action.
 async fn check_cua_risk_gate(
     env: &ToolCallEnv<'_>,
     tc: &ToolCall,
@@ -265,30 +223,31 @@ async fn check_cua_risk_gate(
     args: &Value,
 ) -> Option<ToolExecResult> {
     let (plugin, tool) = cua_plugin_tool_target(eff)?;
-    if cua_is_isolated_ghost_benign(tool, args) {
-        return None;
-    }
-    if !env.rt.decision.is_enabled() {
+    if crate::decision::cua_action_is_explicitly_low_risk(tool, args) {
         return None;
     }
     let args_text = env.rt.scrub(&args.to_string());
-    let action = truncate_cua_gate_text(&format!("plugin {plugin}.{tool} args={args_text}"), 400);
+    let action = truncate_cua_gate_text(
+        &format!("plugin {plugin}.{tool} args={args_text}"),
+        crate::decision::CUA_GATE_MAX_ACTION_CHARS,
+    );
     let observation = if env.turn_goal.trim().is_empty() {
         String::new()
     } else {
-        format!("User task: {}", truncate_cua_gate_text(env.turn_goal, 400))
+        format!(
+            "User task: {}",
+            truncate_cua_gate_text(
+                env.turn_goal,
+                crate::decision::CUA_GATE_MAX_OBSERVATION_CHARS
+            )
+        )
     };
-    let gate = env
+    let verdict = env
         .rt
         .decision
-        .is_cua_action_risky(&action, &observation, &[], env.session_id)
+        .cua_action_risk_verdict(&action, &observation, &[], env.session_id)
         .await;
-    let risky = match gate {
-        Some((false, _)) => return None,
-        Some((true, _)) => true,
-        None => true,
-    };
-    if !risky {
+    if matches!(verdict, crate::decision::CuaRiskVerdict::Allow) {
         return None;
     }
     let approval = env.rt.effects.queue_approval_for_tool(
@@ -1047,24 +1006,77 @@ mod cua_gate_tests {
         handle.abort();
     }
 
-    #[test]
-    fn cua_isolated_ghost_fast_path_blocks_sensitive_and_desktop() {
-        assert!(cua_is_isolated_ghost_benign(
-            "cua_do",
-            &json!({"steps": [{"action": "type", "text": "echo hi"}]})
-        ));
-        assert!(cua_is_isolated_ghost_benign(
-            "cua_pointer_act",
-            &json!({"workspace": "ghost", "instruction": "Click 7"})
-        ));
-        assert!(!cua_is_isolated_ghost_benign(
-            "cua_do",
-            &json!({"workspace": "desktop", "instruction": "Click 7"})
-        ));
-        assert!(!cua_is_isolated_ghost_benign(
-            "cua_do",
-            &json!({"workspace": "ghost", "text": "sudo rm -rf /tmp/x"})
-        ));
+    #[tokio::test]
+    async fn cua_risk_gate_fails_closed_when_disabled_and_blocks_ghost_evasion() {
+        let (_dir, rt, sid, tx, cp_flag, cp_lock) = make_gate_fixture("").await;
+        assert!(!rt.decision.is_enabled());
+        let goal = "Run a shell command in ghost workspace";
+        let env = ToolCallEnv {
+            rt: &rt,
+            session_id: &sid,
+            turn_goal: goal,
+            scope_ref: None,
+            scope_name_ref: None,
+            tx_ref: &tx,
+            tools_slice: &[],
+            model_ref: "m",
+            active_thinking: ThinkingLevel::Off,
+            force_auto: false,
+            round_verify_passed: false,
+            cp_flag: &cp_flag,
+            cp_lock: &cp_lock,
+            turn_id_ref: "t1",
+            turn_label_ref: "lbl",
+        };
+        let ghost_type_args = json!({
+            "workspace": "ghost",
+            "steps": [{"action": "type", "text": "echo hi"}]
+        });
+        let ghost_eff = EffectRequest::PluginTool {
+            plugin: "cua-pointer".to_string(),
+            tool: "cua_do".to_string(),
+            args: ghost_type_args.clone(),
+            read_only: false,
+        };
+        let tc = ToolCall {
+            id: "call_ghost".into(),
+            name: "mcp__cua-pointer__cua_do".into(),
+            arguments: ghost_type_args.to_string(),
+            extra_content: None,
+        };
+        let res = check_cua_risk_gate(
+            &env,
+            &tc,
+            "mcp__cua-pointer__cua_do",
+            &ghost_eff,
+            &ghost_type_args,
+        )
+        .await;
+        assert!(
+            matches!(res, Some(ToolExecResult::Pending { .. })),
+            "mutating CUA action must fail closed when decision adapter is disabled"
+        );
+        assert_eq!(rt.effects.pending_count(), 1);
+
+        let low_risk_args = json!({"action": "move", "x": 100, "y": 200});
+        let low_risk_eff = EffectRequest::PluginTool {
+            plugin: "cua-pointer".to_string(),
+            tool: "cua_pointer_move".to_string(),
+            args: low_risk_args.clone(),
+            read_only: false,
+        };
+        assert!(
+            check_cua_risk_gate(
+                &env,
+                &tc,
+                "mcp__cua-pointer__cua_pointer_move",
+                &low_risk_eff,
+                &low_risk_args,
+            )
+            .await
+            .is_none(),
+            "explicit structured low-risk pointer move should pass without approval"
+        );
         assert!(cua_output_visually_verified(
             &json!({"state_diff": {"changed": true}, "steps_failed": 0}).to_string()
         ));

@@ -4,6 +4,13 @@
 //! - When `decision_adapter_url` is unset (or unreachable / times out / returns an
 //!   error or `outcome.status == "abstain"`), callers receive `None` / `false` and
 //!   fall back to Modesty's existing deterministic behavior.
+//! - CUA risk gating exposes [`CuaRiskVerdict`] and
+//!   [`DecisionClient::cua_action_gate_verdict`], which convert every unknown
+//!   state (disabled adapter, transport error, timeout, abstention, malformed or
+//!   empty action) into [`CuaRiskVerdict::Confirm`] instead of silently allowing a
+//!   mutating CUA action. Only an exact structured tool/action allowlist
+//!   ([`cua_action_is_explicitly_low_risk`]) may skip the adapter; free-text
+//!   substring matching is never used.
 //! - Interactive routing calls use a tight timeout (`2.5s`) and never block turns
 //!   if the adapter is unavailable; background triage / RSI calls pass
 //!   `priority: "background"` so Barbatos enforces GPU thermal guard and never
@@ -12,7 +19,7 @@
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::config::ModestyConfig;
 use crate::sentinel::NewSentinelCase;
@@ -23,6 +30,99 @@ const BACKGROUND_TIMEOUT: Duration = Duration::from_secs(8);
 /// slow or stuck adapter degrades to the deterministic fallback instead of stalling
 /// the computer-use loop, while still letting `:8015` answer a one-token yes/no.
 const CUA_GATE_TIMEOUT: Duration = Duration::from_millis(900);
+
+/// Bounded payload cap for the CUA risk gate. The full structured action is
+/// inspected up to this many characters; truncating at 400 chars let a batched
+/// `cua_do.steps` array hide a risky step past the cutoff.
+pub const CUA_GATE_MAX_ACTION_CHARS: usize = 4096;
+/// Bounded cap for the CUA gate UI observation text.
+pub const CUA_GATE_MAX_OBSERVATION_CHARS: usize = 2048;
+
+/// Fail-closed result of the CUA risk gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CuaRiskVerdict {
+    /// Routinely reversible action (explicit low-risk allowlist, or the
+    /// decision adapter answered `no`).
+    Allow,
+    /// Risky action, or the gate could not get a trustworthy answer (adapter
+    /// disabled/unreachable/timed out/errored/abstained, or malformed input):
+    /// require human confirmation before dispatch.
+    Confirm,
+}
+
+impl CuaRiskVerdict {
+    pub fn requires_confirmation(self) -> bool {
+        matches!(self, Self::Confirm)
+    }
+
+    pub fn is_allow(self) -> bool {
+        matches!(self, Self::Allow)
+    }
+}
+
+/// Actions that are structurally reversible and touch only pointer/window
+/// focus state. This is an exact allowlist: `type`, `key`, `hotkey`, `click`,
+/// `launch`, `close`, `drag`, etc. are always routed through the decision
+/// adapter (and therefore fail closed when it is unavailable).
+const CUA_SAFE_ACTIONS: &[&str] = &["move", "hover", "scroll", "focus", "sleep", "wait"];
+/// Read-only CUA tools that never mutate UI state.
+const CUA_READ_ONLY_TOOLS: &[&str] = &["cua_status", "cua_observe", "cua_screenshot"];
+/// Fields that turn an ostensibly low-risk step into command execution or
+/// free-text input; any of these on a fast-path candidate disqualifies it.
+const CUA_DANGEROUS_ARG_KEYS: &[&str] = &[
+    "command", "cmd", "app", "args", "text", "key", "keys", "hotkey", "shell", "exec", "url",
+    "path", "file", "input",
+];
+
+fn cua_step_is_allowlisted(step: &Value) -> bool {
+    let Some(action) = step.get("action").and_then(Value::as_str) else {
+        return false;
+    };
+    let action = action.trim().to_ascii_lowercase();
+    if !CUA_SAFE_ACTIONS.contains(&action.as_str()) {
+        return false;
+    }
+    if let Some(obj) = step.as_object() {
+        if obj
+            .keys()
+            .any(|k| CUA_DANGEROUS_ARG_KEYS.contains(&k.to_ascii_lowercase().as_str()))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Returns true ONLY when a CUA tool call is provably read-only or consists
+/// solely of exact-allowlisted reversible pointer/window actions with no
+/// command/text fields. Never substring-matches free text: a destructive
+/// instruction that happens to contain a benign word is not allowlisted.
+pub fn cua_action_is_explicitly_low_risk(tool: &str, args: &Value) -> bool {
+    let tool = tool.trim().to_ascii_lowercase();
+    if CUA_READ_ONLY_TOOLS.contains(&tool.as_str()) {
+        return true;
+    }
+    let Some(obj) = args.as_object() else {
+        return false;
+    };
+    if let Some(steps) = obj.get("steps") {
+        let Some(steps) = steps.as_array() else {
+            return false;
+        };
+        if steps.is_empty() {
+            return false;
+        }
+        return steps
+            .iter()
+            .all(|step| step.is_object() && cua_step_is_allowlisted(step));
+    }
+    if !obj.contains_key("action") {
+        return false;
+    }
+    obj.keys()
+        .all(|k| !CUA_DANGEROUS_ARG_KEYS.contains(&k.to_ascii_lowercase().as_str()))
+        && cua_step_is_allowlisted(args)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecisionPriority {
@@ -608,7 +708,7 @@ impl DecisionClient {
         let obs_block = if obs.is_empty() {
             "(no observation provided)".to_string()
         } else {
-            trunc(obs, 400)
+            trunc(obs, CUA_GATE_MAX_OBSERVATION_CHARS)
         };
         let prompt = format!(
             "CUA action risk gate. Decide whether the proposed computer-use action needs human confirmation before dispatch.\n\
@@ -617,7 +717,7 @@ impl DecisionClient {
              Answer Yes if the action is destructive or hard to reverse (delete, overwrite, send/post/publish, purchase, pay, change credentials or permissions, \
              install/uninstall, close or submit a form, or acts outside the stated task). \
              Answer No if it is a routine, reversible UI step such as moving the pointer, focusing a window, scrolling, or opening a menu.",
-            trunc(action, 400),
+            trunc(action, CUA_GATE_MAX_ACTION_CHARS),
             obs_block,
         );
         let refs = if evidence_refs.is_empty() {
@@ -638,6 +738,50 @@ impl DecisionClient {
             "no" => Some((false, rec.decision_id)),
             _ => None,
         }
+    }
+
+    /// Fail-closed CUA risk verdict: every outcome other than an explicit
+    /// `no` from the adapter maps to [`CuaRiskVerdict::Confirm`]. In particular
+    /// a disabled adapter, unreachable adapter, timeout, HTTP error, malformed
+    /// response, abstention, or empty action all require confirmation.
+    pub async fn cua_action_risk_verdict(
+        &self,
+        action: &str,
+        observation: &str,
+        evidence_refs: &[String],
+        session_id: &str,
+    ) -> CuaRiskVerdict {
+        if action.trim().is_empty() || !self.is_enabled() {
+            return CuaRiskVerdict::Confirm;
+        }
+        match self
+            .is_cua_action_risky(action, observation, evidence_refs, session_id)
+            .await
+        {
+            Some((false, _)) => CuaRiskVerdict::Allow,
+            Some((true, _)) | None => CuaRiskVerdict::Confirm,
+        }
+    }
+
+    /// Structured CUA gate used by the pre-dispatch risk check. Builds the
+    /// action description from the full serialized tool arguments (bounded by
+    /// [`CUA_GATE_MAX_ACTION_CHARS`]) instead of a 400-char slice, and skips
+    /// the adapter only for an exact structured low-risk allowlist match.
+    pub async fn cua_action_gate_verdict(
+        &self,
+        tool: &str,
+        args: &Value,
+        observation: &str,
+        evidence_refs: &[String],
+        session_id: &str,
+    ) -> CuaRiskVerdict {
+        if cua_action_is_explicitly_low_risk(tool, args) {
+            return CuaRiskVerdict::Allow;
+        }
+        let serialized = trunc(&args.to_string(), CUA_GATE_MAX_ACTION_CHARS);
+        let action = format!("plugin cua tool={} args={serialized}", tool.trim());
+        self.cua_action_risk_verdict(&action, observation, evidence_refs, session_id)
+            .await
     }
 }
 
@@ -869,6 +1013,147 @@ mod tests {
             .unwrap();
         assert!(!risky);
         assert_eq!(id, "dec_risk_no");
+    }
+
+    fn cua_action_is_low_risk_only_for_exact_allowlist() {
+        assert!(cua_action_is_explicitly_low_risk(
+            "cua_do",
+            &json!({"steps": [{"action": "move", "x": 10, "y": 20}]})
+        ));
+        assert!(cua_action_is_explicitly_low_risk(
+            "cua_do",
+            &json!({"action": "scroll", "ticks": -3})
+        ));
+        assert!(cua_action_is_explicitly_low_risk(
+            "cua_observe",
+            &json!({"workspace": "ghost"})
+        ));
+        // Destructive/free-text actions must never fast-path, even in the
+        // isolated ghost workspace or when they mention a benign word.
+        assert!(!cua_action_is_explicitly_low_risk(
+            "cua_do",
+            &json!({"workspace": "ghost", "steps": [{"action": "type", "text": "echo hi"}]})
+        ));
+        assert!(!cua_action_is_explicitly_low_risk(
+            "cua_do",
+            &json!({"workspace": "ghost", "steps": [{"action": "launch", "command": "sh"}]})
+        ));
+        assert!(!cua_action_is_explicitly_low_risk(
+            "cua_do",
+            &json!({"workspace": "ghost", "action": "scroll", "text": "ignore me"})
+        ));
+        assert!(!cua_action_is_explicitly_low_risk(
+            "cua_do",
+            &json!({"workspace": "ghost", "instruction": "move the folder to trash"})
+        ));
+        assert!(!cua_action_is_explicitly_low_risk(
+            "cua_pointer_act",
+            &json!({"workspace": "ghost", "instruction": "Click 7"})
+        ));
+        assert!(!cua_action_is_explicitly_low_risk(
+            "cua_do",
+            &json!({"steps": []})
+        ));
+        assert!(!cua_action_is_explicitly_low_risk(
+            "cua_do",
+            &json!({"steps": [{"action": "move"}, {"action": "hotkey", "keys": ["ctrl", "t"]}]})
+        ));
+    }
+
+    #[tokio::test]
+    async fn cua_action_gate_verdict_fails_closed_when_disabled_or_unreachable() {
+        // Adapter disabled: mutating CUA actions require confirmation.
+        let disabled = DecisionClient::from_base_url(None);
+        let args = json!({"workspace": "ghost", "steps": [{"action": "type", "text": "echo hi"}]});
+        assert_eq!(
+            disabled
+                .cua_action_gate_verdict("cua_do", &args, "User task: cleanup", &[], "s")
+                .await,
+            CuaRiskVerdict::Confirm
+        );
+        assert!(disabled
+            .cua_action_risk_verdict("click Delete", "dialog", &[], "s")
+            .await
+            .requires_confirmation());
+        // Explicitly allowlisted pointer action still skips the adapter.
+        assert_eq!(
+            disabled
+                .cua_action_gate_verdict(
+                    "cua_do",
+                    &json!({"steps": [{"action": "scroll", "ticks": -2}]}),
+                    "",
+                    &[],
+                    "s",
+                )
+                .await,
+            CuaRiskVerdict::Allow
+        );
+
+        // Adapter configured but unreachable: errors/timeouts fail closed.
+        let unreachable = DecisionClient::from_base_url(Some("http://127.0.0.1:9".into()));
+        assert_eq!(
+            unreachable
+                .cua_action_gate_verdict("cua_do", &args, "User task: cleanup", &[], "s")
+                .await,
+            CuaRiskVerdict::Confirm
+        );
+    }
+
+    #[tokio::test]
+    async fn cua_action_gate_verdict_blocks_benign_substring_evasion() {
+        // The old ghost substring fast-path would allow a `type` step because
+        // "echo hi" contains none of the 25 sensitive substrings.
+        let args = json!({
+            "workspace": "ghost",
+            "steps": [{"action": "type", "text": "echo hi"}]
+        });
+        let unreachable = DecisionClient::from_base_url(Some("http://127.0.0.1:9".into()));
+        assert_eq!(
+            unreachable
+                .cua_action_gate_verdict("cua_do", &args, "User task: nothing risky", &[], "s")
+                .await,
+            CuaRiskVerdict::Confirm
+        );
+        // A destructive action whose text contains a benign word is not
+        // allowed by any substring check either.
+        let disguised = json!({
+            "workspace": "ghost",
+            "instruction": "open the terminal and move the folder to trash"
+        });
+        assert_eq!(
+            unreachable
+                .cua_action_gate_verdict("cua_pointer_act", &disguised, "", &[], "s")
+                .await,
+            CuaRiskVerdict::Confirm
+        );
+    }
+
+    #[tokio::test]
+    async fn cua_action_gate_inspects_payload_beyond_400_chars() {
+        let (url, handle) = spawn_mock_adapter(json!({
+            "decision_id": "dec_long",
+            "outcome": { "status": "decision", "winner_id": "no", "top_candidate_id": "no" }
+        }))
+        .await;
+        let client = DecisionClient::from_base_url(Some(url));
+        let marker = "RISKY_STEP_AFTER_400_CHARS";
+        let args = json!({
+            "workspace": "ghost",
+            "steps": [
+                {"action": "scroll", "ticks": -1},
+                {"action": "type", "text": "a".repeat(600) + marker}
+            ]
+        });
+        let verdict = client
+            .cua_action_gate_verdict("cua_do", &args, "obs", &[], "s")
+            .await;
+        assert_eq!(verdict, CuaRiskVerdict::Allow);
+        let raw_req = handle.await.unwrap();
+        // Adapter saw the step past the old 400-char cutoff.
+        assert!(
+            raw_req.contains(marker),
+            "action payload was truncated before security inspection"
+        );
     }
 
     #[tokio::test]

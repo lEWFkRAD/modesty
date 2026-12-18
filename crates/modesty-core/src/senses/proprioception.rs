@@ -12,7 +12,8 @@
 //!    state transition so the model knows when it is flying blind.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -424,10 +425,35 @@ fn parse_dashboard_rollup(val: &Value) -> Result<DashboardRollup, String> {
     })
 }
 
+async fn fetch_dashboard_with(
+    http: &reqwest::Client,
+    url: &str,
+    timeout: Duration,
+) -> Result<DashboardRollup, String> {
+    let resp = http
+        .get(url)
+        .timeout(timeout)
+        .send()
+        .await
+        .map_err(|e| format!("{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    let val: Value = resp.json().await.map_err(|e| format!("JSON error: {e}"))?;
+    parse_dashboard_rollup(&val)
+}
+
+struct InFlightGuard(Arc<AtomicBool>);
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 #[derive(Default)]
 struct CacheState {
     cached: Option<BodySnapshot>,
-    refresh_in_flight: bool,
     last_good_dashboard: Option<(Instant, DashboardRollup)>,
 }
 
@@ -477,8 +503,9 @@ struct SessionsMap {
 /// Process-wide proprioception engine (cache + per-session delta state).
 pub struct ProprioceptionEngine {
     http: reqwest::Client,
-    cache: Mutex<CacheState>,
+    cache: Arc<Mutex<CacheState>>,
     sessions: Mutex<SessionsMap>,
+    refresh_in_flight: Arc<AtomicBool>,
 }
 
 impl Default for ProprioceptionEngine {
@@ -495,31 +522,17 @@ impl ProprioceptionEngine {
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             http,
-            cache: Mutex::new(CacheState::default()),
+            cache: Arc::new(Mutex::new(CacheState::default())),
             sessions: Mutex::new(SessionsMap::default()),
+            refresh_in_flight: Arc::new(AtomicBool::new(false)),
         }
     }
 
-    async fn fetch_dashboard(
-        &self,
-        url: &str,
-        timeout: Duration,
-    ) -> Result<DashboardRollup, String> {
-        let resp = self
-            .http
-            .get(url)
-            .timeout(timeout)
-            .send()
-            .await
-            .map_err(|e| format!("{e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!("HTTP {}", resp.status()));
-        }
-        let val: Value = resp.json().await.map_err(|e| format!("JSON error: {e}"))?;
-        parse_dashboard_rollup(&val)
-    }
-
-    /// Return a body snapshot, cached for `cache_ttl_seconds` using stale-while-revalidate.
+    /// Return a body snapshot, cached for `cache_ttl_seconds` using true
+    /// stale-while-revalidate. Never blocks the turn path on native hardware
+    /// probes: a cold start returns a lightweight snapshot immediately and a
+    /// stale cache returns the previous snapshot immediately, while a single
+    /// deduplicated background refresh runs off the hot path.
     /// When `force` is true (e.g. `body_state` tool), performs a live collection.
     pub async fn get_snapshot(
         &self,
@@ -529,29 +542,84 @@ impl ProprioceptionEngine {
         cfg: &ProprioceptionConfig,
         force: bool,
     ) -> BodySnapshot {
-        let ttl = Duration::from_secs(cfg.cache_ttl_seconds.max(1));
-        {
-            let mut g = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            if !force {
-                if let Some(ref cached) = g.cached {
-                    if cached.fetched_at.elapsed() < ttl || g.refresh_in_flight {
-                        let mut out = cached.clone();
-                        if basalt.is_some() {
-                            out.basalt = basalt;
-                        }
-                        out.runtime = runtime;
-                        return out;
-                    }
-                }
-            }
-            g.refresh_in_flight = true;
+        if force {
+            return Self::collect_snapshot(
+                self.http.clone(),
+                cwd.to_string(),
+                basalt,
+                runtime,
+                cfg.clone(),
+                Arc::clone(&self.cache),
+            )
+            .await;
         }
+        let ttl = Duration::from_secs(cfg.cache_ttl_seconds.max(1));
+        let cached_opt = {
+            let g = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            g.cached.clone()
+        };
+        if let Some(mut cached) = cached_opt {
+            if cached.fetched_at.elapsed() >= ttl {
+                self.spawn_background_refresh(cwd, basalt.clone(), runtime.clone(), cfg);
+            }
+            if basalt.is_some() {
+                cached.basalt = basalt;
+            }
+            cached.runtime = runtime;
+            return cached;
+        }
+        // Cold start: return a lightweight snapshot immediately and refresh in
+        // the background so TTFT is never gated on subprocess probes.
+        self.spawn_background_refresh(cwd, basalt.clone(), runtime.clone(), cfg);
+        BodySnapshot {
+            fetched_at: Instant::now(),
+            collected_at: Utc::now().to_rfc3339(),
+            basalt,
+            hardware: None,
+            dashboard: None,
+            dashboard_error: None,
+            dashboard_stale_for_secs: 0.0,
+            runtime,
+        }
+    }
 
-        // Perform potentially slow I/O OUTSIDE any lock.
+    fn spawn_background_refresh(
+        &self,
+        cwd: &str,
+        basalt: Option<BasaltStatus>,
+        runtime: RuntimeBodyState,
+        cfg: &ProprioceptionConfig,
+    ) {
+        if self
+            .refresh_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let http = self.http.clone();
+        let cache = Arc::clone(&self.cache);
+        let flag = Arc::clone(&self.refresh_in_flight);
+        let cwd = cwd.to_string();
+        let cfg = cfg.clone();
+        tokio::spawn(async move {
+            let _guard = InFlightGuard(flag);
+            let _ = Self::collect_snapshot(http, cwd, basalt, runtime, cfg, cache).await;
+        });
+    }
+
+    async fn collect_snapshot(
+        http: reqwest::Client,
+        cwd: String,
+        basalt: Option<BasaltStatus>,
+        runtime: RuntimeBodyState,
+        cfg: ProprioceptionConfig,
+        cache: Arc<Mutex<CacheState>>,
+    ) -> BodySnapshot {
         let now = Instant::now();
         let hw = if cfg.hardware {
             let hw_timeout = Duration::from_secs_f64(cfg.hardware_timeout_seconds.clamp(0.2, 5.0));
-            Some(telemetry::collect_native_hardware(cwd, hw_timeout).await)
+            Some(telemetry::collect_native_hardware(&cwd, hw_timeout).await)
         } else {
             None
         };
@@ -567,16 +635,16 @@ impl ProprioceptionEngine {
             .filter(|s| !s.is_empty())
         {
             let timeout = Duration::from_secs_f64(cfg.timeout_seconds.clamp(0.2, 10.0));
-            match self.fetch_dashboard(url, timeout).await {
+            match fetch_dashboard_with(&http, url, timeout).await {
                 Ok(rollup) => {
-                    let mut g = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
                     g.last_good_dashboard = Some((now, rollup.clone()));
                     dashboard = Some(rollup);
                 }
                 Err(err) => {
                     dashboard_error = Some(err.chars().take(200).collect());
                     let grace = Duration::from_secs(cfg.stale_grace_seconds);
-                    let g = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                    let g = cache.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some((good_at, ref good_rollup)) = g.last_good_dashboard {
                         let age = now.saturating_duration_since(good_at);
                         if age < grace {
@@ -600,11 +668,17 @@ impl ProprioceptionEngine {
         };
 
         {
-            let mut g = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
             g.cached = Some(snap.clone());
-            g.refresh_in_flight = false;
         }
         snap
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_cached_snapshot_for_test(&self, mut snap: BodySnapshot, age: Duration) {
+        snap.fetched_at = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
+        let mut g = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        g.cached = Some(snap);
     }
 
     /// Decide whether to emit a `<host-telemetry>` delta heartbeat for `session_id`.

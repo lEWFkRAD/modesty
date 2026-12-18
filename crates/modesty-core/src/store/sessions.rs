@@ -1,5 +1,8 @@
 //! Session & message persistence repository over [`SessionStore`].
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
 use anyhow::Result;
 use chrono::Utc;
 use rusqlite::params;
@@ -83,6 +86,278 @@ fn build_safe_fts_query(raw: &str) -> Option<String> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Base64 image offload to <data_dir>/attachments/<session_id>/<sha256_prefix>.<ext>
+// ---------------------------------------------------------------------------
+
+/// Default number of most recently updated sessions returned by [`SessionStore::list_sessions`].
+pub const DEFAULT_SESSION_LIST_LIMIT: usize = 200;
+const IMAGE_ATTACHMENT_HASH_PREFIX_LEN: usize = 16;
+
+fn sanitize_session_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(64));
+    for c in raw.chars() {
+        if out.len() >= 64 {
+            break;
+        }
+        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+            out.push(c);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        "session".to_string()
+    } else {
+        out
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+/// Split `data:image/<subtype>[;params];base64,<payload>` into `(mime, payload)`.
+fn split_image_data_url(s: &str) -> Option<(&str, &str)> {
+    let rest = s.strip_prefix("data:")?;
+    let (meta, payload) = rest.split_once(',')?;
+    let meta_lower = meta.to_ascii_lowercase();
+    if !meta_lower.ends_with(";base64") {
+        return None;
+    }
+    let mime = meta.split(';').next().unwrap_or("").trim();
+    if !mime.to_ascii_lowercase().starts_with("image/") {
+        return None;
+    }
+    Some((mime, payload))
+}
+
+fn extension_for_image_mime(mime: &str) -> &'static str {
+    match mime.trim().to_ascii_lowercase().as_str() {
+        "image/png" => "png",
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "image/bmp" => "bmp",
+        "image/svg+xml" => "svg",
+        "image/avif" => "avif",
+        "image/heic" => "heic",
+        "image/tiff" => "tiff",
+        _ => "img",
+    }
+}
+
+fn mime_for_image_extension(path: &Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("bmp") => "image/bmp",
+        Some("svg") => "image/svg+xml",
+        Some("avif") => "image/avif",
+        Some("heic") => "image/heic",
+        Some("tiff") => "image/tiff",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Decode one `data:image/...;base64,...` URL to disk under
+/// `<data_dir>/attachments/<session_id>/<sha256_prefix>.<ext>` (mode 0600), skipping the
+/// write when the content-addressed file already exists. Returns a `file://<abs_path>` ref,
+/// or `None` when the input is not a decodable image data URL or the write fails.
+fn offload_single_image(data_dir: &Path, session_id: &str, image: &str) -> Option<String> {
+    use base64::Engine as _;
+    let (mime, payload) = split_image_data_url(image)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(payload.trim())
+        .ok()?;
+    let hash = sha256_hex(&bytes);
+    let prefix = &hash[..IMAGE_ATTACHMENT_HASH_PREFIX_LEN.min(hash.len())];
+    let ext = extension_for_image_mime(mime);
+    let dir = data_dir
+        .join("attachments")
+        .join(sanitize_session_component(session_id));
+    std::fs::create_dir_all(&dir).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let path = dir.join(format!("{prefix}.{ext}"));
+    if !path.exists() {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&path) {
+            Ok(mut f) => {
+                use std::io::Write as _;
+                if f.write_all(&bytes).is_err() {
+                    let _ = std::fs::remove_file(&path);
+                    return None;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return None,
+        }
+        crate::memory::set_mode_0600(&path);
+    }
+    let abs = std::fs::canonicalize(&path).unwrap_or(path);
+    Some(format!("file://{}", abs.display()))
+}
+
+/// Transform a message's `images` list for storage: base64 `data:image/...` entries are
+/// offloaded to disk references; everything else (and in-memory stores without a data_dir)
+/// is preserved verbatim.
+fn prepare_images_for_storage(
+    data_dir: Option<&Path>,
+    session_id: &str,
+    images: Option<&Vec<String>>,
+) -> Option<String> {
+    let imgs = images?;
+    let stored: Vec<String> = imgs
+        .iter()
+        .map(|img| match data_dir {
+            Some(dir) if split_image_data_url(img).is_some() => {
+                offload_single_image(dir, session_id, img).unwrap_or_else(|| img.clone())
+            }
+            _ => img.clone(),
+        })
+        .collect();
+    Some(serde_json::to_string(&stored).unwrap_or_default())
+}
+
+fn hydrate_image_for_read(stored: String) -> String {
+    use base64::Engine as _;
+    let Some(path_str) = stored.strip_prefix("file://") else {
+        return stored;
+    };
+    let path = PathBuf::from(path_str);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return stored;
+    };
+    let mime = mime_for_image_extension(&path);
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    format!("data:{mime};base64,{encoded}")
+}
+
+#[derive(Clone, Copy)]
+enum ImageLoadPolicy {
+    All,
+    None,
+    /// Hydrate images only for the most recent N messages in the session (prompt path).
+    Recent(usize),
+}
+
+fn load_messages_sync(
+    conn: &mut rusqlite::Connection,
+    session_id: &str,
+    policy: ImageLoadPolicy,
+) -> Result<Vec<ChatMessage>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, role, content, reasoning_content, tool_call_id, name, tool_calls, tir_hops
+         FROM messages WHERE session_id = ?1 ORDER BY id ASC",
+    )?;
+    let rows = stmt.query_map(params![session_id], |r| {
+        let tool_calls_raw: Option<String> = r.get(6)?;
+        let tir_hops_raw: Option<String> = r.get(7)?;
+        let tir_hops = tir_hops_raw
+            .and_then(|s| serde_json::from_str::<Vec<TirHopRecord>>(&s).ok())
+            .filter(|v| !v.is_empty());
+        Ok((
+            r.get::<_, i64>(0)?,
+            ChatMessage {
+                role: r.get(1)?,
+                content: r.get(2)?,
+                reasoning_content: r.get(3)?,
+                tool_call_id: r.get(4)?,
+                name: r.get(5)?,
+                tool_calls: tool_calls_raw.and_then(|s| serde_json::from_str(&s).ok()),
+                images: None,
+                tir_hops,
+            },
+        ))
+    })?;
+    let mut out: Vec<(i64, ChatMessage)> = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    drop(stmt);
+
+    let mut images_by_id: HashMap<i64, Vec<String>> = HashMap::new();
+    match policy {
+        ImageLoadPolicy::None => {}
+        ImageLoadPolicy::All => {
+            let mut img_stmt =
+                conn.prepare_cached("SELECT id, images FROM messages WHERE session_id = ?1")?;
+            let img_rows = img_stmt.query_map(params![session_id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+            })?;
+            for item in img_rows {
+                let (id, raw) = item?;
+                if let Some(imgs) = parse_images_column_plain(raw) {
+                    images_by_id.insert(id, imgs);
+                }
+            }
+        }
+        ImageLoadPolicy::Recent(k) => {
+            let skip = out.len().saturating_sub(k);
+            let target_ids: Vec<i64> = out.iter().skip(skip).map(|(id, _)| *id).collect();
+            if !target_ids.is_empty() {
+                let mut img_stmt =
+                    conn.prepare_cached("SELECT images FROM messages WHERE id = ?1")?;
+                for id in target_ids {
+                    let raw: Option<String> = img_stmt
+                        .query_row(params![id], |r| r.get::<_, Option<String>>(0))
+                        .ok()
+                        .flatten();
+                    if let Some(imgs) = parse_images_column_plain(raw) {
+                        images_by_id.insert(id, imgs);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut messages = Vec::with_capacity(out.len());
+    for (id, mut msg) in out {
+        if let Some(imgs) = images_by_id.remove(&id) {
+            let hydrated: Vec<String> = imgs.into_iter().map(hydrate_image_for_read).collect();
+            if !hydrated.is_empty() {
+                msg.images = Some(hydrated);
+            }
+        }
+        messages.push(msg);
+    }
+    Ok(messages)
+}
+
+fn parse_images_column_plain(raw: Option<String>) -> Option<Vec<String>> {
+    let parsed: Vec<String> = raw
+        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .unwrap_or_default();
+    if parsed.is_empty() {
+        None
+    } else {
+        Some(parsed)
+    }
+}
+
 impl SessionStore {
     pub async fn create_session(&self, title: &str) -> Result<String> {
         self.create_session_with_origin(title, None).await
@@ -113,16 +388,17 @@ impl SessionStore {
         let msg = msg.clone();
         let now = Utc::now().to_rfc3339();
         let tool_calls_str = msg.tool_calls.as_ref().map(|v| v.to_string());
-        let images_str = msg
-            .images
-            .as_ref()
-            .map(|imgs| serde_json::to_string(imgs).unwrap_or_default());
         let tir_hops_str = msg
             .tir_hops
             .as_ref()
             .filter(|h| !h.is_empty())
             .and_then(|hops| serde_json::to_string(hops).ok());
+        let data_dir = self.data_dir.clone();
         self.with_conn(move |conn| {
+            // Offload base64 image payloads to `<data_dir>/attachments/...` on the blocking
+            // pool so `messages.images` only stores lightweight `file://` references.
+            let images_str =
+                prepare_images_for_storage(data_dir.as_deref(), &session_id, msg.images.as_ref());
             let tx = conn.transaction()?;
             {
                 let mut ins = tx.prepare_cached(
@@ -180,39 +456,39 @@ impl SessionStore {
         .await
     }
 
+    /// Load every message in a session with images hydrated to data URLs (API/UI display).
+    /// Image bytes stored on disk under `attachments/` are base64-encoded on demand here;
+    /// legacy rows that still contain inline `data:` URLs are returned verbatim.
     pub async fn get_messages(&self, session_id: &str) -> Result<Vec<ChatMessage>> {
         let session_id = session_id.to_string();
-        self.with_conn(move |conn| {
-            let mut stmt = conn.prepare_cached(
-                "SELECT role, content, reasoning_content, tool_call_id, name, tool_calls, images, tir_hops FROM messages
-                 WHERE session_id = ?1 ORDER BY id ASC",
-            )?;
-            let rows = stmt.query_map(params![session_id], |r| {
-                let tool_calls_raw: Option<String> = r.get(5)?;
-                let images_raw: Option<String> = r.get(6)?;
-                let tir_hops_raw: Option<String> = r.get(7)?;
-                let images = images_raw
-                    .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
-                    .filter(|v| !v.is_empty());
-                let tir_hops = tir_hops_raw
-                    .and_then(|s| serde_json::from_str::<Vec<TirHopRecord>>(&s).ok())
-                    .filter(|v| !v.is_empty());
-                Ok(ChatMessage {
-                    role: r.get(0)?,
-                    content: r.get(1)?,
-                    reasoning_content: r.get(2)?,
-                    tool_call_id: r.get(3)?,
-                    name: r.get(4)?,
-                    tool_calls: tool_calls_raw.and_then(|s| serde_json::from_str(&s).ok()),
-                    images,
-                    tir_hops,
-                })
-            })?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row?);
-            }
-            Ok(out)
+        self.with_reader(move |conn| load_messages_sync(conn, &session_id, ImageLoadPolicy::All))
+            .await
+    }
+
+    /// Lightweight message loader: same metadata/content as [`get_messages`] but does not
+    /// read or hydrate persisted image payloads (zero multi-MB base64 column hydration).
+    /// Use for token estimates, transcripts, and other callers that ignore images.
+    pub async fn get_messages_light(&self, session_id: &str) -> Result<Vec<ChatMessage>> {
+        let session_id = session_id.to_string();
+        self.with_reader(move |conn| load_messages_sync(conn, &session_id, ImageLoadPolicy::None))
+            .await
+    }
+
+    /// Prompt-path loader: hydrates images (including legacy inline `data:` blobs) only for
+    /// the most recent `keep_recent_images` messages, leaving older history image-free so a
+    /// turn never loads the full historical base64 image corpus into memory.
+    pub async fn get_messages_for_prompt(
+        &self,
+        session_id: &str,
+        keep_recent_images: usize,
+    ) -> Result<Vec<ChatMessage>> {
+        let session_id = session_id.to_string();
+        self.with_reader(move |conn| {
+            load_messages_sync(
+                conn,
+                &session_id,
+                ImageLoadPolicy::Recent(keep_recent_images),
+            )
         })
         .await
     }
@@ -222,7 +498,7 @@ impl SessionStore {
     /// elapsed-time awareness across daemon restarts and machine sleeps.
     pub async fn previous_message_wall_time(&self, session_id: &str) -> Result<Option<f64>> {
         let session_id = session_id.to_string();
-        self.with_conn(move |conn| {
+        self.with_reader(move |conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT created_at FROM messages
                  WHERE session_id = ?1
@@ -244,13 +520,30 @@ impl SessionStore {
     }
 
     pub async fn list_sessions(&self) -> Result<Vec<SessionSummary>> {
-        self.with_conn(move |conn| {
+        self.list_sessions_paged(DEFAULT_SESSION_LIST_LIMIT, 0)
+            .await
+    }
+
+    /// Fast bounded session listing ordered by most recently updated. Computes message counts
+    /// only for the returned page (via the `(session_id, id)` index) instead of a full-table
+    /// `LEFT JOIN ... GROUP BY` over every message in the database.
+    pub async fn list_sessions_paged(
+        &self,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<SessionSummary>> {
+        let limit = limit.clamp(1, 2000) as i64;
+        let offset = offset as i64;
+        self.with_reader(move |conn| {
             let mut stmt = conn.prepare_cached(
-                "SELECT s.id, s.title, s.updated_at, COUNT(m.id), s.scope, s.origin
-                 FROM sessions s LEFT JOIN messages m ON m.session_id = s.id
-                 GROUP BY s.id ORDER BY s.updated_at DESC",
+                "SELECT s.id, s.title, s.updated_at,
+                        (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count,
+                        s.scope, s.origin
+                 FROM sessions s
+                 ORDER BY s.updated_at DESC
+                 LIMIT ?1 OFFSET ?2",
             )?;
-            let rows = stmt.query_map([], |r| {
+            let rows = stmt.query_map(params![limit, offset], |r| {
                 let origin = r
                     .get::<_, Option<String>>(5)?
                     .and_then(|v| normalize_session_origin(Some(&v)));
@@ -285,7 +578,7 @@ impl SessionStore {
         let sid = session_id.to_string();
         let q = query.trim().to_string();
         let cap = limit.clamp(1, 25);
-        self.with_conn(move |conn| {
+        self.with_reader(move |conn| {
             // Load chronological message metadata to assign exact 1-based user turn numbers.
             let mut meta_stmt = conn.prepare_cached(
                 "SELECT id, role, name, content, created_at
@@ -423,7 +716,7 @@ impl SessionStore {
     ) -> Result<SessionReadResult> {
         let sid = session_id.to_string();
         let budget = max_chars.clamp(1_000, 32_000);
-        self.with_conn(move |conn| {
+        self.with_reader(move |conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT role, name, content, created_at
                  FROM messages
@@ -570,7 +863,7 @@ impl SessionStore {
 
     pub async fn search(&self, query: &str) -> Result<Vec<SessionSummary>> {
         let query = query.to_string();
-        self.with_conn(move |conn| {
+        self.with_reader(move |conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT DISTINCT s.id, s.title, s.updated_at, COUNT(m.id), s.scope, s.origin
                  FROM sessions s
@@ -578,7 +871,8 @@ impl SessionStore {
                  JOIN messages_fts f ON f.rowid = m.id
                  WHERE messages_fts MATCH ?1
                  GROUP BY s.id
-                 ORDER BY s.updated_at DESC",
+                 ORDER BY s.updated_at DESC
+                 LIMIT 200",
             )?;
             let rows = stmt.query_map(params![query], |r| {
                 let origin = r
@@ -621,7 +915,7 @@ impl SessionStore {
 
     pub async fn get_session_scope(&self, session_id: &str) -> Result<Option<String>> {
         let session_id = session_id.to_string();
-        self.with_conn(move |conn| {
+        self.with_reader(move |conn| {
             let mut stmt = conn.prepare_cached("SELECT scope FROM sessions WHERE id = ?1")?;
             let res = stmt.query_row(params![session_id], |r| r.get::<_, Option<String>>(0));
             match res {
@@ -656,7 +950,7 @@ impl SessionStore {
 
     pub async fn get_session_persona(&self, session_id: &str) -> Result<Option<String>> {
         let session_id = session_id.to_string();
-        self.with_conn(move |conn| {
+        self.with_reader(move |conn| {
             let mut stmt = conn.prepare_cached("SELECT persona FROM sessions WHERE id = ?1")?;
             let res = stmt.query_row(params![session_id], |r| r.get::<_, Option<String>>(0));
             match res {
@@ -707,7 +1001,7 @@ impl SessionStore {
         if trimmed.is_empty() {
             return Ok(false);
         }
-        self.with_conn(move |conn| {
+        self.with_reader(move |conn| {
             let mut stmt = conn.prepare_cached("SELECT 1 FROM sessions WHERE id = ?1")?;
             match stmt.query_row(params![trimmed], |r| r.get::<_, i64>(0)) {
                 Ok(_) => Ok(true),
@@ -723,7 +1017,7 @@ impl SessionStore {
         if trimmed.is_empty() {
             return Ok(None);
         }
-        self.with_conn(move |conn| {
+        self.with_reader(move |conn| {
             let mut stmt = conn.prepare_cached("SELECT title FROM sessions WHERE id = ?1")?;
             match stmt.query_row(params![trimmed], |r| r.get::<_, Option<String>>(0)) {
                 Ok(t) => Ok(t.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())),
@@ -739,7 +1033,7 @@ impl SessionStore {
         if trimmed.is_empty() {
             return Ok(0);
         }
-        self.with_conn(move |conn| {
+        self.with_reader(move |conn| {
             let mut stmt =
                 conn.prepare_cached("SELECT COUNT(*) FROM messages WHERE session_id = ?1")?;
             let n: i64 = stmt.query_row(params![trimmed], |r| r.get(0))?;
@@ -810,5 +1104,235 @@ impl SessionStore {
             Ok(n > 0)
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    fn msg(role: &str, content: &str, images: Option<Vec<String>>) -> ChatMessage {
+        ChatMessage {
+            role: role.into(),
+            content: content.into(),
+            reasoning_content: None,
+            tool_call_id: None,
+            name: None,
+            tool_calls: None,
+            images,
+            tir_hops: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn reader_connection_serves_queries_while_writer_is_busy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(&tmp.path().join("sessions.db")).unwrap();
+        assert!(
+            store.reader.is_some(),
+            "on-disk WAL store should open a dedicated read-only reader"
+        );
+        let sid = store.create_session("wal reader").await.unwrap();
+        store
+            .append_message(&sid, &msg("user", "needle in wal reader history", None))
+            .await
+            .unwrap();
+
+        // Hold the writer connection mutex on a background thread to simulate a long
+        // write/checkpoint. Reader-backed queries must still complete promptly.
+        let conn = Arc::clone(&store.conn);
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _guard = conn.lock().unwrap_or_else(|e| e.into_inner());
+            locked_tx.send(()).unwrap();
+            let _ = release_rx.recv_timeout(Duration::from_secs(5));
+        });
+        locked_rx.recv().unwrap();
+
+        let list = tokio::time::timeout(Duration::from_secs(2), store.list_sessions())
+            .await
+            .expect("list_sessions blocked on writer mutex")
+            .unwrap();
+        assert_eq!(list.len(), 1);
+
+        let hits = tokio::time::timeout(Duration::from_secs(2), store.search("needle"))
+            .await
+            .expect("FTS search blocked on writer mutex")
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, sid);
+
+        let msgs = tokio::time::timeout(Duration::from_secs(2), store.get_messages(&sid))
+            .await
+            .expect("get_messages blocked on writer mutex")
+            .unwrap();
+        assert_eq!(msgs.len(), 1);
+
+        let (total_turns, session_hits) = tokio::time::timeout(
+            Duration::from_secs(2),
+            store.search_session_messages(&sid, "needle", 5, false),
+        )
+        .await
+        .expect("in-session search blocked on writer mutex")
+        .unwrap();
+        assert_eq!(total_turns, 1);
+        assert_eq!(session_hits.len(), 1);
+
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn list_sessions_is_bounded_and_paged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(&tmp.path().join("sessions.db")).unwrap();
+        {
+            let conn = store.conn.lock().unwrap_or_else(|e| e.into_inner());
+            let tx = conn.unchecked_transaction().unwrap();
+            for i in 0..230usize {
+                let ts = format!(
+                    "2026-01-01T{:02}:{:02}:{:02}Z",
+                    i / 3600,
+                    (i % 3600) / 60,
+                    i % 60
+                );
+                tx.execute(
+                    "INSERT INTO sessions(id, title, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
+                    params![format!("sess-{i:03}"), format!("title {i}"), ts],
+                )
+                .unwrap();
+            }
+            for j in 0..2 {
+                tx.execute(
+                    "INSERT INTO messages(session_id, role, content, created_at) VALUES (?1, 'user', ?2, '2026-01-01T00:00:00Z')",
+                    params!["sess-229", format!("msg {j}")],
+                )
+                .unwrap();
+            }
+            tx.commit().unwrap();
+        }
+
+        let list = store.list_sessions().await.unwrap();
+        assert_eq!(list.len(), DEFAULT_SESSION_LIST_LIMIT);
+        assert_eq!(list[0].id, "sess-229");
+        assert_eq!(list[0].message_count, 2);
+        assert_eq!(list[1].id, "sess-228");
+
+        let page = store.list_sessions_paged(10, 5).await.unwrap();
+        assert_eq!(page.len(), 10);
+        assert_eq!(page[0].id, "sess-224");
+        assert_eq!(page[9].id, "sess-215");
+    }
+
+    #[tokio::test]
+    async fn base64_images_offload_to_disk_dedup_and_read_back() {
+        use base64::Engine as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(&tmp.path().join("sessions.db")).unwrap();
+        let sid = store.create_session("images").await.unwrap();
+        let raw_bytes: Vec<u8> = (0..=255u8).collect();
+        let data_url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&raw_bytes)
+        );
+
+        // Append the same image twice: second write must reuse the content-addressed file.
+        store
+            .append_message(&sid, &msg("user", "first", Some(vec![data_url.clone()])))
+            .await
+            .unwrap();
+        store
+            .append_message(&sid, &msg("user", "second", Some(vec![data_url.clone()])))
+            .await
+            .unwrap();
+
+        // DB must store lightweight file:// references, not inline base64.
+        let stored_images: String = {
+            let conn = store.conn.lock().unwrap_or_else(|e| e.into_inner());
+            conn.query_row(
+                "SELECT images FROM messages WHERE session_id = ?1 ORDER BY id ASC LIMIT 1",
+                params![sid],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let refs: Vec<String> = serde_json::from_str(&stored_images).unwrap();
+        assert_eq!(refs.len(), 1);
+        assert!(
+            refs[0].starts_with("file://"),
+            "expected file ref: {}",
+            refs[0]
+        );
+        assert!(!refs[0].contains("data:image"));
+
+        let attach_dir = tmp.path().join("attachments").join(&sid);
+        let files: Vec<_> = std::fs::read_dir(&attach_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert_eq!(
+            files.len(),
+            1,
+            "dedup should keep exactly one attachment file"
+        );
+        let path = files[0].path();
+        let hash = sha256_hex(&raw_bytes);
+        assert_eq!(
+            path.file_name().unwrap().to_string_lossy(),
+            format!("{}.png", &hash[..16])
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), raw_bytes);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // API/UI readback hydrates back to the original data URL for both rows.
+        let msgs = store.get_messages(&sid).await.unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0].images.as_ref().unwrap()[0], data_url);
+        assert_eq!(msgs[1].images.as_ref().unwrap()[0], data_url);
+
+        // Lightweight loader skips image hydration entirely.
+        let light = store.get_messages_light(&sid).await.unwrap();
+        assert_eq!(light.len(), 2);
+        assert!(light.iter().all(|m| m.images.is_none()));
+
+        // Prompt loader hydrates only the most recent message's images.
+        let prompt = store.get_messages_for_prompt(&sid, 1).await.unwrap();
+        assert_eq!(prompt.len(), 2);
+        assert!(prompt[0].images.is_none());
+        assert_eq!(prompt[1].images.as_ref().unwrap()[0], data_url);
+    }
+
+    #[tokio::test]
+    async fn legacy_inline_data_url_rows_still_read_back() {
+        use base64::Engine as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(&tmp.path().join("sessions.db")).unwrap();
+        let sid = store.create_session("legacy").await.unwrap();
+        let legacy_url = format!(
+            "data:image/jpeg;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode([1u8, 2, 3, 4, 5])
+        );
+        let legacy_json = serde_json::to_string(&vec![legacy_url.clone()]).unwrap();
+        {
+            let conn = store.conn.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute(
+                "INSERT INTO messages(session_id, role, content, images, created_at) VALUES (?1, 'user', 'old', ?2, '2026-01-01T00:00:00Z')",
+                params![sid, legacy_json],
+            )
+            .unwrap();
+        }
+        let msgs = store.get_messages(&sid).await.unwrap();
+        assert_eq!(msgs[0].images.as_ref().unwrap()[0], legacy_url);
+        let prompt = store.get_messages_for_prompt(&sid, 1).await.unwrap();
+        assert_eq!(prompt[0].images.as_ref().unwrap()[0], legacy_url);
+        assert!(!tmp.path().join("attachments").exists());
     }
 }

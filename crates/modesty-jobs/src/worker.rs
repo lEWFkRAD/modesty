@@ -528,18 +528,18 @@ pub fn run_job(
         None => None,
     };
 
-    let outcome = run_loop(
+    let outcome = run_loop(&WorkerLoopCtx {
         store,
         job_id,
-        &plan,
+        plan: &plan,
         effector,
         opts,
-        &fence,
-        &worker,
-        &cancel_step,
-        &lease_lost,
-        &active_pgid,
-    );
+        fence: &fence,
+        worker: &worker,
+        cancel_step: &cancel_step,
+        lease_lost: &lease_lost,
+        active_pgid: &active_pgid,
+    });
     stop_hb.store(true, Ordering::SeqCst);
     if let Some(h) = hb_handle {
         let _ = h.join();
@@ -571,19 +571,32 @@ fn fenced_append(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_loop(
-    store: &JobStore,
-    job_id: &str,
-    plan: &JobPlan,
-    effector: &dyn Effector,
-    opts: &RunOptions,
-    fence: &Fence,
-    worker: &Actor,
-    cancel_step: &Arc<AtomicBool>,
-    lease_lost: &Arc<AtomicBool>,
-    active_pgid: &Arc<AtomicI32>,
-) -> Result<RunOutcome> {
+struct WorkerLoopCtx<'a> {
+    store: &'a JobStore,
+    job_id: &'a str,
+    plan: &'a JobPlan,
+    effector: &'a dyn Effector,
+    opts: &'a RunOptions,
+    fence: &'a Fence,
+    worker: &'a Actor,
+    cancel_step: &'a Arc<AtomicBool>,
+    lease_lost: &'a Arc<AtomicBool>,
+    active_pgid: &'a Arc<AtomicI32>,
+}
+
+fn run_loop(ctx: &WorkerLoopCtx<'_>) -> Result<RunOutcome> {
+    let WorkerLoopCtx {
+        store,
+        job_id,
+        plan,
+        effector,
+        opts,
+        fence,
+        worker,
+        cancel_step,
+        lease_lost,
+        active_pgid,
+    } = *ctx;
     let workdir = job_workdir(plan, &opts.workdir_root);
     std::fs::create_dir_all(&workdir)?;
     let max_iters = plan.steps.len() * 6 + 64;

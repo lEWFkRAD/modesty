@@ -134,6 +134,15 @@ impl Clone for BasaltClient {
     }
 }
 
+#[derive(Default)]
+struct StreamTelemetry {
+    tir_hops: Vec<TirHopRecord>,
+    kv_rollbacks: u32,
+    kv_tokens_reclaimed: u64,
+    kv_folds: u32,
+    kv_tokens_saved: u64,
+}
+
 impl BasaltClient {
     pub fn new(config: impl Into<LlmClientConfig>) -> Self {
         let config = config.into();
@@ -1212,11 +1221,7 @@ impl BasaltClient {
         let mut parser = TirEventParser::new();
         let mut reasoning = String::new();
         let mut content = String::new();
-        let mut tir_hops: Vec<TirHopRecord> = Vec::new();
-        let mut kv_rollbacks = 0u32;
-        let mut kv_tokens_reclaimed = 0u64;
-        let mut kv_folds = 0u32;
-        let mut kv_tokens_saved = 0u64;
+        let mut telemetry = StreamTelemetry::default();
         let mut prompt_tokens = 0u64;
         let mut completion_tokens = 0u64;
         let mut cached_prompt_tokens = 0u64;
@@ -1368,15 +1373,7 @@ impl BasaltClient {
                                 }
                                 reasoning.push_str(&r);
                                 for ev in parser.feed_reasoning(&r) {
-                                    self.dispatch_parsed(
-                                        ev,
-                                        &tx,
-                                        &mut tir_hops,
-                                        &mut kv_rollbacks,
-                                        &mut kv_tokens_reclaimed,
-                                        &mut kv_folds,
-                                        &mut kv_tokens_saved,
-                                    );
+                                    self.dispatch_parsed(ev, &tx, &mut telemetry);
                                 }
                                 let _ = tx.send(StreamEvent::ReasoningDelta {
                                     text: r.into_owned(),
@@ -1571,15 +1568,7 @@ impl BasaltClient {
         }
 
         for ev in parser.flush() {
-            self.dispatch_parsed(
-                ev,
-                &tx,
-                &mut tir_hops,
-                &mut kv_rollbacks,
-                &mut kv_tokens_reclaimed,
-                &mut kv_folds,
-                &mut kv_tokens_saved,
-            );
+            self.dispatch_parsed(ev, &tx, &mut telemetry);
         }
 
         // Reconcile only after the final marker has been flushed. A count alone is
@@ -1590,9 +1579,9 @@ impl BasaltClient {
         {
             tracing::debug!(
                 reported_hops = ?native_hops,
-                parsed_hops = tir_hops.len(),
+                parsed_hops = telemetry.tir_hops.len(),
                 depth = ?native_depth,
-                mismatch = ?native_hops.map(|count| count != tir_hops.len() as u64),
+                mismatch = ?native_hops.map(|count| count != telemetry.tir_hops.len() as u64),
                 "native usage reconciliation"
             );
         }
@@ -1674,11 +1663,11 @@ impl BasaltClient {
             reasoning_tokens: final_reasoning_tokens,
             decode_tok_s,
             decode_elapsed_s,
-            tir_hops,
-            kv_rollbacks,
-            kv_tokens_reclaimed,
-            kv_folds,
-            kv_tokens_saved,
+            tir_hops: telemetry.tir_hops,
+            kv_rollbacks: telemetry.kv_rollbacks,
+            kv_tokens_reclaimed: telemetry.kv_tokens_reclaimed,
+            kv_folds: telemetry.kv_folds,
+            kv_tokens_saved: telemetry.kv_tokens_saved,
             kiln_loop_passes,
             kiln_overlay_id,
             kiln_loop_mode,
@@ -1686,16 +1675,11 @@ impl BasaltClient {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn dispatch_parsed(
         &self,
         ev: StreamEvent,
         tx: &UnboundedSender<StreamEvent>,
-        tir_hops: &mut Vec<TirHopRecord>,
-        kv_rollbacks: &mut u32,
-        kv_tokens_reclaimed: &mut u64,
-        kv_folds: &mut u32,
-        kv_tokens_saved: &mut u64,
+        telemetry: &mut StreamTelemetry,
     ) {
         match &ev {
             StreamEvent::TirHop {
@@ -1710,7 +1694,7 @@ impl BasaltClient {
                 execution_mode,
                 batch_wall_ms,
             } => {
-                tir_hops.push(TirHopRecord {
+                telemetry.tir_hops.push(TirHopRecord {
                     tool: tool.clone(),
                     summary: summary.clone(),
                     latency_ms: *latency_ms,
@@ -1730,15 +1714,15 @@ impl BasaltClient {
             StreamEvent::KvRollback {
                 tokens_reclaimed, ..
             } => {
-                *kv_rollbacks += 1;
-                *kv_tokens_reclaimed += tokens_reclaimed;
+                telemetry.kv_rollbacks += 1;
+                telemetry.kv_tokens_reclaimed += tokens_reclaimed;
             }
             StreamEvent::KvFold {
                 hops_compressed: _,
                 tokens_saved,
             } => {
-                *kv_folds += 1;
-                *kv_tokens_saved += tokens_saved;
+                telemetry.kv_folds += 1;
+                telemetry.kv_tokens_saved += tokens_saved;
             }
             _ => {}
         }

@@ -165,6 +165,19 @@ pub struct VersionPin {
     pub kv_compaction: String,
 }
 
+/// Input parameters for constructing a Kiln-native [`VersionPin`].
+#[derive(Debug, Clone, Copy)]
+pub struct KilnVersionPin<'a> {
+    pub engine_build: &'a str,
+    pub weights_id: &'a str,
+    pub model_sha256: &'a str,
+    pub overlay_id: &'a str,
+    pub loop_config: &'a str,
+    pub loop_mode: &'a str,
+    pub quantization: &'a str,
+    pub kv_compaction: &'a str,
+}
+
 impl VersionPin {
     /// Pin for the code in this binary. Weights / loop config default to
     /// "unknown" and are supplied by the caller when known; an "unknown"
@@ -191,28 +204,18 @@ impl VersionPin {
 
     /// Construct a full Kiln-native version pin including overlay, loop mode,
     /// KV compaction mode, and base pack digest.
-    #[allow(clippy::too_many_arguments)]
-    pub fn for_kiln(
-        engine_build: &str,
-        weights_id: &str,
-        model_sha256: &str,
-        overlay_id: &str,
-        loop_config: &str,
-        loop_mode: &str,
-        quantization: &str,
-        kv_compaction: &str,
-    ) -> Self {
+    pub fn for_kiln(spec: KilnVersionPin<'_>) -> Self {
         Self {
-            weights_id: weights_id.to_string(),
-            quantization: quantization.to_string(),
-            loop_config: loop_config.to_string(),
-            engine_build: engine_build.to_string(),
+            weights_id: spec.weights_id.to_string(),
+            quantization: spec.quantization.to_string(),
+            loop_config: spec.loop_config.to_string(),
+            engine_build: spec.engine_build.to_string(),
             plan_schema: PLAN_SCHEMA_VERSION,
             engine: "kiln".to_string(),
-            model_sha256: model_sha256.to_string(),
-            overlay_id: overlay_id.to_string(),
-            loop_mode: loop_mode.to_string(),
-            kv_compaction: kv_compaction.to_string(),
+            model_sha256: spec.model_sha256.to_string(),
+            overlay_id: spec.overlay_id.to_string(),
+            loop_mode: spec.loop_mode.to_string(),
+            kv_compaction: spec.kv_compaction.to_string(),
         }
     }
 

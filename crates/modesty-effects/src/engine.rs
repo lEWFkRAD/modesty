@@ -1,0 +1,1022 @@
+//! EffectEngine: policy evaluation, approval queue, guarded execution, and audit logging.
+
+use crate::audit::{AuditLog, AuditRecord, AuditVerifyReport};
+use crate::diff::{apply_unified_diff, write_file_atomic};
+use crate::hooks::{HookEngine, HookEvent, HookResult};
+use crate::policy::{
+    EffectDecision, EffectOutcome, EffectPolicy, EffectRequest, PendingApproval,
+    DEFAULT_EXEC_TIMEOUT_SECS, MAX_EXEC_TIMEOUT_SECS,
+};
+use crate::shell::{build_shell_command, kill_process_tree};
+use crate::web::{
+    format_search_results, is_retryable_searxng_error, normalize_recency, search_searxng,
+    shared_web_search_semaphore, web_fetch, web_search_cascade, SearchApiKeys,
+    SEARXNG_RETRY_BACKOFF_MS,
+};
+use crate::web_cache::{WebCache, WEB_CACHE_TTL_SECS};
+use anyhow::{anyhow, Context, Result};
+use chrono::Utc;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+use uuid::Uuid;
+
+// ---------------------------------------------------------------------------
+// Effect engine
+// ---------------------------------------------------------------------------
+
+fn derive_data_dir(backup_root: &Option<PathBuf>) -> Option<PathBuf> {
+    let p = backup_root.as_ref()?;
+    if p.file_name().and_then(|n| n.to_str()) == Some("backups") {
+        p.parent().map(|pp| pp.to_path_buf())
+    } else {
+        Some(p.clone())
+    }
+}
+
+const MAX_PENDING_APPROVALS: usize = 64;
+
+pub struct EffectEngine {
+    policy: RwLock<EffectPolicy>,
+    audit: Arc<AuditLog>,
+    redactor: Arc<RwLock<modesty_secrets::SecretRedactor>>,
+    backup_root: Option<PathBuf>,
+    pending: Mutex<Vec<PendingApproval>>,
+    auto_approve: AtomicBool,
+    search_keys: RwLock<SearchApiKeys>,
+    web_cache: Arc<WebCache>,
+    hooks: HookEngine,
+}
+
+impl EffectEngine {
+    pub fn new(
+        policy: EffectPolicy,
+        audit: Arc<AuditLog>,
+        redactor: Arc<RwLock<modesty_secrets::SecretRedactor>>,
+        backup_root: Option<PathBuf>,
+    ) -> Self {
+        let initial_auto = policy.write_file == EffectDecision::Auto
+            && policy.exec_command == EffectDecision::Auto;
+        let data_dir = derive_data_dir(&backup_root);
+        let web_cache = Arc::new(
+            data_dir
+                .as_ref()
+                .and_then(|d| {
+                    let _ = fs::create_dir_all(d);
+                    WebCache::open(d.join("web_cache.db")).ok()
+                })
+                .unwrap_or_else(|| WebCache::in_memory().expect("in-memory web cache")),
+        );
+        let hooks = HookEngine::new(data_dir);
+        Self {
+            policy: RwLock::new(policy),
+            audit,
+            redactor,
+            backup_root,
+            pending: Mutex::new(Vec::new()),
+            auto_approve: AtomicBool::new(initial_auto),
+            search_keys: RwLock::new(SearchApiKeys::default()),
+            web_cache,
+            hooks,
+        }
+    }
+
+    pub fn set_search_keys(&self, keys: SearchApiKeys) {
+        *self.search_keys.write().unwrap_or_else(|e| e.into_inner()) = keys;
+    }
+
+    pub fn search_keys(&self) -> SearchApiKeys {
+        self.search_keys
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn web_cache(&self) -> &WebCache {
+        &self.web_cache
+    }
+
+    pub fn set_hooks_repo_dir(&self, repo_dir: Option<PathBuf>) {
+        self.hooks.set_repo_dir(repo_dir);
+    }
+
+    pub fn hook_engine(&self) -> &HookEngine {
+        &self.hooks
+    }
+
+    pub fn policy(&self) -> EffectPolicy {
+        self.policy
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn set_policy(&self, policy: EffectPolicy) {
+        let derived_auto = policy.write_file == EffectDecision::Auto
+            && policy.exec_command == EffectDecision::Auto;
+        *self.policy.write().unwrap_or_else(|e| e.into_inner()) = policy;
+        if derived_auto {
+            self.auto_approve.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn set_auto_approve(&self, enabled: bool) {
+        self.auto_approve.store(enabled, Ordering::Release);
+    }
+
+    pub fn is_auto_approve(&self) -> bool {
+        self.auto_approve.load(Ordering::Acquire)
+    }
+
+    pub fn evaluate(&self, req: &EffectRequest) -> EffectDecision {
+        let decision = self
+            .policy
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .evaluate(req);
+        match decision {
+            EffectDecision::Deny => EffectDecision::Deny,
+            // Never allow the session auto_approve toggle to silently escalate
+            // host binary self-rebuilds or external outbound messages.
+            EffectDecision::Confirm
+                if self.is_auto_approve()
+                    && !matches!(
+                        req,
+                        EffectRequest::SelfRebuild { .. } | EffectRequest::SendMessage { .. }
+                    ) =>
+            {
+                EffectDecision::Auto
+            }
+            other => other,
+        }
+    }
+
+    pub fn queue_approval(&self, session_id: &str, req: EffectRequest) -> PendingApproval {
+        self.queue_approval_for_tool(session_id, req, None, None)
+    }
+
+    pub fn queue_approval_for_tool(
+        &self,
+        session_id: &str,
+        req: EffectRequest,
+        tool_call_id: Option<String>,
+        tool_name: Option<String>,
+    ) -> PendingApproval {
+        let p = PendingApproval {
+            id: Uuid::new_v4().to_string(),
+            created_at: Utc::now().to_rfc3339(),
+            session_id: session_id.to_string(),
+            summary: req.summary(),
+            risk: req.risk_tier(),
+            request: req,
+            tool_call_id,
+            tool_name,
+        };
+        let mut g = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        while g.len() >= MAX_PENDING_APPROVALS {
+            g.remove(0);
+        }
+        g.push(p.clone());
+        p
+    }
+
+    pub fn has_pending_for_session(&self, session_id: &str) -> bool {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|p| p.session_id == session_id)
+    }
+
+    pub fn list_pending(&self) -> Vec<PendingApproval> {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn pending_count(&self) -> usize {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    pub fn take_pending(&self, id: &str) -> Option<PendingApproval> {
+        let mut g = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        g.iter().position(|p| p.id == id).map(|pos| g.remove(pos))
+    }
+
+    fn redact(&self, s: &str) -> String {
+        self.redactor
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .scrub(s)
+    }
+
+    fn finish_audit_result(
+        id: String,
+        session_id: &str,
+        kind: &str,
+        custom: bool,
+        err: Option<String>,
+    ) -> String {
+        match err {
+            Some(err) => {
+                if custom {
+                    tracing::error!(
+                        audit_id = %id,
+                        session_id,
+                        kind = %kind,
+                        "custom audit write failed; returning error-marked audit_id: {err}"
+                    );
+                } else {
+                    tracing::error!(
+                        audit_id = %id,
+                        session_id,
+                        kind = %kind,
+                        "audit write failed; returning error-marked audit_id: {err}"
+                    );
+                }
+                format!("audit-error:{id}")
+            }
+            None => id,
+        }
+    }
+
+    fn audit_redacted(
+        &self,
+        session_id: &str,
+        req: &EffectRequest,
+        decision: &str,
+        ok: bool,
+        redacted_output: &str,
+    ) -> String {
+        let id = Uuid::new_v4().to_string();
+        let preview: String = redacted_output.chars().take(500).collect();
+        let kind = req.kind_name().to_string();
+        let rec = AuditRecord {
+            id: id.clone(),
+            ts: Utc::now().to_rfc3339(),
+            session_id: session_id.to_string(),
+            kind: kind.clone(),
+            summary: self.redact(&req.summary()),
+            decision: decision.to_string(),
+            ok,
+            output_preview: preview,
+            prev_hash: String::new(),
+            entry_hash: String::new(),
+        };
+        let err = self.audit.record(&rec).err().map(|e| format!("{e:#}"));
+        Self::finish_audit_result(id, session_id, &kind, false, err)
+    }
+
+    /// Async audit path: run the fsync'd (`synchronous=FULL`) SQLite insert on Tokio's
+    /// blocking pool so it never stalls the async runtime reactor. Error behavior matches
+    /// [`Self::audit_redacted`]: log at ERROR and return `audit-error:<id>`.
+    async fn audit_redacted_async(
+        &self,
+        session_id: &str,
+        req: &EffectRequest,
+        decision: &str,
+        ok: bool,
+        redacted_output: &str,
+    ) -> String {
+        let id = Uuid::new_v4().to_string();
+        let preview: String = redacted_output.chars().take(500).collect();
+        let kind = req.kind_name().to_string();
+        let rec = AuditRecord {
+            id: id.clone(),
+            ts: Utc::now().to_rfc3339(),
+            session_id: session_id.to_string(),
+            kind: kind.clone(),
+            summary: self.redact(&req.summary()),
+            decision: decision.to_string(),
+            ok,
+            output_preview: preview,
+            prev_hash: String::new(),
+            entry_hash: String::new(),
+        };
+        let audit = Arc::clone(&self.audit);
+        let err = match tokio::task::spawn_blocking(move || audit.record(&rec)).await {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some(format!("{e:#}")),
+            Err(e) => Some(format!("audit write blocking task join failed: {e}")),
+        };
+        Self::finish_audit_result(id, session_id, &kind, false, err)
+    }
+
+    pub fn record_custom_audit(
+        &self,
+        session_id: &str,
+        kind: &str,
+        summary: &str,
+        decision: &str,
+        ok: bool,
+        output: &str,
+    ) -> String {
+        let id = Uuid::new_v4().to_string();
+        let scrubbed_summary = self.redact(summary);
+        let scrubbed_out = self.redact(output);
+        let preview: String = scrubbed_out.chars().take(500).collect();
+        let rec = AuditRecord {
+            id: id.clone(),
+            ts: Utc::now().to_rfc3339(),
+            session_id: session_id.to_string(),
+            kind: kind.to_string(),
+            summary: scrubbed_summary,
+            decision: decision.to_string(),
+            ok,
+            output_preview: preview,
+            prev_hash: String::new(),
+            entry_hash: String::new(),
+        };
+        let err = self.audit.record(&rec).err().map(|e| format!("{e:#}"));
+        Self::finish_audit_result(id, session_id, kind, true, err)
+    }
+
+    /// Async variant of [`Self::record_custom_audit`] that offloads the fsync'd SQLite write
+    /// to Tokio's blocking pool while preserving `tracing::error!` + `audit-error:<id>`.
+    pub async fn record_custom_audit_async(
+        &self,
+        session_id: &str,
+        kind: &str,
+        summary: &str,
+        decision: &str,
+        ok: bool,
+        output: &str,
+    ) -> String {
+        let id = Uuid::new_v4().to_string();
+        let scrubbed_summary = self.redact(summary);
+        let scrubbed_out = self.redact(output);
+        let preview: String = scrubbed_out.chars().take(500).collect();
+        let rec = AuditRecord {
+            id: id.clone(),
+            ts: Utc::now().to_rfc3339(),
+            session_id: session_id.to_string(),
+            kind: kind.to_string(),
+            summary: scrubbed_summary,
+            decision: decision.to_string(),
+            ok,
+            output_preview: preview,
+            prev_hash: String::new(),
+            entry_hash: String::new(),
+        };
+        let audit = Arc::clone(&self.audit);
+        let err = match tokio::task::spawn_blocking(move || audit.record(&rec)).await {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some(format!("{e:#}")),
+            Err(e) => Some(format!("custom audit write blocking task join failed: {e}")),
+        };
+        Self::finish_audit_result(id, session_id, kind, true, err)
+    }
+
+    /// Public, keyless web search routed strictly through the configured local SearXNG
+    /// instance. Never falls back to owner Brave/Tavily/Exa API keys or external scrapers.
+    /// Designed for isolated guest/public Q&A sessions (e.g., non-owner Discord users).
+    pub async fn web_search_searxng_only(
+        &self,
+        session_id: &str,
+        query: &str,
+        count: u32,
+        domain: Option<&str>,
+        recency: Option<&str>,
+    ) -> EffectOutcome {
+        let q: String = query.trim().chars().take(300).collect();
+        let q = q.trim();
+        if q.is_empty() {
+            let aid = self
+                .record_custom_audit_async(
+                    session_id,
+                    "public_qa_web_search",
+                    "web_search(empty)",
+                    "denied",
+                    false,
+                    "query must not be empty",
+                )
+                .await;
+            return EffectOutcome {
+                ok: false,
+                status: "error".to_string(),
+                output: "web_search failed: query must not be empty".to_string(),
+                audit_id: aid,
+            };
+        }
+        let n = count.clamp(1, 5) as usize;
+        let norm_dom = domain.map(str::trim).filter(|d| !d.is_empty());
+        let norm_rec = normalize_recency(recency);
+        let summary = format!(
+            "public web_search(searxng-only): {}",
+            q.chars().take(120).collect::<String>()
+        );
+
+        let sx_url = {
+            let keys = self.search_keys.read().unwrap_or_else(|e| e.into_inner());
+            keys.effective_searxng_url()
+        };
+        let Some(sx_url) = sx_url else {
+            let msg = "Public web search is unavailable (local SearXNG is disabled).";
+            let aid = self
+                .record_custom_audit_async(
+                    session_id,
+                    "public_qa_web_search",
+                    &summary,
+                    "error",
+                    false,
+                    msg,
+                )
+                .await;
+            return EffectOutcome {
+                ok: false,
+                status: "error".to_string(),
+                output: msg.to_string(),
+                audit_id: aid,
+            };
+        };
+
+        let cache_key = format!(
+            "searxng_public:v1:{}:{}:{}:{}",
+            q.to_ascii_lowercase(),
+            n,
+            norm_dom.unwrap_or("").to_ascii_lowercase(),
+            norm_rec.unwrap_or("")
+        );
+        if let Some(cached) = self.web_cache.get(&cache_key, WEB_CACHE_TTL_SECS) {
+            let scrubbed = self.redact(&cached);
+            let aid = self
+                .record_custom_audit_async(
+                    session_id,
+                    "public_qa_web_search",
+                    &summary,
+                    "allowed",
+                    true,
+                    "cache hit",
+                )
+                .await;
+            return EffectOutcome {
+                ok: true,
+                status: "ok".to_string(),
+                output: scrubbed,
+                audit_id: aid,
+            };
+        }
+
+        let _permit = match shared_web_search_semaphore().acquire().await {
+            Ok(p) => p,
+            Err(_) => {
+                let msg = "Public web search limiter closed.";
+                let aid = self
+                    .record_custom_audit_async(
+                        session_id,
+                        "public_qa_web_search",
+                        &summary,
+                        "error",
+                        false,
+                        msg,
+                    )
+                    .await;
+                return EffectOutcome {
+                    ok: false,
+                    status: "error".to_string(),
+                    output: msg.to_string(),
+                    audit_id: aid,
+                };
+            }
+        };
+
+        let mut last_err: Option<String> = None;
+        for attempt in 0..2 {
+            match search_searxng(&sx_url, q, n, norm_dom, norm_rec).await {
+                Ok(hits) if !hits.is_empty() => {
+                    let formatted = format_search_results(q, "SearXNG", &hits);
+                    let _ = self.web_cache.put(&cache_key, "search", &formatted);
+                    let scrubbed = self.redact(&formatted);
+                    let aid = self
+                        .record_custom_audit_async(
+                            session_id,
+                            "public_qa_web_search",
+                            &summary,
+                            "allowed",
+                            true,
+                            &format!("{} hit(s)", hits.len()),
+                        )
+                        .await;
+                    return EffectOutcome {
+                        ok: true,
+                        status: "ok".to_string(),
+                        output: scrubbed,
+                        audit_id: aid,
+                    };
+                }
+                Ok(_) => {
+                    last_err = Some("SearXNG returned 0 results".to_string());
+                }
+                Err(e) => {
+                    let retryable = is_retryable_searxng_error(&e);
+                    last_err = Some(format!("SearXNG error: {e}"));
+                    if !retryable {
+                        break;
+                    }
+                }
+            }
+            if attempt == 0 {
+                tokio::time::sleep(Duration::from_millis(SEARXNG_RETRY_BACKOFF_MS)).await;
+            }
+        }
+
+        let err_msg = last_err.unwrap_or_else(|| "SearXNG returned no results".to_string());
+        let scrubbed_err = self.redact(&err_msg);
+        let aid = self
+            .record_custom_audit_async(
+                session_id,
+                "public_qa_web_search",
+                &summary,
+                "error",
+                false,
+                &scrubbed_err,
+            )
+            .await;
+        EffectOutcome {
+            ok: false,
+            status: "error".to_string(),
+            output: format!("Public web search returned no results ({scrubbed_err})."),
+            audit_id: aid,
+        }
+    }
+
+    pub fn record_external_audit(
+        &self,
+        session_id: &str,
+        kind: &str,
+        summary: &str,
+        decision: &str,
+        ok: bool,
+        output: &str,
+    ) -> String {
+        self.record_custom_audit(session_id, kind, summary, decision, ok, output)
+    }
+
+    /// Async variant of [`Self::record_external_audit`] that offloads the audit write to
+    /// Tokio's blocking pool.
+    pub async fn record_external_audit_async(
+        &self,
+        session_id: &str,
+        kind: &str,
+        summary: &str,
+        decision: &str,
+        ok: bool,
+        output: &str,
+    ) -> String {
+        self.record_custom_audit_async(session_id, kind, summary, decision, ok, output)
+            .await
+    }
+
+    pub async fn web_search_ex(
+        &self,
+        query: &str,
+        count: u32,
+        domain: Option<&str>,
+        recency: Option<&str>,
+    ) -> Result<String> {
+        let keys = self.search_keys();
+        web_search_cascade(query, count, domain, recency, &keys, &self.web_cache).await
+    }
+
+    pub async fn run_hooks(
+        &self,
+        event: HookEvent,
+        session_id: &str,
+        tool_name: &str,
+        target_path: Option<&str>,
+        scope: Option<&str>,
+        payload: serde_json::Value,
+    ) -> HookResult {
+        let allowed_workspaces = self
+            .policy
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .allowed_workspaces
+            .clone();
+        let (result, audit_entries) = self
+            .hooks
+            .execute(
+                event,
+                tool_name,
+                target_path,
+                scope,
+                &payload,
+                &allowed_workspaces,
+            )
+            .await;
+        for entry in audit_entries {
+            self.record_external_audit_async(
+                session_id,
+                &entry.kind,
+                &entry.summary,
+                &entry.decision,
+                entry.ok,
+                &entry.output,
+            )
+            .await;
+        }
+        result
+    }
+
+    pub async fn execute(
+        &self,
+        session_id: &str,
+        req: &EffectRequest,
+        decision_label: &str,
+    ) -> EffectOutcome {
+        if self.evaluate(req) == EffectDecision::Deny {
+            return self
+                .record_denied_async(session_id, req, "denied by hard-deny policy")
+                .await;
+        }
+        let result = self.run_effect(req).await;
+        let (ok, output) = match result {
+            Ok(out) => (true, out),
+            Err(e) => (false, e.to_string()),
+        };
+        let scrubbed = self.redact(&output);
+        let audit_id = self
+            .audit_redacted_async(session_id, req, decision_label, ok, &scrubbed)
+            .await;
+        EffectOutcome {
+            ok,
+            status: if ok {
+                "ok".to_string()
+            } else {
+                "error".to_string()
+            },
+            output: scrubbed,
+            audit_id,
+        }
+    }
+
+    async fn run_effect(&self, req: &EffectRequest) -> Result<String> {
+        match req {
+            EffectRequest::ApplyVerifiedDiff { repo_dir, diff, .. } => {
+                let backup = self
+                    .backup_root
+                    .as_ref()
+                    .map(|b| b.join(Uuid::new_v4().to_string()));
+                let repo_dir_owned = PathBuf::from(repo_dir);
+                let diff_owned = diff.clone();
+                let files = tokio::task::spawn_blocking(move || {
+                    apply_unified_diff(&repo_dir_owned, &diff_owned, backup.as_deref())
+                })
+                .await
+                .map_err(|e| anyhow!("diff worker join failed: {e}"))??;
+                Ok(format!(
+                    "applied {} file(s): {}",
+                    files.len(),
+                    files.join(", ")
+                ))
+            }
+            EffectRequest::WriteFile { path, content } => {
+                let p = PathBuf::from(path);
+                let bytes = content.as_bytes().to_vec();
+                tokio::task::spawn_blocking(move || -> Result<()> {
+                    if let Some(parent) = p.parent() {
+                        if !parent.as_os_str().is_empty() {
+                            fs::create_dir_all(parent)?;
+                        }
+                    }
+                    write_file_atomic(&p, &bytes)?;
+                    Ok(())
+                })
+                .await
+                .map_err(|e| anyhow!("write worker join failed: {e}"))??;
+                Ok(format!("wrote {}", path))
+            }
+            EffectRequest::EditFile {
+                path,
+                old_str,
+                new_str,
+            } => {
+                if old_str.is_empty() {
+                    return Err(anyhow!("old_str must not be empty"));
+                }
+                let p = PathBuf::from(path);
+                let old_owned = old_str.clone();
+                let new_owned = new_str.clone();
+                let path_label = path.clone();
+                let matches = tokio::task::spawn_blocking(move || -> Result<usize> {
+                    let text = fs::read_to_string(&p)
+                        .with_context(|| format!("failed to read {}", path_label))?;
+                    let matches = text.matches(&old_owned).count();
+                    if matches == 0 {
+                        return Err(anyhow!("old_str not found in {}", path_label));
+                    }
+                    let updated = text.replacen(&old_owned, &new_owned, 1);
+                    write_file_atomic(&p, updated.as_bytes())?;
+                    Ok(matches)
+                })
+                .await
+                .map_err(|e| anyhow!("edit worker join failed: {e}"))??;
+                Ok(format!(
+                    "edited {} (replaced 1 of {} match(es))",
+                    path, matches
+                ))
+            }
+            EffectRequest::ExecCommand {
+                command,
+                cwd,
+                timeout_secs,
+            } => {
+                use tokio::io::AsyncReadExt;
+                const MAX_CAPTURE_BYTES: usize = 512 * 1024;
+                let effective_timeout = timeout_secs
+                    .unwrap_or(DEFAULT_EXEC_TIMEOUT_SECS)
+                    .clamp(1, MAX_EXEC_TIMEOUT_SECS);
+                let mut cmd = build_shell_command(command);
+                cmd.stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true);
+                if let Some(c) = cwd {
+                    cmd.current_dir(c);
+                }
+                let mut child = cmd.spawn().context("spawn shell command")?;
+                struct ProcessGroupGuard {
+                    pid: Option<u32>,
+                }
+                impl Drop for ProcessGroupGuard {
+                    fn drop(&mut self) {
+                        if let Some(pid) = self.pid.take() {
+                            kill_process_tree(pid);
+                        }
+                    }
+                }
+                let mut pg_guard = ProcessGroupGuard { pid: child.id() };
+                let stdout_pipe = child.stdout.take();
+                let stderr_pipe = child.stderr.take();
+
+                async fn drain_capped<R: tokio::io::AsyncRead + Unpin>(
+                    mut r: Option<R>,
+                    cap: usize,
+                ) -> (Vec<u8>, usize) {
+                    let mut out = Vec::new();
+                    let mut dropped = 0usize;
+                    let Some(reader) = r.as_mut() else {
+                        return (out, 0);
+                    };
+                    let mut buf = [0u8; 8192];
+                    loop {
+                        match reader.read(&mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                if out.len() < cap {
+                                    let take = n.min(cap - out.len());
+                                    out.extend_from_slice(&buf[..take]);
+                                    dropped += n - take;
+                                } else {
+                                    dropped += n;
+                                }
+                            }
+                        }
+                    }
+                    (out, dropped)
+                }
+
+                let run_fut = async {
+                    let (status_res, (stdout_bytes, out_drop), (stderr_bytes, err_drop)) = tokio::join!(
+                        child.wait(),
+                        drain_capped(stdout_pipe, MAX_CAPTURE_BYTES),
+                        drain_capped(stderr_pipe, MAX_CAPTURE_BYTES),
+                    );
+                    Ok::<_, anyhow::Error>((
+                        status_res?,
+                        stdout_bytes,
+                        out_drop,
+                        stderr_bytes,
+                        err_drop,
+                    ))
+                };
+
+                let (status, stdout_bytes, out_drop, stderr_bytes, err_drop) =
+                    match tokio::time::timeout(
+                        std::time::Duration::from_secs(effective_timeout),
+                        run_fut,
+                    )
+                    .await
+                    {
+                        Ok(r) => {
+                            pg_guard.pid = None;
+                            r?
+                        }
+                        Err(_) => {
+                            drop(pg_guard);
+                            let _ = child.kill().await;
+                            let _ = child.wait().await;
+                            return Err(anyhow!(
+                                "command timed out after {}s (pass a higher timeout_secs up to {}s if needed, or avoid scanning large directories like target/ and node_modules/)",
+                                effective_timeout,
+                                MAX_EXEC_TIMEOUT_SECS
+                            ));
+                        }
+                    };
+                let mut s = String::from_utf8_lossy(&stdout_bytes).to_string();
+                if out_drop > 0 {
+                    s.push_str(&format!(
+                        "\n... [stdout capped: {} extra bytes omitted]",
+                        out_drop
+                    ));
+                }
+                if !stderr_bytes.is_empty() {
+                    s.push_str(&format!(
+                        "\n[stderr] {}",
+                        String::from_utf8_lossy(&stderr_bytes)
+                    ));
+                }
+                if err_drop > 0 {
+                    s.push_str(&format!(
+                        "\n... [stderr capped: {} extra bytes omitted]",
+                        err_drop
+                    ));
+                }
+                const MAX_EXEC_OUTPUT_BYTES: usize = 12_000;
+                if s.len() > MAX_EXEC_OUTPUT_BYTES {
+                    let head_end = s.floor_char_boundary(8_000);
+                    let tail_start = s.ceil_char_boundary(s.len().saturating_sub(3_500));
+                    let omitted = tail_start.saturating_sub(head_end);
+                    s = format!(
+                        "{}\n... [truncated {} bytes of output; use targeted rg/head/tail or fs_inspect] ...\n{}",
+                        &s[..head_end],
+                        omitted,
+                        &s[tail_start..]
+                    );
+                }
+                if !status.success() {
+                    return Err(anyhow!("command failed ({}): {}", status, s));
+                }
+                Ok(s)
+            }
+            EffectRequest::PluginTool {
+                plugin, tool, args, ..
+            } => Ok(format!("plugin {}.{} invoked with {}", plugin, tool, args)),
+            EffectRequest::SendMessage {
+                gateway,
+                target,
+                text,
+            } => Ok(format!(
+                "queued message via {} to {}: {}",
+                gateway, target, text
+            )),
+            EffectRequest::SelfRebuild {
+                commit_message,
+                restart,
+                ui_only,
+            } => {
+                let repo_dir = std::env::var("MODESTY_REPO_DIR")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|_| {
+                        dirs::home_dir()
+                            .map(|h| h.join("modesty"))
+                            .unwrap_or_else(|| PathBuf::from("."))
+                    });
+                #[cfg(unix)]
+                let mut cmd = {
+                    let script = repo_dir.join("scripts/self_rebuild.sh");
+                    let mut c = tokio::process::Command::new(&script);
+                    c.arg(commit_message)
+                        .arg(if *restart { "true" } else { "false" })
+                        .arg(if *ui_only { "true" } else { "false" });
+                    c
+                };
+                #[cfg(windows)]
+                let mut cmd = {
+                    let script = repo_dir.join("scripts").join("self_rebuild.ps1");
+                    if !script.is_file() {
+                        return Err(anyhow!(
+                            "self_rebuild is not configured on this Windows workstation (missing {})",
+                            script.display()
+                        ));
+                    }
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    let mut c = tokio::process::Command::new("powershell.exe");
+                    c.args([
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-File",
+                    ])
+                    .arg(&script)
+                    .arg(commit_message)
+                    .arg(if *restart { "true" } else { "false" })
+                    .arg(if *ui_only { "true" } else { "false" })
+                    .creation_flags(CREATE_NO_WINDOW);
+                    c
+                };
+                cmd.kill_on_drop(true);
+                let output =
+                    tokio::time::timeout(std::time::Duration::from_secs(240), cmd.output())
+                        .await
+                        .map_err(|_| anyhow!("self_rebuild timed out after 240s"))??;
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let combined = if stderr.trim().is_empty() {
+                    stdout.to_string()
+                } else {
+                    format!("{stdout}\n[stderr]\n{stderr}")
+                };
+                if !output.status.success() {
+                    return Err(anyhow!("self_rebuild failed:\n{}", combined));
+                }
+                Ok(combined)
+            }
+            EffectRequest::FileAttach { path, label } => {
+                let p = Path::new(path);
+                if !p.exists() {
+                    return Err(anyhow!("file not found: {}", path));
+                }
+                if !p.is_file() {
+                    return Err(anyhow!("not a file: {}", path));
+                }
+                let meta = fs::metadata(p)?;
+                let size = meta.len();
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| path.clone());
+                let label_part = label.as_deref().unwrap_or("");
+                Ok(format!(
+                    "attached {} ({} bytes{})",
+                    name,
+                    size,
+                    if label_part.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", {}", label_part)
+                    }
+                ))
+            }
+            EffectRequest::WebSearch { query, count } => {
+                let keys = self.search_keys();
+                web_search_cascade(query, *count, None, None, &keys, &self.web_cache).await
+            }
+            EffectRequest::WebSearchEx {
+                query,
+                count,
+                domain,
+                recency,
+            } => {
+                let keys = self.search_keys();
+                web_search_cascade(
+                    query,
+                    *count,
+                    domain.as_deref(),
+                    recency.as_deref(),
+                    &keys,
+                    &self.web_cache,
+                )
+                .await
+            }
+            EffectRequest::WebFetch { url } => web_fetch(url, &self.web_cache).await,
+        }
+    }
+
+    pub fn record_denied(
+        &self,
+        session_id: &str,
+        req: &EffectRequest,
+        reason: &str,
+    ) -> EffectOutcome {
+        let scrubbed = self.redact(reason);
+        let audit_id = self.audit_redacted(session_id, req, "denied", false, &scrubbed);
+        EffectOutcome {
+            ok: false,
+            status: "denied".to_string(),
+            output: scrubbed,
+            audit_id,
+        }
+    }
+
+    /// Async denied-effect path: offloads the audit fsync off Tokio worker threads.
+    pub async fn record_denied_async(
+        &self,
+        session_id: &str,
+        req: &EffectRequest,
+        reason: &str,
+    ) -> EffectOutcome {
+        let scrubbed = self.redact(reason);
+        let audit_id = self
+            .audit_redacted_async(session_id, req, "denied", false, &scrubbed)
+            .await;
+        EffectOutcome {
+            ok: false,
+            status: "denied".to_string(),
+            output: scrubbed,
+            audit_id,
+        }
+    }
+
+    pub fn audit_recent(&self, limit: usize) -> Result<Vec<AuditRecord>> {
+        self.audit.recent(limit)
+    }
+
+    pub fn audit_verify(&self) -> Result<AuditVerifyReport> {
+        self.audit.verify_chain()
+    }
+}

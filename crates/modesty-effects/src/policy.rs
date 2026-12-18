@@ -1,0 +1,427 @@
+//! Effect request types, risk tiers, policy evaluation, and approval/outcome models.
+
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+// ---------------------------------------------------------------------------
+// Decision / risk types
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectDecision {
+    Auto,
+    Confirm,
+    Deny,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RiskTier {
+    Low,
+    Medium,
+    High,
+}
+
+// ---------------------------------------------------------------------------
+// Effect requests
+// ---------------------------------------------------------------------------
+
+/// Maximum shell command timeout (seconds) selectable by the model via `terminal(timeout_secs=...)`.
+pub const MAX_EXEC_TIMEOUT_SECS: u64 = 1800;
+/// Default shell command timeout (seconds) when `timeout_secs` is omitted.
+pub const DEFAULT_EXEC_TIMEOUT_SECS: u64 = 120;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EffectRequest {
+    ApplyVerifiedDiff {
+        repo_dir: String,
+        diff: String,
+        verified_badge: bool,
+    },
+    WriteFile {
+        path: String,
+        content: String,
+    },
+    EditFile {
+        path: String,
+        old_str: String,
+        new_str: String,
+    },
+    ExecCommand {
+        command: String,
+        cwd: Option<String>,
+        timeout_secs: Option<u64>,
+    },
+    PluginTool {
+        plugin: String,
+        tool: String,
+        args: serde_json::Value,
+        #[serde(default)]
+        read_only: bool,
+    },
+    SendMessage {
+        gateway: String,
+        target: String,
+        text: String,
+    },
+    SelfRebuild {
+        commit_message: String,
+        restart: bool,
+        ui_only: bool,
+    },
+    FileAttach {
+        path: String,
+        label: Option<String>,
+    },
+    WebSearch {
+        query: String,
+        count: u32,
+    },
+    WebSearchEx {
+        query: String,
+        count: u32,
+        #[serde(default)]
+        domain: Option<String>,
+        #[serde(default)]
+        recency: Option<String>,
+    },
+    WebFetch {
+        url: String,
+    },
+}
+
+impl EffectRequest {
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            EffectRequest::ApplyVerifiedDiff { .. } => "apply_verified_diff",
+            EffectRequest::WriteFile { .. } => "write_file",
+            EffectRequest::EditFile { .. } => "edit_file",
+            EffectRequest::ExecCommand { .. } => "exec_command",
+            EffectRequest::PluginTool { .. } => "plugin_tool",
+            EffectRequest::SendMessage { .. } => "send_message",
+            EffectRequest::SelfRebuild { .. } => "self_rebuild",
+            EffectRequest::FileAttach { .. } => "file_attach",
+            EffectRequest::WebSearch { .. } | EffectRequest::WebSearchEx { .. } => "web_search",
+            EffectRequest::WebFetch { .. } => "web_fetch",
+        }
+    }
+
+    pub fn risk_tier(&self) -> RiskTier {
+        match self {
+            EffectRequest::ApplyVerifiedDiff { .. } => RiskTier::Medium,
+            EffectRequest::WriteFile { .. } => RiskTier::Low,
+            EffectRequest::EditFile { .. } => RiskTier::Low,
+            EffectRequest::ExecCommand { .. } => RiskTier::Medium,
+            EffectRequest::PluginTool {
+                read_only: true, ..
+            } => RiskTier::Low,
+            EffectRequest::PluginTool {
+                read_only: false, ..
+            } => RiskTier::Medium,
+            EffectRequest::SendMessage { .. } => RiskTier::High,
+            EffectRequest::SelfRebuild { .. } => RiskTier::High,
+            EffectRequest::FileAttach { .. } => RiskTier::Low,
+            EffectRequest::WebSearch { .. } | EffectRequest::WebSearchEx { .. } => RiskTier::Low,
+            EffectRequest::WebFetch { .. } => RiskTier::Low,
+        }
+    }
+
+    pub fn summary(&self) -> String {
+        match self {
+            EffectRequest::ApplyVerifiedDiff {
+                repo_dir,
+                verified_badge,
+                ..
+            } => {
+                format!(
+                    "Apply verified diff in {} (badge={})",
+                    repo_dir, verified_badge
+                )
+            }
+            EffectRequest::WriteFile { path, .. } => format!("Write file {}", path),
+            EffectRequest::EditFile { path, .. } => format!("Edit file {}", path),
+            EffectRequest::ExecCommand { command, .. } => format!("Exec: {}", command),
+            EffectRequest::PluginTool {
+                plugin, tool, args, ..
+            } => {
+                let mut s = format!("Plugin {}.{}", plugin, tool);
+                // The tailscale_site tool can expose a site to the public
+                // internet (Funnel) or run a supervised shell command on the
+                // host. Both ride through this generic approval summary, so
+                // call them out here, where the owner makes the decision.
+                if plugin == "tailscale_site" {
+                    if args
+                        .get("exposure")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("funnel"))
+                    {
+                        s.push_str(" -- WARNING: FUNNEL exposes this site to the PUBLIC INTERNET");
+                    }
+                    if let Some(cmd) = args
+                        .get("command")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|c| !c.is_empty())
+                    {
+                        s.push_str(&format!(" -- WARNING: runs supervised command: {cmd}"));
+                    }
+                }
+                s
+            }
+            EffectRequest::SendMessage {
+                gateway, target, ..
+            } => {
+                format!("Send message via {} to {}", gateway, target)
+            }
+            EffectRequest::SelfRebuild {
+                commit_message,
+                restart,
+                ui_only,
+            } => format!(
+                "Self-rebuild Modesty (ui_only={}, restart={}): {}",
+                ui_only, restart, commit_message
+            ),
+            EffectRequest::FileAttach { path, label } => match label {
+                Some(l) => format!("Attach file {} ({})", path, l),
+                None => format!("Attach file {}", path),
+            },
+            EffectRequest::WebSearch { query, .. } => format!("Web search: {}", query),
+            EffectRequest::WebSearchEx {
+                query,
+                domain,
+                recency,
+                ..
+            } => {
+                let mut s = format!("Web search: {}", query);
+                if let Some(d) = domain.as_deref().filter(|d| !d.trim().is_empty()) {
+                    s.push_str(&format!(" [site:{}]", d.trim()));
+                }
+                if let Some(r) = recency.as_deref().filter(|r| !r.trim().is_empty()) {
+                    s.push_str(&format!(" [recency:{}]", r.trim()));
+                }
+                s
+            }
+            EffectRequest::WebFetch { url } => format!("Fetch {}", url),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Policy
+// ---------------------------------------------------------------------------
+
+fn default_plugin_tool_read() -> EffectDecision {
+    EffectDecision::Auto
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EffectPolicy {
+    pub auto_apply_verified_diff: bool,
+    pub allowed_workspaces: Vec<String>,
+    pub write_file: EffectDecision,
+    pub exec_command: EffectDecision,
+    pub plugin_tool: EffectDecision,
+    #[serde(default = "default_plugin_tool_read")]
+    pub plugin_tool_read: EffectDecision,
+    pub send_message: EffectDecision,
+    pub deny_command_patterns: Vec<String>,
+}
+
+impl Default for EffectPolicy {
+    fn default() -> Self {
+        Self {
+            auto_apply_verified_diff: true,
+            allowed_workspaces: vec![],
+            write_file: EffectDecision::Confirm,
+            exec_command: EffectDecision::Confirm,
+            plugin_tool: EffectDecision::Confirm,
+            plugin_tool_read: EffectDecision::Auto,
+            send_message: EffectDecision::Confirm,
+            deny_command_patterns: vec![
+                "rm -rf /".to_string(),
+                "mkfs".to_string(),
+                "dd if=".to_string(),
+                ":(){ :|:& };:".to_string(),
+                "shutdown".to_string(),
+                "reboot".to_string(),
+            ],
+        }
+    }
+}
+
+/// Lexically normalize `.` and `..` path components without requiring the path to exist on disk.
+pub fn normalize_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {
+                    // At root, ignore extra `..`.
+                }
+                _ => {
+                    // Preserve leading `..` on relative paths.
+                    out.push(comp.as_os_str());
+                }
+            },
+            Component::Normal(seg) => out.push(seg),
+        }
+    }
+    out
+}
+
+fn canonicalize_best_effort_path(path: &Path) -> PathBuf {
+    if let Ok(c) = fs::canonicalize(path) {
+        return c;
+    }
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = path.to_path_buf();
+    loop {
+        if let Ok(c) = fs::canonicalize(&cur) {
+            let mut resolved = c;
+            for seg in missing.into_iter().rev() {
+                resolved.push(seg);
+            }
+            return normalize_lexical(&resolved);
+        }
+        match cur.file_name() {
+            Some(name) => {
+                missing.push(name.to_os_string());
+                if !cur.pop() {
+                    return normalize_lexical(path);
+                }
+            }
+            None => return normalize_lexical(path),
+        }
+    }
+}
+
+pub(crate) fn path_under_workspace(path: &str, workspaces: &[String]) -> bool {
+    if workspaces.is_empty() {
+        return true;
+    }
+    let p = canonicalize_best_effort_path(Path::new(path));
+    workspaces.iter().any(|ws| {
+        let w = canonicalize_best_effort_path(Path::new(ws));
+        p.starts_with(&w) || p == w
+    })
+}
+
+impl EffectPolicy {
+    fn diff_is_in_allowed_workspace(&self, repo_dir: &str) -> bool {
+        if self.allowed_workspaces.is_empty() {
+            return true;
+        }
+        path_under_workspace(repo_dir, &self.allowed_workspaces)
+    }
+
+    pub fn evaluate(&self, req: &EffectRequest) -> EffectDecision {
+        match req {
+            EffectRequest::ApplyVerifiedDiff {
+                repo_dir,
+                verified_badge,
+                ..
+            } => {
+                if self.auto_apply_verified_diff
+                    && *verified_badge
+                    && self.diff_is_in_allowed_workspace(repo_dir)
+                {
+                    EffectDecision::Auto
+                } else {
+                    EffectDecision::Confirm
+                }
+            }
+            EffectRequest::WriteFile { path, .. } | EffectRequest::EditFile { path, .. } => {
+                if !self.allowed_workspaces.is_empty()
+                    && !path_under_workspace(path, &self.allowed_workspaces)
+                {
+                    EffectDecision::Confirm
+                } else {
+                    self.write_file
+                }
+            }
+            EffectRequest::ExecCommand { command, cwd, .. } => {
+                let cmd_bytes = command.as_bytes();
+                for pat in &self.deny_command_patterns {
+                    let pb = pat.as_bytes();
+                    if !pb.is_empty()
+                        && cmd_bytes
+                            .windows(pb.len())
+                            .any(|w| w.eq_ignore_ascii_case(pb))
+                    {
+                        return EffectDecision::Deny;
+                    }
+                }
+                if !self.allowed_workspaces.is_empty() {
+                    if let Some(c) = cwd {
+                        if !path_under_workspace(c, &self.allowed_workspaces) {
+                            return EffectDecision::Confirm;
+                        }
+                    }
+                }
+                self.exec_command
+            }
+            EffectRequest::PluginTool {
+                read_only: true, ..
+            } => {
+                if self.plugin_tool == EffectDecision::Deny {
+                    EffectDecision::Deny
+                } else {
+                    self.plugin_tool_read
+                }
+            }
+            EffectRequest::PluginTool {
+                read_only: false, ..
+            } => self.plugin_tool,
+            EffectRequest::SendMessage { .. } => self.send_message,
+            EffectRequest::SelfRebuild { .. } => EffectDecision::Confirm,
+            EffectRequest::FileAttach { path, .. } => {
+                if !self.allowed_workspaces.is_empty()
+                    && !path_under_workspace(path, &self.allowed_workspaces)
+                {
+                    EffectDecision::Confirm
+                } else {
+                    EffectDecision::Auto
+                }
+            }
+            EffectRequest::WebSearch { .. }
+            | EffectRequest::WebSearchEx { .. }
+            | EffectRequest::WebFetch { .. } => EffectDecision::Auto,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Approval / outcome / audit types
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingApproval {
+    pub id: String,
+    pub created_at: String,
+    pub session_id: String,
+    pub request: EffectRequest,
+    pub summary: String,
+    pub risk: RiskTier,
+    #[serde(default)]
+    pub tool_call_id: Option<String>,
+    #[serde(default)]
+    pub tool_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EffectOutcome {
+    pub ok: bool,
+    pub status: String,
+    pub output: String,
+    pub audit_id: String,
+}

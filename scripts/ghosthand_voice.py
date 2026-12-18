@@ -303,6 +303,38 @@ class AlwaysOnVoiceDaemon:
 
     def _dispatch_command(self, cmd: str) -> str:
         low = cmd.lower().strip(" .!?")
+        # 0) Emergency stop / barge-in cancellation across both Reflex loop & Ghosthand daemon
+        if low in ("stop", "cancel", "abort", "halt", "stop that", "cancel that", "never mind"):
+            if self.reflex_url:
+                _http_post_json(f"{self.reflex_url}/cancel", {}, timeout=0.6)
+            _http_post_json(f"{self.ghosthand_url}/cancel", {}, timeout=0.6)
+            return "ghosthand:cancel"
+        # 1) Instant Sight & Hand-Tracking toggles (persisted on disk by ghosthand_sight.py)
+        if low in ("hands off", "hand tracking off", "turn off hand tracking", "turn off the hand tracking", "disable hand tracking", "pause hands", "pause hand tracking"):
+            _http_post_json(f"{self.sight_url}/mode", {"hand_control": False}, timeout=1.0)
+            return "sight:hand_control=off"
+        if low in ("hands on", "hand tracking on", "turn on hand tracking", "turn on the hand tracking", "enable hand tracking", "resume hands", "resume hand tracking"):
+            _http_post_json(f"{self.sight_url}/mode", {"hand_control": True}, timeout=1.0)
+            return "sight:hand_control=on"
+        if low in ("clutch mode", "hand clutch", "enable clutch mode"):
+            _http_post_json(f"{self.sight_url}/mode", {"engage_mode": "clutch"}, timeout=1.0)
+            return "sight:engage_mode=clutch"
+        if low in ("intent mode", "normal hand mode", "default hand mode"):
+            _http_post_json(f"{self.sight_url}/mode", {"engage_mode": "intent"}, timeout=1.0)
+            return "sight:engage_mode=intent"
+        if low in ("hud on", "show hud", "show reticle", "reticle on"):
+            _http_post_json(f"{self.sight_url}/overlay/hud", {"enabled": True}, timeout=1.0)
+            return "sight:hud=on"
+        if low in ("hud off", "hide hud", "hide reticle", "reticle off"):
+            _http_post_json(f"{self.sight_url}/overlay/hud", {"enabled": False}, timeout=1.0)
+            return "sight:hud=off"
+        if low in ("gaze jump off", "disable gaze jump"):
+            _http_post_json(f"{self.sight_url}/mode", {"gaze_jump": False}, timeout=1.0)
+            return "sight:gaze_jump=off"
+        if low in ("gaze jump on", "enable gaze jump"):
+            _http_post_json(f"{self.sight_url}/mode", {"gaze_jump": True}, timeout=1.0)
+            return "sight:gaze_jump=on"
+        # 2) Direct sub-millisecond Wayland /uinput commands
         if low in ("click", "click that", "click here", "click this", "tap that"):
             _http_post_json(f"{self.sight_url}/uinput/click", {"button": "left", "count": 1})
             return f"uinput:click ({cmd})"
@@ -339,17 +371,41 @@ class AlwaysOnVoiceDaemon:
                 timeout=1.5,
             )
             return f"uinput:type ({to_type})"
-        # Everything else is a Ghosthand intent (open apps, click buttons, VLM actions).
-        # If the streaming reflex loop is reachable, hand the goal to its hot
-        # continuous loop and let it run incrementally; otherwise fall back to the
-        # one-shot /act_intent path.
+
+        # Optional workspace prefix ("on desktop ..." / "on ghost ...")
+        target_ws = "ghost"
+        goal_cmd = cmd
+        m_ws = re.match(r"^(?:on|in)\s+(?:the\s+)?(desktop|ghost)\b[\s,:]+(.+)$", cmd, re.IGNORECASE)
+        if m_ws:
+            target_ws = m_ws.group(1).lower()
+            goal_cmd = m_ws.group(2).strip()
+
+        # 3) Fast Tier-0 / Tier-1 path (<25ms deictic / direct / AT-SPI / logprobs) BEFORE waking the 35B reflex loop!
+        fast_ws = "desktop" if m_ws is None else target_ws
+        fast_res = _http_post_json(
+            f"{self.ghosthand_url}/act_intent",
+            {"goal": goal_cmd, "workspace": fast_ws, "verify": False, "allow_vision_fallback": False},
+            timeout=1.8,
+        )
+        if isinstance(fast_res, dict):
+            if fast_res.get("needs_confirmation") and "risky" in str(fast_res.get("reason") or "").lower():
+                return f"ghosthand:confirm_required ({fast_res.get('reason') or 'risky'})"
+            if fast_res.get("executed"):
+                src = (fast_res.get("decision") or {}).get("source") or "fast"
+                return f"ghosthand:tier01[{src}] ok=True"
+
+        # 4) Escalate multi-step / visual goals to the streaming reflex loop, falling back to full /act_intent.
         if self.reflex_url:
-            queued = _http_post_json(f"{self.reflex_url}/goal", {"text": cmd}, timeout=3.0)
+            queued = _http_post_json(
+                f"{self.reflex_url}/goal",
+                {"text": goal_cmd, "workspace": target_ws},
+                timeout=3.0,
+            )
             if queued is not None:
-                return f"reflex:goal queued={bool(queued.get('ok'))}"
+                return f"reflex:goal[{target_ws}] queued={bool(queued.get('ok'))}"
         res = _http_post_json(
             f"{self.ghosthand_url}/act_intent",
-            {"goal": cmd, "workspace": "desktop", "verify": True},
+            {"goal": goal_cmd, "workspace": fast_ws, "verify": True, "allow_vision_fallback": True},
             timeout=5.0,
         )
         return f"ghosthand:act_intent ok={bool((res or {}).get('executed'))}"
@@ -768,6 +824,9 @@ def main() -> None:
     daemon.start()
 
     class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
+
         def log_message(self, fmt: str, *a: Any) -> None:  # noqa: A002
             return
 

@@ -21,6 +21,7 @@ DEFAULT_PORT = 8769
 DEFAULT_CALIBRATION_PATH = Path.home() / ".modesty" / "ghosthand_gaze_cal.json"
 DEFAULT_AUX_CALIBRATION_PATH = Path.home() / ".modesty" / "ghosthand_gaze_cal_aux.json"
 DEFAULT_HAND_CALIBRATION_PATH = Path.home() / ".modesty" / "ghosthand_hand_cal.json"
+DEFAULT_SIGHT_PREFS_PATH = Path.home() / ".modesty" / "ghosthand_sight_prefs.json"
 DEFAULT_MODEL_DIR = Path.home() / ".modesty" / "models" / "sight"
 
 SHM_POINTER_PATH = "/dev/shm/ghosthand_sight_ptr"

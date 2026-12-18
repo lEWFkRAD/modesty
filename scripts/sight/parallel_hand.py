@@ -112,6 +112,11 @@ def _hand_worker_main(
                 two_scroll = ext_i and ext_m and cur_r and cur_p and pinch_dist > 0.38 and mid_pinch_dist > 0.38
                 fist = cur_i and cur_m and cur_r and cur_p
                 pointing = (not open_palm) and (not fist)
+                vx1, vy1 = (idx_mcp.x - wrist.x) * aspect, idx_mcp.y - wrist.y
+                vx2, vy2 = (pinky_mcp.x - wrist.x) * aspect, pinky_mcp.y - wrist.y
+                palm_area_ratio = abs(vx1 * vy2 - vy1 * vx2) / max(1e-4, palm_scale * palm_scale)
+                upright = wrist.y >= (idx_mcp.y + mid_mcp.y) * 0.5 - 0.08
+                palm_facing = bool(upright and palm_area_ratio >= 0.12)
 
                 nx = max(0.0, min(1.0, 1.0 - (idx_mcp.x * 0.45 + mid_mcp.x * 0.40 + wrist.x * 0.15)))
                 ny = max(0.0, min(1.0, idx_mcp.y * 0.45 + mid_mcp.y * 0.40 + wrist.y * 0.15))
@@ -124,6 +129,8 @@ def _hand_worker_main(
                     flags |= 4
                 if pointing:
                     flags |= 8
+                if palm_facing:
+                    flags |= 16
 
             seq = (seq + 1) & 0x7FFFFFFE
             odd = seq | 1
@@ -222,6 +229,7 @@ class ParallelHandWorker:
                 obs.two_finger_scroll = bool(flags & 2)
                 obs.fist_clutch = bool(flags & 4)
                 obs.pointing = bool(flags & 8)
+                obs.palm_facing = bool(flags & 16)
             return
 
     def stop(self) -> None:

@@ -67,18 +67,19 @@ class OneEuroFilter2D:
 
 
 class GazeCalibrator:
-    """Head-tilt-proof ultrawide standardized Ridge + smooth Gaussian RBF calibrator.
+    """Head-tilt & parallax-proof ultrawide standardized Ridge + smooth Gaussian RBF calibrator.
 
-    Maps translation-invariant 6D gaze+orientation features:
-      [iris_x, iris_y, yaw, pitch, blend_lr, blend_ud] -> screen (nx, ny)
-    Physical `MIN_STD` floors prevent low-variance head axes (especially pitch) from
-    exploding when you tilt or nod your head differently after calibration.
+    Maps 9D gaze+orientation+head-translation features:
+      [iris_x, iris_y, yaw, pitch, blend_lr, blend_ud, face_cx, face_cy, iod] -> screen (nx, ny)
+    (Backwards-compatible with 6D inputs and legacy v4 calibration files.)
+    Physical `MIN_STD` floors prevent low-variance head axes from exploding when you shift,
+    tilt, or nod your head differently after calibration.
     """
 
-    FEAT_DIM = 6
-    PHI_DIM = 7
-    MIN_STD = np.array([0.06, 0.04, 0.12, 0.12, 0.20, 0.12], dtype=np.float64)
-    RBF_MASK = np.array([1.0, 1.0, 1.0, 0.0, 1.0, 1.0], dtype=np.float64)
+    FEAT_DIM = 9
+    PHI_DIM = 10
+    MIN_STD = np.array([0.06, 0.04, 0.12, 0.12, 0.20, 0.12, 0.12, 0.10, 0.05], dtype=np.float64)
+    RBF_MASK = np.array([1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.5, 0.5, 0.3], dtype=np.float64)
 
     def __init__(self, path: Path = DEFAULT_CALIBRATION_PATH, ridge_lambda: float = 8e-2) -> None:
         self.path = path
@@ -94,13 +95,16 @@ class GazeCalibrator:
         self._rbf_sigma: float = 1.5
         self.bias_x: float = 0.0
         self.bias_y: float = 0.0
+        self._last_bias_save_ts: float = 0.0
+        self._saved_bias: tuple[float, float] = (0.0, 0.0)
+        self.adapt_count: int = 0
         self.rmse: float | None = None
         self.load()
 
     @classmethod
     def _pad_feat(cls, feat: list[float]) -> list[float]:
         out = [float(v) for v in feat[: cls.FEAT_DIM]]
-        defaults = [0.5, 0.5, 0.0, 0.0, 0.0, 0.0]
+        defaults = [0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.14]
         while len(out) < cls.FEAT_DIM:
             out.append(defaults[len(out)])
         return out
@@ -139,6 +143,49 @@ class GazeCalibrator:
         if abs(self.bias_x - old_bx) > 1e-4 or abs(self.bias_y - old_by) > 1e-4:
             self.save()
         return {"ok": True, "bias_x": round(self.bias_x, 4), "bias_y": round(self.bias_y, 4)}
+
+    def adapt_bias(
+        self,
+        feat: list[float],
+        target_nx: float,
+        target_ny: float,
+        *,
+        alpha: float = 0.08,
+        max_err: float = 0.22,
+    ) -> dict[str, Any]:
+        """Zero-effort online drift adaptation from implicit ground-truth clicks.
+
+        Only nudges bias when the click is inside the interior of the screen and the current
+        gaze prediction is reasonably near the click (<= max_err), preventing corruption when
+        clicking blindly while looking at another window.
+        """
+        if not self.calibrated:
+            return {"ok": False, "reason": "not calibrated"}
+        tx, ty = float(target_nx), float(target_ny)
+        if not (0.03 <= tx <= 0.97 and 0.03 <= ty <= 0.97):
+            return {"ok": False, "reason": "edge click ignored"}
+        px, py = self.predict(feat)
+        ex = tx - px
+        ey = ty - py
+        err = math.hypot(ex, ey)
+        if err > max_err:
+            return {"ok": False, "reason": "gaze-click mismatch", "err": round(err, 4)}
+        a = max(0.01, min(0.25, float(alpha)))
+        self.bias_x = max(-0.25, min(0.25, self.bias_x + ex * a))
+        self.bias_y = max(-0.25, min(0.25, self.bias_y + ey * a))
+        self.adapt_count += 1
+        now = time.monotonic()
+        if (now - self._last_bias_save_ts) >= 15.0 and (
+            abs(self.bias_x - self._saved_bias[0]) >= 0.004 or abs(self.bias_y - self._saved_bias[1]) >= 0.004
+        ):
+            self.save()
+        return {
+            "ok": True,
+            "err": round(err, 4),
+            "bias_x": round(self.bias_x, 4),
+            "bias_y": round(self.bias_y, 4),
+            "adapt_count": self.adapt_count,
+        }
 
     def solve(self) -> dict[str, Any]:
         if len(self._samples) < 4:
@@ -273,7 +320,7 @@ class GazeCalibrator:
                 nx += float(np.dot(k, self._rbf_wx))
                 ny += float(np.dot(k, self._rbf_wy))
             return nx + self.bias_x, ny + self.bias_y
-        ix, iy, yaw, pitch, blr, bud = self._pad_feat(feat)
+        ix, iy, yaw, pitch, blr, bud = self._pad_feat(feat)[:6]
         nx = 0.5 + (0.5 - ix) * 1.9 + blr * 0.45 - yaw * 0.85
         ny = 0.5 + (iy - 0.5) * 2.1 + bud * 0.45 - pitch * 0.85
         return nx, ny
@@ -292,7 +339,7 @@ class GazeCalibrator:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             payload: dict[str, Any] = {
-                "v": 4,
+                "v": 5,
                 "mean": self._mean.tolist(),
                 "std": self._std.tolist(),
                 "wx": self._wx.tolist(),
@@ -308,6 +355,8 @@ class GazeCalibrator:
                 payload["rbf_wy"] = self._rbf_wy.tolist()
                 payload["rbf_sigma"] = self._rbf_sigma
             self.path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            self._last_bias_save_ts = time.monotonic()
+            self._saved_bias = (self.bias_x, self.bias_y)
         except OSError:
             pass
 
@@ -316,12 +365,19 @@ class GazeCalibrator:
             if not self.path.exists():
                 return
             data = json.loads(self.path.read_text(encoding="utf-8"))
-            if data.get("v") != 4:
+            ver = data.get("v")
+            if ver not in (4, 5):
                 return
             mean = np.array(data["mean"], dtype=np.float64)
             std = np.array(data["std"], dtype=np.float64)
             wx = np.array(data["wx"], dtype=np.float64)
             wy = np.array(data["wy"], dtype=np.float64)
+            # Gracefully upgrade legacy v4 (6D) calibration into 9D by zero-padding translation weights
+            if ver == 4 and mean.shape == (6,) and std.shape == (6,) and wx.shape == (7,) and wy.shape == (7,):
+                mean = np.concatenate([mean, np.array([0.5, 0.5, 0.14], dtype=np.float64)])
+                std = np.concatenate([std, self.MIN_STD[6:]])
+                wx = np.concatenate([wx, np.zeros(3, dtype=np.float64)])
+                wy = np.concatenate([wy, np.zeros(3, dtype=np.float64)])
             if mean.shape == (self.FEAT_DIM,) and std.shape == (self.FEAT_DIM,) and wx.shape == (self.PHI_DIM,) and wy.shape == (self.PHI_DIM,):
                 self._mean = mean
                 self._std = np.maximum(std, self.MIN_STD)
@@ -329,11 +385,16 @@ class GazeCalibrator:
                 self._wy = wy
                 self.bias_x = float(data.get("bias_x") or 0.0)
                 self.bias_y = float(data.get("bias_y") or 0.0)
+                self._saved_bias = (self.bias_x, self.bias_y)
                 self.rmse = float(data.get("rmse") or 0.0)
                 if "rbf_z" in data and "rbf_wx" in data and "rbf_wy" in data:
-                    self._rbf_z = np.array(data["rbf_z"], dtype=np.float64) * self.RBF_MASK
-                    self._rbf_wx = np.array(data["rbf_wx"], dtype=np.float64)
-                    self._rbf_wy = np.array(data["rbf_wy"], dtype=np.float64)
-                    self._rbf_sigma = float(data.get("rbf_sigma") or 1.5)
+                    rz = np.array(data["rbf_z"], dtype=np.float64)
+                    if rz.ndim == 2 and rz.shape[1] == 6:
+                        rz = np.hstack([rz, np.zeros((rz.shape[0], 3), dtype=np.float64)])
+                    if rz.ndim == 2 and rz.shape[1] == self.FEAT_DIM:
+                        self._rbf_z = rz * self.RBF_MASK
+                        self._rbf_wx = np.array(data["rbf_wx"], dtype=np.float64)
+                        self._rbf_wy = np.array(data["rbf_wy"], dtype=np.float64)
+                        self._rbf_sigma = float(data.get("rbf_sigma") or 1.5)
         except Exception:
             pass

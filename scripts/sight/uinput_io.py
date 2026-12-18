@@ -2,6 +2,7 @@
 plus passive physical-mouse watcher and GNOME focus-mode helper."""
 from __future__ import annotations
 
+import ctypes
 import fcntl
 import glob
 import math
@@ -483,10 +484,22 @@ class UinputKeyboard:
 
 
 class PhysicalMouseWatcher:
-    """Passive read-only watcher on physical /dev/input/by-id/*-event-mouse devices."""
+    """Passive read-only watcher on physical /dev/input/by-id/*-event-mouse devices.
+
+    Tracks both cursor movement (for auto-yielding hand control) and physical left-clicks
+    (for zero-effort online gaze drift adaptation).
+    """
+
+    _EV_FMT = "llHHi"
+    _EV_SIZE = struct.calcsize(_EV_FMT)
+    _EV_KEY = 0x01
+    _BTN_LEFT = 0x110
 
     def __init__(self) -> None:
         self.last_move_ts: float = 0.0
+        self.last_click_ts: float = 0.0
+        self._click_lock = threading.Lock()
+        self._click_pending: float | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -496,6 +509,13 @@ class PhysicalMouseWatcher:
 
     def stop(self) -> None:
         self._stop.set()
+
+    def consume_click(self) -> float | None:
+        """Return and clear the timestamp of the most recent physical left-click, if any."""
+        with self._click_lock:
+            ts = self._click_pending
+            self._click_pending = None
+            return ts
 
     def _run(self) -> None:
         fds: list[int] = []
@@ -511,8 +531,18 @@ class PhysicalMouseWatcher:
                 r, _, _ = select.select(fds, [], [], 0.25)
                 for fd in r:
                     try:
-                        if os.read(fd, 512):
-                            self.last_move_ts = time.monotonic()
+                        data = os.read(fd, self._EV_SIZE * 32)
+                        if not data:
+                            continue
+                        now = time.monotonic()
+                        self.last_move_ts = now
+                        n_ev = len(data) // self._EV_SIZE
+                        for i in range(n_ev):
+                            _, _, ev_type, code, val = struct.unpack_from(self._EV_FMT, data, i * self._EV_SIZE)
+                            if ev_type == self._EV_KEY and code == self._BTN_LEFT and val == 1:
+                                self.last_click_ts = now
+                                with self._click_lock:
+                                    self._click_pending = now
                     except OSError:
                         pass
         finally:
@@ -521,6 +551,138 @@ class PhysicalMouseWatcher:
                     os.close(fd)
                 except OSError:
                     pass
+
+
+class PhysicalKeyboardWatcher:
+    """Passive read-only watcher on physical /dev/input/by-id/*-event-kbd devices.
+
+    Detects typing activity (without logging any keycodes) so air-trackpad hand control
+    never hijacks the cursor while your hands are moving over or lifting off the keyboard.
+    """
+
+    _EV_FMT = "llHHi"
+    _EV_SIZE = struct.calcsize(_EV_FMT)
+    _EV_KEY = 0x01
+
+    def __init__(self) -> None:
+        self.last_key_ts: float = 0.0
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _run(self) -> None:
+        fds: list[int] = []
+        for path in sorted(glob.glob("/dev/input/by-id/*-event-kbd")):
+            try:
+                fds.append(os.open(path, os.O_RDONLY | os.O_NONBLOCK))
+            except OSError:
+                continue
+        if not fds:
+            return
+        try:
+            while not self._stop.is_set():
+                r, _, _ = select.select(fds, [], [], 0.25)
+                for fd in r:
+                    try:
+                        data = os.read(fd, self._EV_SIZE * 32)
+                        if not data:
+                            continue
+                        n_ev = len(data) // self._EV_SIZE
+                        for i in range(n_ev):
+                            _, _, ev_type, _code, val = struct.unpack_from(self._EV_FMT, data, i * self._EV_SIZE)
+                            if ev_type == self._EV_KEY and val in (1, 2):
+                                self.last_key_ts = time.monotonic()
+                                break
+                    except OSError:
+                        pass
+        finally:
+            for fd in fds:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+
+class DesktopCursorReader:
+    """Zero-subprocess X11/XWayland desktop pointer query for online click-to-recenter."""
+
+    def __init__(self, screen_w: int, screen_h: int) -> None:
+        self.screen_w = max(1, int(screen_w))
+        self.screen_h = max(1, int(screen_h))
+        self._x11: Any = None
+        self._dpy: int | None = None
+        self._root: int = 0
+        self._failed: bool = False
+
+    def _ensure(self) -> bool:
+        if self._dpy:
+            return True
+        if self._failed:
+            return False
+        try:
+            x11 = ctypes.CDLL("libX11.so.6")
+            x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+            x11.XOpenDisplay.restype = ctypes.c_void_p
+            x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+            x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+            x11.XDefaultRootWindow.restype = ctypes.c_ulong
+            x11.XQueryPointer.argtypes = [
+                ctypes.c_void_p, ctypes.c_ulong,
+                ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_ulong),
+                ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+                ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+                ctypes.POINTER(ctypes.c_uint),
+            ]
+            x11.XQueryPointer.restype = ctypes.c_int
+            env = resolve_graphical_env()
+            disp = (env.get("DISPLAY") or ":0").encode("utf-8")
+            dpy = x11.XOpenDisplay(disp)
+            if not dpy:
+                self._failed = True
+                return False
+            self._x11 = x11
+            self._dpy = dpy
+            self._root = int(x11.XDefaultRootWindow(dpy))
+            return True
+        except Exception:
+            self._failed = True
+            return False
+
+    def query_norm(self) -> tuple[float, float] | None:
+        if not self._ensure() or not self._dpy or not self._x11:
+            return None
+        try:
+            rr, cr = ctypes.c_ulong(), ctypes.c_ulong()
+            rx, ry, wx, wy = ctypes.c_int(), ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+            mask = ctypes.c_uint()
+            ok = self._x11.XQueryPointer(
+                self._dpy, self._root,
+                ctypes.byref(rr), ctypes.byref(cr),
+                ctypes.byref(rx), ctypes.byref(ry),
+                ctypes.byref(wx), ctypes.byref(wy),
+                ctypes.byref(mask),
+            )
+            if not ok:
+                return None
+            nx = max(0.0, min(1.0, float(rx.value) / float(self.screen_w)))
+            ny = max(0.0, min(1.0, float(ry.value) / float(self.screen_h)))
+            return nx, ny
+        except Exception:
+            return None
+
+    def close(self) -> None:
+        if self._dpy and self._x11:
+            try:
+                self._x11.XCloseDisplay(self._dpy)
+            except Exception:
+                pass
+        self._dpy = None
 
 
 class GnomeFocusController:

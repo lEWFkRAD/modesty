@@ -21,7 +21,7 @@ except Exception:
 @dataclass
 class RawSightObservation:
     ts: float = 0.0
-    gaze_feat: list[float] | None = None  # [iris_x, iris_y, yaw, pitch, blend_lr, blend_ud]
+    gaze_feat: list[float] | None = None  # [iris_x, iris_y, yaw, pitch, blend_lr, blend_ud, face_cx, face_cy, iod]
     gaze_conf: float = 0.0
     blink_score: float = 0.0
     face_box: tuple[float, float, float, float] | None = None  # mirrored (fx0, fy0, fx1, fy1) matching hand_nx/ny
@@ -37,6 +37,7 @@ class RawSightObservation:
     fist_clutch: bool = False
     open_palm: bool = False
     pointing: bool = False
+    palm_facing: bool = True
     backend: str = "mediapipe-tasks"
     debug_pts: dict[str, Any] = field(default_factory=dict, repr=False)
 
@@ -172,7 +173,13 @@ class MediaPipeTasksSightDetector:
                     bud_w = -blr * sr_r + bud * cr_r
                     blr, bud = blr_w, bud_w
 
-                obs.gaze_feat = [iris_x, iris_y, yaw, pitch, blr, bud]
+                # Normalized head-translation & depth features for ultrawide parallax compensation:
+                # leaning left/right (face_cx), slouching (face_cy), or closer/further (iod)
+                face_cx = max(0.0, min(1.0, 1.0 - 0.5 * (lm[234].x + lm[454].x)))
+                face_cy = max(0.0, min(1.0, 0.5 * (lm[10].y + lm[152].y)))
+                iod = max(0.02, min(0.8, math.hypot((lm[263].x - lm[33].x) * aspect, lm[263].y - lm[33].y)))
+
+                obs.gaze_feat = [iris_x, iris_y, yaw, pitch, blr, bud, face_cx, face_cy, iod]
                 obs.gaze_conf = 0.94
                 obs.blink_score = blink_score
                 # Mirrored normalized face bounding box matching hand_nx/hand_ny (used by beard/face-touch guard)
@@ -260,6 +267,13 @@ class MediaPipeTasksSightDetector:
                     )
                     obs.pointing = (not obs.open_palm) and (not obs.fist_clutch)
 
+                    # Palm-facing + upright intent gate: rejects hands flat over keyboard or edge-on passing frame
+                    vx1, vy1 = (idx_mcp.x - wrist.x) * aspect, idx_mcp.y - wrist.y
+                    vx2, vy2 = (pinky_mcp.x - wrist.x) * aspect, pinky_mcp.y - wrist.y
+                    palm_area_ratio = abs(vx1 * vy2 - vy1 * vx2) / max(1e-4, palm_scale * palm_scale)
+                    upright = wrist.y >= (idx_mcp.y + mid_mcp.y) * 0.5 - 0.08
+                    obs.palm_facing = bool(upright and palm_area_ratio >= 0.12)
+
                     anchor_x = 1.0 - (idx_mcp.x * 0.45 + mid_mcp.x * 0.40 + wrist.x * 0.15)
                     anchor_y = idx_mcp.y * 0.45 + mid_mcp.y * 0.40 + wrist.y * 0.15
                     obs.hand_nx = max(0.0, min(1.0, anchor_x))
@@ -270,7 +284,7 @@ class MediaPipeTasksSightDetector:
                         obs.hand_nx, obs.hand_ny, obs.hand_conf, obs.pinch_strength,
                         obs.mid_pinch_strength, obs.pinch_dist, obs.mid_pinch_dist,
                         obs.palm_scale, obs.two_finger_scroll,
-                        obs.fist_clutch, obs.open_palm, obs.pointing, obs.debug_pts["hand"],
+                        obs.fist_clutch, obs.open_palm, obs.pointing, obs.palm_facing, obs.debug_pts["hand"],
                     )
                 else:
                     self._last_hand_obs = None
@@ -279,7 +293,7 @@ class MediaPipeTasksSightDetector:
                     obs.hand_nx, obs.hand_ny, obs.hand_conf, obs.pinch_strength,
                     obs.mid_pinch_strength, obs.pinch_dist, obs.mid_pinch_dist,
                     obs.palm_scale, obs.two_finger_scroll,
-                    obs.fist_clutch, obs.open_palm, obs.pointing, hpts,
+                    obs.fist_clutch, obs.open_palm, obs.pointing, obs.palm_facing, hpts,
                 ) = self._last_hand_obs
                 obs.debug_pts["hand"] = hpts
 

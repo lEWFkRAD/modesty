@@ -1105,6 +1105,9 @@ class UnifiedGhosthand:
         }
         self._drag_anchor: tuple[int, int] | None = None
         self._cancel_requested = threading.Event()
+        self._cancel_seq: int = 0
+        self._reflex_lock = threading.Lock()
+        self._last_reflex_bgr: dict[str, np.ndarray] = {}
 
     def ghost_child_env(self) -> dict[str, str]:
         env = os.environ.copy()
@@ -1165,6 +1168,118 @@ class UnifiedGhosthand:
         jpg, ms = self.ghost_shm.grab_jpeg_only(quality=quality)
         self.last_capture_ms = round(ms, 2)
         return jpg, ms
+
+    def capture_workspace_jpeg(self, workspace: str = "ghost", quality: int = JPEG_QUALITY) -> tuple[bytes, float, int, int]:
+        ws = (workspace or "ghost").lower()
+        if ws == "ghost":
+            jpg, ms = self.capture_ghost_jpeg(quality=quality)
+            return jpg, ms, int(self.width), int(self.height)
+        bgr, ms = self._grab_bgr("desktop")
+        h, w = bgr.shape[:2]
+        jpg = _encode_model_jpeg(bgr, max_side=max(w, h), quality=quality)
+        if not jpg:
+            raise RuntimeError("failed to encode desktop JPEG")
+        return jpg, ms, int(w), int(h)
+
+    def _build_reflex_payload(
+        self,
+        bgr: np.ndarray,
+        ws: str,
+        *,
+        max_side: int = 1280,
+        quality: int = 72,
+        changed: bool = True,
+        change_bbox: list[int] | None = None,
+        include_image: bool = True,
+        capture_ms: float = 0.0,
+    ) -> dict[str, Any]:
+        h, w = bgr.shape[:2]
+        send_w, send_h = int(w), int(h)
+        img_b64: str | None = None
+        if include_image:
+            scaled = _downscale_bgr_for_model(bgr, max_side=max_side) if max_side > 0 else bgr
+            send_h, send_w = int(scaled.shape[0]), int(scaled.shape[1])
+            if _TURBOJPEG.available:
+                jpg = _TURBOJPEG.encode_bgr_array(scaled, quality=quality)
+            else:
+                jpg = _encode_model_jpeg(scaled, max_side=0, quality=quality)
+            if jpg:
+                img_b64 = base64.b64encode(jpg).decode("ascii")
+        _, digest, _, _ = self._get_hot_digest(ws, max_age_s=2.0)
+        controls = ((digest or {}).get("salient_controls") or [])[:25]
+        return {
+            "ok": True,
+            "workspace": ws,
+            "display_w": int(w),
+            "display_h": int(h),
+            "send_w": send_w,
+            "send_h": send_h,
+            "scale_x": round(float(w) / float(max(1, send_w)), 6),
+            "scale_y": round(float(h) / float(max(1, send_h)), 6),
+            "changed": bool(changed),
+            "change_bbox": change_bbox,
+            "cancel_seq": self._cancel_seq,
+            "pointer": self.get_pointer(),
+            "salient_controls": controls,
+            "image_b64": img_b64,
+            "capture_ms": round(capture_ms, 2),
+        }
+
+    def reflex_snapshot(self, workspace: str = "ghost", *, max_side: int = 1280, quality: int = 72) -> dict[str, Any]:
+        """Single collapsed zero-copy MIT-SHM capture + downscale + TurboJPEG + AT-SPI + gaze pointer."""
+        t0 = time.perf_counter()
+        ws = (workspace or "ghost").lower()
+        bgr, _ = self._grab_bgr(ws)
+        with self._reflex_lock:
+            self._last_reflex_bgr[ws] = bgr.copy()
+        return self._build_reflex_payload(
+            bgr,
+            ws,
+            max_side=max_side,
+            quality=quality,
+            changed=True,
+            include_image=True,
+            capture_ms=(time.perf_counter() - t0) * 1000.0,
+        )
+
+    def reflex_wait_snapshot(
+        self,
+        workspace: str = "ghost",
+        *,
+        max_side: int = 960,
+        quality: int = 72,
+        max_wait_ms: float = 220.0,
+        poll_ms: float = 5.0,
+    ) -> dict[str, Any]:
+        """Server-side 5ms MIT-SHM settle detector returning downscaled frame + controls the instant UI settles."""
+        t0 = time.perf_counter()
+        ws = (workspace or "ghost").lower()
+        with self._reflex_lock:
+            before = self._last_reflex_bgr.get(ws)
+        if before is None:
+            return self.reflex_snapshot(ws, max_side=max_side, quality=quality)
+
+        after, vdiff, _ = wait_until_settled(
+            lambda: self._grab_bgr(ws)[0],
+            before,
+            max_wait_ms=max(20.0, min(float(max_wait_ms), 1500.0)),
+            poll_ms=max(2.0, min(float(poll_ms), 25.0)),
+            quiet_frames_needed=2,
+        )
+        changed = bool((vdiff or {}).get("changed"))
+        if changed:
+            with self._reflex_lock:
+                self._last_reflex_bgr[ws] = after.copy()
+        return self._build_reflex_payload(
+            after,
+            ws,
+            max_side=max_side,
+            quality=quality,
+            changed=changed,
+            change_bbox=(vdiff or {}).get("change_bbox"),
+            include_image=changed,
+            capture_ms=(time.perf_counter() - t0) * 1000.0,
+        )
 
     def list_windows(self, workspace: str = "ghost") -> list[dict[str, Any]]:
         idx = self.ghost_win_index if workspace == "ghost" else self.desktop_win_index
@@ -1503,6 +1618,7 @@ class UnifiedGhosthand:
         triggered: dict[str, Any] | None = None
         if gesture == "open_palm_stop":
             self._cancel_requested.set()
+            self._cancel_seq += 1
             triggered = {"action": "cancel", "ok": True, "earcon": "stop"}
         elif gesture_click and gesture == "pinch_click" and conf >= 0.35:
             tx = int(snapped["cx"]) if snapped else px
@@ -1858,6 +1974,19 @@ class UnifiedGhosthand:
         # Observe (uses hot prewarmed digest when fresh -> ~0 ms!).
         target_win, digest, obs_ms, prewarm_hit = self._get_hot_digest(ws, window_title=window_title, pid=pid)
         options = _decider.options_from_digest(digest or {"salient_controls": []}, goal)
+
+        # Short-circuit in <0.5ms when no real UI controls exist (only Z=wait) — avoids ~80ms empty logprobs round-trip!
+        has_real_options = any(str((o.get("action") or {}).get("type") or "").lower() != "wait" for o in options)
+        if not has_real_options and not allow_vision_fallback:
+            return {
+                "ok": True,
+                "executed": False,
+                "needs_confirmation": False,
+                "reason": "no confident match",
+                "workspace": ws,
+                "goal": goal,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
 
         # Tier 0B / Tier 1: direct label match (<0.2 ms) or 1-token Barbatos logprobs (~20 ms).
         t_dec = time.perf_counter()
@@ -2485,6 +2614,7 @@ def make_handler(
 
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
@@ -2555,6 +2685,7 @@ def make_handler(
                     "display": rt.ghost_display,
                     "width": rt.width,
                     "height": rt.height,
+                    "cancel_seq": getattr(rt, "_cancel_seq", 0),
                     "gpu_vla_loaded": rt.vision.loaded,
                     "last_capture_ms": rt.last_capture_ms,
                     "engines": {
@@ -2572,14 +2703,45 @@ def make_handler(
                 self._send_json(200, {"display": rt.ghost_display, "windows": rt.list_windows("ghost")})
                 return
             if path in ("/pointer", "/sight/pointer"):
-                self._send_json(200, {"ok": True, "pointer": rt.get_pointer()})
+                self._send_json(200, {"ok": True, "pointer": rt.get_pointer(), "cancel_seq": rt._cancel_seq})
+                return
+            if path in ("/reflex/snapshot", "/reflex/wait_snapshot"):
+                import urllib.parse as _up
+                qs = _up.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+                ws = (qs.get("workspace") or ["ghost"])[0].lower()
+                max_side = int((qs.get("max_side") or ["1280"])[0])
+                quality = int((qs.get("quality") or ["72"])[0])
+                try:
+                    if path == "/reflex/snapshot":
+                        payload = rt.reflex_snapshot(workspace=ws, max_side=max_side, quality=quality)
+                    else:
+                        max_wait_ms = float((qs.get("max_wait_ms") or ["220"])[0])
+                        poll_ms = float((qs.get("poll_ms") or ["5"])[0])
+                        payload = rt.reflex_wait_snapshot(
+                            workspace=ws,
+                            max_side=max_side,
+                            quality=quality,
+                            max_wait_ms=max_wait_ms,
+                            poll_ms=poll_ms,
+                        )
+                    self._send_json(200, payload)
+                except Exception as err:
+                    self._send_json(503, {"ok": False, "error": str(err)})
                 return
             if path == "/frame.jpg":
-                jpg, ms = rt.capture_ghost_jpeg()
+                qs = self.path.split("?", 1)[1] if "?" in self.path else ""
+                ws = "desktop" if "workspace=desktop" in qs else "ghost"
+                try:
+                    jpg, ms, fw, fh = rt.capture_workspace_jpeg(workspace=ws)
+                except Exception as err:
+                    self._send_json(503, {"ok": False, "error": str(err)})
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", "image/jpeg")
                 self.send_header("Content-Length", str(len(jpg)))
                 self.send_header("X-Capture-Ms", f"{ms:.2f}")
+                self.send_header("X-Frame-Width", str(fw))
+                self.send_header("X-Frame-Height", str(fh))
                 self.end_headers()
                 self.wfile.write(jpg)
                 return
@@ -2722,6 +2884,7 @@ def make_handler(
                         pid=body.get("pid"),
                         act_min_confidence=float(body.get("act_min_confidence") or 0.70),
                         verify=bool(body.get("verify", True)),
+                        allow_vision_fallback=bool(body.get("allow_vision_fallback", True)),
                     ))
                 except Exception as err:
                     self._send_json(400, {"ok": False, "error": str(err)})
@@ -2745,7 +2908,8 @@ def make_handler(
                 return
             if path == "/cancel":
                 rt._cancel_requested.set()
-                self._send_json(200, {"ok": True, "cancelled": True})
+                rt._cancel_seq += 1
+                self._send_json(200, {"ok": True, "cancelled": True, "cancel_seq": rt._cancel_seq})
                 return
             if path == "/route_intent":
                 try:

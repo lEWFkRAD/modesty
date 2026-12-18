@@ -12,6 +12,7 @@ from .ipc import (
     DEFAULT_HAND_CALIBRATION_PATH,
     DEFAULT_MODEL_DIR,
     DEFAULT_PORT,
+    DEFAULT_SIGHT_PREFS_PATH,
     HAND_STATE_NAMES,
     SHM_HOLOGRAM_RECT_FMT,
     SHM_HOLOGRAM_RECT_PATH,
@@ -29,7 +30,9 @@ from .ipc import (
 from .ir_gaze import BrioIrGazeTracker, IrGazeSample, extract_pccr_from_eye_crop
 from .parallel_hand import ParallelHandWorker
 from .uinput_io import (
+    DesktopCursorReader,
     GnomeFocusController,
+    PhysicalKeyboardWatcher,
     PhysicalMouseWatcher,
     UinputAbsolutePointer,
     UinputKeyboard,
@@ -45,6 +48,8 @@ __all__ = [
     "DEFAULT_HAND_CALIBRATION_PATH",
     "DEFAULT_MODEL_DIR",
     "DEFAULT_PORT",
+    "DEFAULT_SIGHT_PREFS_PATH",
+    "DesktopCursorReader",
     "GazeCalibrator",
     "GnomeFocusController",
     "HAND_STATE_NAMES",
@@ -57,6 +62,7 @@ __all__ = [
     "OneEuroFilter2D",
     "OpenCvSightDetector",
     "ParallelHandWorker",
+    "PhysicalKeyboardWatcher",
     "PhysicalMouseWatcher",
     "PointerPusher",
     "RawSightObservation",

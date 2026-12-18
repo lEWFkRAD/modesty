@@ -45,7 +45,10 @@ import base64
 import io
 import json
 import os
+import queue
 import re
+import signal
+import socket
 import sys
 import threading
 import time
@@ -57,6 +60,27 @@ from typing import Optional
 import numpy as np
 import requests
 from PIL import Image
+from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPConnection
+
+
+class _NoDelayHTTPAdapter(HTTPAdapter):
+    """HTTPAdapter with TCP_NODELAY enabled so localhost POST/GET never hits 40ms Nagle stalls."""
+
+    def init_poolmanager(self, *args, **kwargs):
+        opts = list(HTTPConnection.default_socket_options) + [
+            (socket.IPPROTO_TCP, socket.TCP_NODELAY, 1),
+        ]
+        kwargs["socket_options"] = opts
+        return super().init_poolmanager(*args, **kwargs)
+
+
+def _make_nodelay_session() -> requests.Session:
+    s = requests.Session()
+    adapter = _NoDelayHTTPAdapter(pool_connections=8, pool_maxsize=16)
+    s.mount("http://", adapter)
+    s.mount("https://", adapter)
+    return s
 
 DAEMON_URL_DEFAULT = "http://127.0.0.1:8767"
 MODEL_URL_DEFAULT = "http://127.0.0.1:8012"
@@ -97,27 +121,27 @@ _COORD_RE = re.compile(r"-?\d+(?:\.\d+)?")
 
 SYSTEM_PROMPT = f"""\
 You are Ghosthand, a real-time computer-use reflex agent. You see the live \
-screen (the attached screenshot is {DISPLAY_W}x{DISPLAY_H} pixels) and you are given \
-the user's goal.
+screen and structured UI controls (when available) and you are given the user's goal.
 
 Respond with ONE action per line and nothing else. No markdown, no prose, no \
-explanations. Use exactly these commands (coordinates are pixels in the \
-{DISPLAY_W}x{DISPLAY_H} screenshot):
+explanations. Use exactly these commands:
 
-click <x> <y>
+click_id <N>           (preferred when a matching control [N] is listed in UI controls)
+click <x> <y>          (pixel coordinates in the attached screenshot)
 double_click <x> <y>
 right_click <x> <y>
 type <text>            (the rest of the line is typed verbatim)
-key <KeyName>        (e.g. key Return, key Tab, key Escape)
-hotkey <k1>+<k2>    (e.g. hotkey ctrl+s)
-scroll <ticks>      (negative scrolls down)
-wait <ms>           (pause, e.g. wait 300)
-done                (emit this alone when the goal is complete)
+key <KeyName>          (e.g. key Return, key Tab, key Escape)
+hotkey <k1>+<k2>       (e.g. hotkey ctrl+s)
+scroll <ticks>         (negative scrolls down)
+wait <ms>              (pause, e.g. wait 300)
+done                   (emit this alone when the goal is complete)
 
 Write each action on its own line. Each line runs the instant you write it, so \
-do not batch or number them. The moment the goal is complete, emit exactly one \
-line `done` and stop; never emit anything after `done`. If one action finishes the \
-goal, emit that action and then `done`."""
+do not batch or number them. Prefer `click_id <N>` whenever a numbered UI control \
+matches your target. The moment the goal is complete, emit exactly one line `done` \
+and stop; never emit anything after `done`. If one action finishes the goal, emit \
+that action and then `done`."""
 
 
 # --------------------------------------------------------------------------- #
@@ -138,37 +162,91 @@ def _log(msg: str) -> None:
 class Eyes:
     """Samples the daemon's live frame and only surfaces *changed* frames.
 
-    This is step 1 of the teardown: a service that sends screenshots
-    automatically but keeps only the frames that changed. The diff is a cheap
-    mean-absolute difference on a tiny grayscale thumbnail, which is plenty to
-    gate "did anything salient happen on screen".
+    Idle-gated when `idle_gate=True`: sleeps with zero HTTP/CPU cost between goals,
+    and wakes instantaneously when a goal starts. Supports both `ghost` and `desktop`
+    workspaces with dynamic frame dimensions.
     """
 
     daemon_url: str
     fps: float
     change_threshold: float = 6.0  # mean abs gray delta (0-255) to count as changed
+    idle_gate: bool = False
+    workspace: str = "ghost"
 
     _session: requests.Session = field(default_factory=requests.Session, repr=False)
     _last_sent_thumb: Optional[np.ndarray] = field(default=None, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    _active_event: threading.Event = field(default_factory=threading.Event, repr=False)
+    _changed_event: threading.Event = field(default_factory=threading.Event, repr=False)
 
-    # latest salient frame (full-res JPEG bytes) + its timestamp, guarded by _lock
+    # latest salient frame (full-res JPEG bytes) + its timestamp & dimensions, guarded by _lock
     salient_jpeg: Optional[bytes] = field(default=None, repr=False)
     salient_ms: float = field(default=0.0, repr=False)
+    frame_w: int = field(default=DISPLAY_W)
+    frame_h: int = field(default=DISPLAY_H)
     frames_seen: int = field(default=0, repr=False)
     frames_changed: int = field(default=0, repr=False)
+
+    def __post_init__(self) -> None:
+        if not self.idle_gate:
+            self._active_event.set()
+
+    def set_active(self, active: bool, workspace: Optional[str] = None) -> None:
+        with self._lock:
+            if workspace and workspace != self.workspace:
+                self.workspace = workspace
+                self._last_sent_thumb = None
+                self.salient_jpeg = None
+                self._changed_event.clear()
+        if active:
+            self._active_event.set()
+        elif self.idle_gate:
+            self._active_event.clear()
+
+    @property
+    def is_active(self) -> bool:
+        return self._active_event.is_set()
 
     def _thumb(self, jpeg: bytes) -> np.ndarray:
         img = Image.open(io.BytesIO(jpeg)).convert("L")
         img = img.resize((48, 27), Image.BILINEAR)
         return np.asarray(img, dtype=np.float32)
 
+    def grab_once(self, workspace: Optional[str] = None) -> Optional[tuple[bytes, float, int, int]]:
+        ws = (workspace or self.workspace or "ghost").lower()
+        url = self.daemon_url.rstrip("/") + f"/frame.jpg?workspace={ws}"
+        try:
+            auth_headers = ghosthand_auth_headers()
+            r = self._session.get(url, headers=auth_headers, timeout=4.0)
+            if r.status_code == 401:
+                auth_headers = ghosthand_auth_headers()
+                r = self._session.get(url, headers=auth_headers, timeout=4.0)
+            if r.status_code != 200 or not r.content:
+                return None
+            fw = int(r.headers.get("X-Frame-Width") or self.frame_w or DISPLAY_W)
+            fh = int(r.headers.get("X-Frame-Height") or self.frame_h or DISPLAY_H)
+            now = _now_ms()
+            thumb = self._thumb(r.content)
+            with self._lock:
+                self.frame_w, self.frame_h = fw, fh
+                self._last_sent_thumb = thumb
+                self.salient_jpeg = None
+                self._changed_event.clear()
+            return (r.content, now, fw, fh)
+        except Exception as exc:
+            _log(f"eyes: direct grab error {exc!r}")
+            return None
+
     def run(self, stop: threading.Event) -> None:
         period = 1.0 / max(self.fps, 0.5)
-        url = self.daemon_url.rstrip("/") + "/frame.jpg"
         auth_headers = ghosthand_auth_headers()
         while not stop.is_set():
+            if not self._active_event.is_set():
+                self._active_event.wait(timeout=0.2)
+                continue
             t0 = _now_ms()
+            ws = self.workspace
+            url = self.daemon_url.rstrip("/") + f"/frame.jpg?workspace={ws}"
             try:
                 r = self._session.get(url, headers=auth_headers, timeout=3.0)
                 if r.status_code == 401:
@@ -178,6 +256,8 @@ class Eyes:
                     stop.wait(period)
                     continue
                 jpeg = r.content
+                fw = int(r.headers.get("X-Frame-Width") or self.frame_w or DISPLAY_W)
+                fh = int(r.headers.get("X-Frame-Height") or self.frame_h or DISPLAY_H)
             except Exception as exc:  # daemon briefly busy; keep sampling
                 _log(f"eyes: capture error {exc!r}")
                 stop.wait(period)
@@ -187,14 +267,10 @@ class Eyes:
             thumb = self._thumb(jpeg)
             changed = False
             with self._lock:
+                self.frame_w, self.frame_h = fw, fh
                 if self._last_sent_thumb is None:
                     changed = True
                 else:
-                    # Mean-delta alone dilutes small windows: a calculator
-                    # opening on ~5% of the screen averages under the old
-                    # 6.0 threshold, so the loop reacted to a stale frame
-                    # for entire goals (frames_changed stuck at 1). Also
-                    # count the fraction of strongly-changed pixels.
                     absdiff = np.abs(thumb - self._last_sent_thumb)
                     delta = float(np.mean(absdiff))
                     strong_pct = float(np.mean(absdiff > 25.0))
@@ -204,18 +280,34 @@ class Eyes:
                     self._last_sent_thumb = thumb
                     self.salient_jpeg = jpeg
                     self.salient_ms = _now_ms()
+                    self._changed_event.set()
 
-            # Pace the sampler; sleep only the remainder of the period.
             elapsed = _now_ms() - t0
             stop.wait(max(period - elapsed / 1000.0, 0.0))
+
+    def wait_for_salient(self, timeout_s: float = 0.45, cancel_event: Optional[threading.Event] = None) -> Optional[tuple[bytes, float]]:
+        """Wait briefly for a post-action UI update to land so react rounds don't race animations."""
+        deadline = time.monotonic() + max(0.0, timeout_s)
+        while True:
+            frame = self.take_salient()
+            if frame is not None:
+                return frame
+            if cancel_event is not None and cancel_event.is_set():
+                return None
+            rem = deadline - time.monotonic()
+            if rem <= 0.0:
+                return None
+            self._changed_event.wait(timeout=min(rem, 0.08))
 
     def take_salient(self) -> Optional[tuple[bytes, float]]:
         """Return the newest salient frame once; caller owns it afterwards."""
         with self._lock:
             if self.salient_jpeg is None:
+                self._changed_event.clear()
                 return None
             frame = (self.salient_jpeg, self.salient_ms)
             self.salient_jpeg = None
+            self._changed_event.clear()
             return frame
 
 
@@ -233,7 +325,7 @@ _KNOWN_KEYS = sorted(
      "up", "down", "tab"] + [f"F{i}" for i in range(1, 13)] + [f"f{i}" for i in range(1, 13)],
     key=len, reverse=True)
 _VERB_START = re.compile(
-    r"(double_click|right_click|click|type|key|hotkey|scroll|wait|done)(?![A-Za-z])",
+    r"(double_click_id|right_click_id|click_id|double_click|right_click|click|type|key|hotkey|scroll|wait|done)(?![A-Za-z_])",
     re.IGNORECASE)
 _VERB_JAM = re.compile(r"(click|hotkey|scroll|wait|done|key)", re.IGNORECASE)
 _NUM = r"-?\d+(?:\.\d+)?"
@@ -279,6 +371,12 @@ def _parse_one(s: str):
         return {"__done__": True}, ""
     if verb == "type":
         return {"action": "type", "text": rest.strip()}, ""
+    if verb in ("click_id", "double_click_id", "right_click_id"):
+        mm = re.match(r"\s*\[?(\d+)\]?", rest)
+        if not mm:
+            return {"__skip__": True}, ""
+        base_action = verb[:-3]
+        return {"action": base_action, "control_id": int(mm.group(1))}, rest[mm.end():]
     if verb in ("click", "double_click", "right_click"):
         # Tolerate bracketed coords ("click [960, 540]"): take the first
         # two numbers found in the rest of the segment.
@@ -351,6 +449,8 @@ def _payload_str(payload: dict) -> str:
     """Short human-readable form of one payload, for logs/metrics."""
     a = payload.get("action", "")
     if a in ("click", "double_click", "right_click"):
+        if "control_id" in payload:
+            return f"{a}_id {payload.get('control_id')}"
         return f"{a} {payload.get('x')} {payload.get('y')}"
     if a == "key":
         return f"key {payload.get('key')}"
@@ -393,6 +493,8 @@ class ToolCallFilter:
             line = "hotkey " + "+".join(vals)
         elif f in ("key", "press_key") and vals:
             line = f"key {vals[0]}"
+        elif f in ("click_id", "double_click_id", "right_click_id") and vals:
+            line = f"{f} {vals[0]}"
         elif f in ("click", "double_click", "right_click"):
             x = by_name.get("x", vals[0] if len(vals) > 0 else None)
             y = by_name.get("y", vals[1] if len(vals) > 1 else None)
@@ -468,74 +570,302 @@ class ToolCallFilter:
         _log(f"rejected garbled action segment in line: {line!r}")
 
 
-def execute_action(daemon_url: str, payload: dict) -> dict:
-    """Run one action immediately via the daemon's /do (cua_do) endpoint."""
+_EXEC_SESSION = _make_nodelay_session()
+
+
+def execute_action(
+    daemon_url: str,
+    payload: dict,
+    *,
+    session: Optional[requests.Session] = None,
+    workspace: str = "ghost",
+    verify: bool = False,
+) -> dict:
+    """Run one action immediately via the daemon's /do (cua_do) endpoint using TCP_NODELAY keep-alive HTTP."""
     url = daemon_url.rstrip("/") + "/do"
+    body = dict(payload)
+    body.setdefault("workspace", workspace)
+    body.setdefault("verify", verify)
+    sess = session or _EXEC_SESSION
     try:
-        r = requests.post(url, json=payload, headers=ghosthand_auth_headers(), timeout=15.0)
+        r = sess.post(url, json=body, headers=ghosthand_auth_headers(), timeout=15.0)
         return {"status": r.status_code, "body": (r.text or "")[:200]}
     except Exception as exc:
         return {"status": -1, "error": repr(exc)}
 
 
+def resolve_control_payload(
+    payload: dict,
+    controls_by_id: dict[int, dict],
+    *,
+    scale_x: float = 1.0,
+    scale_y: float = 1.0,
+) -> Optional[dict]:
+    """Translate `click_id <N>` into native AT-SPI coords, or scale image-space `click <x> <y>` to display space."""
+    if "control_id" in payload:
+        cid = int(payload["control_id"])
+        ctrl = controls_by_id.get(cid)
+        if not ctrl:
+            _log(f"unknown control_id {cid}; skipping")
+            return None
+        out = {"action": payload["action"], "x": int(ctrl["cx"]), "y": int(ctrl["cy"])}
+        lbl = str(ctrl.get("label") or "").strip()
+        if lbl:
+            out["target_text"] = lbl
+            out["instruction"] = f"{payload['action']} {lbl}"
+        return out
+    if payload.get("action") in ("click", "double_click", "right_click") and "x" in payload and "y" in payload:
+        if abs(scale_x - 1.0) > 1e-4 or abs(scale_y - 1.0) > 1e-4:
+            scaled = dict(payload)
+            scaled["x"] = int(round(float(payload["x"]) * scale_x))
+            scaled["y"] = int(round(float(payload["y"]) * scale_y))
+            return scaled
+    return payload
+
+
+def _format_snapshot_context(snap: dict) -> tuple[str, dict[int, dict]]:
+    """Format compact AT-SPI controls + live gaze pointer from a collapsed /reflex/snapshot payload."""
+    controls_by_id: dict[int, dict] = {}
+    lines: list[str] = []
+    ptr = snap.get("pointer") or {}
+    if isinstance(ptr, dict) and ptr.get("fresh"):
+        sn = ptr.get("snapped") if isinstance(ptr.get("snapped"), dict) else None
+        if sn and (sn.get("label") or sn.get("role")):
+            lines.append(
+                f"User gaze/pointer is on {sn.get('role') or 'control'} "
+                f"\"{sn.get('label') or ''}\" at ({sn.get('cx')}, {sn.get('cy')})."
+            )
+        elif ptr.get("x") is not None and ptr.get("y") is not None:
+            lines.append(f"User gaze/pointer is near ({ptr.get('x')}, {ptr.get('y')}).")
+
+    ctrls = (snap.get("salient_controls") or [])[:25]
+    if ctrls:
+        ctrl_lines: list[str] = []
+        for idx, c in enumerate(ctrls, 1):
+            cx, cy = c.get("cx"), c.get("cy")
+            if not isinstance(cx, (int, float)) or not isinstance(cy, (int, float)):
+                fr = c.get("frame") if isinstance(c.get("frame"), dict) else None
+                if fr and fr.get("w", 0) > 0 and fr.get("h", 0) > 0:
+                    cx = fr["x"] + fr["w"] * 0.5
+                    cy = fr["y"] + fr["h"] * 0.5
+                else:
+                    continue
+            lbl = str(c.get("label") or c.get("value") or "").strip()[:48]
+            role = str(c.get("role") or "control").strip()[:24]
+            controls_by_id[idx] = {"cx": int(round(cx)), "cy": int(round(cy)), "label": lbl, "role": role}
+            ctrl_lines.append(f"[{idx}] {role} \"{lbl}\" ({int(round(cx))}, {int(round(cy))})")
+        if ctrl_lines:
+            lines.append("Visible UI controls (use `click_id N` when matching):\n" + "\n".join(ctrl_lines))
+    return "\n".join(lines), controls_by_id
+
+
+class _OrderedActionExecutor:
+    """Non-blocking ordered action worker with zero-verify burst execution and TCP_NODELAY keep-alive."""
+
+    def __init__(self, daemon_url: str, workspace: str, cancel_event: threading.Event) -> None:
+        self.daemon_url = daemon_url
+        self.workspace = workspace
+        self.cancel_event = cancel_event
+        self._session = _make_nodelay_session()
+        self._q: queue.Queue = queue.Queue()
+        self.executed_count = 0
+        self.results: list[dict] = []
+        self._t = threading.Thread(target=self._worker, daemon=True, name="reflex-exec")
+        self._t.start()
+
+    def submit(self, payload: dict, raw_line: str) -> None:
+        if not self.cancel_event.is_set():
+            self._q.put((payload, raw_line))
+
+    def _worker(self) -> None:
+        while True:
+            item = self._q.get()
+            if item is None:
+                self._q.task_done()
+                return
+            payload, raw_line = item
+            try:
+                if self.cancel_event.is_set():
+                    continue
+                t_exec = _now_ms()
+                res = execute_action(
+                    self.daemon_url,
+                    payload,
+                    session=self._session,
+                    workspace=self.workspace,
+                    verify=False,
+                )
+                self.executed_count += 1
+                self.results.append({
+                    "cmd": _payload_str(payload),
+                    "status": res.get("status"),
+                    "exec_ms": round(_now_ms() - t_exec, 2),
+                    "at_ms": t_exec,
+                })
+                _log(f"action -> {_payload_str(payload)!r} ({res.get('status')}, {_now_ms() - t_exec:.1f}ms)")
+            finally:
+                self._q.task_done()
+
+    def drain_and_close(self, timeout_s: float = 15.0) -> None:
+        if self.cancel_event.is_set():
+            while not self._q.empty():
+                try:
+                    self._q.get_nowait()
+                    self._q.task_done()
+                except queue.Empty:
+                    break
+        self._q.put(None)
+        self._t.join(timeout=timeout_s)
+
+
 # --------------------------------------------------------------------------- #
-#  Brain: one hot streaming session per goal, incremental execution
+#  Brain: one hot streaming session per goal, zero-bottleneck execution
 # --------------------------------------------------------------------------- #
 class ReflexLoop:
-    def __init__(self, daemon_url: str, model_url: str, model_name: str,
-                 max_react_rounds: int = 6, session_id: str = "ghosthand-reflex"):
+    def __init__(
+        self,
+        daemon_url: str,
+        model_url: str,
+        model_name: str,
+        max_react_rounds: int = 6,
+        session_id: str = "ghosthand-reflex",
+        model_max_side: int = 1280,
+        react_max_side: int = 960,
+        jpeg_quality: int = 72,
+        fast_bypass: bool = True,
+    ):
         self.daemon_url = daemon_url.rstrip("/")
         self.model_url = model_url.rstrip("/") + "/v1/chat/completions"
         self.model_name = model_name
         self.max_react_rounds = max_react_rounds
-        # Barbatos warm-session key: sending X-Basalt-Session keeps the KV
-        # prefix resident across turns, so each react round only prefills the
-        # newest frame's tokens. This is the provider-side lever that makes the loop
-        # continuous without a fresh cold request per frame.
         self.session_id = session_id
-        self._session = requests.Session()  # keep-alive: one open connection to the provider
+        self.model_max_side = max(0, int(model_max_side))
+        self.react_max_side = max(0, int(react_max_side))
+        self.jpeg_quality = max(40, min(95, int(jpeg_quality)))
+        self.fast_bypass = bool(fast_bypass)
+        self._session = _make_nodelay_session()
+        self._daemon_session = _make_nodelay_session()
         self._ghosthand_headers = ghosthand_auth_headers()
+        self.cancel_event = threading.Event()
+        self.active_goal: Optional[str] = None
+        self._last_daemon_cancel_seq: int = 0
+        self.session_warmed: bool = False
+        self.last_warm_ms: float = 0.0
+        self.last_goal_metrics: Optional[dict] = None
 
-    def _fetch_frame(self) -> tuple[Optional[bytes], float]:
-        """GET /frame.jpg from Ghosthand with the bearer token, refreshing on 401."""
-        url = self.daemon_url.rstrip("/") + "/frame.jpg"
+    def cancel(self) -> None:
+        """Immediately abort the active reflex goal and stop pending actions."""
+        self.cancel_event.set()
+
+    def warm_session(self) -> bool:
+        """Pre-warm Barbatos X-Basalt-Session KV prefix for SYSTEM_PROMPT so Goal 1 Round 1 hits 100% cache."""
+        t0 = _now_ms()
+        body = {
+            "model": self.model_name,
+            "stream": False,
+            "temperature": 0.0,
+            "max_tokens": 1,
+            "reasoning_effort": "none",
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": "ready"},
+            ],
+        }
         try:
-            r = self._session.get(url, headers=self._ghosthand_headers, timeout=5.0)
+            r = self._session.post(
+                self.model_url,
+                json=body,
+                headers={"X-Basalt-Session": self.session_id},
+                timeout=15.0,
+            )
+            if r.status_code == 200:
+                self.session_warmed = True
+                self.last_warm_ms = round(_now_ms() - t0, 1)
+                _log(f"warmed Barbatos KV session {self.session_id!r} in {self.last_warm_ms:.1f}ms")
+                return True
+        except Exception as exc:
+            _log(f"session warm skipped: {exc!r}")
+        return False
+
+    def _try_tier0_bypass(self, goal: str, ws: str) -> Optional[dict]:
+        """Try <5ms daemon Tier-0/1 fast path (deictic / direct / AT-SPI) before waking the 35B VLM."""
+        if not self.fast_bypass:
+            return None
+        try:
+            r = self._daemon_session.post(
+                self.daemon_url + "/act_intent",
+                json={"goal": goal, "workspace": ws, "verify": False, "allow_vision_fallback": False},
+                headers=self._ghosthand_headers,
+                timeout=0.9,
+            )
             if r.status_code == 401:
                 self._ghosthand_headers = ghosthand_auth_headers()
-                r = self._session.get(url, headers=self._ghosthand_headers, timeout=5.0)
-            return (r.content, _now_ms()) if r.status_code == 200 else (None, 0.0)
+                r = self._daemon_session.post(
+                    self.daemon_url + "/act_intent",
+                    json={"goal": goal, "workspace": ws, "verify": False, "allow_vision_fallback": False},
+                    headers=self._ghosthand_headers,
+                    timeout=0.9,
+                )
+            if r.status_code == 200:
+                d = r.json()
+                is_risky = bool(d.get("needs_confirmation")) and ("risky" in str(d.get("reason") or "").lower())
+                if is_risky or d.get("executed"):
+                    return d
+        except Exception:
+            pass
+        return None
+
+    def _get_snapshot(self, ws: str, *, wait: bool = False, max_wait_ms: float = 220.0) -> Optional[dict]:
+        """Single collapsed zero-copy daemon snapshot (~2-4ms) replacing 3 serial HTTP calls + PIL decode."""
+        if wait:
+            url = (
+                f"{self.daemon_url}/reflex/wait_snapshot"
+                f"?workspace={ws}&max_side={self.react_max_side}&quality={self.jpeg_quality}"
+                f"&max_wait_ms={int(max_wait_ms)}&poll_ms=5"
+            )
+            timeout = max(2.0, (max_wait_ms / 1000.0) + 1.5)
+        else:
+            url = (
+                f"{self.daemon_url}/reflex/snapshot"
+                f"?workspace={ws}&max_side={self.model_max_side}&quality={self.jpeg_quality}"
+            )
+            timeout = 2.0
+        try:
+            r = self._daemon_session.get(url, headers=self._ghosthand_headers, timeout=timeout)
+            if r.status_code == 401:
+                self._ghosthand_headers = ghosthand_auth_headers()
+                r = self._daemon_session.get(url, headers=self._ghosthand_headers, timeout=timeout)
+            if r.status_code == 200:
+                return r.json()
         except Exception as exc:
-            _log(f"frame fetch error {exc!r}")
-            return (None, 0.0)
+            _log(f"snapshot error: {exc!r}")
+        return None
 
-    def _stream(self, messages: list, max_tokens: int, on_line) -> tuple[str, float, float]:
-        """Stream one completion, invoking `on_line(text)` for every
-        complete protocol line the instant it is written.
-
-        Returns (full_content, t_first_token_ms, t_total_ms). reasoning_content is ignored on
-        purpose: we only execute `content`.
-        """
+    def _stream(self, messages: list, max_tokens: int, on_line, *, early_exit: Optional[dict] = None) -> tuple[str, float, float]:
+        """Stream one completion (greedy temp=0.0), invoking `on_line(text)` immediately per line."""
         body = {
             "model": self.model_name,
             "stream": True,
             "stream_options": {"include_usage": True},
-            "temperature": 0.2,
+            "temperature": 0.0,
             "max_tokens": max_tokens,
-            "reasoning_effort": "none",  # fast reflex: no reasoning pass
+            "reasoning_effort": "none",
             "messages": messages,
         }
-        headers = {"X-Basalt-Session": self.session_id}  # warm KV prefix across turns
+        headers = {"X-Basalt-Session": self.session_id}
         t_start = _now_ms()
         t_first = None
         content_parts: list[str] = []
-        line_buf = ""  # holds a partial trailing line until it completes
+        line_buf = ""
         self._last_usage = None
         with self._session.post(self.model_url, json=body, headers=headers, stream=True, timeout=120.0) as resp:
             if resp.status_code != 200:
                 _log(f"model HTTP {resp.status_code}: {resp.text[:200]}")
                 return "", _now_ms() - t_start, _now_ms() - t_start
             for raw in resp.iter_lines():
+                if self.cancel_event.is_set():
+                    _log("stream aborted via cancel")
+                    break
                 if not raw:
                     continue
                 line = raw.decode("utf-8", "ignore")
@@ -549,7 +879,7 @@ class ReflexLoop:
                 except json.JSONDecodeError:
                     continue
                 if chunk.get("usage"):
-                    self._last_usage = chunk["usage"]  # warm-prefix accounting from the final chunk
+                    self._last_usage = chunk["usage"]
                 choices = chunk.get("choices") or []
                 if not choices:
                     continue
@@ -560,113 +890,201 @@ class ReflexLoop:
                 if t_first is None:
                     t_first = _now_ms()
                 content_parts.append(piece)
-                # Incremental execution: split off complete lines and run each
-                # the moment it is written; keep any partial tail buffered.
                 line_buf += piece
                 while "\n" in line_buf:
                     complete, line_buf = line_buf.split("\n", 1)
-                    if on_line is not None:
+                    if on_line is not None and not self.cancel_event.is_set():
                         on_line(complete)
+                        if early_exit is not None and early_exit.get("done"):
+                            return "".join(content_parts), ((t_first - t_start) if t_first else 0.0), (_now_ms() - t_start)
         t_end = _now_ms()
-        # Flush a final unterminated line if the model ended without a newline.
-        if line_buf.strip() and on_line is not None:
+        if line_buf.strip() and on_line is not None and not self.cancel_event.is_set():
             on_line(line_buf)
         return "".join(content_parts), ((t_first - t_start) if t_first else 0.0), (t_end - t_start)
 
-    def run_goal(self, goal: str, eyes: Eyes) -> dict:
-        """Run one goal through the hot streaming loop. Returns timing metrics."""
-        metrics = {"goal": goal, "actions": [], "rounds": 0, "started_ms": _now_ms()}
-        done_flag = {"done": False}
+    def run_goal(self, goal: str, eyes: Optional[Eyes] = None, workspace: str = "ghost") -> dict:
+        """Run one goal through the zero-bottleneck streaming reflex loop."""
+        ws = (workspace or "ghost").lower()
+        self.cancel_event.clear()
+        self.active_goal = goal
+        t_goal_start = _now_ms()
+        metrics: dict = {
+            "goal": goal,
+            "workspace": ws,
+            "actions": [],
+            "rounds": 0,
+            "tier0_bypass": False,
+            "cancelled": False,
+            "started_ms": t_goal_start,
+        }
 
-        def on_line(line: str) -> None:
-            """Execute one protocol line the instant it is written."""
-            for payload in parse_commands(line):
-                if payload.get("__done__"):
-                    done_flag["done"] = True
-                    return
-                if payload.get("__skip__"):
-                    continue
-                t_exec = _now_ms()
-                result = execute_action(self.daemon_url, payload)
-                metrics["actions"].append({
-                    "cmd": _payload_str(payload),
-                    "exec_ms": result.get("status"),
-                    "at_ms": t_exec,
-                })
-                _log(f"action -> {_payload_str(payload)!r} (from {line.strip()!r}) ({result.get('status')})")
-
-        # Seed the hot conversation with the goal + the newest frame.
-        frame = eyes.take_salient()
-        if frame is None:
-            # Nothing captured yet; grab one directly so we always have a frame to send.
-            frame = self._fetch_frame()
-
-        messages = [{"role": "system", "content": SYSTEM_PROMPT}]
-        if frame[0]:
-            messages.append({
-                "role": "user",
-                "content": [
-                    {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(frame[0]).decode()}},
-                    {"type": "text", "text": f"Goal: {goal}\n\nExecute it. One action per line. Emit `done` when finished."},
-                ],
-            })
-        else:
-            messages.append({"role": "user", "content": f"Goal: {goal}\n\nNo screen available. Emit `done`."})
-
-        assistant_buffer: list[str] = []
-        _filter = ToolCallFilter(on_line)
-        filtered_on_line = _filter.feed
-
-        # Round 1: initial plan + execute as streamed.
-        metrics["rounds"] += 1
-        content, t_first, t_total = self._stream(messages, max_tokens=512, on_line=filtered_on_line)
-        metrics["first_token_ms"] = t_first
-        metrics["stream_ms"] = t_total
-        assistant_buffer.append(content)
-        done = done_flag["done"]
-
-        # Follow-up react rounds: feed the newest changed frame back into the
-        # *same* hot conversation so the prefix cache stays warm. Bounded.
-        round_idx = 0
-        while not done and round_idx < self.max_react_rounds:
-            round_idx += 1
-            # Fold earlier screenshots out of the hot prefix. Barbatos only
-            # snapshots text-only prefixes (image tokens never enter a snapshot),
-            # so a single early image pins cached_tokens to the system prompt and
-            # forces a full re-prefill every round. Keeping only the newest frame
-            # as a real image lets the conversation prefix cache grow round over round.
-            for m in messages:
-                c = m.get("content")
-                if isinstance(c, list) and any(p.get("type") == "image_url" for p in c):
-                    keep = [p.get("text", "") for p in c if p.get("type") == "text"]
-                    digest = "[earlier screenshot folded]"
-                    if keep:
-                        digest += "\n" + "\n".join(keep)
-                    m["content"] = [{"type": "text", "text": digest}]
-            frame = eyes.take_salient()
-            if frame is None or not frame[0]:
-                # Screen has not changed since the last round; give the model a
-                # chance to react to what it already did, then stop idling.
-                messages.append({"role": "assistant", "content": "".join(assistant_buffer)})
-                messages.append({"role": "user", "content": "The screen has not visibly changed. If the goal is complete emit `done`, otherwise emit the next action line."})
+        # 0) Zero-VLM Tier-0/1 fast bypass (~1-5ms for direct/deictic/AT-SPI goals!)
+        fast = self._try_tier0_bypass(goal, ws)
+        if fast is not None:
+            self.active_goal = None
+            wall_ms = round(_now_ms() - t_goal_start, 2)
+            metrics["tier0_bypass"] = True
+            metrics["wall_ms"] = wall_ms
+            if fast.get("needs_confirmation"):
+                metrics["needs_confirmation"] = True
+                metrics["done"] = False
             else:
-                messages.append({"role": "assistant", "content": "".join(assistant_buffer)})
+                metrics["done"] = True
+                metrics["first_action_ms"] = wall_ms
+                metrics["actions"] = [{"cmd": str(fast.get("chosen_action") or goal), "status": 200, "exec_ms": wall_ms, "at_ms": _now_ms()}]
+            self.last_goal_metrics = metrics
+            return metrics
+
+        done_flag = {"done": False}
+        state_ref: dict = {"by_id": {}, "scale_x": 1.0, "scale_y": 1.0}
+        executor = _OrderedActionExecutor(self.daemon_url, ws, self.cancel_event)
+        try:
+            # 1) Single collapsed zero-copy snapshot (MIT-SHM + TurboJPEG + AT-SPI + gaze + cancel_seq)
+            snap = self._get_snapshot(ws, wait=False)
+            if snap is not None:
+                self._last_daemon_cancel_seq = int(snap.get("cancel_seq") or self._last_daemon_cancel_seq)
+                ui_ctx, controls_by_id = _format_snapshot_context(snap)
+                state_ref["by_id"] = controls_by_id
+                state_ref["scale_x"] = float(snap.get("scale_x") or 1.0)
+                state_ref["scale_y"] = float(snap.get("scale_y") or 1.0)
+                img_b64 = snap.get("image_b64")
+                sw = int(snap.get("send_w") or DISPLAY_W)
+                sh = int(snap.get("send_h") or DISPLAY_H)
+                metrics["snapshot_ms"] = snap.get("capture_ms", 0.0)
+            else:
+                # Back-compat fallback if daemon doesn't expose /reflex/snapshot
+                ui_ctx = ""
+                img_b64 = None
+                sw, sh = DISPLAY_W, DISPLAY_H
+                if eyes is not None:
+                    grabbed = eyes.grab_once(workspace=ws)
+                    if grabbed is not None:
+                        img_b64 = base64.b64encode(grabbed[0]).decode()
+                        sw, sh = grabbed[2], grabbed[3]
+
+            def on_line(line: str) -> None:
+                if self.cancel_event.is_set():
+                    return
+                for payload in parse_commands(line):
+                    if payload.get("__done__"):
+                        done_flag["done"] = True
+                        return
+                    if payload.get("__skip__"):
+                        continue
+                    resolved = resolve_control_payload(
+                        payload,
+                        state_ref["by_id"],
+                        scale_x=state_ref["scale_x"],
+                        scale_y=state_ref["scale_y"],
+                    )
+                    if resolved is None:
+                        continue
+                    executor.submit(resolved, line)
+
+            goal_text = f"Workspace: {ws} | Screenshot: {sw}x{sh}\nGoal: {goal}\n"
+            if ui_ctx:
+                goal_text += f"\n{ui_ctx}\n"
+            goal_text += "\nExecute it. One action per line. Emit `done` when finished."
+
+            messages: list = [{"role": "system", "content": SYSTEM_PROMPT}]
+            if img_b64:
                 messages.append({
                     "role": "user",
                     "content": [
-                        {"type": "text", "text": "The screen updated after your last action. Continue with the next action line, or `done` if finished."},
-                        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(frame[0]).decode()}},
+                        {"type": "text", "text": goal_text},
+                        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + img_b64}},
                     ],
                 })
-            assistant_buffer = []
+            else:
+                messages.append({"role": "user", "content": f"Goal: {goal}\n\nNo screen available. Emit `done`."})
+
+            assistant_buffer: list[str] = []
+            _filter = ToolCallFilter(on_line)
+            filtered_on_line = _filter.feed
+
+            # Round 1
             metrics["rounds"] += 1
-            content, t_first, t_total = self._stream(messages, max_tokens=256, on_line=filtered_on_line)
+            prev_exec = executor.executed_count
+            content, t_first, t_total = self._stream(messages, max_tokens=256, on_line=filtered_on_line, early_exit=done_flag)
+            metrics["first_token_ms"] = round(t_first, 1)
+            metrics["stream_ms"] = round(t_total, 1)
             assistant_buffer.append(content)
             done = done_flag["done"]
 
-        metrics["done"] = done
+            # Follow-up react rounds: server-side 5ms MIT-SHM settle + folded screenshot prefix
+            round_idx = 0
+            while not done and not self.cancel_event.is_set() and round_idx < self.max_react_rounds:
+                round_idx += 1
+                executor._q.join()
+                acted_last_round = executor.executed_count > prev_exec
+                prev_exec = executor.executed_count
+
+                snap = self._get_snapshot(ws, wait=True, max_wait_ms=(220.0 if acted_last_round else 60.0))
+                if self.cancel_event.is_set():
+                    break
+                if snap is not None:
+                    cur_cancel_seq = int(snap.get("cancel_seq") or self._last_daemon_cancel_seq)
+                    if cur_cancel_seq > self._last_daemon_cancel_seq:
+                        self._last_daemon_cancel_seq = cur_cancel_seq
+                        self.cancel_event.set()
+                        _log("goal cancelled by daemon / open_palm_stop")
+                        break
+                    ui_ctx, controls_by_id = _format_snapshot_context(snap)
+                    state_ref["by_id"] = controls_by_id
+                    state_ref["scale_x"] = float(snap.get("scale_x") or 1.0)
+                    state_ref["scale_y"] = float(snap.get("scale_y") or 1.0)
+                    img_b64 = snap.get("image_b64") if snap.get("changed") else None
+                    sw = int(snap.get("send_w") or DISPLAY_W)
+                    sh = int(snap.get("send_h") or DISPLAY_H)
+                else:
+                    ui_ctx = ""
+                    img_b64 = None
+
+                # Fold earlier screenshots out of hot prefix so Barbatos KV snapshot grows every round
+                for m in messages:
+                    c = m.get("content")
+                    if isinstance(c, list) and any(p.get("type") == "image_url" for p in c):
+                        keep = [p.get("text", "") for p in c if p.get("type") == "text"]
+                        digest = "[earlier screenshot folded]"
+                        if keep:
+                            digest += "\n" + "\n".join(keep)
+                        m["content"] = [{"type": "text", "text": digest}]
+
+                messages.append({"role": "assistant", "content": "".join(assistant_buffer)})
+                if not img_b64:
+                    msg_txt = "The screen has not visibly changed. If the goal is complete emit `done`, otherwise emit the next action line."
+                    if ui_ctx:
+                        msg_txt += f"\n\n{ui_ctx}"
+                    messages.append({"role": "user", "content": msg_txt})
+                else:
+                    msg_txt = f"The screen updated ({sw}x{sh}). Continue with the next action line, or `done` if finished."
+                    if ui_ctx:
+                        msg_txt += f"\n\n{ui_ctx}"
+                    messages.append({
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": msg_txt},
+                            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + img_b64}},
+                        ],
+                    })
+                assistant_buffer = []
+                metrics["rounds"] += 1
+                content, t_first, t_total = self._stream(messages, max_tokens=192, on_line=filtered_on_line, early_exit=done_flag)
+                assistant_buffer.append(content)
+                done = done_flag["done"]
+        finally:
+            executor.drain_and_close()
+            if eyes is not None:
+                eyes.set_active(False)
+            self.active_goal = None
+
+        metrics["actions"] = executor.results
+        metrics["cancelled"] = self.cancel_event.is_set()
+        metrics["done"] = done_flag["done"]
+        metrics["wall_ms"] = round(_now_ms() - t_goal_start, 1)
         if metrics["actions"]:
-            metrics["first_action_ms"] = metrics["actions"][0]["at_ms"] - metrics["started_ms"]
+            metrics["first_action_ms"] = round(metrics["actions"][0]["at_ms"] - t_goal_start, 1)
+        self.last_goal_metrics = metrics
         return metrics
 
 
@@ -674,6 +1092,9 @@ class ReflexLoop:
 #  Control server: feed goals while the resident loop runs
 # --------------------------------------------------------------------------- #
 class _ControlHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
+
     def log_message(self, fmt, *args):  # silence default logging
         pass
 
@@ -687,9 +1108,18 @@ class _ControlHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         eyes = self.server.eyes
+        reflex = getattr(self.server, "reflex", None)
         if self.path == "/status":
             self._send(200, {
                 "ok": True,
+                "active_goal": reflex.active_goal if reflex else None,
+                "workspace": eyes.workspace,
+                "idle_paused": not eyes.is_active,
+                "session_warmed": reflex.session_warmed if reflex else False,
+                "last_warm_ms": reflex.last_warm_ms if reflex else 0.0,
+                "model_max_side": reflex.model_max_side if reflex else DISPLAY_W,
+                "react_max_side": reflex.react_max_side if reflex else DISPLAY_W,
+                "last_goal_metrics": reflex.last_goal_metrics if reflex else None,
                 "frames_seen": eyes.frames_seen,
                 "frames_changed": eyes.frames_changed,
                 "salient_age_ms": (_now_ms() - eyes.salient_ms) if eyes.salient_ms else None,
@@ -703,14 +1133,31 @@ class _ControlHandler(BaseHTTPRequestHandler):
             try:
                 body = json.loads(self.rfile.read(length) or b"{}")
                 goal = str(body.get("text") or body.get("goal") or "").strip()
+                workspace = str(body.get("workspace") or "ghost").strip().lower()
+                if workspace not in ("ghost", "desktop"):
+                    workspace = "ghost"
             except Exception:
                 goal = ""
+                workspace = "ghost"
             if not goal:
                 self._send(400, {"error": "need text"})
                 return
-            # Hand the goal to the resident loop via a simple queue.
-            self.server.goal_queue.put(goal)  # type: ignore[attr-defined]
-            self._send(200, {"ok": True, "queued": goal})
+            self.server.goal_queue.put((goal, workspace))  # type: ignore[attr-defined]
+            self._send(200, {"ok": True, "queued": goal, "workspace": workspace})
+        elif self.path == "/cancel":
+            reflex = getattr(self.server, "reflex", None)
+            if reflex is not None:
+                reflex.cancel()
+            q = getattr(self.server, "goal_queue", None)
+            drained = 0
+            if q is not None:
+                while not q.empty():
+                    try:
+                        q.get_nowait()
+                        drained += 1
+                    except queue.Empty:
+                        break
+            self._send(200, {"ok": True, "cancelled": True, "drained": drained})
         else:
             self._send(404, {"error": "not found"})
 
@@ -718,46 +1165,75 @@ class _ControlHandler(BaseHTTPRequestHandler):
 # --------------------------------------------------------------------------- #
 #  Entry points
 # --------------------------------------------------------------------------- #
-def _make_eyes(args) -> Eyes:
-    return Eyes(daemon_url=args.daemon, fps=args.fps, change_threshold=args.threshold)
+def _make_eyes(args, *, idle_gate: bool = False) -> Eyes:
+    return Eyes(daemon_url=args.daemon, fps=args.fps, change_threshold=args.threshold, idle_gate=idle_gate)
 
 
 def resident(args) -> int:
-    eyes = _make_eyes(args)
-    reflex = ReflexLoop(args.daemon, args.model, args.model_name, max_react_rounds=args.max_react_rounds)
-
-    stop = threading.Event()
-    eyes_thread = threading.Thread(target=eyes.run, args=(stop,), daemon=True, name="eyes")
-    eyes_thread.start()
+    eyes = _make_eyes(args, idle_gate=True)
+    reflex = ReflexLoop(
+        args.daemon,
+        args.model,
+        args.model_name,
+        max_react_rounds=args.max_react_rounds,
+        session_id=args.session,
+        model_max_side=args.model_max_side,
+        react_max_side=args.react_max_side,
+    )
 
     server = ThreadingHTTPServer(("127.0.0.1", args.control_port), _ControlHandler)
     server.reflex = reflex  # type: ignore[attr-defined]
     server.eyes = eyes  # type: ignore[attr-defined]
-    server.goal_queue = __import__("queue").Queue()  # type: ignore[attr-defined]
+    server.goal_queue = queue.Queue()  # type: ignore[attr-defined]
 
     def serve():
         server.serve_forever()
 
     srv_thread = threading.Thread(target=serve, daemon=True, name="control")
     srv_thread.start()
-    _log(f"resident on control port {args.control_port}; POST /goal to feed it")
+
+    # Pre-warm Barbatos KV session on startup (and keep warm lazily if idle > 180s)
+    stop_warm = threading.Event()
+    def _warm_loop():
+        reflex.warm_session()
+        while not stop_warm.wait(timeout=180.0):
+            if reflex.active_goal is None:
+                reflex.warm_session()
+    threading.Thread(target=_warm_loop, daemon=True, name="kv-warm").start()
+
+    _log(
+        f"resident on control port {args.control_port} "
+        f"(zero-poll server snapshots {args.model_max_side}/{args.react_max_side}, TCP_NODELAY, session={args.session!r})"
+    )
+
+    def _handle_term(*_a):
+        reflex.cancel()
+        stop_warm.set()
+        server.goal_queue.put(None)  # type: ignore[attr-defined]
+
+    signal.signal(signal.SIGTERM, _handle_term)
 
     try:
         while True:
-            goal = server.goal_queue.get()  # type: ignore[attr-defined]
-            _log(f"goal: {goal!r}")
+            item = server.goal_queue.get()  # type: ignore[attr-defined]
+            if item is None:
+                break
+            goal, ws = item if isinstance(item, tuple) else (str(item), "ghost")
+            _log(f"goal [{ws}]: {goal!r}")
             try:
-                metrics = reflex.run_goal(goal, eyes)
+                metrics = reflex.run_goal(goal, eyes, workspace=ws)
             except Exception as exc:
-                # One failed goal (e.g. model endpoint briefly down) must
-                # never kill the resident loop.
                 _log(f"goal failed: {exc!r}")
                 continue
-            _log(f"goal finished: done={metrics.get('done')} rounds={metrics['rounds']} actions={len(metrics['actions'])}")
+            _log(
+                f"goal finished: done={metrics.get('done')} bypass={metrics.get('tier0_bypass')} "
+                f"cancelled={metrics.get('cancelled')} rounds={metrics['rounds']} "
+                f"actions={len(metrics['actions'])} wall={metrics.get('wall_ms', 0):.1f}ms"
+            )
     except KeyboardInterrupt:
         _log("interrupted; shutting down")
     finally:
-        stop.set()
+        stop_warm.set()
         server.shutdown()
     return 0
 
@@ -1020,6 +1496,8 @@ def main() -> int:
     p.add_argument("--max-react-rounds", type=int, default=6)
     p.add_argument("--bench-trials", type=int, default=3, help="trials per loop in --bench")
     p.add_argument("--control-port", type=int, default=8771)
+    p.add_argument("--model-max-side", type=int, default=1280, help="max image edge for Round 1 VLM prefill (default 1280)")
+    p.add_argument("--react-max-side", type=int, default=960, help="max image edge for follow-up react rounds (default 960)")
     p.add_argument("--session", default="ghosthand-reflex", help="Barbatos warm-session key (X-Basalt-Session)")
     p.add_argument("--demo-rounds", type=int, default=0, metavar="N",
                    help="in --continuous, force exactly N react rounds (ignoring `done`) to demonstrate warm-prefix reuse across turns")

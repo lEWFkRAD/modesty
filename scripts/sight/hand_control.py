@@ -60,6 +60,7 @@ class HandTrackpadController:
         sensitivity: float = 1.0,
         pinch_threshold: float = 0.68,
         magnetic_snap: bool = True,
+        engage_mode: str = "intent",
     ) -> None:
         self.abs_ptr = abs_ptr
         self.rel_mouse = rel_mouse
@@ -71,6 +72,7 @@ class HandTrackpadController:
         self.sensitivity = max(0.35, min(2.5, float(sensitivity)))
         self.pinch_threshold = max(0.45, min(0.92, float(pinch_threshold)))
         self.magnetic_snap = bool(magnetic_snap)
+        self.engage_mode = engage_mode if engage_mode in ("intent", "clutch", "instant") else "intent"
         self.calibrating: bool = False  # Pauses OS pointer emission during interactive wizard
 
         self._filter = OneEuroFilter2D(min_cutoff=1.45, beta=0.18)
@@ -103,6 +105,8 @@ class HandTrackpadController:
         self.snap_locked: bool = False
         self.snap_label: str = ""
         self.face_guard_active: bool = False
+        self.keyboard_guard_active: bool = False
+        self._last_click_xy: tuple[float, float] | None = None
         self._last_metrics: dict[str, Any] = {
             "hand_detected": False,
             "hand_nx": None,
@@ -221,8 +225,17 @@ class HandTrackpadController:
             "snap_locked": bool(self.snap_locked),
             "snap_label": self.snap_label,
             "face_guard": bool(self.face_guard_active),
+            "keyboard_guard": bool(self.keyboard_guard_active),
+            "palm_facing": bool(obs.palm_facing),
+            "engage_mode": self.engage_mode,
             "calibrated": self.calibrator.calibrated,
         }
+
+    def consume_click_xy(self) -> tuple[float, float] | None:
+        """Return and clear the normalized (nx, ny) of the latest snapped pinch-click."""
+        xy = self._last_click_xy
+        self._last_click_xy = None
+        return xy
 
     @staticmethod
     def _is_touching_face_or_beard(obs: RawSightObservation, ps: float) -> bool:
@@ -251,6 +264,7 @@ class HandTrackpadController:
         now: float,
         *,
         physical_mouse_active: bool = False,
+        keyboard_active: bool = False,
         snapped: dict[str, Any] | None = None,
     ) -> str:
         has_hand = obs.hand_nx is not None and obs.hand_ny is not None and obs.hand_conf > 0.35
@@ -260,6 +274,7 @@ class HandTrackpadController:
 
         # Beard / chin / face-touch guard (never triggers while calibrating so wizard always sees hand)
         self.face_guard_active = False
+        self.keyboard_guard_active = bool(keyboard_active)
         if has_hand and not self.calibrating:
             if ps < 0.068 or self._is_touching_face_or_beard(obs, ps):
                 self.face_guard_active = True
@@ -280,10 +295,11 @@ class HandTrackpadController:
             self.state = "off"
             return self.state
 
-        if physical_mouse_active:
+        if physical_mouse_active or keyboard_active:
             self._release_drag()
             self._reanchor_armed = True
             self._prev_hand_xy = None
+            self._hand_seen_frames = 0
             self.snap_locked = False
             self.snap_label = ""
             self._record_metrics(obs, ps, pinch, mid_pinch, has_hand)
@@ -329,13 +345,13 @@ class HandTrackpadController:
             dt = 0.0167
             ux, uy, box_speed = 0.0, 0.0, 0.0
 
-        # 1. Debounced Fist -> Right Click (5 consecutive frames ~83ms, freezes aim while closed!)
+        # 1. Debounced Fist -> Right Click (10 consecutive frames ~165ms, freezes aim while closed!)
         if obs.fist_clutch and not self._dragging and not self._pinch_down:
             self._fist_streak += 1
             self._scroll_streak = 0
             self._prev_hand_xy = (hx, hy)
             self._prev_hand_ts = now
-            if self._fist_streak >= 5 and not self._fist_clicked and (now - self._last_rclick_ts) >= 0.55:
+            if self._fist_streak >= 10 and not self._fist_clicked and (now - self._last_rclick_ts) >= 0.65:
                 self._fist_clicked = True
                 self._last_rclick_ts = now
                 self.rel_mouse.click("right", 1)
@@ -344,7 +360,7 @@ class HandTrackpadController:
                 self._record_metrics(obs, ps, pinch, mid_pinch, True)
                 self.state = "right_click"
                 return self.state
-            if self._fist_streak >= 3:
+            if self._fist_streak >= 4:
                 self._record_metrics(obs, ps, pinch, mid_pinch, True)
                 self.state = "right_click" if (self._flash_state == "right_click" and now < self._flash_until) else "freeze"
                 return self.state
@@ -355,9 +371,24 @@ class HandTrackpadController:
                 self._prev_hand_xy = (hx, hy)
                 self._prev_hand_ts = now
 
-        # 2. Fresh hand raise -> require 5 clean frames (~83ms) outside face/beard zone before engaging
+        # 2. Fresh hand raise -> intent/clutch gate prevents random gestures or reaches from hijacking cursor
         if self._reanchor_armed:
-            if self._hand_seen_frames < 5:
+            engage_ready = False
+            if self.engage_mode == "instant":
+                engage_ready = self._hand_seen_frames >= 5
+            elif self.engage_mode == "clutch":
+                # Explicit clutch: upright facing palm + deliberate open-palm or pinch hold for 5 frames
+                clutch_pose = bool(obs.palm_facing) and (bool(obs.open_palm) or pinch >= max(0.32, self.pinch_threshold - 0.25))
+                if not clutch_pose:
+                    self._hand_seen_frames = 0
+                engage_ready = clutch_pose and self._hand_seen_frames >= 5
+            else:
+                # Default "intent": upright palm facing camera + steady entry speed (<1.6 box/s) for 8 frames (~133ms)
+                steady_intent = bool(obs.palm_facing) and (box_speed < 1.6)
+                if not steady_intent:
+                    self._hand_seen_frames = max(0, self._hand_seen_frames - 2)
+                engage_ready = steady_intent and self._hand_seen_frames >= 8
+            if not engage_ready:
                 self._prev_hand_xy = (hx, hy)
                 self._prev_hand_ts = now
                 self._record_metrics(obs, ps, pinch, mid_pinch, True)
@@ -457,6 +488,8 @@ class HandTrackpadController:
                     self.state = "glide"
                     return self.state
                 self.rel_mouse.click("left", 1)
+                if self._cur_xy is not None:
+                    self._last_click_xy = self._cur_xy
                 self._flash_state = "click"
                 self._flash_until = now + 0.32
                 self._record_metrics(obs, ps, pinch, mid_pinch, True)

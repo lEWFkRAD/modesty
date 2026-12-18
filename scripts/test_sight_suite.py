@@ -162,7 +162,7 @@ class TestSightPackage(unittest.TestCase):
             hcal.box_x0, hcal.box_x1 = 0.30, 0.70
             hcal.box_y0, hcal.box_y1 = 0.30, 0.70
             abs_p, rel_m = FakeAbsPointer(), FakeRelMouse()
-            ctl = HandTrackpadController(abs_p, rel_m, calibrator=hcal, screen_w=4096, screen_h=1152, enabled=True, gaze_jump=True)
+            ctl = HandTrackpadController(abs_p, rel_m, calibrator=hcal, screen_w=4096, screen_h=1152, enabled=True, gaze_jump=True, engage_mode="instant")
 
             # Gaze zone lock on hand raise -> 1-shot EV_ABS jump after 5 deliberate frames
             for t in (1.00, 1.02, 1.04, 1.06, 1.08):
@@ -256,7 +256,7 @@ class TestSightPackage(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             hcal = HandCalibrator(path=Path(td) / "hand_cal.json")
             abs_p, rel_m = FakeAbsPointer(), FakeRelMouse()
-            ctl = HandTrackpadController(abs_p, rel_m, calibrator=hcal, screen_w=4096, screen_h=1152, enabled=True, gaze_jump=True, magnetic_snap=True)
+            ctl = HandTrackpadController(abs_p, rel_m, calibrator=hcal, screen_w=4096, screen_h=1152, enabled=True, gaze_jump=True, magnetic_snap=True, engage_mode="instant")
             for t in (1.00, 1.02, 1.04, 1.06, 1.08):
                 ctl.update(RawSightObservation(ts=t, hand_nx=0.50, hand_ny=0.50, hand_conf=0.96), (0.50, 0.50), t)
             # Cursor anchored at (2048, 576). Control is 24px away at (2072, 576).
@@ -320,7 +320,7 @@ class TestSightPackage(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             hcal = HandCalibrator(path=Path(td) / "hand_cal.json")
             abs_p, rel_m = FakeAbsPointer(), FakeRelMouse()
-            ctl = HandTrackpadController(abs_p, rel_m, calibrator=hcal, screen_w=4096, screen_h=1152, enabled=True, gaze_jump=True)
+            ctl = HandTrackpadController(abs_p, rel_m, calibrator=hcal, screen_w=4096, screen_h=1152, enabled=True, gaze_jump=True, engage_mode="instant")
             face_box = (0.42, 0.25, 0.58, 0.52)  # face_w=0.16, chin=0.52, beard zone down to ~0.69
             # Hand stroking beard right below chin at face depth (palm_scale=0.12 <= 0.16*0.98) MUST be ignored!
             for i in range(10):

@@ -43,6 +43,8 @@ from sight import (  # noqa: E402
     DEFAULT_GHOSTHAND_URL,
     DEFAULT_MODEL_DIR,
     DEFAULT_PORT,
+    DEFAULT_SIGHT_PREFS_PATH,
+    DesktopCursorReader,
     GazeCalibrator,
     GnomeFocusController,
     HandCalibrator,
@@ -53,6 +55,7 @@ from sight import (  # noqa: E402
     OneEuroFilter2D,
     OpenCvSightDetector,
     ParallelHandWorker,
+    PhysicalKeyboardWatcher,
     PhysicalMouseWatcher,
     PointerPusher,
     RawSightObservation,
@@ -169,11 +172,29 @@ class SightDaemon:
         gesture_click: bool = False,
         control_cursor: bool = False,
         auto_focus: bool = False,
-        hand_control: bool = True,
+        hand_control: bool | None = None,
         gaze_jump: bool = True,
         ir_camera: int | None = None,
         auth_token: str | None = None,
+        prefs_path: Path = DEFAULT_SIGHT_PREFS_PATH,
     ) -> None:
+        self.prefs_path = prefs_path
+        saved_prefs = self._load_prefs()
+        eff_hand_control = (
+            bool(hand_control)
+            if hand_control is not None
+            else bool(saved_prefs.get("hand_control", True))
+        )
+        eff_gaze_jump = bool(saved_prefs.get("gaze_jump", gaze_jump))
+        eff_engage_mode = str(saved_prefs.get("engage_mode") or "intent")
+        eff_sensitivity = float(saved_prefs.get("hand_sensitivity", 1.0))
+        eff_pinch_thresh = float(saved_prefs.get("pinch_threshold", 0.68))
+        eff_magnetic_snap = bool(saved_prefs.get("magnetic_snap", True))
+        eff_mode = str(saved_prefs.get("mode") or mode)
+        if eff_mode not in ("eyes_pinch", "hand_ray", "fused"):
+            eff_mode = mode
+        self.online_drift: bool = bool(saved_prefs.get("online_drift", True))
+
         self.camera = camera
         self.hand_camera = hand_camera
         self.stereo_cameras = [int(c) for c in (stereo_cameras or [])]
@@ -184,9 +205,9 @@ class SightDaemon:
         self.ghosthand_auth_token = auth_token if auth_token is not None else load_ghosthand_auth_token()
         self.workspace = workspace
         self.fps = max(5, min(int(fps), 90))
-        self.gesture_click = gesture_click
-        self.control_cursor = control_cursor
-        self.auto_focus = bool(auto_focus)
+        self.gesture_click = bool(saved_prefs.get("gesture_click", gesture_click))
+        self.control_cursor = bool(saved_prefs.get("control_cursor", control_cursor))
+        self.auto_focus = bool(saved_prefs.get("auto_focus", auto_focus))
         self.screen_w, self.screen_h = detect_screen_geometry()
         self.screen_aspect = self.screen_w / float(max(1, self.screen_h))
 
@@ -194,7 +215,7 @@ class SightDaemon:
         self.aux_calibrator = GazeCalibrator(path=DEFAULT_AUX_CALIBRATION_PATH)
         self.hand_calibrator = HandCalibrator()
         self.fusion = SightFusionEngine(
-            mode=mode,
+            mode=eff_mode,
             calibrator=self.calibrator,
             aux_calibrator=self.aux_calibrator,
             screen_aspect=self.screen_aspect,
@@ -215,11 +236,17 @@ class SightDaemon:
             calibrator=self.hand_calibrator,
             screen_w=self.screen_w,
             screen_h=self.screen_h,
-            enabled=hand_control,
-            gaze_jump=gaze_jump,
+            enabled=eff_hand_control,
+            gaze_jump=eff_gaze_jump,
+            sensitivity=eff_sensitivity,
+            pinch_threshold=eff_pinch_thresh,
+            magnetic_snap=eff_magnetic_snap,
+            engage_mode=eff_engage_mode,
         )
         self.keyboard = UinputKeyboard()
         self.mouse_watcher = PhysicalMouseWatcher()
+        self.kbd_watcher = PhysicalKeyboardWatcher()
+        self.cursor_reader = DesktopCursorReader(self.screen_w, self.screen_h)
         self.focus_ctl = GnomeFocusController()
 
         self._dictate_lock = threading.Lock()
@@ -239,9 +266,12 @@ class SightDaemon:
         self._fps_ts_deque: collections.deque[float] = collections.deque(maxlen=90)
         self.live_fps: float = 0.0
 
-        mp_det = MediaPipeTasksSightDetector(run_hands=True)
+        # Avoid loading a duplicate HandLandmarker graph in the main process when the parallel
+        # worker can run hands on its own core; falls back to in-process hands if worker fails.
+        has_hand_model = (DEFAULT_MODEL_DIR / "hand_landmarker.task").is_file() and cv2 is not None
+        mp_det = MediaPipeTasksSightDetector(run_hands=(not has_hand_model))
         self.detector: Any = mp_det if mp_det.available else OpenCvSightDetector()
-        self.hand_worker: ParallelHandWorker | None = ParallelHandWorker() if mp_det.available else None
+        self.hand_worker: ParallelHandWorker | None = ParallelHandWorker() if (mp_det.available and has_hand_model) else None
         self.ir_tracker: BrioIrGazeTracker | None = (
             BrioIrGazeTracker(device_index=self.ir_camera) if self.ir_camera is not None else None
         )
@@ -275,13 +305,51 @@ class SightDaemon:
         self.aux_camera_res: list[int] | None = None
         self.camera_error: str | None = None
 
+    def _load_prefs(self) -> dict[str, Any]:
+        try:
+            if self.prefs_path.is_file():
+                d = json.loads(self.prefs_path.read_text(encoding="utf-8"))
+                return d if isinstance(d, dict) else {}
+        except Exception:
+            pass
+        return {}
+
+    def save_prefs(self) -> None:
+        try:
+            self.prefs_path.parent.mkdir(parents=True, exist_ok=True)
+            data = {
+                "version": 1,
+                "mode": self.fusion.mode,
+                "hand_control": self.hand_ctl.enabled,
+                "gaze_jump": self.hand_ctl.gaze_jump,
+                "hand_sensitivity": round(self.hand_ctl.sensitivity, 3),
+                "pinch_threshold": round(self.hand_ctl.pinch_threshold, 3),
+                "magnetic_snap": self.hand_ctl.magnetic_snap,
+                "engage_mode": self.hand_ctl.engage_mode,
+                "gesture_click": self.gesture_click,
+                "control_cursor": self.control_cursor,
+                "auto_focus": self.auto_focus,
+                "online_drift": self.online_drift,
+            }
+            tmp = self.prefs_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            tmp.replace(self.prefs_path)
+        except Exception:
+            pass
+
     def start(self) -> None:
         self.mouse_watcher.start()
+        self.kbd_watcher.start()
         if self.auto_focus:
             self.focus_ctl.set_enabled(True)
         if self.hand_worker is not None and self.hand_worker.start():
             if hasattr(self.detector, "run_hands"):
                 self.detector.run_hands = False
+        elif isinstance(self.detector, MediaPipeTasksSightDetector) and not self.detector.run_hands:
+            # Fallback to in-process hands if ParallelHandWorker could not start
+            fb = MediaPipeTasksSightDetector(run_hands=True)
+            if fb.available:
+                self.detector = fb
         if self.ir_tracker is not None:
             self.ir_tracker.start()
         if self.hand_ctl.enabled:
@@ -305,6 +373,8 @@ class SightDaemon:
         if self.ir_tracker is not None:
             self.ir_tracker.stop()
         self.mouse_watcher.stop()
+        self.kbd_watcher.stop()
+        self.cursor_reader.close()
         self.focus_ctl.set_enabled(False)
         self.set_hud_overlay(False)
         self.set_pill_overlay(False)
@@ -646,10 +716,15 @@ class SightDaemon:
                 if not ok or frame is None:
                     time.sleep(0.05)
                     continue
-                if self.hand_worker is not None and self.hand_worker.active:
+                need_hands = (
+                    self.hand_ctl.enabled
+                    or self.hand_ctl.calibrating
+                    or self.fusion.mode in ("hand_ray", "fused")
+                )
+                if need_hands and self.hand_worker is not None and self.hand_worker.active:
                     self.hand_worker.submit(frame, t0)
-                obs = self.detector.process(frame, force_hands=(self.fusion.mode == "hand_ray"))
-                if self.hand_worker is not None and self.hand_worker.active:
+                obs = self.detector.process(frame, force_hands=(need_hands and self.fusion.mode == "hand_ray"))
+                if need_hands and self.hand_worker is not None and self.hand_worker.active:
                     self.hand_worker.apply_latest(obs, obs.ts)
                 if self.ir_tracker is not None and self.ir_tracker.active:
                     self.ir_tracker.update_eye_boxes(obs.debug_pts.get("eye_boxes"))
@@ -687,6 +762,7 @@ class SightDaemon:
                 # 1. Gaze-Bounded 1:1 Hand Fine-Tuner (pure EV_REL + AT-SPI magnetic aim-assist)
                 gaze_xy = (st.gaze_nx, st.gaze_ny) if (st.gaze_nx is not None and st.gaze_ny is not None and st.gaze_conf > 0.25) else None
                 phys_active = (now_m - self.mouse_watcher.last_move_ts) < 1.2
+                kbd_active = (now_m - self.kbd_watcher.last_key_ts) < 1.6
                 snapped = (
                     self.pusher.last_snapped
                     if (self.pusher.last_snapped is not None and (now_m - self.pusher.last_snapped_ts) <= 0.45)
@@ -697,12 +773,21 @@ class SightDaemon:
                     gaze_xy,
                     now_m,
                     physical_mouse_active=phys_active,
+                    keyboard_active=kbd_active,
                     snapped=snapped,
                 )
                 if hand_state not in ("off", "idle") and self.hand_ctl.fine_xy is not None:
                     st.nx, st.ny = self.hand_ctl.fine_xy
                     st.source = "fused"
                     st.confidence = max(st.confidence, 0.96)
+
+                # 1a. Zero-effort online gaze drift adaptation on intentional physical or snapped clicks
+                if self.online_drift and self.calibrator.calibrated and obs.gaze_feat is not None and obs.blink_score < 0.22:
+                    click_xy: tuple[float, float] | None = self.hand_ctl.consume_click_xy()
+                    if click_xy is None and self.mouse_watcher.consume_click() is not None:
+                        click_xy = self.cursor_reader.query_norm()
+                    if click_xy is not None:
+                        self.calibrator.adapt_bias(obs.gaze_feat, click_xy[0], click_xy[1])
 
                 # 1b. Holographic 3D Mouse Eye-Contact Detection (requires >=0.22s intentional gaze dwell!)
                 hrect = self.hologram_reader.read_rect(max_age_s=1.5)
@@ -844,7 +929,7 @@ def main() -> None:
         mode=args.mode,
         fps=args.fps,
         gesture_click=args.gesture_click,
-        hand_control=(not args.no_hand_control),
+        hand_control=(False if args.no_hand_control else None),
         gaze_jump=(not args.no_gaze_jump),
         ir_camera=args.ir_camera,
     )
@@ -852,6 +937,7 @@ def main() -> None:
 
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
 
         def log_message(self, format: str, *a: Any) -> None:  # noqa: A002
             return
@@ -901,6 +987,10 @@ def main() -> None:
                     "hud_running": daemon.hud_running(),
                     "pill_running": daemon.pill_running(),
                     "hand_control": daemon.hand_ctl.enabled,
+                    "engage_mode": daemon.hand_ctl.engage_mode,
+                    "online_drift": daemon.online_drift,
+                    "gaze_bias": [round(daemon.calibrator.bias_x, 4), round(daemon.calibrator.bias_y, 4)],
+                    "gaze_adapt_count": daemon.calibrator.adapt_count,
                     "hand_calibrated": daemon.hand_calibrator.calibrated,
                     "hand_calibration": daemon.hand_calibrator.summary(),
                     "gaze_jump": daemon.hand_ctl.gaze_jump,
@@ -1004,6 +1094,19 @@ def main() -> None:
                 r1 = daemon.aux_calibrator.recenter(aux_feat, tx, ty) if aux_feat else {"ok": False}
                 self._json(200, {"ok": bool(r0.get("ok") or r1.get("ok")), "cam0": r0, "cam1": r1})
                 return
+            if p == "/calibrate/adapt":
+                feat = body.get("feat") or daemon.fusion.get_averaged_gaze_feat(max_age_s=0.45)
+                if not feat or "nx" not in body or "ny" not in body:
+                    self._json(200, {"ok": False, "error": "need fresh gaze feat and nx, ny"})
+                    return
+                res = daemon.calibrator.adapt_bias(
+                    feat,
+                    float(body["nx"]),
+                    float(body["ny"]),
+                    alpha=float(body.get("alpha", 0.08)),
+                )
+                self._json(200, res)
+                return
             if p == "/calibrate/hand/start":
                 daemon.hand_ctl.calibrating = True
                 self._json(200, {"ok": True, "calibrating": True})
@@ -1096,6 +1199,13 @@ def main() -> None:
                     daemon.hand_ctl.pinch_threshold = max(0.45, min(0.92, float(body["pinch_threshold"])))
                 if "magnetic_snap" in body:
                     daemon.hand_ctl.magnetic_snap = bool(body["magnetic_snap"])
+                if "engage_mode" in body:
+                    em = str(body["engage_mode"]).strip().lower()
+                    if em in ("intent", "clutch", "instant"):
+                        daemon.hand_ctl.engage_mode = em
+                if "online_drift" in body:
+                    daemon.online_drift = bool(body["online_drift"])
+                daemon.save_prefs()
                 self._json(200, {
                     "ok": True,
                     "mode": mode,
@@ -1103,6 +1213,8 @@ def main() -> None:
                     "control_cursor": daemon.control_cursor,
                     "auto_focus": daemon.auto_focus,
                     "hand_control": daemon.hand_ctl.enabled,
+                    "engage_mode": daemon.hand_ctl.engage_mode,
+                    "online_drift": daemon.online_drift,
                     "hand_calibrated": daemon.hand_calibrator.calibrated,
                     "hand_calibration": daemon.hand_calibrator.summary(),
                     "gaze_jump": daemon.hand_ctl.gaze_jump,

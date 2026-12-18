@@ -102,6 +102,12 @@ enum RoundRecovery {
     Cancelled,
     Fatal(anyhow::Error),
 }
+#[derive(Default)]
+struct RoundRetryState {
+    image_fallback: bool,
+    overflow_tried: bool,
+    transient_retries: u32,
+}
 pub(super) struct TurnRunner<'a> {
     pub(super) rt: &'a ModestyRuntime,
     pub(super) sid: &'a str,
@@ -425,9 +431,7 @@ impl<'a> TurnRunner<'a> {
             }
         }
         let strip = retry.is_some_and(|d| d.strip_prior_reasoning);
-        let mut image_fallback = false;
-        let mut overflow_tried = false;
-        let mut transient_retries = 0u32;
+        let mut retry_state = RoundRetryState::default();
         loop {
             let stripped: Option<Vec<ChatMessage>> = strip.then(|| {
                 let mut cloned = self.msgs.clone();
@@ -488,14 +492,7 @@ impl<'a> TurnRunner<'a> {
                 Ok(mut c) => {
                     if let Some(err) = self.inline_completion_error(&c) {
                         match self
-                            .recover_stream_error(
-                                err,
-                                round,
-                                &mut image_fallback,
-                                &mut transient_retries,
-                                &mut overflow_tried,
-                                ephemeral_count,
-                            )
+                            .recover_stream_error(err, round, &mut retry_state, ephemeral_count)
                             .await?
                         {
                             RoundRecovery::Continue => continue,
@@ -544,14 +541,7 @@ impl<'a> TurnRunner<'a> {
                 }
                 Err(e) => {
                     match self
-                        .recover_stream_error(
-                            e,
-                            round,
-                            &mut image_fallback,
-                            &mut transient_retries,
-                            &mut overflow_tried,
-                            ephemeral_count,
-                        )
+                        .recover_stream_error(e, round, &mut retry_state, ephemeral_count)
                         .await?
                     {
                         RoundRecovery::Continue => continue,
@@ -575,18 +565,15 @@ impl<'a> TurnRunner<'a> {
     /// Shared recovery for transport errors and in-stream provider errors: context overflow
     /// compacts against the live context threshold and retries; other errors fall through to
     /// transient retry classification.
-    #[allow(clippy::too_many_arguments)]
     async fn recover_stream_error(
         &mut self,
         e: anyhow::Error,
         round: usize,
-        image_fallback: &mut bool,
-        transient_retries: &mut u32,
-        overflow_tried: &mut bool,
+        retry_state: &mut RoundRetryState,
         ephemeral_count: usize,
     ) -> Result<RoundRecovery> {
-        if is_context_overflow_error(&e) && !*overflow_tried {
-            *overflow_tried = true;
+        if is_context_overflow_error(&e) && !retry_state.overflow_tried {
+            retry_state.overflow_tried = true;
             let live_threshold = self.compact_threshold.max(1);
             let saved = compact_messages_on_overflow(&mut self.msgs, live_threshold);
             if saved > 0 {
@@ -605,10 +592,7 @@ impl<'a> TurnRunner<'a> {
                 return Ok(RoundRecovery::Continue);
             }
         }
-        match self
-            .maybe_retry_error(&e, round, image_fallback, transient_retries)
-            .await
-        {
+        match self.maybe_retry_error(&e, round, retry_state).await {
             Some(RoundErrorRetry::Continue) => Ok(RoundRecovery::Continue),
             Some(RoundErrorRetry::Cancelled) => Ok(RoundRecovery::Cancelled),
             None => Ok(RoundRecovery::Fatal(e)),
@@ -618,8 +602,7 @@ impl<'a> TurnRunner<'a> {
         &mut self,
         e: &anyhow::Error,
         round: usize,
-        image_fallback: &mut bool,
-        transient_retries: &mut u32,
+        retry_state: &mut RoundRetryState,
     ) -> Option<RoundErrorRetry> {
         const MAX_RETRIES: u32 = 2;
         let has_images = self
@@ -628,11 +611,11 @@ impl<'a> TurnRunner<'a> {
             .any(|m| m.images.as_ref().is_some_and(|v| !v.is_empty()));
         if round == 0
             && has_images
-            && !*image_fallback
+            && !retry_state.image_fallback
             && !is_retryable_transient_error(e)
             && !is_context_overflow_error(e)
         {
-            *image_fallback = true;
+            retry_state.image_fallback = true;
             let err: String = self.rt.scrub(&e.to_string()).chars().take(180).collect();
             for m in self.msgs.iter_mut() {
                 m.images = None;
@@ -646,26 +629,26 @@ impl<'a> TurnRunner<'a> {
             )));
             return Some(RoundErrorRetry::Continue);
         }
-        if is_retryable_transient_error(e) && *transient_retries < MAX_RETRIES {
-            *transient_retries += 1;
+        if is_retryable_transient_error(e) && retry_state.transient_retries < MAX_RETRIES {
+            retry_state.transient_retries += 1;
             let err: String = self.rt.scrub(&e.to_string()).chars().take(180).collect();
             tracing::warn!(
                 session_id = %self.sid,
                 model = %self.model,
                 round,
-                attempt = *transient_retries,
+                attempt = retry_state.transient_retries,
                 max_attempts = MAX_RETRIES,
                 error = %err,
                 "transient LLM stall/error; retrying round automatically"
             );
             self.reason(format!(
                 "\n[Harness: upstream request stalled or failed transiently ({err}) — retrying automatically ({}/{MAX_RETRIES})]\n",
-                *transient_retries
+                retry_state.transient_retries
             ));
             let delay = if cfg!(test) {
                 50
             } else {
-                1500 * (*transient_retries as u64)
+                1500 * (retry_state.transient_retries as u64)
             };
             let cancelled = tokio::select! {
                 biased;
@@ -756,15 +739,19 @@ impl<'a> TurnRunner<'a> {
             "had_reasoning={had_reasoning} reasoning_tokens={} completion_tokens={}",
             resp.reasoning_tokens, resp.completion_tokens
         );
-        if let Some(directive) = self.c.empty_retries.next_directive(
-            round + 1 < self.max_rounds,
-            had_reasoning,
-            after_tool,
-            &self.model,
-            self.thinking,
-            self.opts.temperature,
-            self.mp.is_tir,
-        ) {
+        if let Some(directive) =
+            self.c
+                .empty_retries
+                .next_directive(crate::history::EmptyRetryContext {
+                    has_more_rounds: round + 1 < self.max_rounds,
+                    had_reasoning,
+                    after_tool_result: after_tool,
+                    active_model: &self.model,
+                    base_thinking: self.thinking,
+                    base_temp: self.opts.temperature,
+                    is_tir: self.mp.is_tir,
+                })
+        {
             let next_thinking = directive.thinking_override.unwrap_or(self.thinking);
             let summary = format!(
                 "empty_completion retry {}/{} (total {}/{}, round {}, model {}, reasoning_chars={}, finish_reason={}, post_tool={}, strip_prior_reasoning={}, thinking={}->{}, temp={}, disable_tir={})",

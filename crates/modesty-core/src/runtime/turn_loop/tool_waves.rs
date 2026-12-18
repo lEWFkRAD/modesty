@@ -381,14 +381,16 @@ async fn dispatch_special_tool(
     let outcome = match tc.name.as_str() {
         "subagent" => {
             rt.execute_subagent_tool_call(
-                sid,
                 args,
-                env.scope_ref.cloned(),
-                env.model_ref,
-                env.active_thinking,
-                env.force_auto,
-                env.tools_slice,
-                env.tx_ref,
+                crate::runtime::tool_dispatch::SubagentCallContext {
+                    session_id: sid,
+                    active_scope: env.scope_ref.cloned(),
+                    active_model: env.model_ref,
+                    active_thinking: env.active_thinking,
+                    force_auto: env.force_auto,
+                    parent_tools: env.tools_slice,
+                    tx: env.tx_ref,
+                },
             )
             .await
         }

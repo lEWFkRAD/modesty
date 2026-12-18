@@ -234,6 +234,18 @@ pub struct DecisionClient {
     http: reqwest::Client,
 }
 
+/// Request payload for a bounded scalar score decision.
+#[derive(Debug, Clone, Copy)]
+pub struct ScoreDecisionRequest<'a> {
+    pub decision_type: &'a str,
+    pub prompt: &'a str,
+    pub min: f64,
+    pub max: f64,
+    pub tolerance: Option<f64>,
+    pub evidence_refs: &'a [String],
+    pub priority: DecisionPriority,
+}
+
 impl DecisionClient {
     pub fn new(config: &ModestyConfig) -> Self {
         let env_url = std::env::var("MODESTY_DECISION_ADAPTER_URL")
@@ -342,34 +354,25 @@ impl DecisionClient {
         self.post_decide(payload, priority).await
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub async fn decide_score(
-        &self,
-        decision_type: &str,
-        prompt: &str,
-        min: f64,
-        max: f64,
-        tolerance: Option<f64>,
-        evidence_refs: &[String],
-        priority: DecisionPriority,
-    ) -> Option<DecisionRecord> {
-        if !self.is_enabled() || !(min.is_finite() && max.is_finite() && min < max) {
+    pub async fn decide_score(&self, req: ScoreDecisionRequest<'_>) -> Option<DecisionRecord> {
+        if !self.is_enabled() || !(req.min.is_finite() && req.max.is_finite() && req.min < req.max)
+        {
             return None;
         }
         let mut payload = json!({
-            "decision_type": decision_type,
+            "decision_type": req.decision_type,
             "kind": "score",
-            "priority": priority.as_str(),
-            "prompt": prompt,
-            "range": { "min": min, "max": max },
-            "evidence_refs": evidence_refs,
+            "priority": req.priority.as_str(),
+            "prompt": req.prompt,
+            "range": { "min": req.min, "max": req.max },
+            "evidence_refs": req.evidence_refs,
         });
-        if let Some(tol) = tolerance {
+        if let Some(tol) = req.tolerance {
             if tol.is_finite() && tol >= 0.0 {
                 payload["tolerance"] = json!(tol);
             }
         }
-        self.post_decide(payload, priority).await
+        self.post_decide(payload, req.priority).await
     }
 
     // -----------------------------------------------------------------------
@@ -490,15 +493,15 @@ impl DecisionClient {
         );
         let refs = vec![format!("modesty:rsi:quality:{session_id}")];
         let rec = self
-            .decide_score(
-                "modesty:rsi-trajectory-quality",
-                &prompt,
-                0.0,
-                10.0,
-                Some(1.0),
-                &refs,
-                DecisionPriority::Background,
-            )
+            .decide_score(ScoreDecisionRequest {
+                decision_type: "modesty:rsi-trajectory-quality",
+                prompt: &prompt,
+                min: 0.0,
+                max: 10.0,
+                tolerance: Some(1.0),
+                evidence_refs: &refs,
+                priority: DecisionPriority::Background,
+            })
             .await?;
         let val = rec.decided_value()?;
         Some((val, rec.decision_id))

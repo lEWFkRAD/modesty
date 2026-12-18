@@ -207,15 +207,15 @@ fn adaptive_reasoning_budget_never_exceeds_base_and_respects_round_contract() {
 
 fn empty_retry_pass(tracker: &mut EmptyRetryTracker) -> bool {
     tracker
-        .next_directive(
-            true,
-            false,
-            false,
-            "qwen4-35b-a3b",
-            ThinkingLevel::High,
-            None,
-            true,
-        )
+        .next_directive(crate::history::EmptyRetryContext {
+            has_more_rounds: true,
+            had_reasoning: false,
+            after_tool_result: false,
+            active_model: "qwen4-35b-a3b",
+            base_thinking: ThinkingLevel::High,
+            base_temp: None,
+            is_tir: true,
+        })
         .is_some()
 }
 
@@ -252,15 +252,15 @@ fn empty_retry_budget_caps_consecutive_and_total_then_recovers() {
     // A turn with no remaining rounds never consumes budget.
     let mut exhausted = EmptyRetryTracker::default();
     assert!(exhausted
-        .next_directive(
-            false,
-            true,
-            true,
-            "qwen4-35b-a3b",
-            ThinkingLevel::High,
-            None,
-            true,
-        )
+        .next_directive(crate::history::EmptyRetryContext {
+            has_more_rounds: false,
+            had_reasoning: true,
+            after_tool_result: true,
+            active_model: "qwen4-35b-a3b",
+            base_thinking: ThinkingLevel::High,
+            base_temp: None,
+            is_tir: true,
+        })
         .is_none());
     assert_eq!(exhausted.total, 0);
     assert_eq!(exhausted.consecutive, 0);

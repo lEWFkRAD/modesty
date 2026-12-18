@@ -714,15 +714,15 @@ pub(crate) fn walk_content_matching(
     } else {
         String::new()
     };
-    fn scan_file(
-        path: &Path,
-        pattern: &str,
-        needle_lower: &str,
+    struct SearchQuery<'a> {
+        pattern: &'a str,
+        needle_lower: &'a str,
+        glob: Option<&'a str>,
         ignore_case: bool,
         max_hits: usize,
-        out: &mut Vec<String>,
-    ) {
-        if out.len() >= max_hits {
+    }
+    fn scan_file(path: &Path, query: &SearchQuery<'_>, out: &mut Vec<String>) {
+        if out.len() >= query.max_hits {
             return;
         }
         let Ok(meta) = std::fs::metadata(path) else {
@@ -740,13 +740,13 @@ pub(crate) fn walk_content_matching(
         let text = String::from_utf8_lossy(&bytes);
         let disp = path.to_string_lossy();
         for (idx, line) in text.lines().enumerate() {
-            if out.len() >= max_hits {
+            if out.len() >= query.max_hits {
                 break;
             }
-            let matched = if ignore_case {
-                line.to_lowercase().contains(needle_lower)
+            let matched = if query.ignore_case {
+                line.to_lowercase().contains(query.needle_lower)
             } else {
-                line.contains(pattern)
+                line.contains(query.pattern)
             };
             if matched {
                 let clipped: String = line.chars().take(400).collect();
@@ -754,25 +754,15 @@ pub(crate) fn walk_content_matching(
             }
         }
     }
-    #[allow(clippy::too_many_arguments)]
-    fn recurse(
-        dir: &Path,
-        pattern: &str,
-        needle_lower: &str,
-        glob: Option<&str>,
-        ignore_case: bool,
-        depth: usize,
-        max_hits: usize,
-        out: &mut Vec<String>,
-    ) {
-        if out.len() >= max_hits || depth > 8 {
+    fn recurse(dir: &Path, query: &SearchQuery<'_>, depth: usize, out: &mut Vec<String>) {
+        if out.len() >= query.max_hits || depth > 8 {
             return;
         }
         let Ok(rd) = std::fs::read_dir(dir) else {
             return;
         };
         for entry in rd.flatten() {
-            if out.len() >= max_hits {
+            if out.len() >= query.max_hits {
                 break;
             }
             let path = entry.path();
@@ -781,49 +771,31 @@ pub(crate) fn walk_content_matching(
             let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
             if is_dir {
                 if !should_skip_search_dir(&name_str) {
-                    recurse(
-                        &path,
-                        pattern,
-                        needle_lower,
-                        glob,
-                        ignore_case,
-                        depth + 1,
-                        max_hits,
-                        out,
-                    );
+                    recurse(&path, query, depth + 1, out);
                 }
                 continue;
             }
-            if let Some(g) = glob {
+            if let Some(g) = query.glob {
                 if !simple_glob_match(g, &name_str) {
                     continue;
                 }
             }
-            scan_file(&path, pattern, needle_lower, ignore_case, max_hits, out);
+            scan_file(&path, query, out);
         }
     }
-    let mut out = Vec::new();
-    if root.is_file() {
-        scan_file(
-            root,
-            pattern,
-            &needle_lower,
-            ignore_case,
-            max_hits,
-            &mut out,
-        );
-        return out;
-    }
-    recurse(
-        root,
+    let query = SearchQuery {
         pattern,
-        &needle_lower,
+        needle_lower: &needle_lower,
         glob,
         ignore_case,
-        0,
         max_hits,
-        &mut out,
-    );
+    };
+    let mut out = Vec::new();
+    if root.is_file() {
+        scan_file(root, &query, &mut out);
+        return out;
+    }
+    recurse(root, &query, 0, &mut out);
     out
 }
 

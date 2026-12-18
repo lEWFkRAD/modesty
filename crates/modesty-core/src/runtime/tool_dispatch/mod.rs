@@ -13,6 +13,8 @@ mod memory;
 mod sites_peers;
 mod subagents;
 
+pub(crate) use subagents::SubagentCallContext;
+
 #[cfg(test)]
 use serde_json::{json, Value};
 

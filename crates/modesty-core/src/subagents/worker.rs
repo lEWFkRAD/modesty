@@ -607,15 +607,17 @@ pub(crate) async fn run_subagent_worker(
             let had_reasoning = !comp.reasoning.trim().is_empty();
             let after_tool_result = messages.last().is_some_and(|m| m.role == "tool");
             let sub_profile = ctx.basalt.model_profile(&ctx.active_model);
-            if let Some(directive) = empty_retries.next_directive(
-                step_idx + 1 < steps,
-                had_reasoning,
-                after_tool_result,
-                &ctx.active_model,
-                ctx.active_thinking,
-                opts.temperature,
-                sub_profile.is_tir,
-            ) {
+            if let Some(directive) =
+                empty_retries.next_directive(crate::history::EmptyRetryContext {
+                    has_more_rounds: step_idx + 1 < steps,
+                    had_reasoning,
+                    after_tool_result,
+                    active_model: &ctx.active_model,
+                    base_thinking: ctx.active_thinking,
+                    base_temp: opts.temperature,
+                    is_tir: sub_profile.is_tir,
+                })
+            {
                 pending_empty_retry = Some(directive);
                 step_idx += 1;
                 continue;

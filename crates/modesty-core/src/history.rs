@@ -268,23 +268,28 @@ pub(crate) struct EmptyRetryTracker {
     pub(crate) total: u32,
 }
 
+/// Parameters describing an empty-completion round for retry escalation.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EmptyRetryContext<'a> {
+    pub(crate) has_more_rounds: bool,
+    pub(crate) had_reasoning: bool,
+    pub(crate) after_tool_result: bool,
+    pub(crate) active_model: &'a str,
+    pub(crate) base_thinking: ThinkingLevel,
+    pub(crate) base_temp: Option<f32>,
+    pub(crate) is_tir: bool,
+}
+
 impl EmptyRetryTracker {
     pub(crate) fn reset_consecutive(&mut self) {
         self.consecutive = 0;
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn next_directive(
         &mut self,
-        has_more_rounds: bool,
-        had_reasoning: bool,
-        after_tool_result: bool,
-        active_model: &str,
-        base_thinking: ThinkingLevel,
-        base_temp: Option<f32>,
-        is_tir: bool,
+        ctx: EmptyRetryContext<'_>,
     ) -> Option<EmptyRetryDirective> {
-        if !has_more_rounds
+        if !ctx.has_more_rounds
             || self.consecutive >= MAX_CONSECUTIVE_EMPTY_RETRIES
             || self.total >= MAX_TOTAL_EMPTY_RETRIES_PER_TURN
         {
@@ -292,15 +297,15 @@ impl EmptyRetryTracker {
         }
         self.consecutive += 1;
         self.total += 1;
-        let is_qwen = active_model.to_ascii_lowercase().contains("qwen");
+        let is_qwen = ctx.active_model.to_ascii_lowercase().contains("qwen");
         Some(build_empty_retry_directive(
             self.consecutive,
-            had_reasoning,
-            after_tool_result,
-            base_thinking,
-            base_temp,
+            ctx.had_reasoning,
+            ctx.after_tool_result,
+            ctx.base_thinking,
+            ctx.base_temp,
             is_qwen,
-            is_tir,
+            ctx.is_tir,
         ))
     }
 }

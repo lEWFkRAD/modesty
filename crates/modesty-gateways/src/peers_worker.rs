@@ -1223,13 +1223,15 @@ async fn run_peer_worker_loop(
                     tokio::spawn(async move {
                         if let Err(e) = modesty_core::peers::run_scoped_peer_auto_reply(
                             rt_clone,
-                            trig.peer_id,
-                            trig.thread_id,
-                            trig.msg_id,
-                            trig.hop,
-                            trig.max_hops,
-                            trig.subject,
-                            trig.body,
+                            modesty_core::peers::PeerAutoReplyInput {
+                                peer_id: trig.peer_id,
+                                thread_id: trig.thread_id,
+                                incoming_msg_id: trig.msg_id,
+                                incoming_hop: trig.hop,
+                                incoming_max_hops: trig.max_hops,
+                                incoming_subject: trig.subject,
+                                incoming_body: trig.body,
+                            },
                         )
                         .await
                         {

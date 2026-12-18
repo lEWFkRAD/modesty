@@ -25,18 +25,52 @@ use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::Mutex;
 use uuid::Uuid;
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn prepare_runner<'a>(
-    rt: &'a ModestyRuntime,
+pub(super) struct TurnStartParams<'a> {
+    pub(super) session_id: &'a str,
+    pub(super) prompt_label: &'a str,
+    pub(super) force_auto: bool,
+    pub(super) images: Option<Vec<String>>,
+    pub(super) model_override: Option<String>,
+    pub(super) thinking_override: Option<ThinkingLevel>,
+    pub(super) tx: UnboundedSender<StreamEvent>,
+}
+
+struct TurnMessageAssembly<'a> {
     session_id: &'a str,
     prompt_label: &'a str,
-    force_auto: bool,
-    tx: UnboundedSender<StreamEvent>,
-    cancel_rx: tokio::sync::watch::Receiver<bool>,
     images: Option<Vec<String>>,
-    model_override: Option<String>,
-    thinking_override: Option<ThinkingLevel>,
+    active_scope: Option<&'a ScopeDefinition>,
+    active_model: &'a str,
+    model_profile: &'a ModelProfile,
+    phatic_fast_path: bool,
+    vision_fast_path: bool,
+    prompt_open_loops: &'a [crate::store::OpenLoop],
+}
+
+struct MessageComposition<'a> {
+    frozen_sys_prompt: String,
+    pinned_tail_notes: Vec<(usize, String)>,
+    pinned_user_stamps: &'a [(usize, String)],
+    sense_prologue: &'a crate::senses::TurnSensePrologue,
+    can_pin_last_user: bool,
+    proprio_pinned: bool,
+    images: Option<Vec<String>>,
+}
+
+pub(super) async fn prepare_runner<'a>(
+    rt: &'a ModestyRuntime,
+    params: TurnStartParams<'a>,
+    cancel_rx: tokio::sync::watch::Receiver<bool>,
 ) -> Result<TurnRunner<'a>> {
+    let TurnStartParams {
+        session_id,
+        prompt_label,
+        force_auto,
+        images,
+        model_override,
+        thinking_override,
+        tx,
+    } = params;
     let active_scope = rt.resolve_scope(Some(session_id)).await?;
     let scope_name = active_scope.as_ref().map(|s| s.name.clone());
     let mut active_model = match model_override.as_ref() {
@@ -146,15 +180,17 @@ pub(super) async fn prepare_runner<'a>(
     };
     let (messages, outer_kv_tokens_saved, firewall_active) = assemble_turn_messages(
         rt,
-        session_id,
-        prompt_label,
-        images,
-        active_scope.as_ref(),
-        &active_model,
-        &model_profile,
-        phatic_fast_path,
-        vision_fast_path,
-        &prompt_open_loops,
+        TurnMessageAssembly {
+            session_id,
+            prompt_label,
+            images,
+            active_scope: active_scope.as_ref(),
+            active_model: &active_model,
+            model_profile: &model_profile,
+            phatic_fast_path,
+            vision_fast_path,
+            prompt_open_loops: &prompt_open_loops,
+        },
         history,
     )
     .await?;
@@ -221,20 +257,22 @@ pub(super) async fn prepare_runner<'a>(
         pending_resource_meter: None,
     })
 }
-#[allow(clippy::too_many_arguments)]
 async fn assemble_turn_messages(
     rt: &ModestyRuntime,
-    session_id: &str,
-    prompt_label: &str,
-    images: Option<Vec<String>>,
-    active_scope: Option<&ScopeDefinition>,
-    active_model: &str,
-    model_profile: &ModelProfile,
-    phatic_fast_path: bool,
-    vision_fast_path: bool,
-    prompt_open_loops: &[crate::store::OpenLoop],
+    ctx: TurnMessageAssembly<'_>,
     mut history: Vec<ChatMessage>,
 ) -> Result<(Vec<ChatMessage>, u64, bool)> {
+    let TurnMessageAssembly {
+        session_id,
+        prompt_label,
+        images,
+        active_scope,
+        active_model,
+        model_profile,
+        phatic_fast_path,
+        vision_fast_path,
+        prompt_open_loops,
+    } = ctx;
     let (frozen_sys_prompt, memory_delta) = rt
         .session_system_prompt_and_memory_delta_for_profile(session_id, active_scope, model_profile)
         .await;
@@ -323,13 +361,15 @@ async fn assemble_turn_messages(
         sense_prologue.proprio_signal_fired && rt.senses.proprio_config().firewall_enabled;
     let messages = compose_messages(
         history,
-        frozen_sys_prompt,
-        pinned_tail_notes,
-        &pinned_user_stamps,
-        &sense_prologue,
-        can_pin_last_user,
-        proprio_pinned,
-        images,
+        MessageComposition {
+            frozen_sys_prompt,
+            pinned_tail_notes,
+            pinned_user_stamps: &pinned_user_stamps,
+            sense_prologue: &sense_prologue,
+            can_pin_last_user,
+            proprio_pinned,
+            images,
+        },
     );
     Ok((messages, outer_kv_tokens_saved, firewall_active))
 }
@@ -339,17 +379,16 @@ fn append_note(existing: Option<String>, note: &str) -> String {
         None => note.to_string(),
     }
 }
-#[allow(clippy::too_many_arguments)]
-fn compose_messages(
-    history: Vec<ChatMessage>,
-    frozen_sys_prompt: String,
-    pinned_tail_notes: Vec<(usize, String)>,
-    pinned_user_stamps: &[(usize, String)],
-    sense_prologue: &crate::senses::TurnSensePrologue,
-    can_pin_last_user: bool,
-    proprio_pinned: bool,
-    images: Option<Vec<String>>,
-) -> Vec<ChatMessage> {
+fn compose_messages(history: Vec<ChatMessage>, comp: MessageComposition<'_>) -> Vec<ChatMessage> {
+    let MessageComposition {
+        frozen_sys_prompt,
+        pinned_tail_notes,
+        pinned_user_stamps,
+        sense_prologue,
+        can_pin_last_user,
+        proprio_pinned,
+        images,
+    } = comp;
     let mut messages = Vec::with_capacity(history.len() + pinned_tail_notes.len() + 16);
     messages.push(system_message(frozen_sys_prompt));
     let mut notes = pinned_tail_notes.into_iter().peekable();

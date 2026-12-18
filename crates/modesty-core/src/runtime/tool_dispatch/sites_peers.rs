@@ -347,7 +347,16 @@ impl ModestyRuntime {
                 let draft_only =
                     requested_draft || matches!(policy_decision, EffectDecision::Confirm);
                 match crate::peers::peer_message_with_scope(
-                    self, peer_id, body, subject, thread_id, reply_to, draft_only, scope,
+                    self,
+                    crate::peers::PeerMessageRequest {
+                        peer_id,
+                        body,
+                        subject,
+                        thread_id,
+                        reply_to,
+                        draft_only,
+                        active_scope: scope,
+                    },
                 )
                 .await
                 {

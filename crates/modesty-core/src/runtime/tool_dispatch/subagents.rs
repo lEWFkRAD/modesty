@@ -23,6 +23,17 @@ use super::helpers::{
 };
 use super::ModestyRuntime;
 
+/// Context for dispatching a `subagent` tool call from the parent turn loop.
+pub(crate) struct SubagentCallContext<'a> {
+    pub(crate) session_id: &'a str,
+    pub(crate) active_scope: Option<ScopeDefinition>,
+    pub(crate) active_model: &'a str,
+    pub(crate) active_thinking: ThinkingLevel,
+    pub(crate) force_auto: bool,
+    pub(crate) parent_tools: &'a [Value],
+    pub(crate) tx: &'a UnboundedSender<StreamEvent>,
+}
+
 /// Shared context for a single `subagent` tool invocation.
 struct SubagentCall<'a> {
     rt: &'a ModestyRuntime,
@@ -36,27 +47,20 @@ struct SubagentCall<'a> {
 }
 
 impl ModestyRuntime {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn execute_subagent_tool_call(
         &self,
-        session_id: &str,
         args: &Value,
-        active_scope: Option<ScopeDefinition>,
-        active_model: &str,
-        active_thinking: ThinkingLevel,
-        force_auto: bool,
-        parent_tools: &[Value],
-        tx: &UnboundedSender<StreamEvent>,
+        ctx: SubagentCallContext<'_>,
     ) -> EffectOutcome {
         let call = SubagentCall {
             rt: self,
-            session_id,
-            scope: active_scope,
-            model: active_model,
-            thinking: active_thinking,
-            force_auto,
-            parent_tools,
-            tx,
+            session_id: ctx.session_id,
+            scope: ctx.active_scope,
+            model: ctx.active_model,
+            thinking: ctx.active_thinking,
+            force_auto: ctx.force_auto,
+            parent_tools: ctx.parent_tools,
+            tx: ctx.tx,
         };
         let action = arg_action(args);
         match action.as_str() {

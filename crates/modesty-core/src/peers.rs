@@ -261,6 +261,18 @@ pub async fn peer_list(rt: &ModestyRuntime) -> std::result::Result<Value, String
     }))
 }
 
+/// Parameters for sending or drafting an outbound peer message.
+#[derive(Debug, Clone, Copy)]
+pub struct PeerMessageRequest<'a> {
+    pub peer_id: &'a str,
+    pub body: &'a str,
+    pub subject: Option<&'a str>,
+    pub thread_id: Option<&'a str>,
+    pub reply_to: Option<&'a str>,
+    pub draft_only: bool,
+    pub active_scope: Option<&'a ScopeDefinition>,
+}
+
 /// Convenience wrapper for `peer_message_with_scope` without an active scope restriction.
 pub async fn peer_message(
     rt: &ModestyRuntime,
@@ -272,7 +284,16 @@ pub async fn peer_message(
     draft_only: bool,
 ) -> std::result::Result<Value, String> {
     peer_message_with_scope(
-        rt, peer_id, body, subject, thread_id, reply_to, draft_only, None,
+        rt,
+        PeerMessageRequest {
+            peer_id,
+            body,
+            subject,
+            thread_id,
+            reply_to,
+            draft_only,
+            active_scope: None,
+        },
     )
     .await
 }
@@ -280,17 +301,19 @@ pub async fn peer_message(
 /// `peer_message` tool: sends an encrypted message to an active peer's home relay
 /// (or queues a draft pending human approval when `ask_first`, `draft_only`,
 /// scope/policy restriction, or loop-guard limits apply).
-#[allow(clippy::too_many_arguments)]
 pub async fn peer_message_with_scope(
     rt: &ModestyRuntime,
-    peer_id: &str,
-    body: &str,
-    subject: Option<&str>,
-    thread_id: Option<&str>,
-    reply_to: Option<&str>,
-    draft_only: bool,
-    active_scope: Option<&ScopeDefinition>,
+    req: PeerMessageRequest<'_>,
 ) -> std::result::Result<Value, String> {
+    let PeerMessageRequest {
+        peer_id,
+        body,
+        subject,
+        thread_id,
+        reply_to,
+        draft_only,
+        active_scope,
+    } = req;
     if body.trim().is_empty() {
         return Err("message body is required".to_string());
     }
@@ -489,22 +512,36 @@ pub async fn peer_message_with_scope(
     }
 }
 
+/// Inbound message metadata for [`run_scoped_peer_auto_reply`].
+#[derive(Debug, Clone)]
+pub struct PeerAutoReplyInput {
+    pub peer_id: String,
+    pub thread_id: String,
+    pub incoming_msg_id: String,
+    pub incoming_hop: u8,
+    pub incoming_max_hops: u8,
+    pub incoming_subject: Option<String>,
+    pub incoming_body: String,
+}
+
 /// Runs an isolated, read-only scoped autonomous reply for an inbound peer message
 /// when the peer's trust tier permits (`read_answer` / `collaborate`) and loop-guard
 /// limits (hop budget, thread cooldown, hourly global cap) are satisfied.
 ///
 /// Never holds `PeerStore` across `.await` points.
-#[allow(clippy::too_many_arguments)]
 pub async fn run_scoped_peer_auto_reply(
     rt: Arc<ModestyRuntime>,
-    peer_id: String,
-    thread_id: String,
-    incoming_msg_id: String,
-    incoming_hop: u8,
-    incoming_max_hops: u8,
-    incoming_subject: Option<String>,
-    incoming_body: String,
+    input: PeerAutoReplyInput,
 ) -> Result<Option<String>> {
+    let PeerAutoReplyInput {
+        peer_id,
+        thread_id,
+        incoming_msg_id,
+        incoming_hop,
+        incoming_max_hops,
+        incoming_subject,
+        incoming_body,
+    } = input;
     let data_dir = rt.data_dir_path();
     let cfg = load_peer_config(&data_dir);
     let now = Utc::now().timestamp();
@@ -785,13 +822,15 @@ mod tests {
         let wrong_scope = test_scope("personal", true);
         let err = peer_message_with_scope(
             &rt,
-            bob.peer_id(),
-            "hello",
-            None,
-            None,
-            None,
-            false,
-            Some(&wrong_scope),
+            PeerMessageRequest {
+                peer_id: bob.peer_id(),
+                body: "hello",
+                subject: None,
+                thread_id: None,
+                reply_to: None,
+                draft_only: false,
+                active_scope: Some(&wrong_scope),
+            },
         )
         .await
         .unwrap_err();
@@ -801,13 +840,15 @@ mod tests {
         let ok_scope = test_scope("shared", false);
         let res = peer_message_with_scope(
             &rt,
-            bob.peer_id(),
-            "key is sk-1234567890abcdefghijklmnop",
-            Some("check"),
-            None,
-            None,
-            false,
-            Some(&ok_scope),
+            PeerMessageRequest {
+                peer_id: bob.peer_id(),
+                body: "key is sk-1234567890abcdefghijklmnop",
+                subject: Some("check"),
+                thread_id: None,
+                reply_to: None,
+                draft_only: false,
+                active_scope: Some(&ok_scope),
+            },
         )
         .await
         .unwrap();

@@ -29,7 +29,7 @@ pub(crate) use policy::{
 #[cfg(test)]
 pub(super) use policy::{is_verifiable_code_path, is_verification_command, tir_read_advice};
 use tokio::sync::mpsc::UnboundedSender;
-use turn_setup::prepare_runner;
+use turn_setup::{prepare_runner, TurnStartParams};
 use uuid::Uuid;
 impl ModestyRuntime {
     pub async fn run_turn(
@@ -60,15 +60,15 @@ impl ModestyRuntime {
         thinking_override: Option<ThinkingLevel>,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
-        self.run_turn_inner(
+        self.run_turn_inner(TurnStartParams {
             session_id,
-            user_text,
+            prompt_label: user_text,
+            force_auto: false,
             images,
             model_override,
             thinking_override,
-            false,
             tx,
-        )
+        })
         .await
     }
     pub async fn run_turn_auto(
@@ -87,8 +87,16 @@ impl ModestyRuntime {
         images: Option<Vec<String>>,
         tx: UnboundedSender<StreamEvent>,
     ) -> Result<TurnTrace> {
-        self.run_turn_inner(session_id, user_text, images, None, None, true, tx)
-            .await
+        self.run_turn_inner(TurnStartParams {
+            session_id,
+            prompt_label: user_text,
+            force_auto: true,
+            images,
+            model_override: None,
+            thinking_override: None,
+            tx,
+        })
+        .await
     }
     pub async fn continue_turn(
         &self,
@@ -97,33 +105,26 @@ impl ModestyRuntime {
     ) -> Result<TurnTrace> {
         let (_turn_lock, _active_guard, cancel_rx) = self.acquire_session_turn(session_id).await;
         self.run_rounds(
-            session_id,
-            "[continued after approval]",
-            false,
-            tx,
-            None,
+            TurnStartParams {
+                session_id,
+                prompt_label: "[continued after approval]",
+                force_auto: false,
+                images: None,
+                model_override: None,
+                thinking_override: None,
+                tx,
+            },
             cancel_rx,
-            None,
-            None,
         )
         .await
     }
-    #[allow(clippy::too_many_arguments)]
-    async fn run_turn_inner(
-        &self,
-        session_id: &str,
-        user_text: &str,
-        images: Option<Vec<String>>,
-        model_override: Option<String>,
-        thinking_override: Option<ThinkingLevel>,
-        force_auto: bool,
-        tx: UnboundedSender<StreamEvent>,
-    ) -> Result<TurnTrace> {
-        let (_turn_lock, _active_guard, cancel_rx) = self.acquire_session_turn(session_id).await;
-        let images_filtered = images.filter(|v| !v.is_empty());
+    async fn run_turn_inner(&self, mut params: TurnStartParams<'_>) -> Result<TurnTrace> {
+        let (_turn_lock, _active_guard, cancel_rx) =
+            self.acquire_session_turn(params.session_id).await;
+        let images_filtered = params.images.take().filter(|v| !v.is_empty());
         let user_msg = ChatMessage {
             role: "user".to_string(),
-            content: user_text.to_string(),
+            content: params.prompt_label.to_string(),
             reasoning_content: None,
             tool_call_id: None,
             name: None,
@@ -131,48 +132,26 @@ impl ModestyRuntime {
             images: images_filtered.clone(),
             tir_hops: None,
         };
-        self.sessions.append_message(session_id, &user_msg).await?;
-        self.run_rounds(
-            session_id,
-            user_text,
-            force_auto,
-            tx,
-            images_filtered,
-            cancel_rx,
-            model_override,
-            thinking_override,
-        )
-        .await
+        self.sessions
+            .append_message(params.session_id, &user_msg)
+            .await?;
+        params.images = images_filtered;
+        self.run_rounds(params, cancel_rx).await
     }
-    #[allow(clippy::too_many_arguments)]
     async fn run_rounds(
         &self,
-        session_id: &str,
-        prompt_label: &str,
-        force_auto: bool,
-        tx: UnboundedSender<StreamEvent>,
-        images: Option<Vec<String>>,
+        params: TurnStartParams<'_>,
         cancel_rx: tokio::sync::watch::Receiver<bool>,
-        model_override: Option<String>,
-        thinking_override: Option<ThinkingLevel>,
     ) -> Result<TurnTrace> {
-        if let Some(reply) = self.slash_command_pre_async(session_id, prompt_label).await {
+        if let Some(reply) = self
+            .slash_command_pre_async(params.session_id, params.prompt_label)
+            .await
+        {
             return self
-                .finish_slash_command_turn(session_id, prompt_label, reply, tx)
+                .finish_slash_command_turn(params.session_id, params.prompt_label, reply, params.tx)
                 .await;
         }
-        let mut runner = prepare_runner(
-            self,
-            session_id,
-            prompt_label,
-            force_auto,
-            tx,
-            cancel_rx,
-            images,
-            model_override,
-            thinking_override,
-        )
-        .await?;
+        let mut runner = prepare_runner(self, params, cancel_rx).await?;
         runner.execute_rounds().await?;
         runner.run_final_summary_turn().await;
         runner.finalize().await

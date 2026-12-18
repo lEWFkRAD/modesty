@@ -280,7 +280,7 @@ pub(crate) fn copy_to_clipboard(text: &str) -> Result<(), String> {
     {
         let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
         if wayland {
-            if run_clip_tool("wl-copy", &["-l", "text/plain"], text) {
+            if run_clip_tool("wl-copy", &["-t", "text/plain"], text) {
                 return Ok(());
             }
         } else if run_clip_tool("xclip", &["-selection", "clipboard", "-i"], text) {

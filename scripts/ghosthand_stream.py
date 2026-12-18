@@ -584,6 +584,19 @@ class ReflexLoop:
         round_idx = 0
         while not done and round_idx < self.max_react_rounds:
             round_idx += 1
+            # Fold earlier screenshots out of the hot prefix. Barbatos only
+            # snapshots text-only prefixes (image tokens never enter a snapshot),
+            # so a single early image pins cached_tokens to the system prompt and
+            # forces a full re-prefill every round. Keeping only the newest frame
+            # as a real image lets the conversation prefix cache grow round over round.
+            for m in messages:
+                c = m.get("content")
+                if isinstance(c, list) and any(p.get("type") == "image_url" for p in c):
+                    keep = [p.get("text", "") for p in c if p.get("type") == "text"]
+                    digest = "[earlier screenshot folded]"
+                    if keep:
+                        digest += "\n" + "\n".join(keep)
+                    m["content"] = [{"type": "text", "text": digest}]
             frame = eyes.take_salient()
             if frame is None or not frame[0]:
                 # Screen has not changed since the last round; give the model a
@@ -595,8 +608,8 @@ class ReflexLoop:
                 messages.append({
                     "role": "user",
                     "content": [
-                        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(frame[0]).decode()}},
                         {"type": "text", "text": "The screen updated after your last action. Continue with the next action line, or `done` if finished."},
+                        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(frame[0]).decode()}},
                     ],
                 })
             assistant_buffer = []
@@ -896,11 +909,24 @@ def continuous(args) -> int:
     for _ in range(followup):
         if not ignore_done and done_flag["done"]:
             break
+        # Fold earlier screenshots out of the hot prefix: Barbatos only snapshots
+        # text-only prefixes (image tokens never enter a snapshot), so accumulated
+        # frames would pin cached_tokens to the system prompt and force a full
+        # re-prefill every round. Keeping only the newest frame as a real image
+        # lets the conversation prefix snapshot and cache grow round over round.
+        for m in messages:
+            c = m.get("content")
+            if isinstance(c, list) and any(p.get("type") == "image_url" for p in c):
+                keep = [p.get("text", "") for p in c if p.get("type") == "text"]
+                digest = "[earlier screenshot folded]"
+                if keep:
+                    digest += "\n" + "\n".join(keep)
+                m["content"] = [{"type": "text", "text": digest}]
         frame = eyes.take_salient()
         if frame and frame[0]:
             messages.append({"role": "user", "content": [
-                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(frame[0]).decode()}},
                 {"type": "text", "text": "The screen updated after your last action. Continue with the next action line, or `done` if finished."},
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(frame[0]).decode()}},
             ]})
         else:
             messages.append({"role": "user", "content": "The screen has not visibly changed. If the goal is complete emit `done`, otherwise emit the next action line."})

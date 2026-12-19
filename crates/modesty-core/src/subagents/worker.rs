@@ -21,6 +21,7 @@ use crate::llm::{
 };
 use crate::memory::{load_repo_rules, offload_large_tool_output, SkillRegistry};
 use crate::parallel_tools::{self, BatchCallDescriptor, ToolBatchWave};
+use crate::runtime::turn_loop::full_window_message_budget;
 use crate::scopes::enforce_scope_path_for_def;
 use crate::store::{ChatMessage, SessionStore};
 use crate::tool_adapt;
@@ -40,6 +41,20 @@ pub(crate) fn scrub_with_rwlock(
         Ok(r) => r.scrub(text),
         Err(poisoned) => poisoned.into_inner().scrub(text),
     }
+}
+
+/// Compact a subagent's history without losing its task (the message after the system
+/// prompt). Dropping old messages would leave only a short preview of it, and a subagent
+/// has no user to ask again. A long task is still trimmed like any other message.
+fn compact_keeping_task(messages: &mut Vec<ChatMessage>, budget_tokens: usize) -> usize {
+    let len_before = messages.len();
+    let mut head: Vec<ChatMessage> = messages.iter().take(2).cloned().collect();
+    let saved = compact_messages_on_overflow(messages, budget_tokens);
+    if messages.len() < len_before {
+        compact_intra_turn_messages(&mut head, 0);
+        messages.splice(..1, head);
+    }
+    saved
 }
 
 /// Task configuration for a single subagent worker run.
@@ -204,6 +219,7 @@ pub(crate) async fn run_subagent_worker(
     let mut empty_retries = EmptyRetryTracker::default();
     let mut pending_empty_retry: Option<EmptyRetryDirective> = None;
     let mut overflow_compacted_this_step = false;
+    let mut full_window_compacted = false;
     let mut transient_retries_this_step = 0u32;
     const SUBAGENT_MAX_TRANSIENT_RETRIES: u32 = 2;
     let mut checkpoint_taken = false;
@@ -495,7 +511,7 @@ pub(crate) async fn run_subagent_worker(
                     messages.truncate(base_len);
                     if is_context_overflow_error(&e) && !overflow_compacted_this_step {
                         overflow_compacted_this_step = true;
-                        let saved = compact_messages_on_overflow(&mut messages, 200_000);
+                        let saved = compact_keeping_task(&mut messages, 200_000);
                         if saved > 0 {
                             continue;
                         }
@@ -604,6 +620,44 @@ pub(crate) async fn run_subagent_worker(
 
         let empty_reply = comp.tool_calls.is_empty() && comp.content.trim().is_empty();
         if empty_reply {
+            // Cut off by a full context window: asking again cannot help until there is room.
+            let saved = if full_window_compacted {
+                0
+            } else {
+                full_window_message_budget(
+                    comp.prompt_tokens as usize,
+                    comp.completion_tokens as usize,
+                    sub_ctx,
+                    sub_compact_threshold,
+                    estimate_messages_tokens(&messages),
+                )
+                .map_or(0, |budget| compact_keeping_task(&mut messages, budget))
+            };
+            if saved > 0 {
+                full_window_compacted = true;
+                SubagentManager::record_progress(
+                    &entries,
+                    parent_tx.as_ref(),
+                    id,
+                    ProgressUpdate {
+                        kind: "retry",
+                        label: format!(
+                            "Context window full, compacted ~{} tokens and retrying",
+                            saved / 4
+                        ),
+                        detail: format!(
+                            "prompt {} + completion {} of {sub_ctx} tokens",
+                            comp.prompt_tokens, comp.completion_tokens
+                        ),
+                        ok: None,
+                        step: Some(current_step),
+                        tir_hops: Some(total_tir_hops),
+                        tool_calls: Some(total_tool_calls),
+                        status_override: Some("running"),
+                    },
+                );
+                continue;
+            }
             let had_reasoning = !comp.reasoning.trim().is_empty();
             let after_tool_result = messages.last().is_some_and(|m| m.role == "tool");
             let sub_profile = ctx.basalt.model_profile(&ctx.active_model);
@@ -624,6 +678,7 @@ pub(crate) async fn run_subagent_worker(
             }
         } else {
             empty_retries.reset_consecutive();
+            full_window_compacted = false;
         }
         if !comp.content.trim().is_empty() {
             final_content = comp.content.clone();

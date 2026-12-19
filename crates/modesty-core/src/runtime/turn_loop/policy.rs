@@ -12,6 +12,29 @@ pub(crate) fn effective_compact_threshold(context_window: usize) -> usize {
         .saturating_div(100)
         .clamp(16_000, 1_000_000)
 }
+/// How close prompt + completion must come to the window to count as having filled it.
+const FULL_WINDOW_MARGIN_TOKENS: usize = 1_024;
+/// Message budget for recovering an empty reply that was cut off by a full context window,
+/// or `None` when history did not fill the window (for example, when a small prompt was
+/// followed by runaway reasoning).
+///
+/// Uses the server's token counts: it reports the cutoff as an ordinary `length` or `stop`.
+/// The result is in the units of `estimated_tokens`, scaled so that the real prompt lands
+/// near the compaction threshold even when the estimate runs low.
+pub(crate) fn full_window_message_budget(
+    prompt_tokens: usize,
+    completion_tokens: usize,
+    context_window: usize,
+    compact_threshold: usize,
+    estimated_tokens: usize,
+) -> Option<usize> {
+    let target = compact_threshold.min(effective_compact_threshold(context_window));
+    let used = prompt_tokens.saturating_add(completion_tokens);
+    if prompt_tokens <= target || used.saturating_add(FULL_WINDOW_MARGIN_TOKENS) < context_window {
+        return None;
+    }
+    Some(estimated_tokens.saturating_mul(target) / prompt_tokens)
+}
 pub(crate) fn adaptive_reasoning_budget_cap(
     base_cap: u32,
     thinking: ThinkingLevel,

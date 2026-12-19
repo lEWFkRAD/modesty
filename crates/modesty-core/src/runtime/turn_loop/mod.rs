@@ -19,13 +19,13 @@ pub(crate) use fast_paths::is_trivial_greeting_or_phatic;
 #[cfg(test)]
 pub(super) use fast_paths::{is_direct_vision_inspect_prompt, strip_attached_image_markers};
 use modesty_rsi::TurnTrace;
-pub(crate) use policy::format_subagent_resource_meter;
 #[cfg(test)]
 pub(crate) use policy::{
     adaptive_reasoning_budget_cap, adaptive_reasoning_budget_cap_with, effective_compact_threshold,
     format_turn_resource_meter, is_likely_mutating_shell_cmd, should_emit_tir_bypass_nudge,
     tir_cap_reached, TurnVerifyTracker,
 };
+pub(crate) use policy::{format_subagent_resource_meter, full_window_message_budget};
 #[cfg(test)]
 pub(super) use policy::{is_verifiable_code_path, is_verification_command, tir_read_advice};
 use tokio::sync::mpsc::UnboundedSender;

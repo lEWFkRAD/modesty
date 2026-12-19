@@ -2,8 +2,8 @@ use super::fast_paths::{extract_tool_result_images, fold_earlier_in_turn_images}
 use super::message::{assistant_message, tool_message, user_message};
 use super::policy::{
     adaptive_reasoning_budget_cap, effective_compact_threshold, format_turn_resource_meter,
-    should_emit_tir_bypass_nudge, tir_cap_reached, tir_read_advice, TurnVerifyTracker,
-    VerifyStateUpdate,
+    full_window_message_budget, should_emit_tir_bypass_nudge, tir_cap_reached, tir_read_advice,
+    TurnVerifyTracker, VerifyStateUpdate,
 };
 use super::tool_waves::{
     self, execute_wave_call, PendingApprovalPaths, ToolCallEnv, ToolExecResult,
@@ -76,8 +76,18 @@ pub(super) struct TurnCounters {
     pub(super) empty_retries: EmptyRetryTracker,
     pub(super) tir_nudge: Option<String>,
     pub(super) empty_retry: Option<EmptyRetryDirective>,
+    /// Set once a full window has been compacted, until the model next replies.
+    pub(super) full_window_compacted: bool,
     pub(super) loop_guard: ToolLoopGuard,
     pub(super) tool_echo: Option<String>,
+}
+impl TurnCounters {
+    fn record_compaction(&mut self, saved_chars: usize) {
+        self.outer_compactions = self.outer_compactions.saturating_add(1);
+        self.outer_compaction_saved = self
+            .outer_compaction_saved
+            .saturating_add((saved_chars / 4) as u64);
+    }
 }
 #[derive(PartialEq)]
 pub(super) enum EmptyReplyAction {
@@ -186,12 +196,16 @@ impl<'a> TurnRunner<'a> {
             let empty = resp.tool_calls.is_empty() && resp.content.trim().is_empty();
             let cap = tir_cap_reached(empty, self.mp.is_tir, &resp.tir_hops, &resp.reasoning);
             if empty && !cap {
+                if self.recover_full_window(&resp, round) {
+                    continue;
+                }
                 if self.handle_empty_reply(&resp, round).await? == EmptyReplyAction::Stop {
                     break;
                 }
                 continue;
             }
             self.c.empty_retries.reset_consecutive();
+            self.c.full_window_compacted = false;
             // Duplicate-output guard: a generation that repeats (after
             // whitespace/case normalization) an assistant message already
             // produced in this same turn is a loop, not progress. End the turn
@@ -330,14 +344,16 @@ impl<'a> TurnRunner<'a> {
             }
         }
     }
-    fn compact_before_round(&mut self) {
-        let live_ctx = self
-            .rt
+    fn live_context_window(&self) -> usize {
+        self.rt
             .basalt
             .cached_status()
             .map(|(_, s)| s.ctx as usize)
             .filter(|&c| c >= 16_384)
-            .unwrap_or_else(|| self.rt.senses.proprio_config().context_window);
+            .unwrap_or_else(|| self.rt.senses.proprio_config().context_window)
+    }
+    fn compact_before_round(&mut self) {
+        let live_ctx = self.live_context_window();
         self.compact_threshold = std::env::var("MODESTY_INTRA_TURN_COMPACT_TOKENS")
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
@@ -353,11 +369,7 @@ impl<'a> TurnRunner<'a> {
         if saved == 0 {
             return;
         }
-        {
-            let c = &mut self.c;
-            c.outer_compactions = c.outer_compactions.saturating_add(1);
-            c.outer_compaction_saved = c.outer_compaction_saved.saturating_add((saved / 4) as u64);
-        }
+        self.c.record_compaction(saved);
         self.reason(format!(
             "\n[Harness: compacted ~{} tokens from earlier tool rounds to prevent context overflow]\n",
             saved / 4
@@ -578,10 +590,7 @@ impl<'a> TurnRunner<'a> {
             let saved = compact_messages_on_overflow(&mut self.msgs, live_threshold);
             if saved > 0 {
                 self.base_len = self.msgs.len().saturating_sub(ephemeral_count);
-                let c = &mut self.c;
-                c.outer_compactions = c.outer_compactions.saturating_add(1);
-                c.outer_compaction_saved =
-                    c.outer_compaction_saved.saturating_add((saved / 4) as u64);
+                self.c.record_compaction(saved);
                 self.reason(format!(
                     "\n[Harness: context limit hit — compacted ~{} tokens and retrying round]\n",
                     saved / 4
@@ -726,6 +735,47 @@ impl<'a> TurnRunner<'a> {
                 tir_hops: c.tir_hops.clone(),
             },
         );
+    }
+    /// An empty reply cut off by a full context window cannot be fixed by asking again:
+    /// compact the history so the next round has room. Returns false when the window was
+    /// not the cause or nothing could be freed, leaving it to `handle_empty_reply`.
+    fn recover_full_window(&mut self, resp: &TurnCompletion, round: usize) -> bool {
+        if self.c.full_window_compacted || round + 1 >= self.max_rounds {
+            return false;
+        }
+        let window = self.live_context_window();
+        let Some(budget) = full_window_message_budget(
+            resp.prompt_tokens as usize,
+            resp.completion_tokens as usize,
+            window,
+            self.compact_threshold,
+            estimate_messages_tokens(&self.msgs),
+        ) else {
+            return false;
+        };
+        let saved = compact_messages_on_overflow(&mut self.msgs, budget);
+        if saved == 0 {
+            return false;
+        }
+        self.c.full_window_compacted = true;
+        self.c.record_compaction(saved);
+        let summary = format!(
+            "context window full (prompt {} + completion {} of {window} tokens, round {round}, finish_reason={}); compacted ~{} tokens",
+            resp.prompt_tokens,
+            resp.completion_tokens,
+            resp.finish_reason.as_deref().unwrap_or("none"),
+            saved / 4
+        );
+        tracing::warn!(session_id = %self.sid, "{summary}");
+        self.audit("context_window_compaction", &summary, "retry", true, "");
+        self.reason(format!(
+            "\n[Harness: context window full — compacted ~{} tokens and retrying]\n",
+            saved / 4
+        ));
+        if self.c.tir_nudge.is_none() {
+            self.c.tir_nudge = self.rt.compact_orders_digest();
+        }
+        true
     }
     async fn handle_empty_reply(
         &mut self,

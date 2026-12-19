@@ -28,6 +28,9 @@ mod turn_loop_transport_tests {
     use crate::config::ModelInfo;
     use crate::events::BasaltStatus;
     use crate::llm::{BoxFuture, LlmError, LlmTransport, TurnCompletion};
+    use crate::runtime::turn_loop::message::user_message;
+    use crate::runtime::turn_loop::policy::full_window_message_budget;
+    use crate::subagents::{SubagentDetail, SubagentSpawnRequest, SubagentTraceEvent};
     use crate::tool_adapt::ModelProfile;
     use modesty_secrets::SecretVault;
     use std::collections::VecDeque;
@@ -381,6 +384,227 @@ mod turn_loop_transport_tests {
             calls[1].messages_len > calls[0].messages_len,
             "empty retry should append ephemeral nudge message"
         );
+    }
+    /// Empty reply cut off by a full 262,144-token window, as the server reports it:
+    /// HTTP 200, a normal finish reason, and reasoning but no text.
+    fn full_window_completion(finish_reason: &str) -> TurnCompletion {
+        let mut comp = text_completion("", "reasoning cut off mid-sen");
+        comp.prompt_tokens = 261_654;
+        comp.completion_tokens = 490;
+        comp.finish_reason = Some(finish_reason.to_string());
+        comp
+    }
+    async fn seed_large_history(rt: &ModestyRuntime, sid: &str) {
+        for _ in 0..6 {
+            rt.sessions
+                .append_message(sid, &user_message("X".repeat(6000)))
+                .await
+                .unwrap();
+        }
+    }
+    fn audit_count(rt: &ModestyRuntime, sid: &str, kind: &str) -> usize {
+        rt.effects
+            .audit_recent(50)
+            .unwrap()
+            .iter()
+            .filter(|r| r.kind == kind && r.session_id == sid)
+            .count()
+    }
+    #[tokio::test]
+    async fn empty_reply_at_full_context_window_compacts_before_retrying() {
+        // Regression: a reply cut off by a full window was retried against the same full
+        // context until the turn gave up. The server reports "length" or "stop" for it.
+        for finish_reason in ["length", "stop"] {
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = test_config(&dir, "off");
+            let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+            let transport = Arc::new(InMemoryTransport::new(vec![
+                ScriptedResponse::Ok(full_window_completion(finish_reason)),
+                ScriptedResponse::Ok(text_completion("Recovered after compaction.", "")),
+            ]));
+            rt.basalt.set_transport_override(Some(transport.clone()));
+            let sid = rt.create_session().await;
+            seed_large_history(&rt, &sid).await;
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let trace = rt.run_turn(&sid, "Summarize now", tx).await.unwrap();
+            assert!(trace
+                .response_preview
+                .contains("Recovered after compaction."));
+            let calls = transport.recorded.lock().unwrap();
+            assert_eq!(calls.len(), 2);
+            let sent =
+                |i: usize| -> usize { calls[i].messages.iter().map(|m| m.content.len()).sum() };
+            assert!(
+                sent(1) < sent(0),
+                "{finish_reason}: retry must send a smaller prompt ({} -> {} bytes)",
+                sent(0),
+                sent(1)
+            );
+            assert_eq!(
+                calls[1].thinking, calls[0].thinking,
+                "the window was the problem, so the retry keeps its thinking level"
+            );
+            assert_eq!(audit_count(&rt, &sid, "context_window_compaction"), 1);
+            assert_eq!(audit_count(&rt, &sid, "empty_completion_retry"), 0);
+        }
+    }
+    #[test]
+    fn full_window_budget_needs_history_to_fill_the_window() {
+        let budget = |prompt, completion| {
+            full_window_message_budget(prompt, completion, 262_144, 183_500, 150_000)
+        };
+        // Both stalls from the report. The estimate was low, so the budget scales below it.
+        assert_eq!(budget(261_654, 490), Some(150_000 * 183_500 / 261_654));
+        assert_eq!(budget(262_029, 115), Some(150_000 * 183_500 / 262_029));
+        // Room was left, so the window was not the limit.
+        assert_eq!(budget(234_000, 373), None);
+        // Runaway reasoning after a small prompt: compacting history would not help.
+        assert_eq!(budget(80_000, 182_144), None);
+        // No usage reported by the server.
+        assert_eq!(budget(0, 0), None);
+        // A compaction override above the window must not disable recovery.
+        assert!(full_window_message_budget(261_654, 490, 262_144, 1_000_000, 150_000).is_some());
+    }
+    #[tokio::test]
+    async fn window_still_full_after_compaction_falls_back_to_bounded_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = test_config(&dir, "off");
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let transport = Arc::new(InMemoryTransport::new(
+            (0..8)
+                .map(|_| ScriptedResponse::Ok(full_window_completion("length")))
+                .collect(),
+        ));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+        let sid = rt.create_session().await;
+        seed_large_history(&rt, &sid).await;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn(&sid, "Summarize now", tx).await.unwrap();
+        assert_eq!(
+            transport.recorded.lock().unwrap().len(),
+            4,
+            "first attempt, one compacted retry, then two empty-completion retries"
+        );
+        assert_eq!(audit_count(&rt, &sid, "context_window_compaction"), 1);
+        assert_eq!(audit_count(&rt, &sid, "empty_completion_retry"), 2);
+        assert_eq!(audit_count(&rt, &sid, "empty_completion_stop"), 1);
+    }
+    /// Run a subagent that reads three files of `lines` lines, then gets `after_reads`.
+    async fn run_subagent_after_reads(
+        lines: usize,
+        after_reads: Vec<ScriptedResponse>,
+    ) -> (Arc<InMemoryTransport>, SubagentDetail) {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = ModestyRuntime::init(test_config(&dir, "off"), SecretVault::in_memory()).unwrap();
+        let mut replies = Vec::new();
+        for i in 0..3 {
+            let name = format!("notes{i}.txt");
+            std::fs::write(dir.path().join(&name), "lorem ipsum\n".repeat(lines)).unwrap();
+            let mut read = text_completion("", "");
+            read.tool_calls.push(ToolCall {
+                id: format!("call_read_{i}"),
+                name: "read_file".into(),
+                arguments: json!({ "path": name }).to_string(),
+                extra_content: None,
+            });
+            replies.push(ScriptedResponse::Ok(read));
+        }
+        replies.extend(after_reads);
+        let transport = Arc::new(InMemoryTransport::new(replies));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+        let info = rt
+            .spawn_subagent_direct(
+                SubagentSpawnRequest {
+                    parent_session_id: rt.create_session().await,
+                    role: "researcher".into(),
+                    persona: String::new(),
+                    prompt: "Summarize the notes".into(),
+                    context: None,
+                    read_only: Some(true),
+                    max_steps: 10,
+                    execution_timeout_secs: 30,
+                    model: None,
+                    thinking_level: None,
+                    allowed_tools: None,
+                    cwd: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        rt.subagents.wait(Some(vec![info.id.clone()]), 30).await;
+        let detail = rt.inspect_subagent(&info.id, 100, true).await.unwrap();
+        (transport, detail)
+    }
+    fn compaction_retries(detail: &SubagentDetail) -> usize {
+        let is_compaction = |e: &&SubagentTraceEvent| {
+            e.kind == "retry" && e.label.starts_with("Context window full")
+        };
+        detail.events.iter().filter(is_compaction).count()
+    }
+    #[tokio::test]
+    async fn subagent_empty_reply_at_full_context_window_compacts_before_retrying() {
+        for finish_reason in ["length", "stop"] {
+            let (transport, detail) = run_subagent_after_reads(
+                400,
+                vec![
+                    ScriptedResponse::Ok(full_window_completion(finish_reason)),
+                    ScriptedResponse::Ok(text_completion("Recovered after compaction.", "")),
+                ],
+            )
+            .await;
+            assert_eq!(detail.info.status, "done");
+            assert_eq!(detail.info.summary, "Recovered after compaction.");
+            let calls = transport.recorded.lock().unwrap();
+            assert_eq!(calls.len(), 5);
+            let sent =
+                |i: usize| -> usize { calls[i].messages.iter().map(|m| m.content.len()).sum() };
+            assert!(
+                sent(4) < sent(3),
+                "{finish_reason}: retry must send a smaller prompt ({} -> {} bytes)",
+                sent(3),
+                sent(4)
+            );
+            assert_eq!(
+                calls[4].messages[1].content, "Summarize the notes",
+                "the subagent must keep its task"
+            );
+            assert_eq!(calls[4].thinking, calls[3].thinking);
+            assert_eq!(compaction_retries(&detail), 1);
+        }
+    }
+    #[tokio::test]
+    async fn subagent_window_still_full_after_compaction_falls_back_to_bounded_retries() {
+        let still_full = (0..8)
+            .map(|_| ScriptedResponse::Ok(full_window_completion("length")))
+            .collect();
+        let (transport, detail) = run_subagent_after_reads(400, still_full).await;
+        assert_eq!(
+            transport.recorded.lock().unwrap().len(),
+            8,
+            "three reads, first attempt, one compacted retry, two empty-reply retries, wrap-up"
+        );
+        assert_eq!(compaction_retries(&detail), 1);
+    }
+    #[tokio::test]
+    async fn subagent_keeps_its_task_when_overflow_drops_old_messages() {
+        // Short reads leave nothing to trim, so compaction has to drop old messages.
+        let (transport, detail) = run_subagent_after_reads(
+            2,
+            vec![
+                ScriptedResponse::Err(LlmError::ContextOverflow {
+                    provider: "basalt".to_string(),
+                    status: 400,
+                    body: "context overflow in prefill".to_string(),
+                }),
+                ScriptedResponse::Ok(text_completion("Recovered after overflow.", "")),
+            ],
+        )
+        .await;
+        assert_eq!(detail.info.summary, "Recovered after overflow.");
+        let calls = transport.recorded.lock().unwrap();
+        assert_eq!(calls[4].messages[1].content, "Summarize the notes");
+        assert!(calls[4].messages[2].content.contains("dropped"));
     }
     #[tokio::test]
     async fn finish_reason_error_overflow_routes_to_compaction_without_persisting_error_text() {

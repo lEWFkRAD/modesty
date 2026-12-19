@@ -49,7 +49,7 @@ pub(crate) fn scrub_with_rwlock(
 fn compact_keeping_task(messages: &mut Vec<ChatMessage>, budget_tokens: usize) -> usize {
     let len_before = messages.len();
     let mut head: Vec<ChatMessage> = messages.iter().take(2).cloned().collect();
-    let saved = compact_messages_on_overflow(messages, budget_tokens);
+    let saved = compact_messages_on_overflow(messages, budget_tokens, 0);
     if messages.len() < len_before {
         compact_intra_turn_messages(&mut head, 0);
         messages.splice(..1, head);

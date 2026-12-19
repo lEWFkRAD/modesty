@@ -581,10 +581,12 @@ const OVERSIZED_TAIL_MESSAGE_TOKENS: usize = 8_000;
 /// first trims earlier messages in-place, and if the history still exceeds `drop_threshold_tokens`
 /// (or if `saved == 0` so in-place trimming freed nothing on an actual provider overflow)
 /// drops the oldest non-system messages aligned to a clean `user` boundary so retries never send
-/// orphaned `role: "tool"` messages.
+/// orphaned `role: "tool"` messages. The last `keep_user_msgs` `user` messages may be trimmed but
+/// are never dropped: they go right after the note that lists what was.
 pub(crate) fn compact_messages_on_overflow(
     msgs: &mut Vec<ChatMessage>,
     drop_threshold_tokens: usize,
+    keep_user_msgs: usize,
 ) -> usize {
     let mut saved = compact_intra_turn_messages(msgs, 4);
     // If the prompt still exceeds the live threshold, allow trimming an oversized tail
@@ -614,14 +616,30 @@ pub(crate) fn compact_messages_on_overflow(
                 }
             }
         }
-        if drop_end > 1 && drop_end < msgs.len() {
-            let dropped_chars: usize = msgs[1..drop_end].iter().map(|m| m.content.len()).sum();
-            let dropped_count = drop_end - 1;
+        let keep_from = msgs
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.role == "user")
+            .rev()
+            .take(keep_user_msgs)
+            .last()
+            .map_or(msgs.len(), |(i, _)| i);
+        let (mut kept, mut dropped) = (Vec::new(), Vec::new());
+        for (i, m) in msgs.iter().enumerate().take(drop_end).skip(1) {
+            if i >= keep_from && m.role == "user" {
+                kept.push(m.clone());
+            } else {
+                dropped.push(m);
+            }
+        }
+        if !dropped.is_empty() && drop_end < msgs.len() {
+            let dropped_chars: usize = dropped.iter().map(|m| m.content.len()).sum();
+            let dropped_count = dropped.len();
             // Build a compact Turn Map (Session Tier 1) of dropped user turns so the model can
             // retrieve any earlier turn verbatim via `search_session` / `read_session`.
             let mut turn_map_lines: Vec<String> = Vec::new();
             let mut turn_num = 0usize;
-            for m in &msgs[1..drop_end] {
+            for m in dropped {
                 if m.role == "user" {
                     turn_num += 1;
                     if turn_map_lines.len() < 25 {
@@ -669,6 +687,7 @@ pub(crate) fn compact_messages_on_overflow(
                     tir_hops: None,
                 },
             );
+            msgs.splice(2..2, kept);
             // Defensive pass: guarantee zero orphaned `role: "tool"` messages survive into retry.
             let _ = sanitize_tool_call_history(msgs);
             saved += dropped_chars.max(dropped_count);
@@ -1341,7 +1360,7 @@ mod compaction_tests {
                 None,
             ));
         }
-        let saved = compact_messages_on_overflow(&mut msgs, 200);
+        let saved = compact_messages_on_overflow(&mut msgs, 200, 0);
         assert!(saved > 0);
         assert_eq!(msgs.len(), 6); // system + overflow marker + last 4 verbatim
         let marker = &msgs[1].content;
@@ -1380,7 +1399,7 @@ mod compaction_tests {
         // Actually add one more user so tail of 4 starts at tool(call_3).
         msgs.push(mk_msg("user", "next question", None));
         msgs.push(mk_msg("assistant", "thinking", None));
-        let saved = compact_messages_on_overflow(&mut msgs, 200_000);
+        let saved = compact_messages_on_overflow(&mut msgs, 200_000, 0);
         assert!(
             saved > 0,
             "must drop oldest messages even below 200K when trim saved 0"
@@ -1527,7 +1546,7 @@ mod compaction_tests {
         let before = estimate_messages_tokens(&msgs);
         // Threshold lower than the single huge tail message; len <= 6 so only tail
         // trimming (not old-message dropping) can reduce it.
-        let saved = compact_messages_on_overflow(&mut msgs, 1_000);
+        let saved = compact_messages_on_overflow(&mut msgs, 1_000, 0);
         assert!(saved > 0, "oversized tail message must be compacted");
         assert!(estimate_messages_tokens(&msgs) < before);
         assert!(msgs.last().unwrap().content.contains("compacted"));
@@ -1540,7 +1559,7 @@ mod compaction_tests {
             mk_msg("assistant", "hello", None),
             mk_msg("tool", "small output", None),
         ];
-        let saved_small = compact_messages_on_overflow(&mut small, 1_000_000);
+        let saved_small = compact_messages_on_overflow(&mut small, 1_000_000, 0);
         assert_eq!(saved_small, 0);
         assert_eq!(small.last().unwrap().content, "small output");
     }

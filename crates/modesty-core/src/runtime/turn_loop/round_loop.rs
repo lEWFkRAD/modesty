@@ -152,6 +152,9 @@ pub(super) struct TurnRunner<'a> {
     pub(super) cp_created: Arc<AtomicBool>,
     pub(super) cp_lock: Arc<Mutex<()>>,
     pub(super) base_len: usize,
+    /// How many of the last `user` messages belong to this turn: the request, plus any
+    /// goal/plan notes placed after it when a turn resumes after an approval.
+    pub(super) turn_user_msgs: usize,
     pub(super) compact_threshold: usize,
     pub(super) tool_schema_tokens: usize,
     /// Resource-meter line queued for the next transient round ephemeral.
@@ -186,8 +189,8 @@ impl<'a> TurnRunner<'a> {
                 break;
             }
             self.compact_before_round();
-            let (retry, eph) = self.prepare_round_ephemerals(round);
-            let Some(resp) = self.stream_round(round, retry.as_ref(), eph).await? else {
+            let retry = self.prepare_round_ephemerals(round);
+            let Some(resp) = self.stream_round(round, retry.as_ref()).await? else {
                 break;
             };
             self.msgs.truncate(self.base_len);
@@ -380,7 +383,7 @@ impl<'a> TurnRunner<'a> {
             }
         }
     }
-    fn prepare_round_ephemerals(&mut self, round: usize) -> (Option<EmptyRetryDirective>, usize) {
+    fn prepare_round_ephemerals(&mut self, round: usize) -> Option<EmptyRetryDirective> {
         // Keep only the newest in-turn image frame as a real image so Barbatos' KV
         // snapshot can grow past earlier screenshots on every subsequent round.
         fold_earlier_in_turn_images(&mut self.msgs);
@@ -403,14 +406,12 @@ impl<'a> TurnRunner<'a> {
                 "[Harness note: 3 tool rounds remain in this turn. Finish your active edits or give a concise status report.]".to_string(),
             ));
         }
-        let count = self.msgs.len().saturating_sub(self.base_len);
-        (retry, count)
+        retry
     }
     async fn stream_round(
         &mut self,
         round: usize,
         retry: Option<&EmptyRetryDirective>,
-        ephemeral_count: usize,
     ) -> Result<Option<TurnCompletion>> {
         let round_thinking = retry
             .and_then(|d| d.thinking_override)
@@ -504,7 +505,7 @@ impl<'a> TurnRunner<'a> {
                 Ok(mut c) => {
                     if let Some(err) = self.inline_completion_error(&c) {
                         match self
-                            .recover_stream_error(err, round, &mut retry_state, ephemeral_count)
+                            .recover_stream_error(err, round, &mut retry_state)
                             .await?
                         {
                             RoundRecovery::Continue => continue,
@@ -553,7 +554,7 @@ impl<'a> TurnRunner<'a> {
                 }
                 Err(e) => {
                     match self
-                        .recover_stream_error(e, round, &mut retry_state, ephemeral_count)
+                        .recover_stream_error(e, round, &mut retry_state)
                         .await?
                     {
                         RoundRecovery::Continue => continue,
@@ -582,14 +583,12 @@ impl<'a> TurnRunner<'a> {
         e: anyhow::Error,
         round: usize,
         retry_state: &mut RoundRetryState,
-        ephemeral_count: usize,
     ) -> Result<RoundRecovery> {
         if is_context_overflow_error(&e) && !retry_state.overflow_tried {
             retry_state.overflow_tried = true;
             let live_threshold = self.compact_threshold.max(1);
-            let saved = compact_messages_on_overflow(&mut self.msgs, live_threshold);
+            let saved = self.compact_on_overflow(live_threshold);
             if saved > 0 {
-                self.base_len = self.msgs.len().saturating_sub(ephemeral_count);
                 self.c.record_compaction(saved);
                 self.reason(format!(
                     "\n[Harness: context limit hit — compacted ~{} tokens and retrying round]\n",
@@ -736,6 +735,17 @@ impl<'a> TurnRunner<'a> {
             },
         );
     }
+    /// Overflow compaction that keeps this turn's request. The round's temporary notes are
+    /// set aside meanwhile: they are `user` messages, which compaction prefers to cut up to,
+    /// so it could drop every recent tool result.
+    fn compact_on_overflow(&mut self, budget_tokens: usize) -> usize {
+        let notes = self.msgs.split_off(self.base_len);
+        let saved =
+            compact_messages_on_overflow(&mut self.msgs, budget_tokens, self.turn_user_msgs);
+        self.base_len = self.msgs.len();
+        self.msgs.extend(notes);
+        saved
+    }
     /// An empty reply cut off by a full context window cannot be fixed by asking again:
     /// compact the history so the next round has room. Returns false when the window was
     /// not the cause or nothing could be freed, leaving it to `handle_empty_reply`.
@@ -753,7 +763,7 @@ impl<'a> TurnRunner<'a> {
         ) else {
             return false;
         };
-        let saved = compact_messages_on_overflow(&mut self.msgs, budget);
+        let saved = self.compact_on_overflow(budget);
         if saved == 0 {
             return false;
         }

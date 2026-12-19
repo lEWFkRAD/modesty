@@ -181,22 +181,23 @@ pub(super) async fn prepare_runner<'a>(
         max_tokens_override,
         ..BasaltRequestOptions::default()
     };
-    let (messages, outer_kv_tokens_saved, firewall_active) = assemble_turn_messages(
-        rt,
-        TurnMessageAssembly {
-            session_id,
-            prompt_label,
-            images,
-            active_scope: active_scope.as_ref(),
-            active_model: &active_model,
-            model_profile: &model_profile,
-            phatic_fast_path,
-            vision_fast_path,
-            prompt_open_loops: &prompt_open_loops,
-        },
-        history,
-    )
-    .await?;
+    let (messages, turn_user_msgs, outer_kv_tokens_saved, firewall_active) =
+        assemble_turn_messages(
+            rt,
+            TurnMessageAssembly {
+                session_id,
+                prompt_label,
+                images,
+                active_scope: active_scope.as_ref(),
+                active_model: &active_model,
+                model_profile: &model_profile,
+                phatic_fast_path,
+                vision_fast_path,
+                prompt_open_loops: &prompt_open_loops,
+            },
+            history,
+        )
+        .await?;
     let verify_profile = active_scope
         .as_ref()
         .map(|s| s.effective_verification_profile())
@@ -255,6 +256,7 @@ pub(super) async fn prepare_runner<'a>(
         cp_created: Arc::new(AtomicBool::new(false)),
         cp_lock: Arc::new(Mutex::new(())),
         base_len: 0,
+        turn_user_msgs,
         compact_threshold: 0,
         tool_schema_tokens,
         pending_resource_meter: None,
@@ -264,7 +266,7 @@ async fn assemble_turn_messages(
     rt: &ModestyRuntime,
     ctx: TurnMessageAssembly<'_>,
     mut history: Vec<ChatMessage>,
-) -> Result<(Vec<ChatMessage>, u64, bool)> {
+) -> Result<(Vec<ChatMessage>, usize, u64, bool)> {
     let TurnMessageAssembly {
         session_id,
         prompt_label,
@@ -310,6 +312,15 @@ async fn assemble_turn_messages(
         };
     let pinned_tail_notes =
         rt.resolve_pinned_tail_notes(session_id, history.len(), insert_idx, dynamic_tail_note);
+    let turn_user_msgs = history
+        .iter()
+        .rposition(|m| m.role == "user")
+        .map_or(0, |request| {
+            1 + pinned_tail_notes
+                .iter()
+                .filter(|(idx, _)| *idx > request)
+                .count()
+        });
     let sense_prologue = if prompt_label == "[continued after approval]" {
         crate::senses::TurnSensePrologue::default()
     } else {
@@ -374,7 +385,12 @@ async fn assemble_turn_messages(
             images,
         },
     );
-    Ok((messages, outer_kv_tokens_saved, firewall_active))
+    Ok((
+        messages,
+        turn_user_msgs,
+        outer_kv_tokens_saved,
+        firewall_active,
+    ))
 }
 fn append_note(existing: Option<String>, note: &str) -> String {
     match existing {

@@ -26,9 +26,9 @@ mod support {
 mod turn_loop_transport_tests {
     use super::support::*;
     use crate::config::ModelInfo;
-    use crate::events::BasaltStatus;
+    use crate::events::{BasaltStatus, GoalState};
     use crate::llm::{BoxFuture, LlmError, LlmTransport, TurnCompletion};
-    use crate::runtime::turn_loop::message::user_message;
+    use crate::runtime::turn_loop::message::{assistant_message, user_message};
     use crate::runtime::turn_loop::policy::full_window_message_budget;
     use crate::subagents::{SubagentDetail, SubagentSpawnRequest, SubagentTraceEvent};
     use crate::tool_adapt::ModelProfile;
@@ -605,6 +605,134 @@ mod turn_loop_transport_tests {
         let calls = transport.recorded.lock().unwrap();
         assert_eq!(calls[4].messages[1].content, "Summarize the notes");
         assert!(calls[4].messages[2].content.contains("dropped"));
+    }
+    #[tokio::test]
+    async fn current_request_survives_when_compaction_drops_old_messages() {
+        // Regression: a request older than the last four messages was cut to a 90-character
+        // preview, so the model carried on without its full instructions.
+        let overflow = || {
+            ScriptedResponse::Err(LlmError::ContextOverflow {
+                provider: "basalt".to_string(),
+                status: 400,
+                body: "context overflow in prefill".to_string(),
+            })
+        };
+        let full_window = || ScriptedResponse::Ok(full_window_completion("length"));
+        let request = format!(
+            "Check the notes. {} Never edit the config file.",
+            "Work through them one at a time and compare each with the last. ".repeat(3)
+        );
+        for cut_off in [overflow as fn() -> ScriptedResponse, full_window] {
+            let dir = tempfile::tempdir().unwrap();
+            let rt =
+                ModestyRuntime::init(test_config(&dir, "off"), SecretVault::in_memory()).unwrap();
+            let read = |i: usize| {
+                let name = format!("notes{i}.txt");
+                std::fs::write(dir.path().join(&name), "lorem ipsum").unwrap();
+                let mut read = text_completion("", "");
+                read.tool_calls.push(ToolCall {
+                    id: format!("call_read_{i}"),
+                    name: "read_file".into(),
+                    arguments: json!({ "path": name }).to_string(),
+                    extra_content: None,
+                });
+                ScriptedResponse::Ok(read)
+            };
+            // Two compactions in one turn: the request must survive the second as well.
+            let transport = Arc::new(InMemoryTransport::new(vec![
+                read(0),
+                read(1),
+                read(2),
+                cut_off(),
+                read(3),
+                read(4),
+                cut_off(),
+                ScriptedResponse::Ok(text_completion("All checked.", "")),
+            ]));
+            rt.basalt.set_transport_override(Some(transport.clone()));
+            let sid = rt.create_session().await;
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            rt.run_turn(&sid, &request, tx).await.unwrap();
+            let calls = transport.recorded.lock().unwrap();
+            assert_eq!(calls.len(), 8);
+            for i in [4, 7] {
+                let sent = &calls[i].messages;
+                assert!(
+                    sent.iter().any(|m| m.content.contains("dropped")),
+                    "call {i}: the test must exercise dropping"
+                );
+                assert!(
+                    sent.iter().any(|m| m.role == "tool"),
+                    "call {i}: recent tool results must survive"
+                );
+                let copies = sent.iter().filter(|m| m.content.contains(&request)).count();
+                assert_eq!(copies, 1, "call {i}: {sent:#?}");
+            }
+        }
+    }
+    #[tokio::test]
+    async fn resumed_turn_keeps_its_request_when_compaction_drops_old_messages() {
+        // A turn resumed after an approval puts the goal note after the request, so the
+        // request is no longer the last `user` message.
+        let dir = tempfile::tempdir().unwrap();
+        let rt = ModestyRuntime::init(test_config(&dir, "off"), SecretVault::in_memory()).unwrap();
+        rt.save_goal(&GoalState {
+            text: "Ship the release".to_string(),
+            status: "active".to_string(),
+            created_at: String::new(),
+            updated_at: String::new(),
+            log: vec![],
+            watch_enabled: false,
+        })
+        .unwrap();
+        let sid = rt.create_session().await;
+        let request = format!(
+            "{} Never edit the config file.",
+            "Check each note. ".repeat(10)
+        );
+        let mut history = vec![user_message(request.clone())];
+        for i in 0..4 {
+            let id = format!("call_read_{i}");
+            let call = json!([{
+                "id": id,
+                "type": "function",
+                "function": { "name": "read_file", "arguments": "{}" }
+            }]);
+            history.push(assistant_message(
+                String::new(),
+                String::new(),
+                Some(call),
+                vec![],
+            ));
+            let mut result = user_message("lorem ipsum".to_string());
+            result.role = "tool".to_string();
+            result.name = Some("read_file".to_string());
+            result.tool_call_id = Some(id);
+            history.push(result);
+        }
+        for m in &history {
+            rt.sessions.append_message(&sid, m).await.unwrap();
+        }
+        let transport = Arc::new(InMemoryTransport::new(vec![
+            ScriptedResponse::Ok(full_window_completion("length")),
+            ScriptedResponse::Ok(text_completion("All checked.", "")),
+        ]));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        rt.continue_turn(&sid, tx).await.unwrap();
+        let calls = transport.recorded.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        let position = |call: usize, text: &str| {
+            let sent = &calls[call].messages;
+            sent.iter().position(|m| m.content.contains(text))
+        };
+        assert!(position(0, "## Active Goal") > position(0, &request));
+        assert!(
+            position(1, "dropped").is_some(),
+            "the test must exercise dropping"
+        );
+        assert!(position(1, &request).is_some(), "{:#?}", calls[1].messages);
+        assert!(position(1, "## Active Goal") > position(1, &request));
     }
     #[tokio::test]
     async fn finish_reason_error_overflow_routes_to_compaction_without_persisting_error_text() {

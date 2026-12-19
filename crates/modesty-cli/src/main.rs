@@ -966,6 +966,7 @@ async fn cmd_ask(
                 );
             }
             StreamEvent::ToolCallProgress { .. } => {}
+            StreamEvent::ToolCallHeartbeat { .. } => {}
             StreamEvent::ToolCallPending { approval } => {
                 eprintln!(
                     "\n{} {} — {}",
@@ -975,7 +976,7 @@ async fn cmd_ask(
                 );
                 pending_ids.push(approval.id);
             }
-            StreamEvent::ToolExecuted { tool, outcome } => {
+            StreamEvent::ToolExecuted { tool, outcome, .. } => {
                 eprintln!(
                     "\n{} {}",
                     te_ansi::mint(&format!(
@@ -1165,6 +1166,7 @@ async fn cmd_ask(
                         eprintln!("\n[KV-FOLD {hops_compressed} hops, -{tokens_saved} tok]");
                     }
                     StreamEvent::ToolCallProgress { .. } => {}
+                    StreamEvent::ToolCallHeartbeat { .. } => {}
                     StreamEvent::ToolCallPending { approval } => {
                         eprintln!(
                             "\n[APPROVAL REQUIRED {:?}] {} — {}",
@@ -1174,7 +1176,7 @@ async fn cmd_ask(
                         );
                         pending_ids.push(approval.id);
                     }
-                    StreamEvent::ToolExecuted { tool, outcome } => {
+                    StreamEvent::ToolExecuted { tool, outcome, .. } => {
                         eprintln!("\n[EFFECT {tool} -> {}] {}", outcome.status, outcome.output);
                     }
                     StreamEvent::FileAttached {

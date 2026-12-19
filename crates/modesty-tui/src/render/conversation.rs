@@ -244,6 +244,9 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
         None => inner,
     };
 
+    // Record the transcript pane first: line building fits to its width, and the event
+    // loop uses it for mouse text selection.
+    state.transcript_area = Some(msg_area);
     let lines = build_conversation_lines(state);
     let inner_width = msg_area.width.max(1) as usize;
     let inner_height = msg_area.height.max(1) as usize;
@@ -290,9 +293,7 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
         .scroll((sub_offset.min(u16::MAX as usize) as u16, 0));
     f.render_widget(para, msg_area);
 
-    // Mouse text selection: record the transcript pane rect for the event loop, then
-    // paint the active drag-selection highlight over the painted cells.
-    state.transcript_area = Some(msg_area);
+    // Paint the active drag-selection highlight over the painted cells.
     if let Some(sel) = state.selection {
         if !sel.is_empty() {
             let sel_style = selection_style(&state.palette());

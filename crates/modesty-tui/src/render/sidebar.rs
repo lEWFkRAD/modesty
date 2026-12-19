@@ -7,6 +7,7 @@ use ratatui::{
     Frame,
 };
 use std::time::Instant;
+use unicode_width::UnicodeWidthChar;
 
 pub(crate) fn bar_meter(pct: u32, width: usize) -> String {
     let clamped = pct.min(100) as usize;
@@ -319,6 +320,31 @@ pub(crate) fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
     f.render_widget(List::new(items), inner);
 }
 
+/// Seconds of silence (no stream event) before a turn is considered stalled.
+const STALL_THRESHOLD_SECS: u64 = 20;
+
+/// Truncate `s` to at most `max` display columns, appending an ellipsis when cut.
+fn truncate_to_width(s: &str, max: usize) -> String {
+    if display_width(s) <= max {
+        return s.to_string();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut w = 0usize;
+    for ch in s.chars() {
+        let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if w + cw + 1 > max {
+            break;
+        }
+        w += cw;
+        out.push(ch);
+    }
+    out.push('…');
+    out
+}
+
 pub(crate) fn render_reactive_hairline(f: &mut Frame, area: Rect, state: &AppState) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -334,13 +360,34 @@ pub(crate) fn render_reactive_hairline(f: &mut Frame, area: Rect, state: &AppSta
         return;
     }
 
+    // The live status owns the row: only its text is shortened, so the elapsed time or
+    // stall notice after it always stays visible. Its orb lines up with the reply
+    // indicator above and the prompt below.
+    let fit_status = |lead: String, status: &str, tail: String| {
+        let room = usable.saturating_sub(display_width(&lead) + display_width(&tail));
+        let fitted = format!("{lead}{}{tail}", truncate_to_width(status, room));
+        truncate_to_width(&fitted, usable)
+    };
     let hint = if let Some(st) = &state.live_status {
-        let orb = ORB_FRAMES[((anim * 5.0) as usize) % ORB_FRAMES.len()];
-        let elapsed = state
-            .turn_started
-            .map(|t| format!(" {:.1}s", t.elapsed().as_secs_f64()))
-            .unwrap_or_default();
-        format!("  {orb} {st}{elapsed} · esc")
+        // Stall detection: a turn is active but no stream event has arrived for
+        // over the stall threshold. Silence becomes interpretable: the orb goes
+        // static/hollow and the strip says how long we've been deaf.
+        let deaf_secs = state
+            .last_event_at
+            .or(state.turn_started)
+            .map(|t| t.elapsed().as_secs());
+        let stalled = state.is_streaming() && deaf_secs.is_some_and(|s| s >= STALL_THRESHOLD_SECS);
+        if stalled {
+            let deaf = deaf_secs.unwrap_or(0);
+            fit_status("○ ".into(), st, format!(" · no activity {deaf}s · esc "))
+        } else {
+            let orb = ORB_FRAMES[((anim * 5.0) as usize) % ORB_FRAMES.len()];
+            let elapsed = state
+                .turn_started
+                .map(|t| format!(" {:.1}s", t.elapsed().as_secs_f64()))
+                .unwrap_or_default();
+            fit_status(format!("{orb} "), st, format!("{elapsed} · esc "))
+        }
     } else if state.scroll > 0 {
         format!("  ↑{} · end", state.scroll)
     } else if state.latest_checkpoint.is_some() {
@@ -349,8 +396,15 @@ pub(crate) fn render_reactive_hairline(f: &mut Frame, area: Rect, state: &AppSta
         "  ↵ send · /help".to_string()
     };
     let hint_w = Span::raw(&hint).width();
-    let show_hint = usable > hint_w + 10;
-    let line_w = if show_hint { usable - hint_w } else { usable };
+    // A live status is always shown, first, with the hairline filling the rest of the row.
+    // When idle the hairline comes first and the hint follows only if it comfortably fits.
+    let active = state.live_status.is_some();
+    let show_hint = active || usable > hint_w + 10;
+    let line_w = if show_hint {
+        usable.saturating_sub(hint_w)
+    } else {
+        usable
+    };
 
     let key_ripple = if state.motion_enabled {
         state.last_key_at.and_then(|t| {
@@ -485,7 +539,12 @@ pub(crate) fn render_reactive_hairline(f: &mut Frame, area: Rect, state: &AppSta
         } else {
             pal.dim
         };
-        spans.push(Span::styled(hint, Style::default().fg(hint_fg)));
+        let hint = Span::styled(hint, Style::default().fg(hint_fg));
+        if active {
+            spans.insert(1, hint); // right after the left padding
+        } else {
+            spans.push(hint);
+        }
     }
 
     f.render_widget(Paragraph::new(Line::from(spans)), area);

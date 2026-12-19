@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use modesty_effects::{EffectOutcome, EffectRequest, HookEvent};
 
+use super::tool_waves::effect_detail;
 use crate::checkpoints::CheckpointInfo;
 use crate::events::StreamEvent;
 use crate::memory::offload_large_tool_output;
@@ -97,6 +98,7 @@ impl ModestyRuntime {
                         &pending.request,
                         "approved",
                         active_scope.as_ref(),
+                        None,
                     )
                     .await;
                 let target_path = match &pending.request {
@@ -145,11 +147,12 @@ impl ModestyRuntime {
         } else {
             format!("DENIED BY USER: {}", outcome.output)
         };
+        let call_id = pending.tool_call_id.unwrap_or(pending.id);
         let tool_msg = ChatMessage {
             role: "tool".to_string(),
             content,
             reasoning_content: None,
-            tool_call_id: Some(pending.tool_call_id.unwrap_or_else(|| pending.id.clone())),
+            tool_call_id: Some(call_id.clone()),
             name: Some(tool.clone()),
             tool_calls: None,
             images: None,
@@ -158,6 +161,8 @@ impl ModestyRuntime {
         let _ = self.sessions.append_message(&sid, &tool_msg).await;
         let _ = tx.send(StreamEvent::ToolExecuted {
             tool,
+            call_id: Some(call_id),
+            detail: effect_detail(self, &pending.request),
             outcome: outcome.clone(),
         });
         if let Some(cp) = created_cp {

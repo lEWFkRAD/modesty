@@ -26,6 +26,10 @@ pub(crate) enum Role {
 
 pub(crate) struct EffectEntry {
     pub(crate) tool: String,
+    pub(crate) call_id: Option<String>,
+    /// What was called: the command, path or query.
+    pub(crate) detail: Option<String>,
+    pub(crate) running: bool,
     pub(crate) status: String,
     pub(crate) ok: bool,
     pub(crate) output: String,
@@ -370,6 +374,10 @@ pub(crate) struct AppState {
     pub(crate) live_status: Option<String>,
     pub(crate) live_status_expires: Option<Instant>,
     pub(crate) turn_started: Option<Instant>,
+    /// Timestamp of the last stream event received during the current turn.
+    pub(crate) last_event_at: Option<Instant>,
+    /// Timestamp when the current tool execution phase started (for phase-elapsed display).
+    pub(crate) phase_started: Option<Instant>,
     pub(crate) spinner_tick: usize,
     pub(crate) frame_tick: u64,
     pub(crate) started_at: Instant,
@@ -434,6 +442,8 @@ impl Default for AppState {
             live_status: None,
             live_status_expires: None,
             turn_started: None,
+            last_event_at: None,
+            phase_started: None,
             spinner_tick: 0,
             frame_tick: 0,
             started_at: now,
@@ -845,6 +855,40 @@ impl AppState {
         &mut self.messages[idx]
     }
 
+    /// Start a new assistant block when reply text or reasoning begins after a
+    /// finished tool round, so a multi-round turn renders as separate replies
+    /// instead of one merged paragraph. TIR hops run inside a single reply, so
+    /// they never split it.
+    fn seal_after_tool_round(&mut self) {
+        let needs_seal = self.messages.last().is_some_and(|m| {
+            m.role == Some(Role::Assistant)
+                && !m.effects.is_empty()
+                && !m.effects.iter().any(|e| e.running)
+        });
+        if needs_seal {
+            self.messages.push(Message {
+                role: Some(Role::Assistant),
+                ..Default::default()
+            });
+            self.enforce_message_cap();
+        }
+    }
+
+    fn running_effect(&mut self, id: &str) -> Option<&mut EffectEntry> {
+        self.messages
+            .iter_mut()
+            .rev()
+            .flat_map(|m| m.effects.iter_mut())
+            .find(|e| e.running && e.call_id.as_deref() == Some(id))
+    }
+
+    /// Remove the rows of calls that will not report a result any more.
+    fn drop_running_effects(&mut self) {
+        for m in &mut self.messages {
+            m.effects.retain(|e| !e.running);
+        }
+    }
+
     pub(crate) fn fmt_size(&self, n: u64) -> String {
         if n < 1024 {
             format!("{n} B")
@@ -859,10 +903,12 @@ impl AppState {
         match ev {
             StreamEvent::ContentDelta { text } => {
                 self.turn_active = true;
+                self.last_event_at = Some(Instant::now());
                 self.live_status = Some("streaming".to_string());
                 self.live_status_expires = None;
                 let instant_reveal = !self.smooth_reveal || !self.motion_enabled;
                 let clean = sanitize_terminal_text(text);
+                self.seal_after_tool_round();
                 let m = self.ensure_assistant();
                 m.append_text(&clean);
                 if instant_reveal {
@@ -874,9 +920,11 @@ impl AppState {
             }
             StreamEvent::ReasoningDelta { text } => {
                 self.turn_active = true;
+                self.last_event_at = Some(Instant::now());
                 self.live_status = Some("thinking".to_string());
                 self.live_status_expires = None;
                 let clean = sanitize_terminal_text(text);
+                self.seal_after_tool_round();
                 let m = self.ensure_assistant();
                 m.append_thinking(&clean);
             }
@@ -890,6 +938,7 @@ impl AppState {
                 ..
             } => {
                 self.turn_active = true;
+                self.last_event_at = Some(Instant::now());
                 let line = if let Some(bid) = batch_id.as_deref().filter(|s| !s.is_empty()) {
                     let clean_bid = sanitize_single_line(bid);
                     let m = self.ensure_assistant();
@@ -956,6 +1005,45 @@ impl AppState {
                 ));
                 self.live_status_expires = None;
             }
+            StreamEvent::ToolCallHeartbeat {
+                call_id,
+                tool,
+                detail,
+                output_tail,
+                elapsed_ms,
+            } => {
+                self.turn_active = true;
+                self.last_event_at = Some(Instant::now());
+                self.phase_started = Some(Instant::now() - Duration::from_millis(*elapsed_ms));
+                let clean_tool = sanitize_single_line(tool);
+                let clean_tail = sanitize_single_line(output_tail);
+                let elapsed_s = *elapsed_ms as f64 / 1000.0;
+                let status = match elapsed_ms / 1000 {
+                    0 => "running".to_string(),
+                    s => format!("running {s}s"),
+                };
+                if let Some(row) = self.running_effect(call_id) {
+                    row.status = status;
+                } else {
+                    self.ensure_assistant().push_effect(EffectEntry {
+                        tool: clean_tool.clone(),
+                        call_id: Some(call_id.clone()),
+                        detail: detail.as_deref().map(sanitize_single_line),
+                        running: true,
+                        status,
+                        ok: true,
+                        output: String::new(),
+                    });
+                }
+                if clean_tail.is_empty() {
+                    self.live_status = Some(format!("executing {clean_tool} ({elapsed_s:.0}s)"));
+                } else {
+                    self.live_status = Some(format!(
+                        "executing {clean_tool} ({elapsed_s:.0}s) · {clean_tail}"
+                    ));
+                }
+                self.live_status_expires = None;
+            }
             StreamEvent::ToolCallPending { approval } => {
                 self.turn_active = true;
                 self.live_status = Some("awaiting approval".to_string());
@@ -963,6 +1051,9 @@ impl AppState {
                 let mut clean_approval = approval.clone();
                 clean_approval.summary = sanitize_terminal_text(&clean_approval.summary);
                 let m = self.ensure_assistant();
+                // It is waiting, not running; its row comes back with the result.
+                m.effects
+                    .retain(|e| !e.running || e.call_id != clean_approval.tool_call_id);
                 m.push_tir(format!(
                     "🔧 pending: {} ({})",
                     clean_approval.request.kind_name(),
@@ -970,26 +1061,41 @@ impl AppState {
                 ));
                 self.enqueue_pending(clean_approval);
             }
-            StreamEvent::ToolExecuted { tool, outcome } => {
+            StreamEvent::ToolExecuted {
+                tool,
+                call_id,
+                detail,
+                outcome,
+            } => {
                 self.turn_active = true;
+                self.last_event_at = Some(Instant::now());
                 let mark = if outcome.ok { "✓" } else { "⚠" };
                 let clean_tool = sanitize_single_line(tool);
                 let clean_status = sanitize_single_line(&outcome.status);
                 self.live_status = Some(format!("{mark} {clean_tool} ({clean_status})"));
                 self.live_status_expires = None;
-                let m = self.ensure_assistant();
                 let capped: String = sanitize_terminal_text(&outcome.output)
                     .chars()
                     .take(4000)
                     .collect();
-                m.push_effect(EffectEntry {
+                let entry = EffectEntry {
                     tool: clean_tool,
+                    call_id: call_id.clone(),
+                    detail: detail.as_deref().map(sanitize_single_line),
+                    running: false,
                     status: clean_status,
                     ok: outcome.ok,
                     output: capped,
-                });
+                };
+                match call_id.as_deref().and_then(|id| self.running_effect(id)) {
+                    Some(row) => *row = entry,
+                    None => self.ensure_assistant().push_effect(entry),
+                }
             }
             StreamEvent::Done { trace } => {
+                self.drop_running_effects();
+                self.last_event_at = None;
+                self.phase_started = None;
                 let elapsed = self
                     .turn_started
                     .take()
@@ -1248,6 +1354,9 @@ impl AppState {
                 m.push_tir(hint);
             }
             StreamEvent::Error { message } => {
+                self.drop_running_effects();
+                self.last_event_at = None;
+                self.phase_started = None;
                 self.turn_active = false;
                 self.live_status = None;
                 self.live_status_expires = None;
@@ -1308,6 +1417,7 @@ impl AppState {
 
     pub(crate) fn cancel_active_turn(&mut self, runtime: Option<&ModestyRuntime>) {
         let was_active = self.is_streaming() || !self.pending_queue.is_empty();
+        self.drop_running_effects();
         if let (Some(rt), Some(sid)) = (runtime, self.session_id.as_deref()) {
             let _ = rt.cancel_active_turn(sid);
         }
@@ -1590,6 +1700,30 @@ pub(crate) fn scrub_stream_event(runtime: &ModestyRuntime, ev: StreamEvent) -> S
             approval.summary = runtime.scrub(&approval.summary);
             StreamEvent::ToolCallPending { approval }
         }
+        StreamEvent::ToolCallHeartbeat {
+            call_id,
+            tool,
+            detail,
+            elapsed_ms,
+            output_tail,
+        } => StreamEvent::ToolCallHeartbeat {
+            call_id,
+            tool,
+            detail: detail.map(|d| runtime.scrub(&d)),
+            elapsed_ms,
+            output_tail: runtime.scrub(&output_tail),
+        },
+        StreamEvent::ToolExecuted {
+            tool,
+            call_id,
+            detail,
+            outcome,
+        } => StreamEvent::ToolExecuted {
+            tool,
+            call_id,
+            detail: detail.map(|d| runtime.scrub(&d)),
+            outcome,
+        },
         other => other,
     }
 }

@@ -3,7 +3,7 @@ mod input_bar;
 mod modals;
 mod modals_sites_update;
 mod modals_subagents;
-mod sidebar;
+pub(crate) mod sidebar;
 
 use self::conversation::render_conversation;
 use self::input_bar::{input_text_width, render_input, render_slash_hints, wrap_input_layout};

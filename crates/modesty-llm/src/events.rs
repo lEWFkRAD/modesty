@@ -117,11 +117,30 @@ pub enum StreamEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         preview_html: Option<String>,
     },
+    /// Liveness signal for a running tool call: one when it starts, then
+    /// periodic ones while a command runs.
+    /// `output_tail` carries the last ~200 chars of live output so the UI can
+    /// show real progress; `elapsed_ms` is the time since the effect started.
+    ToolCallHeartbeat {
+        call_id: String,
+        tool: String,
+        /// Short, secret-scrubbed description of what was called (command, path, query).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+        elapsed_ms: u64,
+        output_tail: String,
+    },
     ToolCallPending {
         approval: PendingApproval,
     },
     ToolExecuted {
         tool: String,
+        /// Matches the `call_id` of this call's heartbeats.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call_id: Option<String>,
+        /// Same description as in `ToolCallHeartbeat`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
         outcome: EffectOutcome,
     },
     FileAttached {

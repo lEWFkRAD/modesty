@@ -4,6 +4,7 @@ use ratatui::{
     text::{Line, Span},
 };
 use std::time::Instant;
+use unicode_width::UnicodeWidthChar;
 
 // ---------------------------------------------------------------------------
 // Terminal Markdown Renderer
@@ -211,28 +212,6 @@ pub(crate) fn push_multiline<'a>(
 pub(crate) const MAX_EFFECT_PREVIEW_LINES: usize = 8;
 pub(crate) const MAX_EFFECT_LINE_CHARS: usize = 160;
 
-pub(crate) fn summarize_effect_tools(effects: &[EffectEntry]) -> String {
-    let mut counts: Vec<(&str, usize)> = Vec::new();
-    for e in effects {
-        if let Some((_, n)) = counts.iter_mut().find(|(name, _)| *name == e.tool.as_str()) {
-            *n += 1;
-        } else {
-            counts.push((e.tool.as_str(), 1));
-        }
-    }
-    counts
-        .into_iter()
-        .map(|(name, n)| {
-            if n > 1 {
-                format!("{name} ×{n}")
-            } else {
-                name.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 pub(crate) fn sanitize_effect_line(raw: &str) -> String {
     let cleaned = sanitize_single_line(raw);
     let mut chars = cleaned.chars();
@@ -341,91 +320,154 @@ pub(crate) fn push_subagent_lines(
     }
 }
 
-pub(crate) fn push_effect_lines(
-    lines: &mut Vec<Line<'static>>,
-    effects: &[EffectEntry],
-    expanded: bool,
-    pal: Palette,
-) {
-    if effects.is_empty() {
-        return;
-    }
+/// Tool rows stop growing here, so results stay near their calls in wide panes.
+const MAX_TOOL_ROW_WIDTH: usize = 110;
+const MAX_TOOL_NAME_WIDTH: usize = 20;
 
-    if !expanded {
-        let failed = effects.iter().filter(|e| !e.ok).count();
-        let style = if failed > 0 {
-            Style::default().fg(pal.err)
-        } else {
-            Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC)
-        };
-        let label = if effects.len() == 1 {
-            let e = &effects[0];
-            let line_count = e.output.lines().count();
-            let size = match line_count {
-                0 => "empty".to_string(),
-                1 => "1 line".to_string(),
-                n => format!("{n} lines"),
-            };
-            format!(
-                "  ▸ Effect: {} [{}] ({size} · Tab to expand)",
-                e.tool, e.status
-            )
-        } else {
-            let summary = summarize_effect_tools(effects);
-            if failed > 0 {
-                format!(
-                    "  ▸ Effects ({}, {failed} failed): {summary} · Tab to expand",
-                    effects.len()
-                )
-            } else {
-                format!("  ▸ Effects ({}): {summary} · Tab to expand", effects.len())
+/// What one turn did, across all of its tool rounds.
+#[derive(Default)]
+struct TurnActivity {
+    thoughts: usize,
+    calls: usize,
+    failed: usize,
+    /// Width of the tool name column.
+    name_width: usize,
+}
+
+impl TurnActivity {
+    /// `live_thought` leaves out the newest message's reasoning, which has its own row.
+    fn of(turn: &[Message], live_thought: bool) -> Self {
+        let mut a = Self::default();
+        for (i, m) in turn.iter().enumerate() {
+            let live = live_thought && i + 1 == turn.len();
+            if !live && m.thinking.as_deref().is_some_and(|t| !t.is_empty()) {
+                a.thoughts += 1;
             }
-        };
-        lines.push(Line::from(vec![Span::styled(label, style)]));
-        return;
+            a.calls += m.effects.len();
+            for e in &m.effects {
+                a.failed += usize::from(!e.ok);
+                a.name_width = a.name_width.max(display_width(&e.tool));
+            }
+        }
+        a.name_width = a.name_width.min(MAX_TOOL_NAME_WIDTH);
+        a
     }
 
-    for e in effects {
-        let header_style = if e.ok {
-            Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC)
-        } else {
-            Style::default().fg(pal.err)
+    /// The one header of a turn, e.g. `▸ 4 thoughts · 5 tool calls · 1 failed · Tab to expand`.
+    fn header(&self, expanded: bool, pal: Palette) -> Option<Line<'static>> {
+        let count = |n: usize, what: &str| match n {
+            0 => None,
+            1 => Some(format!("1 {what}")),
+            n => Some(format!("{n} {what}s")),
         };
-        let body_style = if e.ok {
-            Style::default().fg(pal.muted)
-        } else {
-            Style::default().fg(pal.err)
-        };
-        let raw_lines: Vec<&str> = e.output.lines().collect();
-        let size = match raw_lines.len() {
-            0 => "empty".to_string(),
+        let counts: Vec<String> = [
+            count(self.thoughts, "thought"),
+            count(self.calls, "tool call"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if counts.is_empty() {
+            return None;
+        }
+        let dim = Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC);
+        let mark = if expanded { "▾" } else { "▸" };
+        let mut spans = vec![Span::styled(
+            format!("  {mark} {}", counts.join(" · ")),
+            dim,
+        )];
+        if self.failed > 0 {
+            spans.push(Span::styled(" · ", dim));
+            spans.push(Span::styled(
+                format!("{} failed", self.failed),
+                Style::default().fg(pal.err),
+            ));
+        }
+        let action = if expanded { "collapse" } else { "expand" };
+        spans.push(Span::styled(format!(" · Tab to {action}"), dim));
+        Some(Line::from(spans))
+    }
+}
+
+/// One row for a tool call: mark, tool, what it was called with, result on the right.
+/// Only the middle part is shortened to fit `width` columns.
+fn effect_row(
+    e: &EffectEntry,
+    name_width: usize,
+    width: usize,
+    spinner: Option<&'static str>,
+    pal: Palette,
+) -> Line<'static> {
+    let (mark, mark_fg) = match (e.running, e.ok) {
+        (true, _) => (spinner.unwrap_or("•"), pal.accent),
+        (false, true) => ("✓", pal.ok),
+        (false, false) => ("✗", pal.err),
+    };
+    let (result, result_fg) = if e.running {
+        (e.status.clone(), pal.accent)
+    } else if !e.ok {
+        (e.status.clone(), pal.err)
+    } else {
+        let size = match e.output.lines().count() {
+            0 => "no output".to_string(),
             1 => "1 line".to_string(),
             n => format!("{n} lines"),
         };
-        lines.push(Line::from(vec![Span::styled(
-            format!(
-                "  ▾ Effect: {} [{}] ({size} · Tab to collapse)",
-                e.tool, e.status
-            ),
-            header_style,
-        )]));
-        for raw in raw_lines.iter().take(MAX_EFFECT_PREVIEW_LINES) {
-            lines.push(Line::from(vec![
-                Span::styled("  │ ", Style::default().fg(pal.border)),
-                Span::styled(sanitize_effect_line(raw), body_style),
-            ]));
-        }
-        if raw_lines.len() > MAX_EFFECT_PREVIEW_LINES {
-            let more = raw_lines.len() - MAX_EFFECT_PREVIEW_LINES;
-            lines.push(Line::from(vec![
-                Span::styled("  │ ", Style::default().fg(pal.border)),
-                Span::styled(
-                    format!("… (+{more} more lines)"),
-                    Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
-                ),
-            ]));
-        }
+        (size, pal.dim)
+    };
+    let pad = |s: String, width: usize| {
+        let fill = width.saturating_sub(display_width(&s));
+        s + &" ".repeat(fill)
+    };
+    let name = pad(truncate_to_width(&e.tool, name_width), name_width);
+    let fixed = 4 + name_width + 2 + 2 + display_width(&result);
+    let room = width.min(MAX_TOOL_ROW_WIDTH).saturating_sub(fixed);
+    let detail = truncate_to_width(e.detail.as_deref().unwrap_or_default(), room);
+    Line::from(vec![
+        Span::styled(format!("  {mark} "), Style::default().fg(mark_fg)),
+        Span::styled(name, Style::default().fg(pal.text)),
+        Span::styled(
+            format!("  {}  ", pad(detail, room)),
+            Style::default().fg(pal.muted),
+        ),
+        Span::styled(result, Style::default().fg(result_fg)),
+    ])
+}
+
+/// A preview of a finished call's output, nested under its row.
+fn push_effect_output(lines: &mut Vec<Line<'static>>, e: &EffectEntry, pal: Palette) {
+    let bar = || Span::styled("    │ ", Style::default().fg(pal.border));
+    let body_fg = if e.ok { pal.muted } else { pal.err };
+    for raw in e.output.lines().take(MAX_EFFECT_PREVIEW_LINES) {
+        lines.push(Line::from(vec![
+            bar(),
+            Span::styled(sanitize_effect_line(raw), Style::default().fg(body_fg)),
+        ]));
     }
+    let more = e
+        .output
+        .lines()
+        .count()
+        .saturating_sub(MAX_EFFECT_PREVIEW_LINES);
+    if more > 0 {
+        lines.push(Line::from(vec![
+            bar(),
+            Span::styled(
+                format!("… (+{more} more lines)"),
+                Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
+            ),
+        ]));
+    }
+}
+
+/// Drop leading blank lines, keeping the indentation of the first line with text.
+/// Models often open a reply with newlines, which would strand its indicator above it.
+fn skip_blank_lines(s: &str) -> &str {
+    let Some(text_at) = s.find(|c: char| !c.is_whitespace()) else {
+        return "";
+    };
+    let line_at = s[..text_at].rfind('\n').map_or(0, |i| i + 1);
+    &s[line_at..]
 }
 
 pub(crate) fn slice_prefix_chars(s: &str, max_chars: usize) -> &str {
@@ -515,32 +557,49 @@ pub(crate) fn push_user_laser_lines(
     }
 }
 
-pub(crate) fn thought_whisper_line(thinking: &str, pal: Palette, anim_secs: f32) -> Line<'static> {
+/// One-row live preview of the newest reasoning, filling `width` columns.
+/// Line breaks become spaces so the row does not shrink whenever a new line starts.
+pub(crate) fn thought_whisper_line(
+    thinking: &str,
+    pal: Palette,
+    anim_secs: f32,
+    width: usize,
+) -> Line<'static> {
     let orb_idx = ((anim_secs * 5.0) as usize) % ORB_FRAMES.len();
     let orb = ORB_FRAMES[orb_idx];
     let phase = ((anim_secs * 3.2).sin() + 1.0) * 0.5;
     let orb_color = lerp_rgb(pal.tir, pal.accent, phase);
 
-    let snippet_raw = thinking
-        .lines()
-        .rev()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or(thinking)
-        .trim()
-        .replace('\t', " ");
-    let chars: Vec<char> = snippet_raw.chars().collect();
-    let max_len = 64usize;
-    let slice: &[char] = if chars.len() > max_len {
-        &chars[chars.len() - max_len..]
-    } else {
-        &chars[..]
-    };
+    let lead = format!("  {orb} ");
+    let room = width.saturating_sub(display_width(&lead));
+    let char_width = |ch: char| UnicodeWidthChar::width(ch).unwrap_or(0);
+    // Collect backwards from the newest character until the row is full.
+    let mut slice: Vec<char> = Vec::new();
+    let mut used = 0usize;
+    let mut cut = false;
+    for ch in thinking.trim().chars().rev() {
+        let ch = if ch.is_whitespace() { ' ' } else { ch };
+        if ch == ' ' && slice.last() == Some(&' ') {
+            continue;
+        }
+        if used + char_width(ch) > room {
+            cut = true;
+            break;
+        }
+        used += char_width(ch);
+        slice.push(ch);
+    }
+    if cut {
+        // Make room for the ellipsis.
+        while used + 1 > room {
+            let Some(ch) = slice.pop() else { break };
+            used -= char_width(ch);
+        }
+    }
+    slice.reverse();
 
-    let mut spans = vec![Span::styled(
-        format!("  {orb} "),
-        Style::default().fg(orb_color),
-    )];
-    if chars.len() > max_len {
+    let mut spans = vec![Span::styled(lead, Style::default().fg(orb_color))];
+    if cut && room > 0 {
         spans.push(Span::styled(
             "…",
             Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
@@ -658,10 +717,44 @@ pub(crate) fn build_conversation_lines(state: &AppState) -> Vec<Line<'static>> {
     let msg_count = state.messages.len();
     let now = Instant::now();
     let anim_secs = state.anim_secs();
+    let pane_width = state.transcript_area.map_or(80, |r| r.width as usize);
+
+    let spinner = state
+        .motion_enabled
+        .then(|| SPINNER_FRAMES[(anim_secs * 10.0) as usize % SPINNER_FRAMES.len()]);
+    let messages = &state.messages;
+    // A turn is a run of assistant messages, one per tool round; a footer ends it.
+    let continues_turn = |i: usize| {
+        i > 0
+            && messages[i].role == Some(Role::Assistant)
+            && messages[i - 1].role == Some(Role::Assistant)
+            && messages[i - 1].footer.is_none()
+    };
+    let visible_chars_of = |i: usize| {
+        let total = messages[i].total_chars();
+        if i + 1 == msg_count && state.motion_enabled && state.smooth_reveal {
+            messages[i].revealed_chars.min(total)
+        } else {
+            total
+        }
+    };
+    let visible_text_of =
+        |i: usize| skip_blank_lines(slice_prefix_chars(&messages[i].text, visible_chars_of(i)));
+    // Reasoning that is still being written has its own animated row.
+    let live_thought = |i: usize| {
+        i + 1 == msg_count
+            && !state.thinking_visible
+            && state.motion_enabled
+            && state.is_streaming()
+            && messages[i].effects.is_empty()
+            && visible_text_of(i).is_empty()
+    };
+    let mut activity = TurnActivity::default();
 
     for (idx, m) in state.messages.iter().enumerate() {
         let is_last = idx + 1 == msg_count;
-        if idx > 0 {
+        // Rounds without a reply add their rows to the block above them.
+        if idx > 0 && !continues_turn(idx) {
             lines.push(Line::from(""));
         }
         match m.role {
@@ -682,42 +775,33 @@ pub(crate) fn build_conversation_lines(state: &AppState) -> Vec<Line<'static>> {
             }
             Some(Role::Assistant) => {
                 let total_chars = m.total_chars();
-                let visible_chars = if is_last && state.motion_enabled && state.smooth_reveal {
-                    m.revealed_chars.min(total_chars)
-                } else {
-                    total_chars
-                };
-                let visible_text = slice_prefix_chars(&m.text, visible_chars);
+                let visible_chars = visible_chars_of(idx);
+                let visible_text = visible_text_of(idx);
 
-                if let Some(t) = &m.thinking {
-                    if !t.is_empty() {
-                        let t_chars = t.chars().count();
-                        if state.thinking_visible {
-                            lines.push(Line::from(vec![Span::styled(
-                                format!("  ▾ Reasoning ({t_chars} chars · Tab to collapse)"),
-                                Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
-                            )]));
-                            push_multiline(
-                                &mut lines,
-                                Span::styled("  │ ", Style::default().fg(pal.border)),
-                                "  │ ",
-                                t,
-                                Style::default()
-                                    .fg(pal.muted)
-                                    .add_modifier(Modifier::ITALIC),
-                            );
-                        } else if is_last
-                            && state.is_streaming()
-                            && visible_text.is_empty()
-                            && state.motion_enabled
-                        {
-                            lines.push(thought_whisper_line(t, pal, anim_secs));
-                        } else {
-                            lines.push(Line::from(vec![Span::styled(
-                                format!("  ▸ Thought ({t_chars} chars · Tab to expand)"),
-                                Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
-                            )]));
-                        }
+                if continues_turn(idx) && !visible_text.is_empty() {
+                    lines.push(Line::from(""));
+                }
+
+                if !continues_turn(idx) {
+                    let end = (idx + 1..msg_count)
+                        .find(|&i| !continues_turn(i))
+                        .unwrap_or(msg_count);
+                    activity = TurnActivity::of(&messages[idx..end], live_thought(end - 1));
+                    lines.extend(activity.header(state.thinking_visible, pal));
+                }
+                if let Some(t) = m.thinking.as_deref().filter(|t| !t.is_empty()) {
+                    if state.thinking_visible {
+                        push_multiline(
+                            &mut lines,
+                            Span::styled("  │ ", Style::default().fg(pal.border)),
+                            "  │ ",
+                            t,
+                            Style::default()
+                                .fg(pal.muted)
+                                .add_modifier(Modifier::ITALIC),
+                        );
+                    } else if live_thought(idx) {
+                        lines.push(thought_whisper_line(t, pal, anim_secs, pane_width));
                     }
                 }
                 for t in &m.tir {
@@ -730,7 +814,6 @@ pub(crate) fn build_conversation_lines(state: &AppState) -> Vec<Line<'static>> {
                     );
                 }
                 push_subagent_lines(&mut lines, &m.subagents, state.thinking_visible, pal);
-                push_effect_lines(&mut lines, &m.effects, state.thinking_visible, pal);
                 if !visible_text.is_empty() {
                     let start_idx = lines.len();
                     let mark_pulse = ((anim_secs * 4.5).sin() + 1.0) * 0.5;
@@ -773,6 +856,13 @@ pub(crate) fn build_conversation_lines(state: &AppState) -> Vec<Line<'static>> {
                                 anim_secs,
                             );
                         }
+                    }
+                }
+                // After the text: a round's calls follow the reply that made them.
+                for e in &m.effects {
+                    lines.push(effect_row(e, activity.name_width, pane_width, spinner, pal));
+                    if state.thinking_visible && !e.running {
+                        push_effect_output(&mut lines, e, pal);
                     }
                 }
                 if let Some(foot) = &m.footer {

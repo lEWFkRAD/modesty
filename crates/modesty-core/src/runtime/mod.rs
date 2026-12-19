@@ -1487,6 +1487,7 @@ impl ModestyRuntime {
                             &format!("sentinel-{}", existing.id),
                             &req,
                             "sentinel_approved",
+                            None,
                         )
                         .await;
                     if !outcome.ok {

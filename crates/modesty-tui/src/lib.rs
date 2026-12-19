@@ -216,7 +216,7 @@ pub(crate) use selection::{
 pub(crate) use state::{
     audit_verify_async, cycle_thinking, load_session_into_state, persist_model_thinking,
     scrub_sentinel_case, scrub_stream_event, ActiveModal, AppState, EffectEntry, LatestCheckpoint,
-    PastedChunk, Role, SubagentChip, SubagentModalInput, UpdateModalState, UpdatePhase,
+    Message, PastedChunk, Role, SubagentChip, SubagentModalInput, UpdateModalState, UpdatePhase,
 };
 pub(crate) use themes::{
     brighten_rgb, lerp_rgb, render_geometric_mouse_lines, rgb_of, MouseArtSize, Palette, TuiTheme,

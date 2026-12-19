@@ -156,16 +156,23 @@ fn thinking_level_cycle_and_markdown_code_fence() {
         text: "## Title\n```rust\nfn main() {}\n```".into(),
     });
     let lines = build_conversation_lines(&s);
-    assert!(lines.iter().any(|l| l.to_string().contains("▸ Thought")));
+    assert!(lines
+        .iter()
+        .any(|l| l.to_string().contains("▸ 1 thought · Tab to expand")));
     assert!(lines.iter().any(|l| l.to_string().contains("┌─ rust")));
     assert!(lines.iter().any(|l| l.to_string().contains("fn main()")));
 }
 
 #[test]
 fn effects_are_collapsed_by_default_and_rendered_above_reply() {
-    let mut s = AppState::default();
+    let mut s = AppState {
+        motion_enabled: false,
+        ..Default::default()
+    };
     s.apply_event(&StreamEvent::ToolExecuted {
         tool: "terminal".into(),
+        call_id: None,
+        detail: None,
         outcome: modesty_effects::EffectOutcome {
             ok: true,
             status: "ok".into(),
@@ -179,38 +186,327 @@ fn effects_are_collapsed_by_default_and_rendered_above_reply() {
         text: "Final answer.".into(),
     });
 
-    // Default (collapsed): single summary line, no raw stdout dump, placed before reply
-    let collapsed = build_conversation_lines(&s);
-    let texts: Vec<String> = collapsed.iter().map(|l| l.to_string()).collect();
-    let eff_idx = texts
-        .iter()
-        .position(|l| l.contains("▸ Effect: terminal [ok] (10 lines · Tab to expand)"))
-        .expect("collapsed single-line effect summary missing");
-    let reply_idx = texts
-        .iter()
-        .position(|l| l.contains("✦ Final answer."))
-        .expect("assistant reply missing");
-    assert!(
-        eff_idx < reply_idx,
-        "effect summary should appear above reply"
+    // Default (collapsed): one row under the turn's header, no raw output, above the next reply
+    assert_eq!(
+        compact_rows(&s)[..4],
+        [
+            "▸ 1 tool call · Tab to expand",
+            "✓ terminal 10 lines",
+            "",
+            "✦ Final answer."
+        ]
     );
-    assert!(!texts.iter().any(|l| l.contains("line 1")));
 
     // Expanded (Tab): clean header + capped preview + overflow indicator
     s.thinking_visible = true;
     let expanded = build_conversation_lines(&s);
     let exp_texts: Vec<String> = expanded.iter().map(|l| l.to_string()).collect();
-    assert!(exp_texts
-        .iter()
-        .any(|l| l.contains("▾ Effect: terminal [ok] (10 lines · Tab to collapse)")));
+    assert_eq!(exp_texts[0], "  ▾ 1 tool call · Tab to collapse");
     assert!(exp_texts.iter().any(|l| l.contains("│ line 1")));
     assert!(exp_texts.iter().any(|l| l.contains("│ line 8")));
     assert!(!exp_texts.iter().any(|l| l.contains("│ line 9")));
     assert!(exp_texts.iter().any(|l| l.contains("… (+2 more lines)")));
 }
 
+fn tool_done(tool: &str) -> StreamEvent {
+    StreamEvent::ToolExecuted {
+        tool: tool.into(),
+        call_id: None,
+        detail: None,
+        outcome: modesty_effects::EffectOutcome {
+            ok: true,
+            status: "ok".into(),
+            output: "out".into(),
+            audit_id: "aud".into(),
+        },
+    }
+}
+
+/// `elapsed_ms: None` is the call's result, otherwise a heartbeat.
+fn call(id: &str, detail: &str, elapsed_ms: Option<u64>) -> StreamEvent {
+    let (tool, detail) = ("terminal".to_string(), Some(detail.to_string()));
+    match elapsed_ms {
+        Some(elapsed_ms) => StreamEvent::ToolCallHeartbeat {
+            call_id: id.into(),
+            tool,
+            detail,
+            elapsed_ms,
+            output_tail: String::new(),
+        },
+        None => StreamEvent::ToolExecuted {
+            tool,
+            call_id: Some(id.into()),
+            detail,
+            outcome: modesty_effects::EffectOutcome {
+                ok: true,
+                status: "ok".into(),
+                output: "out".into(),
+                audit_id: "aud".into(),
+            },
+        },
+    }
+}
+
+fn conversation_text(s: &AppState) -> Vec<String> {
+    build_conversation_lines(s)
+        .iter()
+        .map(|l| l.to_string())
+        .collect()
+}
+
+/// The conversation with runs of spaces reduced to one.
+fn compact_rows(s: &AppState) -> Vec<String> {
+    conversation_text(s)
+        .iter()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect()
+}
+
 #[test]
-fn multiple_effects_summarize_compactly_when_collapsed() {
+fn rounds_of_a_turn_share_one_header_and_line_up() {
+    let mut s = AppState {
+        motion_enabled: false,
+        transcript_area: Some(ratatui::layout::Rect::new(0, 0, 60, 20)),
+        ..Default::default()
+    };
+    let thought = || StreamEvent::ReasoningDelta { text: "hm".into() };
+    s.push_user("go");
+    s.apply_event(&thought());
+    s.apply_event(&content("Looking."));
+    s.apply_event(&tool_done("search_files"));
+    s.apply_event(&thought());
+    s.apply_event(&call("a", "cargo test", None));
+    s.apply_event(&thought());
+    s.apply_event(&content("Done."));
+    assert_eq!(
+        conversation_text(&s),
+        [
+            "▎ go".to_string(),
+            String::new(),
+            "  ▸ 3 thoughts · 2 tool calls · Tab to expand".to_string(),
+            "✦ Looking.".to_string(),
+            format!("  ✓ search_files  {:34}  1 line", ""),
+            format!("  ✓ terminal      {:34}  1 line", "cargo test"),
+            String::new(),
+            "✦ Done.".to_string(),
+        ]
+    );
+
+    s.push_user("again");
+    s.apply_event(&content("Sure."));
+    assert_eq!(
+        conversation_text(&s)[8..],
+        ["", "▎ again", "", "✦ Sure."],
+        "a new turn starts its own counts"
+    );
+}
+
+#[test]
+fn live_thought_joins_the_header_once_its_calls_start() {
+    let mut s = AppState::default();
+    s.apply_event(&tool_done("read_file"));
+    s.apply_event(&StreamEvent::ReasoningDelta {
+        text: "what next".into(),
+    });
+    let rows = compact_rows(&s);
+    assert_eq!(rows[0], "▸ 1 tool call · Tab to expand");
+    assert_eq!(rows.len(), 3);
+    assert!(rows[2].ends_with("what next"), "{rows:?}");
+
+    s.apply_event(&call("a", "ls", Some(0)));
+    let rows = compact_rows(&s);
+    assert_eq!(rows[0], "▸ 1 thought · 2 tool calls · Tab to expand");
+    assert_eq!(rows.len(), 3);
+}
+
+#[test]
+fn running_calls_have_rows_that_become_their_results() {
+    let mut s = AppState {
+        motion_enabled: false,
+        ..Default::default()
+    };
+    s.apply_event(&content("Checking."));
+    s.apply_event(&call("a", "cargo test", Some(0)));
+    s.apply_event(&call("b", "cargo fmt", Some(0)));
+    s.apply_event(&call("a", "cargo test", Some(4000)));
+    assert_eq!(
+        compact_rows(&s),
+        [
+            "▸ 2 tool calls · Tab to expand",
+            "✦ Checking.",
+            "• terminal cargo test running 4s",
+            "• terminal cargo fmt running",
+        ]
+    );
+
+    s.apply_event(&call("a", "cargo test", None));
+    s.apply_event(&call("b", "cargo fmt", None));
+    assert_eq!(
+        compact_rows(&s),
+        [
+            "▸ 2 tool calls · Tab to expand",
+            "✦ Checking.",
+            "✓ terminal cargo test 1 line",
+            "✓ terminal cargo fmt 1 line",
+        ]
+    );
+}
+
+#[test]
+fn cancelled_turn_leaves_no_running_rows() {
+    let mut s = AppState::default();
+    s.apply_event(&call("a", "sleep 1", None));
+    s.apply_event(&call("b", "sleep 60", Some(2000)));
+    s.cancel_active_turn(None);
+    let text = compact_rows(&s).join("\n");
+    assert!(text.contains("✓ terminal sleep 1 1 line"), "{text}");
+    assert!(!text.contains("running"), "{text}");
+}
+
+#[test]
+fn call_waiting_for_approval_is_not_shown_as_running() {
+    let mut s = AppState::default();
+    s.apply_event(&call("a", "rm old.log", Some(0)));
+    s.apply_event(&call("b", "cargo test", Some(0)));
+    s.apply_event(&StreamEvent::ToolCallPending {
+        approval: PendingApproval {
+            id: "p".into(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            session_id: "s".into(),
+            request: EffectRequest::WebFetch { url: "u".into() },
+            summary: "Exec: rm old.log".into(),
+            risk: RiskTier::High,
+            tool_call_id: Some("a".into()),
+            tool_name: Some("terminal".into()),
+        },
+    });
+    let rows = compact_rows(&s).join("\n");
+    assert!(!rows.contains("terminal rm old.log"), "{rows}");
+    assert!(rows.contains("terminal cargo test running"), "{rows}");
+}
+
+#[test]
+fn long_call_details_stay_on_one_row() {
+    for detail in ["x".repeat(200), "思考".repeat(100)] {
+        let mut s = AppState {
+            transcript_area: Some(ratatui::layout::Rect::new(0, 0, 70, 20)),
+            ..Default::default()
+        };
+        s.apply_event(&call("a", &detail, None));
+        let rows = conversation_text(&s);
+        assert_eq!(rows.len(), 2);
+        assert!(display_width(&rows[1]) <= 70, "{rows:?}");
+        assert!(rows[1].contains('…'), "{rows:?}");
+        assert!(rows[1].ends_with("1 line"), "{rows:?}");
+    }
+}
+
+fn content(text: &str) -> StreamEvent {
+    StreamEvent::ContentDelta { text: text.into() }
+}
+
+#[test]
+fn each_tool_round_gets_its_own_reply_block() {
+    let mut s = AppState::default();
+    s.apply_event(&content("First reply."));
+    s.apply_event(&tool_done("read_file"));
+    s.apply_event(&tool_done("terminal"));
+    s.apply_event(&StreamEvent::ReasoningDelta {
+        text: "next step".into(),
+    });
+    s.apply_event(&content("Second "));
+    s.apply_event(&content("reply."));
+
+    assert_eq!(s.messages.len(), 2);
+    assert_eq!(s.messages[0].text, "First reply.");
+    assert_eq!(s.messages[0].effects.len(), 2);
+    assert_eq!(s.messages[1].text, "Second reply.");
+    assert_eq!(s.messages[1].thinking.as_deref(), Some("next step"));
+    let marks = build_conversation_lines(&s)
+        .iter()
+        .filter(|l| l.to_string().starts_with("✦ "))
+        .count();
+    assert_eq!(marks, 2, "every reply needs its own indicator");
+}
+
+#[test]
+fn inline_tir_hops_do_not_split_a_reply() {
+    let mut s = AppState::default();
+    for text in ["one", "two"] {
+        s.apply_event(&StreamEvent::ReasoningDelta { text: text.into() });
+        s.apply_event(&StreamEvent::TirHop {
+            tool: "fs_inspect".into(),
+            summary: String::new(),
+            output_preview: String::new(),
+            latency_ms: 0.4,
+            ok: true,
+            batch_id: None,
+            batch_index: None,
+            call_id: None,
+            execution_mode: None,
+            batch_wall_ms: None,
+        });
+    }
+    s.apply_event(&content("Answer."));
+    assert_eq!(s.messages.len(), 1);
+    assert_eq!(s.messages[0].tir.len(), 2);
+}
+
+#[test]
+fn reply_indicator_sits_on_the_first_line_of_text() {
+    let mut s = AppState {
+        motion_enabled: false,
+        ..Default::default()
+    };
+    s.apply_event(&content("\n\n"));
+    assert!(
+        !build_conversation_lines(&s)
+            .iter()
+            .any(|l| l.to_string().contains('✦')),
+        "no indicator before there is text"
+    );
+    s.apply_event(&content(" \n  Got it.\n\nMore."));
+    let texts: Vec<String> = build_conversation_lines(&s)
+        .iter()
+        .map(|l| l.to_string())
+        .collect();
+    assert_eq!(texts, ["✦   Got it.", "", "  More."]);
+}
+
+#[test]
+fn live_status_line_fills_the_row_and_keeps_the_stall_notice() {
+    let draw = |s: &AppState| -> String {
+        let mut t = Terminal::new(ratatui::backend::TestBackend::new(60, 1)).unwrap();
+        t.draw(|f| crate::render::sidebar::render_reactive_hairline(f, f.area(), s))
+            .unwrap();
+        let cells = t.backend().buffer().content().to_vec();
+        cells.iter().map(|c| c.symbol()).collect()
+    };
+    let mut s = AppState {
+        motion_enabled: false,
+        turn_active: true,
+        live_status: Some("executing terminal".into()),
+        ..Default::default()
+    };
+    let short = draw(&s);
+    assert!(short.contains("executing terminal"), "{short:?}");
+    assert!(
+        short.ends_with("─  "),
+        "line must reach the edge: {short:?}"
+    );
+
+    s.live_status = Some(format!("executing terminal (30s) · {}", "x".repeat(200)));
+    let long = draw(&s);
+    assert!(long.contains("executing terminal (30s) · xxx"), "{long:?}");
+    assert!(long.contains("… · esc"), "{long:?}");
+
+    s.last_event_at = Instant::now().checked_sub(Duration::from_secs(25));
+    let stalled = draw(&s);
+    assert!(stalled.contains("no activity 25s · esc"), "{stalled:?}");
+}
+
+#[test]
+fn every_effect_has_its_own_row_when_collapsed() {
     let mut s = AppState::default();
     for (tool, ok, status) in [
         ("terminal", true, "ok"),
@@ -219,6 +515,8 @@ fn multiple_effects_summarize_compactly_when_collapsed() {
     ] {
         s.apply_event(&StreamEvent::ToolExecuted {
             tool: tool.into(),
+            call_id: None,
+            detail: None,
             outcome: modesty_effects::EffectOutcome {
                 ok,
                 status: status.into(),
@@ -227,10 +525,15 @@ fn multiple_effects_summarize_compactly_when_collapsed() {
             },
         });
     }
-    let lines = build_conversation_lines(&s);
-    assert_eq!(lines.len(), 1);
-    let line = lines[0].to_string();
-    assert!(line.contains("▸ Effects (3, 1 failed): terminal ×2, write_file · Tab to expand"));
+    assert_eq!(
+        compact_rows(&s),
+        [
+            "▸ 3 tool calls · 1 failed · Tab to expand",
+            "✓ terminal 1 line",
+            "✓ terminal 1 line",
+            "✗ write_file denied",
+        ]
+    );
 }
 
 #[test]
@@ -275,6 +578,64 @@ fn smooth_ink_reveal_and_ambient_thought_whisper() {
             .chars()
             .count()
     );
+}
+
+#[test]
+fn live_thought_line_fills_the_pane_on_one_row() {
+    let long = "checking `data_dir` and `cwd`\n\n".repeat(20) + "then the newest words";
+    let wide = "思考中".repeat(80) + " newest words";
+    for text in [&long, &wide] {
+        for cols in [50u16, 100, 180] {
+            let mut s = AppState {
+                motion_enabled: true,
+                turn_active: true,
+                ..Default::default()
+            };
+            s.apply_event(&StreamEvent::ReasoningDelta { text: text.clone() });
+            let mut t = Terminal::new(ratatui::backend::TestBackend::new(cols, 30)).unwrap();
+            t.draw(|f| render(f, &mut s)).unwrap();
+
+            let pane = s.transcript_area.unwrap().width as usize;
+            let lines = build_conversation_lines(&s);
+            assert_eq!(lines.len(), 1);
+            let line = lines[0].to_string();
+            assert!(line.contains('…') && line.ends_with("newest words"));
+            // A double-width character may leave one column that cannot be filled.
+            let used = display_width(&line);
+            assert!(used == pane || used + 1 == pane, "{used} of {pane}: {line}");
+            assert_eq!(crate::render::wrapped_line_rows(&lines[0], pane), 1);
+        }
+    }
+}
+
+#[test]
+fn live_status_lines_up_with_replies_and_the_prompt() {
+    let mut s = AppState {
+        motion_enabled: false,
+        turn_active: true,
+        ..Default::default()
+    };
+    s.apply_event(&content("A reply."));
+    let columns = |s: &mut AppState| -> Vec<usize> {
+        s.live_status = Some("executing terminal".into());
+        let mut t = Terminal::new(ratatui::backend::TestBackend::new(70, 16)).unwrap();
+        t.draw(|f| render(f, s)).unwrap();
+        let cells = t.backend().buffer().content().to_vec();
+        let rows: Vec<String> = cells
+            .chunks(70)
+            .map(|r| r.iter().map(|c| c.symbol()).collect())
+            .collect();
+        ["A reply.", "executing terminal", "ask anything"]
+            .iter()
+            .map(|text| {
+                let row = rows.iter().find(|r| r.contains(text)).unwrap();
+                row.chars().take_while(|c| *c == ' ').count()
+            })
+            .collect()
+    };
+    assert_eq!(columns(&mut s), [2, 2, 2]);
+    s.last_event_at = Instant::now().checked_sub(Duration::from_secs(25));
+    assert_eq!(columns(&mut s), [2, 2, 2], "stalled status");
 }
 
 #[test]

@@ -169,9 +169,11 @@ impl<'a> TurnRunner<'a> {
     async fn persist(&self, msg: &ChatMessage) -> Result<()> {
         self.rt.sessions.append_message(self.sid, msg).await
     }
-    fn send_tool_executed(&self, tool: &str, outcome: &EffectOutcome) {
+    fn send_tool_executed(&self, tc: &ToolCall, outcome: &EffectOutcome) {
         let _ = self.tx.send(StreamEvent::ToolExecuted {
-            tool: tool.to_string(),
+            tool: tc.name.clone(),
+            call_id: Some(tc.id.clone()),
+            detail: tool_waves::tool_call_detail(self.rt, tc),
             outcome: outcome.clone(),
         });
     }
@@ -1153,23 +1155,19 @@ impl<'a> TurnRunner<'a> {
         resp: &TurnCompletion,
         round: usize,
     ) -> Result<ToolRoundResult> {
-        let pending: Vec<(String, String)> = resp
-            .tool_calls
-            .iter()
-            .map(|tc| (tc.id.clone(), tc.name.clone()))
-            .collect();
         let round_verify_passed = self.c.last_verify_passed;
         let guarded = self.prepare_guarded_calls(resp);
         let descriptors = tool_waves::describe_guarded_calls(self.rt, &guarded).await;
         let report = self
             .execute_waves(guarded, descriptors, round_verify_passed)
             .await;
-        self.apply_wave_outcomes(report, &pending, round).await
+        self.apply_wave_outcomes(report, &resp.tool_calls, round)
+            .await
     }
     async fn apply_wave_outcomes(
         &mut self,
         report: BatchExecutionReport<ToolExecResult>,
-        pending: &[(String, String)],
+        pending: &[ToolCall],
         round: usize,
     ) -> Result<ToolRoundResult> {
         let mut paused = false;
@@ -1217,20 +1215,16 @@ impl<'a> TurnRunner<'a> {
                     }
                 }
                 CallSlotOutcome::Cancelled => {
-                    let (id, name) = &pending[slot_idx];
                     self.record_unexecuted_tool(
-                        id,
-                        name,
+                        &pending[slot_idx],
                         "cancelled",
                         "[cancelled: turn stopped while tool call was in flight]",
                     )
                     .await;
                 }
                 CallSlotOutcome::NotRun => {
-                    let (id, name) = &pending[slot_idx];
                     self.record_unexecuted_tool(
-                        id,
-                        name,
+                        &pending[slot_idx],
                         "not_run",
                         "[not executed: turn cancelled before tool call started]",
                     )
@@ -1331,7 +1325,7 @@ impl<'a> TurnRunner<'a> {
         }
         outcome.output =
             offload_large_tool_output(&self.data_dir, self.sid, &tc.name, &outcome.output);
-        self.send_tool_executed(&tc.name, &outcome);
+        self.send_tool_executed(&tc, &outcome);
         if tc.name == "file_attach" && outcome.ok {
             self.emit_file_attached(&tc);
         }
@@ -1374,7 +1368,7 @@ impl<'a> TurnRunner<'a> {
             .c
             .loop_guard
             .record_after_exec(&tc.name, false, &outcome.output);
-        self.send_tool_executed(&tc.name, &outcome);
+        self.send_tool_executed(&tc, &outcome);
         let msg = tool_message(
             tc.id,
             wire_name,
@@ -1385,15 +1379,15 @@ impl<'a> TurnRunner<'a> {
         self.msgs.push(msg);
         Ok(())
     }
-    async fn record_unexecuted_tool(&mut self, id: &str, name: &str, status: &str, msg: &str) {
+    async fn record_unexecuted_tool(&mut self, tc: &ToolCall, status: &str, msg: &str) {
         let outcome = EffectOutcome {
             ok: false,
             status: status.to_string(),
             output: msg.to_string(),
             audit_id: Uuid::new_v4().to_string(),
         };
-        self.send_tool_executed(name, &outcome);
-        let closed = tool_message(id.to_string(), name.to_string(), msg.to_string(), None);
+        self.send_tool_executed(tc, &outcome);
+        let closed = tool_message(tc.id.clone(), tc.name.clone(), msg.to_string(), None);
         let _ = self.persist(&closed).await;
         self.msgs.push(closed);
     }

@@ -319,7 +319,7 @@ async fn write_file_and_exec_command() {
         path: path.to_string_lossy().to_string(),
         content: "hello".to_string(),
     };
-    let out = eng.execute("s1", &w, "auto").await;
+    let out = eng.execute("s1", &w, "auto", None).await;
     assert!(out.ok);
     assert_eq!(fs::read_to_string(&path).unwrap(), "hello");
 
@@ -328,7 +328,7 @@ async fn write_file_and_exec_command() {
         cwd: None,
         timeout_secs: Some(5),
     };
-    let out2 = eng.execute("s1", &e, "auto").await;
+    let out2 = eng.execute("s1", &e, "auto", None).await;
     assert!(out2.ok);
     assert!(out2.output.contains("hi"));
 }
@@ -1120,6 +1120,7 @@ async fn exec_command_enforces_clamped_timeout_with_actionable_error() {
                 timeout_secs: Some(1),
             },
             "auto",
+            None,
         )
         .await;
     assert!(!outcome.ok);
@@ -1128,6 +1129,64 @@ async fn exec_command_enforces_clamped_timeout_with_actionable_error() {
         "unexpected output: {}",
         outcome.output
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn heartbeat_tail_is_latest_output_and_survives_multibyte_cut() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, _) = engine(tmp.path());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    // 1200 bytes of 3-byte characters, then 4 bytes: a 200-byte tail starts mid-character.
+    let outcome = eng
+        .execute(
+            "sess",
+            &EffectRequest::ExecCommand {
+                command: "for i in $(seq 400); do printf '…'; done; printf LAST; sleep 3"
+                    .to_string(),
+                cwd: None,
+                timeout_secs: Some(20),
+            },
+            "auto",
+            Some(tx),
+        )
+        .await;
+    assert!(outcome.ok, "unexpected output: {}", outcome.output);
+    let hb = rx.recv().await.expect("a heartbeat while the command ran");
+    assert!(hb.elapsed_ms >= 2_000);
+    assert!(
+        hb.output_tail.ends_with("…LAST"),
+        "tail must be the newest output: {:?}",
+        hb.output_tail
+    );
+    assert!(!hb.output_tail.contains('\u{FFFD}'));
+    assert!(hb.output_tail.len() <= 200);
+}
+
+#[tokio::test]
+async fn heartbeat_stops_when_command_times_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, _) = engine(tmp.path());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let outcome = eng
+        .execute(
+            "sess",
+            &EffectRequest::ExecCommand {
+                command: "sleep 5".to_string(),
+                cwd: None,
+                timeout_secs: Some(1),
+            },
+            "auto",
+            Some(tx),
+        )
+        .await;
+    assert!(!outcome.ok);
+    // The channel closes only once the emitter task has dropped its sender.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while rx.recv().await.is_some() {}
+    })
+    .await
+    .expect("heartbeat emitter must stop with the command");
 }
 
 #[test]

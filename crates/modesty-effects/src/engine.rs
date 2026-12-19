@@ -21,12 +21,54 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
 // ---------------------------------------------------------------------------
 // Effect engine
 // ---------------------------------------------------------------------------
+
+/// A periodic liveness signal emitted while a tool effect is executing.
+/// Carries the last ~200 chars of live output so the UI can show real progress.
+/// The caller (core layer) pairs this with the tool name when translating to a
+/// `StreamEvent`, so the effects crate does not need to know the tool name.
+#[derive(Debug, Clone)]
+pub struct EffectHeartbeat {
+    /// Milliseconds since the effect started.
+    pub elapsed_ms: u64,
+    /// The last ~200 bytes of live output (sanitized by the caller).
+    pub output_tail: String,
+}
+
+/// Live output kept for heartbeats while a command runs.
+const LIVE_OUTPUT_BYTES: usize = 512;
+const HEARTBEAT_TAIL_BYTES: usize = 200;
+
+/// The newest output as text, starting on a character boundary.
+fn live_output_tail(bytes: &[u8]) -> String {
+    let start = bytes.len().saturating_sub(HEARTBEAT_TAIL_BYTES);
+    let tail = &bytes[start..];
+    // A UTF-8 character has at most three continuation bytes.
+    let cut = if start == 0 {
+        0
+    } else {
+        tail.iter()
+            .take(3)
+            .take_while(|b| (**b & 0xC0) == 0x80)
+            .count()
+    };
+    String::from_utf8_lossy(&tail[cut..]).into_owned()
+}
+
+/// Aborts the heartbeat task on every exit path: completion, timeout or cancellation.
+struct HeartbeatGuard(tokio::task::JoinHandle<()>);
+
+impl Drop for HeartbeatGuard {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 
 fn derive_data_dir(backup_root: &Option<PathBuf>) -> Option<PathBuf> {
     let p = backup_root.as_ref()?;
@@ -627,13 +669,14 @@ impl EffectEngine {
         session_id: &str,
         req: &EffectRequest,
         decision_label: &str,
+        heartbeat_tx: Option<UnboundedSender<EffectHeartbeat>>,
     ) -> EffectOutcome {
         if self.evaluate(req) == EffectDecision::Deny {
             return self
                 .record_denied_async(session_id, req, "denied by hard-deny policy")
                 .await;
         }
-        let result = self.run_effect(req).await;
+        let result = self.run_effect(req, heartbeat_tx).await;
         let (ok, output) = match result {
             Ok(out) => (true, out),
             Err(e) => (false, e.to_string()),
@@ -654,7 +697,11 @@ impl EffectEngine {
         }
     }
 
-    async fn run_effect(&self, req: &EffectRequest) -> Result<String> {
+    async fn run_effect(
+        &self,
+        req: &EffectRequest,
+        heartbeat_tx: Option<UnboundedSender<EffectHeartbeat>>,
+    ) -> Result<String> {
         match req {
             EffectRequest::ApplyVerifiedDiff { repo_dir, diff, .. } => {
                 let backup = self
@@ -752,9 +799,13 @@ impl EffectEngine {
                 let stdout_pipe = child.stdout.take();
                 let stderr_pipe = child.stderr.take();
 
+                // Shared live-output buffer for heartbeat emission.
+                let live_output = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+
                 async fn drain_capped<R: tokio::io::AsyncRead + Unpin>(
                     mut r: Option<R>,
                     cap: usize,
+                    live: Option<std::sync::Arc<std::sync::Mutex<Vec<u8>>>>,
                 ) -> (Vec<u8>, usize) {
                     let mut out = Vec::new();
                     let mut dropped = 0usize;
@@ -773,17 +824,47 @@ impl EffectEngine {
                                 } else {
                                     dropped += n;
                                 }
+                                // Mirror into the live buffer for heartbeat readers.
+                                if let Some(ref live) = live {
+                                    if let Ok(mut guard) = live.lock() {
+                                        guard.extend_from_slice(&buf[..n]);
+                                        let excess = guard.len().saturating_sub(LIVE_OUTPUT_BYTES);
+                                        guard.drain(..excess);
+                                    }
+                                }
                             }
                         }
                     }
                     (out, dropped)
                 }
 
+                // Heartbeat emitter: fires every ~2s while the command is running.
+                let hb_live = live_output.clone();
+                let hb_start = Instant::now();
+                let _heartbeat = heartbeat_tx.map(|tx| {
+                    HeartbeatGuard(tokio::spawn(async move {
+                        loop {
+                            tokio::time::sleep(Duration::from_millis(2000)).await;
+                            let output_tail = live_output_tail(
+                                &hb_live.lock().unwrap_or_else(|e| e.into_inner()),
+                            );
+                            let elapsed_ms = hb_start.elapsed().as_millis() as u64;
+                            let beat = EffectHeartbeat {
+                                elapsed_ms,
+                                output_tail,
+                            };
+                            if tx.send(beat).is_err() {
+                                break;
+                            }
+                        }
+                    }))
+                });
+
                 let run_fut = async {
                     let (status_res, (stdout_bytes, out_drop), (stderr_bytes, err_drop)) = tokio::join!(
                         child.wait(),
-                        drain_capped(stdout_pipe, MAX_CAPTURE_BYTES),
-                        drain_capped(stderr_pipe, MAX_CAPTURE_BYTES),
+                        drain_capped(stdout_pipe, MAX_CAPTURE_BYTES, Some(live_output.clone())),
+                        drain_capped(stderr_pipe, MAX_CAPTURE_BYTES, None),
                     );
                     Ok::<_, anyhow::Error>((
                         status_res?,

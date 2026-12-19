@@ -178,11 +178,29 @@ async fn external_parallel_reads_streamed_interleaved_persist_reload_and_replay(
     assert_eq!(trace.client_tool_calls, 4);
 
     let mut executed_events = Vec::new();
+    let mut started = std::collections::HashMap::new();
     while let Ok(ev) = rx.try_recv() {
-        if let StreamEvent::ToolExecuted { tool, outcome } = ev {
-            executed_events.push((tool, outcome));
+        match ev {
+            StreamEvent::ToolCallHeartbeat {
+                call_id, detail, ..
+            } => {
+                started.insert(call_id, detail);
+            }
+            StreamEvent::ToolExecuted {
+                tool,
+                call_id,
+                detail,
+                outcome,
+            } => {
+                let call_id = call_id.expect("result names its call");
+                assert_eq!(started.get(&call_id), Some(&detail), "start comes first");
+                assert!(detail.is_some_and(|d| d.ends_with(".txt")));
+                executed_events.push((tool, outcome));
+            }
+            _ => {}
         }
     }
+    assert_eq!(started.len(), 4);
     assert_eq!(executed_events.len(), 4);
     assert!(executed_events[0].1.ok);
     assert!(executed_events[1].1.ok);
@@ -297,7 +315,7 @@ async fn mixed_batch_per_call_approval_does_not_smuggle_unapproved_write() {
                 assert_eq!(approval.tool_call_id.as_deref(), Some("c_write_unapproved"));
                 saw_pending = true;
             }
-            StreamEvent::ToolExecuted { tool, outcome }
+            StreamEvent::ToolExecuted { tool, outcome, .. }
                 if tool == "read_file" && outcome.status == "deferred" =>
             {
                 saw_deferred = true;

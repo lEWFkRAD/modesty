@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+
 use tokio::sync::{mpsc::UnboundedSender, Mutex};
 use uuid::Uuid;
 pub(super) enum ToolExecResult {
@@ -59,6 +60,58 @@ fn error_outcome(status: &str, output: String) -> EffectOutcome {
         output,
         audit_id: Uuid::new_v4().to_string(),
     }
+}
+/// Longest call description sent to clients, in characters.
+const MAX_DETAIL_CHARS: usize = 200;
+
+/// Short description of what a tool call acts on, such as its command, path or query.
+pub(super) fn tool_call_detail(rt: &ModestyRuntime, raw_tc: &ToolCall) -> Option<String> {
+    let tc = tool_adapt::normalize_tool_call(raw_tc);
+    let args: Value = serde_json::from_str(&tc.arguments).ok()?;
+    one_line_detail(rt, &describe_tool_args(&args)?)
+}
+/// The same description for a call that is run from its approved request.
+pub(super) fn effect_detail(rt: &ModestyRuntime, request: &EffectRequest) -> Option<String> {
+    let fields = serde_json::to_value(request).ok()?;
+    one_line_detail(rt, &describe_tool_args(&fields)?)
+}
+fn describe_tool_args(args: &Value) -> Option<String> {
+    let text = |key: &str| {
+        args.get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+    };
+    if let Some(pattern) = text("pattern") {
+        return Some(match text("path") {
+            Some(path) => format!("{pattern} in {path}"),
+            None => pattern.to_string(),
+        });
+    }
+    if let (Some(plugin), Some(tool)) = (text("plugin"), text("tool")) {
+        return Some(format!("{plugin}.{tool}"));
+    }
+    let target = [
+        "command", "query", "url", "path", "repo_dir", "name", "role", "id",
+    ]
+    .into_iter()
+    .find_map(text);
+    match (text("action"), target) {
+        (Some(action), Some(target)) => Some(format!("{action} {target}")),
+        (action, target) => action.or(target).map(str::to_string),
+    }
+}
+/// Redact secrets, then fit the text on one line. Redaction comes first so that
+/// shortening can't leave part of a secret that no longer matches.
+fn one_line_detail(rt: &ModestyRuntime, text: &str) -> Option<String> {
+    let scrubbed = rt.scrub(text);
+    let line = scrubbed.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+        return None;
+    }
+    Some(match line.char_indices().nth(MAX_DETAIL_CHARS) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line,
+    })
 }
 pub(super) type PendingApprovalPaths = Arc<std::sync::Mutex<(Vec<Option<PathBuf>>, bool)>>;
 pub(super) struct ToolCallEnv<'a> {
@@ -103,6 +156,13 @@ pub(super) async fn execute_wave_call(
         );
     }
     let args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
+    let _ = env.tx_ref.send(StreamEvent::ToolCallHeartbeat {
+        call_id: tc.id.clone(),
+        tool: tc.name.clone(),
+        detail: tool_call_detail(env.rt, &tc),
+        elapsed_ms: 0,
+        output_tail: String::new(),
+    });
     let target_path = args
         .get("path")
         .or_else(|| args.get("repo_dir"))
@@ -415,9 +475,30 @@ async fn run_auto_effect(
 ) -> ToolExecResult {
     let (rt, sid) = (env.rt, env.session_id);
     maybe_create_turn_checkpoint(env, &eff).await;
+
+    // Wire a heartbeat channel so the TUI can show live progress during execution.
+    let (hb_tx, mut hb_rx) =
+        tokio::sync::mpsc::unbounded_channel::<modesty_effects::EffectHeartbeat>();
+    let hb_tool = tc.name.clone();
+    let hb_call_id = tc.id.clone();
+    let hb_detail = tool_call_detail(rt, &tc);
+    let hb_tx_ref = env.tx_ref.clone();
+    let hb_handle = tokio::spawn(async move {
+        while let Some(hb) = hb_rx.recv().await {
+            let _ = hb_tx_ref.send(StreamEvent::ToolCallHeartbeat {
+                call_id: hb_call_id.clone(),
+                tool: hb_tool.clone(),
+                detail: hb_detail.clone(),
+                elapsed_ms: hb.elapsed_ms,
+                output_tail: hb.output_tail,
+            });
+        }
+    });
+
     let mut outcome = rt
-        .execute_effect_with_plugins(sid, &eff, "auto", env.scope_ref)
+        .execute_effect_with_plugins(sid, &eff, "auto", env.scope_ref, Some(hb_tx))
         .await;
+    hb_handle.abort();
     annotate_cua_step_gate(env, &eff, &mut outcome).await;
     if matches!(
         tc.name.as_str(),
@@ -547,6 +628,66 @@ pub(super) async fn describe_guarded_calls(
         ));
     }
     descriptors
+}
+
+#[cfg(test)]
+mod tool_call_detail_tests {
+    use super::*;
+    use crate::config::ModestyConfig;
+    use modesty_secrets::SecretVault;
+
+    #[tokio::test]
+    async fn details_are_short_single_line_and_scrubbed() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = ModestyConfig {
+            data_dir: dir.path().display().to_string(),
+            cwd: dir.path().display().to_string(),
+            ..ModestyConfig::default()
+        };
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let secret = "detail-test-secret-value-1234567890";
+        rt.redactor.write().unwrap().add_literal(secret);
+        let detail = |name: &str, args: Value| {
+            tool_call_detail(
+                &rt,
+                &ToolCall {
+                    id: "c".to_string(),
+                    name: name.to_string(),
+                    arguments: args.to_string(),
+                    extra_content: None,
+                },
+            )
+        };
+
+        assert_eq!(
+            detail("terminal", json!({"command": "cargo fmt &&\n  cargo test"})).as_deref(),
+            Some("cargo fmt && cargo test")
+        );
+        assert_eq!(
+            detail("search_files", json!({"pattern": "foo", "path": "src"})).as_deref(),
+            Some("foo in src")
+        );
+        assert_eq!(
+            detail("write_file", json!({"path": "a.rs", "content": "body"})).as_deref(),
+            Some("a.rs")
+        );
+        assert_eq!(detail("plan_set", json!({"items": []})), None);
+        let approved = EffectRequest::WriteFile {
+            path: "a.rs".to_string(),
+            content: "body".to_string(),
+        };
+        assert_eq!(effect_detail(&rt, &approved).as_deref(), Some("a.rs"));
+
+        // The secret straddles the length limit, so shortening first would leak its start.
+        let padding = "x".repeat(MAX_DETAIL_CHARS - 15);
+        let long = detail(
+            "terminal",
+            json!({"command": format!("{padding} {secret} tail")}),
+        )
+        .unwrap();
+        assert!(!long.contains("detail-test"), "{long}");
+        assert!(long.chars().count() <= MAX_DETAIL_CHARS + 1);
+    }
 }
 
 #[cfg(test)]

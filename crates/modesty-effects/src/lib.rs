@@ -18,7 +18,7 @@ pub use audit::{
     compute_audit_hash, sha256_hex, AuditLog, AuditRecord, AuditVerifyReport, AUDIT_GENESIS_HASH,
 };
 pub use diff::apply_unified_diff;
-pub use engine::EffectEngine;
+pub use engine::{EffectEngine, EffectHeartbeat};
 pub use hooks::{
     glob_match, trust_repo_hooks, HookDef, HookEngine, HookEvent, HookResult, HookShell,
 };

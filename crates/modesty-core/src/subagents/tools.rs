@@ -195,7 +195,7 @@ pub(crate) async fn subagent_effect_dispatch(
         EffectDecision::Auto => {
             let tctx = build_tool_ctx(ctx);
             let mut outcome =
-                BuiltinToolExecutor::execute_effect_with_plugins(&tctx, &eff, "subagent_auto")
+                BuiltinToolExecutor::execute_effect_with_plugins(&tctx, &eff, "subagent_auto", None)
                     .await;
 
             // Update runtime verification state

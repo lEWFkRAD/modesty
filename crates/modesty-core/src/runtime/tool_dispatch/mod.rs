@@ -56,6 +56,7 @@ impl ModestyRuntime {
         req: &EffectRequest,
         decision_label: &str,
         scope: Option<&ScopeDefinition>,
+        heartbeat_tx: Option<tokio::sync::mpsc::UnboundedSender<modesty_effects::EffectHeartbeat>>,
     ) -> EffectOutcome {
         if let EffectRequest::PluginTool {
             plugin, tool, args, ..
@@ -81,6 +82,7 @@ impl ModestyRuntime {
             &tctx,
             req,
             decision_label,
+            heartbeat_tx,
         )
         .await
     }

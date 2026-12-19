@@ -438,6 +438,7 @@ impl BuiltinToolExecutor {
         ctx: &ToolExecutionContext<'_>,
         req: &EffectRequest,
         decision_label: &str,
+        heartbeat_tx: Option<tokio::sync::mpsc::UnboundedSender<modesty_effects::EffectHeartbeat>>,
     ) -> EffectOutcome {
         if let EffectRequest::PluginTool {
             plugin, tool, args, ..
@@ -555,7 +556,7 @@ impl BuiltinToolExecutor {
             };
         }
         ctx.effects
-            .execute(ctx.session_id, req, decision_label)
+            .execute(ctx.session_id, req, decision_label, heartbeat_tx)
             .await
     }
 }
@@ -975,7 +976,8 @@ for line in sys.stdin:
             read_only: true,
         };
         let allowed =
-            BuiltinToolExecutor::execute_effect_with_plugins(&ctx, &allowed_req, "auto").await;
+            BuiltinToolExecutor::execute_effect_with_plugins(&ctx, &allowed_req, "auto", None)
+                .await;
         assert!(
             allowed.ok,
             "allowed tool should resolve: {}",
@@ -990,7 +992,8 @@ for line in sys.stdin:
             read_only: true,
         };
         let excluded =
-            BuiltinToolExecutor::execute_effect_with_plugins(&ctx, &excluded_req, "auto").await;
+            BuiltinToolExecutor::execute_effect_with_plugins(&ctx, &excluded_req, "auto", None)
+                .await;
         assert!(!excluded.ok, "excluded tool must be rejected");
         assert!(
             excluded.output.contains("tools_include allowlist"),

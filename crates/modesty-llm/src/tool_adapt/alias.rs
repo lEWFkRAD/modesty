@@ -101,22 +101,25 @@ fn strip_hallucinated_namespace(raw_name: &str) -> Option<String> {
         }
     }
 
-    // 2. Collapse doubled `X.X` (case-insensitive) or `<builtin>.<suffix>` / `<ns>.<builtin>`.
-    if let Some((lhs, rhs)) = cur.split_once('.') {
-        if !lhs.is_empty() && !rhs.contains('.') {
-            if lhs.eq_ignore_ascii_case(rhs) {
-                return Some(lhs.to_string());
+    // 2. Collapse doubled `X.X` (case-insensitive) or dotted built-in wrappers such as
+    //    `hindsight_recall.budget`, `tools.fs.read_file`, or `api.builtin.terminal`.
+    if cur.contains('.') {
+        let segs: Vec<&str> = cur.split('.').collect();
+        if segs.len() >= 2 && segs.iter().all(|s| !s.is_empty() && is_ident_segment(s)) {
+            let first = segs[0];
+            let last = segs[segs.len() - 1];
+            if segs.iter().all(|s| s.eq_ignore_ascii_case(first)) {
+                return Some(first.to_string());
             }
-            let lhs_lower = lhs.to_ascii_lowercase();
-            let rhs_lower = rhs.to_ascii_lowercase();
-            if KNOWN_BUILTIN_TOOLS.contains(&lhs_lower.as_str()) && is_ident_segment(rhs) {
-                return Some(lhs_lower);
+            let first_lower = first.to_ascii_lowercase();
+            let last_lower = last.to_ascii_lowercase();
+            if KNOWN_BUILTIN_TOOLS.contains(&first_lower.as_str()) {
+                return Some(first_lower);
             }
-            if !lhs_lower.starts_with("mcp__")
-                && KNOWN_BUILTIN_TOOLS.contains(&rhs_lower.as_str())
-                && is_ident_segment(lhs)
+            if !first_lower.starts_with("mcp__")
+                && KNOWN_BUILTIN_TOOLS.contains(&last_lower.as_str())
             {
-                return Some(rhs_lower);
+                return Some(last_lower);
             }
         }
     }
@@ -128,28 +131,131 @@ fn strip_hallucinated_namespace(raw_name: &str) -> Option<String> {
     }
 }
 
+/// Strictly syntax-only repair for common local-model JSON argument glitches:
+/// 1. Optional surrounding markdown ` ```json ... ``` ` code fence.
+/// 2. Raw unescaped `\n`, `\r`, or `\t` control characters inside string literals.
+/// 3. Trailing commas immediately preceding `}` or `]` outside string literals.
+///
+/// Never invents keys or values; returns `Some(Value::Object(_))` only if the
+/// syntax-repaired text parses cleanly as a JSON object.
+pub fn repair_json_object_args(raw: &str) -> Option<Value> {
+    let mut s = raw.trim();
+    if s.is_empty() || s.len() > 256 * 1024 {
+        return None;
+    }
+    if let Some(rest) = s.strip_prefix("```") {
+        let after_lang = rest
+            .split_once('\n')
+            .map(|(_, body)| body)
+            .unwrap_or(rest)
+            .trim();
+        if let Some(inner) = after_lang.strip_suffix("```") {
+            s = inner.trim();
+        }
+    }
+    // Pass 1: escape raw control characters inside JSON string literals.
+    let mut escaped = String::with_capacity(s.len() + 16);
+    let mut in_str = false;
+    let mut prev_backslash = false;
+    for ch in s.chars() {
+        if in_str {
+            if prev_backslash {
+                escaped.push(ch);
+                prev_backslash = false;
+            } else if ch == '\\' {
+                escaped.push(ch);
+                prev_backslash = true;
+            } else if ch == '"' {
+                escaped.push(ch);
+                in_str = false;
+            } else if ch == '\n' {
+                escaped.push_str("\\n");
+            } else if ch == '\r' {
+                escaped.push_str("\\r");
+            } else if ch == '\t' {
+                escaped.push_str("\\t");
+            } else {
+                escaped.push(ch);
+            }
+        } else {
+            if ch == '"' {
+                in_str = true;
+            }
+            escaped.push(ch);
+        }
+    }
+    // Pass 2: strip trailing commas before `}` or `]` outside string literals.
+    let bytes = escaped.as_bytes();
+    let mut cleaned = String::with_capacity(escaped.len());
+    let mut in_str2 = false;
+    let mut esc2 = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let ch = escaped[i..].chars().next()?;
+        let step = ch.len_utf8();
+        if in_str2 {
+            cleaned.push(ch);
+            if esc2 {
+                esc2 = false;
+            } else if ch == '\\' {
+                esc2 = true;
+            } else if ch == '"' {
+                in_str2 = false;
+            }
+            i += step;
+            continue;
+        }
+        if ch == '"' {
+            in_str2 = true;
+            cleaned.push(ch);
+            i += step;
+            continue;
+        }
+        if ch == ',' {
+            let rest_trimmed = escaped[i + step..].trim_start();
+            if rest_trimmed.starts_with('}') || rest_trimmed.starts_with(']') {
+                i += step;
+                continue;
+            }
+        }
+        cleaned.push(ch);
+        i += step;
+    }
+    match serde_json::from_str::<Value>(&cleaned) {
+        Ok(v) if v.is_object() => Some(v),
+        _ => None,
+    }
+}
+
 pub fn normalize_tool_call(tc: &ToolCall) -> ToolCall {
     let raw_name = tc.name.trim();
     let stripped = strip_hallucinated_namespace(raw_name);
     let effective_raw = stripped.as_deref().unwrap_or(raw_name);
     let lower_name = effective_raw.to_ascii_lowercase();
     let trimmed_args = tc.arguments.trim();
+    let mut repaired_args: Option<String> = None;
     let args = if trimmed_args.is_empty() {
         json!({})
     } else {
         match serde_json::from_str::<Value>(trimmed_args) {
             Ok(v) if v.is_object() => v,
-            _ => {
-                return match stripped {
-                    Some(clean_name) => ToolCall {
-                        id: tc.id.clone(),
-                        name: clean_name,
-                        arguments: tc.arguments.clone(),
-                        extra_content: tc.extra_content.clone(),
-                    },
-                    None => tc.clone(),
-                };
-            }
+            _ => match repair_json_object_args(trimmed_args) {
+                Some(v) => {
+                    repaired_args = Some(v.to_string());
+                    v
+                }
+                None => {
+                    return match stripped {
+                        Some(clean_name) => ToolCall {
+                            id: tc.id.clone(),
+                            name: clean_name,
+                            arguments: tc.arguments.clone(),
+                            extra_content: tc.extra_content.clone(),
+                        },
+                        None => tc.clone(),
+                    };
+                }
+            },
         }
     };
 
@@ -328,14 +434,26 @@ pub fn normalize_tool_call(tc: &ToolCall) -> ToolCall {
             ("list_dir".to_string(), Value::Object(m))
         }
         _ => {
-            return match stripped {
-                Some(clean_name) => ToolCall {
+            return match (stripped, repaired_args) {
+                (Some(clean_name), Some(clean_args)) => ToolCall {
+                    id: tc.id.clone(),
+                    name: clean_name,
+                    arguments: clean_args,
+                    extra_content: tc.extra_content.clone(),
+                },
+                (Some(clean_name), None) => ToolCall {
                     id: tc.id.clone(),
                     name: clean_name,
                     arguments: tc.arguments.clone(),
                     extra_content: tc.extra_content.clone(),
                 },
-                None => tc.clone(),
+                (None, Some(clean_args)) => ToolCall {
+                    id: tc.id.clone(),
+                    name: tc.name.clone(),
+                    arguments: clean_args,
+                    extra_content: tc.extra_content.clone(),
+                },
+                (None, None) => tc.clone(),
             };
         }
     };

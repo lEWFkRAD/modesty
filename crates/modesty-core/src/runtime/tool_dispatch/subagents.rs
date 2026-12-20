@@ -341,9 +341,17 @@ impl SubagentCall<'_> {
             Ok((resumed, info, watch_rx_opt)) => {
                 if should_wait {
                     if let Some(mut watch_rx) = watch_rx_opt {
-                        if let Some(fin) = wait_for_subagent(&mut watch_rx, timeout_secs).await {
-                            return subagent_finished_outcome(self.rt, &fin);
-                        }
+                        return match wait_for_subagent(&mut watch_rx, timeout_secs).await {
+                            Some(fin) => subagent_finished_outcome(self.rt, &fin),
+                            None => status_out(
+                                false,
+                                "timeout",
+                                format!(
+                                    "Subagent {} did not complete within {}s after steering (still running in background). Call subagent(action=\"inspect\", id=\"{}\"), action=\"wait\", or action=\"kill\".",
+                                    info.id, timeout_secs, info.id
+                                ),
+                            ),
+                        };
                     }
                 }
                 let verb = if resumed {

@@ -370,6 +370,31 @@ mod tests {
         let mcp_dup = normalize_tool_call(&mk("mcp__fleet__status.mcp__fleet__status", json!({})));
         assert_eq!(mcp_dup.name, "mcp__fleet__status");
 
+        let multi_dot = normalize_tool_call(&mk("api.builtin.read_file", json!({"path": "a.rs"})));
+        assert_eq!(multi_dot.name, "read_file");
+
+        // Syntax-only JSON repair: markdown fences, trailing comma, unescaped newline in string.
+        let fenced_tc = ToolCall {
+            id: "id2".into(),
+            name: "read_file".into(),
+            arguments: "```json\n{\"path\": \"a.rs\", \"note\": \"line1\nline2\",}\n```".into(),
+            extra_content: None,
+        };
+        let repaired = normalize_tool_call(&fenced_tc);
+        let parsed: Value = serde_json::from_str(&repaired.arguments).expect("repaired json");
+        assert_eq!(parsed["path"], "a.rs");
+        assert_eq!(parsed["note"], "line1\nline2");
+
+        // Truncated/unrecoverable JSON stays untouched so caller rejects it properly.
+        let broken_tc = ToolCall {
+            id: "id3".into(),
+            name: "write_file".into(),
+            arguments: "{\"path\": \"a.rs\", \"content\": \"unterminated".into(),
+            extra_content: None,
+        };
+        let still_broken = normalize_tool_call(&broken_tc);
+        assert!(serde_json::from_str::<Value>(&still_broken.arguments).is_err());
+
         let mcp = normalize_tool_call(&mk("mcp__fleet__status", json!({})));
         assert_eq!(mcp.name, "mcp__fleet__status");
 

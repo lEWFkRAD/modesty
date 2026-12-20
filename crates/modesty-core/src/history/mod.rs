@@ -1598,6 +1598,7 @@ impl ToolLoopGuard {
         self.total_trips >= Self::MAX_TOTAL_TRIPS
     }
 
+    #[cfg(test)]
     pub(crate) fn filter_tools(&self, base_tools: &[Value]) -> Option<Vec<Value>> {
         if self.suppressed_tools.is_empty() {
             return None;

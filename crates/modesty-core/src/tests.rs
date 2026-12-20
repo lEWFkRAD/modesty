@@ -829,6 +829,53 @@ async fn job_tool_create_narrate_amend_and_refuses_self_approval() {
     let parsed: Value = serde_json::from_str(&created.output).unwrap();
     let job_id = parsed["job_id"].as_str().unwrap().to_string();
 
+    // Scope confinement: job create must reject out-of-scope workdir or git_repo.
+    let confined_scope = ScopeDefinition {
+        name: "confined".to_string(),
+        label: "Confined".to_string(),
+        description: String::new(),
+        allowed_roots: vec![rt.config.cwd.clone()],
+        denied_subpaths: vec![],
+        hindsight_bank: "hermes".to_string(),
+        no_rsi_export: true,
+        locked_reason: None,
+        accent_hint: String::new(),
+        enabled_plugins: vec![],
+        verification: None,
+    };
+    let denied_wd = rt
+        .execute_job_tool(
+            "sess-1",
+            &json!({
+                "action": "create",
+                "goal": "escape workdir",
+                "workdir": "/etc",
+                "steps": [
+                    { "id": "s1", "title": "noop", "class": "plain", "idempotency": "unsafe", "action": { "kind": "noop" } }
+                ]
+            }),
+            Some(&confined_scope),
+        )
+        .await;
+    assert!(!denied_wd.ok, "out-of-scope job workdir must be denied");
+    assert!(denied_wd.output.contains("denied by scope"));
+    let denied_repo = rt
+        .execute_job_tool(
+            "sess-1",
+            &json!({
+                "action": "create",
+                "goal": "escape repo",
+                "git_repo": "/etc",
+                "steps": [
+                    { "id": "s1", "title": "noop", "class": "plain", "idempotency": "unsafe", "action": { "kind": "noop" } }
+                ]
+            }),
+            Some(&confined_scope),
+        )
+        .await;
+    assert!(!denied_repo.ok, "out-of-scope job git_repo must be denied");
+    assert!(denied_repo.output.contains("denied by scope"));
+
     // Narrate & retrieve via prefix-stable narrative context.
     let nar = rt
             .execute_job_tool(
@@ -2292,6 +2339,7 @@ async fn subagent_session_isolation_steer_pause_and_no_duplicate_done() {
                     read_only: true,
                     max_steps: 8,
                     parent_tx: Some(tx.clone()),
+                    ..Default::default()
                 },
                 |_id, mut steer_rx, _int_rx, mut ctrl_rx| {
                     Box::pin(async move {
@@ -2330,6 +2378,7 @@ async fn subagent_session_isolation_steer_pause_and_no_duplicate_done() {
                 read_only: false,
                 max_steps: 8,
                 parent_tx: Some(tx.clone()),
+                ..Default::default()
             },
             |_id, _srx, _irx, _crx| {
                 Box::pin(async move {

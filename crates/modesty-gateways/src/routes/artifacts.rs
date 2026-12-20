@@ -980,38 +980,6 @@ fn openai_usage_json(trace: &TurnTrace) -> Value {
     })
 }
 
-/// Cancels the in-flight runtime turn when a streaming HTTP client disconnects
-/// before the turn finishes. Disarmed once `Done`, `Error`, or channel EOF occurs.
-struct OpenAiSseCancelGuard {
-    rt: Option<Arc<ModestyRuntime>>,
-    session_id: String,
-    disarmed: bool,
-}
-
-impl OpenAiSseCancelGuard {
-    fn new(rt: Option<Arc<ModestyRuntime>>, session_id: String) -> Self {
-        Self {
-            rt,
-            session_id,
-            disarmed: false,
-        }
-    }
-
-    fn disarm(&mut self) {
-        self.disarmed = true;
-    }
-}
-
-impl Drop for OpenAiSseCancelGuard {
-    fn drop(&mut self) {
-        if !self.disarmed {
-            if let Some(ref rt) = self.rt {
-                rt.cancel_active_turn(&self.session_id);
-            }
-        }
-    }
-}
-
 pub(crate) struct OpenAiSseMeta {
     pub(crate) completion_id: String,
     pub(crate) created: i64,
@@ -1028,7 +996,6 @@ struct OpenAiSseState {
     emitted_content: bool,
     terminal_queued: bool,
     pending: VecDeque<String>,
-    cancel_guard: OpenAiSseCancelGuard,
 }
 
 impl OpenAiSseState {
@@ -1074,9 +1041,10 @@ impl OpenAiSseState {
 pub(crate) fn openai_chat_sse_stream(
     rx: tokio::sync::mpsc::UnboundedReceiver<StreamEvent>,
     meta: OpenAiSseMeta,
-    cancel_runtime: Option<Arc<ModestyRuntime>>,
 ) -> impl Stream<Item = String> {
-    let cancel_guard = OpenAiSseCancelGuard::new(cancel_runtime, meta.session_id.clone());
+    // A client disconnect never cancels the turn (MOD-750): the stream may
+    // be dropped at any point and the turn still runs to completion and
+    // persists in the session.
     let state = OpenAiSseState {
         rx,
         meta,
@@ -1084,7 +1052,6 @@ pub(crate) fn openai_chat_sse_stream(
         emitted_content: false,
         terminal_queued: false,
         pending: VecDeque::new(),
-        cancel_guard,
     };
 
     futures_util::stream::unfold(state, |mut st| async move {
@@ -1118,7 +1085,6 @@ pub(crate) fn openai_chat_sse_stream(
                     }
                 }
                 Some(StreamEvent::Done { trace }) => {
-                    st.cancel_guard.disarm();
                     if !st.emitted_content && !trace.response_preview.trim().is_empty() {
                         st.emitted_content = true;
                         st.pending.push_back(st.chunk_payload(
@@ -1136,7 +1102,6 @@ pub(crate) fn openai_chat_sse_stream(
                     st.terminal_queued = true;
                 }
                 Some(StreamEvent::Error { message }) => {
-                    st.cancel_guard.disarm();
                     st.pending.push_back(
                         json!({
                             "error": {
@@ -1155,7 +1120,6 @@ pub(crate) fn openai_chat_sse_stream(
                     // are not part of the OpenAI chat.completion.chunk wire schema.
                 }
                 None => {
-                    st.cancel_guard.disarm();
                     st.pending
                         .push_back(st.chunk_payload(json!({}), Some("stop"), true));
                     st.pending.push_back("[DONE]".to_string());
@@ -1347,7 +1311,6 @@ pub(crate) async fn api_openai_chat_completions(
                 active_scope,
                 include_usage,
             },
-            Some(rt),
         )
         .map(|payload| Ok::<Event, Infallible>(Event::default().data(payload)));
 

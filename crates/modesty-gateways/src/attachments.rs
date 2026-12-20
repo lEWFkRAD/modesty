@@ -380,57 +380,46 @@ pub(crate) fn sse_response_headers() -> HeaderMap {
 }
 
 /// Maximum number of queued `StreamEvent`s per SSE response. Slow or stalled
-/// clients never accumulate an unbounded event queue in memory: the bridge
-/// cancels the underlying turn when the bounded channel is full or the client
-/// disconnects.
+/// clients never accumulate an unbounded event queue in memory: when the
+/// bounded channel fills or the client disconnects, the bridge stops
+/// forwarding and drains the turn's remaining events to nowhere. A turn is
+/// never cancelled by the state of a client's connection; only an explicit
+/// stop (`api_cancel_session_turn`) cancels one.
 pub(crate) const SSE_CHANNEL_CAPACITY: usize = 256;
 
 /// Forward a turn's unbounded runtime event stream into a bounded SSE channel.
-/// Dropping the SSE receiver (HTTP client disconnect) cancels the session's
-/// active turn, and a full channel cancels it instead of buffering without bound.
+/// When the client disconnects or falls too far behind, the bridge stops
+/// forwarding and drains the turn's remaining events to nowhere until the
+/// turn ends: the turn runs to completion and its work persists in the
+/// session, so a client that returns finds the finished reply waiting.
+/// (MOD-750: leaving a conversation used to cancel the in-flight turn and
+/// discard its work.)
 pub(crate) fn spawn_bounded_event_bridge(
     mut rx: UnboundedReceiver<StreamEvent>,
     tx: mpsc::Sender<StreamEvent>,
-    sid: String,
-    rt: Arc<ModestyRuntime>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let mut forwarding = true;
         loop {
+            if !forwarding {
+                // Drain mode: consume and discard until the turn ends.
+                match rx.recv().await {
+                    Some(_) => continue,
+                    None => break,
+                }
+            }
             tokio::select! {
                 biased;
                 _ = tx.closed() => {
-                    // The HTTP client went away. Retry briefly to close the race
-                    // where the response drops just before the turn registers.
-                    if !sid.is_empty() {
-                        for _ in 0..40 {
-                            if rt.cancel_active_turn(&sid) {
-                                break;
-                            }
-                            if rx.is_closed() {
-                                break;
-                            }
-                            tokio::time::sleep(Duration::from_millis(25)).await;
-                        }
-                    }
-                    break;
+                    forwarding = false;
                 }
                 ev = rx.recv() => {
                     let Some(ev) = ev else { break; };
                     match tx.try_send(ev) {
                         Ok(()) => {}
-                        Err(mpsc::error::TrySendError::Closed(_)) => {
-                            if !sid.is_empty() {
-                                let _ = rt.cancel_active_turn(&sid);
-                            }
-                            break;
-                        }
-                        Err(mpsc::error::TrySendError::Full(_)) => {
-                            // Slow/stalled client exceeded the bounded queue;
-                            // cancel rather than buffer without bound.
-                            if !sid.is_empty() {
-                                let _ = rt.cancel_active_turn(&sid);
-                            }
-                            break;
+                        Err(mpsc::error::TrySendError::Closed(_))
+                        | Err(mpsc::error::TrySendError::Full(_)) => {
+                            forwarding = false;
                         }
                     }
                 }
@@ -439,12 +428,21 @@ pub(crate) fn spawn_bounded_event_bridge(
     })
 }
 
+/// How long the bounded SSE stream may stay silent before it emits an SSE
+/// comment heartbeat. Long model turns can think for minutes without a
+/// token; without a heartbeat, intermediaries and clients cut the idle
+/// connection and the live stream freezes even though the turn is fine.
+/// (MOD-747.)
+pub(crate) const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+
 struct BoundedEgressState {
     rx: mpsc::Receiver<StreamEvent>,
     sid: String,
     coalescer: SseDeltaCoalescer,
     ready: VecDeque<StreamEvent>,
     closed: bool,
+    last_emit: Instant,
+    keepalive: Duration,
 }
 
 /// Bounded-channel equivalent of `sse_coalesce::sse_payload_stream`.
@@ -453,6 +451,15 @@ pub(crate) fn sse_payload_stream_bounded(
     sid: String,
     window: Duration,
 ) -> impl futures_util::Stream<Item = String> {
+    sse_payload_stream_bounded_with_keepalive(rx, sid, window, SSE_KEEPALIVE_INTERVAL)
+}
+
+pub(crate) fn sse_payload_stream_bounded_with_keepalive(
+    rx: mpsc::Receiver<StreamEvent>,
+    sid: String,
+    window: Duration,
+    keepalive: Duration,
+) -> impl futures_util::Stream<Item = String> {
     futures_util::stream::unfold(
         BoundedEgressState {
             rx,
@@ -460,12 +467,22 @@ pub(crate) fn sse_payload_stream_bounded(
             coalescer: SseDeltaCoalescer::new(window),
             ready: VecDeque::new(),
             closed: false,
+            last_emit: Instant::now(),
+            keepalive,
         },
         |mut st| async move {
             loop {
                 if let Some(ev) = st.ready.pop_front() {
                     crate::forward_build_watch_draft(&st.sid, &ev);
+                    st.last_emit = Instant::now();
                     return Some((encode_stream_event(&ev), st));
+                }
+                if !st.closed
+                    && st.ready.is_empty()
+                    && st.last_emit.elapsed() >= st.keepalive
+                {
+                    st.last_emit = Instant::now();
+                    return Some((": keepalive\n\n".to_string(), st));
                 }
                 if st.closed {
                     st.ready.extend(st.coalescer.flush_pending());
@@ -490,11 +507,19 @@ pub(crate) fn sse_payload_stream_bounded(
                             },
                         }
                     }
-                    None => match st.rx.recv().await {
-                        Some(ev) => st.ready.extend(st.coalescer.push(ev, Instant::now())),
-                        None => {
-                            st.closed = true;
-                            st.ready.extend(st.coalescer.flush_pending());
+                    None => {
+                        tokio::select! {
+                            biased;
+                            incoming = st.rx.recv() => match incoming {
+                                Some(ev) => st.ready.extend(st.coalescer.push(ev, Instant::now())),
+                                None => {
+                                    st.closed = true;
+                                    st.ready.extend(st.coalescer.flush_pending());
+                                }
+                            },
+                            _ = tokio::time::sleep_until(
+                                tokio::time::Instant::from_std(st.last_emit + st.keepalive)
+                            ) => {},
                         }
                     },
                 }
@@ -599,7 +624,7 @@ pub(crate) async fn api_chat(
     let (turn_tx, turn_rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
     let (sse_tx, sse_rx) = mpsc::channel::<StreamEvent>(SSE_CHANNEL_CAPACITY);
     let stream_sid = sid.clone();
-    let _bridge = spawn_bounded_event_bridge(turn_rx, sse_tx, sid.clone(), rt.clone());
+    let _bridge = spawn_bounded_event_bridge(turn_rx, sse_tx);
     let rt_clone = rt.clone();
     let tx = turn_tx;
     tokio::spawn(async move {

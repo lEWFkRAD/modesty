@@ -1454,7 +1454,7 @@ fn build_watch_url_query_and_path_hardening() {
 }
 
 #[tokio::test]
-async fn chat_sse_client_disconnect_cancels_active_turn() {
+async fn chat_sse_client_disconnect_keeps_active_turn() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::AsyncReadExt;
 
@@ -1521,18 +1521,26 @@ async fn chat_sse_client_disconnect_cancels_active_turn() {
     // Drop the SSE response (HTTP client disconnect).
     drop(resp);
 
-    let mut cancelled = false;
+    // MOD-750: the disconnect must NOT cancel the turn. Give the old
+    // cancel-on-disconnect path ample time to fire (it retried for up to a
+    // second), then assert the turn is still active.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(
+        rt.active_session_ids().iter().any(|s| s == &sid),
+        "active turn must survive an SSE client disconnect"
+    );
+
+    // Only the explicit stop path cancels it.
+    assert!(rt.cancel_active_turn(&sid));
+    let mut drained = false;
     for _ in 0..150 {
         if rt.active_session_ids().is_empty() {
-            cancelled = true;
+            drained = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert!(
-        cancelled,
-        "active turn must be cancelled when the SSE client disconnects"
-    );
+    assert!(drained, "explicit stop must cancel the active turn");
 
     llm.abort();
     gw.abort();
@@ -2908,7 +2916,6 @@ async fn openai_bridge_sse_stream_maps_deltas_usage_and_done() {
             active_scope: Some("personal".to_string()),
             include_usage: true,
         },
-        None,
     )
     .collect()
     .await;
@@ -2970,7 +2977,6 @@ async fn openai_bridge_sse_stream_handles_preview_fallback_and_errors() {
             active_scope: None,
             include_usage: false,
         },
-        None,
     )
     .collect()
     .await;
@@ -2999,7 +3005,6 @@ async fn openai_bridge_sse_stream_handles_preview_fallback_and_errors() {
             active_scope: None,
             include_usage: false,
         },
-        None,
     )
     .collect()
     .await;
@@ -3178,4 +3183,56 @@ async fn openai_bridge_http_stream_true_emits_sse_and_preserves_non_streaming() 
     server.abort();
     mock_server.abort();
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+// MOD-750: a client disconnect must not end the bridge (and with it, the
+// turn). The bridge keeps draining the turn's events until the turn ends.
+#[tokio::test]
+async fn bounded_bridge_drains_after_client_disconnect() {
+    let (turn_tx, turn_rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
+    let (sse_tx, sse_rx) = tokio::sync::mpsc::channel::<StreamEvent>(4);
+    let bridge = spawn_bounded_event_bridge(turn_rx, sse_tx);
+    // The HTTP client goes away immediately.
+    drop(sse_rx);
+    // The turn keeps producing; the bridge must keep draining, not exit.
+    for _ in 0..8 {
+        turn_tx
+            .send(StreamEvent::ContentDelta {
+                text: "x".to_string(),
+            })
+            .unwrap();
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(
+        !bridge.is_finished(),
+        "bridge must keep draining after the client disconnects"
+    );
+    // The turn ends: its channel closes and the bridge finishes.
+    drop(turn_tx);
+    tokio::time::timeout(std::time::Duration::from_secs(2), bridge)
+        .await
+        .expect("bridge finishes once the turn ends")
+        .unwrap();
+}
+
+// MOD-747: an idle bounded SSE stream emits comment heartbeats so the
+// connection is not cut during long silent stretches of a turn.
+#[tokio::test]
+async fn bounded_sse_stream_emits_keepalive_when_idle() {
+    let (_tx, rx) = tokio::sync::mpsc::channel::<StreamEvent>(4);
+    use futures_util::StreamExt;
+    let mut stream = Box::pin(crate::attachments::sse_payload_stream_bounded_with_keepalive(
+        rx,
+        "sess-keepalive".to_string(),
+        std::time::Duration::from_millis(10),
+        std::time::Duration::from_millis(50),
+    ));
+    let first = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+        .await
+        .expect("stream yields a payload")
+        .expect("payload present");
+    assert!(
+        first.starts_with(": keepalive"),
+        "unexpected first payload: {first:?}"
+    );
 }

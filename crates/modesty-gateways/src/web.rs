@@ -1344,7 +1344,7 @@ pub(crate) async fn api_decide_stream(
         .map(|p| p.session_id)
         .unwrap_or_default();
     let stream_sid = session_id.clone();
-    let _bridge = crate::spawn_bounded_event_bridge(turn_rx, sse_tx, session_id, rt.clone());
+    let _bridge = crate::spawn_bounded_event_bridge(turn_rx, sse_tx);
     let rt_clone = rt.clone();
     let approve = body.approve;
     tokio::spawn(async move {

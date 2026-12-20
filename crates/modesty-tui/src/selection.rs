@@ -433,14 +433,108 @@ fn finalize_selection(state: &mut AppState) {
     }
 }
 
-/// Handle one mouse event from the TUI event loop. Scroll events are handled by the caller
-/// (modal/pending branches keep their own scroll behavior); this function only deals with
-/// left-button selection over the transcript.
+/// Handle one mouse event from the TUI event loop. Single clicks activate interactive
+/// regions (split tabs, expandable turns/tools, inline artifact mode toggles, URLs);
+/// left-button drags perform text selection & clipboard copy.
 pub(crate) fn handle_mouse(state: &mut AppState, m: MouseEvent) {
     match m.kind {
-        MouseEventKind::Down(MouseButton::Left) => selection_mouse_down(state, &m),
+        MouseEventKind::Down(MouseButton::Left) => {
+            state.click_down_pos = Some((m.column, m.row));
+            selection_mouse_down(state, &m);
+        }
         MouseEventKind::Drag(MouseButton::Left) => selection_mouse_drag(state, &m),
-        MouseEventKind::Up(MouseButton::Left) => selection_mouse_up(state),
+        MouseEventKind::Up(MouseButton::Left) => {
+            let was_click = state.click_down_pos == Some((m.column, m.row));
+            state.click_down_pos = None;
+            if was_click {
+                state.selection = None;
+                handle_single_click(state, m.column, m.row);
+            } else {
+                selection_mouse_up(state);
+            }
+        }
         _ => {}
+    }
+}
+
+fn handle_single_click(state: &mut AppState, col: u16, row: u16) {
+    // 1. Split Pane tab clicks
+    if state.split_pane.visible {
+        for &(rect, tab) in &state.split_pane.tab_rects {
+            if col >= rect.left() && col < rect.right() && row >= rect.top() && row < rect.bottom()
+            {
+                state.split_pane.tab = tab;
+                state.split_pane.scroll_y = 0;
+                state.split_pane.scroll_x = 0;
+                return;
+            }
+        }
+    }
+
+    // 2. Transcript clickable rows (turn headers, individual tool rows, artifact headers, URLs)
+    let hit = state
+        .frame_hits
+        .iter()
+        .find(|(rect, _)| {
+            col >= rect.left() && col < rect.right() && row >= rect.top() && row < rect.bottom()
+        })
+        .map(|(_, act)| act.clone());
+
+    let Some(action) = hit else {
+        return;
+    };
+    use crate::artifacts::inline::LineHitAction;
+    match action {
+        LineHitAction::ToggleTurn(msg_idx) => {
+            if !state.expanded_turns.remove(&msg_idx) {
+                state.expanded_turns.insert(msg_idx);
+            }
+        }
+        LineHitAction::ToggleEffect(msg_idx, eff_idx) => {
+            if !state.expanded_effects.remove(&(msg_idx, eff_idx)) {
+                state.expanded_effects.insert((msg_idx, eff_idx));
+            }
+        }
+        LineHitAction::ToggleArtifactMode(id, kind) => {
+            let cur = state
+                .inline_mode_overrides
+                .get(&id)
+                .copied()
+                .unwrap_or_else(|| kind.default_view_mode());
+            let next = cur.next_for(kind);
+            state.inline_mode_overrides.insert(id, next);
+            if next == crate::artifacts::ArtifactViewMode::Pixel {
+                crate::artifacts::queue_inline_artifact_renders(state);
+            }
+        }
+        LineHitAction::OpenUrl(url) => {
+            let _ = copy_to_clipboard(&url);
+            state.set_toast_status(
+                format!("🔗 Copied link: {}", truncate_to_width(&url, 60)),
+                Duration::from_secs(4),
+            );
+        }
+        LineHitAction::ViewFile(path) => {
+            if let Ok(item) = crate::artifacts::load_artifact_from_path(&path, None, None) {
+                let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                let fname = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file")
+                    .to_string();
+                state.messages.push(Message {
+                    role: Some(Role::Assistant),
+                    attached_files: vec![crate::artifacts::AttachedFileRef {
+                        path,
+                        label: item.title,
+                        name: fname,
+                        size,
+                    }],
+                    ..Default::default()
+                });
+                state.enforce_message_cap();
+                crate::artifacts::queue_inline_artifact_renders(state);
+            }
+        }
     }
 }

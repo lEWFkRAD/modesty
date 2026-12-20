@@ -1,3 +1,5 @@
+use super::modal_artifacts::handle_artifacts_modal_key;
+use super::modal_palette::handle_palette_modal_key;
 use super::modal_subagents::handle_subagents_modal_key;
 use super::{apply_scope_selection, spawn_github_check_task, spawn_github_install_task};
 use crate::*;
@@ -14,6 +16,17 @@ pub(super) async fn handle_modal_key(
 ) {
     if matches!(modal, ActiveModal::Subagents { .. }) {
         handle_subagents_modal_key(state, modal, key, runtime, ev_tx).await;
+        return;
+    }
+    if matches!(modal, ActiveModal::Artifacts(_)) {
+        handle_artifacts_modal_key(state, modal, key, runtime).await;
+        return;
+    }
+    if matches!(
+        modal,
+        ActiveModal::CommandPalette(_) | ActiveModal::ThemePicker { .. }
+    ) {
+        handle_palette_modal_key(state, modal, key, runtime, ev_tx).await;
         return;
     }
     match &mut modal {

@@ -583,6 +583,34 @@ pub(crate) const SLASH_COMMANDS: &[(&str, &str)] = &[
         "Open Background Tasks modal (tail output or kill)",
     ),
     (
+        "/artifacts",
+        "Browse session artifacts with zoom & source inspector (or Ctrl+O)",
+    ),
+    (
+        "/view",
+        "Render a local file (HTML, SVG, Mermaid, sdoc, image) inline in chat (/view <path>)",
+    ),
+    (
+        "/split",
+        "Toggle pinned side-by-side Live Preview / Diff / Log split pane (or Ctrl+\\)",
+    ),
+    (
+        "/palette",
+        "Open fuzzy Command Palette for commands, themes, models & artifacts (or Ctrl+P)",
+    ),
+    (
+        "/find",
+        "Search inside this conversation transcript (or Ctrl+R)",
+    ),
+    (
+        "/attach",
+        "Attach a local image file to your next message (or Ctrl+V from clipboard)",
+    ),
+    (
+        "/copy-code",
+        "Copy the latest fenced code block to the clipboard (/copy-code [N])",
+    ),
+    (
         "/agents",
         "Open Subagent Fleet cockpit — track, inspect & steer (or Ctrl+F)",
     ),

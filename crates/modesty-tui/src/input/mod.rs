@@ -1,4 +1,6 @@
 mod commands;
+mod modal_artifacts;
+mod modal_palette;
 mod modal_subagents;
 mod modals;
 mod openers;
@@ -9,10 +11,10 @@ pub(crate) use self::commands::is_runtime_forwarded_command;
 #[cfg(test)]
 pub(crate) use self::modals::build_ask_user_submission;
 pub(crate) use self::openers::{
-    apply_scope_selection, format_audit_verify_report, launch_chat_turn, open_bg_tasks_modal,
-    open_model_picker, open_scope_picker, open_sentinel_drawer, open_session_picker,
-    open_sites_modal, open_subagents_modal, open_update_modal, spawn_github_check_task,
-    spawn_github_install_task,
+    apply_scope_selection, format_audit_verify_report, launch_chat_turn, open_artifacts_modal,
+    open_bg_tasks_modal, open_command_palette, open_model_picker, open_scope_picker,
+    open_sentinel_drawer, open_session_picker, open_sites_modal, open_subagents_modal,
+    open_theme_picker, open_update_modal, spawn_github_check_task, spawn_github_install_task,
 };
 
 use crate::*;
@@ -148,9 +150,15 @@ pub(crate) async fn handle_key(
         return;
     }
 
-    // 2. Interactive modals (Model Picker / Session Switcher / Scope Switcher / Sentinel Drawer / Morning Desk).
+    // 2. Interactive modals.
     if let Some(modal) = state.modal.take() {
         modals::handle_modal_key(state, modal, key, runtime, ev_tx).await;
+        return;
+    }
+
+    // 2b. In-transcript search bar (`Ctrl+R` / `/find`).
+    if state.search.active {
+        handle_search_key(state, key);
         return;
     }
 
@@ -203,6 +211,48 @@ pub(crate) async fn handle_key(
                 open_subagents_modal(state, runtime, false).await;
                 return;
             }
+            KeyCode::Char('o') | KeyCode::Char('O') => {
+                open_artifacts_modal(state, runtime, None, false).await;
+                return;
+            }
+            KeyCode::Char('p') | KeyCode::Char('P') => {
+                open_command_palette(state, runtime).await;
+                return;
+            }
+            KeyCode::Char('\\') => {
+                state.split_pane.visible = !state.split_pane.visible;
+                return;
+            }
+            KeyCode::Char('r') | KeyCode::Char('R') => {
+                state.search.open(None);
+                return;
+            }
+            KeyCode::Char('v') | KeyCode::Char('V') => {
+                let seq = state.next_clip_img_id;
+                match crate::clipboard_img::paste_image_from_clipboard(seq) {
+                    Ok(att) => {
+                        state.next_clip_img_id = seq.saturating_add(1);
+                        let lbl = att.label.clone();
+                        state.pending_images.push(att);
+                        state.set_toast_status(
+                            format!("🖼 Attached {lbl} for next message"),
+                            Duration::from_secs(4),
+                        );
+                    }
+                    Err(e) => {
+                        state.set_toast_status(format!("⚠ {e}"), Duration::from_secs(4));
+                    }
+                }
+                return;
+            }
+            KeyCode::Char('x') | KeyCode::Char('X') if !state.pending_images.is_empty() => {
+                state.pending_images.clear();
+                state.set_toast_status(
+                    "· Cleared pending image attachments",
+                    Duration::from_secs(3),
+                );
+                return;
+            }
             KeyCode::Char('b') => {
                 state.sidebar_visible = !state.sidebar_visible;
                 return;
@@ -246,6 +296,44 @@ pub(crate) async fn handle_key(
             }
             KeyCode::Char('j') => {
                 state.insert_char('\n');
+                return;
+            }
+            _ => {}
+        }
+    }
+
+    // 3b. Alt shortcuts for Split Pane navigation while keeping focus in composer.
+    if key.modifiers.contains(KeyModifiers::ALT) {
+        match key.code {
+            KeyCode::Char('1') if state.split_pane.visible => {
+                state.split_pane.tab = crate::render::split_pane::SplitTab::Preview;
+                state.split_pane.scroll_y = 0;
+                return;
+            }
+            KeyCode::Char('2') if state.split_pane.visible => {
+                state.split_pane.tab = crate::render::split_pane::SplitTab::Diff;
+                state.split_pane.scroll_y = 0;
+                return;
+            }
+            KeyCode::Char('3') if state.split_pane.visible => {
+                state.split_pane.tab = crate::render::split_pane::SplitTab::LiveLog;
+                state.split_pane.scroll_y = 0;
+                return;
+            }
+            KeyCode::Char('v') | KeyCode::Char('V') if state.split_pane.visible => {
+                state.split_pane.view_mode = state
+                    .split_pane
+                    .view_mode
+                    .next_for(crate::artifacts::ArtifactKind::Html);
+                state.split_pane.scroll_y = 0;
+                return;
+            }
+            KeyCode::PageUp if state.split_pane.visible => {
+                state.split_pane.scroll_y = state.split_pane.scroll_y.saturating_sub(8);
+                return;
+            }
+            KeyCode::PageDown if state.split_pane.visible => {
+                state.split_pane.scroll_y = state.split_pane.scroll_y.saturating_add(8);
                 return;
             }
             _ => {}
@@ -301,13 +389,33 @@ pub(crate) async fn handle_key(
             }
         }
         KeyCode::Tab => {
-            // If typing a slash command prefix, auto-complete it; otherwise toggle thinking trace!
+            // 1. Slash command completion
             if state.input.starts_with('/') && !state.input.contains(' ') {
                 let prefix = state.input.to_ascii_lowercase();
                 if let Some((cmd, _)) = SLASH_COMMANDS.iter().find(|(c, _)| c.starts_with(&prefix))
                 {
                     state.set_input((*cmd).to_string());
                     return;
+                }
+            }
+            // 2. `@file` fuzzy completion
+            let cur_byte = state.cursor_byte_idx();
+            if let Some((at_start, query)) =
+                crate::palette_search::active_at_mention(&state.input, cur_byte)
+            {
+                ensure_workspace_files_loaded(state);
+                if let Some(files) = state.workspace_files.as_deref() {
+                    let matches = crate::palette_search::match_at_files(files, &query, 8);
+                    let idx = state.at_hint_selected.min(matches.len().saturating_sub(1));
+                    if let Some(chosen) = matches.get(idx) {
+                        let repl = format!("@{chosen} ");
+                        let end = cur_byte.min(state.input.len());
+                        state.input.replace_range(at_start..end, &repl);
+                        let new_end = at_start + repl.len();
+                        state.cursor = state.input[..new_end].graphemes(true).count();
+                        state.at_hint_selected = 0;
+                        return;
+                    }
                 }
             }
             state.thinking_visible = !state.thinking_visible;
@@ -383,9 +491,68 @@ pub(crate) async fn handle_key(
                 state.scroll = 0;
             }
         }
-        KeyCode::Char(c) => state.insert_char(c),
+        KeyCode::Char(c) => {
+            state.insert_char(c);
+            if c == '@' {
+                ensure_workspace_files_loaded(state);
+                state.at_hint_selected = 0;
+            }
+        }
         _ => {}
     }
+}
+
+fn ensure_workspace_files_loaded(state: &mut AppState) {
+    if state.workspace_files.is_none() {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        state.workspace_files = Some(crate::palette_search::collect_workspace_files(&cwd));
+    }
+}
+
+fn handle_search_key(state: &mut AppState, key: KeyEvent) {
+    match key.code {
+        KeyCode::Esc => {
+            state.search.close();
+        }
+        KeyCode::Enter | KeyCode::Down => {
+            if !state.search.match_rows.is_empty() {
+                state.search.current_match =
+                    (state.search.current_match + 1) % state.search.match_rows.len();
+                jump_scroll_to_search_match(state);
+            }
+        }
+        KeyCode::Up | KeyCode::BackTab => {
+            if !state.search.match_rows.is_empty() {
+                let len = state.search.match_rows.len();
+                state.search.current_match = (state.search.current_match + len - 1) % len;
+                jump_scroll_to_search_match(state);
+            }
+        }
+        KeyCode::Backspace => {
+            state.search.query.pop();
+            state.search.current_match = 0;
+        }
+        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            state.search.query.push(c);
+            state.search.current_match = 0;
+        }
+        _ => {}
+    }
+}
+
+fn jump_scroll_to_search_match(state: &mut AppState) {
+    let Some(&target_row) = state.search.match_rows.get(state.search.current_match) else {
+        return;
+    };
+    let vh = state
+        .transcript_area
+        .map_or(20, |r| r.height as usize)
+        .max(1);
+    let desired_top = target_row.saturating_sub(vh / 3);
+    state.scroll = state
+        .max_scroll
+        .saturating_sub(desired_top)
+        .min(state.max_scroll);
 }
 
 pub(crate) fn handle_paste(state: &mut AppState, raw: &str) {
@@ -417,6 +584,18 @@ pub(crate) fn handle_paste(state: &mut AppState, raw: &str) {
             _ => {}
         }
         return;
+    }
+    // Drag-and-drop / pasted local image path -> attach directly as vision image!
+    if let Some(img_path) = crate::clipboard_img::detect_dropped_image_path(&clean) {
+        if let Ok(att) = crate::clipboard_img::load_image_attachment_from_path(&img_path) {
+            let lbl = att.label.clone();
+            state.pending_images.push(att);
+            state.set_toast_status(
+                format!("🖼 Attached {lbl} for next message"),
+                Duration::from_secs(4),
+            );
+            return;
+        }
     }
     state.insert_pasted(&clean);
 }

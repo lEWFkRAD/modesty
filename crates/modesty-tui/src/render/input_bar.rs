@@ -88,13 +88,7 @@ pub(crate) fn render_input(f: &mut Frame, area: Rect, state: &mut AppState) {
             .into_iter()
             .skip(state.input_scroll as usize)
             .take(visible_rows as usize)
-            .map(|line_text| {
-                if state.pasted_chunks.is_empty() {
-                    Line::from(Span::styled(line_text, Style::default().fg(pal.text)))
-                } else {
-                    style_input_line_with_badges(&line_text, &state.pasted_chunks, pal)
-                }
-            })
+            .map(|line_text| style_input_line_with_badges(&line_text, &state.pasted_chunks, pal))
             .collect();
         Paragraph::new(styled_lines)
     };
@@ -152,25 +146,33 @@ fn style_input_line_with_badges(
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut rest = line_text;
     while !rest.is_empty() {
-        let next_match = chunks
+        let next_paste = chunks
             .iter()
             .filter_map(|c| {
                 rest.find(&c.placeholder)
-                    .map(|pos| (pos, c.placeholder.len()))
+                    .map(|pos| (pos, c.placeholder.len(), true))
             })
-            .min_by_key(|(pos, _)| *pos);
+            .min_by_key(|(pos, _, _)| *pos);
+        let next_at = find_next_at_chip(rest).map(|(pos, len)| (pos, len, false));
+        let next_match = match (next_paste, next_at) {
+            (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
         match next_match {
-            Some((pos, len)) => {
+            Some((pos, len, is_paste)) => {
                 if pos > 0 {
                     spans.push(Span::styled(
                         rest[..pos].to_string(),
                         Style::default().fg(pal.text),
                     ));
                 }
+                let chip_fg = if is_paste { pal.accent } else { pal.tir };
                 spans.push(Span::styled(
                     rest[pos..pos + len].to_string(),
                     Style::default()
-                        .fg(pal.accent)
+                        .fg(chip_fg)
                         .bg(pal.code_bg)
                         .add_modifier(Modifier::BOLD),
                 ));
@@ -186,6 +188,23 @@ fn style_input_line_with_badges(
         }
     }
     Line::from(spans)
+}
+
+fn find_next_at_chip(s: &str) -> Option<(usize, usize)> {
+    let bytes = s.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'@'
+            && (idx == 0 || bytes[idx - 1].is_ascii_whitespace())
+            && bytes.get(idx + 1).is_some_and(|c| !c.is_ascii_whitespace())
+        {
+            let mut end = idx + 1;
+            while end < bytes.len() && !bytes[end].is_ascii_whitespace() {
+                end += 1;
+            }
+            return Some((idx, end - idx));
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

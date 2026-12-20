@@ -60,43 +60,289 @@ pub(crate) fn render_inline_md(s: &str, pal: Palette) -> Vec<Span<'static>> {
     spans
 }
 
+fn artifact_kind_for_fence(lower_lang: &str) -> Option<crate::artifacts::ArtifactKind> {
+    use crate::artifacts::ArtifactKind;
+    match lower_lang {
+        "html" | "htm" => Some(ArtifactKind::Html),
+        "svg" => Some(ArtifactKind::Svg),
+        "mermaid" | "mmd" => Some(ArtifactKind::Mermaid),
+        "chart" | "bar" | "line" | "spark" => Some(ArtifactKind::Chart),
+        "math" | "latex" | "tex" => Some(ArtifactKind::Math),
+        "diagram" | "ascii" | "art" | "box" | "dot" | "graphviz" | "plantuml" | "d2" => {
+            Some(ArtifactKind::Diagram)
+        }
+        "sdoc" | "structdoc" => Some(ArtifactKind::Sdoc),
+        _ => None,
+    }
+}
+
+fn is_md_pipe_table_sep(trimmed: &str) -> bool {
+    trimmed.contains('-')
+        && trimmed
+            .chars()
+            .all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t'))
+}
+
+fn parse_md_pipe_row(trimmed: &str) -> Vec<String> {
+    trimmed
+        .trim_matches('|')
+        .split('|')
+        .map(|c| c.trim().to_string())
+        .collect()
+}
+
 pub(crate) fn push_markdown_lines(
-    lines: &mut Vec<Line<'static>>,
+    out: &mut crate::artifacts::inline::InlineRenderOut<'_>,
     first_prefix: Span<'static>,
     cont_indent: &'static str,
     text: &str,
     pal: Palette,
+    inline_ctx: Option<&crate::artifacts::inline::InlineRenderCtx<'_>>,
+    is_streaming: bool,
 ) {
+    use crate::artifacts::inline::{inline_block_title, push_inline_artifact_block};
+    use crate::artifacts::{classify_path_kind, expand_tilde_path, is_sdoc_header, ArtifactKind};
+
     let normalized = text.replace("\r\n", "\n");
-    let mut in_code = false;
+    let raw_lines: Vec<&str> = normalized.split('\n').collect();
+    let mut i = 0usize;
     let mut is_first = true;
 
-    for raw_line in normalized.split('\n') {
+    let take_prefix = |is_first: &mut bool| -> Span<'static> {
+        if *is_first {
+            *is_first = false;
+            first_prefix.clone()
+        } else {
+            Span::raw(cont_indent)
+        }
+    };
+
+    while i < raw_lines.len() {
+        let raw_line = raw_lines[i];
         let trimmed = raw_line.trim();
-        if let Some(fence_lang) = trimmed.strip_prefix("```") {
-            if !in_code {
-                in_code = true;
-                let lang = fence_lang.trim();
-                let header = if lang.is_empty() {
-                    "┌─ code".to_string()
-                } else {
-                    format!("┌─ {lang}")
-                };
-                if is_first {
-                    lines.push(Line::from(vec![
-                        first_prefix.clone(),
-                        Span::styled(header, Style::default().fg(pal.dim)),
-                    ]));
-                    is_first = false;
-                } else {
-                    lines.push(Line::from(vec![
-                        Span::raw(cont_indent),
-                        Span::styled(header, Style::default().fg(pal.dim)),
-                    ]));
+        let lower = trimmed.to_ascii_lowercase();
+
+        // 1. Raw @doc ... @end structured document rendered inline
+        if let Some(ctx) = inline_ctx {
+            if is_sdoc_header(trimmed) {
+                let mut end = i;
+                let mut in_blk = false;
+                let mut last_end = None;
+                while end < raw_lines.len() {
+                    let t = raw_lines[end].trim();
+                    if in_blk {
+                        if t == "@end" {
+                            in_blk = false;
+                            last_end = Some(end);
+                        }
+                        end += 1;
+                    } else if t.is_empty() {
+                        end += 1;
+                    } else if t.starts_with('@') && t != "@end" {
+                        in_blk = true;
+                        end += 1;
+                    } else {
+                        break;
+                    }
                 }
+                if let Some(last) = last_end {
+                    let block = raw_lines[i..=last].join("\n");
+                    let title = inline_block_title(ArtifactKind::Sdoc, &block);
+                    let pfx = take_prefix(&mut is_first);
+                    push_inline_artifact_block(
+                        out,
+                        Some(pfx),
+                        ArtifactKind::Sdoc,
+                        &title,
+                        &block,
+                        None,
+                        ctx,
+                    );
+                    i = last + 1;
+                    continue;
+                }
+            }
+
+            // 2. Raw HTML document (`<!doctype html>` or `<html>`) rendered inline
+            if lower.starts_with("<!doctype html") || lower.starts_with("<html") {
+                let mut end = i;
+                let mut closed = lower.contains("</html>");
+                while !closed && end + 1 < raw_lines.len() {
+                    end += 1;
+                    if raw_lines[end].to_ascii_lowercase().contains("</html>") {
+                        closed = true;
+                    }
+                }
+                if closed || !is_streaming {
+                    let block = raw_lines[i..=end].join("\n");
+                    let title = inline_block_title(ArtifactKind::Html, &block);
+                    let pfx = take_prefix(&mut is_first);
+                    push_inline_artifact_block(
+                        out,
+                        Some(pfx),
+                        ArtifactKind::Html,
+                        &title,
+                        &block,
+                        None,
+                        ctx,
+                    );
+                    i = end + 1;
+                    continue;
+                }
+            }
+
+            // 3. Raw inline `<svg ...>...</svg>` rendered inline
+            if lower.starts_with("<svg") {
+                let mut end = i;
+                let mut closed = lower.contains("</svg>");
+                while !closed && end + 1 < raw_lines.len() {
+                    end += 1;
+                    if raw_lines[end].to_ascii_lowercase().contains("</svg>") {
+                        closed = true;
+                    }
+                }
+                if closed || !is_streaming {
+                    let block = raw_lines[i..=end].join("\n");
+                    let title = inline_block_title(ArtifactKind::Svg, &block);
+                    let pfx = take_prefix(&mut is_first);
+                    push_inline_artifact_block(
+                        out,
+                        Some(pfx),
+                        ArtifactKind::Svg,
+                        &title,
+                        &block,
+                        None,
+                        ctx,
+                    );
+                    i = end + 1;
+                    continue;
+                }
+            }
+            // 3b. Display LaTeX math block (`$$ ... $$`) rendered inline
+            if trimmed.starts_with("$$") {
+                if let Some(single) = trimmed
+                    .strip_prefix("$$")
+                    .and_then(|s| s.strip_suffix("$$"))
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    let pfx = take_prefix(&mut is_first);
+                    push_inline_artifact_block(
+                        out,
+                        Some(pfx),
+                        ArtifactKind::Math,
+                        "Math",
+                        single.trim(),
+                        None,
+                        ctx,
+                    );
+                    i += 1;
+                    continue;
+                }
+                let mut end = i + 1;
+                let mut closed = false;
+                while end < raw_lines.len() {
+                    if raw_lines[end].trim().ends_with("$$") {
+                        closed = true;
+                        break;
+                    }
+                    end += 1;
+                }
+                if closed {
+                    let block = raw_lines[i..=end].join("\n");
+                    let pfx = take_prefix(&mut is_first);
+                    push_inline_artifact_block(
+                        out,
+                        Some(pfx),
+                        ArtifactKind::Math,
+                        "Math",
+                        &block,
+                        None,
+                        ctx,
+                    );
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+
+        // 4. Fenced blocks: render artifact fences inline, normal code fences with syntax highlighting
+        if let Some(fence_lang) = trimmed.strip_prefix("```") {
+            let lang = fence_lang.trim();
+            let lower_lang = lang.to_ascii_lowercase();
+            let mut body: Vec<&str> = Vec::new();
+            let mut closed = false;
+            i += 1;
+            while i < raw_lines.len() {
+                if raw_lines[i].trim().starts_with("```") {
+                    closed = true;
+                    i += 1;
+                    break;
+                }
+                body.push(raw_lines[i]);
+                i += 1;
+            }
+
+            let code = body.join("\n");
+            let detected_kind = artifact_kind_for_fence(&lower_lang).or_else(|| {
+                if lower_lang.is_empty() {
+                    let lc = code.to_ascii_lowercase();
+                    if lc.contains("<!doctype html") || lc.contains("<html") {
+                        Some(ArtifactKind::Html)
+                    } else if lc.contains("<svg") {
+                        Some(ArtifactKind::Svg)
+                    } else if code.trim_start().starts_with("@doc") {
+                        Some(ArtifactKind::Sdoc)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            });
+
+            if let (Some(kind), Some(ctx)) = (detected_kind, inline_ctx) {
+                let pfx = take_prefix(&mut is_first);
+                if !closed && is_streaming {
+                    let spin = ctx.spinner.unwrap_or("⠋");
+                    out.lines.push(Line::from(vec![
+                        pfx,
+                        Span::styled(
+                            format!(
+                                "╭─ {} · {spin} drafting ({} lines)...",
+                                kind.badge(),
+                                body.len()
+                            ),
+                            Style::default().fg(pal.tir).add_modifier(Modifier::ITALIC),
+                        ),
+                    ]));
+                } else {
+                    let title = inline_block_title(kind, &code);
+                    push_inline_artifact_block(out, Some(pfx), kind, &title, &code, None, ctx);
+                }
+                continue;
+            }
+
+            // Standard code fence with token syntax highlighting (and colored unified diffs)
+            let header = if lang.is_empty() {
+                "┌─ code".to_string()
             } else {
-                in_code = false;
-                lines.push(Line::from(vec![
+                format!("┌─ {lang}")
+            };
+            let pfx = take_prefix(&mut is_first);
+            out.lines.push(Line::from(vec![
+                pfx,
+                Span::styled(header, Style::default().fg(pal.dim)),
+            ]));
+            for cl in body {
+                let mut row_spans = vec![
+                    Span::raw(cont_indent),
+                    Span::styled("│ ", Style::default().fg(pal.dim)),
+                ];
+                row_spans.extend(crate::syntax::highlight_code_line(cl, lang, pal));
+                out.lines.push(Line::from(row_spans));
+            }
+            if closed {
+                out.lines.push(Line::from(vec![
                     Span::raw(cont_indent),
                     Span::styled("└─", Style::default().fg(pal.dim)),
                 ]));
@@ -104,53 +350,109 @@ pub(crate) fn push_markdown_lines(
             continue;
         }
 
-        if in_code {
-            lines.push(Line::from(vec![
-                Span::raw(cont_indent),
-                Span::styled("│ ", Style::default().fg(pal.dim)),
-                Span::styled(
-                    raw_line.to_string(),
-                    Style::default().fg(pal.code_fg).bg(pal.code_bg),
-                ),
-            ]));
-            is_first = false;
-            continue;
-        }
-
-        if raw_line.is_empty() {
-            if is_first {
-                lines.push(Line::from(vec![first_prefix.clone()]));
-                is_first = false;
-            } else {
-                lines.push(Line::from(""));
+        // 5. Markdown pipe table rendered inline as a Unicode box-drawing table
+        if trimmed.starts_with('|')
+            && i + 1 < raw_lines.len()
+            && is_md_pipe_table_sep(raw_lines[i + 1].trim())
+        {
+            let mut table_rows: Vec<(bool, Vec<String>)> = Vec::new();
+            table_rows.push((true, parse_md_pipe_row(trimmed)));
+            i += 2;
+            while i < raw_lines.len() && raw_lines[i].trim().starts_with('|') {
+                table_rows.push((false, parse_md_pipe_row(raw_lines[i].trim())));
+                i += 1;
+            }
+            let max_w = inline_ctx
+                .map(|c| c.pane_width.saturating_sub(display_width(cont_indent) + 2))
+                .unwrap_or(76);
+            let mut tbl_lines: Vec<Line<'static>> = Vec::new();
+            crate::artifacts::render_html::render_unicode_table(
+                &table_rows,
+                max_w,
+                pal,
+                &mut tbl_lines,
+            );
+            for mut tl in tbl_lines {
+                let pfx = take_prefix(&mut is_first);
+                let mut prefixed = Vec::with_capacity(tl.spans.len() + 1);
+                prefixed.push(pfx);
+                prefixed.append(&mut tl.spans);
+                out.lines.push(Line::from(prefixed));
             }
             continue;
         }
 
-        let prefix = if is_first {
-            is_first = false;
-            first_prefix.clone()
-        } else {
-            Span::raw(cont_indent)
-        };
+        // 6. Local Markdown image `![alt](path)` rendered inline as half-block pixels
+        if let Some(ctx) = inline_ctx {
+            if let Some(rest) = trimmed.strip_prefix("![") {
+                if let Some(mid) = rest.find("](") {
+                    let alt = rest[..mid].trim();
+                    let after = &rest[mid + 2..];
+                    if let Some(end) = after.find(')') {
+                        let raw_p = after[..end].trim().trim_matches(|c| c == '"' || c == '\'');
+                        if !raw_p.is_empty()
+                            && !raw_p.starts_with("http://")
+                            && !raw_p.starts_with("https://")
+                            && !raw_p.starts_with("data:")
+                        {
+                            let p = expand_tilde_path(std::path::Path::new(raw_p));
+                            if p.is_file() && classify_path_kind(&p) == ArtifactKind::Image {
+                                let title = if alt.is_empty() {
+                                    p.file_name().and_then(|n| n.to_str()).unwrap_or("Image")
+                                } else {
+                                    alt
+                                };
+                                let pfx = take_prefix(&mut is_first);
+                                push_inline_artifact_block(
+                                    out,
+                                    Some(pfx),
+                                    ArtifactKind::Image,
+                                    title,
+                                    "",
+                                    Some(p.as_path()),
+                                    ctx,
+                                );
+                                i += 1;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
-        // Headings (sleek accent → secondary neon gradient)
+        if raw_line.is_empty() {
+            if is_first {
+                out.lines.push(Line::from(vec![first_prefix.clone()]));
+                is_first = false;
+            } else {
+                out.lines.push(Line::from(""));
+            }
+            i += 1;
+            continue;
+        }
+
+        let prefix = take_prefix(&mut is_first);
+
+        // Headings (sleek accent -> secondary neon gradient)
         if let Some(h) = trimmed
-            .strip_prefix("### ")
+            .strip_prefix("#### ")
+            .or_else(|| trimmed.strip_prefix("### "))
             .or_else(|| trimmed.strip_prefix("## "))
             .or_else(|| trimmed.strip_prefix("# "))
         {
             let mut spans = vec![prefix];
             let chars: Vec<char> = h.chars().collect();
             let denom = chars.len().saturating_sub(1).max(1) as f32;
-            for (i, ch) in chars.into_iter().enumerate() {
-                let fg = lerp_rgb(pal.accent, pal.secondary, (i as f32) / denom);
+            for (ci, ch) in chars.into_iter().enumerate() {
+                let fg = lerp_rgb(pal.accent, pal.secondary, (ci as f32) / denom);
                 spans.push(Span::styled(
                     ch.to_string(),
                     Style::default().fg(fg).add_modifier(Modifier::BOLD),
                 ));
             }
-            lines.push(Line::from(spans));
+            out.lines.push(Line::from(spans));
+            i += 1;
             continue;
         }
 
@@ -163,22 +465,25 @@ pub(crate) fn push_markdown_lines(
                     .fg(pal.muted)
                     .add_modifier(Modifier::ITALIC),
             ));
-            lines.push(Line::from(spans));
+            out.lines.push(Line::from(spans));
+            i += 1;
             continue;
         }
 
         // Horizontal rules
         if trimmed == "---" || trimmed == "***" {
-            lines.push(Line::from(vec![
+            out.lines.push(Line::from(vec![
                 prefix,
                 Span::styled("────────────────────────", Style::default().fg(pal.border)),
             ]));
+            i += 1;
             continue;
         }
 
         let mut spans = vec![prefix];
         spans.extend(render_inline_md(raw_line, pal));
-        lines.push(Line::from(spans));
+        out.lines.push(Line::from(spans));
+        i += 1;
     }
 }
 
@@ -711,9 +1016,21 @@ pub(crate) fn apply_ink_trail(
     }
 }
 
+pub(crate) struct ConversationBuild {
+    pub(crate) lines: Vec<Line<'static>>,
+    pub(crate) slots: Vec<crate::artifacts::inline::InlineImageSlot>,
+    pub(crate) hits: Vec<crate::artifacts::inline::LineHitTag>,
+}
+
 pub(crate) fn build_conversation_lines(state: &AppState) -> Vec<Line<'static>> {
+    build_conversation_lines_full(state).lines
+}
+
+pub(crate) fn build_conversation_lines_full(state: &AppState) -> ConversationBuild {
     let pal = state.palette();
     let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut slots: Vec<crate::artifacts::inline::InlineImageSlot> = Vec::new();
+    let mut hits: Vec<crate::artifacts::inline::LineHitTag> = Vec::new();
     let msg_count = state.messages.len();
     let now = Instant::now();
     let anim_secs = state.anim_secs();
@@ -750,6 +1067,7 @@ pub(crate) fn build_conversation_lines(state: &AppState) -> Vec<Line<'static>> {
             && visible_text_of(i).is_empty()
     };
     let mut activity = TurnActivity::default();
+    let mut turn_start_idx = 0usize;
 
     for (idx, m) in state.messages.iter().enumerate() {
         let is_last = idx + 1 == msg_count;
@@ -772,6 +1090,25 @@ pub(crate) fn build_conversation_lines(state: &AppState) -> Vec<Line<'static>> {
                     None
                 };
                 push_user_laser_lines(&mut lines, &m.text, pal, sweep);
+                if !m.attached_files.is_empty() {
+                    let inline_ctx = crate::artifacts::inline::InlineRenderCtx {
+                        state,
+                        pal,
+                        pane_width,
+                        cont_indent: "  ",
+                        spinner,
+                    };
+                    let mut out = crate::artifacts::inline::InlineRenderOut {
+                        lines: &mut lines,
+                        slots: &mut slots,
+                        hits: &mut hits,
+                    };
+                    crate::artifacts::inline::push_inline_message_file_artifacts(
+                        &mut out,
+                        m,
+                        &inline_ctx,
+                    );
+                }
             }
             Some(Role::Assistant) => {
                 let total_chars = m.total_chars();
@@ -783,14 +1120,27 @@ pub(crate) fn build_conversation_lines(state: &AppState) -> Vec<Line<'static>> {
                 }
 
                 if !continues_turn(idx) {
+                    turn_start_idx = idx;
                     let end = (idx + 1..msg_count)
                         .find(|&i| !continues_turn(i))
                         .unwrap_or(msg_count);
                     activity = TurnActivity::of(&messages[idx..end], live_thought(end - 1));
-                    lines.extend(activity.header(state.thinking_visible, pal));
+                    let turn_expanded =
+                        state.thinking_visible || state.expanded_turns.contains(&turn_start_idx);
+                    if let Some(hdr) = activity.header(turn_expanded, pal) {
+                        hits.push(crate::artifacts::inline::LineHitTag {
+                            line_idx: lines.len(),
+                            action: crate::artifacts::inline::LineHitAction::ToggleTurn(
+                                turn_start_idx,
+                            ),
+                        });
+                        lines.push(hdr);
+                    }
                 }
+                let turn_expanded =
+                    state.thinking_visible || state.expanded_turns.contains(&turn_start_idx);
                 if let Some(t) = m.thinking.as_deref().filter(|t| !t.is_empty()) {
-                    if state.thinking_visible {
+                    if turn_expanded {
                         push_multiline(
                             &mut lines,
                             Span::styled("  │ ", Style::default().fg(pal.border)),
@@ -813,7 +1163,16 @@ pub(crate) fn build_conversation_lines(state: &AppState) -> Vec<Line<'static>> {
                         Style::default().fg(pal.tir),
                     );
                 }
-                push_subagent_lines(&mut lines, &m.subagents, state.thinking_visible, pal);
+                push_subagent_lines(&mut lines, &m.subagents, turn_expanded, pal);
+                let inline_ctx = crate::artifacts::inline::InlineRenderCtx {
+                    state,
+                    pal,
+                    pane_width,
+                    cont_indent: "  ",
+                    spinner,
+                };
+                let streaming_here_for_msg =
+                    is_last && (state.is_streaming() || visible_chars < total_chars);
                 if !visible_text.is_empty() {
                     let start_idx = lines.len();
                     let mark_pulse = ((anim_secs * 4.5).sin() + 1.0) * 0.5;
@@ -826,16 +1185,25 @@ pub(crate) fn build_conversation_lines(state: &AppState) -> Vec<Line<'static>> {
                     } else {
                         ("✦ ", pal.asst_tag)
                     };
-                    push_markdown_lines(
-                        &mut lines,
-                        Span::styled(
-                            mark,
-                            Style::default().fg(mark_fg).add_modifier(Modifier::BOLD),
-                        ),
-                        "  ",
-                        visible_text,
-                        pal,
-                    );
+                    {
+                        let mut out = crate::artifacts::inline::InlineRenderOut {
+                            lines: &mut lines,
+                            slots: &mut slots,
+                            hits: &mut hits,
+                        };
+                        push_markdown_lines(
+                            &mut out,
+                            Span::styled(
+                                mark,
+                                Style::default().fg(mark_fg).add_modifier(Modifier::BOLD),
+                            ),
+                            "  ",
+                            visible_text,
+                            pal,
+                            Some(&inline_ctx),
+                            streaming_here_for_msg,
+                        );
+                    }
                     if is_last && state.motion_enabled {
                         let still_revealing = visible_chars < total_chars;
                         let streaming_here = state.is_streaming() || still_revealing;
@@ -858,12 +1226,30 @@ pub(crate) fn build_conversation_lines(state: &AppState) -> Vec<Line<'static>> {
                         }
                     }
                 }
-                // After the text: a round's calls follow the reply that made them.
-                for e in &m.effects {
+                // After the text: a round's calls follow the reply that made them (individually clickable!).
+                for (ei, e) in m.effects.iter().enumerate() {
+                    hits.push(crate::artifacts::inline::LineHitTag {
+                        line_idx: lines.len(),
+                        action: crate::artifacts::inline::LineHitAction::ToggleEffect(idx, ei),
+                    });
                     lines.push(effect_row(e, activity.name_width, pane_width, spinner, pal));
-                    if state.thinking_visible && !e.running {
+                    let eff_expanded = turn_expanded || state.expanded_effects.contains(&(idx, ei));
+                    if eff_expanded && !e.running {
                         push_effect_output(&mut lines, e, pal);
                     }
+                }
+                // Render attached or tool-written visual artifacts naturally inline.
+                {
+                    let mut out = crate::artifacts::inline::InlineRenderOut {
+                        lines: &mut lines,
+                        slots: &mut slots,
+                        hits: &mut hits,
+                    };
+                    crate::artifacts::inline::push_inline_message_file_artifacts(
+                        &mut out,
+                        m,
+                        &inline_ctx,
+                    );
                 }
                 if let Some(foot) = &m.footer {
                     if visible_chars >= total_chars {
@@ -886,5 +1272,5 @@ pub(crate) fn build_conversation_lines(state: &AppState) -> Vec<Line<'static>> {
             None => {}
         }
     }
-    lines
+    ConversationBuild { lines, slots, hits }
 }

@@ -64,7 +64,39 @@ pub(crate) async fn launch_chat_turn(
         state.set_input(input.to_string());
         return;
     }
+    let attached_imgs = std::mem::take(&mut state.pending_images);
+    let data_urls: Vec<String> = attached_imgs.iter().map(|i| i.data_url.clone()).collect();
+    let user_files: Vec<crate::artifacts::AttachedFileRef> = attached_imgs
+        .iter()
+        .filter_map(|i| {
+            let p = i.saved_path.clone()?;
+            let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+            let name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("image.png")
+                .to_string();
+            Some(crate::artifacts::AttachedFileRef {
+                path: p,
+                label: i.label.clone(),
+                name,
+                size,
+            })
+        })
+        .collect();
+    for img in &attached_imgs {
+        state.insert_inline_pixel_status(
+            img.id.clone(),
+            crate::artifacts::PixelStatus::Ready(img.decoded.clone()),
+        );
+    }
+
     state.push_user(runtime.scrub(input));
+    if !user_files.is_empty() {
+        if let Some(last) = state.messages.last_mut() {
+            last.attached_files = user_files;
+        }
+    }
     state.send_pulse_at = Some(Instant::now());
     state.turn_active = true;
     state.live_status = Some("connecting".to_string());
@@ -81,8 +113,12 @@ pub(crate) async fn launch_chat_turn(
     let rt = runtime.clone();
     let tx = ev_tx.clone();
     let prompt_owned = input.to_string();
+    let imgs_opt = (!data_urls.is_empty()).then_some(data_urls);
     state.active_turn = Some(tokio::spawn(async move {
-        if let Err(e) = rt.run_turn(&sid, &prompt_owned, tx.clone()).await {
+        if let Err(e) = rt
+            .run_turn_with_images(&sid, &prompt_owned, imgs_opt, tx.clone())
+            .await
+        {
             let _ = tx.send(StreamEvent::Error {
                 message: e.to_string(),
             });
@@ -323,5 +359,73 @@ pub(crate) async fn open_subagents_modal(
         scroll: 0,
         input_mode: SubagentModalInput::None,
         input_buf: String::new(),
+    });
+}
+
+pub(crate) async fn open_artifacts_modal(
+    state: &mut AppState,
+    runtime: &Arc<ModestyRuntime>,
+    arg: Option<&str>,
+    prefer_fullscreen: bool,
+) {
+    let trimmed = arg.map(str::trim).unwrap_or("");
+    let mut scope_all = false;
+    let mut items = if trimmed.eq_ignore_ascii_case("all") {
+        scope_all = true;
+        super::modal_artifacts::load_all_session_artifacts(runtime).await
+    } else if !trimmed.is_empty() {
+        let p = std::path::Path::new(trimmed.trim_matches(|c| c == '"' || c == '\''));
+        match crate::artifacts::load_artifact_from_path(p, None, None) {
+            Ok(item) => {
+                let mut list = vec![item];
+                for existing in crate::artifacts::extract_artifacts_from_state(state) {
+                    if !list.iter().any(|a| a.id == existing.id) {
+                        list.push(existing);
+                    }
+                }
+                list
+            }
+            Err(e) => {
+                state.push_system(format!("⚠ Artifact view failed: {e}"));
+                return;
+            }
+        }
+    } else {
+        crate::artifacts::extract_artifacts_from_state(state)
+    };
+
+    // If current session has no artifacts yet, automatically scan all sessions so the viewer is useful immediately.
+    if items.is_empty() && trimmed.is_empty() {
+        let all_items = super::modal_artifacts::load_all_session_artifacts(runtime).await;
+        if !all_items.is_empty() {
+            items = all_items;
+            scope_all = true;
+        }
+    }
+
+    let mut modal_state =
+        crate::artifacts::ArtifactModalState::new(items, scope_all, prefer_fullscreen);
+    for (id, status) in &state.inline_pixels {
+        modal_state.insert_pixel_status(id.clone(), status.clone());
+    }
+    super::modal_artifacts::ensure_pixel_render_started(state, &mut modal_state);
+    state.modal = Some(ActiveModal::Artifacts(Box::new(modal_state)));
+}
+
+pub(crate) async fn open_command_palette(state: &mut AppState, runtime: &Arc<ModestyRuntime>) {
+    let models = runtime.list_models().await;
+    let sessions = runtime.sessions.list_sessions().await.unwrap_or_default();
+    let pm = crate::palette_search::PaletteModalState::build(state, models, sessions);
+    state.modal = Some(ActiveModal::CommandPalette(Box::new(pm)));
+}
+
+pub(crate) fn open_theme_picker(state: &mut AppState) {
+    let selected = crate::palette_search::ALL_TUI_THEMES
+        .iter()
+        .position(|&t| t == state.theme)
+        .unwrap_or(0);
+    state.modal = Some(ActiveModal::ThemePicker {
+        selected,
+        prev_theme: state.theme,
     });
 }

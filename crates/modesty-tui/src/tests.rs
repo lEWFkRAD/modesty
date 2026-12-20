@@ -2275,3 +2275,921 @@ fn selection_highlights_and_copies_identically_when_dragged_upward() {
         "row 2 text missing: {txt:?}"
     );
 }
+
+#[test]
+fn artifacts_extract_html_svg_mermaid_sdoc_and_attached_files() {
+    let mut s = AppState::default();
+    let dir = tempfile::tempdir().unwrap();
+    let html_file = dir.path().join("report.html");
+    std::fs::write(
+        &html_file,
+        "<html><head><title>Disk Report</title></head><body><h1>Hi</h1></body></html>",
+    )
+    .unwrap();
+
+    s.apply_event(&StreamEvent::ContentDelta {
+        text: concat!(
+            "Here is a page:\n",
+            "```html\n<title>Inline App</title><h1>Hello</h1>\n```\n\n",
+            "And a diagram:\n",
+            "```mermaid\nflowchart TD\n  A[Start] --> B[Done]\n```\n\n",
+            "And an SVG:\n",
+            "```svg\n<svg width=\"10\" height=\"10\"><rect width=\"10\" height=\"10\"/></svg>\n```\n\n",
+            "@doc title=\"Ops Brief\"\n@section title=\"Summary\"\nAll systems nominal.\n@end\n"
+        )
+        .into(),
+    });
+    s.apply_event(&StreamEvent::FileAttached {
+        path: html_file.to_string_lossy().to_string(),
+        label: Some("Disk Report".to_string()),
+        name: "report.html".to_string(),
+        size: 80,
+    });
+
+    let items = crate::artifacts::extract_artifacts_from_state(&s);
+    assert!(
+        items.len() >= 5,
+        "expected at least 5 artifacts, got {}",
+        items.len()
+    );
+    assert!(items
+        .iter()
+        .any(|a| a.kind == crate::artifacts::ArtifactKind::Html && a.title == "Inline App"));
+    assert!(items
+        .iter()
+        .any(|a| a.kind == crate::artifacts::ArtifactKind::Mermaid));
+    assert!(items
+        .iter()
+        .any(|a| a.kind == crate::artifacts::ArtifactKind::Svg));
+    assert!(items
+        .iter()
+        .any(|a| a.kind == crate::artifacts::ArtifactKind::Sdoc && a.title == "Ops Brief"));
+    assert!(items
+        .iter()
+        .any(|a| a.file_path.as_deref() == Some(html_file.as_path())));
+}
+
+#[test]
+fn artifacts_html_reader_renders_headings_lists_entities_and_tables() {
+    let html = r#"
+        <!doctype html>
+        <html>
+        <head><title>Metrics &amp; Status</title><style>body{color:red;}</style></head>
+        <body>
+          <script>alert('hidden')</script>
+          <h1>Overview</h1>
+          <p>Latency &lt; 10ms &amp; stable.</p>
+          <ul><li>Fast</li><li>Safe</li></ul>
+          <table>
+            <tr><th>Metric</th><th>Value</th></tr>
+            <tr><td>Throughput</td><td>350 tok/s</td></tr>
+          </table>
+        </body>
+        </html>
+    "#;
+    let lines =
+        crate::artifacts::render_html::render_html_reader(html, 80, TuiTheme::Brand.palette());
+    let flat: String = lines
+        .iter()
+        .map(|l| {
+            l.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        flat.contains("Metrics & Status"),
+        "missing decoded title: {flat}"
+    );
+    assert!(flat.contains("Overview"), "missing h1: {flat}");
+    assert!(
+        flat.contains("Latency < 10ms & stable."),
+        "missing decoded body: {flat}"
+    );
+    assert!(!flat.contains("alert("), "script must be stripped: {flat}");
+    assert!(
+        !flat.contains("color:red"),
+        "style must be stripped: {flat}"
+    );
+    assert!(
+        flat.contains('┌') && flat.contains("Throughput") && flat.contains("350 tok/s"),
+        "missing unicode table: {flat}"
+    );
+}
+
+#[test]
+fn artifacts_mermaid_renders_flowchart_sequence_pie_and_cycles() {
+    let pal = TuiTheme::Brand.palette();
+
+    let flow =
+        "flowchart TD\n  A[Client] -->|HTTP| B{Auth?}\n  B -->|Yes| C[(DB)]\n  B -->|No| A\n";
+    let flow_lines = crate::artifacts::render_diagram::render_mermaid_ascii(flow, 80, pal);
+    let flow_txt: String = flow_lines
+        .iter()
+        .map(|l| {
+            l.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(flow_txt.contains("Client") && flow_txt.contains("Auth?") && flow_txt.contains("DB"));
+    assert!(flow_txt.contains("HTTP") && flow_txt.contains("Yes"));
+    let svg = crate::artifacts::render_diagram::mermaid_to_svg(flow);
+    assert!(svg.starts_with("<svg") && svg.contains("Client") && svg.contains("Auth?"));
+
+    let seq = "sequenceDiagram\n  participant U as User\n  participant S as Server\n  U->>S: GET /api\n  S-->>U: 200 OK\n";
+    let seq_lines = crate::artifacts::render_diagram::render_mermaid_ascii(seq, 80, pal);
+    let seq_txt: String = seq_lines
+        .iter()
+        .map(|l| {
+            l.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(seq_txt.contains("User") && seq_txt.contains("Server") && seq_txt.contains("GET /api"));
+
+    let pie = "pie title Storage\n  \"Logs\" : 30\n  \"Models\" : 70\n";
+    let pie_lines = crate::artifacts::render_diagram::render_mermaid_ascii(pie, 80, pal);
+    let pie_txt: String = pie_lines
+        .iter()
+        .map(|l| {
+            l.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(pie_txt.contains("Storage") && pie_txt.contains("Models") && pie_txt.contains("70.0%"));
+}
+
+#[test]
+fn artifacts_sdoc_reader_renders_blocks_and_tables() {
+    let sdoc = "@doc title=\"Release Note\"\nauthor: Jeff\n@end\n\n@callout level=ok title=\"Gate\"\nAll checks passed.\n@end\n\n@table\nCrate | Status\nmodesty-tui | Ready\n@end\n";
+    let lines =
+        crate::artifacts::render_diagram::render_sdoc_reader(sdoc, 80, TuiTheme::Brand.palette());
+    let flat: String = lines
+        .iter()
+        .map(|l| {
+            l.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(flat.contains("Release Note"));
+    assert!(flat.contains("[OK] Gate"));
+    assert!(flat.contains("modesty-tui") && flat.contains('┌'));
+}
+
+#[test]
+fn artifacts_pixel_png_decode_and_half_block_canvas() {
+    use crate::artifacts::render_pixel::{decode_png_bytes, render_pixel_canvas, PixelCanvasView};
+
+    let mut png_bytes = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png_bytes, 4, 4);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().unwrap();
+        let mut pixels = Vec::with_capacity(4 * 4 * 4);
+        for y in 0..4u8 {
+            for x in 0..4u8 {
+                pixels.extend_from_slice(&[x * 60, y * 60, 200, 255]);
+            }
+        }
+        writer.write_image_data(&pixels).unwrap();
+    }
+
+    let decoded = decode_png_bytes(&png_bytes, "test-png").expect("synthetic PNG must decode");
+    assert_eq!(decoded.width, 4);
+    assert_eq!(decoded.height, 4);
+
+    let pal = TuiTheme::Brand.palette();
+    let (lines, max_sx, max_sy) = render_pixel_canvas(
+        &decoded,
+        PixelCanvasView {
+            view_cols: 20,
+            view_rows: 10,
+            zoom_pct: 0,
+            scroll_x: 0,
+            scroll_y: 0,
+            pal,
+            no_color: false,
+        },
+    );
+    assert!(!lines.is_empty(), "half-block canvas must produce lines");
+    assert_eq!(max_sx, 0);
+    assert_eq!(max_sy, 0);
+    let has_half_block = lines
+        .iter()
+        .flat_map(|l| l.spans.iter())
+        .any(|sp| sp.content.as_ref() == "▀");
+    assert!(
+        has_half_block,
+        "color pixel canvas must use upper half-block glyphs"
+    );
+
+    let (_, z_sx, z_sy) = render_pixel_canvas(
+        &decoded,
+        PixelCanvasView {
+            view_cols: 12,
+            view_rows: 6,
+            zoom_pct: 300,
+            scroll_x: 2,
+            scroll_y: 1,
+            pal,
+            no_color: false,
+        },
+    );
+    assert!(z_sx > 0 || z_sy > 0, "300% zoom must enable panning");
+
+    let (mono_lines, _, _) = render_pixel_canvas(
+        &decoded,
+        PixelCanvasView {
+            view_cols: 20,
+            view_rows: 10,
+            zoom_pct: 0,
+            scroll_x: 0,
+            scroll_y: 0,
+            pal,
+            no_color: true,
+        },
+    );
+    let has_half_in_mono = mono_lines
+        .iter()
+        .flat_map(|l| l.spans.iter())
+        .any(|sp| sp.content.as_ref() == "▀");
+    assert!(
+        !has_half_in_mono,
+        "no_color mode must use ASCII luminance ramp"
+    );
+}
+
+#[test]
+fn artifacts_render_naturally_inline_in_conversation_stream() {
+    use ratatui::backend::TestBackend;
+
+    let mut s = AppState::default();
+    s.apply_event(&StreamEvent::ContentDelta {
+        text: concat!(
+            "Here is a summary table:\n\n",
+            "| Component | Status |\n",
+            "|---|---|\n",
+            "| TUI | Live |\n\n",
+            "```html\n<h1>Dashboard</h1><p>All green.</p>\n```\n\n",
+            "```mermaid\nflowchart LR\n  A[User] --> B[Modesty]\n```\n\n",
+            "@doc title=\"Inline Brief\"\n@callout level=ok title=\"Ready\"\nRendered in chat.\n@end\n"
+        )
+        .into(),
+    });
+    let conv_lines = build_conversation_lines(&s);
+    let conv_text: String = conv_lines
+        .iter()
+        .map(|l| {
+            l.spans
+                .iter()
+                .map(|sp| sp.content.as_ref())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    // Pipe table rendered as Unicode box table inline
+    assert!(
+        conv_text.contains('┌') && conv_text.contains("Component") && conv_text.contains("Live")
+    );
+    // HTML rendered inline without raw `<h1>` tags
+    assert!(
+        conv_text.contains("╭─ HTML")
+            && conv_text.contains("Dashboard")
+            && conv_text.contains("All green.")
+    );
+    assert!(
+        !conv_text.contains("<h1>"),
+        "raw HTML tags must not leak into inline view"
+    );
+    // Mermaid rendered inline as Unicode box diagram
+    assert!(
+        conv_text.contains("╭─ MMD")
+            && conv_text.contains("User")
+            && conv_text.contains("Modesty")
+            && conv_text.contains("──▶")
+    );
+    // sdoc rendered inline as styled callout card
+    assert!(conv_text.contains("╭─ SDOC") && conv_text.contains("[OK] Ready"));
+
+    // Verify cached inline pixel image renders half-blocks directly inside chat transcript
+    let svg_code = "<svg width=\"10\" height=\"10\"><rect width=\"10\" height=\"10\"/></svg>";
+    let svg_id =
+        crate::artifacts::artifact_stable_id(crate::artifacts::ArtifactKind::Svg, svg_code);
+    s.insert_inline_pixel_status(
+        svg_id,
+        crate::artifacts::PixelStatus::Ready(crate::artifacts::DecodedImage {
+            width: 4,
+            height: 4,
+            rgba: vec![255; 4 * 4 * 4],
+            backend_label: "rsvg-convert".to_string(),
+        }),
+    );
+    s.apply_event(&StreamEvent::ContentDelta {
+        text: format!("\n```svg\n{svg_code}\n```"),
+    });
+    let with_px = build_conversation_lines(&s);
+    let has_inline_half_block = with_px
+        .iter()
+        .flat_map(|l| l.spans.iter())
+        .any(|sp| sp.content.as_ref() == "▀");
+    assert!(
+        has_inline_half_block,
+        "inline SVG pixel render must emit half-block cells directly in conversation"
+    );
+
+    // Render full TUI across wide, narrow, and tiny terminal sizes without panicking.
+    for (w, h) in [(120, 36), (70, 20), (30, 10), (10, 5)] {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| render(f, &mut s)).unwrap();
+    }
+}
+
+#[test]
+fn artifacts_load_from_disk_classifies_types() {
+    let dir = tempfile::tempdir().unwrap();
+    let html_p = dir.path().join("demo.html");
+    let svg_p = dir.path().join("arch.svg");
+    let mmd_p = dir.path().join("flow.mmd");
+    std::fs::write(&html_p, "<title>Demo Page</title><p>Body</p>").unwrap();
+    std::fs::write(&svg_p, "<svg><rect width=\"10\" height=\"10\"/></svg>").unwrap();
+    std::fs::write(&mmd_p, "flowchart TD\n  A --> B\n").unwrap();
+
+    let a_html = crate::artifacts::load_artifact_from_path(&html_p, None, None).unwrap();
+    assert_eq!(a_html.kind, crate::artifacts::ArtifactKind::Html);
+    assert_eq!(a_html.title, "Demo Page");
+
+    let a_svg = crate::artifacts::load_artifact_from_path(&svg_p, None, None).unwrap();
+    assert_eq!(a_svg.kind, crate::artifacts::ArtifactKind::Svg);
+
+    let a_mmd = crate::artifacts::load_artifact_from_path(&mmd_p, None, None).unwrap();
+    assert_eq!(a_mmd.kind, crate::artifacts::ArtifactKind::Mermaid);
+}
+
+#[tokio::test]
+async fn artifacts_command_keybindings_and_svg_rasterization() {
+    let dir = tempfile::tempdir().unwrap();
+    let html_p = dir.path().join("sample.html");
+    std::fs::write(
+        &html_p,
+        "<!doctype html><html><head><title>Sample</title></head><body><h1>Title</h1><p>Hello</p></body></html>",
+    )
+    .unwrap();
+    let cfg = ModestyConfig {
+        data_dir: dir.path().to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let vault = modesty_secrets::SecretVault::open_or_create_auto(dir.path(), None).unwrap();
+    let runtime = ModestyRuntime::init_with_passphrase(cfg, vault, None).unwrap();
+    let (ev_tx, _ev_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (art_tx, _art_rx) = tokio::sync::mpsc::unbounded_channel();
+
+    let mut state = AppState {
+        artifact_tx: Some(art_tx),
+        ..Default::default()
+    };
+
+    // `/view <path>` renders the file inline in the conversation stream (no modal required).
+    let cmd = format!("/view {}", html_p.display());
+    handle_command(&mut state, &cmd, &runtime, &ev_tx).await;
+    assert!(
+        state.modal.is_none(),
+        "/view <path> should render inline without popping a modal"
+    );
+    assert_eq!(state.messages.len(), 1);
+    assert_eq!(state.messages[0].attached_files.len(), 1);
+    let inline_text: String = build_conversation_lines(&state)
+        .iter()
+        .map(|l| {
+            l.spans
+                .iter()
+                .map(|sp| sp.content.as_ref())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        inline_text.contains("╭─ HTML · Sample") && inline_text.contains("Title"),
+        "expected inline HTML rendering in conversation, got:\n{inline_text}"
+    );
+
+    // `/artifacts <path>` opens the optional zoom/source modal when explicitly requested.
+    let modal_cmd = format!("/artifacts {}", html_p.display());
+    handle_command(&mut state, &modal_cmd, &runtime, &ev_tx).await;
+    match &state.modal {
+        Some(ActiveModal::Artifacts(art)) => {
+            assert_eq!(art.all_items.len(), 1);
+            assert_eq!(art.all_items[0].title, "Sample");
+            assert_eq!(art.view_mode, crate::artifacts::ArtifactViewMode::Pixel);
+        }
+        _ => panic!("expected ActiveModal::Artifacts after /artifacts"),
+    }
+
+    // Switch modes: `2` -> Reader, `3` -> Source, `1` -> Pixel, `+` -> zoom 100%, `0` -> Fit, `z` -> exit fullscreen.
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE),
+        &runtime,
+        &ev_tx,
+    )
+    .await;
+    if let Some(ActiveModal::Artifacts(art)) = &state.modal {
+        assert_eq!(art.view_mode, crate::artifacts::ArtifactViewMode::Reader);
+    } else {
+        panic!("modal should remain open");
+    }
+
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE),
+        &runtime,
+        &ev_tx,
+    )
+    .await;
+    if let Some(ActiveModal::Artifacts(art)) = &state.modal {
+        assert_eq!(art.view_mode, crate::artifacts::ArtifactViewMode::Source);
+    } else {
+        panic!("modal should remain open");
+    }
+
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE),
+        &runtime,
+        &ev_tx,
+    )
+    .await;
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('+'), KeyModifiers::NONE),
+        &runtime,
+        &ev_tx,
+    )
+    .await;
+    if let Some(ActiveModal::Artifacts(art)) = &state.modal {
+        assert_eq!(art.view_mode, crate::artifacts::ArtifactViewMode::Pixel);
+        assert_eq!(art.zoom_pct, 100);
+    } else {
+        panic!("modal should remain open");
+    }
+
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('0'), KeyModifiers::NONE),
+        &runtime,
+        &ev_tx,
+    )
+    .await;
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE),
+        &runtime,
+        &ev_tx,
+    )
+    .await;
+    if let Some(ActiveModal::Artifacts(art)) = &state.modal {
+        assert_eq!(art.zoom_pct, 0);
+        assert!(art.fullscreen);
+    } else {
+        panic!("modal should remain open");
+    }
+
+    // `Esc` closes the Artifact Viewer cleanly.
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &runtime,
+        &ev_tx,
+    )
+    .await;
+    assert!(state.modal.is_none(), "Esc must close Artifact Viewer");
+
+    // Verify Mermaid offline SVG -> rsvg-convert rasterization when rsvg-convert is installed.
+    if std::process::Command::new("rsvg-convert")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let mmd_item = crate::artifacts::ArtifactItem {
+            id: "test-mmd".to_string(),
+            kind: crate::artifacts::ArtifactKind::Mermaid,
+            title: "Flow".to_string(),
+            subtitle: "2 lines".to_string(),
+            content: "flowchart LR\n  A[Input] --> B[Output]\n".to_string(),
+            file_path: None,
+            language: Some("mermaid".to_string()),
+            session_title: None,
+        };
+        let decoded = crate::artifacts::render_pixel::rasterize_artifact(mmd_item)
+            .await
+            .expect("mermaid rasterization with rsvg-convert must succeed");
+        assert!(decoded.width >= 200 && decoded.height >= 100);
+    }
+}
+
+#[test]
+fn artifacts_sixel_and_kitty_encoders_emit_valid_sequences() {
+    use crate::artifacts::term_gfx::{
+        encode_kitty_png, encode_sixel, fit_image_cells, resample_crop_rgb, CellMetrics, PixelCrop,
+    };
+
+    let mut rgba = Vec::with_capacity(16 * 12 * 4);
+    for y in 0..12u8 {
+        for x in 0..16u8 {
+            rgba.extend_from_slice(&[x * 16, y * 20, 180, 255]);
+        }
+    }
+    let img = crate::artifacts::DecodedImage {
+        width: 16,
+        height: 12,
+        rgba,
+        backend_label: "test".to_string(),
+    };
+    let rgb = resample_crop_rgb(
+        &img,
+        PixelCrop {
+            x: 0,
+            y: 0,
+            w: 16,
+            h: 12,
+        },
+        16,
+        12,
+        (24, 24, 28),
+    );
+    assert_eq!(rgb.len(), 16 * 12 * 3);
+
+    let sixel = encode_sixel(&rgb, 16, 12);
+    let sixel_str = String::from_utf8(sixel).expect("sixel must be valid ASCII");
+    assert!(sixel_str.starts_with("\x1bP0;1;0q\"1;1;16;12"));
+    assert!(sixel_str.contains("#0;2;"));
+    assert!(
+        sixel_str.contains('-'),
+        "12px tall image must span 2 sixel bands"
+    );
+    assert!(sixel_str.ends_with("\x1b\\"));
+
+    let kitty = encode_kitty_png(&rgb, 16, 12, 8, 4);
+    let kitty_str = String::from_utf8(kitty).expect("kitty payload must be valid ASCII");
+    assert!(kitty_str.starts_with("\x1b_Ga=T,f=100,c=8,r=4,C=1,q=2,m="));
+    assert!(kitty_str.ends_with("\x1b\\"));
+
+    let (cols, rows, px_w, px_h) = fit_image_cells(
+        1280,
+        880,
+        100,
+        28,
+        CellMetrics {
+            cell_w: 10,
+            cell_h: 20,
+        },
+    );
+    assert!(cols <= 100 && rows <= 28);
+    assert!(px_w <= 1000 && px_h <= 560);
+    assert!(px_w >= 400 && px_h >= 250);
+}
+
+#[test]
+fn artifacts_native_sixel_overlay_clips_and_yields_to_modals() {
+    use crate::artifacts::term_gfx::{CellMetrics, GraphicsProtocol};
+    use ratatui::backend::TestBackend;
+
+    let svg_code = "<svg width=\"200\" height=\"100\"><rect width=\"200\" height=\"100\"/></svg>";
+    let svg_id =
+        crate::artifacts::artifact_stable_id(crate::artifacts::ArtifactKind::Svg, svg_code);
+
+    let mut s = AppState {
+        gfx_protocol: GraphicsProtocol::Sixel,
+        cell_metrics: CellMetrics {
+            cell_w: 10,
+            cell_h: 20,
+        },
+        ..Default::default()
+    };
+    s.insert_inline_pixel_status(
+        svg_id.clone(),
+        crate::artifacts::PixelStatus::Ready(crate::artifacts::DecodedImage {
+            width: 200,
+            height: 100,
+            rgba: vec![200; 200 * 100 * 4],
+            backend_label: "rsvg-convert".to_string(),
+        }),
+    );
+    s.apply_event(&StreamEvent::ContentDelta {
+        text: format!("```svg\n{svg_code}\n```"),
+    });
+
+    let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    term.draw(|f| render(f, &mut s)).unwrap();
+
+    assert_eq!(
+        s.frame_overlays.len(),
+        1,
+        "native Sixel mode must emit 1 inline overlay"
+    );
+    let ov = &s.frame_overlays[0];
+    assert_eq!(ov.artifact_id, svg_id);
+    let area = s.transcript_area.expect("transcript_area set");
+    assert!(ov.rect.left() >= area.left() && ov.rect.right() <= area.right());
+    assert!(ov.rect.top() >= area.top() && ov.rect.bottom() <= area.bottom());
+
+    // Opening a modal suppresses inline conversation overlays so Sixel never bleeds over it.
+    s.modal = Some(ActiveModal::ModelPicker {
+        models: Vec::new(),
+        selected: 0,
+    });
+    term.draw(|f| render(f, &mut s)).unwrap();
+    assert!(
+        s.frame_overlays.is_empty(),
+        "modal open must suppress inline conversation overlays"
+    );
+}
+
+#[test]
+fn syntax_highlighting_colored_diffs_and_code_block_extraction() {
+    let pal = TuiTheme::Brand.palette();
+    let rust_spans =
+        crate::syntax::highlight_code_line("pub fn run(x: usize) -> \"ok\" // hi", "rust", pal);
+    assert!(rust_spans.len() >= 5, "rust highlighter must split tokens");
+    assert!(rust_spans
+        .iter()
+        .any(|s| s.content == "pub" && s.style.fg == Some(pal.accent)));
+    assert!(rust_spans
+        .iter()
+        .any(|s| s.content == "\"ok\"" && s.style.fg == Some(pal.ok)));
+    assert!(rust_spans
+        .iter()
+        .any(|s| s.content.contains("// hi") && s.style.fg == Some(pal.dim)));
+
+    let diff_add = crate::syntax::highlight_code_line("+added_line()", "diff", pal);
+    assert_eq!(diff_add[0].style.fg, Some(pal.ok));
+    let diff_del = crate::syntax::highlight_code_line("-removed_line()", "diff", pal);
+    assert_eq!(diff_del[0].style.fg, Some(pal.err));
+    let diff_hunk = crate::syntax::highlight_code_line("@@ -1,2 +1,3 @@", "diff", pal);
+    assert_eq!(diff_hunk[0].style.fg, Some(pal.tir));
+
+    let mut s = AppState::default();
+    s.apply_event(&StreamEvent::ContentDelta {
+        text: "```rust\nfn first() {}\n```\n```diff\n+second\n```".into(),
+    });
+    let blocks = crate::syntax::extract_code_blocks_from_state(&s);
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0].0, "diff");
+    assert_eq!(blocks[1].0, "rust");
+}
+
+#[test]
+fn charts_math_and_inline_display_latex_render() {
+    let pal = TuiTheme::Brand.palette();
+    let chart_src = "title: Throughput\nBarbatos: 350\nCloud: 120\n";
+    let chart_lines = crate::artifacts::render_diagram::render_chart_ascii(chart_src, 80, pal);
+    let chart_txt: String = chart_lines
+        .iter()
+        .map(|l| {
+            l.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        chart_txt.contains("Throughput")
+            && chart_txt.contains("Barbatos")
+            && chart_txt.contains('█')
+    );
+    let chart_svg = crate::artifacts::render_diagram::chart_to_svg(chart_src);
+    assert!(chart_svg.starts_with("<svg") && chart_svg.contains("Throughput"));
+
+    let pretty = crate::artifacts::render_diagram::latex_to_unicode(
+        r"\sum_{i=1}^{n} \alpha_i x^2 \approx \infty",
+    );
+    assert!(
+        pretty.contains('∑')
+            && pretty.contains('α')
+            && pretty.contains('≈')
+            && pretty.contains('∞')
+    );
+    let math_svg = crate::artifacts::render_diagram::math_to_svg(r"\frac{a}{b} = \pi");
+    assert!(math_svg.starts_with("<svg") && math_svg.contains('π'));
+
+    let mut s = AppState::default();
+    s.apply_event(&StreamEvent::ContentDelta {
+        text: "Equation:\n$$E = mc^2$$\n```chart\nA: 10\nB: 25\n```".into(),
+    });
+    let conv: String = build_conversation_lines(&s)
+        .iter()
+        .map(|l| {
+            l.spans
+                .iter()
+                .map(|sp| sp.content.as_ref())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(conv.contains("╭─ MATH") && conv.contains("E = mc²"));
+    assert!(conv.contains("╭─ CHART") && conv.contains('█'));
+}
+
+#[test]
+fn clipboard_local_image_attachment_and_vision_strip_render() {
+    use ratatui::backend::TestBackend;
+
+    let dir = tempfile::tempdir().unwrap();
+    let png_path = dir.path().join("shot.png");
+    let mut png_bytes = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png_bytes, 6, 4);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().unwrap();
+        w.write_image_data(&[180u8; 6 * 4 * 4]).unwrap();
+    }
+    std::fs::write(&png_path, &png_bytes).unwrap();
+
+    assert_eq!(
+        crate::clipboard_img::detect_dropped_image_path(&format!("file://{}", png_path.display())),
+        Some(png_path.clone())
+    );
+    let att = crate::clipboard_img::load_image_attachment_from_path(&png_path)
+        .expect("local PNG must load as vision attachment");
+    assert!(att.data_url.starts_with("data:image/png;base64,"));
+    assert_eq!(att.decoded.width, 6);
+
+    let mut s = AppState::default();
+    s.pending_images.push(att);
+    let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    term.draw(|f| render(f, &mut s)).unwrap();
+    let buf = term.backend().buffer();
+    let all_txt: String = (0..24)
+        .map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(all_txt.contains("Vision:") && all_txt.contains("shot.png"));
+}
+
+#[test]
+fn split_pane_renders_preview_diff_and_live_log_and_switches_tabs_on_click() {
+    use crate::artifacts::term_gfx::{CellMetrics, GraphicsProtocol};
+    use crate::render::split_pane::SplitTab;
+    use ratatui::backend::TestBackend;
+
+    let svg_code = "<svg width=\"100\" height=\"60\"><rect width=\"100\" height=\"60\"/></svg>";
+    let svg_id =
+        crate::artifacts::artifact_stable_id(crate::artifacts::ArtifactKind::Svg, svg_code);
+
+    let mut s = AppState {
+        gfx_protocol: GraphicsProtocol::Sixel,
+        cell_metrics: CellMetrics {
+            cell_w: 10,
+            cell_h: 20,
+        },
+        ..Default::default()
+    };
+    s.split_pane.visible = true;
+    s.insert_inline_pixel_status(
+        svg_id.clone(),
+        crate::artifacts::PixelStatus::Ready(crate::artifacts::DecodedImage {
+            width: 100,
+            height: 60,
+            rgba: vec![220; 100 * 60 * 4],
+            backend_label: "rsvg-convert".to_string(),
+        }),
+    );
+    s.apply_event(&StreamEvent::ContentDelta {
+        text: format!("```svg\n{svg_code}\n```\n```diff\n+new line\n-old line\n```"),
+    });
+
+    let mut term = Terminal::new(TestBackend::new(130, 32)).unwrap();
+    term.draw(|f| render(f, &mut s)).unwrap();
+    assert!(s.split_pane.area.is_some());
+    assert!(s.frame_overlays.iter().any(|o| o.artifact_id == svg_id));
+    assert_eq!(s.split_pane.tab_rects.len(), 3);
+
+    // Click the Diff tab rect and verify tab switches to SplitTab::Diff
+    let diff_rect = s
+        .split_pane
+        .tab_rects
+        .iter()
+        .find(|(_, t)| *t == SplitTab::Diff)
+        .expect("Diff tab rect present")
+        .0;
+    handle_mouse(
+        &mut s,
+        crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: diff_rect.x,
+            row: diff_rect.y,
+            modifiers: KeyModifiers::NONE,
+        },
+    );
+    handle_mouse(
+        &mut s,
+        crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left),
+            column: diff_rect.x,
+            row: diff_rect.y,
+            modifiers: KeyModifiers::NONE,
+        },
+    );
+    assert_eq!(s.split_pane.tab, SplitTab::Diff);
+    term.draw(|f| render(f, &mut s)).unwrap();
+
+    s.split_pane.tab = SplitTab::LiveLog;
+    term.draw(|f| render(f, &mut s)).unwrap();
+}
+
+#[test]
+fn command_palette_theme_picker_at_file_search_and_mouse_hits_work() {
+    use ratatui::backend::TestBackend;
+
+    // 1. Fuzzy score & @file matching
+    assert!(crate::palette_search::fuzzy_score("tui", "crates/modesty-tui/src/lib.rs").is_some());
+    assert!(crate::palette_search::fuzzy_score("zzz", "crates/modesty-tui/src/lib.rs").is_none());
+    assert_eq!(
+        crate::palette_search::active_at_mention("look at @src/lib", 16),
+        Some((8, "src/lib".to_string()))
+    );
+    assert_eq!(
+        crate::palette_search::active_at_mention("email user@example.com", 22),
+        None
+    );
+
+    // 2. Command Palette + Live Theme Picker render cleanly
+    let mut s = AppState::default();
+    let pm = crate::palette_search::PaletteModalState::build(&s, Vec::new(), Vec::new());
+    s.modal = Some(ActiveModal::CommandPalette(Box::new(pm)));
+    let mut term = Terminal::new(TestBackend::new(110, 30)).unwrap();
+    term.draw(|f| render(f, &mut s)).unwrap();
+
+    s.modal = Some(ActiveModal::ThemePicker {
+        selected: 2,
+        prev_theme: TuiTheme::Brand,
+    });
+    term.draw(|f| render(f, &mut s)).unwrap();
+    s.modal = None;
+
+    // 3. Search highlighting, clickable hits, and OSC 8 URLs
+    s.apply_event(&StreamEvent::ContentDelta {
+        text: "Check https://example.com/docs and needle match\n```html\n<p>Body</p>\n```".into(),
+    });
+    s.search.open(Some("needle"));
+    term.draw(|f| render(f, &mut s)).unwrap();
+    assert!(!s.search.match_rows.is_empty(), "search must find needle");
+    assert!(
+        s.frame_links
+            .iter()
+            .any(|l| l.url == "https://example.com/docs"),
+        "visible URL must emit OSC 8 hyperlink overlay"
+    );
+
+    // Click the inline HTML artifact header to toggle its mode in place
+    let art_hit = s
+        .frame_hits
+        .iter()
+        .find(|(_, a)| {
+            matches!(
+                a,
+                crate::artifacts::inline::LineHitAction::ToggleArtifactMode(_, _)
+            )
+        })
+        .expect("inline artifact header must be clickable")
+        .0;
+    handle_mouse(
+        &mut s,
+        crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: art_hit.x + 2,
+            row: art_hit.y,
+            modifiers: KeyModifiers::NONE,
+        },
+    );
+    handle_mouse(
+        &mut s,
+        crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left),
+            column: art_hit.x + 2,
+            row: art_hit.y,
+            modifiers: KeyModifiers::NONE,
+        },
+    );
+    assert!(
+        !s.inline_mode_overrides.is_empty(),
+        "clicking inline artifact header must toggle its view mode"
+    );
+}

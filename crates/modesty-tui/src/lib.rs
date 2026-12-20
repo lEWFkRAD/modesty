@@ -194,11 +194,15 @@ pub(crate) fn truncate_to_width(s: &str, max_width: usize) -> String {
     out
 }
 
+mod artifacts;
+mod clipboard_img;
 mod input;
 mod markdown;
+mod palette_search;
 mod render;
 mod selection;
 mod state;
+mod syntax;
 mod themes;
 
 #[cfg(test)]
@@ -268,6 +272,11 @@ pub async fn run_tui(
     let _restore_guard = TerminalRestoreGuard;
 
     enable_raw_mode()?;
+    let no_color = no_color_enabled();
+    let gfx_protocol = artifacts::term_gfx::detect_graphics_protocol(no_color);
+    let cell_metrics = artifacts::term_gfx::query_cell_metrics();
+    let mut overlay_mgr =
+        artifacts::term_gfx::GraphicsOverlayManager::new(gfx_protocol, cell_metrics);
     let mut stdout = std::io::stdout();
     // Push current title onto xterm stack before overriding.
     let _ = stdout.write_all(b"\x1b[22;0t");
@@ -302,7 +311,9 @@ pub async fn run_tui(
         audit_report,
         open_sentinels,
         smooth_reveal: true,
-        no_color: no_color_enabled(),
+        no_color,
+        gfx_protocol,
+        cell_metrics,
         ..Default::default()
     };
     if is_existing {
@@ -311,7 +322,13 @@ pub async fn run_tui(
 
     let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
     let (update_tx, mut update_rx) = tokio::sync::mpsc::unbounded_channel::<UpdateProgressEvent>();
+    let (artifact_tx, mut artifact_rx) =
+        tokio::sync::mpsc::unbounded_channel::<artifacts::ArtifactRenderEvent>();
     state.update_tx = Some(update_tx);
+    state.artifact_tx = Some(artifact_tx);
+    if is_existing {
+        artifacts::queue_inline_artifact_renders(&mut state);
+    }
     let mut sentinel_rx = runtime.sentinel_tx.subscribe();
 
     // Spawn keyboard + mouse + paste reader thread (exits cleanly on EOF/error).
@@ -393,9 +410,23 @@ pub async fn run_tui(
             let _ = execute!(terminal.backend_mut(), SetTitle(title));
             last_title_sid = state.session_id.clone();
         }
-        if let Err(e) = terminal.draw(|f| render(f, &mut state)) {
-            break Err(anyhow::anyhow!(e));
-        }
+        let completed = match terminal.draw(|f| render(f, &mut state)) {
+            Ok(c) => c,
+            Err(e) => break Err(anyhow::anyhow!(e)),
+        };
+        let desired_overlays = std::mem::take(&mut state.frame_overlays);
+        let desired_links = std::mem::take(&mut state.frame_links);
+        let modal_cache = match &state.modal {
+            Some(ActiveModal::Artifacts(art)) => Some(&art.pixel_cache),
+            _ => None,
+        };
+        overlay_mgr.flush_overlays(
+            desired_overlays,
+            &state.inline_pixels,
+            modal_cache,
+            completed.buffer,
+        );
+        overlay_mgr.flush_hyperlinks(desired_links);
 
         let fast_active = state.needs_fast_tick();
         let welcome_breathe = state.motion_enabled && state.messages.is_empty() && !fast_active;
@@ -430,6 +461,9 @@ pub async fn run_tui(
                                 (ActiveModal::Update(upd), MouseEventKind::ScrollUp) => {
                                     upd.scroll = upd.scroll.saturating_sub(3);
                                 }
+                                (ActiveModal::Artifacts(art), MouseEventKind::ScrollUp) => {
+                                    art.scroll_y = art.scroll_y.saturating_sub(3);
+                                }
                                 (ActiveModal::Subagents { scroll, .. }, MouseEventKind::ScrollDown)
                                 | (ActiveModal::BackgroundTasks { output_scroll: scroll, .. }, MouseEventKind::ScrollDown) => {
                                     *scroll = scroll.saturating_add(3);
@@ -437,13 +471,32 @@ pub async fn run_tui(
                                 (ActiveModal::Update(upd), MouseEventKind::ScrollDown) => {
                                     upd.scroll = upd.scroll.saturating_add(3);
                                 }
+                                (ActiveModal::Artifacts(art), MouseEventKind::ScrollDown) => {
+                                    art.scroll_y = art.scroll_y.saturating_add(3);
+                                }
                                 _ => {}
                             }
                         } else {
-                            // Left-button drag-selection over the transcript; wheel scroll keeps its own handling.
+                            // Left-button drag-selection + click-to-expand / click-to-toggle;
+                            // wheel over split pane scrolls the split pane independently.
                             let kind = m.kind;
+                            let over_split = state.split_pane.visible
+                                && state.split_pane.area.is_some_and(|r| {
+                                    m.column >= r.left()
+                                        && m.column < r.right()
+                                        && m.row >= r.top()
+                                        && m.row < r.bottom()
+                                });
                             handle_mouse(&mut state, m);
                             match kind {
+                                MouseEventKind::ScrollUp if over_split => {
+                                    state.split_pane.scroll_y =
+                                        state.split_pane.scroll_y.saturating_sub(3);
+                                }
+                                MouseEventKind::ScrollDown if over_split => {
+                                    state.split_pane.scroll_y =
+                                        state.split_pane.scroll_y.saturating_add(3);
+                                }
                                 MouseEventKind::ScrollUp => {
                                     state.scroll = state.scroll.saturating_add(3).min(state.max_scroll);
                                 }
@@ -454,7 +507,10 @@ pub async fn run_tui(
                             }
                         }
                     }
-                    CtEvent::Resize(_, _) => {}
+                    CtEvent::Resize(_, _) => {
+                        overlay_mgr.refresh_metrics();
+                        state.cell_metrics = overlay_mgr.metrics;
+                    }
                     _ => {}
                 }
             }
@@ -471,6 +527,7 @@ pub async fn run_tui(
                         Err(_) => break,
                     }
                 }
+                artifacts::queue_inline_artifact_renders(&mut state);
             }
             Some(uev) = update_rx.recv() => {
                 if let Some((check, force)) = state.apply_update_event(uev) {
@@ -483,6 +540,15 @@ pub async fn run_tui(
                                 spawn_github_install_task(&state, &runtime, check, force).await;
                             }
                         }
+                        Err(_) => break,
+                    }
+                }
+            }
+            Some(aev) = artifact_rx.recv() => {
+                state.apply_artifact_render_event(aev);
+                for _ in 0..8 {
+                    match artifact_rx.try_recv() {
+                        Ok(more) => state.apply_artifact_render_event(more),
                         Err(_) => break,
                     }
                 }

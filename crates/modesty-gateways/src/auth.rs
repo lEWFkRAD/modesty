@@ -86,6 +86,7 @@ pub(crate) fn is_allowed_host_header(raw_host: &str) -> bool {
     if is_loopback_host(normalized)
         || normalized.eq_ignore_ascii_case(&public_host_name())
         || is_private_or_tailscale_ip(normalized)
+        || normalized.to_ascii_lowercase().ends_with(".ts.net")
     {
         return true;
     }
@@ -1050,7 +1051,7 @@ pub(crate) async fn api_webhook(
 
 #[cfg(test)]
 mod tui_media_path_tests {
-    use super::is_media_path;
+    use super::{is_allowed_host_header, is_media_path};
 
     #[test]
     fn tui_paths_accept_query_token() {
@@ -1066,5 +1067,15 @@ mod tui_media_path_tests {
         assert!(!is_media_path("/api/tui"));
         assert!(!is_media_path("/tui-other"));
         assert!(!is_media_path("/api/tui/ws/extra"));
+    }
+
+    #[test]
+    fn allowed_host_header_accepts_tailnet_ts_net_and_rejects_unknown_domains() {
+        assert!(is_allowed_host_header("127.0.0.1:8790"));
+        assert!(is_allowed_host_header("localhost:8790"));
+        assert!(is_allowed_host_header("omarchy.tail0a1b2c.ts.net:8790"));
+        assert!(is_allowed_host_header("OMARCHY.TAIL0A1B2C.TS.NET"));
+        assert!(!is_allowed_host_header("evil.example.com"));
+        assert!(!is_allowed_host_header("ts.net"));
     }
 }

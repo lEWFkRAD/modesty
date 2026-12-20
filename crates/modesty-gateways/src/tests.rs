@@ -1,4 +1,4 @@
-use crate::routes::artifacts::{
+use crate::routes::openai::{
     openai_chat_sse_stream, resolve_openai_model, resolve_openai_session_key, OpenAiChatReq,
     OpenAiSseMeta,
 };
@@ -3217,12 +3217,14 @@ async fn bounded_bridge_drains_after_client_disconnect() {
 async fn bounded_sse_stream_emits_keepalive_when_idle() {
     let (_tx, rx) = tokio::sync::mpsc::channel::<StreamEvent>(4);
     use futures_util::StreamExt;
-    let mut stream = Box::pin(crate::attachments::sse_payload_stream_bounded_with_keepalive(
-        rx,
-        "sess-keepalive".to_string(),
-        std::time::Duration::from_millis(10),
-        std::time::Duration::from_millis(50),
-    ));
+    let mut stream = Box::pin(
+        crate::attachments::sse_payload_stream_bounded_with_keepalive(
+            rx,
+            "sess-keepalive".to_string(),
+            std::time::Duration::from_millis(10),
+            std::time::Duration::from_millis(50),
+        ),
+    );
     let first = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
         .await
         .expect("stream yields a payload")

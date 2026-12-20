@@ -21,11 +21,13 @@ pub(super) use fast_paths::{is_direct_vision_inspect_prompt, strip_attached_imag
 use modesty_rsi::TurnTrace;
 #[cfg(test)]
 pub(crate) use policy::{
-    adaptive_reasoning_budget_cap, adaptive_reasoning_budget_cap_with, effective_compact_threshold,
-    format_turn_resource_meter, is_likely_mutating_shell_cmd, should_emit_tir_bypass_nudge,
-    tir_cap_reached, TurnVerifyTracker,
+    adaptive_reasoning_budget_cap, adaptive_reasoning_budget_cap_with, format_turn_resource_meter,
+    is_likely_mutating_shell_cmd, should_emit_tir_bypass_nudge, tir_cap_reached, TurnVerifyTracker,
 };
-pub(crate) use policy::{format_subagent_resource_meter, full_window_message_budget};
+pub(crate) use policy::{
+    effective_compact_target, effective_compact_threshold, format_subagent_resource_meter,
+    full_window_message_budget, overflow_compact_target,
+};
 #[cfg(test)]
 pub(super) use policy::{is_verifiable_code_path, is_verification_command, tir_read_advice};
 use tokio::sync::mpsc::UnboundedSender;

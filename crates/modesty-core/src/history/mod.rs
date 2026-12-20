@@ -401,10 +401,18 @@ pub(crate) fn bytes_to_estimated_tokens(bytes: usize) -> usize {
 /// kernel schemas + batch suffix) which Modesty never sees in `msgs`.
 pub(crate) const TIR_TOOL_SCHEMA_RESERVE_BYTES: usize = 6 * 1024;
 
-/// Estimated token reserve for the serialized outer tool schemas plus Barbatos' hidden TIR
-/// tool schemas. Compute once per turn from the fixed tool surface.
-pub fn estimate_tool_schema_tokens(tools: &[Value]) -> usize {
-    let mut bytes = TIR_TOOL_SCHEMA_RESERVE_BYTES + 2;
+/// Estimated token reserve for the serialized outer tool schemas, plus Barbatos' hidden TIR
+/// tool schemas when `include_tir_reserve` is true. Compute once per turn from the fixed tool
+/// surface.
+pub fn estimate_tool_schema_tokens_for_profile(
+    tools: &[Value],
+    include_tir_reserve: bool,
+) -> usize {
+    let mut bytes = if include_tir_reserve {
+        TIR_TOOL_SCHEMA_RESERVE_BYTES + 2
+    } else {
+        2
+    };
     for (i, tool) in tools.iter().enumerate() {
         if i > 0 {
             bytes += 1;
@@ -412,6 +420,12 @@ pub fn estimate_tool_schema_tokens(tools: &[Value]) -> usize {
         bytes += json_value_byte_len(tool);
     }
     bytes_to_estimated_tokens(bytes)
+}
+
+/// Estimated token reserve for the serialized outer tool schemas plus Barbatos' hidden TIR
+/// tool schemas. Compute once per turn from the fixed tool surface.
+pub fn estimate_tool_schema_tokens(tools: &[Value]) -> usize {
+    estimate_tool_schema_tokens_for_profile(tools, true)
 }
 
 /// Estimate per-message tokens (~3.2 chars/token) across content, reasoning, and tool calls
@@ -1584,6 +1598,7 @@ impl ToolLoopGuard {
         self.total_trips >= Self::MAX_TOTAL_TRIPS
     }
 
+    #[cfg(test)]
     pub(crate) fn filter_tools(&self, base_tools: &[Value]) -> Option<Vec<Value>> {
         if self.suppressed_tools.is_empty() {
             return None;

@@ -8,7 +8,7 @@ use super::round_loop::{TurnCounters, TurnRunner};
 use crate::config::ThinkingLevel;
 use crate::decision::TurnRouteVerdict;
 use crate::events::StreamEvent;
-use crate::history::estimate_tool_schema_tokens;
+use crate::history::estimate_tool_schema_tokens_for_profile;
 use crate::history::{
     estimate_messages_tokens, sanitize_tool_call_history, strip_completed_turns_ephemera,
 };
@@ -55,6 +55,8 @@ struct MessageComposition<'a> {
     sense_prologue: &'a crate::senses::TurnSensePrologue,
     can_pin_last_user: bool,
     proprio_pinned: bool,
+    attention_pinned: bool,
+    trailing_tail_notes: usize,
     images: Option<Vec<String>>,
 }
 
@@ -93,9 +95,14 @@ pub(super) async fn prepare_runner<'a>(
     let mut route_fast_direct = false;
     let mut phatic_fast_path = false;
     let mut vision_fast_path = false;
+    let initial_profile = rt.basalt.model_profile(&active_model);
+    let is_qwen4_primary = active_model.eq_ignore_ascii_case("qwen4-35b-a3b");
+    let supports_local_fast_paths = is_qwen4_primary
+        || (!initial_profile.is_cloud
+            && initial_profile.family == crate::tool_adapt::ModelFamily::Glimmer);
     if model_override.is_none()
         && thinking_override.is_none()
-        && active_model.eq_ignore_ascii_case("qwen4-35b-a3b")
+        && supports_local_fast_paths
         && prompt_label != "[continued after approval]"
     {
         let clean = strip_attached_image_markers(prompt_label);
@@ -103,7 +110,8 @@ pub(super) async fn prepare_runner<'a>(
         if has_images && is_direct_vision_inspect_prompt(&clean) {
             tracing::info!(
                 session_id,
-                "vision inspect fast path -> qwen4-35b-a3b (thinking=none, tools=off, native vision)"
+                model = %active_model,
+                "vision inspect fast path (thinking=none, tools=off, native vision)"
             );
             active_thinking = ThinkingLevel::Off;
             vision_fast_path = true;
@@ -115,11 +123,13 @@ pub(super) async fn prepare_runner<'a>(
         {
             tracing::info!(
                 session_id,
-                "phatic greeting fast path -> qwen4-35b-a3b (thinking=low, reasoning_budget=512, prefix-cached)"
+                model = %active_model,
+                "phatic greeting fast path (thinking=low, reasoning_budget=512, prefix-cached)"
             );
             active_thinking = ThinkingLevel::Low;
             phatic_fast_path = true;
-        } else if rt.config.decision_routing_enabled
+        } else if is_qwen4_primary
+            && rt.config.decision_routing_enabled
             && rt.decision.is_enabled()
             && !prior_has_tool_activity
         {
@@ -225,7 +235,8 @@ pub(super) async fn prepare_runner<'a>(
     );
     let turn_label: String = prompt_label.chars().take(80).collect();
     let max_rounds = rt.config.max_tool_rounds.clamp(10, 200);
-    let tool_schema_tokens = estimate_tool_schema_tokens(tools.as_ref());
+    let tool_schema_tokens =
+        estimate_tool_schema_tokens_for_profile(tools.as_ref(), model_profile.is_tir);
     let persisted_max_msg_id = rt
         .sessions
         .latest_message_id(session_id)
@@ -365,7 +376,7 @@ async fn assemble_turn_messages(
             .await
     };
     let can_pin_last_user = insert_idx < history.len();
-    let mut pinned_parts: Vec<&str> = Vec::with_capacity(2);
+    let mut pinned_parts: Vec<&str> = Vec::with_capacity(3);
     if can_pin_last_user && sense_prologue.pin_chrono {
         if let Some(ref block) = sense_prologue.chrono_block {
             if !block.is_empty() {
@@ -376,6 +387,14 @@ async fn assemble_turn_messages(
     let proprio_pinned = can_pin_last_user && sense_prologue.proprio_block.is_some();
     if proprio_pinned {
         if let Some(ref block) = sense_prologue.proprio_block {
+            if !block.is_empty() {
+                pinned_parts.push(block.as_str());
+            }
+        }
+    }
+    let attention_pinned = can_pin_last_user && sense_prologue.attention_block.is_some();
+    if attention_pinned {
+        if let Some(ref block) = sense_prologue.attention_block {
             if !block.is_empty() {
                 pinned_parts.push(block.as_str());
             }
@@ -400,6 +419,8 @@ async fn assemble_turn_messages(
             sense_prologue: &sense_prologue,
             can_pin_last_user,
             proprio_pinned,
+            attention_pinned,
+            trailing_tail_notes,
             images,
         },
     );
@@ -434,6 +455,8 @@ fn compose_messages(history: Vec<ChatMessage>, comp: MessageComposition<'_>) -> 
         sense_prologue,
         can_pin_last_user,
         proprio_pinned,
+        attention_pinned,
+        trailing_tail_notes,
         images,
     } = comp;
     let mut messages = Vec::with_capacity(history.len() + pinned_tail_notes.len() + 16);
@@ -460,7 +483,18 @@ fn compose_messages(history: Vec<ChatMessage>, comp: MessageComposition<'_>) -> 
     for (_, tail_ctx) in notes {
         messages.push(user_message(tail_ctx));
     }
-    if let Some(last_user) = messages.iter_mut().rev().find(|m| m.role == "user") {
+    let target_end = messages.len().saturating_sub(trailing_tail_notes);
+    let target_user_idx = if target_end > 1 {
+        messages[1..target_end]
+            .iter()
+            .rposition(|m| m.role == "user")
+            .map(|rel| 1 + rel)
+    } else {
+        None
+    }
+    .or_else(|| messages.iter().rposition(|m| m.role == "user"));
+    if let Some(u_idx) = target_user_idx {
+        let last_user = &mut messages[u_idx];
         let append = |content: &mut String, block: &str| {
             if !content.is_empty() {
                 content.push_str("\n\n");
@@ -477,13 +511,15 @@ fn compose_messages(history: Vec<ChatMessage>, comp: MessageComposition<'_>) -> 
                 append(&mut last_user.content, block);
             }
         }
-        if let Some(ref block) = sense_prologue.attention_block {
-            append(&mut last_user.content, block);
+        if !attention_pinned {
+            if let Some(ref block) = sense_prologue.attention_block {
+                append(&mut last_user.content, block);
+            }
         }
     }
     if let Some(imgs) = images.filter(|v| !v.is_empty()) {
-        if let Some(last_user) = messages.iter_mut().rev().find(|m| m.role == "user") {
-            last_user.images = Some(imgs);
+        if let Some(u_idx) = target_user_idx {
+            messages[u_idx].images = Some(imgs);
         }
     }
     messages

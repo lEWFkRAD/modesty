@@ -89,15 +89,31 @@ fn parse_tool_call_body(body: &str) -> Option<ToolCall> {
         let Some(kend) = pafter.find('>') else { break };
         let key = pafter[..kend].trim().to_string();
         let vstart = &pafter[kend + 1..];
-        let Some(vend) = vstart.find("</parameter>") else {
+        if let Some(vend) = vstart.find("</parameter>") {
+            let raw = &vstart[..vend];
+            if !key.is_empty() {
+                let val = hermes_param_value(&key, raw);
+                args.insert(key, val);
+            }
+            rest = &vstart[vend + "</parameter>".len()..];
+        } else if let Some(next_p) = vstart.find("<parameter=") {
+            // Model omitted `</parameter>` before the next `<parameter=...>`; rescue up to it.
+            let raw = &vstart[..next_p];
+            if !key.is_empty() {
+                let val = hermes_param_value(&key, raw);
+                args.insert(key, val);
+            }
+            rest = &vstart[next_p..];
+        } else {
+            // Model omitted the closing `</parameter>` before `</function>`; rescue the
+            // remaining parameter body instead of silently dropping the argument.
+            let raw = vstart.trim_end_matches("</parameter");
+            if !key.is_empty() {
+                let val = hermes_param_value(&key, raw);
+                args.insert(key, val);
+            }
             break;
-        };
-        let raw = &vstart[..vend];
-        if !key.is_empty() {
-            let val = hermes_param_value(&key, raw);
-            args.insert(key, val);
         }
-        rest = &vstart[vend + "</parameter>".len()..];
     }
     Some(ToolCall {
         id: String::new(),
@@ -478,5 +494,16 @@ mod text_tool_call_tests {
     fn mangled_opener_with_invalid_name_is_left_alone() {
         let content = "<tool_call>\n=not a call>\n<parameter=path>\n/tmp/a.txt\n</parameter>\n</function>\n</tool_call>";
         assert!(extract_text_tool_calls(content).is_none());
+    }
+
+    #[test]
+    fn hermes_xml_rescues_missing_closing_parameter_tag() {
+        let content = "<tool_call>\n<function=read_file>\n<parameter=limit>\n120\n</parameter>\n<parameter=path>\n/tmp/final.rs\n</function>\n</tool_call>";
+        let (_cleaned, calls) = extract_text_tool_calls(content).expect("should parse");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "read_file");
+        let args: Value = serde_json::from_str(&calls[0].arguments).unwrap();
+        assert_eq!(args["limit"], 120);
+        assert_eq!(args["path"], "/tmp/final.rs");
     }
 }

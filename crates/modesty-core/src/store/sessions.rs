@@ -353,18 +353,28 @@ fn load_messages_after_sync(
             }
         }
         ImageLoadPolicy::Recent(k) => {
-            let skip = out.len().saturating_sub(k);
-            let target_ids: Vec<i64> = out.iter().skip(skip).map(|(id, _)| *id).collect();
-            if !target_ids.is_empty() {
-                let mut img_stmt =
-                    conn.prepare_cached("SELECT images FROM messages WHERE id = ?1")?;
-                for id in target_ids {
-                    let raw: Option<String> = img_stmt
-                        .query_row(params![id], |r| r.get::<_, Option<String>>(0))
-                        .ok()
-                        .flatten();
-                    if let Some(imgs) = parse_images_column_plain(raw) {
-                        images_by_id.insert(id, imgs);
+            if k > 0 {
+                let skip = out.len().saturating_sub(k);
+                let mut target_ids: Vec<i64> = out.iter().skip(skip).map(|(id, _)| *id).collect();
+                // Also hydrate the active turn's user message when trailing `assistant`/`tool`
+                // rows sit after it (e.g. `continue_turn` after an approval pause) so attached
+                // images are never silently dropped mid-turn.
+                if let Some((uid, _)) = out.iter().rev().find(|(_, m)| m.role == "user") {
+                    if !target_ids.contains(uid) {
+                        target_ids.push(*uid);
+                    }
+                }
+                if !target_ids.is_empty() {
+                    let mut img_stmt =
+                        conn.prepare_cached("SELECT images FROM messages WHERE id = ?1")?;
+                    for id in target_ids {
+                        let raw: Option<String> = img_stmt
+                            .query_row(params![id], |r| r.get::<_, Option<String>>(0))
+                            .ok()
+                            .flatten();
+                        if let Some(imgs) = parse_images_column_plain(raw) {
+                            images_by_id.insert(id, imgs);
+                        }
                     }
                 }
             }
@@ -1428,6 +1438,24 @@ mod tests {
         assert_eq!(prompt.len(), 2);
         assert!(prompt[0].images.is_none());
         assert_eq!(prompt[1].images.as_ref().unwrap()[0], data_url);
+
+        // When trailing assistant/tool rows sit after the active user message (e.g. approval
+        // resume), `get_messages_for_prompt(..., 1)` must still hydrate the active user image
+        // without re-hydrating older turns' images.
+        store
+            .append_message(&sid, &msg("assistant", "", None))
+            .await
+            .unwrap();
+        store
+            .append_message(&sid, &msg("tool", "ok", None))
+            .await
+            .unwrap();
+        let resumed = store.get_messages_for_prompt(&sid, 1).await.unwrap();
+        assert_eq!(resumed.len(), 4);
+        assert!(resumed[0].images.is_none());
+        assert_eq!(resumed[1].images.as_ref().unwrap()[0], data_url);
+        assert!(resumed[2].images.is_none());
+        assert!(resumed[3].images.is_none());
     }
 
     #[tokio::test]

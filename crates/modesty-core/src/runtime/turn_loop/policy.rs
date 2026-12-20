@@ -12,6 +12,35 @@ pub(crate) fn effective_compact_threshold(context_window: usize) -> usize {
         .saturating_div(100)
         .clamp(16_000, 1_000_000)
 }
+/// Low-watermark message token target for intra-turn compaction hysteresis (~75% of the
+/// high-watermark threshold, minus serialized tool schemas). Compacting down to this target
+/// leaves headroom so long turns do not re-compact and bust KV prefix cache on every round.
+pub(crate) fn effective_compact_target(
+    compact_threshold: usize,
+    tool_schema_tokens: usize,
+) -> usize {
+    compact_threshold
+        .saturating_mul(75)
+        .saturating_div(100)
+        .saturating_sub(tool_schema_tokens)
+        .max(8_000)
+}
+/// Message token target when a provider actually reports a context overflow error. Always
+/// forces the target below the current message estimate (60%) as well as the low watermark,
+/// so drop recovery still frees history even when the token estimator under-counts.
+pub(crate) fn overflow_compact_target(
+    compact_threshold: usize,
+    tool_schema_tokens: usize,
+    current_msg_tokens: usize,
+) -> usize {
+    let low_watermark = effective_compact_target(compact_threshold, tool_schema_tokens);
+    let forced_shrink = current_msg_tokens.saturating_mul(60).saturating_div(100);
+    if forced_shrink > 0 {
+        low_watermark.min(forced_shrink).max(4_000)
+    } else {
+        low_watermark.max(4_000)
+    }
+}
 /// How close prompt + completion must come to the window to count as having filled it.
 const FULL_WINDOW_MARGIN_TOKENS: usize = 1_024;
 /// Message budget for recovering an empty reply that was cut off by a full context window,

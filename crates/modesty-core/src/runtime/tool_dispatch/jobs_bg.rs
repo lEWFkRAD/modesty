@@ -197,7 +197,7 @@ impl ModestyRuntime {
             .unwrap_or_else(|| "default".to_string());
         match action.as_str() {
             "create" => {
-                self.job_create(session_id, args, &scope_name, &workdir_root)
+                self.job_create(session_id, args, scope, &scope_name, &workdir_root)
                     .await
             }
             "start" | "resume" => {
@@ -231,6 +231,7 @@ impl ModestyRuntime {
         &self,
         session_id: &str,
         args: &Value,
+        scope: Option<&ScopeDefinition>,
         scope_name: &str,
         workdir_root: &Path,
     ) -> EffectOutcome {
@@ -260,18 +261,31 @@ impl ModestyRuntime {
         let mut workdir = arg_trimmed(args, "workdir").to_string();
         let git_repo = arg_clean_string(args, "git_repo");
         let mut git_base_ref = arg_clean_string(args, "git_base_ref");
+        // Enforce sovereign scope path confinement on LLM-supplied `workdir` and `git_repo`
+        // before touching git worktrees or persisting the job plan.
+        let workdir_root_str = workdir_root.to_string_lossy();
+        if !workdir.is_empty() {
+            let resolved_wd = resolve_tool_path(&workdir_root_str, &workdir);
+            if let Err(e) = enforce_scope_path_for_def(scope, &resolved_wd) {
+                return err_out(format!("job workdir denied by scope: {e}"));
+            }
+        }
+        if let Some(ref repo_str) = git_repo {
+            let resolved_repo = resolve_tool_path(&workdir_root_str, repo_str);
+            if let Err(e) = enforce_scope_path_for_def(scope, &resolved_repo) {
+                return err_out(format!("job git_repo denied by scope: {e}"));
+            }
+        }
         let temp_tag = Uuid::new_v4().simple().to_string();
         if let Some(ref repo_str) = git_repo {
             let wt_dir = if workdir.is_empty() {
                 workdir_root.join(format!("wt-{}", &temp_tag[..10]))
             } else {
-                let p = PathBuf::from(&workdir);
-                if p.is_absolute() {
-                    p
-                } else {
-                    workdir_root.join(p)
-                }
+                resolve_tool_path(&workdir_root_str, &workdir)
             };
+            if let Err(e) = enforce_scope_path_for_def(scope, &wt_dir) {
+                return err_out(format!("job worktree path denied by scope: {e}"));
+            }
             match jobs::prepare_job_worktree(
                 Path::new(repo_str),
                 &wt_dir,

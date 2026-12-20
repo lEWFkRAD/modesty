@@ -279,15 +279,6 @@ $token = (Get-Content -Path $TokenFile -Raw).Trim()
 $health = Invoke-RestMethod -Uri "http://$BindAddr/api/health" -TimeoutSec 5
 $plugins = Invoke-RestMethod -Uri "http://$BindAddr/api/plugins" -TimeoutSec 5
 $docReader = Invoke-RestMethod -Uri "http://$BindAddr/api/doc-reader/status" -TimeoutSec 5
-$excelToken = $env:MODESTY_EXCEL_INGEST_TOKEN
-if (-not $excelToken) { $excelToken = $env:HERMES_EXCEL_INGEST_TOKEN }
-if (-not $excelToken) { $excelToken = $token }
-$excelHealth = $null
-try {
-    $excelHealth = Invoke-RestMethod -Uri "http://$BindAddr/api/excel/health" -Headers @{ "X-Excel-Token" = $excelToken } -TimeoutSec 5
-} catch {
-    Write-Warning "[modesty-install] Excel adapter check skipped ($($_.Exception.Message))"
-}
 
 Write-Host "[modesty-install] OK: Modesty healthy on http://$BindAddr"
 [PSCustomObject]@{
@@ -299,6 +290,5 @@ Write-Host "[modesty-install] OK: Modesty healthy on http://$BindAddr"
     PluginsLoaded    = @($plugins.manifests | Where-Object { $_.enabled } | ForEach-Object { $_.name })
     ToolCount        = @($plugins.tools).Count
     DocReader        = $docReader.backend
-    ExcelAdapter     = if ($excelHealth) { $excelHealth.service } else { "unverified" }
     DesktopApp       = $DesktopStatus
 } | ConvertTo-Json -Depth 4

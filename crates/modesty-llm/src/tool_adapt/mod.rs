@@ -78,13 +78,17 @@ mod tests {
         let glimmer =
             ModelProfile::from_model_and_tir_mode("glimmer-1.5-abliterated", "kernel_merge");
         assert_eq!(glimmer.provider, ProviderKind::BasaltTir);
+        assert_eq!(glimmer.family, ModelFamily::Glimmer);
         assert!(glimmer.is_tir);
         assert!(!glimmer.is_cloud);
+        assert!(glimmer.uses_local_tool_sampling());
         assert_eq!(glimmer.prompt_cache_key(), "tir:glimmer-1.5-abliterated");
 
         let glimmer_off = ModelProfile::from_model_and_tir_mode("glimmer-1.5-abliterated", "off");
         assert_eq!(glimmer_off.provider, ProviderKind::LocalOpenAi);
+        assert_eq!(glimmer_off.family, ModelFamily::Glimmer);
         assert!(!glimmer_off.is_tir);
+        assert!(glimmer_off.uses_local_tool_sampling());
 
         let claude = ModelProfile::from_model_and_tir_mode(
             "nous/anthropic/claude-sonnet-4.6",
@@ -206,6 +210,15 @@ mod tests {
         assert_eq!(adapted[3]["content"], "(empty tool output)");
         assert!(adapted[3].get("name").is_none()); // stripped for Anthropic
         assert_eq!(adapted[4]["content"], "done");
+
+        // LocalOpenAi preserves in-turn reasoning_content for warm local KV prefix reuse.
+        let local_glimmer = ModelProfile::from_model_and_tir_mode("glimmer-1.5-abliterated", "off");
+        let local_adapted = adapt_messages_for_profile(&msgs, &local_glimmer);
+        let local_asst = local_adapted
+            .iter()
+            .find(|m| m["role"] == "assistant" && m.get("tool_calls").is_some())
+            .expect("assistant tool call message");
+        assert_eq!(local_asst["reasoning_content"], "internal basalt thinking");
 
         // Consecutive plain assistant turns also merge for Anthropic/Gemini strict alternation.
         let dup_asst = vec![
@@ -355,6 +368,31 @@ mod tests {
 
         let mcp_dup = normalize_tool_call(&mk("mcp__fleet__status.mcp__fleet__status", json!({})));
         assert_eq!(mcp_dup.name, "mcp__fleet__status");
+
+        let multi_dot = normalize_tool_call(&mk("api.builtin.read_file", json!({"path": "a.rs"})));
+        assert_eq!(multi_dot.name, "read_file");
+
+        // Syntax-only JSON repair: markdown fences, trailing comma, unescaped newline in string.
+        let fenced_tc = ToolCall {
+            id: "id2".into(),
+            name: "read_file".into(),
+            arguments: "```json\n{\"path\": \"a.rs\", \"note\": \"line1\nline2\",}\n```".into(),
+            extra_content: None,
+        };
+        let repaired = normalize_tool_call(&fenced_tc);
+        let parsed: Value = serde_json::from_str(&repaired.arguments).expect("repaired json");
+        assert_eq!(parsed["path"], "a.rs");
+        assert_eq!(parsed["note"], "line1\nline2");
+
+        // Truncated/unrecoverable JSON stays untouched so caller rejects it properly.
+        let broken_tc = ToolCall {
+            id: "id3".into(),
+            name: "write_file".into(),
+            arguments: "{\"path\": \"a.rs\", \"content\": \"unterminated".into(),
+            extra_content: None,
+        };
+        let still_broken = normalize_tool_call(&broken_tc);
+        assert!(serde_json::from_str::<Value>(&still_broken.arguments).is_err());
 
         let mcp = normalize_tool_call(&mk("mcp__fleet__status", json!({})));
         assert_eq!(mcp.name, "mcp__fleet__status");

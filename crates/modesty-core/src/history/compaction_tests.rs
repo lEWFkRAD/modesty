@@ -277,6 +277,11 @@ fn token_estimate_uses_32_chars_per_token_and_counts_tool_calls() {
         reserve >= (TIR_TOOL_SCHEMA_RESERVE_BYTES * 10 / 32),
         "tool schema reserve must include hidden TIR schemas: {reserve}"
     );
+    let non_tir_empty = estimate_tool_schema_tokens_for_profile(&[], false);
+    assert!(
+        non_tir_empty < 10,
+        "non-TIR profiles should not pay the 6 KB hidden TIR schema reserve: {non_tir_empty}"
+    );
     let with_outer = estimate_tool_schema_tokens(&[json!({
         "type": "function",
         "function": {"name": "read_file", "parameters": {"type": "object"}}

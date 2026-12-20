@@ -64,6 +64,8 @@ pub(crate) struct ScopedSpawnSpec {
     pub prompt_preview: String,
     pub read_only: bool,
     pub max_steps: usize,
+    pub allowed_tools: Option<Vec<String>>,
+    pub cwd: Option<String>,
     pub parent_tx: Option<UnboundedSender<StreamEvent>>,
 }
 
@@ -81,6 +83,8 @@ impl Default for ScopedSpawnSpec {
             prompt_preview: String::new(),
             read_only: false,
             max_steps: 8,
+            allowed_tools: None,
+            cwd: None,
             parent_tx: None,
         }
     }
@@ -393,6 +397,8 @@ pub(crate) struct SubagentHandle {
     pub(crate) messages: Vec<ChatMessage>,
     pub(crate) live_reasoning: String,
     pub(crate) live_content: String,
+    pub(crate) saved_allowed_tools: Option<Vec<String>>,
+    pub(crate) saved_cwd: Option<String>,
 }
 
 pub(crate) fn subagent_is_active_status(status: &str) -> bool {
@@ -973,6 +979,8 @@ impl SubagentManager {
             prompt_preview,
             read_only,
             max_steps,
+            allowed_tools,
+            cwd,
             parent_tx,
         } = spec;
         self.validate_depth(current_depth)?;
@@ -1057,6 +1065,8 @@ impl SubagentManager {
             messages: Vec::new(),
             live_reasoning: String::new(),
             live_content: String::new(),
+            saved_allowed_tools: allowed_tools,
+            saved_cwd: cwd,
         };
         Self::push_event_locked(
             &mut handle,
@@ -1124,6 +1134,8 @@ impl SubagentManager {
         let max_steps_clamped = max_steps.clamp(1, 40);
         let exec_timeout = execution_timeout_secs.clamp(15, 1800);
 
+        let saved_allowed_tools = ctx.allowed_tools.clone();
+        let saved_cwd = Some(ctx.config.cwd.clone());
         self.spawn_future_scoped(
             ScopedSpawnSpec {
                 current_depth,
@@ -1137,6 +1149,8 @@ impl SubagentManager {
                 prompt_preview,
                 read_only,
                 max_steps: max_steps_clamped,
+                allowed_tools: saved_allowed_tools,
+                cwd: saved_cwd,
                 parent_tx,
             },
             move |id_task, steer_rx, interrupt_rx, control_rx| {
@@ -1300,12 +1314,22 @@ impl SubagentManager {
         match action {
             Action::SteeredActive(info, wrx) => Ok((false, info, Some(wrx))),
             Action::ResumeFrom(prev_info, prev_messages) => {
-                let ctx = resume_ctx.ok_or_else(|| {
+                let mut ctx = resume_ctx.ok_or_else(|| {
                     anyhow::anyhow!(
                         "subagent {id} has finished ({}) and no runtime context was provided to resume it",
                         prev_info.status
                     )
                 })?;
+                // Preserve the original subagent's model and thinking level on resume
+                // rather than silently switching to the caller's defaults.
+                if !prev_info.model.trim().is_empty() {
+                    ctx.active_model = prev_info.model.clone();
+                }
+                if let Some(prev_thinking) =
+                    crate::config::ThinkingLevel::parse_str(&prev_info.thinking_level)
+                {
+                    ctx.active_thinking = prev_thinking;
+                }
                 let scrubbed_msg = scrub_with_rwlock(&ctx.redactor, msg_clean);
                 let add_steps = extra_steps.unwrap_or(6).clamp(1, 20);
                 let (watch_tx, watch_rx) = watch::channel::<Option<SubagentInfo>>(None);
@@ -1358,8 +1382,16 @@ impl SubagentManager {
                             messages: prev_messages.clone(),
                             live_reasoning: String::new(),
                             live_content: String::new(),
+                            saved_allowed_tools: ctx.allowed_tools.clone(),
+                            saved_cwd: Some(ctx.config.cwd.clone()),
                         }
                     });
+                    if let Some(ref orig_tools) = h.saved_allowed_tools {
+                        ctx.allowed_tools = Some(orig_tools.clone());
+                    }
+                    if let Some(ref orig_cwd) = h.saved_cwd {
+                        ctx.config.cwd = orig_cwd.clone();
+                    }
                     h.started = started;
                     h.finished_seq = None;
                     h.notified = false;

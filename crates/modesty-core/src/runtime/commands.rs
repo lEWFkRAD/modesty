@@ -160,14 +160,14 @@ impl ModestyRuntime {
                 g.updated_at = Utc::now().to_rfc3339();
                 let text = g.text.clone();
                 let _ = self.save_goal(&g);
-                self.invalidate_all_session_prompt_caches();
+                self.clear_all_session_tool_flags();
                 return format!("\u{1F3AF} Goal marked done: {text}");
             }
             return "No goal to mark done. Set one with /goal <text>.".to_string();
         }
         if lower == "clear" {
             let _ = std::fs::remove_file(self.goal_path());
-            self.invalidate_all_session_prompt_caches();
+            self.clear_all_session_tool_flags();
             return "\u{1F3AF} Goal cleared.".to_string();
         }
         if lower == "watch on" || lower == "watch off" {
@@ -211,7 +211,7 @@ impl ModestyRuntime {
         };
         match self.save_goal(&g) {
             Ok(()) => {
-                self.invalidate_all_session_prompt_caches();
+                self.clear_all_session_tool_flags();
                 format!(
                     "\u{1F3AF} Goal set: {}\n\nIt stays in my context every turn until you close it with /goal done.",
                     g.text
@@ -228,7 +228,7 @@ impl ModestyRuntime {
         let lower = rest.to_ascii_lowercase();
         if lower == "clear" {
             self.clear_plan(session_id);
-            self.invalidate_session_prompt_cache(session_id);
+            self.clear_session_tool_flags(session_id);
             return Some("\u{1F4CB} Plan cleared for this session.".to_string());
         }
         if lower == "go" {
@@ -242,7 +242,7 @@ impl ModestyRuntime {
                 p.mode = "executing".to_string();
                 p.updated_at = Utc::now().to_rfc3339();
                 let _ = self.save_plan(session_id, &p);
-                self.invalidate_session_prompt_cache(session_id);
+                self.clear_session_tool_flags(session_id);
                 return None;
             }
             return Some(
@@ -278,7 +278,7 @@ impl ModestyRuntime {
             updated_at: now,
         };
         let _ = self.save_plan(session_id, &p);
-        self.invalidate_session_prompt_cache(session_id);
+        self.clear_session_tool_flags(session_id);
         None
     }
 

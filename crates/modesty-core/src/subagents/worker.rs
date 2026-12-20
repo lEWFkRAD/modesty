@@ -13,7 +13,7 @@ use modesty_secrets::SecretRedactor;
 use crate::events::StreamEvent;
 use crate::history::{
     compact_intra_turn_messages, compact_messages_on_overflow, estimate_messages_tokens,
-    EmptyRetryDirective, EmptyRetryTracker, ToolLoopGuard,
+    estimate_tool_schema_tokens_for_profile, EmptyRetryDirective, EmptyRetryTracker, ToolLoopGuard,
 };
 use crate::llm::{
     is_context_overflow_error, is_retryable_transient_error, BasaltRequestOptions, ThinkingLevel,
@@ -21,7 +21,10 @@ use crate::llm::{
 };
 use crate::memory::{load_repo_rules, offload_large_tool_output, SkillRegistry};
 use crate::parallel_tools::{self, BatchCallDescriptor, ToolBatchWave};
-use crate::runtime::turn_loop::full_window_message_budget;
+use crate::runtime::turn_loop::{
+    effective_compact_target, effective_compact_threshold, full_window_message_budget,
+    overflow_compact_target,
+};
 use crate::scopes::enforce_scope_path_for_def;
 use crate::store::{ChatMessage, SessionStore};
 use crate::tool_adapt;
@@ -113,6 +116,8 @@ pub(crate) async fn run_subagent_worker(
     } else {
         tool_adapt::adapt_tools_for_profile(&filtered_raw, &sub_profile, include_list_dir)
     };
+    let sub_tool_schema_tokens =
+        estimate_tool_schema_tokens_for_profile(&sub_tools, sub_profile.is_tir);
 
     let mut messages = if let Some(existing) = initial_messages {
         existing
@@ -218,6 +223,7 @@ pub(crate) async fn run_subagent_worker(
     let mut last_verify_passed = false;
     let mut empty_retries = EmptyRetryTracker::default();
     let mut pending_empty_retry: Option<EmptyRetryDirective> = None;
+    let mut pending_resource_meter: Option<String> = None;
     let mut overflow_compacted_this_step = false;
     let mut full_window_compacted = false;
     let mut transient_retries_this_step = 0u32;
@@ -330,19 +336,20 @@ pub(crate) async fn run_subagent_worker(
             },
         );
 
-        let sub_ctx = ctx
-            .basalt
-            .cached_status()
-            .map(|(_, s)| s.ctx as usize)
-            .filter(|&c| c >= 16_384)
-            .unwrap_or(ctx.config.proprioception.context_window);
-        let sub_compact_threshold = sub_ctx
-            .saturating_mul(82)
-            .saturating_div(100)
-            .clamp(16_000, 1_000_000);
-        if estimate_messages_tokens(&messages) > sub_compact_threshold {
+        let local_ctx = ctx.basalt.cached_status().map(|(_, s)| s.ctx as usize);
+        let sub_ctx =
+            sub_profile.resolve_context_window(local_ctx, ctx.config.proprioception.context_window);
+        let sub_compact_threshold = effective_compact_threshold(sub_ctx);
+        if estimate_messages_tokens(&messages).saturating_add(sub_tool_schema_tokens)
+            > sub_compact_threshold
+        {
+            let sub_target =
+                effective_compact_target(sub_compact_threshold, sub_tool_schema_tokens);
             let keep_tail = if messages.len() > 8 { 4 } else { 6 };
             let _ = compact_intra_turn_messages(&mut messages, keep_tail);
+            if estimate_messages_tokens(&messages) > sub_target {
+                let _ = compact_keeping_task(&mut messages, sub_target);
+            }
         }
 
         let base_len = messages.len();
@@ -351,6 +358,20 @@ pub(crate) async fn run_subagent_worker(
             messages.push(ChatMessage {
                 role: "user".to_string(),
                 content: retry.nudge.clone(),
+                reasoning_content: None,
+                tool_call_id: None,
+                name: None,
+                tool_calls: None,
+                images: None,
+                tir_hops: None,
+            });
+        }
+        if let Some(meter) = pending_resource_meter.take() {
+            // Transient only: pushed after `base_len` and truncated after the step so
+            // it never mutates persisted tool messages or busts KV prefix caching.
+            messages.push(ChatMessage {
+                role: "user".to_string(),
+                content: meter.trim_start().to_string(),
                 reasoning_content: None,
                 tool_call_id: None,
                 name: None,
@@ -426,8 +447,9 @@ pub(crate) async fn run_subagent_worker(
         });
 
         let seen_interrupt = *interrupt_rx.borrow();
-        let filtered_sub_tools = sub_loop_guard.filter_tools(&sub_tools);
-        let active_sub_tools: &[Value] = filtered_sub_tools.as_deref().unwrap_or(&sub_tools);
+        // Keep the subagent tool schema array invariant across steps to preserve KV
+        // prefix caching; repeated/blocked calls are intercepted by `check_before_exec`.
+        let active_sub_tools: &[Value] = &sub_tools;
         let step_thinking = active_empty_retry
             .as_ref()
             .and_then(|d| d.thinking_override)
@@ -511,7 +533,12 @@ pub(crate) async fn run_subagent_worker(
                     messages.truncate(base_len);
                     if is_context_overflow_error(&e) && !overflow_compacted_this_step {
                         overflow_compacted_this_step = true;
-                        let saved = compact_keeping_task(&mut messages, 200_000);
+                        let overflow_target = overflow_compact_target(
+                            sub_compact_threshold,
+                            sub_tool_schema_tokens,
+                            estimate_messages_tokens(&messages),
+                        );
+                        let saved = compact_keeping_task(&mut messages, overflow_target);
                         if saved > 0 {
                             continue;
                         }
@@ -680,6 +707,27 @@ pub(crate) async fn run_subagent_worker(
             empty_retries.reset_consecutive();
             full_window_compacted = false;
         }
+        if sub_loop_guard.note_assistant_output(&comp.content) {
+            let all_calls_duplicate = !comp.tool_calls.is_empty()
+                && comp.tool_calls.iter().all(|raw_tc| {
+                    let norm = tool_adapt::normalize_tool_call(raw_tc);
+                    let trimmed = norm.arguments.trim();
+                    let args = if trimmed.is_empty() {
+                        json!({})
+                    } else {
+                        serde_json::from_str::<Value>(trimmed).unwrap_or(json!({}))
+                    };
+                    sub_loop_guard.is_duplicate_call(&norm.name, &args)
+                });
+            if comp.tool_calls.is_empty() || all_calls_duplicate {
+                if final_content.trim().is_empty() {
+                    final_content =
+                        "Subagent stopped by loop guard after repeating an identical assistant output."
+                            .to_string();
+                }
+                break;
+            }
+        }
         if !comp.content.trim().is_empty() {
             final_content = comp.content.clone();
         }
@@ -757,6 +805,8 @@ pub(crate) async fn run_subagent_worker(
         }
         let mut prepped: Vec<SubCallPrep> = Vec::with_capacity(comp.tool_calls.len());
         let mut sub_descs: Vec<BatchCallDescriptor> = Vec::with_capacity(comp.tool_calls.len());
+        let _ = sub_loop_guard.note_assistant_preamble(&comp.content);
+        let finish_reason = comp.finish_reason.clone();
         for (idx, raw_tc) in comp.tool_calls.into_iter().enumerate() {
             let orig_id = raw_tc.id.clone();
             let orig_name = raw_tc.name.clone();
@@ -764,8 +814,29 @@ pub(crate) async fn run_subagent_worker(
             let allowed = sub_tools.iter().any(|s| {
                 s.pointer("/function/name").and_then(|v| v.as_str()) == Some(tc.name.as_str())
             });
-            let parsed_sub_args: Value =
-                serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
+            let trimmed_args = tc.arguments.trim();
+            let parsed_result = if trimmed_args.is_empty() {
+                Ok(json!({}))
+            } else {
+                serde_json::from_str::<Value>(trimmed_args)
+            };
+            let (parsed_sub_args, loop_blocked_msg) = match parsed_result {
+                Ok(args) if args.is_object() => {
+                    let blocked = sub_loop_guard.check_before_exec(&tc.name, &args);
+                    (args, blocked)
+                }
+                _ => {
+                    sub_loop_guard.record_malformed_call(&tc.name);
+                    let fr = finish_reason.as_deref().unwrap_or("unknown");
+                    (
+                        json!({}),
+                        Some(format!(
+                            "Error: malformed or truncated JSON arguments for tool '{}' (finish_reason={fr}). Retry with valid JSON or split large edits into smaller calls.",
+                            tc.name
+                        )),
+                    )
+                }
+            };
             let arg_hint = parsed_sub_args
                 .get("path")
                 .or_else(|| parsed_sub_args.get("pattern"))
@@ -781,7 +852,6 @@ pub(crate) async fn run_subagent_worker(
             } else {
                 format!("{} {}", tc.name, arg_hint)
             };
-            let loop_blocked_msg = sub_loop_guard.check_before_exec(&tc.name, &parsed_sub_args);
             let plugin_target = {
                 let reg = ctx.plugins.lock().await;
                 crate::runtime::resolve_plugin_call_target(&reg, &tc.name, &parsed_sub_args)
@@ -1011,16 +1081,14 @@ pub(crate) async fn run_subagent_worker(
 
         if ctx.config.resource_meter_enabled && messages.last().is_some_and(|m| m.role == "tool") {
             let est_ctx = estimate_messages_tokens(&messages);
-            let meter = crate::runtime::turn_loop::format_subagent_resource_meter(
-                current_step,
-                total_steps_cap,
-                worker_started_at.elapsed(),
-                hard_wall_secs,
-                est_ctx,
-            );
-            if let Some(last_tool_msg) = messages.last_mut() {
-                last_tool_msg.content.push_str(&meter);
-            }
+            pending_resource_meter =
+                Some(crate::runtime::turn_loop::format_subagent_resource_meter(
+                    current_step,
+                    total_steps_cap,
+                    worker_started_at.elapsed(),
+                    hard_wall_secs,
+                    est_ctx,
+                ));
         }
 
         SubagentManager::sync_messages(&entries, &sessions, id, &messages, None);

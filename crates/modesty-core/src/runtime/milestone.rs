@@ -8,8 +8,9 @@ use anyhow::{Context, Result};
 
 use crate::config::ThinkingLevel;
 use crate::events::StreamEvent;
+use crate::history::{EmptyRetryContext, EmptyRetryDirective, EmptyRetryTracker};
 use crate::jobs;
-use crate::llm::{BasaltClient, BasaltRequestOptions};
+use crate::llm::{is_retryable_transient_error, BasaltClient, BasaltRequestOptions};
 use crate::store::ChatMessage;
 
 const VERIFY_PIPE_CAPTURE_CAP_BYTES: usize = 256 * 1024;
@@ -215,17 +216,20 @@ impl jobs::Effector for RuntimeMilestoneEffector {
         let kiln_tir_policy = (*readonly_tir || step.class == jobs::StepClass::Speculable)
             .then(|| "readonly".to_string());
 
+        let model_lower = self.model.to_ascii_lowercase();
         let opts = BasaltRequestOptions {
             scope: Some(state.plan.scope.clone()),
             session_header: Some(format!(
                 "job_{}",
                 &ctx.job_id[..ctx.job_id.floor_char_boundary(8.min(ctx.job_id.len()))]
             )),
-            temperature: Some(if self.model.to_ascii_lowercase().contains("qwen") {
-                0.3
-            } else {
-                0.0
-            }),
+            temperature: Some(
+                if model_lower.contains("qwen") || model_lower.contains("glimmer") {
+                    0.3
+                } else {
+                    0.0
+                },
+            ),
             kiln_overlay,
             kiln_loop_mode,
             kiln_priority: Some("background".to_string()),
@@ -247,8 +251,10 @@ impl jobs::Effector for RuntimeMilestoneEffector {
         let mut total_loop_passes: u64 = 0;
         let mut last_summary = String::new();
         let turns = (*max_turns).clamp(1, 24);
-        let mut empty_continuations = 0u32;
-        let mut pending_nudge: Option<String> = None;
+        let mut empty_retries = EmptyRetryTracker::default();
+        let mut pending_empty_retry: Option<EmptyRetryDirective> = None;
+        let milestone_profile = self.basalt.model_profile(&self.model);
+        const MILESTONE_MAX_TRANSIENT_RETRIES: u32 = 2;
         for turn in 0..turns {
             if ctx.cancel.load(std::sync::atomic::Ordering::SeqCst) {
                 if let Some(ref sha) = pre_sha {
@@ -257,44 +263,98 @@ impl jobs::Effector for RuntimeMilestoneEffector {
                 anyhow::bail!("milestone '{}' cancelled mid-execution", step.id);
             }
             let base_len = messages.len();
-            if let Some(nudge) = pending_nudge.take() {
-                messages.push(mk_msg("user", nudge));
+            let active_empty_retry = pending_empty_retry.take();
+            if let Some(ref retry) = active_empty_retry {
+                messages.push(mk_msg("user", retry.nudge.clone()));
             }
-            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
-            let cancel_flag = Arc::clone(&ctx.cancel);
-            let completion = self.handle.block_on(async {
-                let llm_fut = self.basalt.stream_chat_with_options(
-                    &self.model,
-                    self.thinking,
-                    &messages,
-                    &[],
-                    &opts,
-                    tx,
-                );
-                let cancel_poll = async {
-                    let mut iv = tokio::time::interval(std::time::Duration::from_millis(150));
-                    loop {
-                        iv.tick().await;
-                        if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
-                            break;
-                        }
-                    }
-                };
-                tokio::select! {
-                    biased;
-                    _ = cancel_poll => Err(anyhow::anyhow!("milestone '{}' cancelled mid-execution", step.id)),
-                    res = llm_fut => res,
+            let turn_thinking = active_empty_retry
+                .as_ref()
+                .and_then(|d| d.thinking_override)
+                .unwrap_or(self.thinking);
+            let mut turn_opts = opts.clone();
+            if let Some(ref retry) = active_empty_retry {
+                if let Some(t) = retry.temperature_override {
+                    turn_opts.temperature = Some(t);
                 }
-            });
-            let completion = match completion {
-                Ok(c) => c,
-                Err(e) => {
-                    if ctx.cancel.load(std::sync::atomic::Ordering::SeqCst) {
-                        if let Some(ref sha) = pre_sha {
-                            let _ = jobs::rollback_worktree_to(&ctx.workdir, sha);
+                if retry.disable_tir {
+                    turn_opts.disable_tir = true;
+                }
+            }
+            let mut transient_retries = 0u32;
+            let completion = loop {
+                let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
+                let cancel_flag = Arc::clone(&ctx.cancel);
+                let attempt = self.handle.block_on(async {
+                    let llm_fut = self.basalt.stream_chat_with_options(
+                        &self.model,
+                        turn_thinking,
+                        &messages,
+                        &[],
+                        &turn_opts,
+                        tx,
+                    );
+                    let cancel_poll = async {
+                        let mut iv = tokio::time::interval(std::time::Duration::from_millis(150));
+                        loop {
+                            iv.tick().await;
+                            if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                                break;
+                            }
                         }
+                    };
+                    tokio::select! {
+                        biased;
+                        _ = cancel_poll => Err(anyhow::anyhow!("milestone '{}' cancelled mid-execution", step.id)),
+                        res = llm_fut => res,
                     }
-                    return Err(e);
+                });
+                match attempt {
+                    Ok(c) => break c,
+                    Err(e) => {
+                        if ctx.cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                            if let Some(ref sha) = pre_sha {
+                                let _ = jobs::rollback_worktree_to(&ctx.workdir, sha);
+                            }
+                            return Err(e);
+                        }
+                        if is_retryable_transient_error(&e)
+                            && transient_retries < MILESTONE_MAX_TRANSIENT_RETRIES
+                        {
+                            transient_retries += 1;
+                            let delay_ms = if cfg!(test) {
+                                50
+                            } else {
+                                1500 * (transient_retries as u64)
+                            };
+                            tracing::warn!(
+                                job_id = %ctx.job_id,
+                                step_id = %step.id,
+                                attempt = transient_retries,
+                                error = %e,
+                                "transient LLM error in milestone effector; retrying"
+                            );
+                            let sleep_cancel = Arc::clone(&ctx.cancel);
+                            let cancelled_during_wait = self.handle.block_on(async {
+                                let deadline =
+                                    tokio::time::Instant::now() + Duration::from_millis(delay_ms);
+                                while tokio::time::Instant::now() < deadline {
+                                    if sleep_cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                                        return true;
+                                    }
+                                    tokio::time::sleep(Duration::from_millis(50)).await;
+                                }
+                                false
+                            });
+                            if cancelled_during_wait {
+                                if let Some(ref sha) = pre_sha {
+                                    let _ = jobs::rollback_worktree_to(&ctx.workdir, sha);
+                                }
+                                anyhow::bail!("milestone '{}' cancelled mid-execution", step.id);
+                            }
+                            continue;
+                        }
+                        return Err(e);
+                    }
                 }
             };
             messages.truncate(base_len);
@@ -309,12 +369,21 @@ impl jobs::Effector for RuntimeMilestoneEffector {
             total_loop_passes = total_loop_passes.saturating_add(passes);
             let empty_reply =
                 completion.tool_calls.is_empty() && completion.content.trim().is_empty();
-            if empty_reply && empty_continuations < 2 && turn + 1 < turns {
-                empty_continuations += 1;
-                pending_nudge = Some(
-                    "[Harness note: your previous milestone turn ended after thinking without a visible reply or tool call. Proceed directly and finish the milestone summary.]".to_string(),
-                );
-                continue;
+            if empty_reply {
+                if let Some(directive) = empty_retries.next_directive(EmptyRetryContext {
+                    has_more_rounds: turn + 1 < turns,
+                    had_reasoning: !completion.reasoning.trim().is_empty(),
+                    after_tool_result: false,
+                    active_model: &self.model,
+                    base_thinking: self.thinking,
+                    base_temp: opts.temperature,
+                    is_tir: milestone_profile.is_tir,
+                }) {
+                    pending_empty_retry = Some(directive);
+                    continue;
+                }
+            } else {
+                empty_retries.reset_consecutive();
             }
             last_summary = completion.content.trim().chars().take(400).collect();
             messages.push(mk_msg("assistant", completion.content));

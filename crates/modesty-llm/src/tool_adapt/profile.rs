@@ -21,6 +21,7 @@ pub enum ProviderKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelFamily {
     InklingTir,
+    Glimmer,
     Anthropic,
     OpenAi,
     Gemini,
@@ -113,6 +114,65 @@ impl ModelProfile {
         }
     }
 
+    /// Default context window for known cloud model families when no server-reported
+    /// context window applies. Returns `None` for local models so they use the live
+    /// local server's `/status` window or configured fallback.
+    pub fn default_context_window(&self) -> Option<usize> {
+        if !self.is_cloud {
+            return None;
+        }
+        let lower = self.raw_model.trim().to_ascii_lowercase();
+        let ctx = match self.family {
+            ModelFamily::Gemini => 1_000_000,
+            ModelFamily::Anthropic => {
+                if lower.contains("1m") {
+                    1_000_000
+                } else {
+                    200_000
+                }
+            }
+            ModelFamily::OpenAi => {
+                if lower.contains("gpt-4.1") {
+                    1_000_000
+                } else if lower.contains("gpt-5") || lower.contains("gpt5") {
+                    400_000
+                } else if lower.contains("o3")
+                    || lower.contains("o4")
+                    || lower.contains("codex")
+                    || lower.contains("o1")
+                {
+                    200_000
+                } else {
+                    128_000
+                }
+            }
+            ModelFamily::DeepSeek
+            | ModelFamily::Qwen
+            | ModelFamily::Glm
+            | ModelFamily::Llama
+            | ModelFamily::InklingTir
+            | ModelFamily::Glimmer
+            | ModelFamily::Other => 128_000,
+        };
+        Some(ctx)
+    }
+
+    /// Resolve the active context window without leaking a local server's `/status`
+    /// window onto cloud turns.
+    pub fn resolve_context_window(
+        &self,
+        local_server_ctx: Option<usize>,
+        fallback_ctx: usize,
+    ) -> usize {
+        if let Some(cloud_ctx) = self.default_context_window() {
+            cloud_ctx
+        } else {
+            local_server_ctx
+                .filter(|&c| c >= 16_384)
+                .unwrap_or(fallback_ctx)
+        }
+    }
+
     /// Provider-safe `reasoning_effort` value for cloud/non-TIR OpenAI-compatible endpoints.
     /// Applies family-specific clamping so Gemini 3/4, Claude, and OpenAI models never receive
     /// rejected effort values (`"max"`, unsupported `"minimal"`/`"medium"` on 3.0 Pro, etc.).
@@ -123,6 +183,12 @@ impl ModelProfile {
             ThinkingLevel::Medium => Some("medium"),
             ThinkingLevel::High | ThinkingLevel::Max => Some("high"),
         }
+    }
+
+    /// True when the local model benefits from tool-aware Qwen/Glimmer sampling defaults
+    /// (lower temperature and presence penalty when tool schemas are active).
+    pub fn uses_local_tool_sampling(&self) -> bool {
+        !self.is_cloud && matches!(self.family, ModelFamily::Qwen | ModelFamily::Glimmer)
     }
 
     /// True when the model/provider accepts `cache_control: {"type": "ephemeral"}` prompt-caching
@@ -420,6 +486,8 @@ pub fn detect_model_family(lower_slug: &str) -> ModelFamily {
         ModelFamily::DeepSeek
     } else if lower_slug.contains("qwen") {
         ModelFamily::Qwen
+    } else if lower_slug.contains("glimmer") {
+        ModelFamily::Glimmer
     } else if lower_slug.starts_with("z-ai/") || lower_slug.contains("glm") {
         ModelFamily::Glm
     } else if lower_slug.contains("llama") {
@@ -784,5 +852,28 @@ mod gemini_reasoning_effort_tests {
         ];
         assert!(!apply_thought_signature_sentinel(&mut msgs));
         assert!(msgs[0].get("tool_calls").is_none());
+    }
+
+    #[test]
+    fn cloud_context_window_ignores_local_server_ctx() {
+        let claude =
+            ModelProfile::from_model_and_tir_mode("openrouter/anthropic/claude-sonnet-4.6", "auto");
+        assert_eq!(
+            claude.resolve_context_window(Some(32_768), 262_144),
+            200_000
+        );
+        let gemini = ModelProfile::from_model_and_tir_mode("gemini/gemini-2.5-pro", "auto");
+        assert_eq!(
+            gemini.resolve_context_window(Some(32_768), 262_144),
+            1_000_000
+        );
+        let gpt5 = ModelProfile::from_model_and_tir_mode("openrouter/openai/gpt-5", "auto");
+        assert_eq!(gpt5.resolve_context_window(Some(327_680), 262_144), 400_000);
+        let local = ModelProfile::from_model_and_tir_mode("glimmer-1.5-abliterated", "off");
+        assert_eq!(
+            local.resolve_context_window(Some(262_144), 131_072),
+            262_144
+        );
+        assert_eq!(local.resolve_context_window(None, 131_072), 131_072);
     }
 }

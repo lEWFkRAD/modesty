@@ -1,27 +1,20 @@
-use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use futures_util::StreamExt;
 use serde_json::{json, Value};
 use tokio::sync::mpsc::UnboundedSender;
-use uuid::Uuid;
 
 use modesty_rsi::TirHopRecord;
 
 use crate::error::LlmError;
-use crate::events::{BasaltStatus, StreamEvent, TirEventParser};
-use crate::sse::{
-    accumulate_tool_call_delta, ChatCompletionPayload, SseChunk, StreamOptionsPayload,
-};
-use crate::stream_helpers::{detect_stream_repetition_loop, extract_live_html_draft};
-use crate::tool_adapt::{self, ModelProfile, ProviderKind};
+use crate::events::{BasaltStatus, StreamEvent};
+use crate::tool_adapt::{self, ModelProfile};
 use crate::transport::{BoxFuture, LlmTransport};
 use crate::types::{
     BasaltRequestOptions, ChatMessage, LlmClientConfig, ModelInfo, RouterApiKeys, ThinkingLevel,
-    ToolCall, TurnCompletion,
+    TurnCompletion,
 };
 
 /// True when a completed stream is actually an in-stream provider error delivered over
@@ -80,7 +73,7 @@ pub(crate) fn bearer_auth_header(token: &str) -> reqwest::header::HeaderValue {
     hv
 }
 
-fn cloud_header_timeout_secs() -> u64 {
+pub(crate) fn cloud_header_timeout_secs() -> u64 {
     std::env::var("MODESTY_CLOUD_HEADER_TIMEOUT_SECS")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
@@ -97,19 +90,19 @@ fn cloud_sse_stall_secs() -> u64 {
 }
 
 pub struct BasaltClient {
-    config: LlmClientConfig,
-    http: reqwest::Client,
-    external_http: reqwest::Client,
+    pub(crate) config: LlmClientConfig,
+    pub(crate) http: reqwest::Client,
+    pub(crate) external_http: reqwest::Client,
     kernel_token_header: Option<reqwest::header::HeaderValue>,
     default_tir_header: Option<reqwest::header::HeaderValue>,
     default_cwd_header: Option<reqwest::header::HeaderValue>,
-    router_keys: Arc<std::sync::RwLock<RouterApiKeys>>,
+    pub(crate) router_keys: Arc<std::sync::RwLock<RouterApiKeys>>,
     local_api_key: Arc<std::sync::RwLock<Option<String>>>,
     transport_override: Arc<std::sync::RwLock<Option<Arc<dyn LlmTransport>>>>,
-    cloud_sse_stall_ms: Arc<AtomicU64>,
+    pub(crate) cloud_sse_stall_ms: Arc<AtomicU64>,
     status_url: String,
     models_url: String,
-    chat_url: String,
+    pub(crate) chat_url: String,
     status_cache: std::sync::Mutex<Option<(Instant, BasaltStatus)>>,
 }
 
@@ -144,12 +137,12 @@ fn build_pooled_http_client(connect_timeout: Duration) -> reqwest::Client {
 }
 
 #[derive(Default)]
-struct StreamTelemetry {
-    tir_hops: Vec<TirHopRecord>,
-    kv_rollbacks: u32,
-    kv_tokens_reclaimed: u64,
-    kv_folds: u32,
-    kv_tokens_saved: u64,
+pub(crate) struct StreamTelemetry {
+    pub(crate) tir_hops: Vec<TirHopRecord>,
+    pub(crate) kv_rollbacks: u32,
+    pub(crate) kv_tokens_reclaimed: u64,
+    pub(crate) kv_folds: u32,
+    pub(crate) kv_tokens_saved: u64,
 }
 
 impl BasaltClient {
@@ -210,7 +203,7 @@ impl BasaltClient {
         }
     }
 
-    fn active_transport_override(&self) -> Option<Arc<dyn LlmTransport>> {
+    pub(crate) fn active_transport_override(&self) -> Option<Arc<dyn LlmTransport>> {
         self.transport_override.read().ok().and_then(|g| g.clone())
     }
 
@@ -224,7 +217,10 @@ impl BasaltClient {
         }
     }
 
-    fn apply_local_auth(&self, mut req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    pub(crate) fn apply_local_auth(
+        &self,
+        mut req: reqwest::RequestBuilder,
+    ) -> reqwest::RequestBuilder {
         if let Some(ref kt) = self.kernel_token_header {
             req = req.header("X-Basalt-Kernel-Token", kt.clone());
         }
@@ -244,7 +240,10 @@ impl BasaltClient {
 
     /// Attach only Bearer auth + `X-Basalt-TIR: off`, omitting `X-Basalt-Kernel-Token`
     /// and `X-Basalt-Cwd` so TIR-disabled/guest requests never carry Tier-1 kernel auth.
-    fn apply_local_auth_no_tir(&self, mut req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    pub(crate) fn apply_local_auth_no_tir(
+        &self,
+        mut req: reqwest::RequestBuilder,
+    ) -> reqwest::RequestBuilder {
         req = req.header("X-Basalt-TIR", "off");
         let token = self.local_api_key.read().ok().and_then(|g| g.clone());
         if let Some(tok) = token {
@@ -829,852 +828,7 @@ impl BasaltClient {
         .await
     }
 
-    pub async fn stream_chat_with_options(
-        &self,
-        model: &str,
-        thinking_level: ThinkingLevel,
-        messages: &[ChatMessage],
-        tools: &[Value],
-        opts: &BasaltRequestOptions,
-        tx: UnboundedSender<StreamEvent>,
-    ) -> Result<TurnCompletion> {
-        if let Some(transport) = self.active_transport_override() {
-            return transport
-                .stream_chat_with_options(model, thinking_level, messages, tools, opts, tx)
-                .await;
-        }
-        let t_start = Instant::now();
-        let trimmed_model = model.trim();
-        let profile =
-            tool_adapt::ModelProfile::from_model_and_tir_mode(trimmed_model, &self.config.tir_mode);
-        let keys = self
-            .router_keys
-            .read()
-            .map(|g| g.clone())
-            .unwrap_or_default();
-
-        let (provider_label, resp) = match profile.provider {
-            ProviderKind::OpenRouter => {
-                let Some(api_key) = keys.openrouter.as_deref() else {
-                    let err = LlmError::MissingCredentials {
-                        provider: "openrouter".to_string(),
-                        detail: "OpenRouter API key not configured. Add secret 'openrouter' under scope 'routers' in Vault (or set OPENROUTER_API_KEY).".to_string(),
-                    };
-                    let _ = tx.send(StreamEvent::Error {
-                        message: err.to_string(),
-                    });
-                    return Err(err.into());
-                };
-                let body = crate::request::build_openai_body(
-                    &self.config,
-                    trimmed_model,
-                    &profile,
-                    thinking_level,
-                    messages,
-                    tools,
-                    opts,
-                );
-                let cloud_hdr_secs = cloud_header_timeout_secs();
-                let r = match tokio::time::timeout(
-                    Duration::from_secs(cloud_hdr_secs),
-                    self.external_http
-                        .post("https://openrouter.ai/api/v1/chat/completions")
-                        .header(reqwest::header::AUTHORIZATION, bearer_auth_header(api_key))
-                        .header("HTTP-Referer", "https://github.com/lEWFkRAD/modesty")
-                        .header("X-Title", "Modesty")
-                        .json(&body)
-                        .send(),
-                )
-                .await
-                {
-                    Ok(Ok(res)) => res,
-                    Ok(Err(e)) => {
-                        return Err(LlmError::Transport {
-                            provider: "openrouter".to_string(),
-                            message: e.to_string(),
-                        }
-                        .into());
-                    }
-                    Err(_) => {
-                        return Err(LlmError::Timeout {
-                            provider: "openrouter".to_string(),
-                            secs: cloud_hdr_secs,
-                        }
-                        .into());
-                    }
-                };
-                ("openrouter", r)
-            }
-            ProviderKind::Nous => {
-                let Some((nous_base, nous_token)) = keys.nous_endpoint_and_token() else {
-                    let err = LlmError::MissingCredentials {
-                        provider: "nous".to_string(),
-                        detail: "Nous Portal / API not configured. Start hermes-nous-proxy (NOUS_PROXY_URL) or add secret 'nous' under scope 'routers' in Vault.".to_string(),
-                    };
-                    let _ = tx.send(StreamEvent::Error {
-                        message: err.to_string(),
-                    });
-                    return Err(err.into());
-                };
-                let body = crate::request::build_openai_body(
-                    &self.config,
-                    trimmed_model,
-                    &profile,
-                    thinking_level,
-                    messages,
-                    tools,
-                    opts,
-                );
-                let cloud_hdr_secs = cloud_header_timeout_secs();
-                let r = match tokio::time::timeout(
-                    Duration::from_secs(cloud_hdr_secs),
-                    self.external_http
-                        .post(format!("{nous_base}/chat/completions"))
-                        .header(
-                            reqwest::header::AUTHORIZATION,
-                            bearer_auth_header(&nous_token),
-                        )
-                        .json(&body)
-                        .send(),
-                )
-                .await
-                {
-                    Ok(Ok(res)) => res,
-                    Ok(Err(e)) => {
-                        return Err(LlmError::Transport {
-                            provider: "nous portal/api".to_string(),
-                            message: e.to_string(),
-                        }
-                        .into());
-                    }
-                    Err(_) => {
-                        return Err(LlmError::Timeout {
-                            provider: "nous portal/api".to_string(),
-                            secs: cloud_hdr_secs,
-                        }
-                        .into());
-                    }
-                };
-                ("nous", r)
-            }
-            ProviderKind::Gemini => {
-                let Some(api_key) = keys.gemini.as_deref() else {
-                    let err = LlmError::MissingCredentials {
-                        provider: "gemini".to_string(),
-                        detail: "Google Gemini API key not configured. Add secret 'gemini' under scope 'routers' in Vault (or set GEMINI_API_KEY).".to_string(),
-                    };
-                    let _ = tx.send(StreamEvent::Error {
-                        message: err.to_string(),
-                    });
-                    return Err(err.into());
-                };
-                let body = crate::request::build_openai_body(
-                    &self.config,
-                    trimmed_model,
-                    &profile,
-                    thinking_level,
-                    messages,
-                    tools,
-                    opts,
-                );
-                let cloud_hdr_secs = cloud_header_timeout_secs();
-                let r = match tokio::time::timeout(
-                    Duration::from_secs(cloud_hdr_secs),
-                    self.external_http
-                        .post(
-                            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-                        )
-                        .header(
-                            reqwest::header::AUTHORIZATION,
-                            // MOD-50 section 5: Bearer header only (never ?key= in the URL),
-                            // marked sensitive so it never appears in debug traces.
-                            bearer_auth_header(api_key),
-                        )
-                        .json(&body)
-                        .send(),
-                )
-                .await
-                {
-                    Ok(Ok(res)) => res,
-                    Ok(Err(e)) => {
-                        return Err(LlmError::Transport {
-                            provider: "gemini".to_string(),
-                            message: e.to_string(),
-                        }
-                        .into());
-                    }
-                    Err(_) => {
-                        return Err(LlmError::Timeout {
-                            provider: "gemini".to_string(),
-                            secs: cloud_hdr_secs,
-                        }
-                        .into());
-                    }
-                };
-                ("gemini", r)
-            }
-            ProviderKind::LocalOpenAi => {
-                let body = crate::request::build_openai_body(
-                    &self.config,
-                    trimmed_model,
-                    &profile,
-                    thinking_level,
-                    messages,
-                    tools,
-                    opts,
-                );
-                let mut req = self
-                    .apply_local_auth_no_tir(self.http.post(&self.chat_url))
-                    .json(&body);
-                if let Some(scope) = opts
-                    .scope
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    req = req.header("X-Basalt-Scope", scope);
-                }
-                if let Some(sid) = opts
-                    .session_header
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    req = req.header("X-Basalt-Session", sid);
-                }
-                // Strip `<think>` blocks out of the assistant's persisted/final text on local models when
-                // the model slipped reasoning tags into `content` instead of `reasoning_content`? Leave
-                // prose untouched; only prevent local timeout errors from prematurely pushing a UI error
-                // banner before `turn_loop` retries transient timeouts.
-                let r = match tokio::time::timeout(Duration::from_secs(240), req.send()).await {
-                    Ok(Ok(res)) => res,
-                    Ok(Err(e)) => {
-                        return Err(LlmError::Transport {
-                            provider: "local openai".to_string(),
-                            message: e.to_string(),
-                        }
-                        .into());
-                    }
-                    Err(_) => {
-                        return Err(LlmError::Timeout {
-                            provider: "local openai".to_string(),
-                            secs: 240,
-                        }
-                        .into());
-                    }
-                };
-                ("local-openai", r)
-            }
-            ProviderKind::BasaltTir => {
-                let eff_max_tokens = opts
-                    .max_tokens_override
-                    .or_else(|| (self.config.max_tokens > 0).then_some(self.config.max_tokens));
-                let is_qwen_model = trimmed_model.to_ascii_lowercase().contains("qwen");
-                let (eff_temp, eff_pp) = if is_qwen_model {
-                    let (t, pp) = crate::request::qwen_sampling_defaults(
-                        !tools.is_empty(),
-                        opts.temperature,
-                        opts.presence_penalty,
-                    );
-                    (Some(t), (pp != 0.0).then_some(pp))
-                } else {
-                    (opts.temperature, opts.presence_penalty)
-                };
-                let eff_budget_cap = opts
-                    .reasoning_budget_tokens_override
-                    .unwrap_or(self.config.reasoning_budget_tokens);
-                // MOD-50 Correction 6 + MOD-76: strip Gemini `extra_content`/`thought_signature`
-                // and harness-only `tir_hops` metadata before replaying to Barbatos.
-                let wire_messages: Cow<'_, [ChatMessage]> =
-                    tool_adapt::strip_extra_content_for_replay(messages);
-                let payload = ChatCompletionPayload {
-                    model: trimmed_model,
-                    messages: wire_messages.as_ref(),
-                    tools,
-                    stream: true,
-                    stream_options: StreamOptionsPayload {
-                        include_usage: true,
-                    },
-                    max_tokens: eff_max_tokens,
-                    temperature: eff_temp,
-                    top_p: is_qwen_model.then_some(0.95),
-                    top_k: is_qwen_model.then_some(20),
-                    min_p: is_qwen_model.then_some(0.0),
-                    presence_penalty: eff_pp,
-                    reasoning_effort: Some(thinking_level.reasoning_effort()),
-                    reasoning_budget: thinking_level.reasoning_budget_flag(),
-                    reasoning_budget_tokens: opts
-                        .reasoning_budget_tokens_override
-                        .filter(|&v| v > 0 && thinking_level != ThinkingLevel::Off)
-                        .or_else(|| thinking_level.budget_tokens(eff_budget_cap)),
-                };
-                let mut req = if opts.disable_tir {
-                    self.apply_local_auth_no_tir(self.http.post(&self.chat_url))
-                } else {
-                    self.apply_local_auth(self.http.post(&self.chat_url))
-                }
-                .json(&payload);
-                if let Some(scope) = opts
-                    .scope
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    req = req.header("X-Basalt-Scope", scope);
-                }
-                if let Some(sid) = opts
-                    .session_header
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    req = req.header("X-Basalt-Session", sid);
-                }
-                if let Some(ov) = opts
-                    .kiln_overlay
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    req = req
-                        .header("X-Kiln-Overlay", ov)
-                        .header("X-Barbatos-Overlay", ov);
-                }
-                if let Some(lm) = opts
-                    .kiln_loop_mode
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    req = req
-                        .header("X-Kiln-Loop-Mode", lm)
-                        .header("X-Barbatos-Loop-Mode", lm);
-                }
-                if let Some(pr) = opts
-                    .kiln_priority
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    req = req
-                        .header("X-Kiln-Priority", pr)
-                        .header("X-Barbatos-Priority", pr);
-                }
-                if let Some(tp) = opts
-                    .kiln_tir_policy
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    req = req
-                        .header("X-Kiln-Tir-Policy", tp)
-                        .header("X-Barbatos-Tir-Policy", tp);
-                }
-                let r = match tokio::time::timeout(Duration::from_secs(240), req.send()).await {
-                    Ok(Ok(res)) => res,
-                    Ok(Err(e)) => {
-                        return Err(LlmError::Transport {
-                            provider: "basalt/kiln".to_string(),
-                            message: e.to_string(),
-                        }
-                        .into());
-                    }
-                    Err(_) => {
-                        return Err(LlmError::Timeout {
-                            provider: "basalt/kiln".to_string(),
-                            secs: 240,
-                        }
-                        .into());
-                    }
-                };
-                ("basalt", r)
-            }
-        };
-
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let err_body = resp.text().await.unwrap_or_default();
-            let full_trimmed = err_body.trim();
-            let snippet = full_trimmed.chars().take(280).collect::<String>();
-            let err = if crate::error::is_context_overflow_text(full_trimmed) {
-                LlmError::ContextOverflow {
-                    provider: provider_label.to_string(),
-                    status: status.as_u16(),
-                    body: snippet,
-                }
-            } else {
-                LlmError::classify_http_status(provider_label, status.as_u16(), snippet)
-            };
-            // Do not emit premature StreamEvent::Error for transient retryable statuses
-            // (408/429/500/502/503/504/520/522/524/529); turn_loop retries them automatically
-            // and gateways emit StreamEvent::Error if the turn ultimately fails.
-            if !err.is_retryable_transient() {
-                let _ = tx.send(StreamEvent::Error {
-                    message: err.to_string(),
-                });
-            }
-            return Err(err.into());
-        }
-
-        let mut stream = resp.bytes_stream();
-        let mut parser = TirEventParser::new();
-        let mut reasoning = String::new();
-        let mut content = String::new();
-        let mut telemetry = StreamTelemetry::default();
-        let mut prompt_tokens = 0u64;
-        let mut completion_tokens = 0u64;
-        let mut cached_prompt_tokens = 0u64;
-        let mut reasoning_tokens = 0u64;
-        let mut native_hops = None;
-        let mut native_depth = None;
-        let mut kiln_loop_passes = 0u64;
-        let mut kiln_overlay_id: Option<u32> = None;
-        let mut kiln_loop_mode: Option<String> = None;
-        let mut finish_reason: Option<String> = None;
-        let mut tc_acc: std::collections::BTreeMap<usize, ToolCall> =
-            std::collections::BTreeMap::new();
-        // Text-channel tool extraction & stream-time `<tool_call>` gating are only enabled on
-        // local engines so cloud structured-tool models never lose prose containing `<tool_call>`.
-        let allow_text_tool_calls = matches!(
-            profile.provider,
-            tool_adapt::ProviderKind::BasaltTir | tool_adapt::ProviderKind::LocalOpenAi
-        );
-        let mut content_gate = tool_adapt::ContentGate::new();
-        let mut tc_last_progress: std::collections::BTreeMap<usize, usize> =
-            std::collections::BTreeMap::new();
-        let mut tc_last_preview: std::collections::BTreeMap<usize, usize> =
-            std::collections::BTreeMap::new();
-        let mut t_first_tok: Option<Instant> = None;
-        // Buffer raw bytes across TCP chunks before decoding UTF-8 lines so split multi-byte
-        // UTF-8 sequences (em-dashes, emoji, CJK) are never corrupted with U+FFFD.
-        const MAX_SSE_LINE_BYTES: usize = 8 * 1024 * 1024;
-        const SSE_CHUNK_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
-        // Cloud proxies (Nous Portal / OpenRouter) periodically drip `: OPENROUTER PROCESSING`
-        // SSE comments even when the upstream model backend has stalled. Track actual `data:`
-        // payload progress separately so comment-only loops cannot defeat the idle timeout.
-        let payload_idle_timeout = if profile.is_cloud {
-            Duration::from_millis(self.cloud_sse_stall_ms.load(Ordering::Relaxed).max(50))
-        } else {
-            SSE_CHUNK_IDLE_TIMEOUT
-        };
-        let mut raw_buf: Vec<u8> = Vec::with_capacity(4096);
-        let mut last_content_loop_check = 0usize;
-        let mut last_reasoning_loop_check = 0usize;
-        let mut inline_stream_err: Option<LlmError> = None;
-
-        // Return flags: (stop_stream, saw_payload)
-        let mut process_line = |raw_line_bytes: &[u8]| -> (bool, bool) {
-            let line_cow = String::from_utf8_lossy(raw_line_bytes);
-            let line = line_cow.trim();
-            let Some(rest) = line.strip_prefix("data:") else {
-                return (false, false);
-            };
-            let data = rest.trim();
-            if data.is_empty() {
-                return (false, false);
-            }
-            if data == "[DONE]" {
-                // Terminate the SSE loop immediately so proxies that keep the HTTP body open
-                // after `[DONE]` cannot trigger a spurious StreamStalled timeout.
-                return (true, true);
-            }
-            if let Ok(parsed) = serde_json::from_str::<SseChunk<'_>>(data) {
-                if let Some(err_val) = parsed.error {
-                    let status_code = err_val
-                        .get("code")
-                        .and_then(|v| v.as_u64())
-                        .and_then(|c| u16::try_from(c).ok())
-                        .unwrap_or(502);
-                    let raw_msg = err_val
-                        .get("message")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_string)
-                        .unwrap_or_else(|| err_val.to_string());
-                    let snippet: String = raw_msg.trim().chars().take(280).collect();
-                    let classified = if crate::error::is_context_overflow_text(&raw_msg) {
-                        LlmError::ContextOverflow {
-                            provider: provider_label.to_string(),
-                            status: status_code,
-                            body: snippet,
-                        }
-                    } else {
-                        LlmError::classify_http_status(provider_label, status_code, snippet)
-                    };
-                    inline_stream_err = Some(classified);
-                    return (true, true);
-                }
-                if let Some(u) = parsed.usage {
-                    if let Some(pt) = u.prompt_tokens {
-                        prompt_tokens = pt;
-                    }
-                    if let Some(ct) = u.completion_tokens {
-                        completion_tokens = ct;
-                    }
-                    if let Some(cached) = u
-                        .prompt_tokens_details
-                        .and_then(|d| d.cached_tokens)
-                        .or(u.cached_prompt_tokens)
-                        .or(u.cache_read_input_tokens)
-                    {
-                        cached_prompt_tokens = cached;
-                    }
-                    if let Some(rtok) = u
-                        .completion_tokens_details
-                        .and_then(|d| d.reasoning_tokens)
-                        .or(u.reasoning_tokens)
-                    {
-                        reasoning_tokens = rtok;
-                    } else if let Some(tt) = u.total_tokens {
-                        // MOD-50 section 7: when Gemini omits itemized reasoning_tokens,
-                        // fall back to total_tokens minus the itemized prompt/completion counts.
-                        // Only apply when `tt > pt + ct` and guard against double-counting if
-                        // `completion_tokens` already included reasoning tokens.
-                        let cur_pt = u.prompt_tokens.unwrap_or(prompt_tokens);
-                        let cur_ct = u.completion_tokens.unwrap_or(completion_tokens);
-                        if cur_pt > 0 && tt > cur_pt.saturating_add(cur_ct) {
-                            reasoning_tokens = tt.saturating_sub(cur_pt.saturating_add(cur_ct));
-                        }
-                    }
-                    // Cumulative values, not deltas. Keep native depth out of milestone work.
-                    native_hops = u.barbatos_tir_hops.or(native_hops);
-                    native_depth = u.barbatos_loop_passes.or(native_depth);
-                    if let Some(lp) = u.kiln_loop_passes {
-                        kiln_loop_passes = lp;
-                    }
-                    if let Some(ov) = u.kiln_overlay_id {
-                        kiln_overlay_id = Some(ov);
-                    }
-                    if let Some(lm) = u.kiln_loop_mode {
-                        kiln_loop_mode = Some(lm);
-                    }
-                }
-                if let Some(choice) = parsed.choices.and_then(|mut c| {
-                    if c.is_empty() {
-                        None
-                    } else {
-                        Some(c.swap_remove(0))
-                    }
-                }) {
-                    if let Some(fr) = choice.finish_reason {
-                        if !fr.is_empty() {
-                            finish_reason = Some(fr.into_owned());
-                        }
-                    }
-                    if let Some(d) = choice.delta {
-                        if let Some(r) = d
-                            .reasoning_content
-                            .filter(|s| !s.is_empty())
-                            .or_else(|| d.reasoning.filter(|s| !s.is_empty()))
-                        {
-                            if !r.is_empty() {
-                                if t_first_tok.is_none() {
-                                    t_first_tok = Some(Instant::now());
-                                }
-                                reasoning.push_str(&r);
-                                for ev in parser.feed_reasoning(&r) {
-                                    self.dispatch_parsed(ev, &tx, &mut telemetry);
-                                }
-                                let _ = tx.send(StreamEvent::ReasoningDelta {
-                                    text: r.into_owned(),
-                                });
-                            }
-                        }
-                        if let Some(c) = d.content {
-                            if !c.is_empty() {
-                                if t_first_tok.is_none() {
-                                    t_first_tok = Some(Instant::now());
-                                }
-                                content.push_str(&c);
-                                // Withhold Barbatos' in-stream error payload from the live
-                                // content stream; it is surfaced as a typed error below.
-                                let inline_error_payload =
-                                    content.trim_start().starts_with("[barbatos")
-                                        && content.to_ascii_lowercase().contains("error:");
-                                if inline_error_payload {
-                                    // do not forward as assistant prose
-                                } else if allow_text_tool_calls {
-                                    let fwd = content_gate.next_forward(&content);
-                                    if !fwd.is_empty() {
-                                        let _ = tx.send(StreamEvent::ContentDelta {
-                                            text: fwd.to_string(),
-                                        });
-                                    }
-                                } else {
-                                    let _ = tx.send(StreamEvent::ContentDelta {
-                                        text: c.into_owned(),
-                                    });
-                                }
-                            }
-                        }
-                        if let Some(arr) = d.tool_calls {
-                            for (fallback_idx, item) in arr.into_iter().enumerate() {
-                                let (idx, name_just_arrived, args_len, entry_name, args_updated) =
-                                    accumulate_tool_call_delta(&mut tc_acc, fallback_idx, item);
-                                if name_just_arrived {
-                                    tc_last_progress.insert(idx, 0);
-                                    tc_last_preview.insert(idx, 0);
-                                    let _ = tx.send(StreamEvent::ToolCallProgress {
-                                        tool: entry_name.clone(),
-                                        bytes: 0,
-                                        preview_path: None,
-                                        preview_html: None,
-                                    });
-                                }
-                                if args_updated {
-                                    let last = *tc_last_progress.get(&idx).unwrap_or(&0);
-                                    if !entry_name.is_empty()
-                                        && args_len.saturating_sub(last) >= 256
-                                    {
-                                        tc_last_progress.insert(idx, args_len);
-                                        let last_pv = *tc_last_preview.get(&idx).unwrap_or(&0);
-                                        let (preview_path, preview_html) = if last_pv == 0
-                                            || args_len.saturating_sub(last_pv) >= 512
-                                        {
-                                            let args_str = tc_acc
-                                                .get(&idx)
-                                                .map(|tc| tc.arguments.as_str())
-                                                .unwrap_or("");
-                                            if let Some((pp, html)) =
-                                                extract_live_html_draft(&entry_name, args_str)
-                                            {
-                                                tc_last_preview.insert(idx, args_len);
-                                                (pp, Some(html))
-                                            } else {
-                                                (None, None)
-                                            }
-                                        } else {
-                                            (None, None)
-                                        };
-                                        let _ = tx.send(StreamEvent::ToolCallProgress {
-                                            tool: entry_name,
-                                            bytes: args_len,
-                                            preview_path,
-                                            preview_html,
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if content.len().saturating_sub(last_content_loop_check) >= 128 {
-                last_content_loop_check = content.len();
-                if let Some(trim_to) = detect_stream_repetition_loop(&content) {
-                    content.truncate(trim_to);
-                    finish_reason = Some("loop_guard".to_string());
-                    let _ = tx.send(StreamEvent::ReasoningDelta {
-                        text:
-                            "\n[Harness: detected repetitive output loop — aborted stream early]\n"
-                                .to_string(),
-                    });
-                    return (true, true);
-                }
-            }
-            if reasoning.len().saturating_sub(last_reasoning_loop_check) >= 256 {
-                last_reasoning_loop_check = reasoning.len();
-                if let Some(trim_to) = detect_stream_repetition_loop(&reasoning) {
-                    reasoning.truncate(trim_to);
-                    finish_reason = Some("loop_guard".to_string());
-                    let _ = tx.send(StreamEvent::ReasoningDelta {
-                        text: "\n[Harness: detected repetitive reasoning loop — aborted stream early]\n".to_string(),
-                    });
-                    return (true, true);
-                }
-            }
-            (false, true)
-        };
-
-        let mut stream_loop_aborted = false;
-        let mut last_payload_at = Instant::now();
-        loop {
-            let remaining_payload = payload_idle_timeout
-                .checked_sub(last_payload_at.elapsed())
-                .unwrap_or(Duration::ZERO);
-            if remaining_payload.is_zero() {
-                return Err(LlmError::StreamStalled {
-                    provider: provider_label.to_string(),
-                    secs: payload_idle_timeout.as_secs(),
-                }
-                .into());
-            }
-            let step_timeout = SSE_CHUNK_IDLE_TIMEOUT.min(remaining_payload);
-            let next_chunk = match tokio::time::timeout(step_timeout, stream.next()).await {
-                Ok(Some(Ok(bytes))) => bytes,
-                Ok(Some(Err(e))) => {
-                    return Err(LlmError::Transport {
-                        provider: provider_label.to_string(),
-                        message: e.to_string(),
-                    }
-                    .into());
-                }
-                Ok(None) => break,
-                Err(_) => {
-                    return Err(LlmError::StreamStalled {
-                        provider: provider_label.to_string(),
-                        secs: payload_idle_timeout.as_secs(),
-                    }
-                    .into());
-                }
-            };
-            if raw_buf.len().saturating_add(next_chunk.len()) > MAX_SSE_LINE_BYTES {
-                return Err(anyhow::anyhow!(
-                    "inference SSE line buffer exceeded {} byte cap",
-                    MAX_SSE_LINE_BYTES
-                ));
-            }
-            raw_buf.extend_from_slice(&next_chunk);
-            let mut start = 0usize;
-            while let Some(rel) = raw_buf[start..].iter().position(|&b| b == b'\n') {
-                let (aborted, saw_payload) = process_line(&raw_buf[start..start + rel]);
-                if saw_payload {
-                    last_payload_at = Instant::now();
-                }
-                if aborted {
-                    stream_loop_aborted = true;
-                    break;
-                }
-                start += rel + 1;
-            }
-            if start > 0 {
-                raw_buf.drain(..start);
-            }
-            if stream_loop_aborted {
-                break;
-            }
-        }
-        if !stream_loop_aborted && !raw_buf.is_empty() {
-            let _ = process_line(&raw_buf);
-            raw_buf.clear();
-        }
-        if let Some(err) = inline_stream_err {
-            if !err.is_retryable_transient() {
-                let _ = tx.send(StreamEvent::Error {
-                    message: err.to_string(),
-                });
-            }
-            return Err(err.into());
-        }
-        if let Some(err) =
-            classify_in_stream_error(provider_label, finish_reason.as_deref(), &content)
-        {
-            if !err.is_retryable_transient() {
-                let _ = tx.send(StreamEvent::Error {
-                    message: err.to_string(),
-                });
-            }
-            return Err(err.into());
-        }
-
-        for ev in parser.flush() {
-            self.dispatch_parsed(ev, &tx, &mut telemetry);
-        }
-
-        // Reconcile only after the final marker has been flushed. A count alone is
-        // not evidence of tool execution and must never create a TirHopRecord.
-        if allow_text_tool_calls
-            && (native_hops.is_some() || native_depth.is_some())
-            && std::env::var("MODESTY_TIR_USAGE_DIAGNOSTICS").as_deref() == Ok("1")
-        {
-            tracing::debug!(
-                reported_hops = ?native_hops,
-                parsed_hops = telemetry.tir_hops.len(),
-                depth = ?native_depth,
-                mismatch = ?native_hops.map(|count| count != telemetry.tir_hops.len() as u64),
-                "native usage reconciliation"
-            );
-        }
-
-        let tool_calls: Vec<ToolCall> = tc_acc
-            .into_values()
-            .filter(|tc| !tc.name.is_empty())
-            .map(|mut tc| {
-                if tc.id.trim().is_empty() {
-                    tc.id = format!("call_{}", &Uuid::new_v4().simple().to_string()[..12]);
-                }
-                tc.arguments = tool_adapt::normalize_arguments_string(&tc.arguments);
-                tc
-            })
-            .collect();
-
-        // Text-call extraction runs on EVERY local turn, not only when no
-        // structured calls arrived: mixed turns (a structured call plus
-        // Hermes-style text calls in content) otherwise kept the raw
-        // `<tool_call>` markup in the stored message and flushed it to
-        // clients at gate-flush time (leak recurred 2026-12-09, session
-        // 677de525 msg 37242). The merge strips the markup from the prose
-        // and appends the extracted calls, deduped against structured ones.
-        let (content, tool_calls) = if allow_text_tool_calls {
-            let (cleaned, merged) =
-                tool_adapt::merge_extracted_text_tool_calls(&content, tool_calls);
-            let merged: Vec<ToolCall> = merged
-                .into_iter()
-                .map(|mut tc| {
-                    if tc.id.trim().is_empty() {
-                        tc.id = format!("call_{}", &Uuid::new_v4().simple().to_string()[..12]);
-                    }
-                    tc.arguments = tool_adapt::normalize_arguments_string(&tc.arguments);
-                    tc
-                })
-                .collect();
-            (cleaned, merged)
-        } else {
-            (content, tool_calls)
-        };
-
-        // Stream-gate flush: release any withheld tail in `content` (both when no tool calls
-        // were extracted AND when cleaned post-extraction prose extends past what was streamed)
-        // so the live view always matches the stored transcript.
-        if allow_text_tool_calls && content_gate.has_pending(&content) {
-            let withheld = content_gate.withheld(&content);
-            if !withheld.is_empty() {
-                let _ = tx.send(StreamEvent::ContentDelta {
-                    text: withheld.to_string(),
-                });
-            }
-        }
-        // Measure decode throughput over actual generation duration (excluding TCP/TLS/prefill TTFT).
-        let decode_elapsed_s = t_first_tok
-            .map(|t0| t0.elapsed().as_secs_f64())
-            .unwrap_or_else(|| t_start.elapsed().as_secs_f64())
-            .max(0.001);
-        let decode_tok_s = if completion_tokens > 0 {
-            completion_tokens as f64 / decode_elapsed_s
-        } else {
-            0.0
-        };
-
-        let final_reasoning_tokens = if reasoning_tokens > 0 {
-            reasoning_tokens
-        } else if !reasoning.is_empty() {
-            (reasoning.len() as u64).div_ceil(4)
-        } else {
-            0
-        };
-
-        Ok(TurnCompletion {
-            content,
-            reasoning,
-            tool_calls,
-            prompt_tokens,
-            completion_tokens,
-            cached_prompt_tokens,
-            reasoning_tokens: final_reasoning_tokens,
-            decode_tok_s,
-            decode_elapsed_s,
-            tir_hops: telemetry.tir_hops,
-            kv_rollbacks: telemetry.kv_rollbacks,
-            kv_tokens_reclaimed: telemetry.kv_tokens_reclaimed,
-            kv_folds: telemetry.kv_folds,
-            kv_tokens_saved: telemetry.kv_tokens_saved,
-            kiln_loop_passes,
-            kiln_overlay_id,
-            kiln_loop_mode,
-            finish_reason,
-        })
-    }
-
-    fn dispatch_parsed(
+    pub(crate) fn dispatch_parsed(
         &self,
         ev: StreamEvent,
         tx: &UnboundedSender<StreamEvent>,

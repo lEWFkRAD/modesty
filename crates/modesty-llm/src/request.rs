@@ -155,6 +155,15 @@ pub(crate) fn build_openai_body(
             // cache breakpoints covering tools, system prompt, and rolling conversation prefix.
             if profile.supports_anthropic_prompt_cache() {
                 apply_anthropic_prompt_cache(&mut body);
+            } else if profile.family == ModelFamily::OpenAi {
+                if let Some(sid) = opts
+                    .session_header
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    body["prompt_cache_key"] = json!(format!("modesty:{sid}"));
+                }
             }
         }
         ProviderKind::Gemini => {
@@ -170,9 +179,9 @@ pub(crate) fn build_openai_body(
             }
         }
         ProviderKind::LocalOpenAi | ProviderKind::BasaltTir => {
-            let is_qwen_model = trimmed_model.to_ascii_lowercase().contains("qwen");
+            let use_tuned_sampling = profile.uses_local_tool_sampling();
             let has_tools = !adapted_tools.is_empty();
-            if is_qwen_model {
+            if use_tuned_sampling {
                 let (eff_temp, eff_pp) =
                     qwen_sampling_defaults(has_tools, opts.temperature, opts.presence_penalty);
                 body["temperature"] = json!(eff_temp);
@@ -190,8 +199,9 @@ pub(crate) fn build_openai_body(
                     body["presence_penalty"] = json!(pp);
                 }
             }
-            if let Some(effort) = profile.cloud_reasoning_effort(thinking_level) {
-                body["reasoning_effort"] = json!(effort);
+            body["reasoning_effort"] = json!(thinking_level.reasoning_effort());
+            if let Some(flag) = thinking_level.reasoning_budget_flag() {
+                body["reasoning_budget"] = json!(flag);
             }
             let eff_budget = opts
                 .reasoning_budget_tokens_override
@@ -950,7 +960,9 @@ mod tests {
         );
         assert_eq!(zero_body["reasoning_budget_tokens"], 12288);
 
-        // ThinkingLevel::Off omits reasoning_budget_tokens even if override is set.
+        // ThinkingLevel::Off omits reasoning_budget_tokens even if override is set,
+        // while explicitly signalling reasoning_effort="none" and reasoning_budget=0
+        // so local Barbatos / Glimmer endpoints actually disable thinking.
         let off_body = build_openai_body(
             &cfg,
             "glimmer-1.5-abliterated",
@@ -961,6 +973,23 @@ mod tests {
             &override_opts,
         );
         assert!(off_body.get("reasoning_budget_tokens").is_none());
+        assert_eq!(off_body["reasoning_effort"], "none");
+        assert_eq!(off_body["reasoning_budget"], 0);
+        // Glimmer receives tool-aware local sampling defaults just like Qwen.
+        assert!((off_body["temperature"].as_f64().unwrap() - 0.7).abs() < 1e-4);
+        let glimmer_tool_body = build_openai_body(
+            &cfg,
+            "glimmer-1.5-abliterated",
+            &glimmer,
+            ThinkingLevel::High,
+            &msgs,
+            &[
+                json!({"type": "function", "function": {"name": "read_file", "parameters": {"type": "object"}}}),
+            ],
+            &BasaltRequestOptions::default(),
+        );
+        assert!((glimmer_tool_body["temperature"].as_f64().unwrap() - 0.35).abs() < 1e-4);
+        assert!((glimmer_tool_body["presence_penalty"].as_f64().unwrap() - 0.15).abs() < 1e-4);
 
         // Cloud providers never receive reasoning_budget_tokens.
         for cloud_model in [
@@ -983,5 +1012,22 @@ mod tests {
                 "{cloud_model} must not emit reasoning_budget_tokens"
             );
         }
+
+        // OpenAI models on OpenRouter/Nous receive session-scoped prompt_cache_key.
+        let openai_profile = ModelProfile::from_model_and_tir_mode("nous/openai/gpt-5.4", "off");
+        let opts_with_sid = BasaltRequestOptions {
+            session_header: Some("sess-42".to_string()),
+            ..Default::default()
+        };
+        let openai_body = build_openai_body(
+            &cfg,
+            "nous/openai/gpt-5.4",
+            &openai_profile,
+            ThinkingLevel::High,
+            &msgs,
+            &[],
+            &opts_with_sid,
+        );
+        assert_eq!(openai_body["prompt_cache_key"], "modesty:sess-42");
     }
 }

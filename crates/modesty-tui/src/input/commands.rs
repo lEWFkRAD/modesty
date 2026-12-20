@@ -130,6 +130,9 @@ pub(crate) async fn handle_command(
 ) {
     let parts: Vec<&str> = cmd.splitn(2, ' ').collect();
     let head = parts[0].to_lowercase();
+    if crate::dark::command(state, &head, parts.get(1).copied().unwrap_or("").trim()) {
+        return;
+    }
     if is_runtime_forwarded_command(head.as_str()) {
         launch_chat_turn(state, cmd, runtime, ev_tx).await;
         return;
@@ -190,6 +193,8 @@ pub(crate) async fn handle_command(
         }
         "/palette" => open_command_palette(state, runtime).await,
         "/split" => {
+            state.dark.layout = "focus";
+            state.sidebar_visible = false;
             let arg = parts
                 .get(1)
                 .copied()

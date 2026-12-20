@@ -381,19 +381,45 @@ pub(crate) fn render_reactive_hairline(f: &mut Frame, area: Rect, state: &AppSta
             let deaf = deaf_secs.unwrap_or(0);
             fit_status("○ ".into(), st, format!(" · no activity {deaf}s · esc "))
         } else {
-            let orb = ORB_FRAMES[((anim * 5.0) as usize) % ORB_FRAMES.len()];
+            let orb = if !state.is_streaming() {
+                "·"
+            } else if !state.motion_enabled {
+                "▸"
+            } else {
+                ORB_FRAMES[((anim * 5.0) as usize) % ORB_FRAMES.len()]
+            };
             let elapsed = state
                 .turn_started
                 .map(|t| format!(" {:.1}s", t.elapsed().as_secs_f64()))
                 .unwrap_or_default();
-            fit_status(format!("{orb} "), st, format!("{elapsed} · esc "))
+            fit_status(
+                format!("{orb} "),
+                st,
+                if state.is_streaming() {
+                    format!("{elapsed} · esc stop ")
+                } else {
+                    "  ".into()
+                },
+            )
         }
     } else if state.scroll > 0 {
-        format!("  ↑{} · end", state.scroll)
+        if state.input.is_empty() {
+            format!("  ↑ {} lines above latest · End to return", state.scroll)
+        } else {
+            format!("  ↑ {} lines above latest", state.scroll)
+        }
     } else if state.latest_checkpoint.is_some() {
         "  ↵ send · /undo · /help".to_string()
     } else {
-        "  ↵ send · /help".to_string()
+        if state.dark.layout == "zen" {
+            String::new()
+        } else if state.input.is_empty() {
+            "  / Commands   @ Files".into()
+        } else if state.input.starts_with('/') && !state.input.contains(' ') {
+            "  Tab Complete   Enter Run".into()
+        } else {
+            "  Ctrl+J New line   Enter Send".into()
+        }
     };
     let hint_w = Span::raw(&hint).width();
     // A live status is always shown, first, with the hairline filling the rest of the row.
@@ -406,6 +432,22 @@ pub(crate) fn render_reactive_hairline(f: &mut Frame, area: Rect, state: &AppSta
         usable
     };
 
+    if state.theme == TuiTheme::AfterDark {
+        let rule = "─".repeat(line_w);
+        let text = if active {
+            format!("{hint}{rule}")
+        } else if show_hint {
+            format!("{rule}{hint}")
+        } else {
+            rule
+        };
+        f.render_widget(
+            Paragraph::new(format!("{}{text}", " ".repeat(pad_x)))
+                .style(Style::default().fg(pal.muted)),
+            area,
+        );
+        return;
+    }
     let key_ripple = if state.motion_enabled {
         state.last_key_at.and_then(|t| {
             let ms = now.duration_since(t).as_secs_f32() * 1000.0;

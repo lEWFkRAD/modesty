@@ -19,7 +19,7 @@ pub(crate) fn render_command_palette_modal(
     pal: Palette,
 ) {
     let filtered = pm.filtered_indices();
-    let desired_h = (filtered.len().min(14) as u16).saturating_add(5);
+    let desired_h = (pm.entries.len().min(14) as u16).saturating_add(5);
     let Some(rect) = centered_modal_rect(area, 72, 48, 92, desired_h, 8, 20) else {
         return;
     };
@@ -29,9 +29,14 @@ pub(crate) fn render_command_palette_modal(
     }
 
     let block = Block::default()
-        .title(" Command Palette · Ctrl+P (type to filter · ↑/↓ Enter · Esc close) ")
+        .title(format!(" Commands  ·  {} ", filtered.len()))
+        .title_bottom(if rect.width >= 42 {
+            " ↑↓ Move   Enter Select   Esc Close "
+        } else {
+            " Enter Select   Esc Close "
+        })
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .border_type(BorderType::Plain)
         .border_style(Style::default().fg(pal.accent));
     let inner = block.inner(rect);
     f.render_widget(block, rect);
@@ -50,7 +55,11 @@ pub(crate) fn render_command_palette_modal(
         Span::styled(" ⌕ ", Style::default().fg(pal.accent)),
         if pm.query.is_empty() {
             Span::styled(
-                "Search commands, themes, models, sessions, artifacts...",
+                if inner.width >= 52 {
+                    "Search commands, themes, models and sessions"
+                } else {
+                    "Type to filter…"
+                },
                 Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
             )
         } else {
@@ -72,7 +81,7 @@ pub(crate) fn render_command_palette_modal(
     if filtered.is_empty() {
         f.render_widget(
             Paragraph::new(Span::styled(
-                "  No matching commands or items.",
+                "  No matches. Try fewer letters.",
                 Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
             )),
             chunks[2],
@@ -102,9 +111,10 @@ pub(crate) fn render_command_palette_modal(
                 "ART" => pal.ok,
                 _ => pal.muted,
             };
-            let title_w = avail_w.saturating_sub(10) / 2;
+            let title_w = (avail_w.saturating_sub(10) / 2).clamp(12, 30);
             let detail_w = avail_w.saturating_sub(title_w + 12);
-            let title = truncate_to_width(&e.title, title_w.max(12));
+            let mut title = truncate_to_width(&e.title, title_w);
+            title.push_str(&" ".repeat(title_w.saturating_sub(crate::display_width(&title))));
             let detail = truncate_to_width(&e.detail, detail_w);
 
             let line = if is_sel {
@@ -135,7 +145,11 @@ pub(crate) fn render_command_palette_modal(
                     Span::styled(detail, Style::default().fg(pal.dim)),
                 ])
             };
-            Some(ListItem::from(line))
+            Some(ListItem::from(line).style(if is_sel {
+                Style::default().bg(pal.accent).fg(pal.accent_fg)
+            } else {
+                Style::default()
+            }))
         })
         .collect();
 
@@ -161,7 +175,7 @@ pub(crate) fn render_theme_picker_modal(
     let block = Block::default()
         .title(" Live Theme Picker (↑/↓ preview · Enter apply · Esc revert) ")
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .border_type(BorderType::Plain)
         .border_style(Style::default().fg(pal.accent));
     let inner = block.inner(rect);
     f.render_widget(block, rect);
@@ -231,7 +245,7 @@ pub(crate) fn render_at_file_hints(f: &mut Frame, conv_area: Rect, state: &AppSt
             matches.len()
         ))
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .border_type(BorderType::Plain)
         .border_style(Style::default().fg(pal.tir));
     let sel = state.at_hint_selected.min(matches.len().saturating_sub(1));
     let items: Vec<ListItem<'static>> = matches

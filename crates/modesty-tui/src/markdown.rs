@@ -1022,6 +1022,7 @@ pub(crate) struct ConversationBuild {
     pub(crate) hits: Vec<crate::artifacts::inline::LineHitTag>,
 }
 
+#[cfg(test)]
 pub(crate) fn build_conversation_lines(state: &AppState) -> Vec<Line<'static>> {
     build_conversation_lines_full(state).lines
 }
@@ -1127,7 +1128,12 @@ pub(crate) fn build_conversation_lines_full(state: &AppState) -> ConversationBui
                     activity = TurnActivity::of(&messages[idx..end], live_thought(end - 1));
                     let turn_expanded =
                         state.thinking_visible || state.expanded_turns.contains(&turn_start_idx);
-                    if let Some(hdr) = activity.header(turn_expanded, pal) {
+                    if let Some(hdr) = activity.header(turn_expanded, pal).filter(|_| {
+                        state.theme != TuiTheme::AfterDark
+                            || turn_expanded
+                            || activity.calls > 0
+                            || m.text.is_empty()
+                    }) {
                         hits.push(crate::artifacts::inline::LineHitTag {
                             line_idx: lines.len(),
                             action: crate::artifacts::inline::LineHitAction::ToggleTurn(
@@ -1233,7 +1239,11 @@ pub(crate) fn build_conversation_lines_full(state: &AppState) -> ConversationBui
                         action: crate::artifacts::inline::LineHitAction::ToggleEffect(idx, ei),
                     });
                     lines.push(effect_row(e, activity.name_width, pane_width, spinner, pal));
-                    let eff_expanded = turn_expanded || state.expanded_effects.contains(&(idx, ei));
+                    let eff_expanded = turn_expanded
+                        || state.expanded_effects.contains(&(idx, ei))
+                        || !e.ok
+                        || state.dark.expanded
+                        || (state.search.active && !state.search.query.trim().is_empty());
                     if eff_expanded && !e.running {
                         push_effect_output(&mut lines, e, pal);
                     }
@@ -1251,7 +1261,9 @@ pub(crate) fn build_conversation_lines_full(state: &AppState) -> ConversationBui
                         &inline_ctx,
                     );
                 }
-                if let Some(foot) = &m.footer {
+                if let Some(foot) = m.footer.as_ref().filter(|_| {
+                    state.theme != TuiTheme::AfterDark || turn_expanded || state.dark.expanded
+                }) {
                     if visible_chars >= total_chars {
                         lines.push(Line::from(vec![Span::styled(
                             format!("  · {foot}"),

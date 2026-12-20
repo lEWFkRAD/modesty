@@ -53,14 +53,22 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
     // Header lines (mouse + MODESTY nameplate) scroll with the transcript: they
     // are prepended to the line list below, so the pane itself stays full
     // height and the pane's width is used for selection mapping.
-    let header_lines = art_tier.map(|tier| {
-        let mut h = modesty_header_lines(tier, breathe, state.no_color);
-        h.push(Line::from(""));
-        h
-    });
+    let header_lines = art_tier
+        .filter(|_| state.theme != TuiTheme::AfterDark)
+        .map(|tier| {
+            let mut h = modesty_header_lines(tier, breathe, state.no_color);
+            h.push(Line::from(""));
+            h
+        });
     if state.messages.is_empty() {
         let mut content: Vec<Line<'static>> = Vec::new();
-        if let Some(tier) = art_tier {
+        if state.theme == TuiTheme::AfterDark && inner.width >= 26 && inner.height >= 10 {
+            content.extend(crate::wire::portrait(
+                inner.width,
+                inner.height,
+                state.no_color,
+            ));
+        } else if let Some(tier) = art_tier {
             content.extend(render_geometric_mouse_lines(tier, breathe, state.no_color));
         } else {
             let s_crown = if state.no_color {
@@ -92,87 +100,53 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
             ]));
         }
 
-        // Pure-ASCII architectural horizon rule with LED teal center diamond.
-        let rem_after_wm = inner.height.saturating_sub(content.len() as u16);
-        if rem_after_wm >= 3 && inner.width >= 28 {
-            let coral_rule = if state.no_color {
-                Style::default()
-            } else {
-                Style::default().fg(brighten_rgb(BRAND_CORAL, breathe * 0.10))
-            };
-            let dim_rule = Style::default().fg(pal.dim);
-            let teal_gem = if state.no_color {
-                Style::default().add_modifier(Modifier::BOLD)
-            } else {
-                Style::default()
-                    .fg(brighten_rgb(BRAND_TEAL, breathe * 0.22))
-                    .add_modifier(Modifier::BOLD)
-            };
+        let space = inner.height.saturating_sub(content.len() as u16);
+        let width = inner.width as usize;
+        let tone = |c| Style::default().fg(c);
+        if space >= 2 && width >= 22 {
+            content.push(Line::default());
             content.push(Line::from(vec![
-                Span::styled("----- ", dim_rule),
-                Span::styled(". ", coral_rule),
-                Span::styled("--- ", dim_rule),
-                Span::styled("<>", teal_gem),
-                Span::styled(" --- ", dim_rule),
-                Span::styled(".", coral_rule),
-                Span::styled(" -----", dim_rule),
+                Span::styled("M–01", tone(pal.accent).add_modifier(Modifier::BOLD)),
+                Span::styled("   modesty", tone(pal.text).add_modifier(Modifier::BOLD)),
             ]));
         }
-
-        let rem_after_rule = inner.height.saturating_sub(content.len() as u16);
-
-        if rem_after_rule >= 4 {
-            content.push(Line::from(""));
-        }
-
-        if inner.height.saturating_sub(content.len() as u16) >= 1 {
-            content.push(Line::from(Span::styled(
-                format!(
-                    "{}  ·  think:{}  ·  {}",
-                    state.active_model,
-                    state.thinking_level,
-                    state.theme.as_str()
+        if space >= 4 && width >= 28 {
+            let model = truncate_to_width(&state.active_model, width.saturating_sub(20));
+            content.push(Line::from(vec![
+                Span::styled(model, tone(pal.muted)),
+                Span::styled(
+                    format!("  ·  think:{}", state.thinking_level),
+                    tone(pal.muted),
                 ),
-                Style::default().fg(pal.dim),
-            )));
+            ]));
         }
-
-        let rem_after_meta = inner.height.saturating_sub(content.len() as u16);
-
-        if rem_after_meta >= 3 {
-            content.push(Line::from(""));
-            content.push(Line::from(Span::styled(
-                "say anything, or type /",
-                Style::default()
-                    .fg(pal.muted)
-                    .add_modifier(Modifier::ITALIC),
-            )));
-        }
-
-        if inner.height.saturating_sub(content.len() as u16) >= 2 {
-            content.push(Line::from(""));
-        }
-
-        if inner.height.saturating_sub(content.len() as u16) >= 1 {
-            if inner.width >= 54 {
-                content.push(Line::from(vec![
-                    Span::styled("ctrl+m", Style::default().fg(pal.muted)),
-                    Span::styled(" model  ·  ", Style::default().fg(pal.dim)),
-                    Span::styled("ctrl+t", Style::default().fg(pal.muted)),
-                    Span::styled(" think  ·  ", Style::default().fg(pal.dim)),
-                    Span::styled("ctrl+b", Style::default().fg(pal.muted)),
-                    Span::styled(" rail  ·  ", Style::default().fg(pal.dim)),
-                    Span::styled("tab", Style::default().fg(pal.muted)),
-                    Span::styled(" trace", Style::default().fg(pal.dim)),
-                ]));
-            } else {
-                content.push(Line::from(vec![
-                    Span::styled("ctrl+m", Style::default().fg(pal.muted)),
-                    Span::styled(" model · ", Style::default().fg(pal.dim)),
-                    Span::styled("ctrl+t", Style::default().fg(pal.muted)),
-                    Span::styled(" think", Style::default().fg(pal.dim)),
-                ]));
+        if space >= 6 && width >= 24 {
+            content.push(Line::default());
+            let mut shortcuts = Vec::new();
+            for (key, label) in [
+                ("Ctrl+P", "COMMANDS"),
+                ("Ctrl+S", "SESSIONS"),
+                ("@", "FILES"),
+            ] {
+                let mut group = vec![
+                    Span::styled(format!(" {key} "), tone(pal.accent).bg(pal.code_bg)),
+                    Span::styled(format!(" {label}"), tone(pal.muted)),
+                ];
+                if !shortcuts.is_empty() {
+                    group.insert(0, Span::raw("   "));
+                }
+                if shortcuts
+                    .iter()
+                    .chain(group.iter())
+                    .map(Span::width)
+                    .sum::<usize>()
+                    > width
+                {
+                    break;
+                }
+                shortcuts.extend(group);
             }
+            content.push(Line::from(shortcuts));
         }
 
         let top_pad = inner.height.saturating_sub(content.len() as u16) / 2;
@@ -194,7 +168,7 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
     // (tables, diagrams, native Sixel/Kitty and half-block pixel renders) fit the live pane width.
     let msg_area = inner;
     state.transcript_area = Some(msg_area);
-    let built = crate::markdown::build_conversation_lines_full(state);
+    let built = activity_build(state);
     let mut lines = built.lines;
     let mut slots = built.slots;
     let mut hits = built.hits;
@@ -263,6 +237,12 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
     // Selection counts rows from `build_conversation_lines` only; the header
     // sits in front of those lines, so its wrapped height is the offset.
     state.transcript_header_rows = row_counts[..header_line_count].iter().sum();
+    // selected_text walks this snapshot before rebuilding the raw transcript.
+    // Cover every selectable row with the actual projected lines so its bounded
+    // walk never reaches the unprojected fallback, even for animated rows.
+    if state.messages.iter().any(|m| !m.effects.is_empty()) {
+        state.transcript_header_lines = lines.iter().map(|l| l.to_string()).collect();
+    }
     let visual_rows: usize = row_counts.iter().sum();
     let max_scroll = visual_rows.saturating_sub(inner_height);
     state.max_scroll = max_scroll;
@@ -476,4 +456,134 @@ fn extract_urls_in_row(row: &str) -> Vec<(usize, String)> {
         search = start + end.max(url.len()).max(1);
     }
     out
+}
+pub(crate) fn activity_build(state: &AppState) -> crate::markdown::ConversationBuild {
+    use crate::artifacts::inline::LineHitAction::{ToggleEffect, ToggleTurn};
+    // Use the normal output renderer without opening private reasoning or
+    // changing the user's individual disclosure choices.
+    let show =
+        state.dark.expanded || (state.search.active && !state.search.query.trim().is_empty());
+    let mut b = crate::markdown::build_conversation_lines_full(state);
+    if show || state.thinking_visible || b.hits.is_empty() {
+        return b;
+    }
+    // Tool hits identify exact source rows, even when replies, files or
+    // subagents interrupt a turn. Keep live and failed rows in place.
+    let mut hidden = vec![false; b.lines.len()];
+    let mut header = None;
+    let mut folded = 0;
+    for hit in &b.hits {
+        match hit.action {
+            ToggleTurn(i) => {
+                header = (!state.expanded_turns.contains(&i)).then_some(hit.line_idx);
+                folded = 0;
+            }
+            ToggleEffect(i, j) => {
+                let Some(h) = header else { continue };
+                let e = &state.messages[i].effects[j];
+                if e.running || !e.ok || state.expanded_effects.contains(&(i, j)) {
+                    continue;
+                }
+                hidden[hit.line_idx] = true;
+                folded += 1;
+                let spans = &mut b.lines[h].spans;
+                if folded == 1 {
+                    spans.pop();
+                }
+                if folded <= 3 {
+                    spans.push(Span::styled(
+                        format!(" · {}", e.tool),
+                        Style::default().fg(state.palette().muted),
+                    ));
+                } else if folded == 4 {
+                    spans.push(Span::raw(" …"));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut next = 0;
+    let map: Vec<_> = hidden
+        .iter()
+        .map(|&hide| {
+            let idx = next;
+            if !hide {
+                next += 1;
+            }
+            idx
+        })
+        .collect();
+    b.hits.retain_mut(|hit| {
+        if hidden[hit.line_idx] {
+            return false;
+        }
+        hit.line_idx = map[hit.line_idx];
+        true
+    });
+    for slot in &mut b.slots {
+        slot.start_line_idx = map[slot.start_line_idx];
+    }
+    let mut flags = hidden.into_iter();
+    b.lines.retain(|_| !flags.next().unwrap_or(false));
+    b
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::*;
+    fn fixture() -> AppState {
+        let mut s = AppState::default();
+        let effects = [
+            ("inspect", false, true),
+            ("fetch", true, false),
+            ("write", false, false),
+        ]
+        .into_iter()
+        .map(|(name, running, ok)| EffectEntry {
+            tool: name.into(),
+            running,
+            ok,
+            detail: None,
+            call_id: None,
+            status: if running { "waiting" } else { "finished" }.into(),
+            output: format!("{name} evidence"),
+        })
+        .collect();
+        s.messages.push(Message {
+            role: Some(Role::Assistant),
+            effects,
+            ..Default::default()
+        });
+        s
+    }
+    fn text(s: &mut AppState) -> String {
+        activity_build(s)
+            .lines
+            .iter()
+            .map(|l| l.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+    #[test]
+    fn folded_keeps_live_and_failed_evidence() {
+        let mut s = fixture();
+        s.dark.expanded = false;
+        let rows = text(&mut s);
+        assert!(
+            rows.contains("inspect") && rows.contains("waiting") && rows.contains("write evidence")
+        );
+        assert!(!rows.contains("inspect evidence"));
+        assert!(s.expanded_effects.is_empty());
+    }
+    #[test]
+    fn search_and_disclosure_restore_output() {
+        let mut s = fixture();
+        s.dark.expanded = true;
+        assert!(text(&mut s).contains("inspect evidence"));
+        s.dark.expanded = false;
+        s.search.active = true;
+        s.search.query = "inspect".into();
+        assert!(text(&mut s).contains("inspect evidence"));
+        assert!(s.expanded_effects.is_empty());
+    }
 }

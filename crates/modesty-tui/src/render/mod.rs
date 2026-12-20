@@ -1,4 +1,4 @@
-mod conversation;
+pub(crate) mod conversation;
 mod input_bar;
 mod modals;
 mod modals_artifacts;
@@ -62,6 +62,10 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
     if pal.bg != Color::Reset {
         f.render_widget(Block::default().style(Style::default().bg(pal.bg)), area);
     }
+    if state.dark.sleeping && state.pending().is_none() && state.modal.is_none() {
+        crate::mouse::sleep(f, area, state);
+        return;
+    }
     let input_text_w = input_text_width(area.width);
     let input_wrapped_rows = if state.input.is_empty() {
         1u16
@@ -77,7 +81,29 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
     let show_search = state.search.active && area.height >= 6;
     let show_images = !state.pending_images.is_empty() && area.height >= 6;
 
-    let mut constraints = vec![Constraint::Length(1)];
+    let dock = state.theme == TuiTheme::AfterDark
+        && state.dark.docked
+        && state.dark.fun
+        && !state.messages.is_empty()
+        && area.width >= 42
+        && area.height >= 18
+        && state.dark.layout != "zen";
+    let mut constraints = vec![Constraint::Length(if dock {
+        if area.height >= 34 && area.width >= 88 {
+            7
+        } else {
+            5
+        }
+    } else if area.height >= 12
+        && area.width >= 58
+        && state.theme == TuiTheme::AfterDark
+        && state.dark.layout != "zen"
+        && state.dark.pulse
+    {
+        2
+    } else {
+        1
+    })];
     if seal_broken && area.height >= 3 {
         constraints.push(Constraint::Length(1));
     }
@@ -98,7 +124,42 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
     let rows = Layout::vertical(constraints).split(area);
     let mut idx = 0usize;
 
-    render_top_bar(f, rows[idx], state);
+    if state.dark.layout == "zen"
+        && !state.auto_approve
+        && state.open_sentinels.is_empty()
+        && !seal_broken
+        && state.pending().is_none()
+        && !state.active_scope.as_ref().is_some_and(|x| x.no_rsi_export)
+    {
+        let label = state
+            .active_scope
+            .as_ref()
+            .map(|s| sanitize_single_line(&s.label))
+            .unwrap_or_default();
+        f.render_widget(
+            Paragraph::new(truncate_to_width(
+                &format!("  {label}"),
+                usize::from(
+                    area.width
+                        - if state.dark.fun && area.width >= 42 {
+                            18
+                        } else {
+                            0
+                        },
+                ),
+            ))
+            .style(Style::default().fg(pal.muted)),
+            rows[idx],
+        );
+        if state.dark.fun && area.width >= 42 {
+            f.render_widget(
+                Paragraph::new(crate::mouse::badge(state)),
+                Rect::new(area.right() - 18, area.y, 18, 1),
+            );
+        }
+    } else {
+        render_top_bar(f, rows[idx], state);
+    }
     idx += 1;
 
     if seal_broken && area.height >= 3 {
@@ -111,7 +172,33 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
 
     let show_split = state.split_pane.visible && area.width >= 96;
     let show_sidebar = !show_split && state.sidebar_visible && area.width >= 88;
-    if show_split {
+    // Hold the last automatic geometry until the reader returns to the live edge.
+    if state.dark.layout != "auto" || state.sidebar_visible || state.split_pane.visible {
+        state.dark.auto_panel = false;
+    } else if state.selection.is_none() && state.scroll == 0 && !state.search.active {
+        state.dark.auto_panel = state
+            .session_subagents
+            .iter()
+            .any(|a| a.status == "running");
+    }
+    let mission = state.dark.layout == "mission" || state.dark.auto_panel;
+    if (mission || state.dark.layout == "inspector") && area.width >= 96 && conv_area.height >= 5 {
+        let cols = Layout::horizontal([
+            Constraint::Min(52),
+            Constraint::Length((area.width / 3).clamp(40, 56)),
+        ])
+        .split(conv_area);
+        render_conversation(f, cols[0], state);
+        crate::instruments::panel(f, cols[1], state, mission);
+    } else if (matches!(state.dark.layout, "mission" | "inspector")) && conv_area.height >= 10 {
+        let rows = Layout::vertical([
+            Constraint::Min(4),
+            Constraint::Length((conv_area.height / 2).min(16)),
+        ])
+        .split(conv_area);
+        render_conversation(f, rows[0], state);
+        crate::instruments::panel(f, rows[1], state, mission);
+    } else if show_split {
         let cols = Layout::horizontal([Constraint::Percentage(52), Constraint::Percentage(48)])
             .split(conv_area);
         render_conversation(f, cols[0], state);
@@ -157,6 +244,10 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
         render_modal(f, area, &mut modal, state);
         state.modal = Some(modal);
     }
+    if state.pending().is_none() && state.selection.is_none() && state.dark.step < 8 && !seal_broken
+    {
+        crate::fx::paint(f, state);
+    }
     if let Some(p) = state.pending() {
         render_approval_modal(
             f,
@@ -195,7 +286,7 @@ pub(crate) fn render_top_bar(f: &mut Frame, area: Rect, state: &AppState) {
         return;
     }
     let pal = state.palette();
-    let anim = state.anim_secs();
+
     let gpu_txt = match &state.basalt {
         Some(b)
             if b.reachable
@@ -227,30 +318,21 @@ pub(crate) fn render_top_bar(f: &mut Frame, area: Rect, state: &AppState) {
         ThinkingLevel::Max => pal.secondary,
     };
 
-    let glyph = if state.is_streaming() && state.motion_enabled {
-        ORB_FRAMES[((anim * 5.0) as usize) % ORB_FRAMES.len()]
+    let mut left_spans = vec![Span::raw("  ")];
+    if state.theme == TuiTheme::AfterDark {
+        left_spans.push(Span::styled(
+            "modesty",
+            Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
+        ));
     } else {
-        "✧"
-    };
-    let glyph_color = if state.is_streaming() && state.motion_enabled {
-        let phase = ((anim * 3.6).sin() + 1.0) * 0.5;
-        lerp_rgb(pal.accent, pal.secondary, phase)
-    } else {
-        pal.accent
-    };
-
-    let mut left_spans = vec![
-        Span::raw(" "),
-        Span::styled(glyph, Style::default().fg(glyph_color)),
-        Span::raw(" "),
-    ];
-    left_spans.extend(gradient_spans(
-        "modesty",
-        pal.accent,
-        pal.tir,
-        pal.secondary,
-        Style::default().add_modifier(Modifier::BOLD),
-    ));
+        left_spans.extend(gradient_spans(
+            "modesty",
+            pal.accent,
+            pal.tir,
+            pal.secondary,
+            Style::default().add_modifier(Modifier::BOLD),
+        ));
+    }
 
     // 1. Living Scope Frame badge
     let scope_name = state
@@ -265,6 +347,154 @@ pub(crate) fn render_top_bar(f: &mut Frame, area: Rect, state: &AppState) {
         })
         .unwrap_or("Default");
     let no_export = state.active_scope.as_ref().is_some_and(|s| s.no_rsi_export);
+    if state.theme == TuiTheme::AfterDark {
+        let full = area.width as usize;
+        let mut priority = Vec::new();
+        if state.pending().is_some() {
+            priority.push(("APPROVAL", pal.err));
+        }
+        if state.auto_approve {
+            priority.push(("AUTO", pal.warn));
+        }
+        if no_export {
+            priority.push(("NO EXPORT", pal.warn));
+        }
+        if state.audit_report.as_ref().is_some_and(|r| !r.ok) {
+            priority.push(("SEAL BROKEN", pal.err));
+        }
+        let alerts = state.open_sentinels.len();
+        let notice = if alerts == 1 {
+            "1 alert".to_string()
+        } else {
+            format!("{alerts} alerts")
+        };
+        if alerts > 0 {
+            priority.push((&notice, pal.warn));
+        }
+        let mut bar = Line::from(left_spans);
+        let budget: usize = priority
+            .iter()
+            .map(|(t, _)| t.len() + if *t == "AUTO" { 4 } else { 3 })
+            .sum();
+        let slot = if area.height >= 5 {
+            if state.dark.pulse && full >= budget + 65 {
+                42
+            } else if state.dark.pulse && full >= budget + 53 {
+                33
+            } else if full >= budget + 34 {
+                20
+            } else {
+                0
+            }
+        } else if area.height > 1 && full >= budget + 62 {
+            40
+        } else if area.height > 1 && full >= budget + 49 {
+            31
+        } else if state.dark.fun && full >= budget + 42 {
+            18
+        } else {
+            0
+        };
+        let w = full - slot;
+        if slot > 0 {
+            crate::instruments::corner(
+                f,
+                Rect::new(area.x + w as u16, area.y, slot as u16, area.height),
+                state,
+            );
+        }
+        if budget > 0 && bar.width() + budget + 8 > w {
+            bar = Line::default();
+        }
+        for (label, color) in priority {
+            if label == "AUTO" {
+                bar.spans
+                    .push(Span::styled("  · ", Style::default().fg(pal.border)));
+                bar.spans.push(Span::styled(
+                    "AUTO",
+                    Style::default().fg(pal.warn).add_modifier(Modifier::BOLD),
+                ));
+                continue;
+            }
+            bar.spans.push(Span::styled(
+                format!(" {label} "),
+                Style::default()
+                    .bg(color)
+                    .fg(pal.accent_fg)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            bar.spans.push(Span::raw(" "));
+        }
+        let mut add = |text: &str, color| {
+            if bar.width() + display_width(text) + 4 <= w {
+                bar.spans
+                    .push(Span::styled("  · ", Style::default().fg(pal.border)));
+                bar.spans
+                    .push(Span::styled(text.to_owned(), Style::default().fg(color)));
+            }
+        };
+        let scope = truncate_to_width(scope_name, w.saturating_sub(budget + 37).clamp(7, 28));
+        add(&scope, scope_accent_color(state.active_scope.as_ref(), pal));
+        if gpu_txt == "offline" {
+            add("offline", pal.err);
+        }
+        if state.audit_report.is_none() {
+            add("unchecked", pal.warn);
+        } else if state.audit_report.as_ref().is_some_and(|r| r.ok) {
+            add("✓ Checked", pal.ok);
+        }
+        if !state.session_subagents.is_empty() {
+            add(
+                &format!("{} agents", state.session_subagents.len()),
+                pal.secondary,
+            );
+        }
+        if area.height == 1 && !state.messages.is_empty() {
+            add(&state.active_model, pal.muted);
+            add(&format!("think:{}", state.thinking_level), think_color);
+        }
+        f.render_widget(Paragraph::new(bar), Rect::new(area.x, area.y, w as u16, 1));
+        if area.height >= 5 && w >= 22 {
+            let phase = if state.pending().is_some() {
+                "APPROVAL"
+            } else if state.dark.failed {
+                "ERROR"
+            } else if state.is_streaming() {
+                "RUN"
+            } else {
+                "IDLE"
+            };
+            let ticks = if state.motion_enabled && state.is_streaming() {
+                (state.dark.frame % 8) as usize
+            } else {
+                0
+            };
+            let mut meter = String::from("········");
+            if state.is_streaming() {
+                meter.replace_range(ticks * 2..ticks * 2 + 2, "▍");
+            }
+            f.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled("  M–01   ", Style::default().fg(pal.dim)),
+                    Span::styled(meter, Style::default().fg(pal.accent)),
+                    Span::styled(format!("   {phase}"), Style::default().fg(pal.text)),
+                ])),
+                Rect::new(area.x, area.bottom() - 2, w as u16, 1),
+            );
+        }
+        if area.height > 1 {
+            let model = format!(
+                "  {}   ·   think:{}",
+                sanitize_single_line(&state.active_model),
+                state.thinking_level
+            );
+            f.render_widget(
+                Paragraph::new(truncate_to_width(&model, w)).style(Style::default().fg(pal.muted)),
+                Rect::new(area.x, area.y + 1, w as u16, 1),
+            );
+        }
+        return;
+    }
     let scope_label = if no_export {
         format!("[Scope: {scope_name} 🔒 No-Export]")
     } else {

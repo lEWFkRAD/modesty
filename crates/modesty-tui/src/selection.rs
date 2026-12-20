@@ -153,7 +153,7 @@ pub(crate) fn selected_text(state: &AppState, width: usize) -> Option<String> {
         .iter()
         .map(|s| Line::from(s.clone()))
         .collect();
-    lines.extend(build_conversation_lines(state));
+    lines.extend(crate::render::conversation::activity_build(state).lines);
     let mut abs_row = 0usize;
     let mut picked: Vec<String> = Vec::new();
     'outer: for line in &lines {

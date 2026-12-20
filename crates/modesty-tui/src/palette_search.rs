@@ -18,6 +18,7 @@ pub(crate) const ALL_TUI_THEMES: &[TuiTheme] = &[
     TuiTheme::Fireside,
     TuiTheme::Matcha,
     TuiTheme::Obsidian,
+    TuiTheme::AfterDark,
 ];
 
 /// Fast subsequence fuzzy scorer (higher is better; `None` if query is not a subsequence).

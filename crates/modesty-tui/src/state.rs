@@ -329,6 +329,7 @@ pub(crate) const PASTE_CONDENSE_MIN_LINES: usize = 3;
 pub(crate) const PASTE_CONDENSE_MIN_CHARS: usize = 240;
 
 pub(crate) struct AppState {
+    pub(crate) dark: crate::dark::Dark,
     pub(crate) messages: Vec<Message>,
     pub(crate) input: String,
     /// Grapheme-cluster index (not byte index) of the cursor inside `input`.
@@ -433,6 +434,7 @@ impl Default for AppState {
     fn default() -> Self {
         let now = Instant::now();
         Self {
+            dark: Default::default(),
             messages: Vec::new(),
             input: String::new(),
             cursor: 0,
@@ -956,6 +958,13 @@ impl AppState {
     }
 
     pub(crate) fn apply_event(&mut self, ev: &StreamEvent) {
+        self.dark.event(ev);
+        if let StreamEvent::ContentDelta { text } | StreamEvent::ReasoningDelta { text } = ev {
+            if !text.is_empty() {
+                self.dark.docked = true;
+                self.dark.samples.first_delta(self.turn_started);
+            }
+        }
         match ev {
             StreamEvent::ContentDelta { text } => {
                 self.turn_active = true;
@@ -1163,6 +1172,11 @@ impl AppState {
                 self.active_turn = None;
                 self.done_flash_at = Some(Instant::now());
                 self.last_tok_s = trace.decode_tok_s;
+                self.dark.samples.cache_hit =
+                    (trace.prompt_tokens > 0 && trace.cached_prompt_tokens > 0).then(|| {
+                        (100. * trace.cached_prompt_tokens as f64 / trace.prompt_tokens as f64)
+                            .min(100.)
+                    });
                 let ctx_tokens = if trace.context_tokens > 0 {
                     trace.context_tokens
                 } else {
@@ -1508,6 +1522,10 @@ impl AppState {
     }
 
     pub(crate) fn reset_turn_state_for_session_change(&mut self) {
+        self.dark.auto_panel = false;
+        self.dark.docked = false;
+        self.last_tok_s = 0.;
+        self.dark.samples = Default::default();
         if let Some(h) = self.active_turn.take() {
             h.abort();
         }
@@ -1961,6 +1979,7 @@ pub(crate) async fn load_session_into_state(
                             }
                         }
                     }
+                    state.dark.docked = true;
                     state.messages.push(msg);
                 }
                 _ => {}

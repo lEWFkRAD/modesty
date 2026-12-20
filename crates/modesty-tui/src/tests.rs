@@ -532,6 +532,7 @@ fn every_effect_has_its_own_row_when_collapsed() {
             "✓ terminal 1 line",
             "✓ terminal 1 line",
             "✗ write_file denied",
+            "│ some output", // Failure evidence stays visible even when folded.
         ]
     );
 }
@@ -662,6 +663,7 @@ fn brand_theme_is_default_with_variation6_palette() {
     ] {
         let rendered = render_geometric_mouse_lines(size, 0.5, false);
         assert_eq!(rendered.len(), expected_rows);
+        assert_eq!(rendered.last().unwrap().to_string().trim(), r"\/");
         for line in &rendered {
             let s = line.to_string();
             assert_eq!(s.len(), expected_w);
@@ -849,6 +851,149 @@ fn render_smoke_wide_narrow_and_modals() {
         tool_name: None,
     });
     wide.draw(|f| render(f, &mut state)).unwrap();
+}
+
+#[test]
+fn wire_docks_on_first_delta_and_stays_until_reset() {
+    for (w, h) in [(80, 24), (140, 42)] {
+        let mut t = Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+        let mut s = AppState {
+            theme: TuiTheme::AfterDark,
+            ..Default::default()
+        };
+        let has_wire = |t: &Terminal<ratatui::backend::TestBackend>| {
+            t.backend()
+                .buffer()
+                .content()
+                .chunks(w as usize)
+                .take(5)
+                .filter(|row| {
+                    row[w as usize - 18..].iter().any(|c| {
+                        c.symbol()
+                            .chars()
+                            .any(|g| ('\u{2801}'..='\u{28ff}').contains(&g))
+                    })
+                })
+                .count()
+        };
+        t.draw(|f| render(f, &mut s)).unwrap();
+        assert_eq!(has_wire(&t), 0);
+        s.apply_event(&content(""));
+        t.draw(|f| render(f, &mut s)).unwrap();
+        assert_eq!(has_wire(&t), 0);
+        s.apply_event(&content("The first reply"));
+        t.draw(|f| render(f, &mut s)).unwrap();
+        assert_eq!(has_wire(&t), 5);
+        s.turn_active = false;
+        s.last_tok_s = 305.5;
+        t.draw(|f| render(f, &mut s)).unwrap();
+        assert_eq!(has_wire(&t), 5);
+        assert!(buffer_text(&t).contains("The first reply"));
+        s.reset_turn_state_for_session_change();
+        s.messages.clear();
+        t.draw(|f| render(f, &mut s)).unwrap();
+        assert_eq!(has_wire(&t), 0);
+    }
+}
+#[test]
+fn mouse_never_moves_the_status_text() {
+    for w in [80, 120, 180] {
+        let mut term = Terminal::new(ratatui::backend::TestBackend::new(w, 12)).unwrap();
+        let mut state = AppState {
+            theme: TuiTheme::AfterDark,
+            last_tok_s: 305.5,
+            kv_used: 2048,
+            kv_total: 102400,
+            ..Default::default()
+        };
+        state.apply_event(&content("Hi"));
+        let mut reference = None;
+        for frame in [0, 1, 4, 22, 52, 590, 600] {
+            state.dark.frame = frame;
+            for pose in 0..6 {
+                state.dark.waking = pose == 1;
+                state.dark.pet = pose == 2;
+                state.dark.failed = pose == 3;
+                state.dark.celebrate = pose == 4;
+                state.turn_active = pose == 5;
+                assert_eq!(crate::mouse::badge(&state).width(), 18);
+                term.draw(|f| render(f, &mut state)).unwrap();
+                let row = &term.backend().buffer().content()[..w as usize];
+                let x = row.iter().position(|c| c.symbol() == "m").unwrap();
+                assert_eq!(x, 2);
+                let text = buffer_text(&term);
+                assert!(
+                    text.contains("305.5 tok/s")
+                        && text.contains("CTX   2%")
+                        && text.contains("TTFT")
+                );
+                assert!(
+                    row.iter()
+                        .skip(w as usize - 18)
+                        .any(|c| c.symbol() == "ω" || c.symbol() == "︿"),
+                    "{frame} {pose}: {text}"
+                );
+                let bottom = &term.backend().buffer().content()[9 * w as usize..];
+                assert!(bottom.iter().all(|c| c.bg == state.palette().bg));
+                let fixed: Vec<_> = row[x..x + 14]
+                    .iter()
+                    .map(|c| c.symbol().to_owned())
+                    .collect();
+                assert_eq!(reference.get_or_insert_with(|| fixed.clone()), &fixed);
+            }
+        }
+    }
+}
+
+#[test]
+fn after_dark_keeps_attention_and_reading_space() {
+    for w in [40, 80, 120] {
+        let mut term = Terminal::new(ratatui::backend::TestBackend::new(w, 24)).unwrap();
+        let mut s = AppState {
+            theme: TuiTheme::AfterDark,
+            auto_approve: true,
+            ..Default::default()
+        };
+        term.draw(|f| render(f, &mut s)).unwrap();
+        let start = buffer_text(&term);
+        assert!(start.contains("AUTO") && start.contains("Ctrl+P"));
+        let row = &term.backend().buffer().content()[..w as usize];
+        let auto = row
+            .windows(4)
+            .find(|cells| cells.iter().map(|c| c.symbol()).collect::<String>() == "AUTO")
+            .unwrap();
+        assert!(auto.iter().all(|c| c.bg == s.palette().bg));
+        s.push_system("Read this first");
+        s.set_input("Draft 界".to_string());
+        term.draw(|f| render(f, &mut s)).unwrap();
+        assert!(s.transcript_header_lines.is_empty());
+        let chat = buffer_text(&term);
+        assert!(chat.contains("Read this first") && chat.contains("Draft"));
+        assert!(!chat.contains("Ctrl+P"));
+    }
+}
+
+#[test]
+fn afterdark_layout_matrix() {
+    for (w, h) in [(120, 36), (80, 24), (40, 12), (12, 5), (1, 1)] {
+        let mut t = Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+        let mut s = AppState::default();
+        s.push_system("intact transcript");
+        for mode in ["auto", "focus", "developer", "mission", "inspector", "zen"] {
+            assert!(crate::dark::command(&mut s, "/layout", mode));
+            crate::dark::update(&mut s);
+            t.draw(|f| render(f, &mut s)).unwrap();
+            if w >= 80 {
+                assert!(buffer_text(&t).contains("intact transcript"), "{mode} {w}");
+            }
+        }
+        for cmd in ["/sleep", "/dream"] {
+            assert!(crate::dark::command(&mut s, cmd, ""));
+            t.draw(|f| render(f, &mut s)).unwrap();
+            assert!(!buffer_text(&t).contains("intact transcript"));
+            s.dark.wake();
+        }
+    }
 }
 
 fn buffer_text(term: &Terminal<ratatui::backend::TestBackend>) -> String {
@@ -1290,6 +1435,38 @@ fn subagents_modal_and_progress_render_cleanly() {
         created_at: "2026-12-04T00:00:00Z".into(),
         updated_at: "2026-12-04T00:00:04Z".into(),
     };
+    // An agent starting or finishing must not rewrap a reader's transcript.
+    {
+        let mut reader = AppState {
+            session_subagents: vec![info.clone()],
+            ..Default::default()
+        };
+        for _ in 0..40 {
+            reader.push_system("Stable geometry");
+        }
+        let mut view = Terminal::new(ratatui::backend::TestBackend::new(120, 32)).unwrap();
+        let mut width = |s: &mut AppState| {
+            view.draw(|f| render(f, s)).unwrap();
+            s.transcript_area.unwrap().width
+        };
+        let panel = width(&mut reader);
+        reader.selection = Some(Selection {
+            anchor: crate::selection::SelPos { row: 1, col: 3 },
+            ext: crate::selection::SelPos { row: 2, col: 3 },
+        });
+        assert_eq!(width(&mut reader), panel);
+        reader.session_subagents.clear();
+        assert_eq!(width(&mut reader), panel);
+        reader.selection = None;
+        reader.scroll = 3;
+        assert_eq!(width(&mut reader), panel);
+        reader.scroll = 0;
+        let full = width(&mut reader);
+        assert!(full > panel);
+        reader.scroll = 4;
+        reader.session_subagents.push(info.clone());
+        assert_eq!(width(&mut reader), full);
+    }
     state.session_subagents = vec![info.clone()];
     state.modal = Some(ActiveModal::Subagents {
         items: vec![info.clone()],

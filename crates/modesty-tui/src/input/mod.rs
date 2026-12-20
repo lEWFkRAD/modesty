@@ -220,6 +220,8 @@ pub(crate) async fn handle_key(
                 return;
             }
             KeyCode::Char('\\') => {
+                state.dark.layout = "focus";
+                state.sidebar_visible = false;
                 state.split_pane.visible = !state.split_pane.visible;
                 return;
             }
@@ -254,6 +256,8 @@ pub(crate) async fn handle_key(
                 return;
             }
             KeyCode::Char('b') => {
+                state.dark.layout = "focus";
+                state.split_pane.visible = false;
                 state.sidebar_visible = !state.sidebar_visible;
                 return;
             }

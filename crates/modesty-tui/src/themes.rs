@@ -18,6 +18,7 @@ pub(crate) enum TuiTheme {
     Obsidian,
     Matcha,
     Twilight,
+    AfterDark,
 }
 
 // Variation 6 brand palette, sampled from Jeff's brand sheet swatches
@@ -79,6 +80,7 @@ impl Palette {
 impl TuiTheme {
     pub(crate) fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
+            "after-dark" | "afterdark" | "after dark" => Some(Self::AfterDark),
             "brand" | "variation-6" | "variation6" | "v6" | "modesty" => Some(Self::Brand),
             "instrument" | "te" | "braun" | "teenage" | "orange" => Some(Self::Instrument),
             "synthwave" | "synth" | "neon" | "outrun" | "cyber" => Some(Self::Synthwave),
@@ -92,6 +94,7 @@ impl TuiTheme {
 
     pub(crate) fn as_str(self) -> &'static str {
         match self {
+            Self::AfterDark => "after-dark",
             Self::Brand => "brand",
             Self::Instrument => "instrument",
             Self::Synthwave => "synthwave",
@@ -110,12 +113,36 @@ impl TuiTheme {
             Self::Twilight => Self::Fireside,
             Self::Fireside => Self::Matcha,
             Self::Matcha => Self::Obsidian,
-            Self::Obsidian => Self::Brand,
+            Self::Obsidian => Self::AfterDark,
+            Self::AfterDark => Self::Brand,
         }
     }
 
     pub(crate) fn palette(self) -> Palette {
         match self {
+            Self::AfterDark => {
+                let bg = Color::Rgb(24, 23, 27);
+                let amber = Color::Rgb(255, 135, 76);
+                let lavender = Color::Rgb(199, 177, 246);
+                Palette {
+                    bg,
+                    accent: amber,
+                    secondary: lavender,
+                    accent_fg: bg,
+                    text: Color::Rgb(248, 241, 225),
+                    muted: Color::Rgb(201, 194, 190),
+                    dim: Color::Rgb(166, 159, 169),
+                    border: Color::Rgb(123, 115, 132),
+                    user_tag: lavender,
+                    asst_tag: amber,
+                    code_fg: Color::Rgb(225, 212, 251),
+                    code_bg: Color::Rgb(39, 37, 44),
+                    ok: Color::Rgb(149, 216, 184),
+                    warn: amber,
+                    err: Color::Rgb(255, 137, 127),
+                    tir: lavender,
+                }
+            }
             // Variation 6: charcoal base, Off-White text, Coral + LED Teal
             // as the accent pair. All foreground tokens meet WCAG 2.1 AA
             // (>=4.5:1 on bg, >=3.0:1 for borders).
@@ -389,24 +416,24 @@ pub(crate) const MOUSE_STANDARD_ROWS: &[(&str, &str)] = &[
         "     DDHSStTETtHWWLLHtTETtDDLDD     ",
     ),
     (
-        "        \\+:*O*:++\\/--:*O*:-/        ",
-        "        HSgtTtgSSHHDDgtTtgDL        ",
+        "         \\==::.. /\\ ..::==/         ",
+        "         HLLLLLL HH SSSSSSH         ",
     ),
     (
-        "         \\====::=/\\-::----/         ",
-        "         HLLLLSSLHHDDDDDDDL         ",
+        "        `-._  \\:./\\.:/  _.-`        ",
+        "        LLLL  HLLHHSSH  SSSS        ",
     ),
     (
-        "          \\===/.____.\\---/          ",
-        "          HLLLHKWWLLKHDDDL          ",
+        "       ----..  \\:/\\:/  ..----       ",
+        "       LLLLLL  HLHHSH  SSSSSS       ",
     ),
     (
-        "           \\==/\\####/\\--/           ",
-        "           HLLHWDDKKLHDDL           ",
+        "       _.-''    \\##/    ''-._       ",
+        "       LLLLL    HCCH    SSSSS       ",
     ),
     (
-        "             '-._\\/_.-'             ",
-        "             HHLLWLDDDS             ",
+        "                 \\/                 ",
+        "                 CC                 ",
     ),
 ];
 
@@ -419,8 +446,8 @@ pub(crate) const MOUSE_COMPACT_ROWS: &[(&str, &str)] = &[
     ),
     (" |#/ .-'##/%%++\\=='-. \\=| ", " HWL HHHWWWWWLLLSSSDD KDS "),
     ("  '-._/+*O*+\\/+*O*-\\_.-'  ", "  DDDSHStETSHHStETDDLDDD  "),
-    ("      \\==::/..\\::--/      ", "      HLLSSHKKHDDDDL      "),
-    ("        '._\\##/_.'        ", "        HLLWDKLDDL        "),
+    ("     --.. \\:..:/ ..--     ", "     LLLL HLLSSH SSSS     "),
+    ("            \\/            ", "            CC            "),
 ];
 
 fn mouse_style_for_tag(tag: u8, pulse: f32, no_color: bool) -> Style {
@@ -565,9 +592,22 @@ pub(crate) const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/sessions", "Open session switcher modal"),
     (
         "/theme",
-        "Switch theme (brand|instrument|synthwave|twilight|fireside|matcha|obsidian)",
+        "Switch theme (after-dark|brand|instrument|synthwave|twilight|fireside|matcha|obsidian)",
     ),
-    ("/motion", "Toggle liquid-ink & reactive hairline motion"),
+    (
+        "/motion",
+        "Toggle motion or set snappy, big, cinematic, still or ssh",
+    ),
+    (
+        "/layout",
+        "auto | focus | developer | mission | inspector | zen",
+    ),
+    ("/activity", "Expand or fold completed tool calls"),
+    ("/pulse", "Toggle top-right performance stats"),
+    ("/sleep", "Sleep now, set minutes or off"),
+    ("/dream", "Show the starfield until input or an alert"),
+    ("/pet", "Pet the mouse"),
+    ("/fun", "Toggle mouse extras"),
     (
         "/auto",
         "Toggle auto-approval mode (hard-deny always active)",
@@ -656,3 +696,13 @@ pub(crate) const SEAL_BROKEN_BANNER: &str =
     "This recording does not check out. A step is missing or was changed after the fact. You can watch it, but do not trust it.";
 pub(crate) const SENTINEL_SAFETY_FOOTER: &str =
     "Sentinels never edit files or restart services without your Approve key.";
+#[test]
+fn after_dark_round_trip_and_contrast() {
+    let theme = TuiTheme::AfterDark;
+    assert_eq!(TuiTheme::parse(theme.as_str()), Some(theme));
+    assert_eq!(TuiTheme::Obsidian.next(), theme);
+    let p = theme.palette();
+    for c in [p.text, p.muted, p.dim, p.accent, p.secondary, p.code_fg] {
+        assert!(wcag_contrast_ratio(c, p.code_bg) >= 4.5);
+    }
+}

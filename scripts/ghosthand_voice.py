@@ -17,7 +17,6 @@ Pipeline:
 from __future__ import annotations
 
 import argparse
-import http.client
 import http.server
 import io
 import json
@@ -25,8 +24,8 @@ import os
 import queue
 import re
 import signal
-import socket
 import socketserver
+import sys
 import threading
 import time
 import urllib.parse
@@ -36,6 +35,19 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from ghosthand_common import (  # noqa: E402
+    HOLOGRAM_VOICE_FEED_PATH,
+    HTTP_POOL as _HTTP_POOL,
+    ghosthand_auth_header as _ghosthand_auth_header,
+    http_get_json as _http_get_json,
+    http_post_json as _http_post_json,
+    write_hologram_feed,
+)
 
 try:
     import sounddevice as sd  # type: ignore
@@ -51,7 +63,6 @@ DEFAULT_TTS_FALLBACK_URL = os.environ.get("MODESTY_TTS_FALLBACK_URL", "http://12
 DEFAULT_TTS_VOICE = os.environ.get("MODESTY_TTS_VOICE", "joi")
 DEFAULT_SIGHT_URL = os.environ.get("MODESTY_SIGHT_URL", "http://127.0.0.1:8769").rstrip("/")
 DEFAULT_GHOSTHAND_URL = os.environ.get("MODESTY_GHOSTHAND_URL", "http://127.0.0.1:8767").rstrip("/")
-HOLOGRAM_VOICE_FEED_PATH = "/dev/shm/modesty_hologram_voice.json"
 VOICE_SESSION_FILE = Path.home() / ".modesty" / "hologram_voice_session.txt"
 
 _WAKE_RE = re.compile(
@@ -138,22 +149,7 @@ def _write_hologram_voice_feed(
     celebrate: bool = False,
     energy: float = 0.0,
 ) -> None:
-    try:
-        tmp = HOLOGRAM_VOICE_FEED_PATH + ".tmp"
-        payload = json.dumps(
-            {
-                "mode": mode,
-                "status": status[:48],
-                "reply": reply[-420:],
-                "celebrate": bool(celebrate),
-                "energy": round(max(0.0, min(1.4, float(energy))), 3),
-            },
-            ensure_ascii=False,
-        )
-        Path(tmp).write_text(payload, encoding="utf-8")
-        os.replace(tmp, HOLOGRAM_VOICE_FEED_PATH)
-    except Exception:
-        pass
+    write_hologram_feed(mode, status=status, reply=reply, celebrate=celebrate, energy=energy)
 
 
 def _clean_for_tts(text: str, max_chars: int = 560) -> str:
@@ -198,134 +194,6 @@ def _pop_complete_sentences(buf: str, *, fast_first: bool = False) -> tuple[list
         else:
             break
     return out, cur
-
-
-def _ghosthand_auth_header() -> str | None:
-    tok = (os.environ.get("GHOSTHAND_AUTH_TOKEN") or "").strip()
-    if not tok:
-        try:
-            p = Path(os.environ.get("GHOSTHAND_TOKEN_FILE") or (Path.home() / ".modesty" / "ghosthand_token"))
-            if p.is_file():
-                tok = p.read_text(encoding="utf-8").strip()
-        except OSError:
-            tok = ""
-    return f"Bearer {tok}" if tok else None
-
-
-class _KeepAlivePool:
-    """Thread-safe stdlib HTTP/1.1 TCP_NODELAY keep-alive pool for sub-ms local calls."""
-
-    def __init__(self) -> None:
-        self._locks: dict[tuple[str, int], threading.Lock] = {}
-        self._conns: dict[tuple[str, int], http.client.HTTPConnection] = {}
-        self._meta_lock = threading.Lock()
-
-    def _get_lock(self, key: tuple[str, int]) -> threading.Lock:
-        with self._meta_lock:
-            lk = self._locks.get(key)
-            if lk is None:
-                lk = threading.Lock()
-                self._locks[key] = lk
-            return lk
-
-    def request(
-        self,
-        method: str,
-        url: str,
-        raw: bytes | None = None,
-        content_type: str | None = None,
-        timeout: float = 2.0,
-        extra_headers: dict[str, str] | None = None,
-    ) -> bytes | None:
-        parsed = urllib.parse.urlsplit(url)
-        if parsed.scheme != "http" or not parsed.hostname:
-            return None
-        host = parsed.hostname
-        port = parsed.port or 80
-        path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
-        key = (host, port)
-        headers = {"Connection": "keep-alive"}
-        if content_type:
-            headers["Content-Type"] = content_type
-        if extra_headers:
-            headers.update(extra_headers)
-        lk = self._get_lock(key)
-        with lk:
-            for attempt in range(2):
-                conn = self._conns.get(key)
-                try:
-                    if conn is None:
-                        conn = http.client.HTTPConnection(host, port, timeout=timeout)
-                        conn.connect()
-                        if conn.sock is not None:
-                            conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                        self._conns[key] = conn
-                    else:
-                        conn.timeout = timeout
-                        if conn.sock is not None:
-                            conn.sock.settimeout(timeout)
-                    conn.request(method, path, body=raw, headers=headers)
-                    resp = conn.getresponse()
-                    data = resp.read()
-                    if 200 <= resp.status < 300:
-                        return data
-                    return None
-                except Exception:
-                    try:
-                        if conn is not None:
-                            conn.close()
-                    except Exception:
-                        pass
-                    self._conns.pop(key, None)
-                    if attempt == 0:
-                        continue
-        return None
-
-    def post(self, url: str, raw: bytes, content_type: str, timeout: float = 2.0, extra_headers: dict[str, str] | None = None) -> bytes | None:
-        return self.request("POST", url, raw=raw, content_type=content_type, timeout=timeout, extra_headers=extra_headers)
-
-    def get(self, url: str, timeout: float = 1.0, extra_headers: dict[str, str] | None = None) -> bytes | None:
-        return self.request("GET", url, raw=None, content_type=None, timeout=timeout, extra_headers=extra_headers)
-
-
-_HTTP_POOL = _KeepAlivePool()
-
-
-def _http_get_json(url: str, timeout: float = 1.0) -> dict[str, Any] | None:
-    try:
-        extra: dict[str, str] = {}
-        if ":8767" in url:
-            auth = _ghosthand_auth_header()
-            if auth:
-                extra["Authorization"] = auth
-        data = _HTTP_POOL.get(url, timeout=timeout, extra_headers=extra)
-        if data is not None:
-            return json.loads(data.decode("utf-8"))
-        req = urllib.request.Request(url, headers=extra, method="GET")
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode("utf-8"))
-    except Exception:
-        return None
-
-
-def _http_post_json(url: str, body: dict[str, Any], timeout: float = 2.0) -> dict[str, Any] | None:
-    try:
-        raw = json.dumps(body).encode("utf-8")
-        extra: dict[str, str] = {}
-        if ":8767" in url:
-            auth = _ghosthand_auth_header()
-            if auth:
-                extra["Authorization"] = auth
-        data = _HTTP_POOL.post(url, raw, "application/json", timeout=timeout, extra_headers=extra)
-        if data is not None:
-            return json.loads(data.decode("utf-8"))
-        # Fallback for https or non-standard URLs
-        headers = {"Content-Type": "application/json", **extra}
-        req = urllib.request.Request(url, data=raw, headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode("utf-8"))
-    except Exception:
-        return None
 
 
 def _stt_pcm(pcm16_bytes: bytes, stt_url: str, language: str = "en") -> tuple[str, float]:
@@ -719,14 +587,23 @@ class AlwaysOnVoiceDaemon:
             ry = (work_target or {}).get("y")
             reg = _http_post_json(
                 f"{self.ghosthand_url}/sight/read_region",
-                {"x": rx, "y": ry, "radius": 280, "workspace": "desktop"},
+                {"x": rx, "y": ry, "radius": 320, "workspace": "desktop"},
                 timeout=1.5,
             ) or {}
-            ctx_note = ""
-            if reg.get("ocr_text") or reg.get("controls"):
-                ocr_snip = str(reg.get("ocr_text") or "")[:360]
-                ctrls = [str(c.get("label") or c.get("role") or "") for c in (reg.get("controls") or [])[:8] if isinstance(c, dict)]
-                ctx_note = f" [Look-and-Ask region OCR: {ocr_snip!r}; controls: {', '.join(ctrls)}]"
+            ctx_parts: list[str] = []
+            win = reg.get("window")
+            if isinstance(win, dict) and win.get("title"):
+                ctx_parts.append(f"window={win['title']!r}")
+            ocr_txt = str(reg.get("ocr_text") or "").strip()
+            if not ocr_txt and isinstance(reg.get("nearby_text"), list):
+                ocr_txt = " | ".join(str(t) for t in reg["nearby_text"][:8] if t)
+            if ocr_txt:
+                ctx_parts.append(f"text={ocr_txt[:360]!r}")
+            raw_ctrls = reg.get("controls") or reg.get("nearby_controls") or []
+            ctrls = [str(c.get("label") or c.get("role") or "") for c in raw_ctrls[:8] if isinstance(c, dict) and (c.get("label") or c.get("role"))]
+            if ctrls:
+                ctx_parts.append(f"controls={', '.join(ctrls)}")
+            ctx_note = f" [Look-and-Ask region: {'; '.join(ctx_parts)}]" if ctx_parts else ""
             return self._talk_to_modesty(f"{cmd}{ctx_note}", work_target, via_hologram=True)
         # 1) Instant Sight & Hand-Tracking toggles (persisted on disk by ghosthand_sight.py)
         if low in ("hands off", "hand tracking off", "turn off hand tracking", "turn off the hand tracking", "disable hand tracking", "pause hands", "pause hand tracking"):
@@ -1013,17 +890,22 @@ class AlwaysOnVoiceDaemon:
             ctx_bits.append(
                 "User made eye contact with your 3D holographic mouse to speak directly to you. "
                 "Keep your spoken response concise and natural. "
+                "If they ask what they are looking at or ask about their screen, call cua_sight_region(workspace='desktop') "
+                "(or cua_observe(workspace='desktop')) to see a sharp foveated crop centered on their live gaze point. "
                 "If they ask to open or interact with apps on their desktop, default to workspace='desktop' unless they ask for the ghost workspace."
             )
         if isinstance(work_target, dict):
             nx = work_target.get("nx")
             ny = work_target.get("ny")
+            px = work_target.get("x")
+            py = work_target.get("y")
             sn = work_target.get("snapped") if isinstance(work_target.get("snapped"), dict) else None
+            coord_s = f"pixel ({px}, {py}) / norm ({nx}, {ny})" if (px is not None and py is not None) else f"normalized ({nx}, {ny})"
             if sn and (sn.get("label") or sn.get("role")):
                 lbl = sn.get("label") or sn.get("role")
-                ctx_bits.append(f"Immediately prior pointer/gaze target: '{lbl}' ({sn.get('role') or 'control'}) at ({nx}, {ny}).")
+                ctx_bits.append(f"Immediately prior pointer/gaze target: '{lbl}' ({sn.get('role') or 'control'}) at {coord_s}.")
             elif nx is not None and ny is not None:
-                ctx_bits.append(f"Immediately prior pointer/gaze location: normalized ({nx}, {ny}).")
+                ctx_bits.append(f"Immediately prior pointer/gaze location: {coord_s}.")
         full_msg = f"<user-attention>{' '.join(ctx_bits)}</user-attention>\n{prompt}" if ctx_bits else prompt
 
         _write_hologram_voice_feed("thinking", "THINKING...", "", False)

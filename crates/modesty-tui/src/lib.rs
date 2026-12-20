@@ -219,9 +219,9 @@ pub(crate) use state::{
     Message, PastedChunk, Role, SubagentChip, SubagentModalInput, UpdateModalState, UpdatePhase,
 };
 pub(crate) use themes::{
-    brighten_rgb, lerp_rgb, render_geometric_mouse_lines, rgb_of, MouseArtSize, Palette, TuiTheme,
-    BRAND_CORAL, BRAND_OFF_WHITE, BRAND_TEAL, INK_CURSORS, ORB_FRAMES, SEAL_BROKEN_BANNER,
-    SENTINEL_SAFETY_FOOTER, SLASH_COMMANDS, SPINNER_FRAMES,
+    brighten_rgb, lerp_rgb, modesty_header_lines, render_geometric_mouse_lines, rgb_of,
+    MouseArtSize, Palette, TuiTheme, BRAND_CORAL, BRAND_OFF_WHITE, BRAND_TEAL, INK_CURSORS,
+    ORB_FRAMES, SEAL_BROKEN_BANNER, SENTINEL_SAFETY_FOOTER, SLASH_COMMANDS, SPINNER_FRAMES,
 };
 
 #[cfg(test)]
@@ -232,8 +232,8 @@ pub(crate) use render::{
 };
 #[cfg(test)]
 pub(crate) use themes::{
-    render_brand_emblem_lines, render_mouse_emblem_lines, wcag_contrast_ratio, BRAND_CHARCOAL,
-    BRAND_CHARCOAL_BG, BRAND_STEEL, MOUSE_STANDARD_ROWS,
+    render_brand_emblem_lines, render_modesty_banner_lines, render_mouse_emblem_lines,
+    wcag_contrast_ratio, BRAND_CHARCOAL, BRAND_CHARCOAL_BG, BRAND_STEEL, MOUSE_STANDARD_ROWS,
 };
 // ---------------------------------------------------------------------------
 // Public entry

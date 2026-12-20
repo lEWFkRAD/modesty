@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use chrono::Utc;
 use rusqlite::params;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use uuid::Uuid;
 
 use modesty_rsi::TirHopRecord;
@@ -269,11 +271,17 @@ fn load_messages_sync(
     session_id: &str,
     policy: ImageLoadPolicy,
 ) -> Result<Vec<ChatMessage>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT id, role, content, reasoning_content, tool_call_id, name, tool_calls, tir_hops
-         FROM messages WHERE session_id = ?1 ORDER BY id ASC",
-    )?;
-    let rows = stmt.query_map(params![session_id], |r| {
+    load_messages_after_sync(conn, session_id, None, policy)
+}
+
+fn load_messages_after_sync(
+    conn: &mut rusqlite::Connection,
+    session_id: &str,
+    after_id: Option<i64>,
+    policy: ImageLoadPolicy,
+) -> Result<Vec<ChatMessage>> {
+    let mut out: Vec<(i64, ChatMessage)> = Vec::new();
+    let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(i64, ChatMessage)> {
         let tool_calls_raw: Option<String> = r.get(6)?;
         let tir_hops_raw: Option<String> = r.get(7)?;
         let tir_hops = tir_hops_raw
@@ -292,26 +300,55 @@ fn load_messages_sync(
                 tir_hops,
             },
         ))
-    })?;
-    let mut out: Vec<(i64, ChatMessage)> = Vec::new();
-    for row in rows {
-        out.push(row?);
+    };
+    if let Some(min_id) = after_id {
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, role, content, reasoning_content, tool_call_id, name, tool_calls, tir_hops
+             FROM messages WHERE session_id = ?1 AND id > ?2 ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map(params![session_id, min_id], map_row)?;
+        for row in rows {
+            out.push(row?);
+        }
+    } else {
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, role, content, reasoning_content, tool_call_id, name, tool_calls, tir_hops
+             FROM messages WHERE session_id = ?1 ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map(params![session_id], map_row)?;
+        for row in rows {
+            out.push(row?);
+        }
     }
-    drop(stmt);
 
     let mut images_by_id: HashMap<i64, Vec<String>> = HashMap::new();
     match policy {
         ImageLoadPolicy::None => {}
         ImageLoadPolicy::All => {
-            let mut img_stmt =
-                conn.prepare_cached("SELECT id, images FROM messages WHERE session_id = ?1")?;
-            let img_rows = img_stmt.query_map(params![session_id], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
-            })?;
-            for item in img_rows {
-                let (id, raw) = item?;
-                if let Some(imgs) = parse_images_column_plain(raw) {
-                    images_by_id.insert(id, imgs);
+            if let Some(min_id) = after_id {
+                let mut img_stmt = conn.prepare_cached(
+                    "SELECT id, images FROM messages WHERE session_id = ?1 AND id > ?2",
+                )?;
+                let img_rows = img_stmt.query_map(params![session_id, min_id], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+                })?;
+                for item in img_rows {
+                    let (id, raw) = item?;
+                    if let Some(imgs) = parse_images_column_plain(raw) {
+                        images_by_id.insert(id, imgs);
+                    }
+                }
+            } else {
+                let mut img_stmt =
+                    conn.prepare_cached("SELECT id, images FROM messages WHERE session_id = ?1")?;
+                let img_rows = img_stmt.query_map(params![session_id], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+                })?;
+                for item in img_rows {
+                    let (id, raw) = item?;
+                    if let Some(imgs) = parse_images_column_plain(raw) {
+                        images_by_id.insert(id, imgs);
+                    }
                 }
             }
         }
@@ -384,6 +421,16 @@ impl SessionStore {
     }
 
     pub async fn append_message(&self, session_id: &str, msg: &ChatMessage) -> Result<()> {
+        self.append_message_returning_id(session_id, msg)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn append_message_returning_id(
+        &self,
+        session_id: &str,
+        msg: &ChatMessage,
+    ) -> Result<i64> {
         let session_id = session_id.to_string();
         let msg = msg.clone();
         let now = Utc::now().to_rfc3339();
@@ -400,7 +447,7 @@ impl SessionStore {
             let images_str =
                 prepare_images_for_storage(data_dir.as_deref(), &session_id, msg.images.as_ref());
             let tx = conn.transaction()?;
-            {
+            let inserted_id = {
                 let mut ins = tx.prepare_cached(
                     "INSERT INTO messages(session_id, role, content, reasoning_content, tool_call_id, name, tool_calls, images, tir_hops, created_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
@@ -417,7 +464,8 @@ impl SessionStore {
                     tir_hops_str,
                     now,
                 ])?;
-            }
+                tx.last_insert_rowid()
+            };
             {
                 let mut upd =
                     tx.prepare_cached("UPDATE sessions SET updated_at = ?1 WHERE id = ?2")?;
@@ -451,6 +499,44 @@ impl SessionStore {
                 }
             }
             tx.commit()?;
+            Ok(inserted_id)
+        })
+        .await
+    }
+
+    pub async fn latest_message_id(&self, session_id: &str) -> Result<Option<i64>> {
+        let session_id = session_id.to_string();
+        self.with_reader(move |conn| {
+            let mut stmt =
+                conn.prepare_cached("SELECT MAX(id) FROM messages WHERE session_id = ?1")?;
+            let max_id: Option<i64> = stmt.query_row(params![session_id], |r| r.get(0))?;
+            Ok(max_id)
+        })
+        .await
+    }
+
+    pub async fn save_session_compaction(
+        &self,
+        session_id: &str,
+        through_message_id: i64,
+        messages: &[ChatMessage],
+    ) -> Result<()> {
+        let session_id = session_id.to_string();
+        let stored: Vec<StoredCompactionMessage> =
+            messages.iter().map(StoredCompactionMessage::from).collect();
+        let messages_json = serde_json::to_string(&stored)?;
+        let now = Utc::now().to_rfc3339();
+        self.with_conn(move |conn| {
+            let mut stmt = conn.prepare_cached(
+                "INSERT INTO session_compactions(session_id, through_message_id, messages_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(session_id) DO UPDATE SET
+                     through_message_id = excluded.through_message_id,
+                     messages_json = excluded.messages_json,
+                     updated_at = excluded.updated_at
+                 WHERE excluded.through_message_id >= session_compactions.through_message_id",
+            )?;
+            stmt.execute(params![session_id, through_message_id, messages_json, now])?;
             Ok(())
         })
         .await
@@ -474,9 +560,10 @@ impl SessionStore {
             .await
     }
 
-    /// Prompt-path loader: hydrates images (including legacy inline `data:` blobs) only for
-    /// the most recent `keep_recent_images` messages, leaving older history image-free so a
-    /// turn never loads the full historical base64 image corpus into memory.
+    /// Prompt-path loader: if a persisted compaction snapshot exists, loads the compacted
+    /// prefix plus any verbatim messages appended after `through_message_id` (hydrating images
+    /// only for the most recent `keep_recent_images` tail messages). Otherwise falls back to
+    /// loading all messages in the session with recent-image hydration.
     pub async fn get_messages_for_prompt(
         &self,
         session_id: &str,
@@ -484,6 +571,35 @@ impl SessionStore {
     ) -> Result<Vec<ChatMessage>> {
         let session_id = session_id.to_string();
         self.with_reader(move |conn| {
+            let compaction = {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT through_message_id, messages_json
+                     FROM session_compactions
+                     WHERE session_id = ?1",
+                )?;
+                match stmt.query_row(params![session_id], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                }) {
+                    Ok(row) => Some(row),
+                    Err(rusqlite::Error::QueryReturnedNoRows) => None,
+                    Err(e) => return Err(e.into()),
+                }
+            };
+            if let Some((through_id, messages_json)) = compaction {
+                let parsed = serde_json::from_str::<Vec<StoredCompactionMessage>>(&messages_json)
+                    .map(|rows| rows.into_iter().map(ChatMessage::from).collect::<Vec<_>>())
+                    .or_else(|_| serde_json::from_str::<Vec<ChatMessage>>(&messages_json));
+                if let Ok(mut prefix) = parsed {
+                    let tail = load_messages_after_sync(
+                        conn,
+                        &session_id,
+                        Some(through_id),
+                        ImageLoadPolicy::Recent(keep_recent_images),
+                    )?;
+                    prefix.extend(tail);
+                    return Ok(prefix);
+                }
+            }
             load_messages_sync(
                 conn,
                 &session_id,
@@ -1090,6 +1206,10 @@ impl SessionStore {
         self.with_conn(move |conn| {
             let tx = conn.transaction()?;
             tx.execute(
+                "DELETE FROM session_compactions WHERE session_id = ?1",
+                params![session_id],
+            )?;
+            tx.execute(
                 "DELETE FROM session_todos WHERE session_id = ?1",
                 params![session_id],
             )?;
@@ -1334,5 +1454,223 @@ mod tests {
         let prompt = store.get_messages_for_prompt(&sid, 1).await.unwrap();
         assert_eq!(prompt[0].images.as_ref().unwrap()[0], legacy_url);
         assert!(!tmp.path().join("attachments").exists());
+    }
+
+    #[tokio::test]
+    async fn session_compactions_roundtrip_preserves_verbatim_history_and_loads_tail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(&tmp.path().join("sessions.db")).unwrap();
+        let sid = store.create_session("compaction test").await.unwrap();
+
+        assert_eq!(store.latest_message_id(&sid).await.unwrap(), None);
+
+        let id1 = store
+            .append_message_returning_id(
+                &sid,
+                &msg("user", "alpha needle from original turn", None),
+            )
+            .await
+            .unwrap();
+        let id2 = store
+            .append_message_returning_id(
+                &sid,
+                &msg(
+                    "assistant",
+                    "verbose original reply that got compacted",
+                    None,
+                ),
+            )
+            .await
+            .unwrap();
+        assert!(id2 > id1);
+        assert_eq!(store.latest_message_id(&sid).await.unwrap(), Some(id2));
+
+        let compacted_prefix = vec![
+            msg("user", "alpha needle from original turn", None),
+            msg("assistant", "[compacted summary]", None),
+        ];
+        store
+            .save_session_compaction(&sid, id2, &compacted_prefix)
+            .await
+            .unwrap();
+
+        // Older through_message_id must not regress a newer compaction snapshot.
+        let stale_prefix = vec![msg("user", "stale", None)];
+        store
+            .save_session_compaction(&sid, id1, &stale_prefix)
+            .await
+            .unwrap();
+
+        // Append a post-compaction tail message (including an image).
+        let tail_img = "data:image/png;base64,iVBORw0KGgo=".to_string();
+        let id3 = store
+            .append_message_returning_id(
+                &sid,
+                &msg("user", "follow-up question", Some(vec![tail_img.clone()])),
+            )
+            .await
+            .unwrap();
+        assert!(id3 > id2);
+
+        // Prompt path loads compacted prefix + verbatim tail after id2.
+        let prompt_msgs = store.get_messages_for_prompt(&sid, 1).await.unwrap();
+        assert_eq!(prompt_msgs.len(), 3);
+        assert_eq!(prompt_msgs[1].content, "[compacted summary]");
+        assert_eq!(prompt_msgs[2].content, "follow-up question");
+        assert_eq!(prompt_msgs[2].images.as_ref().unwrap()[0], tail_img);
+
+        // Verbatim messages table and FTS search remain 100% intact.
+        let full = store.get_messages(&sid).await.unwrap();
+        assert_eq!(full.len(), 3);
+        assert_eq!(full[1].content, "verbose original reply that got compacted");
+
+        let (_turns, hits) = store
+            .search_session_messages(&sid, "verbose original", 5, false)
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+
+        // Corrupt compaction JSON falls back safely to full messages load.
+        {
+            let conn = store.conn.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute(
+                "UPDATE session_compactions SET messages_json = 'not-json' WHERE session_id = ?1",
+                params![sid],
+            )
+            .unwrap();
+        }
+        let fallback = store.get_messages_for_prompt(&sid, 1).await.unwrap();
+        assert_eq!(fallback.len(), 3);
+        assert_eq!(
+            fallback[1].content,
+            "verbose original reply that got compacted"
+        );
+
+        // Deleting session cleans up session_compactions too.
+        assert!(store.delete_session(&sid).await.unwrap());
+        let rem: i64 = {
+            let conn = store.conn.lock().unwrap_or_else(|e| e.into_inner());
+            conn.query_row(
+                "SELECT COUNT(*) FROM session_compactions WHERE session_id = ?1",
+                params![sid],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(rem, 0);
+    }
+
+    #[tokio::test]
+    async fn session_compactions_losslessly_roundtrips_images_and_tool_tail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(&tmp.path().join("sessions.db")).unwrap();
+        let sid = store.create_session("compaction image test").await.unwrap();
+
+        let active_img = "data:image/png;base64,iVBORw0KGgo=".to_string();
+        let id1 = store
+            .append_message_returning_id(
+                &sid,
+                &msg(
+                    "user",
+                    "inspect this screenshot",
+                    Some(vec![active_img.clone()]),
+                ),
+            )
+            .await
+            .unwrap();
+        let mut assistant_tc = msg("assistant", "", None);
+        assistant_tc.tool_calls = Some(serde_json::json!([{
+            "id": "call_1",
+            "type": "function",
+            "function": { "name": "read_file", "arguments": "{\"path\":\"a.rs\"}" }
+        }]));
+        let id2 = store
+            .append_message_returning_id(&sid, &assistant_tc)
+            .await
+            .unwrap();
+
+        // Save compaction snapshot containing the active user message with an inline image.
+        let snapshot = vec![
+            msg(
+                "user",
+                "inspect this screenshot",
+                Some(vec![active_img.clone()]),
+            ),
+            assistant_tc,
+        ];
+        store
+            .save_session_compaction(&sid, id2, &snapshot)
+            .await
+            .unwrap();
+
+        // Append a tool result after id2 (as happens during approval resume / continue_turn).
+        let mut tool_msg = msg("tool", "file contents", None);
+        tool_msg.tool_call_id = Some("call_1".to_string());
+        tool_msg.name = Some("read_file".to_string());
+        store
+            .append_message_returning_id(&sid, &tool_msg)
+            .await
+            .unwrap();
+
+        // Prompt loader must deserialize the compacted prefix (preserving the user image!)
+        // plus the newly appended tool tail, rather than failing on wire-format array JSON.
+        let loaded = store.get_messages_for_prompt(&sid, 1).await.unwrap();
+        assert!(id2 > id1);
+        assert_eq!(loaded.len(), 3);
+        assert_eq!(loaded[0].content, "inspect this screenshot");
+        assert_eq!(loaded[0].images.as_ref().unwrap(), &vec![active_img]);
+        assert_eq!(loaded[2].role, "tool");
+        assert_eq!(loaded[2].content, "file contents");
+    }
+}
+
+/// Lossless storage DTO for `session_compactions.messages_json`.
+/// `ChatMessage` has a custom `Serialize` for OpenAI wire format (turning `images` into a
+/// `content` parts array) that does not round-trip with `ChatMessage`'s derived `Deserialize`.
+#[derive(Serialize, Deserialize)]
+struct StoredCompactionMessage {
+    role: String,
+    content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reasoning_content: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool_calls: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    images: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tir_hops: Option<Vec<TirHopRecord>>,
+}
+
+impl From<&ChatMessage> for StoredCompactionMessage {
+    fn from(m: &ChatMessage) -> Self {
+        Self {
+            role: m.role.clone(),
+            content: m.content.clone(),
+            reasoning_content: m.reasoning_content.clone(),
+            tool_call_id: m.tool_call_id.clone(),
+            name: m.name.clone(),
+            tool_calls: m.tool_calls.clone(),
+            images: m.images.clone(),
+            tir_hops: m.tir_hops.clone(),
+        }
+    }
+}
+
+impl From<StoredCompactionMessage> for ChatMessage {
+    fn from(m: StoredCompactionMessage) -> Self {
+        Self {
+            role: m.role,
+            content: m.content,
+            reasoning_content: m.reasoning_content,
+            tool_call_id: m.tool_call_id,
+            name: m.name,
+            tool_calls: m.tool_calls,
+            images: m.images,
+            tir_hops: m.tir_hops,
+        }
     }
 }

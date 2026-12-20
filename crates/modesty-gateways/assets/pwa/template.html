@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="glassos">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
+<meta name="theme-color" content="#0a0f1a"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Modesty"/>
+<link rel="manifest" href="./manifest.webmanifest"/>
+<link rel="apple-touch-icon" href="./apple-touch-icon.png"/>
+<link rel="icon" type="image/png" href="./icon-dark.png" media="(prefers-color-scheme: dark)"/>
+<link rel="icon" type="image/png" href="./icon-light.png" media="(prefers-color-scheme: light)"/>
+<link rel="icon" type="image/png" href="./icon-512.png"/>
+<script>
+if (location.pathname === '/modesty') {
+  document.querySelector('link[rel="manifest"]')?.setAttribute('href', '/modesty/manifest.webmanifest');
+  document.querySelector('link[rel="apple-touch-icon"]')?.setAttribute('href', '/modesty/apple-touch-icon.png');
+  document.querySelectorAll('link[rel="icon"]').forEach((el) => {
+    const href = el.getAttribute('href') || '';
+    if (href.startsWith('./')) el.setAttribute('href', '/modesty/' + href.slice(2));
+  });
+}
+</script>
+<title>Modesty</title>
+<style>
+/*__PWA_STYLES__*/</style>
+</head>
+<body>
+<audio id="tts-player" playsinline preload="none" style="display:none"></audio>
+<div id="scrim"></div>
+<div id="sheet-scrim"></div>
+<div id="drop-veil"><span>✦ drop files or images to attach</span></div>
+<div id="img-modal" role="dialog" aria-modal="true" aria-label="Image preview" onclick="this.classList.remove('show')"><button type="button" class="modal-close" aria-label="Close">×</button><img id="img-modal-src" alt="Preview"/></div>
+
+<div id="auth-modal" role="dialog" aria-modal="true" aria-label="Sign in to Modesty">
+  <form class="auth-card" id="auth-form">
+    <h2>Sign in to Modesty</h2>
+    <p>Enter your gateway access token to establish a secure HttpOnly session cookie on this device.</p>
+    <input type="password" id="auth-token-input" autocomplete="current-password" placeholder="Access token" required/>
+    <div class="auth-err" id="auth-err"></div>
+    <button type="submit" id="auth-submit">Sign In</button>
+  </form>
+</div>
+
+<aside id="sidebar">
+  <h1>
+    <span class="brand-emblem">
+      <svg viewBox="0 0 256 256" width="20" height="20" fill="none" aria-hidden="true">
+        <path d="M 106 85 L 101 55 L 117 69 L 128 45 L 139 69 L 155 55 L 150 85 Q 128 90 106 85 Z" stroke="#ffd25a" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M 100 107 A 36 36 0 1 0 69 142 C 69 184 95 212 128 212 C 161 212 187 184 187 142 A 36 36 0 1 0 156 107 Q 128 100 100 107 Z" stroke="var(--accent)" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="104" cy="152" r="11" fill="#d7fdff"/><circle cx="152" cy="152" r="11" fill="#d7fdff"/>
+        <path d="M 116 171 Q 128 166 140 171 Q 137 184 128 189 Q 119 184 116 171 Z" fill="var(--secondary)"/>
+      </svg>
+    </span>
+    <span class="brand-word">Modesty</span>
+    <span class="dot"></span>
+    <span id="badge" style="display:none">0</span>
+  </h1>
+  <button id="new-session">+ New Session</button>
+  <div id="sessions"></div>
+  <div class="footer"><div id="rsi">RSI: loading…</div></div>
+</aside>
+
+<main id="main">
+  <header id="statusbar">
+    <button id="menu-btn" title="Sessions" aria-label="Sessions">☰</button>
+    <button type="button" class="pill ok btn" id="basalt-pill" title="Open Controls"><span class="dot"></span><span class="pill-txt">Basalt: …</span></button>
+    <span class="pill" id="think-pill" title="Thinking level">…</span>
+    <span class="spacer"></span>
+    <button type="button" class="pill btn hbtn" id="goal-pill" title="Standing goal" style="display:none">🎯</button>
+    <button type="button" class="pill btn hbtn" id="plan-pill" title="Session plan" style="display:none">📋</button>
+    <button type="button" class="pill btn hbtn" id="docs-btn" title="Structured Docs (.sdoc)" aria-label="Structured Docs">📄</button>
+    <button type="button" class="pill btn hbtn" id="sites-btn" title="Tailscale Hosted Sites" aria-label="Tailscale Sites">🌐</button>
+    <button type="button" id="ctrl-btn" title="Controls &amp; Settings" aria-label="Controls">⚙</button>
+  </header>
+
+  <div id="todo-strip" aria-label="Task checklist">
+    <button type="button" id="todo-toggle"><span id="todo-summary">Checklist</span><span class="t-prog" id="todo-prog"></span></button>
+    <div id="todo-list"></div>
+  </div>
+
+  <div id="chat"><div class="chat-inner" id="chat-inner" aria-live="polite" aria-relevant="additions"></div></div>
+  <button type="button" id="jump-bottom" title="Jump to latest" aria-label="Jump to latest">↓</button>
+
+  <div id="inputwrap">
+    <div id="attach-tray" aria-label="Pending attachments"></div>
+    <div id="inputbar">
+      <div id="hairline" aria-hidden="true"></div>
+      <input type="file" id="file-picker" multiple style="display:none"/>
+      <button id="attach-btn" class="composer-ico-btn" type="button" title="Attach photos or files" aria-label="Attach photos or files">+</button>
+      <textarea id="msg" rows="1" placeholder="ask modesty anything…"></textarea>
+      <button id="sight-btn" class="composer-ico-btn" type="button" title="Camera Eye/Hand Pointer (point at screen + say 'click that')" aria-label="Camera pointer">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+      </button>
+      <button id="mic-btn" class="composer-ico-btn" type="button" title="Live Voice Stream (tap for hands-free VAD + Ghosthand)" aria-label="Voice input">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+      </button>
+      <button id="send" type="button" title="Send" aria-label="Send">↑</button>
+    </div>
+  </div>
+</main>
+
+<!-- Thumb-Friendly Bottom Control Sheet -->
+<section id="gp-sheet" role="dialog" aria-modal="true" aria-label="Goal and Plan">
+  <div class="sheet-handle"></div>
+  <div class="sheet-head">
+    <span class="sheet-title">🎯 Goal &amp; 📋 Plan</span>
+    <button type="button" class="sheet-close" id="gp-close" aria-label="Close">×</button>
+  </div>
+  <div class="sheet-group">
+    <div class="sheet-lbl">Standing goal</div>
+    <div id="gp-goal-body" class="gp-text">No goal set.</div>
+  </div>
+  <div class="sheet-group">
+    <div class="sheet-lbl">Session plan</div>
+    <div id="gp-plan-body" class="gp-text">No plan in this session.</div>
+    <div id="gp-steps"></div>
+    <button type="button" class="seg-btn" id="gp-go" style="display:none;margin-top:10px;width:100%">▶ Execute plan (/plan go)</button>
+    <div class="gp-hint">Tap a step to cycle its status: pending → active → done → skipped.</div>
+  </div>
+</section>
+
+<section id="docs-sheet" role="dialog" aria-modal="true" aria-label="Structured Docs">
+  <div class="sheet-handle"></div>
+  <div class="sheet-head">
+    <span class="sheet-title">📄 Structured Docs</span>
+    <div style="display:flex;gap:6px;align-items:center">
+      <button type="button" class="seg-btn" id="pwa-docs-back" style="display:none">← List</button>
+      <button type="button" class="seg-btn" id="pwa-docs-mode" style="display:none">Source</button>
+      <button type="button" class="seg-btn" id="pwa-docs-copy" style="display:none">Copy</button>
+      <button type="button" class="seg-btn" id="pwa-docs-refresh">↻</button>
+      <button type="button" class="sheet-close" id="docs-close" aria-label="Close">×</button>
+    </div>
+  </div>
+  <div id="pwa-docs-list-wrap">
+    <input id="pwa-docs-search" class="site-form-in" placeholder="Search structured docs…" />
+    <div id="pwa-docs-list"></div>
+  </div>
+  <div id="pwa-docs-reader" style="display:none">
+    <div id="pwa-docs-rendered"></div>
+    <pre id="pwa-docs-raw" style="display:none;margin:0;padding:12px;border-radius:10px;background:var(--bg-deep);border:1px solid var(--border);overflow-x:auto;font-family:var(--mono);font-size:.78rem"></pre>
+  </div>
+</section>
+
+<section id="sites-sheet" role="dialog" aria-modal="true" aria-label="Tailscale Hosted Sites">
+  <div class="sheet-handle"></div>
+  <div class="sheet-head">
+    <span class="sheet-title">🌐 Tailscale Sites</span>
+    <div style="display:flex;gap:6px;align-items:center">
+      <button type="button" class="seg-btn" id="pwa-sites-add-btn">+ Site</button>
+      <button type="button" class="seg-btn" id="pwa-sites-refresh">↻</button>
+      <button type="button" class="sheet-close" id="sites-close" aria-label="Close">×</button>
+    </div>
+  </div>
+  <div id="pwa-sites-host" style="font-size:.78rem;color:var(--muted);margin-bottom:10px">Loading Tailscale status…</div>
+  <div id="pwa-sites-form" style="display:none;margin-bottom:12px;padding:10px;border:1px solid var(--border-strong);border-radius:12px">
+    <select id="pwa-site-kind" class="site-form-in">
+      <option value="static">Static Site (HTML / Folder)</option>
+      <option value="proxy">Local App Proxy (+ Optional Command)</option>
+      <option value="external">Pin Remote Tailnet Site</option>
+    </select>
+    <input id="pwa-site-slug" class="site-form-in" placeholder="slug (e.g. grocery-list)" />
+    <input id="pwa-site-name" class="site-form-in" placeholder="Display Name" />
+    <input id="pwa-site-target" class="site-form-in" placeholder="Folder path (blank = auto), local port (5173), or https://*.ts.net URL" />
+    <input id="pwa-site-cmd" class="site-form-in" placeholder="Optional supervised command (proxy only)" style="display:none" />
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button type="button" class="seg-btn" id="pwa-site-cancel">Cancel</button>
+      <button type="button" class="seg-btn" id="pwa-site-submit">Host Site</button>
+    </div>
+  </div>
+  <div id="pwa-sites-preview" style="display:none;margin-bottom:12px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+      <strong id="pwa-preview-title" style="font-size:.86rem">Preview</strong>
+      <div style="display:flex;gap:6px">
+        <a id="pwa-preview-open" class="seg-btn" target="_blank" rel="noopener noreferrer" style="text-decoration:none">Browser ↗</a>
+        <button type="button" class="seg-btn" id="pwa-preview-close">Close</button>
+      </div>
+    </div>
+    <div class="site-preview-box"><iframe id="pwa-preview-frame" sandbox="allow-scripts allow-forms allow-same-origin allow-popups"></iframe></div>
+  </div>
+  <div id="pwa-sites-list"></div>
+</section>
+
+<section id="control-sheet" role="dialog" aria-modal="true" aria-label="Modesty Controls">
+  <div class="sheet-handle"></div>
+  <div class="sheet-head">
+    <span class="sheet-title">✦ Modesty Cockpit</span>
+    <button type="button" class="sheet-close" id="sheet-close" aria-label="Close">×</button>
+  </div>
+
+  <div class="sheet-group">
+    <div class="sheet-lbl">Engine</div>
+    <div class="seg-row"><span class="pill" id="vram-pill">VRAM: …</span><span class="pill" id="temp-pill">Temp: …</span></div>
+  </div>
+  <div class="sheet-group">
+    <div class="sheet-lbl">Model</div>
+    <select id="sheet-model" class="sheet-select"></select>
+  </div>
+
+  <div class="sheet-group">
+    <div class="sheet-lbl">Thinking Effort</div>
+    <div class="seg-row" id="sheet-think">
+      <button type="button" class="seg-btn" data-think="off">Off</button>
+      <button type="button" class="seg-btn" data-think="low">Low</button>
+      <button type="button" class="seg-btn" data-think="medium">Med</button>
+      <button type="button" class="seg-btn" data-think="high">High</button>
+      <button type="button" class="seg-btn" data-think="max">Max</button>
+    </div>
+  </div>
+
+  <div class="sheet-group">
+    <div class="sheet-lbl">Scope</div>
+    <div class="seg-row" id="sheet-scope">
+      <button type="button" class="seg-btn" data-scope="default">Default</button>
+    </div>
+  </div>
+
+  <div class="sheet-group">
+    <div class="sheet-lbl">Theme</div>
+    <div class="seg-row" id="sheet-theme">
+      <button type="button" class="seg-btn" data-theme="glassos">GlassOS</button>
+      <button type="button" class="seg-btn" data-theme="glassos-light">Frost</button>
+      <button type="button" class="seg-btn" data-theme="fireside">Fireside</button>
+      <button type="button" class="seg-btn" data-theme="daylight">Daylight</button>
+      <button type="button" class="seg-btn" data-theme="synthwave">Synth</button>
+    </div>
+  </div>
+
+  <div class="sheet-group">
+    <div class="sheet-lbl">Spoken Voice</div>
+    <div style="display:flex;gap:8px;align-items:center">
+      <select id="sheet-voice" class="sheet-select" style="flex:1"></select>
+      <button type="button" class="seg-btn" id="sheet-voice-preview" title="Preview selected voice">▶ Test</button>
+    </div>
+  </div>
+
+  <div class="sheet-group">
+    <label class="toggle-line">
+      <span>Auto-Approve Effects<small>Hard-deny safety rules always stay active</small></span>
+      <input type="checkbox" id="sheet-auto"/>
+    </label>
+    <label class="toggle-line">
+      <span>Auto-Send Voice<small>Send immediately after mic transcription finishes</small></span>
+      <input type="checkbox" id="sheet-voice-send"/>
+    </label>
+    <label class="toggle-line">
+      <span>Auto-Speak Replies<small>Read completed replies aloud via local TTS</small></span>
+      <input type="checkbox" id="sheet-voice-speak"/>
+    </label>
+  </div>
+</section>
+
+<script>
+/*__PWA_SCRIPTS__*/</script>
+</body>
+</html>

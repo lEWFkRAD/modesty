@@ -12,13 +12,101 @@
 #   MODESTY_INSTALL_DIR    binary destination (default: ~/.local/bin)
 #   MODESTY_ASSETS_DIR     desktop UI assets destination (default: ~/.modesty/desktop)
 #   MODESTY_SKIP_DESKTOP=1 install only the CLI/TUI binary
+#   MODESTY_FROM_SOURCE=1  build both binaries (CLI/TUI + desktop GUI) with cargo
+#                           in one pass instead of downloading release assets.
+#                           The source checkout to build is the current directory
+#                           when it is a Modesty checkout, else $MODESTY_SOURCE_DIR
+#                           (default: ~/modesty), cloned if missing.
+#
+# Flags:
+#   --from-source          same as MODESTY_FROM_SOURCE=1
+#   --skip-desktop         same as MODESTY_SKIP_DESKTOP=1
 set -euo pipefail
+
+FROM_SOURCE="${MODESTY_FROM_SOURCE:-0}"
+SKIP_DESKTOP="${MODESTY_SKIP_DESKTOP:-0}"
+for arg in "$@"; do
+  case "${arg}" in
+    --from-source) FROM_SOURCE=1 ;;
+    --skip-desktop) SKIP_DESKTOP=1 ;;
+    *)
+      echo "Error: unknown argument '${arg}'. Usage: install.sh [--from-source] [--skip-desktop]" >&2
+      exit 2
+      ;;
+  esac
+done
 
 REPO="${MODESTY_REPO:-lEWFkRAD/modesty}"
 VERSION="${MODESTY_VERSION:-}"
 INSTALL_DIR="${MODESTY_INSTALL_DIR:-${HOME}/.local/bin}"
 ASSETS_DIR="${MODESTY_ASSETS_DIR:-${HOME}/.modesty/desktop}"
-SKIP_DESKTOP="${MODESTY_SKIP_DESKTOP:-0}"
+
+install_binary() {
+  local tmp="$1"
+  local dest="$2"
+  mkdir -p "$(dirname "${dest}")"
+  if [[ -f "${dest}" ]]; then
+    cp "${dest}" "${dest}.bak" 2>/dev/null || true
+  fi
+  chmod +x "${tmp}"
+  mv "${tmp}" "${dest}"
+}
+
+build_from_source() {
+  local src_dir="${MODESTY_SOURCE_DIR:-${HOME}/modesty}"
+  if [[ -f "Cargo.toml" && -d "crates/modesty-desktop" ]]; then
+    src_dir="$(pwd)"
+  fi
+  if [[ ! -f "${src_dir}/Cargo.toml" ]]; then
+    echo "Cloning Modesty source -> ${src_dir}..."
+    mkdir -p "$(dirname "${src_dir}")"
+    git clone --depth 1 "https://github.com/${REPO}.git" "${src_dir}"
+  fi
+  if [[ -n "${VERSION}" ]]; then
+    (cd "${src_dir}" && git fetch --depth 1 origin "refs/tags/${VERSION}:refs/tags/${VERSION}" 2>/dev/null || true)
+    (cd "${src_dir}" && git checkout -q "${VERSION}" 2>/dev/null || echo "Warning: could not check out ${VERSION} in ${src_dir}; building working tree." >&2)
+  fi
+  if ! command -v cargo >/dev/null 2>&1; then
+    echo "Error: cargo not found on PATH. Install Rust first (https://rustup.rs)." >&2
+    exit 1
+  fi
+  local target
+  mkdir -p "${INSTALL_DIR}"
+  if [[ "${SKIP_DESKTOP}" != "1" ]]; then
+    echo "Building modesty + modesty-desktop (cargo build --release) in ${src_dir}..."
+    (cd "${src_dir}" && cargo build --release -p modesty-cli -p modesty-desktop)
+    install_binary "${src_dir}/target/release/modesty" "${INSTALL_DIR}/modesty"
+    install_binary "${src_dir}/target/release/modesty-desktop" "${INSTALL_DIR}/modesty-desktop"
+    echo "  CLI/TUI  -> ${INSTALL_DIR}/modesty"
+    echo "  GUI      -> ${INSTALL_DIR}/modesty-desktop"
+    # Stage the GUI assets exactly like the release tarball does
+    # (desktop/renderer, desktop/widget, icons), so modesty-desktop finds them.
+    echo "  UI assets -> ${ASSETS_DIR}"
+    rm -rf "${ASSETS_DIR}"
+    mkdir -p "${ASSETS_DIR}"
+    cp -a "${src_dir}/desktop/renderer" "${src_dir}/desktop/widget" "${ASSETS_DIR}/"
+    for icon in icon.png icon-light.png; do
+      [[ -f "${src_dir}/desktop/${icon}" ]] && cp -a "${src_dir}/desktop/${icon}" "${ASSETS_DIR}/"
+    done
+    if [[ ! -f "${ASSETS_DIR}/renderer/index.html" ]]; then
+      echo "Error: staged GUI assets are missing renderer/index.html." >&2
+      exit 1
+    fi
+  else
+    echo "Building modesty (cargo build --release) in ${src_dir}..."
+    (cd "${src_dir}" && cargo build --release -p modesty-cli)
+    install_binary "${src_dir}/target/release/modesty" "${INSTALL_DIR}/modesty"
+    echo "  CLI/TUI  -> ${INSTALL_DIR}/modesty (desktop skipped)"
+  fi
+}
+
+if [[ "${FROM_SOURCE}" == "1" ]]; then
+  build_from_source
+  if [[ -x "${INSTALL_DIR}/modesty" ]]; then
+    "${INSTALL_DIR}/modesty" --version || true
+  fi
+  exit 0
+fi
 
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 ARCH="$(uname -m)"
@@ -69,17 +157,6 @@ fetch_asset() {
   tmp="$(mktemp "${TMPDIR:-/tmp}/modesty-asset.XXXXXX")"
   curl -fsSL "${url}" -o "${tmp}"
   printf '%s' "${tmp}"
-}
-
-install_binary() {
-  local tmp="$1"
-  local dest="$2"
-  mkdir -p "$(dirname "${dest}")"
-  if [[ -f "${dest}" ]]; then
-    cp "${dest}" "${dest}.bak" 2>/dev/null || true
-  fi
-  chmod +x "${tmp}"
-  mv "${tmp}" "${dest}"
 }
 
 echo "Installing Modesty ${tag}..."

@@ -689,6 +689,20 @@ fn brand_theme_is_default_with_variation6_palette() {
 }
 
 #[test]
+fn modesty_banner_is_bare_m01_tag() {
+    // The block-letter MODESTY wordmark was removed; the banner is now
+    // just the `[ M-01 ]` tag line, no frame and no wordmark rows.
+    for tier in [MouseArtSize::Standard, MouseArtSize::Compact] {
+        let banner = render_modesty_banner_lines(tier, 0.5, false);
+        assert_eq!(banner.len(), 1);
+        let text: String = banner[0].spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "[ M-01 ]");
+        assert!(!text.contains("MODESTY"));
+        assert!(!text.contains("M O D E S T Y"));
+    }
+}
+
+#[test]
 fn render_smoke_wide_narrow_and_modals() {
     use ratatui::backend::TestBackend;
 
@@ -711,7 +725,7 @@ fn render_smoke_wide_narrow_and_modals() {
         .iter()
         .map(|c| c.symbol())
         .collect();
-    assert!(wide_text.contains("M O D E S T Y"));
+    assert!(!wide_text.contains("M O D E S T Y"));
     assert!(wide_text.contains("*O@O*"));
     state.sidebar_visible = true;
     wide.draw(|f| render(f, &mut state)).unwrap();
@@ -727,7 +741,7 @@ fn render_smoke_wide_narrow_and_modals() {
         .iter()
         .map(|c| c.symbol())
         .collect();
-    assert!(std80_text.contains("M O D E S T Y"));
+    assert!(!std80_text.contains("M O D E S T Y"));
     assert!(std80_text.contains("*O*"));
 
     // Compact terminal welcome screen (Compact geometric mouse tier)
@@ -762,8 +776,14 @@ fn render_smoke_wide_narrow_and_modals() {
     let mut narrow = Terminal::new(TestBackend::new(64, 18)).unwrap();
     narrow.draw(|f| render(f, &mut state)).unwrap();
 
-    // Regression: the crowned mouse emblem must stay anchored above the
-    // transcript once a thread exists (64x18 pane fits the Compact tier).
+    // Regression: the crowned mouse emblem + MODESTY nameplate scroll with
+    // the transcript instead of pinning above it, so on a 64x18 pane the
+    // newest content can hide them. Pull to the top first, then assert.
+    // Clear the slash input first: its hint popover sits over the bottom
+    // of the pane and would cover the `[ M-01 ]` tag row.
+    state.set_input(String::new());
+    state.scroll = state.max_scroll;
+    narrow.draw(|f| render(f, &mut state)).unwrap();
     let narrow_buf: String = narrow
         .backend()
         .buffer()
@@ -773,10 +793,14 @@ fn render_smoke_wide_narrow_and_modals() {
         .collect();
     assert!(
         narrow_buf.contains("*O*+"),
-        "mouse emblem vanished during conversation"
+        "mouse emblem missing at top of transcript"
     );
     assert!(
-        narrow_buf.contains("fs_inspect"),
+        narrow_buf.contains("[ M-01 ]"),
+        "MODESTY M-01 nameplate missing at top of transcript\n--- buffer ---\n{narrow_buf}"
+    );
+    assert!(
+        narrow_buf.contains("Explain TIR"),
         "transcript must remain visible below the emblem band\n--- buffer ---\n{narrow_buf}"
     );
 
@@ -2177,9 +2201,15 @@ fn selection_spans_multiple_visual_rows() {
         .transcript_area
         .expect("transcript_area must be set after render");
 
+    // Selection rows now start at the scrollable header (mouse +
+    // nameplate), so the first conversation row sits below it.
+    let base = s.transcript_header_rows;
     s.selection = Some(Selection {
-        anchor: crate::selection::SelPos { row: 0, col: 4 },
-        ext: crate::selection::SelPos { row: 2, col: 20 },
+        anchor: crate::selection::SelPos { row: base, col: 4 },
+        ext: crate::selection::SelPos {
+            row: base + 2,
+            col: 20,
+        },
     });
     let txt =
         crate::selection::selected_text(&s, area.width as usize).expect("selection must resolve");
@@ -2209,9 +2239,14 @@ fn selection_highlights_and_copies_identically_when_dragged_upward() {
         .expect("transcript_area must be set after render");
 
     // Upward drag: anchor on a lower row, ext on a higher row.
+    // Rows start at the scrollable header, so offset by its height.
+    let base = s.transcript_header_rows;
     s.selection = Some(Selection {
-        anchor: crate::selection::SelPos { row: 2, col: 20 },
-        ext: crate::selection::SelPos { row: 0, col: 4 },
+        anchor: crate::selection::SelPos {
+            row: base + 2,
+            col: 20,
+        },
+        ext: crate::selection::SelPos { row: base, col: 4 },
     });
 
     // The painter must not panic and must paint something (highlight rows exist).

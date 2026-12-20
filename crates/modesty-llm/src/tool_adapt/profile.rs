@@ -392,6 +392,7 @@ pub fn is_tir_capable_local_model(lower_model: &str) -> bool {
         || m.contains("-tir")
         || m.contains("_tir")
         || m.contains("qwen4")
+        || m.contains("glimmer")
 }
 
 pub fn detect_model_family(lower_slug: &str) -> ModelFamily {

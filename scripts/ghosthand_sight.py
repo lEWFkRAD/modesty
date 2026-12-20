@@ -35,6 +35,12 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
+from ghosthand_common import (  # noqa: E402
+    ghosthand_auth_headers,
+    http_post_json,
+    load_ghosthand_token as load_ghosthand_auth_token,
+)
+
 from sight import (  # noqa: E402
     BrioIrGazeTracker,
     DEFAULT_AUX_CALIBRATION_PATH,
@@ -82,78 +88,10 @@ OVERLAY_SCRIPT = _SCRIPTS_DIR / "ghosthand_overlay.py"
 _PointerPusher = PointerPusher
 
 
-def load_ghosthand_auth_token(
-    env: Any = None,
-    token_path: str | os.PathLike[str] | None = None,
-) -> str | None:
-    """Read the Ghosthand bearer token from env or ~/.modesty/ghosthand_token."""
-    env = os.environ if env is None else env
-    from_env = (env.get("GHOSTHAND_AUTH_TOKEN") or "").strip()
-    if from_env:
-        return from_env
-    override = (env.get("GHOSTHAND_TOKEN_FILE") or "").strip()
-    path = (
-        Path(token_path)
-        if token_path is not None
-        else (Path(override).expanduser() if override else Path.home() / ".modesty" / "ghosthand_token")
-    )
-    try:
-        token = path.read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    return token or None
-
-
-def ghosthand_auth_headers(
-    env: Any = None,
-    token_path: str | os.PathLike[str] | None = None,
-) -> dict[str, str]:
-    token = load_ghosthand_auth_token(env=env, token_path=token_path)
-    return {"Authorization": f"Bearer {token}"} if token else {}
-
-
 class AuthenticatedPointerPusher(PointerPusher):
-    """PointerPusher that attaches Ghosthand's bearer token to every push."""
+    """PointerPusher that attaches Ghosthand's bearer token to every push (alias kept for compatibility)."""
 
-    def __init__(self, ghosthand_url: str, auth_token: str | None = None) -> None:
-        super().__init__(ghosthand_url)
-        self.auth_token = auth_token if auth_token is not None else load_ghosthand_auth_token()
-
-    def push(self, payload: dict[str, Any]) -> bool:
-        body = json.dumps(payload).encode("utf-8")
-        headers = {"Content-Type": "application/json", "Connection": "keep-alive"}
-        token = self.auth_token or load_ghosthand_auth_token()
-        if token:
-            self.auth_token = token
-            headers["Authorization"] = f"Bearer {token}"
-        with self._lock:
-            for attempt in range(2):
-                try:
-                    if self._conn is None:
-                        self._conn = http.client.HTTPConnection(self.host, self.port, timeout=0.35)
-                    self._conn.request("POST", "/pointer/update", body=body, headers=headers)
-                    resp = self._conn.getresponse()
-                    raw = resp.read()
-                    if 200 <= resp.status < 300:
-                        try:
-                            d = json.loads(raw.decode("utf-8"))
-                            sn = (d.get("pointer") or {}).get("snapped")
-                            self.last_snapped = sn if isinstance(sn, dict) else None
-                            self.last_snapped_ts = time.monotonic()
-                        except Exception:
-                            pass
-                        return True
-                    return False
-                except Exception:
-                    try:
-                        if self._conn is not None:
-                            self._conn.close()
-                    except Exception:
-                        pass
-                    self._conn = None
-                    if attempt == 0:
-                        continue
-        return False
+    pass
 
 
 class SightDaemon:
@@ -419,25 +357,12 @@ class SightDaemon:
     def _fire_double_esc_takeover(self) -> None:
         """Broadcast instant human takeover to Ghosthand daemon (:8767), Reflex loop (:8771), and Voice (:8768)."""
         targets = [
-            (self.ghosthand_url, "/takeover", {"reason": "double_escape"}, True),
-            ("http://127.0.0.1:8771", "/cancel", {}, False),
-            ("http://127.0.0.1:8768", "/cancel_action", {"reason": "double_escape"}, False),
+            (f"{self.ghosthand_url.rstrip('/')}/takeover", {"reason": "double_escape"}),
+            ("http://127.0.0.1:8771/cancel", {}),
+            ("http://127.0.0.1:8768/cancel_action", {"reason": "double_escape"}),
         ]
-        auth_hdr = getattr(self.pusher, "_auth_header", None)
-        for base, path, body, use_auth in targets:
-            try:
-                u = urllib.parse.urlparse(base)
-                conn = http.client.HTTPConnection(u.hostname or "127.0.0.1", u.port or 80, timeout=0.6)
-                data = json.dumps(body).encode("utf-8")
-                hdrs = {"Content-Type": "application/json", "Content-Length": str(len(data))}
-                if use_auth and auth_hdr:
-                    hdrs["Authorization"] = auth_hdr
-                conn.request("POST", path, body=data, headers=hdrs)
-                resp = conn.getresponse()
-                resp.read()
-                conn.close()
-            except Exception:
-                pass
+        for url, body in targets:
+            http_post_json(url, body, timeout=0.6)
 
     def _push_loop(self) -> None:
         while not self._stop.is_set():

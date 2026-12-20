@@ -916,18 +916,6 @@ impl EffectEngine {
                         err_drop
                     ));
                 }
-                const MAX_EXEC_OUTPUT_BYTES: usize = 12_000;
-                if s.len() > MAX_EXEC_OUTPUT_BYTES {
-                    let head_end = s.floor_char_boundary(8_000);
-                    let tail_start = s.ceil_char_boundary(s.len().saturating_sub(3_500));
-                    let omitted = tail_start.saturating_sub(head_end);
-                    s = format!(
-                        "{}\n... [truncated {} bytes of output; use targeted rg/head/tail or fs_inspect] ...\n{}",
-                        &s[..head_end],
-                        omitted,
-                        &s[tail_start..]
-                    );
-                }
                 if !status.success() {
                     return Err(anyhow!("command failed ({}): {}", status, s));
                 }

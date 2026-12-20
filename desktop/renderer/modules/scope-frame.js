@@ -108,6 +108,7 @@
     let activeScope = DEFAULT_SCOPES[0];
     let backendConnected = false;
     let lastAuditReport = null;
+    let auditVerifyInFlight = false;
     let scopeMenuOpen = false;
     let auditPopoverOpen = false;
 
@@ -499,11 +500,64 @@
       host.showToast('Audit proof bundle exported.', 'ok');
     }
 
+    function renderAuditVerifyOut(state, report, errorMsg) {
+      const out = $('#audit-verify-out');
+      if (!out) return;
+      if (state === 'checking') {
+        out.classList.remove('hidden');
+        out.dataset.state = 'checking';
+        out.innerHTML = '<span class="seal-state-chip">Checking…</span> <span class="muted">Verifying the SHA-256 audit chain…</span>';
+        return;
+      }
+      out.classList.remove('hidden');
+      if (state === 'offline' || !report) {
+        out.dataset.state = 'error';
+        out.innerHTML = `<span class="seal-state-chip bad">⚠ Could not verify</span> <span>${host.escHtml(errorMsg || 'Could not reach POST /api/audit/verify. Check that the Modesty gateway is running.')}</span>`;
+        return;
+      }
+      const ok = report.ok !== false && report.valid !== false && !report.tampered;
+      const total = report.total_records ?? report.total ?? report.records ?? report.count ?? 0;
+      const verified = report.verified_records ?? report.verified ?? (ok ? total : 0);
+      const headFull = String(report.head_hash || report.chain_head || report.head || '0000000000000000');
+      const headShort = headFull.length > 16 ? headFull.slice(0, 16) + '…' : headFull;
+      const checkedAt = report.checked_at || new Date().toLocaleTimeString();
+      const brokenRef = report.broken_rowid ?? report.broken_at ?? report.broken_id;
+      const detailMsg = report.message || report.error || '';
+      const issue = brokenRef != null
+        ? `First mismatch at record #${brokenRef}${detailMsg ? `: ${detailMsg}` : ''}`
+        : (detailMsg || '');
+      out.dataset.state = ok ? 'ok' : 'bad';
+      out.innerHTML = `
+        <div class="popover-head">
+          <span>${ok ? '✓ Verified' : '⚠ Does not check out'}</span>
+          <span class="seal-state-chip ${ok ? 'ok' : 'bad'}">${verified} / ${total} records</span>
+        </div>
+        ${!ok && issue ? `<div class="popover-tamper-alert">${host.escHtml(issue)}</div>` : ''}
+        <div class="seal-metrics">
+          <div class="seal-kv"><span>Records checked</span><strong>${host.escHtml(verified)} / ${host.escHtml(total)}</strong></div>
+          <div class="seal-kv"><span>Chain head</span><code title="${host.escAttr(headFull)}">${host.escHtml(headShort)}</code></div>
+          <div class="seal-kv"><span>Checked at</span><span>${host.escHtml(checkedAt)}</span></div>
+        </div>`;
+    }
+
+    function setVerifyButtonBusy(btn, busy, errorMsg) {
+      if (!btn) return;
+      btn.dataset.busy = busy ? '1' : '';
+      btn.disabled = busy;
+      btn.setAttribute('aria-busy', busy ? 'true' : 'false');
+      btn.textContent = busy ? 'Verifying…' : (errorMsg || 'Verify Integrity');
+    }
+
     async function verifyAudit(openPopover) {
+      if (auditVerifyInFlight) return lastAuditReport;
+      auditVerifyInFlight = true;
+      const pageBtn = $('#verify-audit-chain-btn');
       if (openPopover) {
         $('#audit-seal-wrap')?.classList.add('force-visible');
       }
       renderAuditSeal(null, 'checking');
+      renderAuditVerifyOut('checking');
+      setVerifyButtonBusy(pageBtn, true);
       try {
         const res = await host.apiFetch('/api/audit/verify', {
           method: 'POST',
@@ -515,9 +569,19 @@
         d.checked_at = new Date().toLocaleTimeString();
         lastAuditReport = d;
         renderAuditSeal(d, 'done');
-      } catch {
+        renderAuditVerifyOut('done', d);
+        const ok = d.ok !== false && d.valid !== false && !d.tampered;
+        host.showToast?.(ok
+          ? `Audit chain verified (${d.verified ?? d.total ?? '?'} of ${d.total ?? '?'} records).`
+          : `Audit chain failed: ${d.message || d.broken_rowid || d.broken_id || 'mismatch'}`, ok ? 'ok' : 'warn');
+      } catch (err) {
         lastAuditReport = null;
         renderAuditSeal(null, 'offline');
+        renderAuditVerifyOut('offline', null, `HTTP ${(err && err.message) || 'request failed'}. Check that the Modesty gateway is running.`);
+        host.showToast?.('Audit verification failed. Gateway may be unreachable.', 'warn');
+      } finally {
+        auditVerifyInFlight = false;
+        setVerifyButtonBusy(pageBtn, false);
       }
 
       if (openPopover) {

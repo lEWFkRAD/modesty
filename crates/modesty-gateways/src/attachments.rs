@@ -477,10 +477,7 @@ pub(crate) fn sse_payload_stream_bounded_with_keepalive(
                     st.last_emit = Instant::now();
                     return Some((encode_stream_event(&ev), st));
                 }
-                if !st.closed
-                    && st.ready.is_empty()
-                    && st.last_emit.elapsed() >= st.keepalive
-                {
+                if !st.closed && st.ready.is_empty() && st.last_emit.elapsed() >= st.keepalive {
                     st.last_emit = Instant::now();
                     return Some((": keepalive\n\n".to_string(), st));
                 }
@@ -521,7 +518,7 @@ pub(crate) fn sse_payload_stream_bounded_with_keepalive(
                                 tokio::time::Instant::from_std(st.last_emit + st.keepalive)
                             ) => {},
                         }
-                    },
+                    }
                 }
             }
         },

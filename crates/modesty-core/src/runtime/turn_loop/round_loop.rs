@@ -11,9 +11,9 @@ use super::tool_waves::{
 use crate::config::{ModestyConfig, ThinkingLevel};
 use crate::events::StreamEvent;
 use crate::history::{
-    compact_intra_turn_messages, compact_messages_on_overflow, estimate_messages_tokens,
-    EmptyRetryDirective, EmptyRetryTracker, ToolLoopGuard, MAX_CONSECUTIVE_EMPTY_RETRIES,
-    MAX_TOTAL_EMPTY_RETRIES_PER_TURN,
+    compact_intra_turn_messages, compact_messages_on_overflow_with_tracked,
+    estimate_messages_tokens, EmptyRetryDirective, EmptyRetryTracker, ToolLoopGuard,
+    MAX_CONSECUTIVE_EMPTY_RETRIES, MAX_TOTAL_EMPTY_RETRIES_PER_TURN,
 };
 use crate::llm::{
     is_context_overflow_error, is_retryable_transient_error, BasaltRequestOptions, ToolCall,
@@ -161,13 +161,93 @@ pub(super) struct TurnRunner<'a> {
     /// Never appended to persisted tool messages (keeps prompt history byte-
     /// identical to sessions.db so the KV prefix cache stays warm).
     pub(super) pending_resource_meter: Option<String>,
+    pub(super) persisted_max_msg_id: Option<i64>,
+    pub(super) active_user_msg_idx: Option<usize>,
+    pub(super) unpersisted_draft_indices: Vec<Option<usize>>,
 }
 impl<'a> TurnRunner<'a> {
     fn reason(&self, text: String) {
         let _ = self.tx.send(StreamEvent::ReasoningDelta { text });
     }
-    async fn persist(&self, msg: &ChatMessage) -> Result<()> {
-        self.rt.sessions.append_message(self.sid, msg).await
+    async fn persist(&mut self, msg: &ChatMessage) -> Result<()> {
+        let id = self
+            .rt
+            .sessions
+            .append_message_returning_id(self.sid, msg)
+            .await?;
+        self.persisted_max_msg_id = Some(id);
+        Ok(())
+    }
+    fn compact_messages_with_tracked(&mut self, budget_tokens: usize) -> usize {
+        let mut tracked = Vec::with_capacity(1 + self.unpersisted_draft_indices.len());
+        tracked.push(self.active_user_msg_idx);
+        tracked.extend_from_slice(&self.unpersisted_draft_indices);
+        let saved = compact_messages_on_overflow_with_tracked(
+            &mut self.msgs,
+            budget_tokens,
+            self.turn_user_msgs,
+            &mut tracked,
+        );
+        self.active_user_msg_idx = tracked[0];
+        self.unpersisted_draft_indices = tracked[1..].to_vec();
+        saved
+    }
+    async fn persist_compaction_snapshot(&self, prefix_end: usize) {
+        let Some(through_id) = self.persisted_max_msg_id else {
+            return;
+        };
+        let slice_end = prefix_end.min(self.msgs.len());
+        let slice = if slice_end > 1 {
+            &self.msgs[1..slice_end]
+        } else {
+            &[]
+        };
+        let excluded_rel_indices: Vec<usize> = self
+            .unpersisted_draft_indices
+            .iter()
+            .flatten()
+            .filter(|&&idx| idx >= 1 && idx < slice_end)
+            .map(|&idx| idx - 1)
+            .collect();
+        let active_user_rel_idx = self
+            .active_user_msg_idx
+            .filter(|&i| i >= 1 && i < slice_end)
+            .map(|i| i - 1);
+        let snapshot = crate::history::build_compaction_snapshot(
+            slice,
+            &excluded_rel_indices,
+            active_user_rel_idx,
+        );
+        let last_pinned_note = {
+            let map = self
+                .rt
+                .session_prompt_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            map.get(self.sid).and_then(|entry| {
+                entry
+                    .injected_tail_notes
+                    .last()
+                    .map(|(_, n)| n.clone())
+                    .or_else(|| entry.suppressed_unchanged_tail_note.clone())
+            })
+        };
+        let last_baked_tail_note = last_pinned_note.filter(|note| {
+            let head = &note[..note.floor_char_boundary(note.len().min(200))];
+            snapshot
+                .iter()
+                .any(|m| m.role == "user" && m.content.starts_with(head))
+        });
+        if self
+            .rt
+            .sessions
+            .save_session_compaction(self.sid, through_id, &snapshot)
+            .await
+            .is_ok()
+        {
+            self.rt
+                .reset_session_prefix_pins(self.sid, last_baked_tail_note);
+        }
     }
     fn send_tool_executed(&self, tc: &ToolCall, outcome: &EffectOutcome) {
         let _ = self.tx.send(StreamEvent::ToolExecuted {
@@ -190,7 +270,7 @@ impl<'a> TurnRunner<'a> {
                 self.c.cancelled = true;
                 break;
             }
-            self.compact_before_round();
+            self.compact_before_round().await;
             let retry = self.prepare_round_ephemerals(round);
             let Some(resp) = self.stream_round(round, retry.as_ref()).await? else {
                 break;
@@ -201,7 +281,7 @@ impl<'a> TurnRunner<'a> {
             let empty = resp.tool_calls.is_empty() && resp.content.trim().is_empty();
             let cap = tir_cap_reached(empty, self.mp.is_tir, &resp.tir_hops, &resp.reasoning);
             if empty && !cap {
-                if self.recover_full_window(&resp, round) {
+                if self.recover_full_window(&resp, round).await {
                     continue;
                 }
                 if self.handle_empty_reply(&resp, round).await? == EmptyReplyAction::Stop {
@@ -357,7 +437,7 @@ impl<'a> TurnRunner<'a> {
             .filter(|&c| c >= 16_384)
             .unwrap_or_else(|| self.rt.senses.proprio_config().context_window)
     }
-    fn compact_before_round(&mut self) {
+    async fn compact_before_round(&mut self) {
         let live_ctx = self.live_context_window();
         self.compact_threshold = std::env::var("MODESTY_INTRA_TURN_COMPACT_TOKENS")
             .ok()
@@ -370,11 +450,21 @@ impl<'a> TurnRunner<'a> {
             return;
         }
         let keep_tail = if self.msgs.len() > 8 { 4 } else { 6 };
-        let saved = compact_intra_turn_messages(&mut self.msgs, keep_tail);
+        let mut saved = compact_intra_turn_messages(&mut self.msgs, keep_tail);
+        if estimate_messages_tokens(&self.msgs).saturating_add(self.tool_schema_tokens)
+            > self.compact_threshold
+        {
+            let msg_budget = self
+                .compact_threshold
+                .saturating_sub(self.tool_schema_tokens)
+                .max(8_000);
+            saved = saved.saturating_add(self.compact_messages_with_tracked(msg_budget));
+        }
         if saved == 0 {
             return;
         }
         self.c.record_compaction(saved);
+        self.persist_compaction_snapshot(self.msgs.len()).await;
         self.reason(format!(
             "\n[Harness: compacted ~{} tokens from earlier tool rounds to prevent context overflow]\n",
             saved / 4
@@ -427,7 +517,7 @@ impl<'a> TurnRunner<'a> {
                 opts.reasoning_budget_tokens_override = None;
             }
         }
-        if self.mp.is_tir && opts.reasoning_budget_tokens_override.is_none() {
+        if !self.mp.is_cloud && opts.reasoning_budget_tokens_override.is_none() {
             opts.reasoning_budget_tokens_override = adaptive_reasoning_budget_cap(
                 self.rt.config.reasoning_budget_tokens,
                 round_thinking,
@@ -589,7 +679,7 @@ impl<'a> TurnRunner<'a> {
         if is_context_overflow_error(&e) && !retry_state.overflow_tried {
             retry_state.overflow_tried = true;
             let live_threshold = self.compact_threshold.max(1);
-            let saved = self.compact_on_overflow(live_threshold);
+            let saved = self.compact_on_overflow(live_threshold).await;
             if saved > 0 {
                 self.c.record_compaction(saved);
                 self.reason(format!(
@@ -740,18 +830,20 @@ impl<'a> TurnRunner<'a> {
     /// Overflow compaction that keeps this turn's request. The round's temporary notes are
     /// set aside meanwhile: they are `user` messages, which compaction prefers to cut up to,
     /// so it could drop every recent tool result.
-    fn compact_on_overflow(&mut self, budget_tokens: usize) -> usize {
+    async fn compact_on_overflow(&mut self, budget_tokens: usize) -> usize {
         let notes = self.msgs.split_off(self.base_len);
-        let saved =
-            compact_messages_on_overflow(&mut self.msgs, budget_tokens, self.turn_user_msgs);
+        let saved = self.compact_messages_with_tracked(budget_tokens);
         self.base_len = self.msgs.len();
+        if saved > 0 {
+            self.persist_compaction_snapshot(self.base_len).await;
+        }
         self.msgs.extend(notes);
         saved
     }
     /// An empty reply cut off by a full context window cannot be fixed by asking again:
     /// compact the history so the next round has room. Returns false when the window was
     /// not the cause or nothing could be freed, leaving it to `handle_empty_reply`.
-    fn recover_full_window(&mut self, resp: &TurnCompletion, round: usize) -> bool {
+    async fn recover_full_window(&mut self, resp: &TurnCompletion, round: usize) -> bool {
         if self.c.full_window_compacted || round + 1 >= self.max_rounds {
             return false;
         }
@@ -765,7 +857,7 @@ impl<'a> TurnRunner<'a> {
         ) else {
             return false;
         };
-        let saved = self.compact_on_overflow(budget);
+        let saved = self.compact_on_overflow(budget).await;
         if saved == 0 {
             return false;
         }
@@ -875,10 +967,7 @@ impl<'a> TurnRunner<'a> {
             None,
             resp.tir_hops.clone(),
         );
-        self.rt
-            .sessions
-            .append_message(self.sid, &assistant)
-            .await?;
+        self.persist(&assistant).await?;
         self.msgs.push(assistant);
         Ok(EmptyReplyAction::Stop)
     }
@@ -891,10 +980,7 @@ impl<'a> TurnRunner<'a> {
     ) -> Result<FinalTextAction> {
         let _ = resp;
         if hit_tir_cap && self.c.tir_continuations < 2 && round + 1 < self.max_rounds {
-            self.rt
-                .sessions
-                .append_message(self.sid, &assistant)
-                .await?;
+            self.persist(&assistant).await?;
             self.msgs.push(assistant);
             self.c.tir_continuations += 1;
             self.reason(format!(
@@ -948,21 +1034,22 @@ impl<'a> TurnRunner<'a> {
                     "\n[Harness: double-checking work before finalizing ({tag})]\n"
                 ));
                 self.msgs.push(assistant);
+                self.unpersisted_draft_indices
+                    .push(Some(self.msgs.len() - 1));
                 self.c.tir_nudge = Some(nudge);
                 return Ok(FinalTextAction::Continue);
             }
             if self.run_completeness_critic(&failed, round).await? {
                 self.msgs.push(assistant);
+                self.unpersisted_draft_indices
+                    .push(Some(self.msgs.len() - 1));
                 self.c.tir_nudge = Some(
                     "[Harness completeness check: review every part of the user's request, any tool errors, and modified files. Fill any missed requirement or clearly disclose what remains open before concluding.]".to_string(),
                 );
                 return Ok(FinalTextAction::Continue);
             }
         }
-        self.rt
-            .sessions
-            .append_message(self.sid, &assistant)
-            .await?;
+        self.persist(&assistant).await?;
         self.msgs.push(assistant);
         Ok(FinalTextAction::Done)
     }

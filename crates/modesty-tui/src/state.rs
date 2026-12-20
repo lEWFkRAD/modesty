@@ -338,6 +338,13 @@ pub(crate) struct AppState {
     /// Absolute terminal rect of the transcript pane (set by the renderer each frame);
     /// mouse selection coordinates are resolved against it.
     pub(crate) transcript_area: Option<Rect>,
+    /// Wrapped visual rows occupied by the scrollable header (mouse + nameplate)
+    /// prepended to the transcript lines; selection row math uses these as an
+    /// offset over `build_conversation_lines`. Reset to 0 on the welcome screen.
+    pub(crate) transcript_header_rows: usize,
+    /// Plain-text snapshot of the same header lines, for `selected_text` to
+    /// copy from rows above the first conversation line.
+    pub(crate) transcript_header_lines: Vec<String>,
     /// Active mouse drag-selection over the transcript (None when idle).
     pub(crate) selection: Option<Selection>,
     pub(crate) thinking_visible: bool,
@@ -409,6 +416,8 @@ impl Default for AppState {
             scroll: 0,
             max_scroll: 0,
             transcript_area: None,
+            transcript_header_rows: 0,
+            transcript_header_lines: Vec::new(),
             selection: None,
             thinking_visible: false,
             sidebar_visible: false,
@@ -1127,7 +1136,10 @@ impl AppState {
                         last.revealed_pos = total as f32;
                     }
                     let mut parts = Vec::new();
-                    parts.push(format!("{} TIR", trace.tir_hops.len()));
+                    parts.push(format!(
+                        "{} steps",
+                        trace.tir_hops.len() + trace.client_tool_calls as usize
+                    ));
                     if trace.decode_tok_s > 0.0 {
                         parts.push(format!("{:.0} tok/s", trace.decode_tok_s));
                     }

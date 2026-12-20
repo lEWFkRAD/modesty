@@ -63,6 +63,19 @@ from PIL import Image
 from requests.adapters import HTTPAdapter
 from urllib3.connection import HTTPConnection
 
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from ghosthand_common import (  # noqa: E402
+    HOLOGRAM_VOICE_FEED_PATH as _HOLOGRAM_VOICE_FEED_PATH,
+    default_token_path as _default_token_path,
+    ghosthand_auth_header as _load_ghosthand_bearer,
+    ghosthand_auth_headers,
+    load_ghosthand_token as load_ghosthand_auth_token,
+    write_hologram_feed,
+)
+
 
 class _NoDelayHTTPAdapter(HTTPAdapter):
     """HTTPAdapter with TCP_NODELAY enabled so localhost POST/GET never hits 40ms Nagle stalls."""
@@ -73,20 +86,6 @@ class _NoDelayHTTPAdapter(HTTPAdapter):
         ]
         kwargs["socket_options"] = opts
         return super().init_poolmanager(*args, **kwargs)
-
-
-def _load_ghosthand_bearer() -> Optional[str]:
-    import os
-    from pathlib import Path
-    tok = (os.environ.get("GHOSTHAND_AUTH_TOKEN") or "").strip()
-    if not tok:
-        try:
-            p = Path(os.environ.get("GHOSTHAND_TOKEN_FILE") or (Path.home() / ".modesty" / "ghosthand_token"))
-            if p.is_file():
-                tok = p.read_text(encoding="utf-8").strip()
-        except OSError:
-            tok = ""
-    return f"Bearer {tok}" if tok else None
 
 
 def _make_nodelay_session(*, with_ghosthand_auth: bool = False) -> requests.Session:
@@ -103,33 +102,6 @@ def _make_nodelay_session(*, with_ghosthand_auth: bool = False) -> requests.Sess
 DAEMON_URL_DEFAULT = "http://127.0.0.1:8767"
 MODEL_URL_DEFAULT = "http://127.0.0.1:8012"
 MODEL_NAME_DEFAULT = "qwen4-35b-a3b"
-
-
-def _default_token_path(env=None) -> Path:
-    env = os.environ if env is None else env
-    override = (env.get("GHOSTHAND_TOKEN_FILE") or "").strip()
-    if override:
-        return Path(override).expanduser()
-    return Path.home() / ".modesty" / "ghosthand_token"
-
-
-def load_ghosthand_auth_token(env=None, token_path=None) -> Optional[str]:
-    """Read the Ghosthand bearer token from env or ~/.modesty/ghosthand_token."""
-    env = os.environ if env is None else env
-    from_env = (env.get("GHOSTHAND_AUTH_TOKEN") or "").strip()
-    if from_env:
-        return from_env
-    path = Path(token_path) if token_path is not None else _default_token_path(env)
-    try:
-        token = path.read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    return token or None
-
-
-def ghosthand_auth_headers(env=None, token_path=None) -> dict[str, str]:
-    token = load_ghosthand_auth_token(env=env, token_path=token_path)
-    return {"Authorization": f"Bearer {token}"} if token else {}
 
 # The daemon display is 1920x1080 and we send frames at that resolution, so the
 # model reasons in display space and coordinates map 1:1 to actions.
@@ -179,26 +151,16 @@ def _log(msg: str) -> None:
     print(f"[stream {time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
-_HOLOGRAM_VOICE_FEED_PATH = "/dev/shm/modesty_hologram_voice.json"
-
-
 def _publish_hologram_reflex(mode: str, status: str, detail: str = "", celebrate: bool = False) -> None:
     """Stream non-intrusive live Ghosthand reflex status to the 3D mouse (skips if Modesty voice call is active)."""
-    try:
-        p = Path(_HOLOGRAM_VOICE_FEED_PATH)
-        if p.is_file():
-            cur = json.loads(p.read_text(encoding="utf-8"))
-            cur_st = str(cur.get("status") or "").upper()
-            if any(tok in cur_st for tok in ("IN CALL", "SPEAKING", "THINKING", "APPROVAL")):
-                return
-        tmp = _HOLOGRAM_VOICE_FEED_PATH + f".reflex.{os.getpid()}.tmp"
-        Path(tmp).write_text(
-            json.dumps({"mode": mode, "status": status[:48], "reply": detail[:220], "celebrate": bool(celebrate)}),
-            encoding="utf-8",
-        )
-        os.replace(tmp, _HOLOGRAM_VOICE_FEED_PATH)
-    except Exception:
-        pass
+    write_hologram_feed(
+        mode,
+        status=status,
+        reply=detail[:220],
+        celebrate=celebrate,
+        respect_active_call=True,
+        reply_limit=220,
+    )
 
 
 # --------------------------------------------------------------------------- #

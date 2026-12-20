@@ -3,6 +3,7 @@
 use anyhow::{Context, Result};
 use chrono::Utc;
 use rusqlite::{params, Connection};
+#[cfg(unix)]
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;

@@ -1335,3 +1335,59 @@ async fn async_audit_write_failure_keeps_error_marked_id() {
         "expected error-marked id from async audit path, got {id}"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn exec_command_preserves_output_above_12kb_and_honors_capture_cap() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, _) = engine(tmp.path());
+
+    // Emit > 20 KB with a distinct marker right in the middle (bytes ~10,000..10,030),
+    // which used to be silently discarded by the premature 12 KB truncation in engine.rs.
+    let outcome = eng
+        .execute(
+            "sess",
+            &EffectRequest::ExecCommand {
+                command: "printf 'HEAD_'; head -c 10500 /dev/zero | tr '\\0' 'A'; printf 'MIDDLE_MARKER_KEEP_INTACT'; head -c 10500 /dev/zero | tr '\\0' 'B'; printf '_TAIL'".to_string(),
+                cwd: None,
+                timeout_secs: Some(10),
+            },
+            "auto",
+            None,
+        )
+        .await;
+    assert!(outcome.ok, "unexpected failure: {}", outcome.output);
+    assert!(
+        outcome.output.len() > 20_000,
+        "expected > 20 KB intact output, got {} bytes",
+        outcome.output.len()
+    );
+    assert!(outcome.output.contains("HEAD_"));
+    assert!(
+        outcome.output.contains("MIDDLE_MARKER_KEEP_INTACT"),
+        "middle payload must not be truncated at 12 KB"
+    );
+    assert!(outcome.output.contains("_TAIL"));
+    assert!(!outcome.output.contains("truncated"));
+
+    // Output exceeding MAX_CAPTURE_BYTES (512 KB) is still bounded by the per-stream OOM cap.
+    let capped = eng
+        .execute(
+            "sess",
+            &EffectRequest::ExecCommand {
+                command: "head -c 600000 /dev/zero | tr '\\0' 'X'".to_string(),
+                cwd: None,
+                timeout_secs: Some(10),
+            },
+            "auto",
+            None,
+        )
+        .await;
+    assert!(capped.ok, "unexpected failure: {}", capped.output);
+    assert!(
+        capped.output.contains("stdout capped:"),
+        "expected MAX_CAPTURE_BYTES cap notice, got {} bytes",
+        capped.output.len()
+    );
+    assert!(capped.output.len() < 560_000);
+}

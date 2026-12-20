@@ -1,6 +1,0 @@
-[15:17:34 +0s] === modesty stress battery v2 start (pid 5916, target 7200s) ===
-[15:17:34 +0s] PHASE 0: build identity + config snapshot
-[15:17:34 +0s] build_git_sha=80f86f7 gw_status=degraded hindsight_healthy=False
-[15:17:34 +0s] PHASE A: API surface sweep (GET) — 104 routes
-[15:17:39 +4s] ANOMALY[http_5xx]: GET /api/build-watch -> 503 <!doctype html><html><body style="background:#1b1b1f;color:#e9e6dd;font-family:sans-serif;padding:24px"><h3>Build Watch is offline</h3><p>Click <b>Sta
-[15:17:41 +7s] ANOMALY[http_5xx]: GET /api/excel/health -> 503 {"error":"excel adapter token not configured"}

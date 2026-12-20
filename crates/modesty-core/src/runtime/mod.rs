@@ -374,6 +374,12 @@ pub(crate) struct FrozenSessionPrompt {
     /// turn's user message in memory (never persisted to `sessions.db`) so the prompt stays
     /// strictly append-only across turns with 100% KV prefix cache reuse.
     pub(crate) pinned_user_stamps: Vec<(usize, String)>,
+    /// Frozen situational tool-surface flags `(has_plan, has_goal, has_open_loops)` latched
+    /// on the session's first turn so message 0 + tool schemas stay invariant mid-session.
+    pub(crate) frozen_tool_flags: Option<(bool, bool, bool)>,
+    /// Last tail note already baked into a persisted compaction snapshot; suppresses
+    /// duplicate re-injection of an unchanged note on Turn `T+1`.
+    pub(crate) suppressed_unchanged_tail_note: Option<String>,
 }
 
 pub(crate) struct PendingAskEntry {
@@ -1741,6 +1747,26 @@ impl ModestyRuntime {
 
     pub async fn is_minimal_harness_for(&self, profile: &tool_adapt::ModelProfile) -> bool {
         self.active_harness_mode().await.is_minimal_for(profile)
+    }
+
+    pub async fn is_lean_cold_start_for(&self, profile: &tool_adapt::ModelProfile) -> bool {
+        self.active_harness_mode()
+            .await
+            .uses_lean_cold_start(profile)
+    }
+
+    pub(crate) fn invalidate_session_prompt_cache(&self, session_id: &str) {
+        self.session_prompt_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session_id);
+    }
+
+    pub(crate) fn invalidate_all_session_prompt_caches(&self) {
+        self.session_prompt_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     pub(crate) fn model_favorites_path(&self) -> PathBuf {

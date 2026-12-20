@@ -5,8 +5,8 @@
 //!
 //! 1. Duplicate interventions — at most one intra-turn TIR routing nudge, no empty-response retry
 //!    when Barbatos itself reported the TIR hop budget, and monotonic empty-retry escalation.
-//! 2. Budgets — the adaptive reasoning budget never exceeds the configured base and only applies to
-//!    `High` effort outside active plans/goals.
+//! 2. Budgets — the adaptive reasoning budget never exceeds the configured base, applies to
+//!    `Medium`/`High`/`Max` effort (even with active plans/goals), and leaves `Off`/`Low` uncapped.
 //! 3. Failure recovery — empty-completion retries cap consecutively and per turn, then recover
 //!    after `reset_consecutive`.
 //! 4. Non-TIR fallback — non-TIR profiles keep TIR enabled in retries, keep their outer tool
@@ -165,7 +165,9 @@ fn adaptive_reasoning_budget_never_exceeds_base_and_respects_round_contract() {
                                      prior_tools={prior_tools} goal={goal_or_plan} \
                                      disabled={disabled} prompt={prompt:?}"
                                 );
-                                if thinking != ThinkingLevel::High || goal_or_plan || disabled {
+                                if matches!(thinking, ThinkingLevel::Off | ThinkingLevel::Low)
+                                    || disabled
+                                {
                                     assert!(cap.is_none(), "must stay uncapped: {context}");
                                     continue;
                                 }
@@ -175,25 +177,46 @@ fn adaptive_reasoning_budget_never_exceeds_base_and_respects_round_contract() {
                                     || trimmed.contains('\n')
                                     || trimmed.contains('/')
                                     || trimmed.contains(".rs");
-                                if round == 0 && !prior_tools && !looks_complex {
-                                    assert_eq!(
-                                        cap,
-                                        Some(effective_base.min(3072)),
-                                        "short round 0: {context}"
-                                    );
-                                } else if round >= 2 {
-                                    assert_eq!(
-                                        cap,
-                                        Some(effective_base.min(6144)),
-                                        "deep round: {context}"
-                                    );
-                                } else {
-                                    assert!(cap.is_none(), "uncapped round: {context}");
-                                }
+                                let is_simple_round0 = round == 0 && !prior_tools && !looks_complex;
+                                let expected = match thinking {
+                                    ThinkingLevel::Off | ThinkingLevel::Low => None,
+                                    ThinkingLevel::Medium => {
+                                        if is_simple_round0 {
+                                            Some(effective_base.min(2048))
+                                        } else if round >= 2 {
+                                            Some(effective_base.min(4096))
+                                        } else {
+                                            None
+                                        }
+                                    }
+                                    ThinkingLevel::High => {
+                                        if is_simple_round0 {
+                                            Some(effective_base.min(3072))
+                                        } else if round >= 2 {
+                                            Some(effective_base.min(6144))
+                                        } else {
+                                            None
+                                        }
+                                    }
+                                    ThinkingLevel::Max => {
+                                        if is_simple_round0 {
+                                            Some(effective_base.min(3072))
+                                        } else if round >= 2 {
+                                            Some(effective_base.min(if goal_or_plan {
+                                                8192
+                                            } else {
+                                                6144
+                                            }))
+                                        } else {
+                                            None
+                                        }
+                                    }
+                                };
+                                assert_eq!(cap, expected, "budget cap mismatch: {context}");
                                 if let Some(v) = cap {
                                     assert!(
-                                        v <= effective_base,
-                                        "cap {v} exceeded base {effective_base}: {context}"
+                                        v > 0 && v <= effective_base,
+                                        "cap {v} out of range (0..={effective_base}): {context}"
                                     );
                                 }
                             }

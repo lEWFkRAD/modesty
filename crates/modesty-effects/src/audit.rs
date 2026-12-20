@@ -3,6 +3,7 @@
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;

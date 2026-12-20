@@ -503,6 +503,45 @@ pub(crate) fn render_geometric_mouse_lines(
         .collect()
 }
 
+/// MODESTY nameplate: a bare `[ M-01 ]` tag line. The block-letter
+/// wordmark was removed; the crowned mouse above it carries the header.
+pub(crate) fn render_modesty_banner_lines(
+    _tier: MouseArtSize,
+    pulse: f32,
+    no_color: bool,
+) -> Vec<Line<'static>> {
+    let teal = |s: String| {
+        if no_color {
+            Span::styled(s, Style::default().add_modifier(Modifier::BOLD))
+        } else {
+            let p = if pulse.is_finite() {
+                pulse.clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            Span::styled(
+                s,
+                Style::default()
+                    .fg(brighten_rgb(BRAND_TEAL, p * 0.20))
+                    .add_modifier(Modifier::BOLD),
+            )
+        }
+    };
+    vec![Line::from(vec![teal("[ M-01 ]".into())])]
+}
+
+/// Scrollable header: crowned mouse, then the `[ M-01 ]` tag.
+pub(crate) fn modesty_header_lines(
+    tier: MouseArtSize,
+    pulse: f32,
+    no_color: bool,
+) -> Vec<Line<'static>> {
+    let mut lines = render_geometric_mouse_lines(tier, pulse, no_color);
+    lines.push(Line::from(""));
+    lines.extend(render_modesty_banner_lines(tier, pulse, no_color));
+    lines
+}
+
 /// Variation 6 geometric crowned-mouse standard ASCII emblem (36x14).
 #[cfg(test)]
 pub(crate) fn render_brand_emblem_lines(pulse: f32) -> Vec<Line<'static>> {

@@ -42,7 +42,7 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
     } else {
         0.5
     };
-    let art_tier = if inner.width >= 38 && inner.height >= 22 {
+    let art_tier = if inner.width >= 44 && inner.height >= 22 {
         Some(MouseArtSize::Standard)
     } else if inner.width >= 26 && inner.height >= 10 {
         Some(MouseArtSize::Compact)
@@ -50,6 +50,14 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
         None
     };
 
+    // Header lines (mouse + MODESTY nameplate) scroll with the transcript: they
+    // are prepended to the line list below, so the pane itself stays full
+    // height and the pane's width is used for selection mapping.
+    let header_lines = art_tier.map(|tier| {
+        let mut h = modesty_header_lines(tier, breathe, state.no_color);
+        h.push(Line::from(""));
+        h
+    });
     if state.messages.is_empty() {
         let mut content: Vec<Line<'static>> = Vec::new();
         if let Some(tier) = art_tier {
@@ -81,53 +89,11 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
                 Span::styled(".", s_face),
                 Span::styled("o", s_eye),
                 Span::styled(")", s_face),
-                Span::styled(
-                    "  M O D E S T Y",
-                    Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
-                ),
             ]));
         }
 
-        let remaining = inner.height.saturating_sub(content.len() as u16);
-
-        // Crisp spaced-capital wordmark with subtle warm highlight sweep.
-        if art_tier.is_some() && remaining >= 1 {
-            if remaining >= 5 {
-                content.push(Line::from(""));
-            }
-            let word = "M O D E S T Y";
-            let chars: Vec<char> = word.chars().collect();
-            let wave_pos = if state.motion_enabled {
-                (anim * 4.4) % (chars.len() as f32 + 14.0) - 7.0
-            } else {
-                -10.0
-            };
-            let word_spans: Vec<Span<'static>> = chars
-                .into_iter()
-                .enumerate()
-                .map(|(i, ch)| {
-                    if state.no_color {
-                        Span::styled(
-                            ch.to_string(),
-                            Style::default().add_modifier(Modifier::BOLD),
-                        )
-                    } else {
-                        let dist = ((i as f32) - wave_pos).abs();
-                        let gleam = (-((dist * dist) / 5.5)).exp();
-                        let fg = brighten_rgb(pal.text, gleam * 0.42);
-                        Span::styled(
-                            ch.to_string(),
-                            Style::default().fg(fg).add_modifier(Modifier::BOLD),
-                        )
-                    }
-                })
-                .collect();
-            content.push(Line::from(word_spans));
-        }
-
-        let rem_after_wm = inner.height.saturating_sub(content.len() as u16);
-
         // Pure-ASCII architectural horizon rule with LED teal center diamond.
+        let rem_after_wm = inner.height.saturating_sub(content.len() as u16);
         if rem_after_wm >= 3 && inner.width >= 28 {
             let coral_rule = if state.no_color {
                 Style::default()
@@ -218,42 +184,41 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
         state.max_scroll = 0;
         state.scroll = 0;
         state.transcript_area = None;
+        state.transcript_header_rows = 0;
+        state.transcript_header_lines = Vec::new();
         state.selection = None;
         return;
     }
 
-    // Persistent emblem band: once a thread exists, the crowned mouse stays
-    // anchored above the transcript at the same tier the welcome screen used,
-    // so the mascot never vanishes mid-sentence. Panes below the compact
-    // floor run full-bleed (same fallback as the welcome badge).
-    let msg_area = match art_tier {
-        Some(tier) => {
-            let band = render_geometric_mouse_lines(tier, breathe, state.no_color);
-            let band_h = band.len() as u16;
-            f.render_widget(
-                Paragraph::new(band).alignment(Alignment::Center),
-                Rect::new(inner.x, inner.y, inner.width, band_h),
-            );
-            Rect::new(
-                inner.x,
-                inner.y + band_h,
-                inner.width,
-                inner.height - band_h,
-            )
-        }
-        None => inner,
-    };
-
-    // Record the transcript pane first: line building fits to its width, and the event
-    // loop uses it for mouse text selection.
+    // Transcript header: mouse + MODESTY nameplate, scrolled with the
+    // transcript. Full-height pane; the header is prepended to the line
+    // list below, so long threads scroll it away instead of pinning it.
+    let mut lines = build_conversation_lines(state);
+    let header_line_count = header_lines.as_ref().map_or(0, Vec::len);
+    if let Some(header) = header_lines {
+        // Snapshot the plain text before the lines move into the merged
+        // transcript, so selection can walk the header too.
+        state.transcript_header_lines = header
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        let mut merged = header;
+        merged.append(&mut lines);
+        lines = merged;
+    } else {
+        state.transcript_header_lines = Vec::new();
+    }
+    let msg_area = inner;
     state.transcript_area = Some(msg_area);
-    let lines = build_conversation_lines(state);
     let inner_width = msg_area.width.max(1) as usize;
     let inner_height = msg_area.height.max(1) as usize;
     let row_counts: Vec<usize> = lines
         .iter()
         .map(|l| wrapped_line_rows(l, inner_width))
         .collect();
+    // Selection counts rows from `build_conversation_lines` only; the header
+    // sits in front of those lines, so its wrapped height is the offset.
+    state.transcript_header_rows = row_counts[..header_line_count].iter().sum();
     let visual_rows: usize = row_counts.iter().sum();
     let max_scroll = visual_rows.saturating_sub(inner_height);
     state.max_scroll = max_scroll;

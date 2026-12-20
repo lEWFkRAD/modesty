@@ -2,16 +2,154 @@ use serde_json::{json, Map, Value};
 
 use crate::ToolCall;
 
+/// Known Modesty built-in tool names (and direct aliases) that never have
+/// dotted sub-tools. Used to rescue hallucinated namespaced/dotted invocations
+/// such as `terminal.terminal`, `loop_track.loop_track`, `body_state.body_state`,
+/// `hindsight_recall.budget`, or `default_api:terminal`.
+const KNOWN_BUILTIN_TOOLS: &[&str] = &[
+    "read_file",
+    "search_files",
+    "list_dir",
+    "edit_file",
+    "write_file",
+    "terminal",
+    "file_attach",
+    "web_search",
+    "web_fetch",
+    "memory_update",
+    "hindsight_recall",
+    "load_skill",
+    "ask_user",
+    "subagent",
+    "bg_task",
+    "job",
+    "tailscale_site",
+    "self_rebuild",
+    "search_session",
+    "read_session",
+    "hindsight_retain",
+    "hindsight_reflect",
+    "session_stats",
+    "body_state",
+    "loop_track",
+    "apply_verified_diff",
+    "peer_list",
+    "peer_message",
+    "plan_set",
+    "plan_step",
+    "goal_update",
+    "mcp_plugin",
+    "describe_tool",
+    "fs_inspect",
+    "kb_recall",
+    "exec",
+    "bash",
+    "shell",
+    "sh",
+    "run_command",
+    "execute_command",
+    "sandbox_shell",
+    "sandbox_test",
+    "str_replace",
+    "str_replace_editor",
+    "replace_in_file",
+    "patch_file",
+    "create_file",
+    "save_file",
+    "view_file",
+    "open_file",
+    "cat_file",
+    "grep",
+    "ripgrep",
+    "rg",
+    "find_files",
+    "glob_files",
+    "ls",
+    "list_files",
+    "list_directory",
+];
+
+fn is_ident_segment(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Strip hallucinated namespace wrappers or doubled dotted names from a tool
+/// call name (e.g. Glimmer 1.5 emitting `terminal.terminal`,
+/// `loop_track.loop_track`, `body_state.body_state`, `hindsight_recall.budget`,
+/// or `default_api:terminal`). Returns `Some(cleaned)` only when rewritten.
+fn strip_hallucinated_namespace(raw_name: &str) -> Option<String> {
+    let mut cur = raw_name.trim();
+    let mut changed = false;
+
+    // 1. Strip known synthetic namespace prefixes (case-insensitive).
+    for prefix in [
+        "default_api:",
+        "default_api.",
+        "functions.",
+        "functions:",
+        "builtin.",
+        "builtin:",
+        "tools.",
+        "tools:",
+    ] {
+        if cur.len() > prefix.len() && cur[..prefix.len()].eq_ignore_ascii_case(prefix) {
+            cur = cur[prefix.len()..].trim();
+            changed = true;
+            break;
+        }
+    }
+
+    // 2. Collapse doubled `X.X` (case-insensitive) or `<builtin>.<suffix>` / `<ns>.<builtin>`.
+    if let Some((lhs, rhs)) = cur.split_once('.') {
+        if !lhs.is_empty() && !rhs.contains('.') {
+            if lhs.eq_ignore_ascii_case(rhs) {
+                return Some(lhs.to_string());
+            }
+            let lhs_lower = lhs.to_ascii_lowercase();
+            let rhs_lower = rhs.to_ascii_lowercase();
+            if KNOWN_BUILTIN_TOOLS.contains(&lhs_lower.as_str()) && is_ident_segment(rhs) {
+                return Some(lhs_lower);
+            }
+            if !lhs_lower.starts_with("mcp__")
+                && KNOWN_BUILTIN_TOOLS.contains(&rhs_lower.as_str())
+                && is_ident_segment(lhs)
+            {
+                return Some(rhs_lower);
+            }
+        }
+    }
+
+    if changed && !cur.is_empty() {
+        Some(cur.to_string())
+    } else {
+        None
+    }
+}
+
 pub fn normalize_tool_call(tc: &ToolCall) -> ToolCall {
     let raw_name = tc.name.trim();
-    let lower_name = raw_name.to_ascii_lowercase();
+    let stripped = strip_hallucinated_namespace(raw_name);
+    let effective_raw = stripped.as_deref().unwrap_or(raw_name);
+    let lower_name = effective_raw.to_ascii_lowercase();
     let trimmed_args = tc.arguments.trim();
     let args = if trimmed_args.is_empty() {
         json!({})
     } else {
         match serde_json::from_str::<Value>(trimmed_args) {
             Ok(v) if v.is_object() => v,
-            _ => return tc.clone(),
+            _ => {
+                return match stripped {
+                    Some(clean_name) => ToolCall {
+                        id: tc.id.clone(),
+                        name: clean_name,
+                        arguments: tc.arguments.clone(),
+                        extra_content: tc.extra_content.clone(),
+                    },
+                    None => tc.clone(),
+                };
+            }
         }
     };
 
@@ -189,7 +327,17 @@ pub fn normalize_tool_call(tc: &ToolCall) -> ToolCall {
             }
             ("list_dir".to_string(), Value::Object(m))
         }
-        _ => return tc.clone(),
+        _ => {
+            return match stripped {
+                Some(clean_name) => ToolCall {
+                    id: tc.id.clone(),
+                    name: clean_name,
+                    arguments: tc.arguments.clone(),
+                    extra_content: tc.extra_content.clone(),
+                },
+                None => tc.clone(),
+            };
+        }
     };
 
     ToolCall {

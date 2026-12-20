@@ -160,12 +160,14 @@ impl ModestyRuntime {
                 g.updated_at = Utc::now().to_rfc3339();
                 let text = g.text.clone();
                 let _ = self.save_goal(&g);
+                self.invalidate_all_session_prompt_caches();
                 return format!("\u{1F3AF} Goal marked done: {text}");
             }
             return "No goal to mark done. Set one with /goal <text>.".to_string();
         }
         if lower == "clear" {
             let _ = std::fs::remove_file(self.goal_path());
+            self.invalidate_all_session_prompt_caches();
             return "\u{1F3AF} Goal cleared.".to_string();
         }
         if lower == "watch on" || lower == "watch off" {
@@ -208,10 +210,13 @@ impl ModestyRuntime {
             watch_enabled: false,
         };
         match self.save_goal(&g) {
-            Ok(()) => format!(
-                "\u{1F3AF} Goal set: {}\n\nIt stays in my context every turn until you close it with /goal done.",
-                g.text
-            ),
+            Ok(()) => {
+                self.invalidate_all_session_prompt_caches();
+                format!(
+                    "\u{1F3AF} Goal set: {}\n\nIt stays in my context every turn until you close it with /goal done.",
+                    g.text
+                )
+            }
             Err(e) => format!("Could not save the goal: {e}"),
         }
     }
@@ -223,6 +228,7 @@ impl ModestyRuntime {
         let lower = rest.to_ascii_lowercase();
         if lower == "clear" {
             self.clear_plan(session_id);
+            self.invalidate_session_prompt_cache(session_id);
             return Some("\u{1F4CB} Plan cleared for this session.".to_string());
         }
         if lower == "go" {
@@ -236,6 +242,7 @@ impl ModestyRuntime {
                 p.mode = "executing".to_string();
                 p.updated_at = Utc::now().to_rfc3339();
                 let _ = self.save_plan(session_id, &p);
+                self.invalidate_session_prompt_cache(session_id);
                 return None;
             }
             return Some(
@@ -271,6 +278,7 @@ impl ModestyRuntime {
             updated_at: now,
         };
         let _ = self.save_plan(session_id, &p);
+        self.invalidate_session_prompt_cache(session_id);
         None
     }
 
@@ -667,24 +675,29 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
         let trimmed = rest.trim();
         let active_model = self.active_model().await;
         let profile = self.basalt.model_profile(&active_model);
-        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("status") {
-            let cur = self.active_harness_mode().await;
-            let effective = if cur.is_minimal_for(&profile) {
+        let format_effective = |mode: HarnessMode| {
+            if mode.is_minimal_for(&profile) {
                 "minimal (Freehand)"
+            } else if mode.uses_lean_cold_start(&profile) {
+                "lean (compact cold-start)"
             } else {
                 "standard"
-            };
+            }
+        };
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("status") {
+            let cur = self.active_harness_mode().await;
+            let effective = format_effective(cur);
             return format!(
                 "**Harness Mode:** `{}` (effective for `{active_model}`: `{effective}`)\n\
                  **Resource Meter:** `{}`\n\
-                 *Usage:* `/harness standard|minimal|auto` (`auto` uses minimal on frontier cloud models and standard on local/TIR models)",
+                 *Usage:* `/harness standard|lean|minimal|auto` (`lean` keeps all tools with compact cold-start prompts; `auto` uses minimal on frontier cloud models and standard on local/TIR models)",
                 cur.as_str(),
                 if self.config.resource_meter_enabled { "on" } else { "off" }
             );
         }
         let Some(mode) = HarnessMode::parse_str(trimmed) else {
             return format!(
-                "Invalid harness mode `{trimmed}`. Choose one of: `standard`, `minimal` (or `freehand`), `auto`."
+                "Invalid harness mode `{trimmed}`. Choose one of: `standard`, `lean`, `minimal` (or `freehand`), `auto`."
             );
         };
         let mut cfg = match ModestyConfig::load(Some(&self.config.config_file_path())) {
@@ -696,11 +709,7 @@ Switch with `/model <id>` or star with `/model fav <id>`.",
         cfg.model = active_model.clone();
         cfg.thinking_level = self.active_thinking_level().await;
         let _ = cfg.save_to(&self.config.config_file_path());
-        let effective = if mode.is_minimal_for(&profile) {
-            "minimal (Freehand)"
-        } else {
-            "standard"
-        };
+        let effective = format_effective(mode);
         format!(
             "✓ Harness mode set to **`{}`** (effective for `{active_model}`: `{effective}`)",
             mode.as_str()

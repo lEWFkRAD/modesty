@@ -70,10 +70,10 @@ pub(crate) fn adaptive_reasoning_budget_cap_with(
     has_active_goal_or_plan: bool,
     disabled: bool,
 ) -> Option<u32> {
-    if thinking != ThinkingLevel::High || has_active_goal_or_plan {
+    if disabled {
         return None;
     }
-    if disabled {
+    if matches!(thinking, ThinkingLevel::Off | ThinkingLevel::Low) {
         return None;
     }
     let effective_base = if base_cap > 0 {
@@ -81,7 +81,7 @@ pub(crate) fn adaptive_reasoning_budget_cap_with(
     } else {
         crate::config::DEFAULT_REASONING_BUDGET_TOKENS
     };
-    if round == 0 && !prior_has_tool_activity {
+    let is_simple_round0 = if round == 0 && !prior_has_tool_activity {
         let trimmed = prompt.trim();
         let looks_complex = trimmed.len() >= 160
             || trimmed.contains("```")
@@ -92,14 +92,41 @@ pub(crate) fn adaptive_reasoning_budget_cap_with(
             || trimmed.contains(".ts")
             || trimmed.contains(".swift")
             || trimmed.contains(".kt");
-        if !looks_complex {
-            return Some(effective_base.min(3072));
+        !looks_complex
+    } else {
+        false
+    };
+    match thinking {
+        ThinkingLevel::Off | ThinkingLevel::Low => None,
+        ThinkingLevel::Medium => {
+            if is_simple_round0 {
+                Some(effective_base.min(2048))
+            } else if round >= 2 {
+                Some(effective_base.min(4096))
+            } else {
+                None
+            }
+        }
+        ThinkingLevel::High => {
+            if is_simple_round0 {
+                Some(effective_base.min(3072))
+            } else if round >= 2 {
+                Some(effective_base.min(6144))
+            } else {
+                None
+            }
+        }
+        ThinkingLevel::Max => {
+            if is_simple_round0 {
+                Some(effective_base.min(3072))
+            } else if round >= 2 {
+                let cap = if has_active_goal_or_plan { 8192 } else { 6144 };
+                Some(effective_base.min(cap))
+            } else {
+                None
+            }
         }
     }
-    if round >= 2 {
-        return Some(effective_base.min(6144));
-    }
-    None
 }
 pub(crate) fn should_emit_tir_bypass_nudge(
     is_tir_model: bool,

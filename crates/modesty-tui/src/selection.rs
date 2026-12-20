@@ -146,9 +146,14 @@ pub(crate) fn selected_text(state: &AppState, width: usize) -> Option<String> {
         return None;
     }
     let (start, end) = sel.ordered();
-    let lines = build_conversation_lines(state);
-    // Each `VisualRow` is exactly one visual (wrapped) row of the transcript, so the
-    // absolute row counter advances by one per visual row, never by the row's width.
+    // Selection rows count every visual row on screen, header included,
+    // so walk the header snapshot first, then the conversation lines.
+    let mut lines: Vec<Line<'static>> = state
+        .transcript_header_lines
+        .iter()
+        .map(|s| Line::from(s.clone()))
+        .collect();
+    lines.extend(build_conversation_lines(state));
     let mut abs_row = 0usize;
     let mut picked: Vec<String> = Vec::new();
     'outer: for line in &lines {

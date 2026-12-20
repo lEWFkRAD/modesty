@@ -74,8 +74,11 @@ pub use modesty_llm::{LlmClientConfig, ModelInfo, RouterApiKeys, ThinkingLevel};
 
 /// Harness operating mode controlling prompt scaffolding & tool surface.
 ///
-/// - `Standard`: full Modesty prompt + full tool suite (best for local Qwen4/Basalt TIR and
-///   smaller models that benefit from structured tooling and explicit routing cues).
+/// - `Standard`: full Modesty prompt (with tightened cold-start section caps) + full tool suite
+///   (best for local Qwen4/Basalt TIR and smaller models that benefit from explicit routing cues).
+/// - `Lean`: compact cold-start prompt (shorter lead, tightened `SOUL.md`/`USER.md`/repo-rules
+///   caps, lazy pointers for `ORDERS.md`/`MEMORY.md`, omits `Extended Tools & Memory`, and gates
+///   situational plan/goal/loop tools per session) while preserving `read_file`/`search_files`/TIR.
 /// - `Minimal`: Freehand-style descriptive runtime prompt + lean general-primitive tool surface
 ///   (drops redundant read/search/diff helpers in favor of `terminal` + `edit_file`/`write_file`,
 ///   strips local TIR guardrails, keeps all safety boundaries).
@@ -86,6 +89,7 @@ pub use modesty_llm::{LlmClientConfig, ModelInfo, RouterApiKeys, ThinkingLevel};
 pub enum HarnessMode {
     #[default]
     Standard,
+    Lean,
     Minimal,
     Auto,
 }
@@ -93,6 +97,7 @@ pub enum HarnessMode {
 impl HarnessMode {
     pub const ALL: &'static [HarnessMode] = &[
         HarnessMode::Standard,
+        HarnessMode::Lean,
         HarnessMode::Minimal,
         HarnessMode::Auto,
     ];
@@ -100,6 +105,7 @@ impl HarnessMode {
     pub fn as_str(self) -> &'static str {
         match self {
             HarnessMode::Standard => "standard",
+            HarnessMode::Lean => "lean",
             HarnessMode::Minimal => "minimal",
             HarnessMode::Auto => "auto",
         }
@@ -108,7 +114,8 @@ impl HarnessMode {
     pub fn parse_str(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "standard" | "full" | "default" | "off" => Some(HarnessMode::Standard),
-            "minimal" | "freehand" | "lean" | "on" => Some(HarnessMode::Minimal),
+            "lean" => Some(HarnessMode::Lean),
+            "minimal" | "freehand" | "on" => Some(HarnessMode::Minimal),
             "auto" | "frontier" => Some(HarnessMode::Auto),
             _ => None,
         }
@@ -118,10 +125,17 @@ impl HarnessMode {
     /// Explicit `Minimal` applies to all models; `Auto` enables `Minimal` on frontier cloud models.
     pub fn is_minimal_for(self, profile: &crate::tool_adapt::ModelProfile) -> bool {
         match self {
-            HarnessMode::Standard => false,
+            HarnessMode::Standard | HarnessMode::Lean => false,
             HarnessMode::Minimal => true,
             HarnessMode::Auto => !profile.is_tir && profile.is_frontier_cloud(),
         }
+    }
+
+    /// Resolve whether lean cold-start prompt capping, lazy pointers, and situational tool
+    /// gating should be active for `profile`.
+    pub fn uses_lean_cold_start(self, profile: &crate::tool_adapt::ModelProfile) -> bool {
+        matches!(self, HarnessMode::Lean | HarnessMode::Minimal)
+            || (self == HarnessMode::Auto && self.is_minimal_for(profile))
     }
 }
 
@@ -765,5 +779,53 @@ mod config_tests {
         assert_eq!(resolve_secret_handle(&vault, "plain-key"), None);
         assert_eq!(resolve_secret_handle(&vault, "secret://malformed"), None);
         assert_eq!(resolve_secret_handle(&vault, "secret:///noname"), None);
+    }
+
+    #[test]
+    fn harness_mode_lean_parsing_and_resolution() {
+        use crate::tool_adapt::ModelProfile;
+
+        assert_eq!(HarnessMode::default(), HarnessMode::Standard);
+        assert_eq!(HarnessMode::ALL.len(), 4);
+        assert!(HarnessMode::ALL.contains(&HarnessMode::Lean));
+        assert_eq!(HarnessMode::Lean.as_str(), "lean");
+        assert_eq!(HarnessMode::Lean.to_string(), "lean");
+
+        assert_eq!(HarnessMode::parse_str("lean"), Some(HarnessMode::Lean));
+        assert_eq!(HarnessMode::parse_str(" LEAN "), Some(HarnessMode::Lean));
+        assert_eq!(
+            HarnessMode::parse_str("minimal"),
+            Some(HarnessMode::Minimal)
+        );
+        assert_eq!(
+            HarnessMode::parse_str("freehand"),
+            Some(HarnessMode::Minimal)
+        );
+        assert_eq!(HarnessMode::parse_str("on"), Some(HarnessMode::Minimal));
+        assert_eq!(
+            HarnessMode::parse_str("standard"),
+            Some(HarnessMode::Standard)
+        );
+        assert_eq!(HarnessMode::parse_str("auto"), Some(HarnessMode::Auto));
+
+        let tir = ModelProfile::from_model_and_tir_mode("qwen4-35b-a3b", "kernel_merge");
+        let local = ModelProfile::from_model_and_tir_mode("glimmer-1.5-abliterated", "off");
+        let frontier =
+            ModelProfile::from_model_and_tir_mode("nous/anthropic/claude-opus-4-6", "off");
+
+        assert!(!HarnessMode::Standard.is_minimal_for(&frontier));
+        assert!(!HarnessMode::Lean.is_minimal_for(&frontier));
+        assert!(!HarnessMode::Lean.is_minimal_for(&tir));
+        assert!(!HarnessMode::Lean.is_minimal_for(&local));
+
+        assert!(!HarnessMode::Standard.uses_lean_cold_start(&frontier));
+        assert!(!HarnessMode::Standard.uses_lean_cold_start(&tir));
+        assert!(HarnessMode::Lean.uses_lean_cold_start(&tir));
+        assert!(HarnessMode::Lean.uses_lean_cold_start(&local));
+        assert!(HarnessMode::Lean.uses_lean_cold_start(&frontier));
+        assert!(HarnessMode::Minimal.uses_lean_cold_start(&tir));
+        assert!(HarnessMode::Auto.uses_lean_cold_start(&frontier));
+        assert!(!HarnessMode::Auto.uses_lean_cold_start(&tir));
+        assert!(!HarnessMode::Auto.uses_lean_cold_start(&local));
     }
 }

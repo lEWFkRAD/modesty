@@ -345,6 +345,16 @@ curl -fsSL https://raw.githubusercontent.com/lEWFkRAD/modesty/v0.1.0/install.sh 
 
 This downloads the prebuilt binary to `~/.local/bin/modesty`. Make sure that directory is in your PATH.
 
+To build both the CLI/TUI and the desktop GUI from source in one pass instead of downloading prebuilt binaries (requires `cargo`):
+
+```bash
+git clone https://github.com/lEWFkRAD/modesty.git
+cd modesty
+./install.sh --from-source          # omit --skip-desktop to get only the TUI
+```
+
+`MODESTY_FROM_SOURCE=1` does the same; set `MODESTY_SOURCE_DIR` to build from a checkout other than the current directory.
+
 ### Windows
 
 Download `modesty-Windows-X64.exe` from the [releases page](https://github.com/lEWFkRAD/modesty/releases/tag/v0.1.0) and run it. No toolchain required. The Windows set is complete on main and tagged v0.1.0, and the same installer is published as the Gitea v0.1.0 release asset.

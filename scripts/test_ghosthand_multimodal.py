@@ -604,6 +604,82 @@ class TestSightAndReflexUpgrades(unittest.TestCase):
         self.assertIsNone(mem.lookup("desktop", "chrome", "search for weather"))
         mpath.unlink(missing_ok=True)
 
+    def test_common_and_vision_utils_refactor(self) -> None:
+        import json
+
+        import ghosthand_common as gcommon
+        import ghosthand_daemon as daemon
+        import ghosthand_vision_utils as vutils
+
+        # Token loading precedence: env > explicit file
+        tpath = Path("/tmp/test_gh_common_tok")
+        tpath.write_text("file-tok-123\n", encoding="utf-8")
+        try:
+            self.assertEqual(gcommon.load_ghosthand_token(env={}, token_path=tpath), "file-tok-123")
+            self.assertEqual(
+                gcommon.ghosthand_auth_headers(env={"GHOSTHAND_AUTH_TOKEN": "env-tok-999"}, token_path=tpath),
+                {"Authorization": "Bearer env-tok-999"},
+            )
+        finally:
+            tpath.unlink(missing_ok=True)
+
+        # Hologram feed active-call guard prevents reflex from clobbering live voice call
+        fpath = Path("/tmp/test_gh_common_feed.json")
+        fpath.unlink(missing_ok=True)
+        try:
+            self.assertTrue(gcommon.write_hologram_feed("speaking", status="IN CALL · SPEAKING", energy=0.6, feed_path=str(fpath)))
+            self.assertFalse(gcommon.write_hologram_feed("coding", status="GHOSTHAND ACT", respect_active_call=True, feed_path=str(fpath)))
+            cur = json.loads(fpath.read_text(encoding="utf-8"))
+            self.assertEqual(cur["mode"], "speaking")
+            self.assertAlmostEqual(cur["energy"], 0.6, places=2)
+        finally:
+            fpath.unlink(missing_ok=True)
+
+        # Re-exports from ghosthand_vision_utils stay identical on ghosthand_daemon
+        self.assertIs(daemon.compute_delta_roi, vutils.compute_delta_roi)
+        self.assertIs(daemon.compute_foveated_roi, vutils.compute_foveated_roi)
+        self.assertIs(daemon._downscale_bgr_for_model, vutils.downscale_bgr_for_model)
+
+    def test_wayland_desktop_capture_overlay_filter_and_sight_region_bounds(self) -> None:
+        import ghosthand_daemon as daemon
+        import ghosthand_vision_utils as vutils
+
+        # Overlay window filter skips Modesty 3D mouse so real foreground app wins
+        self.assertTrue(daemon._is_overlay_window({"title": "Modesty Obsidian Mouse", "app_name": "modesty-hologram"}))
+        self.assertFalse(daemon._is_overlay_window({"title": "Inbox - Mozilla Thunderbird", "app_name": "thunderbird"}))
+
+        rt = object.__new__(daemon.UnifiedGhosthand)
+        rt.width = 1920
+        rt.height = 1080
+        rt.last_desktop_backend = "wayland_pipewire"
+        rt.list_windows = lambda ws: [  # type: ignore[method-assign]
+            {"title": "Modesty Obsidian Mouse", "app_name": "modesty-hologram", "pid": 999, "z_index": 99},
+            {"title": "Mozilla Firefox", "app_name": "firefox", "pid": 123, "z_index": 50},
+        ]
+        win = rt.resolve_window("desktop")
+        self.assertIsNotNone(win)
+        self.assertEqual(win["pid"], 123)  # type: ignore[index]
+
+        # sight_read_region uses full 4096x1152 desktop bounds (never inverted!) and returns sharp crop
+        rt._workspace_size = lambda ws: (4096, 1152) if ws == "desktop" else (1920, 1080)  # type: ignore[method-assign]
+        rt.get_pointer = lambda max_age_s=5.0: {"fresh": True, "x": 2800, "y": 600, "nx": 0.6836, "ny": 0.5208, "source": "gaze"}  # type: ignore[method-assign]
+        rt.snap_pointer_to_control = lambda *a, **kw: None  # type: ignore[method-assign]
+        rt.atspi = type("_A", (), {"available": False})()
+        rt._grab_bgr = lambda ws: (np.full((1152, 4096, 3), 42, dtype=np.uint8), 1.2)  # type: ignore[method-assign]
+
+        reg = rt.sight_read_region(workspace="desktop", radius=300, include_image=True)
+        bbox = reg["region"]["bbox"]
+        self.assertEqual(bbox, [2500, 300, 3100, 900])
+        self.assertLess(bbox[0], bbox[2])
+        self.assertEqual(reg["display_w"], 4096)
+        self.assertEqual(reg["window"]["pid"], 123)
+        self.assertIn("image_b64", reg)
+        self.assertTrue(len(reg["image_b64"]) > 200)
+        self.assertIn("ocr_text", reg)
+        self.assertIn("controls", reg)
+        self.assertTrue(vutils.WaylandShmDesktopCapture({"WAYLAND_DISPLAY": "wayland-0"}).is_wayland)
+        self.assertFalse(vutils.WaylandShmDesktopCapture({"DISPLAY": ":0"}).is_wayland)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -223,61 +223,145 @@ impl ModestyRuntime {
             None => self.live_system_prompt.read().await.clone(),
         };
         let minimal_mode = self.is_minimal_harness_for(profile).await;
-        let base = if minimal_mode && base_override.map(str::trim).unwrap_or("").is_empty() {
-            tool_adapt::minimal_frontier_system_lead(profile)
+        let lean_cold_start = self.is_lean_cold_start_for(profile).await;
+        let base = if base_override.map(str::trim).unwrap_or("").is_empty() {
+            if minimal_mode {
+                tool_adapt::minimal_frontier_system_lead(profile)
+            } else if lean_cold_start {
+                lean_local_system_lead(profile)
+            } else {
+                tool_adapt::adapt_system_prompt_for_profile(&raw_base, profile)
+            }
         } else {
             tool_adapt::adapt_system_prompt_for_profile(&raw_base, profile)
         };
         let mut sections = vec![base];
         let soul = self.read_memory_file("SOUL.md");
-        if !soul.trim().is_empty() {
-            let soul_body = if minimal_mode {
-                strip_local_routing_guardrails(soul.trim())
+        let soul_trimmed = soul.trim();
+        if !soul_trimmed.is_empty() {
+            let soul_raw = if minimal_mode || lean_cold_start {
+                strip_local_routing_guardrails(soul_trimmed)
             } else {
-                soul.trim().to_string()
+                soul_trimmed.to_string()
             };
-            if !soul_body.is_empty() {
+            if !soul_raw.is_empty() {
+                let soul_body = if lean_cold_start {
+                    cap_prompt_section(
+                        &soul_raw,
+                        800,
+                        "[... truncated; call read_file(\"~/.modesty/SOUL.md\") if needed ...]",
+                    )
+                } else {
+                    cap_prompt_section(
+                        &soul_raw,
+                        2_048,
+                        "[... truncated; read ~/.modesty/SOUL.md if needed ...]",
+                    )
+                };
                 sections.push(format!(
                     "## Soul & Voice (`~/.modesty/SOUL.md`)\n{soul_body}"
                 ));
             }
         }
         let user = self.read_memory_file("USER.md");
-        if !user.trim().is_empty() {
+        let user_trimmed = user.trim();
+        if !user_trimmed.is_empty() {
+            let user_body = if lean_cold_start {
+                cap_prompt_section(
+                    user_trimmed,
+                    512,
+                    "[... truncated; call read_file(\"~/.modesty/USER.md\") if needed ...]",
+                )
+            } else {
+                cap_prompt_section(
+                    user_trimmed,
+                    2_048,
+                    "[... truncated; read ~/.modesty/USER.md if needed ...]",
+                )
+            };
             sections.push(format!(
-                "## User Profile (`~/.modesty/USER.md`)\n{}",
-                user.trim()
+                "## User Profile (`~/.modesty/USER.md`)\n{user_body}"
             ));
         }
         let data_dir = self.data_dir_path();
         let firm_orders_md = read_orders_md_capped(&firm_orders_md_path(&data_dir));
         if !firm_orders_md.is_empty() {
+            let firm_body = if lean_cold_start {
+                cap_prompt_section(
+                    &firm_orders_md,
+                    4_096,
+                    "[... truncated; call read_file(\"~/.modesty/orders.firm.md\") if needed ...]",
+                )
+            } else {
+                cap_prompt_section(
+                    &firm_orders_md,
+                    8_192,
+                    "[... truncated; read ~/.modesty/orders.firm.md if needed ...]",
+                )
+            };
             sections.push(format!(
-                "## Firm General Orders (`orders.firm.md` — immutable)\n{}",
-                firm_orders_md
+                "## Firm General Orders (`orders.firm.md` — immutable)\n{firm_body}"
             ));
         }
         let owner_orders_md = read_orders_md_capped(&orders_md_path(&data_dir));
         if !owner_orders_md.is_empty() {
-            sections.push(format!(
-                "## General Orders (`~/.modesty/ORDERS.md`)\n{}",
+            let orders_body = if lean_cold_start && owner_orders_md.len() > 512 {
+                format!(
+                    "General Orders active at ~/.modesty/ORDERS.md ({} bytes); read on demand if needed.",
+                    owner_orders_md.len()
+                )
+            } else if lean_cold_start {
                 owner_orders_md
+            } else {
+                cap_prompt_section(
+                    &owner_orders_md,
+                    2_048,
+                    "[... truncated; read ~/.modesty/ORDERS.md if needed ...]",
+                )
+            };
+            sections.push(format!(
+                "## General Orders (`~/.modesty/ORDERS.md`)\n{orders_body}"
             ));
         }
         let memory = self.read_memory_file("MEMORY.md");
         let memory_clean = strip_generated_prompt_sections(memory.trim());
         if !memory_clean.is_empty() {
+            let memory_body = if lean_cold_start && memory_clean.len() > 512 {
+                format!(
+                    "`~/.modesty/MEMORY.md` ({} bytes) available via `read_file` / `hindsight_recall`.",
+                    memory_clean.len()
+                )
+            } else if lean_cold_start {
+                memory_clean
+            } else {
+                cap_prompt_section(
+                    &memory_clean,
+                    3_072,
+                    "[... truncated; call read_file(\"~/.modesty/MEMORY.md\") or hindsight_recall ...]",
+                )
+            };
             sections.push(format!(
-                "## Persistent Memory (`~/.modesty/MEMORY.md`)\n{memory_clean}"
+                "## Persistent Memory (`~/.modesty/MEMORY.md`)\n{memory_body}"
             ));
         }
-        // Module 4: Deterministic per-repo rules (MODESTY.md / AGENTS.md / .modesty/rules.md, capped at 16 KB)
+        // Module 4: Deterministic per-repo rules (MODESTY.md / AGENTS.md / .modesty/rules.md)
         if let Some((rule_path, rules)) = load_repo_rules(Path::new(&self.config.cwd)) {
             let rule_label = rule_path
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "MODESTY.md".to_string());
-            sections.push(format!("## Repository Rules (`{rule_label}`)\n{rules}"));
+            let pointer = format!(
+                "[... truncated; call read_file(\"{}\") if needed ...]",
+                rule_path.display()
+            );
+            let rules_body = if lean_cold_start {
+                cap_prompt_section(&rules, 1_536, &pointer)
+            } else {
+                cap_prompt_section(&rules, 4_096, &pointer)
+            };
+            sections.push(format!(
+                "## Repository Rules (`{rule_label}`)\n{rules_body}"
+            ));
         }
         // Module 4: Deterministic sorted 1-line skill catalog (full body loaded on demand via load_skill)
         let skill_reg = SkillRegistry::scan(&self.data_dir_path(), Path::new(&self.config.cwd));
@@ -328,7 +412,7 @@ impl ModestyRuntime {
             }
             sections.push(scope_note);
         }
-        if !minimal_mode {
+        if !lean_cold_start {
             let proprio_enabled = self.senses.proprio_config().enabled;
             // MOD-262: hide extended tools whose extension domain is disabled.
             let ext_list: Vec<&str> = Self::EXTENDED_BUILTIN_TOOL_NAMES
@@ -392,11 +476,15 @@ impl ModestyRuntime {
             None => self.live_system_prompt.read().await.clone(),
         };
         let minimal_mode = self.is_minimal_harness_for(profile).await;
-        let mode_key = if minimal_mode {
-            format!("{}:minimal", profile.prompt_cache_key())
+        let lean_cold_start = self.is_lean_cold_start_for(profile).await;
+        let mode_suffix = if minimal_mode {
+            "minimal"
+        } else if lean_cold_start {
+            "lean"
         } else {
-            profile.prompt_cache_key()
+            "standard"
         };
+        let mode_key = format!("{}:{mode_suffix}", profile.prompt_cache_key());
         let seq = self
             .session_prompt_seq
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -411,7 +499,8 @@ impl ModestyRuntime {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             if let Some(entry) = map.get_mut(session_id) {
-                if entry.scope_name == scope_name
+                if !entry.system_prompt.is_empty()
+                    && entry.scope_name == scope_name
                     && entry.base_prompt == base_prompt
                     && entry.model_mode_key == mode_key
                     && entry.user_md_snapshot.trim() == cur_user.trim()
@@ -454,6 +543,7 @@ impl ModestyRuntime {
                 .session_prompt_cache
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
+            let preserved_flags = map.get(session_id).and_then(|e| e.frozen_tool_flags);
             map.insert(
                 session_id.to_string(),
                 FrozenSessionPrompt {
@@ -467,6 +557,8 @@ impl ModestyRuntime {
                     last_used_seq: seq,
                     injected_tail_notes: Vec::new(),
                     pinned_user_stamps: Vec::new(),
+                    frozen_tool_flags: preserved_flags,
+                    suppressed_unchanged_tail_note: None,
                 },
             );
             if map.len() > MAX_COMPLETED_RECORDS {
@@ -480,6 +572,81 @@ impl ModestyRuntime {
             }
         }
         (sys_prompt, None)
+    }
+
+    /// Latch situational tool-surface flags `(has_plan, has_goal, has_open_loops)` on the
+    /// session's first turn and return the frozen tuple on every subsequent turn until the
+    /// session prompt cache is explicitly invalidated (e.g. via `/plan` or `/goal`).
+    pub(crate) async fn session_frozen_tool_flags(
+        &self,
+        session_id: &str,
+        live_plan: bool,
+        live_goal: bool,
+        live_loops: bool,
+    ) -> (bool, bool, bool) {
+        let seq = self
+            .session_prompt_seq
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut map = self
+            .session_prompt_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = map.get_mut(session_id) {
+            entry.last_used_seq = seq;
+            if let Some(flags) = entry.frozen_tool_flags {
+                return flags;
+            }
+            let latched = (live_plan, live_goal, live_loops);
+            entry.frozen_tool_flags = Some(latched);
+            return latched;
+        }
+        let latched = (live_plan, live_goal, live_loops);
+        map.insert(
+            session_id.to_string(),
+            FrozenSessionPrompt {
+                system_prompt: String::new(),
+                last_seen_memory_md: String::new(),
+                user_md_snapshot: String::new(),
+                soul_md_snapshot: String::new(),
+                scope_name: None,
+                base_prompt: String::new(),
+                model_mode_key: String::new(),
+                last_used_seq: seq,
+                injected_tail_notes: Vec::new(),
+                pinned_user_stamps: Vec::new(),
+                frozen_tool_flags: Some(latched),
+                suppressed_unchanged_tail_note: None,
+            },
+        );
+        if map.len() > MAX_COMPLETED_RECORDS {
+            if let Some(oldest_key) = map
+                .iter()
+                .min_by_key(|(_, v)| v.last_used_seq)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest_key);
+            }
+        }
+        latched
+    }
+
+    /// Clear pinned tail notes and user stamps after a compaction snapshot is saved so
+    /// already-baked pins are not re-injected out of range on Turn `T+1`, while retaining
+    /// `last_baked_tail_note` to suppress duplicate re-injection when the note is unchanged.
+    pub(crate) fn reset_session_prefix_pins(
+        &self,
+        session_id: &str,
+        last_baked_tail_note: Option<String>,
+    ) {
+        let mut map = self
+            .session_prompt_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = map.get_mut(session_id) {
+            entry.injected_tail_notes.clear();
+            entry.pinned_user_stamps.clear();
+            entry.suppressed_unchanged_tail_note = last_baked_tail_note;
+        }
     }
 
     /// Pin any *new* dynamic tail context note at `insert_idx` in `session_prompt_cache`
@@ -513,9 +680,12 @@ impl ModestyRuntime {
             let unchanged = entry
                 .injected_tail_notes
                 .last()
-                .is_some_and(|(_, prev)| prev == &note);
+                .map(|(_, prev)| prev)
+                .or(entry.suppressed_unchanged_tail_note.as_ref())
+                == Some(&note);
             if !unchanged {
                 entry.injected_tail_notes.push((insert_idx, note));
+                entry.suppressed_unchanged_tail_note = None;
             }
         }
         entry.injected_tail_notes.clone()
@@ -771,6 +941,40 @@ impl ModestyRuntime {
     }
 }
 
+/// Truncate `text` at a UTF-8 char boundary <= `max_bytes`, appending `pointer` if truncated.
+pub(crate) fn cap_prompt_section(text: &str, max_bytes: usize, pointer: &str) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let end = text.floor_char_boundary(max_bytes);
+    let head = text[..end].trim_end();
+    if pointer.is_empty() {
+        head.to_string()
+    } else if head.is_empty() {
+        pointer.to_string()
+    } else {
+        format!("{head}\n{pointer}")
+    }
+}
+
+/// Terse system lead for `HarnessMode::Lean` that preserves `read_file`/`search_files`/TIR,
+/// `self_rebuild`, `file_attach`, `web_search`/`web_fetch`, and authority rules in ~450-520 bytes.
+pub(crate) fn lean_local_system_lead(profile: &ModelProfile) -> String {
+    if profile.is_tir {
+        "You are Modesty, a self-modifiable Rust agent harness.\n\
+         Prefer parallel read-only calls (`read_file`, `search_files`, `hindsight_recall`) and native TIR (`python_calc`, `sys_probe`, `sandbox_*`); use `edit_file`/`write_file` and `terminal` for edits/commands.\n\
+         Self-edits: `~/modesty` (`SELF_MAP.md`) -> `self_rebuild` (never weaken safety/redaction/audit). Share files via `file_attach`; use `web_search`/`web_fetch` for external facts.\n\
+         Authority: safety > turn/`/plan` > General Orders > `/goal`/loops. Verify with real tool output."
+            .to_string()
+    } else {
+        "You are Modesty, a self-modifiable Rust agent harness.\n\
+         Use `read_file`, `search_files`, `edit_file`/`write_file`, `terminal`, and `hindsight_recall` for workspace and memory work.\n\
+         Self-edits: `~/modesty` (`SELF_MAP.md`) -> `self_rebuild` (never weaken safety/redaction/audit). Share files via `file_attach`; use `web_search`/`web_fetch` for external facts.\n\
+         Authority: safety > turn/`/plan` > General Orders > `/goal`/loops. Verify with real tool output."
+            .to_string()
+    }
+}
+
 /// Strip local-TIR routing guardrails (e.g. `RSI Learned Routing & Tool Guardrails`) from
 /// `SOUL.md` when running in minimal / Freehand mode on frontier cloud models so local-model
 /// crutches do not contradict minimal-mode shell-first execution.
@@ -974,4 +1178,198 @@ fn classify_memory_transition<'a>(last_seen: &str, current: &'a str) -> MemoryTr
         }
     }
     MemoryTransition::DestructiveRebuild
+}
+
+#[cfg(test)]
+mod prompt_efficiency_tests {
+    use super::*;
+    use crate::config::{HarnessMode, ModestyConfig};
+    use crate::tool_adapt::ModelProfile;
+    use modesty_secrets::SecretVault;
+
+    #[test]
+    fn cap_prompt_section_respects_utf8_boundary_and_pointer() {
+        let s = "hello world";
+        assert_eq!(cap_prompt_section(s, 50, "ptr"), "hello world");
+
+        let utf8 = "a🦀b";
+        // 'a' is 1 byte, '🦀' is 4 bytes (bytes 1..5). Capping at 3 bytes must back up to 1.
+        assert_eq!(cap_prompt_section(utf8, 3, "[more]"), "a\n[more]");
+    }
+
+    #[tokio::test]
+    async fn standard_and_lean_cold_start_caps_and_lazy_pointers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let repo_dir = tmp.path().join("repo");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&repo_dir).unwrap();
+
+        let big_soul = format!(
+            "# Soul\n{}\n## RSI Learned Routing & Tool Guardrails\n- old rule\n## End\n{}",
+            "S".repeat(3000),
+            "Z".repeat(500)
+        );
+        let big_user = format!("# User (Alex)\n{}", "U".repeat(3000));
+        let big_firm = format!("# Firm Orders\n{}", "F".repeat(5000));
+        let big_orders = format!("# Orders\n1. Verify edits.\n{}", "O".repeat(3000));
+        let big_memory = format!("# Memory\n- Fact 1\n{}", "M".repeat(4000));
+        let big_rules = format!("# Repo Rules\n{}", "R".repeat(5000));
+
+        std::fs::write(data_dir.join("SOUL.md"), &big_soul).unwrap();
+        std::fs::write(data_dir.join("USER.md"), &big_user).unwrap();
+        std::fs::write(data_dir.join("orders.firm.md"), &big_firm).unwrap();
+        std::fs::write(data_dir.join("ORDERS.md"), &big_orders).unwrap();
+        std::fs::write(data_dir.join("MEMORY.md"), &big_memory).unwrap();
+        std::fs::write(repo_dir.join("AGENTS.md"), &big_rules).unwrap();
+
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            cwd: repo_dir.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let tir = ModelProfile::from_model_and_tir_mode("qwen4-35b-a3b", "kernel_merge");
+
+        // 1. Standard mode caps oversized sections while keeping Extended Tools & Memory.
+        let std_prompt = rt
+            .compose_system_prompt_for_scope_and_profile(None, &tir)
+            .await;
+        assert!(std_prompt.contains("## Extended Tools & Memory"));
+        assert!(std_prompt.contains("[... truncated; read ~/.modesty/SOUL.md if needed ...]"));
+        assert!(std_prompt.contains("[... truncated; read ~/.modesty/USER.md if needed ...]"));
+        assert!(std_prompt.contains("[... truncated; read ~/.modesty/ORDERS.md if needed ...]"));
+        assert!(std_prompt.contains("call read_file(\"~/.modesty/MEMORY.md\") or hindsight_recall"));
+        assert!(std_prompt.contains("call read_file(") && std_prompt.contains("AGENTS.md"));
+        // Firm orders cap at 8192 in Standard so 5KB fits cleanly.
+        assert!(std_prompt.contains(&big_firm));
+
+        // 2. Lean mode uses terse lead, tighter caps, lazy pointers, and omits Extended Tools.
+        rt.set_harness_mode(HarnessMode::Lean).await;
+        let lean_prompt = rt
+            .compose_system_prompt_for_scope_and_profile(None, &tir)
+            .await;
+        assert!(lean_prompt.len() < std_prompt.len());
+        assert!(!lean_prompt.contains("## Extended Tools & Memory"));
+        assert!(!lean_prompt.contains("RSI Learned Routing"));
+        assert!(lean_prompt.contains("`self_rebuild`"));
+        assert!(lean_prompt.contains("`file_attach`"));
+        assert!(lean_prompt.contains("General Orders active at ~/.modesty/ORDERS.md"));
+        assert!(!lean_prompt.contains(&"O".repeat(200)));
+        assert!(
+            lean_prompt.contains("~/.modesty/MEMORY.md")
+                && lean_prompt.contains("hindsight_recall")
+        );
+        assert!(!lean_prompt.contains(&"M".repeat(200)));
+        assert!(lean_prompt.contains("read_file(\"~/.modesty/orders.firm.md\")"));
+
+        // 3. Mid-session mode switch (Standard -> Lean) updates FrozenSessionPrompt instead of
+        //    returning a stale Standard prompt, and Lean MEMORY.md SafeAppend still works!
+        let sid = rt.create_session().await;
+        rt.set_harness_mode(HarnessMode::Standard).await;
+        let (p_std, d1) = rt
+            .session_system_prompt_and_memory_delta_for_profile(&sid, None, &tir)
+            .await;
+        assert!(d1.is_none());
+        assert!(p_std.contains("## Extended Tools & Memory"));
+
+        rt.set_harness_mode(HarnessMode::Lean).await;
+        let (p_lean, d2) = rt
+            .session_system_prompt_and_memory_delta_for_profile(&sid, None, &tir)
+            .await;
+        assert!(d2.is_none());
+        assert!(!p_lean.contains("## Extended Tools & Memory"));
+
+        // Appending to MEMORY.md emits a SafeAppend delta while keeping Lean message 0 frozen.
+        let appended_mem = format!("{big_memory}\n- New mid-session fact");
+        std::fs::write(data_dir.join("MEMORY.md"), &appended_mem).unwrap();
+        let (p_lean2, d3) = rt
+            .session_system_prompt_and_memory_delta_for_profile(&sid, None, &tir)
+            .await;
+        assert_eq!(p_lean2, p_lean);
+        assert!(d3
+            .as_deref()
+            .is_some_and(|s| s.contains("New mid-session fact")));
+
+        // 4. Small ORDERS.md and MEMORY.md (<= 512 B) stay inline in Lean mode.
+        std::fs::write(data_dir.join("ORDERS.md"), "1. Short order.").unwrap();
+        std::fs::write(data_dir.join("MEMORY.md"), "- Short memory.").unwrap();
+        let lean_small = rt
+            .compose_system_prompt_for_scope_and_profile(None, &tir)
+            .await;
+        assert!(lean_small.contains("1. Short order."));
+        assert!(lean_small.contains("- Short memory."));
+    }
+
+    #[tokio::test]
+    async fn frozen_tool_flags_and_reset_prefix_pins_behave_deterministically() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = ModestyConfig {
+            data_dir: tmp.path().join("data").to_string_lossy().to_string(),
+            cwd: tmp.path().to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let tir = ModelProfile::from_model_and_tir_mode("qwen4-35b-a3b", "kernel_merge");
+
+        // Order 1: session_frozen_tool_flags called BEFORE session_system_prompt_and_memory_delta.
+        let sid1 = rt.create_session().await;
+        assert_eq!(
+            rt.session_frozen_tool_flags(&sid1, false, true, false)
+                .await,
+            (false, true, false)
+        );
+        let _ = rt
+            .session_system_prompt_and_memory_delta_for_profile(&sid1, None, &tir)
+            .await;
+        // Subsequent turns stay frozen even if live state flips.
+        assert_eq!(
+            rt.session_frozen_tool_flags(&sid1, true, false, true).await,
+            (false, true, false)
+        );
+
+        // Explicit session invalidation allows re-latching on the next turn.
+        rt.invalidate_session_prompt_cache(&sid1);
+        assert_eq!(
+            rt.session_frozen_tool_flags(&sid1, true, false, true).await,
+            (true, false, true)
+        );
+
+        // Order 2: session_system_prompt_and_memory_delta called BEFORE session_frozen_tool_flags.
+        let sid2 = rt.create_session().await;
+        let _ = rt
+            .session_system_prompt_and_memory_delta_for_profile(&sid2, None, &tir)
+            .await;
+        assert_eq!(
+            rt.session_frozen_tool_flags(&sid2, true, false, false)
+                .await,
+            (true, false, false)
+        );
+        assert_eq!(
+            rt.session_frozen_tool_flags(&sid2, false, true, true).await,
+            (true, false, false)
+        );
+
+        // Test reset_session_prefix_pins suppressing unchanged baked note on Turn T+1.
+        let p1 = rt.resolve_pinned_tail_notes(&sid2, 3, 2, Some("goal v1".into()));
+        assert_eq!(p1, vec![(2, "goal v1".to_string())]);
+        let _ = rt.resolve_pinned_user_stamps(&sid2, 3, 2, Some("<turn-clock>".into()));
+
+        rt.reset_session_prefix_pins(&sid2, Some("goal v1".into()));
+        // Unchanged note is suppressed (empty pins, no duplicate re-injection).
+        let p_after_compact = rt.resolve_pinned_tail_notes(&sid2, 5, 4, Some("goal v1".into()));
+        assert!(p_after_compact.is_empty());
+
+        // Changed note is appended cleanly at the new index.
+        let p_changed = rt.resolve_pinned_tail_notes(&sid2, 7, 6, Some("goal v2".into()));
+        assert_eq!(p_changed, vec![(6, "goal v2".to_string())]);
+
+        // invalidate_all_session_prompt_caches clears both sessions.
+        rt.invalidate_all_session_prompt_caches();
+        assert_eq!(
+            rt.session_frozen_tool_flags(&sid2, false, false, false)
+                .await,
+            (false, false, false)
+        );
+    }
 }

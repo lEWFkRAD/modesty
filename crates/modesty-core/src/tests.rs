@@ -1140,8 +1140,8 @@ async fn sentinel_case_dedup_and_approve_applies_diff_with_audit() {
     assert_eq!(audit_report.verified, 1);
 }
 
-#[test]
-fn offload_large_tool_output_writes_scratch_and_keeps_small_inline() {
+#[tokio::test]
+async fn offload_large_tool_output_writes_scratch_and_keeps_small_inline() {
     let tmp = tempfile::tempdir().unwrap();
     let small = "line 1\nline 2\nline 3";
     let unchanged = offload_large_tool_output(tmp.path(), "sess-12345678", "terminal", small);
@@ -1181,25 +1181,90 @@ fn offload_large_tool_output_writes_scratch_and_keeps_small_inline() {
         assert_eq!(mode, 0o600);
     }
 
-    // Subagent reports and bounded read_file outputs stay inline up to their higher caps
-    // so parent turns do not churn paging through scratch files.
+    // Subagent reports and bounded read_file outputs stay inline up to their tightened 16 KB
+    // caps (300 lines for subagent, 250 lines for read_file) and offload above them.
+    let subagent_small: String = (1..=220)
+        .map(|i| format!("finding-{i:03}: {}", "detail_text_".repeat(4)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(subagent_small.len() > 6144 && subagent_small.len() <= 16_384);
+    let kept_sub =
+        offload_large_tool_output(tmp.path(), "sess-12345678", "subagent", &subagent_small);
+    assert_eq!(kept_sub, subagent_small);
+
     let subagent_report: String = (1..=350)
         .map(|i| format!("finding-{i:03}: {}", "detail_text_".repeat(5)))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(subagent_report.len() > 20_000 && subagent_report.len() < 65_536);
-    let kept_sub =
+    assert!(subagent_report.len() > 16_384);
+    let offloaded_sub =
         offload_large_tool_output(tmp.path(), "sess-12345678", "subagent", &subagent_report);
-    assert_eq!(kept_sub, subagent_report);
+    assert!(offloaded_sub.contains("offloaded to"));
 
     let read_chunk: String = (1..=200)
         .map(|i| format!("{i:>4}| {}", "source_line_".repeat(5)))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(read_chunk.len() > 6144 && read_chunk.len() < 24_576);
+    assert!(read_chunk.len() > 6144 && read_chunk.len() <= 16_384);
     let kept_read =
         offload_large_tool_output(tmp.path(), "sess-12345678", "read_file", &read_chunk);
     assert_eq!(kept_read, read_chunk);
+
+    let big_read: String = (1..=280)
+        .map(|i| format!("{i:>4}| {}", "source_line_".repeat(5)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(big_read.len() > 16_384);
+    let offloaded_read =
+        offload_large_tool_output(tmp.path(), "sess-12345678", "read_file", &big_read);
+    assert!(offloaded_read.contains("offloaded to"));
+
+    // >12 KB terminal output from EffectEngine is NOT pre-truncated at 12 KB and lands
+    // intact in scratch via offload_large_tool_output.
+    let audit = Arc::new(AuditLog::in_memory().unwrap());
+    let redactor = Arc::new(std::sync::RwLock::new(SecretRedactor::new(vec![])));
+    let engine = EffectEngine::new(EffectPolicy::default(), audit, redactor, None);
+    engine.set_auto_approve(true);
+    let script = "python3 -c 'print(\"H\"*10000 + \"MIDDLE_MARKER_20KB\" + \"T\"*10000)'";
+    let outcome = engine
+        .execute(
+            "sess-12345678",
+            &EffectRequest::ExecCommand {
+                command: script.to_string(),
+                cwd: None,
+                timeout_secs: Some(15),
+            },
+            "auto",
+            None,
+        )
+        .await;
+    assert!(outcome.ok, "expected python3 exec ok: {}", outcome.output);
+    assert!(outcome.output.len() > 20_000);
+    assert!(
+        !outcome.output.contains("truncated") && !outcome.output.contains("bytes of output"),
+        "EffectEngine must not pre-truncate >12KB output: {}",
+        &outcome.output[..outcome.output.len().min(200)]
+    );
+    assert!(outcome.output.contains("MIDDLE_MARKER_20KB"));
+    let term_offloaded =
+        offload_large_tool_output(tmp.path(), "sess-12345678", "terminal", &outcome.output);
+    assert!(term_offloaded.contains("offloaded to"));
+    let scratch_term = std::fs::read_dir(tmp.path().join("scratch"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains("_terminal_"))
+                && std::fs::read_to_string(p)
+                    .map(|s| s.contains("MIDDLE_MARKER_20KB"))
+                    .unwrap_or(false)
+        })
+        .expect("scratch file for >20KB terminal output must contain intact middle marker");
+    assert!(std::fs::read_to_string(scratch_term)
+        .unwrap()
+        .contains("MIDDLE_MARKER_20KB"));
 }
 
 #[tokio::test]
@@ -3847,7 +3912,8 @@ async fn lean_qwen4_harness_gates_tools_and_scales_context_and_budgets() {
         183_500
     );
 
-    // 3. Adaptive reasoning budget caps short round-0 questions and deep follow-ups.
+    // 3. Adaptive reasoning budget caps short round-0 questions and deep follow-ups across
+    //    Medium/High/Max, active goals/plans, and non-TIR local profiles.
     assert_eq!(
         crate::runtime::turn_loop::adaptive_reasoning_budget_cap(
             12_288,
@@ -3890,8 +3956,54 @@ async fn lean_qwen4_harness_gates_tools_and_scales_context_and_budgets() {
             false,
             false,
         ),
-        None
+        Some(3072)
     );
+    assert_eq!(
+        crate::runtime::turn_loop::adaptive_reasoning_budget_cap(
+            12_288,
+            ThinkingLevel::Medium,
+            0,
+            "hi",
+            false,
+            false,
+        ),
+        Some(2048)
+    );
+    assert_eq!(
+        crate::runtime::turn_loop::adaptive_reasoning_budget_cap(
+            12_288,
+            ThinkingLevel::Medium,
+            2,
+            "continue",
+            true,
+            true,
+        ),
+        Some(4096)
+    );
+    assert_eq!(
+        crate::runtime::turn_loop::adaptive_reasoning_budget_cap(
+            12_288,
+            ThinkingLevel::High,
+            2,
+            "continue",
+            true,
+            true,
+        ),
+        Some(6144)
+    );
+    assert_eq!(
+        crate::runtime::turn_loop::adaptive_reasoning_budget_cap(
+            12_288,
+            ThinkingLevel::Max,
+            2,
+            "continue",
+            true,
+            true,
+        ),
+        Some(8192)
+    );
+    let glimmer = ModelProfile::from_model_and_tir_mode("glimmer-1.5-abliterated", "off");
+    assert!(!glimmer.is_cloud && !glimmer.is_tir);
 
     // 4. Lean turn tool surface gates situational tools & exposes describe_tool.
     let dir = std::env::temp_dir().join(format!("modesty_lean_tools_{}", uuid::Uuid::new_v4()));

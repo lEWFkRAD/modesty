@@ -310,6 +310,13 @@ impl SessionStore {
                 items_json TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS session_compactions (
+                session_id TEXT PRIMARY KEY,
+                through_message_id INTEGER NOT NULL,
+                messages_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+            );
             CREATE TABLE IF NOT EXISTS subagent_runs (
                 id TEXT PRIMARY KEY,
                 parent_session_id TEXT NOT NULL,

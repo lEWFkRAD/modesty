@@ -51,6 +51,11 @@ _SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
+from ghosthand_common import (
+    DEFAULT_TOKEN_PATH,
+    default_token_path as _default_token_path,
+    load_ghosthand_token as load_ghosthand_auth_token,
+)
 from ghosthand_math import (
     FastX11WindowIndex,
     ShmDisplayCapture,
@@ -59,18 +64,25 @@ from ghosthand_math import (
     fast_visual_diff,
     wait_until_settled,
 )
+from ghosthand_vision_utils import (
+    JPEG_QUALITY,
+    MODEL_IMAGE_MAX_SIDE,
+    WaylandShmDesktopCapture,
+    compute_delta_roi,
+    compute_foveated_roi,
+    downscale_bgr_for_model as _downscale_bgr_for_model,
+    draw_gaze_reticle_bgr,
+    encode_model_jpeg as _encode_model_jpeg_impl,
+)
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8767
 DEFAULT_GHOST_DISPLAY = ":99"
 DEFAULT_WIDTH = 1920
 DEFAULT_HEIGHT = 1080
-JPEG_QUALITY = 80
-MODEL_IMAGE_MAX_SIDE = 1280
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_VERSION = "2.1.0-unified-fastvoice"
 
-DEFAULT_TOKEN_PATH = Path.home() / ".modesty" / "ghosthand_token"
 MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024
 # Strict allowlist for the legacy /launch endpoint (disabled by default). The
 # endpoint never runs a shell; command must be a single allowlisted executable.
@@ -94,31 +106,6 @@ LAUNCH_ALLOWED_EXECUTABLES = frozenset({
 _LAUNCH_FORBIDDEN_ARGS = frozenset({"-e", "--", "-x", "-c", "--command", "-exec"})
 
 _TURBOJPEG = TurboJpegEncoder()
-
-
-def _default_token_path(env: Any = None) -> Path:
-    env = os.environ if env is None else env
-    override = (env.get("GHOSTHAND_TOKEN_FILE") or "").strip()
-    if override:
-        return Path(override).expanduser()
-    return Path.home() / ".modesty" / "ghosthand_token"
-
-
-def load_ghosthand_auth_token(
-    env: Any = None,
-    token_path: str | os.PathLike[str] | None = None,
-) -> str | None:
-    """Read the Ghosthand bearer token from env or the 0600 token file."""
-    env = os.environ if env is None else env
-    from_env = (env.get("GHOSTHAND_AUTH_TOKEN") or "").strip()
-    if from_env:
-        return from_env
-    path = Path(token_path) if token_path is not None else _default_token_path(env)
-    try:
-        token = path.read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    return token or None
 
 
 def load_or_create_auth_token(
@@ -235,31 +222,10 @@ def validate_launch_target(command: str, args: Any = None) -> str:
     return resolved
 
 
-def _downscale_bgr_for_model(bgr: np.ndarray, max_side: int = MODEL_IMAGE_MAX_SIDE) -> np.ndarray:
-    """Cap image long edge to max_side (default 1280px) before sending to an LLM."""
-    h, w = bgr.shape[:2]
-    long_edge = max(h, w)
-    if max_side <= 0 or long_edge <= max_side:
-        return bgr
-    scale = max_side / float(long_edge)
-    nw, nh = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
-    try:
-        import cv2  # type: ignore
-        return cv2.resize(bgr, (nw, nh), interpolation=cv2.INTER_AREA)
-    except Exception:
-        rgb = bgr[:, :, :3][:, :, ::-1]
-        resized = Image.fromarray(rgb).resize((nw, nh), Image.Resampling.BILINEAR)
-        return np.asarray(resized, dtype=np.uint8)[:, :, ::-1]
-
-
 def _encode_model_jpeg(bgr: np.ndarray, *, max_side: int = MODEL_IMAGE_MAX_SIDE, quality: int = JPEG_QUALITY) -> bytes | None:
-    scaled = _downscale_bgr_for_model(bgr, max_side=max_side)
-    if _TURBOJPEG.available:
-        return _TURBOJPEG.encode_bgr_array(scaled, quality=quality)
-    buf = io.BytesIO()
-    rgb = scaled[:, :, :3][:, :, ::-1]
-    Image.fromarray(rgb).save(buf, format="JPEG", quality=quality)
-    return buf.getvalue()
+    return _encode_model_jpeg_impl(bgr, turbojpeg=_TURBOJPEG, max_side=max_side, quality=quality)
+
+
 _XERR_CB_TYPE = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
 _XERR_NOOP = _XERR_CB_TYPE(lambda _d, _e: 0)
 
@@ -1184,7 +1150,14 @@ def _resolve_desktop_x11_env() -> dict[str, str]:
         for line in out.splitlines():
             if "=" in line:
                 k, v = line.split("=", 1)
-                if k in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS") and v.strip():
+                if k in (
+                    "DISPLAY",
+                    "XAUTHORITY",
+                    "DBUS_SESSION_BUS_ADDRESS",
+                    "WAYLAND_DISPLAY",
+                    "XDG_SESSION_TYPE",
+                    "XDG_RUNTIME_DIR",
+                ) and v.strip():
                     env[k] = v.strip()
     except Exception:
         pass
@@ -1192,81 +1165,18 @@ def _resolve_desktop_x11_env() -> dict[str, str]:
     return env
 
 
-def compute_delta_roi(
-    w: int,
-    h: int,
-    change_bbox: list[int] | tuple[int, int, int, int] | None,
-    *,
-    area_thresh: float = 0.28,
-    pad: int = 96,
-    min_w: int = 320,
-    min_h: int = 240,
-) -> tuple[int, int, int, int] | None:
-    """Compute a padded delta-vision ROI crop (rx0, ry0, rw, rh) when <area_thresh of display changed.
-
-    Returns None when the change covers too much of the display (caller should send full frame).
-    """
-    if not change_bbox or len(change_bbox) != 4 or w <= 0 or h <= 0:
-        return None
-    x0 = max(0, min(int(w), int(change_bbox[0])))
-    y0 = max(0, min(int(h), int(change_bbox[1])))
-    x1 = max(0, min(int(w), int(change_bbox[2])))
-    y1 = max(0, min(int(h), int(change_bbox[3])))
-    if x1 <= x0 or y1 <= y0:
-        return None
-    full_area = float(w * h)
-    if float((x1 - x0) * (y1 - y0)) / full_area >= area_thresh:
-        return None
-    rx0 = max(0, x0 - pad)
-    ry0 = max(0, y0 - pad)
-    rx1 = min(int(w), x1 + pad)
-    ry1 = min(int(h), y1 + pad)
-    # Enforce minimum readable crop dimensions centered on the change box
-    if (rx1 - rx0) < min_w and w >= min_w:
-        cx = (rx0 + rx1) // 2
-        rx0 = max(0, min(int(w) - min_w, cx - min_w // 2))
-        rx1 = rx0 + min_w
-    if (ry1 - ry0) < min_h and h >= min_h:
-        cy = (ry0 + ry1) // 2
-        ry0 = max(0, min(int(h) - min_h, cy - min_h // 2))
-        ry1 = ry0 + min_h
-    rw = rx1 - rx0
-    rh = ry1 - ry0
-    if rw <= 0 or rh <= 0 or float(rw * rh) / full_area >= 0.50:
-        return None
-    return (int(rx0), int(ry0), int(rw), int(rh))
+_OVERLAY_WINDOW_MARKERS = (
+    "modesty obsidian mouse",
+    "modesty-hologram",
+    "ghosthand_overlay",
+    "ghosthand sight",
+)
 
 
-def compute_foveated_roi(
-    w: int,
-    h: int,
-    *,
-    focus_x: int | None = None,
-    focus_y: int | None = None,
-    zoom: bool = False,
-) -> tuple[int, int, int, int] | None:
-    """Compute a high-resolution foveated crop for super-ultrawide/dual displays or stuck-click zoom recovery.
-
-    - When `zoom=True` and `(focus_x, focus_y)` is given: returns a crisp 960x640 crop centered on the target.
-    - When `w / h > 2.2` (e.g. 4096x1152 dual-monitor): returns a 16:9-proportioned viewport (~2048x1152)
-      centered horizontally on gaze / cursor / active window so text stays 2x sharper (4x pixels) at 1280px max_side.
-    """
-    if w <= 0 or h <= 0:
-        return None
-    if zoom and focus_x is not None and focus_y is not None:
-        zw = min(int(w), 960)
-        zh = min(int(h), 640)
-        rx0 = max(0, min(int(w) - zw, int(focus_x) - zw // 2))
-        ry0 = max(0, min(int(h) - zh, int(focus_y) - zh // 2))
-        return (rx0, ry0, zw, zh)
-    if (float(w) / float(h)) > 2.2:
-        vw = min(int(w), max(1280, int(round(h * 1.78))))
-        if vw >= int(w * 0.92):
-            return None
-        fx = int(focus_x) if focus_x is not None else (w // 2)
-        rx0 = max(0, min(int(w) - vw, fx - vw // 2))
-        return (rx0, 0, vw, int(h))
-    return None
+def _is_overlay_window(win: dict[str, Any]) -> bool:
+    title = str(win.get("title") or "").lower()
+    app = str(win.get("app_name") or "").lower()
+    return any(m in title or m in app for m in _OVERLAY_WINDOW_MARKERS)
 
 
 class UnifiedGhosthand:
@@ -1291,6 +1201,8 @@ class UnifiedGhosthand:
             os.environ["XAUTHORITY"] = self.desktop_env["XAUTHORITY"]
         self.desktop_win_index = FastX11WindowIndex(display=self.desktop_env.get("DISPLAY", ":0"), ttl_s=0.6)
         self.desktop_input = DirectXTestInput(display=self.desktop_env.get("DISPLAY", ":0"))
+        self.desktop_wayland = WaylandShmDesktopCapture(self.desktop_env, idle_timeout_s=30.0)
+        self.last_desktop_backend: str = "wayland_pipewire" if self.desktop_wayland.is_wayland else "x11"
         self.atspi = DirectCAtspiEngine()
         self.vision = InProcessDexterEngine("cuda:0" if torch.cuda.is_available() else "cpu")
         self._prewarm_lock = threading.Lock()
@@ -1375,6 +1287,7 @@ class UnifiedGhosthand:
             self.ghost_shm.close()
         if self.ghost_input:
             self.ghost_input.close()
+        self.desktop_wayland.close()
         self.desktop_input.close()
 
     def capture_ghost_jpeg(self, quality: int = JPEG_QUALITY) -> tuple[bytes, float]:
@@ -1660,12 +1573,26 @@ class UnifiedGhosthand:
         except Exception:
             return []
 
+    def _workspace_size(self, workspace: str) -> tuple[int, int]:
+        ws = (workspace or "ghost").lower()
+        if ws == "desktop":
+            try:
+                dw, dh = self.desktop_win_index.display_size()
+                if dw > 0 and dh > 0:
+                    return int(dw), int(dh)
+            except Exception:
+                pass
+        return int(self.width), int(self.height)
+
     def resolve_window(self, workspace: str, window_title: str | None = None, pid: int | None = None) -> dict[str, Any] | None:
         wins = self.list_windows(workspace)
         needle = (window_title or "").strip().lower()
+        filter_overlays = (workspace or "").lower() == "desktop" and not needle and pid is None
         matches: list[tuple[int, dict[str, Any]]] = []
         for w in wins:
             if pid is not None and w.get("pid") != pid:
+                continue
+            if filter_overlays and _is_overlay_window(w):
                 continue
             if needle and needle not in str(w.get("title") or "").lower() and needle not in str(w.get("app_name") or "").lower():
                 continue
@@ -1674,7 +1601,10 @@ class UnifiedGhosthand:
             matches.sort(key=lambda pair: pair[0], reverse=True)
             return matches[0][1]
         if window_title is None and pid is None and wins:
-            return sorted(wins, key=lambda w: int(w.get("z_index") or 0), reverse=True)[0]
+            non_ov = [w for w in wins if not (filter_overlays and _is_overlay_window(w))]
+            if not non_ov:
+                return None
+            return sorted(non_ov, key=lambda w: int(w.get("z_index") or 0), reverse=True)[0]
         return None
 
     def launch_app(self, command: str, args: list[str] | None = None, workspace: str = "ghost") -> dict[str, Any]:
@@ -1732,14 +1662,22 @@ class UnifiedGhosthand:
         if workspace == "ghost":
             assert self.ghost_shm is not None
             return self.ghost_shm.grab_bgr()
-        # Desktop :0 fast X11 window composite onto display-local canvas
+        dw, dh = self._workspace_size("desktop")
+        # 1. Native Wayland compositor capture via Mutter ScreenCast -> PipeWire -> /dev/shm
+        #    Captures ALL Wayland + XWayland windows across the full desktop (e.g. 5120x1440 -> 4096x1152 logical)
+        wl_cap = getattr(self, "desktop_wayland", None)
+        if wl_cap is not None and wl_cap.is_wayland:
+            wl_res = wl_cap.grab_bgr(target_w=dw, target_h=dh)
+            if wl_res is not None:
+                self.last_desktop_backend = "wayland_pipewire"
+                return wl_res
+        # 2. X11 fallback (non-Wayland sessions or if Mutter ScreenCast is unavailable)
         t0 = time.perf_counter()
+        self.last_desktop_backend = "x11"
         wins = self.list_windows("desktop")
-        # Use target display size or 1920x1080 crop
-        dw, dh = self.desktop_win_index.display_size()
         import dexter_pointer_mcp as _dpm  # reuse FastX11Capture cleanly
         fx = _dpm.FastX11Capture(display=self.desktop_env.get("DISPLAY", ":0"))
-        canvas = np.full((min(dh, 1152), min(dw, 2560), 3), 24, dtype=np.uint8)
+        canvas = np.full((dh, dw, 3), 24, dtype=np.uint8)
         for w in sorted(wins, key=lambda item: int(item.get("z_index") or 0)):
             try:
                 pil, _, _ = fx.capture_window(int(w["window_id"]))
@@ -2108,23 +2046,33 @@ class UnifiedGhosthand:
         *,
         x: int | None = None,
         y: int | None = None,
-        radius: int = 240,
+        radius: int = 320,
         workspace: str = "ghost",
+        include_image: bool = False,
     ) -> dict[str, Any]:
         """Foveated read-only inspection around the user's eye-gaze / fingertip pointer.
 
-        Designed for Barbatos in-loop TIR (<5 ms): collects AT-SPI controls and
-        visible text inside `[x-radius, x+radius] x [y-radius, y+radius]` without
-        sending a full 1080p screenshot into model context.
+        Collects AT-SPI controls and visible text inside `[x-radius, x+radius] x [y-radius, y+radius]`
+        using the real workspace dimensions (`4096x1152` on desktop, `1920x1080` on ghost) and optionally
+        returns a sharp foveated JPEG crop centered directly on `(x, y)` with a gaze reticle.
         """
         t0 = time.perf_counter()
         ws = (workspace or "ghost").lower()
+        dw, dh = self._workspace_size(ws)
         ptr = self.get_pointer(max_age_s=5.0)
-        cx = int(x) if x is not None else int(ptr.get("x") or self.width // 2)
-        cy = int(y) if y is not None else int(ptr.get("y") or self.height // 2)
-        r = max(40, min(int(radius), 600))
+        if x is not None and y is not None:
+            cx, cy = int(x), int(y)
+        elif ptr.get("fresh") and ptr.get("x") is not None and ptr.get("y") is not None:
+            cx, cy = int(ptr["x"]), int(ptr["y"])
+        elif ptr.get("nx") is not None and ptr.get("ny") is not None and ptr.get("source") != "none":
+            cx, cy = int(round(float(ptr["nx"]) * dw)), int(round(float(ptr["ny"]) * dh))
+        else:
+            cx, cy = dw // 2, dh // 2
+        cx = max(0, min(dw - 1, cx))
+        cy = max(0, min(dh - 1, cy))
+        r = max(80, min(int(radius), 640))
         x0, y0 = max(0, cx - r), max(0, cy - r)
-        x1, y1 = min(self.width, cx + r), min(self.height, cy + r)
+        x1, y1 = min(dw, cx + r), min(dh, cy + r)
 
         target_win = self.resolve_window(ws)
         nearby: list[dict[str, Any]] = []
@@ -2155,22 +2103,51 @@ class UnifiedGhosthand:
             nearby.sort(key=lambda item: item["distance_px"])
 
         snapped = ptr.get("snapped") or self.snap_pointer_to_control(
-            cx / float(max(1, self.width)),
-            cy / float(max(1, self.height)),
+            cx / float(max(1, dw)),
+            cy / float(max(1, dh)),
             workspace=ws,
             source=str(ptr.get("source") or "gaze"),
         )
-        return {
+        crop_b64: str | None = None
+        crop_roi: list[int] | None = None
+        if include_image:
+            try:
+                bgr, _ = self._grab_bgr(ws)
+                bh, bw = bgr.shape[:2]
+                # Use a readable 960x640 (or >= 2*r) foveated window around gaze point
+                cw = min(bw, max(960, r * 2))
+                ch = min(bh, max(640, r * 2))
+                sx = int(round(cx * (bw / float(max(1, dw)))))
+                sy = int(round(cy * (bh / float(max(1, dh)))))
+                rx0 = max(0, min(bw - cw, sx - cw // 2))
+                ry0 = max(0, min(bh - ch, sy - ch // 2))
+                crop = bgr[ry0 : ry0 + ch, rx0 : rx0 + cw]
+                annotated = draw_gaze_reticle_bgr(crop, sx - rx0, sy - ry0)
+                jpg = _encode_model_jpeg(annotated, max_side=960, quality=84)
+                if jpg:
+                    crop_b64 = base64.b64encode(jpg).decode("ascii")
+                    crop_roi = [rx0, ry0, cw, ch]
+            except Exception:
+                crop_b64 = None
+        out: dict[str, Any] = {
             "ok": True,
             "workspace": ws,
-            "region": {"x": cx, "y": cy, "radius": r, "bbox": [x0, y0, x1, y1]},
+            "display_w": dw,
+            "display_h": dh,
+            "capture_backend": getattr(self, "last_desktop_backend", "x11") if ws == "desktop" else "mit_shm",
+            "region": {"x": cx, "y": cy, "radius": r, "bbox": [x0, y0, x1, y1], "crop_roi": crop_roi},
             "window": {"title": target_win.get("title") or "", "pid": target_win.get("pid")} if target_win else None,
             "pointer": ptr,
             "snapped": snapped,
             "nearby_controls": nearby[:12],
+            "controls": nearby[:12],
             "nearby_text": texts,
+            "ocr_text": " | ".join(texts),
             "read_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }
+        if crop_b64 is not None:
+            out["image_b64"] = crop_b64
+        return out
 
     def _resolve_deictic_step(self, goal: str, workspace: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
         """Resolve voice commands with pointing/gaze words ('click that', 'type foo here', 'scroll there')."""
@@ -2655,8 +2632,9 @@ class UnifiedGhosthand:
         {
             "name": "cua_sight_region",
             "description": (
-                "Foveated read-only inspection around the user's live eye-gaze / fingertip pointer: returns the "
-                "snapped control, active window, and nearby AT-SPI labels/text values in <5 ms."
+                "Foveated read-only inspection around the user's live eye-gaze / fingertip pointer: returns a "
+                "sharp 960x640 crop centered on where the user is looking (with a cyan reticle at the exact gaze point), "
+                "plus snapped control, active window, and nearby AT-SPI labels/text."
             ),
             "inputSchema": {
                 "type": "object",
@@ -2665,6 +2643,7 @@ class UnifiedGhosthand:
                     "x": {"type": "integer"},
                     "y": {"type": "integer"},
                     "radius": {"type": "integer"},
+                    "include_image": {"type": "boolean"},
                 },
                 "additionalProperties": False,
             },
@@ -2703,6 +2682,7 @@ class UnifiedGhosthand:
             include_img = bool(args.get("include_image", True))
             wins = self.list_windows(ws)
             target_win = self.resolve_window(ws, window_title=args.get("window_title"), pid=args.get("pid"))
+            ptr = self.get_pointer(max_age_s=5.0)
             digest = None
             if target_win is not None and self.atspi.available:
                 _, nodes, _, _ = self.atspi.get_nodes(int(target_win["pid"]))
@@ -2710,20 +2690,52 @@ class UnifiedGhosthand:
                 if pub:
                     digest = build_ui_salience_digest(pub)
             jpg: bytes | None = None
+            foveated_jpg: bytes | None = None
+            foveated_roi: list[int] | None = None
             cap_ms = 0.0
+            dw, dh = self._workspace_size(ws)
             if include_img:
                 bgr, cap_ms = self._grab_bgr(ws)
+                dh, dw = int(bgr.shape[0]), int(bgr.shape[1])
                 jpg = _encode_model_jpeg(bgr, max_side=MODEL_IMAGE_MAX_SIDE, quality=JPEG_QUALITY)
+                # On ultrawide desktop, ALSO attach a sharp foveated crop centered on the user's gaze/cursor
+                # so small text at the user's attention point is 100% readable!
+                if ws == "desktop" and (float(dw) / float(max(1, dh))) > 2.2:
+                    fx: int | None = None
+                    fy: int | None = None
+                    if isinstance(ptr, dict) and ptr.get("fresh") and ptr.get("x") is not None and ptr.get("y") is not None:
+                        fx, fy = int(ptr["x"]), int(ptr["y"])
+                    else:
+                        try:
+                            cx, cy = self.desktop_input.cursor_pos()
+                            fx, fy = int(cx), int(cy)
+                        except Exception:
+                            fx, fy = dw // 2, dh // 2
+                    z_roi = compute_foveated_roi(dw, dh, focus_x=fx, focus_y=fy, zoom=True)
+                    if z_roi is not None:
+                        rx0, ry0, rw, rh = z_roi
+                        crop = bgr[ry0 : ry0 + rh, rx0 : rx0 + rw]
+                        if fx is not None and fy is not None:
+                            crop = draw_gaze_reticle_bgr(crop, fx - rx0, fy - ry0)
+                        foveated_jpg = _encode_model_jpeg(crop, max_side=960, quality=84)
+                        foveated_roi = [rx0, ry0, rw, rh]
             payload = {
                 "workspace": ws,
+                "display_w": dw,
+                "display_h": dh,
+                "capture_backend": getattr(self, "last_desktop_backend", "x11") if ws == "desktop" else "mit_shm",
                 "viewer_url": f"http://{DEFAULT_HOST}:{DEFAULT_PORT}/",
                 "capture_ms": round(cap_ms, 2),
+                "pointer": ptr,
+                "foveated_gaze_roi": foveated_roi,
                 "windows": wins,
                 "ui_digest": digest,
             }
             blocks: list[dict[str, Any]] = [{"type": "text", "text": json.dumps(payload, indent=2)}]
             if jpg is not None:
                 blocks.append({"type": "image", "data": base64.b64encode(jpg).decode("ascii"), "mimeType": "image/jpeg"})
+            if foveated_jpg is not None:
+                blocks.append({"type": "image", "data": base64.b64encode(foveated_jpg).decode("ascii"), "mimeType": "image/jpeg"})
             return {
                 "content": blocks,
                 "_meta": {"cua_timings": {"observation_ms": round((time.perf_counter() - t0) * 1000.0, 3)}},
@@ -2896,11 +2908,16 @@ class UnifiedGhosthand:
             payload = self.sight_read_region(
                 x=args.get("x"),
                 y=args.get("y"),
-                radius=int(args.get("radius") or 240),
-                workspace=str(args.get("workspace") or "ghost"),
+                radius=int(args.get("radius") or 320),
+                workspace=str(args.get("workspace") or "desktop"),
+                include_image=bool(args.get("include_image", True)),
             )
+            img_b64 = payload.pop("image_b64", None)
+            blocks: list[dict[str, Any]] = [{"type": "text", "text": json.dumps(payload, indent=2)}]
+            if img_b64:
+                blocks.append({"type": "image", "data": img_b64, "mimeType": "image/jpeg"})
             return {
-                "content": [{"type": "text", "text": json.dumps(payload, indent=2)}],
+                "content": blocks,
                 "_meta": {"cua_timings": {"observation_ms": payload.get("read_ms", 0.0)}},
             }
 
@@ -3373,8 +3390,9 @@ def make_handler(
                     self._send_json(200, rt.sight_read_region(
                         x=body.get("x"),
                         y=body.get("y"),
-                        radius=int(body.get("radius") or 240),
-                        workspace=str(body.get("workspace") or "ghost"),
+                        radius=int(body.get("radius") or 320),
+                        workspace=str(body.get("workspace") or "desktop"),
+                        include_image=bool(body.get("include_image", False)),
                     ))
                 except Exception as err:
                     self._send_json(400, {"ok": False, "error": str(err)})

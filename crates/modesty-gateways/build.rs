@@ -71,10 +71,31 @@ fn main() {
         PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into()));
     emit_git_env(&manifest_dir);
 
-    println!("cargo:rerun-if-changed=assets/web_ui.html");
-    let html = std::fs::read("assets/web_ui.html").expect("failed to read assets/web_ui.html");
+    const PWA_PARTS: &[&str] = &[
+        "assets/pwa/template.html",
+        "assets/pwa/styles.css",
+        "assets/pwa/core.js",
+        "assets/pwa/sdoc.js",
+        "assets/pwa/sheets.js",
+        "assets/pwa/voice-sight.js",
+        "assets/pwa/chat.js",
+    ];
+    for p in PWA_PARTS {
+        println!("cargo:rerun-if-changed={p}");
+    }
+    let template = std::fs::read_to_string("assets/pwa/template.html")
+        .expect("failed to read assets/pwa/template.html");
+    let styles = std::fs::read_to_string("assets/pwa/styles.css")
+        .expect("failed to read assets/pwa/styles.css");
+    let mut scripts = String::new();
+    for js in &PWA_PARTS[2..] {
+        scripts.push_str(&std::fs::read_to_string(js).expect("failed to read pwa js module"));
+    }
+    let html = template
+        .replacen("/*__PWA_STYLES__*/", &styles, 1)
+        .replacen("/*__PWA_SCRIPTS__*/", &scripts, 1);
     let mut enc = GzEncoder::new(Vec::new(), Compression::best());
-    enc.write_all(&html).expect("gzip encode failed");
+    enc.write_all(html.as_bytes()).expect("gzip encode failed");
     let gz = enc.finish().expect("gzip finish failed");
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR missing"));
     std::fs::write(out_dir.join("web_ui.html.gz"), gz).expect("failed to write web_ui.html.gz");

@@ -529,10 +529,10 @@ impl SkillRegistry {
 
 const OFFLOAD_MAX_BYTES: usize = 6144;
 const OFFLOAD_MAX_LINES: usize = 120;
-const OFFLOAD_SUBAGENT_MAX_BYTES: usize = 65536;
-const OFFLOAD_SUBAGENT_MAX_LINES: usize = 1600;
-const OFFLOAD_READ_FILE_MAX_BYTES: usize = 24576;
-const OFFLOAD_READ_FILE_MAX_LINES: usize = 500;
+const OFFLOAD_SUBAGENT_MAX_BYTES: usize = 16_384;
+const OFFLOAD_SUBAGENT_MAX_LINES: usize = 300;
+const OFFLOAD_READ_FILE_MAX_BYTES: usize = 16_384;
+const OFFLOAD_READ_FILE_MAX_LINES: usize = 250;
 const OFFLOAD_HEAD_LINES: usize = 45;
 const OFFLOAD_TAIL_LINES: usize = 20;
 const SCRATCH_RETENTION_SECS: u64 = 7 * 24 * 60 * 60;
@@ -545,10 +545,11 @@ static LAST_SCRATCH_GC_EPOCH_SECS: AtomicU64 = AtomicU64::new(0);
 fn offload_thresholds_for_tool(tool_name: &str) -> (usize, usize) {
     match tool_name {
         // Subagent wait/spawn/inspect outputs are already distilled specialist reports;
-        // offloading them at 6 KB forces the parent to waste extra rounds paging scratch files.
+        // keep typical structured reports inline (<= 16 KB / 300 lines) while offloading
+        // oversized outputs to scratch.
         "subagent" => (OFFLOAD_SUBAGENT_MAX_BYTES, OFFLOAD_SUBAGENT_MAX_LINES),
-        // read_file already takes an explicit bounded line slice (limit <= 500);
-        // keep typical bounded reads inline so reading a file or scratch chunk never re-offloads.
+        // read_file default limit is 200 lines; keep normal 200-line source reads (including
+        // scratch paging) inline (<= 16 KB / 250 lines) while offloading oversized chunks.
         "read_file" => (OFFLOAD_READ_FILE_MAX_BYTES, OFFLOAD_READ_FILE_MAX_LINES),
         _ => (OFFLOAD_MAX_BYTES, OFFLOAD_MAX_LINES),
     }

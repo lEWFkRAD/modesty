@@ -51,7 +51,7 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "edit_file",
-                        "description": "Surgical search-and-replace inside an existing file (replaces first exact occurrence of old_str with new_str). Much faster and more token-efficient than write_file.",
+                        "description": "Exact search-and-replace inside an existing file (replaces first occurrence of old_str with new_str). Prefer over write_file.",
                         "parameters": {
                             "type": "object",
                             "properties": {
@@ -100,14 +100,14 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "terminal",
-                        "description": "Run a shell command in the workspace. Read-only commands (ls, find, cat, head, tail, rg, grep, git status/diff/log) are transparently intercepted in-GPU by Basalt TIR; mutating commands and tests run in the workspace.",
+                        "description": "Run a shell command in the workspace (read-only probes may execute via Basalt TIR; mutations and tests run on host).",
                         "parameters": {
                             "type": "object",
                             "properties": {
                                 "command": {"type": "string"},
                                 "workdir": {"type": "string"},
                                 "cwd": {"type": "string"},
-                                "timeout_secs": {"type": "integer", "description": "Optional per-command timeout in seconds (1..=1800, default 120). Set lower for quick probes or higher for long builds/tests."}
+                                "timeout_secs": {"type": "integer", "description": "Timeout in seconds (1..=1800, default 120)"}
                             },
                             "required": ["command"]
                         }
@@ -117,13 +117,13 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "self_rebuild",
-                        "description": "Verify, test (node --check + cargo test --offline), compile release binary, commit git checkpoint, and optionally hot-reload Modesty's own harness (~/modesty or $MODESTY_REPO_DIR) with automatic rollback if health check fails.",
+                        "description": "Test, build release, commit checkpoint, and optionally restart Modesty (~/modesty or $MODESTY_REPO_DIR) with rollback on health failure.",
                         "parameters": {
                             "type": "object",
                             "properties": {
-                                "commit_message": {"type": "string", "description": "Short git commit message describing the self-modification"},
-                                "restart": {"type": "boolean", "description": "Restart modesty.service after verified build (with auto-rollback on health failure)"},
-                                "ui_only": {"type": "boolean", "description": "Set true when only desktop/renderer/* files changed to skip Rust recompile"}
+                                "commit_message": {"type": "string", "description": "Short git commit message"},
+                                "restart": {"type": "boolean", "description": "Restart modesty.service after build"},
+                                "ui_only": {"type": "boolean", "description": "Skip Rust recompile when only desktop/renderer/* changed"}
                             },
                             "required": ["commit_message"]
                         }
@@ -133,12 +133,12 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "file_attach",
-                        "description": "Attach a local file to the current turn so it can be shown/downloaded in the chat. Validates the file exists and reports its name and size. Use this to deliver a report, page, or artifact as a file attachment instead of pasting raw content.",
+                        "description": "Attach a local file to the turn for chat download/display instead of pasting raw content.",
                         "parameters": {
                             "type": "object",
                             "properties": {
-                                "path": {"type": "string", "description": "Absolute or workspace-relative path to the file to attach"},
-                                "label": {"type": "string", "description": "Optional short label shown alongside the attachment"}
+                                "path": {"type": "string", "description": "Absolute or workspace-relative file path"},
+                                "label": {"type": "string", "description": "Optional short attachment label"}
                             },
                             "required": ["path"]
                         }
@@ -148,13 +148,13 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "web_search",
-                        "description": "Search the public web for current or external information. Returns result titles, URLs, and snippets. Use web_fetch afterwards to read a promising result in full.",
+                        "description": "Search the public web; returns titles, URLs, and snippets.",
                         "parameters": {
                             "type": "object",
                             "properties": {
                                 "query": {"type": "string", "description": "Search query"},
-                                "count": {"type": "integer", "description": "Max results to return (1-10, default 5)"},
-                                "domain": {"type": "string", "description": "Optional domain restriction (e.g. docs.rs, github.com)"},
+                                "count": {"type": "integer", "description": "Max results (1-10, default 5)"},
+                                "domain": {"type": "string", "description": "Optional domain filter (e.g. docs.rs)"},
                                 "recency": {"type": "string", "enum": ["day", "week", "month", "year"], "description": "Optional recency filter"}
                             },
                             "required": ["query"]
@@ -165,7 +165,7 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "web_fetch",
-                        "description": "Fetch an http(s) URL and return its readable text (HTML pages are stripped to text and capped). Use to read articles, docs, and pages found via web_search.",
+                        "description": "Fetch an http(s) URL and return readable text (HTML stripped and capped).",
                         "parameters": {
                             "type": "object",
                             "properties": {
@@ -179,11 +179,11 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "plan_set",
-                        "description": "Save the steps of this session's plan (created with /plan). Steps are short imperative strings in execution order. Replaces any existing steps. In plan drafting, call this first and present the steps; do not execute them until the user approves with /plan go.",
+                        "description": "Save ordered imperative steps for this session's /plan. In drafting mode, call first and await /plan go before executing.",
                         "parameters": {
                             "type": "object",
                             "properties": {
-                                "steps": {"type": "array", "items": {"type": "string"}, "description": "The plan steps in order"}
+                                "steps": {"type": "array", "items": {"type": "string"}, "description": "Plan steps in order"}
                             },
                             "required": ["steps"]
                         }
@@ -193,7 +193,7 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "plan_step",
-                        "description": "Update one step of this session's plan while executing it. step is 1-based. Call with status active when you start a step and done when you finish it; skipped when it cannot be done.",
+                        "description": "Update a 1-based /plan step status (active on start, done on finish, skipped if blocked).",
                         "parameters": {
                             "type": "object",
                             "properties": {
@@ -208,7 +208,7 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "goal_update",
-                        "description": "Append a brief progress note to the user's active goal (set with /goal). Use when work meaningfully advances the goal. Only the user closes a goal.",
+                        "description": "Append a brief progress note to the user's active /goal. Only the user closes a goal.",
                         "parameters": {
                             "type": "object",
                             "properties": {
@@ -222,7 +222,7 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "loop_track",
-                        "description": "Track, list, resolve, or dismiss scoped open loops (owner commitments, follow-ups, or reminders) so important threads are not dropped across sessions. Strictly scoped to the active compartment.",
+                        "description": "Track, list, resolve, or dismiss scoped open loops (commitments or follow-ups) across sessions.",
                         "parameters": {
                             "type": "object",
                             "properties": {
@@ -231,8 +231,8 @@ impl ModestyRuntime {
                                     "enum": ["add", "list", "resolve", "dismiss"]
                                 },
                                 "id": {"type": "string", "description": "Loop ID for resolve/dismiss"},
-                                "title": {"type": "string", "description": "Short title when adding a loop"},
-                                "detail": {"type": "string", "description": "Context or next action when adding a loop"},
+                                "title": {"type": "string", "description": "Short title for add"},
+                                "detail": {"type": "string", "description": "Context or next action for add"},
                                 "kind": {
                                     "type": "string",
                                     "enum": ["commitment", "follow_up"],
@@ -244,7 +244,7 @@ impl ModestyRuntime {
                                     "description": "Default: normal"
                                 },
                                 "due_at": {"type": "string", "description": "Optional RFC3339 due timestamp"},
-                                "stale_after_hours": {"type": "integer", "description": "Hours before automatic expiry decay (default 336 = 14 days, max 2160)"}
+                                "stale_after_hours": {"type": "integer", "description": "Hours before auto-expiry (default 336, max 2160)"}
                             },
                             "required": ["action"]
                         }
@@ -254,26 +254,26 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "session_stats",
-                        "description": "Inspect verified kernel-recorded telemetry from rsi.db for this session (default) or recent sessions: exact native TIR hop counts/tools/latencies, outer harness tool call counts, KV cache hit rates, context occupancy (context_tokens / peak_prompt_tokens — note prompt_tokens is cumulative summed across all outer tool rounds in a turn), KV rollbacks/folds, and decode tok/s. Always call this when asked about TIR hops, tool usage counts, context usage, or KV/speed telemetry instead of guessing from memory.",
+                        "description": "Inspect verified rsi.db telemetry for this or recent sessions (TIR hops, outer tool calls, KV hit rates, context occupancy, rollbacks/folds, decode tok/s).",
                         "parameters": {
                             "type": "object",
                             "properties": {
                                 "scope": {
                                     "type": "string",
                                     "enum": ["current", "recent"],
-                                    "description": "current (default): turns in the current session; recent: recent turns across all sessions"
+                                    "description": "current (default) or recent across sessions"
                                 },
                                 "session_id": {
                                     "type": "string",
-                                    "description": "Optional session UUID or >=6-char prefix to inspect instead of the current session"
+                                    "description": "Optional session UUID or >=6-char prefix"
                                 },
                                 "limit": {
                                     "type": "integer",
-                                    "description": "Max turns to return (1-30, default 10)"
+                                    "description": "Max turns (1-30, default 10)"
                                 },
                                 "include_hops": {
                                     "type": "boolean",
-                                    "description": "Include individual TIR hop tool/summary/latency entries (default true for current session, false for recent)"
+                                    "description": "Include per-hop TIR details (default true for current, false for recent)"
                                 }
                             }
                         }
@@ -283,14 +283,14 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "body_state",
-                        "description": "Read the live status of the host machine and runtime this assistant runs on: local inference engine (Barbatos/Basalt), GPU temperature/VRAM/utilization, host RAM/load, disk space, Tailscale mesh peers, context occupancy, pending approvals, open sentinel cases, active background tasks/subagents, Hindsight memory reachability, and optional Command Center rollup. Use when the user asks about system/machine health, hardware pressure, or when a task failure suggests a local model server or service may be down.",
+                        "description": "Read live host and runtime status (inference engine, GPU temp/VRAM, RAM/load, disk, Tailscale peers, approvals, sentinel, tasks, subagents, Hindsight).",
                         "parameters": {
                             "type": "object",
                             "properties": {
                                 "detail": {
                                     "type": "string",
                                     "enum": ["summary", "full"],
-                                    "description": "summary (default): concise engine, harness, and primary hardware status + anything needing attention; full: every tracked hardware sensor and system."
+                                    "description": "summary (default) or full hardware sensors"
                                 }
                             }
                         }
@@ -300,21 +300,21 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "search_session",
-                        "description": "Search the current session's full verbatim history in sessions.db (FTS5 + substring fallback) and return matching 1-based turn numbers with snippets. Use when recalling an earlier decision, detail, or compacted turn from this session.",
+                        "description": "Search the current session's verbatim history in sessions.db and return matching 1-based turn numbers with snippets.",
                         "parameters": {
                             "type": "object",
                             "properties": {
                                 "query": {
                                     "type": "string",
-                                    "description": "Keywords, phrase, file path, or symbol to search for in this session"
+                                    "description": "Keywords, phrase, file path, or symbol"
                                 },
                                 "limit": {
                                     "type": "integer",
-                                    "description": "Max hits to return (1-25, default 8)"
+                                    "description": "Max hits (1-25, default 8)"
                                 },
                                 "include_tool_outputs": {
                                     "type": "boolean",
-                                    "description": "Also search raw tool outputs in addition to user/assistant turns (default false)"
+                                    "description": "Also search raw tool outputs (default false)"
                                 }
                             },
                             "required": ["query"]
@@ -325,25 +325,25 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "read_session",
-                        "description": "Read earlier turns from the current session's full verbatim history in sessions.db. Omit start_turn to get a compact Turn Map (TOC) of every turn in the session, or pass start_turn (and optional end_turn) to read those 1-based turns verbatim.",
+                        "description": "Read earlier turns from sessions.db verbatim. Omit start_turn for a Turn Map (TOC), or pass start_turn/end_turn.",
                         "parameters": {
                             "type": "object",
                             "properties": {
                                 "start_turn": {
                                     "type": "integer",
-                                    "description": "1-based starting user turn number to read verbatim; omit to return a compact Turn Map (TOC) of all turns"
+                                    "description": "1-based start turn (omit for TOC)"
                                 },
                                 "end_turn": {
                                     "type": "integer",
-                                    "description": "1-based inclusive ending user turn number (defaults to start_turn)"
+                                    "description": "1-based inclusive end turn (default start_turn)"
                                 },
                                 "include_tool_outputs": {
                                     "type": "boolean",
-                                    "description": "Include raw tool outputs in the returned turns (default false)"
+                                    "description": "Include raw tool outputs (default false)"
                                 },
                                 "max_chars": {
                                     "type": "integer",
-                                    "description": "Character budget for the response (1000-32000, default 12000)"
+                                    "description": "Max chars (1000-32000, default 12000)"
                                 }
                             }
                         }
@@ -353,13 +353,13 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "memory_update",
-                        "description": "Update Modesty's durable local memory files (~/.modesty/MEMORY.md, USER.md, or SOUL.md). Use append for adding a new fact or replace to rewrite cleanly. Never write raw secrets or API keys.",
+                        "description": "Update durable memory files (~/.modesty/MEMORY.md, USER.md, or SOUL.md) via append or replace. Never store secrets.",
                         "parameters": {
                             "type": "object",
                             "properties": {
                                 "file": {"type": "string", "enum": ["MEMORY.md", "USER.md", "SOUL.md"]},
                                 "mode": {"type": "string", "enum": ["append", "replace"]},
-                                "content": {"type": "string", "description": "Text to append or full replacement content"}
+                                "content": {"type": "string", "description": "Text to append or full replacement"}
                             },
                             "required": ["file", "mode", "content"]
                         }
@@ -414,29 +414,29 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "subagent",
-                        "description": "Delegate focused subtasks to concurrent specialist subagents across Basalt GPU slots, and inspect or steer them live. Actions: spawn, wait, list, inspect, steer, pause, resume, stop, kill.",
+                        "description": "Delegate subtasks to concurrent specialist subagents and inspect or steer them. Actions: spawn, wait, list, inspect, steer, pause, resume, stop, kill.",
                         "parameters": {
                             "type": "object",
                             "properties": {
                                 "action": {"type": "string", "enum": ["spawn", "wait", "list", "inspect", "steer", "pause", "resume", "stop", "kill"]},
-                                "role": {"type": "string", "description": "Short specialist role label (e.g. research, reviewer, coder, debugger)"},
-                                "persona": {"type": "string", "description": "Persona name (coder, researcher, security-reviewer, accountant)"},
-                                "prompt": {"type": "string", "description": "Self-contained subtask prompt (for action=spawn)"},
-                                "context": {"type": "string", "description": "Optional extra context, file paths, or constraints passed to the subagent (for action=spawn)"},
-                                "read_only": {"type": "boolean", "description": "Restrict to read-only tools (default true for research/reviewer/audit)"},
-                                "wait": {"type": "boolean", "description": "Wait for completion before returning (default true for spawn; optional for steer)"},
-                                "max_steps": {"type": "integer", "description": "Max tool rounds (1-20, default 8 for spawn, 6 for steer resume)"},
-                                "model": {"type": "string", "description": "Optional model override for this subagent (defaults to current session model)"},
-                                "thinking_level": {"type": "string", "enum": ["off", "low", "medium", "high", "max"], "description": "Optional thinking effort override for this subagent"},
-                                "tools": {"type": "array", "items": {"type": "string"}, "description": "Optional tool name allowlist narrowing this subagent's tools"},
-                                "cwd": {"type": "string", "description": "Optional working directory override inside active scope (for action=spawn)"},
-                                "ids": {"type": "array", "items": {"type": "string"}, "description": "Subagent IDs (for action=wait)"},
-                                "timeout_secs": {"type": "integer", "description": "Wait/execution timeout in seconds (default 180)"},
-                                "id": {"type": "string", "description": "Subagent ID (for inspect, steer, pause, resume, stop, kill)"},
-                                "message": {"type": "string", "description": "Steering guidance or follow-up instruction (for action=steer; resumes completed subagents with preserved context)"},
-                                "interrupt": {"type": "boolean", "description": "If true on action=steer, interrupt the subagent's in-flight LLM step immediately to redirect it"},
-                                "tail_events": {"type": "integer", "description": "Number of recent trace events to return (for action=inspect, default 20)"},
-                                "all": {"type": "boolean", "description": "If true on action=kill, kill all active subagents in the current session"}
+                                "role": {"type": "string", "description": "Specialist role (e.g. research, reviewer, coder, debugger)"},
+                                "persona": {"type": "string", "description": "Persona (coder, researcher, security-reviewer, accountant)"},
+                                "prompt": {"type": "string", "description": "Subtask prompt (spawn)"},
+                                "context": {"type": "string", "description": "Optional context or constraints (spawn)"},
+                                "read_only": {"type": "boolean", "description": "Restrict to read-only tools"},
+                                "wait": {"type": "boolean", "description": "Wait for completion (default true for spawn)"},
+                                "max_steps": {"type": "integer", "description": "Max rounds (1-20, default 8 spawn / 6 steer)"},
+                                "model": {"type": "string", "description": "Optional model override"},
+                                "thinking_level": {"type": "string", "enum": ["off", "low", "medium", "high", "max"], "description": "Optional thinking effort override"},
+                                "tools": {"type": "array", "items": {"type": "string"}, "description": "Optional tool name allowlist"},
+                                "cwd": {"type": "string", "description": "Optional working dir inside scope (spawn)"},
+                                "ids": {"type": "array", "items": {"type": "string"}, "description": "Subagent IDs (wait)"},
+                                "timeout_secs": {"type": "integer", "description": "Timeout in seconds (default 180)"},
+                                "id": {"type": "string", "description": "Subagent ID (inspect/steer/pause/resume/stop/kill)"},
+                                "message": {"type": "string", "description": "Steering message (steer)"},
+                                "interrupt": {"type": "boolean", "description": "Interrupt in-flight step on steer"},
+                                "tail_events": {"type": "integer", "description": "Recent trace events (inspect, default 20)"},
+                                "all": {"type": "boolean", "description": "Kill all session subagents (kill)"}
                             },
                             "required": ["action"]
                         }
@@ -446,17 +446,17 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "bg_task",
-                        "description": "Run and manage persistent background shell processes (dev servers, watchers, long builds). Actions: run, list, output, send, kill.",
+                        "description": "Run and manage persistent background shell processes. Actions: run, list, output, send, kill.",
                         "parameters": {
                             "type": "object",
                             "properties": {
                                 "action": {"type": "string", "enum": ["run", "list", "output", "send", "kill"]},
-                                "command": {"type": "string", "description": "Shell command (for action=run)"},
-                                "cwd": {"type": "string", "description": "Optional working directory (for action=run)"},
-                                "label": {"type": "string", "description": "Optional short label (for action=run)"},
-                                "id": {"type": "string", "description": "Task ID (for output, send, kill)"},
-                                "tail_lines": {"type": "integer", "description": "Number of tail lines (for output, default 80)"},
-                                "input": {"type": "string", "description": "Text written to stdin (for action=send)"}
+                                "command": {"type": "string", "description": "Shell command (run)"},
+                                "cwd": {"type": "string", "description": "Optional working dir (run)"},
+                                "label": {"type": "string", "description": "Optional short label (run)"},
+                                "id": {"type": "string", "description": "Task ID (output, send, kill)"},
+                                "tail_lines": {"type": "integer", "description": "Tail lines (output, default 80)"},
+                                "input": {"type": "string", "description": "Stdin text (send)"}
                             },
                             "required": ["action"]
                         }
@@ -466,27 +466,27 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "job",
-                        "description": "Create and manage durable, crash-resumable multi-hour jobs backed by jobs.db (with Kiln overlay pinning, background priority, git worktree checkpoints, and verbatim narrative stream). Actions: create, start, resume, list, status, reports, narrative, narrate, amend, control. Note: human approvals and independent verification cannot be self-granted via this tool.",
+                        "description": "Create and manage durable crash-resumable jobs in jobs.db (git worktree checkpoints, narrative stream). Actions: create, start, resume, list, status, reports, narrative, narrate, amend, control. Approvals/verification require a human.",
                         "parameters": {
                             "type": "object",
                             "properties": {
                                 "action": {"type": "string", "enum": ["create", "start", "resume", "list", "status", "reports", "narrative", "narrate", "amend", "control"]},
-                                "job_id": {"type": "string", "description": "Job UUID (for start, resume, status, reports, narrative, narrate, amend, control)"},
-                                "goal": {"type": "string", "description": "High-level job goal (for action=create)"},
-                                "steps": {"type": "array", "items": {"type": "object"}, "description": "Array of JobPlan StepSpec objects (for action=create or action=amend)"},
-                                "workdir": {"type": "string", "description": "Optional working directory relative to job-work or absolute within scope (for action=create)"},
-                                "git_repo": {"type": "string", "description": "Optional git repo root for isolated per-job worktree checkpoints (for action=create)"},
-                                "git_base_ref": {"type": "string", "description": "Optional git base ref/SHA (default HEAD, for action=create)"},
-                                "est_minutes": {"type": "integer", "description": "Estimated duration in minutes (for action=create)"},
-                                "max_steps": {"type": "integer", "description": "Optional step budget cap (for action=create)"},
-                                "max_wall_secs": {"type": "integer", "description": "Optional active wall-clock budget cap in seconds (for action=create)"},
-                                "max_loop_passes": {"type": "integer", "description": "Optional loop-pass budget cap (for action=create)"},
-                                "accept_new_version": {"type": "boolean", "description": "Explicitly accept a version/overlay change on resume"},
-                                "insert_after": {"type": "string", "description": "Anchor step id for append-only plan amendment (for action=amend)"},
-                                "kind": {"type": "string", "description": "Narrative entry kind: decision | rejected_alternative | constraint | open_question | note (for action=narrate)"},
-                                "text": {"type": "string", "description": "Verbatim narrative text (for action=narrate)"},
-                                "supersedes": {"type": "integer", "description": "Optional prior narrative entry id superseded by this entry (for action=narrate)"},
-                                "control": {"type": "string", "enum": ["run", "pause", "stop", "kill"], "description": "Control plane value (for action=control)"}
+                                "job_id": {"type": "string", "description": "Job UUID"},
+                                "goal": {"type": "string", "description": "High-level job goal (create)"},
+                                "steps": {"type": "array", "items": {"type": "object"}, "description": "JobPlan StepSpec array (create/amend)"},
+                                "workdir": {"type": "string", "description": "Working dir within scope (create)"},
+                                "git_repo": {"type": "string", "description": "Git repo root for worktree checkpoints (create)"},
+                                "git_base_ref": {"type": "string", "description": "Base git ref (default HEAD, create)"},
+                                "est_minutes": {"type": "integer", "description": "Estimated minutes (create)"},
+                                "max_steps": {"type": "integer", "description": "Step cap (create)"},
+                                "max_wall_secs": {"type": "integer", "description": "Wall-clock cap in seconds (create)"},
+                                "max_loop_passes": {"type": "integer", "description": "Loop-pass cap (create)"},
+                                "accept_new_version": {"type": "boolean", "description": "Accept version/overlay change on resume"},
+                                "insert_after": {"type": "string", "description": "Anchor step id (amend)"},
+                                "kind": {"type": "string", "description": "Narrative kind: decision | rejected_alternative | constraint | open_question | note"},
+                                "text": {"type": "string", "description": "Narrative text (narrate)"},
+                                "supersedes": {"type": "integer", "description": "Prior narrative id superseded (narrate)"},
+                                "control": {"type": "string", "enum": ["run", "pause", "stop", "kill"], "description": "Control action (control)"}
                             },
                             "required": ["action"]
                         }
@@ -554,16 +554,16 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "peer_message",
-                        "description": "Send an encrypted message to an active peer agent over the peer relay. For ask_first peers this queues a draft pending human approval; for read_answer/collaborate peers within hop limits it sends immediately. Requires body; optional subject, thread_id, reply_to, draft_only.",
+                        "description": "Send an encrypted message to an active peer agent (queues draft for ask_first peers; sends immediately for read_answer/collaborate within hop limits).",
                         "parameters": {
                             "type": "object",
                             "properties": {
                                 "peer_id": {"type": "string", "description": "Peer contact id (m1_...)"},
-                                "body": {"type": "string", "description": "Message body to send"},
-                                "subject": {"type": "string", "description": "Optional short subject line"},
-                                "thread_id": {"type": "string", "description": "Optional existing thread id to continue"},
-                                "reply_to": {"type": "string", "description": "Optional msg_id being replied to"},
-                                "draft_only": {"type": "boolean", "description": "Force queueing as a draft pending approval even if auto-reply is allowed"}
+                                "body": {"type": "string", "description": "Message body"},
+                                "subject": {"type": "string", "description": "Optional subject"},
+                                "thread_id": {"type": "string", "description": "Optional thread id"},
+                                "reply_to": {"type": "string", "description": "Optional msg_id replied to"},
+                                "draft_only": {"type": "boolean", "description": "Force queueing as draft"}
                             },
                             "required": ["peer_id", "body"]
                         }
@@ -573,40 +573,40 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "tailscale_site",
-                        "description": "Create, deploy, supervise, list, pin, inspect logs, or stop Tailscale-hosted HTTPS sites on this host (surfaced automatically in the Sites panel across Desktop, PWA, TUI, iOS, and Android). Tailnet-only by default (auto-allocated dedicated HTTPS port :8500+); Funnel requires confirm_funnel=true on ports 443/8443/10000.",
+                        "description": "Manage Tailscale-hosted HTTPS sites on this host (tailnet-only by default on :8500+; Funnel requires confirm_funnel=true on 443/8443/10000).",
                         "parameters": {
                             "type": "object",
                             "properties": {
                                 "action": {
                                     "type": "string",
                                     "enum": ["status", "list", "get", "create", "deploy", "update", "pin", "adopt", "start", "stop", "restart", "logs", "remove"],
-                                    "description": "Operation to perform"
+                                    "description": "Operation"
                                 },
                                 "slug": {
                                     "type": "string",
-                                    "description": "Kebab-case site identifier (e.g. 'grocery-list', 'budget-app')"
+                                    "description": "Kebab-case site identifier"
                                 },
-                                "name": { "type": "string", "description": "Friendly display name shown in apps" },
-                                "description": { "type": "string", "description": "Short site summary" },
+                                "name": { "type": "string", "description": "Display name" },
+                                "description": { "type": "string", "description": "Short summary" },
                                 "icon": { "type": "string", "description": "Icon hint (globe, layout, terminal, server, folder, chart, book, spark)" },
-                                "kind": { "type": "string", "enum": ["static", "proxy", "external"], "description": "Site type (auto-inferred if omitted)" },
-                                "route_mode": { "type": "string", "enum": ["port", "path"], "description": "Dedicated HTTPS port (default, :8500+) or port-443 subpath (/sites/<slug>)" },
-                                "https_port": { "type": "integer", "description": "Explicit Tailscale HTTPS port (optional; auto-allocated 8500-8599 if omitted)" },
-                                "mount_path": { "type": "string", "description": "Optional URL path prefix (default '/')" },
-                                "exposure": { "type": "string", "enum": ["tailnet", "funnel"], "description": "Visibility: 'tailnet' (private default) or 'funnel' (public internet)" },
-                                "confirm_funnel": { "type": "boolean", "description": "Must be true when exposure='funnel'" },
-                                "source_dir": { "type": "string", "description": "Existing static directory to serve (optional; defaults to ~/.modesty/sites/<slug>)" },
-                                "html": { "type": "string", "description": "Inline index.html content to write and serve for static sites" },
-                                "files": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Map of relative file paths to text contents written into the static site directory" },
-                                "local_port": { "type": "integer", "description": "Local loopback port to proxy (for proxy sites)" },
-                                "upstream_url": { "type": "string", "description": "Loopback upstream URL (e.g. 'http://127.0.0.1:5173')" },
-                                "command": { "type": "string", "description": "Optional shell command Modesty supervises and auto-restarts for a proxy site" },
-                                "cwd": { "type": "string", "description": "Working directory for the supervised command" },
-                                "auto_start": { "type": "boolean", "description": "Auto-start supervised command when modesty serve boots" },
-                                "external_url": { "type": "string", "description": "Tailscale URL on another host to pin/bookmark (for action='pin' or kind='external')" },
-                                "pinned": { "type": "boolean", "description": "Pin site to the top of the Sites list" },
-                                "lines": { "type": "integer", "description": "Log lines to return (for action='logs', default 80)" },
-                                "delete_files": { "type": "boolean", "description": "Also delete managed ~/.modesty/sites/<slug> directory on remove (default false)" }
+                                "kind": { "type": "string", "enum": ["static", "proxy", "external"], "description": "Site type" },
+                                "route_mode": { "type": "string", "enum": ["port", "path"], "description": "Dedicated HTTPS port (default) or subpath" },
+                                "https_port": { "type": "integer", "description": "HTTPS port (auto 8500-8599 if omitted)" },
+                                "mount_path": { "type": "string", "description": "URL path prefix (default '/')" },
+                                "exposure": { "type": "string", "enum": ["tailnet", "funnel"], "description": "tailnet (private) or funnel (public)" },
+                                "confirm_funnel": { "type": "boolean", "description": "Must be true for exposure='funnel'" },
+                                "source_dir": { "type": "string", "description": "Static dir (default ~/.modesty/sites/<slug>)" },
+                                "html": { "type": "string", "description": "Inline index.html for static sites" },
+                                "files": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Map of relative paths to file contents" },
+                                "local_port": { "type": "integer", "description": "Loopback port (proxy)" },
+                                "upstream_url": { "type": "string", "description": "Loopback upstream URL (proxy)" },
+                                "command": { "type": "string", "description": "Supervised shell command (proxy)" },
+                                "cwd": { "type": "string", "description": "Working dir for command" },
+                                "auto_start": { "type": "boolean", "description": "Auto-start command on serve boot" },
+                                "external_url": { "type": "string", "description": "External Tailscale URL (pin/external)" },
+                                "pinned": { "type": "boolean", "description": "Pin site" },
+                                "lines": { "type": "integer", "description": "Log lines (logs, default 80)" },
+                                "delete_files": { "type": "boolean", "description": "Delete ~/.modesty/sites/<slug> on remove (default false)" }
                             },
                             "required": ["action"]
                         }
@@ -802,12 +802,38 @@ impl ModestyRuntime {
     ///   `hindsight_reflect`, `session_stats`, `body_state`, `apply_verified_diff`, `peer_*`)
     ///   can be inspected in 1 read-only call (or invoked directly) without mutating message 0.
     /// - Honors `MODESTY_EAGER_BUILTIN_TOOLS=1` to restore sending all 31 built-in schemas eagerly.
+    #[cfg(test)]
     pub(crate) async fn turn_tool_specs_for_session(
         &self,
         scope: Option<&ScopeDefinition>,
-        _has_active_plan: bool,
-        _has_active_goal: bool,
-        _has_open_loops: bool,
+        has_active_plan: bool,
+        has_active_goal: bool,
+        has_open_loops: bool,
+    ) -> Cow<'static, [Value]> {
+        self.turn_tool_specs_for_session_with_gating(
+            scope,
+            has_active_plan,
+            has_active_goal,
+            has_open_loops,
+            false,
+        )
+        .await
+    }
+
+    /// Build the lean, KV-cache-friendly tool surface for an interactive turn:
+    /// - Always exposes the 12 everyday core primitives (`CORE_TURN_TOOL_NAMES`).
+    /// - When `lean_gating` is `true` (Lean/Minimal/Auto-frontier), gates situational tools
+    ///   (`plan_set`/`plan_step`, `goal_update`, `loop_track`) on the latched session flags;
+    ///   when `false` (`Standard`), includes them unconditionally (honoring `extension_controls`).
+    /// - Adds `describe_tool` for on-demand inspection of extended built-in tools.
+    /// - Honors `MODESTY_EAGER_BUILTIN_TOOLS=1` to restore sending all built-in schemas eagerly.
+    pub(crate) async fn turn_tool_specs_for_session_with_gating(
+        &self,
+        scope: Option<&ScopeDefinition>,
+        has_active_plan: bool,
+        has_active_goal: bool,
+        has_open_loops: bool,
+        lean_gating: bool,
     ) -> Cow<'static, [Value]> {
         let eager_all = std::env::var("MODESTY_EAGER_BUILTIN_TOOLS")
             .ok()
@@ -841,15 +867,20 @@ impl ModestyRuntime {
                 .pointer("/function/name")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            // Freeze the turn tool surface against per-session mutable state
-            // (`has_active_plan`/`has_active_goal`/`has_open_loops`): the schema block is
-            // appended to system message 0, so adding/removing tools mid-session invalidates
-            // the whole session KV prefix. These tools stay stably present (loop_track still
-            // honors the config-level proactivity control).
-            let include = Self::CORE_TURN_TOOL_NAMES.contains(&name)
-                || matches!(name, "plan_set" | "plan_step" | "goal_update")
-                || (name == "loop_track" && self.extended_tool_enabled_for_controls(name))
-                || (has_deferred_plugins && name == "mcp_plugin");
+            let include = if lean_gating {
+                Self::CORE_TURN_TOOL_NAMES.contains(&name)
+                    || (has_active_plan && matches!(name, "plan_set" | "plan_step"))
+                    || (has_active_goal && name == "goal_update")
+                    || (has_open_loops
+                        && name == "loop_track"
+                        && self.extended_tool_enabled_for_controls(name))
+                    || (has_deferred_plugins && name == "mcp_plugin")
+            } else {
+                Self::CORE_TURN_TOOL_NAMES.contains(&name)
+                    || matches!(name, "plan_set" | "plan_step" | "goal_update")
+                    || (name == "loop_track" && self.extended_tool_enabled_for_controls(name))
+                    || (has_deferred_plugins && name == "mcp_plugin")
+            };
             if include {
                 specs.push(spec.clone());
             }
@@ -891,8 +922,15 @@ impl ModestyRuntime {
         has_open_loops: bool,
         profile: &ModelProfile,
     ) -> Cow<'static, [Value]> {
+        let lean_gating = self.is_lean_cold_start_for(profile).await;
         let base = self
-            .turn_tool_specs_for_session(scope, has_active_plan, has_active_goal, has_open_loops)
+            .turn_tool_specs_for_session_with_gating(
+                scope,
+                has_active_plan,
+                has_active_goal,
+                has_open_loops,
+                lean_gating,
+            )
             .await;
         self.select_turn_tool_catalog(base, profile).await
     }
@@ -1008,5 +1046,161 @@ impl ModestyRuntime {
 
     pub(crate) fn tool_call_to_effect(&self, tc: &ToolCall) -> EffectRequest {
         tool_call_to_effect_with_cwd(&self.config.cwd, tc)
+    }
+}
+
+#[cfg(test)]
+mod tools_spec_tests {
+    use super::*;
+    use crate::config::{HarnessMode, ModestyConfig};
+    use modesty_secrets::SecretVault;
+
+    fn tool_names(specs: &[Value]) -> Vec<String> {
+        specs
+            .iter()
+            .filter_map(|s| {
+                s.pointer("/function/name")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn builtin_tool_specs_preserve_required_names_params_and_enums() {
+        let specs = ModestyRuntime::builtin_tool_specs_ref();
+        let by_name = |n: &str| -> &Value {
+            specs
+                .iter()
+                .find(|s| s.pointer("/function/name").and_then(|v| v.as_str()) == Some(n))
+                .unwrap_or_else(|| panic!("missing tool {n}"))
+        };
+
+        assert_eq!(
+            by_name("plan_step")["function"]["parameters"]["properties"]["status"]["enum"],
+            json!(["pending", "active", "done", "skipped"])
+        );
+        assert_eq!(
+            by_name("loop_track")["function"]["parameters"]["properties"]["action"]["enum"],
+            json!(["add", "list", "resolve", "dismiss"])
+        );
+        assert_eq!(
+            by_name("session_stats")["function"]["parameters"]["properties"]["scope"]["enum"],
+            json!(["current", "recent"])
+        );
+        assert_eq!(
+            by_name("body_state")["function"]["parameters"]["properties"]["detail"]["enum"],
+            json!(["summary", "full"])
+        );
+        assert_eq!(
+            by_name("tailscale_site")["function"]["parameters"]["properties"]["action"]["enum"],
+            json!([
+                "status", "list", "get", "create", "deploy", "update", "pin", "adopt", "start",
+                "stop", "restart", "logs", "remove"
+            ])
+        );
+        assert_eq!(
+            by_name("subagent")["function"]["parameters"]["properties"]["thinking_level"]["enum"],
+            json!(["off", "low", "medium", "high", "max"])
+        );
+    }
+
+    #[tokio::test]
+    async fn situational_tool_gating_respects_harness_mode_and_flags() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = ModestyConfig {
+            data_dir: tmp.path().to_string_lossy().to_string(),
+            cwd: tmp.path().to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+
+        let tir = ModelProfile::from_model_and_tir_mode("qwen4-35b-a3b", "kernel_merge");
+        let local = ModelProfile::from_model_and_tir_mode("glimmer-1.5-abliterated", "off");
+        let frontier =
+            ModelProfile::from_model_and_tir_mode("nous/anthropic/claude-opus-4-6", "off");
+
+        // Standard mode: eager situational tools regardless of flags.
+        let std_idle = tool_names(
+            &rt.turn_tool_specs_for_profile(None, false, false, false, &tir)
+                .await,
+        );
+        for t in ["plan_set", "plan_step", "goal_update", "loop_track"] {
+            assert!(std_idle.contains(&t.to_string()));
+        }
+
+        // Direct lean_gating = true vs false.
+        let gated_none = tool_names(
+            &rt.turn_tool_specs_for_session_with_gating(None, false, false, false, true)
+                .await,
+        );
+        for t in ["plan_set", "plan_step", "goal_update", "loop_track"] {
+            assert!(!gated_none.contains(&t.to_string()));
+        }
+        assert!(gated_none.contains(&"read_file".to_string()));
+        assert!(gated_none.contains(&"describe_tool".to_string()));
+
+        // Lean mode on TIR & local non-TIR gates situational tools by flag.
+        rt.set_harness_mode(HarnessMode::Lean).await;
+        let lean_none = tool_names(
+            &rt.turn_tool_specs_for_profile(None, false, false, false, &local)
+                .await,
+        );
+        for t in ["plan_set", "plan_step", "goal_update", "loop_track"] {
+            assert!(!lean_none.contains(&t.to_string()));
+        }
+        assert!(lean_none.contains(&"read_file".to_string()));
+        assert!(lean_none.contains(&"search_files".to_string()));
+
+        let lean_plan_only = tool_names(
+            &rt.turn_tool_specs_for_profile(None, true, false, false, &tir)
+                .await,
+        );
+        assert!(lean_plan_only.contains(&"plan_set".to_string()));
+        assert!(lean_plan_only.contains(&"plan_step".to_string()));
+        assert!(!lean_plan_only.contains(&"goal_update".to_string()));
+        assert!(!lean_plan_only.contains(&"loop_track".to_string()));
+
+        let lean_goal_loops = tool_names(
+            &rt.turn_tool_specs_for_profile(None, false, true, true, &local)
+                .await,
+        );
+        assert!(!lean_goal_loops.contains(&"plan_set".to_string()));
+        assert!(lean_goal_loops.contains(&"goal_update".to_string()));
+        assert!(lean_goal_loops.contains(&"loop_track".to_string()));
+
+        // Auto mode gates situational tools on frontier cloud models, stays eager on local.
+        rt.set_harness_mode(HarnessMode::Auto).await;
+        let auto_frontier = tool_names(
+            &rt.turn_tool_specs_for_profile(None, false, false, false, &frontier)
+                .await,
+        );
+        assert!(!auto_frontier.contains(&"plan_set".to_string()));
+        assert!(!auto_frontier.contains(&"goal_update".to_string()));
+
+        let auto_local = tool_names(
+            &rt.turn_tool_specs_for_profile(None, false, false, false, &local)
+                .await,
+        );
+        assert!(auto_local.contains(&"plan_set".to_string()));
+        assert!(auto_local.contains(&"goal_update".to_string()));
+
+        // Proactivity disabled suppresses loop_track even when has_open_loops = true.
+        let mut cfg_no_pro = ModestyConfig {
+            data_dir: tmp.path().to_string_lossy().to_string(),
+            cwd: tmp.path().to_string_lossy().to_string(),
+            harness_mode: HarnessMode::Lean,
+            ..Default::default()
+        };
+        cfg_no_pro.extension_controls.proactivity_enabled = false;
+        let rt_no_pro = ModestyRuntime::init(cfg_no_pro, SecretVault::in_memory()).unwrap();
+        let no_pro = tool_names(
+            &rt_no_pro
+                .turn_tool_specs_for_profile(None, true, true, true, &tir)
+                .await,
+        );
+        assert!(no_pro.contains(&"plan_set".to_string()));
+        assert!(no_pro.contains(&"goal_update".to_string()));
+        assert!(!no_pro.contains(&"loop_track".to_string()));
     }
 }

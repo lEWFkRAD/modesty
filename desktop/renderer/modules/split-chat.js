@@ -782,7 +782,8 @@
             foot.className = 'msg-footer';
             const meta = document.createElement('span');
             meta.className = 'meta-txt';
-            meta.textContent = `${Number(ev.trace?.decode_tok_s || 0).toFixed(0)} tok/s · ${sec}s`;
+            const stepCount = Number(ev.trace?.tir_hops?.length || 0) + Number(ev.trace?.client_tool_calls || 0);
+            meta.textContent = `${stepCount} step${stepCount === 1 ? '' : 's'} · ${Number(ev.trace?.decode_tok_s || 0).toFixed(0)} tok/s · ${sec}s`;
             foot.appendChild(meta);
             const finalMd = painter.getText();
             if (finalMd.trim()) {

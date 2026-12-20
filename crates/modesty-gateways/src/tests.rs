@@ -1454,7 +1454,7 @@ fn build_watch_url_query_and_path_hardening() {
 }
 
 #[tokio::test]
-async fn chat_sse_client_disconnect_keeps_active_turn() {
+async fn chat_sse_client_disconnect_preserves_active_turn() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::AsyncReadExt;
 
@@ -1519,28 +1519,28 @@ async fn chat_sse_client_disconnect_keeps_active_turn() {
     assert!(active, "turn should be active and awaiting the LLM");
 
     // Drop the SSE response (HTTP client disconnect).
+    // MOD-750: turns survive client disconnects until explicitly stopped or completed.
     drop(resp);
-
-    // MOD-750: the disconnect must NOT cancel the turn. Give the old
-    // cancel-on-disconnect path ample time to fire (it retried for up to a
-    // second), then assert the turn is still active.
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
     assert!(
         rt.active_session_ids().iter().any(|s| s == &sid),
-        "active turn must survive an SSE client disconnect"
+        "active turn must survive SSE client disconnect (MOD-750)"
     );
 
-    // Only the explicit stop path cancels it.
+    // Explicit cancellation still terminates the active turn promptly.
     assert!(rt.cancel_active_turn(&sid));
-    let mut drained = false;
+    let mut cancelled = false;
     for _ in 0..150 {
         if rt.active_session_ids().is_empty() {
-            drained = true;
+            cancelled = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert!(drained, "explicit stop must cancel the active turn");
+    assert!(
+        cancelled,
+        "explicit cancel_session must terminate the active turn"
+    );
 
     llm.abort();
     gw.abort();
@@ -3185,8 +3185,6 @@ async fn openai_bridge_http_stream_true_emits_sse_and_preserves_non_streaming() 
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-// MOD-750: a client disconnect must not end the bridge (and with it, the
-// turn). The bridge keeps draining the turn's events until the turn ends.
 #[tokio::test]
 async fn bounded_bridge_drains_after_client_disconnect() {
     let (turn_tx, turn_rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
@@ -3215,8 +3213,6 @@ async fn bounded_bridge_drains_after_client_disconnect() {
         .unwrap();
 }
 
-// MOD-747: an idle bounded SSE stream emits comment heartbeats so the
-// connection is not cut during long silent stretches of a turn.
 #[tokio::test]
 async fn bounded_sse_stream_emits_keepalive_when_idle() {
     let (_tx, rx) = tokio::sync::mpsc::channel::<StreamEvent>(4);

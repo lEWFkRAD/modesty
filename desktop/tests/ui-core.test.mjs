@@ -200,11 +200,19 @@ test('Widget widget.css WCAG 2.1 AA contrast, WOFF2 fonts, focus-visible, reduce
   assert.match(css, /--w-ink-emboss/, 'widget.css must define embossed typewriter tokens');
 });
 
-test('Embedded PWA web_ui.html exists, passes JS syntax & WCAG tokens', () => {
-  const pwaPath = path.join(REPO, 'crates/modesty-gateways/assets/web_ui.html');
-  const html = fs.readFileSync(pwaPath, 'utf8');
-  assert.match(html, /--ink-emboss-body/, 'PWA must include embossed typewriter typography');
-  assert.match(html, /Content-Security-Policy/, 'PWA srcdoc previews must inject CSP');
+test('Embedded PWA assets exist, pass JS syntax & WCAG tokens', () => {
+  const pwaDir = path.join(REPO, 'crates/modesty-gateways/assets/pwa');
+  const template = fs.readFileSync(path.join(pwaDir, 'template.html'), 'utf8');
+  const css = fs.readFileSync(path.join(pwaDir, 'styles.css'), 'utf8');
+  const core = fs.readFileSync(path.join(pwaDir, 'core.js'), 'utf8');
+  assert.match(template, /\/\*__PWA_STYLES__\*\//, 'PWA template must include styles placeholder');
+  assert.match(template, /\/\*__PWA_SCRIPTS__\*\//, 'PWA template must include scripts placeholder');
+  assert.match(css, /--ink-emboss-body/, 'PWA must include embossed typewriter typography');
+  assert.match(core, /Content-Security-Policy/, 'PWA srcdoc previews must inject CSP');
+  for (const mod of ['core.js', 'sdoc.js', 'sheets.js', 'voice-sight.js', 'chat.js']) {
+    const src = fs.readFileSync(path.join(pwaDir, mod), 'utf8');
+    assert.ok(src.trim().length > 0, `PWA module ${mod} must be non-empty`);
+  }
 });
 
 test('Renderer inlineMd and widget renderSimpleMarkdown preserve sentinels and restore inline code', () => {

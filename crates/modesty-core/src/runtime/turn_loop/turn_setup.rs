@@ -158,16 +158,20 @@ pub(super) async fn prepare_runner<'a>(
     } else {
         Vec::new()
     };
-    let has_active_plan = rt.load_plan(session_id).is_some();
-    let has_active_goal = rt.load_goal().is_some_and(|g| g.status == "active");
+    let live_plan = rt.load_plan(session_id).is_some();
+    let live_goal = rt.load_goal().is_some_and(|g| g.status == "active");
+    let live_loops = !prompt_open_loops.is_empty();
+    let (tool_plan, tool_goal, tool_loops) = rt
+        .session_frozen_tool_flags(session_id, live_plan, live_goal, live_loops)
+        .await;
     let tools = if vision_fast_path {
         Cow::Owned(Vec::new())
     } else {
         rt.turn_tool_specs_for_profile(
             active_scope.as_ref(),
-            has_active_plan,
-            has_active_goal,
-            !prompt_open_loops.is_empty(),
+            tool_plan,
+            tool_goal,
+            tool_loops,
             &model_profile,
         )
         .await
@@ -181,7 +185,7 @@ pub(super) async fn prepare_runner<'a>(
         max_tokens_override,
         ..BasaltRequestOptions::default()
     };
-    let (messages, turn_user_msgs, outer_kv_tokens_saved, firewall_active) =
+    let (messages, turn_user_msgs, outer_kv_tokens_saved, firewall_active, active_user_msg_idx) =
         assemble_turn_messages(
             rt,
             TurnMessageAssembly {
@@ -222,6 +226,12 @@ pub(super) async fn prepare_runner<'a>(
     let turn_label: String = prompt_label.chars().take(80).collect();
     let max_rounds = rt.config.max_tool_rounds.clamp(10, 200);
     let tool_schema_tokens = estimate_tool_schema_tokens(tools.as_ref());
+    let persisted_max_msg_id = rt
+        .sessions
+        .latest_message_id(session_id)
+        .await
+        .ok()
+        .flatten();
     Ok(TurnRunner {
         rt,
         sid: session_id,
@@ -236,8 +246,8 @@ pub(super) async fn prepare_runner<'a>(
         thinking: active_thinking,
         fast_direct: route_fast_direct,
         mp: model_profile,
-        has_plan: has_active_plan,
-        has_goal: has_active_goal,
+        has_plan: live_plan,
+        has_goal: live_goal,
         tools,
         opts: basalt_opts,
         profile: verify_profile,
@@ -260,13 +270,16 @@ pub(super) async fn prepare_runner<'a>(
         compact_threshold: 0,
         tool_schema_tokens,
         pending_resource_meter: None,
+        persisted_max_msg_id,
+        active_user_msg_idx,
+        unpersisted_draft_indices: Vec::new(),
     })
 }
 async fn assemble_turn_messages(
     rt: &ModestyRuntime,
     ctx: TurnMessageAssembly<'_>,
     mut history: Vec<ChatMessage>,
-) -> Result<(Vec<ChatMessage>, usize, u64, bool)> {
+) -> Result<(Vec<ChatMessage>, usize, u64, bool, Option<usize>)> {
     let TurnMessageAssembly {
         session_id,
         prompt_label,
@@ -373,6 +386,11 @@ async fn assemble_turn_messages(
         rt.resolve_pinned_user_stamps(session_id, history.len(), insert_idx, combined_stamp);
     let firewall_active =
         sense_prologue.proprio_signal_fired && rt.senses.proprio_config().firewall_enabled;
+    let history_len = history.len();
+    let trailing_tail_notes = pinned_tail_notes
+        .iter()
+        .filter(|(idx, _)| *idx >= history_len)
+        .count();
     let messages = compose_messages(
         history,
         MessageComposition {
@@ -385,11 +403,21 @@ async fn assemble_turn_messages(
             images,
         },
     );
+    let search_end = messages.len().saturating_sub(trailing_tail_notes);
+    let active_user_msg_idx = if search_end > 1 {
+        messages[1..search_end]
+            .iter()
+            .rposition(|m| m.role == "user")
+            .map(|rel| 1 + rel)
+    } else {
+        None
+    };
     Ok((
         messages,
         turn_user_msgs,
         outer_kv_tokens_saved,
         firewall_active,
+        active_user_msg_idx,
     ))
 }
 fn append_note(existing: Option<String>, note: &str) -> String {

@@ -1085,6 +1085,784 @@ mod turn_loop_transport_tests {
         );
         server.abort();
     }
+
+    #[tokio::test]
+    async fn non_tir_local_model_receives_adaptive_reasoning_budget_cap_and_cloud_stays_none() {
+        // 1. Non-TIR local model (`glimmer-1.5-abliterated`, tir_mode = "off") with High thinking
+        //    gets capped at 3072 on a simple round-0 prompt.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = test_config(&dir, "off");
+            cfg.model = "glimmer-1.5-abliterated".to_string();
+            cfg.thinking_level = ThinkingLevel::High;
+            let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+            let transport = Arc::new(InMemoryTransport::new(vec![ScriptedResponse::Ok(
+                text_completion("Port 8080.", ""),
+            )]));
+            rt.basalt.set_transport_override(Some(transport.clone()));
+            let sid = rt.create_session().await;
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            rt.run_turn(&sid, "what port is basalt on?", tx)
+                .await
+                .unwrap();
+            let calls = transport.recorded.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].reasoning_budget_override, Some(3072));
+        }
+
+        // 2. Non-TIR local model with Medium thinking + active goal across multi-round tool calls:
+        //    complex round-0 -> None, round 1 -> None, round >= 2 -> Some(4096).
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = test_config(&dir, "off");
+            cfg.model = "glimmer-1.5-abliterated".to_string();
+            cfg.thinking_level = ThinkingLevel::Medium;
+            let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+            rt.save_goal(&GoalState {
+                text: "Active local goal".into(),
+                status: "active".into(),
+                created_at: String::new(),
+                updated_at: String::new(),
+                log: vec![],
+                watch_enabled: false,
+            })
+            .unwrap();
+            let mut r0 = text_completion("", "");
+            r0.tool_calls.push(ToolCall {
+                id: "c0".into(),
+                name: "read_file".into(),
+                arguments: json!({"path": "missing0.rs"}).to_string(),
+                extra_content: None,
+            });
+            let mut r1 = text_completion("", "");
+            r1.tool_calls.push(ToolCall {
+                id: "c1".into(),
+                name: "read_file".into(),
+                arguments: json!({"path": "missing1.rs"}).to_string(),
+                extra_content: None,
+            });
+            let transport = Arc::new(InMemoryTransport::new(vec![
+                ScriptedResponse::Ok(r0),
+                ScriptedResponse::Ok(r1),
+                ScriptedResponse::Ok(text_completion("Done.", "")),
+            ]));
+            rt.basalt.set_transport_override(Some(transport.clone()));
+            let sid = rt.create_session().await;
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            rt.run_turn(&sid, "Inspect src/lib.rs in detail", tx)
+                .await
+                .unwrap();
+            let calls = transport.recorded.lock().unwrap();
+            assert_eq!(calls.len(), 3);
+            assert_eq!(calls[0].reasoning_budget_override, None);
+            assert_eq!(calls[1].reasoning_budget_override, None);
+            assert_eq!(calls[2].reasoning_budget_override, Some(4096));
+        }
+
+        // 3. Cloud model (`is_cloud == true`) stays untouched (None).
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = test_config(&dir, "off");
+            cfg.model = "nous/anthropic/claude-opus-4-6".to_string();
+            cfg.thinking_level = ThinkingLevel::High;
+            let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+            let transport = Arc::new(InMemoryTransport::new(vec![ScriptedResponse::Ok(
+                text_completion("Hello.", ""),
+            )]));
+            rt.basalt.set_transport_override(Some(transport.clone()));
+            let sid = rt.create_session().await;
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            rt.run_turn(&sid, "hi", tx).await.unwrap();
+            let calls = transport.recorded.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].reasoning_budget_override, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn multi_turn_compaction_persists_across_turns_and_excludes_drafts() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("scopes.toml"),
+            format!(
+                r#"[scopes.code]
+label = "Code"
+allowed_roots = ['{}']
+
+[scopes.code.verification]
+mode = "enforce_after_mutation"
+required_verify_tools = ["cargo test"]
+check_deliverable_attach = false
+run_critic_on_deep_loop = false
+max_repair_rounds = 1
+"#,
+                dir.path().display()
+            ),
+        )
+        .unwrap();
+        let mut cfg = test_config(&dir, "off");
+        cfg.proprioception.context_window = 16_384; // compact_threshold = 16_000 tokens (~51.2 KB)
+        cfg.auto_approve = true;
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        rt.save_goal(&GoalState {
+            text: "Keep compaction sticky".into(),
+            status: "active".into(),
+            created_at: String::new(),
+            updated_at: String::new(),
+            log: vec![],
+            watch_enabled: false,
+        })
+        .unwrap();
+        let sid = rt.create_session().await;
+        rt.sessions
+            .set_session_scope(&sid, Some("code"))
+            .await
+            .unwrap();
+
+        let body_a = "A".repeat(20_000);
+        let body_b = "B".repeat(42_000);
+
+        let mut round0 = text_completion("", "");
+        round0.tool_calls.push(ToolCall {
+            id: "call_w1".into(),
+            name: "write_file".into(),
+            arguments: json!({"path": "src/demo.rs", "content": body_a}).to_string(),
+            extra_content: None,
+        });
+        // Round 1: unverified final draft (rejected by code verification gate, NOT persisted).
+        let round1_rejected_draft = text_completion("Draft reply: all tests pass cleanly.", "");
+        // Round 2: another large write pushes total > 16,000 tokens before Round 3.
+        let mut round2 = text_completion("", "");
+        round2.tool_calls.push(ToolCall {
+            id: "call_w2".into(),
+            name: "write_file".into(),
+            arguments: json!({"path": "src/other.rs", "content": body_b}).to_string(),
+            extra_content: None,
+        });
+        // Round 3 (after compact_before_round): run passing verification command `sh -n /dev/null`.
+        let mut round3 = text_completion("", "");
+        round3.tool_calls.push(ToolCall {
+            id: "call_verify".into(),
+            name: "terminal".into(),
+            arguments: json!({"command": "sh -n /dev/null"}).to_string(),
+            extra_content: None,
+        });
+        let round4_final = text_completion("Verified final answer.", "");
+        let turn2_reply = text_completion("Turn 2 saw compacted prefix.", "");
+
+        let transport = Arc::new(InMemoryTransport::new(vec![
+            ScriptedResponse::Ok(round0),
+            ScriptedResponse::Ok(round1_rejected_draft),
+            ScriptedResponse::Ok(round2),
+            ScriptedResponse::Ok(round3),
+            ScriptedResponse::Ok(round4_final),
+            ScriptedResponse::Ok(turn2_reply),
+        ]));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+
+        let (tx1, _rx1) = tokio::sync::mpsc::unbounded_channel();
+        let trace1 = rt.run_turn(&sid, "Write demo files", tx1).await.unwrap();
+        assert_eq!(trace1.response_preview, "Verified final answer.");
+
+        let (tx2, _rx2) = tokio::sync::mpsc::unbounded_channel();
+        let trace2 = rt.run_turn(&sid, "Follow up question", tx2).await.unwrap();
+        assert_eq!(trace2.response_preview, "Turn 2 saw compacted prefix.");
+
+        {
+            let calls = transport.recorded.lock().unwrap();
+            assert_eq!(calls.len(), 6, "5 rounds in Turn 1 + 1 round in Turn 2");
+            let turn2_msgs = &calls[5].messages;
+
+            // Turn 2 receives the persisted compacted history (no full 20 KB body_a reloaded).
+            let joined_turn2 = turn2_msgs
+                .iter()
+                .map(|m| format!("{}::{:?}", m.content, m.tool_calls))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(
+                joined_turn2.contains("compacted"),
+                "Turn 2 must load compacted prefix from session_compactions"
+            );
+            assert!(
+                !joined_turn2.contains(&"A".repeat(5_000)),
+                "Turn 2 must not reload pre-compaction 20KB write_file body"
+            );
+            assert!(
+                !joined_turn2.contains("Draft reply: all tests pass cleanly."),
+                "rejected unpersisted draft must be excluded from compaction snapshot"
+            );
+            let goal_note_count = turn2_msgs
+                .iter()
+                .filter(|m| m.role == "user" && m.content.contains("## Active Goal"))
+                .count();
+            assert_eq!(
+                goal_note_count, 1,
+                "pinned tail note must not duplicate across compaction into Turn 2"
+            );
+        }
+
+        // Full verbatim history remains intact in `messages` table.
+        let verbatim = rt.sessions.get_messages(&sid).await.unwrap();
+        let verbatim_joined = verbatim
+            .iter()
+            .map(|m| format!("{:?}", m.tool_calls))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(verbatim_joined.contains(&body_a));
+    }
+
+    #[tokio::test]
+    async fn compaction_preserves_active_turn_image_across_continue_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = test_config(&dir, "off");
+        cfg.proprioception.context_window = 16_384; // compact_threshold = 16_000 tokens
+        cfg.auto_approve = false;
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let sid = rt.create_session().await;
+
+        // Seed Turn 0 with an old image and >55 KB of historical messages.
+        let mut old_user = user_message("Look at old screenshot".to_string());
+        old_user.images = Some(vec!["data:image/png;base64,T0xEX0lNRw==".to_string()]);
+        rt.sessions.append_message(&sid, &old_user).await.unwrap();
+        rt.sessions
+            .append_message(
+                &sid,
+                &assistant_message("Saw old image.".to_string(), String::new(), None, vec![]),
+            )
+            .await
+            .unwrap();
+        for i in 0..8 {
+            rt.sessions
+                .append_message(
+                    &sid,
+                    &user_message(format!("Old turn {i}: {}", "X".repeat(8_000))),
+                )
+                .await
+                .unwrap();
+        }
+
+        // Round 0 of Turn 1 calls `terminal` (pauses for approval after compact_before_round runs).
+        let mut need_approval = text_completion("", "");
+        need_approval.tool_calls.push(ToolCall {
+            id: "call_term_approve".into(),
+            name: "terminal".into(),
+            arguments: json!({"command": "echo approved_ok"}).to_string(),
+            extra_content: None,
+        });
+        let after_approval = text_completion("Continued with active image intact.", "");
+        let transport = Arc::new(InMemoryTransport::new(vec![
+            ScriptedResponse::Ok(need_approval),
+            ScriptedResponse::Ok(after_approval),
+        ]));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+
+        let active_img = "data:image/png;base64,QUNUSVZFX0lNRw==".to_string();
+        let (tx1, mut rx1) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn_with_images(
+            &sid,
+            "Inspect this new image and run pwd",
+            Some(vec![active_img.clone()]),
+            tx1,
+        )
+        .await
+        .unwrap();
+
+        let mut approval_id = None;
+        while let Ok(ev) = rx1.try_recv() {
+            if let StreamEvent::ToolCallPending { approval } = ev {
+                approval_id = Some(approval.id);
+            }
+        }
+        let approval_id = approval_id.expect("terminal call must pause for approval");
+
+        let (tx2, _rx2) = tokio::sync::mpsc::unbounded_channel();
+        rt.decide_and_continue(&approval_id, true, tx2)
+            .await
+            .unwrap();
+
+        let calls = transport.recorded.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        let resumed_msgs = &calls[1].messages;
+        assert!(
+            resumed_msgs
+                .iter()
+                .any(|m| m.content.contains("dropped") || m.content.contains("compacted")),
+            "resumed turn must load compacted history"
+        );
+        let old_u = resumed_msgs
+            .iter()
+            .find(|m| m.content.contains("Look at old screenshot"));
+        if let Some(m) = old_u {
+            assert!(m.images.is_none(), "old turn image must be stripped");
+        }
+        let new_u = resumed_msgs
+            .iter()
+            .find(|m| m.content.contains("Inspect this new image"))
+            .expect("active-turn user message must survive compaction");
+        assert_eq!(
+            new_u.images.as_deref(),
+            Some(&[active_img][..]),
+            "active-turn image must survive compaction across continue_turn"
+        );
+    }
+
+    #[tokio::test]
+    async fn lean_harness_mode_freezes_cold_start_and_tool_flags_with_slash_invalidation() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("SOUL.md"),
+            format!("# Soul\n{}", "S".repeat(2500)),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("ORDERS.md"),
+            format!("# Orders\n1. Verify.\n{}", "O".repeat(1500)),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("MEMORY.md"),
+            format!("# Memory\n- Fact 1\n{}", "M".repeat(2500)),
+        )
+        .unwrap();
+
+        let mut cfg = test_config(&dir, "off");
+        cfg.model = "glimmer-1.5-abliterated".to_string();
+        cfg.harness_mode = crate::config::HarnessMode::Lean;
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+
+        let transport = Arc::new(InMemoryTransport::new(vec![
+            ScriptedResponse::Ok(text_completion("Turn 1 ok.", "")),
+            ScriptedResponse::Ok(text_completion("Turn 2 ok.", "")),
+            ScriptedResponse::Ok(text_completion("Turn 3 ok.", "")),
+            ScriptedResponse::Ok(text_completion("Turn 4 ok.", "")),
+        ]));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+        let sid = rt.create_session().await;
+
+        let tool_names_for = |call: &ScriptedCall| -> Vec<String> {
+            call.tools
+                .iter()
+                .filter_map(|t| {
+                    t.pointer("/function/name")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string)
+                })
+                .collect()
+        };
+
+        // Turn 1: no plan, no goal, no open loops.
+        let (tx1, _rx1) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn(&sid, "Hello lean mode", tx1).await.unwrap();
+
+        // Mutate goal, plan, and open loops directly mid-session without slash commands.
+        let now = chrono::Utc::now().to_rfc3339();
+        rt.save_goal(&GoalState {
+            text: "Mid-session goal".into(),
+            status: "active".into(),
+            created_at: now.clone(),
+            updated_at: now.clone(),
+            log: vec![],
+            watch_enabled: false,
+        })
+        .unwrap();
+        rt.save_plan(
+            &sid,
+            &crate::events::PlanState {
+                task: "Mid-session plan".into(),
+                mode: "executing".into(),
+                steps: vec![crate::events::PlanStep {
+                    text: "Step 1".into(),
+                    status: "active".into(),
+                }],
+                created_at: now.clone(),
+                updated_at: now,
+            },
+        )
+        .unwrap();
+        rt.sessions
+            .upsert_open_loop(crate::store::NewOpenLoop {
+                scope: Some("default".into()),
+                kind: "follow_up".into(),
+                title: "Mid-session loop".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        // Turn 2: message 0 AND tool schemas remain frozen across turns!
+        let (tx2, _rx2) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn(&sid, "Check mid-session state", tx2)
+            .await
+            .unwrap();
+
+        // /goal slash command invalidates session prompt cache so Turn 3 picks up active tools.
+        let (tx_cmd, _rx_cmd) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn(&sid, "/goal Ship Lean Mode", tx_cmd)
+            .await
+            .unwrap();
+        let (tx3, _rx3) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn(&sid, "After /goal command", tx3).await.unwrap();
+
+        // /plan clear invalidates session prompt cache so Turn 4 drops plan tools.
+        let (tx_cmd2, _rx_cmd2) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn(&sid, "/plan clear", tx_cmd2).await.unwrap();
+        let (tx4, _rx4) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn(&sid, "After /plan clear", tx4).await.unwrap();
+
+        let calls = transport.recorded.lock().unwrap();
+        assert_eq!(calls.len(), 4);
+
+        let sys0 = &calls[0].messages[0].content;
+        assert!(!sys0.contains("## Extended Tools & Memory"));
+        assert!(sys0.contains("General Orders active at ~/.modesty/ORDERS.md"));
+        assert!(sys0.contains("~/.modesty/MEMORY.md"));
+        let names0 = tool_names_for(&calls[0]);
+        for gated in ["plan_set", "plan_step", "goal_update", "loop_track"] {
+            assert!(!names0.contains(&gated.to_string()));
+        }
+        assert!(names0.contains(&"read_file".to_string()));
+        assert!(names0.contains(&"describe_tool".to_string()));
+
+        // Turn 2 kept identical message 0 and tools despite live state changes.
+        assert_eq!(calls[1].messages[0].content, *sys0);
+        assert_eq!(
+            serde_json::to_vec(&calls[1].tools).unwrap(),
+            serde_json::to_vec(&calls[0].tools).unwrap()
+        );
+        assert!(calls[1]
+            .messages
+            .iter()
+            .any(|m| m.content.contains("## Active Goal")));
+
+        // Turn 3 (after /goal) picked up goal_update, plan_set, plan_step, loop_track.
+        let names2 = tool_names_for(&calls[2]);
+        for active in ["plan_set", "plan_step", "goal_update", "loop_track"] {
+            assert!(
+                names2.contains(&active.to_string()),
+                "expected {active} after /goal cache invalidation, got {names2:?}"
+            );
+        }
+
+        // Turn 4 (after /plan clear) dropped plan_set/plan_step while keeping goal_update/loop_track.
+        let names3 = tool_names_for(&calls[3]);
+        assert!(!names3.contains(&"plan_set".to_string()));
+        assert!(!names3.contains(&"plan_step".to_string()));
+        assert!(names3.contains(&"goal_update".to_string()));
+        assert!(names3.contains(&"loop_track".to_string()));
+    }
+
+    #[tokio::test]
+    async fn compacted_oversized_draft_excluded_and_identical_short_persisted_assistant_kept() {
+        let setup_rt = |dir: &tempfile::TempDir| {
+            std::fs::write(
+                dir.path().join("scopes.toml"),
+                format!(
+                    r#"[scopes.code]
+label = "Code"
+allowed_roots = ['{}']
+
+[scopes.code.verification]
+mode = "enforce_after_mutation"
+required_verify_tools = ["cargo test"]
+check_deliverable_attach = false
+run_critic_on_deep_loop = false
+max_repair_rounds = 1
+"#,
+                    dir.path().display()
+                ),
+            )
+            .unwrap();
+            let mut cfg = test_config(dir, "off");
+            cfg.proprioception.context_window = 16_384; // compact_threshold = 16_000 tokens (~51.2 KB)
+            cfg.auto_approve = true;
+            ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap()
+        };
+
+        // Part A: Rejected unpersisted draft > 2,400 bytes compacted in place by
+        // `compact_single_message` must NOT leak into `session_compactions` on Turn T+1.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let rt = setup_rt(&dir);
+            let sid = rt.create_session().await;
+            rt.sessions
+                .set_session_scope(&sid, Some("code"))
+                .await
+                .unwrap();
+            rt.sessions
+                .append_message(&sid, &user_message("Earlier turn".to_string()))
+                .await
+                .unwrap();
+            rt.sessions
+                .append_message(
+                    &sid,
+                    &assistant_message(
+                        "EARLIER_PERSISTED_REPLY".to_string(),
+                        String::new(),
+                        None,
+                        vec![],
+                    ),
+                )
+                .await
+                .unwrap();
+
+            let mut r0 = text_completion("", "");
+            r0.tool_calls.push(ToolCall {
+                id: "ca0".into(),
+                name: "write_file".into(),
+                arguments: json!({"path": "src/a.rs", "content": "A".repeat(12_000)}).to_string(),
+                extra_content: None,
+            });
+            let big_draft = format!(
+                "DRAFT_OVERSIZED_HEAD {} DRAFT_OVERSIZED_TAIL",
+                "D".repeat(3_000)
+            );
+            let r1_draft = text_completion(&big_draft, "");
+            let mut r2 = text_completion("", "");
+            r2.tool_calls.push(ToolCall {
+                id: "ca2".into(),
+                name: "write_file".into(),
+                arguments: json!({"path": "src/b.rs", "content": "B".repeat(42_000)}).to_string(),
+                extra_content: None,
+            });
+            let mut r3 = text_completion("", "");
+            r3.tool_calls.push(ToolCall {
+                id: "ca3".into(),
+                name: "terminal".into(),
+                arguments: json!({"command": "sh -n /dev/null"}).to_string(),
+                extra_content: None,
+            });
+
+            let transport = Arc::new(InMemoryTransport::new(vec![
+                ScriptedResponse::Ok(r0),
+                ScriptedResponse::Ok(r1_draft),
+                ScriptedResponse::Ok(r2),
+                ScriptedResponse::Ok(r3),
+                ScriptedResponse::Ok(text_completion("Turn 1 verified.", "")),
+                ScriptedResponse::Ok(text_completion("Turn 2 reply.", "")),
+            ]));
+            rt.basalt.set_transport_override(Some(transport.clone()));
+
+            let (tx1, _rx1) = tokio::sync::mpsc::unbounded_channel();
+            let t1 = rt.run_turn(&sid, "Write files", tx1).await.unwrap();
+            assert_eq!(t1.response_preview, "Turn 1 verified.");
+
+            let (tx2, _rx2) = tokio::sync::mpsc::unbounded_channel();
+            rt.run_turn(&sid, "Next turn", tx2).await.unwrap();
+
+            let calls = transport.recorded.lock().unwrap();
+            let turn2_msgs = &calls[5].messages;
+            assert!(
+                !turn2_msgs.iter().any(|m| {
+                    m.content.contains("DRAFT_OVERSIZED_HEAD")
+                        || m.content.contains("DRAFT_OVERSIZED_TAIL")
+                }),
+                "in-place compacted rejected draft must not leak into Turn T+1"
+            );
+            assert!(
+                turn2_msgs
+                    .iter()
+                    .any(|m| m.role == "assistant" && m.content == "EARLIER_PERSISTED_REPLY"),
+                "earlier persisted assistant message must remain intact"
+            );
+        }
+
+        // Part B: Short rejected draft whose text matches an earlier persisted assistant message
+        // excludes ONLY the unpersisted draft and preserves the earlier persisted assistant message.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let rt = setup_rt(&dir);
+            let sid = rt.create_session().await;
+            rt.sessions
+                .set_session_scope(&sid, Some("code"))
+                .await
+                .unwrap();
+            rt.sessions
+                .append_message(&sid, &user_message("Earlier turn".to_string()))
+                .await
+                .unwrap();
+            rt.sessions
+                .append_message(
+                    &sid,
+                    &assistant_message(
+                        "IDENTICAL_SHORT_STATUS_REPLY".to_string(),
+                        String::new(),
+                        None,
+                        vec![],
+                    ),
+                )
+                .await
+                .unwrap();
+
+            let mut r0 = text_completion("", "");
+            r0.tool_calls.push(ToolCall {
+                id: "cb0".into(),
+                name: "write_file".into(),
+                arguments: json!({"path": "src/c.rs", "content": "C".repeat(12_000)}).to_string(),
+                extra_content: None,
+            });
+            let r1_draft = text_completion("IDENTICAL_SHORT_STATUS_REPLY", "");
+            let mut r2 = text_completion("", "");
+            r2.tool_calls.push(ToolCall {
+                id: "cb2".into(),
+                name: "write_file".into(),
+                arguments: json!({"path": "src/d.rs", "content": "D".repeat(42_000)}).to_string(),
+                extra_content: None,
+            });
+            let mut r3 = text_completion("", "");
+            r3.tool_calls.push(ToolCall {
+                id: "cb3".into(),
+                name: "terminal".into(),
+                arguments: json!({"command": "sh -n /dev/null"}).to_string(),
+                extra_content: None,
+            });
+
+            let transport = Arc::new(InMemoryTransport::new(vec![
+                ScriptedResponse::Ok(r0),
+                ScriptedResponse::Ok(r1_draft),
+                ScriptedResponse::Ok(r2),
+                ScriptedResponse::Ok(r3),
+                ScriptedResponse::Ok(text_completion("Part B verified.", "")),
+                ScriptedResponse::Ok(text_completion("Turn 2 reply.", "")),
+            ]));
+            rt.basalt.set_transport_override(Some(transport.clone()));
+
+            let (tx1, _rx1) = tokio::sync::mpsc::unbounded_channel();
+            let t1 = rt.run_turn(&sid, "Write more files", tx1).await.unwrap();
+            assert_eq!(t1.response_preview, "Part B verified.");
+
+            let (tx2, _rx2) = tokio::sync::mpsc::unbounded_channel();
+            rt.run_turn(&sid, "Next turn", tx2).await.unwrap();
+
+            let calls = transport.recorded.lock().unwrap();
+            let turn2_msgs = &calls[5].messages;
+            let kept_count = turn2_msgs
+                .iter()
+                .filter(|m| m.role == "assistant" && m.content == "IDENTICAL_SHORT_STATUS_REPLY")
+                .count();
+            assert_eq!(
+                kept_count, 1,
+                "earlier persisted assistant reply must be kept while identical unpersisted draft is excluded"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn continue_turn_compaction_with_trailing_tail_note_preserves_active_image() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("MEMORY.md"), "- Initial memory fact.").unwrap();
+        let mut cfg = test_config(&dir, "off");
+        cfg.proprioception.context_window = 16_384; // compact_threshold = 16_000 tokens (~51.2 KB)
+        cfg.auto_approve = false;
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let sid = rt.create_session().await;
+
+        // Seed Turn 0 with an old image and ~37.5 KB of history (stays < 16,000 tokens on Turn 1 Round 0).
+        let mut old_user = user_message("Look at old screenshot".to_string());
+        old_user.images = Some(vec!["data:image/png;base64,T0xEX0lNRw==".to_string()]);
+        rt.sessions.append_message(&sid, &old_user).await.unwrap();
+        rt.sessions
+            .append_message(
+                &sid,
+                &assistant_message("Saw old image.".to_string(), String::new(), None, vec![]),
+            )
+            .await
+            .unwrap();
+        for i in 0..5 {
+            rt.sessions
+                .append_message(
+                    &sid,
+                    &user_message(format!("Old turn {i}: {}", "X".repeat(7_500))),
+                )
+                .await
+                .unwrap();
+        }
+
+        let mut need_approval = text_completion("", "");
+        need_approval.tool_calls.push(ToolCall {
+            id: "call_term_approve".into(),
+            name: "terminal".into(),
+            arguments: json!({"command": "echo approved_ok"}).to_string(),
+            extra_content: None,
+        });
+        let after_approval = text_completion("Resumed with active image and tail note.", "");
+        let transport = Arc::new(InMemoryTransport::new(vec![
+            ScriptedResponse::Ok(need_approval),
+            ScriptedResponse::Ok(after_approval),
+        ]));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+
+        let active_img = "data:image/png;base64,QUNUSVZFX0lNRw==".to_string();
+        let (tx1, mut rx1) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn_with_images(
+            &sid,
+            "Inspect this new image and run pwd",
+            Some(vec![active_img.clone()]),
+            tx1,
+        )
+        .await
+        .unwrap();
+
+        let mut approval_id = None;
+        while let Ok(ev) = rx1.try_recv() {
+            if let StreamEvent::ToolCallPending { approval } = ev {
+                approval_id = Some(approval.id);
+            }
+        }
+        let approval_id = approval_id.expect("terminal call must pause for approval");
+
+        // Append to MEMORY.md before continue_turn so assemble_turn_messages appends a trailing
+        // `role == "user"` SafeAppend tail note after `tool` AND pushes tokens > 16,000 so
+        // `compact_before_round` runs during continue_turn.
+        std::fs::write(
+            dir.path().join("MEMORY.md"),
+            format!(
+                "- Initial memory fact.\n- Mid-turn SafeAppend fact: {}",
+                "M".repeat(12_000)
+            ),
+        )
+        .unwrap();
+
+        let (tx2, _rx2) = tokio::sync::mpsc::unbounded_channel();
+        rt.decide_and_continue(&approval_id, true, tx2)
+            .await
+            .unwrap();
+
+        {
+            let calls = transport.recorded.lock().unwrap();
+            assert_eq!(calls.len(), 2);
+            let resumed_msgs = &calls[1].messages;
+            assert!(
+                resumed_msgs
+                    .iter()
+                    .any(|m| m.content.contains("compacted") || m.content.contains("dropped")),
+                "continue_turn must have compacted history after SafeAppend pushed past threshold"
+            );
+            assert!(
+                resumed_msgs
+                    .iter()
+                    .any(|m| m.role == "user" && m.content.contains("Mid-turn SafeAppend fact")),
+                "trailing dynamic SafeAppend tail note must be present on continue_turn"
+            );
+            let new_u = resumed_msgs
+                .iter()
+                .find(|m| m.content.contains("Inspect this new image"))
+                .expect("active-turn user message must survive compaction");
+            assert_eq!(
+                new_u.images.as_deref(),
+                Some(&[active_img.clone()][..]),
+                "active-turn image must survive compaction even with trailing user tail note"
+            );
+        }
+
+        // Verify the active-turn image is preserved inside `session_compactions` itself
+        // (keep_recent_images = 0 ensures images come from the persisted compaction snapshot).
+        let stored_prompt_msgs = rt.sessions.get_messages_for_prompt(&sid, 0).await.unwrap();
+        let stored_u = stored_prompt_msgs
+            .iter()
+            .find(|m| m.content.contains("Inspect this new image"))
+            .expect("active-turn user message must be in session_compactions");
+        assert_eq!(stored_u.images.as_deref(), Some(&[active_img][..]));
+    }
 }
 #[cfg(test)]
 mod bm_advice_tests {

@@ -9,11 +9,18 @@ import os
 import re
 import struct
 import subprocess
+import sys
 import threading
 import time
 import urllib.parse
 from pathlib import Path
 from typing import Any
+
+_PARENT_DIR = Path(__file__).resolve().parent.parent
+if str(_PARENT_DIR) not in sys.path:
+    sys.path.insert(0, str(_PARENT_DIR))
+
+from ghosthand_common import ghosthand_auth_header, load_ghosthand_token  # noqa: E402
 
 DEFAULT_CAMERA = 0
 DEFAULT_GHOSTHAND_URL = "http://127.0.0.1:8767"
@@ -97,25 +104,24 @@ class PointerPusher:
     """Keep-alive HTTP/1.1 pusher forwarding fused pointer payloads to Ghosthand (:8767)
     and capturing live AT-SPI magnetic snap control targets from the response!"""
 
-    def __init__(self, ghosthand_url: str) -> None:
+    def __init__(self, ghosthand_url: str, auth_token: str | None = None) -> None:
         parsed = urllib.parse.urlsplit(ghosthand_url)
         self.host = parsed.hostname or "127.0.0.1"
         self.port = parsed.port or 8767
+        self.auth_token = auth_token if auth_token is not None else load_ghosthand_token()
         self._conn: http.client.HTTPConnection | None = None
         self._lock = threading.Lock()
         self.last_snapped: dict[str, Any] | None = None
         self.last_snapped_ts: float = 0.0
 
     def _auth_header(self) -> str | None:
-        tok = (os.environ.get("GHOSTHAND_AUTH_TOKEN") or "").strip()
-        if not tok:
-            try:
-                p = Path(os.environ.get("GHOSTHAND_TOKEN_FILE") or (Path.home() / ".modesty" / "ghosthand_token"))
-                if p.is_file():
-                    tok = p.read_text(encoding="utf-8").strip()
-            except OSError:
-                tok = ""
-        return f"Bearer {tok}" if tok else None
+        if self.auth_token:
+            return f"Bearer {self.auth_token}"
+        tok = load_ghosthand_token()
+        if tok:
+            self.auth_token = tok
+            return f"Bearer {tok}"
+        return ghosthand_auth_header()
 
     def push(self, payload: dict[str, Any]) -> bool:
         body = json.dumps(payload).encode("utf-8")

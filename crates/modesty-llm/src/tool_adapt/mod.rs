@@ -1,7 +1,8 @@
 //! Tool, schema, message, and prompt adaptation for cloud and local non-TIR models.
 //!
-//! Modesty's native fast path targets Inkling-2-Mini on Basalt TIR v4 (`kernel_merge`),
-//! where read-only inspection, recall, and shadow verification execute in-GPU.
+//! Modesty's native fast path targets local Barbatos TIR models (e.g. Muse Glimmer 1.5
+//! and legacy Qwen4/Inkling TIR profiles with `kernel_merge`), where read-only inspection,
+//! recall, and shadow verification execute in-GPU.
 //! Cloud providers (`nous/*`, `openrouter/*`, `gemini/*`) and local non-TIR models
 //! (e.g. `qwen4-35b-a3b` or any model with `tir_mode = "off"`) run standard OpenAI-style
 //! outer tool-calling loops and require:
@@ -73,6 +74,17 @@ mod tests {
         assert_eq!(qwen.family, ModelFamily::Qwen);
         assert!(qwen.is_tir);
         assert!(!qwen.is_cloud);
+
+        let glimmer =
+            ModelProfile::from_model_and_tir_mode("glimmer-1.5-abliterated", "kernel_merge");
+        assert_eq!(glimmer.provider, ProviderKind::BasaltTir);
+        assert!(glimmer.is_tir);
+        assert!(!glimmer.is_cloud);
+        assert_eq!(glimmer.prompt_cache_key(), "tir:glimmer-1.5-abliterated");
+
+        let glimmer_off = ModelProfile::from_model_and_tir_mode("glimmer-1.5-abliterated", "off");
+        assert_eq!(glimmer_off.provider, ProviderKind::LocalOpenAi);
+        assert!(!glimmer_off.is_tir);
 
         let claude = ModelProfile::from_model_and_tir_mode(
             "nous/anthropic/claude-sonnet-4.6",
@@ -305,5 +317,57 @@ mod tests {
 
         let out_hidden = render_list_dir(dir.path(), 2, true).unwrap();
         assert!(out_hidden.contains(".hidden"));
+    }
+
+    #[test]
+    fn normalize_tool_call_strips_glimmer_dotted_and_namespaced_names() {
+        let mk = |name: &str, args: Value| ToolCall {
+            id: "id1".into(),
+            name: name.into(),
+            arguments: args.to_string(),
+            extra_content: None,
+        };
+
+        let term = normalize_tool_call(&mk("terminal.terminal", json!({"cmd": "echo ok"})));
+        assert_eq!(term.name, "terminal");
+        assert_eq!(
+            serde_json::from_str::<Value>(&term.arguments).unwrap()["command"],
+            "echo ok"
+        );
+
+        let lt = normalize_tool_call(&mk("loop_track.loop_track", json!({"action": "list"})));
+        assert_eq!(lt.name, "loop_track");
+
+        let bs = normalize_tool_call(&mk("body_state.body_state", json!({"detail": "summary"})));
+        assert_eq!(bs.name, "body_state");
+
+        let hs = normalize_tool_call(&mk("hindsight_recall.budget", json!({"query": "fleet"})));
+        assert_eq!(hs.name, "hindsight_recall");
+
+        let ws = normalize_tool_call(&mk("web_search.web_search", json!({"query": "rust"})));
+        assert_eq!(ws.name, "web_search");
+
+        let ns = normalize_tool_call(&mk(
+            "default_api:terminal.terminal",
+            json!({"command": "date"}),
+        ));
+        assert_eq!(ns.name, "terminal");
+
+        let mcp_dup = normalize_tool_call(&mk("mcp__fleet__status.mcp__fleet__status", json!({})));
+        assert_eq!(mcp_dup.name, "mcp__fleet__status");
+
+        let mcp = normalize_tool_call(&mk("mcp__fleet__status", json!({})));
+        assert_eq!(mcp.name, "mcp__fleet__status");
+
+        let custom = normalize_tool_call(&mk("custom_ns.some_op", json!({})));
+        assert_eq!(custom.name, "custom_ns.some_op");
+
+        let bad_json = normalize_tool_call(&ToolCall {
+            id: "id2".into(),
+            name: "terminal.terminal".into(),
+            arguments: "{not json".into(),
+            extra_content: None,
+        });
+        assert_eq!(bad_json.name, "terminal");
     }
 }

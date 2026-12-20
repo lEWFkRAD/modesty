@@ -1,6 +1,0 @@
-Dec 15 15:51:24 peer-host systemd[1562]: Started modesty.service - Modesty Sovereign Agent Harness Gateway (0.0.0.0:8790).
-Dec 15 15:51:24 peer-host modesty[1633]: [INFO modesty_gateways] Modesty web UI listening on http://0.0.0.0:8790
-Dec 15 16:15:18 peer-host systemd[1562]: Stopping modesty.service - Modesty Sovereign Agent Harness Gateway (0.0.0.0:8790)...
-Dec 15 16:15:18 peer-host systemd[1562]: Stopped modesty.service - Modesty Sovereign Agent Harness Gateway (0.0.0.0:8790).
-Dec 15 16:15:18 peer-host systemd[1562]: Started modesty.service - Modesty Sovereign Agent Harness Gateway (0.0.0.0:8790).
-Dec 15 16:15:18 peer-host modesty[5577]: [INFO modesty_gateways] Modesty web UI listening on http://0.0.0.0:8790

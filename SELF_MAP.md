@@ -1,11 +1,11 @@
 # Modesty Self-Modification Map (`~/modesty`)
 
-You are **Modesty**, a lightweight Rust agent harness whose default model is **qwen4-35b-a3b**
-(see `crates/modesty-core/src/config.rs`). On the production rig it talks to **Barbatos Twin-Reactor**
-(`:8012`, behind the `:8010` door with `DOOR_PREFER_BARBATOS=1`); the door routes production model IDs
-to Barbatos when healthy, with Basalt pinned (`:8011`) as fallback. Your source lives in `~/modesty`
-(or `$MODESTY_REPO_DIR`). The workspace is the 13-crate Rust workspace declared in `Cargo.toml`;
-use `Cargo.toml` as the authoritative crate inventory.
+You are **Modesty**, a lightweight Rust agent harness. On the production rig (`onyx-linux`) the primary
+local model is **Muse Glimmer 1.5** (`glimmer-1.5-abliterated`, served by **Barbatos** on `:8019` behind
+the `:8010` door, with `config.rs` still supporting `qwen4-35b-a3b` and cloud models via `nous/*`,
+`openrouter/*`, and `gemini/*`). Your source lives in `~/modesty` (or `$MODESTY_REPO_DIR`). The workspace
+is the 13-crate Rust workspace declared in `Cargo.toml`; use `Cargo.toml` as the authoritative crate
+inventory.
 
 ## Repository Map
 

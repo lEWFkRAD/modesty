@@ -1,8 +1,0 @@
-[+2s] PENDING: 'echo SHOULD-NOT-RUN'
-[+2s] DENIED -> {"ok":false,"status":"denied","output":"denied by user","audit_id":"337dbc88-2fe2-4bdb-86e7-3c979c574967"}
-CHAT TAIL: OULD-NOT-RUN","cwd":null,"timeout_secs":null},"summary":"Exec: echo SHOULD-NOT-RUN","risk":"medium","tool_call_id":"call_48d7a3d0b0e54f4bb84dc16b","tool_name":"terminal"}}
-
-event: stream
-data: {"event":"done","trace":{"id":"2ad0f3de-d589-4eec-9b45-15fb1ef6f699","ts":"2026-12-14T11:54:30.190552984+00:00","session_id":"0a9bf39c-61f8-48e2-a6b1-10b8e2e869f2","model":"humility","prompt_preview":"Use the terminal/exec tool to run: echo SHOULD-NOT-RUN. Then reply done.","response_preview":"","prompt_tokens":7183,"completion_tokens":66,"cached_prompt_tokens":7158,"reasoning_tokens":25,"decode_tok_s":1
-DENIED: {"id": "b07b3c4e-cbdc-465f-a0c1-7f12cadeae84", "cmd": "echo SHOULD-NOT-RUN", "decide_response": "{\"ok\":false,\"status\":\"denied\",\"output\":\"denied by user\",\"audit_id\":\"337dbc88-2fe2-4bdb-86e7-3c979c574967\"}"}
-FINAL APPROVALS: []

@@ -840,6 +840,29 @@ body[data-sys-state="alert"] .condition-pill { background: var(--red-dim); color
   outline: none;
   max-height: 240px;
   padding: 4px 4px 6px;
+  /* WebKitGTK shows the Adwaita overlay scrollbar unfocused by default.
+     Keep it overlay-only (no layout shift) and fade it in on hover/focus
+     so an idle composer stays clean. */
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+.composer-card textarea:hover,
+.composer-card textarea:focus,
+.composer-card textarea:focus-visible {
+  scrollbar-color: var(--scroll-thumb) transparent;
+}
+.composer-card textarea::-webkit-scrollbar { width: 6px; height: 6px; }
+.composer-card textarea::-webkit-scrollbar-track { background: transparent; }
+.composer-card textarea::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border-radius: 99px;
+  opacity: 0;
+}
+.composer-card textarea:hover::-webkit-scrollbar-thumb,
+.composer-card textarea:focus::-webkit-scrollbar-thumb {
+  opacity: 1;
 }
 .composer-card textarea::placeholder { color: var(--text-dim); }
 .composer-card textarea:focus, .composer-card textarea:focus-visible, #msg:focus, #msg:focus-visible, .split-msg-input:focus, .split-msg-input:focus-visible, .omnibox-input:focus, .omnibox-input:focus-visible, .nocturne-search:focus, .nocturne-search:focus-visible, .session-search:focus, .session-search:focus-visible, .sa-steer-input:focus, .sa-steer-input:focus-visible {

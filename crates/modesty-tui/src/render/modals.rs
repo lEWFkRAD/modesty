@@ -1,3 +1,5 @@
+use super::modals_artifacts::render_artifacts_modal;
+use super::modals_palette::{render_command_palette_modal, render_theme_picker_modal};
 use super::modals_sites_update::{render_sites_modal, render_update_modal};
 use super::modals_subagents::{
     render_bg_tasks_modal, render_subagents_modal, BgTasksModalView, SubagentsModalView,
@@ -60,7 +62,12 @@ pub(crate) fn pct_of_dim(dim: u16, pct: u32) -> u16 {
     ((dim as u32).saturating_mul(pct) / 100).min(u16::MAX as u32) as u16
 }
 
-pub(crate) fn render_modal(f: &mut Frame, area: Rect, modal: &mut ActiveModal, state: &AppState) {
+pub(crate) fn render_modal(
+    f: &mut Frame,
+    area: Rect,
+    modal: &mut ActiveModal,
+    state: &mut AppState,
+) {
     let pal = state.palette();
     match modal {
         ActiveModal::ModelPicker { .. } | ActiveModal::SessionPicker { .. } => {
@@ -158,6 +165,15 @@ pub(crate) fn render_modal(f: &mut Frame, area: Rect, modal: &mut ActiveModal, s
         }
         ActiveModal::Update(upd) => {
             render_update_modal(f, area, upd, state.spinner_tick, pal);
+        }
+        ActiveModal::Artifacts(art) => {
+            render_artifacts_modal(f, area, art, state, pal);
+        }
+        ActiveModal::CommandPalette(pm) => {
+            render_command_palette_modal(f, area, pm, pal);
+        }
+        ActiveModal::ThemePicker { selected, .. } => {
+            render_theme_picker_modal(f, area, *selected, state.theme, pal);
         }
     }
 }

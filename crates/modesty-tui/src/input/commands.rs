@@ -1,7 +1,8 @@
 use super::{
-    apply_scope_selection, format_audit_verify_report, launch_chat_turn, open_bg_tasks_modal,
-    open_model_picker, open_scope_picker, open_sentinel_drawer, open_session_picker,
-    open_sites_modal, open_subagents_modal, open_update_modal, short_id,
+    apply_scope_selection, format_audit_verify_report, launch_chat_turn, open_artifacts_modal,
+    open_bg_tasks_modal, open_command_palette, open_model_picker, open_scope_picker,
+    open_sentinel_drawer, open_session_picker, open_sites_modal, open_subagents_modal,
+    open_theme_picker, open_update_modal, short_id,
 };
 use crate::*;
 use modesty_core::{ModestyRuntime, StreamEvent, SubagentSpawnRequest, ThinkingLevel};
@@ -152,6 +153,129 @@ pub(crate) async fn handle_command(
             state.push_system(format!("── New session {} ──", short_id(&id)));
         }
         "/tasks" | "/bg" => open_bg_tasks_modal(state, runtime).await,
+        "/artifacts" | "/artifact" | "/art" => {
+            open_artifacts_modal(state, runtime, parts.get(1).copied(), false).await;
+        }
+        "/view" | "/preview" => {
+            let arg = parts.get(1).copied().map(str::trim).unwrap_or("");
+            if arg.is_empty() {
+                open_artifacts_modal(state, runtime, None, false).await;
+            } else {
+                let raw_path = arg.trim_matches(|c| c == '"' || c == '\'');
+                let p = crate::artifacts::expand_tilde_path(std::path::Path::new(raw_path));
+                match crate::artifacts::load_artifact_from_path(&p, None, None) {
+                    Ok(item) => {
+                        let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                        let fname = p
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(raw_path)
+                            .to_string();
+                        state.messages.push(Message {
+                            role: Some(Role::Assistant),
+                            attached_files: vec![crate::artifacts::AttachedFileRef {
+                                path: p,
+                                label: item.title,
+                                name: fname,
+                                size,
+                            }],
+                            ..Default::default()
+                        });
+                        state.enforce_message_cap();
+                        crate::artifacts::queue_inline_artifact_renders(state);
+                    }
+                    Err(e) => state.push_system(format!("⚠ /view failed: {e}")),
+                }
+            }
+        }
+        "/palette" => open_command_palette(state, runtime).await,
+        "/split" => {
+            let arg = parts
+                .get(1)
+                .copied()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            match arg.as_str() {
+                "off" | "close" | "hide" => state.split_pane.visible = false,
+                "preview" => {
+                    state.split_pane.visible = true;
+                    state.split_pane.tab = crate::render::split_pane::SplitTab::Preview;
+                }
+                "diff" => {
+                    state.split_pane.visible = true;
+                    state.split_pane.tab = crate::render::split_pane::SplitTab::Diff;
+                }
+                "log" | "logs" | "live" => {
+                    state.split_pane.visible = true;
+                    state.split_pane.tab = crate::render::split_pane::SplitTab::LiveLog;
+                }
+                _ => state.split_pane.visible = !state.split_pane.visible,
+            }
+        }
+        "/find" => {
+            let arg = parts
+                .get(1)
+                .copied()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            state.search.open(arg);
+        }
+        "/attach" => {
+            let arg = parts.get(1).copied().map(str::trim).unwrap_or("");
+            if arg.is_empty() {
+                state.push_system("Usage: /attach <image_path> (or press Ctrl+V to paste a screenshot from clipboard)");
+            } else {
+                let p = std::path::Path::new(arg.trim_matches(|c| c == '"' || c == '\''));
+                match crate::clipboard_img::load_image_attachment_from_path(p) {
+                    Ok(att) => {
+                        let lbl = att.label.clone();
+                        state.pending_images.push(att);
+                        state.set_toast_status(
+                            format!("🖼 Attached {lbl} for next message"),
+                            Duration::from_secs(4),
+                        );
+                    }
+                    Err(e) => state.push_system(format!("⚠ /attach failed: {e}")),
+                }
+            }
+        }
+        "/copy-code" => {
+            let blocks = crate::syntax::extract_code_blocks_from_state(state);
+            if blocks.is_empty() {
+                state.push_system("No code blocks found in this session yet.");
+            } else {
+                let idx = parts
+                    .get(1)
+                    .and_then(|s| s.trim().parse::<usize>().ok())
+                    .map(|n| n.saturating_sub(1))
+                    .unwrap_or(0);
+                if let Some((lang, code)) = blocks.get(idx) {
+                    match crate::selection::copy_to_clipboard(code) {
+                        Ok(()) => {
+                            let label = if lang.is_empty() {
+                                "code"
+                            } else {
+                                lang.as_str()
+                            };
+                            state.set_toast_status(
+                                format!(
+                                    "✓ Copied {label} block #{} ({} chars)",
+                                    idx + 1,
+                                    code.chars().count()
+                                ),
+                                Duration::from_secs(3),
+                            );
+                        }
+                        Err(e) => state.push_system(format!("⚠ Copy failed: {e}")),
+                    }
+                } else {
+                    state.push_system(format!(
+                        "Only {} code block(s) in this session (try /copy-code 1).",
+                        blocks.len()
+                    ));
+                }
+            }
+        }
         "/sites" => open_sites_modal(state, runtime).await,
         "/update" | "/upgrade" => open_update_modal(state, runtime, parts.get(1).copied()).await,
         "/agents" | "/subagents" | "/fleet" => open_subagents_modal(state, runtime, false).await,
@@ -313,12 +437,24 @@ pub(crate) async fn handle_command(
             state.push_system(reply);
         }
         "/theme" => {
-            let next = match parts.get(1).and_then(|s| TuiTheme::parse(s)) {
-                Some(t) => t,
-                None => state.theme.next(),
-            };
-            state.theme = next;
-            state.push_system(format!("◐ Theme switched to {}", next.as_str()));
+            if let Some(arg) = parts
+                .get(1)
+                .copied()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if arg.eq_ignore_ascii_case("next") {
+                    state.theme = state.theme.next();
+                    state.push_system(format!("◐ Theme switched to {}", state.theme.as_str()));
+                } else if let Some(t) = TuiTheme::parse(arg) {
+                    state.theme = t;
+                    state.push_system(format!("◐ Theme switched to {}", t.as_str()));
+                } else {
+                    open_theme_picker(state);
+                }
+            } else {
+                open_theme_picker(state);
+            }
         }
         "/rsi" => {
             let rt = runtime.clone();
@@ -534,12 +670,13 @@ pub(crate) async fn handle_command(
         "/help" => {
             let mut text = String::from(
                 "── Shortcuts ──\n\
-                 • Ctrl+G scope switcher · Ctrl+E Sentinel Pulse drawer\n\
-                 • Ctrl+M model picker\n\
-                 • Ctrl+T cycle thinking · Ctrl+S sessions · Ctrl+B sidebar · Ctrl+A auto\n\
-                 • Tab expand/collapse trace (or autocomplete /) · Esc cancel / close\n\
-                 • Shift+Enter / Ctrl+J newline · Alt+↑/↓ input history · PgUp/PgDn scroll\n\
-                 • Drag with mouse to select text · Ctrl+Y or /copy to copy selection\n\
+                 • Ctrl+P Command Palette · Ctrl+\\ Live Preview Split · Ctrl+R Search\n\
+                 • Ctrl+V Paste screenshot for vision · Ctrl+O Artifact Zoom/Source Drawer\n\
+                 • Ctrl+G scope switcher · Ctrl+E Sentinel Pulse · Ctrl+F Subagents\n\
+                 • Ctrl+M model picker · Ctrl+T thinking · Ctrl+S sessions · Ctrl+B rail · Ctrl+A auto\n\
+                 • Tab autocomplete (/ or @file) or toggle trace · Esc cancel / close\n\
+                 • Shift+Enter / Ctrl+J newline · Alt+↑/↓ history · PgUp/PgDn scroll\n\
+                 • Click turn/tool rows or artifact headers to toggle · Drag to select text (Ctrl+Y)\n\
                  \n── Commands ──",
             );
             for (c, desc) in SLASH_COMMANDS {

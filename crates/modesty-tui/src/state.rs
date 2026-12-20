@@ -76,6 +76,7 @@ pub(crate) struct Message {
     pub(crate) tir: Vec<String>,
     pub(crate) subagents: Vec<SubagentChip>,
     pub(crate) effects: Vec<EffectEntry>,
+    pub(crate) attached_files: Vec<crate::artifacts::AttachedFileRef>,
     pub(crate) footer: Option<String>,
     pub(crate) created_at: Option<Instant>,
     pub(crate) revealed_chars: usize,
@@ -225,6 +226,12 @@ pub(crate) enum ActiveModal {
         input_buf: String,
     },
     Update(Box<UpdateModalState>),
+    Artifacts(Box<crate::artifacts::ArtifactModalState>),
+    CommandPalette(Box<crate::palette_search::PaletteModalState>),
+    ThemePicker {
+        selected: usize,
+        prev_theme: TuiTheme,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -395,6 +402,27 @@ pub(crate) struct AppState {
     pub(crate) done_flash_at: Option<Instant>,
     pub(crate) active_turn: Option<JoinHandle<()>>,
     pub(crate) update_tx: Option<tokio::sync::mpsc::UnboundedSender<UpdateProgressEvent>>,
+    pub(crate) artifact_tx:
+        Option<tokio::sync::mpsc::UnboundedSender<crate::artifacts::ArtifactRenderEvent>>,
+    pub(crate) artifact_rendering: bool,
+    pub(crate) inline_pixels: std::collections::HashMap<String, crate::artifacts::PixelStatus>,
+    pub(crate) inline_pixel_lru: VecDeque<String>,
+    pub(crate) gfx_protocol: crate::artifacts::term_gfx::GraphicsProtocol,
+    pub(crate) cell_metrics: crate::artifacts::term_gfx::CellMetrics,
+    pub(crate) frame_overlays: Vec<crate::artifacts::term_gfx::ImageOverlay>,
+    pub(crate) frame_links: Vec<crate::artifacts::term_gfx::HyperlinkOverlay>,
+    pub(crate) frame_hits: Vec<(Rect, crate::artifacts::inline::LineHitAction)>,
+    pub(crate) inline_mode_overrides:
+        std::collections::HashMap<String, crate::artifacts::ArtifactViewMode>,
+    pub(crate) expanded_turns: std::collections::HashSet<usize>,
+    pub(crate) expanded_effects: std::collections::HashSet<(usize, usize)>,
+    pub(crate) split_pane: crate::render::split_pane::SplitPaneState,
+    pub(crate) search: crate::palette_search::SearchState,
+    pub(crate) pending_images: Vec<crate::clipboard_img::PendingImageAttachment>,
+    pub(crate) next_clip_img_id: u32,
+    pub(crate) workspace_files: Option<Vec<String>>,
+    pub(crate) at_hint_selected: usize,
+    pub(crate) click_down_pos: Option<(u16, u16)>,
     pub(crate) update_in_flight: bool,
     pub(crate) update_last_state: Option<UpdateModalState>,
     pub(crate) restart_after_exit: Option<std::path::PathBuf>,
@@ -463,6 +491,25 @@ impl Default for AppState {
             done_flash_at: None,
             active_turn: None,
             update_tx: None,
+            artifact_tx: None,
+            artifact_rendering: false,
+            inline_pixels: std::collections::HashMap::new(),
+            inline_pixel_lru: VecDeque::new(),
+            gfx_protocol: crate::artifacts::term_gfx::GraphicsProtocol::HalfBlock,
+            cell_metrics: crate::artifacts::term_gfx::CellMetrics::default(),
+            frame_overlays: Vec::new(),
+            frame_links: Vec::new(),
+            frame_hits: Vec::new(),
+            inline_mode_overrides: std::collections::HashMap::new(),
+            expanded_turns: std::collections::HashSet::new(),
+            expanded_effects: std::collections::HashSet::new(),
+            split_pane: crate::render::split_pane::SplitPaneState::default(),
+            search: crate::palette_search::SearchState::default(),
+            pending_images: Vec::new(),
+            next_clip_img_id: 1,
+            workspace_files: None,
+            at_hint_selected: 0,
+            click_down_pos: None,
             update_in_flight: false,
             update_last_state: None,
             restart_after_exit: None,
@@ -544,7 +591,7 @@ impl AppState {
     }
 
     pub(crate) fn needs_fast_tick(&self) -> bool {
-        if self.update_in_flight {
+        if self.update_in_flight || self.artifact_rendering {
             return true;
         }
         if !self.motion_enabled {
@@ -1156,11 +1203,20 @@ impl AppState {
                 }
             }
             StreamEvent::FileAttached {
-                name, size, label, ..
+                path,
+                name,
+                size,
+                label,
             } => {
                 let l = sanitize_single_line(label.as_deref().unwrap_or(name));
                 let line = format!("📎 {} ({})", l, self.fmt_size(*size));
                 let m = self.ensure_assistant();
+                m.attached_files.push(crate::artifacts::AttachedFileRef {
+                    path: std::path::PathBuf::from(path),
+                    label: l,
+                    name: sanitize_single_line(name),
+                    size: *size,
+                });
                 m.push_tir(line.clone());
                 if self.is_streaming() {
                     self.live_status = Some(line);
@@ -1681,6 +1737,48 @@ impl AppState {
         }
         auto_trigger
     }
+
+    pub(crate) fn insert_inline_pixel_status(
+        &mut self,
+        artifact_id: String,
+        status: crate::artifacts::PixelStatus,
+    ) {
+        const MAX_INLINE_PIXELS: usize = 24;
+        self.inline_pixel_lru.retain(|id| id != &artifact_id);
+        self.inline_pixel_lru.push_back(artifact_id.clone());
+        self.inline_pixels.insert(artifact_id, status);
+        while self.inline_pixel_lru.len() > MAX_INLINE_PIXELS {
+            if let Some(evicted) = self.inline_pixel_lru.pop_front() {
+                self.inline_pixels.remove(&evicted);
+            }
+        }
+    }
+
+    pub(crate) fn apply_artifact_render_event(
+        &mut self,
+        ev: crate::artifacts::ArtifactRenderEvent,
+    ) {
+        let status = match ev.result {
+            Ok(img) => crate::artifacts::PixelStatus::Ready(img),
+            Err(err) => crate::artifacts::PixelStatus::Failed(err),
+        };
+        self.insert_inline_pixel_status(ev.artifact_id.clone(), status.clone());
+        if let Some(ActiveModal::Artifacts(art)) = &mut self.modal {
+            art.insert_pixel_status(ev.artifact_id, status);
+        }
+        let inline_busy = self
+            .inline_pixels
+            .values()
+            .any(|s| matches!(s, crate::artifacts::PixelStatus::Loading));
+        let modal_busy = match &self.modal {
+            Some(ActiveModal::Artifacts(art)) => art
+                .pixel_cache
+                .values()
+                .any(|s| matches!(s, crate::artifacts::PixelStatus::Loading)),
+            _ => false,
+        };
+        self.artifact_rendering = inline_busy || modal_busy;
+    }
 }
 
 pub(crate) fn cycle_thinking(cur: ThinkingLevel) -> ThinkingLevel {
@@ -1815,12 +1913,16 @@ pub(crate) async fn load_session_into_state(
                     });
                 }
                 "assistant" => {
+                    let attached_files = crate::artifacts::extract_attached_files_from_tool_calls(
+                        m.tool_calls.as_ref(),
+                    );
                     if m.content.trim().is_empty()
                         && m.reasoning_content
                             .as_deref()
                             .unwrap_or("")
                             .trim()
                             .is_empty()
+                        && attached_files.is_empty()
                     {
                         continue;
                     }
@@ -1832,6 +1934,7 @@ pub(crate) async fn load_session_into_state(
                         text: clean,
                         char_count: revealed_chars,
                         thinking,
+                        attached_files,
                         revealed_chars,
                         revealed_pos: revealed_chars as f32,
                         ..Default::default()
@@ -1864,6 +1967,7 @@ pub(crate) async fn load_session_into_state(
             }
         }
         state.enforce_message_cap();
+        crate::artifacts::queue_inline_artifact_renders(state);
     }
 }
 

@@ -1,14 +1,19 @@
 mod conversation;
 mod input_bar;
 mod modals;
+mod modals_artifacts;
+mod modals_palette;
 mod modals_sites_update;
 mod modals_subagents;
 pub(crate) mod sidebar;
+pub(crate) mod split_pane;
 
 use self::conversation::render_conversation;
 use self::input_bar::{input_text_width, render_input, render_slash_hints, wrap_input_layout};
 use self::modals::{render_approval_modal, render_modal};
+use self::modals_palette::{render_at_file_hints, render_image_attach_strip, render_search_bar};
 use self::sidebar::render_sidebar;
+use self::split_pane::render_split_pane;
 
 #[cfg(test)]
 pub(crate) use self::conversation::wrapped_line_rows;
@@ -43,6 +48,10 @@ pub(crate) fn scope_accent_color(scope: Option<&ScopeDefinition>, pal: Palette) 
 }
 
 pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
+    state.frame_overlays.clear();
+    state.frame_links.clear();
+    state.frame_hits.clear();
+    state.split_pane.area = None;
     let area = f.area();
     if area.width == 0 || area.height == 0 {
         return;
@@ -65,6 +74,8 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
     let input_height = (input_wrapped_rows + 2).min(7).min(area.height);
     let seal_broken = state.audit_report.as_ref().is_some_and(|r| !r.ok);
     let show_todos = !state.active_todos.is_empty() && area.height >= 8;
+    let show_search = state.search.active && area.height >= 6;
+    let show_images = !state.pending_images.is_empty() && area.height >= 6;
 
     let mut constraints = vec![Constraint::Length(1)];
     if seal_broken && area.height >= 3 {
@@ -72,6 +83,12 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
     }
     constraints.push(Constraint::Min(0));
     if show_todos {
+        constraints.push(Constraint::Length(1));
+    }
+    if show_search {
+        constraints.push(Constraint::Length(1));
+    }
+    if show_images {
         constraints.push(Constraint::Length(1));
     }
     if area.height >= 2 {
@@ -92,8 +109,14 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
     let conv_area = rows[idx];
     idx += 1;
 
-    let show_sidebar = state.sidebar_visible && area.width >= 88;
-    if show_sidebar {
+    let show_split = state.split_pane.visible && area.width >= 96;
+    let show_sidebar = !show_split && state.sidebar_visible && area.width >= 88;
+    if show_split {
+        let cols = Layout::horizontal([Constraint::Percentage(52), Constraint::Percentage(48)])
+            .split(conv_area);
+        render_conversation(f, cols[0], state);
+        render_split_pane(f, cols[1], state);
+    } else if show_sidebar {
         let cols =
             Layout::horizontal([Constraint::Min(56), Constraint::Length(27)]).split(conv_area);
         render_conversation(f, cols[0], state);
@@ -106,14 +129,28 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
         render_todo_strip(f, rows[idx], state);
         idx += 1;
     }
+    if show_search {
+        render_search_bar(f, rows[idx], state);
+        idx += 1;
+    }
+    if show_images {
+        render_image_attach_strip(f, rows[idx], state);
+        idx += 1;
+    }
 
     if area.height >= 2 && idx < rows.len() {
         render_input(f, rows[idx], state);
     }
 
-    // Slash command completion popover right above the reactive hairline
-    if state.input.starts_with('/') && !state.input.contains(' ') && state.modal.is_none() {
-        render_slash_hints(f, conv_area, state);
+    // Slash command or @file completion popover right above the reactive hairline
+    if state.modal.is_none() && !state.search.active {
+        if state.input.starts_with('/') && !state.input.contains(' ') {
+            render_slash_hints(f, conv_area, state);
+        } else if crate::palette_search::active_at_mention(&state.input, state.cursor_byte_idx())
+            .is_some()
+        {
+            render_at_file_hints(f, conv_area, state);
+        }
     }
 
     if let Some(mut modal) = state.modal.take() {

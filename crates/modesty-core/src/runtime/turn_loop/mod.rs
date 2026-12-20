@@ -22,8 +22,7 @@ use modesty_rsi::TurnTrace;
 #[cfg(test)]
 pub(crate) use policy::{
     adaptive_reasoning_budget_cap, adaptive_reasoning_budget_cap_with, format_turn_resource_meter,
-    is_likely_mutating_shell_cmd, should_emit_tir_bypass_nudge, tir_cap_reached,
-    TurnVerifyTracker,
+    is_likely_mutating_shell_cmd, should_emit_tir_bypass_nudge, tir_cap_reached, TurnVerifyTracker,
 };
 pub(crate) use policy::{
     effective_compact_target, effective_compact_threshold, format_subagent_resource_meter,

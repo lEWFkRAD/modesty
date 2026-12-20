@@ -97,8 +97,9 @@ pub(super) async fn prepare_runner<'a>(
     let mut vision_fast_path = false;
     let initial_profile = rt.basalt.model_profile(&active_model);
     let is_qwen4_primary = active_model.eq_ignore_ascii_case("qwen4-35b-a3b");
-    let supports_local_fast_paths =
-        is_qwen4_primary || (!initial_profile.is_cloud && initial_profile.family == crate::tool_adapt::ModelFamily::Glimmer);
+    let supports_local_fast_paths = is_qwen4_primary
+        || (!initial_profile.is_cloud
+            && initial_profile.family == crate::tool_adapt::ModelFamily::Glimmer);
     if model_override.is_none()
         && thinking_override.is_none()
         && supports_local_fast_paths

@@ -983,7 +983,9 @@ mod tests {
             &glimmer,
             ThinkingLevel::High,
             &msgs,
-            &[json!({"type": "function", "function": {"name": "read_file", "parameters": {"type": "object"}}})],
+            &[
+                json!({"type": "function", "function": {"name": "read_file", "parameters": {"type": "object"}}}),
+            ],
             &BasaltRequestOptions::default(),
         );
         assert!((glimmer_tool_body["temperature"].as_f64().unwrap() - 0.35).abs() < 1e-4);

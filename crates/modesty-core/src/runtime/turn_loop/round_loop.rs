@@ -2,8 +2,9 @@ use super::fast_paths::{extract_tool_result_images, fold_earlier_in_turn_images}
 use super::message::{assistant_message, tool_message, user_message};
 use super::policy::{
     adaptive_reasoning_budget_cap, effective_compact_target, effective_compact_threshold,
-    format_turn_resource_meter, full_window_message_budget, overflow_compact_target, should_emit_tir_bypass_nudge, tir_cap_reached, tir_read_advice,
-    TurnVerifyTracker, VerifyStateUpdate,
+    format_turn_resource_meter, full_window_message_budget, overflow_compact_target,
+    should_emit_tir_bypass_nudge, tir_cap_reached, tir_read_advice, TurnVerifyTracker,
+    VerifyStateUpdate,
 };
 use super::tool_waves::{
     self, execute_wave_call, PendingApprovalPaths, ToolCallEnv, ToolExecResult,

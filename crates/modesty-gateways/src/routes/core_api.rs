@@ -1,0 +1,453 @@
+use std::sync::Arc;
+
+use axum::{
+    body::Bytes,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    Json,
+};
+use modesty_core::{
+    ChatMessage, MemorySnapshot, ModestyConfig, ModestyRuntime, SessionSummary, ThinkingLevel,
+};
+use modesty_effects::{EffectDecision, EffectPolicy};
+use modesty_rsi::RsiTrainConfig;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::{
+    extract_session_origin, AutoApproveReq, CreateSessionReq, SecretSetReq, SessionCreated,
+    SessionQuery,
+};
+
+pub(crate) fn read_git_short_rev(repo_dir: &str) -> String {
+    let git_dir = std::path::Path::new(repo_dir).join(".git");
+    let Ok(head) = std::fs::read_to_string(git_dir.join("HEAD")) else {
+        return "dev".to_string();
+    };
+    let head = head.trim();
+    let sha = if let Some(ref_path) = head.strip_prefix("ref: ") {
+        std::fs::read_to_string(git_dir.join(ref_path.trim()))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
+    } else {
+        head.to_string()
+    };
+    if sha.len() >= 7 {
+        sha[..7].to_string()
+    } else {
+        "dev".to_string()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct SettingsUpdateReq {
+    base_url: Option<String>,
+    model: Option<String>,
+    thinking_level: Option<String>,
+    harness_mode: Option<String>,
+    resource_meter_enabled: Option<bool>,
+    tir_mode: Option<String>,
+    cwd: Option<String>,
+    system_prompt: Option<String>,
+    auto_approve: Option<bool>,
+    auto_apply_verified_diff: Option<bool>,
+    write_file: Option<EffectDecision>,
+    exec_command: Option<EffectDecision>,
+    plugin_tool: Option<EffectDecision>,
+    plugin_tool_read: Option<EffectDecision>,
+    send_message: Option<EffectDecision>,
+    allowed_workspaces: Option<Vec<String>>,
+    deny_command_patterns: Option<Vec<String>>,
+    chronoception: Option<modesty_core::ChronoceptionConfig>,
+    proprioception: Option<modesty_core::ProprioceptionConfig>,
+}
+
+pub(crate) async fn api_get_settings(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
+    let mut cfg = rt.config.clone();
+    cfg.model = rt.active_model().await;
+    cfg.thinking_level = rt.active_thinking_level().await;
+    cfg.harness_mode = rt.active_harness_mode().await;
+    cfg.system_prompt = rt.live_system_prompt.read().await.clone();
+    cfg.policy = rt.effects.policy();
+    cfg.auto_approve = rt.effects.is_auto_approve();
+    cfg.chronoception = rt.senses.chrono_config();
+    cfg.proprioception = rt.senses.proprio_config();
+    let cfg_path = cfg.config_file_path();
+    let repo_dir = std::env::var("MODESTY_REPO_DIR").unwrap_or_else(|_| {
+        std::env::var("HOME")
+            .map(|h| format!("{h}/modesty"))
+            .unwrap_or_else(|_| ".".to_string())
+    });
+    let git_rev = read_git_short_rev(&repo_dir);
+    Json(json!({
+        "config": cfg,
+        "default_system_prompt": ModestyConfig::default_system_prompt(),
+        "config_path": cfg_path.to_string_lossy(),
+        "git_rev": git_rev,
+    }))
+}
+
+pub(crate) async fn api_save_settings(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Json(req): Json<SettingsUpdateReq>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let mut cfg = ModestyConfig::load(Some(&rt.config.config_file_path()))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    let mut restart_needed = false;
+
+    if let Some(v) = req
+        .base_url
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        if v != rt.config.base_url {
+            restart_needed = true;
+        }
+        cfg.base_url = v;
+    }
+    if let Some(v) = req
+        .model
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        if let Err(err) = rt.basalt.validate_model_route(&v) {
+            return Err((StatusCode::BAD_REQUEST, err));
+        }
+        rt.set_model(&v).await;
+        cfg.model = v;
+    } else {
+        cfg.model = rt.active_model().await;
+    }
+    if let Some(raw_level) = req.thinking_level.as_deref() {
+        if let Some(level) = ThinkingLevel::parse_str(raw_level) {
+            rt.set_thinking_level(level).await;
+            cfg.thinking_level = level;
+        }
+    } else {
+        cfg.thinking_level = rt.active_thinking_level().await;
+    }
+    if let Some(raw_mode) = req.harness_mode.as_deref() {
+        if let Some(mode) = modesty_core::HarnessMode::parse_str(raw_mode) {
+            rt.set_harness_mode(mode).await;
+            cfg.harness_mode = mode;
+        }
+    } else {
+        cfg.harness_mode = rt.active_harness_mode().await;
+    }
+    if let Some(rm) = req.resource_meter_enabled {
+        if rm != rt.config.resource_meter_enabled {
+            restart_needed = true;
+        }
+        cfg.resource_meter_enabled = rm;
+    }
+    if let Some(c) = req.chronoception {
+        rt.senses.set_chrono_config(c.clone());
+        cfg.chronoception = c;
+    } else {
+        cfg.chronoception = rt.senses.chrono_config();
+    }
+    if let Some(p) = req.proprioception {
+        rt.senses.set_proprio_config(p.clone());
+        cfg.proprioception = p;
+    } else {
+        cfg.proprioception = rt.senses.proprio_config();
+    }
+    if let Some(v) = req
+        .tir_mode
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        if v != rt.config.tir_mode {
+            restart_needed = true;
+        }
+        cfg.tir_mode = v;
+    }
+    if let Some(v) = req
+        .cwd
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        if v != rt.config.cwd {
+            restart_needed = true;
+        }
+        cfg.cwd = v;
+    }
+    if let Some(sp) = req.system_prompt {
+        let trimmed = sp.trim().to_string();
+        let next_sp = if trimmed.is_empty() {
+            ModestyConfig::default_system_prompt().to_string()
+        } else {
+            trimmed
+        };
+        *rt.live_system_prompt.write().await = next_sp.clone();
+        cfg.system_prompt = next_sp;
+    } else {
+        cfg.system_prompt = rt.live_system_prompt.read().await.clone();
+    }
+
+    let mut pol: EffectPolicy = rt.effects.policy();
+    if let Some(b) = req.auto_apply_verified_diff {
+        pol.auto_apply_verified_diff = b;
+    }
+    if let Some(d) = req.write_file {
+        pol.write_file = d;
+    }
+    if let Some(d) = req.exec_command {
+        pol.exec_command = d;
+    }
+    if let Some(d) = req.plugin_tool {
+        pol.plugin_tool = d;
+    }
+    if let Some(d) = req.plugin_tool_read {
+        pol.plugin_tool_read = d;
+    }
+    if let Some(d) = req.send_message {
+        pol.send_message = d;
+    }
+    if let Some(ws) = req.allowed_workspaces {
+        pol.allowed_workspaces = ws;
+    }
+    if let Some(dp) = req.deny_command_patterns {
+        pol.deny_command_patterns = dp;
+    }
+    rt.effects.set_policy(pol.clone());
+    cfg.policy = pol;
+
+    if let Some(aa) = req.auto_approve {
+        rt.effects.set_auto_approve(aa);
+        cfg.auto_approve = aa;
+    } else {
+        cfg.auto_approve = rt.effects.is_auto_approve();
+    }
+
+    let path = rt.config.config_file_path();
+    cfg.save_to(&path)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "restart_needed": restart_needed,
+        "config_path": path.to_string_lossy(),
+        "auto_approve": cfg.auto_approve,
+    })))
+}
+
+pub(crate) async fn api_set_auto_approve(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Json(body): Json<AutoApproveReq>,
+) -> Json<Value> {
+    rt.effects.set_auto_approve(body.enabled);
+    let mut cfg = match ModestyConfig::load(Some(&rt.config.config_file_path())) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            return Json(json!({
+                "ok": false,
+                "error": format!("{e:#}"),
+                "auto_approve": rt.effects.is_auto_approve(),
+            }))
+        }
+    };
+    cfg.auto_approve = body.enabled;
+    let _ = cfg.save_to(&rt.config.config_file_path());
+    Json(json!({"ok": true, "auto_approve": rt.effects.is_auto_approve()}))
+}
+
+pub(crate) async fn api_sessions(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Query(params): Query<SessionQuery>,
+) -> Json<Vec<SessionSummary>> {
+    if let Some(q) = params.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(found) = rt.sessions.search(q).await {
+            return Json(found);
+        }
+        // Fallback substring filter on titles if FTS syntax rejected special chars
+        let low = q.to_lowercase();
+        let all = rt.sessions.list_sessions().await.unwrap_or_default();
+        return Json(
+            all.into_iter()
+                .filter(|s| {
+                    s.title.to_lowercase().contains(&low) || s.id.to_lowercase().contains(&low)
+                })
+                .collect(),
+        );
+    }
+    Json(rt.sessions.list_sessions().await.unwrap_or_default())
+}
+
+#[derive(Deserialize)]
+pub(crate) struct MemoryUpdateReq {
+    soul: Option<String>,
+    memory: Option<String>,
+    user: Option<String>,
+}
+
+pub(crate) async fn api_get_memory(State(rt): State<Arc<ModestyRuntime>>) -> Json<MemorySnapshot> {
+    Json(rt.memory_snapshot().await)
+}
+
+pub(crate) async fn api_save_memory(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Json(req): Json<MemoryUpdateReq>,
+) -> Result<Json<MemorySnapshot>, (StatusCode, String)> {
+    if let Some(soul) = req.soul {
+        rt.write_memory_file("SOUL.md", &soul)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    }
+    if let Some(memory) = req.memory {
+        rt.write_memory_file("MEMORY.md", &memory)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    }
+    if let Some(user) = req.user {
+        rt.write_memory_file("USER.md", &user)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    }
+    Ok(Json(rt.memory_snapshot().await))
+}
+
+pub(crate) async fn api_plugins(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
+    let reg = rt.plugins.lock().await;
+    let manifests = reg.list_manifests();
+    let tools = reg.list_tools();
+    let statuses = reg.plugin_statuses();
+    Json(json!({
+        "manifests": manifests,
+        "tools": tools,
+        "statuses": statuses,
+    }))
+}
+
+pub(crate) async fn api_secrets_list(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
+    rt.reload_vault_from_disk().await;
+    let handles = rt.vault.read().await.list_handles();
+    Json(json!({ "handles": handles }))
+}
+
+pub(crate) async fn api_secrets_set(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Json(req): Json<SecretSetReq>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let scope = req.scope.trim();
+    let name = req.name.trim();
+    if scope.is_empty() || name.is_empty() || req.value.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "scope, name, and value are required".into(),
+        ));
+    }
+    rt.vault
+        .write()
+        .await
+        .set(scope, name, &req.value)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    rt.sync_redactor().await;
+    Ok(Json(
+        json!({"ok": true, "handle": format!("secret://{scope}/{name}")}),
+    ))
+}
+
+pub(crate) async fn api_secrets_delete(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path((scope, name)): Path<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let removed = rt
+        .vault
+        .write()
+        .await
+        .remove(&scope, &name)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    rt.sync_redactor().await;
+    Ok(Json(json!({"ok": true, "removed": removed})))
+}
+
+pub(crate) async fn api_rsi_export(
+    State(rt): State<Arc<ModestyRuntime>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let data_dir = ModestyConfig::expand_path(&rt.config.data_dir);
+    let out_path = data_dir.join("rsi-export.jsonl");
+    let exported = rt
+        .rsi
+        .export_jsonl(&out_path, 2000)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let cfg = RsiTrainConfig::default();
+    let cmd_preview = format!(
+        "{} {} --dataset {} --out {}",
+        cfg.python_bin.display(),
+        cfg.script_path.display(),
+        out_path.display(),
+        cfg.out_dir.display()
+    );
+    Ok(Json(json!({
+        "ok": true,
+        "exported_traces": exported,
+        "dataset_path": out_path.to_string_lossy(),
+        "dry_run_command": cmd_preview,
+    })))
+}
+
+pub(crate) async fn api_create_session(
+    State(rt): State<Arc<ModestyRuntime>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<SessionCreated>, (StatusCode, String)> {
+    // Lenient by design: the pre-origin handler ignored the request body
+    // entirely, so a non-empty body that does not parse as a
+    // CreateSessionReq is treated as an empty create request instead of
+    // failing session creation with a 400. Only a body that parses
+    // contributes its origin field.
+    let body_origin = if body.iter().all(|b| b.is_ascii_whitespace()) {
+        None
+    } else {
+        serde_json::from_slice::<CreateSessionReq>(&body)
+            .ok()
+            .and_then(|req| req.origin)
+    };
+    let origin = extract_session_origin(body_origin.as_deref(), &headers);
+    let id = rt.create_session_with_origin(origin.as_deref()).await;
+    Ok(Json(SessionCreated { id, origin }))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RenameSessionReq {
+    title: String,
+}
+
+pub(crate) async fn api_rename_session(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+    Json(req): Json<RenameSessionReq>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let ok = rt
+        .sessions
+        .rename_session(&id, &req.title)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if !ok {
+        return Err((
+            StatusCode::NOT_FOUND,
+            "session not found or empty title".into(),
+        ));
+    }
+    Ok(Json(
+        json!({ "ok": true, "id": id, "title": req.title.trim() }),
+    ))
+}
+
+pub(crate) async fn api_delete_session(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let deleted = rt
+        .sessions
+        .delete_session(&id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "ok": true, "deleted": deleted })))
+}
+
+pub(crate) async fn api_messages(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+) -> Json<Vec<ChatMessage>> {
+    Json(rt.sessions.get_messages(&id).await.unwrap_or_default())
+}

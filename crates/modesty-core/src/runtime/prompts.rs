@@ -708,9 +708,7 @@ impl ModestyRuntime {
             entry.last_tail_sections.clear();
         }
         if let Some(note) = candidate_note {
-            if let Some(delta) =
-                dedupe_structured_tail_note(&note, &mut entry.last_tail_sections)
-            {
+            if let Some(delta) = dedupe_structured_tail_note(&note, &mut entry.last_tail_sections) {
                 if let Some(emitted) = delta {
                     entry.injected_tail_notes.push((insert_idx, emitted));
                     entry.suppressed_unchanged_tail_note = None;

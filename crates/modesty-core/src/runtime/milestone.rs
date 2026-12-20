@@ -216,20 +216,20 @@ impl jobs::Effector for RuntimeMilestoneEffector {
         let kiln_tir_policy = (*readonly_tir || step.class == jobs::StepClass::Speculable)
             .then(|| "readonly".to_string());
 
+        let model_lower = self.model.to_ascii_lowercase();
         let opts = BasaltRequestOptions {
             scope: Some(state.plan.scope.clone()),
             session_header: Some(format!(
                 "job_{}",
                 &ctx.job_id[..ctx.job_id.floor_char_boundary(8.min(ctx.job_id.len()))]
             )),
-            temperature: Some(if {
-                let lower = self.model.to_ascii_lowercase();
-                lower.contains("qwen") || lower.contains("glimmer")
-            } {
-                0.3
-            } else {
-                0.0
-            }),
+            temperature: Some(
+                if model_lower.contains("qwen") || model_lower.contains("glimmer") {
+                    0.3
+                } else {
+                    0.0
+                },
+            ),
             kiln_overlay,
             kiln_loop_mode,
             kiln_priority: Some("background".to_string()),

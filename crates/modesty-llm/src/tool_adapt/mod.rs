@@ -212,8 +212,7 @@ mod tests {
         assert_eq!(adapted[4]["content"], "done");
 
         // LocalOpenAi preserves in-turn reasoning_content for warm local KV prefix reuse.
-        let local_glimmer =
-            ModelProfile::from_model_and_tir_mode("glimmer-1.5-abliterated", "off");
+        let local_glimmer = ModelProfile::from_model_and_tir_mode("glimmer-1.5-abliterated", "off");
         let local_adapted = adapt_messages_for_profile(&msgs, &local_glimmer);
         let local_asst = local_adapted
             .iter()

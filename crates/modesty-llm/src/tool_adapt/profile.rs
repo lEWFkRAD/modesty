@@ -858,7 +858,10 @@ mod gemini_reasoning_effort_tests {
     fn cloud_context_window_ignores_local_server_ctx() {
         let claude =
             ModelProfile::from_model_and_tir_mode("openrouter/anthropic/claude-sonnet-4.6", "auto");
-        assert_eq!(claude.resolve_context_window(Some(32_768), 262_144), 200_000);
+        assert_eq!(
+            claude.resolve_context_window(Some(32_768), 262_144),
+            200_000
+        );
         let gemini = ModelProfile::from_model_and_tir_mode("gemini/gemini-2.5-pro", "auto");
         assert_eq!(
             gemini.resolve_context_window(Some(32_768), 262_144),
@@ -867,7 +870,10 @@ mod gemini_reasoning_effort_tests {
         let gpt5 = ModelProfile::from_model_and_tir_mode("openrouter/openai/gpt-5", "auto");
         assert_eq!(gpt5.resolve_context_window(Some(327_680), 262_144), 400_000);
         let local = ModelProfile::from_model_and_tir_mode("glimmer-1.5-abliterated", "off");
-        assert_eq!(local.resolve_context_window(Some(262_144), 131_072), 262_144);
+        assert_eq!(
+            local.resolve_context_window(Some(262_144), 131_072),
+            262_144
+        );
         assert_eq!(local.resolve_context_window(None, 131_072), 131_072);
     }
 }

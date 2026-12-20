@@ -68,17 +68,19 @@ pub(crate) use auth::{
     public_host_token_gate, security_headers_middleware,
 };
 pub(crate) use routes::{
-    artifacts::{
-        api_artifacts, api_create_session, api_delete_session, api_get_memory, api_get_settings,
-        api_messages, api_oneshot, api_openai_chat_completions, api_openai_models, api_plugins,
-        api_rename_session, api_rsi_export, api_save_memory, api_save_settings, api_secrets_delete,
-        api_secrets_list, api_secrets_set, api_sessions, api_set_auto_approve, read_git_short_rev,
+    artifacts::api_artifacts,
+    core_api::{
+        api_create_session, api_delete_session, api_get_memory, api_get_settings, api_messages,
+        api_plugins, api_rename_session, api_rsi_export, api_save_memory, api_save_settings,
+        api_secrets_delete, api_secrets_list, api_secrets_set, api_sessions, api_set_auto_approve,
+        read_git_short_rev,
     },
     harness::{
         api_subagent_control, api_subagent_detail, api_subagent_steer, api_subagents_list,
         api_subagents_spawn, api_task_kill, api_task_output, api_task_send, api_tasks_list,
         AskResolveRequest,
     },
+    openai::{api_oneshot, api_openai_chat_completions, api_openai_models},
     preview::{
         api_ask_resolve, api_build_watch_proxy_get, api_build_watch_proxy_post,
         api_build_watch_root_get, api_build_watch_root_redirect, api_build_watch_start,
@@ -123,10 +125,8 @@ pub(crate) use attachments::persist_uploaded_attachments;
 pub(crate) use auth::{extract_query_token, hmac_sha1, normalize_host, AUTH_RATE_PER_KEY_MAX};
 #[cfg(test)]
 pub(crate) use routes::{
-    artifacts::{
-        artifact_stable_id, collect_artifacts, extract_openai_images, extract_openai_text,
-        extract_title_tag, resolve_openai_scope_and_persona, ArtifactRecord,
-    },
+    artifacts::{artifact_stable_id, collect_artifacts, extract_title_tag, ArtifactRecord},
+    openai::{extract_openai_images, extract_openai_text, resolve_openai_scope_and_persona},
     preview::{
         normalize_build_watch_rel_path, parse_loopback_build_watch_url, strip_token_from_query,
     },

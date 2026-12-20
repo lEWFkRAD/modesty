@@ -337,13 +337,14 @@ pub(crate) async fn run_subagent_worker(
         );
 
         let local_ctx = ctx.basalt.cached_status().map(|(_, s)| s.ctx as usize);
-        let sub_ctx = sub_profile
-            .resolve_context_window(local_ctx, ctx.config.proprioception.context_window);
+        let sub_ctx =
+            sub_profile.resolve_context_window(local_ctx, ctx.config.proprioception.context_window);
         let sub_compact_threshold = effective_compact_threshold(sub_ctx);
         if estimate_messages_tokens(&messages).saturating_add(sub_tool_schema_tokens)
             > sub_compact_threshold
         {
-            let sub_target = effective_compact_target(sub_compact_threshold, sub_tool_schema_tokens);
+            let sub_target =
+                effective_compact_target(sub_compact_threshold, sub_tool_schema_tokens);
             let keep_tail = if messages.len() > 8 { 4 } else { 6 };
             let _ = compact_intra_turn_messages(&mut messages, keep_tail);
             if estimate_messages_tokens(&messages) > sub_target {
@@ -1080,15 +1081,14 @@ pub(crate) async fn run_subagent_worker(
 
         if ctx.config.resource_meter_enabled && messages.last().is_some_and(|m| m.role == "tool") {
             let est_ctx = estimate_messages_tokens(&messages);
-            pending_resource_meter = Some(
-                crate::runtime::turn_loop::format_subagent_resource_meter(
+            pending_resource_meter =
+                Some(crate::runtime::turn_loop::format_subagent_resource_meter(
                     current_step,
                     total_steps_cap,
                     worker_started_at.elapsed(),
                     hard_wall_secs,
                     est_ctx,
-                ),
-            );
+                ));
         }
 
         SubagentManager::sync_messages(&entries, &sessions, id, &messages, None);

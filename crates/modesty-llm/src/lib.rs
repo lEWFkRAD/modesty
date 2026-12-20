@@ -2,6 +2,7 @@
 
 pub mod builtin_tools;
 pub mod client;
+mod client_stream;
 pub mod error;
 pub mod events;
 pub(crate) mod request;

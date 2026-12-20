@@ -1,6 +1,8 @@
 pub(crate) mod artifacts;
+pub(crate) mod core_api;
 pub(crate) mod diagnostics;
 pub(crate) mod harness;
+pub(crate) mod openai;
 pub(crate) mod preview;
 pub(crate) mod sdoc;
 pub(crate) mod sites;

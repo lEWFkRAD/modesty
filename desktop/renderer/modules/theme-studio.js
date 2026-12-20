@@ -48,6 +48,15 @@
 
   const FRACTAL_IDS = new Set(FRACTAL_MOTIFS.map((m) => m.id));
 
+  const SHADER_MOTIFS = [
+    { id: 'aurora', label: 'Aurora Silk', fallback: 'waves' },
+    { id: 'caustics', label: 'Liquid Caustics', fallback: 'waves' },
+    { id: 'metaballs', label: 'Orbital Mercury', fallback: 'rings' },
+    { id: 'nebula', label: 'Starlight Nebula', fallback: 'stars' },
+  ];
+  const SHADER_IDS = new Set(SHADER_MOTIFS.map((m) => m.id));
+  const SCULPTABLE_FRACTALS = new Set(['julia', 'mandelbrot', 'burningShip', 'tricorn', 'newton']);
+
   const FONT_CHOICES = [
     { id: 'Chakra Petch', label: 'Chakra Petch', sample: 'Technical precision', stack: "'Chakra Petch', 'Inter', sans-serif" },
     { id: 'Atkinson Hyperlegible', label: 'Atkinson', sample: 'High legibility', stack: "'Atkinson Hyperlegible', 'Inter', sans-serif" },
@@ -837,8 +846,9 @@
     let comparePct = 50;
     let baselineDoc = clone(PHONE_PRESETS.dark);
     let previewMotionPaused = false;
+    let sculptMode = false;
     let activeTab = 'vibe'; // 'vibe' | 'backdrop' | 'craft' | 'tokens'
-    let bgSubMode = 'fractal'; // 'solid' | 'gradient' | 'pattern' | 'fractal' | 'image'
+    let bgSubMode = 'fractal'; // 'solid' | 'gradient' | 'pattern' | 'fractal' | 'shader' | 'image'
     let openColorGroup = 'surfaces';
     let highlightedToken = null;
     let quickPaintToken = null;
@@ -850,7 +860,15 @@
     let phoneDrawerOpen = false;
     let phoneGatewayOverride = '';
     try { phoneGatewayOverride = localStorage.getItem('modesty_phone_gateway_url') || ''; } catch {}
-    let phoneSyncState = { status: 'idle', url: '', downloadUrl: '', qrSvg: '', isLoopback: false, error: '' };
+    let phoneSyncState = { status: 'idle', url: '', downloadUrl: '', qrSvg: '', isLoopback: false, pushedAt: '', error: '' };
+    let omarchyStatus = '';
+    let vibePromptText = '';
+    let vibeGenerating = false;
+    let circadian = { enabled: false, dayId: 'light', nightId: 'barbatos', hour: new Date().getHours() + new Date().getMinutes() / 60 };
+    try {
+      const savedCirc = JSON.parse(localStorage.getItem('modesty_circadian_v1') || 'null');
+      if (savedCirc && typeof savedCirc === 'object') circadian = { ...circadian, ...savedCirc };
+    } catch {}
     let xyX = 0.24;
     let xyY = 0.22;
     let xyHue = 45;
@@ -873,11 +891,33 @@
     }
 
     function syncBgSubModeFromDraft() {
-      const t = (draft.background && draft.background.type) || 'solid';
-      if (t === 'pattern') bgSubMode = FRACTAL_IDS.has(draft.background.pattern) ? 'fractal' : 'pattern';
-      else bgSubMode = t;
+      const bg = draft.background || { type: 'solid' };
+      if (bg.type === 'pattern') {
+        if (bg.shader && SHADER_IDS.has(bg.shader)) bgSubMode = 'shader';
+        else bgSubMode = FRACTAL_IDS.has(bg.pattern) ? 'fractal' : 'pattern';
+      } else {
+        bgSubMode = bg.type || 'solid';
+      }
     }
     syncBgSubModeFromDraft();
+
+    function resolveThemeById(id) {
+      if (PHONE_PRESETS[id]) return clone(PHONE_PRESETS[id]);
+      const libHit = library.find((t) => t.id === id);
+      return libHit ? clone(libHit) : clone(PHONE_PRESETS.dark);
+    }
+
+    function applyCircadianHour(hourFloat, applyToDesktopAlso) {
+      if (!window.ThemeCartridge) return;
+      const dayDoc = resolveThemeById(circadian.dayId);
+      const nightDoc = resolveThemeById(circadian.nightId);
+      const w = window.ThemeCartridge.computeCircadianFactor(hourFloat, 7, 19);
+      const morphed = window.ThemeCartridge.interpolateThemes(nightDoc, dayDoc, w);
+      morphed.id = draft.id || 'circadian-blend';
+      morphed.name = draft.name || 'Circadian Blend';
+      draft = morphed;
+      if (liveOnApp || applyToDesktopAlso) applyCustomThemeToDesktop(draft, false);
+    }
 
     // Live 60fps animator for the Hero Preview Stage canvases
     const previewAnimator = window.ThemeBgEngine
@@ -1193,7 +1233,27 @@
       const puckTop = `${((1 - xyY) * 100).toFixed(1)}%`;
       const hueLeft = `${((xyHue / 360) * 100).toFixed(1)}%`;
 
+      const allThemeOpts = [
+        ...Object.entries(PHONE_PRESETS).map(([k, p]) => [k, p.name]),
+        ...library.map((t) => [t.id, t.name]),
+      ];
+      const cHr = Math.floor(circadian.hour);
+      const cMin = Math.round((circadian.hour - cHr) * 60) % 60;
+      const timeLabel = `${String(cHr).padStart(2, '0')}:${String(cMin).padStart(2, '0')} · ${cHr >= 6 && cHr < 9 ? 'Sunrise' : cHr >= 9 && cHr < 17 ? 'Daylight' : cHr >= 17 && cHr < 20 ? 'Dusk' : 'Midnight'}`;
+
       return `
+        <div class="ts2-section ts2-vibe-prompt-card">
+          <form class="ts2-vibe-prompt-row" id="ts2-vibe-form">
+            <input type="text" class="ts2-vibe-input" id="ts2-vibe-input" value="${escapeHtml(vibePromptText)}" placeholder="Describe a vibe… e.g. rainy Tokyo ramen shop at 2am" aria-label="Describe a theme vibe" />
+            <button type="submit" class="btn-primary btn-xs" id="ts2-vibe-go" ${vibeGenerating ? 'disabled' : ''}>${vibeGenerating ? 'Dreaming…' : '✦ Describe'}</button>
+          </form>
+          <div class="ts2-vibe-chips">
+            ${['Tokyo Rain 2AM', 'Apollo NASA', 'Mossy Greenhouse', 'Liquid Lagoon', 'Espresso Study'].map((s) => `
+              <button type="button" class="ts2-chip" data-ts-vibe-example="${s}">${s}</button>
+            `).join('')}
+          </div>
+        </div>
+
         <div class="ts2-section ts2-vibe-pad-card">
           <div class="ts2-sec-head">
             <div>
@@ -1237,6 +1297,23 @@
           </div>
           <div class="ts2-preset-strip">${presetsHtml}</div>
         </div>
+
+        <details class="ts2-sub-disclosure" ${circadian.enabled ? 'open' : ''}>
+          <summary>Circadian Auto-Morph (Day ↔ Night) <span>${circadian.enabled ? 'Active ▾' : '▾'}</span></summary>
+          <div class="ts2-circ-body">
+            <div class="ts2-circ-row">
+              <label class="ts2-wcag-auto"><input type="checkbox" id="ts2-circ-enable" ${circadian.enabled ? 'checked' : ''} /><span>Auto-morph with sun</span></label>
+              <select class="ts2-mini-select" id="ts2-circ-day" aria-label="Day theme">
+                ${allThemeOpts.map(([id, nm]) => `<option value="${escapeHtml(id)}" ${circadian.dayId === id ? 'selected' : ''}>☀ ${escapeHtml(nm)}</option>`).join('')}
+              </select>
+              <select class="ts2-mini-select" id="ts2-circ-night" aria-label="Night theme">
+                ${allThemeOpts.map(([id, nm]) => `<option value="${escapeHtml(id)}" ${circadian.nightId === id ? 'selected' : ''}>☾ ${escapeHtml(nm)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="ts2-slider-head" style="margin-top:6px;"><span>Preview Time of Day</span><strong id="ts2-circ-time-lbl">${timeLabel}</strong></div>
+            <input type="range" id="ts2-circ-scrub" min="0" max="23.75" step="0.25" value="${circadian.hour.toFixed(2)}" />
+          </div>
+        </details>
       `;
     }
 
@@ -1258,12 +1335,17 @@
               ['gradient', 'Gradient'],
               ['pattern', 'Patterns (17)'],
               ['fractal', 'Fractals (10)'],
+              ['shader', 'Shaders (4)'],
               ['image', 'Photo'],
             ].map(([id, lbl]) => `
               <button type="button" class="ts2-seg-btn ${bgSubMode === id ? 'active' : ''}" data-ts-bg-mode="${id}">${lbl}</button>
             `).join('')}
           </div>
-          ${(bgSubMode === 'fractal' || bgSubMode === 'pattern') ? `<span class="ts2-engine-pill">${glBadge} · Live</span>` : ''}
+          ${(bgSubMode === 'fractal' || bgSubMode === 'pattern' || bgSubMode === 'shader') ? `
+            <div class="ts2-bg-badges">
+              <button type="button" class="btn-ghost btn-xs" id="ts2-pulse-test" title="Simulate AI token streaming heartbeat on the backdrop">⚡ Pulse</button>
+              <span class="ts2-engine-pill">${glBadge} · Live</span>
+            </div>` : ''}
         </div>`;
 
       const stopsEditor = () => `
@@ -1314,17 +1396,26 @@
           </div>`;
       } else if (bgSubMode === 'gradient') {
         body = stopsEditor();
-      } else if (bgSubMode === 'pattern' || bgSubMode === 'fractal') {
-        const list = bgSubMode === 'fractal' ? FRACTAL_MOTIFS : CLASSIC_MOTIFS;
+      } else if (bgSubMode === 'pattern' || bgSubMode === 'fractal' || bgSubMode === 'shader') {
+        const list = bgSubMode === 'shader' ? SHADER_MOTIFS : bgSubMode === 'fractal' ? FRACTAL_MOTIFS : CLASSIC_MOTIFS;
+        const activeIdVal = bgSubMode === 'shader' ? bg.shader : bg.pattern;
+        const canSculpt = bgSubMode === 'fractal' && SCULPTABLE_FRACTALS.has(bg.pattern);
+        const sculptBar = canSculpt ? `
+          <div class="ts2-sculpt-bar">
+            <button type="button" class="ts2-chip ${sculptMode ? 'active' : ''}" id="ts2-sculpt-toggle">✦ ${sculptMode ? 'Sculpting On' : 'Sculpt on Preview'}</button>
+            <span class="ts2-sec-sub">${bg.pattern === 'julia' ? 'Drag preview to morph Julia c(re,im) · Scroll to zoom' : 'Drag preview to pan · Scroll to deep-zoom'}</span>
+            ${(bg.fractalCenter || bg.juliaC) ? `<button type="button" class="btn-ghost btn-xs" id="ts2-sculpt-reset">Reset View</button>` : ''}
+          </div>` : '';
         body = `
-          <div class="ts2-motif-thumb-grid ${bgSubMode === 'fractal' ? 'is-fractal' : ''}" id="ts2-motif-thumb-grid">
+          <div class="ts2-motif-thumb-grid ${bgSubMode === 'fractal' || bgSubMode === 'shader' ? 'is-fractal' : ''}" id="ts2-motif-thumb-grid">
             ${list.map((m) => `
-              <button type="button" class="ts2-motif-tile ${bg.pattern === m.id ? 'active' : ''}" data-ts-motif="${m.id}">
-                <canvas class="ts2-motif-canvas" data-motif-thumb="${m.id}" width="240" height="144"></canvas>
+              <button type="button" class="ts2-motif-tile ${activeIdVal === m.id ? 'active' : ''}" ${bgSubMode === 'shader' ? `data-ts-shader="${m.id}"` : `data-ts-motif="${m.id}"`}>
+                <canvas class="ts2-motif-canvas" ${bgSubMode === 'shader' ? `data-shader-thumb="${m.id}"` : `data-motif-thumb="${m.id}"`} width="240" height="144"></canvas>
                 <span class="ts2-motif-lbl">${m.label}</span>
               </button>
             `).join('')}
           </div>
+          ${sculptBar}
           <div class="ts2-field-row">
             <div class="ts2-color-card">
               <div class="ts2-color-top">
@@ -1362,8 +1453,8 @@
               </div>
               <div class="ts2-slider-head" style="margin-top:6px;"><span>Intensity</span><strong id="ts2-motif-alpha-val">${pAlphaPct}%</strong></div>
               <input type="range" id="ts2-motif-alpha" min="6" max="80" value="${Math.max(6, Math.min(80, pAlphaPct))}" />
-              <div class="ts2-slider-head" style="margin-top:4px;"><span>${bgSubMode === 'fractal' ? 'Zoom' : 'Scale'}</span><strong id="ts2-motif-scale-val">${pScale.toFixed(2)}×</strong></div>
-              <input type="range" id="ts2-motif-scale" min="0.5" max="2.0" step="0.05" value="${pScale}" />
+              <div class="ts2-slider-head" style="margin-top:4px;"><span>${bgSubMode === 'fractal' || bgSubMode === 'shader' ? 'Zoom' : 'Scale'}</span><strong id="ts2-motif-scale-val">${pScale.toFixed(2)}×</strong></div>
+              <input type="range" id="ts2-motif-scale" min="0.5" max="${bgSubMode === 'fractal' ? '6.0' : '2.0'}" step="0.05" value="${Math.min(bgSubMode === 'fractal' ? 6.0 : 2.0, pScale)}" />
             </div>
           </div>
           <details class="ts2-sub-disclosure">
@@ -1630,19 +1721,22 @@
         <div class="ts2-phone-drawer" id="ts2-phone-drawer">
           <div class="ts2-phone-drawer-head">
             <div>
-              <h4>Send “${escapeHtml(clean.name)}” to Phone</h4>
-              <div class="card-sub">Portable <code>${escapeHtml(filename)}</code> · schema v1 · ${sizeKb} KB · iOS &amp; Android</div>
+              <h4>Send &amp; Export “${escapeHtml(clean.name)}”</h4>
+              <div class="card-sub">Portable <code>${escapeHtml(filename)}</code> · schema v1 · ${sizeKb} KB · iOS, Android, Omarchy &amp; PNG Cartridge</div>
             </div>
             <button type="button" class="btn-ghost btn-xs" id="ts2-close-phone">Close</button>
           </div>
           <div class="ts2-phone-drawer-body">
             <div class="ts2-phone-qr-box">${qrHtml}</div>
             <div class="ts2-phone-actions">
-              ${reachPill}
+              <div class="ts2-push-row">
+                ${reachPill}
+                ${phoneSyncState.pushedAt ? `<span class="ts2-reach-pill is-ok">✓ Pushed to Paired Phone queue</span>` : ''}
+              </div>
               <p class="card-sub" style="margin:0;">
                 ${phoneSyncState.status === 'ready'
-                  ? `Scan with your iPhone or Android camera to open a themed 1-tap install page right on your phone.`
-                  : `Transfer <code>${escapeHtml(filename)}</code> via AirDrop, Taildrop, or Files — or enter your paired Onyx gateway URL below to publish a scannable QR.`}
+                  ? `Scan with your phone camera for a themed 1-tap install page, or hit Push to queue it directly for your paired Modesty app.`
+                  : `Transfer <code>${escapeHtml(filename)}</code>, export a collectible PNG Cartridge (drag-and-drop importable!), or export directly to Omarchy Linux.`}
               </p>
               ${phoneSyncState.url ? `
                 <div class="ts2-url-row">
@@ -1650,13 +1744,16 @@
                   <button type="button" class="btn-ghost btn-xs" id="ts2-copy-link">Copy Link</button>
                 </div>` : ''}
               <div class="ts2-gw-override">
-                <input type="text" class="ts2-gw-input" id="ts2-phone-gw-url" value="${escapeHtml(phoneGatewayOverride)}" placeholder="Optional paired gateway URL (e.g. https://onyx.tailnet.ts.net or http://100.x.y.z:8790)" />
-                <button type="button" class="btn-ghost btn-xs" id="ts2-retry-sync">Push &amp; Refresh QR</button>
+                <input type="text" class="ts2-gw-input" id="ts2-phone-gw-url" value="${escapeHtml(phoneGatewayOverride)}" placeholder="Optional paired gateway URL (e.g. https://onyx.tailnet.ts.net)" />
+                <button type="button" class="btn-primary btn-xs" id="ts2-push-phone">Push to Paired Phone</button>
               </div>
-              <div class="btn-row">
-                <button type="button" class="btn-primary btn-xs" id="ts2-download-json">Download .modesty-theme.json</button>
+              <div class="btn-row" style="flex-wrap:wrap;">
+                <button type="button" class="btn-ghost btn-xs" id="ts2-export-cartridge">✦ Export PNG Cartridge</button>
+                <button type="button" class="btn-ghost btn-xs" id="ts2-export-omarchy">Export to Omarchy</button>
+                <button type="button" class="btn-ghost btn-xs" id="ts2-download-json">Download JSON</button>
                 <button type="button" class="btn-ghost btn-xs" id="ts2-copy-json">Copy JSON</button>
               </div>
+              ${omarchyStatus ? `<code class="ts2-sync-url">${escapeHtml(omarchyStatus)}</code>` : ''}
             </div>
           </div>
         </div>`;
@@ -1664,14 +1761,15 @@
 
     function paintThumbnailsAsync() {
       const token = ++thumbRenderToken;
-      const motifCanvases = Array.from(rootEl.querySelectorAll('canvas[data-motif-thumb]'));
+      const motifCanvases = Array.from(rootEl.querySelectorAll('canvas[data-motif-thumb], canvas[data-shader-thumb]'));
       let idx = 0;
       function paintBatch() {
         if (token !== thumbRenderToken) return;
         const start = performance.now();
         while (idx < motifCanvases.length) {
           const cv = motifCanvases[idx++];
-          const kind = cv.dataset.motifThumb;
+          const shaderKind = cv.dataset.shaderThumb;
+          const motifKind = cv.dataset.motifThumb;
           const previewDoc = {
             colors: draft.colors,
             background: {
@@ -1680,13 +1778,14 @@
                 ? draft.background.colors
                 : [draft.colors.background, draft.colors.backgroundDeep],
               direction: (draft.background && draft.background.direction) || 'diagonal',
-              pattern: kind,
-              patternColor: (draft.background && draft.background.patternColor) || setAlphaPreserveRgb(draft.colors.accent, 0.30),
+              pattern: motifKind || 'waves',
+              shader: shaderKind || undefined,
+              patternColor: (draft.background && draft.background.patternColor) || setAlphaPreserveRgb(draft.colors.accent, 0.34),
               patternScale: (draft.background && draft.background.patternScale) || 1.0,
             },
           };
-          renderBgFrame(cv, previewDoc, 0.8);
-          if (performance.now() - start > 12 && idx < motifCanvases.length) {
+          renderBgFrame(cv, previewDoc, 1.4);
+          if (performance.now() - start > 14 && idx < motifCanvases.length) {
             requestAnimationFrame(paintBatch);
             return;
           }
@@ -1696,7 +1795,7 @@
 
       rootEl.querySelectorAll('canvas[data-lib-thumb]').forEach((cv) => {
         const t = library.find((item) => item.id === cv.dataset.libThumb);
-        if (t) renderBgFrame(cv, t, 0.8);
+        if (t) renderBgFrame(cv, t, 1.2);
       });
     }
 
@@ -1795,15 +1894,17 @@
       render();
     }
 
-    async function publishAndShowPhoneQr(docToSend) {
+    async function publishAndShowPhoneQr(docToSend, isPushToPhone) {
       if (docToSend) { draft = clone(docToSend); syncBgSubModeFromDraft(); }
       phoneDrawerOpen = true;
-      phoneSyncState = { status: 'loading', url: '', downloadUrl: '', qrSvg: '', isLoopback: false, error: '' };
+      omarchyStatus = '';
+      phoneSyncState = { status: 'loading', url: '', downloadUrl: '', qrSvg: '', isLoopback: false, pushedAt: '', error: '' };
       render();
       const { doc: safe } = validateAndRepairTheme(draft, autoFixContrast);
       const payload = exportCleanDocument(safe);
+      const endpoint = isPushToPhone ? '/api/themes/push' : '/api/themes';
       try {
-        const res = await gatewayFetch('/api/themes', {
+        const res = await gatewayFetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -1821,8 +1922,10 @@
           downloadUrl: data.download_url || shareUrl,
           qrSvg,
           isLoopback: Boolean(data.is_loopback) || /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(shareUrl),
+          pushedAt: data.pushed_at || '',
           error: qrSvg ? '' : 'Gateway did not return QR SVG.',
         };
+        if (isPushToPhone) toast(`Pushed “${safe.name}” to paired phone queue`);
       } catch (err) {
         phoneSyncState = {
           status: 'error',
@@ -1830,13 +1933,50 @@
           downloadUrl: '',
           qrSvg: '',
           isLoopback: false,
-          error: `Could not reach /api/themes on gateway (${err && err.message ? err.message : 'offline'}) — rebuild the gateway binary or enter your Onyx URL below, or use Download .modesty-theme.json.`,
+          pushedAt: '',
+          error: `Could not reach ${endpoint} on gateway (${err && err.message ? err.message : 'offline'}) — rebuild the gateway or enter your Onyx URL below, or use PNG Cartridge / JSON / Omarchy export.`,
         };
       }
       render();
       requestAnimationFrame(() => {
         rootEl.querySelector('#ts2-phone-drawer')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       });
+    }
+
+    async function handleUniversalFileImport(file) {
+      if (!file) return;
+      if (/\.png$/i.test(file.name) || file.type === 'image/png') {
+        const buf = await file.arrayBuffer();
+        const embedded = window.ThemeCartridge ? window.ThemeCartridge.decodeCartridgePng(buf) : null;
+        if (embedded) {
+          importThemeJsonText(JSON.stringify(embedded));
+          toast(`Loaded PNG Theme Cartridge: “${embedded.name || file.name}”`);
+          return;
+        }
+      }
+      if (/^image\//i.test(file.type) || /\.(png|jpe?g|webp)$/i.test(file.name)) {
+        const reader = new FileReader();
+        reader.onload = () => {
+          photoDataUrl = String(reader.result || '');
+          photoFileName = file.name;
+          extractPaletteFromImageDataUrl(photoDataUrl, (res) => {
+            if (!res) { toast('Could not sample photo colors.', true); return; }
+            photoGems = res.accents || [res.accentHex];
+            const hsl = rgbToHsl(parseHex(res.accentHex).r, parseHex(res.accentHex).g, parseHex(res.accentHex).b);
+            xyHue = Math.round(hsl.h);
+            xyY = res.xyY;
+            xyVib = Math.max(0.55, Math.min(0.95, hsl.s || 0.78));
+            const pal = synthesizeFromXY(xyX, xyY, xyHue, xyVib, genHarmony);
+            mutateDraft((d) => { d.colors = pal.colors; d.flags.isLight = pal.isLight; });
+            toast(`Extracted ${photoGems.length} color seeds from ${file.name}`);
+          });
+        };
+        reader.readAsDataURL(file);
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => importThemeJsonText(String(reader.result || ''));
+      reader.readAsText(file);
     }
 
     function importThemeJsonText(text) {
@@ -1911,10 +2051,7 @@
 
       rootEl.querySelector('#ts2-import-file')?.addEventListener('change', (e) => {
         const file = e.target.files && e.target.files[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = () => importThemeJsonText(String(reader.result || ''));
-        reader.readAsText(file);
+        if (file) handleUniversalFileImport(file);
       });
 
       const dropZone = rootEl.querySelector('#ts2-drop-zone');
@@ -1925,10 +2062,7 @@
           e.preventDefault();
           dropZone.classList.remove('is-drag-over');
           const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-          if (!file) return;
-          const reader = new FileReader();
-          reader.onload = () => importThemeJsonText(String(reader.result || ''));
-          reader.readAsText(file);
+          if (file) handleUniversalFileImport(file);
         });
       }
 
@@ -1979,25 +2113,82 @@
 
         previewStage.addEventListener('pointerdown', (e) => {
           const div = e.target.closest('#ts2-compare-divider');
-          if (!div) return;
-          e.preventDefault();
-          const frame = div.closest('.ts2-device-frame');
-          if (!frame) return;
-          div.setPointerCapture(e.pointerId);
-          const onMove = (ev) => {
-            const rect = frame.getBoundingClientRect();
-            comparePct = Math.max(8, Math.min(92, ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100));
-            const afterEl = frame.querySelector('#ts2-compare-after');
-            if (afterEl) afterEl.style.clipPath = `inset(0 0 0 ${comparePct.toFixed(1)}%)`;
-            div.style.left = `${comparePct.toFixed(1)}%`;
-          };
-          const onUp = () => { div.removeEventListener('pointermove', onMove); div.removeEventListener('pointerup', onUp); };
-          div.addEventListener('pointermove', onMove);
-          div.addEventListener('pointerup', onUp);
+          if (div) {
+            e.preventDefault();
+            const frame = div.closest('.ts2-device-frame');
+            if (!frame) return;
+            div.setPointerCapture(e.pointerId);
+            const onMove = (ev) => {
+              const rect = frame.getBoundingClientRect();
+              comparePct = Math.max(8, Math.min(92, ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100));
+              const afterEl = frame.querySelector('#ts2-compare-after');
+              if (afterEl) afterEl.style.clipPath = `inset(0 0 0 ${comparePct.toFixed(1)}%)`;
+              div.style.left = `${comparePct.toFixed(1)}%`;
+            };
+            const onUp = () => { div.removeEventListener('pointermove', onMove); div.removeEventListener('pointerup', onUp); };
+            div.addEventListener('pointermove', onMove);
+            div.addEventListener('pointerup', onUp);
+            return;
+          }
+
+          // Interactive Fractal Sculpting (drag to pan Mandelbrot/Burning Ship OR morph Julia c(re,im))
+          const isSculptable = draft.background && draft.background.type === 'pattern' && !draft.background.shader && SCULPTABLE_FRACTALS.has(draft.background.pattern);
+          if ((sculptMode || canvasOnly) && isSculptable && !compareMode) {
+            const frame = e.target.closest('.ts2-device-frame');
+            if (!frame || e.target.closest('.ts2-mock-input')) return;
+            e.preventDefault();
+            pushUndo();
+            frame.setPointerCapture(e.pointerId);
+            let lastX = e.clientX, lastY = e.clientY;
+            const kind = draft.background.pattern;
+            const defaultCenter = kind === 'mandelbrot' ? [-0.743643887, 0.131825904] : kind === 'burningShip' ? [-1.762, -0.028] : kind === 'tricorn' ? [-0.18, 0] : [0, 0];
+            if (kind === 'julia' && !draft.background.juliaC) draft.background.juliaC = [-0.742, 0.184];
+            if (kind !== 'julia' && !draft.background.fractalCenter) draft.background.fractalCenter = defaultCenter.slice();
+            const onMove = (ev) => {
+              const rect = frame.getBoundingClientRect();
+              const dx = (ev.clientX - lastX) / Math.max(1, rect.width);
+              const dy = (ev.clientY - lastY) / Math.max(1, rect.height);
+              lastX = ev.clientX; lastY = ev.clientY;
+              if (kind === 'julia') {
+                const nx = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+                const ny = ((ev.clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1;
+                draft.background.juliaC = [Number((-0.78 + nx * 0.45).toFixed(4)), Number((0.16 + ny * 0.45).toFixed(4))];
+              } else {
+                const sc = Math.max(0.45, Number(draft.background.patternScale || 1));
+                const baseH = kind === 'mandelbrot' ? 0.22 : kind === 'burningShip' ? 0.20 : 2.65;
+                const span = baseH / (sc * sc);
+                draft.background.fractalCenter = [
+                  Number((draft.background.fractalCenter[0] - dx * span).toFixed(6)),
+                  Number((draft.background.fractalCenter[1] + dy * span).toFixed(6)),
+                ];
+              }
+              isDirty = true;
+              if (liveOnApp) applyCustomThemeToDesktop(draft, false);
+              const cv = frame.querySelector('canvas.ts2-preview-canvas');
+              if (cv) renderBgFrame(cv, draft, previewAnimator ? previewAnimator.currentTime() : 0);
+            };
+            const onUp = () => { frame.removeEventListener('pointermove', onMove); frame.removeEventListener('pointerup', onUp); };
+            frame.addEventListener('pointermove', onMove);
+            frame.addEventListener('pointerup', onUp);
+          }
         });
 
+        previewStage.addEventListener('wheel', (e) => {
+          const isSculptable = draft.background && draft.background.type === 'pattern' && !draft.background.shader && SCULPTABLE_FRACTALS.has(draft.background.pattern);
+          if (!(sculptMode || canvasOnly) || !isSculptable || compareMode) return;
+          e.preventDefault();
+          const cur = Number(draft.background.patternScale || 1);
+          const factor = e.deltaY < 0 ? 1.12 : 0.89;
+          draft.background.patternScale = Number(Math.max(0.45, Math.min(12.0, cur * factor)).toFixed(2));
+          isDirty = true;
+          const val = rootEl.querySelector('#ts2-motif-scale-val');
+          if (val) val.textContent = `${draft.background.patternScale.toFixed(2)}×`;
+          if (liveOnApp) applyCustomThemeToDesktop(draft, false);
+          updateLivePreviewOnly();
+        }, { passive: false });
+
         previewStage.addEventListener('click', (e) => {
-          if (compareMode) return;
+          if (compareMode || sculptMode) return;
           if (e.target.closest('.ts2-mock-input')) return;
           if (e.target.closest('button[type="submit"]') && !e.shiftKey) return;
           const target = e.target.closest('[data-ts-inspect]');
@@ -2054,6 +2245,83 @@
       // Tabs
       rootEl.querySelectorAll('[data-ts-tab]').forEach((btn) => {
         btn.addEventListener('click', () => { activeTab = btn.dataset.tsTab; render(); });
+      });
+
+      // Describe a Vibe AI Co-Pilot + Circadian Auto-Morph
+      const applyVibeRecipe = (recipe) => {
+        if (!recipe) return;
+        xyX = recipe.x; xyY = recipe.y; xyHue = recipe.hue; xyVib = recipe.vib;
+        genHarmony = recipe.harmony || 'balanced';
+        const pal = synthesizeFromXY(xyX, xyY, xyHue, xyVib, genHarmony);
+        const pair = FONT_PAIRINGS.find((p) => p.id === recipe.font) || FONT_PAIRINGS[0];
+        mutateDraft((d) => {
+          d.name = recipe.name || d.name;
+          d.colors = pal.colors;
+          d.flags.isLight = pal.isLight;
+          d.flags.isNative = pal.isOled;
+          d.typography.headingFont = pair.heading;
+          d.typography.bodyFont = pair.body;
+          d.shape.corner = recipe.corner || 'soft';
+          d.effects.glass = Number(recipe.glass || 0.15);
+          if (recipe.mode === 'shader' && SHADER_IDS.has(recipe.kind)) {
+            const sh = SHADER_MOTIFS.find((s) => s.id === recipe.kind);
+            d.background = { type: 'pattern', colors: pal.gradStops, direction: 'diagonal', pattern: (sh && sh.fallback) || 'waves', shader: recipe.kind, patternColor: setAlphaPreserveRgb(pal.colors.accent, 0.42), patternScale: 1.0 };
+          } else {
+            d.background = { type: 'pattern', colors: pal.gradStops, direction: 'diagonal', pattern: recipe.kind || 'julia', patternColor: setAlphaPreserveRgb(pal.colors.accent, 0.34), patternScale: 1.0 };
+          }
+          syncBgSubModeFromDraft();
+        });
+      };
+
+      const runVibePrompt = async (text) => {
+        const clean = String(text || '').trim();
+        if (!clean || !window.ThemeCartridge) return;
+        vibePromptText = clean;
+        vibeGenerating = true;
+        render();
+        const recipe = await window.ThemeCartridge.generateVibeRecipe(clean, gatewayFetch);
+        vibeGenerating = false;
+        applyVibeRecipe(recipe);
+        toast(`Applied vibe “${recipe.name}” (${recipe.source === 'local-ai' ? 'Local AI' : 'Instant'})`);
+      };
+
+      rootEl.querySelector('#ts2-vibe-form')?.addEventListener('submit', (e) => {
+        e.preventDefault();
+        runVibePrompt(rootEl.querySelector('#ts2-vibe-input')?.value);
+      });
+      rootEl.querySelectorAll('[data-ts-vibe-example]').forEach((btn) => {
+        btn.addEventListener('click', () => runVibePrompt(btn.dataset.tsVibeExample));
+      });
+
+      rootEl.querySelector('#ts2-circ-enable')?.addEventListener('change', (e) => {
+        circadian.enabled = e.target.checked;
+        try { localStorage.setItem('modesty_circadian_v1', JSON.stringify(circadian)); } catch {}
+        if (circadian.enabled) {
+          const now = new Date();
+          circadian.hour = now.getHours() + now.getMinutes() / 60;
+          applyCircadianHour(circadian.hour, true);
+        }
+        render();
+      });
+      rootEl.querySelector('#ts2-circ-day')?.addEventListener('change', (e) => {
+        circadian.dayId = e.target.value;
+        try { localStorage.setItem('modesty_circadian_v1', JSON.stringify(circadian)); } catch {}
+        applyCircadianHour(circadian.hour, false);
+        updateLivePreviewOnly();
+      });
+      rootEl.querySelector('#ts2-circ-night')?.addEventListener('change', (e) => {
+        circadian.nightId = e.target.value;
+        try { localStorage.setItem('modesty_circadian_v1', JSON.stringify(circadian)); } catch {}
+        applyCircadianHour(circadian.hour, false);
+        updateLivePreviewOnly();
+      });
+      rootEl.querySelector('#ts2-circ-scrub')?.addEventListener('input', (e) => {
+        circadian.hour = Number(e.target.value);
+        const hr = Math.floor(circadian.hour), mn = Math.round((circadian.hour - hr) * 60) % 60;
+        const lbl = rootEl.querySelector('#ts2-circ-time-lbl');
+        if (lbl) lbl.textContent = `${String(hr).padStart(2, '0')}:${String(mn).padStart(2, '0')} · ${hr >= 6 && hr < 9 ? 'Sunrise' : hr >= 9 && hr < 17 ? 'Daylight' : hr >= 17 && hr < 20 ? 'Dusk' : 'Midnight'}`;
+        applyCircadianHour(circadian.hour, false);
+        updateLivePreviewOnly();
       });
 
       // Vibe Tab — XY Pad + 360° Hue Ribbon + Vibrancy + Photo Seeds + Presets + Shuffle
@@ -2243,6 +2511,15 @@
                 pattern: curFrac, patternColor: (d.background && d.background.patternColor) || setAlphaPreserveRgb(d.colors.accent, 0.34),
                 patternScale: (d.background && d.background.patternScale) || 1.0,
               };
+            } else if (mode === 'shader') {
+              const curSh = (d.background && d.background.shader && SHADER_IDS.has(d.background.shader)) ? d.background.shader : 'aurora';
+              const spec = SHADER_MOTIFS.find((s) => s.id === curSh) || SHADER_MOTIFS[0];
+              d.background = {
+                type: 'pattern', colors: existingStops, direction: (d.background && d.background.direction) || 'diagonal',
+                pattern: spec.fallback, shader: spec.id,
+                patternColor: (d.background && d.background.patternColor) || setAlphaPreserveRgb(d.colors.accent, 0.42),
+                patternScale: (d.background && d.background.patternScale) || 1.0,
+              };
             } else if (mode === 'image') {
               d.background = {
                 type: 'image', imageRef: (d.background && d.background.imageRef) || '',
@@ -2314,7 +2591,33 @@
       });
 
       rootEl.querySelectorAll('[data-ts-motif]').forEach((btn) => {
-        btn.addEventListener('click', () => mutateDraft((d) => { d.background.type = 'pattern'; d.background.pattern = btn.dataset.tsMotif; }));
+        btn.addEventListener('click', () => mutateDraft((d) => {
+          d.background.type = 'pattern';
+          d.background.pattern = btn.dataset.tsMotif;
+          delete d.background.shader;
+          delete d.background.fractalCenter;
+          delete d.background.juliaC;
+        }));
+      });
+      rootEl.querySelectorAll('[data-ts-shader]').forEach((btn) => {
+        btn.addEventListener('click', () => mutateDraft((d) => {
+          const spec = SHADER_MOTIFS.find((s) => s.id === btn.dataset.tsShader) || SHADER_MOTIFS[0];
+          d.background.type = 'pattern';
+          d.background.pattern = spec.fallback;
+          d.background.shader = spec.id;
+        }));
+      });
+      rootEl.querySelector('#ts2-pulse-test')?.addEventListener('click', () => {
+        window.ThemeBgEngine?.pulseEnergy?.(0.95);
+        toast('AI Heartbeat pulse sent to backdrop');
+      });
+      rootEl.querySelector('#ts2-sculpt-toggle')?.addEventListener('click', () => {
+        sculptMode = !sculptMode;
+        if (sculptMode) canvasOnly = true;
+        render();
+      });
+      rootEl.querySelector('#ts2-sculpt-reset')?.addEventListener('click', () => {
+        mutateDraft((d) => { delete d.background.fractalCenter; delete d.background.juliaC; d.background.patternScale = 1.0; });
       });
       rootEl.querySelector('#ts2-motif-color')?.addEventListener('input', (e) => {
         draft.background.patternColor = setRgbPreserveAlpha(draft.background.patternColor || '#48FFFFFF', e.target.value);
@@ -2493,7 +2796,7 @@
         });
       });
 
-      // Phone Drawer
+      // Phone & Export Drawer
       rootEl.querySelector('#ts2-close-phone')?.addEventListener('click', () => { phoneDrawerOpen = false; render(); });
       rootEl.querySelector('#ts2-phone-gw-url')?.addEventListener('change', (e) => {
         phoneGatewayOverride = String(e.target.value || '').trim();
@@ -2504,13 +2807,53 @@
         try { await navigator.clipboard.writeText(phoneSyncState.url); toast('Phone share link copied'); }
         catch { toast('Clipboard copy blocked', true); }
       });
-      rootEl.querySelector('#ts2-retry-sync')?.addEventListener('click', () => {
+      rootEl.querySelector('#ts2-push-phone')?.addEventListener('click', () => {
         const gwIn = rootEl.querySelector('#ts2-phone-gw-url');
         if (gwIn) {
           phoneGatewayOverride = gwIn.value.trim();
           try { localStorage.setItem('modesty_phone_gateway_url', phoneGatewayOverride); } catch {}
         }
-        publishAndShowPhoneQr();
+        publishAndShowPhoneQr(null, true);
+      });
+      rootEl.querySelector('#ts2-export-cartridge')?.addEventListener('click', async () => {
+        if (!window.ThemeCartridge) return;
+        const { doc: safe } = validateAndRepairTheme(draft, autoFixContrast);
+        const clean = exportCleanDocument(safe);
+        const blob = await window.ThemeCartridge.buildCartridgePngBlob(safe, JSON.stringify(clean));
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = `${slugify(clean.name)}-cartridge.png`;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        toast(`Exported PNG Cartridge: ${slugify(clean.name)}-cartridge.png`);
+      });
+      rootEl.querySelector('#ts2-export-omarchy')?.addEventListener('click', async () => {
+        if (!window.ThemeCartridge) return;
+        const { doc: safe } = validateAndRepairTheme(draft, autoFixContrast);
+        const tomlText = window.ThemeCartridge.buildOmarchyColorsToml(safe);
+        const id = slugify(safe.name);
+        try {
+          const res = await gatewayFetch(`/api/themes/${encodeURIComponent(id)}/omarchy`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: safe.name, colors_toml: tomlText }),
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+          omarchyStatus = `Saved ${data.path} · Apply: ${data.apply_cmd}`;
+          toast(`Exported Omarchy theme to ~/.config/omarchy/themes/${data.slug}/`);
+          render();
+        } catch {
+          const blob = new Blob([tomlText], { type: 'text/plain' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url; a.download = `${id}-colors.toml`;
+          document.body.appendChild(a); a.click(); a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          omarchyStatus = `Downloaded ${id}-colors.toml — drop into ~/.config/omarchy/themes/${id}/colors.toml`;
+          toast('Downloaded Omarchy colors.toml');
+          render();
+        }
       });
       rootEl.querySelector('#ts2-download-json')?.addEventListener('click', () => {
         const { doc: safe } = validateAndRepairTheme(draft, autoFixContrast);
@@ -2606,6 +2949,18 @@
     window.addEventListener('resize', () => {
       if (liveDesktopCanvas && activeAppliedDoc) renderBgFrame(liveDesktopCanvas, activeAppliedDoc, 0);
     });
+
+    if (circadian.enabled) {
+      const now = new Date();
+      circadian.hour = now.getHours() + now.getMinutes() / 60;
+      applyCircadianHour(circadian.hour, true);
+    }
+    setInterval(() => {
+      if (!circadian.enabled) return;
+      const now = new Date();
+      circadian.hour = now.getHours() + now.getMinutes() / 60;
+      applyCircadianHour(circadian.hour, true);
+    }, 60 * 1000);
 
     render();
   }

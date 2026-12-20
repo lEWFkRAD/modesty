@@ -567,6 +567,225 @@ pub(crate) async fn api_themes_delete(
     Json(json!({ "ok": true })).into_response()
 }
 
+pub(crate) async fn api_themes_push(
+    State(rt): State<Arc<ModestyRuntime>>,
+    headers: HeaderMap,
+    Json(doc): Json<Value>,
+) -> axum::response::Response {
+    let schema_ver = doc
+        .get("schemaVersion")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let name = doc
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+        .unwrap_or("");
+    let has_colors = doc.get("colors").and_then(|v| v.as_object()).is_some();
+    if schema_ver != 1 || name.is_empty() || !has_colors {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "invalid theme document" })),
+        )
+            .into_response();
+    }
+
+    let raw_id = doc
+        .get("id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(name);
+    let Some(id) = sanitize_theme_id(raw_id) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "invalid theme id" })),
+        )
+            .into_response();
+    };
+    let Ok(bytes) = serde_json::to_vec_pretty(&doc) else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": "failed to serialize theme" })),
+        )
+            .into_response();
+    };
+    if bytes.len() > MAX_THEME_BYTES {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "ok": false, "error": "theme payload exceeds 512 KB limit" })),
+        )
+            .into_response();
+    }
+
+    let dir = themes_dir(&rt.data_dir_path());
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": format!("could not create themes dir: {e}") })),
+        )
+            .into_response();
+    }
+    let filename = format!("{id}.modesty-theme.json");
+    if let Err(e) = std::fs::write(dir.join(&filename), &bytes) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": format!("could not save theme: {e}") })),
+        )
+            .into_response();
+    }
+
+    let pushed_at = chrono::Utc::now().to_rfc3339();
+    let (base, is_loopback) = resolve_public_base(&rt.data_dir_path(), &headers);
+    let share_tok = mint_share_token(&id);
+    let share_url = format!("{base}/api/themes/{id}/share?share={share_tok}");
+    let download_url = format!("{base}/api/themes/{id}?share={share_tok}");
+    let pushed_meta = json!({
+        "id": id,
+        "name": name,
+        "filename": filename,
+        "pushed_at": pushed_at,
+        "share_url": share_url,
+        "download_url": download_url,
+    });
+    let _ = std::fs::write(
+        dir.join("_pushed.json"),
+        serde_json::to_vec_pretty(&pushed_meta).unwrap_or_default(),
+    );
+
+    Json(json!({
+        "ok": true,
+        "id": id,
+        "name": name,
+        "pushed_at": pushed_at,
+        "is_loopback": is_loopback,
+        "share_url": share_url,
+        "download_url": download_url,
+        "qr_path": format!("/api/themes/{id}/qr.svg?share={share_tok}"),
+    }))
+    .into_response()
+}
+
+pub(crate) async fn api_themes_pushed(State(rt): State<Arc<ModestyRuntime>>) -> impl IntoResponse {
+    let dir = themes_dir(&rt.data_dir_path());
+    let meta_path = dir.join("_pushed.json");
+    let Ok(meta_text) = std::fs::read_to_string(&meta_path) else {
+        return Json(json!({ "ok": true, "pushed": Value::Null }));
+    };
+    let Ok(meta) = serde_json::from_str::<Value>(&meta_text) else {
+        return Json(json!({ "ok": true, "pushed": Value::Null }));
+    };
+    let Some(id) = meta
+        .get("id")
+        .and_then(|v| v.as_str())
+        .and_then(sanitize_theme_id)
+    else {
+        return Json(json!({ "ok": true, "pushed": Value::Null }));
+    };
+    let doc_text = std::fs::read_to_string(dir.join(format!("{id}.modesty-theme.json"))).ok();
+    let doc = doc_text.and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let Some(doc) = doc else {
+        return Json(json!({ "ok": true, "pushed": Value::Null }));
+    };
+    Json(json!({
+        "ok": true,
+        "pushed": {
+            "id": id,
+            "name": meta.get("name").and_then(|v| v.as_str()).unwrap_or(&id),
+            "pushed_at": meta.get("pushed_at").and_then(|v| v.as_str()).unwrap_or(""),
+            "document": doc,
+        }
+    }))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct OmarchyExportReq {
+    colors_toml: String,
+    name: Option<String>,
+}
+
+fn omarchy_theme_slug(raw: &str) -> Option<String> {
+    let clean = sanitize_theme_id(raw)?
+        .to_ascii_lowercase()
+        .replace('_', "-");
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+pub(crate) async fn api_themes_export_omarchy(
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<OmarchyExportReq>,
+) -> axum::response::Response {
+    let Some(slug) = omarchy_theme_slug(req.name.as_deref().unwrap_or(&id)) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "invalid theme slug" })),
+        )
+            .into_response();
+    };
+    if req.colors_toml.is_empty() || req.colors_toml.len() > 16 * 1024 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "invalid colors.toml size" })),
+        )
+            .into_response();
+    }
+    if toml::from_str::<toml::Value>(&req.colors_toml).is_err() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "colors.toml is not valid TOML" })),
+        )
+            .into_response();
+    }
+    let Some(home) = dirs::home_dir() else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": "could not resolve home directory" })),
+        )
+            .into_response();
+    };
+    let theme_dir = home.join(".config/omarchy/themes").join(&slug);
+    if let Err(e) = std::fs::create_dir_all(&theme_dir) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(
+                json!({ "ok": false, "error": format!("could not create omarchy theme dir: {e}") }),
+            ),
+        )
+            .into_response();
+    }
+    let out_path = theme_dir.join("colors.toml");
+    if let Err(e) = std::fs::write(&out_path, req.colors_toml.as_bytes()) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": format!("could not write colors.toml: {e}") })),
+        )
+            .into_response();
+    }
+    let display_name = slug
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .map(|w| {
+            let mut ch = w.chars();
+            match ch.next() {
+                Some(first) => format!("{}{}", first.to_ascii_uppercase(), ch.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    Json(json!({
+        "ok": true,
+        "slug": slug,
+        "path": out_path.display().to_string(),
+        "apply_cmd": format!("omarchy theme set \"{display_name}\""),
+    }))
+    .into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -619,5 +838,18 @@ mod tests {
             "barbatos-custom",
             "wrongtoken1234567890"
         ));
+    }
+
+    #[test]
+    fn omarchy_theme_slug_normalizes_and_sanitizes() {
+        assert_eq!(
+            omarchy_theme_slug("Barbatos Custom"),
+            Some("barbatos-custom".into())
+        );
+        assert_eq!(
+            omarchy_theme_slug("tokyo_rain_2am"),
+            Some("tokyo-rain-2am".into())
+        );
+        assert_eq!(omarchy_theme_slug("..."), None);
     }
 }

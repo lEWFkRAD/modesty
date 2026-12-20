@@ -5972,7 +5972,58 @@ body[data-anim-level="off"] * { animation-duration: 0.01ms !important; transitio
 .ts2-preset-mini i.dot { width: 8px; height: 8px; border-radius: 50%; }
 .ts2-preset-name { font-size: 11px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 
-/* 2D Atmosphere & Vibe XY Pad + Spectrum Accent Ribbon */
+/* 2D Atmosphere & Vibe XY Pad + Spectrum Accent Ribbon + Vibe Co-Pilot */
+.ts2-vibe-prompt-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  gap: 8px;
+}
+.ts2-vibe-prompt-row { display: flex; align-items: center; gap: 8px; }
+.ts2-vibe-input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+}
+.ts2-vibe-input:focus { border-color: var(--border-strong); }
+.ts2-vibe-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.ts2-bg-badges { display: inline-flex; align-items: center; gap: 6px; }
+.ts2-sculpt-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+}
+.ts2-circ-body { margin-top: 8px; display: flex; flex-direction: column; gap: 5px; }
+.ts2-circ-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ts2-mini-select {
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+  outline: none;
+}
+.ts2-circ-body input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+.ts2-push-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
 .ts2-vibe-pad-card {
   padding: 12px 13px;
   border-radius: 11px;

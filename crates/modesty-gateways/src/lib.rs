@@ -102,7 +102,8 @@ pub(crate) use routes::{
         api_webhook_sentinel, ScopeQuery,
     },
     themes::{
-        api_themes_delete, api_themes_get, api_themes_list, api_themes_qr_svg, api_themes_save,
+        api_themes_delete, api_themes_export_omarchy, api_themes_get, api_themes_list,
+        api_themes_push, api_themes_pushed, api_themes_qr_svg, api_themes_save,
         api_themes_share_page,
     },
     updates::{
@@ -436,12 +437,18 @@ pub fn build_router_with_state(state: AppState) -> Router {
             "/api/themes",
             json_limited(get(api_themes_list).post(api_themes_save)),
         )
+        .route("/api/themes/push", json_limited(post(api_themes_push)))
+        .route("/api/themes/pushed", get(api_themes_pushed))
         .route(
             "/api/themes/{id}",
             get(api_themes_get).delete(api_themes_delete),
         )
         .route("/api/themes/{id}/share", get(api_themes_share_page))
         .route("/api/themes/{id}/qr.svg", get(api_themes_qr_svg))
+        .route(
+            "/api/themes/{id}/omarchy",
+            json_limited(post(api_themes_export_omarchy)),
+        )
         .route(
             "/api/memory",
             json_limited(get(api_get_memory).post(api_save_memory)),

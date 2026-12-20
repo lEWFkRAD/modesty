@@ -852,6 +852,7 @@ async function setAutoApprove(enabled) {
 
 function setStreamingUi(isStreaming) {
   busy = isStreaming;
+  window.ThemeBgEngine?.setStreaming?.(isStreaming);
   if (!isStreaming) {
     document.body.dataset.workMode = 'idle';
   } else if (!document.body.dataset.workMode || document.body.dataset.workMode === 'idle') {
@@ -1913,6 +1914,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
     const activeSid = getStreamSessionId();
 
     if (kind === 'reasoning_delta') {
+      window.ThemeBgEngine?.pulseEnergy?.(0.18);
       if (isVisibleSession()) document.body.dataset.workMode = 'thinking';
       const chunk = ev.text || '';
       if (chunk) {
@@ -1920,6 +1922,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         reasoning.append(chunk);
       }
     } else if (kind === 'content_delta') {
+      window.ThemeBgEngine?.pulseEnergy?.(0.24);
       const chunk = ev.text || '';
       if (chunk) {
         if (!collapsedOnContent) {

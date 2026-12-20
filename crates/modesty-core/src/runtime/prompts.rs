@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -366,9 +367,19 @@ impl ModestyRuntime {
         // Module 4: Deterministic sorted 1-line skill catalog (full body loaded on demand via load_skill)
         let skill_reg = SkillRegistry::scan(&self.data_dir_path(), Path::new(&self.config.cwd));
         if !skill_reg.is_empty() {
+            let raw_skills = skill_reg.render_catalog();
+            let skills_body = if lean_cold_start {
+                cap_prompt_section(
+                    &raw_skills,
+                    2_048,
+                    "[... truncated; call load_skill(name=\"...\") or inspect ~/.modesty/skills ...]",
+                )
+            } else {
+                raw_skills
+            };
             sections.push(format!(
                 "## Available Skills (call `load_skill` to read full instructions)\n{}",
-                skill_reg.render_catalog()
+                skills_body
             ));
         }
         // Deferred MCP plugin catalog (keeps base prompt lean while preserving KV cache determinism)
@@ -381,9 +392,18 @@ impl ModestyRuntime {
             plugins.deferred_plugin_catalog(allowed_plugins, &eager_list)
         };
         if !deferred_catalog.is_empty() {
+            let catalog_body = if lean_cold_start {
+                cap_prompt_section(
+                    &deferred_catalog,
+                    2_048,
+                    "[... truncated; call mcp_plugin(action=\"list\") to view all deferred plugins ...]",
+                )
+            } else {
+                deferred_catalog
+            };
             sections.push(format!(
                 "## Available MCP Plugins (deferred — call `mcp_plugin(action=\"describe\", plugin=\"...\")` for tool schemas, then `mcp_plugin(action=\"call\", plugin=\"...\", tool=\"...\", arguments={{...}})`)\n{}",
-                deferred_catalog
+                catalog_body
             ));
         }
         let hs_bank = scope
@@ -559,6 +579,7 @@ impl ModestyRuntime {
                     pinned_user_stamps: Vec::new(),
                     frozen_tool_flags: preserved_flags,
                     suppressed_unchanged_tail_note: None,
+                    last_tail_sections: HashMap::new(),
                 },
             );
             if map.len() > MAX_COMPLETED_RECORDS {
@@ -616,6 +637,7 @@ impl ModestyRuntime {
                 pinned_user_stamps: Vec::new(),
                 frozen_tool_flags: Some(latched),
                 suppressed_unchanged_tail_note: None,
+                last_tail_sections: HashMap::new(),
             },
         );
         if map.len() > MAX_COMPLETED_RECORDS {
@@ -645,6 +667,9 @@ impl ModestyRuntime {
         if let Some(entry) = map.get_mut(session_id) {
             entry.injected_tail_notes.clear();
             entry.pinned_user_stamps.clear();
+            if last_baked_tail_note.is_none() {
+                entry.last_tail_sections.clear();
+            }
             entry.suppressed_unchanged_tail_note = last_baked_tail_note;
         }
     }
@@ -655,7 +680,8 @@ impl ModestyRuntime {
     /// Why: injecting an ephemeral note before the current user turn and dropping it on the
     /// next turn shifts every subsequent token and invalidates Barbatos's recurrent `conv_snap`
     /// prefix cache. Pinning previously injected notes at their original history index and
-    /// suppressing duplicate unchanged notes keeps the prompt strictly append-only across turns.
+    /// deduplicating persistent sections (`goal`, `plan`, `open_loops`) independently from
+    /// transient alerts keeps the prompt strictly append-only with zero duplicate blocks.
     pub(crate) fn resolve_pinned_tail_notes(
         &self,
         session_id: &str,
@@ -672,20 +698,34 @@ impl ModestyRuntime {
                 .map(|note| vec![(insert_idx, note)])
                 .unwrap_or_default();
         };
-        // If history was rewound/truncated (e.g. undo checkpoint), discard out-of-range pins.
+        // If history was rewound/truncated (e.g. undo checkpoint), discard out-of-range pins
+        // and reset section tracking so rewound turns receive fresh context.
+        let before_len = entry.injected_tail_notes.len();
         entry
             .injected_tail_notes
             .retain(|(idx, _)| *idx <= history_len);
+        if entry.injected_tail_notes.len() < before_len {
+            entry.last_tail_sections.clear();
+        }
         if let Some(note) = candidate_note {
-            let unchanged = entry
-                .injected_tail_notes
-                .last()
-                .map(|(_, prev)| prev)
-                .or(entry.suppressed_unchanged_tail_note.as_ref())
-                == Some(&note);
-            if !unchanged {
-                entry.injected_tail_notes.push((insert_idx, note));
-                entry.suppressed_unchanged_tail_note = None;
+            if let Some(delta) =
+                dedupe_structured_tail_note(&note, &mut entry.last_tail_sections)
+            {
+                if let Some(emitted) = delta {
+                    entry.injected_tail_notes.push((insert_idx, emitted));
+                    entry.suppressed_unchanged_tail_note = None;
+                }
+            } else {
+                let unchanged = entry
+                    .injected_tail_notes
+                    .last()
+                    .map(|(_, prev)| prev)
+                    .or(entry.suppressed_unchanged_tail_note.as_ref())
+                    == Some(&note);
+                if !unchanged {
+                    entry.injected_tail_notes.push((insert_idx, note));
+                    entry.suppressed_unchanged_tail_note = None;
+                }
             }
         }
         entry.injected_tail_notes.clone()
@@ -1065,6 +1105,73 @@ fn parse_owner_first_name(user_md: &str) -> Option<String> {
     None
 }
 
+fn split_tail_note_blocks(body: &str) -> Vec<String> {
+    let mut blocks: Vec<String> = Vec::new();
+    for para in body.split("\n\n") {
+        let trimmed = para.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let starts_new_section = trimmed.starts_with("## ")
+            || trimmed.starts_with("[MEMORY.md")
+            || trimmed.starts_with("[Conversational greeting")
+            || trimmed.starts_with("[Direct visual inspection");
+        if blocks.is_empty() || starts_new_section {
+            blocks.push(trimmed.to_string());
+        } else if let Some(last) = blocks.last_mut() {
+            last.push_str("\n\n");
+            last.push_str(trimmed);
+        }
+    }
+    blocks
+}
+
+fn persistent_tail_section_key(block: &str) -> Option<&'static str> {
+    if block.starts_with("## Active Goal") {
+        Some("goal")
+    } else if block.starts_with("## Plan Mode:") || block.starts_with("## Active Plan") {
+        Some("plan")
+    } else if block.starts_with("## Open Loops") {
+        Some("open_loops")
+    } else {
+        None
+    }
+}
+
+/// Deduplicate structured `[Session Context Update ...]` tail notes section-by-section so
+/// transient alerts (`MEMORY.md` delta, TIR warnings, fast-path hints) never cause unchanged
+/// persistent sections (`goal`, `plan`, `open_loops`) to be re-injected on the same or next turn.
+///
+/// Returns `None` if `note` is not a structured tail update (caller falls back to exact dedup),
+/// `Some(None)` if every section was unchanged, or `Some(Some(delta))` with only the new/changed
+/// blocks.
+fn dedupe_structured_tail_note(
+    note: &str,
+    last_sections: &mut HashMap<String, String>,
+) -> Option<Option<String>> {
+    if !note.starts_with("[Session Context Update") {
+        return None;
+    }
+    let (header, body) = note.split_once("\n\n")?;
+    let mut kept: Vec<String> = Vec::new();
+    for block in split_tail_note_blocks(body) {
+        if let Some(key) = persistent_tail_section_key(&block) {
+            if last_sections.get(key).map(String::as_str) == Some(block.as_str()) {
+                continue;
+            }
+            last_sections.insert(key.to_string(), block.clone());
+            kept.push(block);
+        } else {
+            kept.push(block);
+        }
+    }
+    if kept.is_empty() {
+        Some(None)
+    } else {
+        Some(Some(format!("{header}\n\n{}", kept.join("\n\n"))))
+    }
+}
+
 #[cfg(test)]
 mod owner_name_tests {
     use super::parse_owner_first_name;
@@ -1371,5 +1478,57 @@ mod prompt_efficiency_tests {
                 .await,
             (false, false, false)
         );
+    }
+
+    #[tokio::test]
+    async fn clear_tool_flags_preserves_kv_pins_and_dedupes_transient_tail_notes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = ModestyConfig {
+            data_dir: tmp.path().join("data").to_string_lossy().to_string(),
+            cwd: tmp.path().to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let tir = ModelProfile::from_model_and_tir_mode("glimmer-1.5-abliterated", "off");
+        let sid = rt.create_session().await;
+        let _ = rt
+            .session_system_prompt_and_memory_delta_for_profile(&sid, None, &tir)
+            .await;
+        assert_eq!(
+            rt.session_frozen_tool_flags(&sid, false, false, false)
+                .await,
+            (false, false, false)
+        );
+        let goal_v1 = "[Session Context Update — injected at tail to preserve prefix KV cache]\n\n## Active Goal\nShip harness fixes\n\nThis is the user's standing goal.";
+        let p1 = rt.resolve_pinned_tail_notes(&sid, 3, 2, Some(goal_v1.to_string()));
+        assert_eq!(p1.len(), 1);
+        let stamps = rt.resolve_pinned_user_stamps(&sid, 3, 2, Some("<turn-clock>".into()));
+        assert_eq!(stamps.len(), 1);
+
+        // Clearing tool flags (used by /plan and /goal) refreshes tools WITHOUT wiping pins.
+        rt.clear_session_tool_flags(&sid);
+        assert_eq!(
+            rt.session_frozen_tool_flags(&sid, true, true, false).await,
+            (true, true, false)
+        );
+        let stamps_after = rt.resolve_pinned_user_stamps(&sid, 5, 4, None);
+        assert_eq!(stamps_after, vec![(2, "<turn-clock>".to_string())]);
+
+        // Turn 2: Goal unchanged + transient MEMORY.md delta -> emits ONLY the delta.
+        let with_delta = format!("{goal_v1}\n\n[MEMORY.md updated mid-session]\n- Fact 1");
+        let p2 = rt.resolve_pinned_tail_notes(&sid, 5, 4, Some(with_delta));
+        assert_eq!(p2.len(), 2);
+        assert!(!p2[1].1.contains("## Active Goal"));
+        assert!(p2[1].1.contains("[MEMORY.md updated mid-session]"));
+
+        // Turn 3: Transient delta disappears, Goal still unchanged -> zero new pins!
+        let p3 = rt.resolve_pinned_tail_notes(&sid, 7, 6, Some(goal_v1.to_string()));
+        assert_eq!(p3.len(), 2);
+
+        // Turn 4: Goal actually changes -> new Goal emitted.
+        let goal_v2 = "[Session Context Update — injected at tail to preserve prefix KV cache]\n\n## Active Goal\nShip harness fixes v2";
+        let p4 = rt.resolve_pinned_tail_notes(&sid, 9, 8, Some(goal_v2.to_string()));
+        assert_eq!(p4.len(), 3);
+        assert!(p4[2].1.contains("Ship harness fixes v2"));
     }
 }

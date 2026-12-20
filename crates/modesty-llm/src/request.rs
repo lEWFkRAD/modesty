@@ -155,6 +155,15 @@ pub(crate) fn build_openai_body(
             // cache breakpoints covering tools, system prompt, and rolling conversation prefix.
             if profile.supports_anthropic_prompt_cache() {
                 apply_anthropic_prompt_cache(&mut body);
+            } else if profile.family == ModelFamily::OpenAi {
+                if let Some(sid) = opts
+                    .session_header
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    body["prompt_cache_key"] = json!(format!("modesty:{sid}"));
+                }
             }
         }
         ProviderKind::Gemini => {
@@ -1001,5 +1010,22 @@ mod tests {
                 "{cloud_model} must not emit reasoning_budget_tokens"
             );
         }
+
+        // OpenAI models on OpenRouter/Nous receive session-scoped prompt_cache_key.
+        let openai_profile = ModelProfile::from_model_and_tir_mode("nous/openai/gpt-5.4", "off");
+        let opts_with_sid = BasaltRequestOptions {
+            session_header: Some("sess-42".to_string()),
+            ..Default::default()
+        };
+        let openai_body = build_openai_body(
+            &cfg,
+            "nous/openai/gpt-5.4",
+            &openai_profile,
+            ThinkingLevel::High,
+            &msgs,
+            &[],
+            &opts_with_sid,
+        );
+        assert_eq!(openai_body["prompt_cache_key"], "modesty:sess-42");
     }
 }

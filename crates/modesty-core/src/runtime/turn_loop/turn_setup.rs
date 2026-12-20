@@ -55,6 +55,8 @@ struct MessageComposition<'a> {
     sense_prologue: &'a crate::senses::TurnSensePrologue,
     can_pin_last_user: bool,
     proprio_pinned: bool,
+    attention_pinned: bool,
+    trailing_tail_notes: usize,
     images: Option<Vec<String>>,
 }
 
@@ -373,7 +375,7 @@ async fn assemble_turn_messages(
             .await
     };
     let can_pin_last_user = insert_idx < history.len();
-    let mut pinned_parts: Vec<&str> = Vec::with_capacity(2);
+    let mut pinned_parts: Vec<&str> = Vec::with_capacity(3);
     if can_pin_last_user && sense_prologue.pin_chrono {
         if let Some(ref block) = sense_prologue.chrono_block {
             if !block.is_empty() {
@@ -384,6 +386,14 @@ async fn assemble_turn_messages(
     let proprio_pinned = can_pin_last_user && sense_prologue.proprio_block.is_some();
     if proprio_pinned {
         if let Some(ref block) = sense_prologue.proprio_block {
+            if !block.is_empty() {
+                pinned_parts.push(block.as_str());
+            }
+        }
+    }
+    let attention_pinned = can_pin_last_user && sense_prologue.attention_block.is_some();
+    if attention_pinned {
+        if let Some(ref block) = sense_prologue.attention_block {
             if !block.is_empty() {
                 pinned_parts.push(block.as_str());
             }
@@ -408,6 +418,8 @@ async fn assemble_turn_messages(
             sense_prologue: &sense_prologue,
             can_pin_last_user,
             proprio_pinned,
+            attention_pinned,
+            trailing_tail_notes,
             images,
         },
     );
@@ -442,6 +454,8 @@ fn compose_messages(history: Vec<ChatMessage>, comp: MessageComposition<'_>) -> 
         sense_prologue,
         can_pin_last_user,
         proprio_pinned,
+        attention_pinned,
+        trailing_tail_notes,
         images,
     } = comp;
     let mut messages = Vec::with_capacity(history.len() + pinned_tail_notes.len() + 16);
@@ -468,7 +482,18 @@ fn compose_messages(history: Vec<ChatMessage>, comp: MessageComposition<'_>) -> 
     for (_, tail_ctx) in notes {
         messages.push(user_message(tail_ctx));
     }
-    if let Some(last_user) = messages.iter_mut().rev().find(|m| m.role == "user") {
+    let target_end = messages.len().saturating_sub(trailing_tail_notes);
+    let target_user_idx = if target_end > 1 {
+        messages[1..target_end]
+            .iter()
+            .rposition(|m| m.role == "user")
+            .map(|rel| 1 + rel)
+    } else {
+        None
+    }
+    .or_else(|| messages.iter().rposition(|m| m.role == "user"));
+    if let Some(u_idx) = target_user_idx {
+        let last_user = &mut messages[u_idx];
         let append = |content: &mut String, block: &str| {
             if !content.is_empty() {
                 content.push_str("\n\n");
@@ -485,13 +510,15 @@ fn compose_messages(history: Vec<ChatMessage>, comp: MessageComposition<'_>) -> 
                 append(&mut last_user.content, block);
             }
         }
-        if let Some(ref block) = sense_prologue.attention_block {
-            append(&mut last_user.content, block);
+        if !attention_pinned {
+            if let Some(ref block) = sense_prologue.attention_block {
+                append(&mut last_user.content, block);
+            }
         }
     }
     if let Some(imgs) = images.filter(|v| !v.is_empty()) {
-        if let Some(last_user) = messages.iter_mut().rev().find(|m| m.role == "user") {
-            last_user.images = Some(imgs);
+        if let Some(u_idx) = target_user_idx {
+            messages[u_idx].images = Some(imgs);
         }
     }
     messages

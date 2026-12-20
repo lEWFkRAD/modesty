@@ -380,6 +380,10 @@ pub(crate) struct FrozenSessionPrompt {
     /// Last tail note already baked into a persisted compaction snapshot; suppresses
     /// duplicate re-injection of an unchanged note on Turn `T+1`.
     pub(crate) suppressed_unchanged_tail_note: Option<String>,
+    /// Last injected text for each persistent dynamic tail section (`goal`, `plan`,
+    /// `open_loops`) so transient alerts (e.g. `MEMORY.md` delta or fast-path notes)
+    /// never cause unchanged persistent sections to be duplicated on subsequent turns.
+    pub(crate) last_tail_sections: HashMap<String, String>,
 }
 
 pub(crate) struct PendingAskEntry {
@@ -1755,6 +1759,7 @@ impl ModestyRuntime {
             .uses_lean_cold_start(profile)
     }
 
+    #[cfg(test)]
     pub(crate) fn invalidate_session_prompt_cache(&self, session_id: &str) {
         self.session_prompt_cache
             .lock()
@@ -1762,11 +1767,39 @@ impl ModestyRuntime {
             .remove(session_id);
     }
 
+    #[cfg(test)]
     pub(crate) fn invalidate_all_session_prompt_caches(&self) {
         self.session_prompt_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+    }
+
+    /// Clear only the latched situational tool-surface flags for a session so `/plan`
+    /// transitions expose/hide plan tools without wiping frozen system prompt or pinned
+    /// KV prefix stamps and tail notes.
+    pub(crate) fn clear_session_tool_flags(&self, session_id: &str) {
+        if let Some(entry) = self
+            .session_prompt_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(session_id)
+        {
+            entry.frozen_tool_flags = None;
+        }
+    }
+
+    /// Clear only the latched situational tool-surface flags across active sessions so
+    /// `/goal` changes refresh goal tools without invalidating KV prefixes globally.
+    pub(crate) fn clear_all_session_tool_flags(&self) {
+        for entry in self
+            .session_prompt_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values_mut()
+        {
+            entry.frozen_tool_flags = None;
+        }
     }
 
     pub(crate) fn model_favorites_path(&self) -> PathBuf {

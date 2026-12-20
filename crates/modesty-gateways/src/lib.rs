@@ -103,6 +103,7 @@ pub(crate) use routes::{
     },
     themes::{
         api_themes_delete, api_themes_get, api_themes_list, api_themes_qr_svg, api_themes_save,
+        api_themes_share_page,
     },
     updates::{
         api_updates_check, api_updates_download, api_updates_manifest, api_updates_publish,
@@ -439,6 +440,7 @@ pub fn build_router_with_state(state: AppState) -> Router {
             "/api/themes/{id}",
             get(api_themes_get).delete(api_themes_delete),
         )
+        .route("/api/themes/{id}/share", get(api_themes_share_page))
         .route("/api/themes/{id}/qr.svg", get(api_themes_qr_svg))
         .route(
             "/api/memory",

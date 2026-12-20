@@ -573,6 +573,29 @@ pub(crate) async fn public_host_token_gate(
         return next.run(req).await;
     }
 
+    // Short-lived, theme-scoped share tokens for phone QR transfer (GET /api/themes/{id}[/share]?share=...)
+    if req.method() == Method::GET && path.starts_with("/api/themes/") {
+        let rest = &path["/api/themes/".len()..];
+        let theme_id_opt = if let Some(id) = rest.strip_suffix("/share") {
+            (!id.contains('/') && !id.is_empty()).then_some(id)
+        } else if !rest.contains('/') && !rest.is_empty() {
+            Some(rest)
+        } else {
+            None
+        };
+        if let Some(theme_id) = theme_id_opt {
+            if let Some(q) = req.uri().query() {
+                for pair in q.split('&') {
+                    if let Some((k, v)) = pair.split_once('=') {
+                        if k == "share" && crate::routes::themes::verify_share_token(theme_id, v) {
+                            return next.run(req).await;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let bearer_tok = extract_bearer_token(req.headers());
     let cookie_tok = extract_cookie_token(req.headers());
     let mut provided = bearer_tok.clone().or_else(|| cookie_tok.clone());

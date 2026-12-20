@@ -1,13 +1,11 @@
-// Theme Studio 2.0 — Ground-up desktop & mobile theme workbench for Modesty.
-// Full *.modesty-theme.json (schemaVersion 1) parity with Modesty iOS & Android:
-//  - All 10 authentic phone built-in presets
-//  - Authentic iOS FractalRenderer port (linear-RGB 3-stop FractalRamp + smooth coloring)
-//  - Live Canvas thumbnail grids for all 17 classic motifs + all 10 mathematical fractals
-//  - Local Palette Alchemy (Accent + Mood + Harmony generator, Shuffle, Image Palette Extractor)
-//  - Click-to-Inspect interactive Phone / Desktop / Both preview stage + Clean Canvas toggle
-//  - Interactive WCAG 2.1 AA Contrast Inspector + Auto-Fix Guard
-//  - 40-step Undo/Redo, Live-on-App preview toggle, drag-and-drop JSON import
-//  - My Themes visual gallery + Send to Phone QR / Gateway sync / Download / Copy JSON
+// Theme Studio 3.0 — Direct-Manipulation Theme Workbench for Modesty Desktop & Phone.
+// Built around tactile instruments + live WebGL 60fps fractals & full-retina patterns:
+//  - Vibe: 2D Atmosphere XY Pad + 360° Accent Spectrum Ribbon + Vibrancy + Photo 4-Gem Extractor + 10 Phone Presets
+//  - Backdrop: Hardware-accelerated 60fps WebGL Fractals (10) & Retina Patterns (17) + Solid/Gradient/Photo + Motion controls
+//  - Craft: Bundled WOFF2 Font Specimens, Corner Geometry, Live-Accent Button Styles, Emblems, Glass, Shadow, Density
+//  - Tokens: All 27 schema v1 tokens + alpha sliders + interactive WCAG 2.1 AA contrast inspector
+//  - Hero Stage: Phone | Desktop | Both + Before/After Split-Curtain Compare + Canvas Only + Live Play/Pause + Tap-to-Paint + Live Mock Chat
+//  - Send to Phone: gatewayFetch + 15m signed /api/themes/{id}/share mobile page + QR + Target Gateway override + Download/Copy JSON
 
 (function () {
   'use strict';
@@ -17,35 +15,35 @@
 
   const CLASSIC_MOTIFS = [
     { id: 'contour', label: 'Contour' },
-    { id: 'spiral', label: 'Spiral' },
-    { id: 'stars', label: 'Stars' },
     { id: 'waves', label: 'Waves' },
-    { id: 'diamonds', label: 'Diamonds' },
-    { id: 'rings', label: 'Rings' },
-    { id: 'sparkle', label: 'Sparkle' },
-    { id: 'dots', label: 'Dots' },
-    { id: 'petals', label: 'Petals' },
+    { id: 'hex', label: 'Hex' },
     { id: 'circuit', label: 'Circuit' },
-    { id: 'grid', label: 'Grid' },
+    { id: 'stars', label: 'Stars' },
+    { id: 'sparkle', label: 'Sparkle' },
+    { id: 'rings', label: 'Rings' },
+    { id: 'spiral', label: 'Spiral' },
+    { id: 'rays', label: 'Rays' },
+    { id: 'diamonds', label: 'Diamonds' },
+    { id: 'dots', label: 'Dots' },
     { id: 'blueprint', label: 'Blueprint' },
+    { id: 'grid', label: 'Grid' },
     { id: 'stripes', label: 'Stripes' },
     { id: 'scanlines', label: 'Scanlines' },
+    { id: 'petals', label: 'Petals' },
     { id: 'leaves', label: 'Leaves' },
-    { id: 'rays', label: 'Rays' },
-    { id: 'hex', label: 'Hex' },
   ];
 
   const FRACTAL_MOTIFS = [
-    { id: 'mandelbrot', label: 'Mandelbrot' },
-    { id: 'julia', label: 'Julia Set' },
-    { id: 'burningShip', label: 'Burning Ship' },
-    { id: 'tricorn', label: 'Tricorn' },
-    { id: 'newton', label: 'Newton' },
-    { id: 'barnsley', label: 'Barnsley Fern' },
-    { id: 'sierpinski', label: 'Sierpinski' },
-    { id: 'koch', label: 'Koch Snowflake' },
-    { id: 'fractalTree', label: 'Fractal Tree' },
-    { id: 'apollonian', label: 'Apollonian' },
+    { id: 'julia', label: 'Julia Set', live: true },
+    { id: 'mandelbrot', label: 'Mandelbrot', live: true },
+    { id: 'burningShip', label: 'Burning Ship', live: true },
+    { id: 'newton', label: 'Newton Basins', live: true },
+    { id: 'tricorn', label: 'Tricorn', live: true },
+    { id: 'koch', label: 'Koch Crystal', live: true },
+    { id: 'apollonian', label: 'Apollonian', live: true },
+    { id: 'fractalTree', label: 'Fractal Tree', live: true },
+    { id: 'barnsley', label: 'Barnsley Fern', live: true },
+    { id: 'sierpinski', label: 'Sierpinski', live: true },
   ];
 
   const FRACTAL_IDS = new Set(FRACTAL_MOTIFS.map((m) => m.id));
@@ -66,20 +64,6 @@
     { id: 'botanical', label: 'Botanical', heading: 'Lora', body: 'Karla' },
     { id: 'accessible', label: 'Hyperlegible', heading: 'Atkinson Hyperlegible', body: 'Atkinson Hyperlegible' },
     { id: 'native', label: 'System Clean', heading: 'System', body: 'System' },
-  ];
-
-  const QUICK_ACCENTS = [
-    '#FF7260', '#E8B931', '#409CFF', '#2DD4BF', '#A78BFA', '#F46252',
-    '#34D399', '#F472B6', '#FB923C', '#43703F', '#B03060', '#123F73',
-  ];
-
-  const MOODS = [
-    { id: 'deep-dark', label: 'Deep Dark', light: false },
-    { id: 'warm-dark', label: 'Warm Obsidian', light: false },
-    { id: 'oled', label: 'OLED Black', light: false },
-    { id: 'paper', label: 'Warm Paper', light: true },
-    { id: 'daylight', label: 'Crisp Light', light: true },
-    { id: 'pastel', label: 'Soft Tint', light: true },
   ];
 
   const HARMONIES = [
@@ -157,11 +141,15 @@
   ];
 
   const TOKEN_TO_GROUP = {};
+  const TOKEN_LABELS = {};
   for (const g of COLOR_GROUPS) {
-    for (const [key] of g.tokens) TOKEN_TO_GROUP[key] = g.id;
+    for (const [key, lbl] of g.tokens) {
+      TOKEN_TO_GROUP[key] = g.id;
+      TOKEN_LABELS[key] = lbl;
+    }
   }
 
-  // Exact 10 built-in themes from modesty-ios/Modesty/BuiltinThemes/*.modesty-theme.json
+  // Exact 10 native built-in themes from modesty-ios/Modesty/BuiltinThemes/*.modesty-theme.json
   const PHONE_PRESETS = {
     dark: {
       schemaVersion: 1, id: 'builtin-dark', name: 'Nocturne', baseTheme: 'dark',
@@ -377,11 +365,6 @@
     return { a: 1, r: 0.15, g: 0.15, b: 0.15 };
   }
 
-  function isValidHex(str) {
-    const s = String(str || '').trim().replace(/^#/, '');
-    return /^[0-9a-fA-F]{6}$/.test(s) || /^[0-9a-fA-F]{8}$/.test(s);
-  }
-
   function normalizeAarrggbb(str, fallbackAlphaHex) {
     const s = String(str || '').trim().replace(/^#/, '').toUpperCase();
     if (/^[0-9A-F]{8}$/.test(s)) return '#' + s;
@@ -402,16 +385,13 @@
 
   function toCssColor(hex) {
     const c = parseHex(hex);
-    const r = Math.round(c.r * 255);
-    const g = Math.round(c.g * 255);
-    const b = Math.round(c.b * 255);
+    const r = Math.round(c.r * 255), g = Math.round(c.g * 255), b = Math.round(c.b * 255);
     if (c.a >= 0.996) return `rgb(${r}, ${g}, ${b})`;
     return `rgba(${r}, ${g}, ${b}, ${Number(c.a.toFixed(3))})`;
   }
 
   function setRgbPreserveAlpha(existingHex, newRgb6) {
-    const prev = parseHex(existingHex);
-    const next = parseHex(newRgb6);
+    const prev = parseHex(existingHex), next = parseHex(newRgb6);
     return toAarrggbb({ a: prev.a, r: next.r, g: next.g, b: next.b });
   }
 
@@ -455,23 +435,11 @@
 
   function composite(fg, bg) {
     const a = fg.a;
-    return {
-      a: 1,
-      r: fg.r * a + bg.r * (1 - a),
-      g: fg.g * a + bg.g * (1 - a),
-      b: fg.b * a + bg.b * (1 - a),
-    };
+    return { a: 1, r: fg.r * a + bg.r * (1 - a), g: fg.g * a + bg.g * (1 - a), b: fg.b * a + bg.b * (1 - a) };
   }
 
   function srgbToLin(c) { return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
-  function linToSrgb(x) {
-    const v = Math.max(0, x);
-    return v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
-  }
-
-  function relLum(c) {
-    return 0.2126 * srgbToLin(c.r) + 0.7152 * srgbToLin(c.g) + 0.0722 * srgbToLin(c.b);
-  }
+  function relLum(c) { return 0.2126 * srgbToLin(c.r) + 0.7152 * srgbToLin(c.g) + 0.0722 * srgbToLin(c.b); }
 
   function contrastRatio(fgHex, bgHex) {
     const bg = parseHex(bgHex);
@@ -482,29 +450,15 @@
 
   function nudgeTowardContrast(fgHex, bgHex, target) {
     if (contrastRatio(fgHex, bgHex) >= target) return fgHex;
-    const fg = parseHex(fgHex);
-    const bg = parseHex(bgHex);
-    const bgLum = relLum(bg);
-    const towardWhite = bgLum < 0.179;
-    const goal = towardWhite ? { r: 1, g: 1, b: 1 } : { r: 0, g: 0, b: 0 };
+    const fg = parseHex(fgHex), bg = parseHex(bgHex);
+    const goal = relLum(bg) < 0.179 ? { r: 1, g: 1, b: 1 } : { r: 0, g: 0, b: 0 };
     let lo = 0, hi = 1;
     for (let i = 0; i < 14; i++) {
       const mid = (lo + hi) / 2;
-      const cand = toAarrggbb({
-        a: fg.a,
-        r: fg.r + (goal.r - fg.r) * mid,
-        g: fg.g + (goal.g - fg.g) * mid,
-        b: fg.b + (goal.b - fg.b) * mid,
-      });
-      if (contrastRatio(cand, bgHex) >= target) hi = mid;
-      else lo = mid;
+      const cand = toAarrggbb({ a: fg.a, r: fg.r + (goal.r - fg.r) * mid, g: fg.g + (goal.g - fg.g) * mid, b: fg.b + (goal.b - fg.b) * mid });
+      if (contrastRatio(cand, bgHex) >= target) hi = mid; else lo = mid;
     }
-    return toAarrggbb({
-      a: fg.a,
-      r: fg.r + (goal.r - fg.r) * hi,
-      g: fg.g + (goal.g - fg.g) * hi,
-      b: fg.b + (goal.b - fg.b) * hi,
-    });
+    return toAarrggbb({ a: fg.a, r: fg.r + (goal.r - fg.r) * hi, g: fg.g + (goal.g - fg.g) * hi, b: fg.b + (goal.b - fg.b) * hi });
   }
 
   const WCAG_PAIRS = [
@@ -542,10 +496,7 @@
       for (const [fgKey, bgKey, minRatio, label] of WCAG_PAIRS) {
         if (!c[fgKey] || !c[bgKey]) continue;
         const fixed = nudgeTowardContrast(c[fgKey], c[bgKey], minRatio);
-        if (fixed !== c[fgKey]) {
-          c[fgKey] = fixed;
-          nudged.push({ fgKey, label });
-        }
+        if (fixed !== c[fgKey]) { c[fgKey] = fixed; nudged.push({ fgKey, label }); }
       }
     }
     const checks = evaluateContrast(out);
@@ -553,200 +504,20 @@
     return { doc: out, nudged, checks, passCount, total: checks.length };
   }
 
-  // ── Local Palette Alchemy Generator ────────────────────────────────────────
-  function generateHarmoniousPalette(accentHex, moodId, harmonyId) {
-    const rgb = parseHex(accentHex);
-    const baseHsl = rgbToHsl(rgb.r, rgb.g, rgb.b);
-    const h = baseHsl.h;
-    const s = Math.max(0.42, Math.min(0.92, baseHsl.s || 0.72));
-
-    let secH = (h + 185) % 360;
-    let tirH = (h + 165) % 360;
-    if (harmonyId === 'analogous') { secH = (h + 32) % 360; tirH = (h - 32 + 360) % 360; }
-    else if (harmonyId === 'complementary') { secH = (h + 180) % 360; tirH = (h + 195) % 360; }
-    else if (harmonyId === 'triadic') { secH = (h + 120) % 360; tirH = (h + 240) % 360; }
-    else if (harmonyId === 'monochrome') { secH = h; tirH = h; }
-
-    const isLight = moodId === 'paper' || moodId === 'daylight' || moodId === 'pastel';
-    let bg, bgDeep, surface, surfaceMuted, bubbleMine, bubbleMineText, textP, textS, textT;
-    let accent, onAccent, secondary, tir, codeBg, codeFg, codeText, border, borderStrong;
-    let gradStops;
-
-    if (moodId === 'oled') {
-      bg = '#FF000000';
-      bgDeep = '#FF000000';
-      surface = hslToHex(h, 0.08, 0.10);
-      surfaceMuted = hslToHex(h, 0.10, 0.16);
-      bubbleMine = hslToHex(h, Math.min(0.75, s), 0.36);
-      bubbleMineText = '#FFFFFFFF';
-      textP = '#FFFFFFFF';
-      textS = '#FFB4B8C0';
-      textT = '#FF8D929C';
-      accent = hslToHex(h, Math.min(0.92, s), 0.62);
-      onAccent = '#FF090B10';
-      secondary = hslToHex(secH, 0.72, 0.65);
-      tir = hslToHex(tirH, 0.68, 0.64);
-      codeBg = '#FF0C0D10';
-      codeFg = secondary;
-      codeText = '#FFEAECEF';
-      border = '#1EFFFFFF';
-      borderStrong = hslToHex(h, 0.65, 0.62, 0.36);
-      gradStops = ['#FF0A0B0E', '#FF000000'];
-    } else if (moodId === 'warm-dark') {
-      const warmH = (h * 0.25 + 24 * 0.75) % 360;
-      bg = hslToHex(warmH, 0.11, 0.13);
-      bgDeep = hslToHex(warmH, 0.13, 0.09);
-      surface = hslToHex(warmH, 0.11, 0.18);
-      surfaceMuted = hslToHex(warmH, 0.11, 0.23);
-      bubbleMine = hslToHex(h, Math.min(0.45, s * 0.6), 0.24);
-      bubbleMineText = '#FFF3ECE2';
-      textP = '#FFEFE9DF';
-      textS = '#FFC0B6AA';
-      textT = '#FF9C9389';
-      accent = hslToHex(h, Math.min(0.88, s), 0.64);
-      onAccent = '#FF171311';
-      secondary = hslToHex(secH, 0.68, 0.66);
-      tir = hslToHex(tirH, 0.64, 0.64);
-      codeBg = hslToHex(warmH, 0.14, 0.08);
-      codeFg = secondary;
-      codeText = '#FFECE5DA';
-      border = '#1CEFE9DF';
-      borderStrong = hslToHex(h, 0.58, 0.60, 0.38);
-      gradStops = [hslToHex(warmH, 0.12, 0.15), bg, bgDeep];
-    } else if (!isLight) {
-      // deep-dark
-      bg = hslToHex(h, 0.20, 0.10);
-      bgDeep = hslToHex(h, 0.22, 0.07);
-      surface = hslToHex(h, 0.19, 0.15);
-      surfaceMuted = hslToHex(h, 0.18, 0.20);
-      bubbleMine = hslToHex(h, Math.min(0.50, s * 0.68), 0.25);
-      bubbleMineText = '#FFF2F5FA';
-      textP = '#FFF0F3F9';
-      textS = '#FFAAB4C8';
-      textT = '#FF8A96AC';
-      accent = hslToHex(h, Math.min(0.90, s), 0.62);
-      onAccent = '#FF0D1016';
-      secondary = hslToHex(secH, 0.72, 0.66);
-      tir = hslToHex(tirH, 0.68, 0.64);
-      codeBg = hslToHex(h, 0.24, 0.06);
-      codeFg = secondary;
-      codeText = '#FFE6ECF5';
-      border = '#1CE2EAF8';
-      borderStrong = hslToHex(h, 0.64, 0.60, 0.40);
-      gradStops = [hslToHex(h, 0.22, 0.13), bg, bgDeep];
-    } else if (moodId === 'paper') {
-      bg = hslToHex(38, 0.24, 0.91);
-      bgDeep = hslToHex(36, 0.20, 0.85);
-      surface = hslToHex(40, 0.34, 0.96);
-      surfaceMuted = hslToHex(38, 0.22, 0.87);
-      bubbleMine = hslToHex(h, Math.min(0.32, s * 0.45), 0.85);
-      bubbleMineText = hslToHex(h, 0.24, 0.18);
-      textP = '#FF272420';
-      textS = '#FF5C564E';
-      textT = '#FF69635B';
-      accent = hslToHex(h, Math.min(0.78, s), 0.40);
-      onAccent = '#FFFFFFFF';
-      secondary = hslToHex(secH, 0.58, 0.36);
-      tir = hslToHex(tirH, 0.56, 0.36);
-      codeBg = hslToHex(38, 0.22, 0.89);
-      codeFg = accent;
-      codeText = '#FF24211D';
-      border = '#1A272420';
-      borderStrong = hslToHex(h, 0.45, 0.35, 0.32);
-      gradStops = ['#FFF4F0E7', bg];
-    } else if (moodId === 'pastel') {
-      bg = hslToHex(h, 0.36, 0.95);
-      bgDeep = hslToHex(h, 0.32, 0.89);
-      surface = hslToHex(h, 0.40, 0.985);
-      surfaceMuted = hslToHex(h, 0.30, 0.91);
-      bubbleMine = hslToHex(h, 0.42, 0.86);
-      bubbleMineText = hslToHex(h, 0.32, 0.20);
-      textP = hslToHex(h, 0.30, 0.18);
-      textS = hslToHex(h, 0.20, 0.36);
-      textT = hslToHex(h, 0.18, 0.42);
-      accent = hslToHex(h, Math.min(0.75, s), 0.40);
-      onAccent = '#FFFFFFFF';
-      secondary = hslToHex(secH, 0.56, 0.38);
-      tir = hslToHex(tirH, 0.52, 0.38);
-      codeBg = hslToHex(h, 0.30, 0.92);
-      codeFg = accent;
-      codeText = textP;
-      border = hslToHex(h, 0.30, 0.20, 0.12);
-      borderStrong = hslToHex(h, 0.45, 0.38, 0.30);
-      gradStops = [surface, bg];
-    } else {
-      // daylight
-      bg = '#FFFBFCFD';
-      bgDeep = hslToHex(h, 0.14, 0.92);
-      surface = '#FFFFFFFF';
-      surfaceMuted = hslToHex(h, 0.14, 0.94);
-      bubbleMine = hslToHex(h, Math.min(0.72, s), 0.34);
-      bubbleMineText = '#FFFFFFFF';
-      textP = '#FF131924';
-      textS = '#FF434E60';
-      textT = '#FF556073';
-      accent = hslToHex(h, Math.min(0.82, s), 0.38);
-      onAccent = '#FFFFFFFF';
-      secondary = hslToHex(secH, 0.62, 0.36);
-      tir = hslToHex(tirH, 0.60, 0.36);
-      codeBg = hslToHex(h, 0.14, 0.95);
-      codeFg = accent;
-      codeText = '#FF131924';
-      border = '#1A131924';
-      borderStrong = hslToHex(h, 0.50, 0.38, 0.34);
-      gradStops = ['#FFFFFFFF', '#FFF2F5F9'];
-    }
-
-    return {
-      isLight,
-      gradStops,
-      colors: {
-        background: bg,
-        backgroundDeep: bgDeep,
-        surface,
-        surfaceMuted,
-        bubbleMine,
-        bubbleMineText,
-        bubbleTheirs: surface,
-        bubbleAgent: surfaceMuted,
-        textPrimary: textP,
-        textSecondary: textS,
-        textTertiary: textT,
-        border,
-        borderStrong,
-        accent,
-        onAccent,
-        secondary,
-        tir,
-        link: secondary,
-        codeBackground: codeBg,
-        codeForeground: codeFg,
-        codeText,
-        success: isLight ? '#FF166F42' : '#FF34D399',
-        warning: isLight ? '#FF8F5806' : '#FFF59E0B',
-        error: isLight ? '#FFB3261E' : '#FFFA626C',
-        stopFill: accent,
-        stopGlyph: onAccent,
-        scrim: '#80000000',
-      },
-    };
-  }
-
+  // ── 2D Atmosphere XY Pad Synthesizer + Photo 4-Gem Extractor ───────────────
   function synthesizeFromXY(x, y, hue, vibrancy, harmonyId) {
     const cx = Math.max(0, Math.min(1, Number(x)));
     const cy = Math.max(0, Math.min(1, Number(y)));
     const h = ((Number(hue) || 0) % 360 + 360) % 360;
     const vib = Math.max(0.25, Math.min(1, Number(vibrancy) || 0.78));
 
-    let secH = (h + 185) % 360;
-    let tirH = (h + 165) % 360;
+    let secH = (h + 185) % 360, tirH = (h + 165) % 360;
     if (harmonyId === 'analogous') { secH = (h + 32) % 360; tirH = (h - 32 + 360) % 360; }
     else if (harmonyId === 'complementary') { secH = (h + 180) % 360; tirH = (h + 195) % 360; }
     else if (harmonyId === 'triadic') { secH = (h + 120) % 360; tirH = (h + 240) % 360; }
     else if (harmonyId === 'monochrome') { secH = h; tirH = h; }
 
-    // X maps Cool Slate (218deg) <-> Neutral <-> Warm Amber/Espresso (32deg)
-    const tempBias = (cx - 0.5) * 2; // -1 cool .. +1 warm
+    const tempBias = (cx - 0.5) * 2;
     const baseHue = tempBias < 0 ? 216 + tempBias * 14 : 30 + (1 - tempBias) * 10;
     const baseSat = Math.abs(tempBias) * 0.24 + 0.03;
     const isLight = cy > 0.56;
@@ -756,7 +527,7 @@
     let accent, onAccent, secondary, tir, codeBg, codeFg, codeText, border, borderStrong, gradStops;
 
     if (!isLight) {
-      const darkT = Math.min(1, cy / 0.56); // 0 = OLED, 1 = studio charcoal
+      const darkT = Math.min(1, cy / 0.56);
       const bgL = isOled ? 0.0 : 0.055 + darkT * 0.115;
       const deepL = isOled ? 0.0 : Math.max(0.025, bgL - 0.035);
       const surfL = isOled ? 0.095 : bgL + 0.048;
@@ -781,7 +552,7 @@
       borderStrong = hslToHex(h, Math.min(0.75, vib * 0.75), 0.58, 0.42);
       gradStops = [hslToHex(baseHue, baseSat * 1.05, Math.min(0.22, bgL + 0.025)), bg, bgDeep];
     } else {
-      const lightT = Math.min(1, (cy - 0.56) / 0.44); // 0 = warm paper, 1 = crisp white
+      const lightT = Math.min(1, (cy - 0.56) / 0.44);
       const bgL = 0.895 + lightT * 0.09;
       const surfL = Math.min(0.995, bgL + 0.04);
       const mutedL = Math.max(0.82, bgL - 0.045);
@@ -811,9 +582,7 @@
     }
 
     return {
-      isLight,
-      isOled,
-      gradStops,
+      isLight, isOled, gradStops,
       colors: {
         background: bg, backgroundDeep: bgDeep, surface, surfaceMuted,
         bubbleMine, bubbleMineText, bubbleTheirs: surface, bubbleAgent: surfaceMuted,
@@ -850,11 +619,7 @@
         if (weight > 0.04) {
           const bi = Math.floor(((hsl.h % 360) / 360) * 12) % 12;
           const bk = buckets[bi];
-          bk.score += weight;
-          bk.r += r * weight;
-          bk.g += g * weight;
-          bk.b += b * weight;
-          bk.w += weight;
+          bk.score += weight; bk.r += r * weight; bk.g += g * weight; bk.b += b * weight; bk.w += weight;
         }
       }
       const ranked = buckets
@@ -863,565 +628,20 @@
         .slice(0, 4)
         .map((b) => toAarrggbb({ a: 1, r: b.r / b.w, g: b.g / b.w, b: b.b / b.w }));
       const avgLum = count ? lumSum / count : 0.25;
-      const moodId = avgLum > 0.62 ? 'paper' : avgLum < 0.14 ? 'oled' : 'deep-dark';
       const xyY = avgLum > 0.62 ? 0.78 : avgLum < 0.14 ? 0.05 : 0.26;
-      cb({ accentHex: ranked[0] || '#FF409CFF', accents: ranked.length ? ranked : ['#FF409CFF'], moodId, xyY });
+      cb({ accentHex: ranked[0] || '#FF409CFF', accents: ranked.length ? ranked : ['#FF409CFF'], xyY });
     };
     img.onerror = () => cb(null);
     img.src = dataUrl;
   }
 
-  // ── Authentic iOS FractalRenderer + Classic Canvas Motifs ──────────────────
-  const FRACTAL_CACHE = new Map();
-  const FRACTAL_CACHE_MAX = 64;
-
-  function det(seed) {
-    const x = Math.sin(seed * 12.9898) * 43758.5453;
-    return x - Math.floor(x);
-  }
-
-  function buildFractalRamp(motifHex, stopHexes) {
-    const motifSRGB = parseHex(motifHex);
-    const stops = (stopHexes && stopHexes.length >= 2 ? stopHexes : [motifHex, motifHex]).map(parseHex);
-    const toLin = (c) => ({ r: srgbToLin(c.r), g: srgbToLin(c.g), b: srgbToLin(c.b) });
-    const linLum = (c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
-    const mixLin = (a, b, t) => ({ r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t });
-    const scaleLin = (c, k) => ({ r: c.r * k, g: c.g * k, b: c.b * k });
-
-    const motifLin = toLin({ r: motifSRGB.r, g: motifSRGB.g, b: motifSRGB.b });
-    let darkest = stops[0];
-    for (const s of stops) {
-      if (relLum(s) < relLum(darkest)) darkest = s;
-    }
-    const baseLin = toLin(darkest);
-    const hi = mixLin(motifLin, { r: 1, g: 1, b: 1 }, 0.42);
-    const floorLum = relLum(darkest);
-    const capLum = Math.max(linLum(hi), linLum(motifLin), floorLum + 0.08);
-    const mid = mixLin(baseLin, motifLin, 0.48);
-    const rampStops = [
-      [0.0, baseLin],
-      [0.26, mid],
-      [0.56, motifLin],
-      [0.84, hi],
-      [1.0, motifLin],
-    ];
-
-    function colorAt(t) {
-      const x = Math.min(Math.max(t, 0), 1);
-      for (let i = 1; i < rampStops.length; i++) {
-        if (x <= rampStops[i][0]) {
-          const [p0, c0] = rampStops[i - 1];
-          const [p1, c1] = rampStops[i];
-          return mixLin(c0, c1, (x - p0) / Math.max(p1 - p0, 1e-9));
-        }
-      }
-      return rampStops[rampStops.length - 1][1];
-    }
-
-    function clamped(c) {
-      const l = linLum(c);
-      if (l > capLum && l > 0) return scaleLin(c, capLum / l);
-      if (l < floorLum && floorLum > 0) {
-        let lo = 0, hiT = 1;
-        for (let i = 0; i < 10; i++) {
-          const m = (lo + hiT) / 2;
-          if (linLum(mixLin(c, baseLin, m)) < floorLum) lo = m; else hiT = m;
-        }
-        return mixLin(c, baseLin, hiT);
-      }
-      return c;
-    }
-
-    return { base: baseLin, motif: motifLin, highlight: hi, colorAt, clamped, mixLin, scaleLin };
-  }
-
-  function putLinPixel(data, idx, c) {
-    data[idx] = Math.min(255, Math.max(0, Math.round(linToSrgb(c.r) * 255)));
-    data[idx + 1] = Math.min(255, Math.max(0, Math.round(linToSrgb(c.g) * 255)));
-    data[idx + 2] = Math.min(255, Math.max(0, Math.round(linToSrgb(c.b) * 255)));
-    data[idx + 3] = 255;
-  }
-
-  function renderFractalBitmap(kind, motifHex, stopHexes, scale, targetW, targetH) {
-    // Cap pixel compute at 320px long edge (crisp 2x for thumbnails and fast 60fps on previews)
-    const maxEdge = Math.min(320, Math.max(72, Math.max(targetW, targetH)));
-    const aspect = targetW / Math.max(1, targetH);
-    const w = aspect >= 1 ? Math.round(maxEdge / 4) * 4 : Math.max(48, Math.round((maxEdge * aspect) / 4) * 4);
-    const h = aspect >= 1 ? Math.max(48, Math.round((maxEdge / aspect) / 4) * 4) : Math.round(maxEdge / 4) * 4;
-    const sBucket = Math.round(Math.max(0.4, scale) * 20) / 20;
-    const key = `${kind}|${motifHex}|${(stopHexes || []).join(',')}|${sBucket}|${w}x${h}`;
-
-    if (FRACTAL_CACHE.has(key)) {
-      const hit = FRACTAL_CACHE.get(key);
-      // Touch LRU
-      FRACTAL_CACHE.delete(key);
-      FRACTAL_CACHE.set(key, hit);
-      return hit;
-    }
-
-    const off = document.createElement('canvas');
-    off.width = w;
-    off.height = h;
-    const ctx = off.getContext('2d');
-    const ramp = buildFractalRamp(motifHex, stopHexes);
-    const zoom = sBucket * sBucket;
-
-    if (kind === 'mandelbrot' || kind === 'julia' || kind === 'burningShip' || kind === 'tricorn') {
-      const img = ctx.createImageData(w, h);
-      const data = img.data;
-      let cx = 0, cy = 0, baseW = 3.1, maxIter = 96;
-      if (kind === 'mandelbrot') { cx = -0.745; cy = 0.113; baseW = 0.24; maxIter = 120; }
-      else if (kind === 'burningShip') { cx = -1.770; cy = -0.015; baseW = 0.22; maxIter = 120; }
-      else if (kind === 'tricorn') { cx = -0.2; cy = 0; baseW = 3.3; maxIter = 96; }
-      const viewW = baseW / zoom;
-      const viewH = viewW * h / w;
-      const invLog2 = 1 / Math.log(2);
-
-      for (let py = 0; py < h; py++) {
-        const im0 = cy + (0.5 - py / Math.max(1, h - 1)) * viewH;
-        for (let px = 0; px < w; px++) {
-          const re0 = cx + (px / Math.max(1, w - 1) - 0.5) * viewW;
-          let zr = 0, zi = 0, cr = re0, ci = im0;
-          if (kind === 'julia') { zr = re0; zi = im0; cr = -0.7; ci = 0.27015; }
-          const idx = (py * w + px) * 4;
-          if (kind === 'mandelbrot') {
-            const q = (cr - 0.25) * (cr - 0.25) + ci * ci;
-            if (q * (q + (cr - 0.25)) < 0.25 * ci * ci || (cr + 1) * (cr + 1) + ci * ci < 0.0625) {
-              putLinPixel(data, idx, ramp.base);
-              continue;
-            }
-          }
-          let iter = 0, mag2 = zr * zr + zi * zi;
-          while (iter < maxIter && mag2 <= 65536) {
-            if (kind === 'burningShip') { zr = Math.abs(zr); zi = Math.abs(zi); }
-            if (kind === 'tricorn') zi = -zi;
-            const nr = zr * zr - zi * zi + cr;
-            zi = 2 * zr * zi + ci;
-            zr = nr;
-            mag2 = zr * zr + zi * zi;
-            iter++;
-          }
-          if (iter >= maxIter) {
-            putLinPixel(data, idx, ramp.base);
-          } else {
-            const mu = iter + 1 - Math.log(Math.log(Math.sqrt(mag2))) * invLog2;
-            const t = 1 - Math.exp(-Math.max(mu, 0) * 0.036);
-            const band = 0.93 + 0.07 * Math.sin(mu * 1.35);
-            putLinPixel(data, idx, ramp.clamped(ramp.scaleLin(ramp.colorAt(t), band)));
-          }
-        }
-      }
-      ctx.putImageData(img, 0, 0);
-    } else if (kind === 'newton') {
-      const img = ctx.createImageData(w, h);
-      const data = img.data;
-      const maxIter = 42;
-      const viewW = 3.2 / zoom;
-      const viewH = viewW * h / w;
-      const roots = [0, 1, 2].map((k) => [Math.cos((2 * Math.PI * k) / 3), Math.sin((2 * Math.PI * k) / 3)]);
-      const basins = [ramp.motif, ramp.highlight, ramp.mixLin(ramp.base, ramp.motif, 0.55)];
-      for (let py = 0; py < h; py++) {
-        const y0 = (0.5 - py / Math.max(1, h - 1)) * viewH;
-        for (let px = 0; px < w; px++) {
-          let zr = (px / Math.max(1, w - 1) - 0.5) * viewW;
-          let zi = y0;
-          let iter = 0, rootIdx = 0;
-          for (; iter < maxIter; iter++) {
-            const zr2 = zr * zr, zi2 = zi * zi;
-            const dRe = 3 * (zr2 - zi2), dIm = 6 * zr * zi;
-            const denom = dRe * dRe + dIm * dIm;
-            if (denom < 1e-12) break;
-            const fRe = zr * (zr2 - 3 * zi2) - 1;
-            const fIm = zi * (3 * zr2 - zi2);
-            zr -= (fRe * dRe + fIm * dIm) / denom;
-            zi -= (fIm * dRe - fRe * dIm) / denom;
-            let hit = -1;
-            for (let k = 0; k < 3; k++) {
-              const dr = zr - roots[k][0], di = zi - roots[k][1];
-              if (dr * dr + di * di < 1e-5) { hit = k; break; }
-            }
-            if (hit >= 0) { rootIdx = hit; break; }
-          }
-          const shade = Math.max(0.22, 1 - iter / maxIter);
-          const col = ramp.clamped(ramp.mixLin(ramp.base, basins[rootIdx], shade));
-          putLinPixel(data, (py * w + px) * 4, col);
-        }
-      }
-      ctx.putImageData(img, 0, 0);
-    } else {
-      // Geometric & IFS fractals with authentic ramp tones
-      const linToCss = (c, a = 1) => {
-        const r = Math.min(255, Math.max(0, Math.round(linToSrgb(c.r) * 255)));
-        const g = Math.min(255, Math.max(0, Math.round(linToSrgb(c.g) * 255)));
-        const b = Math.min(255, Math.max(0, Math.round(linToSrgb(c.b) * 255)));
-        return `rgba(${r},${g},${b},${a})`;
-      };
-      ctx.fillStyle = linToCss(ramp.base, 1);
-      ctx.fillRect(0, 0, w, h);
-
-      if (kind === 'barnsley') {
-        let x = 0, y = 0;
-        const pts = Math.min(24000, Math.max(8000, w * h * 0.45));
-        const sc = Math.min(w, h) * 0.088 * sBucket;
-        for (let i = 0; i < pts; i++) {
-          const r = det(i + 17);
-          let nx, ny;
-          if (r < 0.01) { nx = 0; ny = 0.16 * y; }
-          else if (r < 0.86) { nx = 0.85 * x + 0.04 * y; ny = -0.04 * x + 0.85 * y + 1.6; }
-          else if (r < 0.93) { nx = 0.20 * x - 0.26 * y; ny = 0.23 * x + 0.22 * y + 1.6; }
-          else { nx = -0.15 * x + 0.28 * y; ny = 0.26 * x + 0.24 * y + 0.44; }
-          x = nx; y = ny;
-          const px = w * 0.52 + x * sc;
-          const py = h * 0.94 - y * sc;
-          const t = Math.min(1, Math.max(0, y / 10));
-          ctx.fillStyle = linToCss(ramp.colorAt(0.35 + t * 0.65), 0.78);
-          ctx.fillRect(px, py, 1.35, 1.35);
-        }
-      } else if (kind === 'sierpinski') {
-        const size = Math.min(w, h) * 0.84 * sBucket;
-        const cx = w / 2, cy = h * 0.56;
-        const triH = size * 0.866;
-        const drawTri = (x1, y1, x2, y2, x3, y3, depth) => {
-          if (depth <= 0) {
-            ctx.beginPath();
-            ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.lineTo(x3, y3); ctx.closePath();
-            ctx.fill();
-            ctx.stroke();
-            return;
-          }
-          const mx12 = (x1 + x2) / 2, my12 = (y1 + y2) / 2;
-          const mx23 = (x2 + x3) / 2, my23 = (y2 + y3) / 2;
-          const mx31 = (x3 + x1) / 2, my31 = (y3 + y1) / 2;
-          drawTri(x1, y1, mx12, my12, mx31, my31, depth - 1);
-          drawTri(mx12, my12, x2, y2, mx23, my23, depth - 1);
-          drawTri(mx31, my31, mx23, my23, x3, y3, depth - 1);
-        };
-        ctx.fillStyle = linToCss(ramp.motif, 0.55);
-        ctx.strokeStyle = linToCss(ramp.highlight, 0.85);
-        ctx.lineWidth = 0.8;
-        drawTri(cx, cy - triH * 0.58, cx - size / 2, cy + triH * 0.42, cx + size / 2, cy + triH * 0.42, 5);
-      } else if (kind === 'koch') {
-        const rad = Math.min(w, h) * 0.38 * sBucket;
-        const cx = w / 2, cy = h / 2;
-        let pts = [0, 1, 2].map((i) => {
-          const a = (i * 2 * Math.PI) / 3 - Math.PI / 2;
-          return [cx + Math.cos(a) * rad, cy + Math.sin(a) * rad];
-        });
-        for (let iter = 0; iter < 4; iter++) {
-          const next = [];
-          for (let i = 0; i < pts.length; i++) {
-            const p1 = pts[i], p2 = pts[(i + 1) % pts.length];
-            const dx = (p2[0] - p1[0]) / 3, dy = (p2[1] - p1[1]) / 3;
-            const a = [p1[0] + dx, p1[1] + dy];
-            const b = [p1[0] + dx * 2, p1[1] + dy * 2];
-            const peak = [a[0] + dx * 0.5 + dy * 0.866, a[1] + dy * 0.5 - dx * 0.866];
-            next.push(p1, a, peak, b);
-          }
-          pts = next;
-        }
-        ctx.beginPath();
-        pts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
-        ctx.closePath();
-        ctx.fillStyle = linToCss(ramp.colorAt(0.45), 0.48);
-        ctx.fill();
-        ctx.strokeStyle = linToCss(ramp.highlight, 0.92);
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-      } else if (kind === 'fractalTree') {
-        const branch = (x, y, len, ang, depth) => {
-          if (depth <= 0 || len < 1.5) return;
-          const x2 = x + Math.cos(ang) * len;
-          const y2 = y + Math.sin(ang) * len;
-          const t = 1 - depth / 9;
-          ctx.beginPath();
-          ctx.moveTo(x, y); ctx.lineTo(x2, y2);
-          ctx.strokeStyle = linToCss(ramp.colorAt(0.32 + t * 0.68), 0.88);
-          ctx.lineWidth = Math.max(0.7, depth * 0.55);
-          ctx.stroke();
-          branch(x2, y2, len * 0.72, ang - 0.40, depth - 1);
-          branch(x2, y2, len * 0.72, ang + 0.36, depth - 1);
-        };
-        branch(w / 2, h * 0.95, Math.min(w, h) * 0.25 * sBucket, -Math.PI / 2, 9);
-      } else if (kind === 'apollonian') {
-        const drawGasket = (cx, cy, r, depth) => {
-          if (depth <= 0 || r < 2.2) return;
-          const t = 1 - depth / 5;
-          ctx.beginPath();
-          ctx.arc(cx, cy, r, 0, Math.PI * 2);
-          ctx.fillStyle = linToCss(ramp.colorAt(0.28 + t * 0.55), 0.24);
-          ctx.fill();
-          ctx.strokeStyle = linToCss(ramp.colorAt(0.45 + t * 0.55), 0.85);
-          ctx.lineWidth = Math.max(0.7, depth * 0.35);
-          ctx.stroke();
-          const subR = r * 0.4641;
-          const dist = r - subR;
-          for (let i = 0; i < 3; i++) {
-            const a = (i * 2 * Math.PI) / 3 - Math.PI / 2;
-            drawGasket(cx + Math.cos(a) * dist, cy + Math.sin(a) * dist, subR, depth - 1);
-          }
-          drawGasket(cx, cy, r * 0.1547, depth - 1);
-        };
-        drawGasket(w / 2, h / 2, Math.min(w, h) * 0.43 * sBucket, 4);
-      }
-    }
-
-    if (FRACTAL_CACHE.size >= FRACTAL_CACHE_MAX) {
-      const oldest = FRACTAL_CACHE.keys().next().value;
-      FRACTAL_CACHE.delete(oldest);
-    }
-    FRACTAL_CACHE.set(key, off);
-    return off;
-  }
-
-  function drawClassicMotif(ctx, kind, w, h, colorCss, scale) {
-    const s = Math.max(0.5, Math.min(2.0, Number(scale) || 1));
-    ctx.save();
-    ctx.strokeStyle = colorCss;
-    ctx.fillStyle = colorCss;
-    ctx.lineWidth = Math.max(1, 1.15 * Math.sqrt(s));
-
-    if (kind === 'grid' || kind === 'blueprint') {
-      const step = 24 * s;
-      ctx.beginPath();
-      for (let x = 0; x <= w; x += step) { ctx.moveTo(x, 0); ctx.lineTo(x, h); }
-      for (let y = 0; y <= h; y += step) { ctx.moveTo(0, y); ctx.lineTo(w, y); }
-      ctx.stroke();
-      if (kind === 'blueprint') {
-        ctx.lineWidth *= 1.7;
-        ctx.beginPath();
-        for (let x = 0; x <= w; x += step * 4) { ctx.moveTo(x, 0); ctx.lineTo(x, h); }
-        for (let y = 0; y <= h; y += step * 4) { ctx.moveTo(0, y); ctx.lineTo(w, y); }
-        ctx.stroke();
-      }
-    } else if (kind === 'dots') {
-      const step = 18 * s;
-      const rad = Math.max(1.1, 1.55 * s);
-      for (let y = step / 2; y < h; y += step) {
-        for (let x = step / 2; x < w; x += step) {
-          ctx.beginPath();
-          ctx.arc(x, y, rad, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-    } else if (kind === 'stripes') {
-      const step = 16 * s;
-      ctx.beginPath();
-      for (let x = -h; x < w + h; x += step) { ctx.moveTo(x, 0); ctx.lineTo(x + h, h); }
-      ctx.stroke();
-    } else if (kind === 'scanlines') {
-      const step = Math.max(3, 5 * s);
-      ctx.beginPath();
-      for (let y = 0; y < h; y += step) { ctx.moveTo(0, y); ctx.lineTo(w, y); }
-      ctx.stroke();
-    } else if (kind === 'waves' || kind === 'contour') {
-      const rows = kind === 'contour' ? 16 : 12;
-      const stepY = h / rows;
-      const amp = (kind === 'contour' ? 14 : 9) * s;
-      for (let r = -1; r <= rows + 1; r++) {
-        const y0 = r * stepY;
-        ctx.beginPath();
-        for (let x = 0; x <= w; x += 6) {
-          const k = kind === 'contour'
-            ? Math.sin(x * 0.017 / s + r * 0.65) * amp + Math.cos(x * 0.008 / s - r * 0.4) * amp * 0.55
-            : Math.sin(x * 0.032 / s + r * 0.9) * amp;
-          if (x === 0) ctx.moveTo(x, y0 + k); else ctx.lineTo(x, y0 + k);
-        }
-        ctx.stroke();
-      }
-    } else if (kind === 'hex') {
-      const rad = 18 * s;
-      const dx = rad * 1.5;
-      const dy = rad * Math.sqrt(3);
-      for (let col = -1; col * dx < w + rad; col++) {
-        for (let row = -1; row * dy < h + rad; row++) {
-          const cx = col * dx;
-          const cy = row * dy + (col % 2 ? dy / 2 : 0);
-          ctx.beginPath();
-          for (let i = 0; i < 6; i++) {
-            const a = (Math.PI / 3) * i;
-            const px = cx + rad * Math.cos(a), py = cy + rad * Math.sin(a);
-            if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-          }
-          ctx.closePath();
-          ctx.stroke();
-        }
-      }
-    } else if (kind === 'diamonds') {
-      const step = 28 * s;
-      for (let y = 0; y < h + step; y += step) {
-        for (let x = 0; x < w + step; x += step) {
-          const cx = x + ((Math.round(y / step) % 2) * step) / 2;
-          ctx.beginPath();
-          ctx.moveTo(cx, y - step * 0.42);
-          ctx.lineTo(cx + step * 0.42, y);
-          ctx.lineTo(cx, y + step * 0.42);
-          ctx.lineTo(cx - step * 0.42, y);
-          ctx.closePath();
-          ctx.stroke();
-        }
-      }
-    } else if (kind === 'rings') {
-      const step = 22 * s;
-      const maxR = Math.hypot(w, h) * 0.85;
-      for (let r = step; r < maxR; r += step) {
-        ctx.beginPath();
-        ctx.arc(w * 0.5, h * 0.45, r, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-    } else if (kind === 'spiral') {
-      ctx.beginPath();
-      const cx = w * 0.5, cy = h * 0.5;
-      const maxA = 36;
-      for (let a = 0; a < maxA; a += 0.08) {
-        const r = a * 4.5 * s;
-        const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
-        if (a === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-      }
-      ctx.stroke();
-    } else if (kind === 'rays') {
-      const cx = w * 0.5, cy = h * 0.12;
-      const count = 24;
-      const maxR = Math.hypot(w, h) * 1.1;
-      for (let i = 0; i < count; i++) {
-        const a = (i / count) * Math.PI * 2;
-        ctx.beginPath();
-        ctx.moveTo(cx, cy);
-        ctx.lineTo(cx + Math.cos(a) * maxR, cy + Math.sin(a) * maxR);
-        ctx.stroke();
-      }
-    } else if (kind === 'circuit') {
-      const step = 30 * s;
-      for (let i = 0; i < 38; i++) {
-        const gx = Math.floor(det(i * 3 + 1) * (w / step)) * step;
-        const gy = Math.floor(det(i * 3 + 2) * (h / step)) * step;
-        const dir = det(i * 3 + 3) > 0.5 ? 1 : -1;
-        ctx.beginPath();
-        ctx.moveTo(gx, gy);
-        ctx.lineTo(gx + step * dir, gy);
-        ctx.lineTo(gx + step * dir * 1.4, gy + step * 0.6);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(gx, gy, 2.2 * Math.sqrt(s), 0, Math.PI * 2);
-        ctx.fill();
-      }
-    } else if (kind === 'stars' || kind === 'sparkle') {
-      const count = kind === 'stars' ? 56 : 26;
-      for (let i = 0; i < count; i++) {
-        const x = det(i * 7 + 1) * w;
-        const y = det(i * 7 + 2) * h;
-        const sz = (kind === 'stars' ? 1.4 + det(i * 7 + 3) * 1.8 : 5 + det(i * 7 + 3) * 6) * s;
-        if (kind === 'stars') {
-          ctx.beginPath(); ctx.arc(x, y, sz * 0.6, 0, Math.PI * 2); ctx.fill();
-        } else {
-          ctx.beginPath();
-          ctx.moveTo(x - sz, y); ctx.lineTo(x + sz, y);
-          ctx.moveTo(x, y - sz); ctx.lineTo(x, y + sz);
-          ctx.stroke();
-        }
-      }
-    } else if (kind === 'petals' || kind === 'leaves') {
-      const count = 24;
-      for (let i = 0; i < count; i++) {
-        const x = det(i * 5 + 1) * w;
-        const y = det(i * 5 + 2) * h;
-        const ang = det(i * 5 + 3) * Math.PI * 2;
-        const r = (kind === 'petals' ? 10 : 13) * s;
-        ctx.save();
-        ctx.translate(x, y);
-        ctx.rotate(ang);
-        ctx.beginPath();
-        ctx.ellipse(0, 0, r, r * 0.42, 0, 0, Math.PI * 2);
-        ctx.stroke();
-        if (kind === 'leaves') {
-          ctx.beginPath(); ctx.moveTo(-r, 0); ctx.lineTo(r, 0); ctx.stroke();
-        }
-        ctx.restore();
-      }
-    }
-    ctx.restore();
-  }
-
-  const loadedImages = new Map();
-
-  function renderThemeBackground(canvas, doc) {
-    if (!canvas || !doc) return;
-    const rect = canvas.getBoundingClientRect();
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.max(64, Math.round((rect.width || canvas.width || 240) * dpr));
-    const h = Math.max(48, Math.round((rect.height || canvas.height || 180) * dpr));
-    if (canvas.width !== w || canvas.height !== h) {
-      canvas.width = w;
-      canvas.height = h;
-    }
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const bg = doc.background || { type: 'solid', color: doc.colors.background };
-    const fillBase = () => {
-      if (bg.type === 'gradient' || bg.type === 'pattern') {
-        const stops = (bg.colors && bg.colors.length >= 2) ? bg.colors : [doc.colors.background, doc.colors.backgroundDeep];
-        const grad = bg.direction === 'diagonal'
-          ? ctx.createLinearGradient(0, 0, w, h)
-          : ctx.createLinearGradient(0, 0, 0, h);
-        stops.forEach((hex, idx) => grad.addColorStop(idx / Math.max(1, stops.length - 1), toCssColor(hex)));
-        ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, w, h);
-      } else {
-        ctx.fillStyle = toCssColor(bg.color || doc.colors.background);
-        ctx.fillRect(0, 0, w, h);
-      }
-    };
-
-    fillBase();
-
-    if (bg.type === 'pattern' && bg.pattern) {
-      const pHex = bg.patternColor || '#28FFFFFF';
-      const pRgba = parseHex(pHex);
-      if (FRACTAL_IDS.has(bg.pattern)) {
-        const stops = (bg.colors && bg.colors.length >= 2) ? bg.colors : [doc.colors.background, doc.colors.backgroundDeep];
-        const bmp = renderFractalBitmap(bg.pattern, pHex, stops, bg.patternScale || 1, w, h);
-        ctx.save();
-        ctx.globalAlpha = Math.max(0.14, Math.min(1, pRgba.a > 0.02 ? Math.min(1, pRgba.a * 2.4) : 0.48));
-        ctx.drawImage(bmp, 0, 0, w, h);
-        ctx.restore();
-      } else {
-        ctx.save();
-        ctx.scale(dpr, dpr);
-        drawClassicMotif(ctx, bg.pattern, w / dpr, h / dpr, toCssColor(pHex), bg.patternScale || 1);
-        ctx.restore();
-      }
-    } else if (bg.type === 'image' && bg._dataUrl) {
-      const drawImg = (img) => {
-        fillBase();
-        const mode = bg.imageFill || 'cover';
-        if (mode === 'tile') {
-          const pat = ctx.createPattern(img, 'repeat');
-          if (pat) { ctx.fillStyle = pat; ctx.fillRect(0, 0, w, h); }
-        } else {
-          const scale = mode === 'contain'
-            ? Math.min(w / img.width, h / img.height)
-            : Math.max(w / img.width, h / img.height);
-          const dw = img.width * scale, dh = img.height * scale;
-          ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
-        }
-        const dim = Number(bg.imageDim || 0);
-        if (dim > 0) {
-          ctx.fillStyle = `rgba(0,0,0,${Math.min(0.85, dim)})`;
-          ctx.fillRect(0, 0, w, h);
-        }
-      };
-      const cached = loadedImages.get(bg._dataUrl);
-      if (cached && cached.complete) {
-        drawImg(cached);
-      } else {
-        const img = new Image();
-        img.onload = () => { loadedImages.set(bg._dataUrl, img); drawImg(img); };
-        img.src = bg._dataUrl;
-      }
+  function renderBgFrame(canvas, doc, timeSec) {
+    if (window.ThemeBgEngine && typeof window.ThemeBgEngine.renderFrame === 'function') {
+      window.ThemeBgEngine.renderFrame(canvas, doc, timeSec || 0);
     }
   }
 
-  // ── Apply Custom Theme Live to Desktop GUI ─────────────────────────────────
+  // ── Apply Custom Theme Live to Desktop GUI (with Live 60fps Animated Backdrop)
   const CUSTOM_CSS_VARS = [
     '--bg', '--bg-deep', '--bg-elevated', '--bg-input', '--bg-hover', '--bg-active', '--bg-panel',
     '--text', '--text-muted', '--text-dim', '--border', '--border-strong',
@@ -1433,7 +653,7 @@
 
   function fontStackFor(name) {
     const hit = FONT_CHOICES.find((f) => f.id === name);
-    return hit ? hit.stack : '"Chakra Petch", "Inter", sans-serif';
+    return hit ? hit.stack : "'Chakra Petch', 'Inter', sans-serif";
   }
 
   function cornerRadii(corner) {
@@ -1445,6 +665,7 @@
 
   let liveDesktopCanvas = null;
   let activeAppliedDoc = null;
+  let desktopBgAnimator = null;
 
   function ensureDesktopBgCanvas() {
     const pane = document.getElementById('chat-pane');
@@ -1459,8 +680,13 @@
     return c;
   }
 
+  function stopDesktopBgAnimator() {
+    if (desktopBgAnimator) { desktopBgAnimator.stop(); desktopBgAnimator = null; }
+  }
+
   function clearCustomThemeFromDesktop(keepStorage) {
     activeAppliedDoc = null;
+    stopDesktopBgAnimator();
     const root = document.documentElement.style;
     for (const v of CUSTOM_CSS_VARS) root.removeProperty(v);
     document.body.removeAttribute('data-custom-theme');
@@ -1527,10 +753,20 @@
       root.setProperty('--theme-density-gap', gap);
     }
 
+    stopDesktopBgAnimator();
     const bg = safe.background || { type: 'solid' };
     if (bg.type !== 'solid') {
       const cv = ensureDesktopBgCanvas();
-      if (cv) requestAnimationFrame(() => renderThemeBackground(cv, safe));
+      if (cv) {
+        requestAnimationFrame(() => renderBgFrame(cv, safe, 0));
+        if (bg.type === 'pattern' && (!safe.effects || safe.effects.animation !== 'off') && window.ThemeBgEngine) {
+          desktopBgAnimator = window.ThemeBgEngine.createAnimator(
+            () => (liveDesktopCanvas && activeAppliedDoc ? [{ canvas: liveDesktopCanvas, doc: activeAppliedDoc }] : []),
+            { onlyWhenView: 'chat' }
+          );
+          desktopBgAnimator.start();
+        }
+      }
     } else if (liveDesktopCanvas && liveDesktopCanvas.parentNode) {
       liveDesktopCanvas.parentNode.removeChild(liveDesktopCanvas);
       liveDesktopCanvas = null;
@@ -1541,7 +777,6 @@
     }
   }
 
-  // ── Persistence ────────────────────────────────────────────────────────────
   function loadLibrary() {
     try {
       const raw = localStorage.getItem(STORAGE_LIBRARY_KEY);
@@ -1566,11 +801,11 @@
     return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
-  // ── Theme Studio 2.0 Interactive UI ────────────────────────────────────────
+  // ── Theme Studio 3.0 Direct-Manipulation Workbench ─────────────────────────
   function mountThemeStudio() {
     const rootEl = document.getElementById('theme-studio-root');
-    if (!rootEl || rootEl.dataset.mounted === '2') return;
-    rootEl.dataset.mounted = '2';
+    if (!rootEl || rootEl.dataset.mounted === '3') return;
+    rootEl.dataset.mounted = '3';
 
     let library = loadLibrary();
     let activeId = '';
@@ -1584,7 +819,7 @@
       colors: ['#FF181E2B', '#FF0D1016'],
       direction: 'diagonal',
       pattern: 'julia',
-      patternColor: '#2EE8B931',
+      patternColor: '#48E8B931',
       patternScale: 1.0,
     };
 
@@ -1601,7 +836,8 @@
     let compareMode = false;
     let comparePct = 50;
     let baselineDoc = clone(PHONE_PRESETS.dark);
-    let activeTab = 'palette'; // 'palette' | 'background' | 'type' | 'shape'
+    let previewMotionPaused = false;
+    let activeTab = 'vibe'; // 'vibe' | 'backdrop' | 'craft' | 'tokens'
     let bgSubMode = 'fractal'; // 'solid' | 'gradient' | 'pattern' | 'fractal' | 'image'
     let openColorGroup = 'surfaces';
     let highlightedToken = null;
@@ -1615,12 +851,10 @@
     let phoneGatewayOverride = '';
     try { phoneGatewayOverride = localStorage.getItem('modesty_phone_gateway_url') || ''; } catch {}
     let phoneSyncState = { status: 'idle', url: '', downloadUrl: '', qrSvg: '', isLoopback: false, error: '' };
-    let xyX = 0.24; // 0 cool .. 1 warm
-    let xyY = 0.22; // 0 OLED .. 1 crisp light
-    let xyHue = 45; // 0..360 accent hue
-    let xyVib = 0.80; // 0.25..1.0 vibrancy
-    let genAccent = '#E8B931';
-    let genMood = 'deep-dark';
+    let xyX = 0.24;
+    let xyY = 0.22;
+    let xyHue = 45;
+    let xyVib = 0.80;
     let genHarmony = 'balanced';
     let photoGems = [];
     let photoDataUrl = '';
@@ -1633,27 +867,41 @@
 
     function gatewayFetch(path, opts) {
       const override = (phoneGatewayOverride || '').trim().replace(/\/+$/, '');
-      if (override && /^https?:\/\//i.test(override)) {
-        return fetch(`${override}${path}`, opts);
-      }
+      if (override && /^https?:\/\//i.test(override)) return fetch(`${override}${path}`, opts);
       if (typeof window.apiFetch === 'function') return window.apiFetch(path, opts);
       return fetch(path, opts);
     }
 
-    const TOKEN_LABELS = {};
-    for (const g of COLOR_GROUPS) {
-      for (const [k, lbl] of g.tokens) TOKEN_LABELS[k] = lbl;
-    }
-
     function syncBgSubModeFromDraft() {
       const t = (draft.background && draft.background.type) || 'solid';
-      if (t === 'pattern') {
-        bgSubMode = FRACTAL_IDS.has(draft.background.pattern) ? 'fractal' : 'pattern';
-      } else {
-        bgSubMode = t;
-      }
+      if (t === 'pattern') bgSubMode = FRACTAL_IDS.has(draft.background.pattern) ? 'fractal' : 'pattern';
+      else bgSubMode = t;
     }
     syncBgSubModeFromDraft();
+
+    // Live 60fps animator for the Hero Preview Stage canvases
+    const previewAnimator = window.ThemeBgEngine
+      ? window.ThemeBgEngine.createAnimator(
+        () => {
+          const items = [];
+          const { doc: safe } = validateAndRepairTheme(draft, autoFixContrast);
+          rootEl.querySelectorAll('canvas.ts2-preview-canvas').forEach((cv) => {
+            if (cv.dataset.previewLayer === 'before') {
+              const { doc: baseSafe } = validateAndRepairTheme(baselineDoc, true);
+              items.push({ canvas: cv, doc: baseSafe });
+            } else {
+              items.push({ canvas: cv, doc: safe });
+            }
+          });
+          return items;
+        },
+        {
+          onlyWhenView: 'appearance',
+          isPaused: () => previewMotionPaused,
+        }
+      )
+      : null;
+    if (previewAnimator) previewAnimator.start();
 
     function pushUndo() {
       undoStack.push(clone(draft));
@@ -1709,11 +957,25 @@
       return `background:${accent};color:${onAccent};border:1px solid transparent;box-shadow:none;`;
     }
 
-    function buildMockupInner(mode, safe, radii, hFont, bFont, scaleMult, lineH, gapPx, shadowCss) {
+    function computeRenderMetrics(doc) {
+      return {
+        radii: cornerRadii(doc.shape.corner),
+        hFont: fontStackFor(doc.typography.headingFont),
+        bFont: fontStackFor(doc.typography.bodyFont),
+        scaleMult: doc.typography.sizeScale === 's' ? 0.92 : doc.typography.sizeScale === 'l' ? 1.07 : doc.typography.sizeScale === 'xl' ? 1.14 : 1.0,
+        lineH: doc.typography.lineSpacing === 'compact' ? 1.32 : doc.typography.lineSpacing === 'relaxed' ? 1.65 : 1.48,
+        gapPx: doc.effects.density === 'compact' ? 5 : doc.effects.density === 'spacious' ? 11 : 8,
+        shadowCss: doc.effects.shadow === 'none' ? 'none' : doc.effects.shadow === 'deep' ? '0 8px 20px rgba(0,0,0,0.42)' : '0 3px 10px rgba(0,0,0,0.22)',
+      };
+    }
+
+    function buildMockupInner(mode, safe, m) {
       const c = safe.colors;
-      const surfaceBg = safe.effects && safe.effects.glass > 0.05
-        ? `color-mix(in srgb, ${toCssColor(c.surface)} ${Math.round((1 - safe.effects.glass * 0.45) * 100)}%, transparent)`
+      const glassAmt = (safe.effects && safe.effects.glass) || 0;
+      const surfaceBg = glassAmt > 0.05
+        ? `color-mix(in srgb, ${toCssColor(c.surface)} ${Math.round((1 - glassAmt * 0.48) * 100)}%, transparent)`
         : toCssColor(c.surface);
+      const blurCss = glassAmt > 0.05 ? `blur(${Math.round(glassAmt * 14)}px)` : 'none';
       const sendStyle = btnStyleCss(safe.shape.buttonStyle, toCssColor(c.accent), toCssColor(c.onAccent), toCssColor(c.borderStrong));
       const stopStyle = btnStyleCss(safe.shape.buttonStyle === 'ghost' ? 'ghost' : 'filled', toCssColor(c.stopFill), toCssColor(c.stopGlyph), toCssColor(c.borderStrong));
       const emb = emblemSvg(safe.flags && safe.flags.emblem, toCssColor(c.accent));
@@ -1726,7 +988,7 @@
           <span class="ts2-phone-island"></span>
           <span>5G 100%</span>
         </div>` : `
-        <div class="ts2-desk-top" data-ts-inspect="surface" style="background:${surfaceBg};border-bottom:1px solid ${toCssColor(c.border)};color:${toCssColor(c.textPrimary)};font-family:${hFont}">
+        <div class="ts2-desk-top" data-ts-inspect="surface" style="background:${surfaceBg};border-bottom:1px solid ${toCssColor(c.border)};color:${toCssColor(c.textPrimary)};font-family:${m.hFont};backdrop-filter:${blurCss}">
           <div class="ts2-desk-pills">
             <span class="ts2-desk-pill" style="background:${toCssColor(c.surfaceMuted)};color:${toCssColor(c.textPrimary)}">${emb}<span>Chats</span></span>
             <span class="ts2-desk-pill" style="color:${toCssColor(c.textSecondary)}">Tools</span>
@@ -1735,53 +997,41 @@
         </div>`;
 
       const phoneHeader = isPhone ? `
-        <div class="ts2-mock-bar" data-ts-inspect="surface" title="Click to edit Card Surface" style="background:${surfaceBg};border:1px solid ${toCssColor(c.border)};border-radius:${Math.min(radii.md, 14)}px;box-shadow:${shadowCss};backdrop-filter:${safe.effects.glass > 0.05 ? `blur(${Math.round(safe.effects.glass * 12)}px)` : 'none'}">
-          <span class="ts2-mock-head-left" style="color:${toCssColor(c.textPrimary)};font-family:${hFont}">${emb}<span class="ts2-mock-title">${escapeHtml(safe.name)}</span></span>
-          <span class="ts2-mock-dot" data-ts-inspect="tir" title="Click to edit Tool Accent" style="background:${toCssColor(c.tir)}"></span>
+        <div class="ts2-mock-bar" data-ts-inspect="surface" title="Click to paint Card Surface" style="background:${surfaceBg};border:1px solid ${toCssColor(c.border)};border-radius:${Math.min(m.radii.md, 14)}px;box-shadow:${m.shadowCss};backdrop-filter:${blurCss}">
+          <span class="ts2-mock-head-left" style="color:${toCssColor(c.textPrimary)};font-family:${m.hFont}">${emb}<span class="ts2-mock-title">${escapeHtml(safe.name)}</span></span>
+          <span class="ts2-mock-dot" data-ts-inspect="tir" title="Click to paint Tool Accent" style="background:${toCssColor(c.tir)}"></span>
         </div>` : '';
 
-      const extraMsgsHtml = mockMessages.map((m) => (
-        m.role === 'user'
-          ? `<div class="ts2-mock-msg is-mine" data-ts-inspect="bubbleMine" style="background:${toCssColor(c.bubbleMine)};color:${toCssColor(c.bubbleMineText)};border-radius:${radii.md}px;box-shadow:${shadowCss}">${escapeHtml(m.text)}</div>`
-          : `<div class="ts2-mock-msg is-theirs" data-ts-inspect="bubbleTheirs" style="background:${surfaceBg};color:${toCssColor(c.textPrimary)};border:1px solid ${toCssColor(c.border)};border-radius:${radii.md}px;box-shadow:${shadowCss}">${escapeHtml(m.text)}</div>`
+      const extraMsgsHtml = mockMessages.map((msg) => (
+        msg.role === 'user'
+          ? `<div class="ts2-mock-msg is-mine" data-ts-inspect="bubbleMine" style="background:${toCssColor(c.bubbleMine)};color:${toCssColor(c.bubbleMineText)};border-radius:${m.radii.md}px;box-shadow:${m.shadowCss}">${escapeHtml(msg.text)}</div>`
+          : `<div class="ts2-mock-msg is-theirs" data-ts-inspect="bubbleTheirs" style="background:${surfaceBg};color:${toCssColor(c.textPrimary)};border:1px solid ${toCssColor(c.border)};border-radius:${m.radii.md}px;box-shadow:${m.shadowCss};backdrop-filter:${blurCss}">${escapeHtml(msg.text)}</div>`
       )).join('');
 
       return `
         ${statusBar}
         ${phoneHeader}
-        <div class="ts2-mock-msgs" ${hideChat} style="gap:${gapPx}px;font-family:${bFont};line-height:${lineH};font-size:${(11 * scaleMult).toFixed(1)}px">
-          <div class="ts2-mock-msg is-mine" data-ts-inspect="bubbleMine" title="Click to paint Your Bubble" style="background:${toCssColor(c.bubbleMine)};color:${toCssColor(c.bubbleMineText)};border-radius:${radii.md}px;box-shadow:${shadowCss}">
-            Show me how this theme looks on my phone
+        <div class="ts2-mock-msgs" ${hideChat} style="gap:${m.gapPx}px;font-family:${m.bFont};line-height:${m.lineH};font-size:${(11.2 * m.scaleMult).toFixed(1)}px">
+          <div class="ts2-mock-msg is-mine" data-ts-inspect="bubbleMine" title="Click to paint Your Bubble" style="background:${toCssColor(c.bubbleMine)};color:${toCssColor(c.bubbleMineText)};border-radius:${m.radii.md}px;box-shadow:${m.shadowCss}">
+            Show me how this theme looks live
           </div>
-          <div class="ts2-mock-msg is-theirs" data-ts-inspect="bubbleTheirs" title="Click to paint Assistant Bubble" style="background:${surfaceBg};color:${toCssColor(c.textPrimary)};border:1px solid ${toCssColor(c.border)};border-radius:${radii.md}px;box-shadow:${shadowCss};backdrop-filter:${safe.effects.glass > 0.05 ? `blur(${Math.round(safe.effects.glass * 12)}px)` : 'none'}">
-            <div class="ts2-mock-h" data-ts-inspect="textPrimary" title="Click to paint Primary Text" style="font-family:${hFont};color:${toCssColor(c.textPrimary)}">Ready to sync</div>
+          <div class="ts2-mock-msg is-theirs" data-ts-inspect="bubbleTheirs" title="Click to paint Assistant Bubble" style="background:${surfaceBg};color:${toCssColor(c.textPrimary)};border:1px solid ${toCssColor(c.border)};border-radius:${m.radii.md}px;box-shadow:${m.shadowCss};backdrop-filter:${blurCss}">
+            <div class="ts2-mock-h" data-ts-inspect="textPrimary" title="Click to paint Primary Text" style="font-family:${m.hFont};color:${toCssColor(c.textPrimary)}">Ready to sync</div>
             <div class="ts2-mock-p" style="color:${toCssColor(c.textSecondary)}">
-              Schema v1 verified · <span style="color:${toCssColor(c.success)};font-weight:600">WCAG AA</span> · <span style="color:${toCssColor(c.link)};text-decoration:underline">preview</span>
+              Retina GPU · <span style="color:${toCssColor(c.success)};font-weight:600">WCAG AA</span> · <span style="color:${toCssColor(c.link)};text-decoration:underline">preview</span>
             </div>
-            <div class="ts2-mock-code" data-ts-inspect="codeBackground" title="Click to paint Code Block" style="background:${toCssColor(c.codeBackground)};color:${toCssColor(c.codeText)};border:1px solid ${toCssColor(c.border)};border-radius:${radii.sm}px">
+            <div class="ts2-mock-code" data-ts-inspect="codeBackground" title="Click to paint Code Block" style="background:${toCssColor(c.codeBackground)};color:${toCssColor(c.codeText)};border:1px solid ${toCssColor(c.border)};border-radius:${m.radii.sm}px">
               <span style="color:${toCssColor(c.codeForeground)}">theme</span>.sync(<span style="color:${toCssColor(c.warning)}">"phone"</span>)
             </div>
           </div>
           ${extraMsgsHtml}
         </div>
-        <form class="ts2-mock-composer" ${hideChat} data-ts-mock-form="1" style="background:${surfaceBg};border:1px solid ${toCssColor(c.borderStrong)};border-radius:${radii.lg}px;box-shadow:${shadowCss};backdrop-filter:${safe.effects.glass > 0.05 ? `blur(${Math.round(safe.effects.glass * 12)}px)` : 'none'}">
-          <input type="text" class="ts2-mock-input" placeholder="Type to test theme…" style="color:${toCssColor(c.textPrimary)};font-family:${bFont}" aria-label="Test chat inside theme preview" />
-          <span class="ts2-mock-btn" data-ts-inspect="stopFill" title="Click to paint Stop Button" style="border-radius:${radii.sm}px;${stopStyle}">■</span>
-          <button type="submit" class="ts2-mock-btn" data-ts-inspect="accent" title="Send test message or Shift+click to paint Accent" style="border-radius:${radii.sm}px;${sendStyle}">↑</button>
+        <form class="ts2-mock-composer" ${hideChat} data-ts-mock-form="1" style="background:${surfaceBg};border:1px solid ${toCssColor(c.borderStrong)};border-radius:${m.radii.lg}px;box-shadow:${m.shadowCss};backdrop-filter:${blurCss}">
+          <input type="text" class="ts2-mock-input" placeholder="Type to test theme…" style="color:${toCssColor(c.textPrimary)};font-family:${m.bFont}" aria-label="Test chat inside theme preview" />
+          <span class="ts2-mock-btn" data-ts-inspect="stopFill" title="Click to paint Stop Button" style="border-radius:${m.radii.sm}px;${stopStyle}">■</span>
+          <button type="submit" class="ts2-mock-btn" data-ts-inspect="accent" title="Send test message or Shift+click to paint Accent" style="border-radius:${m.radii.sm}px;${sendStyle}">↑</button>
         </form>
       `;
-    }
-
-    function computeRenderMetrics(doc) {
-      return {
-        radii: cornerRadii(doc.shape.corner),
-        hFont: fontStackFor(doc.typography.headingFont),
-        bFont: fontStackFor(doc.typography.bodyFont),
-        scaleMult: doc.typography.sizeScale === 's' ? 0.92 : doc.typography.sizeScale === 'l' ? 1.07 : doc.typography.sizeScale === 'xl' ? 1.14 : 1.0,
-        lineH: doc.typography.lineSpacing === 'compact' ? 1.32 : doc.typography.lineSpacing === 'relaxed' ? 1.65 : 1.48,
-        gapPx: doc.effects.density === 'compact' ? 5 : doc.effects.density === 'spacious' ? 11 : 8,
-        shadowCss: doc.effects.shadow === 'none' ? 'none' : doc.effects.shadow === 'deep' ? '0 8px 20px rgba(0,0,0,0.42)' : '0 3px 10px rgba(0,0,0,0.22)',
-      };
     }
 
     function renderQuickPaintBar() {
@@ -1829,6 +1079,7 @@
     function updateLivePreviewOnly() {
       const { doc: safe, nudged, checks, passCount, total } = validateAndRepairTheme(draft, autoFixContrast);
       const mAfter = computeRenderMetrics(safe);
+      const tNow = previewAnimator ? previewAnimator.currentTime() : 0;
 
       const stage = rootEl.querySelector('#ts2-preview-stage');
       if (stage) {
@@ -1845,11 +1096,11 @@
             <div class="ts2-device-frame is-${fm} is-comparing">
               <div class="ts2-compare-layer is-before">
                 <canvas class="ts2-preview-canvas" data-preview-layer="before"></canvas>
-                <div class="ts2-device-inner">${buildMockupInner(fm, baseSafe, mBefore.radii, mBefore.hFont, mBefore.bFont, mBefore.scaleMult, mBefore.lineH, mBefore.gapPx, mBefore.shadowCss)}</div>
+                <div class="ts2-device-inner">${buildMockupInner(fm, baseSafe, mBefore)}</div>
               </div>
               <div class="ts2-compare-layer is-after" id="ts2-compare-after" style="clip-path:inset(0 0 0 ${comparePct}%)">
                 <canvas class="ts2-preview-canvas" data-preview-layer="after"></canvas>
-                <div class="ts2-device-inner">${buildMockupInner(fm, safe, mAfter.radii, mAfter.hFont, mAfter.bFont, mAfter.scaleMult, mAfter.lineH, mAfter.gapPx, mAfter.shadowCss)}</div>
+                <div class="ts2-device-inner">${buildMockupInner(fm, safe, mAfter)}</div>
               </div>
               <div class="ts2-compare-divider" id="ts2-compare-divider" style="left:${comparePct}%">
                 <span class="ts2-compare-knob" title="Drag left/right to compare">↔</span>
@@ -1861,18 +1112,18 @@
           requestAnimationFrame(() => {
             const bCv = stage.querySelector('canvas[data-preview-layer="before"]');
             const aCv = stage.querySelector('canvas[data-preview-layer="after"]');
-            if (bCv) renderThemeBackground(bCv, baseSafe);
-            if (aCv) renderThemeBackground(aCv, safe);
+            if (bCv) renderBgFrame(bCv, baseSafe, tNow);
+            if (aCv) renderBgFrame(aCv, safe, tNow);
           });
         } else {
-          stage.innerHTML = frames.map((m) => `
-            <div class="ts2-device-frame is-${m}" data-ts-inspect="background">
-              <canvas class="ts2-preview-canvas" data-preview-role="${m}"></canvas>
-              <div class="ts2-device-inner">${buildMockupInner(m, safe, mAfter.radii, mAfter.hFont, mAfter.bFont, mAfter.scaleMult, mAfter.lineH, mAfter.gapPx, mAfter.shadowCss)}</div>
+          stage.innerHTML = frames.map((fm) => `
+            <div class="ts2-device-frame is-${fm}" data-ts-inspect="background">
+              <canvas class="ts2-preview-canvas" data-preview-role="${fm}"></canvas>
+              <div class="ts2-device-inner">${buildMockupInner(fm, safe, mAfter)}</div>
             </div>
           `).join('');
           requestAnimationFrame(() => {
-            stage.querySelectorAll('canvas.ts2-preview-canvas').forEach((cv) => renderThemeBackground(cv, safe));
+            stage.querySelectorAll('canvas.ts2-preview-canvas').forEach((cv) => renderBgFrame(cv, safe, tNow));
           });
         }
       }
@@ -1912,7 +1163,8 @@
       }
     }
 
-    function renderPaletteTab() {
+    // ── Tab 1: Vibe (XY Pad + 360° Spectrum + Photo Seeds + 10 Phone Presets)
+    function renderVibeTab() {
       const presetsHtml = Object.entries(PHONE_PRESETS).map(([key, p]) => {
         const c = p.colors;
         const isCurrent = draft.baseTheme === key && draft.name.toLowerCase().startsWith(p.name.toLowerCase());
@@ -1925,44 +1177,6 @@
             </span>
             <span class="ts2-preset-name">${escapeHtml(p.name)}</span>
           </button>`;
-      }).join('');
-
-      const groupsHtml = COLOR_GROUPS.map((g) => {
-        const open = openColorGroup === g.id;
-        const swatches = g.tokens.slice(0, 5).map(([k]) => `<i style="background:${toCssColor(draft.colors[k])}"></i>`).join('');
-        const rows = open ? `<div class="ts2-cgroup-grid">${g.tokens.map(([k, lbl, hasAlpha]) => {
-          const hex = draft.colors[k] || '#FF888888';
-          const rgb6 = toRgb6(hex);
-          const alphaPct = Math.round(parseHex(hex).a * 100);
-          const focused = highlightedToken === k ? 'is-focused' : '';
-          return `
-            <div class="ts2-color-card ${focused}" data-ts-token-card="${k}">
-              <div class="ts2-color-top">
-                <label class="ts2-swatch-wrap" title="Pick color for ${lbl}">
-                  <span class="ts2-swatch-dot" style="background:${toCssColor(hex)}"></span>
-                  <input type="color" data-ts-color="${k}" value="${rgb6}" />
-                </label>
-                <div class="ts2-color-meta">
-                  <span class="ts2-color-lbl">${lbl}</span>
-                  <input type="text" class="ts2-hex-input" data-ts-hex="${k}" value="${hex}" maxlength="9" spellcheck="false" aria-label="${lbl} hex" />
-                </div>
-              </div>
-              ${hasAlpha ? `
-                <div class="ts2-alpha-row">
-                  <span>Opacity</span>
-                  <input type="range" min="4" max="100" value="${alphaPct}" data-ts-alpha="${k}" />
-                  <strong>${alphaPct}%</strong>
-                </div>` : ''}
-            </div>`;
-        }).join('')}</div>` : '';
-        return `
-          <div class="ts2-cgroup ${open ? 'is-open' : ''}">
-            <button type="button" class="ts2-cgroup-head" data-ts-group="${g.id}">
-              <span>${g.title}</span>
-              <span class="ts2-cgroup-swatches">${swatches}</span>
-            </button>
-            ${rows}
-          </div>`;
       }).join('');
 
       const photoRowHtml = photoGems.length ? `
@@ -1984,7 +1198,7 @@
           <div class="ts2-sec-head">
             <div>
               <span class="ts2-sec-title">Atmosphere &amp; Vibe Pad</span>
-              <span class="ts2-sec-sub" style="margin-left:6px;">Drag anywhere — all 27 tokens morph live at WCAG AA</span>
+              <span class="ts2-sec-sub" style="margin-left:6px;">Drag anywhere — all 27 tokens morph live</span>
             </div>
             <div class="ts2-vibe-acts">
               <label class="btn-ghost btn-xs" style="cursor:pointer;" title="Extract a 4-color palette from any photo or screenshot">✦ From Photo<input type="file" id="ts2-photo-inspire" accept="image/*" hidden /></label>
@@ -2023,35 +1237,33 @@
           </div>
           <div class="ts2-preset-strip">${presetsHtml}</div>
         </div>
-
-        <div class="ts2-section">
-          <div class="ts2-sec-head">
-            <span class="ts2-sec-title">Fine-Tune All 27 Tokens</span>
-            <span class="ts2-sec-sub">Or tap any element on the phone preview to paint directly</span>
-          </div>
-          <div class="ts2-color-groups">${groupsHtml}</div>
-        </div>
       `;
     }
 
-    function renderBackgroundTab() {
+    // ── Tab 2: Backdrop (Live WebGL Fractals + High-Craft Retina Patterns) ───
+    function renderBackdropTab() {
       const bg = draft.background || { type: 'solid', color: draft.colors.background };
       const stops = (bg.colors && bg.colors.length >= 2) ? bg.colors : [draft.colors.background, draft.colors.backgroundDeep];
-      const pHex = bg.patternColor || '#28FFFFFF';
+      const pHex = bg.patternColor || '#48E8B931';
       const pAlphaPct = Math.round(parseHex(pHex).a * 100);
       const pScale = Number(bg.patternScale || 1);
+      const animLvl = (draft.effects && draft.effects.animation) || 'full';
+      const glBadge = window.ThemeBgEngine && window.ThemeBgEngine.hasWebGL() ? 'GPU WebGL' : 'Retina HD';
 
       const modeSeg = `
-        <div class="ts2-bg-modes" role="tablist">
-          ${[
-            ['solid', 'Solid'],
-            ['gradient', 'Gradient'],
-            ['pattern', 'Pattern (17)'],
-            ['fractal', 'Fractal (10)'],
-            ['image', 'Image'],
-          ].map(([id, lbl]) => `
-            <button type="button" class="ts2-seg-btn ${bgSubMode === id ? 'active' : ''}" data-ts-bg-mode="${id}">${lbl}</button>
-          `).join('')}
+        <div class="ts2-bg-header">
+          <div class="ts2-bg-modes" role="tablist">
+            ${[
+              ['solid', 'Solid'],
+              ['gradient', 'Gradient'],
+              ['pattern', 'Patterns (17)'],
+              ['fractal', 'Fractals (10)'],
+              ['image', 'Photo'],
+            ].map(([id, lbl]) => `
+              <button type="button" class="ts2-seg-btn ${bgSubMode === id ? 'active' : ''}" data-ts-bg-mode="${id}">${lbl}</button>
+            `).join('')}
+          </div>
+          ${(bgSubMode === 'fractal' || bgSubMode === 'pattern') ? `<span class="ts2-engine-pill">${glBadge} · Live</span>` : ''}
         </div>`;
 
       const stopsEditor = () => `
@@ -2108,7 +1320,7 @@
           <div class="ts2-motif-thumb-grid ${bgSubMode === 'fractal' ? 'is-fractal' : ''}" id="ts2-motif-thumb-grid">
             ${list.map((m) => `
               <button type="button" class="ts2-motif-tile ${bg.pattern === m.id ? 'active' : ''}" data-ts-motif="${m.id}">
-                <canvas class="ts2-motif-canvas" data-motif-thumb="${m.id}" width="112" height="72"></canvas>
+                <canvas class="ts2-motif-canvas" data-motif-thumb="${m.id}" width="240" height="144"></canvas>
                 <span class="ts2-motif-lbl">${m.label}</span>
               </button>
             `).join('')}
@@ -2140,9 +1352,17 @@
               </div>
             </div>
             <div class="ts2-slider-box">
-              <div class="ts2-slider-head"><span>Intensity</span><strong id="ts2-motif-alpha-val">${pAlphaPct}%</strong></div>
-              <input type="range" id="ts2-motif-alpha" min="4" max="65" value="${Math.max(4, Math.min(65, pAlphaPct))}" />
-              <div class="ts2-slider-head" style="margin-top:6px;"><span>${bgSubMode === 'fractal' ? 'Zoom' : 'Scale'}</span><strong id="ts2-motif-scale-val">${pScale.toFixed(2)}×</strong></div>
+              <div class="ts2-motion-row">
+                <span class="ts2-field-lbl">Motion</span>
+                <div class="ts2-seg">
+                  ${[['full', 'Live 60fps'], ['reduced', 'Calm'], ['off', 'Static']].map(([id, lbl]) => `
+                    <button type="button" class="ts2-seg-btn ${animLvl === id ? 'active' : ''}" data-ts-anim="${id}">${lbl}</button>
+                  `).join('')}
+                </div>
+              </div>
+              <div class="ts2-slider-head" style="margin-top:6px;"><span>Intensity</span><strong id="ts2-motif-alpha-val">${pAlphaPct}%</strong></div>
+              <input type="range" id="ts2-motif-alpha" min="6" max="80" value="${Math.max(6, Math.min(80, pAlphaPct))}" />
+              <div class="ts2-slider-head" style="margin-top:4px;"><span>${bgSubMode === 'fractal' ? 'Zoom' : 'Scale'}</span><strong id="ts2-motif-scale-val">${pScale.toFixed(2)}×</strong></div>
               <input type="range" id="ts2-motif-scale" min="0.5" max="2.0" step="0.05" value="${pScale}" />
             </div>
           </div>
@@ -2183,69 +1403,9 @@
       return `<div class="ts2-ctrl-stack">${modeSeg}${body}</div>`;
     }
 
-    function renderTypeTab() {
+    // ── Tab 3: Craft (Unified Typography + Shape + Surface Physics) ──────────
+    function renderCraftTab() {
       const t = draft.typography;
-      return `
-        <div class="ts2-ctrl-stack">
-          <div class="ts2-section">
-            <div class="ts2-sec-head"><span class="ts2-sec-title">Curated Font Pairings</span></div>
-            <div class="ts2-pill-row">
-              ${FONT_PAIRINGS.map((p) => `
-                <button type="button" class="ts2-chip ${t.headingFont === p.heading && t.bodyFont === p.body ? 'active' : ''}" data-ts-font-pair="${p.id}">
-                  ${p.label} <span class="ts2-chip-dim">${p.heading === p.body ? p.heading.split(' ')[0] : `${p.heading.split(' ')[0]} + ${p.body.split(' ')[0]}`}</span>
-                </button>
-              `).join('')}
-            </div>
-          </div>
-
-          <div class="ts2-section">
-            <div class="ts2-sec-head"><span class="ts2-sec-title">Heading Typeface</span></div>
-            <div class="ts2-font-grid">
-              ${FONT_CHOICES.map((f) => `
-                <button type="button" class="ts2-font-card ${t.headingFont === f.id ? 'active' : ''}" data-ts-hfont="${f.id}">
-                  <span class="ts2-font-aa" style="font-family:${f.stack}">Aa</span>
-                  <span class="ts2-font-name">${f.label}</span>
-                  <span class="ts2-font-sub">${f.sample}</span>
-                </button>
-              `).join('')}
-            </div>
-          </div>
-
-          <div class="ts2-section">
-            <div class="ts2-sec-head"><span class="ts2-sec-title">Body Typeface</span></div>
-            <div class="ts2-font-grid">
-              ${FONT_CHOICES.map((f) => `
-                <button type="button" class="ts2-font-card ${t.bodyFont === f.id ? 'active' : ''}" data-ts-bfont="${f.id}">
-                  <span class="ts2-font-aa" style="font-family:${f.stack}">Ag</span>
-                  <span class="ts2-font-name">${f.label}</span>
-                  <span class="ts2-font-sub">${f.sample}</span>
-                </button>
-              `).join('')}
-            </div>
-          </div>
-
-          <div class="ts2-field-row">
-            <div class="ts2-field">
-              <span class="ts2-field-lbl">Text Scale</span>
-              <div class="ts2-seg">
-                ${[['s', 'S'], ['m', 'M'], ['l', 'L'], ['xl', 'XL']].map(([id, lbl]) => `
-                  <button type="button" class="ts2-seg-btn ${t.sizeScale === id ? 'active' : ''}" data-ts-scale="${id}">${lbl}</button>
-                `).join('')}
-              </div>
-            </div>
-            <div class="ts2-field">
-              <span class="ts2-field-lbl">Line Spacing</span>
-              <div class="ts2-seg">
-                ${[['compact', 'Compact'], ['normal', 'Normal'], ['relaxed', 'Relaxed']].map(([id, lbl]) => `
-                  <button type="button" class="ts2-seg-btn ${t.lineSpacing === id ? 'active' : ''}" data-ts-lh="${id}">${lbl}</button>
-                `).join('')}
-              </div>
-            </div>
-          </div>
-        </div>`;
-    }
-
-    function renderShapeTab() {
       const sh = draft.shape;
       const fx = draft.effects;
       const fl = draft.flags;
@@ -2257,58 +1417,60 @@
       return `
         <div class="ts2-ctrl-stack">
           <div class="ts2-section">
-            <div class="ts2-sec-head"><span class="ts2-sec-title">Corner Geometry</span></div>
+            <div class="ts2-sec-head"><span class="ts2-sec-title">Typography &amp; Pairings</span></div>
+            <div class="ts2-pill-row">
+              ${FONT_PAIRINGS.map((p) => `
+                <button type="button" class="ts2-chip ${t.headingFont === p.heading && t.bodyFont === p.body ? 'active' : ''}" data-ts-font-pair="${p.id}">
+                  ${p.label} <span class="ts2-chip-dim">${p.heading === p.body ? p.heading.split(' ')[0] : `${p.heading.split(' ')[0]} + ${p.body.split(' ')[0]}`}</span>
+                </button>
+              `).join('')}
+            </div>
+            <div class="ts2-font-grid" style="margin-top:4px;">
+              ${FONT_CHOICES.map((f) => `
+                <button type="button" class="ts2-font-card ${t.bodyFont === f.id ? 'active' : ''}" data-ts-font-both="${f.id}" title="Click to set Heading & Body to ${f.label}">
+                  <span class="ts2-font-aa" style="font-family:${f.stack}">Aa</span>
+                  <span class="ts2-font-name">${f.label}</span>
+                  <span class="ts2-font-sub">${f.sample}</span>
+                </button>
+              `).join('')}
+            </div>
+            <div class="ts2-field-row" style="margin-top:4px;">
+              <div class="ts2-field">
+                <span class="ts2-field-lbl">Text Scale</span>
+                <div class="ts2-seg">
+                  ${[['s', 'S'], ['m', 'M'], ['l', 'L'], ['xl', 'XL']].map(([id, lbl]) => `
+                    <button type="button" class="ts2-seg-btn ${t.sizeScale === id ? 'active' : ''}" data-ts-scale="${id}">${lbl}</button>
+                  `).join('')}
+                </div>
+              </div>
+              <div class="ts2-field">
+                <span class="ts2-field-lbl">Line Spacing</span>
+                <div class="ts2-seg">
+                  ${[['compact', 'Compact'], ['normal', 'Normal'], ['relaxed', 'Relaxed']].map(([id, lbl]) => `
+                    <button type="button" class="ts2-seg-btn ${t.lineSpacing === id ? 'active' : ''}" data-ts-lh="${id}">${lbl}</button>
+                  `).join('')}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="ts2-section">
+            <div class="ts2-sec-head"><span class="ts2-sec-title">Corner Geometry &amp; Buttons</span></div>
             <div class="ts2-visual-4">
-              ${[
-                ['sharp', 'Sharp', '2px'],
-                ['soft', 'Soft', '8px'],
-                ['rounded', 'Rounded', '14px'],
-                ['pill', 'Pill', '22px'],
-              ].map(([id, lbl, rad]) => `
+              ${[['sharp', 'Sharp', '2px'], ['soft', 'Soft', '8px'], ['rounded', 'Rounded', '14px'], ['pill', 'Pill', '22px']].map(([id, lbl, rad]) => `
                 <button type="button" class="ts2-vis-card ${sh.corner === id ? 'active' : ''}" data-ts-corner="${id}">
                   <span class="ts2-corner-glyph" style="border-radius:${rad}"></span>
                   <span>${lbl}</span>
                 </button>
               `).join('')}
             </div>
-          </div>
-
-          <div class="ts2-section">
-            <div class="ts2-sec-head"><span class="ts2-sec-title">Button Style</span></div>
-            <div class="ts2-visual-4">
-              ${[
-                ['filled', 'Filled'],
-                ['outlined', 'Outlined'],
-                ['ghost', 'Ghost'],
-                ['keycap', 'Keycap'],
-              ].map(([id, lbl]) => `
+            <div class="ts2-visual-4" style="margin-top:4px;">
+              ${[['filled', 'Filled'], ['outlined', 'Outlined'], ['ghost', 'Ghost'], ['keycap', 'Keycap']].map(([id, lbl]) => `
                 <button type="button" class="ts2-vis-card ${sh.buttonStyle === id ? 'active' : ''}" data-ts-btnstyle="${id}">
                   <span class="ts2-btn-sample" style="${btnStyleCss(id, acc, onAcc, bStr)}">Send</span>
                   <span>${lbl}</span>
                 </button>
               `).join('')}
-            </div>
-          </div>
-
-          <div class="ts2-field-row">
-            <div class="ts2-field">
-              <span class="ts2-field-lbl">Emblem Badge</span>
-              <div class="ts2-visual-3">
-                ${[['mouse', 'Mouse'], ['barbatos', 'Barbatos'], ['tekkadan', 'Tekkadan']].map(([id, lbl]) => `
-                  <button type="button" class="ts2-vis-card ${fl.emblem === id ? 'active' : ''}" data-ts-emblem="${id}">
-                    <span class="ts2-emblem-ico">${emblemSvg(id, 'currentColor')}</span>
-                    <span>${lbl}</span>
-                  </button>
-                `).join('')}
-              </div>
-            </div>
-            <div class="ts2-field">
-              <span class="ts2-field-lbl">Appearance Flag</span>
-              <div class="ts2-seg">
-                <button type="button" class="ts2-seg-btn ${!fl.isLight ? 'active' : ''}" data-ts-light="0">Dark Mode</button>
-                <button type="button" class="ts2-seg-btn ${fl.isLight ? 'active' : ''}" data-ts-light="1">Light Mode</button>
-              </div>
-              <span class="ts2-sec-sub" style="margin-top:4px;">Tells iOS &amp; Android status bars whether to use light or dark glyphs.</span>
             </div>
           </div>
 
@@ -2319,18 +1481,18 @@
 
           <div class="ts2-field-row three">
             <div class="ts2-field">
-              <span class="ts2-field-lbl">Shadow Depth</span>
+              <span class="ts2-field-lbl">Emblem</span>
               <div class="ts2-seg">
-                ${[['none', 'None'], ['standard', 'Std'], ['deep', 'Deep']].map(([id, lbl]) => `
-                  <button type="button" class="ts2-seg-btn ${fx.shadow === id ? 'active' : ''}" data-ts-shadow="${id}">${lbl}</button>
+                ${[['mouse', 'Mouse'], ['barbatos', 'Barbatos'], ['tekkadan', 'Tekkadan']].map(([id, lbl]) => `
+                  <button type="button" class="ts2-seg-btn ${fl.emblem === id ? 'active' : ''}" data-ts-emblem="${id}">${lbl}</button>
                 `).join('')}
               </div>
             </div>
             <div class="ts2-field">
-              <span class="ts2-field-lbl">Motion</span>
+              <span class="ts2-field-lbl">Shadow</span>
               <div class="ts2-seg">
-                ${[['full', 'Full'], ['reduced', 'Calm'], ['off', 'Off']].map(([id, lbl]) => `
-                  <button type="button" class="ts2-seg-btn ${fx.animation === id ? 'active' : ''}" data-ts-anim="${id}">${lbl}</button>
+                ${[['none', 'None'], ['standard', 'Std'], ['deep', 'Deep']].map(([id, lbl]) => `
+                  <button type="button" class="ts2-seg-btn ${fx.shadow === id ? 'active' : ''}" data-ts-shadow="${id}">${lbl}</button>
                 `).join('')}
               </div>
             </div>
@@ -2346,6 +1508,59 @@
         </div>`;
     }
 
+    // ── Tab 4: Tokens (All 27 Fine-Tune Tokens + Alpha Sliders) ──────────────
+    function renderTokensTab() {
+      const groupsHtml = COLOR_GROUPS.map((g) => {
+        const open = openColorGroup === g.id;
+        const swatches = g.tokens.slice(0, 5).map(([k]) => `<i style="background:${toCssColor(draft.colors[k])}"></i>`).join('');
+        const rows = open ? `<div class="ts2-cgroup-grid">${g.tokens.map(([k, lbl, hasAlpha]) => {
+          const hex = draft.colors[k] || '#FF888888';
+          const rgb6 = toRgb6(hex);
+          const alphaPct = Math.round(parseHex(hex).a * 100);
+          const focused = highlightedToken === k ? 'is-focused' : '';
+          return `
+            <div class="ts2-color-card ${focused}" data-ts-token-card="${k}">
+              <div class="ts2-color-top">
+                <label class="ts2-swatch-wrap" title="Pick color for ${lbl}">
+                  <span class="ts2-swatch-dot" style="background:${toCssColor(hex)}"></span>
+                  <input type="color" data-ts-color="${k}" value="${rgb6}" />
+                </label>
+                <div class="ts2-color-meta">
+                  <span class="ts2-color-lbl">${lbl}</span>
+                  <input type="text" class="ts2-hex-input" data-ts-hex="${k}" value="${hex}" maxlength="9" spellcheck="false" aria-label="${lbl} hex" />
+                </div>
+              </div>
+              ${hasAlpha ? `
+                <div class="ts2-alpha-row">
+                  <span>Opacity</span>
+                  <input type="range" min="4" max="100" value="${alphaPct}" data-ts-alpha="${k}" />
+                  <strong>${alphaPct}%</strong>
+                </div>` : ''}
+            </div>`;
+        }).join('')}</div>` : '';
+        return `
+          <div class="ts2-cgroup ${open ? 'is-open' : ''}">
+            <button type="button" class="ts2-cgroup-head" data-ts-group="${g.id}">
+              <span>${g.title}</span>
+              <span class="ts2-cgroup-swatches">${swatches}</span>
+            </button>
+            ${rows}
+          </div>`;
+      }).join('');
+
+      return `
+        <div class="ts2-section">
+          <div class="ts2-sec-head">
+            <span class="ts2-sec-title">All 27 Schema v1 Tokens</span>
+            <div class="ts2-seg">
+              <button type="button" class="ts2-seg-btn ${!draft.flags.isLight ? 'active' : ''}" data-ts-light="0">Dark Status</button>
+              <button type="button" class="ts2-seg-btn ${draft.flags.isLight ? 'active' : ''}" data-ts-light="1">Light Status</button>
+            </div>
+          </div>
+          <div class="ts2-color-groups">${groupsHtml}</div>
+        </div>`;
+    }
+
     function renderLibrary() {
       const cards = library.length ? library.map((t) => {
         const isAct = activeId && t.id === activeId;
@@ -2355,7 +1570,7 @@
           : (t.background && t.background.type) || 'solid';
         return `
           <div class="ts2-lib-card ${isAct ? 'is-active' : ''}">
-            <canvas class="ts2-lib-canvas" data-lib-thumb="${escapeHtml(t.id)}" width="88" height="54"></canvas>
+            <canvas class="ts2-lib-canvas" data-lib-thumb="${escapeHtml(t.id)}" width="116" height="76"></canvas>
             <div class="ts2-lib-meta">
               <div class="ts2-lib-name">${escapeHtml(t.name)} ${isAct ? '<span class="ts2-active-pill">Active</span>' : ''}</div>
               <div class="ts2-lib-sub">${escapeHtml(motifTag)} · ${escapeHtml((t.typography && t.typography.bodyFont) || 'Chakra Petch')}</div>
@@ -2373,7 +1588,7 @@
               <button type="button" class="btn-ghost btn-xs" data-ts-lib-del="${escapeHtml(t.id)}" title="Delete">×</button>
             </div>
           </div>`;
-      }).join('') : `<div class="muted" style="font-size:12px;">No saved themes yet — tweak any preset or click ✦ Shuffle, then hit <strong>Save</strong> or <strong>Apply Theme</strong>.</div>`;
+      }).join('') : `<div class="muted" style="font-size:12px;">No saved themes yet — drag the Vibe Pad or pick a live fractal, then hit <strong>Save</strong> or <strong>Apply Theme</strong>.</div>`;
 
       return `
         <div class="ts2-library-wrap">
@@ -2449,7 +1664,6 @@
 
     function paintThumbnailsAsync() {
       const token = ++thumbRenderToken;
-      // Paint motif thumbnails progressively so tab switching is instant (0ms jank)
       const motifCanvases = Array.from(rootEl.querySelectorAll('canvas[data-motif-thumb]'));
       let idx = 0;
       function paintBatch() {
@@ -2467,13 +1681,12 @@
                 : [draft.colors.background, draft.colors.backgroundDeep],
               direction: (draft.background && draft.background.direction) || 'diagonal',
               pattern: kind,
-              patternColor: (draft.background && draft.background.patternColor) || setAlphaPreserveRgb(draft.colors.accent, 0.24),
+              patternColor: (draft.background && draft.background.patternColor) || setAlphaPreserveRgb(draft.colors.accent, 0.30),
               patternScale: (draft.background && draft.background.patternScale) || 1.0,
             },
           };
-          renderThemeBackground(cv, previewDoc);
-          // Yield to browser paint after 10ms per frame so UI stays 60fps
-          if (performance.now() - start > 10 && idx < motifCanvases.length) {
+          renderBgFrame(cv, previewDoc, 0.8);
+          if (performance.now() - start > 12 && idx < motifCanvases.length) {
             requestAnimationFrame(paintBatch);
             return;
           }
@@ -2481,18 +1694,19 @@
       }
       if (motifCanvases.length) requestAnimationFrame(paintBatch);
 
-      // Paint saved library thumbnails
       rootEl.querySelectorAll('canvas[data-lib-thumb]').forEach((cv) => {
         const t = library.find((item) => item.id === cv.dataset.libThumb);
-        if (t) renderThemeBackground(cv, t);
+        if (t) renderBgFrame(cv, t, 0.8);
       });
     }
 
     function render() {
-      const tabContent = activeTab === 'palette' ? renderPaletteTab()
-        : activeTab === 'background' ? renderBackgroundTab()
-        : activeTab === 'type' ? renderTypeTab()
-        : renderShapeTab();
+      const tabContent = activeTab === 'vibe' ? renderVibeTab()
+        : activeTab === 'backdrop' ? renderBackdropTab()
+        : activeTab === 'craft' ? renderCraftTab()
+        : renderTokensTab();
+
+      const isAnimatedBg = draft.background && draft.background.type === 'pattern';
 
       rootEl.innerHTML = `
         <div class="ts2-shell" id="ts2-drop-zone">
@@ -2526,6 +1740,7 @@
                 <div class="ts2-preview-toggles">
                   <button type="button" class="ts2-chip ${compareMode ? 'active' : ''}" id="ts2-compare-toggle" title="Drag curtain left/right to compare Before vs After">Compare</button>
                   <button type="button" class="ts2-chip ${canvasOnly ? 'active' : ''}" id="ts2-canvas-only" title="Hide sample chat to inspect background">${canvasOnly ? 'Chat' : 'Canvas'}</button>
+                  ${isAnimatedBg ? `<button type="button" class="ts2-chip ${!previewMotionPaused ? 'active' : ''}" id="ts2-motion-play" title="Toggle live 60fps backdrop animation">${previewMotionPaused ? '○ Paused' : '● Live'}</button>` : ''}
                 </div>
               </div>
               <div class="ts2-preview-stage is-${previewMode}" id="ts2-preview-stage"></div>
@@ -2537,10 +1752,10 @@
             <div class="ts2-controls-col">
               <div class="ts2-tabs" role="tablist">
                 ${[
-                  ['palette', 'Palette'],
-                  ['background', 'Background'],
-                  ['type', 'Typography'],
-                  ['shape', 'Shape & FX'],
+                  ['vibe', 'Vibe'],
+                  ['backdrop', 'Backdrop'],
+                  ['craft', 'Craft'],
+                  ['tokens', '27 Tokens'],
                 ].map(([id, lbl]) => `
                   <button type="button" class="ts2-tab ${activeTab === id ? 'active' : ''}" data-ts-tab="${id}">${lbl}</button>
                 `).join('')}
@@ -2652,43 +1867,35 @@
 
     function jumpToToken(tokenKey) {
       if (tokenKey === 'background') {
-        activeTab = 'background';
+        activeTab = 'backdrop';
         render();
         return;
       }
-      activeTab = 'palette';
+      activeTab = 'tokens';
       openColorGroup = TOKEN_TO_GROUP[tokenKey] || 'surfaces';
       highlightedToken = tokenKey;
       render();
       requestAnimationFrame(() => {
-        const card = rootEl.querySelector(`[data-ts-token-card="${tokenKey}"]`);
-        if (card) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        rootEl.querySelector(`[data-ts-token-card="${tokenKey}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       });
       setTimeout(() => {
         if (highlightedToken === tokenKey) {
           highlightedToken = null;
-          const card = rootEl.querySelector(`[data-ts-token-card="${tokenKey}"]`);
-          if (card) card.classList.remove('is-focused');
+          rootEl.querySelector(`[data-ts-token-card="${tokenKey}"]`)?.classList.remove('is-focused');
         }
       }, 1800);
     }
 
     function bindEvents() {
-      // Name input
-      const nameInput = rootEl.querySelector('#ts2-name');
-      if (nameInput) {
-        nameInput.addEventListener('input', () => {
-          draft.name = nameInput.value;
-          isDirty = true;
-          updateLivePreviewOnly();
-        });
-      }
+      rootEl.querySelector('#ts2-name')?.addEventListener('input', (e) => {
+        draft.name = e.target.value;
+        isDirty = true;
+        updateLivePreviewOnly();
+      });
 
-      // Undo / Redo
       rootEl.querySelector('#ts2-undo')?.addEventListener('click', performUndo);
       rootEl.querySelector('#ts2-redo')?.addEventListener('click', performRedo);
 
-      // Live on App toggle
       rootEl.querySelector('#ts2-live-toggle')?.addEventListener('click', () => {
         liveOnApp = !liveOnApp;
         if (liveOnApp) {
@@ -2696,17 +1903,12 @@
           preLiveCustomDoc = activeAppliedDoc ? clone(activeAppliedDoc) : null;
           applyCustomThemeToDesktop(draft, false);
         } else {
-          if (preLiveCustomDoc) {
-            applyCustomThemeToDesktop(preLiveCustomDoc, false);
-          } else {
-            clearCustomThemeFromDesktop(true);
-            if (preLiveTheme) document.body.dataset.theme = preLiveTheme;
-          }
+          if (preLiveCustomDoc) applyCustomThemeToDesktop(preLiveCustomDoc, false);
+          else { clearCustomThemeFromDesktop(true); if (preLiveTheme) document.body.dataset.theme = preLiveTheme; }
         }
         render();
       });
 
-      // Import file + drag & drop
       rootEl.querySelector('#ts2-import-file')?.addEventListener('change', (e) => {
         const file = e.target.files && e.target.files[0];
         if (!file) return;
@@ -2717,10 +1919,7 @@
 
       const dropZone = rootEl.querySelector('#ts2-drop-zone');
       if (dropZone) {
-        dropZone.addEventListener('dragover', (e) => {
-          e.preventDefault();
-          dropZone.classList.add('is-drag-over');
-        });
+        dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('is-drag-over'); });
         dropZone.addEventListener('dragleave', () => dropZone.classList.remove('is-drag-over'));
         dropZone.addEventListener('drop', (e) => {
           e.preventDefault();
@@ -2733,12 +1932,11 @@
         });
       }
 
-      // Top actions
       rootEl.querySelector('#ts2-save')?.addEventListener('click', () => saveDraftToLibrary(false));
       rootEl.querySelector('#ts2-apply')?.addEventListener('click', () => saveDraftToLibrary(true));
       rootEl.querySelector('#ts2-send-phone')?.addEventListener('click', () => publishAndShowPhoneQr());
 
-      // Preview controls
+      // Hero Preview controls
       rootEl.querySelectorAll('[data-ts-preview]').forEach((btn) => {
         btn.addEventListener('click', () => {
           previewMode = btn.dataset.tsPreview;
@@ -2749,17 +1947,17 @@
       rootEl.querySelector('#ts2-compare-toggle')?.addEventListener('click', () => {
         if (previewMode === 'both') previewMode = 'phone';
         compareMode = !compareMode;
-        if (compareMode) {
-          baselineDoc = activeAppliedDoc ? clone(activeAppliedDoc) : clone(PHONE_PRESETS.dark);
-        }
+        if (compareMode) baselineDoc = activeAppliedDoc ? clone(activeAppliedDoc) : clone(PHONE_PRESETS.dark);
         render();
       });
-      rootEl.querySelector('#ts2-canvas-only')?.addEventListener('click', () => {
-        canvasOnly = !canvasOnly;
+      rootEl.querySelector('#ts2-canvas-only')?.addEventListener('click', () => { canvasOnly = !canvasOnly; render(); });
+      rootEl.querySelector('#ts2-motion-play')?.addEventListener('click', () => {
+        previewMotionPaused = !previewMotionPaused;
+        if (!previewMotionPaused && draft.effects.animation === 'off') draft.effects.animation = 'full';
         render();
       });
 
-      // Preview stage: interactive mock chat, compare curtain drag, and click-to-paint
+      // Preview stage: interactive mock chat, compare curtain drag, and tap-to-paint
       const previewStage = rootEl.querySelector('#ts2-preview-stage');
       if (previewStage) {
         previewStage.addEventListener('submit', (e) => {
@@ -2776,7 +1974,7 @@
             mockMessages.push({ role: 'assistant', text: `Live preview in ${draft.typography.bodyFont} · ${draft.shape.corner} corners.` });
             if (mockMessages.length > 4) mockMessages = mockMessages.slice(-4);
             updateLivePreviewOnly();
-          }, 260);
+          }, 240);
         });
 
         previewStage.addEventListener('pointerdown', (e) => {
@@ -2793,10 +1991,7 @@
             if (afterEl) afterEl.style.clipPath = `inset(0 0 0 ${comparePct.toFixed(1)}%)`;
             div.style.left = `${comparePct.toFixed(1)}%`;
           };
-          const onUp = () => {
-            div.removeEventListener('pointermove', onMove);
-            div.removeEventListener('pointerup', onUp);
-          };
+          const onUp = () => { div.removeEventListener('pointermove', onMove); div.removeEventListener('pointerup', onUp); };
           div.addEventListener('pointermove', onMove);
           div.addEventListener('pointerup', onUp);
         });
@@ -2808,18 +2003,13 @@
           const target = e.target.closest('[data-ts-inspect]');
           if (!target) return;
           const key = target.dataset.tsInspect;
-          if (key === 'background') {
-            activeTab = 'background';
-            quickPaintToken = null;
-            render();
-            return;
-          }
+          if (key === 'background') { activeTab = 'backdrop'; quickPaintToken = null; render(); return; }
           quickPaintToken = key;
           renderQuickPaintBar();
         });
       }
 
-      // Inline Quick-Paint bar events
+      // Quick-Paint bar
       const qpWrap = rootEl.querySelector('#ts2-quick-paint-wrap');
       if (qpWrap) {
         qpWrap.addEventListener('click', (e) => {
@@ -2827,9 +2017,7 @@
           if (e.target.closest('#ts2-qp-jump')) { const k = quickPaintToken; quickPaintToken = null; jumpToToken(k); return; }
           const sw = e.target.closest('[data-ts-qp-swatch]');
           if (sw && quickPaintToken) {
-            mutateDraft((d) => {
-              d.colors[quickPaintToken] = setRgbPreserveAlpha(d.colors[quickPaintToken], sw.dataset.tsQpSwatch);
-            }, true);
+            mutateDraft((d) => { d.colors[quickPaintToken] = setRgbPreserveAlpha(d.colors[quickPaintToken], sw.dataset.tsQpSwatch); }, true);
           }
         });
         qpWrap.addEventListener('input', (e) => {
@@ -2849,13 +2037,9 @@
         });
       }
 
-      // WCAG bar
+      // WCAG inspector
       rootEl.querySelector('#ts2-wcag-wrap')?.addEventListener('click', (e) => {
-        if (e.target.closest('#ts2-wcag-toggle')) {
-          contrastDrawerOpen = !contrastDrawerOpen;
-          updateLivePreviewOnly();
-          return;
-        }
+        if (e.target.closest('#ts2-wcag-toggle')) { contrastDrawerOpen = !contrastDrawerOpen; updateLivePreviewOnly(); return; }
         const jump = e.target.closest('[data-ts-jump-token]');
         if (jump) jumpToToken(jump.dataset.tsJumpToken);
       });
@@ -2867,12 +2051,12 @@
         }
       });
 
-      // Main tabs
+      // Tabs
       rootEl.querySelectorAll('[data-ts-tab]').forEach((btn) => {
         btn.addEventListener('click', () => { activeTab = btn.dataset.tsTab; render(); });
       });
 
-      // Palette tab — 2D Atmosphere XY Pad + Spectrum Hue Ribbon + Photo Inspiration
+      // Vibe Tab — XY Pad + 360° Hue Ribbon + Vibrancy + Photo Seeds + Presets + Shuffle
       let xyRaf = 0;
       const applyXYRealtime = (commitUndo) => {
         const res = synthesizeFromXY(xyX, xyY, xyHue, xyVib, genHarmony);
@@ -2884,14 +2068,11 @@
           else if (d.background.type === 'gradient' || d.background.type === 'pattern') {
             d.background.colors = res.gradStops;
             if (d.background.type === 'pattern') {
-              d.background.patternColor = setAlphaPreserveRgb(res.colors.accent, parseHex(d.background.patternColor || '#2EFFFFFF').a || 0.20);
+              d.background.patternColor = setAlphaPreserveRgb(res.colors.accent, parseHex(d.background.patternColor || '#48FFFFFF').a || 0.28);
             }
           }
         };
-        if (commitUndo) {
-          mutateDraft(applyFn);
-          return;
-        }
+        if (commitUndo) { mutateDraft(applyFn); return; }
         applyFn(draft);
         isDirty = true;
         if (!xyRaf) {
@@ -2900,15 +2081,8 @@
             const puck = rootEl.querySelector('#ts2-xy-puck');
             const thumb = rootEl.querySelector('#ts2-hue-thumb');
             const accRgb = toRgb6(draft.colors.accent);
-            if (puck) {
-              puck.style.left = `${(xyX * 100).toFixed(1)}%`;
-              puck.style.top = `${((1 - xyY) * 100).toFixed(1)}%`;
-              puck.style.setProperty('--puck-accent', accRgb);
-            }
-            if (thumb) {
-              thumb.style.left = `${((xyHue / 360) * 100).toFixed(1)}%`;
-              thumb.style.background = accRgb;
-            }
+            if (puck) { puck.style.left = `${(xyX * 100).toFixed(1)}%`; puck.style.top = `${((1 - xyY) * 100).toFixed(1)}%`; puck.style.setProperty('--puck-accent', accRgb); }
+            if (thumb) { thumb.style.left = `${((xyHue / 360) * 100).toFixed(1)}%`; thumb.style.background = accRgb; }
             if (liveOnApp) applyCustomThemeToDesktop(draft, false);
             updateLivePreviewOnly();
           });
@@ -2917,22 +2091,22 @@
 
       const xyPad = rootEl.querySelector('#ts2-xy-pad');
       if (xyPad) {
-        const setFromPointer = (ev, finalCommit) => {
+        const setFromPointer = (ev) => {
           const rect = xyPad.getBoundingClientRect();
           xyX = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
           xyY = Math.max(0, Math.min(1, 1 - (ev.clientY - rect.top) / Math.max(1, rect.height)));
-          applyXYRealtime(finalCommit);
+          applyXYRealtime(false);
         };
         xyPad.addEventListener('pointerdown', (e) => {
           e.preventDefault();
           pushUndo();
           xyPad.setPointerCapture(e.pointerId);
-          setFromPointer(e, false);
-          const onMove = (ev) => setFromPointer(ev, false);
+          setFromPointer(e);
+          const onMove = (ev) => setFromPointer(ev);
           const onUp = (ev) => {
             xyPad.removeEventListener('pointermove', onMove);
             xyPad.removeEventListener('pointerup', onUp);
-            setFromPointer(ev, false);
+            setFromPointer(ev);
             render();
           };
           xyPad.addEventListener('pointermove', onMove);
@@ -2944,9 +2118,7 @@
       if (hueRibbon) {
         const setHueFromPointer = (ev) => {
           const rect = hueRibbon.getBoundingClientRect();
-          const t = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
-          xyHue = Math.round(t * 360);
-          genAccent = toRgb6(hslToHex(xyHue, xyVib, 0.56));
+          xyHue = Math.round(Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width))) * 360);
           applyXYRealtime(false);
         };
         hueRibbon.addEventListener('pointerdown', (e) => {
@@ -2955,22 +2127,14 @@
           hueRibbon.setPointerCapture(e.pointerId);
           setHueFromPointer(e);
           const onMove = (ev) => setHueFromPointer(ev);
-          const onUp = () => {
-            hueRibbon.removeEventListener('pointermove', onMove);
-            hueRibbon.removeEventListener('pointerup', onUp);
-            render();
-          };
+          const onUp = () => { hueRibbon.removeEventListener('pointermove', onMove); hueRibbon.removeEventListener('pointerup', onUp); render(); };
           hueRibbon.addEventListener('pointermove', onMove);
           hueRibbon.addEventListener('pointerup', onUp);
         });
       }
 
-      rootEl.querySelector('#ts2-vib-slider')?.addEventListener('input', (e) => {
-        xyVib = Number(e.target.value) / 100;
-        applyXYRealtime(false);
-      });
+      rootEl.querySelector('#ts2-vib-slider')?.addEventListener('input', (e) => { xyVib = Number(e.target.value) / 100; applyXYRealtime(false); });
       rootEl.querySelector('#ts2-vib-slider')?.addEventListener('change', () => { pushUndo(); render(); });
-
       rootEl.querySelectorAll('[data-ts-gen-harmony]').forEach((btn) => {
         btn.addEventListener('click', () => { genHarmony = btn.dataset.tsGenHarmony; applyXYRealtime(true); });
       });
@@ -2995,7 +2159,6 @@
         };
         reader.readAsDataURL(file);
       });
-
       rootEl.querySelectorAll('[data-ts-photo-gem]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const c = parseHex(btn.dataset.tsPhotoGem);
@@ -3005,7 +2168,6 @@
           applyXYRealtime(true);
         });
       });
-
       rootEl.querySelector('#ts2-photo-use-bg')?.addEventListener('click', () => {
         if (!photoDataUrl) return;
         mutateDraft((d) => {
@@ -3015,7 +2177,6 @@
         toast('Applied photo as background wallpaper');
       });
 
-      // Starter templates
       rootEl.querySelectorAll('[data-ts-preset]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const base = PHONE_PRESETS[btn.dataset.tsPreset];
@@ -3027,8 +2188,6 @@
             const acc = parseHex(base.colors.accent);
             xyHue = Math.round(rgbToHsl(acc.r, acc.g, acc.b).h);
             xyY = base.flags.isLight ? 0.80 : base.flags.isNative ? 0.04 : 0.24;
-            genAccent = toRgb6(base.colors.accent);
-            genMood = base.flags.isLight ? 'paper' : base.flags.isNative ? 'oled' : 'deep-dark';
             syncBgSubModeFromDraft();
           });
         });
@@ -3037,38 +2196,255 @@
       rootEl.querySelector('#ts2-shuffle-btn')?.addEventListener('click', () => {
         xyHue = Math.floor(Math.random() * 360);
         xyX = Number((0.1 + Math.random() * 0.8).toFixed(2));
-        xyY = Math.random() > 0.35 ? Number((0.04 + Math.random() * 0.44).toFixed(2)) : Number((0.66 + Math.random() * 0.30).toFixed(2));
-        xyVib = Number((0.58 + Math.random() * 0.36).toFixed(2));
+        xyY = Math.random() > 0.32 ? Number((0.04 + Math.random() * 0.44).toFixed(2)) : Number((0.66 + Math.random() * 0.30).toFixed(2));
+        xyVib = Number((0.60 + Math.random() * 0.35).toFixed(2));
         genHarmony = HARMONIES[Math.floor(Math.random() * HARMONIES.length)].id;
-        const allMotifs = [...CLASSIC_MOTIFS, ...FRACTAL_MOTIFS];
-        const pickMotif = Math.random() > 0.3 ? allMotifs[Math.floor(Math.random() * allMotifs.length)].id : null;
+        const allMotifs = [...FRACTAL_MOTIFS, ...CLASSIC_MOTIFS];
+        const pickMotif = allMotifs[Math.floor(Math.random() * allMotifs.length)].id;
         const res = synthesizeFromXY(xyX, xyY, xyHue, xyVib, genHarmony);
         mutateDraft((d) => {
           d.colors = res.colors;
           d.flags.isLight = res.isLight;
           d.flags.isNative = res.isOled;
-          if (pickMotif) {
-            d.background = {
-              type: 'pattern',
-              colors: res.gradStops,
-              direction: Math.random() > 0.5 ? 'diagonal' : 'vertical',
-              pattern: pickMotif,
-              patternColor: setAlphaPreserveRgb(res.colors.accent, FRACTAL_IDS.has(pickMotif) ? 0.22 : 0.14),
-              patternScale: 1.0,
-            };
-          } else {
-            d.background = { type: 'gradient', colors: res.gradStops, direction: 'vertical' };
-          }
+          d.background = {
+            type: 'pattern',
+            colors: res.gradStops,
+            direction: Math.random() > 0.5 ? 'diagonal' : 'vertical',
+            pattern: pickMotif,
+            patternColor: setAlphaPreserveRgb(res.colors.accent, FRACTAL_IDS.has(pickMotif) ? 0.32 : 0.22),
+            patternScale: 1.0,
+          };
           syncBgSubModeFromDraft();
         });
       });
 
-      // Color groups + fine-tune pickers + hex inputs + alpha sliders
-      rootEl.querySelectorAll('[data-ts-group]').forEach((btn) => {
+      // Backdrop Tab
+      rootEl.querySelectorAll('[data-ts-bg-mode]').forEach((btn) => {
         btn.addEventListener('click', () => {
-          openColorGroup = openColorGroup === btn.dataset.tsGroup ? '' : btn.dataset.tsGroup;
-          render();
+          const mode = btn.dataset.tsBgMode;
+          bgSubMode = mode;
+          mutateDraft((d) => {
+            const existingStops = (d.background && d.background.colors && d.background.colors.length >= 2)
+              ? d.background.colors
+              : [d.colors.background, d.colors.backgroundDeep];
+            if (mode === 'solid') d.background = { type: 'solid', color: d.colors.background };
+            else if (mode === 'gradient') d.background = { type: 'gradient', colors: existingStops, direction: (d.background && d.background.direction) || 'vertical' };
+            else if (mode === 'pattern') {
+              const curPat = d.background && d.background.pattern && !FRACTAL_IDS.has(d.background.pattern) ? d.background.pattern : 'contour';
+              d.background = {
+                type: 'pattern', colors: existingStops, direction: (d.background && d.background.direction) || 'diagonal',
+                pattern: curPat, patternColor: (d.background && d.background.patternColor) || setAlphaPreserveRgb(d.colors.accent, 0.24),
+                patternScale: (d.background && d.background.patternScale) || 1.0,
+              };
+            } else if (mode === 'fractal') {
+              const curFrac = d.background && d.background.pattern && FRACTAL_IDS.has(d.background.pattern) ? d.background.pattern : 'julia';
+              d.background = {
+                type: 'pattern', colors: existingStops, direction: (d.background && d.background.direction) || 'diagonal',
+                pattern: curFrac, patternColor: (d.background && d.background.patternColor) || setAlphaPreserveRgb(d.colors.accent, 0.34),
+                patternScale: (d.background && d.background.patternScale) || 1.0,
+              };
+            } else if (mode === 'image') {
+              d.background = {
+                type: 'image', imageRef: (d.background && d.background.imageRef) || '',
+                imageFill: (d.background && d.background.imageFill) || 'cover',
+                imageDim: Number((d.background && d.background.imageDim) ?? 0.25),
+                _dataUrl: (d.background && d.background._dataUrl) || '',
+              };
+            }
+          });
         });
+      });
+
+      rootEl.querySelector('#ts2-bg-solid')?.addEventListener('input', (e) => {
+        draft.background.color = setRgbPreserveAlpha('#FF000000', e.target.value);
+        draft.colors.background = draft.background.color;
+        const hexIn = rootEl.querySelector('#ts2-bg-solid-hex');
+        if (hexIn) hexIn.value = draft.background.color;
+        if (liveOnApp) applyCustomThemeToDesktop(draft, false);
+        updateLivePreviewOnly();
+      });
+      rootEl.querySelector('#ts2-bg-solid-hex')?.addEventListener('change', (e) => {
+        const norm = normalizeAarrggbb(e.target.value, 'FF');
+        if (norm) mutateDraft((d) => { d.background.color = norm; d.colors.background = norm; });
+      });
+      rootEl.querySelector('#ts2-bg-sync-base')?.addEventListener('click', () => {
+        mutateDraft((d) => { d.background.color = d.colors.background; });
+      });
+
+      rootEl.querySelectorAll('[data-ts-grad]').forEach((inp) => {
+        inp.addEventListener('input', () => {
+          const idx = Number(inp.dataset.tsGrad);
+          if (!Array.isArray(draft.background.colors)) draft.background.colors = [draft.colors.background, draft.colors.backgroundDeep];
+          draft.background.colors[idx] = setRgbPreserveAlpha('#FF000000', inp.value);
+          const hexIn = rootEl.querySelector(`[data-ts-grad-hex="${idx}"]`);
+          const dot = inp.closest('.ts2-color-card')?.querySelector('.ts2-swatch-dot');
+          if (hexIn) hexIn.value = draft.background.colors[idx];
+          if (dot) dot.style.background = toCssColor(draft.background.colors[idx]);
+          if (liveOnApp) applyCustomThemeToDesktop(draft, false);
+          updateLivePreviewOnly();
+        });
+        inp.addEventListener('change', () => paintThumbnailsAsync());
+      });
+      rootEl.querySelectorAll('[data-ts-grad-hex]').forEach((inp) => {
+        inp.addEventListener('change', () => {
+          const idx = Number(inp.dataset.tsGradHex);
+          const norm = normalizeAarrggbb(inp.value, 'FF');
+          if (norm) mutateDraft((d) => {
+            if (!Array.isArray(d.background.colors)) d.background.colors = [d.colors.background, d.colors.backgroundDeep];
+            d.background.colors[idx] = norm;
+          });
+        });
+      });
+      rootEl.querySelectorAll('[data-ts-grad-dir]').forEach((btn) => {
+        btn.addEventListener('click', () => mutateDraft((d) => { d.background.direction = btn.dataset.tsGradDir; }));
+      });
+      rootEl.querySelector('#ts2-grad-swap')?.addEventListener('click', () => {
+        mutateDraft((d) => { if (Array.isArray(d.background.colors) && d.background.colors.length >= 2) d.background.colors = d.background.colors.slice().reverse(); });
+      });
+      rootEl.querySelector('#ts2-grad-add-mid')?.addEventListener('click', () => {
+        mutateDraft((d) => {
+          const s = d.background.colors || [d.colors.background, d.colors.backgroundDeep];
+          const a = parseHex(s[0]), b = parseHex(s[s.length - 1]);
+          const mid = toAarrggbb({ a: 1, r: (a.r + b.r) / 2, g: (a.g + b.g) / 2, b: (a.b + b.b) / 2 });
+          d.background.colors = [s[0], mid, s[s.length - 1]];
+        });
+      });
+      rootEl.querySelector('#ts2-grad-rm-mid')?.addEventListener('click', () => {
+        mutateDraft((d) => { if (Array.isArray(d.background.colors) && d.background.colors.length > 2) d.background.colors = [d.background.colors[0], d.background.colors[d.background.colors.length - 1]]; });
+      });
+
+      rootEl.querySelectorAll('[data-ts-motif]').forEach((btn) => {
+        btn.addEventListener('click', () => mutateDraft((d) => { d.background.type = 'pattern'; d.background.pattern = btn.dataset.tsMotif; }));
+      });
+      rootEl.querySelector('#ts2-motif-color')?.addEventListener('input', (e) => {
+        draft.background.patternColor = setRgbPreserveAlpha(draft.background.patternColor || '#48FFFFFF', e.target.value);
+        const hexIn = rootEl.querySelector('#ts2-motif-hex');
+        const dot = e.target.closest('.ts2-color-card')?.querySelector('.ts2-swatch-dot');
+        if (hexIn) hexIn.value = draft.background.patternColor;
+        if (dot) dot.style.background = toCssColor(draft.background.patternColor);
+        if (liveOnApp) applyCustomThemeToDesktop(draft, false);
+        updateLivePreviewOnly();
+      });
+      rootEl.querySelector('#ts2-motif-color')?.addEventListener('change', () => paintThumbnailsAsync());
+      rootEl.querySelector('#ts2-motif-hex')?.addEventListener('change', (e) => {
+        const norm = normalizeAarrggbb(e.target.value, (draft.background.patternColor || '#48FFFFFF').slice(1, 3));
+        if (norm) mutateDraft((d) => { d.background.patternColor = norm; });
+      });
+      rootEl.querySelectorAll('[data-ts-motif-quick]').forEach((btn) => {
+        btn.addEventListener('click', () => mutateDraft((d) => {
+          d.background.patternColor = setRgbPreserveAlpha(d.background.patternColor || '#48FFFFFF', btn.dataset.tsMotifQuick);
+        }));
+      });
+      rootEl.querySelector('#ts2-motif-alpha')?.addEventListener('input', (e) => {
+        const pct = Number(e.target.value);
+        draft.background.patternColor = setAlphaPreserveRgb(draft.background.patternColor || '#48FFFFFF', pct / 100);
+        const val = rootEl.querySelector('#ts2-motif-alpha-val');
+        const hexIn = rootEl.querySelector('#ts2-motif-hex');
+        if (val) val.textContent = `${pct}%`;
+        if (hexIn) hexIn.value = draft.background.patternColor;
+        if (liveOnApp) applyCustomThemeToDesktop(draft, false);
+        updateLivePreviewOnly();
+      });
+      rootEl.querySelector('#ts2-motif-scale')?.addEventListener('input', (e) => {
+        draft.background.patternScale = Number(e.target.value);
+        const val = rootEl.querySelector('#ts2-motif-scale-val');
+        if (val) val.textContent = `${draft.background.patternScale.toFixed(2)}×`;
+        if (liveOnApp) applyCustomThemeToDesktop(draft, false);
+        updateLivePreviewOnly();
+      });
+      rootEl.querySelectorAll('[data-ts-anim]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          previewMotionPaused = btn.dataset.tsAnim === 'off';
+          mutateDraft((d) => { d.effects.animation = btn.dataset.tsAnim; });
+        });
+      });
+
+      // Photo background upload
+      rootEl.querySelector('#ts2-bg-img-file')?.addEventListener('change', (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => mutateDraft((d) => {
+          d.background = { type: 'image', imageRef: file.name, imageFill: (d.background && d.background.imageFill) || 'cover', imageDim: Number((d.background && d.background.imageDim) ?? 0.25), _dataUrl: String(reader.result || '') };
+        });
+        reader.readAsDataURL(file);
+      });
+      rootEl.querySelector('#ts2-extract-palette-btn')?.addEventListener('click', () => {
+        const url = draft.background && draft.background._dataUrl;
+        if (!url) return;
+        extractPaletteFromImageDataUrl(url, (res) => {
+          if (!res) { toast('Could not sample image colors.', true); return; }
+          photoGems = res.accents || [res.accentHex];
+          const hsl = rgbToHsl(parseHex(res.accentHex).r, parseHex(res.accentHex).g, parseHex(res.accentHex).b);
+          xyHue = Math.round(hsl.h);
+          xyY = res.xyY;
+          xyVib = Math.max(0.55, Math.min(0.95, hsl.s || 0.78));
+          const pal = synthesizeFromXY(xyX, xyY, xyHue, xyVib, genHarmony);
+          mutateDraft((d) => { d.colors = pal.colors; d.flags.isLight = pal.isLight; });
+          toast('Extracted WCAG-verified palette from image');
+        });
+      });
+      rootEl.querySelector('#ts2-bg-img-clear')?.addEventListener('click', () => {
+        mutateDraft((d) => { d.background = { type: 'solid', color: d.colors.background }; bgSubMode = 'solid'; });
+      });
+      rootEl.querySelectorAll('[data-ts-img-fill]').forEach((btn) => {
+        btn.addEventListener('click', () => mutateDraft((d) => { d.background.imageFill = btn.dataset.tsImgFill; }));
+      });
+      rootEl.querySelector('#ts2-img-dim')?.addEventListener('input', (e) => {
+        const pct = Number(e.target.value);
+        draft.background.imageDim = pct / 100;
+        const val = rootEl.querySelector('#ts2-img-dim-val');
+        if (val) val.textContent = `${pct}%`;
+        if (liveOnApp) applyCustomThemeToDesktop(draft, false);
+        updateLivePreviewOnly();
+      });
+
+      // Craft Tab
+      rootEl.querySelectorAll('[data-ts-font-pair]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const pair = FONT_PAIRINGS.find((p) => p.id === btn.dataset.tsFontPair);
+          if (pair) mutateDraft((d) => { d.typography.headingFont = pair.heading; d.typography.bodyFont = pair.body; });
+        });
+      });
+      rootEl.querySelectorAll('[data-ts-font-both]').forEach((btn) => {
+        btn.addEventListener('click', () => mutateDraft((d) => { d.typography.headingFont = btn.dataset.tsFontBoth; d.typography.bodyFont = btn.dataset.tsFontBoth; }));
+      });
+      rootEl.querySelectorAll('[data-ts-scale]').forEach((btn) => {
+        btn.addEventListener('click', () => mutateDraft((d) => { d.typography.sizeScale = btn.dataset.tsScale; }));
+      });
+      rootEl.querySelectorAll('[data-ts-lh]').forEach((btn) => {
+        btn.addEventListener('click', () => mutateDraft((d) => { d.typography.lineSpacing = btn.dataset.tsLh; }));
+      });
+      rootEl.querySelectorAll('[data-ts-corner]').forEach((btn) => {
+        btn.addEventListener('click', () => mutateDraft((d) => { d.shape.corner = btn.dataset.tsCorner; }));
+      });
+      rootEl.querySelectorAll('[data-ts-btnstyle]').forEach((btn) => {
+        btn.addEventListener('click', () => mutateDraft((d) => { d.shape.buttonStyle = btn.dataset.tsBtnstyle; }));
+      });
+      rootEl.querySelectorAll('[data-ts-emblem]').forEach((btn) => {
+        btn.addEventListener('click', () => mutateDraft((d) => { d.flags.emblem = btn.dataset.tsEmblem; }));
+      });
+      rootEl.querySelectorAll('[data-ts-light]').forEach((btn) => {
+        btn.addEventListener('click', () => mutateDraft((d) => { d.flags.isLight = btn.dataset.tsLight === '1'; }));
+      });
+      rootEl.querySelector('#ts2-glass')?.addEventListener('input', (e) => {
+        const pct = Number(e.target.value);
+        draft.effects.glass = pct / 100;
+        const val = rootEl.querySelector('#ts2-glass-val');
+        if (val) val.textContent = `${pct}%`;
+        if (liveOnApp) applyCustomThemeToDesktop(draft, false);
+        updateLivePreviewOnly();
+      });
+      rootEl.querySelectorAll('[data-ts-shadow]').forEach((btn) => {
+        btn.addEventListener('click', () => mutateDraft((d) => { d.effects.shadow = btn.dataset.tsShadow; }));
+      });
+      rootEl.querySelectorAll('[data-ts-density]').forEach((btn) => {
+        btn.addEventListener('click', () => mutateDraft((d) => { d.effects.density = btn.dataset.tsDensity; }));
+      });
+
+      // Tokens Tab
+      rootEl.querySelectorAll('[data-ts-group]').forEach((btn) => {
+        btn.addEventListener('click', () => { openColorGroup = openColorGroup === btn.dataset.tsGroup ? '' : btn.dataset.tsGroup; render(); });
       });
       rootEl.querySelectorAll('[data-ts-color]').forEach((inp) => {
         inp.addEventListener('input', () => {
@@ -3094,10 +2470,7 @@
           const prevAlpha = (draft.colors[k] || '#FF000000').slice(1, 3);
           const norm = normalizeAarrggbb(inp.value, prevAlpha);
           if (!norm) { inp.value = draft.colors[k]; return; }
-          mutateDraft((d) => {
-            d.colors[k] = norm;
-            if (k === 'background' && d.background.type === 'solid') d.background.color = norm;
-          });
+          mutateDraft((d) => { d.colors[k] = norm; if (k === 'background' && d.background.type === 'solid') d.background.color = norm; });
         });
       });
       rootEl.querySelectorAll('[data-ts-alpha]').forEach((inp) => {
@@ -3120,266 +2493,7 @@
         });
       });
 
-      // Background tab
-      rootEl.querySelectorAll('[data-ts-bg-mode]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const mode = btn.dataset.tsBgMode;
-          bgSubMode = mode;
-          mutateDraft((d) => {
-            const existingStops = (d.background && d.background.colors && d.background.colors.length >= 2)
-              ? d.background.colors
-              : [d.colors.background, d.colors.backgroundDeep];
-            if (mode === 'solid') {
-              d.background = { type: 'solid', color: d.colors.background };
-            } else if (mode === 'gradient') {
-              d.background = { type: 'gradient', colors: existingStops, direction: (d.background && d.background.direction) || 'vertical' };
-            } else if (mode === 'pattern') {
-              const curPat = d.background && d.background.pattern && !FRACTAL_IDS.has(d.background.pattern) ? d.background.pattern : 'contour';
-              d.background = {
-                type: 'pattern',
-                colors: existingStops,
-                direction: (d.background && d.background.direction) || 'diagonal',
-                pattern: curPat,
-                patternColor: (d.background && d.background.patternColor) || setAlphaPreserveRgb(d.colors.accent, 0.16),
-                patternScale: (d.background && d.background.patternScale) || 1.0,
-              };
-            } else if (mode === 'fractal') {
-              const curFrac = d.background && d.background.pattern && FRACTAL_IDS.has(d.background.pattern) ? d.background.pattern : 'julia';
-              d.background = {
-                type: 'pattern',
-                colors: existingStops,
-                direction: (d.background && d.background.direction) || 'diagonal',
-                pattern: curFrac,
-                patternColor: (d.background && d.background.patternColor) || setAlphaPreserveRgb(d.colors.accent, 0.22),
-                patternScale: (d.background && d.background.patternScale) || 1.0,
-              };
-            } else if (mode === 'image') {
-              d.background = {
-                type: 'image',
-                imageRef: (d.background && d.background.imageRef) || '',
-                imageFill: (d.background && d.background.imageFill) || 'cover',
-                imageDim: Number((d.background && d.background.imageDim) || 0.25),
-                _dataUrl: (d.background && d.background._dataUrl) || '',
-              };
-            }
-          });
-        });
-      });
-
-      rootEl.querySelector('#ts2-bg-solid')?.addEventListener('input', (e) => {
-        draft.background.color = setRgbPreserveAlpha('#FF000000', e.target.value);
-        draft.colors.background = draft.background.color;
-        const hexIn = rootEl.querySelector('#ts2-bg-solid-hex');
-        if (hexIn) hexIn.value = draft.background.color;
-        if (liveOnApp) applyCustomThemeToDesktop(draft, false);
-        updateLivePreviewOnly();
-      });
-      rootEl.querySelector('#ts2-bg-solid-hex')?.addEventListener('change', (e) => {
-        const norm = normalizeAarrggbb(e.target.value, 'FF');
-        if (!norm) return;
-        mutateDraft((d) => { d.background.color = norm; d.colors.background = norm; });
-      });
-      rootEl.querySelector('#ts2-bg-sync-base')?.addEventListener('click', () => {
-        mutateDraft((d) => { d.background.color = d.colors.background; });
-      });
-
-      rootEl.querySelectorAll('[data-ts-grad]').forEach((inp) => {
-        inp.addEventListener('input', () => {
-          const idx = Number(inp.dataset.tsGrad);
-          if (!Array.isArray(draft.background.colors)) draft.background.colors = [draft.colors.background, draft.colors.backgroundDeep];
-          draft.background.colors[idx] = setRgbPreserveAlpha('#FF000000', inp.value);
-          const hexIn = rootEl.querySelector(`[data-ts-grad-hex="${idx}"]`);
-          const dot = inp.closest('.ts2-color-card')?.querySelector('.ts2-swatch-dot');
-          if (hexIn) hexIn.value = draft.background.colors[idx];
-          if (dot) dot.style.background = toCssColor(draft.background.colors[idx]);
-          if (liveOnApp) applyCustomThemeToDesktop(draft, false);
-          updateLivePreviewOnly();
-        });
-        inp.addEventListener('change', () => paintThumbnailsAsync());
-      });
-      rootEl.querySelectorAll('[data-ts-grad-hex]').forEach((inp) => {
-        inp.addEventListener('change', () => {
-          const idx = Number(inp.dataset.tsGradHex);
-          const norm = normalizeAarrggbb(inp.value, 'FF');
-          if (!norm) return;
-          mutateDraft((d) => {
-            if (!Array.isArray(d.background.colors)) d.background.colors = [d.colors.background, d.colors.backgroundDeep];
-            d.background.colors[idx] = norm;
-          });
-        });
-      });
-      rootEl.querySelectorAll('[data-ts-grad-dir]').forEach((btn) => {
-        btn.addEventListener('click', () => mutateDraft((d) => { d.background.direction = btn.dataset.tsGradDir; }));
-      });
-      rootEl.querySelector('#ts2-grad-swap')?.addEventListener('click', () => {
-        mutateDraft((d) => {
-          if (Array.isArray(d.background.colors) && d.background.colors.length >= 2) {
-            d.background.colors = d.background.colors.slice().reverse();
-          }
-        });
-      });
-      rootEl.querySelector('#ts2-grad-add-mid')?.addEventListener('click', () => {
-        mutateDraft((d) => {
-          const s = d.background.colors || [d.colors.background, d.colors.backgroundDeep];
-          const a = parseHex(s[0]), b = parseHex(s[s.length - 1]);
-          const mid = toAarrggbb({ a: 1, r: (a.r + b.r) / 2, g: (a.g + b.g) / 2, b: (a.b + b.b) / 2 });
-          d.background.colors = [s[0], mid, s[s.length - 1]];
-        });
-      });
-      rootEl.querySelector('#ts2-grad-rm-mid')?.addEventListener('click', () => {
-        mutateDraft((d) => {
-          if (Array.isArray(d.background.colors) && d.background.colors.length > 2) {
-            d.background.colors = [d.background.colors[0], d.background.colors[d.background.colors.length - 1]];
-          }
-        });
-      });
-
-      rootEl.querySelectorAll('[data-ts-motif]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          mutateDraft((d) => { d.background.type = 'pattern'; d.background.pattern = btn.dataset.tsMotif; });
-        });
-      });
-      rootEl.querySelector('#ts2-motif-color')?.addEventListener('input', (e) => {
-        draft.background.patternColor = setRgbPreserveAlpha(draft.background.patternColor || '#26FFFFFF', e.target.value);
-        const hexIn = rootEl.querySelector('#ts2-motif-hex');
-        const dot = e.target.closest('.ts2-color-card')?.querySelector('.ts2-swatch-dot');
-        if (hexIn) hexIn.value = draft.background.patternColor;
-        if (dot) dot.style.background = toCssColor(draft.background.patternColor);
-        if (liveOnApp) applyCustomThemeToDesktop(draft, false);
-        updateLivePreviewOnly();
-      });
-      rootEl.querySelector('#ts2-motif-color')?.addEventListener('change', () => paintThumbnailsAsync());
-      rootEl.querySelector('#ts2-motif-hex')?.addEventListener('change', (e) => {
-        const norm = normalizeAarrggbb(e.target.value, (draft.background.patternColor || '#26FFFFFF').slice(1, 3));
-        if (!norm) return;
-        mutateDraft((d) => { d.background.patternColor = norm; });
-      });
-      rootEl.querySelectorAll('[data-ts-motif-quick]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          mutateDraft((d) => {
-            d.background.patternColor = setRgbPreserveAlpha(d.background.patternColor || '#2EFFFFFF', btn.dataset.tsMotifQuick);
-          });
-        });
-      });
-      rootEl.querySelector('#ts2-motif-alpha')?.addEventListener('input', (e) => {
-        const pct = Number(e.target.value);
-        draft.background.patternColor = setAlphaPreserveRgb(draft.background.patternColor || '#26FFFFFF', pct / 100);
-        const val = rootEl.querySelector('#ts2-motif-alpha-val');
-        const hexIn = rootEl.querySelector('#ts2-motif-hex');
-        if (val) val.textContent = `${pct}%`;
-        if (hexIn) hexIn.value = draft.background.patternColor;
-        if (liveOnApp) applyCustomThemeToDesktop(draft, false);
-        updateLivePreviewOnly();
-      });
-      rootEl.querySelector('#ts2-motif-scale')?.addEventListener('input', (e) => {
-        draft.background.patternScale = Number(e.target.value);
-        const val = rootEl.querySelector('#ts2-motif-scale-val');
-        if (val) val.textContent = `${draft.background.patternScale.toFixed(2)}×`;
-        if (liveOnApp) applyCustomThemeToDesktop(draft, false);
-        updateLivePreviewOnly();
-      });
-
-      // Image upload & palette extraction
-      rootEl.querySelector('#ts2-bg-img-file')?.addEventListener('change', (e) => {
-        const file = e.target.files && e.target.files[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = () => {
-          mutateDraft((d) => {
-            d.background = {
-              type: 'image',
-              imageRef: file.name,
-              imageFill: (d.background && d.background.imageFill) || 'cover',
-              imageDim: Number((d.background && d.background.imageDim) ?? 0.25),
-              _dataUrl: String(reader.result || ''),
-            };
-          });
-        };
-        reader.readAsDataURL(file);
-      });
-      rootEl.querySelector('#ts2-extract-palette-btn')?.addEventListener('click', () => {
-        const url = draft.background && draft.background._dataUrl;
-        if (!url) return;
-        extractPaletteFromImageDataUrl(url, (res) => {
-          if (!res) { toast('Could not sample image colors.', true); return; }
-          genAccent = toRgb6(res.accentHex);
-          genMood = res.moodId;
-          const pal = generateHarmoniousPalette(genAccent, genMood, 'balanced');
-          mutateDraft((d) => {
-            d.colors = pal.colors;
-            d.flags.isLight = pal.isLight;
-          });
-          toast('Extracted WCAG-verified palette from image');
-        });
-      });
-      rootEl.querySelector('#ts2-bg-img-clear')?.addEventListener('click', () => {
-        mutateDraft((d) => { d.background = { type: 'solid', color: d.colors.background }; bgSubMode = 'solid'; });
-      });
-      rootEl.querySelectorAll('[data-ts-img-fill]').forEach((btn) => {
-        btn.addEventListener('click', () => mutateDraft((d) => { d.background.imageFill = btn.dataset.tsImgFill; }));
-      });
-      rootEl.querySelector('#ts2-img-dim')?.addEventListener('input', (e) => {
-        const pct = Number(e.target.value);
-        draft.background.imageDim = pct / 100;
-        const val = rootEl.querySelector('#ts2-img-dim-val');
-        if (val) val.textContent = `${pct}%`;
-        if (liveOnApp) applyCustomThemeToDesktop(draft, false);
-        updateLivePreviewOnly();
-      });
-
-      // Typography tab
-      rootEl.querySelectorAll('[data-ts-font-pair]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const pair = FONT_PAIRINGS.find((p) => p.id === btn.dataset.tsFontPair);
-          if (!pair) return;
-          mutateDraft((d) => { d.typography.headingFont = pair.heading; d.typography.bodyFont = pair.body; });
-        });
-      });
-      rootEl.querySelectorAll('[data-ts-hfont]').forEach((btn) => {
-        btn.addEventListener('click', () => mutateDraft((d) => { d.typography.headingFont = btn.dataset.tsHfont; }));
-      });
-      rootEl.querySelectorAll('[data-ts-bfont]').forEach((btn) => {
-        btn.addEventListener('click', () => mutateDraft((d) => { d.typography.bodyFont = btn.dataset.tsBfont; }));
-      });
-      rootEl.querySelectorAll('[data-ts-scale]').forEach((btn) => {
-        btn.addEventListener('click', () => mutateDraft((d) => { d.typography.sizeScale = btn.dataset.tsScale; }));
-      });
-      rootEl.querySelectorAll('[data-ts-lh]').forEach((btn) => {
-        btn.addEventListener('click', () => mutateDraft((d) => { d.typography.lineSpacing = btn.dataset.tsLh; }));
-      });
-
-      // Shape & FX tab
-      rootEl.querySelectorAll('[data-ts-corner]').forEach((btn) => {
-        btn.addEventListener('click', () => mutateDraft((d) => { d.shape.corner = btn.dataset.tsCorner; }));
-      });
-      rootEl.querySelectorAll('[data-ts-btnstyle]').forEach((btn) => {
-        btn.addEventListener('click', () => mutateDraft((d) => { d.shape.buttonStyle = btn.dataset.tsBtnstyle; }));
-      });
-      rootEl.querySelectorAll('[data-ts-emblem]').forEach((btn) => {
-        btn.addEventListener('click', () => mutateDraft((d) => { d.flags.emblem = btn.dataset.tsEmblem; }));
-      });
-      rootEl.querySelectorAll('[data-ts-light]').forEach((btn) => {
-        btn.addEventListener('click', () => mutateDraft((d) => { d.flags.isLight = btn.dataset.tsLight === '1'; }));
-      });
-      rootEl.querySelector('#ts2-glass')?.addEventListener('input', (e) => {
-        const pct = Number(e.target.value);
-        draft.effects.glass = pct / 100;
-        const val = rootEl.querySelector('#ts2-glass-val');
-        if (val) val.textContent = `${pct}%`;
-        if (liveOnApp) applyCustomThemeToDesktop(draft, false);
-        updateLivePreviewOnly();
-      });
-      rootEl.querySelectorAll('[data-ts-shadow]').forEach((btn) => {
-        btn.addEventListener('click', () => mutateDraft((d) => { d.effects.shadow = btn.dataset.tsShadow; }));
-      });
-      rootEl.querySelectorAll('[data-ts-anim]').forEach((btn) => {
-        btn.addEventListener('click', () => mutateDraft((d) => { d.effects.animation = btn.dataset.tsAnim; }));
-      });
-      rootEl.querySelectorAll('[data-ts-density]').forEach((btn) => {
-        btn.addEventListener('click', () => mutateDraft((d) => { d.effects.density = btn.dataset.tsDensity; }));
-      });
-
-      // Phone drawer actions
+      // Phone Drawer
       rootEl.querySelector('#ts2-close-phone')?.addEventListener('click', () => { phoneDrawerOpen = false; render(); });
       rootEl.querySelector('#ts2-phone-gw-url')?.addEventListener('change', (e) => {
         phoneGatewayOverride = String(e.target.value || '').trim();
@@ -3387,12 +2501,8 @@
       });
       rootEl.querySelector('#ts2-copy-link')?.addEventListener('click', async () => {
         if (!phoneSyncState.url) return;
-        try {
-          await navigator.clipboard.writeText(phoneSyncState.url);
-          toast('Phone share link copied');
-        } catch {
-          toast('Clipboard copy blocked', true);
-        }
+        try { await navigator.clipboard.writeText(phoneSyncState.url); toast('Phone share link copied'); }
+        catch { toast('Clipboard copy blocked', true); }
       });
       rootEl.querySelector('#ts2-retry-sync')?.addEventListener('click', () => {
         const gwIn = rootEl.querySelector('#ts2-phone-gw-url');
@@ -3408,26 +2518,18 @@
         const blob = new Blob([JSON.stringify(clean, null, 2)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
-        a.href = url;
-        a.download = `${slugify(clean.name)}.modesty-theme.json`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
+        a.href = url; a.download = `${slugify(clean.name)}.modesty-theme.json`;
+        document.body.appendChild(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
         toast(`Downloaded ${slugify(clean.name)}.modesty-theme.json`);
       });
       rootEl.querySelector('#ts2-copy-json')?.addEventListener('click', async () => {
         const { doc: safe } = validateAndRepairTheme(draft, autoFixContrast);
-        const text = JSON.stringify(exportCleanDocument(safe), null, 2);
-        try {
-          await navigator.clipboard.writeText(text);
-          toast('Theme JSON copied to clipboard');
-        } catch {
-          toast('Clipboard copy blocked', true);
-        }
+        try { await navigator.clipboard.writeText(JSON.stringify(exportCleanDocument(safe), null, 2)); toast('Theme JSON copied'); }
+        catch { toast('Clipboard copy blocked', true); }
       });
 
-      // Library actions
+      // Library
       rootEl.querySelector('#ts2-new-theme')?.addEventListener('click', () => {
         mutateDraft(() => {
           draft = clone(PHONE_PRESETS.dark);
@@ -3437,33 +2539,21 @@
         });
       });
       rootEl.querySelector('#ts2-reset-builtin')?.addEventListener('click', () => {
-        activeId = '';
-        liveOnApp = false;
-        clearCustomThemeFromDesktop(false);
-        toast('Restored built-in theme');
-        render();
+        activeId = ''; liveOnApp = false; clearCustomThemeFromDesktop(false); toast('Restored built-in theme'); render();
       });
       rootEl.querySelectorAll('[data-ts-lib-apply]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const found = library.find((t) => t.id === btn.dataset.tsLibApply);
           if (!found) return;
-          draft = clone(found);
-          syncBgSubModeFromDraft();
-          activeId = found.id;
-          liveOnApp = false;
-          applyCustomThemeToDesktop(found, true);
-          toast(`Applied “${found.name}”`);
-          render();
+          draft = clone(found); syncBgSubModeFromDraft(); activeId = found.id; liveOnApp = false;
+          applyCustomThemeToDesktop(found, true); toast(`Applied “${found.name}”`); render();
         });
       });
       rootEl.querySelectorAll('[data-ts-lib-edit]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const found = library.find((t) => t.id === btn.dataset.tsLibEdit);
           if (!found) return;
-          pushUndo();
-          draft = clone(found);
-          syncBgSubModeFromDraft();
-          render();
+          pushUndo(); draft = clone(found); syncBgSubModeFromDraft(); render();
         });
       });
       rootEl.querySelectorAll('[data-ts-lib-phone]').forEach((btn) => {
@@ -3477,17 +2567,13 @@
           const id = btn.dataset.tsLibDel;
           library = library.filter((t) => t.id !== id);
           saveLibrary(library);
-          if (activeId === id) {
-            activeId = '';
-            clearCustomThemeFromDesktop(false);
-          }
+          if (activeId === id) { activeId = ''; clearCustomThemeFromDesktop(false); }
           gatewayFetch(`/api/themes/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
           render();
         });
       });
     }
 
-    // Keyboard shortcuts (Ctrl+Z / Ctrl+Shift+Z) while Appearance view is active
     document.addEventListener('keydown', (e) => {
       if (document.body.dataset.activeView !== 'appearance') return;
       if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
@@ -3497,19 +2583,14 @@
       }
     });
 
-    // Clear custom override when user clicks any built-in desktop theme preset
     document.addEventListener('click', (e) => {
       if (e.target.closest('[data-pick-theme]')) {
         if (activeId || liveOnApp) {
-          activeId = '';
-          liveOnApp = false;
-          clearCustomThemeFromDesktop(false);
-          render();
+          activeId = ''; liveOnApp = false; clearCustomThemeFromDesktop(false); render();
         }
       }
     }, true);
 
-    // Sync any gateway-persisted themes into My Themes on mount
     gatewayFetch('/api/themes').then((r) => (r.ok ? r.json() : null)).then((data) => {
       if (!data || !Array.isArray(data.themes) || !data.themes.length) return;
       let changed = false;
@@ -3522,9 +2603,8 @@
       if (changed) { saveLibrary(library); render(); }
     }).catch(() => {});
 
-    // Keep live chat canvas crisp on resize
     window.addEventListener('resize', () => {
-      if (liveDesktopCanvas && activeAppliedDoc) renderThemeBackground(liveDesktopCanvas, activeAppliedDoc);
+      if (liveDesktopCanvas && activeAppliedDoc) renderBgFrame(liveDesktopCanvas, activeAppliedDoc, 0);
     });
 
     render();
@@ -3535,7 +2615,7 @@
     applyCustomTheme: applyCustomThemeToDesktop,
     clearCustomTheme: clearCustomThemeFromDesktop,
     validateAndRepairTheme,
-    renderThemeBackground,
+    renderThemeBackground: renderBgFrame,
     PHONE_PRESETS,
   };
 

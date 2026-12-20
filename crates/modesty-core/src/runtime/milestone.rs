@@ -221,7 +221,10 @@ impl jobs::Effector for RuntimeMilestoneEffector {
                 "job_{}",
                 &ctx.job_id[..ctx.job_id.floor_char_boundary(8.min(ctx.job_id.len()))]
             )),
-            temperature: Some(if self.model.to_ascii_lowercase().contains("qwen") {
+            temperature: Some(if {
+                let lower = self.model.to_ascii_lowercase();
+                lower.contains("qwen") || lower.contains("glimmer")
+            } {
                 0.3
             } else {
                 0.0

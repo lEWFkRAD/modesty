@@ -1069,8 +1069,8 @@ impl BasaltClient {
                 let eff_max_tokens = opts
                     .max_tokens_override
                     .or_else(|| (self.config.max_tokens > 0).then_some(self.config.max_tokens));
-                let is_qwen_model = trimmed_model.to_ascii_lowercase().contains("qwen");
-                let (eff_temp, eff_pp) = if is_qwen_model {
+                let use_tuned_sampling = profile.uses_local_tool_sampling();
+                let (eff_temp, eff_pp) = if use_tuned_sampling {
                     let (t, pp) = crate::request::qwen_sampling_defaults(
                         !tools.is_empty(),
                         opts.temperature,
@@ -1097,9 +1097,9 @@ impl BasaltClient {
                     },
                     max_tokens: eff_max_tokens,
                     temperature: eff_temp,
-                    top_p: is_qwen_model.then_some(0.95),
-                    top_k: is_qwen_model.then_some(20),
-                    min_p: is_qwen_model.then_some(0.0),
+                    top_p: use_tuned_sampling.then_some(0.95),
+                    top_k: use_tuned_sampling.then_some(20),
+                    min_p: use_tuned_sampling.then_some(0.0),
                     presence_penalty: eff_pp,
                     reasoning_effort: Some(thinking_level.reasoning_effort()),
                     reasoning_budget: thinking_level.reasoning_budget_flag(),

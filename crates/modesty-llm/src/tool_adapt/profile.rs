@@ -21,6 +21,7 @@ pub enum ProviderKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelFamily {
     InklingTir,
+    Glimmer,
     Anthropic,
     OpenAi,
     Gemini,
@@ -150,6 +151,7 @@ impl ModelProfile {
             | ModelFamily::Glm
             | ModelFamily::Llama
             | ModelFamily::InklingTir
+            | ModelFamily::Glimmer
             | ModelFamily::Other => 128_000,
         };
         Some(ctx)
@@ -181,6 +183,12 @@ impl ModelProfile {
             ThinkingLevel::Medium => Some("medium"),
             ThinkingLevel::High | ThinkingLevel::Max => Some("high"),
         }
+    }
+
+    /// True when the local model benefits from tool-aware Qwen/Glimmer sampling defaults
+    /// (lower temperature and presence penalty when tool schemas are active).
+    pub fn uses_local_tool_sampling(&self) -> bool {
+        !self.is_cloud && matches!(self.family, ModelFamily::Qwen | ModelFamily::Glimmer)
     }
 
     /// True when the model/provider accepts `cache_control: {"type": "ephemeral"}` prompt-caching
@@ -478,6 +486,8 @@ pub fn detect_model_family(lower_slug: &str) -> ModelFamily {
         ModelFamily::DeepSeek
     } else if lower_slug.contains("qwen") {
         ModelFamily::Qwen
+    } else if lower_slug.contains("glimmer") {
+        ModelFamily::Glimmer
     } else if lower_slug.starts_with("z-ai/") || lower_slug.contains("glm") {
         ModelFamily::Glm
     } else if lower_slug.contains("llama") {

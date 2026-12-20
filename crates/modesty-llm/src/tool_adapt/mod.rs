@@ -78,13 +78,17 @@ mod tests {
         let glimmer =
             ModelProfile::from_model_and_tir_mode("glimmer-1.5-abliterated", "kernel_merge");
         assert_eq!(glimmer.provider, ProviderKind::BasaltTir);
+        assert_eq!(glimmer.family, ModelFamily::Glimmer);
         assert!(glimmer.is_tir);
         assert!(!glimmer.is_cloud);
+        assert!(glimmer.uses_local_tool_sampling());
         assert_eq!(glimmer.prompt_cache_key(), "tir:glimmer-1.5-abliterated");
 
         let glimmer_off = ModelProfile::from_model_and_tir_mode("glimmer-1.5-abliterated", "off");
         assert_eq!(glimmer_off.provider, ProviderKind::LocalOpenAi);
+        assert_eq!(glimmer_off.family, ModelFamily::Glimmer);
         assert!(!glimmer_off.is_tir);
+        assert!(glimmer_off.uses_local_tool_sampling());
 
         let claude = ModelProfile::from_model_and_tir_mode(
             "nous/anthropic/claude-sonnet-4.6",
@@ -206,6 +210,16 @@ mod tests {
         assert_eq!(adapted[3]["content"], "(empty tool output)");
         assert!(adapted[3].get("name").is_none()); // stripped for Anthropic
         assert_eq!(adapted[4]["content"], "done");
+
+        // LocalOpenAi preserves in-turn reasoning_content for warm local KV prefix reuse.
+        let local_glimmer =
+            ModelProfile::from_model_and_tir_mode("glimmer-1.5-abliterated", "off");
+        let local_adapted = adapt_messages_for_profile(&msgs, &local_glimmer);
+        let local_asst = local_adapted
+            .iter()
+            .find(|m| m["role"] == "assistant" && m.get("tool_calls").is_some())
+            .expect("assistant tool call message");
+        assert_eq!(local_asst["reasoning_content"], "internal basalt thinking");
 
         // Consecutive plain assistant turns also merge for Anthropic/Gemini strict alternation.
         let dup_asst = vec![

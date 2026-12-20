@@ -93,9 +93,13 @@ pub(super) async fn prepare_runner<'a>(
     let mut route_fast_direct = false;
     let mut phatic_fast_path = false;
     let mut vision_fast_path = false;
+    let initial_profile = rt.basalt.model_profile(&active_model);
+    let is_qwen4_primary = active_model.eq_ignore_ascii_case("qwen4-35b-a3b");
+    let supports_local_fast_paths =
+        is_qwen4_primary || (!initial_profile.is_cloud && initial_profile.family == crate::tool_adapt::ModelFamily::Glimmer);
     if model_override.is_none()
         && thinking_override.is_none()
-        && active_model.eq_ignore_ascii_case("qwen4-35b-a3b")
+        && supports_local_fast_paths
         && prompt_label != "[continued after approval]"
     {
         let clean = strip_attached_image_markers(prompt_label);
@@ -103,7 +107,8 @@ pub(super) async fn prepare_runner<'a>(
         if has_images && is_direct_vision_inspect_prompt(&clean) {
             tracing::info!(
                 session_id,
-                "vision inspect fast path -> qwen4-35b-a3b (thinking=none, tools=off, native vision)"
+                model = %active_model,
+                "vision inspect fast path (thinking=none, tools=off, native vision)"
             );
             active_thinking = ThinkingLevel::Off;
             vision_fast_path = true;
@@ -115,11 +120,13 @@ pub(super) async fn prepare_runner<'a>(
         {
             tracing::info!(
                 session_id,
-                "phatic greeting fast path -> qwen4-35b-a3b (thinking=low, reasoning_budget=512, prefix-cached)"
+                model = %active_model,
+                "phatic greeting fast path (thinking=low, reasoning_budget=512, prefix-cached)"
             );
             active_thinking = ThinkingLevel::Low;
             phatic_fast_path = true;
-        } else if rt.config.decision_routing_enabled
+        } else if is_qwen4_primary
+            && rt.config.decision_routing_enabled
             && rt.decision.is_enabled()
             && !prior_has_tool_activity
         {

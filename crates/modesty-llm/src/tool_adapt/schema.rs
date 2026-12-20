@@ -170,7 +170,16 @@ pub fn adapt_messages_for_profile(messages: &[ChatMessage], profile: &ModelProfi
             if let Some(tc) = norm_tc {
                 obj.insert("tool_calls".to_string(), tc);
             }
-            // Strip Basalt-only `reasoning_content` for non-Basalt/cloud providers.
+            // Strip Basalt-only `reasoning_content` for cloud providers, while preserving
+            // in-turn reasoning on local OpenAI-compatible servers (e.g. Barbatos with
+            // `tir_mode="off"`) so multi-round tool loops keep warm KV prefix continuity.
+            if !profile.is_cloud {
+                if let Some(ref rc) = msg.reasoning_content {
+                    if !rc.is_empty() {
+                        obj.insert("reasoning_content".to_string(), Value::String(rc.clone()));
+                    }
+                }
+            }
             out.push(Value::Object(obj));
             continue;
         }

@@ -101,6 +101,9 @@ pub(crate) use routes::{
         api_set_scope_active, api_static_module, api_watch_status, api_watch_tick,
         api_webhook_sentinel, ScopeQuery,
     },
+    themes::{
+        api_themes_delete, api_themes_get, api_themes_list, api_themes_qr_svg, api_themes_save,
+    },
     updates::{
         api_updates_check, api_updates_download, api_updates_manifest, api_updates_publish,
         api_updates_upload,
@@ -428,6 +431,15 @@ pub fn build_router_with_state(state: AppState) -> Router {
             "/api/settings",
             json_limited(get(api_get_settings).post(api_save_settings)),
         )
+        .route(
+            "/api/themes",
+            json_limited(get(api_themes_list).post(api_themes_save)),
+        )
+        .route(
+            "/api/themes/{id}",
+            get(api_themes_get).delete(api_themes_delete),
+        )
+        .route("/api/themes/{id}/qr.svg", get(api_themes_qr_svg))
         .route(
             "/api/memory",
             json_limited(get(api_get_memory).post(api_save_memory)),

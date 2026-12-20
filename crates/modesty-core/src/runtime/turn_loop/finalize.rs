@@ -154,7 +154,7 @@ impl<'a> TurnRunner<'a> {
             kv_tokens_reclaimed: c.kv_reclaimed,
             kv_folds: c.kv_folds,
             kv_tokens_saved: c.kv_saved,
-            outer_kv_tokens_saved: self.outer_saved,
+            outer_kv_tokens_saved: self.outer_saved.saturating_add(c.outer_compaction_saved),
             client_tool_calls: c.client_tools,
             tir_bypass_candidates: Some(c.bypass_candidates),
             verified_diff_applied: c.diff_verified,

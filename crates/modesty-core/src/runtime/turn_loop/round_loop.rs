@@ -1,8 +1,8 @@
 use super::fast_paths::{extract_tool_result_images, fold_earlier_in_turn_images};
 use super::message::{assistant_message, tool_message, user_message};
 use super::policy::{
-    adaptive_reasoning_budget_cap, effective_compact_threshold, format_turn_resource_meter,
-    full_window_message_budget, should_emit_tir_bypass_nudge, tir_cap_reached, tir_read_advice,
+    adaptive_reasoning_budget_cap, effective_compact_target, effective_compact_threshold,
+    format_turn_resource_meter, full_window_message_budget, overflow_compact_target, should_emit_tir_bypass_nudge, tir_cap_reached, tir_read_advice,
     TurnVerifyTracker, VerifyStateUpdate,
 };
 use super::tool_waves::{
@@ -430,12 +430,9 @@ impl<'a> TurnRunner<'a> {
         }
     }
     fn live_context_window(&self) -> usize {
-        self.rt
-            .basalt
-            .cached_status()
-            .map(|(_, s)| s.ctx as usize)
-            .filter(|&c| c >= 16_384)
-            .unwrap_or_else(|| self.rt.senses.proprio_config().context_window)
+        let local_ctx = self.rt.basalt.cached_status().map(|(_, s)| s.ctx as usize);
+        self.mp
+            .resolve_context_window(local_ctx, self.rt.senses.proprio_config().context_window)
     }
     async fn compact_before_round(&mut self) {
         let live_ctx = self.live_context_window();
@@ -449,16 +446,11 @@ impl<'a> TurnRunner<'a> {
         if estimated <= self.compact_threshold {
             return;
         }
+        let msg_target = effective_compact_target(self.compact_threshold, self.tool_schema_tokens);
         let keep_tail = if self.msgs.len() > 8 { 4 } else { 6 };
         let mut saved = compact_intra_turn_messages(&mut self.msgs, keep_tail);
-        if estimate_messages_tokens(&self.msgs).saturating_add(self.tool_schema_tokens)
-            > self.compact_threshold
-        {
-            let msg_budget = self
-                .compact_threshold
-                .saturating_sub(self.tool_schema_tokens)
-                .max(8_000);
-            saved = saved.saturating_add(self.compact_messages_with_tracked(msg_budget));
+        if estimate_messages_tokens(&self.msgs) > msg_target {
+            saved = saved.saturating_add(self.compact_messages_with_tracked(msg_target));
         }
         if saved == 0 {
             return;
@@ -678,8 +670,14 @@ impl<'a> TurnRunner<'a> {
     ) -> Result<RoundRecovery> {
         if is_context_overflow_error(&e) && !retry_state.overflow_tried {
             retry_state.overflow_tried = true;
-            let live_threshold = self.compact_threshold.max(1);
-            let saved = self.compact_on_overflow(live_threshold).await;
+            let base_end = self.base_len.min(self.msgs.len());
+            let current_msg_tokens = estimate_messages_tokens(&self.msgs[..base_end]);
+            let overflow_target = overflow_compact_target(
+                self.compact_threshold.max(1),
+                self.tool_schema_tokens,
+                current_msg_tokens,
+            );
+            let saved = self.compact_on_overflow(overflow_target).await;
             if saved > 0 {
                 self.c.record_compaction(saved);
                 self.reason(format!(

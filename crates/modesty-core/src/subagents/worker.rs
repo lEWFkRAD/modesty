@@ -13,7 +13,7 @@ use modesty_secrets::SecretRedactor;
 use crate::events::StreamEvent;
 use crate::history::{
     compact_intra_turn_messages, compact_messages_on_overflow, estimate_messages_tokens,
-    EmptyRetryDirective, EmptyRetryTracker, ToolLoopGuard,
+    estimate_tool_schema_tokens_for_profile, EmptyRetryDirective, EmptyRetryTracker, ToolLoopGuard,
 };
 use crate::llm::{
     is_context_overflow_error, is_retryable_transient_error, BasaltRequestOptions, ThinkingLevel,
@@ -21,7 +21,10 @@ use crate::llm::{
 };
 use crate::memory::{load_repo_rules, offload_large_tool_output, SkillRegistry};
 use crate::parallel_tools::{self, BatchCallDescriptor, ToolBatchWave};
-use crate::runtime::turn_loop::full_window_message_budget;
+use crate::runtime::turn_loop::{
+    effective_compact_target, effective_compact_threshold, full_window_message_budget,
+    overflow_compact_target,
+};
 use crate::scopes::enforce_scope_path_for_def;
 use crate::store::{ChatMessage, SessionStore};
 use crate::tool_adapt;
@@ -113,6 +116,8 @@ pub(crate) async fn run_subagent_worker(
     } else {
         tool_adapt::adapt_tools_for_profile(&filtered_raw, &sub_profile, include_list_dir)
     };
+    let sub_tool_schema_tokens =
+        estimate_tool_schema_tokens_for_profile(&sub_tools, sub_profile.is_tir);
 
     let mut messages = if let Some(existing) = initial_messages {
         existing
@@ -330,19 +335,19 @@ pub(crate) async fn run_subagent_worker(
             },
         );
 
-        let sub_ctx = ctx
-            .basalt
-            .cached_status()
-            .map(|(_, s)| s.ctx as usize)
-            .filter(|&c| c >= 16_384)
-            .unwrap_or(ctx.config.proprioception.context_window);
-        let sub_compact_threshold = sub_ctx
-            .saturating_mul(82)
-            .saturating_div(100)
-            .clamp(16_000, 1_000_000);
-        if estimate_messages_tokens(&messages) > sub_compact_threshold {
+        let local_ctx = ctx.basalt.cached_status().map(|(_, s)| s.ctx as usize);
+        let sub_ctx = sub_profile
+            .resolve_context_window(local_ctx, ctx.config.proprioception.context_window);
+        let sub_compact_threshold = effective_compact_threshold(sub_ctx);
+        if estimate_messages_tokens(&messages).saturating_add(sub_tool_schema_tokens)
+            > sub_compact_threshold
+        {
+            let sub_target = effective_compact_target(sub_compact_threshold, sub_tool_schema_tokens);
             let keep_tail = if messages.len() > 8 { 4 } else { 6 };
             let _ = compact_intra_turn_messages(&mut messages, keep_tail);
+            if estimate_messages_tokens(&messages) > sub_target {
+                let _ = compact_keeping_task(&mut messages, sub_target);
+            }
         }
 
         let base_len = messages.len();
@@ -511,7 +516,12 @@ pub(crate) async fn run_subagent_worker(
                     messages.truncate(base_len);
                     if is_context_overflow_error(&e) && !overflow_compacted_this_step {
                         overflow_compacted_this_step = true;
-                        let saved = compact_keeping_task(&mut messages, 200_000);
+                        let overflow_target = overflow_compact_target(
+                            sub_compact_threshold,
+                            sub_tool_schema_tokens,
+                            estimate_messages_tokens(&messages),
+                        );
+                        let saved = compact_keeping_task(&mut messages, overflow_target);
                         if saved > 0 {
                             continue;
                         }

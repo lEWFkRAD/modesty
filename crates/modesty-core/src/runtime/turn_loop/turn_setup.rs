@@ -8,7 +8,7 @@ use super::round_loop::{TurnCounters, TurnRunner};
 use crate::config::ThinkingLevel;
 use crate::decision::TurnRouteVerdict;
 use crate::events::StreamEvent;
-use crate::history::estimate_tool_schema_tokens;
+use crate::history::estimate_tool_schema_tokens_for_profile;
 use crate::history::{
     estimate_messages_tokens, sanitize_tool_call_history, strip_completed_turns_ephemera,
 };
@@ -225,7 +225,8 @@ pub(super) async fn prepare_runner<'a>(
     );
     let turn_label: String = prompt_label.chars().take(80).collect();
     let max_rounds = rt.config.max_tool_rounds.clamp(10, 200);
-    let tool_schema_tokens = estimate_tool_schema_tokens(tools.as_ref());
+    let tool_schema_tokens =
+        estimate_tool_schema_tokens_for_profile(tools.as_ref(), model_profile.is_tir);
     let persisted_max_msg_id = rt
         .sessions
         .latest_message_id(session_id)

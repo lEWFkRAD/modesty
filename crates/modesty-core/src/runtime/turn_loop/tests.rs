@@ -2290,4 +2290,23 @@ mod image_fold_tests {
         assert_eq!(fold_earlier_in_turn_images(&mut none), 0);
         assert_eq!(none[0].content, "no frames");
     }
+
+    #[test]
+    fn compaction_hysteresis_and_overflow_target_leave_headroom() {
+        use crate::runtime::turn_loop::{
+            effective_compact_target, effective_compact_threshold, overflow_compact_target,
+        };
+        let high = effective_compact_threshold(262_144);
+        assert_eq!(high, 183_500);
+        let low = effective_compact_target(high, 4_000);
+        assert!(
+            low < high.saturating_sub(30_000),
+            "low watermark ({low}) must sit well below high watermark ({high}) to avoid sawtooth KV churn"
+        );
+        // Even when estimator under-counts (current_msg_tokens < high), overflow recovery
+        // must target strictly below current_msg_tokens so older messages actually get dropped.
+        let overflow = overflow_compact_target(high, 4_000, 90_000);
+        assert_eq!(overflow, 54_000);
+        assert!(overflow < 90_000);
+    }
 }

@@ -926,12 +926,33 @@
   function createAnimator(getCanvasesAndDocs, options) {
     const opts = options || {};
     let rafId = 0, running = false, startMs = performance.now(), elapsedSec = 0;
+    let viewObserver = null;
+
+    function isActiveNow() {
+      if (!running || document.hidden) return false;
+      if (opts.onlyWhenView && document.body.dataset.activeView !== opts.onlyWhenView) return false;
+      return true;
+    }
+
+    function scheduleIfActive() {
+      if (rafId || !isActiveNow()) return;
+      startMs = performance.now();
+      rafId = requestAnimationFrame(tick);
+    }
+
+    function onVisibilityOrViewChange() {
+      if (isActiveNow()) {
+        scheduleIfActive();
+      } else if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    }
 
     function tick(now) {
-      if (!running) return;
+      rafId = 0;
+      if (!isActiveNow()) return;
       rafId = requestAnimationFrame(tick);
-      if (document.hidden) return;
-      if (opts.onlyWhenView && document.body.dataset.activeView !== opts.onlyWhenView) return;
 
       const items = getCanvasesAndDocs();
       if (!items || !items.length) return;
@@ -951,8 +972,22 @@
     }
 
     return {
-      start() { if (running) return; running = true; startMs = performance.now(); rafId = requestAnimationFrame(tick); },
-      stop() { running = false; if (rafId) { cancelAnimationFrame(rafId); rafId = 0; } },
+      start() {
+        if (running) return;
+        running = true;
+        document.addEventListener('visibilitychange', onVisibilityOrViewChange);
+        if (opts.onlyWhenView && typeof MutationObserver === 'function' && document.body) {
+          viewObserver = new MutationObserver(onVisibilityOrViewChange);
+          viewObserver.observe(document.body, { attributes: true, attributeFilter: ['data-active-view'] });
+        }
+        scheduleIfActive();
+      },
+      stop() {
+        running = false;
+        if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+        document.removeEventListener('visibilitychange', onVisibilityOrViewChange);
+        if (viewObserver) { viewObserver.disconnect(); viewObserver = null; }
+      },
       isRunning() { return running; },
       currentTime() { return elapsedSec; },
     };

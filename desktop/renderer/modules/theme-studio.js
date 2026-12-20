@@ -657,7 +657,8 @@
     '--accent', '--accent-fg', '--accent-soft', '--accent-border', '--secondary', '--link',
     '--code-bg', '--code-fg', '--code-text', '--green', '--amber', '--red',
     '--font-display', '--font-sans', '--radius', '--radius-sm', '--radius-lg',
-    '--theme-line-height', '--theme-density-gap',
+    '--theme-line-height', '--theme-density-gap', '--theme-font-scale',
+    '--theme-glass-blur', '--theme-surface-glass', '--theme-card-shadow',
   ];
 
   function fontStackFor(name) {
@@ -700,6 +701,9 @@
     for (const v of CUSTOM_CSS_VARS) root.removeProperty(v);
     document.body.removeAttribute('data-custom-theme');
     document.body.removeAttribute('data-anim-level');
+    document.body.removeAttribute('data-btn-style');
+    document.body.removeAttribute('data-glass-active');
+    document.body.removeAttribute('data-shadow-level');
     if (liveDesktopCanvas && liveDesktopCanvas.parentNode) {
       liveDesktopCanvas.parentNode.removeChild(liveDesktopCanvas);
       liveDesktopCanvas = null;
@@ -750,16 +754,38 @@
       root.setProperty('--font-sans', fontStackFor(safe.typography.bodyFont));
       const lh = safe.typography.lineSpacing === 'compact' ? '1.42' : safe.typography.lineSpacing === 'relaxed' ? '1.8' : '1.6';
       root.setProperty('--theme-line-height', lh);
+      const fs = safe.typography.sizeScale === 's' ? '0.92' : safe.typography.sizeScale === 'l' ? '1.08' : safe.typography.sizeScale === 'xl' ? '1.16' : '1';
+      root.setProperty('--theme-font-scale', fs);
     }
     if (safe.shape) {
       const r = cornerRadii(safe.shape.corner);
       root.setProperty('--radius-sm', `${r.sm}px`);
       root.setProperty('--radius', `${r.md}px`);
       root.setProperty('--radius-lg', `${r.lg}px`);
+      document.body.setAttribute('data-btn-style', safe.shape.buttonStyle || 'filled');
     }
     if (safe.effects) {
       const gap = safe.effects.density === 'compact' ? '8px' : safe.effects.density === 'spacious' ? '18px' : '12px';
       root.setProperty('--theme-density-gap', gap);
+      const glassAmt = Math.max(0, Math.min(1, Number(safe.effects.glass || 0)));
+      if (glassAmt > 0.04) {
+        const surfPct = Math.round((1 - glassAmt * 0.42) * 100);
+        root.setProperty('--theme-glass-blur', `${Math.round(glassAmt * 14)}px`);
+        root.setProperty('--theme-surface-glass', `color-mix(in srgb, ${toCssColor(c.surface)} ${surfPct}%, transparent)`);
+        document.body.setAttribute('data-glass-active', '1');
+      } else {
+        root.removeProperty('--theme-glass-blur');
+        root.removeProperty('--theme-surface-glass');
+        document.body.removeAttribute('data-glass-active');
+      }
+      const shLvl = safe.effects.shadow || 'standard';
+      document.body.setAttribute('data-shadow-level', shLvl);
+      const shCss = shLvl === 'none'
+        ? 'none'
+        : shLvl === 'deep'
+          ? '0 10px 28px rgba(0, 0, 0, 0.36)'
+          : '0 2px 10px rgba(0, 0, 0, 0.16)';
+      root.setProperty('--theme-card-shadow', shCss);
     }
 
     stopDesktopBgAnimator();
@@ -847,6 +873,7 @@
     let baselineDoc = clone(PHONE_PRESETS.dark);
     let previewMotionPaused = false;
     let sculptMode = false;
+    let canvasBeforeSculpt = false;
     let activeTab = 'vibe'; // 'vibe' | 'backdrop' | 'craft' | 'tokens'
     let bgSubMode = 'fractal'; // 'solid' | 'gradient' | 'pattern' | 'fractal' | 'shader' | 'image'
     let openColorGroup = 'surfaces';
@@ -980,6 +1007,11 @@
       if (typeof window.showToast === 'function') window.showToast(msg, isErr ? 'error' : 'info');
     }
 
+    function syncDirtyBadge() {
+      const saveBtn = rootEl.querySelector('#ts2-save');
+      if (saveBtn) saveBtn.textContent = isDirty ? 'Save •' : 'Save';
+    }
+
     function emblemSvg(emblem, color) {
       if (emblem === 'barbatos') {
         return `<svg viewBox="0 0 18 18" width="13" height="13" fill="none" stroke="${color}" stroke-width="1.6" stroke-linejoin="round"><path d="M9 2L14 6.5L12 15H6L4 6.5L9 2Z"/><path d="M6.5 8.5L9 11L11.5 8.5"/></svg>`;
@@ -1078,12 +1110,23 @@
       const wrap = rootEl.querySelector('#ts2-quick-paint-wrap');
       if (!wrap) return;
       if (!quickPaintToken || !draft.colors[quickPaintToken]) {
+        wrap.dataset.qpToken = '';
         wrap.innerHTML = '';
         return;
       }
       const k = quickPaintToken;
       const lbl = TOKEN_LABELS[k] || k;
       const hex = draft.colors[k];
+      if (wrap.dataset.qpToken === k && wrap.querySelector('.ts2-qpaint-bar')) {
+        const dot = wrap.querySelector('.ts2-swatch-dot');
+        if (dot) dot.style.background = toCssColor(hex);
+        const colorIn = wrap.querySelector('#ts2-qp-color');
+        if (colorIn && document.activeElement !== colorIn) colorIn.value = toRgb6(hex);
+        const hexIn = wrap.querySelector('#ts2-qp-hex');
+        if (hexIn && document.activeElement !== hexIn) hexIn.value = hex;
+        return;
+      }
+      wrap.dataset.qpToken = k;
       const baseH = rgbToHsl(parseHex(draft.colors.accent).r, parseHex(draft.colors.accent).g, parseHex(draft.colors.accent).b).h;
       const suggestions = [
         toRgb6(draft.colors.accent),
@@ -1120,54 +1163,101 @@
       const { doc: safe, nudged, checks, passCount, total } = validateAndRepairTheme(draft, autoFixContrast);
       const mAfter = computeRenderMetrics(safe);
       const tNow = previewAnimator ? previewAnimator.currentTime() : 0;
+      const isSculptable = Boolean(draft.background && draft.background.type === 'pattern' && !draft.background.shader && SCULPTABLE_FRACTALS.has(draft.background.pattern));
+      const sculptingNow = Boolean(sculptMode && isSculptable && !compareMode);
 
       const stage = rootEl.querySelector('#ts2-preview-stage');
       if (stage) {
         const frames = previewMode === 'both' ? ['phone', 'desktop'] : [previewMode];
+        const layoutKey = `${previewMode}|${compareMode ? 1 : 0}|${sculptingNow ? 1 : 0}|${canvasOnly ? 1 : 0}`;
+        const activeMockIn = stage.querySelector('.ts2-mock-input');
+        const savedMockVal = activeMockIn ? activeMockIn.value : '';
+        const savedMockFocus = Boolean(activeMockIn && document.activeElement === activeMockIn);
+        const savedSelStart = savedMockFocus ? activeMockIn.selectionStart : null;
+
         stage.className = `ts2-preview-stage is-${previewMode}`;
         stage.style.setProperty('--ts2-ambient', toCssColor(safe.colors.accent));
         stage.style.setProperty('--ts2-ambient-bg', toCssColor(safe.colors.background));
+
+        const canPatchInPlace = stage.dataset.tsLayoutKey === layoutKey && stage.querySelector('canvas.ts2-preview-canvas');
 
         if (compareMode && previewMode !== 'both') {
           const { doc: baseSafe } = validateAndRepairTheme(baselineDoc, true);
           const mBefore = computeRenderMetrics(baseSafe);
           const fm = frames[0];
-          stage.innerHTML = `
-            <div class="ts2-device-frame is-${fm} is-comparing">
-              <div class="ts2-compare-layer is-before">
-                <canvas class="ts2-preview-canvas" data-preview-layer="before"></canvas>
-                <div class="ts2-device-inner">${buildMockupInner(fm, baseSafe, mBefore)}</div>
-              </div>
-              <div class="ts2-compare-layer is-after" id="ts2-compare-after" style="clip-path:inset(0 0 0 ${comparePct}%)">
-                <canvas class="ts2-preview-canvas" data-preview-layer="after"></canvas>
-                <div class="ts2-device-inner">${buildMockupInner(fm, safe, mAfter)}</div>
-              </div>
-              <div class="ts2-compare-divider" id="ts2-compare-divider" style="left:${comparePct}%">
-                <span class="ts2-compare-knob" title="Drag left/right to compare">↔</span>
-              </div>
-              <span class="ts2-compare-tag is-left">Before</span>
-              <span class="ts2-compare-tag is-right">After</span>
-            </div>
-          `;
-          requestAnimationFrame(() => {
+          if (canPatchInPlace) {
+            const bIn = stage.querySelector('.ts2-compare-layer.is-before .ts2-device-inner');
+            const aIn = stage.querySelector('.ts2-compare-layer.is-after .ts2-device-inner');
+            if (bIn) bIn.innerHTML = buildMockupInner(fm, baseSafe, mBefore);
+            if (aIn) aIn.innerHTML = buildMockupInner(fm, safe, mAfter);
             const bCv = stage.querySelector('canvas[data-preview-layer="before"]');
             const aCv = stage.querySelector('canvas[data-preview-layer="after"]');
             if (bCv) renderBgFrame(bCv, baseSafe, tNow);
             if (aCv) renderBgFrame(aCv, safe, tNow);
+          } else {
+            stage.dataset.tsLayoutKey = layoutKey;
+            stage.innerHTML = `
+              <div class="ts2-device-frame is-${fm} is-comparing">
+                <div class="ts2-compare-layer is-before">
+                  <canvas class="ts2-preview-canvas" data-preview-layer="before"></canvas>
+                  <div class="ts2-device-inner">${buildMockupInner(fm, baseSafe, mBefore)}</div>
+                </div>
+                <div class="ts2-compare-layer is-after" id="ts2-compare-after" style="clip-path:inset(0 0 0 ${comparePct}%)">
+                  <canvas class="ts2-preview-canvas" data-preview-layer="after"></canvas>
+                  <div class="ts2-device-inner">${buildMockupInner(fm, safe, mAfter)}</div>
+                </div>
+                <div class="ts2-compare-divider" id="ts2-compare-divider" style="left:${comparePct}%">
+                  <span class="ts2-compare-knob" title="Drag left/right to compare">↔</span>
+                </div>
+                <span class="ts2-compare-tag is-left">Before</span>
+                <span class="ts2-compare-tag is-right">After</span>
+              </div>
+            `;
+            requestAnimationFrame(() => {
+              const bCv = stage.querySelector('canvas[data-preview-layer="before"]');
+              const aCv = stage.querySelector('canvas[data-preview-layer="after"]');
+              if (bCv) renderBgFrame(bCv, baseSafe, tNow);
+              if (aCv) renderBgFrame(aCv, safe, tNow);
+            });
+          }
+        } else if (canPatchInPlace) {
+          frames.forEach((fm) => {
+            const frameEl = stage.querySelector(`.ts2-device-frame.is-${fm}`);
+            if (!frameEl) return;
+            const innerEl = frameEl.querySelector('.ts2-device-inner');
+            if (innerEl) innerEl.innerHTML = buildMockupInner(fm, safe, mAfter);
+            const cv = frameEl.querySelector('canvas.ts2-preview-canvas');
+            if (cv) renderBgFrame(cv, safe, tNow);
           });
         } else {
+          stage.dataset.tsLayoutKey = layoutKey;
           stage.innerHTML = frames.map((fm) => `
-            <div class="ts2-device-frame is-${fm}" data-ts-inspect="background">
+            <div class="ts2-device-frame is-${fm}${sculptingNow ? ' is-sculpting' : ''}" data-ts-inspect="background">
               <canvas class="ts2-preview-canvas" data-preview-role="${fm}"></canvas>
               <div class="ts2-device-inner">${buildMockupInner(fm, safe, mAfter)}</div>
+              ${sculptingNow ? `<span class="ts2-sculpt-pill">✦ Drag to sculpt · Scroll to zoom</span>` : ''}
             </div>
           `).join('');
           requestAnimationFrame(() => {
             stage.querySelectorAll('canvas.ts2-preview-canvas').forEach((cv) => renderBgFrame(cv, safe, tNow));
           });
         }
+
+        if (savedMockVal || savedMockFocus) {
+          const restoredIn = stage.querySelector('.ts2-mock-input');
+          if (restoredIn) {
+            restoredIn.value = savedMockVal;
+            if (savedMockFocus) {
+              restoredIn.focus({ preventScroll: true });
+              if (savedSelStart !== null) {
+                try { restoredIn.setSelectionRange(savedSelStart, savedSelStart); } catch {}
+              }
+            }
+          }
+        }
       }
 
+      syncDirtyBadge();
       renderQuickPaintBar();
 
       const wcagWrap = rootEl.querySelector('#ts2-wcag-wrap');
@@ -1275,7 +1365,7 @@
               <div class="ts2-xy-puck" id="ts2-xy-puck" style="left:${puckLeft};top:${puckTop};--puck-accent:${curAccentRgb}"></div>
             </div>
             <div class="ts2-hue-stack">
-              <div class="ts2-hue-ribbon" id="ts2-hue-ribbon" title="Drag to sweep Accent hue across 360°">
+              <div class="ts2-hue-ribbon" id="ts2-hue-ribbon" role="slider" tabindex="0" aria-label="Accent hue spectrum (arrow keys to adjust)" aria-valuemin="0" aria-valuemax="360" aria-valuenow="${xyHue}" title="Drag or use arrow keys to sweep Accent hue across 360°">
                 <div class="ts2-hue-thumb" id="ts2-hue-thumb" style="left:${hueLeft};background:${curAccentRgb}"></div>
               </div>
               <div class="ts2-vib-row">
@@ -1708,14 +1798,16 @@
       } else if (phoneSyncState.status === 'ready' && phoneSyncState.qrSvg) {
         qrHtml = `<div class="ts2-qr-svg">${phoneSyncState.qrSvg}</div>`;
       } else {
-        qrHtml = `<div class="muted" style="font-size:11.5px;line-height:1.45;">${escapeHtml(phoneSyncState.error || 'Rebuild or point to your paired gateway (e.g. Onyx) for live QR transfer — direct file download works offline right now.')}</div>`;
+        qrHtml = `<div class="muted" style="font-size:11.5px;line-height:1.45;">${escapeHtml(phoneSyncState.error || 'Gateway unavailable — direct PNG Cartridge, JSON, and Omarchy exports still work offline.')}</div>`;
       }
 
       const reachPill = phoneSyncState.status === 'ready'
         ? (phoneSyncState.isLoopback
-          ? `<span class="ts2-reach-pill is-warn">⚠ Localhost only — enter your Tailscale/Onyx URL below for phone scan</span>`
-          : `<span class="ts2-reach-pill is-ok">✓ Phone-reachable share link (15m signed token)</span>`)
+          ? `<span class="ts2-reach-pill is-warn">⚠ Localhost only — configure Tailscale/remote gateway below for phone scan</span>`
+          : `<span class="ts2-reach-pill is-ok">✓ Phone-reachable HTTPS link (15m signed token)</span>`)
         : '';
+
+      const showGatewayDetails = Boolean(phoneGatewayOverride || phoneSyncState.isLoopback || phoneSyncState.status === 'error');
 
       return `
         <div class="ts2-phone-drawer" id="ts2-phone-drawer">
@@ -1735,24 +1827,27 @@
               </div>
               <p class="card-sub" style="margin:0;">
                 ${phoneSyncState.status === 'ready'
-                  ? `Scan with your phone camera for a themed 1-tap install page, or hit Push to queue it directly for your paired Modesty app.`
-                  : `Transfer <code>${escapeHtml(filename)}</code>, export a collectible PNG Cartridge (drag-and-drop importable!), or export directly to Omarchy Linux.`}
+                  ? `Scan with your phone camera for a themed 1-tap install page, or click Push to queue it directly for your paired Modesty app.`
+                  : `Transfer <code>${escapeHtml(filename)}</code>, export a collectible PNG Cartridge (drag-and-drop importable), or export directly to Omarchy Linux.`}
               </p>
               ${phoneSyncState.url ? `
                 <div class="ts2-url-row">
                   <code class="ts2-sync-url">${escapeHtml(phoneSyncState.url)}</code>
                   <button type="button" class="btn-ghost btn-xs" id="ts2-copy-link">Copy Link</button>
                 </div>` : ''}
-              <div class="ts2-gw-override">
-                <input type="text" class="ts2-gw-input" id="ts2-phone-gw-url" value="${escapeHtml(phoneGatewayOverride)}" placeholder="Optional paired gateway URL (e.g. https://onyx.tailnet.ts.net)" />
-                <button type="button" class="btn-primary btn-xs" id="ts2-push-phone">Push to Paired Phone</button>
-              </div>
               <div class="btn-row" style="flex-wrap:wrap;">
+                <button type="button" class="btn-primary btn-xs" id="ts2-push-phone">Push to Paired Phone</button>
                 <button type="button" class="btn-ghost btn-xs" id="ts2-export-cartridge">✦ Export PNG Cartridge</button>
                 <button type="button" class="btn-ghost btn-xs" id="ts2-export-omarchy">Export to Omarchy</button>
                 <button type="button" class="btn-ghost btn-xs" id="ts2-download-json">Download JSON</button>
                 <button type="button" class="btn-ghost btn-xs" id="ts2-copy-json">Copy JSON</button>
               </div>
+              <details class="ts2-sub-disclosure" ${showGatewayDetails ? 'open' : ''}>
+                <summary>Custom / Remote Gateway URL <span>${phoneGatewayOverride ? 'Custom ▾' : 'Optional ▾'}</span></summary>
+                <div class="ts2-gw-override" style="margin-top:6px;">
+                  <input type="text" class="ts2-gw-input" id="ts2-phone-gw-url" value="${escapeHtml(phoneGatewayOverride)}" placeholder="Leave blank for this laptop's Tailnet gateway" />
+                </div>
+              </details>
               ${omarchyStatus ? `<code class="ts2-sync-url">${escapeHtml(omarchyStatus)}</code>` : ''}
             </div>
           </div>
@@ -1821,7 +1916,7 @@
               </button>
             </div>
             <div class="ts2-top-actions">
-              <label class="btn-ghost btn-xs" style="cursor:pointer;" title="Import or drag-and-drop a .modesty-theme.json file">Import<input type="file" id="ts2-import-file" accept=".json,.modesty-theme.json" hidden /></label>
+              <label class="btn-ghost btn-xs" style="cursor:pointer;" title="Import .modesty-theme.json, PNG Theme Cartridge, or photo for palette extraction (or drag-and-drop anywhere)">Import<input type="file" id="ts2-import-file" accept=".json,.modesty-theme.json,.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" hidden /></label>
               <button type="button" class="btn-ghost btn-xs" id="ts2-send-phone">Send to Phone</button>
               <button type="button" class="btn-ghost btn-xs" id="ts2-save">Save${isDirty ? ' •' : ''}</button>
               <button type="button" class="btn-primary btn-xs" id="ts2-apply">Apply Theme</button>
@@ -1843,7 +1938,7 @@
                 </div>
               </div>
               <div class="ts2-preview-stage is-${previewMode}" id="ts2-preview-stage"></div>
-              <div class="ts2-preview-hint">${compareMode ? 'Drag the ↔ handle across the screen to compare Before vs After' : 'Tap any element to paint it · Type in the phone composer to test live chat'}</div>
+              <div class="ts2-preview-hint">${compareMode ? 'Drag the ↔ handle across the screen to compare Before vs After' : sculptMode ? 'Drag preview to sculpt fractal · Scroll wheel to zoom · Click Sculpting On to exit' : 'Tap any element to paint it · Type in the phone composer to test live chat'}</div>
               <div id="ts2-quick-paint-wrap"></div>
               <div id="ts2-wcag-wrap"></div>
             </div>
@@ -1934,7 +2029,7 @@
           qrSvg: '',
           isLoopback: false,
           pushedAt: '',
-          error: `Could not reach ${endpoint} on gateway (${err && err.message ? err.message : 'offline'}) — rebuild the gateway or enter your Onyx URL below, or use PNG Cartridge / JSON / Omarchy export.`,
+          error: `Could not reach ${endpoint} on gateway (${err && err.message ? err.message : 'offline'}) — check that modesty.service is running or enter a custom gateway URL below. PNG Cartridge, JSON, and Omarchy exports still work offline.`,
         };
       }
       render();
@@ -2052,6 +2147,7 @@
       rootEl.querySelector('#ts2-import-file')?.addEventListener('change', (e) => {
         const file = e.target.files && e.target.files[0];
         if (file) handleUniversalFileImport(file);
+        e.target.value = '';
       });
 
       const dropZone = rootEl.querySelector('#ts2-drop-zone');
@@ -2380,6 +2476,13 @@
           xyPad.addEventListener('pointermove', onMove);
           xyPad.addEventListener('pointerup', onUp);
         });
+        xyPad.addEventListener('keydown', (e) => {
+          const step = e.shiftKey ? 0.12 : 0.04;
+          if (e.key === 'ArrowLeft') { e.preventDefault(); xyX = Math.max(0, xyX - step); applyXYRealtime(true); }
+          else if (e.key === 'ArrowRight') { e.preventDefault(); xyX = Math.min(1, xyX + step); applyXYRealtime(true); }
+          else if (e.key === 'ArrowUp') { e.preventDefault(); xyY = Math.min(1, xyY + step); applyXYRealtime(true); }
+          else if (e.key === 'ArrowDown') { e.preventDefault(); xyY = Math.max(0, xyY - step); applyXYRealtime(true); }
+        });
       }
 
       const hueRibbon = rootEl.querySelector('#ts2-hue-ribbon');
@@ -2398,6 +2501,11 @@
           const onUp = () => { hueRibbon.removeEventListener('pointermove', onMove); hueRibbon.removeEventListener('pointerup', onUp); render(); };
           hueRibbon.addEventListener('pointermove', onMove);
           hueRibbon.addEventListener('pointerup', onUp);
+        });
+        hueRibbon.addEventListener('keydown', (e) => {
+          const step = e.shiftKey ? 18 : 6;
+          if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') { e.preventDefault(); xyHue = (xyHue - step + 360) % 360; applyXYRealtime(true); }
+          else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') { e.preventDefault(); xyHue = (xyHue + step) % 360; applyXYRealtime(true); }
         });
       }
 
@@ -2612,8 +2720,14 @@
         toast('AI Heartbeat pulse sent to backdrop');
       });
       rootEl.querySelector('#ts2-sculpt-toggle')?.addEventListener('click', () => {
-        sculptMode = !sculptMode;
-        if (sculptMode) canvasOnly = true;
+        if (!sculptMode) {
+          canvasBeforeSculpt = canvasOnly;
+          sculptMode = true;
+          canvasOnly = true;
+        } else {
+          sculptMode = false;
+          canvasOnly = canvasBeforeSculpt;
+        }
         render();
       });
       rootEl.querySelector('#ts2-sculpt-reset')?.addEventListener('click', () => {

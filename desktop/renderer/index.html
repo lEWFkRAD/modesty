@@ -892,29 +892,24 @@
           <div class="page-column page-column-wide">
             <div class="page-intro row-between">
               <div>
-                <h2>Appearance &amp; Theme Studio</h2>
-                <p>Pick a built-in look or build a custom theme with live Phone &amp; Desktop preview and one-tap phone sync.</p>
+                <h2>Theme Studio</h2>
+                <p>Design live GPU themes with real-time Phone &amp; Desktop previews, PNG Cartridges, Omarchy export, and one-tap phone sync.</p>
               </div>
             </div>
 
-            <div class="panel-card">
-              <div class="card-head">
-                <div>
-                  <h3>Theme Studio</h3>
-                  <div class="card-sub">Full iOS &amp; Android <code>.modesty-theme.json</code> builder — colors, patterns, fractals, images, fonts, shape, and WCAG contrast guard.</div>
-                </div>
-              </div>
+            <div class="panel-card ts2-studio-card">
               <div id="theme-studio-root"></div>
             </div>
 
-            <div class="panel-card">
-              <div class="card-head">
+            <details class="panel-card ts2-builtin-disclosure">
+              <summary class="ts2-builtin-summary">
                 <div>
-                  <h3>Built-in Presets</h3>
-                  <div class="card-sub">Switch instantly to any built-in desktop palette.</div>
+                  <h3>Built-in Desktop Presets</h3>
+                  <div class="card-sub">10 classic palettes (Rack, Nocturne, Paper, Daylight, Rose, Sage, OLED, M-01) · Click to expand</div>
                 </div>
-              </div>
-              <div class="theme-grid theme-grid-appearance">
+                <span class="ts2-builtin-chev" aria-hidden="true">▾</span>
+              </summary>
+              <div class="theme-grid theme-grid-appearance" style="margin-top:12px;">
                 <button class="theme-card" data-pick-theme="rack">
                   <div class="theme-preview" data-preview-theme="rack" aria-hidden="true">
                     <div class="tp-panel"><span class="tp-title">Rack</span><span class="tp-chip"></span></div>
@@ -986,7 +981,7 @@
                   <div class="theme-card-fonts">Chakra Petch</div>
                 </button>
               </div>
-            </div>
+            </details>
 
             <div class="panel-card">
               <div class="card-head">

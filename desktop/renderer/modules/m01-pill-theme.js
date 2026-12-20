@@ -9,33 +9,38 @@
   'use strict';
 
   const MODE_ITEMS = [
-    { id: 'chat', idx: '01', label: 'CHAT', triggerLabel: 'SETTINGS', sub: 'Main chat', tone: 'coral', clickSel: '.nav-item[data-view="chat"]' },
-    { id: 'settings', idx: '02', label: 'GENERAL', sub: 'Model & host', tone: 'teal', clickSel: '.subnav-tab[data-subview="settings"]', parentView: 'settings' },
-    { id: 'appearance', idx: '03', label: 'APPEARANCE', sub: 'Themes & fx', tone: 'amber', clickSel: '.subnav-tab[data-subview="appearance"]', parentView: 'settings' },
-    { id: 'memory', idx: '04', label: 'MEMORY', sub: 'Memory & notes', tone: 'sky', clickSel: '.subnav-tab[data-subview="memory"]', parentView: 'settings' },
-    { id: 'gateways', idx: '05', label: 'CHANNELS', sub: 'Telegram & bots', tone: 'teal', clickSel: '.subnav-tab[data-subview="gateways"]', parentView: 'settings' },
-    { id: 'plugins', idx: '06', label: 'MCP & TOOLS', sub: 'Plugins & keys', tone: 'amber', clickSel: '.subnav-tab[data-subview="plugins"]', parentView: 'settings' },
-    { id: 'approvals', idx: '07', label: 'PERMISSIONS', sub: 'Approval rules', tone: 'coral', clickSel: '.subnav-tab[data-subview="approvals"]', parentView: 'settings' },
-    { id: 'audit', idx: '08', label: 'AUDIT LOG', sub: 'Activity history', tone: 'violet', clickSel: '.subnav-tab[data-subview="audit"]', parentView: 'settings' },
-    { id: 'rsi', idx: '09', label: 'USAGE', sub: 'Engine & metrics', tone: 'teal', clickSel: '.subnav-tab[data-subview="rsi"]', parentView: 'settings' },
+    { id: 'chat', idx: '01', label: 'Chat', triggerLabel: 'Settings', sub: 'Main chat', tone: 'coral', clickSel: '.nav-item[data-view="chat"]' },
+    { id: 'settings', idx: '02', label: 'General', sub: 'Model & host', tone: 'teal', clickSel: '.subnav-tab[data-subview="settings"]', parentView: 'settings' },
+    { id: 'appearance', idx: '03', label: 'Appearance', sub: 'Themes & fx', tone: 'amber', clickSel: '.subnav-tab[data-subview="appearance"]', parentView: 'settings' },
+    { id: 'memory', idx: '04', label: 'Memory', sub: 'Memory & notes', tone: 'sky', clickSel: '.subnav-tab[data-subview="memory"]', parentView: 'settings' },
+    { id: 'gateways', idx: '05', label: 'Channels', sub: 'Telegram & bots', tone: 'teal', clickSel: '.subnav-tab[data-subview="gateways"]', parentView: 'settings' },
+    { id: 'plugins', idx: '06', label: 'Connectors', sub: 'Plugins & keys', tone: 'amber', clickSel: '.subnav-tab[data-subview="plugins"]', parentView: 'settings' },
+    { id: 'approvals', idx: '07', label: 'Permissions', sub: 'Approval rules', tone: 'coral', clickSel: '.subnav-tab[data-subview="approvals"]', parentView: 'settings' },
+    { id: 'audit', idx: '08', label: 'Activity log', sub: 'Audit history', tone: 'violet', clickSel: '.subnav-tab[data-subview="audit"]', parentView: 'settings' },
+    { id: 'rsi', idx: '09', label: 'Telemetry', sub: 'Engine & metrics', tone: 'teal', clickSel: '.subnav-tab[data-subview="rsi"]', parentView: 'settings' },
   ];
 
   const SIDECAR_ITEMS = [
-    { id: 'screen', idx: '01', label: 'SCREEN / DIFF', sub: 'Verified diffs', tone: 'coral' },
-    { id: 'build-watch', idx: '02', label: 'PREVIEW', sub: 'Live HTML/build', tone: 'teal' },
-    { id: 'steps', idx: '03', label: 'STEPS', sub: 'Tool trace', tone: 'sky' },
-    { id: 'inside', idx: '04', label: 'LOOK INSIDE', sub: 'Context & KV', tone: 'amber' },
-    { id: 'provenance', idx: '05', label: 'PROVENANCE', sub: 'Source trail', tone: 'violet' },
+    { id: 'screen', idx: '01', label: 'Screen / Diff', sub: 'Verified diffs', tone: 'coral' },
+    { id: 'build-watch', idx: '02', label: 'Preview', sub: 'Live HTML/build', tone: 'teal' },
+    { id: 'steps', idx: '03', label: 'Steps', sub: 'Tool trace', tone: 'sky' },
+    { id: 'inside', idx: '04', label: 'Look inside', sub: 'Context & KV', tone: 'amber' },
+    { id: 'provenance', idx: '05', label: 'Provenance', sub: 'Source trail', tone: 'violet' },
   ];
 
   const PANEL_ACTIONS = [
-    { id: 'inspector', idx: '01', label: 'INSPECTOR', sub: 'Diffs & trace', tone: 'teal', targetSel: '#split-toggle-btn' },
-    { id: 'preview', idx: '02', label: 'PREVIEW', sub: 'Live preview', tone: 'sky', targetSel: '#build-watch-toggle-btn' },
-    { id: 'autoexec', idx: '03', label: 'AUTO-APPROVE', sub: 'Ask / Auto', tone: 'amber', targetSel: '#auto-exec-btn' },
-    { id: 'auditseal', idx: '04', label: 'VERIFY LOG', sub: 'SHA-256 seal', tone: 'teal', targetSel: '#audit-seal-pill' },
-    { id: 'subagents', idx: '05', label: 'AGENTS', sub: 'Subagents', tone: 'violet', targetSel: '#subagents-pill-btn' },
-    { id: 'jobs', idx: '06', label: 'TASKS', sub: 'Background jobs', tone: 'coral', targetSel: '#jobs-pill-btn' },
+    { id: 'inspector', idx: '01', label: 'Inspector', sub: 'Diffs & trace', tone: 'teal', targetSel: '#split-toggle-btn' },
+    { id: 'preview', idx: '02', label: 'Preview', sub: 'Live preview', tone: 'sky', targetSel: '#build-watch-toggle-btn' },
+    { id: 'autoexec', idx: '03', label: 'Auto-approve', sub: 'Ask / Auto', tone: 'amber', targetSel: '#auto-exec-btn' },
+    { id: 'auditseal', idx: '04', label: 'Verify log', sub: 'SHA-256 seal', tone: 'teal', targetSel: '#audit-seal-pill' },
+    { id: 'subagents', idx: '05', label: 'Agents', sub: 'Subagents', tone: 'violet', targetSel: '#subagents-pill-btn' },
+    { id: 'jobs', idx: '06', label: 'Tasks', sub: 'Background jobs', tone: 'coral', targetSel: '#jobs-pill-btn' },
+    { id: 'voice', idx: '07', label: 'Voice', sub: 'Ctrl+Shift+V', tone: 'teal', targetSel: '#desktop-mic-btn' },
+    { id: 'sight', idx: '08', label: 'Eye / Hand', sub: 'Ctrl+Shift+E', tone: 'sky', targetSel: '#desktop-sight-btn' },
   ];
+
+  const SETTINGS_ICON_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M12.2 3.8l-1.1 1.1M4.9 11.1l-1.1 1.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+  const CHEVRON_SVG = '<svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
   const EFFORT_ITEMS = [
     { id: 'off', label: 'OFF', sub: 'Direct', readout: 'OFF · DIRECT', color: '#7f7c76' },
@@ -197,15 +202,15 @@
       .replace(/"/g, '&quot;');
   }
 
-  function shortLabel(str, max = 18) {
+  function shortLabel(str, max = 26) {
     const clean = String(str || '').trim();
-    if (!clean) return 'NEW CHAT';
+    if (!clean) return 'Chats';
     return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
   }
 
-  function shortModel(str, max = 16) {
+  function shortModel(str, max = 28) {
     const clean = String(str || '').trim();
-    if (!clean) return 'ENGINE';
+    if (!clean) return 'Model';
     const base = clean.split('/').pop() || clean;
     return base.length > max ? `${base.slice(0, max - 1)}…` : base;
   }
@@ -251,11 +256,11 @@
     wrap.innerHTML = `
       <button type="button" class="m01-exp-trigger" aria-expanded="false" aria-haspopup="true">
         <span class="m01-exp-led" aria-hidden="true"></span>
-        <span class="m01-exp-idx">${esc(opts.idx || '01')}</span>
-        <span class="m01-exp-name">${esc(opts.name || 'DECK')}</span>
+        ${opts.icon ? `<span class="m01-exp-icon" aria-hidden="true">${opts.icon}</span>` : ''}
+        <span class="m01-exp-idx">${esc(opts.idx || '')}</span>
+        <span class="m01-exp-name">${esc(opts.name || 'Menu')}</span>
         <span class="m01-exp-badge hidden"></span>
-        <span class="m01-exp-sep" aria-hidden="true"></span>
-        <span class="m01-exp-dots" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <span class="m01-exp-chev" aria-hidden="true">${CHEVRON_SVG}</span>
       </button>
       <div class="m01-exp-deck" role="menu">
         <div class="m01-exp-hairline" aria-hidden="true"></div>
@@ -338,9 +343,9 @@
 
     // 1. CHATS / SESSIONS CARTRIDGE (Topbar Left #1)
     if (topLeft && !document.getElementById('m01-desk-sessions-pill')) {
-      const sessPill = createPillShell('m01-desk-sessions-pill', 'CHATS', 'CTRL+B · SCROLL', {
-        idx: 'CH',
-        name: 'CHATS',
+      const sessPill = createPillShell('m01-desk-sessions-pill', 'Chats', 'Ctrl+B', {
+        idx: '',
+        name: 'Chats',
         wide: true,
       });
       sessPill.setAttribute('data-tone', 'teal');
@@ -422,18 +427,18 @@
       topLeft.insertBefore(sessPill, topLeft.firstChild);
     }
 
-    // 2. PANELS & TOOLS DECK (Topbar Left #2 — Inspector, Preview, Auto-approve, Agents, Tasks)
+    // 2. TOOLS DECK (Topbar Left #2 — Inspector, Preview, Auto-approve, Agents, Tasks, Voice, Sight)
     if (topLeft && !document.getElementById('m01-desk-panels-pill')) {
-      const panelsPill = createPillShell('m01-desk-panels-pill', 'PANELS & TOOLS', 'WORKSPACE · ESC', {
-        idx: 'PN',
-        name: 'PANELS',
+      const panelsPill = createPillShell('m01-desk-panels-pill', 'Tools', 'Workspace', {
+        idx: '',
+        name: 'Tools',
       });
       panelsPill.setAttribute('data-tone', 'amber');
       const grid = panelsPill.querySelector('.m01-exp-grid');
-      grid.classList.add('cols-3');
+      grid.classList.add('cols-2');
       grid.innerHTML = PANEL_ACTIONS.map((act, i) => {
-        const col = i % 3;
-        const row = Math.floor(i / 3);
+        const col = i % 2;
+        const row = Math.floor(i / 2);
         const fx = -45 - col * 60;
         const fy = -38 - row * 42;
         return `
@@ -468,9 +473,10 @@
 
     // 3. SETTINGS (Topbar Right — Views & Config; themes live inside Settings -> General)
     if (topRight && !document.getElementById('m01-desk-mode-pill')) {
-      const modePill = createPillShell('m01-desk-mode-pill', 'SETTINGS', 'SCROLL · ESC', {
-        idx: '01',
-        name: 'SETTINGS',
+      const modePill = createPillShell('m01-desk-mode-pill', 'Settings', 'Esc', {
+        idx: '',
+        name: 'Settings',
+        icon: SETTINGS_ICON_SVG,
         alignRight: true,
       });
       const grid = modePill.querySelector('.m01-exp-grid');
@@ -513,9 +519,9 @@
     // 4. INSPECTOR SIDECAR CARTRIDGE
     const splitTabs = document.getElementById('split-tabs');
     if (splitTabs && !document.getElementById('m01-desk-sidecar-pill')) {
-      const scPill = createPillShell('m01-desk-sidecar-pill', 'M-01 // SIDECAR INSPECTOR', '5 LENSES', {
-        idx: '01',
-        name: 'SCREEN / DIFF',
+      const scPill = createPillShell('m01-desk-sidecar-pill', 'Inspector', '5 views', {
+        idx: '',
+        name: 'Screen / Diff',
       });
       const grid = scPill.querySelector('.m01-exp-grid');
       grid.classList.add('cols-2');
@@ -549,9 +555,9 @@
     // 5. COMPACT COMPOSER MODEL SELECTOR (Dual-Column C2: Grouped Models + Pixel Scope Fader)
     const composerRight = document.querySelector('.composer-right');
     if (composerRight && !document.getElementById('m01-desk-hw-pill')) {
-      const hwPill = createPillShell('m01-desk-hw-pill', 'MODEL & THINKING', 'VRAM · KV · EFFORT', {
+      const hwPill = createPillShell('m01-desk-hw-pill', 'Model & Thinking', 'Effort', {
         idx: '',
-        name: 'MODEL',
+        name: 'Model',
         alignRight: true,
         dropUp: true,
       });
@@ -723,6 +729,8 @@
       '#kv-label',
       '#approval-count',
       '#header-title',
+      '#desktop-mic-btn',
+      '#desktop-sight-btn',
     ].forEach((sel) => {
       const node = document.querySelector(sel);
       if (node) obs.observe(node, { attributes: true, childList: true, subtree: true, characterData: true });
@@ -747,15 +755,15 @@
     const activeNode = realNodes.find((n) => n.classList.contains('active'));
     const rawTitle = activeNode?.querySelector('.session-title')?.textContent?.trim() || '';
     const isGeneric = !rawTitle || /^(new chat|new session|chat)$/i.test(rawTitle);
-    const activeTitle = isGeneric ? 'CHATS' : rawTitle;
+    const activeTitle = isGeneric ? 'Chats' : rawTitle;
     const anyRunning = realNodes.some((n) => n.classList.contains('running'));
 
     sessPill.setAttribute('data-tone', anyRunning ? 'coral' : 'teal');
-    sessPill.querySelector('.m01-exp-name').textContent = shortLabel(activeTitle, 20).toUpperCase();
+    sessPill.classList.toggle('is-running', anyRunning);
+    sessPill.querySelector('.m01-exp-name').textContent = shortLabel(activeTitle, 26);
     const badge = sessPill.querySelector('.m01-exp-badge');
     if (badge) {
-      badge.textContent = String(realNodes.length);
-      badge.classList.toggle('hidden', realNodes.length === 0);
+      badge.classList.add('hidden');
     }
 
     const grid = sessPill.querySelector('.m01-sess-grid');
@@ -851,7 +859,7 @@
       || document.getElementById('gpu-conn-dot')?.classList.contains('ok');
 
     hwPill.setAttribute('data-tone', online ? 'teal' : 'amber');
-    hwPill.querySelector('.m01-exp-name').textContent = shortModel(modelTxt, 14).toUpperCase();
+    hwPill.querySelector('.m01-exp-name').textContent = shortModel(modelTxt, 28);
     const badge = hwPill.querySelector('.m01-exp-badge');
     if (badge) {
       badge.classList.add('hidden');
@@ -936,23 +944,26 @@
       });
     }
 
-    // Sync Panels & Tools Deck (Topbar Left)
+    // Sync Tools Deck (Topbar Left)
     const panelsPill = document.getElementById('m01-desk-panels-pill');
     if (panelsPill) {
       const splitOpen = document.getElementById('split-toggle-btn')?.getAttribute('aria-pressed') === 'true';
       const prevOpen = document.getElementById('build-watch-toggle-btn')?.getAttribute('aria-pressed') === 'true';
       const autoOn = document.getElementById('auto-exec-btn')?.classList.contains('on');
       const autoLbl = document.getElementById('auto-exec-label')?.textContent || 'Confirm';
+      const voiceOn = document.getElementById('desktop-mic-btn')?.classList.contains('active')
+        || document.getElementById('desktop-mic-btn')?.classList.contains('speaking');
+      const sightOn = document.getElementById('desktop-sight-btn')?.classList.contains('active');
       panelsPill.querySelector('[data-m01-panel="inspector"]')?.classList.toggle('is-active', Boolean(splitOpen));
       panelsPill.querySelector('[data-m01-panel="preview"]')?.classList.toggle('is-active', Boolean(prevOpen));
       panelsPill.querySelector('[data-m01-panel="autoexec"]')?.classList.toggle('is-active', Boolean(autoOn));
+      panelsPill.querySelector('[data-m01-panel="voice"]')?.classList.toggle('is-active', Boolean(voiceOn));
+      panelsPill.querySelector('[data-m01-panel="sight"]')?.classList.toggle('is-active', Boolean(sightOn));
       const autoSub = panelsPill.querySelector('[data-m01-panel-sub="autoexec"]');
       if (autoSub) autoSub.textContent = `Mode: ${autoLbl}`;
-      const activeCount = [splitOpen, prevOpen, autoOn].filter(Boolean).length;
       const badge = panelsPill.querySelector('.m01-exp-badge');
       if (badge) {
-        badge.textContent = String(activeCount);
-        badge.classList.toggle('hidden', activeCount === 0);
+        badge.classList.add('hidden');
       }
     }
 

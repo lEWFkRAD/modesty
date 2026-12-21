@@ -120,9 +120,9 @@
       return 'approval';
     }
     const cond = (document.getElementById('condition-pill')?.textContent || '').trim().toLowerCase();
-    if (/approv|confirm|gate|wait/.test(cond)) return 'approval';
-    if (/tool|exec|run|shell|read|search|build/.test(cond)) return 'tools';
-    if (/stream|think|generat|reply|working|busy/.test(cond)) return 'streaming';
+    if (/\b(approv\w*|confirm\w*|gate\w*|wait\w*)\b/.test(cond)) return 'approval';
+    if (/\b(tool\w*|exec\w*|run|running|shell|reading|search\w*|build\w*)\b/.test(cond)) return 'tools';
+    if (/\b(stream\w*|think\w*|generat\w*|reply\w*|working|busy)\b/.test(cond)) return 'streaming';
     const anyRunning = Boolean(document.querySelector('#sessions .session-item.running'));
     if (anyRunning) return 'streaming';
     return 'idle';
@@ -132,14 +132,9 @@
     document.body.dataset.postfxState = detectHarnessState();
   }
 
-  function firePulse(cfg) {
-    if (!cfg || cfg.fringe <= 0) return;
-    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const app = document.querySelector('.workspace');
-    if (!app) return;
-    app.classList.remove('is-postfx-pulse');
-    void app.offsetWidth;
-    app.classList.add('is-postfx-pulse');
+  function firePulse() {
+    // Intentionally disabled: animating filter: drop-shadow on .workspace forces
+    // a full-window rasterization hitch on WebKitGTK right as menus open or sends fire.
   }
 
   function syncSettingsUI(cfg) {
@@ -203,13 +198,6 @@
         firePulse(cfg);
       });
     }
-
-    // Momentary chromatic fringe pulse on send & exploding deck triggers
-    document.addEventListener('click', (e) => {
-      if (e.target.closest('#send') || e.target.closest('.m01-exp-trigger')) {
-        firePulse(cfg);
-      }
-    });
 
     // Wayland/WebKitGTK keyboard focus recovery when clicking into composer or any text field
     document.addEventListener('pointerdown', (e) => {

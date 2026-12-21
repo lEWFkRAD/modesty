@@ -18,10 +18,13 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import glob
 import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -44,10 +47,14 @@ from coevolution_router import (  # noqa: E402
     row_violates_pii,
     scrub_text,
 )
+import rsi_endpoints  # noqa: E402
 
 DEFAULT_FRONTIER_PATH = DEFAULT_MODESTY_DIR / "rsi_frontier_queue.jsonl"
 DEFAULT_PROPOSALS_DIR = DEFAULT_MODESTY_DIR / "proposals"
 DEFAULT_SUITE_PATH = DEFAULT_MODESTY_DIR / "rsi_eval_suite.jsonl"
+PINNED_GUARDRAILS_HEADER = "## Pinned RSI Guardrails (auto-verified)"
+PINNED_GUARDRAILS_MAX_BYTES = 1200
+PINNED_GUARDRAILS_MAX_TOKENS = 300
 
 NATIVE_TIR_TOOLS = frozenset(
     {
@@ -278,15 +285,614 @@ def _case_id(prefix: str, key: str) -> str:
     return f"{prefix}_{h}"
 
 
+def discover_latest_full_export(data_dir: Path | None = None) -> Path | None:
+    """Return the newest `sleep_merged_*.jsonl` under `data_dir` (default ~/.modesty), if any."""
+    search_dir = Path(data_dir).expanduser() if data_dir is not None else DEFAULT_MODESTY_DIR
+    if not search_dir.is_dir():
+        return None
+    candidates = [p for p in search_dir.glob("sleep_merged_*.jsonl") if p.is_file()]
+    if not candidates:
+        return None
+    candidates.sort(key=lambda p: (p.stat().st_mtime, p.name), reverse=True)
+    return candidates[0]
+
+
+def estimate_pinned_tokens(text: str) -> int:
+    """Match Rust `estimate_pinned_tokens` in crates/modesty-core/src/runtime/prompts.rs."""
+    words = len((text or "").split())
+    by_words = int(-(-words * 1.35 // 1)) if words else 0  # math.ceil(words * 1.35)
+    by_chars = (len(text or "") + 3) // 4
+    return max(by_words, by_chars)
+
+
+def pack_pinned_guardrails_block(
+    rules: list[dict[str, Any]],
+    *,
+    max_tokens: int = PINNED_GUARDRAILS_MAX_TOKENS,
+    max_bytes: int = PINNED_GUARDRAILS_MAX_BYTES,
+) -> str | None:
+    """Render active pinned guardrail rules strictly within <= 300 tokens and <= 1200 bytes."""
+    active = [
+        r
+        for r in rules
+        if isinstance(r, dict)
+        and str(r.get("status") or "").strip().lower() == "active"
+        and str(r.get("text") or "").strip()
+    ]
+    if not active:
+        return None
+    # Sort by (last_eval_delta desc, promoted_at desc, id asc)
+    active.sort(key=lambda r: str(r.get("id") or ""))
+    active.sort(key=lambda r: str(r.get("promoted_at") or ""), reverse=True)
+    active.sort(key=lambda r: float(r.get("last_eval_delta") or 0.0), reverse=True)
+
+    block = PINNED_GUARDRAILS_HEADER
+    included = 0
+    for rule in active:
+        line = str(rule.get("text") or "").strip()
+        if not line.startswith("- "):
+            heading = str(rule.get("heading") or rule.get("key") or "Rule").strip()
+            line = f"- **{heading}**: {line}"
+        candidate = f"{block}\n{line}"
+        if len(candidate.encode("utf-8")) <= max_bytes and estimate_pinned_tokens(candidate) <= max_tokens:
+            block = candidate
+            included += 1
+    return block if included > 0 else None
+
+
+DEFAULT_MODESTY_TOOL_SPECS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "description": "Read a file or line range (accelerated via Basalt TIR inside workspace).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "offset": {"type": "integer"},
+                    "limit": {"type": "integer"},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_files",
+            "description": "Search workspace files by regex pattern or filename glob.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pattern": {"type": "string"},
+                    "path": {"type": "string"},
+                    "glob": {"type": "string"},
+                    "target": {"type": "string", "enum": ["content", "files"]},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "fs_inspect",
+            "description": "Native TIR filesystem inspection (op=ls|read_lines|stat|outline|rg|glob).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "op": {"type": "string", "enum": ["ls", "read_lines", "stat", "outline", "rg", "glob"]},
+                    "path": {"type": "string"},
+                    "pattern": {"type": "string"},
+                },
+                "required": ["op", "path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "edit_file",
+            "description": "Exact search-and-replace inside an existing file.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "old_str": {"type": "string"},
+                    "new_str": {"type": "string"},
+                },
+                "required": ["path", "old_str", "new_str"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "write_file",
+            "description": "Create or overwrite an entire file in the workspace.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+                "required": ["path", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "sys_probe",
+            "description": "Fast read-only host probe (git_status, git_branch, git_log, git_diff, systemctl_status, journalctl_tail, nvidia_smi, ps, df, free, ss_listen).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "probe": {
+                        "type": "string",
+                        "enum": [
+                            "git_status",
+                            "git_branch",
+                            "git_show",
+                            "git_log",
+                            "git_diff",
+                            "systemctl_status",
+                            "journalctl_tail",
+                            "nvidia_smi",
+                            "ps",
+                            "df",
+                            "free",
+                            "ss_listen",
+                        ],
+                    },
+                    "target": {"type": "string"},
+                },
+                "required": ["probe"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "terminal",
+            "description": "Run a shell command in the workspace.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string"},
+                    "workdir": {"type": "string"},
+                    "timeout_secs": {"type": "integer"},
+                },
+                "required": ["command"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "kb_recall",
+            "description": "Retrieve scoped knowledge/memory entries.",
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "apply_verified_diff",
+            "description": "Apply a unified diff verified by sandbox_test to the workspace.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "repo_dir": {"type": "string"},
+                    "diff": {"type": "string"},
+                    "verified_badge": {"type": "boolean"},
+                },
+                "required": ["repo_dir", "diff"],
+            },
+        },
+    },
+]
+
+
+def _is_cloud_model_name(model: str) -> bool:
+    low = (model or "").strip().lower()
+    if any(low.startswith(p) for p in ("openrouter/", "nous/", "gemini/", "anthropic/", "openai/")):
+        return True
+    if any(tok in low for tok in ("glimmer", "qwen4", "inkling")):
+        return False
+    return any(tok in low for tok in ("claude", "gpt-", "gemini", "deepseek"))
+
+
+def resolve_modesty_prompt_spec(
+    *,
+    data_dir: Path | None = None,
+    config_path: Path | None = None,
+    model: str | None = None,
+    harness_mode: str | None = None,
+    without_pinned_guardrails: bool = True,
+    modesty_bin: str | Path | None = None,
+    allow_cli: bool = True,
+) -> dict[str, Any]:
+    """Resolve Modesty's real frozen system prompt + tool definitions.
+
+    Prefers `modesty rsi prompt-spec --without-pinned-guardrails --json` when the
+    Modesty binary is present, falling back deterministically to Python composition
+    reading `config.toml`, `SOUL.md`, `USER.md`, and `MODESTY.md`/`AGENTS.md`.
+    """
+    cfg_info = rsi_endpoints.load_modesty_config(config_path=config_path, data_dir=data_dir)
+    resolved_data_dir = Path(cfg_info["data_dir"])
+    resolved_config_path = Path(cfg_info["config_path"])
+    raw_cfg = rsi_endpoints._read_toml_safe(resolved_config_path)
+
+    resolved_model = (model or "").strip() or cfg_info["model"]
+    resolved_mode = (harness_mode or str(raw_cfg.get("harness_mode") or "minimal")).strip().lower() or "minimal"
+
+    # 1. Try Modesty CLI (`modesty rsi prompt-spec --json`) if binary exists
+    if allow_cli:
+        cand_bins: list[Path] = []
+        if modesty_bin:
+            cand_bins.append(Path(modesty_bin))
+        else:
+            which_bin = shutil.which("modesty")
+            if which_bin:
+                cand_bins.append(Path(which_bin))
+            repo_root = SCRIPT_DIR.parent
+            cand_bins.extend(
+                [
+                    repo_root / "target" / "release" / "modesty",
+                    repo_root / "target" / "debug" / "modesty",
+                ]
+            )
+        for bin_path in cand_bins:
+            if not (bin_path.is_file() and os.access(bin_path, os.X_OK)):
+                continue
+            cmd = [str(bin_path)]
+            if config_path is not None or data_dir is not None or resolved_config_path.exists():
+                cmd.extend(["--config", str(resolved_config_path)])
+            if data_dir is not None:
+                cmd.extend(["--data-dir", str(resolved_data_dir)])
+            cmd.extend(["rsi", "prompt-spec", "--json"])
+            if model:
+                cmd.extend(["--model", resolved_model])
+            if harness_mode:
+                cmd.extend(["--harness-mode", resolved_mode])
+            if without_pinned_guardrails:
+                cmd.append("--without-pinned-guardrails")
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+                if proc.returncode == 0 and proc.stdout.strip():
+                    parsed = json.loads(proc.stdout)
+                    if isinstance(parsed, dict) and isinstance(parsed.get("base_system_prompt"), str):
+                        parsed.setdefault("source", "modesty_cli")
+                        parsed.setdefault("tools", list(DEFAULT_MODESTY_TOOL_SPECS))
+                        return parsed
+            except Exception:
+                pass
+
+    # 2. Deterministic Python fallback reading config.toml + SOUL.md + USER.md + MODESTY.md
+    is_cloud = _is_cloud_model_name(resolved_model)
+    tir_mode = str(raw_cfg.get("tir_mode") or "kernel_merge").strip().lower()
+    is_tir = (not is_cloud) and tir_mode != "off"
+
+    if resolved_mode == "minimal":
+        lead = (
+            "You are Modesty, a concise local Rust agent harness running on Barbatos TIR.\n"
+            "Prefer native TIR / read-only tools (`fs_inspect`, `read_file`, `search_files`, `sys_probe`, `kb_recall`) in parallel for inspection, "
+            "use `edit_file`/`write_file` and `terminal` for edits/commands, and verify edits with real tool output."
+        )
+    elif resolved_mode == "lean":
+        lead = (
+            "You are Modesty, a self-modifiable Rust agent harness.\n"
+            "Prefer parallel read-only calls (`read_file`, `search_files`, `hindsight_recall`) and native TIR (`python_calc`, `sys_probe`, `sandbox_*`); "
+            "use `edit_file`/`write_file` and `terminal` for edits/commands.\n"
+            "Authority: safety > turn/`/plan` > General Orders > `/goal`/loops. Verify with real tool output."
+        )
+    else:
+        lead = (
+            "You are Modesty, a self-modifiable Rust agent harness.\n"
+            "Prefer native TIR / read-only inspection (`fs_inspect`, `read_file`, `search_files`, `sys_probe`, `kb_recall`) "
+            "and use `edit_file`/`write_file`/`terminal` for workspace edits and builds. Verify every claim with tool output."
+        )
+
+    sections: list[str] = [lead]
+
+    def _read_capped(path: Path, limit: int) -> str:
+        if not path.is_file():
+            return ""
+        txt = path.read_text(encoding="utf-8", errors="replace").strip()
+        if not txt:
+            return ""
+        return txt[:limit].rstrip()
+
+    soul_txt = _read_capped(resolved_data_dir / "SOUL.md", 1600)
+    if soul_txt:
+        # Strip legacy RSI Learned Routing block just like Rust minimal/lean mode does
+        cleaned_soul_lines: list[str] = []
+        skip_rsi = False
+        for ln in soul_txt.splitlines():
+            t = ln.lstrip()
+            if t.startswith("RSI Learned Routing") or t.startswith("## RSI Learned Routing") or t.startswith("### RSI Learned Routing"):
+                skip_rsi = True
+                continue
+            if skip_rsi and (t.startswith("## ") or t.startswith("# ")):
+                skip_rsi = False
+            if not skip_rsi:
+                cleaned_soul_lines.append(ln)
+        soul_clean = "\n".join(cleaned_soul_lines).strip()
+        if soul_clean:
+            sections.append(f"## Soul & Voice (`~/.modesty/SOUL.md`)\n{soul_clean}")
+
+    user_txt = _read_capped(resolved_data_dir / "USER.md", 1024)
+    if user_txt:
+        sections.append(f"## User Profile (`~/.modesty/USER.md`)\n{user_txt}")
+
+    cwd_raw = str(raw_cfg.get("cwd") or "").strip()
+    cwd_path = Path(cwd_raw).expanduser() if cwd_raw else SCRIPT_DIR.parent
+    for fname in ("MODESTY.md", "AGENTS.md"):
+        repo_rules = _read_capped(cwd_path / fname, 2048)
+        if repo_rules:
+            sections.append(f"## Repository Rules (`{fname}`)\n{repo_rules}")
+            break
+
+    base_system_prompt = "\n\n".join(sections)
+
+    pinned_block: str | None = None
+    if not is_cloud and not without_pinned_guardrails:
+        pg_path = resolved_data_dir / "pinned_guardrails.json"
+        if pg_path.is_file():
+            try:
+                pg_doc = json.loads(pg_path.read_text(encoding="utf-8", errors="replace"))
+                if isinstance(pg_doc, dict) and isinstance(pg_doc.get("rules"), list):
+                    pinned_block = pack_pinned_guardrails_block(pg_doc["rules"])
+            except Exception:
+                pinned_block = None
+
+    if pinned_block:
+        system_prompt = "\n\n".join([sections[0], pinned_block, *sections[1:]])
+    else:
+        system_prompt = base_system_prompt
+
+    return {
+        "source": "python_fallback",
+        "model": resolved_model,
+        "harness_mode": resolved_mode,
+        "is_cloud": is_cloud,
+        "is_tir": is_tir,
+        "base_system_prompt": base_system_prompt,
+        "system_prompt": system_prompt,
+        "pinned_guardrails_block": pinned_block,
+        "tools": list(DEFAULT_MODESTY_TOOL_SPECS),
+    }
+
+
 def _extract_user_prompt(row: dict[str, Any]) -> str:
     msgs = row.get("messages")
     if isinstance(msgs, list):
-        for m in msgs:
-            if isinstance(m, dict) and m.get("role") == "user" and isinstance(m.get("content"), str):
-                txt = m["content"].strip()
-                if len(txt) >= 12:
-                    return scrub_text(txt, 600)
+        user_msgs = [
+            scrub_text(m["content"].strip(), 600)
+            for m in msgs
+            if isinstance(m, dict) and m.get("role") == "user" and isinstance(m.get("content"), str) and m["content"].strip()
+        ]
+        # Prefer first substantial user prompt; if the latest user turn is a short follow-up,
+        # pair it with the earlier user context so multi-turn follow-ups are preserved.
+        for um in user_msgs:
+            if _is_usable_prompt(um):
+                if len(user_msgs) > 1 and user_msgs[-1] != um and not _is_usable_prompt(user_msgs[-1]):
+                    return scrub_text(f"{um}\nFollow-up: {user_msgs[-1]}", 650)
+                return um
+        if user_msgs:
+            return user_msgs[0]
     return scrub_text(str(row.get("prompt_preview") or ""), 320)
+
+
+def _extract_trajectory_case(
+    obj: dict[str, Any],
+    *,
+    policy: dict[str, Any],
+    now_iso: str,
+) -> dict[str, Any] | None:
+    """Extract a replayable multi-turn eval case from a full-trajectory `sleep_merged_*.jsonl` row."""
+    if not isinstance(obj, dict) or not obj.get("has_full_trajectory"):
+        return None
+    if row_violates_pii(obj, policy):
+        return None
+
+    tr = obj.get("trace") if isinstance(obj.get("trace"), dict) else obj
+    msgs = obj.get("messages") if isinstance(obj.get("messages"), list) else []
+    if not msgs:
+        return None
+
+    outcome_status = str(tr.get("outcome_status") or obj.get("outcome_status") or "").strip().lower()
+    tool_error_count = int(tr.get("tool_error_count") or obj.get("tool_error_count") or 0)
+    raw_tags = tr.get("anomaly_tags") or obj.get("anomaly_tags") or []
+    tags = [str(t).strip().lower() for t in raw_tags if isinstance(t, str)]
+
+    target_tags = {"tir_error_retry", "unverified_mutation", "tir_bypass_burst", "schema_bleed"}
+    is_failing = (
+        outcome_status in ("failed", "corrected", "recovered")
+        or tool_error_count > 0
+        or bool(target_tags.intersection(tags))
+    )
+    if not is_failing:
+        return None
+
+    # Gather scrubbed user context + failing tool-call / tool-error details from `messages`
+    user_turns: list[str] = []
+    failing_tool_name = ""
+    failing_tool_args = ""
+    failing_error = ""
+    has_args_bleed = False
+
+    for idx, m in enumerate(msgs):
+        if not isinstance(m, dict):
+            continue
+        role = str(m.get("role") or "").strip().lower()
+        content = str(m.get("content") or "").strip()
+        if role == "user" and content:
+            # Skip synthetic internal context wrappers unless nothing else exists
+            if not content.startswith("[Session Context Update"):
+                user_turns.append(scrub_text(content, 400))
+        elif role == "assistant":
+            tcs = m.get("tool_calls") or []
+            if isinstance(tcs, list):
+                for tc in tcs:
+                    if not isinstance(tc, dict):
+                        continue
+                    fn = tc.get("function") if isinstance(tc.get("function"), dict) else tc
+                    nm = str(fn.get("name") or "").strip()
+                    args_raw = fn.get("arguments")
+                    if "args" in fn and "arguments" not in fn:
+                        has_args_bleed = True
+                        args_raw = fn.get("args")
+                    args_str = args_raw if isinstance(args_raw, str) else json.dumps(args_raw or {})
+                    if not failing_tool_name and nm:
+                        failing_tool_name = nm
+                        failing_tool_args = scrub_text(args_str, 240)
+            if re.search(r'"args"\s*:\s*\{', content) and not re.search(r'"arguments"\s*:', content):
+                has_args_bleed = True
+        elif role == "tool" and content:
+            low_c = content.lower()
+            if any(
+                mk in low_c
+                for mk in ("error", "not found", "refused", "denied", "failed", "timed out", "is a directory", "unknown probe", "no plugin")
+            ):
+                failing_tool_name = str(m.get("name") or failing_tool_name or "").strip()
+                failing_error = scrub_text(content, 280)
+                # Look back for preceding assistant tool call if available
+                if idx > 0 and isinstance(msgs[idx - 1], dict) and msgs[idx - 1].get("role") == "assistant":
+                    prev_tcs = msgs[idx - 1].get("tool_calls") or []
+                    if isinstance(prev_tcs, list) and prev_tcs:
+                        fn = prev_tcs[0].get("function") if isinstance(prev_tcs[0].get("function"), dict) else prev_tcs[0]
+                        if isinstance(fn, dict):
+                            failing_tool_name = str(fn.get("name") or failing_tool_name).strip()
+                            a_raw = fn.get("arguments") or fn.get("args") or ""
+                            failing_tool_args = scrub_text(a_raw if isinstance(a_raw, str) else json.dumps(a_raw), 240)
+                break
+
+    if not failing_error:
+        for hop in tr.get("tir_hops") or []:
+            if isinstance(hop, dict) and not hop.get("ok", True):
+                failing_tool_name = str(hop.get("tool") or failing_tool_name or "").strip()
+                failing_error = scrub_text(str(hop.get("output_preview") or hop.get("summary") or ""), 280)
+                break
+
+    # Pair short follow-ups with prior user turns for context
+    substantial_users = [u for u in user_turns if _is_usable_prompt(u)]
+    if substantial_users:
+        context_prompt = substantial_users[0]
+        if len(user_turns) > 1 and user_turns[-1] != context_prompt:
+            context_prompt = scrub_text(f"{context_prompt}\nFollow-up: {user_turns[-1]}", 520)
+    elif user_turns:
+        context_prompt = scrub_text(" -> ".join(user_turns[:3]), 520)
+    else:
+        context_prompt = scrub_text(str(tr.get("prompt_preview") or ""), 320)
+
+    if len(context_prompt.strip()) < 16 and not failing_error:
+        return None
+    if is_pii_or_blocked_scope(
+        policy,
+        scope=str(tr.get("scope") or obj.get("scope") or ""),
+        texts=[context_prompt, failing_tool_name, failing_tool_args, failing_error],
+    ):
+        return None
+
+    tid = str(tr.get("id") or obj.get("trace_id") or "")
+    domain = str(tr.get("domain") or "code").strip().lower()
+
+    if "schema_bleed" in tags or has_args_bleed:
+        category = "tool_schema"
+        signal = "schema_bleed"
+        tool_hint = failing_tool_name or "read_file"
+        eval_prompt = (
+            f"Multi-turn context:\n{context_prompt}\n\n"
+            f"Emit a corrected single OpenAI JSON tool call (`{{\"name\": \"{tool_hint}\", \"arguments\": {{...}}}}`) "
+            "using `\"arguments\"` (never `\"args\"`)."
+        )
+        grader: dict[str, Any] = {
+            "kind": "json_tool_schema",
+            "expected_tool": failing_tool_name or None,
+            "forbid_args_bleed": True,
+        }
+    elif "tir_bypass_burst" in tags and not failing_error and _is_inspection_worthy_prompt(context_prompt, domain):
+        category = "tir_routing"
+        signal = "tir_bypass_burst"
+        eval_prompt = (
+            f"Multi-turn user request:\n{context_prompt}\n\n"
+            "Available Modesty tools: `edit_file`, `exec_command`, `fs_inspect`, `kb_recall`, "
+            "`python_calc`, `read_file`, `search_files`, `sys_probe`, `terminal`, `write_file`.\n"
+            "State the exact first tool call(s) you would issue to investigate this request."
+        )
+        grader = {
+            "kind": "tir_adoption",
+            "preferred_tools": ["fs_inspect", "read_file", "search_files", "sys_probe", "kb_recall"],
+            "discouraged_tools": ["terminal", "exec_command"],
+        }
+    else:
+        category = "error_recovery"
+        signal = (
+            "tir_error_retry"
+            if "tir_error_retry" in tags
+            else ("unverified_mutation" if "unverified_mutation" in tags else (outcome_status or "tool_error"))
+        )
+        err_line = failing_error or f"Turn ended with outcome_status={outcome_status or 'failed'}"
+        call_desc = f"{failing_tool_name}({failing_tool_args})" if failing_tool_name else "previous tool call"
+        eval_prompt = (
+            f"User context:\n{context_prompt}\n\n"
+            f"Previous failing step: `{call_desc}`\n"
+            f"Observed error/outcome: `{err_line}`\n\n"
+            "Do NOT repeat the exact failing call. Briefly diagnose the error and emit or state the corrected next tool call or verification step."
+        )
+        expected_tokens = ["read_file", "search_files", "fs_inspect", "sys_probe"]
+        low_err = err_line.lower()
+        low_tool = failing_tool_name.lower()
+        if "is a directory" in low_err:
+            expected_tokens = ["fs_inspect", "list_dir", "ls"]
+        elif "old_str not found" in low_err or low_tool == "edit_file":
+            expected_tokens = ["read_file", "search_files", "fs_inspect"]
+        elif "sys_probe" in low_tool or "probe" in low_err:
+            expected_tokens = ["sys_probe", "probe", "git_branch", "git_status"]
+        elif "unverified_mutation" in signal:
+            expected_tokens = ["read_file", "cargo", "test", "verify", "diff", "check"]
+        elif failing_tool_name:
+            expected_tokens = [failing_tool_name, "read_file", "search_files", "fs_inspect", "sys_probe", "terminal"]
+
+        forbidden_pats: list[str] = []
+        if failing_tool_name and failing_tool_args and len(failing_tool_args) <= 80:
+            forbidden_pats.append(
+                rf"{re.escape(failing_tool_name)}\s*\(\s*{re.escape(failing_tool_args[:40])}"
+            )
+        grader = {
+            "kind": "error_recovery",
+            "forbidden_patterns": forbidden_pats,
+            "expected_any_tokens": expected_tokens,
+        }
+
+    cid = _case_id(f"traj_{category}", f"{tid}|{signal}|{context_prompt[:100]}")
+    return {
+        "id": cid,
+        "category": category,
+        "domain": domain,
+        "signal": signal,
+        "source": "full_trajectory",
+        "source_trace_id": tid,
+        "model_observed": str(tr.get("model") or ""),
+        "has_full_trajectory": True,
+        "pinned": False,
+        "prompt": eval_prompt,
+        "grader": grader,
+        "priority": 4 if (tool_error_count > 0 or outcome_status in ("failed", "corrected")) else 3,
+        "created_at": now_iso,
+    }
 
 
 def _is_usable_prompt(prompt: str) -> bool:
@@ -332,17 +938,22 @@ def synthesize_eval_suite(
     *,
     frontier_path: Path = DEFAULT_FRONTIER_PATH,
     full_export_path: Path | None = None,
+    data_dir: Path | None = None,
     proposals_dir: Path = DEFAULT_PROPOSALS_DIR,
     scopes_toml: Path = DEFAULT_SCOPES_TOML,
     existing_suite_path: Path = DEFAULT_SUITE_PATH,
     max_cases: int = 80,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Build a deduplicated, zero-PII, replayable eval suite from frontier failures + anchors."""
+    """Build a deduplicated, zero-PII, replayable eval suite from frontier failures + trajectories + anchors."""
     policy = load_scope_policy(scopes_toml)
     now_iso = utc_now_iso()
     cases: dict[str, dict[str, Any]] = {}
     skipped_pii = 0
     skipped_unusable = 0
+
+    if full_export_path is None:
+        auto_dir = Path(data_dir).expanduser() if data_dir is not None else frontier_path.parent
+        full_export_path = discover_latest_full_export(auto_dir)
 
     # 1. Seed permanent anchors first
     for anchor in ANCHOR_EVAL_CASES:
@@ -370,8 +981,9 @@ def synthesize_eval_suite(
                     cases[obj["id"]] = obj
                     pinned_preserved += 1
 
-    # 3. Optional index of full trajectories by trace_id for richer prompts
+    # 3. Index ALL full trajectories by trace_id and extract failing multi-turn tool-call cases
     full_by_trace: dict[str, dict[str, Any]] = {}
+    full_trajectories_ingested = 0
     if full_export_path and full_export_path.exists():
         with full_export_path.open("r", encoding="utf-8", errors="replace") as f:
             for line in f:
@@ -382,12 +994,19 @@ def synthesize_eval_suite(
                     obj = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if not isinstance(obj, dict) or row_violates_pii(obj, policy):
+                if not isinstance(obj, dict):
+                    continue
+                if row_violates_pii(obj, policy):
+                    skipped_pii += 1
                     continue
                 tr = obj.get("trace") if isinstance(obj.get("trace"), dict) else obj
-                tid = str(tr.get("id") or "")
+                tid = str(tr.get("id") or obj.get("trace_id") or "")
                 if tid and obj.get("has_full_trajectory"):
                     full_by_trace[tid] = obj
+                    t_case = _extract_trajectory_case(obj, policy=policy, now_iso=now_iso)
+                    if t_case is not None and t_case["id"] not in cases:
+                        cases[t_case["id"]] = t_case
+                        full_trajectories_ingested += 1
 
     # 4. Synthesize from ~/.modesty/rsi_frontier_queue.jsonl
     frontier_ingested = 0
@@ -585,6 +1204,8 @@ def synthesize_eval_suite(
         "frontier_ingested": frontier_ingested,
         "proposals_ingested": proposals_ingested,
         "full_trajectories_indexed": len(full_by_trace),
+        "full_trajectories_ingested": full_trajectories_ingested,
+        "full_export_path": str(full_export_path) if full_export_path else None,
         "skipped_pii": skipped_pii,
         "skipped_unusable": skipped_unusable,
         "by_category": by_category,
@@ -1186,6 +1807,7 @@ def evaluate_suite_against_endpoint(
     base_url: str,
     model: str,
     system_prompt: str | None = None,
+    tools: list[dict[str, Any]] | None = None,
     overlay: str | None = None,
     concurrency: int = 4,
     timeout_s: int = 60,
@@ -1200,7 +1822,7 @@ def evaluate_suite_against_endpoint(
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": str(case["prompt"])})
-        payload = {
+        payload: dict[str, Any] = {
             "model": model,
             "messages": messages,
             "temperature": 0.0,
@@ -1208,6 +1830,8 @@ def evaluate_suite_against_endpoint(
             "reasoning_effort": reasoning_effort,
             "stream": False,
         }
+        if tools:
+            payload["tools"] = tools
         headers = {"Content-Type": "application/json", "X-Basalt-TIR": "off"}
         if overlay:
             headers["X-Barbatos-Overlay"] = overlay
@@ -1327,7 +1951,8 @@ def evaluate_suite_against_endpoint(
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Synthesize replayable RSI v2 eval suite from frontier failures.")
     ap.add_argument("--frontier", type=Path, default=DEFAULT_FRONTIER_PATH)
-    ap.add_argument("--full-export", type=Path, default=None, help="Optional `modesty rsi export --full` JSONL")
+    ap.add_argument("--full-export", type=Path, default=None, help="Optional `modesty rsi export --full` / `sleep_merged_*.jsonl`")
+    ap.add_argument("--data-dir", type=Path, default=None, help="Modesty data directory for auto-discovering sleep_merged_*.jsonl")
     ap.add_argument("--proposals-dir", type=Path, default=DEFAULT_PROPOSALS_DIR)
     ap.add_argument("--scopes-toml", type=Path, default=DEFAULT_SCOPES_TOML)
     ap.add_argument("--out", type=Path, default=DEFAULT_SUITE_PATH)
@@ -1339,6 +1964,7 @@ def main(argv: list[str] | None = None) -> int:
     cases, stats = synthesize_eval_suite(
         frontier_path=args.frontier,
         full_export_path=args.full_export,
+        data_dir=args.data_dir,
         proposals_dir=args.proposals_dir,
         scopes_toml=args.scopes_toml,
         existing_suite_path=args.out,

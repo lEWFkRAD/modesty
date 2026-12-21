@@ -185,6 +185,15 @@ pub(crate) fn render_picker_modal(
     state: &AppState,
 ) {
     let pal = state.palette();
+    let session_title = format!(
+        " {} · type to find: {} · Tab swap · Enter ",
+        if state.workspace.archived {
+            "Reopen"
+        } else {
+            "Sessions"
+        },
+        sanitize_single_line(&state.workspace.query)
+    );
     let (title, items): (&str, Vec<ListItem>) = match modal {
         ActiveModal::ModelPicker { models, selected } => {
             let max_visible = 15usize;
@@ -257,7 +266,7 @@ pub(crate) fn render_picker_modal(
                     )))
                 })
                 .collect();
-            (" Switch Session (↑/↓ Enter · Esc close) ", list)
+            (session_title.as_str(), list)
         }
         _ => return,
     };

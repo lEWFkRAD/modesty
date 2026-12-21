@@ -629,6 +629,8 @@ impl<'a> SseStreamAccumulator<'a> {
             kv_folds: self.telemetry.kv_folds,
             kv_tokens_saved: self.telemetry.kv_tokens_saved,
             kiln_loop_passes: self.kiln_loop_passes,
+            barbatos_tir_hops: self.native_hops,
+            barbatos_loop_passes: self.native_depth,
             kiln_overlay_id: self.kiln_overlay_id,
             kiln_loop_mode: self.kiln_loop_mode,
             finish_reason: self.finish_reason,

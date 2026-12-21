@@ -190,12 +190,21 @@ function escAttr(s) {
   return escHtml(s);
 }
 
+function safeSliceEnd(str, targetLen) {
+  if (targetLen >= str.length) return str.length;
+  let end = targetLen;
+  // Never split a UTF-16 surrogate pair (emoji, etc.)
+  const code = str.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff && end < str.length) end += 1;
+  return end;
+}
+
 function createStreamMarkdownPainter(bub, onAfterPaint) {
   let committed = [];
   let rawMd = '';
-  let lastPaint = 0;
+  let displayedLen = 0;
+  let lastTs = 0;
   let raf = null;
-  let timer = null;
   let finalized = false;
 
   const ensureContainers = () => {
@@ -214,14 +223,13 @@ function createStreamMarkdownPainter(bub, onAfterPaint) {
   };
   const cancel = () => {
     if (raf) { cancelAnimationFrame(raf); raf = null; }
-    if (timer) { clearTimeout(timer); timer = null; }
   };
-  const paint = (streaming) => {
-    if (!bub || !rawMd) return;
+  const paint = (text, streaming) => {
+    if (!bub || !text) return;
     bub.classList.remove('hidden');
     if (!streaming) finalized = true;
     const { stableWrap, tailWrap } = ensureContainers();
-    const { stable, tail } = splitStableMarkdownBlocks(rawMd);
+    const { stable, tail } = splitStableMarkdownBlocks(text);
     let d = 0;
     while (d < committed.length && d < stable.length && committed[d] === stable[d]) d++;
     while (stableWrap.children.length > d) stableWrap.removeChild(stableWrap.lastElementChild);
@@ -236,24 +244,30 @@ function createStreamMarkdownPainter(bub, onAfterPaint) {
     tailWrap.innerHTML = tail.trim() ? renderMarkdown(tail, streaming) : '';
     if (typeof onAfterPaint === 'function') onAfterPaint();
   };
+  const step = (ts) => {
+    raf = null;
+    if (finalized) return;
+    const dt = lastTs ? Math.min(48, Math.max(4, ts - lastTs)) : 16;
+    lastTs = ts;
+    const backlog = rawMd.length - displayedLen;
+    if (backlog <= 0) return;
+    const stride = Math.max(Math.ceil(dt * 0.16), Math.ceil(backlog * Math.min(1, dt / 60)));
+    displayedLen = safeSliceEnd(rawMd, Math.min(rawMd.length, displayedLen + stride));
+    paint(rawMd.slice(0, displayedLen), true);
+    if (displayedLen < rawMd.length) {
+      raf = requestAnimationFrame(step);
+    }
+  };
   const schedule = () => {
-    if (finalized || raf || timer) return;
-    raf = requestAnimationFrame((ts) => {
-      raf = null;
-      if (finalized) return;
-      if (ts - lastPaint < 40) {
-        timer = setTimeout(() => { timer = null; schedule(); }, 36);
-        return;
-      }
-      lastPaint = ts;
-      paint(true);
-    });
+    if (finalized || raf) return;
+    lastTs = 0;
+    raf = requestAnimationFrame(step);
   };
   return {
     append(text) { rawMd += text; schedule(); },
     getText() { return rawMd; },
     isFinalized() { return finalized; },
-    flush() { cancel(); if (rawMd) paint(false); },
+    flush() { cancel(); displayedLen = rawMd.length; if (rawMd) paint(rawMd, false); },
     cancel,
   };
 }
@@ -842,6 +856,7 @@ async function setAutoApprove(enabled) {
 
 function setStreamingUi(isStreaming) {
   busy = isStreaming;
+  window.ThemeBgEngine?.setStreaming?.(isStreaming);
   if (!isStreaming) {
     document.body.dataset.workMode = 'idle';
   } else if (!document.body.dataset.workMode || document.body.dataset.workMode === 'idle') {
@@ -926,7 +941,7 @@ function switchView(name) {
   }
   if (name === 'memory') loadMemory();
   if (name === 'gateways') loadGateways();
-  if (name === 'approvals') loadApprovals();
+  if (name === 'approvals') { loadApprovals(); loadSettings(); }
   if (name === 'rsi') loadRsi();
   if (name === 'audit') loadAudit();
   if (name === 'plugins') loadPluginsAndVault();
@@ -1483,6 +1498,9 @@ let chatPinnedToBottom = true;
 let lastChatScrollTop = 0;
 let lastProgrammaticScrollTop = -1;
 let programmaticScrollUntil = 0;
+let scrollPillRaf = 0;
+let scrollChatRaf = 0;
+let pendingScrollForce = false;
 
 function unpinChatScroll() {
   chatPinnedToBottom = false;
@@ -1509,19 +1527,50 @@ function updateScrollLatestPill() {
   pill.classList.toggle('hidden', chatPinnedToBottom || distFromBottom <= 48);
 }
 
-function scrollChat(force = false) {
+function scheduleScrollLatestPill() {
+  if (scrollPillRaf) return;
+  scrollPillRaf = requestAnimationFrame(() => {
+    scrollPillRaf = 0;
+    updateScrollLatestPill();
+  });
+}
+
+function applyScrollChat(force, smooth = false) {
   const sc = $('#chat-scroll');
   if (!sc) return;
   if (force || chatPinnedToBottom) {
     chatPinnedToBottom = true;
-    sc.scrollTop = sc.scrollHeight;
-    lastChatScrollTop = sc.scrollTop;
-    lastProgrammaticScrollTop = sc.scrollTop;
-    programmaticScrollUntil = performance.now() + 80;
+    const targetTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
+    if (smooth && Math.abs(targetTop - sc.scrollTop) > 12 && typeof sc.scrollTo === 'function') {
+      sc.scrollTo({ top: targetTop, behavior: 'smooth' });
+      programmaticScrollUntil = performance.now() + 420;
+    } else if (sc.scrollTop !== targetTop) {
+      sc.scrollTop = targetTop;
+      programmaticScrollUntil = performance.now() + 80;
+    }
+    lastChatScrollTop = targetTop;
+    lastProgrammaticScrollTop = targetTop;
     $('#scroll-latest-btn')?.classList.add('hidden');
   } else {
     updateScrollLatestPill();
   }
+}
+
+function scrollChat(force = false, smooth = false) {
+  if (smooth) {
+    if (scrollChatRaf) { cancelAnimationFrame(scrollChatRaf); scrollChatRaf = 0; }
+    pendingScrollForce = false;
+    applyScrollChat(force, true);
+    return;
+  }
+  if (force) pendingScrollForce = true;
+  if (scrollChatRaf) return;
+  scrollChatRaf = requestAnimationFrame(() => {
+    const f = pendingScrollForce;
+    scrollChatRaf = 0;
+    pendingScrollForce = false;
+    applyScrollChat(f, false);
+  });
 }
 
 /* ── Hairline, Ink Prism & Attachments (see modules/chat-widgets.js) ────── */
@@ -1532,7 +1581,7 @@ function attachRetryButton(foot, promptText) {
   retryBtn.type = 'button';
   retryBtn.className = 'fb-btn retry-btn';
   retryBtn.title = 'Regenerate response';
-  retryBtn.textContent = '↻ Retry';
+  retryBtn.innerHTML = '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.35-3.4M13 2.5v2.7h-2.7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Retry</span>';
   retryBtn.onclick = () => {
     if (busy) return;
     const ta = $('#msg');
@@ -1715,12 +1764,11 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
   }, 150);
 
   let lastPaintTs = 0;
-  let lastRenderedLen = 0;
+  let displayedLen = 0;
   let finalizedMarkdown = false;
   let committedBlockTexts = [];
   let inkRaf = null;
-  let inkTimer = null;
-  const STREAM_FRAME_MS = 33; // ~30Hz calm incremental paint cadence
+  let cachedBub = null;
 
   const ensureStreamContainers = (bub) => {
     let stableWrap = bub.querySelector(':scope > .md-stable');
@@ -1737,23 +1785,24 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
     return { stableWrap, tailWrap };
   };
 
-  const paintMarkdownFrame = (isStreaming, cooling = false) => {
-    if (!rawMarkdown) return;
+  const paintMarkdownFrame = (sourceMd, isStreaming, cooling = false) => {
+    if (!sourceMd) return;
     if (!isStreaming) finalizedMarkdown = true;
-    const bub = row.querySelector('.bubble');
+    const bub = cachedBub || (cachedBub = row.querySelector('.bubble'));
+    if (!bub) return;
     bub.classList.remove('hidden');
 
     // Standalone raw HTML / raw inline SVG documents need full-doc handling on final paint
-    if (!isStreaming && !rawMarkdown.includes('```') &&
-        (/^\s*(?:<!doctype\s+html|<html[\s>])/i.test(rawMarkdown) || /<svg[\s\S]*?<\/svg>/i.test(rawMarkdown))) {
-      bub.innerHTML = renderMarkdown(rawMarkdown, false);
+    if (!isStreaming && !sourceMd.includes('```') &&
+        (/^\s*(?:<!doctype\s+html|<html[\s>])/i.test(sourceMd) || /<svg[\s\S]*?<\/svg>/i.test(sourceMd))) {
+      bub.innerHTML = renderMarkdown(sourceMd, false);
       decorateInkTip(bub, cooling);
       if (isVisibleSession()) scrollChat();
       return;
     }
 
     const { stableWrap, tailWrap } = ensureStreamContainers(bub);
-    const { stable, tail } = splitStableMarkdownBlocks(rawMarkdown);
+    const { stable, tail } = splitStableMarkdownBlocks(sourceMd);
 
     // Reconcile committed blocks monotonically from the first divergent index so a
     // mid-stream block merge (e.g. partial list marker) can never duplicate or drop content.
@@ -1792,34 +1841,42 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
 
   const runPaintTick = (ts) => {
     inkRaf = null;
-    if (rawMarkdown.length === lastRenderedLen) return;
-    const elapsed = ts - lastPaintTs;
-    if (elapsed < STREAM_FRAME_MS) {
-      if (!inkTimer) {
-        inkTimer = setTimeout(() => {
-          inkTimer = null;
-          scheduleMarkdownRender();
-        }, Math.max(8, STREAM_FRAME_MS - elapsed));
-      }
+    if (finalizedMarkdown) return;
+    if (!isVisibleSession()) {
+      // Skip DOM churn while streaming in a background session; re-attach calls flushRender()
+      displayedLen = rawMarkdown.length;
+      lastPaintTs = 0;
       return;
     }
+    const backlog = rawMarkdown.length - displayedLen;
+    if (backlog <= 0) {
+      lastPaintTs = 0;
+      return;
+    }
+    const dt = lastPaintTs ? Math.min(48, Math.max(4, ts - lastPaintTs)) : 16;
     lastPaintTs = ts;
-    lastRenderedLen = rawMarkdown.length;
-    paintMarkdownFrame(true, false);
+    // Smooth display-synced reveal: steady gentle flow for trickles, proportional catch-up for bursts
+    const stride = Math.max(Math.ceil(dt * 0.16), Math.ceil(backlog * Math.min(1, dt / 60)));
+    displayedLen = safeSliceEnd(rawMarkdown, Math.min(rawMarkdown.length, displayedLen + stride));
+    paintMarkdownFrame(rawMarkdown.slice(0, displayedLen), true, false);
+    if (displayedLen < rawMarkdown.length) {
+      inkRaf = requestAnimationFrame(runPaintTick);
+    } else {
+      lastPaintTs = 0;
+    }
   };
 
   const scheduleMarkdownRender = () => {
-    if (!inkRaf && !inkTimer) {
-      inkRaf = requestAnimationFrame(runPaintTick);
-    }
+    if (finalizedMarkdown || inkRaf) return;
+    inkRaf = requestAnimationFrame(runPaintTick);
   };
 
   const flushMarkdown = (streaming) => {
     if (inkRaf) { cancelAnimationFrame(inkRaf); inkRaf = null; }
-    if (inkTimer) { clearTimeout(inkTimer); inkTimer = null; }
+    lastPaintTs = 0;
     if (!rawMarkdown) return;
-    lastRenderedLen = rawMarkdown.length;
-    paintMarkdownFrame(streaming, !streaming);
+    displayedLen = rawMarkdown.length;
+    paintMarkdownFrame(rawMarkdown, streaming, !streaming);
   };
   if (streamEntry) {
     streamEntry.flushRender = () => {
@@ -1861,6 +1918,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
     const activeSid = getStreamSessionId();
 
     if (kind === 'reasoning_delta') {
+      window.ThemeBgEngine?.pulseEnergy?.(0.18);
       if (isVisibleSession()) document.body.dataset.workMode = 'thinking';
       const chunk = ev.text || '';
       if (chunk) {
@@ -1868,6 +1926,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         reasoning.append(chunk);
       }
     } else if (kind === 'content_delta') {
+      window.ThemeBgEngine?.pulseEnergy?.(0.24);
       const chunk = ev.text || '';
       if (chunk) {
         if (!collapsedOnContent) {
@@ -2173,16 +2232,23 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       const rsiLocked = Boolean(window.StudioModules?.ScopeFrame?.isRsiExportLocked?.());
       const lockReason = window.StudioModules?.ScopeFrame?.getLockReason?.()
         || 'RSI feedback is disabled in vaulted scopes.';
+      const THUMB_UP_SVG = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M5.5 7.2V13.5M5.5 7.2L8.4 2.8a1.1 1.1 0 0 1 2 .75L9.8 6.5h3.1a1.3 1.3 0 0 1 1.28 1.54l-.75 4.2a1.4 1.4 0 0 1-1.38 1.26H3.3A1.3 1.3 0 0 1 2 12.2V8.5a1.3 1.3 0 0 1 1.3-1.3h2.2z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+      const THUMB_DOWN_SVG = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M10.5 8.8V2.5M10.5 8.8L7.6 13.2a1.1 1.1 0 0 1-2-.75l.6-2.95H3.1a1.3 1.3 0 0 1-1.28-1.54l.75-4.2A1.4 1.4 0 0 1 3.95 2.5h8.75A1.3 1.3 0 0 1 14 3.8v3.7a1.3 1.3 0 0 1-1.3 1.3h-2.2z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+      const LOCK_SVG = '<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><rect x="3.5" y="7.5" width="9" height="6.2" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M5.5 7.5V5.5a2.5 2.5 0 0 1 5 0v2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
       const up = document.createElement('button');
-      up.className = 'fb-btn' + (rsiLocked ? ' btn-locked' : '');
+      up.type = 'button';
+      up.className = 'fb-btn' + (rsiLocked ? ' btn-locked' : ' fb-icon-btn');
       up.title = rsiLocked ? lockReason : 'Good response';
-      up.textContent = rsiLocked ? '🔒 👍' : '👍';
+      up.setAttribute('aria-label', rsiLocked ? lockReason : 'Good response');
+      up.innerHTML = rsiLocked ? LOCK_SVG + THUMB_UP_SVG : THUMB_UP_SVG;
       const down = document.createElement('button');
-      down.className = 'fb-btn' + (rsiLocked ? ' btn-locked' : '');
+      down.type = 'button';
+      down.className = 'fb-btn' + (rsiLocked ? ' btn-locked' : ' fb-icon-btn');
       down.title = rsiLocked ? lockReason : 'Needs improvement';
-      down.textContent = rsiLocked ? '🔒 👎' : '👎';
+      down.setAttribute('aria-label', rsiLocked ? lockReason : 'Needs improvement');
+      down.innerHTML = rsiLocked ? LOCK_SVG + THUMB_DOWN_SVG : THUMB_DOWN_SVG;
       const fbSessionId = resolvedSid || currentSession;
-      const sendFb = async (fb, btn) => {
+      const sendFb = async (fb, btn, otherBtn) => {
         if (window.StudioModules?.ScopeFrame?.isRsiExportLocked?.()) {
           showToast(window.StudioModules.ScopeFrame.getLockReason() || lockReason, 'info');
           return;
@@ -2197,14 +2263,15 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
             showToast(`Feedback failed (HTTP ${r.status}).`, 'warn');
             return;
           }
-          btn.style.borderColor = fb === 'good' ? 'var(--green)' : 'var(--red)';
+          btn.classList.add(fb === 'good' ? 'fb-active-good' : 'fb-active-bad');
+          otherBtn.classList.remove('fb-active-good', 'fb-active-bad');
           loadRsi();
         } catch (err) {
           showToast(`Feedback failed: ${err.message}`, 'warn');
         }
       };
-      up.onclick = () => sendFb('good', up);
-      down.onclick = () => sendFb('bad', down);
+      up.onclick = () => sendFb('good', up, down);
+      down.onclick = () => sendFb('bad', down, up);
       foot.appendChild(up);
       foot.appendChild(down);
 
@@ -2284,9 +2351,8 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
   } finally {
     clearInterval(elapsedTimer);
     if (inkRaf) { cancelAnimationFrame(inkRaf); inkRaf = null; }
-    if (inkTimer) { clearTimeout(inkTimer); inkTimer = null; }
     if (!isCancelledStream()) {
-      if (rawMarkdown && (!finalizedMarkdown || lastRenderedLen < rawMarkdown.length)) {
+      if (rawMarkdown && (!finalizedMarkdown || displayedLen < rawMarkdown.length)) {
         flushMarkdown(false);
       }
       const totalSec = ((performance.now() - startedAt) / 1000).toFixed(1);
@@ -2687,14 +2753,11 @@ async function init() {
   }
   const chatScrollEl = $('#chat-scroll');
   const chatColEl = $('#chat');
-  chatScrollEl?.addEventListener('scroll', updateScrollLatestPill, { passive: true });
+  chatScrollEl?.addEventListener('scroll', scheduleScrollLatestPill, { passive: true });
   chatScrollEl?.addEventListener('wheel', (e) => {
     if (e.deltaY < 0) {
       unpinChatScroll();
-      const dist = chatScrollEl.scrollHeight - chatScrollEl.scrollTop - chatScrollEl.clientHeight;
-      if (dist > 48) {
-        $('#scroll-latest-btn')?.classList.remove('hidden');
-      }
+      scheduleScrollLatestPill();
     }
   }, { passive: true });
   chatScrollEl?.addEventListener('pointerdown', (e) => {
@@ -2714,7 +2777,7 @@ async function init() {
       if (chatPinnedToBottom) scrollChat(false);
     }).observe(chatColEl);
   }
-  $('#scroll-latest-btn')?.addEventListener('click', () => scrollChat(true));
+  $('#scroll-latest-btn')?.addEventListener('click', () => scrollChat(true, true));
 
   const ta = $('#msg');
   $('#composer-card')?.addEventListener('mousedown', (e) => {
@@ -2723,9 +2786,24 @@ async function init() {
     e.preventDefault();
     ta?.focus();
   });
-  ta.addEventListener('input', () => {
+  let taResizeRaf = 0;
+  let lastTaHeight = '';
+  const syncTextareaHeight = () => {
+    taResizeRaf = 0;
+    if (!ta.value) {
+      if (lastTaHeight !== '') {
+        ta.style.height = '';
+        lastTaHeight = '';
+      }
+      return;
+    }
     ta.style.height = 'auto';
-    ta.style.height = Math.min(ta.scrollHeight, 180) + 'px';
+    const nextH = `${Math.min(ta.scrollHeight, 180)}px`;
+    ta.style.height = nextH;
+    lastTaHeight = nextH;
+  };
+  ta.addEventListener('input', () => {
+    if (!taResizeRaf) taResizeRaf = requestAnimationFrame(syncTextareaHeight);
     triggerHairlineRipple(ta);
   });
   ta.addEventListener('keydown', (e) => {

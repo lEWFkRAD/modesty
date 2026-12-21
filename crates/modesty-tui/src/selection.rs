@@ -153,7 +153,7 @@ pub(crate) fn selected_text(state: &AppState, width: usize) -> Option<String> {
         .iter()
         .map(|s| Line::from(s.clone()))
         .collect();
-    lines.extend(build_conversation_lines(state));
+    lines.extend(crate::render::conversation::activity_build(state).lines);
     let mut abs_row = 0usize;
     let mut picked: Vec<String> = Vec::new();
     'outer: for line in &lines {
@@ -458,6 +458,15 @@ pub(crate) fn handle_mouse(state: &mut AppState, m: MouseEvent) {
 }
 
 fn handle_single_click(state: &mut AppState, col: u16, row: u16) {
+    if state
+        .ease
+        .jump
+        .is_some_and(|r| r.contains((col, row).into()))
+    {
+        state.scroll = 0;
+        state.ease.unread = 0;
+        return;
+    }
     // 1. Split Pane tab clicks
     if state.split_pane.visible {
         for &(rect, tab) in &state.split_pane.tab_rects {

@@ -616,12 +616,15 @@ function addFeedback(parent, sessionId, rawReply, statsTxt, checkpointEv) {
       setTimeout(() => { cp.textContent = 'Copy'; }, 1200);
     });
   };
-  const spk = document.createElement('button'); spk.className = 'speak-btn'; spk.textContent = '🔊'; spk.title = 'Speak reply';
+  const spk = document.createElement('button'); spk.className = 'speak-btn fb-icon-btn'; spk.title = 'Speak reply'; spk.setAttribute('aria-label', 'Speak reply');
+  spk.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6.2h2.4l3.3-2.7v9L4.9 9.8H2.5a.8.8 0 0 1-.8-.8V7a.8.8 0 0 1 .8-.8z"/><path d="M10.8 5.5a3.5 3.5 0 0 1 0 5M12.6 3.8a6 6 0 0 1 0 8.4"/></svg>';
   spk.onclick = () => speakText(rawReply || '', spk);
-  const up = document.createElement('button'); up.textContent = '👍';
-  const down = document.createElement('button'); down.textContent = '👎';
-  up.onclick = () => { sendFeedback(sessionId, 'good'); up.style.borderColor = 'var(--green)'; haptic(8); };
-  down.onclick = () => { sendFeedback(sessionId, 'bad'); down.style.borderColor = 'var(--red)'; haptic(8); };
+  const up = document.createElement('button'); up.className = 'fb-icon-btn'; up.title = 'Good response'; up.setAttribute('aria-label', 'Good response');
+  up.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 7.2V13.5M5.5 7.2L8.4 2.8a1.1 1.1 0 0 1 2 .75L9.8 6.5h3.1a1.3 1.3 0 0 1 1.28 1.54l-.75 4.2a1.4 1.4 0 0 1-1.38 1.26H3.3A1.3 1.3 0 0 1 2 12.2V8.5a1.3 1.3 0 0 1 1.3-1.3h2.2z"/></svg>';
+  const down = document.createElement('button'); down.className = 'fb-icon-btn'; down.title = 'Needs improvement'; down.setAttribute('aria-label', 'Needs improvement');
+  down.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.5 8.8V2.5M10.5 8.8L7.6 13.2a1.1 1.1 0 0 1-2-.75l.6-2.95H3.1a1.3 1.3 0 0 1-1.28-1.54l.75-4.2A1.4 1.4 0 0 1 3.95 2.5h8.75A1.3 1.3 0 0 1 14 3.8v3.7a1.3 1.3 0 0 1-1.3 1.3h-2.2z"/></svg>';
+  up.onclick = () => { sendFeedback(sessionId, 'good'); up.classList.add('fb-active-good'); down.classList.remove('fb-active-bad'); haptic(8); };
+  down.onclick = () => { sendFeedback(sessionId, 'bad'); down.classList.add('fb-active-bad'); up.classList.remove('fb-active-good'); haptic(8); };
   row.appendChild(cp); row.appendChild(spk); row.appendChild(up); row.appendChild(down);
   if (checkpointEv && checkpointEv.turn_id) {
     const undo = document.createElement('button');

@@ -571,14 +571,18 @@
         renderAuditSeal(d, 'done');
         renderAuditVerifyOut('done', d);
         const ok = d.ok !== false && d.valid !== false && !d.tampered;
-        host.showToast?.(ok
-          ? `Audit chain verified (${d.verified ?? d.total ?? '?'} of ${d.total ?? '?'} records).`
-          : `Audit chain failed: ${d.message || d.broken_rowid || d.broken_id || 'mismatch'}`, ok ? 'ok' : 'warn');
+        if (openPopover || !ok) {
+          host.showToast?.(ok
+            ? `Audit chain verified (${d.verified ?? d.total ?? '?'} of ${d.total ?? '?'} records).`
+            : `Audit chain failed: ${d.message || d.broken_rowid || d.broken_id || 'mismatch'}`, ok ? 'ok' : 'warn');
+        }
       } catch (err) {
         lastAuditReport = null;
         renderAuditSeal(null, 'offline');
         renderAuditVerifyOut('offline', null, `HTTP ${(err && err.message) || 'request failed'}. Check that the Modesty gateway is running.`);
-        host.showToast?.('Audit verification failed. Gateway may be unreachable.', 'warn');
+        if (openPopover) {
+          host.showToast?.('Audit verification failed. Gateway may be unreachable.', 'warn');
+        }
       } finally {
         auditVerifyInFlight = false;
         setVerifyButtonBusy(pageBtn, false);

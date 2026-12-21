@@ -1384,10 +1384,85 @@ async fn exec_command_preserves_output_above_12kb_and_honors_capture_cap() {
         )
         .await;
     assert!(capped.ok, "unexpected failure: {}", capped.output);
-    assert!(
-        capped.output.contains("stdout capped:"),
-        "expected MAX_CAPTURE_BYTES cap notice, got {} bytes",
-        capped.output.len()
-    );
+    assert!(capped.output.contains("stdout capped:"), "expected MAX_CAPTURE_BYTES cap notice, got {} bytes", capped.output.len());
     assert!(capped.output.len() < 560_000);
+}
+
+#[tokio::test]
+async fn edit_file_diagnostics_report_empty_old_str_and_nearest_candidate_lines() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, _) = engine(tmp.path());
+    let file_path = tmp.path().join("sample.rs");
+    fs::write(
+        &file_path,
+        "fn alpha() {\n    let x = 1;\n}\n\nfn target_fn(a: i32) -> i32 {\n    let val = a + 1;\n    val\n}\n\nfn omega() {\n    let z = 9;\n}\n",
+    )
+    .unwrap();
+    let path_str = file_path.to_string_lossy().to_string();
+
+    // 1. Empty old_str returns actionable read_file reminder.
+    let empty_out = eng
+        .execute(
+            "s1",
+            &EffectRequest::EditFile {
+                path: path_str.clone(),
+                old_str: String::new(),
+                new_str: "x".to_string(),
+            },
+            "auto",
+            None,
+        )
+        .await;
+    assert!(!empty_out.ok);
+    assert_eq!(
+        empty_out.output,
+        "old_str must not be empty; call read_file first and pass exact verbatim lines to replace"
+    );
+
+    // 2. Indentation / whitespace mismatch surfaces nearest candidate line number + read_file reminder.
+    let ws_mismatch = eng
+        .execute(
+            "s1",
+            &EffectRequest::EditFile {
+                path: path_str.clone(),
+                old_str: "fn target_fn(a: i32) -> i32 {\n  let val = a + 1;\n  val\n}".to_string(),
+                new_str: "replacement".to_string(),
+            },
+            "auto",
+            None,
+        )
+        .await;
+    assert!(!ws_mismatch.ok);
+    assert!(
+        ws_mismatch.output.contains("old_str not found"),
+        "got: {}",
+        ws_mismatch.output
+    );
+    assert!(
+        ws_mismatch.output.contains("line 5"),
+        "expected candidate line 5, got: {}",
+        ws_mismatch.output
+    );
+    assert!(
+        ws_mismatch.output.contains("read_file"),
+        "expected read_file reminder, got: {}",
+        ws_mismatch.output
+    );
+
+    // 3. Completely missing text still gives read_file reminder without crashing.
+    let missing = eng
+        .execute(
+            "s1",
+            &EffectRequest::EditFile {
+                path: path_str,
+                old_str: "nonexistent_symbol_xyz_123()".to_string(),
+                new_str: "replacement".to_string(),
+            },
+            "auto",
+            None,
+        )
+        .await;
+    assert!(!missing.ok);
+    assert!(missing.output.contains("old_str not found"));
+    assert!(missing.output.contains("read_file"));
 }

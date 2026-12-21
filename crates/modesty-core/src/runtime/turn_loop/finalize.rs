@@ -197,6 +197,101 @@ impl<'a> TurnRunner<'a> {
         }
         Ok(())
     }
+    fn record_episodic_reflexes(&self, trace: &TurnTrace, redactor_snap: &SecretRedactor) {
+        if !self.c.cancelled && should_record_rsi_for_scope(self.active_scope.as_ref()) {
+            if trace.anomaly_tags.iter().any(|t| t == "tir_error_retry") {
+                if let Some(bad_hop) = trace.tir_hops.iter().find(|h| !h.ok) {
+                    let sig: String = bad_hop
+                        .summary
+                        .lines()
+                        .next()
+                        .unwrap_or("tir_error_retry")
+                        .chars()
+                        .take(120)
+                        .collect();
+                    let hint = if bad_hop.tool == "fs_inspect"
+                        && (bad_hop.summary.contains("/sys/") || bad_hop.summary.contains("/proc/"))
+                    {
+                        "Use terminal or sys_probe for /sys/ and /proc/ paths instead of fs_inspect.".to_string()
+                    } else {
+                        format!(
+                            "Avoid repeating failing TIR `{}` calls with identical args; inspect the error or switch tools.",
+                            bad_hop.tool
+                        )
+                    };
+                    let _ = self.rt.rsi.upsert_episodic_reflex(
+                        &modesty_rsi::EpisodicReflexUpsert {
+                            scope: self.scope_str.clone(),
+                            tool_name: bad_hop.tool.clone(),
+                            repo_key: self.repo_key.clone(),
+                            signal: "tir_error_retry".to_string(),
+                            error_signature: sig,
+                            hint_text: hint,
+                        },
+                        redactor_snap,
+                    );
+                }
+            }
+            if trace.anomaly_tags.iter().any(|t| t == "unverified_mutation") {
+                let _ = self.rt.rsi.upsert_episodic_reflex(
+                    &modesty_rsi::EpisodicReflexUpsert {
+                        scope: self.scope_str.clone(),
+                        tool_name: "edit_file".to_string(),
+                        repo_key: self.repo_key.clone(),
+                        signal: "unverified_mutation".to_string(),
+                        error_signature: "unverified_mutation".to_string(),
+                        hint_text: "After editing code/config files in this repo, run the relevant test or check command before concluding.".to_string(),
+                    },
+                    redactor_snap,
+                );
+            }
+            if trace.outcome_status == "failed" && self.c.created_reflex_ids.is_empty() {
+                let (tool_name, sig) = self
+                    .c
+                    .last_failed_tool_hint
+                    .clone()
+                    .unwrap_or_else(|| ("turn".to_string(), "turn_failed".to_string()));
+                let _ = self.rt.rsi.upsert_episodic_reflex(
+                    &modesty_rsi::EpisodicReflexUpsert {
+                        scope: self.scope_str.clone(),
+                        tool_name,
+                        repo_key: self.repo_key.clone(),
+                        signal: "failed".to_string(),
+                        error_signature: sig,
+                        hint_text: "Verify file paths, tool arguments, and command checks before finalizing.".to_string(),
+                    },
+                    redactor_snap,
+                );
+            }
+        }
+
+        if !self.c.cancelled && !self.c.injected_reflex_ids.is_empty() {
+            let succeeded = matches!(trace.outcome_status.as_str(), "success" | "recovered")
+                && !trace.anomaly_tags.iter().any(|t| t == "unverified_mutation");
+            for reflex_id in &self.c.injected_reflex_ids {
+                if let Ok(Some(updated)) = self.rt.rsi.record_reflex_outcome(reflex_id, succeeded) {
+                    if succeeded
+                        && !self.no_rsi_export
+                        && !self.rt.hindsight.base_url.is_empty()
+                        && updated.success_after_hint > 0
+                        && !updated.suppressed
+                    {
+                        let hs = self.rt.hindsight_for_scope(self.active_scope.as_ref());
+                        let content = format!(
+                            "[reflex:{}:{}] {}",
+                            updated.tool_name, updated.repo_key, updated.hint_text
+                        );
+                        let doc_id = format!("modesty-reflex-{}", updated.id);
+                        tokio::spawn(async move {
+                            let _ = hs
+                                .retain(&content, Some("Modesty verified episodic reflex"), Some(&doc_id))
+                                .await;
+                        });
+                    }
+                }
+            }
+        }
+    }
     fn spawn_hindsight_retain(&self, redactor_snap: &SecretRedactor) {
         let c = &self.c;
         if c.cancelled
@@ -344,6 +439,7 @@ impl<'a> TurnRunner<'a> {
             .map(|r| r.clone())
             .unwrap_or_else(|_| SecretRedactor::default_patterns());
         self.record_rsi(&trace, &redactor_snap)?;
+        self.record_episodic_reflexes(&trace, &redactor_snap);
         self.spawn_hindsight_retain(&redactor_snap);
         self.maybe_spawn_session_title(&trace, &redactor_snap).await;
         let _ = self

@@ -170,3 +170,30 @@ pub struct RsiTrainResult {
     pub winner_json: Option<serde_json::Value>,
     pub summary: String,
 }
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EpisodicReflex {
+    pub id: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub last_seen_at: String,
+    pub scope: String,
+    pub tool_name: String,
+    pub repo_key: String,
+    pub signal: String,
+    pub error_signature: String,
+    pub hint_text: String,
+    pub hit_count: u32,
+    pub success_after_hint: u32,
+    pub suppressed: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EpisodicReflexUpsert {
+    pub scope: String,
+    pub tool_name: String,
+    pub repo_key: String,
+    pub signal: String,
+    pub error_signature: String,
+    pub hint_text: String,
+}

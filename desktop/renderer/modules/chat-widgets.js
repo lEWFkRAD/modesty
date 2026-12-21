@@ -5,7 +5,7 @@ let hairlineRippleTimer = null;
 let cachedMsgWidth = 680;
 function triggerHairlineRipple(ta) {
   const hl = $('#composer-hairline');
-  if (!hl) return;
+  if (!hl || hl.offsetParent === null) return;
   const pos = ta?.selectionStart ?? 0;
   const lineStart = (ta?.value || '').lastIndexOf('\n', Math.max(0, pos - 1)) + 1;
   const col = Math.max(0, pos - lineStart);
@@ -24,7 +24,7 @@ function triggerHairlineRipple(ta) {
 let hairlineSweepTimer = null;
 function triggerHairlineSweep() {
   const hl = $('#composer-hairline');
-  if (!hl) return;
+  if (!hl || hl.offsetParent === null) return;
   hl.classList.remove('done-breath', 'send-sweep');
   void hl.offsetWidth;
   hl.classList.add('send-sweep');
@@ -35,7 +35,7 @@ function triggerHairlineSweep() {
 let hairlineDoneTimer = null;
 function triggerHairlineDone() {
   const hl = $('#composer-hairline');
-  if (!hl) return;
+  if (!hl || hl.offsetParent === null) return;
   hl.classList.remove('send-sweep', 'done-breath');
   void hl.offsetWidth;
   hl.classList.add('done-breath');
@@ -60,7 +60,7 @@ function decorateInkTip(bub, cooling = false) {
 
   if (lastInlineText && lastInlineText === lastAnyText) {
     const val = lastInlineText.nodeValue;
-    const trailLen = Math.min(28, val.length);
+    const trailLen = Math.min(18, val.length);
     const splitAt = val.length - trailLen;
     const frag = document.createDocumentFragment();
     if (splitAt > 0) {

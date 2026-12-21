@@ -170,7 +170,11 @@ pub(crate) fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
                 Style::default().fg(pal.dim),
             ),
             Span::styled(
-                format!("{:.0} t/s", state.last_tok_s),
+                if state.last_tok_s.is_finite() && state.last_tok_s > 0. {
+                    format!("{:.0} t/s", state.last_tok_s)
+                } else {
+                    "— t/s".into()
+                },
                 Style::default().fg(pal.ok),
             ),
             Span::styled(
@@ -320,9 +324,6 @@ pub(crate) fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
     f.render_widget(List::new(items), inner);
 }
 
-/// Seconds of silence (no stream event) before a turn is considered stalled.
-const STALL_THRESHOLD_SECS: u64 = 20;
-
 /// Truncate `s` to at most `max` display columns, appending an ellipsis when cut.
 fn truncate_to_width(s: &str, max: usize) -> String {
     if display_width(s) <= max {
@@ -368,37 +369,58 @@ pub(crate) fn render_reactive_hairline(f: &mut Frame, area: Rect, state: &AppSta
         let fitted = format!("{lead}{}{tail}", truncate_to_width(status, room));
         truncate_to_width(&fitted, usable)
     };
-    let hint = if let Some(st) = &state.live_status {
-        // Stall detection: a turn is active but no stream event has arrived for
-        // over the stall threshold. Silence becomes interpretable: the orb goes
-        // static/hollow and the strip says how long we've been deaf.
-        let deaf_secs = state
-            .last_event_at
-            .or(state.turn_started)
-            .map(|t| t.elapsed().as_secs());
-        let stalled = state.is_streaming() && deaf_secs.is_some_and(|s| s >= STALL_THRESHOLD_SECS);
-        if stalled {
-            let deaf = deaf_secs.unwrap_or(0);
+    let hint = if let Some(st) = state
+        .live_status
+        .as_deref()
+        .or_else(|| state.is_streaming().then_some("Waiting"))
+    {
+        if let Some(deaf) = crate::instruments::quiet(state) {
             fit_status("○ ".into(), st, format!(" · no activity {deaf}s · esc "))
         } else {
-            let orb = ORB_FRAMES[((anim * 5.0) as usize) % ORB_FRAMES.len()];
+            let orb = if !state.is_streaming() {
+                "·"
+            } else if !state.motion_enabled {
+                "▸"
+            } else {
+                ORB_FRAMES[((anim * 5.0) as usize) % ORB_FRAMES.len()]
+            };
             let elapsed = state
                 .turn_started
                 .map(|t| format!(" {:.1}s", t.elapsed().as_secs_f64()))
                 .unwrap_or_default();
-            fit_status(format!("{orb} "), st, format!("{elapsed} · esc "))
+            fit_status(
+                format!("{orb} "),
+                st,
+                if state.is_streaming() {
+                    format!("{elapsed} · esc stop ")
+                } else {
+                    "  ".into()
+                },
+            )
         }
     } else if state.scroll > 0 {
-        format!("  ↑{} · end", state.scroll)
+        if state.input.is_empty() {
+            format!("  ↑ {} lines above latest · End to return", state.scroll)
+        } else {
+            format!("  ↑ {} lines above latest", state.scroll)
+        }
     } else if state.latest_checkpoint.is_some() {
         "  ↵ send · /undo · /help".to_string()
     } else {
-        "  ↵ send · /help".to_string()
+        if state.dark.layout == "zen" {
+            String::new()
+        } else if state.input.is_empty() {
+            "  / Commands   @ Files".into()
+        } else if state.input.starts_with('/') && !state.input.contains(' ') {
+            "  Tab Complete   Enter Run".into()
+        } else {
+            "  Ctrl+J New line   Enter Send".into()
+        }
     };
     let hint_w = Span::raw(&hint).width();
     // A live status is always shown, first, with the hairline filling the rest of the row.
     // When idle the hairline comes first and the hint follows only if it comfortably fits.
-    let active = state.live_status.is_some();
+    let active = state.live_status.is_some() || state.is_streaming();
     let show_hint = active || usable > hint_w + 10;
     let line_w = if show_hint {
         usable.saturating_sub(hint_w)
@@ -406,6 +428,22 @@ pub(crate) fn render_reactive_hairline(f: &mut Frame, area: Rect, state: &AppSta
         usable
     };
 
+    if state.theme == TuiTheme::AfterDark {
+        let rule = "─".repeat(line_w);
+        let text = if active {
+            format!("{hint}{rule}")
+        } else if show_hint {
+            format!("{rule}{hint}")
+        } else {
+            rule
+        };
+        f.render_widget(
+            Paragraph::new(format!("{}{text}", " ".repeat(pad_x)))
+                .style(Style::default().fg(pal.muted)),
+            area,
+        );
+        return;
+    }
     let key_ripple = if state.motion_enabled {
         state.last_key_at.and_then(|t| {
             let ms = now.duration_since(t).as_secs_f32() * 1000.0;

@@ -215,7 +215,7 @@ pub(crate) async fn run_subagent_worker(
         ..BasaltRequestOptions::default()
     };
 
-    let steps = max_steps.clamp(1, 40);
+    let steps = max_steps.clamp(1, 50);
     let total_steps_cap = step_offset.saturating_add(steps);
     let mut total_tir_hops = prior_tir_hops;
     let mut total_tool_calls = prior_tool_calls;

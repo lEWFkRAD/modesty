@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use crate::checkpoints::MAX_COMPLETED_RECORDS;
+use crate::config::HarnessMode;
 use crate::events::GoalLogEntry;
 use crate::memory::{load_repo_rules, MemorySnapshot, SkillRegistry};
 use crate::orders::{
@@ -14,8 +15,41 @@ use crate::orders::{
 use crate::personas::persona_by_name;
 use crate::scopes::ScopeDefinition;
 use crate::tool_adapt::{self, ModelProfile};
+use crate::RsiPromptSpec;
 
 use super::{FrozenSessionPrompt, ModestyRuntime};
+
+pub(crate) const PINNED_GUARDRAILS_FILE: &str = "pinned_guardrails.json";
+const PINNED_GUARDRAILS_HEADER: &str = "## Pinned RSI Guardrails (auto-verified)";
+const PINNED_GUARDRAILS_MAX_BYTES: usize = 1200;
+const PINNED_GUARDRAILS_MAX_TOKENS: usize = 300;
+
+#[derive(serde::Deserialize)]
+struct PinnedGuardrailsDoc {
+    #[serde(default)]
+    rules: Vec<PinnedGuardrailRule>,
+}
+
+#[derive(serde::Deserialize)]
+struct PinnedGuardrailRule {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    promoted_at: String,
+    #[serde(default)]
+    last_eval_delta: f64,
+}
+
+fn estimate_pinned_tokens(text: &str) -> usize {
+    let words = text.split_whitespace().count();
+    let by_words = ((words as f64) * 1.35).ceil() as usize;
+    let by_chars = text.chars().count().div_ceil(4);
+    by_words.max(by_chars)
+}
 
 impl ModestyRuntime {
     pub(crate) fn read_memory_file(&self, filename: &str) -> String {
@@ -213,18 +247,77 @@ impl ModestyRuntime {
             .await
     }
 
+    pub(crate) fn load_pinned_guardrails_block(&self) -> Option<String> {
+        let path = self.data_dir_path().join(PINNED_GUARDRAILS_FILE);
+        let raw = std::fs::read_to_string(path).ok()?;
+        let doc: PinnedGuardrailsDoc = serde_json::from_str(&raw).ok()?;
+        let mut active: Vec<PinnedGuardrailRule> = doc
+            .rules
+            .into_iter()
+            .filter(|r| r.status.trim().eq_ignore_ascii_case("active") && !r.text.trim().is_empty())
+            .collect();
+        if active.is_empty() {
+            return None;
+        }
+        active.sort_by(|a, b| {
+            let da = if a.last_eval_delta.is_finite() {
+                a.last_eval_delta
+            } else {
+                0.0
+            };
+            let db = if b.last_eval_delta.is_finite() {
+                b.last_eval_delta
+            } else {
+                0.0
+            };
+            db.total_cmp(&da)
+                .then_with(|| b.promoted_at.cmp(&a.promoted_at))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let mut block = String::from(PINNED_GUARDRAILS_HEADER);
+        let mut included = 0usize;
+        for rule in active {
+            let line = rule.text.trim();
+            let candidate = format!("{block}\n{line}");
+            if candidate.len() <= PINNED_GUARDRAILS_MAX_BYTES
+                && estimate_pinned_tokens(&candidate) <= PINNED_GUARDRAILS_MAX_TOKENS
+            {
+                block = candidate;
+                included += 1;
+            }
+        }
+        (included > 0).then_some(block)
+    }
+
     pub async fn compose_system_prompt_for_scope_and_profile_with_base(
         &self,
         scope: Option<&ScopeDefinition>,
         profile: &ModelProfile,
         base_override: Option<&str>,
     ) -> String {
+        self.compose_system_prompt_with_options(scope, profile, base_override, None, true)
+            .await
+    }
+
+    pub async fn compose_system_prompt_with_options(
+        &self,
+        scope: Option<&ScopeDefinition>,
+        profile: &ModelProfile,
+        base_override: Option<&str>,
+        harness_override: Option<HarnessMode>,
+        include_pinned_guardrails: bool,
+    ) -> String {
         let raw_base = match base_override.map(str::trim).filter(|s| !s.is_empty()) {
             Some(ov) => ov.to_string(),
             None => self.live_system_prompt.read().await.clone(),
         };
-        let minimal_mode = self.is_minimal_harness_for(profile).await;
-        let lean_cold_start = self.is_lean_cold_start_for(profile).await;
+        let effective_mode = match harness_override {
+            Some(mode) => mode,
+            None => self.active_harness_mode().await,
+        };
+        let minimal_mode = effective_mode.is_minimal_for(profile);
+        let lean_cold_start = effective_mode.uses_lean_cold_start(profile);
         let base = if base_override.map(str::trim).unwrap_or("").is_empty() {
             if minimal_mode {
                 tool_adapt::minimal_frontier_system_lead(profile)
@@ -237,6 +330,11 @@ impl ModestyRuntime {
             tool_adapt::adapt_system_prompt_for_profile(&raw_base, profile)
         };
         let mut sections = vec![base];
+        if !profile.is_cloud && include_pinned_guardrails {
+            if let Some(pinned) = self.load_pinned_guardrails_block() {
+                sections.push(pinned);
+            }
+        }
         let soul = self.read_memory_file("SOUL.md");
         let soul_trimmed = soul.trim();
         if !soul_trimmed.is_empty() {
@@ -461,6 +559,60 @@ impl ModestyRuntime {
         sections.join("\n\n")
     }
 
+    /// Read-only snapshot of the exact frozen system prompt, pinned guardrails, and active
+    /// tool specs used by offline/live RSI eval gating without mutating runtime state.
+    pub async fn rsi_prompt_spec(
+        &self,
+        model_override: Option<&str>,
+        harness_override: Option<HarnessMode>,
+        include_pinned_guardrails: bool,
+    ) -> RsiPromptSpec {
+        let model = match model_override.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(m) => m.to_string(),
+            None => self.active_model().await,
+        };
+        let harness_mode = match harness_override {
+            Some(m) => m,
+            None => self.active_harness_mode().await,
+        };
+        let profile = self.basalt.model_profile(&model);
+        let pinned_guardrails_block = if !profile.is_cloud && include_pinned_guardrails {
+            self.load_pinned_guardrails_block()
+        } else {
+            None
+        };
+        let base_system_prompt = self
+            .compose_system_prompt_with_options(None, &profile, None, Some(harness_mode), false)
+            .await;
+        let system_prompt = if !profile.is_cloud && include_pinned_guardrails {
+            self.compose_system_prompt_with_options(None, &profile, None, Some(harness_mode), true)
+                .await
+        } else {
+            base_system_prompt.clone()
+        };
+        let tools = self
+            .turn_tool_specs_for_profile_with_mode(
+                None,
+                false,
+                false,
+                false,
+                &profile,
+                Some(harness_mode),
+            )
+            .await
+            .into_owned();
+        RsiPromptSpec {
+            model,
+            harness_mode,
+            is_cloud: profile.is_cloud,
+            is_tir: profile.is_tir,
+            base_system_prompt,
+            system_prompt,
+            pinned_guardrails_block,
+            tools,
+        }
+    }
+
     /// Return a deterministic message-0 system prompt frozen for the lifetime of `session_id`
     /// (plus any mid-session `MEMORY.md` delta to inject at the tail so Basalt's KV prefix
     /// cache stays hot across turns).
@@ -512,6 +664,27 @@ impl ModestyRuntime {
         let cur_mem = self.read_memory_file("MEMORY.md");
         let cur_user = self.read_memory_file("USER.md");
         let cur_soul = self.read_memory_file("SOUL.md");
+        // MOD-288: a frozen head is only valid for the exact scope definition and the
+        // orders/repo-rules bytes compose baked into it — not just the scope name.
+        let scope_fingerprint = scope
+            .map(|s| serde_json::to_string(s).unwrap_or_else(|_| s.name.clone()))
+            .unwrap_or_default();
+        let head_inputs_fingerprint = {
+            let dir = self.data_dir_path();
+            let pinned_raw = std::fs::read_to_string(dir.join(PINNED_GUARDRAILS_FILE))
+                .unwrap_or_default();
+            let mut fp = format!(
+                "{}\0{}\0{}",
+                read_orders_md_capped(&firm_orders_md_path(&dir)),
+                read_orders_md_capped(&orders_md_path(&dir)),
+                pinned_raw
+            );
+            if let Some((_, rules)) = load_repo_rules(Path::new(&self.config.cwd)) {
+                fp.push('\0');
+                fp.push_str(&rules);
+            }
+            fp
+        };
 
         let cached_outcome = {
             let mut map = self
@@ -521,6 +694,8 @@ impl ModestyRuntime {
             if let Some(entry) = map.get_mut(session_id) {
                 if !entry.system_prompt.is_empty()
                     && entry.scope_name == scope_name
+                    && entry.scope_fingerprint == scope_fingerprint
+                    && entry.head_inputs_fingerprint == head_inputs_fingerprint
                     && entry.base_prompt == base_prompt
                     && entry.model_mode_key == mode_key
                     && entry.user_md_snapshot.trim() == cur_user.trim()
@@ -572,6 +747,8 @@ impl ModestyRuntime {
                     user_md_snapshot: cur_user,
                     soul_md_snapshot: cur_soul,
                     scope_name,
+                    scope_fingerprint,
+                    head_inputs_fingerprint,
                     base_prompt,
                     model_mode_key: mode_key,
                     last_used_seq: seq,
@@ -630,6 +807,8 @@ impl ModestyRuntime {
                 user_md_snapshot: String::new(),
                 soul_md_snapshot: String::new(),
                 scope_name: None,
+                scope_fingerprint: String::new(),
+                head_inputs_fingerprint: String::new(),
                 base_prompt: String::new(),
                 model_mode_key: String::new(),
                 last_used_seq: seq,
@@ -1528,5 +1707,177 @@ mod prompt_efficiency_tests {
         let p4 = rt.resolve_pinned_tail_notes(&sid, 9, 8, Some(goal_v2.to_string()));
         assert_eq!(p4.len(), 3);
         assert!(p4[2].1.contains("Ship harness fixes v2"));
+    }
+
+    #[tokio::test]
+    async fn pinned_guardrails_injection_respects_budget_local_only_and_prompt_spec() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            cwd: tmp.path().to_string_lossy().to_string(),
+            model: "glimmer-1.5-abliterated".to_string(),
+            harness_mode: HarnessMode::Minimal,
+            ..Default::default()
+        };
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+
+        // Missing file -> None
+        assert!(rt.load_pinned_guardrails_block().is_none());
+
+        // Malformed file -> None
+        std::fs::write(data_dir.join(PINNED_GUARDRAILS_FILE), "{not valid json").unwrap();
+        assert!(rt.load_pinned_guardrails_block().is_none());
+
+        // Active rules sorted by (last_eval_delta desc, promoted_at desc) & packed <= 300 tokens / 1200 bytes.
+        let huge_rule = format!("- **Oversized**: {}", "word ".repeat(350));
+        let doc = serde_json::json!({
+            "version": 1,
+            "max_tokens": 300,
+            "rules": [
+                {
+                    "id": "rule_low",
+                    "text": "- **Read Before Edit**: Always read_file before edit_file.",
+                    "status": "active",
+                    "promoted_at": "2026-12-21T10:00:00Z",
+                    "last_eval_delta": 0.05
+                },
+                {
+                    "id": "rule_rolled_back",
+                    "text": "- **Rolled Back Rule**: Should never appear.",
+                    "status": "rolled_back",
+                    "promoted_at": "2026-12-21T12:00:00Z",
+                    "last_eval_delta": 0.99
+                },
+                {
+                    "id": "rule_high",
+                    "text": "- **TIR Routing**: Prefer native fs_inspect and read_file over chained terminal.",
+                    "status": "active",
+                    "promoted_at": "2026-12-21T11:00:00Z",
+                    "last_eval_delta": 0.25
+                },
+                {
+                    "id": "rule_huge",
+                    "text": huge_rule,
+                    "status": "active",
+                    "promoted_at": "2026-12-21T12:00:00Z",
+                    "last_eval_delta": 0.50
+                }
+            ]
+        });
+        std::fs::write(
+            data_dir.join(PINNED_GUARDRAILS_FILE),
+            serde_json::to_string_pretty(&doc).unwrap(),
+        )
+        .unwrap();
+
+        let block = rt.load_pinned_guardrails_block().unwrap();
+        assert!(block.starts_with(PINNED_GUARDRAILS_HEADER));
+        assert!(block.len() <= PINNED_GUARDRAILS_MAX_BYTES);
+        assert!(estimate_pinned_tokens(&block) <= PINNED_GUARDRAILS_MAX_TOKENS);
+        assert!(!block.contains("Rolled Back Rule"));
+        assert!(!block.contains("Oversized"));
+        let hi_pos = block.find("TIR Routing").unwrap();
+        let lo_pos = block.find("Read Before Edit").unwrap();
+        assert!(hi_pos < lo_pos, "higher last_eval_delta must sort first");
+
+        // Local Glimmer in Minimal, Standard, Lean, Auto receives pinned guardrails.
+        let glimmer = ModelProfile::from_model_and_tir_mode("glimmer-1.5-abliterated", "kernel_merge");
+        for mode in [
+            HarnessMode::Standard,
+            HarnessMode::Lean,
+            HarnessMode::Minimal,
+            HarnessMode::Auto,
+        ] {
+            let p = rt
+                .compose_system_prompt_with_options(None, &glimmer, None, Some(mode), true)
+                .await;
+            assert!(
+                p.contains(PINNED_GUARDRAILS_HEADER),
+                "local Glimmer must include pinned guardrails in {mode:?}"
+            );
+            let p_without = rt
+                .compose_system_prompt_with_options(None, &glimmer, None, Some(mode), false)
+                .await;
+            assert!(!p_without.contains(PINNED_GUARDRAILS_HEADER));
+        }
+
+        // Cloud models (both frontier & non-frontier) NEVER receive pinned guardrails.
+        for cloud_id in [
+            "nous/anthropic/claude-sonnet-4.6",
+            "openrouter/deepseek/deepseek-chat",
+        ] {
+            let cp = ModelProfile::from_model_and_tir_mode(cloud_id, "off");
+            let prompt = rt
+                .compose_system_prompt_with_options(
+                    None,
+                    &cp,
+                    None,
+                    Some(HarnessMode::Standard),
+                    true,
+                )
+                .await;
+            assert!(
+                !prompt.contains(PINNED_GUARDRAILS_HEADER),
+                "cloud model {cloud_id} must never receive pinned guardrails"
+            );
+        }
+
+        // Session head stays pinned across turns when unchanged, and rebuilds when pinned_guardrails.json changes.
+        let sid = rt.create_session().await;
+        let (h1, _) = rt
+            .session_system_prompt_and_memory_delta_for_profile(&sid, None, &glimmer)
+            .await;
+        assert!(h1.contains("TIR Routing"));
+        let (h2, _) = rt
+            .session_system_prompt_and_memory_delta_for_profile(&sid, None, &glimmer)
+            .await;
+        assert_eq!(h1, h2);
+
+        let updated_doc = serde_json::json!({
+            "version": 1,
+            "rules": [{
+                "id": "rule_v2",
+                "text": "- **Updated Rule**: Fresh verified rule.",
+                "status": "active",
+                "promoted_at": "2026-12-21T13:00:00Z",
+                "last_eval_delta": 0.40
+            }]
+        });
+        std::fs::write(
+            data_dir.join(PINNED_GUARDRAILS_FILE),
+            serde_json::to_string_pretty(&updated_doc).unwrap(),
+        )
+        .unwrap();
+        let (h3, _) = rt
+            .session_system_prompt_and_memory_delta_for_profile(&sid, None, &glimmer)
+            .await;
+        assert_ne!(h3, h1);
+        assert!(h3.contains("Updated Rule"));
+
+        // rsi_prompt_spec is strictly read-only (does not mutate live_model or live_harness_mode).
+        let spec = rt
+            .rsi_prompt_spec(
+                Some("qwen4-35b-a3b"),
+                Some(HarnessMode::Standard),
+                false,
+            )
+            .await;
+        assert_eq!(spec.model, "qwen4-35b-a3b");
+        assert_eq!(spec.harness_mode, HarnessMode::Standard);
+        assert!(!spec.is_cloud);
+        assert!(spec.pinned_guardrails_block.is_none());
+        assert_eq!(spec.system_prompt, spec.base_system_prompt);
+        assert!(!spec.system_prompt.contains(PINNED_GUARDRAILS_HEADER));
+        assert!(!spec.tools.is_empty());
+        assert_eq!(rt.active_model().await, "glimmer-1.5-abliterated");
+        assert_eq!(rt.active_harness_mode().await, HarnessMode::Minimal);
+
+        let spec_with = rt.rsi_prompt_spec(None, None, true).await;
+        assert!(spec_with.pinned_guardrails_block.is_some());
+        assert!(spec_with.system_prompt.contains("Updated Rule"));
+        assert!(!spec_with.base_system_prompt.contains("Updated Rule"));
     }
 }

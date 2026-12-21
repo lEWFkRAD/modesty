@@ -1,4 +1,6 @@
 use crate::*;
+#[path = "mission.rs"]
+pub(crate) mod mission;
 use modesty_core::{
     BackgroundTaskInfo, BackgroundTaskOutput, BasaltStatus, GithubInstallResult,
     GithubReleaseCheck, ModelInfo, ModestyConfig, ModestyRuntime, ScopeDefinition, SentinelCase,
@@ -328,7 +330,14 @@ pub(crate) struct PastedChunk {
 pub(crate) const PASTE_CONDENSE_MIN_LINES: usize = 3;
 pub(crate) const PASTE_CONDENSE_MIN_CHARS: usize = 240;
 
+#[path = "workspace.rs"]
+pub(crate) mod workspace;
+
 pub(crate) struct AppState {
+    pub(crate) ease: crate::ease::Ease,
+    pub(crate) flow: crate::flow::Flow,
+    pub(crate) workspace: workspace::Workspace,
+    pub(crate) dark: crate::dark::Dark,
     pub(crate) messages: Vec<Message>,
     pub(crate) input: String,
     /// Grapheme-cluster index (not byte index) of the cursor inside `input`.
@@ -366,6 +375,7 @@ pub(crate) struct AppState {
     pub(crate) audit_report: Option<AuditVerifyReport>,
     pub(crate) open_sentinels: Vec<SentinelCase>,
     pub(crate) active_todos: Vec<TodoItem>,
+    pub(crate) mission: mission::Mission,
     pub(crate) session_subagents: Vec<SubagentInfo>,
     pub(crate) latest_checkpoint: Option<LatestCheckpoint>,
     pub(crate) pending_queue: VecDeque<PendingApproval>,
@@ -433,11 +443,14 @@ impl Default for AppState {
     fn default() -> Self {
         let now = Instant::now();
         Self {
+            ease: Default::default(),
+            dark: Default::default(),
             messages: Vec::new(),
             input: String::new(),
             cursor: 0,
             pasted_chunks: Vec::new(),
             next_paste_id: 1,
+            workspace: Default::default(),
             input_scroll: 0,
             history: Vec::new(),
             history_idx: None,
@@ -459,6 +472,7 @@ impl Default for AppState {
             audit_report: None,
             open_sentinels: Vec::new(),
             active_todos: Vec::new(),
+            mission: Default::default(),
             session_subagents: Vec::new(),
             latest_checkpoint: None,
             pending_queue: VecDeque::new(),
@@ -490,6 +504,7 @@ impl Default for AppState {
             send_pulse_at: None,
             done_flash_at: None,
             active_turn: None,
+            flow: Default::default(),
             update_tx: None,
             artifact_tx: None,
             artifact_rendering: false,
@@ -532,7 +547,9 @@ impl AppState {
     }
 
     pub(crate) fn set_toast_status(&mut self, msg: impl Into<String>, ttl: Duration) {
-        self.live_status = Some(sanitize_single_line(&msg.into()));
+        let msg = msg.into();
+        self.ease.note(&msg);
+        self.live_status = Some(sanitize_single_line(&msg));
         self.live_status_expires = Some(Instant::now() + ttl);
     }
 
@@ -956,6 +973,15 @@ impl AppState {
     }
 
     pub(crate) fn apply_event(&mut self, ev: &StreamEvent) {
+        crate::instruments::observe(self, ev);
+        self.ease.event(ev);
+        self.dark.event(ev);
+        if let StreamEvent::ContentDelta { text } | StreamEvent::ReasoningDelta { text } = ev {
+            if !text.is_empty() {
+                self.dark.docked = true;
+                self.dark.samples.first_delta(self.turn_started);
+            }
+        }
         match ev {
             StreamEvent::ContentDelta { text } => {
                 self.turn_active = true;
@@ -1160,9 +1186,14 @@ impl AppState {
                 self.turn_active = false;
                 self.live_status = None;
                 self.live_status_expires = None;
-                self.active_turn = None;
+                // Keep the join handle until the producer actually exits.
                 self.done_flash_at = Some(Instant::now());
                 self.last_tok_s = trace.decode_tok_s;
+                self.dark.samples.cache_hit =
+                    (trace.prompt_tokens > 0 && trace.cached_prompt_tokens > 0).then(|| {
+                        (100. * trace.cached_prompt_tokens as f64 / trace.prompt_tokens as f64)
+                            .min(100.)
+                    });
                 let ctx_tokens = if trace.context_tokens > 0 {
                     trace.context_tokens
                 } else {
@@ -1290,7 +1321,7 @@ impl AppState {
                         running: true,
                         status: "running".to_string(),
                         step: 0,
-                        max_steps: 8,
+                        max_steps: 50,
                         tool_calls: 0,
                         activity: "running…".to_string(),
                         elapsed_ms: 0,
@@ -1422,6 +1453,7 @@ impl AppState {
                 m.push_tir(hint);
             }
             StreamEvent::Error { message } => {
+                self.stop_flow();
                 self.drop_running_effects();
                 self.last_event_at = None;
                 self.phase_started = None;
@@ -1429,7 +1461,7 @@ impl AppState {
                 self.live_status = None;
                 self.live_status_expires = None;
                 self.turn_started = None;
-                self.active_turn = None;
+                // Keep the join handle until the producer actually exits.
                 self.push_system(format!("⚠ Error: {}", sanitize_terminal_text(message)));
             }
         }
@@ -1484,6 +1516,7 @@ impl AppState {
     }
 
     pub(crate) fn cancel_active_turn(&mut self, runtime: Option<&ModestyRuntime>) {
+        self.stop_flow();
         let was_active = self.is_streaming() || !self.pending_queue.is_empty();
         self.drop_running_effects();
         if let (Some(rt), Some(sid)) = (runtime, self.session_id.as_deref()) {
@@ -1508,6 +1541,17 @@ impl AppState {
     }
 
     pub(crate) fn reset_turn_state_for_session_change(&mut self) {
+        self.stop_flow();
+        self.ease.reset();
+        self.mission = Default::default();
+        self.clear_input();
+        self.history.clear();
+        self.pending_images.clear();
+        self.next_paste_id = 1;
+        self.dark.auto_panel = false;
+        self.dark.docked = false;
+        self.last_tok_s = 0.;
+        self.dark.samples = Default::default();
         if let Some(h) = self.active_turn.take() {
             h.abort();
         }
@@ -1851,12 +1895,23 @@ pub(crate) async fn load_session_into_state(
     runtime: &Arc<ModestyRuntime>,
     session_id: &str,
 ) {
+    let Ok(scope) = runtime.resolve_scope(Some(session_id)).await else {
+        state.push_system("Scope unavailable");
+        return;
+    };
+    if !runtime
+        .sessions
+        .session_exists(session_id)
+        .await
+        .unwrap_or(false)
+        || !workspace::leave(state, runtime).await
+    {
+        return;
+    }
     state.reset_turn_state_for_session_change();
     state.session_id = Some(session_id.to_string());
-    state.active_scope = runtime
-        .resolve_scope(Some(session_id))
-        .await
-        .unwrap_or_default();
+    state.active_scope = scope;
+    workspace::restore(state, runtime).await;
     state.active_todos = runtime
         .get_session_todos(session_id)
         .await
@@ -1961,6 +2016,7 @@ pub(crate) async fn load_session_into_state(
                             }
                         }
                     }
+                    state.dark.docked = true;
                     state.messages.push(msg);
                 }
                 _ => {}

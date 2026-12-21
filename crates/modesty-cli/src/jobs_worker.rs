@@ -163,6 +163,9 @@ pub fn run_from_args(argv: &[String]) -> Result<()> {
         .first()
         .map(|s| s.as_str())
         .context("missing command")?;
+    if cmd == "tui-text" {
+        return modesty_tui::durable::worker(&args.db, &rest[1..]);
+    }
     let store = std::sync::Arc::new(JobStore::open(&args.db)?);
     let data_dir = args
         .data_dir

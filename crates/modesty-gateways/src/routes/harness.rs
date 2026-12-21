@@ -183,7 +183,7 @@ pub(crate) async fn api_subagents_spawn(
         prompt: body.prompt,
         context: body.context,
         read_only: body.read_only,
-        max_steps: body.max_steps.unwrap_or(8),
+        max_steps: body.max_steps.unwrap_or(50),
         execution_timeout_secs: body.timeout_secs.unwrap_or(300),
         model: body.model,
         thinking_level: body

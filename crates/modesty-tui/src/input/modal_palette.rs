@@ -107,6 +107,8 @@ pub(super) async fn handle_palette_modal_key(
                             }
                             PaletteAction::ToggleSplit => {
                                 state.theme = prev_theme;
+                                state.dark.layout = "focus";
+                                state.sidebar_visible = false;
                                 state.split_pane.visible = !state.split_pane.visible;
                             }
                             PaletteAction::OpenSearch => {

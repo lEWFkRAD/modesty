@@ -12,6 +12,9 @@ pub(crate) async fn apply_scope_selection(
     runtime: &Arc<ModestyRuntime>,
     scope_name: &str,
 ) {
+    if !crate::state::workspace::leave(state, runtime).await {
+        return;
+    }
     let target = if scope_name.eq_ignore_ascii_case("default") {
         None
     } else {
@@ -22,7 +25,14 @@ pub(crate) async fn apply_scope_selection(
         .await
     {
         Ok(resolved) => {
+            state.ease.reset();
+            state.history.clear();
+            state.history_idx = None;
+            state.stop_flow();
+            state.clear_input();
+            state.mission = Default::default();
             state.active_scope = resolved.clone();
+            crate::state::workspace::restore(state, runtime).await;
             match resolved {
                 Some(def) => {
                     let lock_note = if def.no_rsi_export {
@@ -56,12 +66,8 @@ pub(crate) async fn launch_chat_turn(
     runtime: &Arc<ModestyRuntime>,
     ev_tx: &tokio::sync::mpsc::UnboundedSender<StreamEvent>,
 ) {
-    if state.is_streaming() {
-        state.set_toast_status(
-            "busy — press Esc to cancel active turn",
-            Duration::from_secs(4),
-        );
-        state.set_input(input.to_string());
+    if state.is_streaming() || state.pending().is_some() {
+        state.queue_followup(input);
         return;
     }
     let attached_imgs = std::mem::take(&mut state.pending_images);
@@ -113,10 +119,12 @@ pub(crate) async fn launch_chat_turn(
     let rt = runtime.clone();
     let tx = ev_tx.clone();
     let prompt_owned = input.to_string();
+    let (sender, inbox) = tokio::sync::mpsc::channel(8);
+    state.flow.sender = Some(sender);
     let imgs_opt = (!data_urls.is_empty()).then_some(data_urls);
     state.active_turn = Some(tokio::spawn(async move {
         if let Err(e) = rt
-            .run_turn_with_images(&sid, &prompt_owned, imgs_opt, tx.clone())
+            .run_steerable_turn(&sid, &prompt_owned, imgs_opt, tx.clone(), inbox)
             .await
         {
             let _ = tx.send(StreamEvent::Error {
@@ -161,17 +169,7 @@ pub(crate) async fn open_model_picker(state: &mut AppState, runtime: &Arc<Modest
 }
 
 pub(crate) async fn open_session_picker(state: &mut AppState, runtime: &Arc<ModestyRuntime>) {
-    let sessions = runtime.sessions.list_sessions().await.unwrap_or_default();
-    if sessions.is_empty() {
-        state.push_system("No saved sessions yet.");
-        return;
-    }
-    let selected = state
-        .session_id
-        .as_deref()
-        .and_then(|cur| sessions.iter().position(|s| s.id == cur))
-        .unwrap_or(0);
-    state.modal = Some(ActiveModal::SessionPicker { sessions, selected });
+    crate::state::workspace::command(state, runtime, "/sessions", "").await;
 }
 
 pub(crate) fn open_scope_picker(state: &mut AppState, runtime: &Arc<ModestyRuntime>) {

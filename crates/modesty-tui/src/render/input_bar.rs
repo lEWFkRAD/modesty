@@ -20,10 +20,26 @@ pub(crate) fn render_input(f: &mut Frame, area: Rect, state: &mut AppState) {
         return;
     }
     let pal = state.palette();
-    let spark = brighten_rgb(pal.accent, 0.55);
-
-    let hairline_area = Rect::new(area.x, area.y, area.width, 1);
-    render_reactive_hairline(f, hairline_area, state);
+    let rail = Rect::new(area.x, area.y, area.width, 1);
+    if state.ease.take.is_some() {
+        f.render_widget(
+            Paragraph::new("  MIC · Dictation   F8 finish   Esc cancel")
+                .style(Style::default().fg(pal.text)),
+            rail,
+        );
+    } else if state.scroll > 0
+        && state.live_status.is_none()
+        && area.width >= 30
+        && !state.is_streaming()
+    {
+        f.render_widget(
+            Paragraph::new(format!("  ↑ {} lines", state.scroll))
+                .style(Style::default().fg(pal.dim)),
+            rail,
+        );
+    } else {
+        render_reactive_hairline(f, rail, state);
+    }
 
     if area.height < 2 {
         return;
@@ -39,21 +55,7 @@ pub(crate) fn render_input(f: &mut Frame, area: Rect, state: &mut AppState) {
     );
     let glyph_area = Rect::new(area.x + pad_x, area.y + 1, prompt_w, 1);
 
-    let key_heat = if state.motion_enabled {
-        state
-            .last_key_at
-            .map(|t| (1.0 - (t.elapsed().as_secs_f32() * 1000.0) / 320.0).clamp(0.0, 1.0))
-            .unwrap_or(0.0)
-    } else {
-        0.0
-    };
-    let prompt_fg = if state.is_streaming() {
-        pal.dim
-    } else if key_heat > 0.05 {
-        lerp_rgb(pal.secondary, spark, key_heat)
-    } else {
-        pal.accent
-    };
+    let prompt_fg = pal.text;
     f.render_widget(
         Paragraph::new(Span::styled(
             "› ",
@@ -79,7 +81,11 @@ pub(crate) fn render_input(f: &mut Frame, area: Rect, state: &mut AppState) {
 
     let display = if state.input.is_empty() {
         Paragraph::new(Span::styled(
-            "ask anything…",
+            if state.scroll > 0 && area.width >= 44 {
+                "Reading history · End returns to latest"
+            } else {
+                "ask anything…"
+            },
             Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
         ))
     } else {
@@ -94,7 +100,7 @@ pub(crate) fn render_input(f: &mut Frame, area: Rect, state: &mut AppState) {
     };
     f.render_widget(display, text_area);
 
-    // Subtle overflow indicator on the right edge of the last row when content extends past the viewport.
+    // Subtle overflow indicator on the rail when content extends past the viewport.
     let hidden_above = state.input_scroll;
     let hidden_below = total_rows.saturating_sub(state.input_scroll.saturating_add(visible_rows));
     if (hidden_above > 0 || hidden_below > 0) && area.width >= 16 {
@@ -105,18 +111,10 @@ pub(crate) fn render_input(f: &mut Frame, area: Rect, state: &mut AppState) {
             (false, false) => String::new(),
         };
         let bw = display_width(&badge) as u16;
-        if bw > 0 && bw < area.width {
-            let badge_rect = Rect::new(
-                area.x.saturating_add(area.width.saturating_sub(bw)),
-                area.y.saturating_add(area.height.saturating_sub(1)),
-                bw,
-                1,
-            );
+        if bw > 0 && bw < rail.width {
+            let badge_rect = Rect::new(rail.x + rail.width - bw, area.y, bw, 1);
             f.render_widget(
-                Paragraph::new(Span::styled(
-                    badge,
-                    Style::default().fg(pal.accent).bg(pal.code_bg),
-                )),
+                Paragraph::new(Span::styled(badge, Style::default().fg(pal.text))),
                 badge_rect,
             );
         }
@@ -171,10 +169,7 @@ fn style_input_line_with_badges(
                 let chip_fg = if is_paste { pal.accent } else { pal.tir };
                 spans.push(Span::styled(
                     rest[pos..pos + len].to_string(),
-                    Style::default()
-                        .fg(chip_fg)
-                        .bg(pal.code_bg)
-                        .add_modifier(Modifier::BOLD),
+                    Style::default().fg(chip_fg).add_modifier(Modifier::BOLD),
                 ));
                 rest = &rest[pos + len..];
             }
@@ -385,7 +380,7 @@ pub(crate) fn render_slash_hints(f: &mut Frame, conv_area: Rect, state: &AppStat
     let block = Block::default()
         .title(" Commands (Tab to complete) ")
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .border_type(BorderType::Plain)
         .border_style(Style::default().fg(pal.accent));
     let items: Vec<ListItem> = matches
         .into_iter()

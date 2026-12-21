@@ -130,6 +130,64 @@ pub(crate) async fn handle_command(
 ) {
     let parts: Vec<&str> = cmd.splitn(2, ' ').collect();
     let head = parts[0].to_lowercase();
+    let arg = parts.get(1).copied().unwrap_or("").trim();
+    if matches!(
+        head.as_str(),
+        "/reopen" | "/pin" | "/unpin" | "/archive" | "/unarchive" | "/edit"
+    ) || (head == "/sessions" && !arg.is_empty())
+    {
+        crate::state::workspace::command(state, runtime, &head, arg).await;
+        return;
+    }
+    if head == "/jobs" {
+        if state.is_streaming()
+            || !state.pending_images.is_empty()
+            || state.active_scope.as_ref().is_some_and(|s| s.no_rsi_export)
+        {
+            state.set_toast_status(
+                "Jobs require an idle text session with export allowed",
+                Duration::from_secs(4),
+            );
+            return;
+        }
+        let Ok(resolved) = runtime.resolve_scope(state.session_id.as_deref()).await else {
+            state.push_system("Could not resolve job scope");
+            return;
+        };
+        if resolved.as_ref().map(|s| &s.name) != state.active_scope.as_ref().map(|s| &s.name)
+            || resolved.as_ref().is_some_and(|s| s.no_rsi_export)
+        {
+            state.push_system("Scope changed; reload before using jobs");
+            return;
+        }
+        let scope = resolved
+            .map(|s| s.name)
+            .unwrap_or_else(|| "default".to_owned());
+        let cfg = runtime.config.clone();
+        let model = state.active_model.clone();
+        let args = arg.to_owned();
+        let result = tokio::task::spawn_blocking(move || {
+            crate::durable::command(&cfg, &scope, &model, &args)
+        })
+        .await;
+        match result {
+            Ok(Ok(msg)) => state.push_system(runtime.scrub(&msg)),
+            Ok(Err(e)) => state.push_system(runtime.scrub(&format!("Jobs: {e}"))),
+            Err(_) => state.push_system("Job runner unavailable"),
+        };
+        return;
+    }
+    if crate::ease::command(
+        state,
+        &head,
+        parts.get(1).copied().unwrap_or("").trim(),
+        &runtime.data_dir_path(),
+    ) {
+        return;
+    }
+    if crate::dark::command(state, &head, parts.get(1).copied().unwrap_or("").trim()) {
+        return;
+    }
     if is_runtime_forwarded_command(head.as_str()) {
         launch_chat_turn(state, cmd, runtime, ev_tx).await;
         return;
@@ -144,10 +202,14 @@ pub(crate) async fn handle_command(
             copy_selection_manual(state);
         }
         "/new" => {
+            if !crate::state::workspace::leave(state, runtime).await {
+                return;
+            }
             state.reset_turn_state_for_session_change();
             let id = runtime.create_session().await;
             state.session_id = Some(id.clone());
             state.active_scope = runtime.resolve_scope(Some(&id)).await.unwrap_or_default();
+            crate::state::workspace::restore(state, runtime).await;
             state.messages.clear();
             state.scroll = 0;
             state.push_system(format!("── New session {} ──", short_id(&id)));
@@ -190,6 +252,8 @@ pub(crate) async fn handle_command(
         }
         "/palette" => open_command_palette(state, runtime).await,
         "/split" => {
+            state.dark.layout = "focus";
+            state.sidebar_visible = false;
             let arg = parts
                 .get(1)
                 .copied()
@@ -298,7 +362,7 @@ pub(crate) async fn handle_command(
                         prompt,
                         context: None,
                         read_only: None,
-                        max_steps: 8,
+                        max_steps: 50,
                         execution_timeout_secs: 300,
                         model: None,
                         thinking_level: None,
@@ -670,6 +734,10 @@ pub(crate) async fn handle_command(
         "/help" => {
             let mut text = String::from(
                 "── Shortcuts ──\n\
+                 • Enter queue while working · Ctrl+K recall · Ctrl+D steer next round\n\
+                 • F6 Mission · arrows select · Enter inspect · Esc return\n\
+                 • Artifacts: c copy · p path · o open · X ZIP · b/n PDF pages\n\
+                 • F8 Dictate/finish (Linux) · Ctrl+Z Restore cleared input\n\
                  • Ctrl+P Command Palette · Ctrl+\\ Live Preview Split · Ctrl+R Search\n\
                  • Ctrl+V Paste screenshot for vision · Ctrl+O Artifact Zoom/Source Drawer\n\
                  • Ctrl+G scope switcher · Ctrl+E Sentinel Pulse · Ctrl+F Subagents\n\

@@ -4,6 +4,7 @@
 //! SQLite+FTS5 session store, and after-effects / plugins / RSI orchestration.
 
 pub mod bg_tasks;
+pub mod bm_qualify;
 pub mod checkpoints;
 pub mod config;
 pub mod decision;
@@ -168,6 +169,20 @@ pub use watchstander::{
     WatchLeaseGuard, WatchTelemetrySnapshot, WatchTickOptions, WatchTickReport,
     DEFAULT_BG_MAX_TEMP_C,
 };
+
+/// Read-only snapshot of Modesty's composed system prompt, optional pinned RSI
+/// guardrails block, and active tool schemas for offline/A-B eval gating.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct RsiPromptSpec {
+    pub model: String,
+    pub harness_mode: HarnessMode,
+    pub is_cloud: bool,
+    pub is_tir: bool,
+    pub base_system_prompt: String,
+    pub system_prompt: String,
+    pub pinned_guardrails_block: Option<String>,
+    pub tools: Vec<serde_json::Value>,
+}
 
 /// Trim surrounding whitespace and clip to `max_chars` Unicode scalar values,
 /// appending `" [...]"` when truncated.

@@ -812,6 +812,7 @@ pub fn resolve_platform_data_dir(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
     {
         let mut p = base;
         for seg in unix_xdg_rel {
@@ -1080,5 +1081,77 @@ mod config_tests {
             DEFAULT_RECOMMENDATIONS_URL
         );
         assert!(cfg.resolved_packs_dir().ends_with("packs"));
+    }
+
+    #[test]
+    fn resolve_platform_data_dir_covers_windows_and_unix_precedence() {
+        let home = Path::new("/home/tester");
+        // Windows: LOCALAPPDATA takes precedence over XDG and home (host and MSIX sandbox).
+        let win_host = resolve_platform_data_dir(
+            true,
+            Some(r"C:\Users\Jeff\AppData\Local"),
+            Some("/ignored/xdg"),
+            Some(home),
+            &["Barbatos", "packs"],
+            &["barbatos", "packs"],
+            &[".local", "share", "barbatos", "packs"],
+        );
+        assert_eq!(
+            win_host,
+            PathBuf::from(r"C:\Users\Jeff\AppData\Local")
+                .join("Barbatos")
+                .join("packs")
+        );
+
+        // Windows fallback when LOCALAPPDATA is blank/missing -> relative segments only.
+        let win_fallback = resolve_platform_data_dir(
+            true,
+            Some("   "),
+            Some("/ignored/xdg"),
+            Some(home),
+            &["Modesty"],
+            &["modesty"],
+            &[".modesty"],
+        );
+        assert_eq!(win_fallback, PathBuf::from("Modesty"));
+
+        // Unix: absolute XDG takes precedence over home.
+        let unix_xdg = resolve_platform_data_dir(
+            false,
+            Some(r"C:\Ignored"),
+            Some("/var/lib/xdg-data"),
+            Some(home),
+            &["Barbatos", "packs"],
+            &["barbatos", "packs"],
+            &[".local", "share", "barbatos", "packs"],
+        );
+        assert_eq!(unix_xdg, PathBuf::from("/var/lib/xdg-data/barbatos/packs"));
+
+        // Unix: relative XDG is ignored per XDG spec and falls back to home.
+        let unix_rel_xdg = resolve_platform_data_dir(
+            false,
+            None,
+            Some("relative/xdg"),
+            Some(home),
+            &["Barbatos", "packs"],
+            &["barbatos", "packs"],
+            &[".local", "share", "barbatos", "packs"],
+        );
+        assert_eq!(
+            unix_rel_xdg,
+            PathBuf::from("/home/tester/.local/share/barbatos/packs")
+        );
+
+        // Unix: when neither XDG nor home is set, falls back to unix_home_rel.
+        let unix_no_home = resolve_platform_data_dir(
+            false,
+            None,
+            None,
+            None,
+            &["Modesty"],
+            &["modesty"],
+            &[".modesty"],
+        );
+        assert_eq!(unix_no_home, PathBuf::from(".modesty"));
     }
 }

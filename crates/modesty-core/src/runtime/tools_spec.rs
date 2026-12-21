@@ -446,7 +446,7 @@ impl ModestyRuntime {
                                 "context": {"type": "string", "description": "Optional context or constraints (spawn)"},
                                 "read_only": {"type": "boolean", "description": "Restrict to read-only tools"},
                                 "wait": {"type": "boolean", "description": "Wait for completion (default true for spawn)"},
-                                "max_steps": {"type": "integer", "description": "Max rounds (1-20, default 8 spawn / 6 steer)"},
+                                "max_steps": {"type": "integer", "description": "Max rounds (1-50, default 50 spawn / 50 steer)"},
                                 "model": {"type": "string", "description": "Optional model override"},
                                 "thinking_level": {"type": "string", "enum": ["off", "low", "medium", "high", "max"], "description": "Optional thinking effort override"},
                                 "tools": {"type": "array", "items": {"type": "string"}, "description": "Optional tool name allowlist"},
@@ -918,15 +918,20 @@ impl ModestyRuntime {
     /// `BasaltTir` profiles pass the catalog through untouched to preserve native tool names
     /// (`fs_inspect`, `python_calc`, `sys_probe`, ...). Minimal (Freehand) trims redundant outer
     /// read/search helpers; standard mode adds `list_dir` for non-TIR models.
-    pub(crate) async fn select_turn_tool_catalog(
+    pub(crate) async fn select_turn_tool_catalog_with_mode(
         &self,
         base: Cow<'static, [Value]>,
         profile: &ModelProfile,
+        harness_override: Option<crate::config::HarnessMode>,
     ) -> Cow<'static, [Value]> {
         if profile.is_tir {
             return base;
         }
-        if self.is_minimal_harness_for(profile).await {
+        let minimal = match harness_override {
+            Some(mode) => mode.is_minimal_for(profile),
+            None => self.is_minimal_harness_for(profile).await,
+        };
+        if minimal {
             Cow::Owned(tool_adapt::adapt_tools_for_profile_minimal(&base, profile))
         } else {
             Cow::Owned(tool_adapt::adapt_tools_for_profile(&base, profile, true))
@@ -943,7 +948,32 @@ impl ModestyRuntime {
         has_open_loops: bool,
         profile: &ModelProfile,
     ) -> Cow<'static, [Value]> {
-        let lean_gating = self.is_lean_cold_start_for(profile).await;
+        self.turn_tool_specs_for_profile_with_mode(
+            scope,
+            has_active_plan,
+            has_active_goal,
+            has_open_loops,
+            profile,
+            None,
+        )
+        .await
+    }
+
+    /// Build the lean catalog for an explicit task state with an optional read-only
+    /// `HarnessMode` override (never mutating `live_harness_mode`).
+    pub(crate) async fn turn_tool_specs_for_profile_with_mode(
+        &self,
+        scope: Option<&ScopeDefinition>,
+        has_active_plan: bool,
+        has_active_goal: bool,
+        has_open_loops: bool,
+        profile: &ModelProfile,
+        harness_override: Option<crate::config::HarnessMode>,
+    ) -> Cow<'static, [Value]> {
+        let lean_gating = match harness_override {
+            Some(mode) => mode.uses_lean_cold_start(profile),
+            None => self.is_lean_cold_start_for(profile).await,
+        };
         let base = self
             .turn_tool_specs_for_session_with_gating(
                 scope,
@@ -953,7 +983,8 @@ impl ModestyRuntime {
                 lean_gating,
             )
             .await;
-        self.select_turn_tool_catalog(base, profile).await
+        self.select_turn_tool_catalog_with_mode(base, profile, harness_override)
+            .await
     }
 
     /// Derive the same task-state flags the ordinary turn loop uses, then build the lean

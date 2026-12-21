@@ -400,8 +400,16 @@ pub(crate) fn render_subagents_modal(
             Line::from(vec![
                 Span::styled(
                     format!(
-                        " step {}/{} · {} TIR hops · {} tools · {} steers · {secs}",
-                        sel.step, sel.max_steps, sel.tir_hops, sel.tool_calls, sel.steering_count
+                        " {} steps · budget {} · {} TIR hops · {} tools · {} steers · {secs}",
+                        sel.step,
+                        if sel.max_steps == 0 {
+                            "—".into()
+                        } else {
+                            sel.max_steps.to_string()
+                        },
+                        sel.tir_hops,
+                        sel.tool_calls,
+                        sel.steering_count
                     ),
                     Style::default().fg(pal.muted),
                 ),

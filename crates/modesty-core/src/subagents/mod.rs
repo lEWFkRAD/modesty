@@ -82,7 +82,7 @@ impl Default for ScopedSpawnSpec {
             prompt: String::new(),
             prompt_preview: String::new(),
             read_only: false,
-            max_steps: 8,
+            max_steps: 50,
             allowed_tools: None,
             cwd: None,
             parent_tx: None,
@@ -1131,7 +1131,7 @@ impl SubagentManager {
         let entries = Arc::clone(&self.entries);
         let sessions = self.sessions.clone();
         let parent_tx_worker = parent_tx.clone();
-        let max_steps_clamped = max_steps.clamp(1, 40);
+        let max_steps_clamped = max_steps.clamp(1, 50);
         let exec_timeout = execution_timeout_secs.clamp(15, 1800);
 
         let saved_allowed_tools = ctx.allowed_tools.clone();
@@ -1331,7 +1331,7 @@ impl SubagentManager {
                     ctx.active_thinking = prev_thinking;
                 }
                 let scrubbed_msg = scrub_with_rwlock(&ctx.redactor, msg_clean);
-                let add_steps = extra_steps.unwrap_or(6).clamp(1, 20);
+                let add_steps = extra_steps.unwrap_or(50).clamp(1, 50);
                 let (watch_tx, watch_rx) = watch::channel::<Option<SubagentInfo>>(None);
                 let (steer_tx, steer_rx) =
                     tokio::sync::mpsc::unbounded_channel::<SubagentSteeringMsg>();

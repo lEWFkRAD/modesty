@@ -406,6 +406,60 @@ fn parse_images_column_plain(raw: Option<String>) -> Option<Vec<String>> {
 }
 
 impl SessionStore {
+    /// Atomic prefix copy. Never copy external routing, pending work or compactions.
+    pub async fn branch_before_prompt(
+        &self,
+        source: &str,
+        back: usize,
+        scope: Option<String>,
+    ) -> Result<(String, String)> {
+        anyhow::ensure!((1..=10000).contains(&back));
+        let source = source.to_owned();
+        self.with_conn(move |conn| {
+            let tx=conn.unchecked_transaction()?;
+            let (cut,prompt,has_images):(i64,String,bool)=tx.query_row("SELECT id,content,coalesce(trim(images),'[]') <> '[]' FROM messages WHERE session_id=?1 AND role='user' AND length(CAST(content AS BLOB))<=524288 AND id=(SELECT id FROM messages WHERE session_id=?1 AND role='user' ORDER BY id DESC LIMIT 1 OFFSET ?2)",params![source,back as i64-1],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+            anyhow::ensure!(!has_images,"Cannot branch an image prompt: reattach the images in a new session.");
+            let id=Uuid::new_v4().to_string();
+            let n=tx.execute("INSERT INTO sessions(id,title,created_at,updated_at,scope,persona,origin) SELECT ?1,'Branch · '||substr(title,1,96),?2,?2,coalesce(scope,?4),persona,origin FROM sessions WHERE id=?3 AND (scope IS NULL OR lower(scope)=lower(?4))",params![id,Utc::now().to_rfc3339(),source,scope])?;
+            anyhow::ensure!(n==1);
+            tx.execute("INSERT INTO messages(session_id, role, content, reasoning_content, tool_call_id, name, tool_calls, images, tir_hops, created_at) SELECT ?1, role, content, reasoning_content, tool_call_id, name, tool_calls, images, tir_hops, created_at FROM messages WHERE session_id=?2 AND id<?3 ORDER BY id",params![id,source,cut])?;
+            tx.commit()?;
+            Ok((id,prompt))
+        }).await
+    }
+
+    /// Separate from runtime credentials: draft text must never become a resolvable secret handle.
+    pub fn tui_workspace(
+        dir: &Path,
+        change: impl FnOnce(&mut String) -> Result<()>,
+    ) -> Result<String> {
+        let root = dir.join("tui-workspace-v1");
+        if let Ok(m) = root.symlink_metadata() {
+            anyhow::ensure!(m.is_dir());
+        }
+        std::fs::create_dir_all(&root)?;
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(root.join("lock"))?;
+        lock.try_lock()?;
+        for (file, max) in [("vault.enc", 16 << 20), ("master.key", 32)] {
+            if let Ok(m) = root.join(file).symlink_metadata() {
+                anyhow::ensure!(m.is_file() && m.len() <= max);
+            }
+        }
+        let mut vault = modesty_secrets::SecretVault::open_or_create_auto(root, None)?;
+        let old = vault.get_unscoped("ui", "state").unwrap_or("{}");
+        let mut next = old.to_owned();
+        change(&mut next)?;
+        anyhow::ensure!(next.len() <= 4 << 20);
+        if next != old {
+            vault.set("ui", "state", &next)?;
+        }
+        Ok(next)
+    }
+
     pub async fn create_session(&self, title: &str) -> Result<String> {
         self.create_session_with_origin(title, None).await
     }

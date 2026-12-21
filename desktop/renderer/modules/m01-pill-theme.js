@@ -16,7 +16,7 @@
     { id: 'gateways', idx: '05', label: 'Channels', sub: 'Telegram & bots', tone: 'teal', clickSel: '.subnav-tab[data-subview="gateways"]', parentView: 'settings' },
     { id: 'plugins', idx: '06', label: 'Connectors', sub: 'Plugins & keys', tone: 'amber', clickSel: '.subnav-tab[data-subview="plugins"]', parentView: 'settings' },
     { id: 'approvals', idx: '07', label: 'Permissions', sub: 'Approval rules', tone: 'coral', clickSel: '.subnav-tab[data-subview="approvals"]', parentView: 'settings' },
-    { id: 'audit', idx: '08', label: 'Activity log', sub: 'Audit history', tone: 'violet', clickSel: '.subnav-tab[data-subview="audit"]', parentView: 'settings' },
+    { id: 'audit', idx: '08', label: 'Activity Log', sub: 'Audit history', tone: 'violet', clickSel: '.subnav-tab[data-subview="audit"]', parentView: 'settings' },
     { id: 'rsi', idx: '09', label: 'Telemetry', sub: 'Engine & metrics', tone: 'teal', clickSel: '.subnav-tab[data-subview="rsi"]', parentView: 'settings' },
   ];
 
@@ -43,152 +43,20 @@
   const CHEVRON_SVG = '<svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
   const EFFORT_ITEMS = [
-    { id: 'off', label: 'OFF', sub: 'Direct', readout: 'OFF · DIRECT', color: '#7f7c76' },
-    { id: 'low', label: 'LOW', sub: '2K', readout: 'LOW · 2K', color: '#3fbdb6' },
-    { id: 'medium', label: 'MED', sub: '6K', readout: 'MED · 6K', color: '#59a6ff' },
-    { id: 'high', label: 'HIGH', sub: '12K', readout: 'HIGH · 12K', color: '#f2b441' },
-    { id: 'max', label: 'MAX', sub: 'Full', readout: 'MAX · OVERDRIVE', color: '#ff5442' },
+    { id: 'off', label: 'Off', sub: 'Direct', readout: 'Off · Direct' },
+    { id: 'low', label: 'Low', sub: '2K', readout: 'Low · 2K' },
+    { id: 'medium', label: 'Med', sub: '6K', readout: 'Med · 6K' },
+    { id: 'high', label: 'High', sub: '12K', readout: 'High · 12K' },
+    { id: 'max', label: 'Max', sub: 'Full', readout: 'Max · Full' },
   ];
 
-  const SCOPE_FIRE_PAL = ['#0c0c0f', '#2b0908', '#5e120d', '#9c2214', '#d9401f', '#ff6556', '#f2b441', '#ffe484', '#ffffff'];
+  const CHECK_SVG = '<svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M2.5 6.2L5 8.7L9.5 3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
   let mounted = false;
   let syncRaf = 0;
-  let scopeState = null;
   let suppressOutsideClose = false;
-
-  function setScopeRunning(active) {
-    if (!scopeState) return;
-    if (!active) {
-      if (scopeState.raf) {
-        cancelAnimationFrame(scopeState.raf);
-        scopeState.raf = 0;
-      }
-      return;
-    }
-    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      drawScopeFrame(scopeState, true);
-      return;
-    }
-    if (!scopeState.raf) {
-      const step = () => {
-        if (!scopeState || !scopeState.pill.classList.contains('is-expanded')) {
-          if (scopeState) scopeState.raf = 0;
-          return;
-        }
-        drawScopeFrame(scopeState, false);
-        scopeState.raf = requestAnimationFrame(step);
-      };
-      scopeState.raf = requestAnimationFrame(step);
-    }
-  }
-
-  function drawScopeFrame(s, staticSnap) {
-    const { canvas, ctx, fire, sparks } = s;
-    const w = canvas.width;
-    const h = canvas.height;
-    const lv = s.lv;
-    if (staticSnap) {
-      s.t = 42;
-      if (lv === 4) {
-        for (let iter = 0; iter < 32; iter++) {
-          for (let x = 0; x < w; x++) fire[(h - 1) * w + x] = 8;
-          for (let y = 0; y < h - 1; y++) {
-            for (let x = 0; x < w; x++) {
-              const src = fire[(y + 1) * w + x];
-              const decay = ((x * 7 + y * 13 + iter) % 3 === 0) ? 0 : 1;
-              const drift = ((x + y + iter) % 3) - 1;
-              const dstX = Math.max(0, Math.min(w - 1, x + drift));
-              fire[y * w + dstX] = Math.max(0, src - decay);
-            }
-          }
-        }
-      }
-    } else {
-      s.t += 1;
-    }
-    const t = s.t;
-    ctx.fillStyle = '#0b0b0e';
-    ctx.fillRect(0, 0, w, h);
-
-    if (lv === 4) {
-      if (!staticSnap) {
-        for (let x = 0; x < w; x++) fire[(h - 1) * w + x] = 8;
-        for (let y = 0; y < h - 1; y++) {
-          for (let x = 0; x < w; x++) {
-            const src = fire[(y + 1) * w + x];
-            const decay = Math.floor(Math.random() * 2.3);
-            const drift = Math.floor(Math.random() * 3) - 1;
-            const dstX = Math.max(0, Math.min(w - 1, x + drift));
-            fire[y * w + dstX] = Math.max(0, src - decay);
-          }
-        }
-      }
-      for (let y = 0; y < h; y++) {
-        for (let x = 0; x < w; x++) {
-          const v = fire[y * w + x];
-          if (v > 0) {
-            ctx.fillStyle = SCOPE_FIRE_PAL[v];
-            ctx.fillRect(x, y, 1, 1);
-          }
-        }
-      }
-    } else if (lv === 0) {
-      ctx.fillStyle = '#26262a';
-      ctx.fillRect(0, Math.floor(h / 2), w, 1);
-      const rx = Math.floor((t * 0.5) % w);
-      ctx.fillStyle = '#7f7c76';
-      ctx.fillRect(rx, Math.floor(h / 2), 4, 1);
-    } else if (lv === 1) {
-      for (let x = 0; x < w; x++) {
-        const y = Math.round(h * 0.52 + Math.sin(x * 0.16 + t * 0.08) * 6);
-        ctx.fillStyle = '#3fbdb6';
-        ctx.fillRect(x, y, 1, 1);
-        if ((x + y) % 2 === 0) {
-          ctx.fillStyle = 'rgba(63,189,182,0.22)';
-          ctx.fillRect(x, y + 2, 1, h - y);
-        }
-      }
-    } else if (lv === 2) {
-      for (let x = 0; x < w; x += 2) {
-        const y1 = Math.round(h * 0.5 + Math.sin(x * 0.2 + t * 0.16) * 9);
-        const y2 = Math.round(h * 0.5 + Math.cos(x * 0.13 - t * 0.12) * 7);
-        ctx.fillStyle = '#3fbdb6';
-        ctx.fillRect(x, y2, 1, 1);
-        ctx.fillStyle = '#59a6ff';
-        ctx.fillRect(x, y1, 2, 1);
-      }
-    } else {
-      let prevY = Math.floor(h / 2);
-      for (let x = 0; x < w; x += 2) {
-        const noise = staticSnap ? Math.sin(x * 1.9) * 3.5 : (Math.random() - 0.5) * 7;
-        const jitter = Math.sin(x * 0.4 + t * 0.35) * 10 + noise;
-        const y = Math.max(2, Math.min(h - 3, Math.round(h / 2 + jitter)));
-        const minY = Math.min(prevY, y);
-        const maxY = Math.max(prevY, y);
-        ctx.fillStyle = '#f2b441';
-        ctx.fillRect(x, minY, 1, maxY - minY + 1);
-        ctx.fillStyle = '#ff6556';
-        ctx.fillRect(x + 1, y, 1, 1);
-        prevY = y;
-      }
-      if (!staticSnap && t % 2 === 0) {
-        sparks.push({ x: Math.random() * w, y: h / 2, vx: (Math.random() - 0.5) * 1.4, vy: -0.6 - Math.random(), life: 14 });
-      }
-      for (let i = sparks.length - 1; i >= 0; i--) {
-        const p = sparks[i];
-        p.x += p.vx;
-        p.y += p.vy;
-        p.life -= 1;
-        if (p.life <= 0) {
-          sparks.splice(i, 1);
-          continue;
-        }
-        ctx.fillStyle = p.life > 8 ? '#fff7d6' : '#ff6556';
-        ctx.fillRect(Math.round(p.x), Math.round(p.y), 1, 1);
-      }
-    }
-  }
+  let lastSessionsSig = null;
+  let lastModelsSig = null;
 
   function isPillTheme() {
     return true;
@@ -221,7 +89,6 @@
         p.classList.remove('is-expanded');
         const tr = p.querySelector('.m01-exp-trigger');
         if (tr) tr.setAttribute('aria-expanded', 'false');
-        if (p.id === 'm01-desk-hw-pill') setScopeRunning(false);
       }
     });
   }
@@ -233,7 +100,6 @@
     pillEl.classList.toggle('is-expanded', next);
     const tr = pillEl.querySelector('.m01-exp-trigger');
     if (tr) tr.setAttribute('aria-expanded', next ? 'true' : 'false');
-    if (pillEl.id === 'm01-desk-hw-pill') setScopeRunning(next);
     if (next) {
       syncAllPills();
       const focusTarget = pillEl.querySelector('.m01-sess-search-input');
@@ -280,7 +146,7 @@
     });
     const deck = wrap.querySelector('.m01-exp-deck');
     deck.addEventListener('keydown', (e) => {
-      const items = Array.from(deck.querySelectorAll('.m01-exp-key:not([disabled]), .m01-th-btn:not([disabled])'));
+      const items = Array.from(deck.querySelectorAll('.m01-exp-key:not([disabled]), .m01-hw-mrow:not([disabled]), .m01-effort-opt:not([disabled])'));
       if (!items.length) return;
       const idx = items.indexOf(document.activeElement);
       if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
@@ -334,6 +200,140 @@
     });
   }
 
+  function mountUnifiedTitlebar() {
+    const topbar = document.querySelector('.topbar');
+    const topLeft = document.querySelector('.topbar-left');
+    const topRight = document.querySelector('.topbar-right');
+    if (!topbar || !topLeft || !topRight) return;
+
+    // 1. Compact brand lockup (origami mouse mark + crisp vector wordmark) at the far left of the unified titlebar
+    if (!document.getElementById('m01-win-brand')) {
+      const brand = document.createElement('div');
+      brand.id = 'm01-win-brand';
+      brand.className = 'win-brand';
+      brand.title = 'Modesty';
+      brand.innerHTML = `
+        <span class="win-brand-ico" aria-hidden="true">
+          <img class="win-brand-mark brand-mark-dark" src="assets/wordmark-light-on-transparent.png" alt="" draggable="false" />
+          <img class="win-brand-mark brand-mark-light" src="assets/wordmark-dark-on-transparent.png" alt="" draggable="false" />
+        </span>
+        <span class="win-brand-name">Modesty</span>
+      `;
+      const sep = document.createElement('span');
+      sep.className = 'win-sep';
+      sep.setAttribute('aria-hidden', 'true');
+      topLeft.insertBefore(sep, topLeft.firstChild);
+      topLeft.insertBefore(brand, topLeft.firstChild);
+    }
+
+    // 2. Flexible draggable titlebar spacer between left pills and right Settings/window buttons
+    if (!document.getElementById('m01-win-drag-space')) {
+      const spacer = document.createElement('div');
+      spacer.id = 'm01-win-drag-space';
+      spacer.className = 'win-drag-space';
+      topbar.insertBefore(spacer, topRight);
+    }
+
+    // 3. Native frameless window controls (- □ ×), drag, double-click maximize, & edge resize
+    const desk = window.modestyDesktop;
+    const hasNativeBridge = Boolean(desk && typeof desk.startDrag === 'function');
+    if (!hasNativeBridge) return;
+
+    document.body.classList.add('is-frameless');
+
+    if (!document.getElementById('m01-win-controls')) {
+      const sep = document.createElement('span');
+      sep.className = 'win-sep win-ctrl-sep';
+      sep.setAttribute('aria-hidden', 'true');
+
+      const ctrls = document.createElement('div');
+      ctrls.id = 'm01-win-controls';
+      ctrls.className = 'win-controls';
+      ctrls.setAttribute('aria-label', 'Window controls');
+      ctrls.innerHTML = `
+        <button type="button" class="win-ctrl-btn" id="win-min-btn" title="Minimize" aria-label="Minimize window">
+          <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" aria-hidden="true"><path d="M2 6h8"/></svg>
+        </button>
+        <button type="button" class="win-ctrl-btn" id="win-max-btn" title="Maximize" aria-label="Maximize window">
+          <svg class="win-ico-max" viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="1.4"/></svg>
+          <svg class="win-ico-restore hidden" viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true"><rect x="2" y="3.5" width="6.5" height="6.5" rx="1.2"/><path d="M4 3.5V2.6A1.1 1.1 0 0 1 5.1 1.5h4.3a1.1 1.1 0 0 1 1.1 1.1v4.3A1.1 1.1 0 0 1 9.4 8h-.9"/></svg>
+        </button>
+        <button type="button" class="win-ctrl-btn is-close" id="win-close-btn" title="Close" aria-label="Close window">
+          <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+        </button>
+      `;
+      topRight.appendChild(sep);
+      topRight.appendChild(ctrls);
+
+      const syncMaxUi = (isMax) => {
+        document.body.classList.toggle('is-maximized', Boolean(isMax));
+        const maxBtn = document.getElementById('win-max-btn');
+        if (!maxBtn) return;
+        maxBtn.title = isMax ? 'Restore' : 'Maximize';
+        maxBtn.setAttribute('aria-label', isMax ? 'Restore window' : 'Maximize window');
+        maxBtn.querySelector('.win-ico-max')?.classList.toggle('hidden', Boolean(isMax));
+        maxBtn.querySelector('.win-ico-restore')?.classList.toggle('hidden', !isMax);
+      };
+
+      document.getElementById('win-min-btn')?.addEventListener('click', () => desk.minimize?.().catch(() => {}));
+      document.getElementById('win-max-btn')?.addEventListener('click', () => {
+        desk.maximize?.().then(syncMaxUi).catch(() => {});
+      });
+      document.getElementById('win-close-btn')?.addEventListener('click', () => desk.close?.().catch(() => {}));
+      desk.isMaximized?.().then(syncMaxUi).catch(() => {});
+
+      let resizeSyncTimer = 0;
+      window.addEventListener('resize', () => {
+        if (!document.body.classList.contains('is-frameless')) return;
+        clearTimeout(resizeSyncTimer);
+        resizeSyncTimer = setTimeout(() => {
+          desk.isMaximized?.().then(syncMaxUi).catch(() => {});
+        }, 120);
+      });
+
+      // Drag window from empty topbar space or brand lockup; double-click toggles maximize
+      const onDragDown = (e) => {
+        if (e.button !== 0 || !document.body.classList.contains('is-frameless')) return;
+        if (e.target.closest('button, input, select, a, .m01-exp-pill, .win-controls')) return;
+        if (e.detail >= 2) {
+          desk.maximize?.().then(syncMaxUi).catch(() => {});
+          return;
+        }
+        closeAllPills();
+        desk.startDrag?.().catch(() => {});
+      };
+      topbar.addEventListener('mousedown', onDragDown);
+
+      // Respect MODESTY_NATIVE_TITLEBAR=1 escape hatch
+      desk.getConfig?.().then((cfg) => {
+        if (cfg && cfg.frameless === false) {
+          document.body.classList.remove('is-frameless', 'is-maximized');
+          sep.remove();
+          ctrls.remove();
+          document.getElementById('m01-win-resizers')?.remove();
+        }
+      }).catch(() => {});
+    }
+
+    // 4. Invisible 5px frameless edge/corner resize handles
+    if (!document.getElementById('m01-win-resizers') && typeof desk.startResize === 'function') {
+      const wrap = document.createElement('div');
+      wrap.id = 'm01-win-resizers';
+      wrap.className = 'win-resizers';
+      wrap.setAttribute('aria-hidden', 'true');
+      const dirs = ['n', 's', 'e', 'w', 'nw', 'ne', 'sw', 'se'];
+      wrap.innerHTML = dirs.map((d) => `<div class="win-resize-handle dir-${d}" data-resize-dir="${d}"></div>`).join('');
+      wrap.addEventListener('mousedown', (e) => {
+        if (e.button !== 0 || document.body.classList.contains('is-maximized')) return;
+        const h = e.target.closest('[data-resize-dir]');
+        if (!h) return;
+        e.preventDefault();
+        desk.startResize?.(h.dataset.resizeDir).catch(() => {});
+      });
+      document.body.appendChild(wrap);
+    }
+  }
+
   function mountPills() {
     if (mounted) return;
     mounted = true;
@@ -354,7 +354,7 @@
       extra.innerHTML = `
         <div class="m01-sess-toolbar">
           <button type="button" class="m01-sess-cta" data-m01-new-chat="1">
-            <span>+ NEW CHAT</span>
+            <span>+ New chat</span>
           </button>
           <input type="text" class="m01-sess-search-input" placeholder="Filter chats…" aria-label="Filter chats" />
         </div>
@@ -388,7 +388,43 @@
 
       const grid = sessPill.querySelector('.m01-exp-grid');
       grid.classList.add('cols-1', 'm01-sess-grid');
+      let suppressSessClick = false;
+      grid.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || e.target.closest('[data-m01-sess-act]')) return;
+        const card = e.target.closest('[data-m01-sess-id]');
+        if (!card) return;
+        const sid = card.dataset.m01SessId;
+        const title = card.querySelector('.m01-ek-label')?.textContent?.trim() || 'Chat';
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const onMove = (ev) => {
+          if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 6) return;
+          stopWatch();
+          suppressSessClick = true;
+          closeAllPills();
+          window.StudioModules?.SplitChat?.startPointerDrag?.({
+            kind: 'session',
+            id: sid,
+            title,
+            clientX: ev.clientX,
+            clientY: ev.clientY,
+          });
+          setTimeout(() => { suppressSessClick = false; }, 120);
+        };
+        const stopWatch = () => {
+          window.removeEventListener('pointermove', onMove, true);
+          window.removeEventListener('pointerup', stopWatch, true);
+          window.removeEventListener('pointercancel', stopWatch, true);
+        };
+        window.addEventListener('pointermove', onMove, true);
+        window.addEventListener('pointerup', stopWatch, true);
+        window.addEventListener('pointercancel', stopWatch, true);
+      });
       grid.addEventListener('click', (e) => {
+        if (suppressSessClick) {
+          suppressSessClick = false;
+          return;
+        }
         const actBtn = e.target.closest('[data-m01-sess-act]');
         const card = e.target.closest('[data-m01-sess-id]');
         if (!card) return;
@@ -427,77 +463,24 @@
       topLeft.insertBefore(sessPill, topLeft.firstChild);
     }
 
-    // 2. TOOLS DECK (Topbar Left #2 — Inspector, Preview, Auto-approve, Agents, Tasks, Voice, Sight)
-    if (topLeft && !document.getElementById('m01-desk-panels-pill')) {
-      const panelsPill = createPillShell('m01-desk-panels-pill', 'Tools', 'Workspace', {
-        idx: '',
-        name: 'Tools',
-      });
-      panelsPill.setAttribute('data-tone', 'amber');
-      const grid = panelsPill.querySelector('.m01-exp-grid');
-      grid.classList.add('cols-2');
-      grid.innerHTML = PANEL_ACTIONS.map((act, i) => {
-        const col = i % 2;
-        const row = Math.floor(i / 2);
-        const fx = -45 - col * 60;
-        const fy = -38 - row * 42;
-        return `
-        <button type="button" class="m01-exp-key" style="--k-i:${i};--k-fx:${fx}px;--k-fy:${fy}px;--k-r:0deg" data-m01-panel="${act.id}" data-tone="${act.tone}">
-          <span class="m01-ek-top">
-            <span class="m01-ek-idx">${act.idx}</span>
-            <span class="m01-ek-led is-${act.tone}" aria-hidden="true"></span>
-          </span>
-          <span class="m01-ek-label">${act.label}</span>
-          <span class="m01-ek-sub" data-m01-panel-sub="${act.id}">${act.sub}</span>
-        </button>
-      `;
-      }).join('');
-      grid.addEventListener('click', (e) => {
-        const btn = e.target.closest('[data-m01-panel]');
-        if (!btn) return;
-        const act = PANEL_ACTIONS.find((x) => x.id === btn.dataset.m01Panel);
-        if (!act) return;
-        const real = document.querySelector(act.targetSel);
-        closeAllPills();
-        if (real) real.click();
-        setTimeout(scheduleSync, 60);
-      });
-
-      const sessPill = document.getElementById('m01-desk-sessions-pill');
-      if (sessPill && sessPill.nextSibling) {
-        topLeft.insertBefore(panelsPill, sessPill.nextSibling);
-      } else {
-        topLeft.appendChild(panelsPill);
-      }
-    }
-
-    // 3. SETTINGS (Topbar Right — Views & Config; themes live inside Settings -> General)
-    if (topRight && !document.getElementById('m01-desk-mode-pill')) {
+    // 2. SETTINGS (Topbar Left #2 — Views & Config; themes live inside Settings -> Appearance)
+    if (topLeft && !document.getElementById('m01-desk-mode-pill')) {
       const modePill = createPillShell('m01-desk-mode-pill', 'Settings', 'Esc', {
         idx: '',
         name: 'Settings',
         icon: SETTINGS_ICON_SVG,
-        alignRight: true,
       });
       const grid = modePill.querySelector('.m01-exp-grid');
-      grid.classList.add('cols-3');
-      grid.innerHTML = MODE_ITEMS.map((it, i) => {
-        const col = i % 3;
-        const row = Math.floor(i / 3);
-        const fx = (2 - col) * 62 + 28;
-        const fy = -40 - row * 42;
-        const rot = (col - 1) * -2.5;
-        return `
-        <button type="button" class="m01-exp-key" style="--k-i:${i};--k-fx:${fx}px;--k-fy:${fy}px;--k-r:${rot}deg" data-m01-mode="${it.id}" data-tone="${it.tone}">
-          <span class="m01-ek-top">
-            <span class="m01-ek-idx">${it.idx}</span>
-            <span class="m01-ek-led is-${it.tone}" aria-hidden="true"></span>
+      grid.classList.add('cols-2');
+      grid.innerHTML = MODE_ITEMS.map((it) => `
+        <button type="button" class="m01-exp-key${it.id === 'chat' ? ' is-full-row' : ''}" data-m01-mode="${it.id}" data-tone="${it.tone}" role="menuitem">
+          <span class="m01-ek-row">
+            <span class="m01-ek-label">${it.label}</span>
+            <span class="m01-ek-dot" aria-hidden="true"></span>
           </span>
-          <span class="m01-ek-label">${it.label}</span>
           <span class="m01-ek-sub">${it.sub}</span>
         </button>
-      `;
-      }).join('');
+      `).join('');
       grid.addEventListener('click', (e) => {
         const btn = e.target.closest('[data-m01-mode]');
         if (!btn) return;
@@ -513,7 +496,45 @@
         activateMode(MODE_ITEMS[(curIdx + step + MODE_ITEMS.length) % MODE_ITEMS.length]);
       }, { passive: false });
 
-      topRight.appendChild(modePill);
+      const sessPill = document.getElementById('m01-desk-sessions-pill');
+      if (sessPill && sessPill.nextSibling) {
+        topLeft.insertBefore(modePill, sessPill.nextSibling);
+      } else {
+        topLeft.appendChild(modePill);
+      }
+    }
+
+    // 3. TOOLS DECK (Topbar Right — Inspector, Preview, Auto-approve, Agents, Tasks, Voice, Sight)
+    if (topRight && !document.getElementById('m01-desk-panels-pill')) {
+      const panelsPill = createPillShell('m01-desk-panels-pill', 'Tools', 'Workspace', {
+        idx: '',
+        name: 'Tools',
+        alignRight: true,
+      });
+      panelsPill.setAttribute('data-tone', 'amber');
+      const grid = panelsPill.querySelector('.m01-exp-grid');
+      grid.classList.add('cols-2');
+      grid.innerHTML = PANEL_ACTIONS.map((act) => `
+        <button type="button" class="m01-exp-key" data-m01-panel="${act.id}" data-tone="${act.tone}" role="menuitem">
+          <span class="m01-ek-row">
+            <span class="m01-ek-label">${act.label}</span>
+            <span class="m01-ek-dot" aria-hidden="true"></span>
+          </span>
+          <span class="m01-ek-sub" data-m01-panel-sub="${act.id}">${act.sub}</span>
+        </button>
+      `).join('');
+      grid.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-m01-panel]');
+        if (!btn) return;
+        const act = PANEL_ACTIONS.find((x) => x.id === btn.dataset.m01Panel);
+        if (!act) return;
+        const real = document.querySelector(act.targetSel);
+        closeAllPills();
+        if (real) real.click();
+        setTimeout(scheduleSync, 60);
+      });
+
+      topRight.appendChild(panelsPill);
     }
 
     // 4. INSPECTOR SIDECAR CARTRIDGE
@@ -524,23 +545,16 @@
         name: 'Screen / Diff',
       });
       const grid = scPill.querySelector('.m01-exp-grid');
-      grid.classList.add('cols-2');
-      grid.innerHTML = SIDECAR_ITEMS.map((it, i) => {
-        const col = i % 2;
-        const row = Math.floor(i / 2);
-        const fx = col === 0 ? -40 : -95;
-        const fy = -36 - row * 40;
-        return `
-        <button type="button" class="m01-exp-key" style="--k-i:${i};--k-fx:${fx}px;--k-fy:${fy}px;--k-r:0deg" data-m01-sidecar="${it.id}" data-tone="${it.tone}">
-          <span class="m01-ek-top">
-            <span class="m01-ek-idx">${it.idx}</span>
-            <span class="m01-ek-led is-${it.tone}" aria-hidden="true"></span>
+      grid.classList.add('cols-1');
+      grid.innerHTML = SIDECAR_ITEMS.map((it) => `
+        <button type="button" class="m01-exp-key" data-m01-sidecar="${it.id}" data-tone="${it.tone}" role="menuitem">
+          <span class="m01-ek-row">
+            <span class="m01-ek-label">${it.label}</span>
+            <span class="m01-ek-dot" aria-hidden="true"></span>
           </span>
-          <span class="m01-ek-label">${it.label}</span>
           <span class="m01-ek-sub">${it.sub}</span>
         </button>
-      `;
-      }).join('');
+      `).join('');
       grid.addEventListener('click', (e) => {
         const btn = e.target.closest('[data-m01-sidecar]');
         if (!btn) return;
@@ -552,7 +566,7 @@
       splitTabs.insertBefore(scPill, splitTabs.firstChild);
     }
 
-    // 5. COMPACT COMPOSER MODEL SELECTOR (Dual-Column C2: Grouped Models + Pixel Scope Fader)
+    // 5. COMPACT COMPOSER MODEL SELECTOR (Clean Grouped Models + Effort Segmented Control)
     const composerRight = document.querySelector('.composer-right');
     if (composerRight && !document.getElementById('m01-desk-hw-pill')) {
       const hwPill = createPillShell('m01-desk-hw-pill', 'Model & Thinking', 'Effort', {
@@ -566,64 +580,31 @@
 
       const deck = hwPill.querySelector('.m01-exp-deck');
       deck.innerHTML = `
-        <div class="m01-hw-dual">
-          <div class="m01-hw-col m01-hw-models-col" id="m01-hw-models-list" role="group" aria-label="Models"></div>
-          <div class="m01-hw-col m01-hw-scope-col">
+        <div class="m01-hw-panel">
+          <div class="m01-hw-models-col" id="m01-hw-models-list" role="group" aria-label="Models"></div>
+          <div class="m01-hw-effort-sec">
             <div class="m01-scope-head">
-              <span class="m01-scope-lbl">THINKING</span>
-              <span class="m01-scope-val" id="m01-scope-val">HIGH · 12K</span>
+              <span class="m01-scope-lbl">Thinking</span>
+              <span class="m01-scope-val" id="m01-scope-val">High · 12K</span>
             </div>
-            <div class="m01-scope-vis">
-              <div class="m01-oled-frame">
-                <canvas class="m01-scope-canvas" id="m01-scope-canvas" width="72" height="36"></canvas>
-              </div>
-              <div class="m01-scope-ladder" id="m01-scope-ladder" aria-hidden="true">
-                <div class="m01-scope-rung"></div>
-                <div class="m01-scope-rung"></div>
-                <div class="m01-scope-rung"></div>
-                <div class="m01-scope-rung"></div>
-                <div class="m01-scope-rung"></div>
-              </div>
+            <div class="m01-effort-seg" role="group" aria-label="Thinking effort presets">
+              ${EFFORT_ITEMS.map((ef, i) => `
+                <button type="button" class="m01-effort-opt" data-m01-effort="${ef.id}" data-step="${i}">${ef.label}</button>
+              `).join('')}
             </div>
-            <div class="m01-fader-wrap">
-              <div class="m01-fader-track" id="m01-fader-track" role="slider" aria-label="Thinking effort" aria-valuemin="0" aria-valuemax="4" aria-valuenow="3" tabindex="0">
-                <div class="m01-fader-rail"><div class="m01-fader-fill" id="m01-fader-fill"></div></div>
-                <div class="m01-fader-detents" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
-                <div class="m01-fader-thumb" id="m01-fader-thumb"></div>
-              </div>
-              <div class="m01-fader-ticks" role="group" aria-label="Thinking effort presets">
-                ${EFFORT_ITEMS.map((ef, i) => `
-                  <button type="button" class="m01-fader-tick" data-m01-effort="${ef.id}" data-step="${i}">${ef.label}</button>
-                `).join('')}
-              </div>
+          </div>
+          <div class="m01-hw-telem-foot">
+            <div class="m01-hw-telem-cell">
+              <div class="m01-hw-telem-row"><span>VRAM</span><span id="m01-hw-vram-lbl">…</span></div>
+              <div class="m01-hw-track"><div class="m01-hw-fill is-coral" id="m01-hw-vram-fill"></div></div>
             </div>
-            <div class="m01-hw-telem-foot">
-              <div class="m01-hw-telem-cell">
-                <div class="m01-hw-telem-row"><span>VRAM</span><span id="m01-hw-vram-lbl">…</span></div>
-                <div class="m01-hw-track"><div class="m01-hw-fill is-coral" id="m01-hw-vram-fill"></div></div>
-              </div>
-              <div class="m01-hw-telem-cell">
-                <div class="m01-hw-telem-row"><span id="m01-hw-stats">KV · —°C</span><span id="m01-hw-kv-lbl">0%</span></div>
-                <div class="m01-hw-track"><div class="m01-hw-fill is-teal" id="m01-hw-kv-fill"></div></div>
-              </div>
+            <div class="m01-hw-telem-cell">
+              <div class="m01-hw-telem-row"><span id="m01-hw-stats">KV · —°C</span><span id="m01-hw-kv-lbl">0%</span></div>
+              <div class="m01-hw-track"><div class="m01-hw-fill is-teal" id="m01-hw-kv-fill"></div></div>
             </div>
           </div>
         </div>
       `;
-
-      const canvas = deck.querySelector('#m01-scope-canvas');
-      if (canvas && canvas.getContext) {
-        scopeState = {
-          pill: hwPill,
-          canvas,
-          ctx: canvas.getContext('2d'),
-          lv: 3,
-          t: 0,
-          raf: 0,
-          fire: new Uint8Array(canvas.width * canvas.height),
-          sparks: [],
-        };
-      }
 
       const applyEffortStep = (stepIdx) => {
         const idx = Math.max(0, Math.min(EFFORT_ITEMS.length - 1, Math.round(stepIdx)));
@@ -651,37 +632,7 @@
         setTimeout(scheduleSync, 50);
       });
 
-      const faderTrack = deck.querySelector('#m01-fader-track');
-      const pickFromX = (clientX) => {
-        const rect = faderTrack.getBoundingClientRect();
-        if (!rect.width) return;
-        const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-        applyEffortStep(ratio * (EFFORT_ITEMS.length - 1));
-      };
-      faderTrack.addEventListener('pointerdown', (e) => {
-        e.stopPropagation();
-        if (faderTrack.setPointerCapture) faderTrack.setPointerCapture(e.pointerId);
-        pickFromX(e.clientX);
-        const onMove = (ev) => pickFromX(ev.clientX);
-        const onUp = () => {
-          faderTrack.removeEventListener('pointermove', onMove);
-          faderTrack.removeEventListener('pointerup', onUp);
-        };
-        faderTrack.addEventListener('pointermove', onMove);
-        faderTrack.addEventListener('pointerup', onUp);
-      });
-      faderTrack.addEventListener('keydown', (e) => {
-        if (!scopeState) return;
-        if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
-          e.preventDefault();
-          applyEffortStep(scopeState.lv + 1);
-        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
-          e.preventDefault();
-          applyEffortStep(scopeState.lv - 1);
-        }
-      });
-
-      deck.querySelector('.m01-fader-ticks').addEventListener('click', (e) => {
+      deck.querySelector('.m01-effort-seg').addEventListener('click', (e) => {
         const btn = e.target.closest('[data-m01-effort]');
         if (!btn) return;
         e.stopPropagation();
@@ -736,6 +687,7 @@
       if (node) obs.observe(node, { attributes: true, childList: true, subtree: true, characterData: true });
     });
 
+    mountUnifiedTitlebar();
     syncAllPills();
   }
 
@@ -768,28 +720,31 @@
 
     const grid = sessPill.querySelector('.m01-sess-grid');
     if (!grid) return;
+    if (!sessPill.classList.contains('is-expanded') && grid.childElementCount > 0) return;
 
-    if (realNodes.length === 0) {
-      grid.innerHTML = `<div class="m01-sess-empty">No matching threads — hit + NEW CHAT above.</div>`;
+    const topNodes = realNodes.slice(0, 24);
+    const sig = topNodes.map((n) => `${n.dataset.sessionId || ''}:${n.classList.contains('active') ? 1 : 0}:${n.classList.contains('running') ? 1 : 0}:${n.querySelector('.session-title')?.textContent?.trim() || ''}:${n.querySelector('.session-origin')?.textContent?.trim() || ''}`).join('|');
+    if (sig === lastSessionsSig) return;
+    lastSessionsSig = sig;
+
+    if (topNodes.length === 0) {
+      const hasQuery = Boolean(sessPill.querySelector('.m01-sess-search-input')?.value?.trim());
+      grid.innerHTML = `<div class="m01-sess-empty">${hasQuery ? 'No matching threads' : 'No threads yet'}</div>`;
       return;
     }
 
-    grid.innerHTML = realNodes.slice(0, 24).map((node, i) => {
+    grid.innerHTML = topNodes.map((node) => {
       const sid = node.dataset.sessionId || '';
       const title = node.querySelector('.session-title')?.textContent?.trim() || 'New chat';
       const origin = node.querySelector('.session-origin')?.textContent?.trim() || '';
       const isAct = node.classList.contains('active');
       const isRun = node.classList.contains('running');
-      const tone = isRun ? 'coral' : (isAct ? 'teal' : 'sky');
-      const idx = String(i + 1).padStart(2, '0');
+      const subText = isRun ? 'Running' : origin;
       return `
-        <div class="m01-exp-key m01-sess-card${isAct ? ' is-active' : ''}${isRun ? ' is-running' : ''}" style="--k-i:${Math.min(i, 12)};--k-dir:${i % 2 === 0 ? -1 : 1}" data-m01-sess-id="${esc(sid)}" data-tone="${tone}" role="menuitem" tabindex="0">
-          <span class="m01-sess-idx-group">
-            <span class="m01-ek-idx">${idx}${isRun ? ' · LIVE' : ''}</span>
-            <span class="m01-ek-led is-${tone}" aria-hidden="true"></span>
-          </span>
+        <div class="m01-exp-key m01-sess-card${isAct ? ' is-active' : ''}${isRun ? ' is-running' : ''}" data-m01-sess-id="${esc(sid)}" role="menuitem" tabindex="0">
+          ${isRun ? '<span class="m01-sess-run-dot" aria-hidden="true"></span>' : ''}
           <div class="m01-ek-label">${esc(title)}</div>
-          <div class="m01-ek-sub">${esc(origin || (isAct ? 'Active thread' : 'Click to open'))}</div>
+          ${subText ? `<div class="m01-ek-sub">${esc(subText)}</div>` : ''}
           <span class="m01-sess-card-acts">
             <button type="button" class="m01-mini-btn" data-m01-sess-act="split" title="Open side-by-side">▥</button>
             <button type="button" class="m01-mini-btn is-danger" data-m01-sess-act="delete" title="Delete thread">×</button>
@@ -802,44 +757,13 @@
   function updateScopeUI(hwPill, stepIdx) {
     const lv = Math.max(0, Math.min(EFFORT_ITEMS.length - 1, stepIdx));
     const meta = EFFORT_ITEMS[lv] || EFFORT_ITEMS[3];
-    const pct = (lv / (EFFORT_ITEMS.length - 1)) * 100;
-    if (scopeState) {
-      scopeState.lv = lv;
-      if (hwPill.classList.contains('is-expanded') && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        drawScopeFrame(scopeState, true);
-      }
-    }
     const valEl = document.getElementById('m01-scope-val');
-    const fillEl = document.getElementById('m01-fader-fill');
-    const thumbEl = document.getElementById('m01-fader-thumb');
-    const trackEl = document.getElementById('m01-fader-track');
-    const ladderEl = document.getElementById('m01-scope-ladder');
     if (valEl) {
       valEl.textContent = meta.readout;
-      valEl.style.color = meta.color;
-    }
-    if (fillEl) {
-      fillEl.style.width = `${pct}%`;
-      fillEl.style.background = meta.color;
-    }
-    if (thumbEl) {
-      thumbEl.style.left = `${pct}%`;
-      thumbEl.style.borderColor = meta.color;
-    }
-    if (trackEl) {
-      trackEl.setAttribute('aria-valuenow', String(lv));
-      trackEl.setAttribute('aria-valuetext', meta.readout);
-    }
-    if (ladderEl) {
-      Array.from(ladderEl.children).forEach((rung, i) => {
-        const lit = lv > 0 && i <= lv;
-        const c = EFFORT_ITEMS[Math.min(4, i + 1)].color;
-        rung.style.background = lit ? c : '';
-        rung.style.boxShadow = lit ? `0 0 8px ${c}` : '';
-      });
     }
     hwPill.querySelectorAll('[data-m01-effort]').forEach((b, i) => {
       b.classList.toggle('is-active', i === lv);
+      b.setAttribute('aria-pressed', i === lv ? 'true' : 'false');
     });
   }
 
@@ -884,9 +808,12 @@
 
     const sel = document.getElementById('composer-model-select');
     const modelsList = document.getElementById('m01-hw-models-list');
-    if (sel && modelsList) {
+    if (sel && modelsList && (hwPill.classList.contains('is-expanded') || modelsList.childElementCount === 0)) {
       const opts = Array.from(sel.options || []).slice(0, 12);
       const curVal = sel.value;
+      const sig = `${curVal}||` + opts.map((o) => `${o.value}:${o.textContent}:${o.parentElement?.label || ''}`).join('|');
+      if (sig === lastModelsSig) return;
+      lastModelsSig = sig;
       const groupOrder = [];
       const byGroup = new Map();
       opts.forEach((opt) => {
@@ -907,15 +834,14 @@
         const rows = items.map((opt) => {
           const active = opt.value === curVal;
           const cleanName = (opt.textContent || opt.value).replace(/\s*●\s*$/, '').trim();
-          const tone = active ? 'teal' : (gLabel === 'Local GPU' ? 'coral' : gLabel === 'Google Gemini' ? 'amber' : 'sky');
           return `
-            <button type="button" class="m01-hw-mrow${active ? ' is-active' : ''}" data-m01-model-val="${esc(opt.value)}" data-tone="${tone}">
-              <span class="m01-ek-led is-${tone}" aria-hidden="true"></span>
-              <span class="m01-hw-mname">${esc(shortModel(cleanName, 24))}</span>
+            <button type="button" class="m01-hw-mrow${active ? ' is-active' : ''}" data-m01-model-val="${esc(opt.value)}" role="menuitem">
+              <span class="m01-hw-mname">${esc(shortModel(cleanName, 28))}</span>
+              <span class="m01-hw-check" aria-hidden="true">${active ? CHECK_SVG : ''}</span>
             </button>
           `;
         }).join('');
-        return `<div class="m01-hw-mgrp">${esc(gLabel.toUpperCase())}</div>${rows}`;
+        return `<div class="m01-hw-mgrp">${esc(gLabel)}</div>${rows}`;
       }).join('');
     }
   }
@@ -926,9 +852,14 @@
 
     // Sync Settings & Appearance Pill (Topbar Right)
     const modePill = document.getElementById('m01-desk-mode-pill');
+    const sessPill = document.getElementById('m01-desk-sessions-pill');
+    const curId = getCurrentModeId();
+    if (sessPill) {
+      sessPill.classList.toggle('is-current-view', curId === 'chat');
+    }
     if (modePill) {
-      const curId = getCurrentModeId();
       const meta = MODE_ITEMS.find((x) => x.id === curId) || MODE_ITEMS[0];
+      modePill.classList.toggle('is-current-view', curId !== 'chat');
       modePill.setAttribute('data-tone', meta.tone);
       modePill.querySelector('.m01-exp-idx').textContent = meta.idx;
       modePill.querySelector('.m01-exp-name').textContent = meta.triggerLabel || meta.label;

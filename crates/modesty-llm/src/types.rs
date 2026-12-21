@@ -296,6 +296,13 @@ pub struct TurnCompletion {
     pub kv_folds: u32,
     pub kv_tokens_saved: u64,
     pub kiln_loop_passes: u64,
+    /// Native Barbatos usage counters, when reported. `None` = absent (not zero);
+    /// never derived from `kiln_loop_passes` or from marker records.
+    #[serde(default)]
+    pub barbatos_tir_hops: Option<u64>,
+    /// Native loop depth, distinct from legacy `kiln_loop_passes` work estimate.
+    #[serde(default)]
+    pub barbatos_loop_passes: Option<u64>,
     pub kiln_overlay_id: Option<u32>,
     pub kiln_loop_mode: Option<String>,
     #[serde(default)]

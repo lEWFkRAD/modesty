@@ -1,6 +1,9 @@
 # Build & dependencies
 /target/
 /desktop/node_modules/
+/deploy/linux/build/
+/deploy/macos/build/
+/deploy/windows/store/build/
 .venv/
 venv/
 **/__pycache__/

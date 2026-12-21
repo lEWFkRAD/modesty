@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Modesty
+GenericName=Local AI Workspace
+Comment=Local-first AI workspace paired with Barbatos on hardware you control
+Exec=modesty-desktop
+Icon=modesty
+Terminal=false
+Categories=Development;Utility;
+StartupWMClass=modesty-desktop
+Keywords=AI;LLM;Local;Barbatos;Modesty;

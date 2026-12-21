@@ -637,7 +637,7 @@ pub(crate) fn format_compact_duration(secs: u64) -> String {
     }
 }
 const LEGACY_ADVICE: &str = "[Harness note: you have made 4+ outer read/shell tool calls in this turn with 0 native TIR hops. Use native TIR / read-only tools (`fs_inspect`, `read_file`, `search_files`, `sys_probe`, `kb_recall`, or `sandbox_shell`) — and avoid chaining `;`/`&&` in `terminal` — so reads stay in-GPU.]";
-const NEUTRAL_ADVICE: &str = "[Harness note: If repeated reads have not helped, try a different approach. If they have, use the evidence you gathered.]";
+const NEUTRAL_ADVICE: &str = "[Harness note: If repeated reads have not helped, try a different approach — check what you already have, or ask for the same information in a different way. If they have helped, use the evidence you gathered.]";
 pub(crate) fn tir_read_advice(mode: &str) -> Option<&'static str> {
     let normalized = mode.trim().to_ascii_lowercase();
     match normalized.as_str() {

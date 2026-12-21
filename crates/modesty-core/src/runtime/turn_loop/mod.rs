@@ -29,7 +29,7 @@ pub(crate) use policy::{
     full_window_message_budget, overflow_compact_target,
 };
 #[cfg(test)]
-pub(super) use policy::{is_verifiable_code_path, is_verification_command, tir_read_advice};
+pub(crate) use policy::{is_verifiable_code_path, is_verification_command, tir_read_advice};
 use tokio::sync::mpsc::UnboundedSender;
 use turn_setup::{prepare_runner, TurnStartParams};
 use uuid::Uuid;

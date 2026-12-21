@@ -1,5 +1,5 @@
 //! Event-loop snapshots only. Decode history records changes, not redraws.
-use crate::{AppState, Role};
+use crate::{display_width, sanitize_single_line, truncate_to_width, AppState, Role};
 use ratatui::{
     layout::Rect,
     style::{Color, Style},
@@ -12,9 +12,49 @@ use std::{collections::VecDeque, time::Instant};
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Samples {
     rates: VecDeque<f64>,
+    usage: Option<[u64; 4]>,
+    phase: Option<(Instant, &'static str)>,
     turn: Option<Instant>,
     first_ms: Option<u128>,
     pub(crate) cache_hit: Option<f64>,
+}
+pub(crate) fn observe(s: &mut AppState, event: &modesty_core::StreamEvent) {
+    use modesty_core::StreamEvent::*;
+    let h = &mut s.dark.samples;
+    let phase = match event {
+        ContentDelta { text } | ReasoningDelta { text } if text.is_empty() => return,
+        ContentDelta { .. } => "Text",
+        ReasoningDelta { .. } => "Reasoning",
+        ToolCallProgress { .. } => "Tool input",
+        ToolCallHeartbeat { .. } => "Tool heartbeat",
+        ToolExecuted { .. } => "Tool result",
+        Done { trace } => {
+            h.usage = Some([
+                trace.prompt_tokens,
+                trace.completion_tokens,
+                trace.cached_prompt_tokens,
+                trace.context_tokens,
+            ]);
+            h.record(trace.decode_tok_s);
+            "Done"
+        }
+        Error { .. } => "Error",
+        _ => "Event",
+    };
+    let now = Instant::now();
+    h.phase = Some((now, phase));
+    if s.turn_active {
+        s.last_event_at = Some(now);
+    }
+}
+pub(crate) fn quiet(s: &AppState) -> Option<u64> {
+    if !s.is_streaming() || !s.pending_queue.is_empty() {
+        return None;
+    }
+    s.last_event_at
+        .max(s.turn_started)
+        .map(|t| t.elapsed().as_secs())
+        .filter(|v| *v >= 20)
 }
 impl Samples {
     pub(crate) fn first_delta(&mut self, start: Option<Instant>) {
@@ -148,17 +188,269 @@ fn capacity(s: &AppState) -> u64 {
         .filter(|b| b.reachable && b.telemetry)
         .map_or(0, |b| b.ctx)
 }
-pub(crate) fn heartbeat(s: &AppState) -> String {
-    let mut out = s.dark.samples.spark(8);
-    if s.last_tok_s.is_finite() && s.last_tok_s > 0. {
-        out += &format!(" {:.1} tok/s", s.last_tok_s);
+fn mission_rows(s: &AppState, w: usize, h: usize) -> Vec<Line<'static>> {
+    let p = s.palette();
+    let ink = |c| Style::default().fg(c);
+    let text = |v: &str, n| {
+        truncate_to_width(
+            &sanitize_single_line(v)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
+            n,
+        )
+    };
+    let mut rows = Vec::new();
+    let pair = |left: String, right: String, c| {
+        let left = truncate_to_width(&left, w.saturating_sub(display_width(&right) + 1));
+        let gap = w.saturating_sub(display_width(&left) + display_width(&right));
+        Line::from(vec![
+            Span::styled(left, ink(c)),
+            Span::raw(" ".repeat(gap)),
+            Span::styled(right, ink(p.muted)),
+        ])
+    };
+    let mut hits = s.mission.hits.borrow_mut();
+    hits.clear();
+    let agents = &s.session_subagents;
+    let tasks = &s.active_todos;
+    let running = agents.iter().filter(|a| a.status == "running").count();
+    let done = tasks
+        .iter()
+        .filter(|t| crate::render::task_done(&t.status))
+        .count();
+    let pulse = if s.motion_enabled {
+        ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"][s.dark.frame as usize % 10]
+    } else {
+        "▶"
+    };
+    let summary = if w >= 35 {
+        format!("{running} live / {}   Ctrl+F", agents.len())
+    } else {
+        format!("{running} live")
+    };
+    rows.push(pair("01  AGENTS".into(), summary, p.secondary));
+    let task_reserve = if tasks.is_empty() {
+        1
+    } else {
+        (tasks.len() + 2).min(h.saturating_sub(1).div_ceil(2))
+    };
+    let limit = h.saturating_sub(task_reserve);
+    let mut list = agents.iter().enumerate().collect::<Vec<_>>();
+    list.sort_by_key(|(_, a)| match a.status.as_str() {
+        "running" => 0,
+        "failed" | "error" => 1,
+        "paused" => 2,
+        "done" | "completed" => 4,
+        _ => 3,
+    });
+    let start = list
+        .iter()
+        .position(|(_, a)| s.mission.selected == Some(format!("a:{}", a.id)))
+        .unwrap_or(0);
+    for (_, a) in &list {
+        hits.push((Rect::default(), format!("a:{}", a.id)));
     }
-    let cap = capacity(s);
-    if cap > 0 && s.kv_used > 0 {
-        out += &format!("  CTX {:.0}%", 100. * s.kv_used as f64 / cap as f64);
+    list.rotate_left(start);
+    let priority = list
+        .iter()
+        .take_while(|(_, a)| matches!(a.status.as_str(), "running" | "failed" | "error" | "paused"))
+        .count();
+    let mut shown = 0;
+    for (i, a) in list {
+        let remain = agents.len() - shown;
+        let free = limit.saturating_sub(rows.len());
+        if free == 0 || (free == 1 && remain > 1 && shown > 0) {
+            break;
+        }
+        let (mark, color) = match a.status.as_str() {
+            "running" => (pulse, p.accent),
+            "paused" => ("Ⅱ", p.warn),
+            "done" | "completed" => ("✓", p.ok),
+            "failed" | "error" => ("!", p.err),
+            _ => ("·", p.dim),
+        };
+        let first = rows.len();
+        let seconds = a.elapsed_ms / 1000;
+        let time = if seconds >= 60 {
+            format!("{}m{:02}s", seconds / 60, seconds % 60)
+        } else {
+            format!("{:.1}s", a.elapsed_ms as f64 / 1000.)
+        };
+        let state = text(&a.status, 10);
+        let role = text(&a.role, 18);
+        rows.push(pair(
+            format!("{mark}  A{:02}  {role}", i + 1),
+            format!("{state}  {time}"),
+            color,
+        ));
+        shown += 1;
+        if matches!(a.status.as_str(), "running" | "paused" | "failed" | "error") {
+            let floor = (remain - 1)
+                .min(free.saturating_sub(1))
+                .min(priority.saturating_sub(shown).max(usize::from(remain > 1)));
+            if free > 1 + floor {
+                let step = if a.max_steps > 0 {
+                    format!("{}/{} steps budget", a.step, a.max_steps)
+                } else {
+                    format!("{} steps", a.step)
+                };
+                let calls = format!("{} calls", a.tool_calls);
+                let n = w.saturating_sub(step.len() + calls.len() + 8).min(12);
+                let filled = if a.max_steps > 0 {
+                    ((a.step as u128 * n as u128) / a.max_steps as u128).min(n as u128) as usize
+                } else {
+                    0
+                };
+                let meter = if a.max_steps > 0 && n >= 4 {
+                    format!("{}{}  ", "━".repeat(filled), "┄".repeat(n - filled))
+                } else {
+                    String::new()
+                };
+                rows.push(pair(format!("   {meter}{step}"), calls, p.text));
+            }
+            if free > 2 + floor && !a.last_activity.is_empty() {
+                rows.push(Line::styled(
+                    format!("   ↳ {}", text(&a.last_activity, w.saturating_sub(5))),
+                    ink(p.muted),
+                ));
+            }
+        }
+        let idx = (start + shown - 1) % agents.len();
+        hits[idx].0 = Rect::new(0, first as u16, 1, (rows.len() - first) as u16);
+        if s.mission.selected.as_ref() == Some(&hits[idx].1) {
+            rows[first] = rows[first]
+                .clone()
+                .style(Style::default().add_modifier(ratatui::style::Modifier::REVERSED));
+        }
     }
-    out
+    if shown < agents.len() && rows.len() < limit {
+        rows.push(Line::styled(
+            format!("  +{} more · Ctrl+F", agents.len() - shown),
+            ink(p.dim),
+        ));
+    }
+    if agents.is_empty() && rows.len() < limit {
+        rows.push(Line::styled("  No agents running", ink(p.dim)));
+    }
+    if rows.len() + tasks.len() + 4 <= h {
+        rows.push(Line::default());
+    }
+    rows.push(pair(
+        "02  TASKS".into(),
+        format!("{done}/{} done", tasks.len()),
+        p.secondary,
+    ));
+    if tasks.is_empty() {
+        if rows.len() < h {
+            rows.push(Line::styled("  No tasks yet", ink(p.dim)));
+        }
+        return rows;
+    }
+    if rows.len() + 2 < h && w >= 14 && tasks.len() != h - rows.len() {
+        let n = w.saturating_sub(6);
+        let filled = done * n / tasks.len();
+        rows.push(Line::from(vec![
+            Span::styled("━".repeat(filled), ink(p.ok)),
+            Span::styled("─".repeat(n - filled), ink(p.border)),
+            Span::styled(format!("  {:>3}%", done * 100 / tasks.len()), ink(p.text)),
+        ]));
+    }
+    let room = h.saturating_sub(rows.len());
+    let mut order = tasks.iter().collect::<Vec<_>>();
+    if tasks.len() > room {
+        order.sort_by_key(|t| {
+            if crate::render::task_active(&t.status)
+                || matches!(t.status.as_str(), "blocked" | "failed")
+            {
+                0
+            } else if crate::render::task_done(&t.status) {
+                2
+            } else {
+                1
+            }
+        });
+    }
+    let count = if room > 1 && tasks.len() > room {
+        room - 1
+    } else {
+        room.min(tasks.len())
+    };
+    let mut extra = room.saturating_sub(tasks.len());
+    let body = w.saturating_sub(2);
+    let start = order
+        .iter()
+        .position(|t| s.mission.selected == Some(format!("t:{}", t.id)))
+        .unwrap_or(0);
+    for t in &order {
+        hits.push((Rect::default(), format!("t:{}", t.id)));
+    }
+    order.rotate_left(start);
+    for (j, t) in order.into_iter().take(count).enumerate() {
+        let first = rows.len();
+        let active = crate::render::task_active(&t.status);
+        let (mark, c, fg) = if active {
+            ("▶", p.accent, p.text)
+        } else if crate::render::task_done(&t.status) {
+            ("✓", p.ok, p.dim)
+        } else {
+            match t.status.as_str() {
+                "pending" | "queued" => ("○", p.dim, p.muted),
+                "blocked" | "failed" | "error" => ("!", p.err, p.err),
+                "cancelled" | "canceled" => ("×", p.dim, p.dim),
+                _ => ("·", p.dim, p.muted),
+            }
+        };
+        let mut label = text(&t.content, body.saturating_mul(3));
+        if mark == "!" || mark == "·" {
+            label = format!("{}: {label}", text(&t.status, 10));
+        }
+        let mut lead = mark;
+        for n in 0..3 {
+            let can_wrap = extra > 0
+                && body > 3
+                && n < if active { 2 } else { 1 }
+                && display_width(&label) > body;
+            let cut = if can_wrap {
+                let prefix = truncate_to_width(&label, body);
+                let prefix = prefix.trim_end_matches('…');
+                prefix.rfind(' ').filter(|i| *i > 0).unwrap_or(prefix.len())
+            } else {
+                0
+            };
+            let piece = if cut > 0 {
+                label[..cut].to_owned()
+            } else {
+                truncate_to_width(&label, body)
+            };
+            rows.push(Line::from(vec![
+                Span::styled(format!("{lead} "), ink(c)),
+                Span::styled(piece, ink(fg)),
+            ]));
+            if cut == 0 {
+                break;
+            }
+            extra -= 1;
+            lead = " ";
+            label = label[cut..].trim_start().to_owned();
+        }
+        let idx = agents.len() + (start + j) % tasks.len();
+        hits[idx].0 = Rect::new(0, first as u16, 1, (rows.len() - first) as u16);
+        if s.mission.selected.as_ref() == Some(&hits[idx].1) {
+            rows[first] = rows[first]
+                .clone()
+                .style(Style::default().add_modifier(ratatui::style::Modifier::REVERSED));
+        }
+    }
+    if count < tasks.len() && rows.len() < h {
+        rows.push(Line::styled(
+            format!("  +{} more tasks", tasks.len() - count),
+            ink(p.dim),
+        ));
+    }
+    rows
 }
+
 fn row(label: &str, value: String, color: Color, mono: bool) -> Line<'static> {
     let style = if mono {
         Style::default()
@@ -176,74 +468,80 @@ pub(crate) fn panel(f: &mut Frame, area: Rect, s: &AppState, mission: bool) {
     }
     let mut lines = Vec::new();
     let mut add = |key: &str, v: String, c| lines.push(row(key, v, c, s.no_color));
-    let accent = Color::LightCyan;
-    let live = if s.dark.frame % 10 < 5 {
-        Color::LightGreen
-    } else {
-        Color::Green
-    };
+    let pal = s.palette();
+    let accent = pal.secondary;
+    let live = pal.accent;
     let running = s
         .session_subagents
         .iter()
         .filter(|a| a.status == "running")
         .count();
     if mission {
-        let agents = &s.session_subagents;
-        let tasks = &s.active_todos;
-        add(
-            "01 AGENTS",
-            format!("{running} running / {}", agents.len()),
-            accent,
+        let pal = s.palette();
+        let task = s
+            .mission
+            .selected
+            .as_deref()
+            .and_then(|id| id.strip_prefix("t:"))
+            .and_then(|id| s.active_todos.iter().find(|t| t.id == id))
+            .filter(|_| s.mission.focused);
+        let depth = if task.is_some() {
+            (area.height / 3).min(area.height.saturating_sub(4))
+        } else {
+            0
+        };
+        let body = mission_rows(
+            s,
+            area.width.saturating_sub(3) as usize,
+            (area.height - depth) as usize,
         );
-        let room = usize::from(area.height).saturating_sub(2);
-        let slots = room.saturating_sub(tasks.len().min(room / 2));
-        let mut list = agents.iter().collect::<Vec<_>>();
-        list.sort_by_key(|a| match a.status.as_str() {
-            "running" => 0,
-            "paused" => 1,
-            _ => 2,
+        let inner = area.inner(ratatui::layout::Margin {
+            horizontal: 1,
+            vertical: 0,
         });
-        for a in list.into_iter().take(slots) {
-            add(
-                &a.status,
-                format!(
-                    "{}  {}/{}  {:.1}s  {}",
-                    a.role,
-                    a.step,
-                    a.max_steps,
-                    a.elapsed_ms as f64 / 1000.,
-                    a.last_activity
-                ),
-                if a.status == "running" {
-                    live
-                } else {
-                    Color::Gray
-                },
+        f.render_widget(
+            Paragraph::new(body).style(Style::default().bg(pal.bg).fg(pal.text)),
+            inner,
+        );
+        for (r, _) in s.mission.hits.borrow_mut().iter_mut() {
+            r.x = inner.x;
+            r.y += inner.y;
+            r.width = inner.width;
+        }
+        if let Some(t) = task {
+            let detail = format!(
+                "{} · {} · Pg↑↓ Esc\n{}",
+                sanitize_single_line(&t.id),
+                sanitize_single_line(&t.status),
+                sanitize_single_line(&t.content)
+            );
+            f.render_widget(
+                Paragraph::new(detail)
+                    .wrap(ratatui::widgets::Wrap { trim: false })
+                    .scroll((s.mission.scroll.min(65535) as u16, 0))
+                    .style(Style::default().fg(pal.text).bg(pal.bg)),
+                Rect::new(inner.x, inner.bottom() - depth, inner.width, depth),
             );
         }
-        add("02 TASKS", format!("{} total", tasks.len()), accent);
-        let mut list = tasks.iter().collect::<Vec<_>>();
-        list.sort_by_key(|t| match t.status.as_str() {
-            "in_progress" => 0,
-            "completed" => 2,
-            _ => 1,
-        });
-        for t in list
-            .into_iter()
-            .take(room.saturating_sub(agents.len().min(slots)))
-        {
-            add(
-                &t.status,
-                t.content.clone(),
-                if t.status == "in_progress" {
-                    live
-                } else {
-                    Color::Gray
-                },
-            );
-        }
+        return;
     } else {
         let b = s.basalt.as_ref();
+        let h = &s.dark.samples;
+        let activity = if !s.pending_queue.is_empty() {
+            "Approval needed".into()
+        } else if !s.is_streaming() {
+            "Idle".into()
+        } else if let Some(n) = quiet(s) {
+            format!("No events {n}s")
+        } else if let Some((at, name)) = h
+            .phase
+            .filter(|(at, _)| s.turn_started.is_some_and(|start| *at >= start))
+        {
+            format!("{name} {}s ago", at.elapsed().as_secs())
+        } else {
+            "Waiting".into()
+        };
+        add("ACTIVITY", activity, live);
         add(
             "01 ENGINE",
             match b {
@@ -257,7 +555,15 @@ pub(crate) fn panel(f: &mut Frame, area: Rect, s: &AppState, mission: bool) {
             accent,
         );
         add("Model", s.active_model.clone(), accent);
-        add("Last rate", heartbeat(s), accent);
+        add(
+            "Last rate",
+            if s.last_tok_s.is_finite() && s.last_tok_s > 0. {
+                format!("{:.1} tok/s", s.last_tok_s)
+            } else {
+                "—".into()
+            },
+            accent,
+        );
         add(
             "TTFT (UI)",
             s.dark
@@ -269,10 +575,43 @@ pub(crate) fn panel(f: &mut Frame, area: Rect, s: &AppState, mission: bool) {
         let cap = capacity(s);
         let count = |n: u64| if n == 0 { "—".into() } else { n.to_string() };
         add(
-            "KV / ctx",
-            format!("{} / {} tokens", count(s.kv_used), count(cap)),
+            "02 CONTEXT",
+            format!(
+                "{} / {}",
+                count(if matches!(h.usage, Some([_, _, _, 0])) {
+                    0
+                } else {
+                    s.kv_used
+                }),
+                count(cap)
+            ),
             accent,
         );
+        let [input, output, cached, ctx] = h.usage.unwrap_or_default();
+        add(
+            "Free est.",
+            if ctx > 0 && s.kv_used > 0 && cap >= s.kv_used {
+                format!("{} tokens", cap - s.kv_used)
+            } else {
+                "—".into()
+            },
+            accent,
+        );
+        add(
+            "Last in/out",
+            format!("{} / {}", count(input), count(output)),
+            accent,
+        );
+        add(
+            "Cached",
+            if cached > 0 && cached <= input {
+                format!("{cached} ({:.1}%)", 100. * cached as f64 / input as f64)
+            } else {
+                "—".into()
+            },
+            accent,
+        );
+        add("Rate trace", h.spark(24), accent);
         if let Some(x) = b.filter(|x| x.reachable && x.telemetry) {
             if x.vram_total_mib > 0. && x.vram_used_mib.is_finite() {
                 add(
@@ -289,7 +628,7 @@ pub(crate) fn panel(f: &mut Frame, area: Rect, s: &AppState, mission: bool) {
                 add("GPU temp", format!("{:.0} °C", x.temp_c), accent);
             }
         }
-        add("02 SESSION", format!("{} agents running", running), accent);
+        add("03 SESSION", format!("{} agents running", running), accent);
         add(
             "Turn",
             s.turn_started.map_or_else(
@@ -305,7 +644,6 @@ pub(crate) fn panel(f: &mut Frame, area: Rect, s: &AppState, mission: bool) {
             accent,
         );
         add("Approvals", s.pending_queue.len().to_string(), accent);
-        add("Rate trace", s.dark.samples.spark(24), accent);
     }
     f.render_widget(Clear, area);
     f.render_widget(Paragraph::new(lines), area);
@@ -313,6 +651,36 @@ pub(crate) fn panel(f: &mut Frame, area: Rect, s: &AppState, mission: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mock_events() {
+        let mut s = AppState {
+            turn_active: true,
+            turn_started: Instant::now().checked_sub(std::time::Duration::from_secs(30)),
+            ..Default::default()
+        };
+        assert!(quiet(&s).is_some());
+        for event in [
+            modesty_core::StreamEvent::ContentDelta {
+                text: "hello".into(),
+            },
+            modesty_core::StreamEvent::Done {
+                trace: modesty_rsi::TurnTrace {
+                    prompt_tokens: 400,
+                    completion_tokens: 20,
+                    context_tokens: 80,
+                    cached_prompt_tokens: 100,
+                    decode_tok_s: 22.,
+                    ..Default::default()
+                },
+            },
+        ] {
+            observe(&mut s, &event);
+            s.apply_event(&event);
+            assert_eq!(quiet(&s), None);
+        }
+        assert_eq!(s.dark.samples.usage, Some([400, 20, 100, 80]));
+        assert_eq!(s.dark.samples.rates.len(), 1);
+    }
     #[test]
     fn no_synthetic_samples() {
         let mut h = Samples::default();
@@ -334,5 +702,130 @@ mod tests {
         assert_eq!(h.rates.len(), 24);
         assert_eq!(h.spark(8).chars().count(), 8);
         assert_eq!(h.rates.back(), Some(&99.));
+    }
+}
+#[cfg(test)]
+mod mission_tests {
+    use super::*;
+    use ratatui::{backend::TestBackend, Terminal};
+    fn demo() -> AppState {
+        let info = modesty_core::SubagentInfo {
+            id: "sub-42".into(),
+            parent_session_id: "sess-1".into(),
+            scope: Some("code".into()),
+            role: "research".into(),
+            persona: "research".into(),
+            model: "inkling2-mini".into(),
+            thinking_level: "high".into(),
+            read_only: false,
+            status: "running".into(),
+            step: 3,
+            max_steps: 8,
+            elapsed_ms: 4100,
+            tir_hops: 5,
+            tool_calls: 2,
+            last_activity: "Matching dates across source records".into(),
+            prompt: "Add steering bar".into(),
+            prompt_preview: "Add steering bar".into(),
+            summary: String::new(),
+            steering_count: 1,
+            created_at: "2026-12-04T00:00:00Z".into(),
+            updated_at: "2026-12-04T00:00:04Z".into(),
+        };
+        let mut s = AppState {
+            theme: crate::TuiTheme::AfterDark,
+            motion_enabled: false,
+            ..Default::default()
+        };
+        for i in 0..5 {
+            let mut a = info.clone();
+            a.id = format!("agent-{i}");
+            a.role = ["research", "extract", "research", "review", "research"][i].into();
+            a.elapsed_ms = 17900 + i as u64 * 3100;
+            if i > 0 {
+                a.status = "done".into();
+                a.step = 8;
+            }
+            s.session_subagents.push(a);
+        }
+        for (i, title) in [
+            "Inventory local copies",
+            "Collect archive releases",
+            "Index source documents",
+            "Reconcile publication dates against the original source documents",
+            "Pull court records",
+            "Extract tables from the archive",
+            "Build a canonical dataset",
+            "Normalize names and entities",
+            "Count mentions by source",
+            "Build timeline and event network",
+            "Cross-check claims against the index",
+            "Generate a heat map",
+            "Save findings with citations",
+        ]
+        .iter()
+        .enumerate()
+        {
+            s.active_todos.push(modesty_core::TodoItem {
+                id: i.to_string(),
+                content: title.to_string(),
+                status: match i {
+                    0 | 1 => "done",
+                    2 => "completed",
+                    3 => "active",
+                    _ => "pending",
+                }
+                .into(),
+            });
+        }
+        s
+    }
+    #[test]
+    fn compact_mission_keeps_active_and_counts() {
+        let mut s = demo();
+        s.active_todos[3].status = "in_progress".into();
+        s.active_todos[3].content = "Inspect 界 documents".into();
+        s.session_subagents[0].max_steps = 0;
+        for h in [5, 8, 12, 16, 24, 42] {
+            let rows = mission_rows(&s, 37, h);
+            assert!(rows.len() <= h);
+            assert!(rows.iter().all(|r| r.width() <= 37));
+            let all = rows.iter().map(|r| r.to_string()).collect::<String>();
+            assert!(
+                all.contains("▶ Inspect 界")
+                    && all.contains("3/13 done")
+                    && !all.contains("/0 steps"),
+                "{all}"
+            );
+        }
+        assert_eq!(
+            crate::render::format_todo_summary(&s.active_todos)
+                .unwrap()
+                .2,
+            "Inspect 界 documents"
+        );
+    }
+    #[test]
+    fn checklist_and_agents() {
+        let s = demo();
+        let mut t = Terminal::new(TestBackend::new(52, 36)).unwrap();
+        t.draw(|f| panel(f, f.area(), &s, true)).unwrap();
+        let text = t
+            .backend()
+            .buffer()
+            .content()
+            .chunks(52)
+            .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text.contains("3/13 done")
+                && text.contains("✓ Inventory")
+                && text.contains("○ Pull court")
+                && text.contains("Reconcile publication")
+                && text.contains("3/8 steps")
+                && text.contains("Ctrl+F"),
+            "{text}"
+        );
     }
 }

@@ -51,6 +51,8 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
     state.frame_overlays.clear();
     state.frame_links.clear();
     state.frame_hits.clear();
+    state.mission.hits.borrow_mut().clear();
+    state.ease.jump = None;
     state.split_pane.area = None;
     let area = f.area();
     if area.width == 0 || area.height == 0 {
@@ -185,7 +187,11 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
     if (mission || state.dark.layout == "inspector") && area.width >= 96 && conv_area.height >= 5 {
         let cols = Layout::horizontal([
             Constraint::Min(52),
-            Constraint::Length((area.width / 3).clamp(40, 56)),
+            Constraint::Length(if state.ease.width == 0 {
+                (area.width / 3).clamp(40, 56)
+            } else {
+                state.ease.width.min(area.width.saturating_sub(52))
+            }),
         ])
         .split(conv_area);
         render_conversation(f, cols[0], state);
@@ -212,6 +218,9 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
         render_conversation(f, conv_area, state);
     }
 
+    if state.mission.hits.borrow().is_empty() {
+        state.mission.focused = false;
+    }
     if show_todos {
         render_todo_strip(f, rows[idx], state);
         idx += 1;
@@ -227,6 +236,29 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
 
     if area.height >= 2 && idx < rows.len() {
         render_input(f, rows[idx], state);
+        if state.scroll > 0
+            && state.modal.is_none()
+            && !state.search.active
+            && state.pending().is_none()
+            && !state.is_streaming()
+            && state.live_status.is_none()
+            && area.width >= 30
+            && state.ease.take.is_none()
+            && rows[idx].height > 0
+        {
+            let label = if state.ease.unread > 0 {
+                format!(" ↓ {} new · Latest ", state.ease.unread)
+            } else {
+                " ↓ Latest ".to_owned()
+            };
+            let w = display_width(&label).min(usize::from(area.width.saturating_sub(2))) as u16;
+            let hit = Rect::new(rows[idx].right() - w - 1, rows[idx].y, w, 1);
+            f.render_widget(
+                Paragraph::new(label).style(Style::default().fg(pal.accent).bg(pal.bg)),
+                hit,
+            );
+            state.ease.jump = Some(hit);
+        }
     }
 
     // Slash command or @file completion popover right above the reactive hairline
@@ -643,26 +675,24 @@ pub(crate) fn render_top_bar(f: &mut Frame, area: Rect, state: &AppState) {
     f.render_widget(Paragraph::new(Line::from(left_spans)), area);
 }
 
+pub(crate) fn task_done(status: &str) -> bool {
+    status.eq_ignore_ascii_case("done") || status.eq_ignore_ascii_case("completed")
+}
+pub(crate) fn task_active(status: &str) -> bool {
+    ["active", "running", "in_progress", "in-progress"]
+        .iter()
+        .any(|v| status.eq_ignore_ascii_case(v))
+}
 pub(crate) fn format_todo_summary(items: &[TodoItem]) -> Option<(usize, usize, String)> {
     if items.is_empty() {
         return None;
     }
     let total = items.len();
-    let done = items
-        .iter()
-        .filter(|it| {
-            it.status.eq_ignore_ascii_case("completed") || it.status.eq_ignore_ascii_case("done")
-        })
-        .count();
+    let done = items.iter().filter(|it| task_done(&it.status)).count();
     let active = items
         .iter()
-        .find(|it| it.status.eq_ignore_ascii_case("in_progress"))
-        .or_else(|| {
-            items.iter().find(|it| {
-                !it.status.eq_ignore_ascii_case("completed")
-                    && !it.status.eq_ignore_ascii_case("done")
-            })
-        })
+        .find(|it| task_active(&it.status))
+        .or_else(|| items.iter().find(|it| !task_done(&it.status)))
         .map(|it| it.content.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "all done".to_string());

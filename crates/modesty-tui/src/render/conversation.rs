@@ -26,7 +26,7 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
     } else {
         0
     };
-    let pad_top: u16 = if area.height >= 8 { 1 } else { 0 };
+    let pad_top: u16 = u16::from(!state.ease.compact && area.height >= 8);
     let inner = Rect::new(
         area.x.saturating_add(pad_x),
         area.y.saturating_add(pad_top),
@@ -166,6 +166,7 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
 
     // Set transcript_area before building conversation lines so inline artifacts
     // (tables, diagrams, native Sixel/Kitty and half-block pixel renders) fit the live pane width.
+    let previous_area = state.transcript_area;
     let msg_area = inner;
     state.transcript_area = Some(msg_area);
     let built = activity_build(state);
@@ -245,6 +246,18 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
     }
     let visual_rows: usize = row_counts.iter().sum();
     let max_scroll = visual_rows.saturating_sub(inner_height);
+    if std::mem::take(&mut state.ease.changed)
+        && state.scroll > 0
+        && !state.search.active
+        && previous_area.is_some_and(|a| a.width == msg_area.width)
+    {
+        let added = max_scroll.saturating_sub(state.max_scroll);
+        state.scroll = state.scroll.saturating_add(added);
+        state.ease.unread = state.ease.unread.saturating_add(added);
+    }
+    if state.scroll == 0 {
+        state.ease.unread = 0;
+    }
     state.max_scroll = max_scroll;
     if state.scroll > max_scroll {
         state.scroll = max_scroll;

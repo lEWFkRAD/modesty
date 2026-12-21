@@ -272,6 +272,31 @@ impl<'a> TurnRunner<'a> {
                 break;
             }
             self.compact_before_round().await;
+            // Between complete tool waves, before transient prompt notes. Snapshot
+            // the inbox so a busy producer cannot starve the next request.
+            let updates = super::STEERING
+                .try_with(|cell| {
+                    let mut rx = cell.borrow_mut();
+                    (0..rx.len())
+                        .filter_map(|_| rx.try_recv().ok())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            for (content, receipt) in updates {
+                let msg = ChatMessage {
+                    role: "user".into(),
+                    content,
+                    reasoning_content: None,
+                    tool_call_id: None,
+                    name: None,
+                    tool_calls: None,
+                    images: None,
+                    tir_hops: None,
+                };
+                self.persist(&msg).await?;
+                self.msgs.push(msg);
+                let _ = receipt.send(());
+            }
             let retry = self.prepare_round_ephemerals(round);
             let Some(resp) = self.stream_round(round, retry.as_ref()).await? else {
                 break;

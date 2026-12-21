@@ -458,6 +458,15 @@ pub(crate) fn handle_mouse(state: &mut AppState, m: MouseEvent) {
 }
 
 fn handle_single_click(state: &mut AppState, col: u16, row: u16) {
+    if state
+        .ease
+        .jump
+        .is_some_and(|r| r.contains((col, row).into()))
+    {
+        state.scroll = 0;
+        state.ease.unread = 0;
+        return;
+    }
     // 1. Split Pane tab clicks
     if state.split_pane.visible {
         for &(rect, tab) in &state.split_pane.tab_rects {

@@ -198,7 +198,16 @@ pub(crate) fn dock(f: &mut ratatui::Frame, a: ratatui::layout::Rect, s: &crate::
         (14, 5, &MINI)
     };
     let p = s.palette();
-    let ink = if s.dark.failed {
+    if a.width <= w as u16 || a.height < h as u16 {
+        return;
+    }
+    let attention = !s.pending_queue.is_empty();
+    let quiet = crate::instruments::quiet(s).is_some();
+    let ink = if attention {
+        p.warn
+    } else if quiet {
+        p.muted
+    } else if s.dark.failed {
         p.err
     } else if s.dark.celebrate {
         p.ok
@@ -207,12 +216,21 @@ pub(crate) fn dock(f: &mut ratatui::Frame, a: ratatui::layout::Rect, s: &crate::
     } else {
         p.text
     };
-    let scan = s.is_streaming()
+    let scan = !attention
+        && !quiet
+        && s.is_streaming()
         && s.motion_enabled
         && s.last_event_at
             .is_some_and(|t| t.elapsed().as_millis() < 400);
     for (i, row) in cache.get_or_init(|| draw(w, h)).iter().enumerate() {
         let lit = scan && (s.dark.frame % h as u64) as usize == i;
+        let twitch = s.motion_enabled
+            && !attention
+            && !quiet
+            && (s.dark.pet || s.dark.celebrate)
+            && i < 2
+            && s.dark.frame % 6 < 2;
+        let offset = if twitch { 1 } else { 0 };
         let style = if s.no_color {
             Style::default()
         } else {
@@ -220,7 +238,12 @@ pub(crate) fn dock(f: &mut ratatui::Frame, a: ratatui::layout::Rect, s: &crate::
         };
         f.render_widget(
             ratatui::widgets::Paragraph::new(row.as_str()).style(style),
-            ratatui::layout::Rect::new(a.right() - w as u16 - 1, a.y + i as u16, w as u16, 1),
+            ratatui::layout::Rect::new(
+                a.right() - w as u16 - 1 + offset,
+                a.y + i as u16,
+                w as u16,
+                1,
+            ),
         );
     }
 }

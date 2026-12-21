@@ -42,7 +42,28 @@ pub struct TurnOverrides {
     pub max_tokens: Option<u32>,
 }
 
+type SteeringInbox = tokio::sync::mpsc::Receiver<(String, tokio::sync::oneshot::Sender<()>)>;
+tokio::task_local! {
+    static STEERING: std::cell::RefCell<SteeringInbox>;
+}
 impl ModestyRuntime {
+    /// The inbox belongs only to this future, never a session or spawned subagent.
+    pub async fn run_steerable_turn(
+        &self,
+        sid: &str,
+        text: &str,
+        images: Option<Vec<String>>,
+        tx: UnboundedSender<StreamEvent>,
+        inbox: SteeringInbox,
+    ) -> Result<TurnTrace> {
+        STEERING
+            .scope(
+                std::cell::RefCell::new(inbox),
+                self.run_turn_with_images(sid, text, images, tx),
+            )
+            .await
+    }
+
     pub async fn run_turn(
         &self,
         session_id: &str,

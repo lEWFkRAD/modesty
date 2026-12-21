@@ -38,22 +38,24 @@ pub(crate) async fn handle_key(
         return;
     }
 
-    // 0. Always honor Ctrl+Q and Ctrl+C even when modals or approval dialogs are open.
+    let quit = key.modifiers.contains(KeyModifiers::CONTROL)
+        && matches!(key.code, KeyCode::Char('q' | 'Q'));
+    if !quit {
+        state.disarm_quit();
+    }
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         match key.code {
-            KeyCode::Char('q') | KeyCode::Char('Q') => {
-                if let Some(ActiveModal::AskUser { id, .. }) = state.modal.take() {
-                    let _ = runtime
-                        .resolve_ask_user(&id, String::new(), Vec::new())
-                        .await;
+            KeyCode::Char('q' | 'Q') => {
+                if key.kind != KeyEventKind::Press {
+                    return;
                 }
                 state.should_quit = true;
                 return;
             }
             KeyCode::Char('c') | KeyCode::Char('C') => {
-                if let Some(ActiveModal::AskUser { id, .. }) = state.modal.take() {
+                if let Some(ActiveModal::AskUser { id, .. }) = state.modal.as_ref() {
                     let _ = runtime
-                        .resolve_ask_user(&id, String::new(), Vec::new())
+                        .resolve_ask_user(id, String::new(), Vec::new())
                         .await;
                     state.cancel_active_turn(Some(runtime));
                     return;
@@ -162,6 +164,40 @@ pub(crate) async fn handle_key(
         return;
     }
 
+    if key.code == KeyCode::F(6) {
+        if state.mission.focused {
+            state.mission.focused = false;
+        } else if !state.mission.hits.borrow().is_empty() {
+            crate::state::mission::focus(state);
+        } else {
+            state.set_toast_status(
+                "Open /layout mission to inspect tasks",
+                Duration::from_secs(3),
+            );
+        }
+        return;
+    }
+    if key.modifiers.is_empty() && crate::state::mission::key(state, key.code, runtime).await {
+        return;
+    }
+    if state.mission.focused {
+        state.mission.focused = false;
+    }
+    if key.code == KeyCode::F(8) {
+        if key.kind == KeyEventKind::Press {
+            crate::dictate::toggle(state);
+        }
+        return;
+    }
+    if key.code == KeyCode::Esc && state.ease.take.take().is_some() {
+        state.set_toast_status("Dictation cancelled", Duration::from_secs(2));
+        return;
+    }
+    if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('z' | 'Z'))
+    {
+        crate::ease::restore(state);
+        return;
+    }
     // 3. Global Ctrl shortcuts.
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         match key.code {
@@ -181,6 +217,14 @@ pub(crate) async fn handle_key(
             }
             KeyCode::Char('q') => {
                 state.should_quit = true;
+                return;
+            }
+            KeyCode::Char('d' | 'D') => {
+                state.steer(runtime.scrub(state.expand_input().trim()));
+                return;
+            }
+            KeyCode::Char('k' | 'K') => {
+                state.recall_followup();
                 return;
             }
             KeyCode::Char('m') => {
@@ -262,10 +306,14 @@ pub(crate) async fn handle_key(
                 return;
             }
             KeyCode::Char('n') => {
+                if !crate::state::workspace::leave(state, runtime).await {
+                    return;
+                }
                 state.reset_turn_state_for_session_change();
                 let id = runtime.create_session().await;
                 state.session_id = Some(id.clone());
                 state.active_scope = runtime.resolve_scope(Some(&id)).await.unwrap_or_default();
+                crate::state::workspace::restore(state, runtime).await;
                 state.messages.clear();
                 state.scroll = 0;
                 state.push_system(format!("── New session {} ──", short_id(&id)));
@@ -352,7 +400,7 @@ pub(crate) async fn handle_key(
             } else if state.selection.is_some() {
                 clear_selection(state);
             } else if !state.input.is_empty() {
-                state.clear_input();
+                crate::ease::clear(state);
             }
         }
         KeyCode::Enter

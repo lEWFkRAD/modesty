@@ -197,6 +197,10 @@ pub(crate) fn truncate_to_width(s: &str, max_width: usize) -> String {
 mod artifacts;
 mod clipboard_img;
 mod dark;
+mod dictate;
+pub mod durable;
+mod ease;
+mod flow;
 mod fx;
 mod input;
 mod instruments;
@@ -322,6 +326,7 @@ pub async fn run_tui(
         cell_metrics,
         ..Default::default()
     };
+    ease::load(&mut state, &runtime.data_dir_path());
     if std::env::var_os("SSH_CONNECTION").is_some()
         || std::env::var_os("MODESTY_REDUCED_MOTION").is_some()
     {
@@ -329,9 +334,11 @@ pub async fn run_tui(
     }
     if is_existing {
         load_session_into_state(&mut state, &runtime, &sid).await;
+    } else {
+        state::workspace::restore(&mut state, &runtime).await;
     }
 
-    let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
+    let (mut ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
     let (update_tx, mut update_rx) = tokio::sync::mpsc::unbounded_channel::<UpdateProgressEvent>();
     let (artifact_tx, mut artifact_rx) =
         tokio::sync::mpsc::unbounded_channel::<artifacts::ArtifactRenderEvent>();
@@ -406,14 +413,33 @@ pub async fn run_tui(
     let mut idle_tick = tokio::time::interval(Duration::from_millis(110));
     idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
+    let mut last_attention = "";
     let mut last_title_sid: Option<String> = state.session_id.clone();
     // Background non-blocking Basalt status poll channel so slow/offline Basalt never freezes TUI input.
     let (basalt_tx, mut basalt_rx) = tokio::sync::mpsc::channel::<BasaltStatus>(2);
     let basalt_poll_in_flight = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
 
+    let mut draft_due: Option<tokio::time::Instant> = None;
     let mut sentinel_open = true;
     let result = loop {
         state.clear_expired_toast();
+        if state.ease.take.is_some() {
+            dictate::finish(&mut state).await;
+            if state.ease.take.is_none() {
+                draft_due = Some(tokio::time::Instant::now());
+            }
+        }
+        if std::mem::take(&mut state.flow.rotate) {
+            (ev_tx, ev_rx) = tokio::sync::mpsc::unbounded_channel();
+        }
+        state.poll_steers(false);
+        if ev_rx.is_empty() {
+            if let Some((text, imgs)) = state.next_followup(false) {
+                let draft = std::mem::replace(&mut state.pending_images, imgs);
+                input::launch_chat_turn(&mut state, &text, &runtime, &ev_tx).await;
+                state.pending_images = draft;
+            }
+        }
         if last_title_sid.is_some() && state.session_id != last_title_sid {
             state.dark.trigger("session");
             state.dark.samples = Default::default();
@@ -421,12 +447,20 @@ pub async fn run_tui(
         }
         let animate = dark::update(&mut state);
         instruments::sample(&mut state);
-        if state.session_id != last_title_sid {
+        if state.ease.ring() {
+            let _ = std::io::stdout().write_all(b"\x07");
+        }
+        let attention = ease::title(&state);
+        if state.session_id != last_title_sid || last_attention != attention {
+            last_attention = attention;
             let title = match state.session_id.as_deref() {
                 Some(id) => sanitize_single_line(&format!("Modesty · #{}", short_id(id))),
                 None => "Modesty".to_string(),
             };
-            let _ = execute!(terminal.backend_mut(), SetTitle(title));
+            let _ = execute!(
+                terminal.backend_mut(),
+                SetTitle(format!("{attention} · {title}"))
+            );
             last_title_sid = state.session_id.clone();
         }
         let completed = match terminal.draw(|f| render(f, &mut state)) {
@@ -451,6 +485,10 @@ pub async fn run_tui(
         let welcome_breathe = animate && !fast_active;
 
         tokio::select! {
+            _ = async {if let Some(deadline)=draft_due {tokio::time::sleep_until(deadline).await;}}, if draft_due.is_some() => {
+                draft_due=None;
+                state::workspace::checkpoint(&mut state,&runtime).await;
+            }
             _ = &mut sig_rx => {
                 break Ok(());
             }
@@ -461,15 +499,22 @@ pub async fn run_tui(
                 if !dark::route_input(&mut state, &ct_ev) { continue; }
                 match ct_ev {
                     CtEvent::Key(key) => {
-                        handle_key(&mut state, key, &runtime, &ev_tx).await;
-                        if state.should_quit {
+                        let had_input=!state.input.is_empty();
+                        state.should_quit=false; handle_key(&mut state, key, &runtime, &ev_tx).await;
+                        if had_input && state.input.is_empty(){draft_due=None;state::workspace::checkpoint(&mut state,&runtime).await;}else if !state.input.is_empty(){draft_due=Some(tokio::time::Instant::now()+Duration::from_millis(700));}
+                        if state.should_quit && state.confirm_quit() {
+                            if let Some(ActiveModal::AskUser {id,..})=&state.modal {
+                                let _=runtime.resolve_ask_user(id,String::new(),Vec::new()).await;
+                            }
                             break Ok(());
                         }
                     }
                     CtEvent::Paste(text) => {
-                        handle_paste(&mut state, &text);
+                        state.disarm_quit(); handle_paste(&mut state, &text);
+                        draft_due=Some(tokio::time::Instant::now()+Duration::from_millis(700));
                     }
                     CtEvent::Mouse(m) => {
+                        if state.pending().is_none() && state.modal.is_none() && !state.search.active && !state.mission.hits.borrow().is_empty() && state::mission::mouse(&mut state,m,&runtime).await {continue;}
                         if state.pending().is_some() {
                             // Swallow mouse scroll while an approval modal is active.
                         } else if let Some(modal) = &mut state.modal {
@@ -687,6 +732,7 @@ pub async fn run_tui(
         }
     };
 
+    state::workspace::checkpoint(&mut state, &runtime).await;
     state.cancel_active_turn(Some(&runtime));
     let restart_exe = state.restart_after_exit.take();
     let resume_sid = state.session_id.clone();

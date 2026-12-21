@@ -21,7 +21,25 @@ pub(crate) fn render_input(f: &mut Frame, area: Rect, state: &mut AppState) {
     }
     let pal = state.palette();
     let rail = Rect::new(area.x, area.y, area.width, 1);
-    render_reactive_hairline(f, rail, state);
+    if state.ease.take.is_some() {
+        f.render_widget(
+            Paragraph::new("  MIC · Dictation   F8 finish   Esc cancel")
+                .style(Style::default().fg(pal.text)),
+            rail,
+        );
+    } else if state.scroll > 0
+        && state.live_status.is_none()
+        && area.width >= 30
+        && !state.is_streaming()
+    {
+        f.render_widget(
+            Paragraph::new(format!("  ↑ {} lines", state.scroll))
+                .style(Style::default().fg(pal.dim)),
+            rail,
+        );
+    } else {
+        render_reactive_hairline(f, rail, state);
+    }
 
     if area.height < 2 {
         return;

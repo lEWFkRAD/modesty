@@ -448,6 +448,47 @@ pub(crate) async fn api_delete_session(
 pub(crate) async fn api_messages(
     State(rt): State<Arc<ModestyRuntime>>,
     Path(id): Path<String>,
-) -> Json<Vec<ChatMessage>> {
-    Json(rt.sessions.get_messages(&id).await.unwrap_or_default())
+) -> Result<Json<Vec<ChatMessage>>, (StatusCode, String)> {
+    // History lives in the local store, not the engine, so a failure here is
+    // a real store/lookup problem — surface it instead of masking it as an
+    // empty session (the old `unwrap_or_default()` hid every failure).
+    let exists = match rt.sessions.session_exists(&id).await {
+        Ok(exists) => exists,
+        Err(e) => {
+            tracing::warn!(
+                method = "GET",
+                path = "/api/sessions/{id}/messages",
+                session_id = %id,
+                status = 500,
+                error = %e,
+                "messages load failed"
+            );
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()));
+        }
+    };
+    if !exists {
+        tracing::warn!(
+            method = "GET",
+            path = "/api/sessions/{id}/messages",
+            session_id = %id,
+            status = 404,
+            error = "session not found",
+            "messages load failed"
+        );
+        return Err((StatusCode::NOT_FOUND, "session not found".to_string()));
+    }
+    match rt.sessions.get_messages(&id).await {
+        Ok(messages) => Ok(Json(messages)),
+        Err(e) => {
+            tracing::warn!(
+                method = "GET",
+                path = "/api/sessions/{id}/messages",
+                session_id = %id,
+                status = 500,
+                error = %e,
+                "messages load failed"
+            );
+            Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+        }
+    }
 }

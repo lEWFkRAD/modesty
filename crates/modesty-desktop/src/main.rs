@@ -35,6 +35,7 @@ enum UserEvent {
     IpcReply { id: u64, ok: bool, payload: Value },
     OpenExternal(String),
     FocusWebView,
+    RevealWindow,
 }
 
 struct AppConfig {
@@ -1067,6 +1068,11 @@ fn main() -> wry::Result<()> {
             .with_inner_size(LogicalSize::new(1340.0, 860.0))
             .with_min_inner_size(LogicalSize::new(920.0, 620.0))
             .with_transparent(glass_window)
+            // Stay hidden until the first page load finishes: the window
+            // otherwise shows as a blank/empty frame for the ~1s the web
+            // view takes to paint (#116). Fallback timer below reveals
+            // it if the load handler never fires.
+            .with_visible(false)
     };
     #[cfg(windows)]
     let wb = if glass_window && !widget_mode {
@@ -1151,8 +1157,12 @@ fn main() -> wry::Result<()> {
         })
         .with_on_page_load_handler({
             let load_proxy = proxy.clone();
+            let is_widget = widget_mode;
             move |ev, _| {
                 if matches!(ev, wry::PageLoadEvent::Finished) {
+                    if !is_widget {
+                        let _ = load_proxy.send_event(UserEvent::RevealWindow);
+                    }
                     let _ = load_proxy.send_event(UserEvent::FocusWebView);
                 }
             }
@@ -1171,6 +1181,16 @@ fn main() -> wry::Result<()> {
 
     let _ = webview.focus();
 
+    if !widget_mode {
+        // Fallback if the page-load handler never fires (stalled web
+        // view, protocol error): reveal the window anyway after 5s
+        // instead of stranding it invisible.
+        let fallback_proxy = proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(5));
+            let _ = fallback_proxy.send_event(UserEvent::RevealWindow);
+        });
+    }
     if !widget_mode && (initial_scale - 1.0).abs() > 0.001 {
         let _ = webview.zoom(initial_scale);
     }
@@ -1197,6 +1217,9 @@ fn main() -> wry::Result<()> {
             }
             Event::UserEvent(UserEvent::OpenExternal(url)) => {
                 let _ = handle_open_path(&url);
+            }
+            Event::UserEvent(UserEvent::RevealWindow) => {
+                window.set_visible(true);
             }
             Event::UserEvent(UserEvent::FocusWebView) => {
                 window.set_focus();

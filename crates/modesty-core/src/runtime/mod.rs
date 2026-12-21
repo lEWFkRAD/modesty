@@ -68,6 +68,168 @@ pub(crate) fn plan_steps_to_todos(steps: &[PlanStep]) -> Vec<TodoItem> {
         .collect()
 }
 
+/// Single-quote a value for safe embedding in a `sh -c` command.
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn sys_probe_arg_u64(args: &Value, key: &str) -> Option<u64> {
+    let v = args.get(key)?;
+    if let Some(n) = v.as_u64() {
+        return Some(n);
+    }
+    v.as_str().and_then(|s| s.trim().parse::<u64>().ok())
+}
+
+fn sys_probe_arg_bool(args: &Value, key: &str) -> bool {
+    match args.get(key) {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes"),
+        _ => false,
+    }
+}
+
+fn sys_probe_clamp(key: &str, args: &Value, default: u64, min: u64, max: u64) -> u64 {
+    sys_probe_arg_u64(args, key).unwrap_or(default).clamp(min, max)
+}
+
+fn sys_probe_valid_unit(unit: &str) -> bool {
+    !unit.is_empty()
+        && unit.len() <= 128
+        && unit
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '_' | ':' | '-'))
+}
+
+fn sys_probe_valid_rev(rev: &str) -> bool {
+    !rev.is_empty()
+        && rev.len() <= 80
+        && rev
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '~' | '^' | '/' | '@'))
+        && rev.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '~' | '^' | '/' | '@' | '-')
+        })
+}
+
+/// Build the outer-harness equivalent of a Basalt TIR `sys_probe` call.
+///
+/// TIR models normally execute `sys_probe` inside the GPU kernel, but when the
+/// model emits it as an outer `tool_call` it must not fall through to the
+/// `PluginTool { plugin: "external" }` fallback (there is no such plugin).
+/// Mirrors `tir_worker.py::sys_probe` (same probes, clamps, and validation).
+fn sys_probe_command(default_cwd: &str, args: &Value) -> String {
+    let probe = args
+        .get("probe")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let target = args
+        .get("target")
+        .or_else(|| args.get("unit"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("");
+    let repo = if target.is_empty() {
+        default_cwd.to_string()
+    } else {
+        resolve_tool_path(default_cwd, target)
+            .to_string_lossy()
+            .into_owned()
+    };
+    let user_flag = if sys_probe_arg_bool(args, "user") {
+        " --user"
+    } else {
+        ""
+    };
+    let err = |msg: String| format!("printf '%s\\n' {}", shell_quote(&msg));
+    match probe.as_str() {
+        "git_status" => format!("git -C {} status -sb", shell_quote(&repo)),
+        "git_branch" => {
+            if sys_probe_arg_bool(args, "show_current") {
+                format!("git -C {} branch --show-current", shell_quote(&repo))
+            } else {
+                format!("git -C {} branch -vv", shell_quote(&repo))
+            }
+        }
+        "git_show" => {
+            let rev = args
+                .get("rev")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("HEAD");
+            if !sys_probe_valid_rev(rev) {
+                return err(format!("ERROR: invalid git revision: {rev}"));
+            }
+            let stat = if sys_probe_arg_bool(args, "stat_only") {
+                " --stat"
+            } else {
+                ""
+            };
+            format!(
+                "git -C {} show --no-ext-diff{stat} --end-of-options {}",
+                shell_quote(&repo),
+                shell_quote(rev)
+            )
+        }
+        "git_log" => {
+            let n = sys_probe_clamp("lines", args, 15, 1, 30);
+            format!(
+                "git -C {} log -n{n} --oneline --decorate",
+                shell_quote(&repo)
+            )
+        }
+        "git_diff" => {
+            // Kernel default: stat_only=true.
+            let stat = if sys_probe_arg_bool(args, "stat_only")
+                || args.get("stat_only").is_none()
+            {
+                " --stat"
+            } else {
+                ""
+            };
+            format!("git -C {} diff --no-ext-diff{stat}", shell_quote(&repo))
+        }
+        "systemctl_status" => {
+            if target.is_empty() {
+                format!(
+                    "systemctl{user_flag} list-units --type=service --state=running --no-pager"
+                )
+            } else if !sys_probe_valid_unit(target) {
+                err(format!("ERROR: invalid systemd unit name: {target}"))
+            } else {
+                format!(
+                    "systemctl{user_flag} status --no-pager -n 12 {}",
+                    shell_quote(target)
+                )
+            }
+        }
+        "journalctl_tail" => {
+            if !sys_probe_valid_unit(target) {
+                return err(format!("ERROR: invalid systemd unit name: {target}"));
+            }
+            let n = sys_probe_clamp("lines", args, 35, 1, 80);
+            format!(
+                "journalctl{user_flag} -u {} -n {n} --no-pager",
+                shell_quote(target)
+            )
+        }
+        "nvidia_smi" => "nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw --format=csv,noheader"
+            .to_string(),
+        "ps" => "ps -eo pid,ppid,pcpu,pmem,etime,comm --sort=-pcpu | head -n 200".to_string(),
+        "df" => "df -h -x tmpfs -x devtmpfs".to_string(),
+        "free" => "free -h".to_string(),
+        "ss_listen" => "ss -tlnp".to_string(),
+        _ => err(format!(
+            "ERROR: unsupported sys_probe probe={probe} (expected git_status, git_branch, git_show, git_log, git_diff, systemctl_status, journalctl_tail, nvidia_smi, ps, df, free, ss_listen)"
+        )),
+    }
+}
+
 pub(crate) fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> EffectRequest {
     let args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
     let resolve_non_empty = |raw: &str| -> String {
@@ -243,6 +405,11 @@ pub(crate) fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> 
                 .get("ui_only")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
+        },
+        "sys_probe" => EffectRequest::ExecCommand {
+            command: sys_probe_command(default_cwd, &args),
+            cwd: None,
+            timeout_secs: Some(30),
         },
         other => {
             let mut parts = other.splitn(3, "__");

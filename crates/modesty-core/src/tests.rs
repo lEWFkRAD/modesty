@@ -469,6 +469,59 @@ fn mcp_plugin_call_routes_to_plugin_tool_effect() {
 }
 
 #[test]
+fn sys_probe_routes_to_exec_command_not_external_plugin() {
+    let cases: Vec<(serde_json::Value, &str)> = vec![
+        (
+            json!({"probe": "nvidia_smi"}),
+            "nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw --format=csv,noheader",
+        ),
+        (
+            json!({"probe": "git_status", "target": "/tmp/repo"}),
+            "git -C '/tmp/repo' status -sb",
+        ),
+        (
+            json!({"probe": "git_log", "target": "/tmp/repo", "lines": 999}),
+            "git -C '/tmp/repo' log -n30 --oneline --decorate",
+        ),
+        (
+            json!({"probe": "systemctl_status", "target": "modesty.service"}),
+            "systemctl status --no-pager -n 12 'modesty.service'",
+        ),
+        (
+            json!({"probe": "journalctl_tail", "unit": "modesty.service", "lines": "60"}),
+            "journalctl -u 'modesty.service' -n 60 --no-pager",
+        ),
+        (
+            json!({"probe": "git_show", "target": "/tmp/repo", "rev": "-bad"}),
+            "printf '%s\\n' 'ERROR: invalid git revision: -bad'",
+        ),
+        (
+            json!({"probe": "bogus"}),
+            "printf '%s\\n' 'ERROR: unsupported sys_probe probe=bogus (expected git_status, git_branch, git_show, git_log, git_diff, systemctl_status, journalctl_tail, nvidia_smi, ps, df, free, ss_listen)'",
+        ),
+    ];
+    for (args, expected) in cases {
+        let tc = ToolCall {
+            id: "c1".into(),
+            name: "sys_probe".into(),
+            arguments: args.to_string(),
+            extra_content: None,
+        };
+        match tool_call_to_effect_with_cwd("/tmp", &tc) {
+            EffectRequest::ExecCommand {
+                command,
+                timeout_secs,
+                ..
+            } => {
+                assert_eq!(command, expected, "args={args}");
+                assert_eq!(timeout_secs, Some(30));
+            }
+            other => panic!("sys_probe must not fall through to PluginTool/external, got {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn config_default() {
     let cfg = ModestyConfig::default();
     assert_eq!(cfg.base_url, "http://127.0.0.1:8010/v1");

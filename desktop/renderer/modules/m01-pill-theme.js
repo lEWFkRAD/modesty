@@ -16,7 +16,7 @@
     { id: 'gateways', idx: '05', label: 'Channels', sub: 'Telegram & bots', tone: 'teal', clickSel: '.subnav-tab[data-subview="gateways"]', parentView: 'settings' },
     { id: 'plugins', idx: '06', label: 'Connectors', sub: 'Plugins & keys', tone: 'amber', clickSel: '.subnav-tab[data-subview="plugins"]', parentView: 'settings' },
     { id: 'approvals', idx: '07', label: 'Permissions', sub: 'Approval rules', tone: 'coral', clickSel: '.subnav-tab[data-subview="approvals"]', parentView: 'settings' },
-    { id: 'audit', idx: '08', label: 'Activity log', sub: 'Audit history', tone: 'violet', clickSel: '.subnav-tab[data-subview="audit"]', parentView: 'settings' },
+    { id: 'audit', idx: '08', label: 'Activity Log', sub: 'Audit history', tone: 'violet', clickSel: '.subnav-tab[data-subview="audit"]', parentView: 'settings' },
     { id: 'rsi', idx: '09', label: 'Telemetry', sub: 'Engine & metrics', tone: 'teal', clickSel: '.subnav-tab[data-subview="rsi"]', parentView: 'settings' },
   ];
 
@@ -55,8 +55,8 @@
   let mounted = false;
   let syncRaf = 0;
   let suppressOutsideClose = false;
-  let lastSessionsSig = '';
-  let lastModelsSig = '';
+  let lastSessionsSig = null;
+  let lastModelsSig = null;
 
   function isPillTheme() {
     return true;
@@ -341,7 +341,7 @@
       const grid = modePill.querySelector('.m01-exp-grid');
       grid.classList.add('cols-2');
       grid.innerHTML = MODE_ITEMS.map((it) => `
-        <button type="button" class="m01-exp-key" data-m01-mode="${it.id}" data-tone="${it.tone}" role="menuitem">
+        <button type="button" class="m01-exp-key${it.id === 'chat' ? ' is-full-row' : ''}" data-m01-mode="${it.id}" data-tone="${it.tone}" role="menuitem">
           <span class="m01-ek-row">
             <span class="m01-ek-label">${it.label}</span>
             <span class="m01-ek-dot" aria-hidden="true"></span>
@@ -557,7 +557,8 @@
     lastSessionsSig = sig;
 
     if (topNodes.length === 0) {
-      grid.innerHTML = `<div class="m01-sess-empty">No matching threads</div>`;
+      const hasQuery = Boolean(sessPill.querySelector('.m01-sess-search-input')?.value?.trim());
+      grid.innerHTML = `<div class="m01-sess-empty">${hasQuery ? 'No matching threads' : 'No threads yet'}</div>`;
       return;
     }
 
@@ -680,9 +681,14 @@
 
     // Sync Settings & Appearance Pill (Topbar Right)
     const modePill = document.getElementById('m01-desk-mode-pill');
+    const sessPill = document.getElementById('m01-desk-sessions-pill');
+    const curId = getCurrentModeId();
+    if (sessPill) {
+      sessPill.classList.toggle('is-current-view', curId === 'chat');
+    }
     if (modePill) {
-      const curId = getCurrentModeId();
       const meta = MODE_ITEMS.find((x) => x.id === curId) || MODE_ITEMS[0];
+      modePill.classList.toggle('is-current-view', curId !== 'chat');
       modePill.setAttribute('data-tone', meta.tone);
       modePill.querySelector('.m01-exp-idx').textContent = meta.idx;
       modePill.querySelector('.m01-exp-name').textContent = meta.triggerLabel || meta.label;

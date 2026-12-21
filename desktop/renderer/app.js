@@ -1577,7 +1577,7 @@ function attachRetryButton(foot, promptText) {
   retryBtn.type = 'button';
   retryBtn.className = 'fb-btn retry-btn';
   retryBtn.title = 'Regenerate response';
-  retryBtn.textContent = '↻ Retry';
+  retryBtn.innerHTML = '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.35-3.4M13 2.5v2.7h-2.7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Retry</span>';
   retryBtn.onclick = () => {
     if (busy) return;
     const ta = $('#msg');
@@ -2228,16 +2228,23 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       const rsiLocked = Boolean(window.StudioModules?.ScopeFrame?.isRsiExportLocked?.());
       const lockReason = window.StudioModules?.ScopeFrame?.getLockReason?.()
         || 'RSI feedback is disabled in vaulted scopes.';
+      const THUMB_UP_SVG = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M5.5 7.2V13.5M5.5 7.2L8.4 2.8a1.1 1.1 0 0 1 2 .75L9.8 6.5h3.1a1.3 1.3 0 0 1 1.28 1.54l-.75 4.2a1.4 1.4 0 0 1-1.38 1.26H3.3A1.3 1.3 0 0 1 2 12.2V8.5a1.3 1.3 0 0 1 1.3-1.3h2.2z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+      const THUMB_DOWN_SVG = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M10.5 8.8V2.5M10.5 8.8L7.6 13.2a1.1 1.1 0 0 1-2-.75l.6-2.95H3.1a1.3 1.3 0 0 1-1.28-1.54l.75-4.2A1.4 1.4 0 0 1 3.95 2.5h8.75A1.3 1.3 0 0 1 14 3.8v3.7a1.3 1.3 0 0 1-1.3 1.3h-2.2z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+      const LOCK_SVG = '<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><rect x="3.5" y="7.5" width="9" height="6.2" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M5.5 7.5V5.5a2.5 2.5 0 0 1 5 0v2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
       const up = document.createElement('button');
-      up.className = 'fb-btn' + (rsiLocked ? ' btn-locked' : '');
+      up.type = 'button';
+      up.className = 'fb-btn' + (rsiLocked ? ' btn-locked' : ' fb-icon-btn');
       up.title = rsiLocked ? lockReason : 'Good response';
-      up.textContent = rsiLocked ? '🔒 👍' : '👍';
+      up.setAttribute('aria-label', rsiLocked ? lockReason : 'Good response');
+      up.innerHTML = rsiLocked ? LOCK_SVG + THUMB_UP_SVG : THUMB_UP_SVG;
       const down = document.createElement('button');
-      down.className = 'fb-btn' + (rsiLocked ? ' btn-locked' : '');
+      down.type = 'button';
+      down.className = 'fb-btn' + (rsiLocked ? ' btn-locked' : ' fb-icon-btn');
       down.title = rsiLocked ? lockReason : 'Needs improvement';
-      down.textContent = rsiLocked ? '🔒 👎' : '👎';
+      down.setAttribute('aria-label', rsiLocked ? lockReason : 'Needs improvement');
+      down.innerHTML = rsiLocked ? LOCK_SVG + THUMB_DOWN_SVG : THUMB_DOWN_SVG;
       const fbSessionId = resolvedSid || currentSession;
-      const sendFb = async (fb, btn) => {
+      const sendFb = async (fb, btn, otherBtn) => {
         if (window.StudioModules?.ScopeFrame?.isRsiExportLocked?.()) {
           showToast(window.StudioModules.ScopeFrame.getLockReason() || lockReason, 'info');
           return;
@@ -2252,14 +2259,15 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
             showToast(`Feedback failed (HTTP ${r.status}).`, 'warn');
             return;
           }
-          btn.style.borderColor = fb === 'good' ? 'var(--green)' : 'var(--red)';
+          btn.classList.add(fb === 'good' ? 'fb-active-good' : 'fb-active-bad');
+          otherBtn.classList.remove('fb-active-good', 'fb-active-bad');
           loadRsi();
         } catch (err) {
           showToast(`Feedback failed: ${err.message}`, 'warn');
         }
       };
-      up.onclick = () => sendFb('good', up);
-      down.onclick = () => sendFb('bad', down);
+      up.onclick = () => sendFb('good', up, down);
+      down.onclick = () => sendFb('bad', down, up);
       foot.appendChild(up);
       foot.appendChild(down);
 

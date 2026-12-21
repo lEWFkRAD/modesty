@@ -120,9 +120,9 @@
       return 'approval';
     }
     const cond = (document.getElementById('condition-pill')?.textContent || '').trim().toLowerCase();
-    if (/approv|confirm|gate|wait/.test(cond)) return 'approval';
-    if (/tool|exec|run|shell|read|search|build/.test(cond)) return 'tools';
-    if (/stream|think|generat|reply|working|busy/.test(cond)) return 'streaming';
+    if (/\b(approv\w*|confirm\w*|gate\w*|wait\w*)\b/.test(cond)) return 'approval';
+    if (/\b(tool\w*|exec\w*|run|running|shell|reading|search\w*|build\w*)\b/.test(cond)) return 'tools';
+    if (/\b(stream\w*|think\w*|generat\w*|reply\w*|working|busy)\b/.test(cond)) return 'streaming';
     const anyRunning = Boolean(document.querySelector('#sessions .session-item.running'));
     if (anyRunning) return 'streaming';
     return 'idle';

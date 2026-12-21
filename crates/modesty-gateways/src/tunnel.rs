@@ -12,9 +12,10 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
+use url::{Host, Url};
 
 pub use modesty_core::{TunnelConfig, TunnelKind};
 
@@ -83,6 +84,36 @@ pub fn is_offline_env() -> bool {
         .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
 }
 
+/// Validate a tunnel public endpoint URL.
+/// Requires `https://` by default; allows `http://` only for loopback addresses when
+/// `allow_http_loopback` is true (e.g. local LAN/loopback direct pairing).
+pub fn validate_tunnel_endpoint_url(raw: &str, allow_http_loopback: bool) -> Result<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let parsed =
+        Url::parse(trimmed).map_err(|e| anyhow!("invalid tunnel endpoint URL '{trimmed}': {e}"))?;
+    let host = parsed
+        .host()
+        .ok_or_else(|| anyhow!("tunnel endpoint URL '{trimmed}' is missing a host"))?;
+    let is_loopback = match host {
+        Host::Domain(d) => {
+            let lower = d.trim_end_matches('.').to_ascii_lowercase();
+            lower == "localhost" || lower.ends_with(".localhost")
+        }
+        Host::Ipv4(ip) => ip.is_loopback(),
+        Host::Ipv6(ip) => ip.is_loopback(),
+    };
+    match parsed.scheme() {
+        "https" => Ok(trimmed.to_string()),
+        "http" if allow_http_loopback && is_loopback => Ok(trimmed.to_string()),
+        "http" => Err(anyhow!(
+            "tunnel endpoint URL '{trimmed}' must use https:// (http:// is allowed only for loopback)"
+        )),
+        other => Err(anyhow!(
+            "unsupported tunnel endpoint URL scheme '{other}' in '{trimmed}' (expected https://)"
+        )),
+    }
+}
+
 /// Direct HTTPS/LAN provider (`TunnelKind::Direct`) reading `<data_dir>/pairing_url`.
 pub struct DirectTunnelProvider {
     configured_public_url: Option<String>,
@@ -120,7 +151,23 @@ impl GatewayTunnelProvider for DirectTunnelProvider {
                 .ok()
                 .map(|s| s.trim().trim_end_matches('/').to_string())
                 .filter(|s| !s.is_empty());
-            let public_url = file_url.or_else(|| self.configured_public_url.clone());
+            let raw_public_url = file_url.or_else(|| self.configured_public_url.clone());
+            let public_url = match raw_public_url {
+                Some(raw) => match validate_tunnel_endpoint_url(&raw, true) {
+                    Ok(valid) => Some(valid),
+                    Err(e) => {
+                        let msg = e.to_string();
+                        let mut st = self.status.write().await;
+                        st.running = false;
+                        st.connected = false;
+                        st.offline = is_offline_env();
+                        st.public_url = None;
+                        st.last_error = Some(msg.clone());
+                        return Err(anyhow!("{msg}"));
+                    }
+                },
+                None => None,
+            };
 
             let mut st = self.status.write().await;
             st.running = true;
@@ -264,5 +311,30 @@ impl TunnelManager {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| s.trim_end_matches('/').to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tunnel_endpoint_url_requires_https_except_loopback() {
+        assert_eq!(
+            validate_tunnel_endpoint_url("https://gw.example.com/", false).unwrap(),
+            "https://gw.example.com"
+        );
+        assert!(validate_tunnel_endpoint_url("http://gw.example.com", false).is_err());
+        assert!(validate_tunnel_endpoint_url("http://gw.example.com", true).is_err());
+        assert!(validate_tunnel_endpoint_url("http://127.0.0.1:8790/", false).is_err());
+        assert_eq!(
+            validate_tunnel_endpoint_url("http://127.0.0.1:8790/", true).unwrap(),
+            "http://127.0.0.1:8790"
+        );
+        assert_eq!(
+            validate_tunnel_endpoint_url("http://localhost:8790", true).unwrap(),
+            "http://localhost:8790"
+        );
+        assert!(validate_tunnel_endpoint_url("ws://127.0.0.1:8790", true).is_err());
     }
 }

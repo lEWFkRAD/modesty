@@ -50,11 +50,25 @@ fn home_dir() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
+fn expand_tilde(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed == "~" {
+        return home_dir();
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
+        return home_dir().join(rest);
+    }
+    PathBuf::from(trimmed)
+}
+
 fn modesty_dir() -> PathBuf {
     if let Ok(override_dir) = std::env::var("MODESTY_DATA_DIR") {
         let trimmed = override_dir.trim();
         if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
+            return expand_tilde(trimmed);
         }
     }
     #[cfg(windows)]
@@ -68,7 +82,7 @@ fn modesty_dir() -> PathBuf {
         if let Some(local_dir) = dirs::data_local_dir() {
             return local_dir.join("Modesty");
         }
-        PathBuf::from("Modesty")
+        home_dir().join("AppData").join("Local").join("Modesty")
     }
     #[cfg(not(windows))]
     {
@@ -144,7 +158,7 @@ fn resolve_desktop_dir() -> PathBuf {
     if let Ok(env_data) = std::env::var("MODESTY_DATA_DIR") {
         let trimmed = env_data.trim();
         if !trimmed.is_empty() {
-            let p = PathBuf::from(trimmed).join("desktop");
+            let p = expand_tilde(trimmed).join("desktop");
             if p.join("renderer/index.html").is_file() {
                 return p;
             }
@@ -1536,5 +1550,14 @@ mod tests {
             mime_for_path(Path::new("no-extension")),
             "application/octet-stream"
         );
+    }
+
+    #[test]
+    fn expand_tilde_expands_home_prefix() {
+        let home = home_dir();
+        assert_eq!(expand_tilde("~"), home);
+        assert_eq!(expand_tilde("~/custom"), home.join("custom"));
+        assert_eq!(expand_tilde(r"~\custom"), home.join("custom"));
+        assert_eq!(expand_tilde("/abs/path"), PathBuf::from("/abs/path"));
     }
 }

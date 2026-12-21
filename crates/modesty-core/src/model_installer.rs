@@ -130,20 +130,15 @@ fn allow_local_hf() -> bool {
         .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
 }
 
-/// Resolve and validate the Hugging Face base URL.
-/// Rejects non-Hugging-Face hosts unless `MODESTY_ALLOW_LOCAL_HF=1` is set for loopback tests.
-pub fn resolve_hf_base_url() -> std::result::Result<Url, PackInstallError> {
-    let raw = std::env::var(ENV_HF_BASE_URL)
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| DEFAULT_HF_BASE_URL.to_string());
-    let parsed = Url::parse(&raw)
-        .map_err(|e| PackInstallError::InvalidHfUrl(format!("unparseable URL '{raw}': {e}")))?;
-
+fn validate_hf_url_policy(
+    parsed: &Url,
+    allow_local: bool,
+) -> std::result::Result<(), PackInstallError> {
     let host = parsed
         .host_str()
-        .ok_or_else(|| PackInstallError::InvalidHfUrl(format!("missing host in '{raw}'")))?
+        .ok_or_else(|| {
+            PackInstallError::InvalidHfUrl(format!("missing host in '{}'", parsed.as_str()))
+        })?
         .to_ascii_lowercase();
 
     let is_loopback = matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]");
@@ -152,7 +147,7 @@ pub fn resolve_hf_base_url() -> std::result::Result<Url, PackInstallError> {
         || host.ends_with(".huggingface.co")
         || host.ends_with(".hf.co");
 
-    if allow_local_hf() {
+    if allow_local {
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err(PackInstallError::InvalidHfUrl(format!(
                 "unsupported scheme '{}' for local HF test server",
@@ -177,6 +172,20 @@ pub fn resolve_hf_base_url() -> std::result::Result<Url, PackInstallError> {
             )));
         }
     }
+    Ok(())
+}
+
+/// Resolve and validate the Hugging Face base URL.
+/// Rejects non-Hugging-Face hosts unless `MODESTY_ALLOW_LOCAL_HF=1` is set for loopback tests.
+pub fn resolve_hf_base_url() -> std::result::Result<Url, PackInstallError> {
+    let raw = std::env::var(ENV_HF_BASE_URL)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_HF_BASE_URL.to_string());
+    let parsed = Url::parse(&raw)
+        .map_err(|e| PackInstallError::InvalidHfUrl(format!("unparseable URL '{raw}': {e}")))?;
+    validate_hf_url_policy(&parsed, allow_local_hf())?;
     Ok(parsed)
 }
 
@@ -202,11 +211,16 @@ fn validate_hf_repo_and_subpath(
     }
     let sub = hf_subpath.trim().trim_start_matches('/');
     if sub.is_empty()
-        || sub.contains("..")
         || sub.contains('\\')
-        || sub
-            .split('/')
-            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+        || sub.split('/').any(|seg| {
+            seg.is_empty()
+                || seg == "."
+                || seg == ".."
+                || seg.contains("..")
+                || !seg
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
     {
         return Err(PackInstallError::InvalidPack(format!(
             "invalid hf_subpath '{hf_subpath}'"
@@ -341,11 +355,52 @@ fn probe_free_disk_bytes(target_dir: &Path) -> Option<u64> {
         let avail_kb = cols[cols.len() - 3].parse::<u64>().ok()?;
         Some(avail_kb.saturating_mul(1024))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let drive = target_dir
+            .to_string_lossy()
+            .chars()
+            .next()
+            .filter(|c| c.is_ascii_alphabetic())
+            .unwrap_or('C');
+        let script = format!("[System.IO.DriveInfo]::new('{drive}:').AvailableFreeSpace");
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse::<u64>()
+            .ok()
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = target_dir;
         None
     }
+}
+
+fn ensure_sufficient_disk_space(
+    free_bytes: Option<u64>,
+    required_bytes: u64,
+    target_dir: &Path,
+) -> std::result::Result<u64, PackInstallError> {
+    let available_bytes = free_bytes.ok_or_else(|| {
+        PackInstallError::Io(format!(
+            "unable to determine free disk space for {} before download (failing closed)",
+            target_dir.display()
+        ))
+    })?;
+    if available_bytes < required_bytes {
+        return Err(PackInstallError::InsufficientDiskSpace {
+            required_bytes,
+            available_bytes,
+        });
+    }
+    Ok(available_bytes)
 }
 
 async fn resolve_expected_sha256(
@@ -422,18 +477,26 @@ where
         message: format!("Checking free disk space for {}...", pack.display_name),
     });
 
-    if let Some(free_bytes) = probe_free_disk_bytes(packs_dir) {
-        let required = pack.size_bytes.saturating_add(disk_headroom_bytes);
-        if free_bytes < required {
-            return Err(PackInstallError::InsufficientDiskSpace {
-                required_bytes: required,
-                available_bytes: free_bytes,
-            });
+    let required_disk = pack.size_bytes.saturating_add(disk_headroom_bytes);
+    let available_disk_bytes =
+        ensure_sufficient_disk_space(probe_free_disk_bytes(packs_dir), required_disk, packs_dir)?;
+
+    let local_hf_allowed = allow_local_hf();
+    let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error(std::io::Error::other("too many HTTP redirects"));
         }
-    }
+        match validate_hf_url_policy(attempt.url(), local_hf_allowed) {
+            Ok(()) => attempt.follow(),
+            Err(e) => attempt.error(std::io::Error::other(e.to_string())),
+        }
+    });
 
     let http = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(60))
+        .timeout(Duration::from_secs(3600))
+        .redirect(redirect_policy)
         .user_agent("modesty-model-installer/1")
         .build()
         .map_err(|e| PackInstallError::DownloadFailed(e.to_string()))?;
@@ -501,14 +564,11 @@ where
     }
 
     let content_length = resp.content_length();
-    let max_allowed_bytes = max_allowed_download_bytes(pack.size_bytes, content_length);
-    if let Some(cl) = content_length {
-        if cl > max_allowed_bytes {
-            return Err(PackInstallError::DownloadFailed(format!(
-                "{download_url} advertised Content-Length {cl} bytes, exceeding allowed maximum {max_allowed_bytes} bytes"
-            )));
-        }
-    }
+    let max_allowed_bytes = max_allowed_download_bytes(
+        pack.size_bytes,
+        content_length,
+        available_disk_bytes.saturating_sub(disk_headroom_bytes),
+    )?;
 
     let total_bytes = content_length.unwrap_or(pack.size_bytes);
     let mut part_file = File::create(&part_path).map_err(|e| {
@@ -973,21 +1033,71 @@ pub fn uninstall_pack(
     Ok(true)
 }
 
-const MAX_FALLBACK_PACK_BYTES: u64 = 128 * 1024 * 1024 * 1024;
+const MAX_ABSOLUTE_PACK_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 const MAX_PACK_SIZE_TOLERANCE_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Compute the fail-closed upper bound on streamed download bytes before SHA-256 verification.
-/// Allows up to +5% (capped at 512 MiB) above `declared_pack_bytes` for rounded catalog sizes,
-/// preventing an unbounded stream from filling disk before the hash check runs.
-fn max_allowed_download_bytes(declared_pack_bytes: u64, content_length: Option<u64>) -> u64 {
-    if declared_pack_bytes > 0 {
-        let tolerance = (declared_pack_bytes / 20).min(MAX_PACK_SIZE_TOLERANCE_BYTES);
-        declared_pack_bytes.saturating_add(tolerance)
-    } else if let Some(cl) = content_length.filter(|&n| n > 0) {
-        cl.min(MAX_FALLBACK_PACK_BYTES)
-    } else {
-        MAX_FALLBACK_PACK_BYTES
+/// Enforces an absolute ceiling, requires `Content-Length` consistency when present (never
+/// trusting a compromised catalog `size_bytes` alone or falling back to a huge arbitrary cap
+/// when both sizes are missing), and bounds against available free disk budget.
+fn max_allowed_download_bytes(
+    declared_pack_bytes: u64,
+    content_length: Option<u64>,
+    available_disk_budget_bytes: u64,
+) -> std::result::Result<u64, PackInstallError> {
+    if declared_pack_bytes > MAX_ABSOLUTE_PACK_BYTES {
+        return Err(PackInstallError::InvalidPack(format!(
+            "declared pack size {declared_pack_bytes} bytes exceeds maximum allowed {MAX_ABSOLUTE_PACK_BYTES} bytes"
+        )));
     }
+    let tolerance = (declared_pack_bytes / 20).min(MAX_PACK_SIZE_TOLERANCE_BYTES);
+    let cap = match (declared_pack_bytes, content_length) {
+        (0, None) | (0, Some(0)) => {
+            return Err(PackInstallError::DownloadFailed(
+                "refusing pack download with zero declared size and missing Content-Length"
+                    .to_string(),
+            ));
+        }
+        (0, Some(cl)) => {
+            if cl > MAX_ABSOLUTE_PACK_BYTES {
+                return Err(PackInstallError::DownloadFailed(format!(
+                    "advertised Content-Length {cl} bytes exceeds absolute maximum {MAX_ABSOLUTE_PACK_BYTES} bytes"
+                )));
+            }
+            cl
+        }
+        (declared, Some(cl)) => {
+            if cl == 0 {
+                return Err(PackInstallError::DownloadFailed(
+                    "server advertised empty Content-Length 0 for non-empty pack".to_string(),
+                ));
+            }
+            if cl > MAX_ABSOLUTE_PACK_BYTES {
+                return Err(PackInstallError::DownloadFailed(format!(
+                    "advertised Content-Length {cl} bytes exceeds absolute maximum {MAX_ABSOLUTE_PACK_BYTES} bytes"
+                )));
+            }
+            let upper = declared.saturating_add(tolerance);
+            let lower = declared.saturating_sub(tolerance);
+            if cl > upper || cl < lower {
+                return Err(PackInstallError::DownloadFailed(format!(
+                    "server Content-Length {cl} bytes is inconsistent with declared pack size {declared} bytes (tolerance +/- {tolerance})"
+                )));
+            }
+            cl
+        }
+        (declared, None) => declared
+            .saturating_add(tolerance)
+            .min(MAX_ABSOLUTE_PACK_BYTES),
+    };
+
+    if cap > available_disk_budget_bytes {
+        return Err(PackInstallError::InsufficientDiskSpace {
+            required_bytes: cap,
+            available_bytes: available_disk_budget_bytes,
+        });
+    }
+    Ok(cap)
 }
 
 #[cfg(test)]
@@ -1334,8 +1444,7 @@ mod tests {
         use crate::config::resolve_platform_data_dir;
 
         let host_local = r"C:\Users\Alice\AppData\Local";
-        let msix_local =
-            r"C:\Users\Alice\AppData\Local\Packages\OnyxIntelligenceSystemsLLC.Modesty_abc\LocalCache\Local";
+        let msix_local = r"C:\Users\Alice\AppData\Local\Packages\OnyxIntelligenceSystemsLLC.Modesty_abc\LocalCache\Local";
         let fake_home = Path::new("/home/alice");
 
         for root in [host_local, msix_local] {
@@ -1376,5 +1485,91 @@ mod tests {
             assert!(!barbatos_cfg.to_string_lossy().contains(".config"));
             assert!(!barbatos_packs.to_string_lossy().contains(".local"));
         }
+    }
+
+    #[test]
+    fn download_size_cap_and_disk_probe_fail_closed() {
+        let dir = Path::new("/tmp/packs");
+        // Missing disk probe (None) fails closed instead of silently skipping.
+        assert!(matches!(
+            ensure_sufficient_disk_space(None, 1024, dir),
+            Err(PackInstallError::Io(_))
+        ));
+        assert!(matches!(
+            ensure_sufficient_disk_space(Some(512), 1024, dir),
+            Err(PackInstallError::InsufficientDiskSpace {
+                required_bytes: 1024,
+                available_bytes: 512,
+            })
+        ));
+        assert_eq!(
+            ensure_sufficient_disk_space(Some(2048), 1024, dir).unwrap(),
+            2048
+        );
+
+        let big_budget = 100 * 1024 * 1024 * 1024;
+        // Zero declared size + missing/zero Content-Length must fail closed (no 128 GiB fallback).
+        assert!(max_allowed_download_bytes(0, None, big_budget).is_err());
+        assert!(max_allowed_download_bytes(0, Some(0), big_budget).is_err());
+        // Declared size > absolute ceiling must fail.
+        assert!(max_allowed_download_bytes(MAX_ABSOLUTE_PACK_BYTES + 1, None, big_budget).is_err());
+        // Content-Length inconsistent with declared size (both above and below tolerance) must fail.
+        assert!(max_allowed_download_bytes(10_000, Some(10_501), big_budget).is_err());
+        assert!(max_allowed_download_bytes(10_000, Some(9_499), big_budget).is_err());
+        // Consistent Content-Length passes and caps at Content-Length.
+        assert_eq!(
+            max_allowed_download_bytes(10_000, Some(10_200), big_budget).unwrap(),
+            10_200
+        );
+        // Exceeding available disk budget fails.
+        assert!(matches!(
+            max_allowed_download_bytes(10_000, Some(10_000), 5_000),
+            Err(PackInstallError::InsufficientDiskSpace { .. })
+        ));
+    }
+
+    #[test]
+    fn hf_subpath_and_redirect_policy_enforce_strict_allowlist() {
+        assert!(
+            validate_hf_repo_and_subpath("lEWFkRAD/Barbatos-Packs", "Pack_1.0-v2.basalt").is_ok()
+        );
+        assert!(
+            validate_hf_repo_and_subpath("lEWFkRAD/Barbatos-Packs", "sub/Pack_1.0.basalt").is_ok()
+        );
+        for bad_sub in [
+            "pack.basalt?download=1",
+            "pack.basalt#frag",
+            "pack%2Ffoo.basalt",
+            "pack with space.basalt",
+            "../escape.basalt",
+            "sub//pack.basalt",
+        ] {
+            assert!(
+                validate_hf_repo_and_subpath("lEWFkRAD/Barbatos-Packs", bad_sub).is_err(),
+                "expected invalid hf_subpath for {bad_sub:?}"
+            );
+        }
+
+        // Redirects allow HTTPS HF CDN hosts and block non-HTTPS or arbitrary external hosts.
+        assert!(validate_hf_url_policy(
+            &Url::parse("https://cas-bridge.xethub.hf.co/abc").unwrap(),
+            false
+        )
+        .is_ok());
+        assert!(validate_hf_url_policy(
+            &Url::parse("https://cdn-lfs.huggingface.co/repos/foo").unwrap(),
+            false
+        )
+        .is_ok());
+        assert!(validate_hf_url_policy(
+            &Url::parse("http://huggingface.co/lEWFkRAD/Barbatos-Packs").unwrap(),
+            false
+        )
+        .is_err());
+        assert!(validate_hf_url_policy(
+            &Url::parse("https://evil.example.com/payload.basalt").unwrap(),
+            true
+        )
+        .is_err());
     }
 }

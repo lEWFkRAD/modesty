@@ -11,7 +11,8 @@ use anyhow::{anyhow, Result};
 use tokio::sync::RwLock;
 
 use crate::tunnel::{
-    is_offline_env, BoxFuture, GatewayTunnelProvider, TunnelEndpoint, TunnelKind, TunnelStatus,
+    is_offline_env, validate_tunnel_endpoint_url, BoxFuture, GatewayTunnelProvider, TunnelEndpoint,
+    TunnelKind, TunnelStatus,
 };
 
 pub const ENV_CLOUDFLARE_TUNNEL_URL: &str = "MODESTY_CLOUDFLARE_TUNNEL_URL";
@@ -86,26 +87,29 @@ impl GatewayTunnelProvider for CloudflarePlatformTunnel {
                 return Err(anyhow!("{msg}"));
             };
 
-            if !url.starts_with("https://") {
-                let msg = "Cloudflare Platform tunnel public_url must use https://";
-                let mut st = self.status.write().await;
-                st.running = false;
-                st.connected = false;
-                st.offline = offline;
-                st.last_error = Some(msg.to_string());
-                return Err(anyhow!("{msg}"));
-            }
+            let validated_url = match validate_tunnel_endpoint_url(&url, false) {
+                Ok(u) => u,
+                Err(e) => {
+                    let msg = format!("Cloudflare Platform tunnel public_url invalid: {e}");
+                    let mut st = self.status.write().await;
+                    st.running = false;
+                    st.connected = false;
+                    st.offline = offline;
+                    st.last_error = Some(msg.clone());
+                    return Err(anyhow!("{msg}"));
+                }
+            };
 
             let mut st = self.status.write().await;
             st.running = true;
             st.connected = !offline;
             st.offline = offline;
-            st.public_url = Some(url.clone());
+            st.public_url = Some(validated_url.clone());
             st.last_error = None;
 
             Ok(TunnelEndpoint {
                 kind: TunnelKind::CloudflarePlatform,
-                public_url: Some(url),
+                public_url: Some(validated_url),
                 relay_url: None,
                 peer_id: None,
                 ik: None,

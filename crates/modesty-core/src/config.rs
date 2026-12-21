@@ -790,18 +790,17 @@ pub fn resolve_platform_data_dir(
     unix_home_rel: &[&str],
 ) -> PathBuf {
     if is_windows {
-        if let Some(base) = local_app_data
+        let mut p = if let Some(base) = local_app_data
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
         {
-            let mut p = base;
-            for seg in win_rel {
-                p.push(seg);
-            }
-            return p;
-        }
-        let mut p = PathBuf::new();
+            base
+        } else if let Some(home) = home_dir {
+            home.join("AppData").join("Local")
+        } else {
+            std::env::temp_dir()
+        };
         for seg in win_rel {
             p.push(seg);
         }
@@ -821,15 +820,9 @@ pub fn resolve_platform_data_dir(
         return p;
     }
 
-    if let Some(home) = home_dir {
-        let mut p = home.to_path_buf();
-        for seg in unix_home_rel {
-            p.push(seg);
-        }
-        return p;
-    }
-
-    let mut p = PathBuf::new();
+    let mut p = home_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(std::env::temp_dir);
     for seg in unix_home_rel {
         p.push(seg);
     }
@@ -864,7 +857,10 @@ pub fn default_modesty_data_dir() -> PathBuf {
 }
 
 fn default_modesty_data_dir_string() -> String {
-    if cfg!(windows) || std::env::var(ENV_MODESTY_DATA_DIR).is_ok() {
+    let has_env_override = std::env::var(ENV_MODESTY_DATA_DIR)
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty());
+    if cfg!(windows) || has_env_override {
         default_modesty_data_dir().to_string_lossy().to_string()
     } else {
         DEFAULT_DATA_DIR.to_string()
@@ -1103,7 +1099,7 @@ mod config_tests {
                 .join("packs")
         );
 
-        // Windows fallback when LOCALAPPDATA is blank/missing -> relative segments only.
+        // Windows fallback when LOCALAPPDATA is blank/missing -> pinned under home AppData\Local (never CWD-relative).
         let win_fallback = resolve_platform_data_dir(
             true,
             Some("   "),
@@ -1113,7 +1109,24 @@ mod config_tests {
             &["modesty"],
             &[".modesty"],
         );
-        assert_eq!(win_fallback, PathBuf::from("Modesty"));
+        assert_eq!(
+            win_fallback,
+            home.join("AppData").join("Local").join("Modesty")
+        );
+        assert!(win_fallback.is_absolute());
+
+        // Windows fallback when both LOCALAPPDATA and home are missing -> absolute temp_dir fallback.
+        let win_no_home = resolve_platform_data_dir(
+            true,
+            None,
+            None,
+            None,
+            &["Modesty"],
+            &["modesty"],
+            &[".modesty"],
+        );
+        assert!(win_no_home.is_absolute());
+        assert!(win_no_home.ends_with("Modesty"));
 
         // Unix: absolute XDG takes precedence over home.
         let unix_xdg = resolve_platform_data_dir(
@@ -1142,7 +1155,7 @@ mod config_tests {
             PathBuf::from("/home/tester/.local/share/barbatos/packs")
         );
 
-        // Unix: when neither XDG nor home is set, falls back to unix_home_rel.
+        // Unix: when neither XDG nor home is set, falls back to absolute temp_dir + unix_home_rel.
         let unix_no_home = resolve_platform_data_dir(
             false,
             None,
@@ -1152,6 +1165,26 @@ mod config_tests {
             &["modesty"],
             &[".modesty"],
         );
-        assert_eq!(unix_no_home, PathBuf::from(".modesty"));
+        assert!(unix_no_home.is_absolute());
+        assert!(unix_no_home.ends_with(".modesty"));
+    }
+
+    #[tokio::test]
+    async fn resolved_tunnel_honors_env_overrides() {
+        let _guard = crate::hardware::tests::env_lock().lock().await;
+        let cfg = ModestyConfig::default();
+
+        std::env::set_var("MODESTY_TUNNEL_PROVIDER", "cloudflare_platform");
+        std::env::set_var("MODESTY_RELAY_URL", "https://custom-relay.example.com/");
+        let resolved = cfg.resolved_tunnel();
+        assert_eq!(resolved.provider, TunnelKind::CloudflarePlatform);
+        assert_eq!(resolved.relay_url, "https://custom-relay.example.com");
+
+        std::env::set_var("MODESTY_TUNNEL_PROVIDER", "direct");
+        let resolved_direct = cfg.resolved_tunnel();
+        assert_eq!(resolved_direct.provider, TunnelKind::Direct);
+
+        std::env::remove_var("MODESTY_TUNNEL_PROVIDER");
+        std::env::remove_var("MODESTY_RELAY_URL");
     }
 }

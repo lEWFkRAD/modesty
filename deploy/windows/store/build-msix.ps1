@@ -76,12 +76,19 @@ if (Test-Path $DataSrc) {
     }
 }
 
-# Fail-closed guard: model packs (.basalt) must NEVER be bundled in the MSIX (MOD-806 / MOD-871).
-$BundledPacks = @(Get-ChildItem -Path $StageDir -Recurse -Filter "*.basalt" -ErrorAction SilentlyContinue)
-if ($BundledPacks.Count -gt 0) {
-    throw "Refusing to package MSIX with bundled .basalt weights: $($BundledPacks[0].FullName)"
+# The model pack is downloaded on first run, never bundled in the .msix:
+# fail the build if a model file leaked into the staged payload (MOD-806 / MOD-871).
+$bundledModels = @(Get-ChildItem -Recurse -File -LiteralPath $StageDir |
+    Where-Object { $_.Extension -in @(".basalt", ".gguf", ".bin", ".onnx") -or
+                   $_.FullName -match "\\models\\" })
+if ($bundledModels.Count -gt 0) {
+    throw "Model pack must not be bundled in the .msix (downloaded on first run); found: $($bundledModels.FullName -join ', ')"
 }
-
+foreach ($exe in @("modesty.exe", "modesty-desktop.exe")) {
+    if (-not (Test-Path (Join-Path $StageDir $exe))) {
+        throw "Staged package is missing $exe"
+    }
+}
 # Substitute identity tokens into the manifest.
 $ManifestTemplate = Get-Content -Raw -LiteralPath (Join-Path $StoreDir "AppxManifest.xml")
 $Manifest = $ManifestTemplate.

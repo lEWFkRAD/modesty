@@ -530,6 +530,13 @@ pub(crate) struct FrozenSessionPrompt {
     pub(crate) user_md_snapshot: String,
     pub(crate) soul_md_snapshot: String,
     pub(crate) scope_name: Option<String>,
+    /// Full serialized scope definition (bank, plugins, roots, label, …). A name-only
+    /// match would let a same-named scope with a different bank/plugins spuriously hit
+    /// a frozen head baked for another scope (MOD-288).
+    pub(crate) scope_fingerprint: String,
+    /// Capped firm + owner orders and repo rules baked into the head. Compose embeds
+    /// these, so replacing/deleting ORDERS.md must rebuild rather than reuse (MOD-288).
+    pub(crate) head_inputs_fingerprint: String,
     pub(crate) base_prompt: String,
     pub(crate) model_mode_key: String,
     pub(crate) last_used_seq: u64,

@@ -56,6 +56,11 @@ from ghosthand_common import (
     default_token_path as _default_token_path,
     load_ghosthand_token as load_ghosthand_auth_token,
 )
+from ghosthand_guards import (
+    BoundedIdempotencyStore,
+    ObservationStateStore,
+    canonical_request_hash,
+)
 from ghosthand_math import (
     FastX11WindowIndex,
     ShmDisplayCapture,
@@ -1234,6 +1239,8 @@ class UnifiedGhosthand:
         self._coach_lock = threading.Lock()
         self._coach_proc: subprocess.Popen[bytes] | None = None
         self._coach_shm_path = "/dev/shm/ghosthand_coach.json"
+        self.state_store = ObservationStateStore(max_entries=64, default_ttl_s=30.0)
+        self.idempotency = BoundedIdempotencyStore(records_max=256, ttl_s=300.0)
 
     def ghost_child_env(self) -> dict[str, str]:
         env = os.environ.copy()
@@ -2582,6 +2589,9 @@ class UnifiedGhosthand:
                         },
                         "verify": {"type": "boolean", "description": "Compute vectorized before/after visual_diff + change_bbox (default true)."},
                         "return_image": {"type": "boolean", "description": "Attach post-action JPEG screenshot (default false for speed; set true when you need to read pixels)."},
+                        "state_id": {"type": "string", "description": "Optional NOCA-style state_id from cua_observe/cua_do; rejects stale or expired screen/window state before dispatching input."},
+                        "max_visual_drift": {"type": "number", "description": "Optional visual drift threshold (0..1, default 0.06) when validating state_id."},
+                        "idempotency_key": {"type": "string", "description": "Optional mutation idempotency key (1..128 chars); replays completed result on retry instead of double-clicking."},
                     },
                     "additionalProperties": False,
                 },
@@ -2668,6 +2678,12 @@ class UnifiedGhosthand:
                     "direct_c_atspi": self.atspi.available,
                     "direct_xtest_mouse_keyboard": True,
                     "fast_x11_window_index": True,
+                    "noca_state_guard": True,
+                    "noca_idempotency_guard": True,
+                },
+                "guards": {
+                    "state_store": self.state_store.stats(),
+                    "idempotency": self.idempotency.stats(),
                 },
                 "ghost_windows": self.list_windows("ghost"),
                 "desktop_windows": self.list_windows("desktop"),
@@ -2694,8 +2710,10 @@ class UnifiedGhosthand:
             foveated_roi: list[int] | None = None
             cap_ms = 0.0
             dw, dh = self._workspace_size(ws)
+            obs_bgr: np.ndarray | None = None
             if include_img:
                 bgr, cap_ms = self._grab_bgr(ws)
+                obs_bgr = bgr
                 dh, dw = int(bgr.shape[0]), int(bgr.shape[1])
                 jpg = _encode_model_jpeg(bgr, max_side=MODEL_IMAGE_MAX_SIDE, quality=JPEG_QUALITY)
                 # On ultrawide desktop, ALSO attach a sharp foveated crop centered on the user's gaze/cursor
@@ -2719,8 +2737,16 @@ class UnifiedGhosthand:
                             crop = draw_gaze_reticle_bgr(crop, fx - rx0, fy - ry0)
                         foveated_jpg = _encode_model_jpeg(crop, max_side=960, quality=84)
                         foveated_roi = [rx0, ry0, rw, rh]
+            state_id = self.state_store.mint(
+                workspace=ws,
+                windows=wins,
+                bgr=obs_bgr,
+                target_win=target_win,
+            )
             payload = {
                 "workspace": ws,
+                "state_id": state_id,
+                "state_ttl_s": 30,
                 "display_w": dw,
                 "display_h": dh,
                 "capture_backend": getattr(self, "last_desktop_backend", "x11") if ws == "desktop" else "mit_shm",
@@ -2748,99 +2774,161 @@ class UnifiedGhosthand:
             default_mode = str(args.get("mode") or ("background" if ws == "ghost" else "drive")).lower()
             verify = bool(args.get("verify", True))
             return_image = bool(args.get("return_image", False))
+            state_id_req = args.get("state_id")
+            max_visual_drift = float(args.get("max_visual_drift", 0.06))
+            idem_key = args.get("idempotency_key")
+            idem_hash: str | None = None
 
-            steps = args.get("steps")
-            if isinstance(steps, list) and steps:
-                step_list = steps[:30]
-            else:
-                step_list = [args]
+            if idem_key is not None and str(idem_key).strip():
+                idem_hash = canonical_request_hash(args)
+                idem_mode, idem_res = self.idempotency.begin(str(idem_key), idem_hash)
+                if idem_mode == "replay" and isinstance(idem_res, dict):
+                    replayed = dict(idem_res)
+                    replayed["idempotency_replayed"] = True
+                    return {
+                        "content": [{"type": "text", "text": json.dumps(replayed, indent=2)}],
+                        "_meta": {"cua_timings": {"idempotency_replay_ms": round((time.perf_counter() - t0) * 1000.0, 3)}},
+                    }
+                if idem_mode in ("conflict", "in_progress", "invalid") and isinstance(idem_res, dict):
+                    return {
+                        "content": [{"type": "text", "text": json.dumps(idem_res, indent=2)}],
+                        "_meta": {"cua_timings": {"guard_ms": round((time.perf_counter() - t0) * 1000.0, 3)}},
+                    }
 
-            before_bgr: np.ndarray | None = None
-            if verify:
-                try:
-                    before_bgr, _ = self._grab_bgr(ws)
-                except Exception:
-                    before_bgr = None
-
-            obs_ms = 0.0
-            inf_ms = 0.0
-            disp_ms = 0.0
-            results: list[dict[str, Any]] = []
-            failed = 0
-            last_elements: list[dict[str, Any]] | None = None
-            for idx, st in enumerate(step_list, 1):
-                try:
-                    r = self._exec_single_step(
-                        st,
-                        workspace=ws,
-                        default_title=default_title,
-                        default_pid=default_pid,
-                        mode=default_mode,
-                    )
-                    obs_ms += float(r.get("observation_ms") or 0.0)
-                    inf_ms += float(r.get("inference_ms") or 0.0)
-                    disp_ms += float(r.get("dispatch_ms") or 0.0)
-                    if "_elements" in r:
-                        last_elements = r.pop("_elements")
-                    # Propagate newly launched PID to subsequent steps in the same batch!
-                    if r.get("action") == "launch" and r.get("pid") and default_pid is None:
-                        default_pid = int(r["pid"])
-                    results.append({"step": idx, **r})
-                except Exception as err:
-                    failed += 1
-                    results.append({"step": idx, "action": st.get("action"), "ok": False, "error": str(err)})
-                    break
-
-            vdiff = None
-            post_jpg: bytes | None = None
-            fb_ms = 0.0
-            if verify or return_image:
-                t_fb = time.perf_counter()
-                did_input = any(r.get("action") in ("click", "double_click", "right_click", "type", "key", "hotkey") for r in results)
-                if verify and did_input and before_bgr is not None:
-                    # Optimal-stopping settle detector (exits in ~4-15 ms instead of fixed 25 ms sleep!)
-                    after_bgr, vdiff, _ = wait_until_settled(
-                        lambda: self._grab_bgr(ws)[0],
-                        before_bgr,
-                        max_wait_ms=80.0,
-                        poll_ms=4.0,
-                        quiet_frames_needed=2,
-                    )
+            try:
+                steps = args.get("steps")
+                if isinstance(steps, list) and steps:
+                    step_list = steps[:30]
                 else:
-                    after_bgr, _ = self._grab_bgr(ws)
-                    if verify and before_bgr is not None and before_bgr.shape == after_bgr.shape:
-                        vdiff = fast_visual_diff(before_bgr, after_bgr)
-                if return_image:
-                    post_jpg = _encode_model_jpeg(after_bgr, max_side=MODEL_IMAGE_MAX_SIDE, quality=JPEG_QUALITY)
-                fb_ms = (time.perf_counter() - t_fb) * 1000.0
+                    step_list = [args]
 
-            digest = (
-                build_ui_salience_digest(last_elements, change_bbox=(vdiff or {}).get("change_bbox"))
-                if last_elements
-                else None
-            )
-            payload = {
-                "ok": failed == 0,
-                "workspace": ws,
-                "viewer_url": f"http://{DEFAULT_HOST}:{DEFAULT_PORT}/",
-                "steps_executed": len(results),
-                "steps_succeeded": sum(1 for r in results if r.get("ok")),
-                "steps_failed": failed,
-                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-                "results": results,
-                "visual_diff": vdiff,
-                "ui_digest": digest,
-                "timings": {
-                    "observation_ms": round(obs_ms, 3),
-                    "inference_ms": round(inf_ms, 3),
-                    "dispatch_ms": round(disp_ms, 3),
-                    "feedback_ms": round(fb_ms, 3),
-                },
-            }
-            blocks = [{"type": "text", "text": json.dumps(payload, indent=2)}]
-            if post_jpg is not None:
-                blocks.append({"type": "image", "data": base64.b64encode(post_jpg).decode("ascii"), "mimeType": "image/jpeg"})
-            return {"content": blocks, "_meta": {"cua_timings": payload["timings"]}}
+                before_bgr: np.ndarray | None = None
+                if verify or state_id_req:
+                    try:
+                        before_bgr, _ = self._grab_bgr(ws)
+                    except Exception:
+                        before_bgr = None
+
+                state_guard: dict[str, Any] | None = None
+                if state_id_req is not None and str(state_id_req).strip():
+                    cur_wins = self.list_windows(ws)
+                    state_guard = self.state_store.verify(
+                        str(state_id_req),
+                        workspace=ws,
+                        current_windows=cur_wins,
+                        current_bgr=before_bgr,
+                        max_visual_drift=max_visual_drift,
+                    )
+                    if not state_guard.get("ok"):
+                        if idem_key is not None and idem_hash is not None:
+                            self.idempotency.abort(str(idem_key), idem_hash)
+                        reject_payload = {
+                            "ok": False,
+                            "workspace": ws,
+                            "steps_executed": 0,
+                            "steps_succeeded": 0,
+                            "steps_failed": 0,
+                            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                            **state_guard,
+                        }
+                        return {
+                            "content": [{"type": "text", "text": json.dumps(reject_payload, indent=2)}],
+                            "_meta": {"cua_timings": {"state_guard_ms": round((time.perf_counter() - t0) * 1000.0, 3)}},
+                        }
+
+                obs_ms = 0.0
+                inf_ms = 0.0
+                disp_ms = 0.0
+                results: list[dict[str, Any]] = []
+                failed = 0
+                last_elements: list[dict[str, Any]] | None = None
+                for idx, st in enumerate(step_list, 1):
+                    try:
+                        r = self._exec_single_step(
+                            st,
+                            workspace=ws,
+                            default_title=default_title,
+                            default_pid=default_pid,
+                            mode=default_mode,
+                        )
+                        obs_ms += float(r.get("observation_ms") or 0.0)
+                        inf_ms += float(r.get("inference_ms") or 0.0)
+                        disp_ms += float(r.get("dispatch_ms") or 0.0)
+                        if "_elements" in r:
+                            last_elements = r.pop("_elements")
+                        # Propagate newly launched PID to subsequent steps in the same batch!
+                        if r.get("action") == "launch" and r.get("pid") and default_pid is None:
+                            default_pid = int(r["pid"])
+                        results.append({"step": idx, **r})
+                    except Exception as err:
+                        failed += 1
+                        results.append({"step": idx, "action": st.get("action"), "ok": False, "error": str(err)})
+                        break
+
+                vdiff = None
+                post_jpg: bytes | None = None
+                after_bgr: np.ndarray | None = None
+                fb_ms = 0.0
+                if verify or return_image:
+                    t_fb = time.perf_counter()
+                    did_input = any(r.get("action") in ("click", "double_click", "right_click", "type", "key", "hotkey") for r in results)
+                    if verify and did_input and before_bgr is not None:
+                        # Optimal-stopping settle detector (exits in ~4-15 ms instead of fixed 25 ms sleep!)
+                        after_bgr, vdiff, _ = wait_until_settled(
+                            lambda: self._grab_bgr(ws)[0],
+                            before_bgr,
+                            max_wait_ms=80.0,
+                            poll_ms=4.0,
+                            quiet_frames_needed=2,
+                        )
+                    else:
+                        after_bgr, _ = self._grab_bgr(ws)
+                        if verify and before_bgr is not None and before_bgr.shape == after_bgr.shape:
+                            vdiff = fast_visual_diff(before_bgr, after_bgr)
+                    if return_image:
+                        post_jpg = _encode_model_jpeg(after_bgr, max_side=MODEL_IMAGE_MAX_SIDE, quality=JPEG_QUALITY)
+                    fb_ms = (time.perf_counter() - t_fb) * 1000.0
+
+                next_state_id = self.state_store.mint(
+                    workspace=ws,
+                    windows=self.list_windows(ws),
+                    bgr=after_bgr,
+                )
+                digest = (
+                    build_ui_salience_digest(last_elements, change_bbox=(vdiff or {}).get("change_bbox"))
+                    if last_elements
+                    else None
+                )
+                payload = {
+                    "ok": failed == 0,
+                    "workspace": ws,
+                    "next_state_id": next_state_id,
+                    "state_guard": state_guard,
+                    "viewer_url": f"http://{DEFAULT_HOST}:{DEFAULT_PORT}/",
+                    "steps_executed": len(results),
+                    "steps_succeeded": sum(1 for r in results if r.get("ok")),
+                    "steps_failed": failed,
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    "results": results,
+                    "visual_diff": vdiff,
+                    "ui_digest": digest,
+                    "timings": {
+                        "observation_ms": round(obs_ms, 3),
+                        "inference_ms": round(inf_ms, 3),
+                        "dispatch_ms": round(disp_ms, 3),
+                        "feedback_ms": round(fb_ms, 3),
+                    },
+                }
+                if idem_key is not None and idem_hash is not None:
+                    self.idempotency.complete(str(idem_key), idem_hash, payload)
+                blocks = [{"type": "text", "text": json.dumps(payload, indent=2)}]
+                if post_jpg is not None:
+                    blocks.append({"type": "image", "data": base64.b64encode(post_jpg).decode("ascii"), "mimeType": "image/jpeg"})
+                return {"content": blocks, "_meta": {"cua_timings": payload["timings"]}}
+            except Exception:
+                if idem_key is not None and idem_hash is not None:
+                    self.idempotency.abort(str(idem_key), idem_hash)
+                raise
 
         if name == "cua_decide":
             goal = str(args.get("goal") or "").strip()

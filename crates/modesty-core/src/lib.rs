@@ -4,6 +4,7 @@
 //! SQLite+FTS5 session store, and after-effects / plugins / RSI orchestration.
 
 pub mod bg_tasks;
+pub mod bm_qualify;
 pub mod checkpoints;
 pub mod config;
 pub mod decision;

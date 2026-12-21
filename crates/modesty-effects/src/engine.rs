@@ -743,7 +743,9 @@ impl EffectEngine {
                 new_str,
             } => {
                 if old_str.is_empty() {
-                    return Err(anyhow!("old_str must not be empty"));
+                    return Err(anyhow!(
+                        "old_str must not be empty; call read_file first and pass exact verbatim lines to replace"
+                    ));
                 }
                 let p = PathBuf::from(path);
                 let old_owned = old_str.clone();
@@ -754,7 +756,10 @@ impl EffectEngine {
                         .with_context(|| format!("failed to read {}", path_label))?;
                     let matches = text.matches(&old_owned).count();
                     if matches == 0 {
-                        return Err(anyhow!("old_str not found in {}", path_label));
+                        return Err(anyhow!(
+                            "{}",
+                            diagnose_edit_mismatch(&text, &old_owned, &path_label)
+                        ));
                     }
                     let updated = text.replacen(&old_owned, &new_owned, 1);
                     write_file_atomic(&p, updated.as_bytes())?;
@@ -1087,5 +1092,89 @@ impl EffectEngine {
 
     pub fn audit_verify(&self) -> Result<AuditVerifyReport> {
         self.audit.verify_chain()
+    }
+}
+
+fn norm_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn clip_preview(s: &str, max_chars: usize) -> String {
+    let trimmed = s.trim();
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        trimmed.to_string()
+    } else {
+        let head: String = trimmed.chars().take(max_chars.saturating_sub(3)).collect();
+        format!("{head}...")
+    }
+}
+
+fn diagnose_edit_mismatch(text: &str, old_str: &str, path_label: &str) -> String {
+    let text_lines: Vec<&str> = text.lines().collect();
+    let old_nonempty_norm = norm_ws(old_str);
+    let old_nonempty_lines: Vec<String> = old_str
+        .lines()
+        .map(norm_ws)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let anchor = old_nonempty_lines.first().map(String::as_str).unwrap_or("");
+    let window_len = old_str.lines().count().max(1);
+
+    let mut candidates: Vec<(u8, usize, String)> = Vec::new();
+    if !anchor.is_empty() {
+        for (idx, line) in text_lines.iter().enumerate() {
+            let line_norm = norm_ws(line);
+            if line_norm.is_empty() {
+                continue;
+            }
+            let line_no = idx + 1;
+            let mut score = 0u8;
+
+            if !old_nonempty_norm.is_empty() && idx + window_len <= text_lines.len() {
+                let win_norm = norm_ws(&text_lines[idx..idx + window_len].join("\n"));
+                if win_norm == old_nonempty_norm {
+                    score = 3;
+                }
+            }
+            if score == 0 && line_norm == anchor {
+                score = 2;
+            } else if score == 0
+                && ((anchor.len() >= 4 && line_norm.contains(anchor))
+                    || (line_norm.len() >= 6 && anchor.contains(&line_norm)))
+            {
+                score = 1;
+            }
+            if score > 0 {
+                candidates.push((score, line_no, clip_preview(line, 64)));
+            }
+        }
+    }
+
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut picked: Vec<(usize, String)> = Vec::new();
+    for (_, line_no, preview) in candidates {
+        if picked.iter().any(|(ln, _)| *ln == line_no) {
+            continue;
+        }
+        picked.push((line_no, preview));
+        if picked.len() >= 3 {
+            break;
+        }
+    }
+
+    if picked.is_empty() {
+        format!(
+            "old_str not found in {path_label}; no matching lines found — call read_file on {path_label} first and pass exact verbatim lines to replace"
+        )
+    } else {
+        let hints: Vec<String> = picked
+            .into_iter()
+            .map(|(ln, prev)| format!("line {ln} ({prev:?})"))
+            .collect();
+        format!(
+            "old_str not found in {path_label}; nearest candidate line(s): {} — call read_file on {path_label} first and pass exact verbatim lines (including indentation)",
+            hints.join(", ")
+        )
     }
 }

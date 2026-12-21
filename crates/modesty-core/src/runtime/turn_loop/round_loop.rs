@@ -81,6 +81,10 @@ pub(super) struct TurnCounters {
     pub(super) full_window_compacted: bool,
     pub(super) loop_guard: ToolLoopGuard,
     pub(super) tool_echo: Option<String>,
+    pub(super) pending_reflex_hint: Option<String>,
+    pub(super) injected_reflex_ids: Vec<String>,
+    pub(super) created_reflex_ids: HashSet<String>,
+    pub(super) last_failed_tool_hint: Option<(String, String)>,
 }
 impl TurnCounters {
     fn record_compaction(&mut self, saved_chars: usize) {
@@ -129,6 +133,8 @@ pub(super) struct TurnRunner<'a> {
     pub(super) active_scope: Option<ScopeDefinition>,
     pub(super) scope_name: Option<String>,
     pub(super) scope_str: String,
+    pub(super) repo_key: String,
+    pub(super) no_rsi_export: bool,
     pub(super) model: String,
     pub(super) thinking: ThinkingLevel,
     pub(super) fast_direct: bool,
@@ -428,8 +434,26 @@ impl<'a> TurnRunner<'a> {
         {
             return;
         }
+        let redactor_snap = self
+            .rt
+            .redactor
+            .read()
+            .map(|r| r.clone())
+            .unwrap_or_else(|_| modesty_secrets::SecretRedactor::default_patterns());
+        let correction_upsert = modesty_rsi::EpisodicReflexUpsert {
+            scope: self.scope_str.clone(),
+            tool_name: "turn".to_string(),
+            repo_key: self.repo_key.clone(),
+            signal: "corrected".to_string(),
+            error_signature: "user_corrected_next".to_string(),
+            hint_text: "Double-check target paths, requirements, and tool verification before replying in this repo.".to_string(),
+        };
         if modesty_rsi::detect_user_correction(self.prompt_label) {
             let _ = self.rt.rsi.mark_previous_turn_corrected(self.sid);
+            let _ = self
+                .rt
+                .rsi
+                .upsert_episodic_reflex(&correction_upsert, &redactor_snap);
         } else if self.semantic_decision_checks_enabled()
             && !self.prompt_label.trim().is_empty()
             && self.prompt_label.len() <= 600
@@ -450,6 +474,7 @@ impl<'a> TurnRunner<'a> {
                         .await
                     {
                         let _ = rsi.mark_previous_turn_corrected(&sid);
+                        let _ = rsi.upsert_episodic_reflex(&correction_upsert, &redactor_snap);
                     }
                 });
             }
@@ -504,6 +529,9 @@ impl<'a> TurnRunner<'a> {
         }
         if let Some(nudge) = self.c.tir_nudge.take() {
             self.msgs.push(user_message(nudge));
+        }
+        if let Some(reflex_hint) = self.c.pending_reflex_hint.take() {
+            self.msgs.push(user_message(reflex_hint));
         }
         if let Some(meter) = self.pending_resource_meter.take() {
             // Transient only: pushed after `base_len` and truncated after the
@@ -1415,8 +1443,102 @@ impl<'a> TurnRunner<'a> {
         if !outcome.ok {
             self.c.tool_error_count = self.c.tool_error_count.saturating_add(1);
             self.c.failed_tool_names.insert(tc.name.clone());
-        } else if self.c.failed_tool_names.remove(&tc.name) {
-            self.c.tool_recovery_count = self.c.tool_recovery_count.saturating_add(1);
+            let matching = self
+                .rt
+                .rsi
+                .query_episodic_reflexes(
+                    &self.scope_str,
+                    self.no_rsi_export,
+                    Some(&tc.name),
+                    (!self.repo_key.is_empty()).then_some(self.repo_key.as_str()),
+                    2,
+                )
+                .unwrap_or_default();
+            let unseen: Vec<_> = matching
+                .into_iter()
+                .filter(|r| {
+                    !self.c.injected_reflex_ids.contains(&r.id)
+                        && !self.c.created_reflex_ids.contains(&r.id)
+                })
+                .collect();
+            if let Some(hint) = super::turn_setup::format_reflex_hint_block(&unseen) {
+                for r in &unseen {
+                    self.c.injected_reflex_ids.push(r.id.clone());
+                }
+                outcome.output.push('\n');
+                outcome.output.push_str(&hint);
+            }
+            if should_record_rsi_for_scope(self.active_scope.as_ref())
+                && !matches!(outcome.status.as_str(), "loop_blocked" | "deferred")
+                && matches!(
+                    tc.name.as_str(),
+                    "edit_file"
+                        | "sys_probe"
+                        | "read_file"
+                        | "search_files"
+                        | "fs_inspect"
+                        | "terminal"
+                        | "write_file"
+                        | "apply_verified_diff"
+                )
+            {
+                let (err_sig, hint_text) = classify_tool_error_reflex(&tc.name, &outcome.output);
+                let redactor_snap = self
+                    .rt
+                    .redactor
+                    .read()
+                    .map(|r| r.clone())
+                    .unwrap_or_else(|_| modesty_secrets::SecretRedactor::default_patterns());
+                if let Ok(rfx) = self.rt.rsi.upsert_episodic_reflex(
+                    &modesty_rsi::EpisodicReflexUpsert {
+                        scope: self.scope_str.clone(),
+                        tool_name: tc.name.clone(),
+                        repo_key: self.repo_key.clone(),
+                        signal: "tool_error".to_string(),
+                        error_signature: err_sig.clone(),
+                        hint_text,
+                    },
+                    &redactor_snap,
+                ) {
+                    self.c.created_reflex_ids.insert(rfx.id);
+                }
+                self.c.last_failed_tool_hint = Some((tc.name.clone(), err_sig));
+            }
+        } else {
+            if self.c.failed_tool_names.remove(&tc.name) {
+                self.c.tool_recovery_count = self.c.tool_recovery_count.saturating_add(1);
+            }
+            if self.c.pending_reflex_hint.is_none()
+                && matches!(
+                    tc.name.as_str(),
+                    "edit_file" | "sys_probe" | "read_file" | "search_files" | "fs_inspect"
+                )
+            {
+                let matching = self
+                    .rt
+                    .rsi
+                    .query_episodic_reflexes(
+                        &self.scope_str,
+                        self.no_rsi_export,
+                        Some(&tc.name),
+                        (!self.repo_key.is_empty()).then_some(self.repo_key.as_str()),
+                        2,
+                    )
+                    .unwrap_or_default();
+                let unseen: Vec<_> = matching
+                    .into_iter()
+                    .filter(|r| {
+                        !self.c.injected_reflex_ids.contains(&r.id)
+                            && !self.c.created_reflex_ids.contains(&r.id)
+                    })
+                    .collect();
+                if let Some(hint) = super::turn_setup::format_reflex_hint_block(&unseen) {
+                    for r in &unseen {
+                        self.c.injected_reflex_ids.push(r.id.clone());
+                    }
+                    self.c.pending_reflex_hint = Some(hint);
+                }
+            }
         }
         if verified_diff {
             self.c.diff_verified = true;
@@ -1501,5 +1623,85 @@ impl<'a> TurnRunner<'a> {
         let closed = tool_message(tc.id.clone(), tc.name.clone(), msg.to_string(), None);
         let _ = self.persist(&closed).await;
         self.msgs.push(closed);
+    }
+}
+
+fn classify_tool_error_reflex(tool_name: &str, output: &str) -> (String, String) {
+    let lower = output.to_ascii_lowercase();
+    let first_line: String = output
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("tool_error")
+        .chars()
+        .take(120)
+        .collect();
+    match tool_name {
+        "edit_file" => {
+            if lower.contains("old_str not found") {
+                (
+                    "old_str_not_found".to_string(),
+                    "Call read_file on the target line range first and copy exact verbatim lines for old_str.".to_string(),
+                )
+            } else if lower.contains("old_str must not be empty") {
+                (
+                    "empty_old_str".to_string(),
+                    "Pass non-empty exact old_str from read_file when calling edit_file.".to_string(),
+                )
+            } else {
+                (
+                    first_line,
+                    "Verify the file path and exact snippet with read_file before calling edit_file.".to_string(),
+                )
+            }
+        }
+        "sys_probe" => (
+            if lower.contains("unsupported sys_probe") || lower.contains("probe=") {
+                "unsupported_probe".to_string()
+            } else {
+                first_line
+            },
+            "Call sys_probe with valid JSON {\"probe\": \"git_branch\", \"target\": \".\"} without leading colons.".to_string(),
+        ),
+        "read_file" => {
+            if lower.contains("is a directory") {
+                (
+                    "is_a_directory".to_string(),
+                    "Do not pass a directory to read_file; use search_files or terminal ls instead.".to_string(),
+                )
+            } else if lower.contains("/sys/") || lower.contains("/proc/") {
+                (
+                    "proc_or_sys_path".to_string(),
+                    "For /sys/ or /proc/ paths, use terminal (cat/head) or sys_probe instead of read_file.".to_string(),
+                )
+            } else {
+                (
+                    first_line,
+                    "Check path existence with search_files before calling read_file.".to_string(),
+                )
+            }
+        }
+        "search_files" => (
+            if lower.contains("pattern") || lower.contains("glob") {
+                "missing_pattern_or_glob".to_string()
+            } else {
+                first_line
+            },
+            "Pass a non-empty `pattern` or `glob` (and optional `path`) when calling search_files.".to_string(),
+        ),
+        "fs_inspect" => (
+            if lower.contains("/sys/") || lower.contains("/proc/") {
+                "proc_or_sys_path".to_string()
+            } else {
+                first_line
+            },
+            "Use terminal or sys_probe for /sys/ and /proc/ paths; use fs_inspect only inside workspace roots.".to_string(),
+        ),
+        _ => (
+            first_line,
+            format!(
+                "Avoid repeating identical failing {tool_name} arguments; adjust parameters or switch tools."
+            ),
+        ),
     }
 }

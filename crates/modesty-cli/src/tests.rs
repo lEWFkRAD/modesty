@@ -216,3 +216,132 @@ fn no_color_spec_and_te_ansi_formatting() {
     let stripped_over = sanitize_terminal_text(&bar_over);
     assert_eq!(stripped_over.chars().filter(|&c| c == '▪').count(), 12);
 }
+
+#[test]
+fn rsi_prompt_spec_and_fast_loop_cli_parsing_and_config_defaults() {
+    let ps = Cli::try_parse_from([
+        "modesty",
+        "rsi",
+        "prompt-spec",
+        "--model",
+        "glimmer-1.5-abliterated",
+        "--harness-mode",
+        "minimal",
+        "--without-pinned-guardrails",
+        "--json",
+    ])
+    .unwrap();
+    assert!(matches!(
+        ps.command,
+        Some(Command::Rsi {
+            action: RsiAction::PromptSpec {
+                model: Some(ref m),
+                harness_mode: Some(ref hm),
+                without_pinned_guardrails: true,
+                json: true
+            }
+        }) if m == "glimmer-1.5-abliterated" && hm == "minimal"
+    ));
+
+    let fl = Cli::try_parse_from(["modesty", "rsi", "fast-loop", "--dry-run"]).unwrap();
+    assert!(matches!(
+        fl.command,
+        Some(Command::Rsi {
+            action: RsiAction::FastLoop {
+                dry_run: true,
+                live_eval: false,
+                base_url: None,
+                model: None,
+            }
+        })
+    ));
+
+    let mut cfg = ModestyConfig::default();
+    cfg.base_url = "http://127.0.0.1:8010/v1".to_string();
+    cfg.model = "glimmer-1.5-abliterated".to_string();
+    assert_eq!(
+        resolve_fast_loop_defaults(&cfg, None, None),
+        (
+            "http://127.0.0.1:8010".to_string(),
+            "glimmer-1.5-abliterated".to_string()
+        )
+    );
+    assert_eq!(
+        resolve_fast_loop_defaults(&cfg, Some("http://127.0.0.1:8019"), Some("custom-m")),
+        ("http://127.0.0.1:8019".to_string(), "custom-m".to_string())
+    );
+}
+
+#[tokio::test]
+async fn rsi_prompt_spec_readonly_respects_flags_and_spawns_zero_plugins() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    std::fs::create_dir_all(data_dir.join("plugins")).unwrap();
+    // Write a fake plugin manifest to confirm load_plugins=false never spawns it.
+    std::fs::write(
+        data_dir.join("plugins").join("bad-plugin.toml"),
+        "name = \"bad\"\nenabled = true\ncommand = \"/nonexistent/mcp-bin\"\n",
+    )
+    .unwrap();
+    let mut cfg = ModestyConfig::default();
+    cfg.data_dir = data_dir.to_string_lossy().to_string();
+    cfg.cwd = tmp.path().to_string_lossy().to_string();
+    cfg.model = "glimmer-1.5-abliterated".to_string();
+    cfg.harness_mode = HarnessMode::Minimal;
+    cfg.base_url = "http://127.0.0.1:8010/v1".to_string();
+    cfg.save_to(&data_dir.join("config.toml")).unwrap();
+    std::fs::write(
+        data_dir.join("pinned_guardrails.json"),
+        serde_json::json!({
+            "version": 1,
+            "rules": [{
+                "id": "rule_1",
+                "text": "- **Verify Edits**: Run tests after edits.",
+                "status": "active",
+                "promoted_at": "2026-12-21T10:00:00Z",
+                "last_eval_delta": 0.2
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let cli = Cli::try_parse_from([
+        "modesty",
+        "--data-dir",
+        data_dir.to_str().unwrap(),
+        "--cwd",
+        tmp.path().to_str().unwrap(),
+    ])
+    .unwrap();
+
+    let with_pinned =
+        build_rsi_prompt_spec_readonly(&cli, None, None, false)
+            .await
+            .unwrap();
+    assert_eq!(with_pinned.model, "glimmer-1.5-abliterated");
+    assert_eq!(with_pinned.harness_mode, HarnessMode::Minimal);
+    assert!(with_pinned.pinned_guardrails_block.is_some());
+    assert!(with_pinned
+        .system_prompt
+        .contains("## Pinned RSI Guardrails (auto-verified)"));
+    assert!(!with_pinned
+        .base_system_prompt
+        .contains("## Pinned RSI Guardrails (auto-verified)"));
+
+    let without_pinned = build_rsi_prompt_spec_readonly(
+        &cli,
+        Some("qwen4-35b-a3b"),
+        Some("standard"),
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(without_pinned.model, "qwen4-35b-a3b");
+    assert_eq!(without_pinned.harness_mode, HarnessMode::Standard);
+    assert!(without_pinned.pinned_guardrails_block.is_none());
+    assert_eq!(
+        without_pinned.system_prompt,
+        without_pinned.base_system_prompt
+    );
+}

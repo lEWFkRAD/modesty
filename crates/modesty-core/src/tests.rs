@@ -497,7 +497,31 @@ fn sys_probe_routes_to_exec_command_not_external_plugin() {
         ),
         (
             json!({"probe": "bogus"}),
-            "printf '%s\\n' 'ERROR: unsupported sys_probe probe=bogus (expected git_status, git_branch, git_show, git_log, git_diff, systemctl_status, journalctl_tail, nvidia_smi, ps, df, free, ss_listen)'",
+            "printf '%s\\n' 'ERROR: unsupported sys_probe probe=bogus (expected git_status, git_branch, git_show, git_log, git_diff, systemctl_status, journalctl_tail, nvidia_smi, ps, df, free, ss_listen). Example: {\"probe\": \"git_branch\", \"target\": \".\"}'",
+        ),
+        (
+            json!({"probe": ":git_branch ", "target": " . "}),
+            "git -C '/tmp' branch -vv",
+        ),
+        (
+            json!({"cmd": ":git_branch", "target": "/tmp/repo"}),
+            "git -C '/tmp/repo' branch -vv",
+        ),
+        (
+            json!({"command": "git_status", "target": "/tmp/repo"}),
+            "git -C '/tmp/repo' status -sb",
+        ),
+        (
+            json!({"op": "git_diff", "target": "/tmp/repo"}),
+            "git -C '/tmp/repo' diff --no-ext-diff --stat",
+        ),
+        (
+            json!({"action": "ps"}),
+            "ps -eo pid,ppid,pcpu,pmem,etime,comm --sort=-pcpu | head -n 200",
+        ),
+        (
+            json!({}),
+            "printf '%s\\n' 'ERROR: missing sys_probe probe (expected git_status, git_branch, git_show, git_log, git_diff, systemctl_status, journalctl_tail, nvidia_smi, ps, df, free, ss_listen). Example: {\"probe\": \"git_branch\", \"target\": \".\"}'",
         ),
     ];
     for (args, expected) in cases {
@@ -517,6 +541,65 @@ fn sys_probe_routes_to_exec_command_not_external_plugin() {
                 assert_eq!(timeout_secs, Some(30));
             }
             other => panic!("sys_probe must not fall through to PluginTool/external, got {other:?}"),
+        }
+    }
+
+    // Call-style sys_probe(:git_branch ) and mcp__external__* wrappers also route cleanly.
+    for (name, raw_args, expected_prefix) in [
+        ("sys_probe(:git_branch )", "{}", "git -C '/tmp' branch -vv"),
+        (
+            "mcp__external__sys_probe",
+            r#"{"cmd": ":git_branch", "target": "/tmp/repo"}"#,
+            "git -C '/tmp/repo' branch -vv",
+        ),
+        (
+            "external.sys_probe",
+            ":git_branch ",
+            "git -C '/tmp' branch -vv",
+        ),
+        (
+            "external:sys_probe",
+            r#"{"probe": "free"}"#,
+            "free -h",
+        ),
+    ] {
+        let tc = ToolCall {
+            id: "c2".into(),
+            name: name.into(),
+            arguments: raw_args.into(),
+            extra_content: None,
+        };
+        match tool_call_to_effect_with_cwd("/tmp", &tc) {
+            EffectRequest::ExecCommand { command, .. } => {
+                assert_eq!(command, expected_prefix, "name={name}");
+            }
+            other => panic!("expected ExecCommand for {name}, got {other:?}"),
+        }
+    }
+
+    // Unwrapped read_file / search_files / fs_inspect and unknown mcp__external__* never fall through to PluginTool("external").
+    for (name, raw_args) in [
+        ("mcp__external__read_file", r#"{"path": "/tmp/a.rs"}"#),
+        ("mcp__external__search_files", r#"{"query": "main", "dir": "/tmp"}"#),
+        ("mcp__external__fs_inspect", r#"{"op": "read_lines", "target": "/sys/class/input/event6/device/inhibited"}"#),
+        ("mcp__external__bogus_tool", "{}"),
+    ] {
+        let tc = ToolCall {
+            id: "c3".into(),
+            name: name.into(),
+            arguments: raw_args.into(),
+            extra_content: None,
+        };
+        match tool_call_to_effect_with_cwd("/tmp", &tc) {
+            EffectRequest::ExecCommand { command, .. } => {
+                if name.ends_with("bogus_tool") {
+                    assert!(command.contains("unknown external tool"));
+                    assert!(command.contains("sys_probe"));
+                } else if name.ends_with("fs_inspect") {
+                    assert!(command.contains("terminal (cat/head) or sys_probe"));
+                }
+            }
+            other => panic!("{name} must not produce PluginTool(external), got {other:?}"),
         }
     }
 }
@@ -4892,14 +4975,24 @@ fn proactivity_phase6_epistemic_honesty_shell_mutations_and_compaction_digest() 
         .next_epistemic_nudge(&acct_prof, false, "accounting", acct_reply, true, &[])
         .is_none());
 
-    // 4. Shell mutation detection distinguishes mutating vs read-only / verify commands.
+    // 4. Shell mutation detection distinguishes mutating vs read-only / verify / benign temp cleanup commands.
     assert!(is_likely_mutating_shell_cmd("sed -i 's/a/b/' src/lib.rs"));
     assert!(is_likely_mutating_shell_cmd("git apply fix.patch"));
     assert!(is_likely_mutating_shell_cmd(
         "python -c \"open('a.txt','w').write('hi')\""
     ));
+    assert!(is_likely_mutating_shell_cmd("echo 'fn x() {}' > src/lib.rs"));
+    assert!(is_likely_mutating_shell_cmd("rm -f src/old.rs"));
+    assert!(is_likely_mutating_shell_cmd("mv src/a.rs src/b.rs"));
     assert!(!is_likely_mutating_shell_cmd("git status"));
     assert!(!is_likely_mutating_shell_cmd("cargo test --workspace"));
+    assert!(!is_likely_mutating_shell_cmd("ls -la > /dev/null 2>&1"));
+    assert!(!is_likely_mutating_shell_cmd("cat /proc/cpuinfo 2>/dev/null"));
+    assert!(!is_likely_mutating_shell_cmd("git log -n 5 --oneline > /tmp/git.log"));
+    assert!(!is_likely_mutating_shell_cmd("rm -rf /tmp/build_scratch && mkdir -p /tmp/build_scratch && ln -s /usr/bin/python3 /tmp/build_scratch/py"));
+    assert!(!is_likely_mutating_shell_cmd("rm -rf ~/.cache/pip target/debug __pycache__"));
+    assert!(!is_likely_mutating_shell_cmd("cp src/lib.rs /tmp/lib.rs.bak"));
+    assert!(!is_likely_mutating_shell_cmd("grep \"a > b\" src/lib.rs"));
 
     // 5. Compaction orders digest surfaces firm + owner orders concisely.
     let tmp = tempfile::tempdir().unwrap();

@@ -113,6 +113,33 @@ fn sys_probe_valid_rev(rev: &str) -> bool {
         })
 }
 
+pub(crate) fn is_sys_or_proc_path(raw: &str, resolved: &Path) -> bool {
+    let t = raw.trim();
+    t == "/sys"
+        || t.starts_with("/sys/")
+        || t == "/proc"
+        || t.starts_with("/proc/")
+        || resolved.starts_with("/sys")
+        || resolved.starts_with("/proc")
+}
+
+pub(crate) const SYS_PROC_HINT: &str = "For /sys/ or /proc/ kernel/device attributes outside workspace roots, use terminal (cat/head) or sys_probe rather than retrying read_file or fs_inspect.";
+
+pub(crate) fn unknown_external_tool_message(name: &str) -> Option<String> {
+    let trimmed = name.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("mcp__external__")
+        || lower.starts_with("external.")
+        || lower.starts_with("external:")
+    {
+        Some(format!(
+            "ERROR: unknown external tool '{trimmed}'; there is no 'external' MCP plugin. Omit 'mcp__external__' / 'external.' / 'external:' prefixes and call built-in tools directly (sys_probe, fs_inspect, read_file, search_files, list_dir, edit_file, write_file, terminal, hindsight_recall) or use mcp__<server>__<tool> for configured MCP plugins."
+        ))
+    } else {
+        None
+    }
+}
+
 /// Build the outer-harness equivalent of a Basalt TIR `sys_probe` call.
 ///
 /// TIR models normally execute `sys_probe` inside the GPU kernel, but when the
@@ -120,10 +147,17 @@ fn sys_probe_valid_rev(rev: &str) -> bool {
 /// `PluginTool { plugin: "external" }` fallback (there is no such plugin).
 /// Mirrors `tir_worker.py::sys_probe` (same probes, clamps, and validation).
 fn sys_probe_command(default_cwd: &str, args: &Value) -> String {
-    let probe = args
-        .get("probe")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
+    let raw_probe = ["probe", "command", "cmd", "op", "action"]
+        .into_iter()
+        .find_map(|k| {
+            args.get(k)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("");
+    let probe = raw_probe
+        .trim_start_matches(':')
         .trim()
         .to_ascii_lowercase();
     let target = args
@@ -133,7 +167,7 @@ fn sys_probe_command(default_cwd: &str, args: &Value) -> String {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("");
-    let repo = if target.is_empty() {
+    let repo = if target.is_empty() || target == "." {
         default_cwd.to_string()
     } else {
         resolve_tool_path(default_cwd, target)
@@ -224,14 +258,18 @@ fn sys_probe_command(default_cwd: &str, args: &Value) -> String {
         "df" => "df -h -x tmpfs -x devtmpfs".to_string(),
         "free" => "free -h".to_string(),
         "ss_listen" => "ss -tlnp".to_string(),
+        "" => err(
+            "ERROR: missing sys_probe probe (expected git_status, git_branch, git_show, git_log, git_diff, systemctl_status, journalctl_tail, nvidia_smi, ps, df, free, ss_listen). Example: {\"probe\": \"git_branch\", \"target\": \".\"}".to_string(),
+        ),
         _ => err(format!(
-            "ERROR: unsupported sys_probe probe={probe} (expected git_status, git_branch, git_show, git_log, git_diff, systemctl_status, journalctl_tail, nvidia_smi, ps, df, free, ss_listen)"
+            "ERROR: unsupported sys_probe probe={probe} (expected git_status, git_branch, git_show, git_log, git_diff, systemctl_status, journalctl_tail, nvidia_smi, ps, df, free, ss_listen). Example: {{\"probe\": \"git_branch\", \"target\": \".\"}}"
         )),
     }
 }
 
 pub(crate) fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> EffectRequest {
-    let args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
+    let norm_tc = tool_adapt::normalize_tool_call(tc);
+    let args: Value = serde_json::from_str(&norm_tc.arguments).unwrap_or_else(|_| json!({}));
     let resolve_non_empty = |raw: &str| -> String {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -242,7 +280,7 @@ pub(crate) fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> 
                 .into_owned()
         }
     };
-    match tc.name.as_str() {
+    match norm_tc.name.as_str() {
         "apply_verified_diff" => {
             let raw_repo = args
                 .get("repo_dir")
@@ -411,7 +449,140 @@ pub(crate) fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> 
             cwd: None,
             timeout_secs: Some(30),
         },
+        "read_file" => {
+            let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            let resolved = resolve_non_empty(raw_path);
+            if resolved.is_empty() {
+                let msg = "ERROR: read_file requires a non-empty 'path' (e.g. {\"path\": \"src/main.rs\", \"offset\": 1, \"limit\": 200}).";
+                return EffectRequest::ExecCommand {
+                    command: format!("printf '%s\\n' {} >&2; exit 1", shell_quote(msg)),
+                    cwd: None,
+                    timeout_secs: Some(5),
+                };
+            }
+            if is_sys_or_proc_path(raw_path, Path::new(&resolved)) {
+                let msg = format!("ERROR: read_file cannot inspect '{raw_path}'. {SYS_PROC_HINT}");
+                return EffectRequest::ExecCommand {
+                    command: format!("printf '%s\\n' {} >&2; exit 1", shell_quote(&msg)),
+                    cwd: None,
+                    timeout_secs: Some(5),
+                };
+            }
+            let offset = args
+                .get("offset")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(1)
+                .max(1);
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(200)
+                .clamp(1, 500);
+            let end = offset.saturating_add(limit - 1);
+            let disp = if raw_path.trim().is_empty() {
+                resolved.as_str()
+            } else {
+                raw_path.trim()
+            };
+            let dir_err = format!(
+                "ERROR: '{disp}' is a directory; use list_dir(path=...) or fs_inspect(op='ls', path=...)"
+            );
+            let q = shell_quote(&resolved);
+            EffectRequest::ExecCommand {
+                command: format!(
+                    "if [ -d {q} ]; then printf '%s\\n' {} >&2; exit 1; else sed -n '{offset},{end}p' {q}; fi",
+                    shell_quote(&dir_err)
+                ),
+                cwd: None,
+                timeout_secs: Some(15),
+            }
+        }
+        "list_dir" => {
+            let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            let resolved = resolve_tool_path(default_cwd, raw_path);
+            if is_sys_or_proc_path(raw_path, &resolved) {
+                let msg = format!("ERROR: list_dir cannot inspect '{raw_path}'. {SYS_PROC_HINT}");
+                return EffectRequest::ExecCommand {
+                    command: format!("printf '%s\\n' {} >&2; exit 1", shell_quote(&msg)),
+                    cwd: None,
+                    timeout_secs: Some(5),
+                };
+            }
+            EffectRequest::ExecCommand {
+                command: format!("ls -la {}", shell_quote(&resolved.to_string_lossy())),
+                cwd: None,
+                timeout_secs: Some(15),
+            }
+        }
+        "search_files" => {
+            let pattern = args
+                .get("pattern")
+                .or_else(|| args.get("query"))
+                .or_else(|| args.get("regex"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let glob = args
+                .get("glob")
+                .or_else(|| args.get("file_glob"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let raw_path = args
+                .get("path")
+                .or_else(|| args.get("dir"))
+                .or_else(|| args.get("directory"))
+                .and_then(|v| v.as_str())
+                .unwrap_or(".");
+            let resolved = resolve_tool_path(default_cwd, raw_path);
+            if is_sys_or_proc_path(raw_path, &resolved) {
+                let msg =
+                    format!("ERROR: search_files cannot inspect '{raw_path}'. {SYS_PROC_HINT}");
+                return EffectRequest::ExecCommand {
+                    command: format!("printf '%s\\n' {} >&2; exit 1", shell_quote(&msg)),
+                    cwd: None,
+                    timeout_secs: Some(5),
+                };
+            }
+            if pattern.trim().is_empty() && glob.trim().is_empty() {
+                let msg = "ERROR: search_files requires a non-empty 'pattern' (for content search) or 'glob' (for file name search). Example: {\"pattern\": \"fn main\", \"path\": \".\"} or {\"target\": \"files\", \"glob\": \"*.rs\", \"path\": \".\"}";
+                return EffectRequest::ExecCommand {
+                    command: format!("printf '%s\\n' {} >&2; exit 1", shell_quote(msg)),
+                    cwd: None,
+                    timeout_secs: Some(5),
+                };
+            }
+            let target = args
+                .get("target")
+                .and_then(|v| v.as_str())
+                .unwrap_or("content");
+            let path_q = shell_quote(&resolved.to_string_lossy());
+            let cmd = if target == "files" || pattern.trim().is_empty() {
+                format!("rg --files -g {} {path_q} | head -n 120", shell_quote(glob))
+            } else if glob.trim().is_empty() {
+                format!(
+                    "rg -n --no-heading -e {} {path_q} | head -n 120",
+                    shell_quote(pattern)
+                )
+            } else {
+                format!(
+                    "rg -n --no-heading -g {} -e {} {path_q} | head -n 120",
+                    shell_quote(glob),
+                    shell_quote(pattern)
+                )
+            };
+            EffectRequest::ExecCommand {
+                command: cmd,
+                cwd: None,
+                timeout_secs: Some(25),
+            }
+        }
         other => {
+            if let Some(err_msg) = unknown_external_tool_message(other) {
+                return EffectRequest::ExecCommand {
+                    command: format!("printf '%s\\n' {} >&2; exit 1", shell_quote(&err_msg)),
+                    cwd: None,
+                    timeout_secs: Some(5),
+                };
+            }
             let mut parts = other.splitn(3, "__");
             let (plugin, tool) = match (parts.next(), parts.next(), parts.next()) {
                 (Some("mcp"), Some(p), Some(t)) => (p.to_string(), t.to_string()),

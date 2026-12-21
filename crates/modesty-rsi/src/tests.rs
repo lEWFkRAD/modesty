@@ -642,3 +642,161 @@ fn context_and_peak_prompt_tokens_round_trip_and_migrate_legacy_db() {
     assert_eq!(fresh_exp.context_tokens, 36_109);
     assert_eq!(fresh_exp.peak_prompt_tokens, 35_400);
 }
+
+#[test]
+fn glimmer_model_uses_dense_30b_tps_floor_and_stays_tir_eligible() {
+    assert!(!is_non_tir_model("glimmer-1.5-abliterated"));
+    assert_eq!(low_decode_tps_threshold("glimmer-1.5-abliterated"), 60.0);
+    assert_eq!(low_decode_tps_threshold("qwen4-35b-a3b"), 80.0);
+    assert_eq!(low_decode_tps_threshold("inkling2-mini"), 120.0);
+
+    let mut healthy_glimmer = sample_trace("g-ok", "sess-g", 1);
+    healthy_glimmer.model = "glimmer-1.5-abliterated".to_string();
+    healthy_glimmer.completion_tokens = 250;
+    healthy_glimmer.decode_tok_s = 95.0;
+    assert!(!classify_anomalies(&healthy_glimmer).contains(&"low_decode_tps".to_string()));
+
+    let mut stalled_glimmer = healthy_glimmer.clone();
+    stalled_glimmer.id = "g-slow".to_string();
+    stalled_glimmer.decode_tok_s = 42.0;
+    assert!(classify_anomalies(&stalled_glimmer).contains(&"low_decode_tps".to_string()));
+}
+
+#[test]
+fn episodic_reflexes_upsert_query_pii_scrub_scope_isolation_and_suppression() {
+    let store = RsiStore::in_memory().unwrap();
+    let r = redactor();
+
+    // 1. PII & secrets must be scrubbed on upsert.
+    let created = store
+        .upsert_episodic_reflex(
+            &EpisodicReflexUpsert {
+                scope: "code".to_string(),
+                tool_name: "edit_file".to_string(),
+                repo_key: "modesty".to_string(),
+                signal: "tool_error".to_string(),
+                error_signature: "old_str not found in /home/alice/modesty/src/lib.rs".to_string(),
+                hint_text: "Read /home/alice/modesty/src/lib.rs with token sk-secret1234567890abcdef for alice@example.com".to_string(),
+            },
+            &r,
+        )
+        .unwrap();
+    assert_eq!(created.hit_count, 1);
+    assert_eq!(created.success_after_hint, 0);
+    assert!(!created.suppressed);
+    assert!(!created.error_signature.contains("/home/alice"));
+    assert!(!created.hint_text.contains("alice@example.com"));
+    assert!(!created.hint_text.contains("sk-secret1234567890abcdef"));
+    assert!(created.hint_text.contains("/home/<user>"));
+
+    // 2. Scoped query returns matching reflexes when tool_name or repo_key is active,
+    //    and returns empty when both are None (no global bloat).
+    let none_hits = store
+        .query_episodic_reflexes("code", false, None, None, 2)
+        .unwrap();
+    assert!(none_hits.is_empty());
+
+    let tool_hits = store
+        .query_episodic_reflexes("code", false, Some("edit_file"), Some("modesty"), 2)
+        .unwrap();
+    assert_eq!(tool_hits.len(), 1);
+    assert_eq!(tool_hits[0].id, created.id);
+
+    let repo_hits = store
+        .query_episodic_reflexes("code", false, None, Some("modesty"), 2)
+        .unwrap();
+    assert_eq!(repo_hits.len(), 1);
+
+    // 3. Private scope isolation: no_rsi_export=true or accounting/personal never leaks to default,
+    //    and private scopes do not pull default reflexes.
+    let priv_reflex = store
+        .upsert_episodic_reflex(
+            &EpisodicReflexUpsert {
+                scope: "accounting".to_string(),
+                tool_name: "edit_file".to_string(),
+                repo_key: "client-ledger".to_string(),
+                signal: "unverified_mutation".to_string(),
+                error_signature: "tie_out_missing".to_string(),
+                hint_text: "Always tie out balance sheet with python_calc.".to_string(),
+            },
+            &r,
+        )
+        .unwrap();
+    let default_sees_priv = store
+        .query_episodic_reflexes("default", false, Some("edit_file"), Some("client-ledger"), 5)
+        .unwrap();
+    assert!(
+        default_sees_priv.iter().all(|x| x.id != priv_reflex.id),
+        "private accounting reflex must never leak to default"
+    );
+
+    let _def_reflex = store
+        .upsert_episodic_reflex(
+            &EpisodicReflexUpsert {
+                scope: "default".to_string(),
+                tool_name: "sys_probe".to_string(),
+                repo_key: "modesty".to_string(),
+                signal: "tool_error".to_string(),
+                error_signature: "bad_probe".to_string(),
+                hint_text: "Use probe=git_branch.".to_string(),
+            },
+            &r,
+        )
+        .unwrap();
+    let priv_sees_default = store
+        .query_episodic_reflexes("custom_priv", true, Some("sys_probe"), Some("modesty"), 5)
+        .unwrap();
+    assert!(
+        priv_sees_default.is_empty(),
+        "no_rsi_export=true scope must stay strictly isolated"
+    );
+
+    // 4. Auto-suppression when hit_count >= 5 && success_after_hint == 0.
+    for _ in 0..3 {
+        let res = store
+            .record_reflex_outcome(&created.id, false)
+            .unwrap()
+            .unwrap();
+        assert!(!res.suppressed);
+    }
+    let suppressed = store
+        .record_reflex_outcome(&created.id, false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(suppressed.hit_count, 5);
+    assert_eq!(suppressed.success_after_hint, 0);
+    assert!(suppressed.suppressed);
+
+    let after_suppress = store
+        .query_episodic_reflexes("code", false, Some("edit_file"), Some("modesty"), 2)
+        .unwrap();
+    assert!(
+        after_suppress.is_empty(),
+        "suppressed reflex must be excluded from queries"
+    );
+
+    // 5. Proven reflex (success_after_hint > 0) stays active even after >= 5 hits.
+    let good = store
+        .upsert_episodic_reflex(
+            &EpisodicReflexUpsert {
+                scope: "code".to_string(),
+                tool_name: "sys_probe".to_string(),
+                repo_key: "modesty".to_string(),
+                signal: "tool_error".to_string(),
+                error_signature: "colon_prefix".to_string(),
+                hint_text: "Omit leading colon on probe name.".to_string(),
+            },
+            &r,
+        )
+        .unwrap();
+    let good = store.record_reflex_outcome(&good.id, true).unwrap().unwrap();
+    assert_eq!(good.success_after_hint, 1);
+    assert!(!good.suppressed);
+    for _ in 0..5 {
+        let after = store
+            .record_reflex_outcome(&good.id, false)
+            .unwrap()
+            .unwrap();
+        assert!(!after.suppressed);
+    }
+}

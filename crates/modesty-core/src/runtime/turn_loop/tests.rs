@@ -36,6 +36,7 @@ mod turn_loop_transport_tests {
     use std::collections::VecDeque;
     use std::sync::Mutex as StdMutex;
     pub(super) struct ScriptedCall {
+        pub(super) model: String,
         pub(super) messages_len: usize,
         pub(super) messages: Vec<ChatMessage>,
         pub(super) tools: Vec<Value>,
@@ -67,7 +68,7 @@ mod turn_loop_transport_tests {
     impl LlmTransport for InMemoryTransport {
         fn stream_chat_with_options<'a>(
             &'a self,
-            _model: &'a str,
+            model: &'a str,
             thinking_level: ThinkingLevel,
             messages: &'a [ChatMessage],
             tools: &'a [Value],
@@ -82,6 +83,7 @@ mod turn_loop_transport_tests {
                 return Box::pin(async move { Ok(text_completion("Generated Title", "")) });
             }
             self.recorded.lock().unwrap().push(ScriptedCall {
+                model: model.to_string(),
                 messages_len: messages.len(),
                 messages: messages.to_vec(),
                 tools: tools.to_vec(),
@@ -2379,5 +2381,207 @@ mod image_fold_tests {
         let overflow = overflow_compact_target(high, 4_000, 90_000);
         assert_eq!(overflow, 54_000);
         assert!(overflow < 90_000);
+    }
+}
+
+#[cfg(test)]
+mod glimmer_routing_and_reflex_tests {
+    use super::support::*;
+    use crate::runtime::turn_loop::tests::turn_loop_transport_tests::{
+        text_completion, InMemoryTransport, ScriptedResponse,
+    };
+    use modesty_secrets::SecretVault;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn spawn_fast_direct_decision_mock() -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let body = r#"{"decision_id":"dec_route_1","decision_type":"modesty:turn-route","kind":"choice","raw_score_source":"logprobs","candidates":[],"outcome":{"status":"decision","winner_id":"A","top_candidate_id":"A","value":null,"abstain_reason":null,"margin":0.9},"latency_ms":2.0}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), handle)
+    }
+
+    #[tokio::test]
+    async fn glimmer_fast_direct_keeps_model_and_disables_thinking_while_qwen4_uses_fast() {
+        let (decision_url, handle) = spawn_fast_direct_decision_mock().await;
+
+        // 1. Glimmer FastDirect: keeps active_model unchanged, sets thinking = Off.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = test_config(&dir, "kernel_merge");
+            cfg.model = "glimmer-1.5-abliterated".to_string();
+            cfg.thinking_level = ThinkingLevel::High;
+            cfg.decision_adapter_url = Some(decision_url.clone());
+            cfg.decision_routing_enabled = true;
+            let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+
+            let transport = Arc::new(InMemoryTransport::with_tir_mode(
+                vec![ScriptedResponse::Ok(text_completion("42.", ""))],
+                "kernel_merge",
+            ));
+            rt.basalt.set_transport_override(Some(transport.clone()));
+            let sid = rt.create_session().await;
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            rt.run_turn(&sid, "What is the capital of France?", tx)
+                .await
+                .unwrap();
+
+            let calls = transport.recorded.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].model, "glimmer-1.5-abliterated");
+            assert_eq!(calls[0].thinking, ThinkingLevel::Off);
+        }
+
+        // 2. Qwen4 FastDirect: preserves switching to qwen4-35b-a3b-fast + thinking = Off.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = test_config(&dir, "kernel_merge");
+            cfg.model = "qwen4-35b-a3b".to_string();
+            cfg.thinking_level = ThinkingLevel::High;
+            cfg.decision_adapter_url = Some(decision_url);
+            cfg.decision_routing_enabled = true;
+            let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+
+            let transport = Arc::new(InMemoryTransport::with_tir_mode(
+                vec![ScriptedResponse::Ok(text_completion("Paris.", ""))],
+                "kernel_merge",
+            ));
+            rt.basalt.set_transport_override(Some(transport.clone()));
+            let sid = rt.create_session().await;
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            rt.run_turn(&sid, "What is the capital of France?", tx)
+                .await
+                .unwrap();
+
+            let calls = transport.recorded.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].model, "qwen4-35b-a3b-fast");
+            assert_eq!(calls[0].thinking, ThinkingLevel::Off);
+        }
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn online_episodic_reflexes_create_inject_scoped_and_sync_hindsight() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("sample.txt"), "hello world\n").unwrap();
+
+        // Loopback Hindsight mock capturing retain/recall requests.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hs_port = listener.local_addr().unwrap().port();
+        let hs_reqs = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+        let hs_reqs_c = Arc::clone(&hs_reqs);
+        let hs_handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let is_recall = req.contains("/memories/recall");
+                hs_reqs_c.lock().await.push(req);
+                let body = if is_recall {
+                    r#"{"results":[{"type":"memory","text":"[reflex:edit_file:sample] Read file first."}]}"#
+                } else {
+                    r#"{"ok":true}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let mut cfg = test_config(&dir, "off");
+        cfg.auto_approve = true;
+        cfg.hindsight_url = format!("http://127.0.0.1:{hs_port}");
+        cfg.hindsight_auto_retain = false;
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+
+        // Turn 1: edit_file fails with missing old_str -> creates episodic reflex in rsi.db.
+        let mut fail_edit = text_completion("", "");
+        fail_edit.tool_calls.push(ToolCall {
+            id: "tc_edit_bad".into(),
+            name: "edit_file".into(),
+            arguments: json!({"path": "sample.txt", "old_str": "NOT_THERE", "new_str": "hi"}).to_string(),
+            extra_content: None,
+        });
+        // Turn 2: succeeds -> active repo_key retrieves reflex (NOT in message 0!) and records success_after_hint > 0.
+        let transport = Arc::new(InMemoryTransport::new(vec![
+            ScriptedResponse::Ok(fail_edit),
+            ScriptedResponse::Ok(text_completion("Fixed edit.", "")),
+            ScriptedResponse::Ok(text_completion("Turn 2 done.", "")),
+        ]));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+
+        let sid1 = rt.create_session().await;
+        let (tx1, _rx1) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn(&sid1, "Edit sample.txt", tx1).await.unwrap();
+
+        let repo_key = crate::runtime::turn_loop::turn_setup::derive_repo_key(&rt.config.cwd);
+        let stored = rt
+            .rsi
+            .query_episodic_reflexes("default", false, Some("edit_file"), Some(&repo_key), 5)
+            .unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].tool_name, "edit_file");
+        assert_eq!(stored[0].success_after_hint, 0);
+
+        let sid2 = rt.create_session().await;
+        let (tx2, _rx2) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn(&sid2, "Update sample.txt cleanly", tx2)
+            .await
+            .unwrap();
+
+        {
+            let calls = transport.recorded.lock().unwrap();
+            let turn2_call = calls.last().unwrap();
+            assert!(
+                !turn2_call.messages[0].content.contains("[Episodic Reflex]"),
+                "reflex must NEVER bloat message 0"
+            );
+            let reflex_msg = turn2_call
+                .messages
+                .iter()
+                .find(|m| m.content.contains("[Episodic Reflex]"))
+                .expect("matching repo_key reflex must be injected transiently on Turn 2");
+            assert!(reflex_msg.content.chars().count() <= 300);
+        }
+
+        let after = rt
+            .rsi
+            .query_episodic_reflexes("default", false, Some("edit_file"), Some(&repo_key), 5)
+            .unwrap();
+        assert_eq!(after[0].success_after_hint, 1);
+
+        // Give spawned async Hindsight retain a moment to deliver to loopback mock.
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        {
+            let reqs = hs_reqs.lock().await;
+            assert!(
+                reqs.iter().any(|r| r.contains("[reflex:edit_file:")),
+                "proven non-private reflex should asynchronously retain to Hindsight: {reqs:?}"
+            );
+        }
+
+        hs_handle.abort();
     }
 }

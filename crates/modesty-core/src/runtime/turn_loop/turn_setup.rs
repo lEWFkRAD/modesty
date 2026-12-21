@@ -128,7 +128,7 @@ pub(super) async fn prepare_runner<'a>(
             );
             active_thinking = ThinkingLevel::Low;
             phatic_fast_path = true;
-        } else if is_qwen4_primary
+        } else if supports_local_fast_paths
             && rt.config.decision_routing_enabled
             && rt.decision.is_enabled()
             && !prior_has_tool_activity
@@ -138,14 +138,25 @@ pub(super) async fn prepare_runner<'a>(
                 .route_turn(&clean, has_images, prior_history_len, session_id)
                 .await
             {
-                tracing::info!(
-                    session_id,
-                    decision_id = %decision_id,
-                    has_images,
-                    prior_history_len,
-                    "decision router selected fast_direct -> qwen4-35b-a3b-fast (thinking=none)"
-                );
-                active_model = "qwen4-35b-a3b-fast".to_string();
+                if is_qwen4_primary {
+                    tracing::info!(
+                        session_id,
+                        decision_id = %decision_id,
+                        has_images,
+                        prior_history_len,
+                        "decision router selected fast_direct -> qwen4-35b-a3b-fast (thinking=none)"
+                    );
+                    active_model = "qwen4-35b-a3b-fast".to_string();
+                } else {
+                    tracing::info!(
+                        session_id,
+                        decision_id = %decision_id,
+                        model = %active_model,
+                        has_images,
+                        prior_history_len,
+                        "decision router selected fast_direct -> keeping glimmer model (thinking=none)"
+                    );
+                }
                 active_thinking = ThinkingLevel::Off;
                 route_fast_direct = true;
             }
@@ -227,6 +238,56 @@ pub(super) async fn prepare_runner<'a>(
         .map(|s| s.name.as_str())
         .unwrap_or("default")
         .to_string();
+    let repo_key = derive_repo_key(&rt.config.cwd);
+    let no_rsi_export = active_scope.as_ref().is_some_and(|s| s.no_rsi_export)
+        || matches!(
+            scope_name_str.to_ascii_lowercase().as_str(),
+            "accounting" | "personal"
+        );
+    let mut initial_counters = TurnCounters::default();
+    if !phatic_fast_path
+        && !vision_fast_path
+        && !route_fast_direct
+        && prompt_label != "[continued after approval]"
+        && !repo_key.is_empty()
+    {
+        let local_reflexes = rt
+            .rsi
+            .query_episodic_reflexes(&scope_name_str, no_rsi_export, None, Some(&repo_key), 2)
+            .unwrap_or_default();
+        if !local_reflexes.is_empty() {
+            if let Some(hint) = format_reflex_hint_block(&local_reflexes) {
+                for r in &local_reflexes {
+                    initial_counters.injected_reflex_ids.push(r.id.clone());
+                }
+                initial_counters.pending_reflex_hint = Some(hint);
+            }
+        } else if !no_rsi_export && !rt.hindsight.base_url.is_empty() {
+            let hs = rt.hindsight_for_scope(active_scope.as_ref());
+            let query = format!("reflex {repo_key}");
+            if let Ok(Ok(raw)) = tokio::time::timeout(
+                std::time::Duration::from_millis(400),
+                hs.recall(&query, "low", 256),
+            )
+            .await
+            {
+                let lines: Vec<String> = raw
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| l.contains("[reflex:"))
+                    .take(2)
+                    .map(|l| l.chars().take(130).collect::<String>())
+                    .collect();
+                if !lines.is_empty() {
+                    let mut msg = format!("[Episodic Reflex]\n{}", lines.join("\n"));
+                    if msg.chars().count() > 300 {
+                        msg = msg.chars().take(300).collect();
+                    }
+                    initial_counters.pending_reflex_hint = Some(msg);
+                }
+            }
+        }
+    }
     let data_dir = rt.data_dir_path();
     let turn_id = format!(
         "{}-{}",
@@ -253,6 +314,8 @@ pub(super) async fn prepare_runner<'a>(
         active_scope,
         scope_name,
         scope_str: scope_name_str,
+        repo_key,
+        no_rsi_export,
         model: active_model,
         thinking: active_thinking,
         fast_direct: route_fast_direct,
@@ -264,7 +327,7 @@ pub(super) async fn prepare_runner<'a>(
         profile: verify_profile,
         tracker: TurnVerifyTracker::default(),
         msgs: messages,
-        c: TurnCounters::default(),
+        c: initial_counters,
         started_at: std::time::Instant::now(),
         started_iso: Utc::now().to_rfc3339(),
         data_dir,
@@ -523,4 +586,65 @@ fn compose_messages(history: Vec<ChatMessage>, comp: MessageComposition<'_>) -> 
         }
     }
     messages
+}
+
+pub(super) fn derive_repo_key(cwd: &str) -> String {
+    let trimmed = cwd.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let start = std::path::Path::new(trimmed);
+    let home = dirs::home_dir();
+    let mut cur = Some(start);
+    let mut chosen: Option<&std::path::Path> = None;
+    while let Some(dir) = cur {
+        if dir.join(".git").exists() {
+            chosen = Some(dir);
+            break;
+        }
+        if let Some(ref h) = home {
+            if dir == h.as_path() {
+                break;
+            }
+        }
+        cur = dir.parent();
+    }
+    let target = chosen.unwrap_or(start);
+    target
+        .file_name()
+        .map(|n| n.to_string_lossy().chars().take(64).collect())
+        .unwrap_or_default()
+}
+
+pub(super) fn format_reflex_hint_block(
+    reflexes: &[modesty_rsi::EpisodicReflex],
+) -> Option<String> {
+    if reflexes.is_empty() {
+        return None;
+    }
+    let mut out = String::from("[Episodic Reflex]");
+    let mut count = 0usize;
+    for r in reflexes.iter().take(2) {
+        let hint = r.hint_text.trim();
+        if hint.is_empty() {
+            continue;
+        }
+        let line = if r.tool_name.is_empty() {
+            format!("\n- {hint}")
+        } else {
+            format!("\n- {}: {hint}", r.tool_name)
+        };
+        let candidate = format!("{out}{line}");
+        if candidate.chars().count() <= 300 {
+            out = candidate;
+            count += 1;
+        } else if count == 0 {
+            let avail = 300usize.saturating_sub(out.chars().count() + 1);
+            let clipped: String = line.chars().take(avail).collect();
+            out.push_str(&clipped);
+            count += 1;
+            break;
+        }
+    }
+    (count > 0).then_some(out)
 }

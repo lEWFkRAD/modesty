@@ -484,31 +484,342 @@ pub(crate) fn is_likely_mutating_shell_cmd(command: &str) -> bool {
     if lower.is_empty() || is_verification_command(&lower) {
         return false;
     }
-    const PATTERNS: &[&str] = &[
-        "sed -i",
-        "git apply",
-        "patch ",
-        "tee ",
-        "set-content",
-        "add-content",
-        "out-file",
-        "cargo fix",
-        "rustfmt",
-        " > ",
-        " >> ",
-        "mv ",
-        "cp ",
-        "rm ",
-        "touch ",
-    ];
-    if PATTERNS.iter().any(|p| lower.contains(p)) {
+    for seg in split_shell_segments(command) {
+        if segment_is_likely_mutating(&seg) {
+            return true;
+        }
+    }
+    false
+}
+
+fn split_shell_segments(command: &str) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut cur = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let chars: Vec<char> = command.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if escaped {
+            cur.push(ch);
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if !in_single && ch == '\\' {
+            cur.push(ch);
+            escaped = true;
+            i += 1;
+            continue;
+        }
+        if !in_double && ch == '\'' {
+            in_single = !in_single;
+            cur.push(ch);
+            i += 1;
+            continue;
+        }
+        if !in_single && ch == '"' {
+            in_double = !in_double;
+            cur.push(ch);
+            i += 1;
+            continue;
+        }
+        if !in_single && !in_double {
+            if matches!(ch, ';' | '\n' | '|') {
+                if ch == '|' && chars.get(i + 1) == Some(&'|') {
+                    i += 1;
+                }
+                if !cur.trim().is_empty() {
+                    segments.push(cur.trim().to_string());
+                }
+                cur.clear();
+                i += 1;
+                continue;
+            }
+            if ch == '&' && chars.get(i + 1) == Some(&'&') {
+                if !cur.trim().is_empty() {
+                    segments.push(cur.trim().to_string());
+                }
+                cur.clear();
+                i += 2;
+                continue;
+            }
+        }
+        cur.push(ch);
+        i += 1;
+    }
+    if !cur.trim().is_empty() {
+        segments.push(cur.trim().to_string());
+    }
+    segments
+}
+
+#[derive(Debug, Default)]
+struct ParsedSegment {
+    words: Vec<String>,
+    redirect_targets: Vec<String>,
+}
+
+fn parse_shell_segment(seg: &str) -> ParsedSegment {
+    let mut out = ParsedSegment::default();
+    let mut words: Vec<(String, bool)> = Vec::new();
+    let mut cur = String::new();
+    let mut cur_quoted = false;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let chars: Vec<char> = seg.chars().collect();
+    let mut i = 0usize;
+
+    let flush_word = |words: &mut Vec<(String, bool)>, cur: &mut String, cur_quoted: &mut bool| {
+        if !cur.is_empty() {
+            words.push((std::mem::take(cur), *cur_quoted));
+            *cur_quoted = false;
+        }
+    };
+
+    while i < chars.len() {
+        let ch = chars[i];
+        if escaped {
+            cur.push(ch);
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if !in_single && ch == '\\' {
+            escaped = true;
+            i += 1;
+            continue;
+        }
+        if !in_double && ch == '\'' {
+            in_single = !in_single;
+            cur_quoted = true;
+            i += 1;
+            continue;
+        }
+        if !in_single && ch == '"' {
+            in_double = !in_double;
+            cur_quoted = true;
+            i += 1;
+            continue;
+        }
+        if !in_single && !in_double {
+            if ch.is_whitespace() {
+                flush_word(&mut words, &mut cur, &mut cur_quoted);
+                i += 1;
+                continue;
+            }
+            if ch == '>' {
+                // Separate fd prefix like `2>` or `&>` or `1>` from the redirection op.
+                let prefix_is_fd =
+                    !cur_quoted && matches!(cur.as_str(), "1" | "2" | "&");
+                if prefix_is_fd {
+                    cur.clear();
+                } else {
+                    flush_word(&mut words, &mut cur, &mut cur_quoted);
+                }
+                if chars.get(i + 1) == Some(&'>') {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                words.push((">".to_string(), false));
+                continue;
+            }
+        }
+        cur.push(ch);
+        i += 1;
+    }
+    flush_word(&mut words, &mut cur, &mut cur_quoted);
+
+    let mut idx = 0usize;
+    while idx < words.len() {
+        let (ref tok, quoted) = words[idx];
+        if !quoted && tok == ">" {
+            if let Some((target, _)) = words.get(idx + 1) {
+                out.redirect_targets.push(target.clone());
+                idx += 2;
+                continue;
+            }
+        } else {
+            out.words.push(tok.clone());
+        }
+        idx += 1;
+    }
+    out
+}
+
+fn is_benign_shell_target(raw: &str) -> bool {
+    let trimmed = raw.trim().trim_matches(|c| c == '\'' || c == '"').trim();
+    if trimmed.is_empty() || trimmed.starts_with('&') {
         return true;
     }
-    (lower.contains("python") || lower.contains("node -e"))
-        && (lower.contains("write_text")
-            || lower.contains("write_bytes")
-            || lower.contains("writefilesync")
-            || lower.contains(".write("))
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "/dev/null" | "/dev/zero" | "/dev/stdout" | "/dev/stderr" | "/dev/tty"
+    ) || lower.starts_with("/dev/fd/")
+    {
+        return true;
+    }
+    if lower == "/tmp"
+        || lower.starts_with("/tmp/")
+        || lower == "/var/tmp"
+        || lower.starts_with("/var/tmp/")
+        || lower.starts_with("$tmpdir/")
+        || lower.starts_with("${tmpdir}/")
+    {
+        return true;
+    }
+    let clean_slashes = lower.replace('\\', "/");
+    let stripped_trailing = clean_slashes.trim_end_matches('/');
+    if stripped_trailing.split('/').any(|comp| {
+        matches!(
+            comp,
+            ".cache"
+                | "__pycache__"
+                | ".pytest_cache"
+                | ".mypy_cache"
+                | ".ruff_cache"
+                | "target"
+                | "node_modules"
+        )
+    }) {
+        return true;
+    }
+    let file_name = stripped_trailing
+        .rsplit('/')
+        .next()
+        .unwrap_or(stripped_trailing);
+    if let Some((_, ext)) = file_name.rsplit_once('.') {
+        if matches!(
+            ext,
+            "tmp" | "temp" | "bak" | "swp" | "swo" | "pyc" | "pyo" | "o" | "log" | "pid"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_mutating_target_path(target: &str) -> bool {
+    !is_benign_shell_target(target) && is_verifiable_code_path(target)
+}
+
+fn is_env_assignment(tok: &str) -> bool {
+    let Some((k, _)) = tok.split_once('=') else {
+        return false;
+    };
+    !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn segment_is_likely_mutating(seg: &str) -> bool {
+    let seg_lower = seg.trim().to_ascii_lowercase();
+    if seg_lower.is_empty() || is_verification_command(&seg_lower) {
+        return false;
+    }
+    let parsed = parse_shell_segment(seg);
+    let is_test_bracket = parsed
+        .words
+        .first()
+        .is_some_and(|w| w == "[" || w == "[[");
+    if !is_test_bracket
+        && parsed
+            .redirect_targets
+            .iter()
+            .any(|t| is_mutating_target_path(t))
+    {
+        return true;
+    }
+
+    let mut iter = parsed
+        .words
+        .iter()
+        .skip_while(|w| is_env_assignment(w) || w.eq_ignore_ascii_case("env"));
+    let Some(raw_cmd) = iter.next() else {
+        return false;
+    };
+    let rest: Vec<&str> = iter.map(String::as_str).collect();
+    let cmd = raw_cmd
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(raw_cmd)
+        .to_ascii_lowercase();
+
+    if (cmd.starts_with("python") || (cmd == "node" && rest.contains(&"-e")))
+        && (seg_lower.contains("write_text")
+            || seg_lower.contains("write_bytes")
+            || seg_lower.contains("writefilesync")
+            || seg_lower.contains(".write("))
+    {
+        return true;
+    }
+
+    match cmd.as_str() {
+        "git" => rest
+            .iter()
+            .find(|a| !a.starts_with('-'))
+            .is_some_and(|sub| sub.eq_ignore_ascii_case("apply")),
+        "cargo" => rest
+            .iter()
+            .find(|a| !a.starts_with('-'))
+            .is_some_and(|sub| sub.eq_ignore_ascii_case("fix")),
+        "rustfmt" | "patch" => true,
+        "set-content" | "add-content" | "out-file" => {
+            let non_flags: Vec<&str> = rest.iter().copied().filter(|a| !a.starts_with('-')).collect();
+            non_flags.is_empty() || non_flags.iter().any(|a| !is_benign_shell_target(a))
+        }
+        "sed" => {
+            let in_place = rest
+                .iter()
+                .any(|a| a.starts_with("-i") || a.starts_with("--in-place"));
+            if !in_place {
+                return false;
+            }
+            let non_flags: Vec<&str> = rest.iter().copied().filter(|a| !a.starts_with('-')).collect();
+            // First non-flag arg is the sed script unless `-e`/`-f` was used.
+            let has_script_flag = rest.iter().any(|a| *a == "-e" || *a == "-f");
+            let file_args = if has_script_flag {
+                &non_flags[..]
+            } else if non_flags.len() > 1 {
+                &non_flags[1..]
+            } else {
+                &[][..]
+            };
+            file_args.is_empty() || file_args.iter().any(|a| is_mutating_target_path(a))
+        }
+        "tee" => rest
+            .iter()
+            .copied()
+            .filter(|a| !a.starts_with('-'))
+            .any(is_mutating_target_path),
+        "rm" | "touch" => rest
+            .iter()
+            .copied()
+            .filter(|a| !a.starts_with('-'))
+            .any(is_mutating_target_path),
+        "mv" | "cp" => {
+            let target_dir = rest
+                .windows(2)
+                .find_map(|w| (w[0] == "-t").then_some(w[1]))
+                .or_else(|| {
+                    rest.iter()
+                        .find_map(|a| a.strip_prefix("--target-directory="))
+                });
+            if let Some(dir) = target_dir {
+                return is_mutating_target_path(dir);
+            }
+            let non_flags: Vec<&str> = rest.iter().copied().filter(|a| !a.starts_with('-')).collect();
+            non_flags
+                .last()
+                .copied()
+                .is_some_and(is_mutating_target_path)
+        }
+        "mkdir" | "ln" | "rmdir" => false,
+        _ => false,
+    }
 }
 pub(crate) fn is_verification_command(cmd: &str) -> bool {
     if crate::scopes::is_verification_command(cmd) {

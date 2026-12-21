@@ -13,8 +13,8 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 use modesty_core::{
-    BasaltClient, CheckpointManager, ModestyConfig, ModestyRuntime, ScopesFile, StreamEvent,
-    ThinkingLevel,
+    BasaltClient, CheckpointManager, HarnessMode, ModestyConfig, ModestyRuntime, RsiPromptSpec,
+    ScopesFile, StreamEvent, ThinkingLevel,
 };
 use modesty_effects::AuditLog;
 use modesty_gateways::serve_web;
@@ -388,10 +388,21 @@ enum RsiAction {
         dry_run: bool,
         #[arg(long)]
         live_eval: bool,
-        #[arg(long, default_value = "http://127.0.0.1:8012")]
-        base_url: String,
-        #[arg(long, default_value = "qwen4-35b-a3b")]
-        model: String,
+        #[arg(long)]
+        base_url: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+    },
+    /// Emit Modesty's real frozen system prompt, optional pinned guardrails, and active tool specs (read-only)
+    PromptSpec {
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        harness_mode: Option<String>,
+        #[arg(long)]
+        without_pinned_guardrails: bool,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -1324,12 +1335,96 @@ fn cmd_secret(cli: &Cli, action: SecretAction) -> Result<()> {
     Ok(())
 }
 
+fn resolve_fast_loop_defaults(
+    cfg: &ModestyConfig,
+    base_url: Option<&str>,
+    model: Option<&str>,
+) -> (String, String) {
+    let resolved_url = match base_url.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(explicit) => explicit.to_string(),
+        None => {
+            let trimmed = cfg.base_url.trim().trim_end_matches('/');
+            let stripped = trimmed
+                .strip_suffix("/v1")
+                .or_else(|| trimmed.strip_suffix("/V1"))
+                .unwrap_or(trimmed)
+                .trim_end_matches('/');
+            if stripped.is_empty() {
+                "http://127.0.0.1:8010".to_string()
+            } else {
+                stripped.to_string()
+            }
+        }
+    };
+    let resolved_model = match model.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(explicit) => explicit.to_string(),
+        None => {
+            let m = cfg.model.trim();
+            if m.is_empty() {
+                "glimmer-1.5-abliterated".to_string()
+            } else {
+                m.to_string()
+            }
+        }
+    };
+    (resolved_url, resolved_model)
+}
+
+async fn build_rsi_prompt_spec_readonly(
+    cli: &Cli,
+    model: Option<&str>,
+    harness_mode: Option<&str>,
+    without_pinned_guardrails: bool,
+) -> Result<RsiPromptSpec> {
+    let harness_override = match harness_mode.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(HarnessMode::parse_str(raw).ok_or_else(|| {
+            anyhow::anyhow!("unknown --harness-mode '{raw}' (use standard, lean, minimal, or auto)")
+        })?),
+        None => None,
+    };
+    // Read-only initialization: load_plugins=false, plugins_in_background=false -> zero MCP subprocesses.
+    let (runtime, _dir) = build_runtime(cli, false, false).await?;
+    Ok(runtime
+        .rsi_prompt_spec(model, harness_override, !without_pinned_guardrails)
+        .await)
+}
+
 fn cmd_rsi(cli: &Cli, action: RsiAction) -> Result<()> {
+    if let RsiAction::PromptSpec {
+        model,
+        harness_mode,
+        without_pinned_guardrails,
+        json,
+    } = action
+    {
+        let spec = current_thread_rt()?.block_on(build_rsi_prompt_spec_readonly(
+            cli,
+            model.as_deref(),
+            harness_mode.as_deref(),
+            without_pinned_guardrails,
+        ))?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&spec)?);
+        } else {
+            println!("model: {}", spec.model);
+            println!("harness_mode: {}", spec.harness_mode);
+            println!("is_cloud: {}", spec.is_cloud);
+            println!("is_tir: {}", spec.is_tir);
+            println!("tools: {}", spec.tools.len());
+            println!(
+                "has_pinned_guardrails: {}",
+                spec.pinned_guardrails_block.is_some()
+            );
+            println!("\n{}", spec.system_prompt);
+        }
+        return Ok(());
+    }
     let cfg = load_config(cli)?;
     let dir = ModestyConfig::expand_path(&cfg.data_dir);
     std::fs::create_dir_all(&dir)?;
     let store = RsiStore::open(dir.join("rsi.db")).context("failed to open RSI store")?;
     match action {
+        RsiAction::PromptSpec { .. } => unreachable!(),
         RsiAction::Status { last } => {
             let sc = store.scorecard(last)?;
             print!("{}", RsiStore::format_scorecard(&sc));
@@ -1423,12 +1518,14 @@ fn cmd_rsi(cli: &Cli, action: RsiAction) -> Result<()> {
             let Some(script) = find_in_repo(&rel) else {
                 anyhow::bail!("{} not found", rel.display());
             };
+            let (resolved_url, resolved_model) =
+                resolve_fast_loop_defaults(&cfg, base_url.as_deref(), model.as_deref());
             let mut cmd = std::process::Command::new(modesty_gateways::resolve_python_binary());
             cmd.arg(&script)
                 .arg("--base-url")
-                .arg(base_url)
+                .arg(resolved_url)
                 .arg("--model")
-                .arg(model);
+                .arg(resolved_model);
             if dry_run {
                 cmd.arg("--dry-run");
             }

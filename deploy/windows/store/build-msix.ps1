@@ -115,8 +115,11 @@ if ($CertPath) {
 }
 
 $MsixUploadPath = Join-Path $OutDir "Modesty-$Version.msixupload"
+$MsixUploadZip = "$MsixUploadPath.zip"
 if (Test-Path $MsixUploadPath) { Remove-Item -Force $MsixUploadPath }
-Compress-Archive -Path $MsixPath -DestinationPath $MsixUploadPath -Force
+if (Test-Path $MsixUploadZip) { Remove-Item -Force $MsixUploadZip }
+Compress-Archive -Path $MsixPath -DestinationPath $MsixUploadZip -Force
+Move-Item -Force $MsixUploadZip $MsixUploadPath
 
 Write-Host "[msix] built $MsixPath"
 Write-Host "[msix] built $MsixUploadPath"

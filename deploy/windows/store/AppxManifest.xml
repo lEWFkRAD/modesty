@@ -31,14 +31,8 @@
       Name="Windows.Desktop"
       MinVersion="10.0.19041.0"
       MaxVersionTested="10.0.26100.0" />
-    <!-- WebView2 Evergreen runtime is expected to be present on Windows 11
-         and most Windows 10 installs. If you need guaranteed cold-install
-         support, add a WebView2Runtime dependency here or bundle the
-         bootstrapper fallback in build-msix.ps1. -->
-    <PackageDependency
-      Name="Microsoft.Web.WebView2"
-      Publisher="CN=Microsoft Corporation"
-      MinVersion="1.0.0.0" />
+    <!-- WebView2 Evergreen is a Win32 system runtime (preinstalled on Windows 11),
+         not an MSIX Framework PackageDependency. -->
   </Dependencies>
   <Resources>
     <Resource Language="en-US" />

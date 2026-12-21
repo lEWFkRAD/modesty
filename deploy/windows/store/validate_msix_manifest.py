@@ -72,9 +72,12 @@ def validate(store_dir: pathlib.Path) -> list[str]:
     if deps is None:
         errors.append("missing <Dependencies> element")
     else:
+        tdf = deps.find("appx:TargetDeviceFamily", NS)
+        if tdf is None or tdf.attrib.get("Name") != "Windows.Desktop":
+            errors.append("missing TargetDeviceFamily Name='Windows.Desktop'")
         pkg_deps = [d.attrib.get("Name", "") for d in deps.findall("appx:PackageDependency", NS)]
-        if "Microsoft.Web.WebView2" not in pkg_deps:
-            errors.append("missing Microsoft.Web.WebView2 PackageDependency")
+        if "Microsoft.Web.WebView2" in pkg_deps:
+            errors.append("Microsoft.Web.WebView2 is a Win32 Evergreen runtime, not an MSIX PackageDependency")
 
     app = root.find("appx:Applications/appx:Application", NS)
     if app is None:

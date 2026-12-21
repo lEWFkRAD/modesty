@@ -8,7 +8,9 @@ param(
     [string]$MakeAppx = "",
     [string]$SignTool = "",
     [string]$CertPath = "",
-    [string]$CertPassword = ""
+    [string]$CertPassword = "",
+    [switch]$SkipTimestamp,
+    [switch]$RegenerateIcons
 )
 
 Set-StrictMode -Version Latest
@@ -35,17 +37,19 @@ foreach ($required in @(
     }
 }
 
-# Regenerate icons from desktop/icon.png when possible; fall back to checked-in Assets.
-if (Get-Command python -ErrorAction SilentlyContinue) {
-    & python (Join-Path $StoreDir "make-icons.py") --source (Join-Path $RepoRoot "desktop\icon.png") --out-dir $AssetsDir
-    if ($LASTEXITCODE -ne 0) { throw "make-icons.py failed with exit code $LASTEXITCODE" }
-} elseif (-not (Test-Path (Join-Path $AssetsDir "Square150x150Logo.png"))) {
-    throw "No make-icons.py run and $(Join-Path $AssetsDir 'Square150x150Logo.png') is missing."
+# Use checked-in Store Assets unless -RegenerateIcons is requested or Assets are missing.
+if ($RegenerateIcons -or -not (Test-Path (Join-Path $AssetsDir "Square150x150Logo.png"))) {
+    if (Get-Command python -ErrorAction SilentlyContinue) {
+        & python (Join-Path $StoreDir "make-icons.py") --source (Join-Path $RepoRoot "desktop\icon.png") --out-dir $AssetsDir
+        if ($LASTEXITCODE -ne 0) { throw "make-icons.py failed with exit code $LASTEXITCODE" }
+    } elseif (-not (Test-Path (Join-Path $AssetsDir "Square150x150Logo.png"))) {
+        throw "No make-icons.py run and $(Join-Path $AssetsDir 'Square150x150Logo.png') is missing."
+    }
 }
 
 if (-not $MakeAppx) {
-    $MakeAppx = @(Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\MakeAppx.exe" -ErrorAction SilentlyContinue |
-        Sort-Object FullName -Descending | Select-Object -First 1).FullName
+    $MakeAppx = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\MakeAppx.exe" -ErrorAction SilentlyContinue |
+        Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
 }
 if (-not $MakeAppx -or -not (Test-Path $MakeAppx)) {
     throw "MakeAppx.exe not found. Install the Windows Kit (Sdks) or pass -MakeAppx <path>."
@@ -92,13 +96,21 @@ if ($LASTEXITCODE -ne 0) { throw "MakeAppx pack failed with exit code $LASTEXITC
 
 if ($CertPath) {
     if (-not $SignTool) {
-        $SignTool = @(Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
-            Sort-Object FullName -Descending | Select-Object -First 1).FullName
+        $SignTool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
     }
     if (-not $SignTool -or -not (Test-Path $SignTool)) {
         throw "signtool.exe not found. Pass -SignTool <path> or install the Windows Kit."
     }
-    & $SignTool sign /fd SHA256 /tr http://timestamp.digicert.com /tp http://timestamp.digicert.com /f $CertPath /p $CertPassword $MsixPath
+    $SignArgs = @("sign", "/fd", "SHA256", "/f", $CertPath)
+    if ($CertPassword) {
+        $SignArgs += @("/p", $CertPassword)
+    }
+    if (-not $SkipTimestamp) {
+        $SignArgs += @("/tr", "http://timestamp.digicert.com", "/td", "SHA256")
+    }
+    $SignArgs += $MsixPath
+    & $SignTool @SignArgs
     if ($LASTEXITCODE -ne 0) { throw "signtool sign failed with exit code $LASTEXITCODE" }
 }
 

@@ -91,7 +91,8 @@ impl ModestyRuntime {
             | BuiltinTool::CtxInfo
             | BuiltinTool::Plan
             | BuiltinTool::Todo
-            | BuiltinTool::TodoList => return None,
+            | BuiltinTool::TodoList
+            | BuiltinTool::SysProbe => return None,
         };
         Some(out)
     }

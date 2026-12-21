@@ -116,6 +116,27 @@ impl ModestyRuntime {
                 json!({
                     "type": "function",
                     "function": {
+                        "name": "sys_probe",
+                        "description": "Fast read-only host probe (git status/log/diff, systemctl/journalctl, nvidia-smi, ps, df, free, ss_listen). Prefer over terminal for read-only checks.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "probe": {"type": "string", "enum": ["git_status", "git_branch", "git_show", "git_log", "git_diff", "systemctl_status", "journalctl_tail", "nvidia_smi", "ps", "df", "free", "ss_listen"]},
+                                "target": {"type": "string", "description": "Repo path (git_*) or unit name (systemctl_status/journalctl_tail)"},
+                                "unit": {"type": "string", "description": "Alias for target (systemd unit name)"},
+                                "lines": {"type": "integer", "description": "Max lines for git_log (1..=30, default 15) or journalctl_tail (1..=80, default 35)"},
+                                "rev": {"type": "string", "description": "Revision for git_show (default HEAD)"},
+                                "show_current": {"type": "boolean", "description": "git_branch: only print current branch"},
+                                "stat_only": {"type": "boolean", "description": "git_show/git_diff: --stat only"},
+                                "user": {"type": "boolean", "description": "Use --user for systemctl/journalctl"}
+                            },
+                            "required": ["probe"]
+                        }
+                    }
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
                         "name": "self_rebuild",
                         "description": "Test, build release, commit checkpoint, and optionally restart Modesty (~/modesty or $MODESTY_REPO_DIR) with rollback on health failure.",
                         "parameters": {

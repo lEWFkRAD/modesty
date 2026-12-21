@@ -54,6 +54,21 @@
           Square71x71Logo="Assets\Square71x71Logo.png" />
       </uap:VisualElements>
     </Application>
+    <!-- CLI sibling of modesty-desktop.exe, staged next to it so the
+         desktop app's exe-relative sibling lookup finds it. Exposed as its
+         own package application so `modesty` is launchable from the
+         Start menu / shell:launch without a separate install. -->
+    <Application
+      Id="ModestyCLI"
+      Executable="modesty.exe"
+      EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="Modesty (CLI)"
+        Description="Modesty command-line interface"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png"
+        BackgroundColor="#101418" />
+    </Application>
   </Applications>
   <Capabilities>
     <rescap:Capability Name="runFullTrust" />

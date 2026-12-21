@@ -342,3 +342,124 @@ test('Every selectable theme has a translucent chat tint', () => {
     assert.ok(tunable || (literal > 0 && literal < 100), theme);
   }
 });
+
+test('SetupWizard preserves keyboard focus on pack card selection and contains zero em dashes', async () => {
+  const src = read('renderer/modules/setup-wizard.js');
+  assert.doesNotMatch(src, /\u2014/, 'setup-wizard.js must contain zero em dashes');
+  assert.match(src, /ModalManager/, 'setup-wizard.js must integrate with ModalManager');
+  assert.match(src, /aria-modal/, 'setup-wizard.js must set aria-modal');
+
+  const elements = new Map();
+  let focusedPack = null;
+
+  function makeButton(packId) {
+    const handlers = {};
+    const btn = {
+      dataset: { setupPack: packId },
+      closest(sel) { return sel === '[data-setup-pack]' ? btn : null; },
+      addEventListener(ev, fn) { handlers[ev] = fn; },
+      click() { handlers.click?.({ target: btn }); },
+      focus() { focusedPack = packId; ctx.document.activeElement = btn; },
+    };
+    return btn;
+  }
+
+  let bodyButtons = [];
+  const bodyEl = {
+    _html: '',
+    contains(node) { return bodyButtons.includes(node); },
+    set innerHTML(val) {
+      this._html = val;
+      const matches = [...val.matchAll(/data-setup-pack="([^"]+)"/g)].map((m) => m[1]);
+      bodyButtons = matches.map(makeButton);
+    },
+    get innerHTML() { return this._html; },
+    querySelectorAll(sel) {
+      if (sel === '[data-setup-pack]') return bodyButtons;
+      return [];
+    },
+  };
+  const footEl = { innerHTML: '' };
+  const subEl = { textContent: '' };
+  const backdropEl = {
+    id: 'setup-wizard-backdrop',
+    classList: {
+      classes: new Set(['nocturne-modal-backdrop', 'hidden']),
+      add(c) { this.classes.add(c); },
+      remove(c) { this.classes.delete(c); },
+      contains(c) { return this.classes.has(c); },
+    },
+    setAttribute() {},
+    addEventListener() {},
+  };
+  elements.set('setup-wizard-backdrop', backdropEl);
+  elements.set('setup-wizard-body', bodyEl);
+  elements.set('setup-wizard-foot', footEl);
+  elements.set('setup-wizard-sub', subEl);
+
+  const ctx = {
+    window: {
+      StudioModules: {
+        ModalManager: { open() {}, close() {} },
+      },
+      ModestyUtils: {
+        escHtml: (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
+      },
+    },
+    document: {
+      activeElement: null,
+      body: { appendChild() {} },
+      getElementById(id) { return elements.get(id) || null; },
+      createElement() { return backdropEl; },
+    },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    URL: { revokeObjectURL() {}, createObjectURL: () => '' },
+    setTimeout,
+    clearTimeout,
+  };
+  ctx.window.window = ctx.window;
+  vm.runInNewContext(src, ctx);
+
+  await ctx.window.StudioModules.SetupWizard.init({
+    apiFetch: async (path) => {
+      if (path === '/api/setup/status') {
+        return { ok: true, json: async () => ({ first_run_needed: false }) };
+      }
+      if (path.startsWith('/api/setup/recommendations')) {
+        return {
+          ok: true,
+          json: async () => ({
+            dataset_version: '2026.12.21.1',
+            hardware: { gpus: [], ram: { total_mib: 32768 }, cpu: { model: 'CPU', logical_cores: 8 }, disk: { free_bytes: 100e9 } },
+            packs: [
+              {
+                compatible: true,
+                recommended: true,
+                fit_reason: 'Fits',
+                tradeoffs: { speed: 'Fast', quality: 'High', size_gib: 17, note: 'Note 1' },
+                pack: { pack_id: 'pack-a', display_name: 'Pack A' },
+              },
+              {
+                compatible: true,
+                recommended: false,
+                fit_reason: 'Fits',
+                tradeoffs: { speed: 'Very Fast', quality: 'High', size_gib: 16, note: 'Note 2' },
+                pack: { pack_id: 'pack-b', display_name: 'Pack B' },
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: false, status: 404 };
+    },
+  });
+
+  await ctx.window.StudioModules.SetupWizard.open();
+  assert.equal(bodyButtons.length, 2);
+  // Simulate keyboard focus on Pack B, then activating click
+  ctx.document.activeElement = bodyButtons[1];
+  bodyButtons[1].click();
+
+  assert.equal(focusedPack, 'pack-b', 'Focus must be restored onto newly rendered Pack B button');
+  assert.equal(ctx.document.activeElement.dataset.setupPack, 'pack-b');
+});

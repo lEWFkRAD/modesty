@@ -745,7 +745,7 @@ pub fn write_active_barbatos_profile(
         "backend": backend,
         "arch_tag": arch_tag,
         "gpu_model": gpu_model,
-        "gpu_count": probe.gpus.len().max(1),
+        "gpu_count": probe.gpus.len(),
         "mem_class": mem_class,
         "vram_gib": vram_gib,
         "bandwidth_gbps": bandwidth_gbps,
@@ -1215,5 +1215,48 @@ mod tests {
         assert!(uninstall_pack(&packs_dir, &data_dir, &pack.pack_id, &ds).unwrap());
         assert!(!pack_file.exists());
         assert!(is_first_run_needed(&data_dir, &packs_dir, &ds));
+
+        // Verify 0-GPU CPU-only profile writes gpu_count: 0 cleanly.
+        let cpu_only_probe = HardwareProfileProbe {
+            os: "linux".to_string(),
+            arch: "x86_64".to_string(),
+            cpu: CpuProbe {
+                model: "Generic CPU".to_string(),
+                physical_cores: 8,
+                logical_cores: 16,
+            },
+            ram: RamProbe {
+                total_mib: 16384,
+                available_mib: 12000,
+            },
+            gpus: Vec::new(),
+            disk: DiskProbe {
+                target_path: packs_dir.clone(),
+                total_bytes: 256_000_000_000,
+                free_bytes: 100_000_000_000,
+            },
+        };
+        let cpu_pack = ds
+            .packs
+            .iter()
+            .find(|p| p.pack_id == "bonsai-27b-q1_0")
+            .unwrap();
+        let cpu_profile_path =
+            write_active_barbatos_profile(&cfg_dir, &cpu_only_probe, None, cpu_pack, &sha).unwrap();
+        let cpu_parsed: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&cpu_profile_path).unwrap()).unwrap();
+        assert_eq!(cpu_parsed["hardware_fingerprint"]["gpu_count"], 0);
+        assert_eq!(cpu_parsed["hardware_fingerprint"]["vendor"], "cpu");
+        assert_eq!(
+            cpu_parsed["hardware_fingerprint"]["backend"],
+            "barbatos-cpu"
+        );
+        let cpu_recomputed = canonical_profile_sha256(
+            &cpu_parsed["hardware_fingerprint"],
+            &cpu_parsed["model_target"],
+            &cpu_parsed["runtime_config"],
+        )
+        .unwrap();
+        assert_eq!(cpu_parsed["provenance"]["profile_sha256"], cpu_recomputed);
     }
 }

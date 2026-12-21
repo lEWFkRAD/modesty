@@ -190,9 +190,15 @@ pub fn validate_dataset(dataset: &RecommendationDataset) -> Result<()> {
         {
             bail!("pack {} has empty required metadata", pack.pack_id);
         }
-        if pack.hf_subpath.contains("..")
-            || pack.filename.contains('/')
-            || pack.filename.contains('\\')
+        let trimmed_fname = pack.filename.trim();
+        let trimmed_sub = pack.hf_subpath.trim();
+        if trimmed_sub.contains("..")
+            || trimmed_sub.contains('\\')
+            || trimmed_sub.starts_with('/')
+            || trimmed_fname.contains("..")
+            || trimmed_fname == "."
+            || trimmed_fname.contains('/')
+            || trimmed_fname.contains('\\')
         {
             bail!("pack {} contains unsafe path segments", pack.pack_id);
         }
@@ -468,9 +474,11 @@ pub async fn maybe_refresh_recommendations(
     };
 
     let mut req = client.get(&url);
-    if let Some(etag) = baseline.meta.as_ref().and_then(|m| m.etag.as_deref()) {
-        if !etag.trim().is_empty() {
-            req = req.header(IF_NONE_MATCH, etag);
+    if baseline.source == DatasetSource::Cached {
+        if let Some(etag) = baseline.meta.as_ref().and_then(|m| m.etag.as_deref()) {
+            if !etag.trim().is_empty() {
+                req = req.header(IF_NONE_MATCH, etag);
+            }
         }
     }
 
@@ -1126,5 +1134,84 @@ mod tests {
 
         std::env::remove_var(ENV_NETWORK_METERED);
         std::env::remove_var(ENV_RECOMMENDATIONS_URL);
+    }
+
+    #[test]
+    fn validate_dataset_rejects_unsafe_filename_and_subpath() {
+        let base = load_bundled_dataset().unwrap();
+        let unsafe_cases = [
+            ("..", "GoodPack.basalt"),
+            (".", "GoodPack.basalt"),
+            ("../escape.basalt", "GoodPack.basalt"),
+            ("sub/pack.basalt", "GoodPack.basalt"),
+            ("sub\\pack.basalt", "GoodPack.basalt"),
+            ("GoodPack.basalt", "../escape.basalt"),
+            ("GoodPack.basalt", "dir/../escape.basalt"),
+            ("GoodPack.basalt", "/abs.basalt"),
+            ("GoodPack.basalt", "dir\\escape.basalt"),
+        ];
+        for (filename, hf_subpath) in unsafe_cases {
+            let mut ds = base.clone();
+            ds.packs[0].filename = filename.to_string();
+            ds.packs[0].hf_subpath = hf_subpath.to_string();
+            assert!(
+                validate_dataset(&ds).is_err(),
+                "expected validate_dataset to reject filename={filename:?}, hf_subpath={hf_subpath:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn corrupted_cache_ignores_stale_etag_and_refetches() {
+        let _guard = env_lock().lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let data_dir = temp_dir.path();
+
+        let mut fresh_ds = load_bundled_dataset().unwrap();
+        fresh_ds.dataset_version = "2099.03.15.1".to_string();
+        fresh_ds.packs[0].plain_note = "Recovered after corrupted cache.".to_string();
+        let body = serde_json::to_string_pretty(&fresh_ds).unwrap();
+        let etag = "\"v2099-03-15-1\"";
+
+        let (url, server_handle) = spawn_mock_dataset_server(body, etag).await;
+
+        // Corrupt cached dataset JSON, while leaving intact meta.json carrying the server's ETag.
+        fs::write(data_dir.join(RECOMMENDATIONS_FILE), "{not valid json!!!").unwrap();
+        atomic_write_json(
+            &data_dir.join(RECOMMENDATIONS_META_FILE),
+            &RecommendationMeta {
+                last_checked_unix: 1,
+                dataset_version: "2099.03.15.1".to_string(),
+                etag: Some(etag.to_string()),
+                source_url: url.clone(),
+            },
+        )
+        .unwrap();
+
+        std::env::remove_var(ENV_OFFLINE);
+        std::env::set_var(ENV_NETWORK_METERED, "0");
+        std::env::set_var(ENV_RECOMMENDATIONS_URL, &url);
+
+        let outcome = maybe_refresh_recommendations(data_dir, None, false)
+            .await
+            .unwrap();
+        assert!(
+            outcome.refreshed,
+            "corrupted cache must refetch instead of sticking on 304"
+        );
+        assert_eq!(outcome.source, DatasetSource::Cached);
+        assert_eq!(outcome.dataset.dataset_version, "2099.03.15.1");
+        assert_eq!(
+            outcome.dataset.packs[0].plain_note,
+            "Recovered after corrupted cache."
+        );
+
+        let repaired = load_recommendations(data_dir).unwrap();
+        assert_eq!(repaired.source, DatasetSource::Cached);
+        assert_eq!(repaired.dataset.dataset_version, "2099.03.15.1");
+
+        std::env::remove_var(ENV_NETWORK_METERED);
+        std::env::remove_var(ENV_RECOMMENDATIONS_URL);
+        server_handle.abort();
     }
 }

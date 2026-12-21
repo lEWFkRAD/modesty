@@ -148,11 +148,18 @@
     `;
   }
 
-  function renderSelectStep() {
+  function renderSelectStep(opts = {}) {
     const body = el('setup-wizard-body');
     const foot = el('setup-wizard-foot');
     const sub = el('setup-wizard-sub');
     if (!body || !foot) return;
+
+    const activeEl = document.activeElement;
+    const focusedPackId = activeEl?.closest?.('[data-setup-pack]')?.dataset?.setupPack || '';
+    const focusWasInBody = Boolean(activeEl && body.contains(activeEl));
+    const shouldRestorePackFocus = Boolean(
+      opts.preservePackFocus && (focusedPackId || focusWasInBody)
+    );
 
     if (sub) {
       sub.textContent = 'Select a verified Barbatos pack matched to your machine. Weights download publicly from Hugging Face with SHA-256 verification.';
@@ -233,9 +240,17 @@
     body.querySelectorAll('[data-setup-pack]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.selectedPackId = btn.dataset.setupPack || '';
-        renderSelectStep();
+        renderSelectStep({ preservePackFocus: true });
       });
     });
+    if (shouldRestorePackFocus && state.selectedPackId) {
+      const targetBtn = Array.from(body.querySelectorAll('[data-setup-pack]')).find(
+        (node) => node.dataset.setupPack === state.selectedPackId
+      );
+      if (targetBtn && typeof targetBtn.focus === 'function') {
+        targetBtn.focus({ preventScroll: true });
+      }
+    }
     el('setup-refresh-btn')?.addEventListener('click', () => loadRecommendations(true));
     el('setup-skip-btn')?.addEventListener('click', () => close({ rememberDismiss: true }));
     el('setup-install-btn')?.addEventListener('click', () => startInstall());

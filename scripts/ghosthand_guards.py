@@ -287,7 +287,10 @@ class BoundedIdempotencyStore:
         self._conflicts = 0
 
     def _prune_locked(self, now: float) -> None:
-        expired = [k for k, e in self._records.items() if e.status == "completed" and e.expires_at <= now]
+        # Expire BOTH completed and running entries: a running entry whose
+        # caller died (timeout/crash) must not pin its key in `in_progress`
+        # forever — begin() sets expires_at = now + ttl at reservation time.
+        expired = [k for k, e in self._records.items() if e.expires_at <= now]
         for k in expired:
             self._records.pop(k, None)
         while len(self._records) > self._records_max:

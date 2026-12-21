@@ -2304,7 +2304,7 @@ class UnifiedGhosthand:
             return {"action": "close", "all": True}
         return None
 
-    def act_intent(
+    def _act_intent_impl(
         self,
         goal: str,
         *,
@@ -2527,6 +2527,98 @@ class UnifiedGhosthand:
             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }
 
+    def act_intent(
+        self,
+        goal: str,
+        *,
+        workspace: str = "ghost",
+        window_title: str | None = None,
+        pid: int | None = None,
+        act_min_confidence: float = 0.70,
+        verify: bool = True,
+        allow_vision_fallback: bool = True,
+        state_id: str | None = None,
+        max_visual_drift: float = 0.06,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Guarded entry point: optional state_id admission gate + idempotency.
+
+        Mirrors cua_do: a stale/expired state_id rejects before any input is
+        sent; an idempotency_key replays the stored result instead of
+        re-executing. On execution, mints a fresh `next_state_id` from the
+        post-action frame. Non-executed outcomes (ask / risky / no match)
+        abort the reservation so a retry re-decides.
+        """
+        ws = (workspace or "ghost").lower()
+        idem_hash: str | None = None
+        if idempotency_key is not None and str(idempotency_key).strip():
+            idem_hash = canonical_request_hash(
+                {
+                    "goal": goal,
+                    "workspace": ws,
+                    "window_title": window_title,
+                    "pid": pid,
+                    "act_min_confidence": act_min_confidence,
+                    "verify": verify,
+                    "allow_vision_fallback": allow_vision_fallback,
+                }
+            )
+            mode, res = self.idempotency.begin(str(idempotency_key), idem_hash)
+            if mode == "replay" and isinstance(res, dict):
+                replayed = dict(res)
+                replayed["idempotency_replayed"] = True
+                return replayed
+            if mode in ("conflict", "in_progress", "invalid") and isinstance(res, dict):
+                return res
+
+        if state_id is not None and str(state_id).strip():
+            try:
+                before_bgr, _ = self._grab_bgr(ws)
+            except Exception:
+                before_bgr = None
+            guard = self.state_store.verify(
+                str(state_id),
+                workspace=ws,
+                current_windows=self.list_windows(ws),
+                current_bgr=before_bgr,
+                max_visual_drift=max_visual_drift,
+            )
+            if not guard.get("ok"):
+                if idem_hash is not None:
+                    self.idempotency.abort(str(idempotency_key), idem_hash)
+                return {"ok": False, "executed": False, "workspace": ws, "goal": goal, **guard}
+
+        try:
+            payload = self._act_intent_impl(
+                goal,
+                workspace=workspace,
+                window_title=window_title,
+                pid=pid,
+                act_min_confidence=act_min_confidence,
+                verify=verify,
+                allow_vision_fallback=allow_vision_fallback,
+            )
+        except Exception:
+            if idem_hash is not None:
+                self.idempotency.abort(str(idempotency_key), idem_hash)
+            raise
+
+        if payload.get("executed"):
+            try:
+                after_bgr, _ = self._grab_bgr(ws)
+            except Exception:
+                after_bgr = None
+            payload["next_state_id"] = self.state_store.mint(
+                workspace=ws, windows=self.list_windows(ws), bgr=after_bgr
+            )
+
+        if idem_hash is not None:
+            if payload.get("executed"):
+                self.idempotency.complete(str(idempotency_key), idem_hash, payload)
+            else:
+                self.idempotency.abort(str(idempotency_key), idem_hash)
+        return payload
+
     # --- Unified 5-Tool MCP Surface ---
 
     def mcp_tools_list(self) -> list[dict[str, Any]]:
@@ -2633,6 +2725,9 @@ class UnifiedGhosthand:
                     "pid": {"type": "integer"},
                     "act_min_confidence": {"type": "number"},
                     "verify": {"type": "boolean"},
+                    "state_id": {"type": "string", "description": "Optional NOCA-style state_id from cua_observe/cua_do; rejects stale or expired screen/window state before dispatching input."},
+                    "max_visual_drift": {"type": "number", "description": "Optional visual drift threshold (0..1, default 0.06) when validating state_id."},
+                    "idempotency_key": {"type": "string", "description": "Optional mutation idempotency key (1..128 chars); replays completed result on retry instead of double-clicking."},
                 },
                 "required": ["goal"],
                 "additionalProperties": False,
@@ -2780,7 +2875,12 @@ class UnifiedGhosthand:
             idem_hash: str | None = None
 
             if idem_key is not None and str(idem_key).strip():
-                idem_hash = canonical_request_hash(args)
+                # state_id / max_visual_drift are admission guards, not part of
+                # the mutation identity: re-observing between retries must
+                # still replay instead of conflicting on a fresh state_id.
+                idem_hash = canonical_request_hash(
+                    {k: v for k, v in args.items() if k not in ("state_id", "max_visual_drift")}
+                )
                 idem_mode, idem_res = self.idempotency.begin(str(idem_key), idem_hash)
                 if idem_mode == "replay" and isinstance(idem_res, dict):
                     replayed = dict(idem_res)
@@ -2986,6 +3086,9 @@ class UnifiedGhosthand:
                 pid=args.get("pid"),
                 act_min_confidence=float(args.get("act_min_confidence") or 0.70),
                 verify=bool(args.get("verify", True)),
+                state_id=args.get("state_id"),
+                max_visual_drift=float(args.get("max_visual_drift", 0.06)),
+                idempotency_key=args.get("idempotency_key"),
             )
             return {
                 "content": [{"type": "text", "text": json.dumps(payload, indent=2)}],
@@ -3463,6 +3566,9 @@ def make_handler(
                         act_min_confidence=float(body.get("act_min_confidence") or 0.70),
                         verify=bool(body.get("verify", True)),
                         allow_vision_fallback=bool(body.get("allow_vision_fallback", True)),
+                        state_id=body.get("state_id"),
+                        max_visual_drift=float(body.get("max_visual_drift", 0.06)),
+                        idempotency_key=body.get("idempotency_key"),
                     ))
                 except Exception as err:
                     self._send_json(400, {"ok": False, "error": str(err)})

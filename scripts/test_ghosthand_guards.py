@@ -112,6 +112,19 @@ class TestBoundedIdempotencyStore(unittest.TestCase):
         mode5, _ = store.begin("k2", h2)
         self.assertEqual(mode5, "execute")
 
+    def test_running_entry_expires_after_ttl(self) -> None:
+        clk = FakeClock()
+        store = BoundedIdempotencyStore(records_max=16, ttl_s=60.0, clock=clk)
+        h = canonical_request_hash({"action": "click", "x": 1, "y": 2})
+
+        mode, _ = store.begin("k-stuck", h)
+        self.assertEqual(mode, "execute")
+        # Caller died without complete()/abort(): key must not stay in_progress forever.
+        clk.advance(61.0)
+        mode2, _ = store.begin("k-stuck", h)
+        self.assertEqual(mode2, "execute")
+        store.complete("k-stuck", h, {"ok": True})
+
     def test_concurrent_duplicate_joins_inflight_execution(self) -> None:
         store = BoundedIdempotencyStore()
         h = canonical_request_hash({"action": "type", "text": "hello"})

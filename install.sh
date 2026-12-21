@@ -21,16 +21,19 @@
 # Flags:
 #   --from-source          same as MODESTY_FROM_SOURCE=1
 #   --skip-desktop         same as MODESTY_SKIP_DESKTOP=1
+#   --setup                run `modesty setup` after installation
 set -euo pipefail
 
 FROM_SOURCE="${MODESTY_FROM_SOURCE:-0}"
 SKIP_DESKTOP="${MODESTY_SKIP_DESKTOP:-0}"
+RUN_SETUP=0
 for arg in "$@"; do
   case "${arg}" in
     --from-source) FROM_SOURCE=1 ;;
     --skip-desktop) SKIP_DESKTOP=1 ;;
+    --setup) RUN_SETUP=1 ;;
     *)
-      echo "Error: unknown argument '${arg}'. Usage: install.sh [--from-source] [--skip-desktop]" >&2
+      echo "Error: unknown argument '${arg}'. Usage: install.sh [--from-source] [--skip-desktop] [--setup]" >&2
       exit 2
       ;;
   esac
@@ -104,6 +107,11 @@ if [[ "${FROM_SOURCE}" == "1" ]]; then
   build_from_source
   if [[ -x "${INSTALL_DIR}/modesty" ]]; then
     "${INSTALL_DIR}/modesty" --version || true
+    if [[ "${RUN_SETUP}" == "1" ]]; then
+      "${INSTALL_DIR}/modesty" setup
+    else
+      echo "Run 'modesty setup' or launch Modesty Desktop to select and download your local model."
+    fi
   fi
   exit 0
 fi
@@ -187,4 +195,9 @@ if ! command -v modesty >/dev/null 2>&1; then
   echo "Installed. Add ${INSTALL_DIR} to your PATH, then run: modesty --version"
 else
   "${INSTALL_DIR}/modesty" --version || true
+fi
+if [[ "${RUN_SETUP}" == "1" && -x "${INSTALL_DIR}/modesty" ]]; then
+  "${INSTALL_DIR}/modesty" setup
+else
+  echo "Run 'modesty setup' or launch Modesty Desktop to select and download your local model."
 fi

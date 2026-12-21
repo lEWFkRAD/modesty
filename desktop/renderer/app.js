@@ -533,6 +533,10 @@ document.addEventListener('keydown', (e) => {
       window.StudioModules.SitesPanel.close();
       return;
     }
+    if (window.StudioModules?.SetupWizard?.isOpen?.()) {
+      window.StudioModules.SetupWizard.close({ rememberDismiss: true });
+      return;
+    }
     for (const mid of ['nocturne-model-modal', 'nocturne-slash-modal', 'nocturne-artifact-modal']) {
       const m = document.getElementById(mid);
       if (m && !m.classList.contains('hidden')) {
@@ -2734,6 +2738,7 @@ async function init() {
   window.StudioModules?.SitesPanel?.init?.(studioHost);
   window.StudioModules?.SplitChat?.init?.(studioHost);
   window.StudioModules?.UpdatesPanel?.init?.(studioHost);
+  window.StudioModules?.SetupWizard?.init?.(studioHost);
   window.StudioModules?.VoiceSight?.init?.(studioHost);
 
   $$('.nav-item').forEach((b) => { b.onclick = () => switchView(b.dataset.view); });

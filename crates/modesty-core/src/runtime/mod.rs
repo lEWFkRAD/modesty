@@ -2078,6 +2078,22 @@ impl ModestyRuntime {
         }
     }
 
+    pub fn active_base_url(&self) -> String {
+        self.basalt.base_url()
+    }
+
+    /// Reload the active `BasaltClient` endpoint URL and optionally update the active model
+    /// at runtime without restarting `ModestyRuntime`.
+    pub async fn reload_basalt_endpoint(&self, base_url: &str, model: Option<&str>) {
+        let trimmed_url = base_url.trim();
+        if !trimmed_url.is_empty() {
+            self.basalt.set_base_url(trimmed_url);
+        }
+        if let Some(m) = model {
+            self.set_model(m).await;
+        }
+    }
+
     pub async fn active_thinking_level(&self) -> ThinkingLevel {
         *self.live_thinking_level.read().await
     }

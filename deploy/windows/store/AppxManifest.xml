@@ -23,22 +23,16 @@
     ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>Modesty</DisplayName>
-    <PublisherDisplayName>Onyx Intelligence Systems</PublisherDisplayName>
-    <Logo>Assets\Square150x150Logo.png</Logo>
+    <PublisherDisplayName>Onyx Intelligence Systems LLC</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
   <Dependencies>
     <TargetDeviceFamily
       Name="Windows.Desktop"
       MinVersion="10.0.19041.0"
       MaxVersionTested="10.0.26100.0" />
-    <!-- WebView2 Evergreen runtime is expected to be present on Windows 11
-         and most Windows 10 installs. If you need guaranteed cold-install
-         support, add a WebView2Runtime dependency here or bundle the
-         bootstrapper fallback in build-msix.ps1. -->
-    <PackageDependency
-      Name="Microsoft.Web.WebView2"
-      Publisher="CN=Microsoft Corporation"
-      MinVersion="1.0.0.0" />
+    <!-- WebView2 Evergreen is a Win32 system runtime (preinstalled on Windows 11),
+         not an MSIX Framework PackageDependency. -->
   </Dependencies>
   <Resources>
     <Resource Language="en-US" />
@@ -50,10 +44,15 @@
       EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
         DisplayName="Modesty"
-        Description="Local-first AI agent desktop app (Barbatos / Qwen4)"
+        Description="Local-first AI agent desktop app (Barbatos / Muse Glimmer and Qwen4)"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png"
-        BackgroundColor="#101418" />
+        BackgroundColor="#101418">
+        <uap:DefaultTile
+          Wide310x150Logo="Assets\Wide310x150Logo.png"
+          Square310x310Logo="Assets\Square310x310Logo.png"
+          Square71x71Logo="Assets\Square71x71Logo.png" />
+      </uap:VisualElements>
     </Application>
   </Applications>
   <Capabilities>

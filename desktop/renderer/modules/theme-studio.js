@@ -658,7 +658,7 @@
     '--code-bg', '--code-fg', '--code-text', '--green', '--amber', '--red',
     '--font-display', '--font-sans', '--radius', '--radius-sm', '--radius-lg',
     '--theme-line-height', '--theme-density-gap', '--theme-font-scale',
-    '--theme-glass-blur', '--theme-surface-glass', '--theme-card-shadow',
+    '--theme-glass-blur', '--theme-surface-glass', '--theme-card-shadow', '--glass-tint',
   ];
 
   function fontStackFor(name) {
@@ -678,14 +678,19 @@
   let desktopBgAnimator = null;
 
   function ensureDesktopBgCanvas() {
-    const pane = document.getElementById('chat-pane');
-    if (!pane) return null;
-    if (liveDesktopCanvas && liveDesktopCanvas.isConnected) return liveDesktopCanvas;
+    const stage = document.getElementById('chat-stage') || document.getElementById('chat-pane');
+    if (!stage) return null;
+    if (liveDesktopCanvas && liveDesktopCanvas.isConnected) {
+      if (liveDesktopCanvas.parentNode !== stage) {
+        stage.insertBefore(liveDesktopCanvas, stage.firstChild);
+      }
+      return liveDesktopCanvas;
+    }
     const c = document.createElement('canvas');
     c.id = 'custom-theme-bg-canvas';
     c.className = 'custom-theme-bg-canvas';
     c.setAttribute('aria-hidden', 'true');
-    pane.insertBefore(c, pane.firstChild);
+    stage.insertBefore(c, stage.firstChild);
     liveDesktopCanvas = c;
     return c;
   }
@@ -725,6 +730,7 @@
     document.body.setAttribute('data-anim-level', (safe.effects && safe.effects.animation) || 'full');
 
     root.setProperty('--bg', toCssColor(c.background));
+    root.setProperty('--glass-tint', `color-mix(in srgb, ${toCssColor(c.background)} calc(var(--glass-alpha, 0.78) * 100%), transparent)`);
     root.setProperty('--bg-deep', toCssColor(c.backgroundDeep));
     root.setProperty('--bg-elevated', toCssColor(c.surface));
     root.setProperty('--bg-panel', toCssColor(c.surface));

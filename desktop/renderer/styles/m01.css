@@ -99,9 +99,9 @@
 .nocturne-chip.active { background: var(--accent); color: var(--accent-fg, var(--accent-ink, #ffffff)); border-color: transparent; font-weight: 600; }
 .nocturne-modal-body { padding: 16px 18px; overflow-y: auto; flex: 1; }
 .nocturne-cmd-grid, .nocturne-art-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.nocturne-cmd-card, .nocturne-art-card { padding: 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--bg); display: flex; flex-direction: column; gap: 5px; }
+.nocturne-cmd-card, .nocturne-art-card { padding: 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); display: flex; flex-direction: column; gap: 5px; transition: border-color 0.14s ease, background-color 0.14s ease; }
 .nocturne-cmd-card { cursor: pointer; }
-.nocturne-cmd-card:hover { border-color: var(--accent); }
+.nocturne-cmd-card:hover, .nocturne-art-card:hover { border-color: var(--border-strong); background: var(--bg-hover); }
 .nocturne-cmd-top, .nocturne-art-top { display: flex; align-items: center; gap: 8px; }
 .nocturne-cmd-cat, .nocturne-art-badge { font-size: 10px; font-family: var(--font-mono); padding: 2px 6px; background: var(--accent-soft, rgba(229,180,84,0.14)); color: var(--accent); }
 .nocturne-art-sub { font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); }
@@ -286,7 +286,7 @@
 .nm-custom-foot input { flex: 1; }
 /* ── Instrument (Teenage Engineering OP-1 Field Bead-Blasted Aluminum + Optical Glass) ── */
 
-body[data-theme="instrument"] .workspace, body[data-theme="instrument"] #chat-pane {
+body[data-theme="instrument"] .workspace, body[data-theme="instrument"] .chat-pane {
   background-color: var(--bg);
   background-image: var(--al-grain), linear-gradient(155deg, #e7e6e1 0%, #dfded9 48%, #d5d4ce 100%);
   background-size: 96px 96px, 100% 100%;
@@ -782,17 +782,17 @@ body .chat-pane.is-empty .composer-dock { background: transparent; }
 .split-chat-divider.hidden { display: none; }
 .split-seam-line {
   position: absolute;
-  top: 12px;
-  bottom: 12px;
+  top: 10px;
+  bottom: 10px;
   left: 50%;
   width: 1px;
   transform: translateX(-50%);
-  background: var(--border-strong);
-  opacity: 0;
-  transition: opacity 0.16s ease, background 0.16s ease;
+  background: var(--border);
+  opacity: 0.55;
+  transition: opacity 0.16s ease, background-color 0.16s ease;
   pointer-events: none;
 }
-.split-chat-divider:hover .split-seam-line { opacity: 0.7; }
+.split-chat-divider:hover .split-seam-line { opacity: 0.9; background: var(--border-strong); }
 .split-chat-divider.dragging .split-seam-line { opacity: 1; background: var(--accent); }
 .split-ratio-pill {
   position: absolute;
@@ -834,6 +834,80 @@ body.is-resizing-split iframe { pointer-events: none !important; }
   z-index: 10;
 }
 #chat-stage.split-chat-open .chat-pane.split-pane-focused::before { background: var(--accent); }
+.split-pane-bar {
+  display: none;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-elevated) 55%, transparent);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  user-select: none;
+  cursor: grab;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+#chat-stage.split-chat-open .split-pane-bar { display: flex; }
+#chat-stage.split-chat-open .chat-pane.is-empty > .split-pane-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 8;
+}
+.split-pane-bar:hover { background: var(--bg-hover); color: var(--text); }
+.split-pane-bar:active { cursor: grabbing; }
+.chat-pane.split-pane-focused > .split-pane-bar { color: var(--text); }
+.split-pane-grip { display: inline-flex; align-items: center; color: var(--text-dim); flex-shrink: 0; opacity: 0.72; }
+.split-pane-bar:hover .split-pane-grip { color: var(--text); opacity: 1; }
+.split-pane-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.split-pane-close {
+  width: 22px;
+  height: 22px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-dim);
+  display: inline-grid;
+  place-items: center;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.split-pane-close:hover { background: var(--bg-hover); color: var(--text); }
+.split-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: var(--z-toast);
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 260px;
+  padding: 7px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--accent-border);
+  background: color-mix(in srgb, var(--bg-elevated) 92%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 600;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.36);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  will-change: transform;
+}
+body.is-dragging-chat { cursor: grabbing !important; user-select: none !important; }
+body.is-dragging-chat iframe { pointer-events: none !important; }
 .split-meta-chip { font-size: 11.5px; padding: 3px 9px; }
 .split-ctx-menu {
   position: fixed;
@@ -1616,7 +1690,7 @@ body[data-theme="rack"]:not([data-active-view="chat"]) .workspace, body[data-the
   :is(body[data-theme="rack"], body[data-theme="nocturne"], body[data-theme="m01-pill"]) .workspace { margin-right: 0; }
 }
 :is(body[data-theme="rack"], body[data-theme="nocturne"], body[data-theme="m01-pill"]) .scope-hairline { height: 1.5px; opacity: 0.42; }
-:is(body[data-theme="rack"], body[data-theme="nocturne"], body[data-theme="m01-pill"]) #chat-pane {
+:is(body[data-theme="rack"], body[data-theme="nocturne"], body[data-theme="m01-pill"]) #chat-stage {
   background-color: transparent;
   background-image: radial-gradient(90% 55% at 50% 0%, rgba(108, 242, 234, 0.018) 0%, transparent 65%);
 }

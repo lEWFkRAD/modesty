@@ -9,7 +9,7 @@ use std::time::Duration;
 use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-use tao::window::{Icon, Window, WindowBuilder};
+use tao::window::{Icon, ResizeDirection, Window, WindowBuilder};
 use wry::http::header::{HeaderValue, CONTENT_TYPE};
 use wry::http::{Response, StatusCode};
 use wry::{NewWindowResponse, PermissionKind, PermissionResponse, WebView, WebViewBuilder};
@@ -624,6 +624,7 @@ fn handle_ipc(ctx: IpcCtx<'_>, id: u64, cmd: &str, args: Value) {
                     "glassWindowSaved": glass_saved,
                     "uiScale": ui_scale,
                     "appVersion": APP_VERSION,
+                    "frameless": !cfg.widget_mode && std::env::var("MODESTY_NATIVE_TITLEBAR").as_deref() != Ok("1"),
                     "desktopPlatform": desktop_plat,
                     "serverPlatform": server_plat,
                 }),
@@ -793,7 +794,31 @@ fn handle_ipc(ctx: IpcCtx<'_>, id: u64, cmd: &str, args: Value) {
         }
         "window:maximize" => {
             window.set_maximized(!window.is_maximized());
+            send_ipc_reply(webview, id, true, &Value::Bool(window.is_maximized()));
+        }
+        "window:is-maximized" => {
+            send_ipc_reply(webview, id, true, &Value::Bool(window.is_maximized()));
+        }
+        "window:start-drag" => {
+            let _ = window.drag_window();
             send_ipc_reply(webview, id, true, &Value::Bool(true));
+        }
+        "window:start-resize" => {
+            let dir = match args.get("dir").and_then(|v| v.as_str()).unwrap_or("") {
+                "n" => Some(ResizeDirection::North),
+                "s" => Some(ResizeDirection::South),
+                "e" => Some(ResizeDirection::East),
+                "w" => Some(ResizeDirection::West),
+                "ne" => Some(ResizeDirection::NorthEast),
+                "nw" => Some(ResizeDirection::NorthWest),
+                "se" => Some(ResizeDirection::SouthEast),
+                "sw" => Some(ResizeDirection::SouthWest),
+                _ => None,
+            };
+            if let Some(d) = dir {
+                let _ = window.drag_resize_window(d);
+            }
+            send_ipc_reply(webview, id, true, &Value::Bool(dir.is_some()));
         }
         "window:close" => {
             send_ipc_reply(webview, id, true, &Value::Bool(true));
@@ -1060,13 +1085,22 @@ fn main() -> wry::Result<()> {
             .with_min_inner_size(LogicalSize::new(WIDGET_COMPACT_W, WIDGET_COMPACT_H))
             .with_decorations(false)
             .with_transparent(true)
+            .with_background_color((0, 0, 0, 0))
             .with_resizable(false)
             .with_always_on_top(pinned)
     } else {
-        wb.with_title("Modesty")
+        let native_bar = std::env::var("MODESTY_NATIVE_TITLEBAR").as_deref() == Ok("1");
+        let main_wb = wb
+            .with_title("Modesty")
             .with_inner_size(LogicalSize::new(1340.0, 860.0))
             .with_min_inner_size(LogicalSize::new(920.0, 620.0))
-            .with_transparent(glass_window)
+            .with_decorations(native_bar)
+            .with_transparent(glass_window);
+        if glass_window {
+            main_wb.with_background_color((0, 0, 0, 0))
+        } else {
+            main_wb
+        }
     };
     #[cfg(windows)]
     let wb = if glass_window && !widget_mode {

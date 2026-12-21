@@ -446,7 +446,7 @@ impl ModestyRuntime {
                                 "context": {"type": "string", "description": "Optional context or constraints (spawn)"},
                                 "read_only": {"type": "boolean", "description": "Restrict to read-only tools"},
                                 "wait": {"type": "boolean", "description": "Wait for completion (default true for spawn)"},
-                                "max_steps": {"type": "integer", "description": "Max rounds (1-20, default 8 spawn / 6 steer)"},
+                                "max_steps": {"type": "integer", "description": "Max rounds (1-50, default 50 spawn / 50 steer)"},
                                 "model": {"type": "string", "description": "Optional model override"},
                                 "thinking_level": {"type": "string", "enum": ["off", "low", "medium", "high", "max"], "description": "Optional thinking effort override"},
                                 "tools": {"type": "array", "items": {"type": "string"}, "description": "Optional tool name allowlist"},

@@ -1321,7 +1321,7 @@ impl AppState {
                         running: true,
                         status: "running".to_string(),
                         step: 0,
-                        max_steps: 8,
+                        max_steps: 50,
                         tool_calls: 0,
                         activity: "running…".to_string(),
                         elapsed_ms: 0,

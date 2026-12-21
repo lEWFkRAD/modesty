@@ -116,7 +116,7 @@ pub(super) async fn handle_subagents_modal_key(
                                     prompt: trimmed,
                                     context: None,
                                     read_only: None,
-                                    max_steps: 8,
+                                    max_steps: 50,
                                     execution_timeout_secs: 300,
                                     model: None,
                                     thinking_level: None,

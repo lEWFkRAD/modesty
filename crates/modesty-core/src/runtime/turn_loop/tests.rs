@@ -2109,6 +2109,75 @@ mod bm_prefix_memory_tests {
             .await;
         assert_eq!(sys_scoped, sys_scoped_2);
     }
+    #[tokio::test]
+    async fn bm_prefix_same_name_scope_with_different_bank_rebuilds_head() {
+        // MOD-288: scope identity is the whole definition, not just its name.
+        // Two scopes named identically but with different hindsight banks must not
+        // share a frozen head — the second would otherwise leak the first bank.
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = test_config(&dir, "native");
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let sid = rt.create_session().await;
+        let scope_a: crate::scopes::ScopeDefinition = serde_json::from_value(json!({
+            "name": "private-lab", "label": "Lab A", "hindsight_bank": "bank-alpha-1213"
+        }))
+        .unwrap();
+        let scope_b: crate::scopes::ScopeDefinition = serde_json::from_value(json!({
+            "name": "private-lab", "label": "Lab B", "hindsight_bank": "bank-beta-1213",
+            "enabled_plugins": ["plugin-beta-1213"]
+        }))
+        .unwrap();
+        let (sys_a, _) = rt
+            .session_system_prompt_and_memory_delta(&sid, Some(&scope_a))
+            .await;
+        assert!(sys_a.contains("bank-alpha-1213"), "warm head must use bank A");
+        let (sys_b, delta_b) = rt
+            .session_system_prompt_and_memory_delta(&sid, Some(&scope_b))
+            .await;
+        assert!(delta_b.is_none());
+        assert_ne!(sys_b, sys_a, "same-name scope change must rebuild, not hit");
+        assert!(sys_b.contains("bank-beta-1213"));
+        assert!(!sys_b.contains("bank-alpha-1213"), "stale bank A leaked into rebuilt head");
+        // Cold replay of scope B must match the rebuilt warm head byte-for-byte.
+        let cold = rt.create_session().await;
+        let (cold_sys, _) = rt
+            .session_system_prompt_and_memory_delta(&cold, Some(&scope_b))
+            .await;
+        assert_eq!(sys_b, cold_sys);
+        // Switching back to A rebuilds again (no spurious match on name alone).
+        let (sys_a2, _) = rt
+            .session_system_prompt_and_memory_delta(&sid, Some(&scope_a))
+            .await;
+        assert_eq!(sys_a2, sys_a);
+    }
+
+    #[tokio::test]
+    async fn bm_prefix_orders_replacement_and_deletion_rebuild_head() {
+        // MOD-288: ORDERS.md is baked into message 0, so replacing or deleting it
+        // must rebuild the head (old order absent), not serve the frozen prefix.
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = test_config(&dir, "native");
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let sid = rt.create_session().await;
+        std::fs::write(dir.path().join("ORDERS.md"), "1. ORDER_ALPHA_1213: use port 4001").unwrap();
+        let (sys_a, _) = rt.session_system_prompt_and_memory_delta(&sid, None).await;
+        assert!(sys_a.contains("ORDER_ALPHA_1213"));
+        std::fs::write(dir.path().join("ORDERS.md"), "1. ORDER_BETA_1213: use port 9009").unwrap();
+        let (sys_b, delta_b) = rt.session_system_prompt_and_memory_delta(&sid, None).await;
+        assert!(delta_b.is_none());
+        assert_ne!(sys_b, sys_a);
+        assert!(sys_b.contains("ORDER_BETA_1213"));
+        assert!(!sys_b.contains("ORDER_ALPHA_1213"), "stale order leaked into rebuilt head");
+        let cold = rt.create_session().await;
+        let (cold_sys, _) = rt.session_system_prompt_and_memory_delta(&cold, None).await;
+        assert_eq!(sys_b, cold_sys, "rebuilt head must match fresh cold composition");
+        std::fs::remove_file(dir.path().join("ORDERS.md")).unwrap();
+        let (sys_c, _) = rt.session_system_prompt_and_memory_delta(&sid, None).await;
+        assert_ne!(sys_c, sys_b);
+        assert!(!sys_c.contains("ORDER_ALPHA_1213"));
+        assert!(!sys_c.contains("ORDER_BETA_1213"));
+    }
+
     #[test]
     fn phatic_greeting_classifier_matches_greetings_and_rejects_tasks() {
         for p in [

@@ -512,6 +512,24 @@ impl ModestyRuntime {
         let cur_mem = self.read_memory_file("MEMORY.md");
         let cur_user = self.read_memory_file("USER.md");
         let cur_soul = self.read_memory_file("SOUL.md");
+        // MOD-288: a frozen head is only valid for the exact scope definition and the
+        // orders/repo-rules bytes compose baked into it — not just the scope name.
+        let scope_fingerprint = scope
+            .map(|s| serde_json::to_string(s).unwrap_or_else(|_| s.name.clone()))
+            .unwrap_or_default();
+        let head_inputs_fingerprint = {
+            let dir = self.data_dir_path();
+            let mut fp = format!(
+                "{}\0{}",
+                read_orders_md_capped(&firm_orders_md_path(&dir)),
+                read_orders_md_capped(&orders_md_path(&dir))
+            );
+            if let Some((_, rules)) = load_repo_rules(Path::new(&self.config.cwd)) {
+                fp.push('\0');
+                fp.push_str(&rules);
+            }
+            fp
+        };
 
         let cached_outcome = {
             let mut map = self
@@ -521,6 +539,8 @@ impl ModestyRuntime {
             if let Some(entry) = map.get_mut(session_id) {
                 if !entry.system_prompt.is_empty()
                     && entry.scope_name == scope_name
+                    && entry.scope_fingerprint == scope_fingerprint
+                    && entry.head_inputs_fingerprint == head_inputs_fingerprint
                     && entry.base_prompt == base_prompt
                     && entry.model_mode_key == mode_key
                     && entry.user_md_snapshot.trim() == cur_user.trim()
@@ -572,6 +592,8 @@ impl ModestyRuntime {
                     user_md_snapshot: cur_user,
                     soul_md_snapshot: cur_soul,
                     scope_name,
+                    scope_fingerprint,
+                    head_inputs_fingerprint,
                     base_prompt,
                     model_mode_key: mode_key,
                     last_used_seq: seq,
@@ -630,6 +652,8 @@ impl ModestyRuntime {
                 user_md_snapshot: String::new(),
                 soul_md_snapshot: String::new(),
                 scope_name: None,
+                scope_fingerprint: String::new(),
+                head_inputs_fingerprint: String::new(),
                 base_prompt: String::new(),
                 model_mode_key: String::new(),
                 last_used_seq: seq,

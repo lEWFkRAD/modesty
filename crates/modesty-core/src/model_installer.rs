@@ -500,7 +500,17 @@ where
         )));
     }
 
-    let total_bytes = resp.content_length().unwrap_or(pack.size_bytes);
+    let content_length = resp.content_length();
+    let max_allowed_bytes = max_allowed_download_bytes(pack.size_bytes, content_length);
+    if let Some(cl) = content_length {
+        if cl > max_allowed_bytes {
+            return Err(PackInstallError::DownloadFailed(format!(
+                "{download_url} advertised Content-Length {cl} bytes, exceeding allowed maximum {max_allowed_bytes} bytes"
+            )));
+        }
+    }
+
+    let total_bytes = content_length.unwrap_or(pack.size_bytes);
     let mut part_file = File::create(&part_path).map_err(|e| {
         PackInstallError::Io(format!("failed to create {}: {e}", part_path.display()))
     })?;
@@ -521,6 +531,14 @@ where
                 )));
             }
         };
+        let next_received = received_bytes.saturating_add(chunk.len() as u64);
+        if next_received > max_allowed_bytes {
+            drop(part_file);
+            let _ = fs::remove_file(&part_path);
+            return Err(PackInstallError::DownloadFailed(format!(
+                "download for {download_url} exceeded allowed size cap ({next_received} > {max_allowed_bytes} bytes)"
+            )));
+        }
         if let Err(e) = part_file.write_all(&chunk) {
             drop(part_file);
             let _ = fs::remove_file(&part_path);
@@ -530,7 +548,7 @@ where
             )));
         }
         hasher.update(&chunk);
-        received_bytes = received_bytes.saturating_add(chunk.len() as u64);
+        received_bytes = next_received;
         if received_bytes.saturating_sub(last_reported_bytes) >= 512 * 1024
             || (total_bytes > 0 && received_bytes >= total_bytes)
         {
@@ -944,6 +962,23 @@ pub fn uninstall_pack(
     Ok(true)
 }
 
+const MAX_FALLBACK_PACK_BYTES: u64 = 128 * 1024 * 1024 * 1024;
+const MAX_PACK_SIZE_TOLERANCE_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Compute the fail-closed upper bound on streamed download bytes before SHA-256 verification.
+/// Allows up to +5% (capped at 512 MiB) above `declared_pack_bytes` for rounded catalog sizes,
+/// preventing an unbounded stream from filling disk before the hash check runs.
+fn max_allowed_download_bytes(declared_pack_bytes: u64, content_length: Option<u64>) -> u64 {
+    if declared_pack_bytes > 0 {
+        let tolerance = (declared_pack_bytes / 20).min(MAX_PACK_SIZE_TOLERANCE_BYTES);
+        declared_pack_bytes.saturating_add(tolerance)
+    } else if let Some(cl) = content_length.filter(|&n| n > 0) {
+        cl.min(MAX_FALLBACK_PACK_BYTES)
+    } else {
+        MAX_FALLBACK_PACK_BYTES
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1131,6 +1166,29 @@ mod tests {
             disk_err,
             PackInstallError::InsufficientDiskSpace { .. }
         ));
+
+        // 5. Oversized download (server delivers more bytes than pack.size_bytes + tolerance)
+        // fails closed and leaves no .part or installed artifact behind.
+        let tiny_declared_pack = sample_pack("Oversize.basalt", &valid_sha, 10);
+        let (oversize_url, oversize_server) = spawn_mock_hf_server(vec![(
+            "/lEWFkRAD/Barbatos-Packs/resolve/main/Oversize.basalt".to_string(),
+            vec![b'X'; 2048],
+        )])
+        .await;
+        std::env::set_var(ENV_HF_BASE_URL, &oversize_url);
+        let oversize_err = download_and_install_pack(
+            "lEWFkRAD/Barbatos-Packs",
+            &tiny_declared_pack,
+            &packs_dir,
+            0,
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(oversize_err, PackInstallError::DownloadFailed(_)));
+        assert!(!packs_dir.join("Oversize.basalt.part").exists());
+        assert!(!packs_dir.join("Oversize.basalt").exists());
+        oversize_server.abort();
 
         std::env::remove_var(ENV_HF_BASE_URL);
         std::env::remove_var(ENV_ALLOW_LOCAL_HF);

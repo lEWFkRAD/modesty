@@ -563,37 +563,41 @@ fn async_stream_from_setup_job(
 }
 
 pub(crate) async fn api_setup_complete(
-    State(rt): State<Arc<ModestyRuntime>>,
+    State(state): State<crate::AppState>,
     Json(req): Json<Option<SetupCompleteRequest>>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
+    let rt = &state.runtime;
     let data_dir = rt.data_dir_path();
-    let mut state = load_first_run_state(&data_dir).unwrap_or_default();
-    state.completed = true;
+    let mut state_doc = load_first_run_state(&data_dir).unwrap_or_default();
+    state_doc.completed = true;
     if let Some(pid) = req
         .and_then(|r| r.pack_id)
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
     {
-        state.installed_pack_id = Some(pid);
+        state_doc.installed_pack_id = Some(pid);
     }
-    if state.active_model.is_none() {
-        state.active_model = Some(rt.active_model().await);
+    if state_doc.active_model.is_none() {
+        state_doc.active_model = Some(rt.active_model().await);
     }
-    state.updated_at = Utc::now().to_rfc3339();
-    save_first_run_state(&data_dir, &state)
+    state_doc.updated_at = Utc::now().to_rfc3339();
+    save_first_run_state(&data_dir, &state_doc)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
 
-    let pairing = crate::web::pairing_offer(&data_dir).map(|(url, _token, name, payload)| {
+    let pairing = crate::web::pairing_offer(&state).map(|offer| {
         json!({
-            "url": url,
-            "name": name,
-            "payload": payload,
+            "mode": offer.mode,
+            "url": offer.url,
+            "name": offer.name,
+            "payload": offer.payload,
+            "relay_url": offer.relay_url,
+            "peer_id": offer.peer_id,
         })
     });
 
     Ok(Json(json!({
         "ok": true,
-        "first_run_state": state,
+        "first_run_state": state_doc,
         "pairing_available": pairing.is_some(),
         "pairing": pairing,
     })))

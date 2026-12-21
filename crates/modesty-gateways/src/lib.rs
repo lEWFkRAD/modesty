@@ -23,6 +23,9 @@ mod push;
 mod routes;
 mod sse_coalesce;
 mod telegram;
+pub mod tunnel;
+pub mod tunnel_cloudflare;
+pub mod tunnel_relay;
 mod voice_stream;
 mod web;
 
@@ -159,14 +162,18 @@ pub struct AppState {
     pub runtime: Arc<ModestyRuntime>,
     pub peer_workers: Arc<peers_worker::PeerWorkerRegistry>,
     pub setup: Arc<routes::setup::SetupManager>,
+    pub tunnel: Arc<tunnel::TunnelManager>,
 }
 
 impl AppState {
     pub fn new(runtime: Arc<ModestyRuntime>) -> Self {
+        let tunnel_cfg = runtime.config.resolved_tunnel();
+        let data_dir = runtime.data_dir_path();
         Self {
             runtime,
             peer_workers: Arc::new(peers_worker::PeerWorkerRegistry::new()),
             setup: Arc::new(routes::setup::SetupManager::new()),
+            tunnel: Arc::new(tunnel::TunnelManager::from_config(tunnel_cfg, data_dir)),
         }
     }
 }
@@ -186,6 +193,12 @@ impl axum::extract::FromRef<AppState> for Arc<peers_worker::PeerWorkerRegistry> 
 impl axum::extract::FromRef<AppState> for Arc<routes::setup::SetupManager> {
     fn from_ref(state: &AppState) -> Self {
         Arc::clone(&state.setup)
+    }
+}
+
+impl axum::extract::FromRef<AppState> for Arc<tunnel::TunnelManager> {
+    fn from_ref(state: &AppState) -> Self {
+        Arc::clone(&state.tunnel)
     }
 }
 
@@ -727,6 +740,16 @@ pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<
         }
     });
     let app = build_router_with_state(state.clone());
+    // Start the configured zero-dependency gateway tunnel asynchronously in the background
+    // so server startup never blocks or fails when MODESTY_OFFLINE=1 or the relay is unreachable.
+    let tunnel_mgr = state.tunnel.clone();
+    let tunnel_router = app.clone();
+    let tunnel_data_dir = runtime.data_dir_path();
+    tokio::spawn(async move {
+        if let Err(err) = tunnel_mgr.start(tunnel_router, &tunnel_data_dir).await {
+            tracing::warn!("gateway tunnel startup deferred: {err:#}");
+        }
+    });
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await
         .with_context(|| format!("failed to bind {bind_addr}"))?;
@@ -735,8 +758,11 @@ pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<
         .with_graceful_shutdown(shutdown_signal())
         .await
         .context("web server error")?;
-    // The server has stopped: terminate supervised site processes and Barbatos engine
-    // subprocesses so they do not outlive the gateway or keep holding their ports.
+    // The server has stopped: terminate tunnel workers, supervised site processes, and
+    // Barbatos engine subprocesses so they do not outlive the gateway.
+    if let Err(err) = state.tunnel.stop().await {
+        tracing::warn!("gateway tunnel shutdown error: {err:#}");
+    }
     state.setup.engine.stop().await;
     runtime.sites.shutdown_all().await;
     Ok(())

@@ -1,0 +1,366 @@
+{
+  "schema_version": 1,
+  "dataset_version": "2026.12.21.1",
+  "updated_at": "2026-12-21T00:00:00Z",
+  "hf_repo": "lEWFkRAD/Barbatos-Packs",
+  "packs": [
+    {
+      "pack_id": "muse-glimmer-1.5-30b-nvfp4",
+      "display_name": "Muse Glimmer 1.5 (30B)",
+      "family": "muse_glimmer",
+      "barbatos_arch": "muse_glimmer",
+      "served_model_id": "glimmer-1.5-abliterated",
+      "hf_subpath": "Muse-Glimmer-1.5-30B-NVFP4.basalt",
+      "filename": "Muse-Glimmer-1.5-30B-NVFP4.basalt",
+      "sha256": "pending",
+      "size_bytes": 18253611008,
+      "min_vram_gib": 20.0,
+      "min_ram_gib": 24.0,
+      "min_disk_gib": 22.0,
+      "backends": ["cuda"],
+      "dflash2_pack_id": "muse-glimmer-1.5-30b-dflash2",
+      "speed_label": "Very Fast",
+      "quality_label": "Flagship Candidate",
+      "plain_note": "Low-latency local creative and coding model tuned for 24 GB and larger NVIDIA GPUs.",
+      "status": "candidate"
+    },
+    {
+      "pack_id": "qwen4-35b-a3b-nvfp4-q8coda",
+      "display_name": "Qwen4-35B-A3B (NVFP4 + Q8 Coda)",
+      "family": "qwen4",
+      "barbatos_arch": "qwen4_moe",
+      "served_model_id": "qwen4-35b-a3b",
+      "hf_subpath": "Qwen4-35B-A3B-Obliterated-NVFP4-q8coda.basalt",
+      "filename": "Qwen4-35B-A3B-Obliterated-NVFP4-q8coda.basalt",
+      "sha256": "484cd32c0044bf3d29d03a73125300afd6dccf80711b360bbc19e42c0384ec5b",
+      "size_bytes": 25018187776,
+      "min_vram_gib": 24.0,
+      "min_ram_gib": 22.0,
+      "min_disk_gib": 30.0,
+      "backends": ["cuda", "metal"],
+      "dflash2_pack_id": "qwen4-35b-a3b-dflash2",
+      "speed_label": "Fast",
+      "quality_label": "Flagship Candidate",
+      "plain_note": "High-reasoning MoE with native vision and TIR. Runs in full residency on 32 to 96 GB GPUs and uses sparse mmap on 10 to 24 GB systems.",
+      "status": "verified"
+    },
+    {
+      "pack_id": "qwen4-35b-a3b-compact-nvfp4",
+      "display_name": "Qwen4-35B-A3B (Compact Sparse Pack)",
+      "family": "qwen4",
+      "barbatos_arch": "qwen4_moe",
+      "served_model_id": "qwen4-35b-a3b",
+      "hf_subpath": "Qwen4-35B-A3B-Compact-NVFP4.basalt",
+      "filename": "Qwen4-35B-A3B-Compact-NVFP4.basalt",
+      "sha256": "pending",
+      "size_bytes": 17179869184,
+      "min_vram_gib": 10.0,
+      "min_ram_gib": 16.0,
+      "min_disk_gib": 20.0,
+      "backends": ["cuda", "metal"],
+      "dflash2_pack_id": null,
+      "speed_label": "Moderate",
+      "quality_label": "High",
+      "plain_note": "Memory-trimmed Qwen4 MoE pack built for 10 to 16 GB NVIDIA GPUs and 24 GB Apple Silicon unified memory.",
+      "status": "candidate"
+    },
+    {
+      "pack_id": "bonsai-27b-q1_0",
+      "display_name": "Bonsai 27B (Compact Q1_0)",
+      "family": "bonsai",
+      "barbatos_arch": "turbofit",
+      "served_model_id": "bonsai-27b-q1_0",
+      "hf_subpath": "Bonsai-27B-Q1_0.basalt",
+      "filename": "Bonsai-27B-Q1_0.basalt",
+      "sha256": "17ef842e47450caeb8eaa3ebfbbab5d2f2278b62b79be107985fb69a2f819aa0",
+      "size_bytes": 5153960755,
+      "min_vram_gib": 0.0,
+      "min_ram_gib": 12.0,
+      "min_disk_gib": 7.0,
+      "backends": ["cuda", "metal", "cpu"],
+      "dflash2_pack_id": null,
+      "speed_label": "Steady",
+      "quality_label": "Compact Everyday",
+      "plain_note": "Compact 4.8 GiB footprint for 6 to 8 GB GPUs, 16 GB Apple Silicon Macs, and CPU-only machines. Slower than flagship packs on CPU.",
+      "status": "verified"
+    }
+  ],
+  "hardware_tiers": [
+    {
+      "tier_id": "nvidia-blackwell-96g",
+      "vendor": "nvidia",
+      "mem_class": "dedicated",
+      "arch_tags": ["sm_120"],
+      "gpu_patterns": ["RTX PRO 6000"],
+      "vram_gib_min": 80.0,
+      "vram_gib_max": 256.0,
+      "mac_silicon_tiers": [],
+      "moe_expert_budget_gib": null,
+      "barbatos_profile_id": "sm120-rtxpro6000-96g-qwen4-c12-v1",
+      "recommended_pack_ids": [
+        "qwen4-35b-a3b-nvfp4-q8coda",
+        "muse-glimmer-1.5-30b-nvfp4"
+      ],
+      "tier_note": "Workstation Blackwell 96 GB runs full-residency Qwen4 or Muse Glimmer at top speed."
+    },
+    {
+      "tier_id": "nvidia-blackwell-32g",
+      "vendor": "nvidia",
+      "mem_class": "dedicated",
+      "arch_tags": ["sm_120"],
+      "gpu_patterns": ["RTX 5090"],
+      "vram_gib_min": 28.0,
+      "vram_gib_max": 80.0,
+      "mac_silicon_tiers": [],
+      "moe_expert_budget_gib": null,
+      "barbatos_profile_id": "sm120-rtx5090-32g-inkling-v1",
+      "recommended_pack_ids": [
+        "muse-glimmer-1.5-30b-nvfp4",
+        "qwen4-35b-a3b-nvfp4-q8coda"
+      ],
+      "tier_note": "Blackwell 32 GB fits both Muse Glimmer 1.5 and Qwen4-35B-A3B with native NVFP4 acceleration."
+    },
+    {
+      "tier_id": "nvidia-blackwell-16g",
+      "vendor": "nvidia",
+      "mem_class": "dedicated",
+      "arch_tags": ["sm_120"],
+      "gpu_patterns": ["RTX 5080", "RTX 5070 Ti"],
+      "vram_gib_min": 14.0,
+      "vram_gib_max": 28.0,
+      "mac_silicon_tiers": [],
+      "moe_expert_budget_gib": 11.5,
+      "barbatos_profile_id": "sm120-rtx5080-16g-turbofit-ladder-v1",
+      "recommended_pack_ids": [
+        "qwen4-35b-a3b-compact-nvfp4",
+        "qwen4-35b-a3b-nvfp4-q8coda",
+        "bonsai-27b-q1_0"
+      ],
+      "tier_note": "16 GB Blackwell GPUs run Qwen4 via partial expert residency or the compact Bonsai pack for fast responses."
+    },
+    {
+      "tier_id": "nvidia-dgx-spark-128g",
+      "vendor": "nvidia",
+      "mem_class": "unified",
+      "arch_tags": ["sm_121"],
+      "gpu_patterns": ["DGX Spark", "GB10"],
+      "vram_gib_min": 96.0,
+      "vram_gib_max": 256.0,
+      "mac_silicon_tiers": [],
+      "moe_expert_budget_gib": null,
+      "barbatos_profile_id": "sm121-dgx-spark-128g-unified-qwen4-v1",
+      "recommended_pack_ids": [
+        "qwen4-35b-a3b-nvfp4-q8coda",
+        "muse-glimmer-1.5-30b-nvfp4"
+      ],
+      "tier_note": "DGX Spark 128 GB unified memory fits full Qwen4 and Muse Glimmer packs with room for long context."
+    },
+    {
+      "tier_id": "nvidia-ada-24g",
+      "vendor": "nvidia",
+      "mem_class": "dedicated",
+      "arch_tags": ["sm_89"],
+      "gpu_patterns": ["RTX 4090"],
+      "vram_gib_min": 20.0,
+      "vram_gib_max": 32.0,
+      "mac_silicon_tiers": [],
+      "moe_expert_budget_gib": 19.0,
+      "barbatos_profile_id": "sm89-rtx4090-24g-inkling-v1",
+      "recommended_pack_ids": [
+        "muse-glimmer-1.5-30b-nvfp4",
+        "qwen4-35b-a3b-nvfp4-q8coda"
+      ],
+      "tier_note": "RTX 4090 24 GB fits Muse Glimmer in VRAM and supports Qwen4-35B-A3B with fast host RAM fallback."
+    },
+    {
+      "tier_id": "nvidia-ada-16g",
+      "vendor": "nvidia",
+      "mem_class": "dedicated",
+      "arch_tags": ["sm_89"],
+      "gpu_patterns": ["RTX 4080"],
+      "vram_gib_min": 14.0,
+      "vram_gib_max": 20.0,
+      "mac_silicon_tiers": [],
+      "moe_expert_budget_gib": 11.5,
+      "barbatos_profile_id": null,
+      "recommended_pack_ids": [
+        "qwen4-35b-a3b-compact-nvfp4",
+        "qwen4-35b-a3b-nvfp4-q8coda",
+        "bonsai-27b-q1_0"
+      ],
+      "tier_note": "RTX 4080 16 GB runs sparse Qwen4 MoE or compact Bonsai cleanly within its 16 GB VRAM budget."
+    },
+    {
+      "tier_id": "nvidia-ampere-24g",
+      "vendor": "nvidia",
+      "mem_class": "dedicated",
+      "arch_tags": ["sm_86"],
+      "gpu_patterns": ["RTX 3090"],
+      "vram_gib_min": 20.0,
+      "vram_gib_max": 32.0,
+      "mac_silicon_tiers": [],
+      "moe_expert_budget_gib": 19.0,
+      "barbatos_profile_id": "sm86-rtx3090-24g-inkling-v1",
+      "recommended_pack_ids": [
+        "muse-glimmer-1.5-30b-nvfp4",
+        "qwen4-35b-a3b-nvfp4-q8coda"
+      ],
+      "tier_note": "RTX 3090 24 GB runs Muse Glimmer 1.5 and Qwen4-35B-A3B with high memory bandwidth."
+    },
+    {
+      "tier_id": "nvidia-ampere-12g",
+      "vendor": "nvidia",
+      "mem_class": "dedicated",
+      "arch_tags": ["sm_86"],
+      "gpu_patterns": ["RTX 3060"],
+      "vram_gib_min": 11.0,
+      "vram_gib_max": 14.0,
+      "mac_silicon_tiers": [],
+      "moe_expert_budget_gib": 8.5,
+      "barbatos_profile_id": "sm86-rtx3060-12g-qwen4-v1",
+      "recommended_pack_ids": [
+        "qwen4-35b-a3b-compact-nvfp4",
+        "qwen4-35b-a3b-nvfp4-q8coda",
+        "bonsai-27b-q1_0"
+      ],
+      "tier_note": "RTX 3060 12 GB runs Qwen4 via partial MoE expert caching in VRAM or compact Bonsai for lower memory pressure."
+    },
+    {
+      "tier_id": "nvidia-ampere-10g",
+      "vendor": "nvidia",
+      "mem_class": "dedicated",
+      "arch_tags": ["sm_86"],
+      "gpu_patterns": ["RTX 3080"],
+      "vram_gib_min": 9.0,
+      "vram_gib_max": 11.0,
+      "mac_silicon_tiers": [],
+      "moe_expert_budget_gib": 6.5,
+      "barbatos_profile_id": "sm86-rtx3080-10g-qwen4-v1",
+      "recommended_pack_ids": [
+        "qwen4-35b-a3b-nvfp4-q8coda",
+        "qwen4-35b-a3b-compact-nvfp4",
+        "bonsai-27b-q1_0"
+      ],
+      "tier_note": "RTX 3080 10 GB uses a 6.5 GiB partial expert budget for Qwen4 or runs compact Bonsai entirely in VRAM."
+    },
+    {
+      "tier_id": "nvidia-ampere-6g-8g",
+      "vendor": "nvidia",
+      "mem_class": "dedicated",
+      "arch_tags": ["sm_86"],
+      "gpu_patterns": ["RTX 3050", "RTX 3060 Ti", "RTX 3070"],
+      "vram_gib_min": 5.5,
+      "vram_gib_max": 9.0,
+      "mac_silicon_tiers": [],
+      "moe_expert_budget_gib": null,
+      "barbatos_profile_id": "sm86-rtx3050-6g-bonsai-v1",
+      "recommended_pack_ids": [
+        "bonsai-27b-q1_0"
+      ],
+      "tier_note": "6 to 8 GB GPUs fit Bonsai 27B Q1_0 comfortably in VRAM without heavy host offloading."
+    },
+    {
+      "tier_id": "apple-m4-max",
+      "vendor": "apple",
+      "mem_class": "unified",
+      "arch_tags": ["apple_m4"],
+      "gpu_patterns": ["Apple M4 Max"],
+      "vram_gib_min": 48.0,
+      "vram_gib_max": 512.0,
+      "mac_silicon_tiers": ["m4_max"],
+      "moe_expert_budget_gib": 42.0,
+      "barbatos_profile_id": "apple-m4max-64g-unified-fallback-v1",
+      "recommended_pack_ids": [
+        "qwen4-35b-a3b-nvfp4-q8coda",
+        "bonsai-27b-q1_0"
+      ],
+      "tier_note": "Apple M4 Max with 64 GB or more unified memory runs Qwen4 natively on Barbatos Metal."
+    },
+    {
+      "tier_id": "apple-m4-pro",
+      "vendor": "apple",
+      "mem_class": "unified",
+      "arch_tags": ["apple_m4"],
+      "gpu_patterns": ["Apple M4 Pro"],
+      "vram_gib_min": 22.0,
+      "vram_gib_max": 48.0,
+      "mac_silicon_tiers": ["m4_pro"],
+      "moe_expert_budget_gib": 18.0,
+      "barbatos_profile_id": "apple-m4pro-24g-barbatos-metal-v1",
+      "recommended_pack_ids": [
+        "qwen4-35b-a3b-nvfp4-q8coda",
+        "qwen4-35b-a3b-compact-nvfp4",
+        "bonsai-27b-q1_0"
+      ],
+      "tier_note": "Apple M4 Pro 24 to 48 GB runs Qwen4 via sparse mmap Metal residency or compact Bonsai for lower memory overhead."
+    },
+    {
+      "tier_id": "apple-m4-base",
+      "vendor": "apple",
+      "mem_class": "unified",
+      "arch_tags": ["apple_m4"],
+      "gpu_patterns": ["Apple M4"],
+      "vram_gib_min": 14.0,
+      "vram_gib_max": 22.0,
+      "mac_silicon_tiers": ["m4"],
+      "moe_expert_budget_gib": 11.0,
+      "barbatos_profile_id": null,
+      "recommended_pack_ids": [
+        "qwen4-35b-a3b-compact-nvfp4",
+        "bonsai-27b-q1_0"
+      ],
+      "tier_note": "Apple M4 16 GB works best with compact Bonsai or memory-trimmed Qwen4 packs."
+    },
+    {
+      "tier_id": "apple-m3-pro-max",
+      "vendor": "apple",
+      "mem_class": "unified",
+      "arch_tags": ["apple_m3"],
+      "gpu_patterns": ["Apple M3 Pro", "Apple M3 Max"],
+      "vram_gib_min": 18.0,
+      "vram_gib_max": 512.0,
+      "mac_silicon_tiers": ["m3_pro", "m3_max"],
+      "moe_expert_budget_gib": 16.0,
+      "barbatos_profile_id": null,
+      "recommended_pack_ids": [
+        "qwen4-35b-a3b-compact-nvfp4",
+        "qwen4-35b-a3b-nvfp4-q8coda",
+        "bonsai-27b-q1_0"
+      ],
+      "tier_note": "Apple M3 Pro and M3 Max unified memory supports Metal-accelerated Qwen4 or compact Bonsai."
+    },
+    {
+      "tier_id": "apple-m1-m2-fallback",
+      "vendor": "apple",
+      "mem_class": "unified",
+      "arch_tags": ["apple_m1", "apple_m2", "apple_m3"],
+      "gpu_patterns": ["Apple M1", "Apple M2", "Apple M3"],
+      "vram_gib_min": 8.0,
+      "vram_gib_max": 512.0,
+      "mac_silicon_tiers": ["m1", "m1_pro", "m1_max", "m2", "m2_pro", "m2_max", "m3"],
+      "moe_expert_budget_gib": null,
+      "barbatos_profile_id": null,
+      "recommended_pack_ids": [
+        "bonsai-27b-q1_0",
+        "qwen4-35b-a3b-compact-nvfp4"
+      ],
+      "tier_note": "Earlier Apple Silicon Macs run compact Bonsai reliably and can use compact Qwen4 on 24 GB or larger models."
+    },
+    {
+      "tier_id": "cpu-low-vram-fallback",
+      "vendor": "cpu",
+      "mem_class": "cpu",
+      "arch_tags": [],
+      "gpu_patterns": [],
+      "vram_gib_min": 0.0,
+      "vram_gib_max": 6.0,
+      "mac_silicon_tiers": [],
+      "moe_expert_budget_gib": null,
+      "barbatos_profile_id": null,
+      "recommended_pack_ids": [
+        "bonsai-27b-q1_0"
+      ],
+      "tier_note": "CPU-only and under-6 GB systems run the compact Bonsai pack reliably, though token generation will be slower than GPU."
+    }
+  ]
+}

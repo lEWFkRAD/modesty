@@ -8,6 +8,8 @@ pub mod checkpoints;
 pub mod config;
 pub mod decision;
 pub mod github_update;
+pub mod hardware;
+pub mod recommendations;
 pub mod updates;
 pub use modesty_llm::builtin_tools;
 pub use modesty_llm::builtin_tools::{
@@ -48,6 +50,7 @@ pub use checkpoints::{CheckpointInfo, CheckpointManager, CheckpointRestoreResult
 pub use config::{
     extract_router_keys_from_vault, extract_search_keys_from_vault, resolve_secret_handle,
     ExtensionControlsConfig, HarnessMode, ModelInfo, ModestyConfig, RouterApiKeys, ThinkingLevel,
+    TunnelConfig, TunnelKind, DEFAULT_RECOMMENDATIONS_URL, DEFAULT_RELAY_URL,
 };
 pub use decision::{
     DecisionCandidate, DecisionClient, DecisionOutcome, DecisionPriority, DecisionRecord,
@@ -64,6 +67,10 @@ pub use github_update::{
     DesktopAssetsInstallResult, DesktopBinaryInstallResult, GithubInstallOptions,
     GithubInstallResult, GithubReleaseAsset, GithubReleaseCheck, UpdateProgressEvent,
     DEFAULT_GITHUB_API_URL, DEFAULT_GITHUB_REPO,
+};
+pub use hardware::{
+    collect_hardware_profile, CpuProbe, DiskProbe, GpuProbe, HardwareProbeSource,
+    HardwareProfileProbe, MockHardwareProbe, NativeHardwareProbe, RamProbe,
 };
 pub use history::{
     clean_generated_session_title, extract_live_html_draft, fold_completed_turns_history,
@@ -88,6 +95,13 @@ pub use parallel_tools::{
     ToolBatchWave, ToolMutability,
 };
 pub use personas::{persona_by_name, persona_names, Persona};
+pub use recommendations::{
+    evaluate_hardware_recommendations, is_unmetered_network, load_bundled_dataset,
+    load_recommendations, maybe_refresh_recommendations, validate_dataset, DatasetSource,
+    HardwareTier, LoadOutcome, PackRecommendation, PackTradeoffs, RecommendationDataset,
+    RecommendationMeta, RecommendationPack, RecommendationReport, BUNDLED_RECOMMENDATIONS_JSON,
+    WEEKLY_REFRESH_SECS,
+};
 pub use runtime::{
     annotate_plugin_tool_read_only, ModestyRuntime, PublicQaOptions, PublicQaReply,
     RuntimeMilestoneEffector, TurnOverrides,

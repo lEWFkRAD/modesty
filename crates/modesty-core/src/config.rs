@@ -26,6 +26,9 @@ pub(crate) const DEFAULT_HINDSIGHT_BANK: &str = "hermes";
 pub(crate) const DEFAULT_MAX_TOOL_ROUNDS: usize = 80;
 pub(crate) const DEFAULT_MAX_TOKENS: u32 = 16384;
 pub(crate) const DEFAULT_REASONING_BUDGET_TOKENS: u32 = 12288;
+pub const DEFAULT_RELAY_URL: &str = "https://relay.onyxisystems.com";
+pub const DEFAULT_RECOMMENDATIONS_URL: &str =
+    "https://raw.githubusercontent.com/lEWFkRAD/modesty/main/data/model-recommendations.v1.json";
 
 fn default_hindsight_url() -> String {
     DEFAULT_HINDSIGHT_URL.to_string()
@@ -230,6 +233,19 @@ pub struct ModestyConfig {
     /// (defaults to `lEWFkRAD/modesty`, overridable via `MODESTY_GITHUB_REPO`).
     #[serde(default)]
     pub github_repo: Option<String>,
+    /// Optional public URL for weekly Wi-Fi refresh of the model recommendation dataset
+    /// (overridable via `MODESTY_RECOMMENDATIONS_URL`).
+    #[serde(default)]
+    pub recommendations_url: Option<String>,
+    /// Optional directory where downloaded `.basalt` model packs are stored
+    /// (defaults to `~/.local/share/barbatos/packs` on Unix or `%LOCALAPPDATA%\Barbatos\packs`
+    /// on Windows; overridable via `MODESTY_PACKS_DIR`).
+    #[serde(default)]
+    pub packs_dir: Option<String>,
+    /// Zero-dependency mobile gateway tunnel configuration (defaults to `SelfHostedRelay`
+    /// against `https://relay.onyxisystems.com`, swappable to `CloudflarePlatform` or `Direct`).
+    #[serde(default)]
+    pub tunnel: TunnelConfig,
     /// Harness scaffolding mode (`standard` default, `minimal` / Freehand-style, or `auto`
     /// which uses `minimal` on frontier cloud models and `standard` on local/TIR models).
     #[serde(default)]
@@ -309,6 +325,60 @@ fn default_update_channel() -> String {
     crate::updates::DEFAULT_UPDATE_CHANNEL.to_string()
 }
 
+/// Transport provider backing zero-dependency phone-to-gateway connectivity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TunnelKind {
+    Direct,
+    #[default]
+    SelfHostedRelay,
+    CloudflarePlatform,
+}
+
+impl TunnelKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TunnelKind::Direct => "direct",
+            TunnelKind::SelfHostedRelay => "self_hosted_relay",
+            TunnelKind::CloudflarePlatform => "cloudflare_platform",
+        }
+    }
+
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "direct" => Some(TunnelKind::Direct),
+            "self_hosted_relay" | "relay" => Some(TunnelKind::SelfHostedRelay),
+            "cloudflare_platform" | "cloudflare" => Some(TunnelKind::CloudflarePlatform),
+            _ => None,
+        }
+    }
+}
+
+fn default_relay_url() -> String {
+    DEFAULT_RELAY_URL.to_string()
+}
+
+/// Configuration for the swappable phone pairing tunnel (`modesty serve`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TunnelConfig {
+    #[serde(default)]
+    pub provider: TunnelKind,
+    #[serde(default = "default_relay_url")]
+    pub relay_url: String,
+    #[serde(default)]
+    pub public_url: Option<String>,
+}
+
+impl Default for TunnelConfig {
+    fn default() -> Self {
+        Self {
+            provider: TunnelKind::SelfHostedRelay,
+            relay_url: default_relay_url(),
+            public_url: None,
+        }
+    }
+}
+
 impl Default for ModestyConfig {
     fn default() -> Self {
         Self {
@@ -347,6 +417,9 @@ impl Default for ModestyConfig {
             updates_feed_url: None,
             update_channel: default_update_channel(),
             github_repo: None,
+            recommendations_url: None,
+            packs_dir: None,
+            tunnel: TunnelConfig::default(),
             harness_mode: HarnessMode::default(),
             resource_meter_enabled: true,
             chronoception: ChronoceptionConfig::default(),
@@ -442,6 +515,59 @@ impl ModestyConfig {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| crate::github_update::DEFAULT_GITHUB_REPO.to_string())
+    }
+
+    pub fn resolved_recommendations_url(&self) -> String {
+        if let Ok(env_url) = std::env::var("MODESTY_RECOMMENDATIONS_URL") {
+            let trimmed = env_url.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        self.recommendations_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| DEFAULT_RECOMMENDATIONS_URL.to_string())
+    }
+
+    pub fn resolved_packs_dir(&self) -> PathBuf {
+        if let Ok(env_dir) = std::env::var("MODESTY_PACKS_DIR") {
+            let trimmed = env_dir.trim();
+            if !trimmed.is_empty() {
+                return Self::expand_path(trimmed);
+            }
+        }
+        if let Some(raw) = self
+            .packs_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Self::expand_path(raw);
+        }
+        default_barbatos_packs_dir()
+    }
+
+    pub fn resolved_tunnel(&self) -> TunnelConfig {
+        let mut cfg = self.tunnel.clone();
+        if let Ok(env_provider) = std::env::var("MODESTY_TUNNEL_PROVIDER") {
+            if let Some(kind) = TunnelKind::parse_str(&env_provider) {
+                cfg.provider = kind;
+            }
+        }
+        if let Ok(env_relay) = std::env::var("MODESTY_RELAY_URL") {
+            let trimmed = env_relay.trim();
+            if !trimmed.is_empty() {
+                cfg.relay_url = trimmed.trim_end_matches('/').to_string();
+            }
+        } else if cfg.relay_url.trim().is_empty() {
+            cfg.relay_url = DEFAULT_RELAY_URL.to_string();
+        } else {
+            cfg.relay_url = cfg.relay_url.trim().trim_end_matches('/').to_string();
+        }
+        cfg
     }
 
     pub fn save_to(&self, path: &Path) -> Result<()> {
@@ -649,6 +775,39 @@ impl ModestyConfig {
     }
 }
 
+fn default_barbatos_packs_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            let trimmed = local_app_data.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("Barbatos").join("packs");
+            }
+        }
+        if let Some(home) = dirs::data_local_dir() {
+            return home.join("Barbatos").join("packs");
+        }
+        PathBuf::from("Barbatos").join("packs")
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(xdg_data) = std::env::var("XDG_DATA_HOME") {
+            let trimmed = xdg_data.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("barbatos").join("packs");
+            }
+        }
+        if let Some(home) = dirs::home_dir() {
+            return home
+                .join(".local")
+                .join("share")
+                .join("barbatos")
+                .join("packs");
+        }
+        PathBuf::from(".local/share/barbatos/packs")
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Module 1 Helper: Vault Search Keys
 // ---------------------------------------------------------------------------
@@ -827,5 +986,19 @@ mod config_tests {
         assert!(HarnessMode::Auto.uses_lean_cold_start(&frontier));
         assert!(!HarnessMode::Auto.uses_lean_cold_start(&tir));
         assert!(!HarnessMode::Auto.uses_lean_cold_start(&local));
+    }
+
+    #[test]
+    fn tunnel_config_defaults_to_self_hosted_relay() {
+        let cfg = ModestyConfig::default();
+        assert_eq!(cfg.tunnel.provider, TunnelKind::SelfHostedRelay);
+        assert_eq!(cfg.tunnel.relay_url, DEFAULT_RELAY_URL);
+        assert!(cfg.recommendations_url.is_none());
+        assert!(cfg.packs_dir.is_none());
+        assert_eq!(
+            cfg.resolved_recommendations_url(),
+            DEFAULT_RECOMMENDATIONS_URL
+        );
+        assert!(cfg.resolved_packs_dir().ends_with("packs"));
     }
 }

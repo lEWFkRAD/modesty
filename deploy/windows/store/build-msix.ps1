@@ -10,11 +10,32 @@ param(
     [string]$CertPath = "",
     [string]$CertPassword = "",
     [switch]$SkipTimestamp,
-    [switch]$RegenerateIcons
+    [switch]$RegenerateIcons,
+    # Build a .msixupload (zip containing the .msix) for Microsoft Store
+    # certification instead of only a local .msix. Requires a real
+    # Partner Center identity/publisher (see MOD-812); placeholders fail.
+    [switch]$Store
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+if ($Store) {
+    if ($IdentityName -match "Placeholder" -or $Publisher -match "Placeholder") {
+        throw "-Store requires a real Partner Center identity/publisher (MOD-812); refusing placeholder values."
+    }
+    if ($Version -notmatch "^(\d+)\.(\d+)\.(\d+)\.(\d+)$") {
+        throw "-Store requires a four-part version, got: $Version"
+    }
+    foreach ($part in @($Matches[1], $Matches[2], $Matches[3], $Matches[4])) {
+        if ([int]$part -gt 65535) {
+            throw "-Store version component '$part' in '$Version' exceeds MSIX limit (65535)."
+        }
+    }
+    if (-not $CertPath) {
+        Write-Warning "[msix] -Store invoked without -CertPath; producing an unsigned .msixupload (Partner Center will sign on certification)."
+    }
+}
 
 $StoreDir = $PSScriptRoot
 $RepoRoot = Resolve-Path (Join-Path $StoreDir "..\..\..")
@@ -46,6 +67,8 @@ if ($RegenerateIcons -or -not (Test-Path (Join-Path $AssetsDir "Square150x150Log
         throw "No make-icons.py run and $(Join-Path $AssetsDir 'Square150x150Logo.png') is missing."
     }
 }
+
+# Build inputs validated above.
 
 if (-not $MakeAppx) {
     $MakeAppx = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\MakeAppx.exe" -ErrorAction SilentlyContinue |
@@ -121,13 +144,18 @@ if ($CertPath) {
     if ($LASTEXITCODE -ne 0) { throw "signtool sign failed with exit code $LASTEXITCODE" }
 }
 
-$MsixUploadPath = Join-Path $OutDir "Modesty-$Version.msixupload"
-$MsixUploadZip = "$MsixUploadPath.zip"
-if (Test-Path $MsixUploadPath) { Remove-Item -Force $MsixUploadPath }
-if (Test-Path $MsixUploadZip) { Remove-Item -Force $MsixUploadZip }
-Compress-Archive -Path $MsixPath -DestinationPath $MsixUploadZip -Force
-Move-Item -Force $MsixUploadZip $MsixUploadPath
-
-Write-Host "[msix] built $MsixPath"
-Write-Host "[msix] built $MsixUploadPath"
+if ($Store) {
+    # A .msixupload is a zip whose root contains the package(s) to submit.
+    # PowerShell 5.1 Compress-Archive requires a .zip destination extension.
+    $MsixUploadPath = Join-Path $OutDir "Modesty-$Version.msixupload"
+    $MsixUploadZip = "$MsixUploadPath.zip"
+    if (Test-Path $MsixUploadPath) { Remove-Item -Force $MsixUploadPath }
+    if (Test-Path $MsixUploadZip) { Remove-Item -Force $MsixUploadZip }
+    Compress-Archive -LiteralPath $MsixPath -DestinationPath $MsixUploadZip -Force
+    Move-Item -Force $MsixUploadZip $MsixUploadPath
+    Write-Host "[msix] built $MsixPath"
+    Write-Host "[msix] built Store upload $MsixUploadPath (contains $(Split-Path $MsixPath -Leaf))"
+} else {
+    Write-Host "[msix] built $MsixPath"
+}
 Write-Host "[msix] staging retained at $StageDir"

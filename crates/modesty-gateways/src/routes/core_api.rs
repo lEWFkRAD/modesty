@@ -457,7 +457,7 @@ pub(crate) async fn api_messages(
         Err(e) => {
             tracing::warn!(
                 method = "GET",
-                path = "/api/sessions/%s/messages",
+                path = "/api/sessions/{id}/messages",
                 session_id = %id,
                 status = 500,
                 error = %e,
@@ -469,7 +469,7 @@ pub(crate) async fn api_messages(
     if !exists {
         tracing::warn!(
             method = "GET",
-            path = "/api/sessions/%s/messages",
+            path = "/api/sessions/{id}/messages",
             session_id = %id,
             status = 404,
             error = "session not found",
@@ -482,7 +482,7 @@ pub(crate) async fn api_messages(
         Err(e) => {
             tracing::warn!(
                 method = "GET",
-                path = "/api/sessions/%s/messages",
+                path = "/api/sessions/{id}/messages",
                 session_id = %id,
                 status = 500,
                 error = %e,

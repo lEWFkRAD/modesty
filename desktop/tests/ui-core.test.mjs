@@ -13,6 +13,18 @@ function read(rel) {
   return fs.readFileSync(path.join(DESKTOP, rel), 'utf8');
 }
 
+// MOD-786 Wave 5: styles.css is now an @import entry point; expand it in
+// cascade order so assertions see the same CSS the WebView does.
+function readStyles() {
+  const entry = read('renderer/styles.css');
+  let out = '';
+  for (const line of entry.split('\n')) {
+    const m = line.match(/@import\s+"([^"]+)"/);
+    out += m ? read('renderer/' + m[1]) + '\n' : line + '\n';
+  }
+  return out;
+}
+
 function srgbToLin(c) {
   const v = Math.max(0, Math.min(1, c));
   return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
@@ -111,7 +123,7 @@ test('Document Reader placement, native theme framing, composer target, and shor
 
 test('UX audit invariants: utils.js, ModalManager, drop-veil guard, curated themes parity, typography, z-index', () => {
   const html = read('renderer/index.html');
-  const css = read('renderer/styles.css');
+  const css = readStyles();
   const app = read('renderer/app.js');
   const nu = read('renderer/modules/nocturne-upgrades.js');
   const mm = read('renderer/modules/modal-manager.js');
@@ -146,7 +158,7 @@ test('UX audit invariants: utils.js, ModalManager, drop-veil guard, curated them
 });
 
 test('Desktop styles.css WCAG 2.1 AA contrast (>= 4.5:1) across curated themes, balanced braces & focus', () => {
-  const css = read('renderer/styles.css');
+  const css = readStyles();
   const noComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
 
   let depth = 0;
@@ -288,7 +300,7 @@ test('Session origin (MOD-41): safe header/body propagation and muted panel sub-
   const app = read('renderer/app.js');
   const sc = read('renderer/modules/split-chat.js');
   const widget = read('widget/widget.js');
-  const css = read('renderer/styles.css');
+  const css = readStyles();
 
   assert.match(app, /isAsciiHeaderValue\(CLIENT_ORIGIN\)[\s\S]{0,80}X-Modesty-Client/, 'app.js must guard X-Modesty-Client to printable ASCII');
   assert.match(app, /JSON\.stringify\(\{\s*origin:\s*CLIENT_ORIGIN\s*\}\)/, 'app.js must send UTF-8 origin in POST /api/sessions body');
@@ -314,7 +326,7 @@ test('Spiral idle spinner removed from empty state and topbar', () => {
 
 
 test('Glass chat tints the pane without fading its text or composer', () => {
-  const css = read('renderer/styles.css');
+  const css = readStyles();
   // MOD-553: glass rules are unconditional (Linux WebKitGTK never matched the
   // old media wrapper); a reduced-transparency fallback must still exist.
   const start = css.indexOf('body.glass-window:is([data-active-view="chat"], [data-active-view="appearance"])');
@@ -331,7 +343,7 @@ test('Glass chat tints the pane without fading its text or composer', () => {
 test('Every selectable theme has a translucent chat tint', () => {
   const themes = [...read('renderer/index.html').matchAll(/class="theme-dot" data-pick-theme="([^"]+)"/g)].map(m => m[1]);
   assert.ok(themes.length > 0);
-  const css = read('renderer/styles.css');
+  const css = readStyles();
   for (const theme of themes) {
     const rule = css.split('body.glass-window[data-theme="' + theme + '"] {')[1]?.split('}')[0];
     assert.ok(rule && rule.includes('--glass-tint:'), theme);

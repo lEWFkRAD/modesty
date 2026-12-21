@@ -1,0 +1,502 @@
+/* MOD-786 Wave 5: semantic theme tokens only.
+   Pure custom-property blocks (plus font faces and the :root base).
+   Hoisted from their original positions (nocturne 2014, nocturne-paper
+   2054, instrument 2364, oled 2695) into this first file: verified
+   no intervening rule sets a --* property on the same data-theme
+   selector, and component rules only consume var(--*), so hoisting
+   is cascade-identical. Brand/logo exceptions formerly at 90-102 and
+   345-352 moved to layout.css head (they set display/font-family only).
+*/
+:root {
+  --font-sans: "Chakra Petch", "Inter", "Ubuntu Sans", "Lato", "Noto Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --chat-font-size: 15px;
+  --ui-font-size: calc(var(--chat-font-size, 15px) - 1px);
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-pill: 999px;
+  --sidebar-w: 264px;
+  --amber-dim: rgba(234, 179, 103, 0.14);
+  --fleet-color: #7cb0e0;
+  --fleet-dim: rgba(124, 176, 224, 0.14);
+  --code-kw: #e2a478;
+  --code-str: #9fc490;
+  --code-num: #e2b86b;
+  --backdrop-scrim: rgba(10, 8, 7, 0.54);
+  --z-base: 1;
+  --z-sticky: 20;
+  --z-popover: 120;
+  --z-drawer: 220;
+  --z-drop-veil: 850;
+  --z-modal: 900;
+  --z-word-peek: 930;
+  --z-omnibox: 960;
+  --z-lightbox: 1020;
+  --z-toast: 1100;
+  --m01-dial-angle: 0deg;
+  --ripple-x: 50%;
+}
+/* ── Theme Tokens ─────────────────────────────────────────────────────────── */
+@font-face {
+  font-family: "Chakra Petch";
+  src: url("assets/fonts/ChakraPetch-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Chakra Petch";
+  src: url("assets/fonts/ChakraPetch-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Chakra Petch";
+  src: url("assets/fonts/ChakraPetch-SemiBold.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Chakra Petch";
+  src: url("assets/fonts/ChakraPetch-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* ── MOD-556 theme typefaces (SIL OFL — see OFL-<Family>.txt in assets/fonts/) ── */
+@font-face { font-family: "Fraunces"; src: url("assets/fonts/Fraunces-Medium.woff2") format("woff2"); font-weight: 500; font-style: normal; font-display: swap; }
+@font-face { font-family: "Fraunces"; src: url("assets/fonts/Fraunces-SemiBold.woff2") format("woff2"); font-weight: 600; font-style: normal; font-display: swap; }
+@font-face { font-family: "Fraunces"; src: url("assets/fonts/Fraunces-Bold.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "Nunito"; src: url("assets/fonts/Nunito-Regular.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Nunito"; src: url("assets/fonts/Nunito-SemiBold.woff2") format("woff2"); font-weight: 600; font-style: normal; font-display: swap; }
+@font-face { font-family: "Nunito"; src: url("assets/fonts/Nunito-Bold.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "Nunito"; src: url("assets/fonts/Nunito-ExtraBold.woff2") format("woff2"); font-weight: 800; font-style: normal; font-display: swap; }
+@font-face { font-family: "Lora"; src: url("assets/fonts/Lora-Medium.woff2") format("woff2"); font-weight: 500; font-style: normal; font-display: swap; }
+@font-face { font-family: "Lora"; src: url("assets/fonts/Lora-SemiBold.woff2") format("woff2"); font-weight: 600; font-style: normal; font-display: swap; }
+@font-face { font-family: "Lora"; src: url("assets/fonts/Lora-Bold.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "Karla"; src: url("assets/fonts/Karla-Regular.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Karla"; src: url("assets/fonts/Karla-SemiBold.woff2") format("woff2"); font-weight: 600; font-style: normal; font-display: swap; }
+@font-face { font-family: "Karla"; src: url("assets/fonts/Karla-Bold.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "Atkinson Hyperlegible"; src: url("assets/fonts/AtkinsonHyperlegible-Regular.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Atkinson Hyperlegible"; src: url("assets/fonts/AtkinsonHyperlegible-Bold.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "Atkinson Hyperlegible"; src: url("assets/fonts/AtkinsonHyperlegible-Italic.woff2") format("woff2"); font-weight: 400; font-style: italic; font-display: swap; }
+:root {
+  --font-display: "Chakra Petch", "Inter", "Segoe UI", sans-serif;
+  --brand-charcoal: #26262a;
+  --brand-charcoal-deep: #1b1b1f;
+  --brand-panel: #2e2e33;
+  --brand-steel: #82868b;
+  --brand-offwhite: #e9e6dd;
+  --brand-coral: #ff6556;
+  --brand-teal: #3fbdb6;
+}
+
+body[data-theme="rack"], html[data-theme="rack"] {
+  color-scheme: dark;
+  --bg: #2a2827;
+  --bg-sidebar: #201e1d;
+  --bg-elevated: #363331;
+  --bg-input: #1d1b1a;
+  --bg-hover: rgba(236, 232, 224, 0.06);
+  --bg-active: rgba(255, 84, 66, 0.14);
+  --user-bubble: #353230;
+  --tool-bg: #1e1c1b;
+  --code-bg: #161514;
+  --border: rgba(236, 232, 224, 0.11);
+  --border-strong: rgba(236, 232, 224, 0.22);
+  --text: #ece8e0;
+  --text-muted: rgba(236, 232, 224, 0.76);
+  --text-dim: rgba(236, 232, 224, 0.56);
+  --accent: #ff5442;
+  --secondary: #6cf2ea;
+  --tir: #6cf2ea;
+  --accent-fg: #fff9f7;
+  --stop: #ff5442;
+  --stop-fg: #fff9f7;
+  --accent-dim: rgba(255, 84, 66, 0.16);
+  --accent-border: rgba(255, 84, 66, 0.50);
+  --green: #6cf2ea;
+  --green-dim: rgba(108, 242, 234, 0.14);
+  --amber: #eab367;
+  --red: #ff5442;
+  --red-dim: rgba(255, 84, 66, 0.18);
+  --shadow: 0 18px 48px rgba(8, 7, 7, 0.62);
+  --scroll-thumb: #474442;
+  --led-cyan: #6cf2ea;
+  --led-cyan-glow: rgba(108, 242, 234, 0.48);
+  --led-coral: #ff5442;
+  --led-coral-glow: rgba(255, 84, 66, 0.52);
+  --m01-grain: url("assets/al-grain.png");
+}
+body[data-theme="daylight"], html[data-theme="daylight"] {
+  color-scheme: light;
+  --bg: #fdfcfa;
+  --bg-sidebar: #f4f0e8;
+  --bg-elevated: #ffffff;
+  --bg-input: #ffffff;
+  --bg-hover: rgba(24, 22, 19, 0.055);
+  --bg-active: rgba(24, 22, 19, 0.09);
+  --user-bubble: #efeae0;
+  --tool-bg: #f7f4ee;
+  --code-bg: #f5f2eb;
+  --border: rgba(24, 22, 19, 0.09);
+  --border-strong: rgba(24, 22, 19, 0.18);
+  --text: #1b1917;
+  --text-muted: rgba(27, 25, 23, 0.68);
+  --text-dim: rgba(27, 25, 23, 0.66);
+  --accent: #0f766e;
+  --secondary: #c026d3;
+  --tir: #6366f1;
+  --accent-fg: #ffffff;
+  --stop: #dc2626;
+  --stop-fg: #ffffff;
+  --accent-dim: rgba(15, 118, 110, 0.1);
+  --accent-border: rgba(15, 118, 110, 0.32);
+  --green: #15803d;
+  --green-dim: rgba(21, 128, 61, 0.1);
+  --amber: #b45309;
+  --amber-dim: rgba(180, 83, 9, 0.11);
+  --fleet-color: #1d4ed8;
+  --fleet-dim: rgba(29, 78, 216, 0.1);
+  --code-kw: #9a3412;
+  --code-str: #15803d;
+  --code-num: #1d4ed8;
+  --backdrop-scrim: rgba(27, 25, 23, 0.34);
+  --red: #dc2626;
+  --red-dim: rgba(220, 38, 38, 0.1);
+  --shadow: 0 10px 30px rgba(24, 22, 19, 0.08);
+  --scroll-thumb: #d6cfc3;
+}
+
+/* ── MOD-556: Rose / Sage / Classic Light ─────────────────────────────────────
+   Desktop port of the MOD-548 mobile themes: identical palette values to
+   modesty-mobile Theme.swift. Per-theme typefaces (OFL, bundled in
+   assets/fonts/): Rose = Fraunces + Nunito, Sage = Lora + Karla,
+   Classic Light = Atkinson Hyperlegible everywhere + x1.18 type scale
+   (scale applied in app.js applyReadingPrefs via THEME_TYPE_SCALE). */
+body[data-theme="rose"], html[data-theme="rose"] {
+  color-scheme: light;
+  --font-sans: "Nunito", "Chakra Petch", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Fraunces", Georgia, "Times New Roman", serif;
+  --radius-xs: 8px;
+  --radius-sm: 10px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
+  --bg: #faf3ec;
+  --bg-sidebar: #f1e2d8;
+  --bg-card: #fff9f4;
+  --bg-elevated: #fff9f4;
+  --bg-input: #fff9f4;
+  --bg-hover: rgba(74, 44, 54, 0.055);
+  --bg-active: rgba(176, 48, 96, 0.13);
+  --user-bubble: #f2d7ce;
+  --tool-bg: #fff9f4;
+  --code-bg: #f7e9e1;
+  --border: rgba(74, 44, 54, 0.10);
+  --border-strong: rgba(74, 44, 54, 0.20);
+  --text: #4a2c36;
+  --text-muted: #7a5560;
+  --text-dim: #7d5a66;
+  --accent: #b03060;
+  --secondary: #a34a68;
+  --tir: #9c3d66;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(176, 48, 96, 0.12);
+  --accent-dim: rgba(176, 48, 96, 0.12);
+  --accent-border: rgba(176, 48, 96, 0.45);
+  --accent-ink: #ffffff;
+  --green: #2e7d4f;
+  --green-dim: rgba(46, 125, 79, 0.12);
+  --amber: #9a6206;
+  --amber-dim: rgba(154, 98, 6, 0.12);
+  --red: #b3261e;
+  --red-dim: rgba(179, 38, 30, 0.10);
+  --stop: #b3261e;
+  --stop-fg: #ffffff;
+  --fleet-color: #9c3d66;
+  --fleet-dim: rgba(156, 61, 102, 0.10);
+  --code-kw: #a02854;
+  --code-str: #2e7d4f;
+  --code-num: #175e9e;
+  --backdrop-scrim: rgba(74, 44, 54, 0.34);
+  --shadow: 0 10px 30px rgba(74, 44, 54, 0.10);
+  --scroll-thumb: #e0c6b8;
+  --led-cyan: #9c3d66;
+  --led-cyan-glow: rgba(156, 61, 102, 0.42);
+  --led-coral: #b03060;
+  --led-coral-glow: rgba(176, 48, 96, 0.45);
+}
+body[data-theme="sage"], html[data-theme="sage"] {
+  color-scheme: light;
+  --font-sans: "Karla", "Chakra Petch", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Lora", Georgia, "Times New Roman", serif;
+  --radius-xs: 7px;
+  --radius-sm: 9px;
+  --radius-md: 11px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --bg: #f6f5ec;
+  --bg-sidebar: #e3e7d3;
+  --bg-card: #fcfbf4;
+  --bg-elevated: #fcfbf4;
+  --bg-input: #fcfbf4;
+  --bg-hover: rgba(46, 59, 44, 0.055);
+  --bg-active: rgba(67, 112, 63, 0.13);
+  --user-bubble: #dde5cb;
+  --tool-bg: #eef1e1;
+  --code-bg: #eff0e2;
+  --border: rgba(46, 59, 44, 0.10);
+  --border-strong: rgba(46, 59, 44, 0.20);
+  --text: #2e3b2c;
+  --text-muted: #55654f;
+  --text-dim: #5f7059;
+  --accent: #43703f;
+  --secondary: #a05228;
+  --tir: #43703f;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(67, 112, 63, 0.12);
+  --accent-dim: rgba(67, 112, 63, 0.12);
+  --accent-border: rgba(67, 112, 63, 0.45);
+  --accent-ink: #ffffff;
+  --green: #2f6b33;
+  --green-dim: rgba(47, 107, 51, 0.12);
+  --amber: #8f5e06;
+  --amber-dim: rgba(143, 94, 6, 0.12);
+  --red: #b3261e;
+  --red-dim: rgba(179, 38, 30, 0.10);
+  --stop: #b3261e;
+  --stop-fg: #ffffff;
+  --fleet-color: #43703f;
+  --fleet-dim: rgba(67, 112, 63, 0.10);
+  --code-kw: #3e6038;
+  --code-str: #2f6b33;
+  --code-num: #a05228;
+  --backdrop-scrim: rgba(46, 59, 44, 0.34);
+  --shadow: 0 10px 30px rgba(46, 59, 44, 0.10);
+  --scroll-thumb: #c3d0aa;
+  --led-cyan: #43703f;
+  --led-cyan-glow: rgba(67, 112, 63, 0.42);
+  --led-coral: #a05228;
+  --led-coral-glow: rgba(160, 82, 40, 0.45);
+}
+body[data-theme="classic-light"], html[data-theme="classic-light"] {
+  color-scheme: light;
+  --font-sans: "Atkinson Hyperlegible", "Chakra Petch", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Atkinson Hyperlegible", "Chakra Petch", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --bg: #ffffff;
+  --bg-sidebar: #e8ecf1;
+  --bg-card: #f7f9fc;
+  --bg-elevated: #f7f9fc;
+  --bg-input: #ffffff;
+  --bg-hover: rgba(15, 36, 71, 0.055);
+  --bg-active: rgba(18, 63, 115, 0.12);
+  --user-bubble: #14467f;
+  --tool-bg: #e3e9f2;
+  --code-bg: #eef2f7;
+  --border: rgba(16, 42, 84, 0.16);
+  --border-strong: rgba(16, 42, 84, 0.30);
+  --text: #0f2447;
+  --text-muted: #33486b;
+  --text-dim: #40557a;
+  --accent: #123f73;
+  --secondary: #175e9e;
+  --tir: #123f73;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(18, 63, 115, 0.12);
+  --accent-dim: rgba(18, 63, 115, 0.12);
+  --accent-border: rgba(18, 63, 115, 0.45);
+  --accent-ink: #ffffff;
+  --green: #14632d;
+  --green-dim: rgba(20, 99, 45, 0.12);
+  --amber: #8a5a00;
+  --amber-dim: rgba(138, 90, 0, 0.12);
+  --red: #b3261e;
+  --red-dim: rgba(179, 38, 30, 0.10);
+  --stop: #b3261e;
+  --stop-fg: #ffffff;
+  --fleet-color: #1d4ed8;
+  --fleet-dim: rgba(29, 78, 216, 0.10);
+  --code-kw: #123f73;
+  --code-str: #14632d;
+  --code-num: #175e9e;
+  --backdrop-scrim: rgba(15, 36, 71, 0.34);
+  --shadow: 0 10px 30px rgba(15, 36, 71, 0.10);
+  --scroll-thumb: #b9c6da;
+  --led-cyan: #123f73;
+  --led-cyan-glow: rgba(18, 63, 115, 0.42);
+  --led-coral: #b3261e;
+  --led-coral-glow: rgba(179, 38, 30, 0.45);
+}
+
+:root[data-theme="nocturne"], body[data-theme="nocturne"] {
+  color-scheme: dark;
+  --bg: #272524;
+  --bg-sidebar: #1e1c1b;
+  --bg-card: #2f2c2a;
+  --bg-elevated: #34312f;
+  --bg-input: #1b1918;
+  --bg-hover: rgba(236, 232, 224, 0.06);
+  --bg-active: rgba(255, 84, 66, 0.14);
+  --user-bubble: #33302e;
+  --tool-bg: #1d1b1a;
+  --code-bg: #151413;
+  --border: rgba(236, 232, 224, 0.11);
+  --border-strong: rgba(236, 232, 224, 0.22);
+  --text: #ece8e0;
+  --text-muted: rgba(236, 232, 224, 0.76);
+  --text-dim: rgba(236, 232, 224, 0.56);
+  --accent: #ff5442;
+  --accent-soft: rgba(255, 84, 66, 0.16);
+  --accent-dim: rgba(255, 84, 66, 0.16);
+  --accent-border: rgba(255, 84, 66, 0.50);
+  --accent-ink: #fff9f7;
+  --accent-fg: #fff9f7;
+  --stop: #ff5442;
+  --stop-fg: #fff9f7;
+  --secondary: #6cf2ea;
+  --tir: #6cf2ea;
+  --green: #6cf2ea;
+  --green-dim: rgba(108, 242, 234, 0.14);
+  --amber: #eab367;
+  --red: #ff5442;
+  --red-dim: rgba(255, 84, 66, 0.18);
+  --shadow: 0 18px 48px rgba(8, 7, 7, 0.62);
+  --scroll-thumb: #474442;
+  --led-cyan: #6cf2ea;
+  --led-cyan-glow: rgba(108, 242, 234, 0.48);
+  --led-coral: #ff5442;
+  --led-coral-glow: rgba(255, 84, 66, 0.52);
+  --m01-grain: url("assets/al-grain.png");
+}
+
+:root[data-theme="nocturne-paper"], body[data-theme="nocturne-paper"] {
+  color-scheme: light;
+  --bg: #f8f5ef;
+  --bg-sidebar: #f1ede4;
+  --bg-card: #ffffff;
+  --bg-elevated: #ebe5d9;
+  --bg-input: #ffffff;
+  --bg-hover: rgba(180, 116, 29, 0.08);
+  --bg-active: rgba(180, 116, 29, 0.14);
+  --user-bubble: #e7e0d2;
+  --tool-bg: #f1ede4;
+  --code-bg: #efeae0;
+  --border: rgba(28, 26, 23, 0.10);
+  --border-strong: rgba(28, 26, 23, 0.18);
+  --text: #1c1a17;
+  --text-dim: #5d574e;
+  --text-muted: #766f63;
+  --accent: #92580e;
+  --accent-soft: rgba(146, 88, 14, 0.12);
+  --accent-dim: rgba(146, 88, 14, 0.14);
+  --accent-border: rgba(146, 88, 14, 0.45);
+  --accent-ink: #ffffff;
+  --accent-fg: #ffffff;
+  --stop: #c24141;
+  --stop-fg: #ffffff;
+  --green: #2c8a56;
+  --green-dim: rgba(44, 138, 86, 0.12);
+  --amber: #92580e;
+  --red: #c24141;
+  --red-dim: rgba(194, 65, 65, 0.12);
+  --shadow: 0 12px 32px rgba(28, 26, 23, 0.08);
+  --scroll-thumb: rgba(28, 26, 23, 0.20);
+}
+
+body[data-theme="instrument"], html[data-theme="instrument"] {
+  color-scheme: light;
+  --bg: #dfded9;
+  --bg-sidebar: #d2d1cb;
+  --bg-elevated: #eeede8;
+  --bg-input: #eeede8;
+  --bg-hover: rgba(20, 20, 18, 0.06);
+  --bg-active: #eeede8;
+  --user-bubble: #191918;
+  --tool-bg: #d5d4ce;
+  --code-bg: #d2d1cb;
+  --border: rgba(20, 20, 18, 0.18);
+  --border-strong: rgba(20, 20, 18, 0.36);
+  --text: #161614;
+  --text-muted: #4f4e49;
+  --text-dim: #575550;
+  --ink: #161614;
+  --ink-muted: #4f4e49;
+  --hairline: rgba(20, 20, 18, 0.18);
+  --accent: #a6300c;
+  --secondary: #191918;
+  --tir: #2563eb;
+  --accent-fg: #faf9f5;
+  --stop: #d4352c;
+  --stop-fg: #ffffff;
+  --accent-dim: rgba(166, 48, 12, 0.13);
+  --accent-border: rgba(166, 48, 12, 0.52);
+  --green: #189662;
+  --green-dim: rgba(24, 150, 98, 0.14);
+  --amber: #d4961a;
+  --red: #d4352c;
+  --red-dim: rgba(212, 53, 44, 0.12);
+  --shadow: 0 2px 0 rgba(20, 20, 18, 0.14);
+  --scroll-thumb: rgba(20, 20, 18, 0.24);
+  --radius: 10px;
+  --al-grain: url("assets/al-grain.png");
+  --al-edge: rgba(20, 20, 18, 0.24);
+  --al-edge-soft: rgba(20, 20, 18, 0.22);
+  --al-edge-strong: rgba(20, 20, 18, 0.28);
+  --al-key-face: linear-gradient(180deg, #f3f2ed 0%, #e4e3dd 100%);
+  --al-key-face-hover: linear-gradient(180deg, #f8f7f3 0%, #eae9e3 100%);
+  --al-key-lip: 0 1px 0 rgba(20, 20, 18, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.84);
+  --al-edge: rgba(20, 20, 18, 0.24);
+  --al-edge-soft: rgba(20, 20, 18, 0.22);
+  --al-edge-strong: rgba(20, 20, 18, 0.28);
+  --al-key-face: linear-gradient(180deg, #f3f2ed 0%, #e4e3dd 100%);
+  --al-key-face-hover: linear-gradient(180deg, #f8f7f3 0%, #eae9e3 100%);
+  --al-key-lip: 0 1px 0 rgba(20, 20, 18, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.84);
+}
+
+body[data-theme="oled"], html[data-theme="oled"] {
+  color-scheme: dark;
+  --bg: #000000;
+  --bg-sidebar: #000000;
+  --bg-elevated: #1c1c1e;
+  --bg-input: #1c1c1e;
+  --bg-hover: rgba(255, 255, 255, 0.07);
+  --bg-active: rgba(10, 132, 255, 0.18);
+  --user-bubble: #0a84ff;
+  --tool-bg: #141416;
+  --code-bg: #141416;
+  --border: rgba(255, 255, 255, 0.13);
+  --border-strong: rgba(255, 255, 255, 0.24);
+  --text: #ffffff;
+  --text-muted: #aeaeb2;
+  --text-dim: #98989f;
+  --ink: #ffffff;
+  --ink-muted: #aeaeb2;
+  --hairline: rgba(255, 255, 255, 0.12);
+  --accent: #0a84ff;
+  --secondary: #5e5ce6;
+  --tir: #64d2ff;
+  --accent-fg: #ffffff;
+  --stop: #ff453a;
+  --stop-fg: #ffffff;
+  --accent-dim: rgba(10, 132, 255, 0.18);
+  --accent-border: rgba(10, 132, 255, 0.5);
+  --green: #30d158;
+  --green-dim: rgba(48, 209, 88, 0.16);
+  --amber: #ff9f0a;
+  --red: #ff453a;
+  --red-dim: rgba(255, 69, 58, 0.16);
+  --shadow: 0 14px 36px rgba(0, 0, 0, 0.8);
+  --scroll-thumb: #3a3a3c;
+}

@@ -132,14 +132,9 @@
     document.body.dataset.postfxState = detectHarnessState();
   }
 
-  function firePulse(cfg) {
-    if (!cfg || cfg.fringe <= 0) return;
-    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const app = document.querySelector('.workspace');
-    if (!app) return;
-    app.classList.remove('is-postfx-pulse');
-    void app.offsetWidth;
-    app.classList.add('is-postfx-pulse');
+  function firePulse() {
+    // Intentionally disabled: animating filter: drop-shadow on .workspace forces
+    // a full-window rasterization hitch on WebKitGTK right as menus open or sends fire.
   }
 
   function syncSettingsUI(cfg) {
@@ -203,13 +198,6 @@
         firePulse(cfg);
       });
     }
-
-    // Momentary chromatic fringe pulse on send & exploding deck triggers
-    document.addEventListener('click', (e) => {
-      if (e.target.closest('#send') || e.target.closest('.m01-exp-trigger')) {
-        firePulse(cfg);
-      }
-    });
 
     // Wayland/WebKitGTK keyboard focus recovery when clicking into composer or any text field
     document.addEventListener('pointerdown', (e) => {

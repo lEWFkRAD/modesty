@@ -110,6 +110,16 @@ test('consumeSseStream keeps streaming in background and only stops on explicit 
     /detached:\s*!isVisibleSession\(\)/,
     'consumeSseStream must create a detached row when stream starts while another session is open'
   );
+  assert.doesNotMatch(
+    consumeBody,
+    /\binkTimer\b|\blastRenderedLen\b/,
+    'consumeSseStream must not reference removed inkTimer or lastRenderedLen variables'
+  );
+  assert.match(
+    consumeBody,
+    /displayedLen\s*<\s*rawMarkdown\.length/,
+    'consumeSseStream finally cleanup must check displayedLen against rawMarkdown.length'
+  );
 });
 
 test('Sidebar reflects running sessions and explicit stop/delete cancels only target session', () => {

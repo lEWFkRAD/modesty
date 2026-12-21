@@ -329,6 +329,7 @@ def _fallback_synthesize_tier_a_rule(prop: dict[str, Any]) -> dict[str, Any] | N
     matched_key = ""
     matched_heading = ""
     matched_body = ""
+    rule_source = "catalog"
 
     # Match declarative catalog by signal/root tokens
     if "tir bypass" in combined or "tir_bypass_burst" in sigs:
@@ -362,6 +363,7 @@ def _fallback_synthesize_tier_a_rule(prop: dict[str, Any]) -> dict[str, Any] | N
         matched_key = "gen_" + hashlib.sha256(canonical_root_cause_key(title=title, root_cause=root).encode("utf-8")).hexdigest()[:8]
         matched_heading = norm_title
         matched_body = f"Avoid repeating `{clean_root}`; validate required parameters and inspect tool error details before retrying."
+        rule_source = "generic_fallback"
 
     rc_norm = canonical_root_cause_key(
         title=title,
@@ -373,6 +375,7 @@ def _fallback_synthesize_tier_a_rule(prop: dict[str, Any]) -> dict[str, Any] | N
         "key": matched_key,
         "heading": matched_heading,
         "rule_text": text,
+        "source": rule_source,
         "target_signals": sigs or ["unknown"],
         "ttl_days": DEFAULT_TIER_A_TTL_DAYS,
         "root_cause_norm": rc_norm,
@@ -448,6 +451,7 @@ def _llm_synthesize_tier_a_rules(
                 "key": re.sub(r"[^a-z0-9_]+", "_", str(item.get("key") or heading).lower()).strip("_") or "llm_rule",
                 "heading": heading,
                 "rule_text": rtext,
+                "source": "llm",
                 "target_signals": sigs,
                 "ttl_days": ttl,
                 "root_cause_norm": str(item.get("root_cause_norm") or _normalize_heading(heading)),
@@ -475,6 +479,9 @@ def deduplicate_tier_a_rules(
         if not heading:
             heading, text = _parse_rule_bullet(text)
         key = str(cand.get("key") or "").strip() or "rule"
+        source = str(cand.get("source") or "").strip().lower()
+        if not source:
+            source = "generic_fallback" if key.startswith("gen_") else "existing"
         rc_norm = str(cand.get("root_cause_norm") or "").strip() or _normalize_heading(heading)
         head_norm = _normalize_heading(heading)
         pids = [str(x) for x in (cand.get("source_proposal_ids") or []) if x]
@@ -494,6 +501,12 @@ def deduplicate_tier_a_rules(
                 if pids:
                     ex["text"] = text
                     ex["heading"] = heading
+                    if source in ("llm", "catalog"):
+                        ex["source"] = source
+                ex["baseline_signal_count"] = max(
+                    int(ex.get("baseline_signal_count") or 0),
+                    int(cand.get("baseline_signal_count") or 0),
+                )
                 ex["source_proposal_ids"] = sorted(set(ex.get("source_proposal_ids") or []) | set(pids))
                 ex["source_signals"] = sorted(set(ex.get("source_signals") or []) | set(sigs))
                 ex["expires_at"] = exp
@@ -506,6 +519,7 @@ def deduplicate_tier_a_rules(
                 "key": key,
                 "heading": heading,
                 "text": text,
+                "source": source,
                 "root_cause_norm": rc_norm,
                 "source_proposal_ids": sorted(set(pids)),
                 "source_signals": sorted(set(sigs)),
@@ -615,6 +629,75 @@ def synthesize_tier_a_rules(
 
     deduped = deduplicate_tier_a_rules(synthesized, existing_rules=seeded_existing)
     return deduped, targeted[:10]
+
+
+def _is_generic_fallback_rule(rule: dict[str, Any]) -> bool:
+    src = str(rule.get("source") or "").strip().lower()
+    key = str(rule.get("key") or "").strip().lower()
+    txt = str(rule.get("text") or "").strip().lower()
+    return src == "generic_fallback" or key.startswith("gen_") or "avoid repeating `" in txt
+
+
+def select_pinned_candidate_rules(
+    rules: list[dict[str, Any]],
+    *,
+    max_tokens: int = PINNED_GUARDRAILS_MAX_TOKENS,
+    max_bytes: int = PINNED_GUARDRAILS_MAX_BYTES,
+) -> list[dict[str, Any]]:
+    """Select the highest-signal non-boilerplate active rules that fit the pinned budget.
+
+    Prioritizes LLM-synthesized and curated catalog rules over raw-log fallback echoes so
+    the <=300-token / <=1200-byte KV-pinned message-0 block never wastes space on noisy logs,
+    and Rust/Python loaders render the exact same rule set.
+    """
+    active = [
+        r
+        for r in (rules or [])
+        if isinstance(r, dict)
+        and str(r.get("status") or "active").strip().lower() == "active"
+        and str(r.get("text") or "").strip()
+    ]
+    if not active:
+        return []
+
+    non_generic = [r for r in active if not _is_generic_fallback_rule(r)]
+    pool = non_generic if non_generic else active
+
+    def _priority_tier(r: dict[str, Any]) -> int:
+        src = str(r.get("source") or "").strip().lower()
+        sig = int(r.get("baseline_signal_count") or 0)
+        if src == "llm":
+            return 4
+        if src == "catalog" and sig > 0:
+            return 3
+        if src == "existing":
+            return 2
+        if not _is_generic_fallback_rule(r):
+            return 1
+        return 0
+
+    ranked = sorted(
+        pool,
+        key=lambda r: (
+            -_priority_tier(r),
+            -int(r.get("baseline_signal_count") or 0),
+            -float(r.get("last_eval_delta") or 0.0),
+            str(r.get("id") or ""),
+        ),
+    )
+
+    selected: list[dict[str, Any]] = []
+    block = PINNED_GUARDRAILS_HEADER
+    for rule in ranked:
+        line = str(rule.get("text") or "").strip()
+        if not line.startswith("- "):
+            heading = str(rule.get("heading") or rule.get("key") or "Rule").strip()
+            line = f"- **{heading}**: {line}"
+        candidate = f"{block}\n{line}"
+        if len(candidate.encode("utf-8")) <= max_bytes and estimate_pinned_tokens(candidate) <= max_tokens:
+            block = candidate
+            selected.append(rule)
+    return selected
 
 
 def _synthesize_skill_rules_from_proposals(
@@ -1325,7 +1408,8 @@ def run_fast_loop(
     )
     tier_b_specs = synthesize_tier_b_candidates(proposals)
 
-    candidate_pinned_block = pack_pinned_guardrails_block(cand_rules) or ""
+    pinned_cand_rules = select_pinned_candidate_rules(cand_rules)
+    candidate_pinned_block = pack_pinned_guardrails_block(pinned_cand_rules) or ""
     active_pinned_block = pack_pinned_guardrails_block(existing_pinned_rules)
 
     candidate_skill, _ = _synthesize_skill_rules_from_proposals(
@@ -1428,6 +1512,7 @@ def run_fast_loop(
                 "delta_accuracy": delta_acc,
                 "delta_mean_score": delta_score,
                 "pinned_regressed": pinned_regressed,
+                "rep_regressed": rep_regressed,
                 "mod289": mod289_result,
                 "accepted": accepted,
                 "reason": (
@@ -1439,7 +1524,11 @@ def run_fast_loop(
                         else (
                             "pinned_regression"
                             if pinned_regressed
-                            else ("mod289_regression" if not mod289_ok else "no_measurable_gain")
+                            else (
+                                "rep_loop_regression"
+                                if rep_regressed
+                                else ("mod289_regression" if not mod289_ok else "no_measurable_gain")
+                            )
                         )
                     )
                 ),
@@ -1452,7 +1541,7 @@ def run_fast_loop(
     # 5. Auto-promote pinned_guardrails.json + mark targeted proposals applied when live A/B passes
     promoted = False
     should_promote = (live_eval or auto_promote) and bool(gate_result.get("accepted")) and not dry_run
-    if should_promote and cand_rules:
+    if should_promote and pinned_cand_rules:
         total_frontier = max(1, len(frontier_rows))
         delta_val = float(gate_result.get("delta_accuracy") or gate_result.get("delta_mean_score") or 0.0)
         promoted_rules: list[dict[str, Any]] = []
@@ -1468,7 +1557,7 @@ def run_fast_loop(
             if isinstance(er, dict) and str(er.get("status") or "").lower() == "active" and er.get("key")
         }
         seen_rule_ids: set[str] = set()
-        for r in cand_rules:
+        for r in pinned_cand_rules:
             r_copy = dict(r)
             prev_active = existing_active_by_id.get(str(r_copy.get("id") or "")) or existing_active_by_key.get(
                 str(r_copy.get("key") or "")

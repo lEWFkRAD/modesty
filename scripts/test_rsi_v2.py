@@ -1266,6 +1266,45 @@ class TestRsiV2FastLoop(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def test_select_pinned_candidate_rules_prioritizes_llm_and_excludes_raw_log_fallbacks(self) -> None:
+        rules = [
+            {
+                "id": "rule_00000001",
+                "key": "gen_deadbeef",
+                "heading": "TIR tool failure in fs_inspect",
+                "text": "- **TIR tool failure in fs_inspect**: Avoid repeating `Recurring TIR hop error in fs_inspect: refused`; validate required parameters and inspect tool error details before retrying.",
+                "source": "generic_fallback",
+                "status": "active",
+                "baseline_signal_count": 90,
+            },
+            {
+                "id": "rule_ffffffff",
+                "key": "tir_hop_fallback",
+                "heading": "TIR Hop Fallback",
+                "text": "- **TIR Hop Fallback**: On TIR hop failure, switch to a simpler native read call instead of repeating the failing invocation.",
+                "source": "llm",
+                "status": "active",
+                "baseline_signal_count": 147,
+            },
+            {
+                "id": "rule_eeeeeeee",
+                "key": "edit_file_read_first_guard",
+                "heading": "Read-Before-Edit Discipline",
+                "text": "- **Read-Before-Edit Discipline**: Always read the target line range with `read_file` before calling `edit_file`.",
+                "source": "catalog",
+                "status": "active",
+                "baseline_signal_count": 48,
+            },
+        ]
+        selected = fast.select_pinned_candidate_rules(rules)
+        ids = [r["id"] for r in selected]
+        self.assertEqual(ids, ["rule_ffffffff", "rule_eeeeeeee"])
+        block = synth.pack_pinned_guardrails_block(selected)
+        self.assertIsNotNone(block)
+        self.assertIn("TIR Hop Fallback", block)
+        self.assertIn("Read-Before-Edit Discipline", block)
+        self.assertNotIn("Avoid repeating", block)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1171,6 +1171,10 @@ mod llm_tests {
         assert_eq!(comp.content, "done ok");
         assert_eq!(comp.tir_hops.len(), 1);
         assert_eq!(comp.tir_hops[0].tool, "python_calc");
+        // Native counters are exposed independently; duplicate identical usage
+        // frames must not double-count, and kiln work stays 0 (absent, not depth).
+        assert_eq!(comp.barbatos_tir_hops, Some(1));
+        assert_eq!(comp.barbatos_loop_passes, Some(1));
         assert_eq!(comp.kiln_loop_passes, 0);
         assert_eq!((comp.prompt_tokens, comp.cached_prompt_tokens), (120, 64));
     }
@@ -1240,6 +1244,8 @@ mod llm_tests {
         assert_eq!(comp.tir_hops.len(), 1);
         assert_eq!(comp.tir_hops[0].tool, "python_calc");
         // Legacy kiln_loop_passes remains independent from barbatos_loop_passes (3).
+        assert_eq!(comp.barbatos_tir_hops, Some(5));
+        assert_eq!(comp.barbatos_loop_passes, Some(3));
         assert_eq!(comp.kiln_loop_passes, 270);
     }
 }

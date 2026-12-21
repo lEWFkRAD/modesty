@@ -7,8 +7,10 @@ pub mod bg_tasks;
 pub mod checkpoints;
 pub mod config;
 pub mod decision;
+pub mod engine_supervisor;
 pub mod github_update;
 pub mod hardware;
+pub mod model_installer;
 pub mod recommendations;
 pub mod updates;
 pub use modesty_llm::builtin_tools;
@@ -56,6 +58,12 @@ pub use decision::{
     DecisionCandidate, DecisionClient, DecisionOutcome, DecisionPriority, DecisionRecord,
     SentinelTriageVerdict, TurnRouteVerdict,
 };
+pub use engine_supervisor::{
+    build_barbatos_serve_args, default_barbatos_port, launch_spec_for_pack,
+    resolve_barbatos_binary, update_config_toml_for_pack, EngineLaunchResult, EngineLaunchSpec,
+    EngineSupervisor, EngineSupervisorStatus, DEFAULT_BARBATOS_PORT, ENV_BARBATOS_BIN,
+    ENV_BARBATOS_PORT,
+};
 pub use events::{
     AskUserResponse, BasaltStatus, GoalLogEntry, GoalState, PlanState, PlanStep, StreamEvent,
     TirEventParser, TodoItem,
@@ -84,6 +92,15 @@ pub use llm::{
 pub use memory::{
     load_repo_rules, offload_large_tool_output, parse_skill_frontmatter, HindsightClient,
     HindsightStatus, MemorySnapshot, SkillEntry, SkillRegistry,
+};
+pub use model_installer::{
+    build_hf_pack_url, canonical_profile_sha256, default_barbatos_config_dir,
+    download_and_install_pack, first_run_state_path, is_first_run_needed, list_installed_packs,
+    load_first_run_state, resolve_hf_base_url, save_first_run_state, uninstall_pack,
+    write_active_barbatos_profile, FirstRunState, InstallProgress, InstallStage, InstalledPack,
+    InstalledPackSummary, PackInstallError, ACTIVE_PROFILE_FILE, DEFAULT_HF_BASE_URL,
+    ENV_ALLOW_LOCAL_HF, ENV_BARBATOS_CONFIG_DIR, ENV_HF_BASE_URL, FIRST_RUN_STATE_FILE,
+    MIN_DISK_HEADROOM_BYTES,
 };
 pub use orders::{
     effective_initiative_tier, is_within_quiet_hours, parse_quiet_hours, parse_trigger,

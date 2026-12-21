@@ -1,4 +1,5 @@
 mod jobs_worker;
+mod setup;
 mod sites;
 mod update;
 use std::fmt::Write as _;
@@ -246,6 +247,8 @@ enum Command {
     Personas,
     /// List available backend models and active thinking level
     Models,
+    /// Inspect hardware, select and verify a Barbatos model pack, and configure local inference
+    Setup(setup::SetupArgs),
     /// Check for, install, or publish Modesty updates (bare `modesty update` pulls latest build from GitHub)
     Update {
         /// Re-install even if already on the latest GitHub release
@@ -2195,6 +2198,10 @@ fn main() -> Result<()> {
         }
         Some(Command::Status) => current_thread_rt()?.block_on(cmd_status(&cli)),
         Some(Command::Models) => current_thread_rt()?.block_on(cmd_models(&cli)),
+        Some(Command::Setup(args)) => current_thread_rt()?.block_on(async {
+            let cfg = load_config(&cli)?;
+            setup::run_setup_cmd(&cfg, args).await
+        }),
         Some(Command::Plugins) => current_thread_rt()?.block_on(async {
             let (runtime, _dir) = build_runtime(&cli, true, false).await?;
             cmd_plugins(&runtime).await

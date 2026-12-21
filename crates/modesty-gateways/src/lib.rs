@@ -158,6 +158,7 @@ pub fn web_ui_html() -> String {
 pub struct AppState {
     pub runtime: Arc<ModestyRuntime>,
     pub peer_workers: Arc<peers_worker::PeerWorkerRegistry>,
+    pub setup: Arc<routes::setup::SetupManager>,
 }
 
 impl AppState {
@@ -165,6 +166,7 @@ impl AppState {
         Self {
             runtime,
             peer_workers: Arc::new(peers_worker::PeerWorkerRegistry::new()),
+            setup: Arc::new(routes::setup::SetupManager::new()),
         }
     }
 }
@@ -178,6 +180,12 @@ impl axum::extract::FromRef<AppState> for Arc<ModestyRuntime> {
 impl axum::extract::FromRef<AppState> for Arc<peers_worker::PeerWorkerRegistry> {
     fn from_ref(state: &AppState) -> Self {
         Arc::clone(&state.peer_workers)
+    }
+}
+
+impl axum::extract::FromRef<AppState> for Arc<routes::setup::SetupManager> {
+    fn from_ref(state: &AppState) -> Self {
+        Arc::clone(&state.setup)
     }
 }
 
@@ -214,6 +222,27 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/sw.js", get(api_sw_js))
         .route("/modules/{file}", get(api_static_module))
         .route("/api/health", get(api_health))
+        .route("/api/setup/status", get(routes::setup::api_setup_status))
+        .route(
+            "/api/setup/hardware",
+            get(routes::setup::api_setup_hardware),
+        )
+        .route(
+            "/api/setup/recommendations",
+            get(routes::setup::api_setup_recommendations),
+        )
+        .route(
+            "/api/setup/install",
+            json_limited(post(routes::setup::api_setup_install)),
+        )
+        .route(
+            "/api/setup/progress/{job_id}",
+            get(routes::setup::api_setup_progress),
+        )
+        .route(
+            "/api/setup/complete",
+            json_limited(post(routes::setup::api_setup_complete)),
+        )
         .route("/api/updates/manifest", get(api_updates_manifest))
         .route("/api/updates/check", get(api_updates_check))
         .route(
@@ -697,7 +726,7 @@ pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<
             }
         }
     });
-    let app = build_router_with_state(state);
+    let app = build_router_with_state(state.clone());
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await
         .with_context(|| format!("failed to bind {bind_addr}"))?;
@@ -706,9 +735,9 @@ pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<
         .with_graceful_shutdown(shutdown_signal())
         .await
         .context("web server error")?;
-    // The server has stopped: terminate supervised site processes so they do
-    // not outlive the gateway, keep holding their ports, or get duplicated by
-    // the next gateway start.
+    // The server has stopped: terminate supervised site processes and Barbatos engine
+    // subprocesses so they do not outlive the gateway or keep holding their ports.
+    state.setup.engine.stop().await;
     runtime.sites.shutdown_all().await;
     Ok(())
 }

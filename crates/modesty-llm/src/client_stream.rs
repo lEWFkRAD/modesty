@@ -785,7 +785,7 @@ impl BasaltClient {
                     opts,
                 );
                 let req = apply_local_request_headers(
-                    self.apply_local_auth_no_tir(self.http.post(&self.chat_url))
+                    self.apply_local_auth_no_tir(self.http.post(self.chat_url()))
                         .json(&body),
                     opts,
                     false,
@@ -838,9 +838,9 @@ impl BasaltClient {
                         .or_else(|| thinking_level.budget_tokens(eff_budget_cap)),
                 };
                 let base_req = if opts.disable_tir {
-                    self.apply_local_auth_no_tir(self.http.post(&self.chat_url))
+                    self.apply_local_auth_no_tir(self.http.post(self.chat_url()))
                 } else {
-                    self.apply_local_auth(self.http.post(&self.chat_url))
+                    self.apply_local_auth(self.http.post(self.chat_url()))
                 };
                 let req = apply_local_request_headers(base_req.json(&payload), opts, true);
                 let r = send_request_with_timeout(req, "basalt/kiln", LOCAL_HEADER_TIMEOUT_SECS)

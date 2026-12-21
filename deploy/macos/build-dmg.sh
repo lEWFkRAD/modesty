@@ -33,6 +33,15 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 RELEASE_DIR="${RELEASE_DIR:-$REPO_ROOT/target/release}"
 OUT_DIR="${OUT_DIR:-$SCRIPT_DIR/build}"
 
+if [[ ! "$VERSION" =~ ^[0-9][0-9A-Za-z.+-]*$ ]]; then
+  echo "Invalid --version: '$VERSION' (expected semver-like string)" >&2
+  exit 2
+fi
+if [[ -z "$OUT_DIR" || "$OUT_DIR" == "/" ]]; then
+  echo "Refusing unsafe --out-dir: '$OUT_DIR'" >&2
+  exit 2
+fi
+
 for req in \
   "$RELEASE_DIR/modesty" \
   "$RELEASE_DIR/modesty-desktop" \

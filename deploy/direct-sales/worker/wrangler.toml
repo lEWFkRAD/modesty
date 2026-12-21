@@ -1,0 +1,19 @@
+name = "onyxisystems"
+main = "src/index.mjs"
+compatibility_date = "2026-12-10"
+
+[assets]
+directory = "../site"
+binding = "ASSETS"
+
+[[r2_buckets]]
+binding = "RELEASES"
+bucket_name = "onyxisystems-modesty-releases"
+
+[vars]
+SITE_ORIGIN = "https://onyxisystems.com"
+
+# Secrets to set via `wrangler secret put` before deploying:
+#   STRIPE_SECRET_KEY        (Stripe API secret key for live or test mode)
+#   STRIPE_WEBHOOK_SECRET    (Stripe webhook endpoint signing secret)
+#   DOWNLOAD_SIGNING_SECRET  (32+ random hex bytes for 15-min download links)

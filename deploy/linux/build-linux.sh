@@ -32,9 +32,27 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 RELEASE_DIR="${RELEASE_DIR:-$REPO_ROOT/target/release}"
 OUT_DIR="${OUT_DIR:-$SCRIPT_DIR/build}"
 
+if [[ ! "$VERSION" =~ ^[0-9][0-9A-Za-z.+-]*$ ]]; then
+  echo "Invalid --version: '$VERSION' (expected semver-like string)" >&2
+  exit 2
+fi
+if [[ -z "$OUT_DIR" || "$OUT_DIR" == "/" ]]; then
+  echo "Refusing unsafe --out-dir: '$OUT_DIR'" >&2
+  exit 2
+fi
+
 DEB_ARCH="amd64"
 case "$ARCH" in
-  x86_64|amd64) ARCH="x86_64"; DEB_ARCH="amd64" ;;
+  x86_64|amd64) ARCH="x86_64"; if [[ ! "$VERSION" =~ ^[0-9][0-9A-Za-z.+-]*$ ]]; then
+  echo "Invalid --version: '$VERSION' (expected semver-like string)" >&2
+  exit 2
+fi
+if [[ -z "$OUT_DIR" || "$OUT_DIR" == "/" ]]; then
+  echo "Refusing unsafe --out-dir: '$OUT_DIR'" >&2
+  exit 2
+fi
+
+DEB_ARCH="amd64" ;;
   aarch64|arm64) ARCH="arm64"; DEB_ARCH="arm64" ;;
   *) echo "Unsupported Linux arch: $ARCH" >&2; exit 2 ;;
 esac
@@ -86,7 +104,7 @@ umask 022
 PREFIX="${HOME}/.local"
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --prefix) PREFIX="$2"; shift 2 ;;
+    --prefix) PREFIX="${2/#\~/${HOME}}"; shift 2 ;;
     -h|--help) echo "Usage: ./install.sh [--prefix ~/.local|/usr/local]"; exit 0 ;;
     *) echo "Unknown arg: $1" >&2; exit 2 ;;
   esac
@@ -121,7 +139,7 @@ umask 022
 PREFIX="${HOME}/.local"
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --prefix) PREFIX="$2"; shift 2 ;;
+    --prefix) PREFIX="${2/#\~/${HOME}}"; shift 2 ;;
     -h|--help) echo "Usage: ./uninstall.sh [--prefix ~/.local|/usr/local]"; exit 0 ;;
     *) echo "Unknown arg: $1" >&2; exit 2 ;;
   esac

@@ -632,10 +632,21 @@ pub fn default_barbatos_config_dir() -> PathBuf {
             return crate::config::ModestyConfig::expand_path(trimmed);
         }
     }
-    if let Some(home) = dirs::home_dir() {
-        return home.join(".config").join("barbatos");
-    }
-    PathBuf::from(".config/barbatos")
+    let local_app_data = std::env::var("LOCALAPPDATA")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| dirs::data_local_dir().map(|p| p.to_string_lossy().to_string()));
+    let xdg_config = std::env::var("XDG_CONFIG_HOME").ok();
+    let home = dirs::home_dir();
+    crate::config::resolve_platform_data_dir(
+        cfg!(windows),
+        local_app_data.as_deref(),
+        xdg_config.as_deref(),
+        home.as_deref(),
+        &["Barbatos"],
+        &["barbatos"],
+        &[".config", "barbatos"],
+    )
 }
 
 fn canonicalize_json(val: &serde_json::Value) -> serde_json::Value {
@@ -1316,5 +1327,54 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cpu_parsed["provenance"]["profile_sha256"], cpu_recomputed);
+    }
+
+    #[test]
+    fn windows_local_app_data_paths_pin_identically_in_sandbox_and_host() {
+        use crate::config::resolve_platform_data_dir;
+
+        let host_local = r"C:\Users\Alice\AppData\Local";
+        let msix_local =
+            r"C:\Users\Alice\AppData\Local\Packages\OnyxIntelligenceSystemsLLC.Modesty_abc\LocalCache\Local";
+        let fake_home = Path::new("/home/alice");
+
+        for root in [host_local, msix_local] {
+            let modesty_cfg = resolve_platform_data_dir(
+                true,
+                Some(root),
+                None,
+                Some(fake_home),
+                &["Modesty"],
+                &["modesty"],
+                &[".modesty"],
+            );
+            let barbatos_cfg = resolve_platform_data_dir(
+                true,
+                Some(root),
+                Some("/ignored/xdg"),
+                Some(fake_home),
+                &["Barbatos"],
+                &["barbatos"],
+                &[".config", "barbatos"],
+            );
+            let barbatos_packs = resolve_platform_data_dir(
+                true,
+                Some(root),
+                Some("/ignored/xdg"),
+                Some(fake_home),
+                &["Barbatos", "packs"],
+                &["barbatos", "packs"],
+                &[".local", "share", "barbatos", "packs"],
+            );
+
+            assert_eq!(modesty_cfg, PathBuf::from(root).join("Modesty"));
+            assert_eq!(barbatos_cfg, PathBuf::from(root).join("Barbatos"));
+            assert_eq!(
+                barbatos_packs,
+                PathBuf::from(root).join("Barbatos").join("packs")
+            );
+            assert!(!barbatos_cfg.to_string_lossy().contains(".config"));
+            assert!(!barbatos_packs.to_string_lossy().contains(".local"));
+        }
     }
 }

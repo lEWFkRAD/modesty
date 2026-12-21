@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
-    [string]$IdentityName = "Placeholder.Modesty",
-    [string]$Publisher = "CN=Placeholder",
+    [string]$IdentityName = "OnyxIntelligenceSystemsLLC.Modesty",
+    [string]$Publisher = "CN=PLACEHOLDER-Onyx-Intelligence-Systems-LLC",
     [string]$Version = "1.0.0.0",
     [string]$ReleaseDir = "",
     [string]$OutDir = "",
@@ -60,6 +60,24 @@ Copy-Item -Force (Join-Path $ReleaseDir "modesty-desktop.exe") (Join-Path $Stage
 Copy-Item -Recurse -Force (Join-Path $RepoRoot "desktop") (Join-Path $StageDir "desktop")
 Copy-Item -Recurse -Force $AssetsDir (Join-Path $StageDir "Assets")
 
+$DataSrc = Join-Path $RepoRoot "data"
+if (Test-Path $DataSrc) {
+    $StageData = Join-Path $StageDir "data"
+    New-Item -ItemType Directory -Force -Path $StageData | Out-Null
+    foreach ($dataFile in @("model-recommendations.v1.json", "model-recommendations.schema.v1.json")) {
+        $srcFile = Join-Path $DataSrc $dataFile
+        if (Test-Path $srcFile) {
+            Copy-Item -Force $srcFile (Join-Path $StageData $dataFile)
+        }
+    }
+}
+
+# Fail-closed guard: model packs (.basalt) must NEVER be bundled in the MSIX (MOD-806 / MOD-871).
+$BundledPacks = @(Get-ChildItem -Path $StageDir -Recurse -Filter "*.basalt" -ErrorAction SilentlyContinue)
+if ($BundledPacks.Count -gt 0) {
+    throw "Refusing to package MSIX with bundled .basalt weights: $($BundledPacks[0].FullName)"
+}
+
 # Substitute identity tokens into the manifest.
 $ManifestTemplate = Get-Content -Raw -LiteralPath (Join-Path $StoreDir "AppxManifest.xml")
 $Manifest = $ManifestTemplate.
@@ -84,5 +102,10 @@ if ($CertPath) {
     if ($LASTEXITCODE -ne 0) { throw "signtool sign failed with exit code $LASTEXITCODE" }
 }
 
+$MsixUploadPath = Join-Path $OutDir "Modesty-$Version.msixupload"
+if (Test-Path $MsixUploadPath) { Remove-Item -Force $MsixUploadPath }
+Compress-Archive -Path $MsixPath -DestinationPath $MsixUploadPath -Force
+
 Write-Host "[msix] built $MsixPath"
+Write-Host "[msix] built $MsixUploadPath"
 Write-Host "[msix] staging retained at $StageDir"

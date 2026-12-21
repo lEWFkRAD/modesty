@@ -212,6 +212,25 @@ pub fn resolve_barbatos_binary() -> Result<PathBuf> {
         }
     }
 
+    #[cfg(windows)]
+    {
+        if let Some(local_root) = std::env::var("LOCALAPPDATA")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .or_else(dirs::data_local_dir)
+        {
+            let win_releases = local_root.join("Barbatos").join("releases");
+            if let Some(found) = find_barbatos_in_releases(&win_releases, bin_name) {
+                return Ok(found);
+            }
+            let win_bin = local_root.join("Barbatos").join("bin").join(bin_name);
+            if is_executable_file(&win_bin) {
+                return Ok(win_bin);
+            }
+        }
+    }
+
     if let Some(home) = dirs::home_dir() {
         let releases_root = home
             .join(".local")

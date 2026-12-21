@@ -23,8 +23,8 @@
     ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>Modesty</DisplayName>
-    <PublisherDisplayName>Onyx Intelligence Systems</PublisherDisplayName>
-    <Logo>Assets\Square150x150Logo.png</Logo>
+    <PublisherDisplayName>Onyx Intelligence Systems LLC</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
   <Dependencies>
     <TargetDeviceFamily
@@ -50,10 +50,15 @@
       EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
         DisplayName="Modesty"
-        Description="Local-first AI agent desktop app (Barbatos / Qwen4)"
+        Description="Local-first AI agent desktop app (Barbatos / Muse Glimmer and Qwen4)"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png"
-        BackgroundColor="#101418" />
+        BackgroundColor="#101418">
+        <uap:DefaultTile
+          Wide310x150Logo="Assets\Wide310x150Logo.png"
+          Square310x310Logo="Assets\Square310x310Logo.png"
+          Square71x71Logo="Assets\Square71x71Logo.png" />
+      </uap:VisualElements>
     </Application>
   </Applications>
   <Capabilities>

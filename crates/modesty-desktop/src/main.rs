@@ -51,7 +51,29 @@ fn home_dir() -> PathBuf {
 }
 
 fn modesty_dir() -> PathBuf {
-    home_dir().join(".modesty")
+    if let Ok(override_dir) = std::env::var("MODESTY_DATA_DIR") {
+        let trimmed = override_dir.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            let trimmed = local_app_data.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("Modesty");
+            }
+        }
+        if let Some(local_dir) = dirs::data_local_dir() {
+            return local_dir.join("Modesty");
+        }
+        PathBuf::from("Modesty")
+    }
+    #[cfg(not(windows))]
+    {
+        home_dir().join(".modesty")
+    }
 }
 
 fn desktop_prefs_path() -> PathBuf {

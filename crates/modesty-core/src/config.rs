@@ -20,6 +20,7 @@ pub(crate) const DEFAULT_KERNEL_TOKEN_FILE: &str =
     "~/model-tests/basalt-inkling-20261121/.tir_kernel_token";
 pub(crate) const DEFAULT_TIR_MODE: &str = "kernel_merge";
 pub(crate) const DEFAULT_DATA_DIR: &str = "~/.modesty";
+pub const ENV_MODESTY_DATA_DIR: &str = "MODESTY_DATA_DIR";
 pub(crate) const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8787";
 pub(crate) const DEFAULT_HINDSIGHT_URL: &str = "";
 pub(crate) const DEFAULT_HINDSIGHT_BANK: &str = "hermes";
@@ -391,7 +392,7 @@ impl Default for ModestyConfig {
             cwd: std::env::current_dir()
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_else(|_| ".".to_string()),
-            data_dir: DEFAULT_DATA_DIR.to_string(),
+            data_dir: default_modesty_data_dir_string(),
             bind_addr: DEFAULT_BIND_ADDR.to_string(),
             telegram_allowed_chat_ids: Vec::new(),
             system_prompt: SYSTEM_PROMPT.to_string(),
@@ -685,7 +686,7 @@ impl ModestyConfig {
     pub fn load(path: Option<&Path>) -> Result<Self> {
         let user_path = match path {
             Some(p) => p.to_path_buf(),
-            None => Self::expand_path(DEFAULT_DATA_DIR).join("config.toml"),
+            None => default_modesty_data_dir().join("config.toml"),
         };
         let firm_path = user_path.parent().map(|dir| dir.join("config.firm.toml"));
 
@@ -775,37 +776,116 @@ impl ModestyConfig {
     }
 }
 
+/// Resolve a platform-appropriate LocalApplicationData / XDG directory cleanly
+/// (MOD-808: pins packs, profiles, and config under `%LOCALAPPDATA%` on Windows so
+/// MSIX Store sandbox and non-sandbox installs resolve identically with no `~/.config`
+/// or Linux-home assumptions).
+pub fn resolve_platform_data_dir(
+    is_windows: bool,
+    local_app_data: Option<&str>,
+    xdg_dir: Option<&str>,
+    home_dir: Option<&Path>,
+    win_rel: &[&str],
+    unix_xdg_rel: &[&str],
+    unix_home_rel: &[&str],
+) -> PathBuf {
+    if is_windows {
+        if let Some(base) = local_app_data
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+        {
+            let mut p = base;
+            for seg in win_rel {
+                p.push(seg);
+            }
+            return p;
+        }
+        let mut p = PathBuf::new();
+        for seg in win_rel {
+            p.push(seg);
+        }
+        return p;
+    }
+
+    if let Some(base) = xdg_dir
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+    {
+        let mut p = base;
+        for seg in unix_xdg_rel {
+            p.push(seg);
+        }
+        return p;
+    }
+
+    if let Some(home) = home_dir {
+        let mut p = home.to_path_buf();
+        for seg in unix_home_rel {
+            p.push(seg);
+        }
+        return p;
+    }
+
+    let mut p = PathBuf::new();
+    for seg in unix_home_rel {
+        p.push(seg);
+    }
+    p
+}
+
+/// Default Modesty data/config directory:
+/// - Honors `MODESTY_DATA_DIR` when set.
+/// - On Windows: `%LOCALAPPDATA%\Modesty` (consistent inside and outside the MSIX sandbox).
+/// - On Unix: `~/.modesty`.
+pub fn default_modesty_data_dir() -> PathBuf {
+    if let Ok(override_dir) = std::env::var(ENV_MODESTY_DATA_DIR) {
+        let trimmed = override_dir.trim();
+        if !trimmed.is_empty() {
+            return ModestyConfig::expand_path(trimmed);
+        }
+    }
+    let local_app_data = std::env::var("LOCALAPPDATA")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| dirs::data_local_dir().map(|p| p.to_string_lossy().to_string()));
+    let home = dirs::home_dir();
+    resolve_platform_data_dir(
+        cfg!(windows),
+        local_app_data.as_deref(),
+        None,
+        home.as_deref(),
+        &["Modesty"],
+        &["modesty"],
+        &[".modesty"],
+    )
+}
+
+fn default_modesty_data_dir_string() -> String {
+    if cfg!(windows) || std::env::var(ENV_MODESTY_DATA_DIR).is_ok() {
+        default_modesty_data_dir().to_string_lossy().to_string()
+    } else {
+        DEFAULT_DATA_DIR.to_string()
+    }
+}
+
 fn default_barbatos_packs_dir() -> PathBuf {
-    #[cfg(windows)]
-    {
-        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-            let trimmed = local_app_data.trim();
-            if !trimmed.is_empty() {
-                return PathBuf::from(trimmed).join("Barbatos").join("packs");
-            }
-        }
-        if let Some(home) = dirs::data_local_dir() {
-            return home.join("Barbatos").join("packs");
-        }
-        PathBuf::from("Barbatos").join("packs")
-    }
-    #[cfg(not(windows))]
-    {
-        if let Ok(xdg_data) = std::env::var("XDG_DATA_HOME") {
-            let trimmed = xdg_data.trim();
-            if !trimmed.is_empty() {
-                return PathBuf::from(trimmed).join("barbatos").join("packs");
-            }
-        }
-        if let Some(home) = dirs::home_dir() {
-            return home
-                .join(".local")
-                .join("share")
-                .join("barbatos")
-                .join("packs");
-        }
-        PathBuf::from(".local/share/barbatos/packs")
-    }
+    let local_app_data = std::env::var("LOCALAPPDATA")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| dirs::data_local_dir().map(|p| p.to_string_lossy().to_string()));
+    let xdg_data = std::env::var("XDG_DATA_HOME").ok();
+    let home = dirs::home_dir();
+    resolve_platform_data_dir(
+        cfg!(windows),
+        local_app_data.as_deref(),
+        xdg_data.as_deref(),
+        home.as_deref(),
+        &["Barbatos", "packs"],
+        &["barbatos", "packs"],
+        &[".local", "share", "barbatos", "packs"],
+    )
 }
 
 // ---------------------------------------------------------------------------

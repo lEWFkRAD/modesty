@@ -169,6 +169,18 @@ def start_mock_barbatos(reply_marker: str) -> tuple[str, ThreadingTCPServer]:
     return f"http://127.0.0.1:{port}/v1", srv
 
 
+def http_json_request(
+    url: str, method: str = "GET", body: dict[str, Any] | None = None, timeout: float = 10.0
+) -> bytes:
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    headers = {"Accept": "application/json"}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
 def wait_for_http_200(
     url: str,
     timeout: float = 20.0,
@@ -347,6 +359,32 @@ def run_cross_repo_e2e(args: argparse.Namespace) -> dict[str, Any]:
         assert not (data_dir / "peers.db").exists()
         assert not (data_dir / "peers" / "identity.key").exists()
 
+        # Seed enough sessions via local HTTP so `GET /api/sessions` exceeds
+        # `MAX_RPC_RESPONSE_RAW_BYTES` (128 KiB), forcing non-SSE `RpcStreamChunk`
+        # + `RpcStreamEnd` reassembly in `RelayTunnelTransport` (> 200 KiB payload).
+        seeded_sessions = 28
+        long_title_suffix = "S" * 8000
+        for idx in range(seeded_sessions):
+            created = json.loads(
+                http_json_request(
+                    f"{gw_base}/api/sessions",
+                    method="POST",
+                    body={"origin": "ios"},
+                ).decode("utf-8")
+            )
+            sid = created["id"]
+            http_json_request(
+                f"{gw_base}/api/sessions/{sid}",
+                method="PATCH",
+                body={"title": f"mod873-chunked-session-{idx:02d}-{long_title_suffix}"},
+            )
+        sessions_raw = http_json_request(f"{gw_base}/api/sessions")
+        assert len(sessions_raw) >= 200 * 1024, (
+            f"expected >= 200 KiB /api/sessions payload to trigger chunking, got {len(sessions_raw)} bytes"
+        )
+        sessions_list = json.loads(sessions_raw.decode("utf-8"))
+        assert len(sessions_list) == seeded_sessions
+
         # Give background tunnel worker a short window to establish SSE mailbox stream.
         time.sleep(0.3)
 
@@ -381,6 +419,9 @@ def run_cross_repo_e2e(args: argparse.Namespace) -> dict[str, Any]:
 
         summary = json.loads(probe_proc.stdout)
         assert summary["ok"] is True, f"probe not ok: {summary}"
+        assert summary["sessions_count"] == seeded_sessions, (
+            f"expected {seeded_sessions} chunked sessions over relay, got {summary['sessions_count']}"
+        )
         assert summary["stream_terminal"] == "done", f"unexpected terminal: {summary}"
         assert summary["chat_events_count"] >= 2, f"expected >=2 chat events: {summary}"
         assert reply_marker in summary["chat_text"], (
@@ -398,6 +439,7 @@ def run_cross_repo_e2e(args: argparse.Namespace) -> dict[str, Any]:
             "relay_url": relay_url,
             "gateway_bind": gw_bind,
             "pairing_mode": pair_json["mode"],
+            "sessions_payload_bytes": len(sessions_raw),
             "relay_db_opaque": True,
             "probe_summary": summary,
         }

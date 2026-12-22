@@ -2683,8 +2683,9 @@ async fn subagent_effect_dispatch_runs_exec_command() {
         extra_content: None,
     };
     let mut last_verify_passed = false;
-    let out =
+    let (ok, out) =
         subagent_effect_dispatch(&ctx, &tc, &json!({}), None, None, &mut last_verify_passed).await;
+    assert!(ok, "expected ok=true, got: {out}");
     assert!(
         out.contains("subagent-smoke"),
         "expected command output, got: {out}"
@@ -2702,8 +2703,58 @@ async fn execute_subagent_tool_dispatches_read_file_arm() {
         extra_content: None,
     };
     let mut last_verify_passed = false;
-    let out = execute_subagent_tool(&ctx, &tc, None, &mut last_verify_passed).await;
+    let (ok, out) = execute_subagent_tool(&ctx, &tc, None, &mut last_verify_passed).await;
+    assert!(ok, "expected ok=true, got: {out}");
     assert!(out.contains("|"), "expected numbered lines, got: {out}");
+}
+
+#[tokio::test]
+async fn subagent_failed_edit_file_propagates_ok_false_and_trips_loop_guard() {
+    let ctx = test_subagent_ctx();
+    let tc = ToolCall {
+        id: "test-tc-edit-fail".to_string(),
+        name: "edit_file".to_string(),
+        arguments: json!({
+            "path": "/nonexistent/path/file.rs",
+            "old_str": "",
+            "new_str": "hello"
+        })
+        .to_string(),
+        extra_content: None,
+    };
+    let mut last_verify_passed = false;
+    let (ok, out) = execute_subagent_tool(&ctx, &tc, None, &mut last_verify_passed).await;
+    assert!(!ok, "failed edit_file must return ok=false, got: {out}");
+    assert!(
+        out.contains("write_file"),
+        "expected write_file hint on empty/missing file, got: {out}"
+    );
+
+    // Verify ToolLoopGuard classifies Permission denied across different paths into one streak.
+    let mut guard = crate::history::ToolLoopGuard::default();
+    assert!(guard
+        .record_after_exec(
+            "edit_file",
+            false,
+            "failed to write /home/kip/a.rs: Permission denied (os error 13)"
+        )
+        .is_none());
+    assert!(guard
+        .record_after_exec(
+            "edit_file",
+            false,
+            "failed to write /home/kip/b.rs: Permission denied (os error 13)"
+        )
+        .is_none());
+    let tripped = guard.record_after_exec(
+        "edit_file",
+        false,
+        "failed to write /home/kip/c.rs: Permission denied (os error 13)",
+    );
+    assert!(
+        tripped.is_some(),
+        "expected loop guard to trip after 3 Permission denied errors across distinct paths"
+    );
 }
 
 async fn read_mock_http_request(sock: &mut tokio::net::TcpStream) -> (String, String) {

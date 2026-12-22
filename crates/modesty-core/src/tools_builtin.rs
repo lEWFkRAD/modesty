@@ -715,20 +715,27 @@ pub(crate) fn read_file_lines_bounded(
     let mut reader = BufReader::new(file);
     let mut raw_buf = Vec::with_capacity(512);
     let mut out_buf = String::new();
-    let mut line_no = 0usize;
+    let mut total_lines = 0usize;
     let mut emitted = 0usize;
+    let mut first_line = 0usize;
+    let mut last_line = 0usize;
+    let mut hit_byte_cap = false;
     loop {
         raw_buf.clear();
         let n = reader.read_until(b'\n', &mut raw_buf)?;
         if n == 0 {
             break;
         }
-        line_no += 1;
-        if line_no < offset {
+        total_lines += 1;
+        if total_lines < offset {
             continue;
         }
-        if emitted >= limit || out_buf.len() >= MAX_TOTAL_BYTES {
-            break;
+        if emitted >= limit {
+            continue;
+        }
+        if out_buf.len() >= MAX_TOTAL_BYTES {
+            hit_byte_cap = true;
+            continue;
         }
         if raw_buf.ends_with(b"\n") {
             raw_buf.pop();
@@ -746,11 +753,35 @@ pub(crate) fn read_file_lines_bounded(
         if !out_buf.is_empty() {
             out_buf.push('\n');
         }
-        let _ = write!(&mut out_buf, "{:>4}| {}", line_no, line_str);
+        let _ = write!(&mut out_buf, "{:>4}| {}", total_lines, line_str);
         if truncated_line {
             out_buf.push_str(" ...[line truncated]");
         }
+        if first_line == 0 {
+            first_line = total_lines;
+        }
+        last_line = total_lines;
         emitted += 1;
+    }
+    if total_lines == 0 {
+        return Ok("[empty file: 0 lines]".to_string());
+    }
+    if emitted == 0 {
+        return Ok(format!(
+            "[EOF: offset {offset} > {total_lines} total lines; 0 lines remaining]"
+        ));
+    }
+    let remaining = total_lines.saturating_sub(last_line);
+    if hit_byte_cap {
+        let _ = write!(
+            &mut out_buf,
+            "\n[lines {first_line}-{last_line} of {total_lines}; output capped at 512 KiB; {remaining} line(s) remaining]"
+        );
+    } else {
+        let _ = write!(
+            &mut out_buf,
+            "\n[lines {first_line}-{last_line} of {total_lines}; {remaining} line(s) remaining]"
+        );
     }
     Ok(out_buf)
 }
@@ -1280,5 +1311,67 @@ for line in sys.stdin:
 
         let generic = enrich_plugin_tool_error("github", "gh_get_pr", "404 Not Found");
         assert_eq!(generic, "404 Not Found");
+    }
+
+    #[test]
+    fn read_file_lines_bounded_emits_total_and_remaining_footers() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Empty file
+        let empty = dir.path().join("empty.txt");
+        std::fs::write(&empty, "").unwrap();
+        assert_eq!(
+            read_file_lines_bounded(&empty, 1, 200).unwrap(),
+            "[empty file: 0 lines]"
+        );
+
+        // 2. Normal read (full file fits)
+        let normal = dir.path().join("normal.txt");
+        std::fs::write(&normal, "alpha\nbeta\ngamma\ndelta\n").unwrap();
+        let norm_out = read_file_lines_bounded(&normal, 1, 200).unwrap();
+        assert!(norm_out.contains("   1| alpha"));
+        assert!(norm_out.contains("   4| delta"));
+        assert!(
+            norm_out.ends_with("\n[lines 1-4 of 4; 0 line(s) remaining]"),
+            "unexpected normal footer: {norm_out}"
+        );
+
+        // 3. Bounded read (offset + limit < total lines)
+        let bounded_out = read_file_lines_bounded(&normal, 2, 2).unwrap();
+        assert!(bounded_out.contains("   2| beta"));
+        assert!(bounded_out.contains("   3| gamma"));
+        assert!(!bounded_out.contains("delta"));
+        assert!(
+            bounded_out.ends_with("\n[lines 2-3 of 4; 1 line(s) remaining]"),
+            "unexpected bounded footer: {bounded_out}"
+        );
+
+        // 4. Past-EOF read
+        let eof_out = read_file_lines_bounded(&normal, 10, 50).unwrap();
+        assert_eq!(
+            eof_out,
+            "[EOF: offset 10 > 4 total lines; 0 lines remaining]"
+        );
+
+        // 5. Byte-capped read (> 512 KiB before limit reached) still counts to EOF
+        let big = dir.path().join("big.txt");
+        let long_line = "x".repeat(15_000);
+        let big_body = (0..50)
+            .map(|_| long_line.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        std::fs::write(&big, big_body).unwrap();
+        let capped_out = read_file_lines_bounded(&big, 1, 500).unwrap();
+        assert!(
+            capped_out.contains("of 50; output capped at 512 KiB;"),
+            "expected byte-cap footer with total 50, got tail: {:?}",
+            &capped_out[capped_out.len().saturating_sub(120)..]
+        );
+        assert!(
+            capped_out.ends_with("line(s) remaining]"),
+            "unexpected tail: {:?}",
+            &capped_out[capped_out.len().saturating_sub(120)..]
+        );
     }
 }

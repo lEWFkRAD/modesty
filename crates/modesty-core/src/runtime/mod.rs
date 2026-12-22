@@ -329,6 +329,10 @@ pub(crate) fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> 
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string(),
+            replace_all: args
+                .get("replace_all")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
         },
         "terminal" | "exec" => {
             let raw_cwd = args

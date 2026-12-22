@@ -245,7 +245,8 @@ pub(super) fn watch_tool_specs(allow_worktree_writes: bool) -> Vec<Value> {
                     "properties": {
                         "path": {"type": "string"},
                         "old_str": {"type": "string"},
-                        "new_str": {"type": "string"}
+                        "new_str": {"type": "string"},
+                        "replace_all": {"type": "boolean", "description": "Replace all occurrences of old_str (default false)"}
                     },
                     "required": ["path", "old_str", "new_str"]
                 }
@@ -407,10 +408,15 @@ pub(super) fn execute_jailed_watch_tool(
             let raw = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
             let old_str = args.get("old_str").and_then(|v| v.as_str()).unwrap_or("");
             let new_str = args.get("new_str").and_then(|v| v.as_str()).unwrap_or("");
+            let replace_all = args
+                .get("replace_all")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             let eff = EffectRequest::EditFile {
                 path: raw.to_string(),
                 old_str: old_str.to_string(),
                 new_str: new_str.to_string(),
+                replace_all,
             };
             if ctx.evaluate_effect(&eff, None, in_isolated_worktree) != EffectDecision::Auto {
                 return (
@@ -429,7 +435,11 @@ pub(super) fn execute_jailed_watch_tool(
             if old_str.is_empty() || !text.contains(old_str) {
                 return (false, format!("old_str not found in '{raw}'"));
             }
-            let replaced = text.replacen(old_str, new_str, 1);
+            let replaced = if replace_all {
+                text.replace(old_str, new_str)
+            } else {
+                text.replacen(old_str, new_str, 1)
+            };
             match std::fs::write(&path, replaced) {
                 Ok(()) => (true, format!("Edited '{raw}' inside isolated worktree.")),
                 Err(e) => (false, format!("Failed writing '{raw}': {e}")),

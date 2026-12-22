@@ -745,6 +745,7 @@ impl EffectEngine {
                 path,
                 old_str,
                 new_str,
+                replace_all,
             } => {
                 if old_str.is_empty() {
                     let p = PathBuf::from(path);
@@ -763,44 +764,88 @@ impl EffectEngine {
                 let old_owned = old_str.clone();
                 let new_owned = new_str.clone();
                 let path_label = path.clone();
-                let (matches, start_line, end_line, extra_lines) = tokio::task::spawn_blocking(
-                    move || -> Result<(usize, usize, usize, Vec<usize>)> {
-                        let text = fs::read_to_string(&p)
-                            .map_err(|e| annotate_fs_permission_err(e, "read", &path_label))?;
-                        let match_offsets: Vec<usize> =
-                            text.match_indices(&old_owned).map(|(off, _)| off).collect();
-                        let matches = match_offsets.len();
-                        if matches == 0 {
-                            return Err(anyhow!(
-                                "{}",
-                                diagnose_edit_mismatch(&text, &old_owned, &path_label)
-                            ));
-                        }
-                        let first_off = match_offsets[0];
-                        let start_line =
-                            text[..first_off].bytes().filter(|&b| b == b'\n').count() + 1;
-                        let new_newlines = new_owned.bytes().filter(|&b| b == b'\n').count();
-                        let end_line = start_line + new_newlines;
-                        let extra_lines: Vec<usize> = match_offsets
-                            .iter()
-                            .skip(1)
-                            .take(5)
-                            .map(|&off| text[..off].bytes().filter(|&b| b == b'\n').count() + 1)
-                            .collect();
-                        let updated = text.replacen(&old_owned, &new_owned, 1);
-                        write_file_atomic(&p, updated.as_bytes())
-                            .map_err(|e| annotate_fs_permission_err(e, "write", &path_label))?;
-                        Ok((matches, start_line, end_line, extra_lines))
-                    },
-                )
+                let replace_all_flag = *replace_all;
+                struct EditFileStats {
+                    matches: usize,
+                    start_line: usize,
+                    end_line: usize,
+                    extra_lines: Vec<usize>,
+                    all_lines: Vec<usize>,
+                }
+                let stats = tokio::task::spawn_blocking(move || -> Result<EditFileStats> {
+                    let text = fs::read_to_string(&p)
+                        .map_err(|e| annotate_fs_permission_err(e, "read", &path_label))?;
+                    let match_offsets: Vec<usize> =
+                        text.match_indices(&old_owned).map(|(off, _)| off).collect();
+                    let matches = match_offsets.len();
+                    if matches == 0 {
+                        return Err(anyhow!(
+                            "{}",
+                            diagnose_edit_mismatch(&text, &old_owned, &path_label)
+                        ));
+                    }
+                    let first_off = match_offsets[0];
+                    let start_line = text[..first_off].bytes().filter(|&b| b == b'\n').count() + 1;
+                    let new_newlines = new_owned.bytes().filter(|&b| b == b'\n').count();
+                    let end_line = start_line + new_newlines;
+                    let extra_lines: Vec<usize> = match_offsets
+                        .iter()
+                        .skip(1)
+                        .take(5)
+                        .map(|&off| text[..off].bytes().filter(|&b| b == b'\n').count() + 1)
+                        .collect();
+                    let mut all_lines: Vec<usize> = match_offsets
+                        .iter()
+                        .map(|&off| text[..off].bytes().filter(|&b| b == b'\n').count() + 1)
+                        .collect();
+                    all_lines.dedup();
+                    let updated = if replace_all_flag {
+                        text.replace(&old_owned, &new_owned)
+                    } else {
+                        text.replacen(&old_owned, &new_owned, 1)
+                    };
+                    write_file_atomic(&p, updated.as_bytes())
+                        .map_err(|e| annotate_fs_permission_err(e, "write", &path_label))?;
+                    Ok(EditFileStats {
+                        matches,
+                        start_line,
+                        end_line,
+                        extra_lines,
+                        all_lines,
+                    })
+                })
                 .await
                 .map_err(|e| anyhow!("edit worker join failed: {e}"))??;
+                let EditFileStats {
+                    matches,
+                    start_line,
+                    end_line,
+                    extra_lines,
+                    all_lines,
+                } = stats;
                 let line_span = if start_line == end_line {
                     format!("line {start_line}")
                 } else {
                     format!("lines {start_line}-{end_line}")
                 };
-                if extra_lines.is_empty() {
+                if replace_all_flag {
+                    if matches == 1 {
+                        Ok(format!(
+                            "edited {} ({line_span}, replaced all 1 match(es))",
+                            path
+                        ))
+                    } else {
+                        let sample: Vec<String> =
+                            all_lines.iter().take(5).map(|ln| ln.to_string()).collect();
+                        let more = if all_lines.len() > 5 { ", ..." } else { "" };
+                        Ok(format!(
+                            "edited {} (replaced all {} match(es) at line(s) {}{more})",
+                            path,
+                            matches,
+                            sample.join(", ")
+                        ))
+                    }
+                } else if extra_lines.is_empty() {
                     Ok(format!(
                         "edited {} ({line_span}, replaced 1 of {} match(es))",
                         path, matches
@@ -1118,7 +1163,7 @@ impl EffectEngine {
         EffectOutcome {
             ok: false,
             status: "denied".to_string(),
-            output: scrubbed,
+            output: append_policy_denial_hint(&scrubbed),
             audit_id,
         }
     }
@@ -1137,7 +1182,7 @@ impl EffectEngine {
         EffectOutcome {
             ok: false,
             status: "denied".to_string(),
-            output: scrubbed,
+            output: append_policy_denial_hint(&scrubbed),
             audit_id,
         }
     }
@@ -1232,6 +1277,20 @@ fn diagnose_edit_mismatch(text: &str, old_str: &str, path_label: &str) -> String
             "old_str not found in {path_label}; nearest candidate line(s): {} — call read_file on {path_label} first and pass exact verbatim lines (including indentation)",
             hints.join(", ")
         )
+    }
+}
+
+fn append_policy_denial_hint(scrubbed_reason: &str) -> String {
+    if scrubbed_reason == "denied by hard-deny policy"
+        || scrubbed_reason == "denied by Modesty effect policy"
+        || scrubbed_reason == "denied by effect policy"
+        || scrubbed_reason.ends_with("denied by Modesty effect policy")
+    {
+        format!(
+            "{scrubbed_reason}\n[Hint: denied by policy; revise the command/arguments or choose an allowed alternative rather than repeating unchanged.]"
+        )
+    } else {
+        scrubbed_reason.to_string()
     }
 }
 

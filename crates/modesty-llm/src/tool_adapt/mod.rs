@@ -31,10 +31,12 @@ pub use profile::{
     ModelProfile, ProviderKind, THOUGHT_SIGNATURE_SENTINEL,
 };
 pub use schema::{
-    adapt_messages_for_profile, adapt_system_prompt_for_profile, adapt_tools_for_profile,
+    adapt_messages_for_profile, adapt_system_prompt_for_profile,
+    adapt_system_prompt_for_profile_and_tools, adapt_tools_for_profile,
     adapt_tools_for_profile_minimal, is_minimal_mode_allowed_tool, list_dir_tool_spec,
-    minimal_frontier_system_lead, normalize_arguments_string, normalize_tool_calls_array,
-    sanitize_tool_spec_schema, tool_calls_to_openai_value,
+    minimal_frontier_system_lead, minimal_frontier_system_lead_for_tools,
+    normalize_arguments_string, normalize_tool_calls_array, sanitize_tool_spec_schema,
+    tool_calls_to_openai_value,
 };
 pub use text_calls::{extract_text_tool_calls, merge_extracted_text_tool_calls};
 
@@ -241,12 +243,105 @@ mod tests {
             "nous/anthropic/claude-sonnet-4.6",
             "kernel_merge",
         );
+        // When mcp__fleet__fleet_health IS callable, FLEET ACCESS is preserved.
+        let adapted_with_fleet = adapt_system_prompt_for_profile_and_tools(
+            custom_tir_prompt,
+            &claude,
+            &["terminal", "edit_file", "mcp__fleet__fleet_health"],
+        );
+        assert!(adapted_with_fleet.contains("nous/anthropic/claude-sonnet-4.6"));
+        assert!(adapted_with_fleet.contains("NOT Basalt TIR"));
+        assert!(adapted_with_fleet.contains("FLEET ACCESS: Use mcp__fleet__fleet_health."));
+        assert!(adapted_with_fleet.contains("SELF-MODIFICATION: Edit ~/modesty"));
+        assert!(!adapted_with_fleet.contains("running Inkling-2-Mini on Basalt TIR v4"));
+        assert!(!adapted_with_fleet.contains("self_rebuild"));
+        assert!(!adapted_with_fleet.contains("fs_inspect"));
+
+        // When mcp__fleet__fleet_health is NOT callable, FLEET ACCESS is stripped.
         let adapted = adapt_system_prompt_for_profile(custom_tir_prompt, &claude);
         assert!(adapted.contains("nous/anthropic/claude-sonnet-4.6"));
         assert!(adapted.contains("NOT Basalt TIR"));
-        assert!(adapted.contains("FLEET ACCESS: Use mcp__fleet__fleet_health."));
+        assert!(!adapted.contains("mcp__fleet__fleet_health"));
         assert!(adapted.contains("SELF-MODIFICATION: Edit ~/modesty"));
-        assert!(!adapted.contains("running Inkling-2-Mini on Basalt TIR v4"));
+        assert!(!adapted.contains("self_rebuild"));
+        assert!(!adapted.contains("fs_inspect"));
+
+        // `coder` persona tail in Standard non-TIR mode must scrub TIR tools while keeping Method/Reporting.
+        let coder_prompt = "You are a build-and-fix engineering agent running on Basalt TIR v4 (`kernel_merge`).\n\n## Method\n1. Read the relevant source AND sibling test files before touching anything (`fs_inspect`, `search_files`, `read_file` run in-GPU in <15ms). Never edit blind.\n2. Verify thoroughly before stopping via `sandbox_shell` / `sandbox_test` or `terminal`.\n\n## Reporting\nLead with the result.";
+        let adapted_coder = adapt_system_prompt_for_profile_and_tools(
+            coder_prompt,
+            &claude,
+            &[
+                "read_file",
+                "search_files",
+                "edit_file",
+                "terminal",
+                "describe_tool",
+            ],
+        );
+        assert!(adapted_coder.contains("## Method"));
+        assert!(adapted_coder.contains("## Reporting"));
+        assert!(adapted_coder.contains("`search_files`, `read_file`"));
+        assert!(adapted_coder.contains("via `terminal`"));
+        for tir_tool in ["fs_inspect", "sandbox_shell", "sandbox_test", "in-GPU"] {
+            assert!(
+                !adapted_coder.contains(tir_tool),
+                "coder non-TIR prompt leaked {tir_tool}:\n{adapted_coder}"
+            );
+        }
+
+        // Custom system_prompt mentioning describe_tool / mcp__fleet__* / mcp__browser__* strips
+        // them when absent from callable_tool_names (both TIR and non-TIR, e.g. MODESTY_EAGER_BUILTIN_TOOLS=1),
+        // and stays UTF-8 safe around multibyte characters like `—`.
+        let custom_cfg_prompt = "You are Modesty running on local Barbatos — standard check. Call `describe_tool` for extended schemas. Use `mcp__fleet__fleet_health` for fleet checks.\n- Browser: `mcp__browser__browser_open`.\nSELF-MODIFICATION: Edit ~/modesty.";
+        let tir_profile =
+            ModelProfile::from_model_and_tir_mode("glimmer-1.5-abliterated", "kernel_merge");
+        for prof in [&tir_profile, &claude] {
+            let adapted_cfg = adapt_system_prompt_for_profile_and_tools(
+                custom_cfg_prompt,
+                prof,
+                &["read_file", "edit_file", "terminal"],
+            );
+            assert!(adapted_cfg.contains("SELF-MODIFICATION: Edit ~/modesty."));
+            for forbidden in [
+                "describe_tool",
+                "mcp__fleet__fleet_health",
+                "mcp__browser__browser_open",
+            ] {
+                assert!(
+                    !adapted_cfg.contains(forbidden),
+                    "model={} prompt leaked uncallable {forbidden}:\n{adapted_cfg}",
+                    prof.raw_model
+                );
+            }
+        }
+
+        // Callable-tool-aware prompt helpers only mention callable tools + describe_tool.
+        let minimal_lead = minimal_frontier_system_lead_for_tools(
+            &claude,
+            &["edit_file", "write_file", "terminal", "describe_tool"],
+        );
+        assert!(minimal_lead.contains("`terminal`"));
+        assert!(minimal_lead.contains("`describe_tool`"));
+        for forbidden in [
+            "read_file",
+            "search_files",
+            "subagent",
+            "bg_task",
+            "job",
+            "self_rebuild",
+            "mcp_plugin",
+            "hindsight_retain",
+            "hindsight_reflect",
+            "plan_set",
+            "goal_update",
+            "loop_track",
+        ] {
+            assert!(
+                !minimal_lead.contains(forbidden),
+                "minimal lead must omit unadvertised {forbidden}: {minimal_lead}"
+            );
+        }
 
         // Custom non-TIR persona prompt is preserved verbatim after a short runtime note
         let custom_persona = "You are a concise accounting reviewer.";

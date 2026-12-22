@@ -259,6 +259,15 @@ def save_pinned_guardrails_doc(
 # R2: Tier-A LLM Guardrail Synthesizer (+ Deterministic Fallback & Dedup/TTL)
 # ---------------------------------------------------------------------------
 
+# Rust code + runtime error hints already enforce these failure classes cleanly,
+# so fast-loop pinning must not re-bloat `pinned_guardrails.json` with them.
+RUST_ENFORCED_GUARDRAIL_KEYS = frozenset(
+    {
+        "edit_file_read_first_guard",
+        "browser_ssrf_guard",
+    }
+)
+
 # Declarative rule table (replaces hardcoded if/elif cascade) + generic fallback for novel proposals
 _TIER_A_CATALOG: list[tuple[tuple[str, ...], str, str, str]] = [
     (
@@ -550,6 +559,7 @@ def synthesize_tier_a_rules(
     base_url: str | None = None,
     model: str | None = None,
     use_llm: bool = False,
+    include_rust_enforced: bool = True,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Synthesize deduplicated, TTL-tagged Tier-A rules via LLM (with deterministic fallback)."""
     actionable = [
@@ -563,7 +573,11 @@ def synthesize_tier_a_rules(
         return [], []
 
     # Preserve existing bullets from SKILL.md when no structured existing_rules passed
-    seeded_existing: list[dict[str, Any]] = list(existing_rules or [])
+    seeded_existing: list[dict[str, Any]] = [
+        r
+        for r in (existing_rules or [])
+        if include_rust_enforced or str(r.get("key") or "").strip() not in RUST_ENFORCED_GUARDRAIL_KEYS
+    ]
     for ex_key, ex_line in _extract_existing_rules(existing_skill):
         h, b = _parse_rule_bullet(ex_line)
         seeded_existing.append(
@@ -596,6 +610,8 @@ def synthesize_tier_a_rules(
     prop_by_id = {str(p.get("id") or ""): p for p in actionable}
 
     for r in llm_rules:
+        if not include_rust_enforced and str(r.get("key") or "").strip() in RUST_ENFORCED_GUARDRAIL_KEYS:
+            continue
         pids = [pid for pid in (r.get("source_proposal_ids") or []) if pid in prop_by_id]
         base_cnt = sum(int(prop_by_id[pid].get("signal_count") or 0) for pid in pids)
         r["baseline_signal_count"] = base_cnt
@@ -610,6 +626,8 @@ def synthesize_tier_a_rules(
             continue
         fb = _fallback_synthesize_tier_a_rule(prop)
         if fb is not None:
+            if not include_rust_enforced and str(fb.get("key") or "").strip() in RUST_ENFORCED_GUARDRAIL_KEYS:
+                continue
             fb["baseline_signal_count"] = int(prop.get("signal_count") or 0)
             synthesized.append(fb)
             targeted.append(prop)
@@ -655,6 +673,7 @@ def select_pinned_candidate_rules(
         for r in (rules or [])
         if isinstance(r, dict)
         and str(r.get("status") or "active").strip().lower() == "active"
+        and str(r.get("key") or "").strip() not in RUST_ENFORCED_GUARDRAIL_KEYS
         and str(r.get("text") or "").strip()
     ]
     if not active:
@@ -1438,6 +1457,7 @@ def run_fast_loop(
         base_url=resolved_base_url,
         model=resolved_model,
         use_llm=use_llm,
+        include_rust_enforced=False,
     )
     tier_b_specs = synthesize_tier_b_candidates(proposals, repo_dir=repo_dir)
 

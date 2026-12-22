@@ -4357,7 +4357,8 @@ async fn ordinary_and_speculative_tool_catalogs_match_and_stay_lean() {
     }
 
     // TIR profiles keep native tool names and schemas untouched (no outer-only list_dir),
-    // and lean discovery still exposes read/search/recall for authorized TIR suppression.
+    // advertise `sys_probe` byte-for-byte from builtin_tool_specs_ref, and expose
+    // read/search/recall for authorized TIR suppression.
     let tir_spec = rt
         .turn_tool_specs_for_session_and_profile(None, None, &tir)
         .await;
@@ -4370,6 +4371,7 @@ async fn ordinary_and_speculative_tool_catalogs_match_and_stay_lean() {
         "search_files",
         "hindsight_recall",
         "terminal",
+        "sys_probe",
         "describe_tool",
     ] {
         assert!(
@@ -4378,13 +4380,41 @@ async fn ordinary_and_speculative_tool_catalogs_match_and_stay_lean() {
         );
     }
     assert!(!tir_names.contains(&"list_dir"));
+    let expected_sys_probe = ModestyRuntime::builtin_tool_specs_ref()
+        .iter()
+        .find(|s| s.pointer("/function/name").and_then(|v| v.as_str()) == Some("sys_probe"))
+        .expect("builtin sys_probe spec");
+    let actual_sys_probe = tir_spec
+        .iter()
+        .find(|s| s.pointer("/function/name").and_then(|v| v.as_str()) == Some("sys_probe"))
+        .expect("TIR catalog must include sys_probe");
+    assert_eq!(
+        serde_json::to_vec(actual_sys_probe).unwrap(),
+        serde_json::to_vec(expected_sys_probe).unwrap(),
+        "TIR sys_probe schema must match builtin_tool_specs_ref byte-for-byte"
+    );
     let tir_base = rt
         .turn_tool_specs_for_session(None, false, false, false)
         .await;
+    for base_spec in tir_base.iter() {
+        let base_name = base_spec
+            .pointer("/function/name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let matching = tir_spec
+            .iter()
+            .find(|s| s.pointer("/function/name").and_then(|v| v.as_str()) == Some(base_name))
+            .unwrap_or_else(|| panic!("TIR catalog missing base tool {base_name}"));
+        assert_eq!(
+            serde_json::to_vec(matching).unwrap(),
+            serde_json::to_vec(base_spec).unwrap(),
+            "TIR schema for {base_name} must pass through byte-for-byte"
+        );
+    }
     assert_eq!(
-        serde_json::to_vec(&*tir_spec).unwrap(),
-        serde_json::to_vec(&*tir_base).unwrap(),
-        "TIR schemas must pass through byte-for-byte"
+        tir_spec.len(),
+        tir_base.len() + 1,
+        "TIR catalog must add only sys_probe atop lean base"
     );
 
     // Non-TIR minimal mode drops redundant outer readers on both paths, but keeps write

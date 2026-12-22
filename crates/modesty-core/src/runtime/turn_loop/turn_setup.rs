@@ -43,6 +43,7 @@ struct TurnMessageAssembly<'a> {
     active_scope: Option<&'a ScopeDefinition>,
     active_model: &'a str,
     model_profile: &'a ModelProfile,
+    minimal_mode: bool,
     phatic_fast_path: bool,
     vision_fast_path: bool,
     prompt_open_loops: &'a [crate::store::OpenLoop],
@@ -163,6 +164,7 @@ pub(super) async fn prepare_runner<'a>(
         }
     }
     let model_profile = rt.basalt.model_profile(&active_model);
+    let minimal_mode = rt.is_minimal_harness_for(&model_profile).await;
     let prompt_open_loops = if rt.config.extension_controls.proactivity_enabled {
         let _ = rt.sessions.expire_stale_open_loops().await;
         rt.sessions
@@ -216,6 +218,7 @@ pub(super) async fn prepare_runner<'a>(
                 active_scope: active_scope.as_ref(),
                 active_model: &active_model,
                 model_profile: &model_profile,
+                minimal_mode,
                 phatic_fast_path,
                 vision_fast_path,
                 prompt_open_loops: &prompt_open_loops,
@@ -320,6 +323,7 @@ pub(super) async fn prepare_runner<'a>(
         thinking: active_thinking,
         fast_direct: route_fast_direct,
         mp: model_profile,
+        minimal_mode,
         has_plan: live_plan,
         has_goal: live_goal,
         tools,
@@ -361,6 +365,7 @@ async fn assemble_turn_messages(
         active_scope,
         active_model,
         model_profile,
+        minimal_mode,
         phatic_fast_path,
         vision_fast_path,
         prompt_open_loops,
@@ -376,7 +381,7 @@ async fn assemble_turn_messages(
     let mut dynamic_tail_note = rt.build_dynamic_tail_context_with_loops(
         session_id,
         memory_delta.as_deref(),
-        model_profile.is_tir,
+        model_profile.is_tir && !minimal_mode,
         tail_open_loops,
     );
     if phatic_fast_path {

@@ -5,7 +5,7 @@
 - **Desktop GUI:** Native Rust shell in `crates/modesty-desktop` (`tao` + `wry` WebView) loading plain HTML/CSS/JS from `desktop/renderer/` (`index.html`, `styles.css`, `app.js`, and `modules/*.js`). There is no Electron and no `desktop/package.json`.
 - **Curated themes:** 6 themes (`rack`, `nocturne`, `nocturne-paper`, `instrument`, `daylight`, `oled`), all WCAG 2.1 AA checked by `desktop/tests/ui-core.test.mjs`.
 - **Built-in tools:** Every built-in tool's metadata, fast-path dispatch eligibility, mutability, minimal-mode visibility, and subagent support lives in `crates/modesty-llm/src/builtin_tools.rs` (`BuiltinTool`). Update that single registry instead of adding parallel string lists.
-- **Default local model:** `qwen4-35b-a3b` on Barbatos (`http://127.0.0.1:8010/v1`).
+- **Default local model:** `glimmer-1.5-abliterated` on Barbatos (`http://127.0.0.1:8010/v1`).
 
 ## Mechanical Verification Gates
 Run these before claiming work is ready:

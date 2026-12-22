@@ -1199,9 +1199,9 @@ class TestRsiV2FastLoop(unittest.TestCase):
                         "rules": [
                             {
                                 "id": "rule_existing_active",
-                                "key": "edit_file_read_first_guard",
-                                "heading": "Read-Before-Edit Discipline",
-                                "text": "- **Read-Before-Edit Discipline**: Always read_file before edit_file.",
+                                "key": "exec_timeout_guard",
+                                "heading": "Bounded Command & Timeout Discipline",
+                                "text": "- **Bounded Command & Timeout Discipline**: Pass timeout_secs and avoid unbounded target/ scans.",
                                 "status": "active",
                                 "promoted_at": old_promoted,
                                 "last_eval_delta": 0.1,
@@ -1326,12 +1326,30 @@ class TestRsiV2FastLoop(unittest.TestCase):
             },
             {
                 "id": "rule_eeeeeeee",
-                "key": "edit_file_read_first_guard",
-                "heading": "Read-Before-Edit Discipline",
-                "text": "- **Read-Before-Edit Discipline**: Always read the target line range with `read_file` before calling `edit_file`.",
+                "key": "exec_timeout_guard",
+                "heading": "Bounded Command & Timeout Discipline",
+                "text": "- **Bounded Command & Timeout Discipline**: Exclude build artifacts and pass timeout_secs on long builds.",
                 "source": "catalog",
                 "status": "active",
                 "baseline_signal_count": 48,
+            },
+            {
+                "id": "rule_rust_edit",
+                "key": "edit_file_read_first_guard",
+                "heading": "Read-Before-Edit Discipline",
+                "text": "- **Read-Before-Edit Discipline**: Always read_file before edit_file.",
+                "source": "catalog",
+                "status": "active",
+                "baseline_signal_count": 99,
+            },
+            {
+                "id": "rule_rust_ssrf",
+                "key": "browser_ssrf_guard",
+                "heading": "Browser SSRF & URL Guard",
+                "text": "- **Browser SSRF & URL Guard**: Pass allow_localhost=true for localhost URLs.",
+                "source": "catalog",
+                "status": "active",
+                "baseline_signal_count": 88,
             },
         ]
         selected = fast.select_pinned_candidate_rules(rules)
@@ -1340,8 +1358,60 @@ class TestRsiV2FastLoop(unittest.TestCase):
         block = synth.pack_pinned_guardrails_block(selected)
         self.assertIsNotNone(block)
         self.assertIn("TIR Hop Fallback", block)
-        self.assertIn("Read-Before-Edit Discipline", block)
+        self.assertIn("Bounded Command & Timeout Discipline", block)
         self.assertNotIn("Avoid repeating", block)
+        self.assertNotIn("Read-Before-Edit Discipline", block)
+        self.assertNotIn("Browser SSRF & URL Guard", block)
+
+    def test_fast_loop_skips_rust_enforced_catalog_classes_from_pinning(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            props = root / "proposals"
+            props.mkdir()
+            (props / "prop_edit.json").write_text(
+                json.dumps(
+                    {
+                        "id": "prop_edit",
+                        "title": "Audit auto in `edit_file`",
+                        "root_cause": "Repeated audit log `edit_file`: old_str not found in foo.rs",
+                        "signal_count": 48,
+                        "status": "pending",
+                        "source_signals": ["audit_auto"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (props / "prop_ssrf.json").write_text(
+                json.dumps(
+                    {
+                        "id": "prop_ssrf",
+                        "title": "Audit auto in `plugin_tool`",
+                        "root_cause": "RPC error from 'browser': SSRF refused: loopback address 127.0.0.1 is blocked",
+                        "signal_count": 36,
+                        "status": "pending",
+                        "source_signals": ["audit_auto"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            frontier = root / "rsi_frontier_queue.jsonl"
+            frontier.write_text("", encoding="utf-8")
+            pinned_path = root / "pinned_guardrails.json"
+            rep = fast.run_fast_loop(
+                frontier_path=frontier,
+                proposals_dir=props,
+                suite_path=root / "suite.jsonl",
+                scopes_toml=root / "missing.toml",
+                skill_target=root / "skills" / "SKILL.md",
+                pinned_path=pinned_path,
+                report_path=root / "report.json",
+                data_dir=root,
+                live_eval=False,
+                allow_cli_prompt_spec=False,
+            )
+            self.assertFalse(rep["has_candidate_patch"])
+            self.assertEqual(rep["targeted_proposals"], [])
+            self.assertFalse(pinned_path.is_file())
 
     def test_synthesize_tier_b_candidates_skips_already_landed_fixes(self) -> None:
         proposals = [

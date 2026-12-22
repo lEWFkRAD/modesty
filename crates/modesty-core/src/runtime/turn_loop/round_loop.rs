@@ -139,6 +139,7 @@ pub(super) struct TurnRunner<'a> {
     pub(super) thinking: ThinkingLevel,
     pub(super) fast_direct: bool,
     pub(super) mp: ModelProfile,
+    pub(super) minimal_mode: bool,
     pub(super) has_plan: bool,
     pub(super) has_goal: bool,
     pub(super) tools: std::borrow::Cow<'static, [Value]>,
@@ -405,13 +406,15 @@ impl<'a> TurnRunner<'a> {
                 self.reason("\n[Harness: loop guard tripped repeatedly — switching to final text-only response]\n".to_string());
                 break;
             }
-            if should_emit_tir_bypass_nudge(
-                self.mp.is_tir,
-                self.c.bypass_sent,
-                self.c.tir_hops.len(),
-                self.c.bypass_candidates,
-                self.c.tir_nudge.is_some(),
-            ) {
+            if !self.minimal_mode
+                && should_emit_tir_bypass_nudge(
+                    self.mp.is_tir,
+                    self.c.bypass_sent,
+                    self.c.tir_hops.len(),
+                    self.c.bypass_candidates,
+                    self.c.tir_nudge.is_some(),
+                )
+            {
                 self.c.bypass_sent = true;
                 let mode = std::env::var("MODESTY_TIR_ADVICE").unwrap_or_default();
                 self.c.tir_nudge = tir_read_advice(&mode).map(str::to_owned);
@@ -1056,19 +1059,19 @@ impl<'a> TurnRunner<'a> {
             && !self.c.final_content.trim().is_empty()
         {
             let failed: Vec<String> = self.c.failed_tool_names.iter().cloned().collect();
-            let gate = self
-                .tracker
-                .next_gate_nudge(&self.profile, self.fast_direct, &self.scope_str)
-                .or_else(|| {
-                    self.tracker.next_epistemic_nudge(
-                        &self.profile,
-                        self.fast_direct,
-                        &self.scope_str,
-                        &self.c.final_content,
-                        self.c.saw_verify_cmd && self.c.last_verify_passed,
-                        &failed,
-                    )
-                });
+            let mut gate =
+                self.tracker
+                    .next_gate_nudge(&self.profile, self.fast_direct, &self.scope_str);
+            if gate.is_none() && !self.minimal_mode {
+                gate = self.tracker.next_epistemic_nudge(
+                    &self.profile,
+                    self.fast_direct,
+                    &self.scope_str,
+                    &self.c.final_content,
+                    self.c.saw_verify_cmd && self.c.last_verify_passed,
+                    &failed,
+                );
+            }
             if let Some((tag, nudge)) = gate {
                 if !self.c.extra_tags.iter().any(|t| t == tag) {
                     self.c.extra_tags.push(tag.to_string());
@@ -1098,7 +1101,7 @@ impl<'a> TurnRunner<'a> {
                 self.c.tir_nudge = Some(nudge);
                 return Ok(FinalTextAction::Continue);
             }
-            if self.run_completeness_critic(&failed, round).await? {
+            if !self.minimal_mode && self.run_completeness_critic(&failed, round).await? {
                 self.msgs.push(assistant);
                 self.unpersisted_draft_indices
                     .push(Some(self.msgs.len() - 1));

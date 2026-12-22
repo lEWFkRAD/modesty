@@ -49,6 +49,8 @@ pub enum EffectRequest {
         path: String,
         old_str: String,
         new_str: String,
+        #[serde(default)]
+        replace_all: bool,
     },
     ExecCommand {
         command: String,

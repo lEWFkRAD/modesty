@@ -1880,7 +1880,7 @@ mod bm_advice_tests {
         text_completion, InMemoryTransport, ScriptedResponse,
     };
     use modesty_secrets::SecretVault;
-    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    pub(super) static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     #[test]
     fn bm_advice_modes() {
         const EXPECTED_LEGACY_LITERAL: &str = "[Harness note: you have made 4+ outer read/shell tool calls in this turn with 0 native TIR hops. Use native TIR / read-only tools (`fs_inspect`, `read_file`, `search_files`, `sys_probe`, `kb_recall`, or `sandbox_shell`) — and avoid chaining `;`/`&&` in `terminal` — so reads stay in-GPU.]";
@@ -2609,5 +2609,522 @@ mod glimmer_routing_and_reflex_tests {
         }
 
         hs_handle.abort();
+    }
+}
+
+#[cfg(test)]
+mod minimal_harness_and_prefix_purity_tests {
+    use super::bm_advice_tests::ENV_LOCK;
+    use super::support::*;
+    use crate::config::HarnessMode;
+    use crate::events::GoalState;
+    use crate::runtime::turn_loop::tests::turn_loop_transport_tests::{
+        text_completion, InMemoryTransport, ScriptedCall, ScriptedResponse,
+    };
+    use modesty_secrets::SecretVault;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn record_tir_bypass_burst_turn(rt: &ModestyRuntime, sid: &str, idx: usize) {
+        let red = modesty_secrets::SecretRedactor::default_patterns();
+        rt.rsi
+            .record_turn(
+                &modesty_rsi::TurnTrace {
+                    id: format!("burst-turn-{idx}"),
+                    ts: format!("2026-12-04T12:0{idx}:00Z"),
+                    session_id: sid.to_string(),
+                    model: "qwen4-35b-a3b".into(),
+                    prompt_preview: "Inspect files".into(),
+                    response_preview: "Done".into(),
+                    prompt_tokens: 10_000,
+                    completion_tokens: 400,
+                    cached_prompt_tokens: 8_000,
+                    reasoning_tokens: 100,
+                    decode_tok_s: 150.0,
+                    tir_hops: Vec::new(),
+                    kv_rollbacks: 0,
+                    kv_tokens_reclaimed: 0,
+                    kv_folds: 0,
+                    kv_tokens_saved: 0,
+                    outer_kv_tokens_saved: 0,
+                    client_tool_calls: 10,
+                    tir_bypass_candidates: Some(10),
+                    verified_diff_applied: false,
+                    user_feedback: None,
+                    anomaly_tags: Vec::new(),
+                    ..Default::default()
+                },
+                &red,
+            )
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn minimal_mode_skips_tir_read_advice_and_tir_bypass_warning_tail() {
+        let _guard = ENV_LOCK.lock().await;
+        std::env::remove_var("MODESTY_TIR_ADVICE");
+
+        let run_case = |mode: HarnessMode| async move {
+            let dir = tempfile::tempdir().unwrap();
+            for i in 0..4 {
+                std::fs::write(dir.path().join(format!("f{i}.txt")), format!("content {i}"))
+                    .unwrap();
+            }
+            let mut cfg = test_config(&dir, "native");
+            cfg.harness_mode = mode;
+            cfg.resource_meter_enabled = false;
+            let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+            let sid = rt.create_session().await;
+            record_tir_bypass_burst_turn(&rt, &sid, 1);
+
+            let mut responses = Vec::new();
+            for i in 0..4 {
+                let mut c = text_completion("", "");
+                c.tool_calls.push(ToolCall {
+                    id: format!("call_r{i}"),
+                    name: "read_file".into(),
+                    arguments: json!({"path": format!("f{i}.txt")}).to_string(),
+                    extra_content: None,
+                });
+                responses.push(ScriptedResponse::ok(c));
+            }
+            responses.push(ScriptedResponse::ok(text_completion("All read.", "")));
+            let transport = Arc::new(InMemoryTransport::with_tir_mode(responses, "native"));
+            rt.basalt.set_transport_override(Some(transport.clone()));
+
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            rt.run_turn(&sid, "Read the files.", tx).await.unwrap();
+
+            let calls = transport.recorded.lock().unwrap();
+            assert_eq!(calls.len(), 5);
+            let round0_has_tir_tail = calls[0]
+                .messages
+                .iter()
+                .any(|m| m.content.contains("TIR Routing Note"));
+            let round4_has_tir_advice = calls[4]
+                .messages
+                .iter()
+                .any(|m| m.content.contains("4+ outer read/shell tool calls"));
+            (round0_has_tir_tail, round4_has_tir_advice)
+        };
+
+        let (min_tail, min_advice) = run_case(HarnessMode::Minimal).await;
+        assert!(
+            !min_tail,
+            "HarnessMode::Minimal must suppress format_tir_bypass_warning_tail"
+        );
+        assert!(
+            !min_advice,
+            "HarnessMode::Minimal must skip tir_read_advice"
+        );
+
+        let (std_tail, std_advice) = run_case(HarnessMode::Standard).await;
+        assert!(
+            std_tail,
+            "HarnessMode::Standard control must keep format_tir_bypass_warning_tail"
+        );
+        assert!(
+            std_advice,
+            "HarnessMode::Standard control must keep tir_read_advice"
+        );
+    }
+
+    async fn spawn_critic_reject_mock() -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let critic_hits = Arc::new(AtomicUsize::new(0));
+        let critic_hits_c = Arc::clone(&critic_hits);
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let body = if req.contains("modesty:turn-completeness-critic") {
+                    critic_hits_c.fetch_add(1, Ordering::SeqCst);
+                    r#"{"decision_id":"dec_critic_1","decision_type":"modesty:turn-completeness-critic","kind":"yesno","raw_score_source":"logprobs","candidates":[],"outcome":{"status":"decision","winner_id":"no","top_candidate_id":"no","value":null,"abstain_reason":null,"margin":0.9},"latency_ms":2.0}"#
+                } else {
+                    r#"{"decision_id":"dec_route_b","decision_type":"modesty:turn-route","kind":"choice","raw_score_source":"logprobs","candidates":[],"outcome":{"status":"decision","winner_id":"B","top_candidate_id":"B","value":null,"abstain_reason":null,"margin":0.9},"latency_ms":2.0}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), critic_hits, handle)
+    }
+
+    fn write_test_scopes(dir: &tempfile::TempDir) {
+        std::fs::write(
+            dir.path().join("scopes.toml"),
+            format!(
+                r#"[scopes.code]
+label = "Code"
+allowed_roots = ['{root}']
+
+[scopes.code.verification]
+mode = "enforce_after_mutation"
+required_verify_tools = ["cargo test"]
+check_deliverable_attach = true
+run_critic_on_deep_loop = true
+max_repair_rounds = 1
+
+[scopes.accounting]
+label = "Accounting"
+allowed_roots = ['{root}']
+no_rsi_export = true
+
+[scopes.accounting.verification]
+mode = "enforce_after_mutation"
+required_verify_tools = ["python_calc"]
+check_deliverable_attach = true
+run_critic_on_deep_loop = true
+max_repair_rounds = 1
+"#,
+                root = dir.path().display()
+            ),
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn minimal_mode_skips_epistemic_nudge_and_critic_while_preserving_enforce_after_mutation()
+    {
+        let (decision_url, critic_hits, critic_handle) = spawn_critic_reject_mock().await;
+
+        // 1. next_epistemic_nudge (unbacked verification claim in `code`, uncomputed math in
+        //    `accounting`) is skipped in Minimal and active in Standard & Lean.
+        for (scope, reply, expected_nudge_tag) in [
+            (
+                "code",
+                "All tests passed cleanly and the build succeeded.",
+                "unbacked_verify_claim",
+            ),
+            (
+                "accounting",
+                "Total balance is $100.00, tax is $10.00, and net due is $110.00.",
+                "accounting_uncomputed_math",
+            ),
+        ] {
+            for (mode, expect_nudge) in [
+                (HarnessMode::Minimal, false),
+                (HarnessMode::Standard, true),
+                (HarnessMode::Lean, true),
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                write_test_scopes(&dir);
+                let mut cfg = test_config(&dir, "off");
+                cfg.harness_mode = mode;
+                cfg.auto_approve = true;
+                let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+                let sid = rt.create_session().await;
+                rt.sessions
+                    .set_session_scope(&sid, Some(scope))
+                    .await
+                    .unwrap();
+
+                let transport = Arc::new(InMemoryTransport::new(vec![
+                    ScriptedResponse::ok(text_completion(reply, "")),
+                    ScriptedResponse::ok(text_completion("Follow-up acknowledged.", "")),
+                ]));
+                rt.basalt.set_transport_override(Some(transport.clone()));
+
+                let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+                let trace = rt.run_turn(&sid, "Summarize status", tx).await.unwrap();
+                let calls = transport.recorded.lock().unwrap();
+                if expect_nudge {
+                    assert_eq!(
+                        calls.len(),
+                        2,
+                        "{mode:?}/{scope} should trigger epistemic nudge {expected_nudge_tag}"
+                    );
+                    assert!(
+                        trace.anomaly_tags.iter().any(|t| t == expected_nudge_tag),
+                        "{mode:?}/{scope} expected tag {expected_nudge_tag}, got {:?}",
+                        trace.anomaly_tags
+                    );
+                } else {
+                    assert_eq!(
+                        calls.len(),
+                        1,
+                        "Minimal/{scope} must skip epistemic nudge {expected_nudge_tag}"
+                    );
+                    assert!(
+                        !trace.anomaly_tags.iter().any(|t| t == expected_nudge_tag),
+                        "Minimal/{scope} must not tag {expected_nudge_tag}"
+                    );
+                }
+            }
+        }
+
+        // 2. run_completeness_critic is skipped in Minimal and runs in Standard.
+        for (mode, expect_critic) in [(HarnessMode::Minimal, false), (HarnessMode::Standard, true)]
+        {
+            let before_hits = critic_hits.load(Ordering::SeqCst);
+            let dir = tempfile::tempdir().unwrap();
+            write_test_scopes(&dir);
+            std::fs::write(dir.path().join("a.txt"), "hello").unwrap();
+            std::fs::write(dir.path().join("b.txt"), "world").unwrap();
+
+            let mut cfg = test_config(&dir, "off");
+            cfg.harness_mode = mode;
+            cfg.decision_adapter_url = Some(decision_url.clone());
+            cfg.decision_routing_enabled = true;
+            let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+            rt.save_goal(&GoalState {
+                text: "Verify critic gating".into(),
+                status: "active".into(),
+                created_at: String::new(),
+                updated_at: String::new(),
+                log: vec![],
+                watch_enabled: false,
+            })
+            .unwrap();
+            let sid = rt.create_session().await;
+            rt.sessions
+                .set_session_scope(&sid, Some("code"))
+                .await
+                .unwrap();
+
+            let mut r0 = text_completion("", "");
+            r0.tool_calls.push(ToolCall {
+                id: "c_r0".into(),
+                name: "read_file".into(),
+                arguments: json!({"path": "a.txt"}).to_string(),
+                extra_content: None,
+            });
+            let mut r1 = text_completion("", "");
+            r1.tool_calls.push(ToolCall {
+                id: "c_r1".into(),
+                name: "read_file".into(),
+                arguments: json!({"path": "b.txt"}).to_string(),
+                extra_content: None,
+            });
+            let transport = Arc::new(InMemoryTransport::new(vec![
+                ScriptedResponse::ok(r0),
+                ScriptedResponse::ok(r1),
+                ScriptedResponse::ok(text_completion("Draft review complete.", "")),
+                ScriptedResponse::ok(text_completion("Critic follow-up complete.", "")),
+            ]));
+            rt.basalt.set_transport_override(Some(transport.clone()));
+
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let trace = rt
+                .run_turn(&sid, "Inspect a.txt and b.txt", tx)
+                .await
+                .unwrap();
+            let calls = transport.recorded.lock().unwrap();
+            let hits_delta = critic_hits.load(Ordering::SeqCst) - before_hits;
+            if expect_critic {
+                assert_eq!(hits_delta, 1, "Standard must call completeness critic");
+                assert_eq!(
+                    calls.len(),
+                    4,
+                    "Standard completeness critic rejection must force extra turn"
+                );
+                assert!(trace.anomaly_tags.iter().any(|t| t == "critic_nudged"));
+            } else {
+                assert_eq!(hits_delta, 0, "Minimal must skip completeness critic");
+                assert_eq!(
+                    calls.len(),
+                    3,
+                    "Minimal must not emit extra completeness-critic round"
+                );
+                assert!(!trace.anomaly_tags.iter().any(|t| t == "critic_nudged"));
+            }
+        }
+
+        // 3. EnforceAfterMutation (next_gate_nudge) STILL enforces verification after mutation
+        //    in HarnessMode::Minimal for both `code` and `accounting` scopes.
+        for scope in ["code", "accounting"] {
+            let dir = tempfile::tempdir().unwrap();
+            write_test_scopes(&dir);
+            let mut cfg = test_config(&dir, "off");
+            cfg.harness_mode = HarnessMode::Minimal;
+            cfg.auto_approve = true;
+            let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+            let sid = rt.create_session().await;
+            rt.sessions
+                .set_session_scope(&sid, Some(scope))
+                .await
+                .unwrap();
+
+            let mut r0 = text_completion("", "");
+            r0.tool_calls.push(ToolCall {
+                id: "call_write".into(),
+                name: "write_file".into(),
+                arguments: json!({"path": "src/demo.rs", "content": "pub fn x() -> i32 { 1 }\n"})
+                    .to_string(),
+                extra_content: None,
+            });
+            let r1_unverified = text_completion("Wrote src/demo.rs.", "");
+            let mut r2_verify = text_completion("", "");
+            r2_verify.tool_calls.push(ToolCall {
+                id: "call_verify".into(),
+                name: "terminal".into(),
+                arguments: json!({"command": "sh -n /dev/null"}).to_string(),
+                extra_content: None,
+            });
+            let r3_final = text_completion("Verified src/demo.rs.", "");
+
+            let transport = Arc::new(InMemoryTransport::new(vec![
+                ScriptedResponse::ok(r0),
+                ScriptedResponse::ok(r1_unverified),
+                ScriptedResponse::ok(r2_verify),
+                ScriptedResponse::ok(r3_final),
+            ]));
+            rt.basalt.set_transport_override(Some(transport.clone()));
+
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let trace = rt
+                .run_turn(&sid, "Create src/demo.rs and verify it", tx)
+                .await
+                .unwrap();
+            assert_eq!(trace.response_preview, "Verified src/demo.rs.");
+            assert!(
+                trace
+                    .anomaly_tags
+                    .iter()
+                    .any(|t| t == "verification_nudged"),
+                "Minimal/{scope} must still trigger verification_nudged via next_gate_nudge"
+            );
+
+            let calls = transport.recorded.lock().unwrap();
+            assert_eq!(
+                calls.len(),
+                4,
+                "Minimal/{scope} must reject unverified final reply and force verification"
+            );
+            assert!(
+                calls[2]
+                    .messages
+                    .iter()
+                    .any(|m| m.content.contains("[Harness verification gate:")),
+                "Minimal/{scope} must inject verification gate nudge"
+            );
+        }
+
+        critic_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn multi_round_resource_meter_preserves_byte_identical_kv_prefix_and_sessions_db() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..4 {
+            std::fs::write(
+                dir.path().join(format!("item_{i}.txt")),
+                format!("payload line {i}\n"),
+            )
+            .unwrap();
+        }
+        let mut cfg = test_config(&dir, "off");
+        cfg.harness_mode = HarnessMode::Minimal;
+        cfg.resource_meter_enabled = true;
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+
+        let mut responses = Vec::new();
+        for i in 0..4 {
+            let mut c = text_completion("", "");
+            c.tool_calls.push(ToolCall {
+                id: format!("call_prefix_{i}"),
+                name: "read_file".into(),
+                arguments: json!({"path": format!("item_{i}.txt")}).to_string(),
+                extra_content: None,
+            });
+            responses.push(ScriptedResponse::ok(c));
+        }
+        responses.push(ScriptedResponse::ok(text_completion(
+            "All 4 items read cleanly.",
+            "",
+        )));
+
+        let transport = Arc::new(InMemoryTransport::new(responses));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+        let sid = rt.create_session().await;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn(&sid, "Read item_0..item_3 in sequence.", tx)
+            .await
+            .unwrap();
+
+        let calls: Vec<ScriptedCall> = std::mem::take(&mut *transport.recorded.lock().unwrap());
+        assert_eq!(
+            calls.len(),
+            5,
+            "expected 4 tool rounds + 1 final round (5 LLM calls)"
+        );
+
+        let sys0_bytes = serde_json::to_vec(&calls[0].messages[0]).unwrap();
+        let tools0_bytes = serde_json::to_vec(&calls[0].tools).unwrap();
+
+        for (r, call) in calls.iter().enumerate() {
+            assert_eq!(
+                serde_json::to_vec(&call.messages[0]).unwrap(),
+                sys0_bytes,
+                "round {r}: messages[0] must remain byte-identical across all rounds"
+            );
+            assert_eq!(
+                serde_json::to_vec(&call.tools).unwrap(),
+                tools0_bytes,
+                "round {r}: tools must remain byte-identical across all rounds"
+            );
+        }
+
+        for r in 1..calls.len() {
+            let prev = &calls[r - 1].messages;
+            let curr = &calls[r].messages;
+            assert!(
+                curr.len() > prev.len(),
+                "round {r}: message list must strictly grow as rounds complete"
+            );
+            let pre_meter_len = prev.len() - 1;
+            let prev_prefix = serde_json::to_vec(&prev[..pre_meter_len]).unwrap();
+            let curr_prefix = serde_json::to_vec(&curr[..pre_meter_len]).unwrap();
+            assert_eq!(
+                curr_prefix, prev_prefix,
+                "round {r}: pre-[meter:] prefix [..{pre_meter_len}] must be byte-identical to round {}",
+                r - 1
+            );
+
+            // In rounds r >= 1, only the trailing ephemeral user message carries `[meter: ...]`.
+            let last_msg = curr.last().expect("trailing ephemeral user message");
+            assert_eq!(last_msg.role, "user");
+            assert!(
+                last_msg.content.contains("[meter: round "),
+                "round {r}: trailing ephemeral user message must carry [meter: round ...], got: {}",
+                last_msg.content
+            );
+            for (idx, m) in curr[..curr.len() - 1].iter().enumerate() {
+                assert!(
+                    !m.content.contains("[meter: round "),
+                    "round {r}: non-trailing msg[{idx}] (role={}) must not contain live meter, content={:?}",
+                    m.role,
+                    m.content
+                );
+                if idx >= 1 {
+                    assert!(
+                        !m.content.contains("[meter:"),
+                        "round {r}: non-trailing msg[{idx}] (role={}) must not contain [meter:], content={:?}",
+                        m.role,
+                        m.content
+                    );
+                }
+            }
+        }
+
+        let persisted = rt.sessions.get_messages(&sid).await.unwrap();
+        assert!(
+            persisted.iter().all(|m| !m.content.contains("[meter:")),
+            "sessions.db must contain zero [meter:] messages"
+        );
+        assert_eq!(
+            persisted.iter().filter(|m| m.role == "tool").count(),
+            4,
+            "all 4 tool results must be persisted cleanly without meters"
+        );
     }
 }

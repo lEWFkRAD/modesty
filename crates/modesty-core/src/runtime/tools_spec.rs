@@ -51,13 +51,14 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "edit_file",
-                        "description": "Exact search-and-replace inside an existing file (replaces first occurrence of old_str with new_str). Prefer over write_file.",
+                        "description": "Exact search-and-replace inside an existing file (replaces first occurrence of old_str with new_str by default, or all occurrences with replace_all=true). Prefer over write_file.",
                         "parameters": {
                             "type": "object",
                             "properties": {
                                 "path": {"type": "string"},
                                 "old_str": {"type": "string", "description": "Exact existing snippet to replace"},
-                                "new_str": {"type": "string", "description": "Replacement text"}
+                                "new_str": {"type": "string", "description": "Replacement text"},
+                                "replace_all": {"type": "boolean", "description": "Replace all occurrences of old_str instead of only the first (default false)"}
                             },
                             "required": ["path", "old_str", "new_str"]
                         }
@@ -914,9 +915,10 @@ impl ModestyRuntime {
     /// shared by ordinary turns and speculative branches, so identical scope, task state, and
     /// model profile always produce the same starting tool list.
     ///
-    /// `BasaltTir` profiles pass the catalog through untouched to preserve native tool names
-    /// (`fs_inspect`, `python_calc`, `sys_probe`, ...). Minimal (Freehand) trims redundant outer
-    /// read/search helpers; standard mode adds `list_dir` for non-TIR models.
+    /// `BasaltTir` profiles preserve native tool names (`fs_inspect`, `python_calc`, `sys_probe`,
+    /// ...) and ensure `sys_probe` is included in the returned catalog if not already present.
+    /// Minimal (Freehand) trims redundant outer read/search helpers; standard mode adds `list_dir`
+    /// for non-TIR models.
     pub(crate) async fn select_turn_tool_catalog_with_mode(
         &self,
         base: Cow<'static, [Value]>,
@@ -924,6 +926,20 @@ impl ModestyRuntime {
         harness_override: Option<crate::config::HarnessMode>,
     ) -> Cow<'static, [Value]> {
         if profile.is_tir {
+            let has_sys_probe = base
+                .iter()
+                .any(|s| s.pointer("/function/name").and_then(|v| v.as_str()) == Some("sys_probe"));
+            if has_sys_probe {
+                return base;
+            }
+            if let Some(sys_probe) = Self::builtin_tool_specs_ref()
+                .iter()
+                .find(|s| s.pointer("/function/name").and_then(|v| v.as_str()) == Some("sys_probe"))
+            {
+                let mut out = base.into_owned();
+                out.push(sys_probe.clone());
+                return Cow::Owned(out);
+            }
             return base;
         }
         let minimal = match harness_override {

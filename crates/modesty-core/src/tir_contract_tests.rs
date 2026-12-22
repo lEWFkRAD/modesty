@@ -450,6 +450,67 @@ fn non_tir_fallback_keeps_tool_surface_and_prompt_free_of_tir() {
     assert!(non_tir_lead.contains("terminal"));
 }
 
+#[tokio::test]
+async fn tir_turn_catalog_advertises_sys_probe_plus_base_byte_for_byte() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = ModestyConfig {
+        data_dir: tmp.path().to_string_lossy().to_string(),
+        cwd: tmp.path().to_string_lossy().to_string(),
+        ..ModestyConfig::default()
+    };
+    let rt = ModestyRuntime::init(cfg, modesty_secrets::SecretVault::in_memory()).unwrap();
+
+    let tir = ModelProfile::from_model_and_tir_mode("qwen4-35b-a3b", "kernel_merge");
+    let non_tir =
+        ModelProfile::from_model_and_tir_mode("nous/google/gemini-4-neon", "kernel_merge");
+
+    let tir_base = rt
+        .turn_tool_specs_for_session(None, false, false, false)
+        .await;
+    let tir_spec = rt
+        .turn_tool_specs_for_session_and_profile(None, None, &tir)
+        .await;
+
+    let expected_sys_probe = ModestyRuntime::builtin_tool_specs_ref()
+        .iter()
+        .find(|s| s.pointer("/function/name").and_then(|v| v.as_str()) == Some("sys_probe"))
+        .expect("builtin sys_probe spec");
+    let actual_sys_probe = tir_spec
+        .iter()
+        .find(|s| s.pointer("/function/name").and_then(|v| v.as_str()) == Some("sys_probe"))
+        .expect("TIR turn catalog must advertise sys_probe");
+    assert_eq!(
+        serde_json::to_vec(actual_sys_probe).unwrap(),
+        serde_json::to_vec(expected_sys_probe).unwrap(),
+        "TIR sys_probe schema must match builtin_tool_specs_ref byte-for-byte"
+    );
+
+    for base_spec in tir_base.iter() {
+        let base_name = base_spec
+            .pointer("/function/name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let matching = tir_spec
+            .iter()
+            .find(|s| s.pointer("/function/name").and_then(|v| v.as_str()) == Some(base_name))
+            .unwrap_or_else(|| panic!("TIR turn catalog missing base tool {base_name}"));
+        assert_eq!(
+            serde_json::to_vec(matching).unwrap(),
+            serde_json::to_vec(base_spec).unwrap(),
+            "TIR base schema for {base_name} must match byte-for-byte"
+        );
+    }
+    assert_eq!(tir_spec.len(), tir_base.len() + 1);
+
+    let non_tir_spec = rt
+        .turn_tool_specs_for_session_and_profile(None, None, &non_tir)
+        .await;
+    assert!(
+        !tool_names(&non_tir_spec).contains(&"sys_probe".to_string()),
+        "non-TIR catalog must stay unchanged without sys_probe"
+    );
+}
+
 #[test]
 fn non_tir_fallback_omits_tir_routing_tail() {
     let tmp = tempfile::tempdir().unwrap();

@@ -571,6 +571,11 @@ pub fn normalize_tool_call(tc: &ToolCall) -> ToolCall {
                     m.insert("new_str".into(), Value::String(new));
                 }
             }
+            if !m.contains_key("replace_all") {
+                if let Some(v) = args.get("replaceAll").and_then(|v| v.as_bool()) {
+                    m.insert("replace_all".into(), Value::Bool(v));
+                }
+            }
             ("edit_file".to_string(), Value::Object(m))
         }
         // Write aliases -> `write_file`
@@ -989,5 +994,38 @@ mod tests {
             strip_prefix_ci("MCP__EXTERNAL__sys_probe", "mcp__external__"),
             Some("sys_probe")
         );
+    }
+
+    #[test]
+    fn edit_file_and_aliases_preserve_replace_all() {
+        for raw_name in ["edit_file", "str_replace", "patch_file"] {
+            let norm_true = normalize_tool_call(&mk(
+                raw_name,
+                json!({
+                    "file_path": "a.rs",
+                    "old_string": "foo",
+                    "new_string": "bar",
+                    "replace_all": true
+                }),
+            ));
+            assert_eq!(norm_true.name, "edit_file");
+            let v: Value = serde_json::from_str(&norm_true.arguments).unwrap();
+            assert_eq!(v["path"], "a.rs");
+            assert_eq!(v["old_str"], "foo");
+            assert_eq!(v["new_str"], "bar");
+            assert_eq!(v["replace_all"], true);
+
+            let norm_false = normalize_tool_call(&mk(
+                raw_name,
+                json!({
+                    "path": "a.rs",
+                    "old_str": "foo",
+                    "new_str": "bar",
+                    "replace_all": false
+                }),
+            ));
+            let vf: Value = serde_json::from_str(&norm_false.arguments).unwrap();
+            assert_eq!(vf["replace_all"], false);
+        }
     }
 }

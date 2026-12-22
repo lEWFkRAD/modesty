@@ -390,29 +390,291 @@ pub fn adapt_tools_for_profile_minimal(tools: &[Value], profile: &ModelProfile) 
         .collect()
 }
 
-/// Short, purely descriptive Freehand-style runtime prompt lead for frontier cloud models.
-/// Avoids local TIR rules, prescriptive step-by-step workflows, and effort boosters while keeping
-/// Modesty's real environment description and safety/delivery contracts clear.
+fn has_callable_tool(callable_tool_names: &[&str], name: &str) -> bool {
+    callable_tool_names.contains(&name)
+}
+
+fn has_any_mcp_callable(callable_tool_names: &[&str]) -> bool {
+    has_callable_tool(callable_tool_names, "mcp_plugin")
+        || callable_tool_names.iter().any(|t| t.starts_with("mcp__"))
+}
+
+fn default_minimal_tools_for_profile(profile: &ModelProfile) -> &'static [&'static str] {
+    if profile.is_tir {
+        &[
+            "read_file",
+            "search_files",
+            "edit_file",
+            "write_file",
+            "terminal",
+            "sys_probe",
+            "file_attach",
+            "web_search",
+            "web_fetch",
+            "memory_update",
+            "hindsight_recall",
+            "load_skill",
+            "ask_user",
+            "describe_tool",
+        ]
+    } else {
+        &[
+            "edit_file",
+            "write_file",
+            "terminal",
+            "file_attach",
+            "web_search",
+            "web_fetch",
+            "memory_update",
+            "hindsight_recall",
+            "load_skill",
+            "ask_user",
+            "describe_tool",
+        ]
+    }
+}
+
+fn default_standard_tools_for_profile(profile: &ModelProfile) -> &'static [&'static str] {
+    if profile.is_tir {
+        &[
+            "read_file",
+            "search_files",
+            "edit_file",
+            "write_file",
+            "terminal",
+            "sys_probe",
+            "file_attach",
+            "web_search",
+            "web_fetch",
+            "memory_update",
+            "hindsight_recall",
+            "load_skill",
+            "ask_user",
+            "describe_tool",
+        ]
+    } else {
+        &[
+            "read_file",
+            "search_files",
+            "list_dir",
+            "edit_file",
+            "write_file",
+            "terminal",
+            "file_attach",
+            "web_search",
+            "web_fetch",
+            "memory_update",
+            "hindsight_recall",
+            "load_skill",
+            "ask_user",
+            "describe_tool",
+        ]
+    }
+}
+
+/// Short, purely descriptive Freehand-style runtime prompt lead for frontier models.
+/// Avoids local TIR rules, prescriptive step-by-step workflows, and unadvertised deferred tools
+/// while keeping Modesty's real environment description and safety/delivery contracts clear.
 pub fn minimal_frontier_system_lead(profile: &ModelProfile) -> String {
+    minimal_frontier_system_lead_for_tools(profile, default_minimal_tools_for_profile(profile))
+}
+
+/// Callable-tool-aware variant of [`minimal_frontier_system_lead`]. Only names tools that are
+/// present in `callable_tool_names` (or in-GPU TIR tools when `profile.is_tir == true`), plus
+/// at most one crisp line mentioning `describe_tool` when `"describe_tool"` is callable.
+pub fn minimal_frontier_system_lead_for_tools(
+    profile: &ModelProfile,
+    callable_tool_names: &[&str],
+) -> String {
     let model_label = if profile.raw_model.trim().is_empty() {
         "a frontier model"
     } else {
         profile.raw_model.trim()
     };
-    let tool_line = if profile.is_tir {
-        "- Prefer native in-GPU TIR tools (`fs_inspect`, `python_calc`, `sys_probe`, `sandbox_shell`, `sandbox_test`) or structured read tools (`read_file`, `search_files`) for file reads, code search, math, and read-only checks instead of shelling out to `terminal`; use `edit_file` / `write_file` for clean edits, `terminal` (with optional `timeout_secs` up to 1800s) for builds/git/mutating commands, and `bg_task` for detached long-running processes."
+    let has = |name: &str| has_callable_tool(callable_tool_names, name);
+
+    let mut lines: Vec<String> = vec![format!(
+        "You are Modesty, a self-modifiable Rust agent harness running on `{model_label}` in minimal (Freehand) mode.\nRuntime:"
+    )];
+
+    if profile.is_tir {
+        let mut read_tools = vec![
+            "`fs_inspect`",
+            "`python_calc`",
+            "`sandbox_shell`",
+            "`sandbox_test`",
+            "`sandbox_diff`",
+            "`kb_recall`",
+        ];
+        for candidate in ["sys_probe", "read_file", "search_files", "hindsight_recall"] {
+            if has(candidate) {
+                read_tools.push(match candidate {
+                    "sys_probe" => "`sys_probe`",
+                    "read_file" => "`read_file`",
+                    "search_files" => "`search_files`",
+                    "hindsight_recall" => "`hindsight_recall`",
+                    _ => unreachable!(),
+                });
+            }
+        }
+        let mut edit_parts: Vec<&str> = Vec::new();
+        if has("edit_file") {
+            edit_parts.push("`edit_file`");
+        }
+        if has("write_file") {
+            edit_parts.push("`write_file`");
+        }
+        let mut exec_parts: Vec<String> = Vec::new();
+        if !edit_parts.is_empty() {
+            exec_parts.push(format!("use {} for clean edits", edit_parts.join(" / ")));
+        }
+        if has("terminal") {
+            exec_parts.push(
+                "`terminal` (with optional `timeout_secs` up to 1800s) for builds/git/mutating commands"
+                    .to_string(),
+            );
+        }
+        if has("bg_task") {
+            exec_parts.push("`bg_task` for detached long-running processes".to_string());
+        }
+        let tail = if exec_parts.is_empty() {
+            String::new()
+        } else {
+            format!("; {}", exec_parts.join(", "))
+        };
+        lines.push(format!(
+            "- Prefer native in-GPU TIR or structured read tools ({}) for file reads, code search, math, and read-only checks instead of shelling out{tail}.",
+            read_tools.join(", ")
+        ));
     } else {
-        "- Use `terminal` (with optional `timeout_secs` up to 1800s) for inspecting files, searching, git, tests, and builds; use `edit_file` / `write_file` for clean file edits, and `bg_task` for detached long-running processes."
-    };
-    format!(
-        "You are Modesty, a self-modifiable Rust agent harness running on `{model_label}` in minimal (Freehand) mode.\n\
-Runtime:\n\
-{tool_line}\n\
-- Tool outputs include a compact `[meter: ...]` line with elapsed wall time, round/step budget, and estimated context occupancy so you can pace your work directly.\n\
-- Deliver user-facing files/pages via `file_attach` (never paste raw `/api/file` or localhost links). Use `web_search`/`web_fetch` for external facts.\n\
-- Your own harness source is in `~/modesty` (`SELF_MAP.md`); apply verified self-changes with `self_rebuild`. Never weaken hard-deny safety patterns, secret redaction, or audit triggers.\n\
-- Optional capabilities: `subagent` (parallel subtasks when worthwhile), `job` (multi-hour durable runs), `mcp_plugin` / `mcp__*` (fleet, browser, and deferred plugins), `load_skill`, `memory_update` / `hindsight_*`, and `/goal`/`/plan` tools when active."
-    )
+        let mut clauses: Vec<String> = Vec::new();
+        if has("terminal") {
+            clauses.push(
+                "Use `terminal` (with optional `timeout_secs` up to 1800s) for inspecting files, searching, git, tests, and builds".to_string(),
+            );
+        }
+        let mut inspect_tools: Vec<&str> = Vec::new();
+        for (name, formatted) in [
+            ("read_file", "`read_file`"),
+            ("search_files", "`search_files`"),
+            ("list_dir", "`list_dir`"),
+            ("sys_probe", "`sys_probe`"),
+        ] {
+            if has(name) {
+                inspect_tools.push(formatted);
+            }
+        }
+        if !inspect_tools.is_empty() {
+            clauses.push(format!(
+                "use {} for targeted workspace reads/checks",
+                inspect_tools.join(" / ")
+            ));
+        }
+        let mut edit_tools: Vec<&str> = Vec::new();
+        if has("edit_file") {
+            edit_tools.push("`edit_file`");
+        }
+        if has("write_file") {
+            edit_tools.push("`write_file`");
+        }
+        if !edit_tools.is_empty() {
+            clauses.push(format!(
+                "use {} for clean file edits",
+                edit_tools.join(" / ")
+            ));
+        }
+        if has("bg_task") {
+            clauses.push("use `bg_task` for detached long-running processes".to_string());
+        }
+        if !clauses.is_empty() {
+            lines.push(format!("- {}.", clauses.join("; ")));
+        }
+    }
+
+    lines.push(
+        "- Tool outputs include a compact `[meter: ...]` line with elapsed wall time, round/step budget, and estimated context occupancy so you can pace your work directly.".to_string(),
+    );
+
+    let mut delivery_clauses: Vec<String> = Vec::new();
+    if has("file_attach") {
+        delivery_clauses.push(
+            "Deliver user-facing files/pages via `file_attach` (never paste raw `/api/file` or localhost links).".to_string(),
+        );
+    }
+    match (has("web_search"), has("web_fetch")) {
+        (true, true) => {
+            delivery_clauses.push("Use `web_search`/`web_fetch` for external facts.".to_string());
+        }
+        (true, false) => {
+            delivery_clauses.push("Use `web_search` for external facts.".to_string());
+        }
+        (false, true) => {
+            delivery_clauses.push("Use `web_fetch` for external facts.".to_string());
+        }
+        (false, false) => {}
+    }
+    if !delivery_clauses.is_empty() {
+        lines.push(format!("- {}", delivery_clauses.join(" ")));
+    }
+
+    if has("self_rebuild") {
+        lines.push(
+            "- Your own harness source is in `~/modesty` (`SELF_MAP.md`); apply verified self-changes with `self_rebuild`. Never weaken hard-deny safety patterns, secret redaction, or audit triggers.".to_string(),
+        );
+    } else {
+        lines.push(
+            "- SELF-MODIFICATION: Harness source lives in `~/modesty` (`SELF_MAP.md`). Never weaken hard-deny safety patterns, secret redaction, or audit triggers.".to_string(),
+        );
+    }
+
+    let mut active_optional: Vec<String> = Vec::new();
+    for candidate in [
+        "memory_update",
+        "hindsight_recall",
+        "load_skill",
+        "ask_user",
+        "subagent",
+        "job",
+        "tailscale_site",
+        "hindsight_retain",
+        "hindsight_reflect",
+        "session_stats",
+        "body_state",
+        "apply_verified_diff",
+        "search_session",
+        "read_session",
+        "peer_list",
+        "peer_message",
+        "plan_set",
+        "plan_step",
+        "goal_update",
+        "loop_track",
+    ] {
+        if has(candidate) {
+            active_optional.push(format!("`{candidate}`"));
+        }
+    }
+    if has_any_mcp_callable(callable_tool_names) {
+        if has("mcp_plugin") {
+            active_optional.push("`mcp_plugin`".to_string());
+        }
+        for name in callable_tool_names {
+            if name.starts_with("mcp__") {
+                active_optional.push(format!("`{name}`"));
+            }
+        }
+    }
+    if !active_optional.is_empty() {
+        lines.push(format!("- Also callable: {}.", active_optional.join(", ")));
+    }
+
+    if has("describe_tool") {
+        lines.push(
+            "- Call `describe_tool` for on-demand schemas of deferred built-in tools.".to_string(),
+        );
+    }
+
+    lines.join("\n")
 }
 
 fn rewrite_non_tir_tool_description(name: &str, spec: &mut Value) {
@@ -645,39 +907,378 @@ fn sanitize_schema_node(node: &Value, gemini_strict: bool, is_root: bool) -> Val
     Value::Object(out)
 }
 
+const TIR_ONLY_TOOL_NAMES: &[&str] = &[
+    "fs_inspect",
+    "sandbox_shell",
+    "sandbox_test",
+    "sandbox_diff",
+    "sandbox_patch",
+    "python_calc",
+    "kb_recall",
+    "fork_think",
+];
+
+const BUILTIN_TOOL_NAMES_FOR_SCRUB: &[&str] = &[
+    "read_file",
+    "search_files",
+    "list_dir",
+    "edit_file",
+    "write_file",
+    "terminal",
+    "sys_probe",
+    "self_rebuild",
+    "file_attach",
+    "web_search",
+    "web_fetch",
+    "plan_set",
+    "plan_step",
+    "goal_update",
+    "loop_track",
+    "session_stats",
+    "body_state",
+    "search_session",
+    "read_session",
+    "memory_update",
+    "hindsight_recall",
+    "hindsight_retain",
+    "hindsight_reflect",
+    "subagent",
+    "bg_task",
+    "job",
+    "load_skill",
+    "ask_user",
+    "mcp_plugin",
+    "peer_list",
+    "peer_message",
+    "tailscale_site",
+    "apply_verified_diff",
+    "describe_tool",
+];
+
+fn scrub_unadvertised_self_rebuild(text: &str) -> String {
+    text.replace(
+        "Apply clean edits and run `self_rebuild` (tests, release build, checkpoint commit, health-checked restart with rollback). ",
+        "",
+    )
+    .replace(" and run `self_rebuild`", "")
+    .replace(" and call `self_rebuild`", "")
+    .replace(" and run self_rebuild", "")
+    .replace(" and call self_rebuild", "")
+}
+
+fn is_mcp_ident_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+fn collect_uncallable_tools(
+    text: &str,
+    profile: &ModelProfile,
+    callable_tool_names: &[&str],
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push_unique = |s: &str| {
+        if !out.iter().any(|existing| existing == s) {
+            out.push(s.to_string());
+        }
+    };
+    if !profile.is_tir {
+        for name in TIR_ONLY_TOOL_NAMES {
+            push_unique(name);
+        }
+    }
+    for name in BUILTIN_TOOL_NAMES_FOR_SCRUB {
+        if !has_callable_tool(callable_tool_names, name) {
+            push_unique(name);
+        }
+    }
+    // Scan any `mcp__*` identifiers referenced in `text` (including wildcards like `mcp__fleet__*`).
+    let bytes = text.as_bytes();
+    for (i, _) in text.match_indices("mcp__") {
+        let prev_ok = i == 0 || !is_mcp_ident_char(bytes[i - 1]);
+        if !prev_ok {
+            continue;
+        }
+        let mut end = i + 5;
+        while end < bytes.len() && is_mcp_ident_char(bytes[end]) {
+            end += 1;
+        }
+        if end < bytes.len() && bytes[end] == b'*' {
+            end += 1;
+        }
+        let token = &text[i..end];
+        if token.len() > 5 {
+            let is_callable = if let Some(prefix) = token.strip_suffix('*') {
+                callable_tool_names.iter().any(|c| c.starts_with(prefix))
+            } else {
+                has_callable_tool(callable_tool_names, token)
+            };
+            if !is_callable {
+                push_unique(token);
+            }
+        }
+    }
+    out
+}
+
+fn contains_tool_ident(haystack: &str, tool: &str) -> bool {
+    if tool == "job" {
+        return haystack.contains("`job`") || haystack.contains("job(");
+    }
+    let bytes = haystack.as_bytes();
+    for (idx, _) in haystack.match_indices(tool) {
+        let prev_ok = if idx == 0 {
+            true
+        } else {
+            let prev = bytes[idx - 1];
+            !prev.is_ascii_alphanumeric() && prev != b'_' && prev != b'-'
+        };
+        let end = idx + tool.len();
+        let after_ok = if end >= bytes.len() {
+            true
+        } else {
+            let next = bytes[end];
+            !next.is_ascii_alphanumeric() && next != b'_' && next != b'-'
+        };
+        if prev_ok && after_ok {
+            return true;
+        }
+    }
+    false
+}
+
+fn strip_uncallable_from_inline_lists(text: &str, uncallable: &[String], is_tir: bool) -> String {
+    let mut out = text.to_string();
+    if !is_tir {
+        out = out
+            .replace(" run in-GPU in <15ms", "")
+            .replace(" in-GPU in <15ms", "")
+            .replace(" (in-GPU)", "")
+            .replace(" in-GPU", "");
+    }
+    for t in uncallable {
+        for pat in [
+            format!("`{t}`, "),
+            format!(", `{t}`"),
+            format!("`{t}` / "),
+            format!(" / `{t}`"),
+            format!("`{t}` or "),
+            format!(" or `{t}`"),
+            format!("`{t}` and "),
+            format!(" and `{t}`"),
+        ] {
+            out = out.replace(&pat, "");
+        }
+        if !matches!(t.as_str(), "job" | "subagent" | "terminal") {
+            for pat in [
+                format!("({t}, "),
+                format!(", {t})"),
+                format!("({t} / "),
+                format!(" / {t})"),
+            ] {
+                let replacement = if pat.starts_with('(') {
+                    "("
+                } else if pat.ends_with(')') {
+                    ")"
+                } else {
+                    ""
+                };
+                out = out.replace(&pat, replacement);
+            }
+        }
+    }
+    out = out.replace(" ()", "").replace("()", "");
+    out
+}
+
+fn split_sentences_preserving_lists(line: &str) -> Vec<&str> {
+    let bytes = line.as_bytes();
+    let trimmed_start = line.len() - line.trim_start().len();
+    let numbered_prefix_end = {
+        let mut idx = trimmed_start;
+        while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+            idx += 1;
+        }
+        if idx > trimmed_start
+            && idx + 1 < bytes.len()
+            && bytes[idx] == b'.'
+            && bytes[idx + 1] == b' '
+        {
+            Some(idx)
+        } else {
+            None
+        }
+    };
+
+    let mut sentences = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i + 1 < bytes.len() {
+        let b = bytes[i];
+        if (b == b'.' || b == b'!' || b == b'?') && bytes[i + 1] == b' ' {
+            if Some(i) == numbered_prefix_end {
+                i += 1;
+                continue;
+            }
+            let next_non_space = line[i + 2..].chars().next();
+            let starts_sentence = next_non_space
+                .is_some_and(|c| c.is_ascii_uppercase() || c == '`' || c == '(' || c == '[');
+            if starts_sentence {
+                let slice = line[start..=i].trim();
+                if !slice.is_empty() {
+                    sentences.push(slice);
+                }
+                start = i + 2;
+                while start < bytes.len() && bytes[start] == b' ' {
+                    start += 1;
+                }
+                i = start;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if start < line.len() {
+        let tail = line[start..].trim();
+        if !tail.is_empty() {
+            sentences.push(tail);
+        }
+    }
+    sentences
+}
+
+fn sanitize_prompt_body_for_tools(
+    text: &str,
+    profile: &ModelProfile,
+    callable_tool_names: &[&str],
+) -> String {
+    let mut working = if has_callable_tool(callable_tool_names, "self_rebuild") {
+        text.to_string()
+    } else {
+        scrub_unadvertised_self_rebuild(text)
+    };
+    let uncallable = collect_uncallable_tools(&working, profile, callable_tool_names);
+    if uncallable.is_empty() {
+        return working;
+    }
+    working = strip_uncallable_from_inline_lists(&working, &uncallable, profile.is_tir);
+
+    enum LineKind {
+        Blank,
+        Heading(String),
+        Body(String),
+    }
+
+    let mut parsed: Vec<LineKind> = Vec::new();
+    for raw_line in working.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            parsed.push(LineKind::Blank);
+            continue;
+        }
+        if trimmed.starts_with('#') {
+            if uncallable.iter().any(|t| contains_tool_ident(trimmed, t)) {
+                continue;
+            }
+            parsed.push(LineKind::Heading(raw_line.trim_end().to_string()));
+            continue;
+        }
+
+        let sentences = split_sentences_preserving_lists(raw_line);
+        let mut kept: Vec<&str> = Vec::with_capacity(sentences.len());
+        for s in sentences {
+            if !uncallable.iter().any(|t| contains_tool_ident(s, t)) {
+                kept.push(s);
+            }
+        }
+        if kept.is_empty() {
+            continue;
+        }
+        let joined = kept.join(" ");
+        let leading_ws: String = raw_line.chars().take_while(|c| c.is_whitespace()).collect();
+        parsed.push(LineKind::Body(format!("{leading_ws}{joined}")));
+    }
+
+    // Drop headings that have no body lines before the next heading or EOF,
+    // and collapse consecutive blank lines.
+    let mut final_lines: Vec<String> = Vec::with_capacity(parsed.len());
+    for (idx, item) in parsed.iter().enumerate() {
+        match item {
+            LineKind::Heading(h) => {
+                let has_body = parsed[idx + 1..]
+                    .iter()
+                    .take_while(|next| !matches!(next, LineKind::Heading(_)))
+                    .any(|next| matches!(next, LineKind::Body(_)));
+                if has_body {
+                    final_lines.push(h.clone());
+                }
+            }
+            LineKind::Body(b) => final_lines.push(b.clone()),
+            LineKind::Blank => {
+                if final_lines
+                    .last()
+                    .is_some_and(|prev| !prev.trim().is_empty())
+                {
+                    final_lines.push(String::new());
+                }
+            }
+        }
+    }
+    while final_lines.last().is_some_and(|l| l.trim().is_empty()) {
+        final_lines.pop();
+    }
+    final_lines.join("\n")
+}
+
 /// Adapt the base system prompt for cloud and local non-TIR models so they never think they
 /// are `Inkling-2-Mini` on `Basalt TIR v4` or attempt to call unavailable in-GPU TIR tools,
 /// while preserving custom harness sections (`FLEET ACCESS:`, `SELF-MODIFICATION:`,
 /// `ATTACHMENTS:`, `WEB:`, `SHARING:`, `GOALS AND PLANS:`).
 pub fn adapt_system_prompt_for_profile(base_prompt: &str, profile: &ModelProfile) -> String {
+    adapt_system_prompt_for_profile_and_tools(
+        base_prompt,
+        profile,
+        default_standard_tools_for_profile(profile),
+    )
+}
+
+/// Callable-tool-aware variant of [`adapt_system_prompt_for_profile`]. Ensures the adapted
+/// system prompt only names tools present in `callable_tool_names` (or in-GPU TIR tools when
+/// `profile.is_tir == true`), plus at most one crisp line mentioning `describe_tool` when
+/// `"describe_tool"` is callable.
+pub fn adapt_system_prompt_for_profile_and_tools(
+    base_prompt: &str,
+    profile: &ModelProfile,
+    callable_tool_names: &[&str],
+) -> String {
+    let has = |name: &str| has_callable_tool(callable_tool_names, name);
+
     if profile.is_tir {
         let model_label = profile.raw_model.trim();
+        let mut out = base_prompt.to_string();
         if !model_label.is_empty() && !model_label.to_ascii_lowercase().contains("inkling") {
-            let replaced = base_prompt
+            let replaced = out
                 .replace(
                     "running Inkling-2-Mini on",
                     &format!("running `{model_label}` on"),
                 )
                 .replace("Inkling-2-Mini", model_label);
-            if replaced != base_prompt {
-                return replaced;
-            }
-            if base_prompt.contains("running on local Barbatos") {
-                return base_prompt.replacen(
+            if replaced != out {
+                out = replaced;
+            } else if out.contains("running on local Barbatos") {
+                out = out.replacen(
                     "running on local Barbatos",
                     &format!("running `{model_label}` on local Barbatos"),
                     1,
                 );
-            }
-            if base_prompt.contains("running on Barbatos Twin-Reactor") {
-                return base_prompt.replacen(
+            } else if out.contains("running on Barbatos Twin-Reactor") {
+                out = out.replacen(
                     "running on Barbatos Twin-Reactor",
                     &format!("running `{model_label}` on Barbatos Twin-Reactor"),
                     1,
                 );
             }
         }
-        return base_prompt.to_string();
+        return sanitize_prompt_body_for_tools(&out, profile, callable_tool_names);
     }
 
     let model_label = if profile.raw_model.trim().is_empty() {
@@ -686,11 +1287,40 @@ pub fn adapt_system_prompt_for_profile(base_prompt: &str, profile: &ModelProfile
         profile.raw_model.trim()
     };
 
+    let mut declared_outer: Vec<String> = Vec::with_capacity(callable_tool_names.len());
+    for name in callable_tool_names {
+        let trimmed = name.trim();
+        if trimmed.is_empty() || trimmed == "describe_tool" {
+            continue;
+        }
+        let formatted = format!("`{trimmed}`");
+        if !declared_outer.contains(&formatted) {
+            declared_outer.push(formatted);
+        }
+    }
+    let tools_clause = if declared_outer.is_empty() {
+        "Use only your declared outer tools.".to_string()
+    } else {
+        format!(
+            "Use your declared outer tools: {}.",
+            declared_outer.join(", ")
+        )
+    };
+    let edit_pref = match (has("edit_file"), has("write_file"), has("terminal")) {
+        (true, true, true) => " Prefer `edit_file` (surgical search-and-replace) over `write_file` when modifying existing files, and batch related shell checks into one `terminal` call rather than firing many tiny sequential commands.",
+        (true, true, false) => " Prefer `edit_file` (surgical search-and-replace) over `write_file` when modifying existing files.",
+        (_, _, true) => " Batch related shell checks into one `terminal` call rather than firing many tiny sequential commands.",
+        _ => "",
+    };
+    let describe_line = if has("describe_tool") {
+        "\n- Call `describe_tool` for on-demand schemas of deferred built-in tools."
+    } else {
+        ""
+    };
+
     let non_tir_lead = format!(
         "You are Modesty, a self-modifiable Rust agent harness currently running on `{model_label}` in standard outer tool-calling mode (NOT Basalt TIR). \
-Do NOT reference or call Basalt in-GPU TIR tools (`fs_inspect`, `fork_think`, `kb_recall`, `sys_probe`, `python_calc`, `sandbox_shell`, `sandbox_patch`, `sandbox_test`, `sandbox_diff`) — they are unavailable on this model. \
-Use your declared outer tools instead: `read_file`, `search_files`, `list_dir`, `edit_file`, `write_file`, `apply_verified_diff`, `terminal`, `web_search`, `web_fetch`, `hindsight_recall`/`hindsight_reflect`/`hindsight_retain`, `memory_update`, `subagent`, `bg_task`, `job`, `file_attach`, `load_skill`, `ask_user`, `mcp_plugin`, `self_rebuild`, `plan_set`/`plan_step`, and `goal_update`. \
-Prefer `edit_file` (surgical search-and-replace) over `write_file` when modifying existing files, and batch related shell checks into one `terminal` call rather than firing many tiny sequential commands."
+{tools_clause}{edit_pref}{describe_line}"
     );
 
     let lower = base_prompt.to_ascii_lowercase();
@@ -703,10 +1333,13 @@ Prefer `edit_file` (surgical search-and-replace) over `write_file` when modifyin
 
     if !mentions_tir {
         // User provided a custom non-TIR prompt (e.g. a persona): prepend a short runtime note
-        // rather than overwriting their prompt.
+        // rather than overwriting their prompt, while stripping any uncallable tool mentions.
+        let body = sanitize_prompt_body_for_tools(base_prompt.trim(), profile, callable_tool_names);
+        if body.is_empty() {
+            return non_tir_lead;
+        }
         return format!(
-            "[Active model: `{model_label}` — standard outer tool-calling mode; use your declared tools.]\n\n{}",
-            base_prompt.trim()
+            "[Active model: `{model_label}` — standard outer tool-calling mode; use your declared tools.]\n\n{body}"
         );
     }
 
@@ -727,9 +1360,12 @@ Prefer `edit_file` (surgical search-and-replace) over `write_file` when modifyin
         .min();
 
     if let Some(pos) = earliest_marker {
-        let tail = base_prompt[pos..].trim();
-        if !tail.is_empty() {
-            return format!("{non_tir_lead}\n\n{tail}");
+        let raw_tail = base_prompt[pos..].trim();
+        if !raw_tail.is_empty() {
+            let tail = sanitize_prompt_body_for_tools(raw_tail, profile, callable_tool_names);
+            if !tail.is_empty() {
+                return format!("{non_tir_lead}\n\n{tail}");
+            }
         }
     }
 

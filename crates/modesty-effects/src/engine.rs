@@ -723,14 +723,18 @@ impl EffectEngine {
             }
             EffectRequest::WriteFile { path, content } => {
                 let p = PathBuf::from(path);
+                let path_label = path.clone();
                 let bytes = content.as_bytes().to_vec();
                 tokio::task::spawn_blocking(move || -> Result<()> {
                     if let Some(parent) = p.parent() {
                         if !parent.as_os_str().is_empty() {
-                            fs::create_dir_all(parent)?;
+                            fs::create_dir_all(parent).map_err(|e| {
+                                annotate_fs_permission_err(e, "create directory for", &path_label)
+                            })?;
                         }
                     }
-                    write_file_atomic(&p, &bytes)?;
+                    write_file_atomic(&p, &bytes)
+                        .map_err(|e| annotate_fs_permission_err(e, "write", &path_label))?;
                     Ok(())
                 })
                 .await
@@ -743,6 +747,14 @@ impl EffectEngine {
                 new_str,
             } => {
                 if old_str.is_empty() {
+                    let p = PathBuf::from(path);
+                    let empty_or_missing = fs::metadata(&p).map(|m| m.len() == 0).unwrap_or(true);
+                    if empty_or_missing {
+                        return Err(anyhow!(
+                            "old_str must not be empty; '{}' is missing or empty, so use write_file instead of edit_file",
+                            path
+                        ));
+                    }
                     return Err(anyhow!(
                         "old_str must not be empty; call read_file first and pass exact verbatim lines to replace"
                     ));
@@ -753,7 +765,7 @@ impl EffectEngine {
                 let path_label = path.clone();
                 let matches = tokio::task::spawn_blocking(move || -> Result<usize> {
                     let text = fs::read_to_string(&p)
-                        .with_context(|| format!("failed to read {}", path_label))?;
+                        .map_err(|e| annotate_fs_permission_err(e, "read", &path_label))?;
                     let matches = text.matches(&old_owned).count();
                     if matches == 0 {
                         return Err(anyhow!(
@@ -762,7 +774,8 @@ impl EffectEngine {
                         ));
                     }
                     let updated = text.replacen(&old_owned, &new_owned, 1);
-                    write_file_atomic(&p, updated.as_bytes())?;
+                    write_file_atomic(&p, updated.as_bytes())
+                        .map_err(|e| annotate_fs_permission_err(e, "write", &path_label))?;
                     Ok(matches)
                 })
                 .await
@@ -922,6 +935,14 @@ impl EffectEngine {
                     ));
                 }
                 if !status.success() {
+                    let low = s.to_ascii_lowercase();
+                    if low.contains(".git/index.lock") && low.contains("permission denied") {
+                        return Err(anyhow!(
+                            "command failed ({}): {}\n[Hint: target git repository is not writable by this user; do not retry mutating git commands there. Check ownership or work in a writable clone/worktree.]",
+                            status,
+                            s
+                        ));
+                    }
                     return Err(anyhow!("command failed ({}): {}", status, s));
                 }
                 Ok(s)
@@ -1176,5 +1197,15 @@ fn diagnose_edit_mismatch(text: &str, old_str: &str, path_label: &str) -> String
             "old_str not found in {path_label}; nearest candidate line(s): {} — call read_file on {path_label} first and pass exact verbatim lines (including indentation)",
             hints.join(", ")
         )
+    }
+}
+
+fn annotate_fs_permission_err(err: std::io::Error, op: &str, path: &str) -> anyhow::Error {
+    if err.kind() == std::io::ErrorKind::PermissionDenied {
+        anyhow!(
+            "failed to {op} {path}: {err}\n[Hint: path is not writable by this user; do not retry editing this path. Check ownership/permissions or work in a writable worktree.]"
+        )
+    } else {
+        anyhow!("failed to {op} {path}: {err}")
     }
 }

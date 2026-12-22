@@ -1458,7 +1458,7 @@ async fn edit_file_diagnostics_report_empty_old_str_and_nearest_candidate_lines(
         .execute(
             "s1",
             &EffectRequest::EditFile {
-                path: path_str,
+                path: path_str.clone(),
                 old_str: "nonexistent_symbol_xyz_123()".to_string(),
                 new_str: "replacement".to_string(),
             },
@@ -1469,4 +1469,36 @@ async fn edit_file_diagnostics_report_empty_old_str_and_nearest_candidate_lines(
     assert!(!missing.ok);
     assert!(missing.output.contains("old_str not found"));
     assert!(missing.output.contains("read_file"));
+
+    // 4. Empty old_str on a missing/empty file steers toward write_file; on existing file steers toward read_file/write_file.
+    let missing_file = tmp.path().join("does_not_exist_yet.rs");
+    let empty_on_missing = eng
+        .execute(
+            "s1",
+            &EffectRequest::EditFile {
+                path: missing_file.to_string_lossy().to_string(),
+                old_str: String::new(),
+                new_str: "fn brand_new() {}".to_string(),
+            },
+            "auto",
+            None,
+        )
+        .await;
+    assert!(!empty_on_missing.ok);
+    assert!(empty_on_missing.output.contains("use write_file"));
+
+    let empty_on_existing = eng
+        .execute(
+            "s1",
+            &EffectRequest::EditFile {
+                path: path_str,
+                old_str: String::new(),
+                new_str: "fn added() {}".to_string(),
+            },
+            "auto",
+            None,
+        )
+        .await;
+    assert!(!empty_on_existing.ok);
+    assert!(empty_on_existing.output.contains("read_file"));
 }

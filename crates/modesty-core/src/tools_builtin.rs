@@ -659,10 +659,11 @@ impl BuiltinToolExecutor {
                         false,
                         &audit_out,
                     );
+                    let output = enrich_plugin_tool_error(&res_plugin, &res_tool, &scrubbed);
                     EffectOutcome {
                         ok: false,
                         status: "error".to_string(),
-                        output: scrubbed,
+                        output,
                         audit_id,
                     }
                 }
@@ -671,6 +672,33 @@ impl BuiltinToolExecutor {
         ctx.effects
             .execute(ctx.session_id, req, decision_label, heartbeat_tx)
             .await
+    }
+}
+
+/// Append a concise, actionable recovery hint to known recurring MCP plugin failure modes
+/// without altering the raw error logged to the audit chain.
+pub(crate) fn enrich_plugin_tool_error(plugin: &str, tool: &str, raw_err: &str) -> String {
+    let low = raw_err.to_ascii_lowercase();
+    let hint = if low.contains("scheme 'file' is not allowed")
+        || (low.contains("ssrf refused") && low.contains("file"))
+    {
+        Some("browser tools only accept http/https URLs; use read_file or fs_inspect for local files, or pass allow_localhost=true for 127.0.0.1/localhost.")
+    } else if low.contains("unfinished message") || (low.contains("409") && low.contains("receipt"))
+    {
+        Some("a prior message is still in flight; check or acknowledge its receipt before sending another message instead of retrying the same call.")
+    } else if low.contains("timed out") || low.contains("timeout") {
+        Some("plugin RPC timed out; check plugin health or narrow the request before retrying.")
+    } else if low.contains("no module named")
+        || low.contains("http request to plugin")
+        || low.contains("connection refused")
+    {
+        Some("plugin runtime dependency or backing service is unavailable; do not retry blindly—report the missing runtime/service or use another tool.")
+    } else {
+        None
+    };
+    match hint {
+        Some(h) => format!("{raw_err}\n[Hint for {plugin}.{tool}: {h}]"),
+        None => raw_err.to_string(),
     }
 }
 
@@ -1218,5 +1246,39 @@ for line in sys.stdin:
         .await;
         assert!(alias_sf.ok, "unexpected: {}", alias_sf.output);
         assert!(alias_sf.output.contains("pub fn greet()"));
+    }
+
+    #[test]
+    fn enrich_plugin_tool_error_adds_targeted_recovery_hints() {
+        let ssrf = enrich_plugin_tool_error(
+            "browser",
+            "browser_open",
+            "RPC error from 'browser': SSRF refused: scheme 'file' is not allowed",
+        );
+        assert!(ssrf.contains("read_file") && ssrf.contains("allow_localhost=true"));
+
+        let relay = enrich_plugin_tool_error(
+            "fleet",
+            "fleet_send",
+            "Fleet relay HTTP 409: Sender or recipient has an unfinished message; check its receipt first",
+        );
+        assert!(relay.contains("receipt") && relay.contains("in flight"));
+
+        let timeout = enrich_plugin_tool_error(
+            "fleet",
+            "fleet_inbox",
+            "RPC 'tools/call' to plugin 'fleet' timed out after 30s",
+        );
+        assert!(timeout.contains("timed out") && timeout.contains("Hint for fleet.fleet_inbox"));
+
+        let missing_mod = enrich_plugin_tool_error(
+            "cua-pointer",
+            "cua_click",
+            "RPC error from 'cua-pointer': No module named 'msgpack'",
+        );
+        assert!(missing_mod.contains("unavailable"));
+
+        let generic = enrich_plugin_tool_error("github", "gh_get_pr", "404 Not Found");
+        assert_eq!(generic, "404 Not Found");
     }
 }

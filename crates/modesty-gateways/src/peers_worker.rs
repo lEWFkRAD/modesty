@@ -746,6 +746,20 @@ pub fn process_incoming_envelope(
                         }
                     }
                 }
+                MessageKind::RpcRequest
+                | MessageKind::RpcResponse
+                | MessageKind::RpcStreamChunk
+                | MessageKind::RpcStreamEnd => {
+                    audit_peer_event(
+                        rt,
+                        "peer_drop_tunnel_rpc_on_peer_mailbox",
+                        &contact.peer_id,
+                        &env.msg_id,
+                        kind_str,
+                        false,
+                    );
+                    InboundOutcome::DroppedUnknown
+                }
             }
         }
     };

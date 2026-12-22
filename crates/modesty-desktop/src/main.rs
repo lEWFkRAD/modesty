@@ -50,8 +50,44 @@ fn home_dir() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
+fn expand_tilde(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed == "~" {
+        return home_dir();
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
+        return home_dir().join(rest);
+    }
+    PathBuf::from(trimmed)
+}
+
 fn modesty_dir() -> PathBuf {
-    home_dir().join(".modesty")
+    if let Ok(override_dir) = std::env::var("MODESTY_DATA_DIR") {
+        let trimmed = override_dir.trim();
+        if !trimmed.is_empty() {
+            return expand_tilde(trimmed);
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            let trimmed = local_app_data.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("Modesty");
+            }
+        }
+        if let Some(local_dir) = dirs::data_local_dir() {
+            return local_dir.join("Modesty");
+        }
+        home_dir().join("AppData").join("Local").join("Modesty")
+    }
+    #[cfg(not(windows))]
+    {
+        home_dir().join(".modesty")
+    }
 }
 
 fn desktop_prefs_path() -> PathBuf {
@@ -112,6 +148,27 @@ fn normalize_ui_scale(raw: f64) -> f64 {
     }
 }
 
+fn resolve_desktop_dir_from_exe(exe: &Path) -> Option<PathBuf> {
+    if let Some(exe_dir) = exe.parent() {
+        // macOS .app bundle: Modesty.app/Contents/MacOS/modesty-desktop -> ../Resources/desktop
+        if let Some(parent) = exe_dir.parent() {
+            for rel in ["Resources/desktop", "share/modesty/desktop"] {
+                let cand = parent.join(rel);
+                if cand.join("renderer/index.html").is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    for ancestor in exe.ancestors() {
+        let cand = ancestor.join("desktop");
+        if cand.join("renderer/index.html").is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
 fn resolve_desktop_dir() -> PathBuf {
     if let Ok(env_dir) = std::env::var("MODESTY_DESKTOP_DIR") {
         let p = PathBuf::from(env_dir);
@@ -122,7 +179,7 @@ fn resolve_desktop_dir() -> PathBuf {
     if let Ok(env_data) = std::env::var("MODESTY_DATA_DIR") {
         let trimmed = env_data.trim();
         if !trimmed.is_empty() {
-            let p = PathBuf::from(trimmed).join("desktop");
+            let p = expand_tilde(trimmed).join("desktop");
             if p.join("renderer/index.html").is_file() {
                 return p;
             }
@@ -133,11 +190,8 @@ fn resolve_desktop_dir() -> PathBuf {
         return installed_cand;
     }
     if let Ok(exe) = std::env::current_exe() {
-        for ancestor in exe.ancestors() {
-            let cand = ancestor.join("desktop");
-            if cand.join("renderer/index.html").is_file() {
-                return cand;
-            }
+        if let Some(found) = resolve_desktop_dir_from_exe(&exe) {
+            return found;
         }
     }
     let cwd_cand = PathBuf::from("desktop");
@@ -1514,5 +1568,47 @@ mod tests {
             mime_for_path(Path::new("no-extension")),
             "application/octet-stream"
         );
+    }
+
+    #[test]
+    fn expand_tilde_expands_home_prefix() {
+        let home = home_dir();
+        assert_eq!(expand_tilde("~"), home);
+        assert_eq!(expand_tilde("~/custom"), home.join("custom"));
+        assert_eq!(expand_tilde(r"~\custom"), home.join("custom"));
+        assert_eq!(expand_tilde("/abs/path"), PathBuf::from("/abs/path"));
+    }
+
+    #[test]
+    fn resolve_desktop_dir_from_exe_handles_macos_app_and_linux_fhs() {
+        let tmp = std::env::temp_dir().join(format!(
+            "modesty-desktop-paths-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+
+        // macOS .app layout: Modesty.app/Contents/MacOS/modesty-desktop -> Contents/Resources/desktop
+        let mac_exe = tmp.join("Modesty.app/Contents/MacOS/modesty-desktop");
+        let mac_res = tmp.join("Modesty.app/Contents/Resources/desktop/renderer");
+        fs::create_dir_all(mac_exe.parent().unwrap()).unwrap();
+        fs::create_dir_all(&mac_res).unwrap();
+        fs::write(mac_res.join("index.html"), "<!doctype html>").unwrap();
+        assert_eq!(
+            resolve_desktop_dir_from_exe(&mac_exe),
+            Some(tmp.join("Modesty.app/Contents/Resources/desktop"))
+        );
+
+        // Linux FHS layout: <prefix>/bin/modesty-desktop -> <prefix>/share/modesty/desktop
+        let lin_exe = tmp.join("usr/bin/modesty-desktop");
+        let lin_share = tmp.join("usr/share/modesty/desktop/renderer");
+        fs::create_dir_all(lin_exe.parent().unwrap()).unwrap();
+        fs::create_dir_all(&lin_share).unwrap();
+        fs::write(lin_share.join("index.html"), "<!doctype html>").unwrap();
+        assert_eq!(
+            resolve_desktop_dir_from_exe(&lin_exe),
+            Some(tmp.join("usr/share/modesty/desktop"))
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

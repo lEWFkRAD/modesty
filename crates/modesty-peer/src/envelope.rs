@@ -193,6 +193,10 @@ pub enum MessageKind {
     TaskHandoff,
     Artifact,
     Stop,
+    RpcRequest,
+    RpcResponse,
+    RpcStreamChunk,
+    RpcStreamEnd,
 }
 
 impl MessageKind {
@@ -207,6 +211,10 @@ impl MessageKind {
             Self::TaskHandoff => "task_handoff",
             Self::Artifact => "artifact",
             Self::Stop => "stop",
+            Self::RpcRequest => "rpc_request",
+            Self::RpcResponse => "rpc_response",
+            Self::RpcStreamChunk => "rpc_stream_chunk",
+            Self::RpcStreamEnd => "rpc_stream_end",
         }
     }
 }
@@ -231,6 +239,10 @@ impl std::str::FromStr for MessageKind {
             "task_handoff" => Ok(Self::TaskHandoff),
             "artifact" => Ok(Self::Artifact),
             "stop" => Ok(Self::Stop),
+            "rpc_request" => Ok(Self::RpcRequest),
+            "rpc_response" => Ok(Self::RpcResponse),
+            "rpc_stream_chunk" => Ok(Self::RpcStreamChunk),
+            "rpc_stream_end" => Ok(Self::RpcStreamEnd),
             other => Err(PeerError::InvalidEnvelope(format!(
                 "unknown message kind '{other}'"
             ))),
@@ -698,4 +710,66 @@ pub fn is_valid_peer_id_shape(peer_id: &str) -> bool {
         return false;
     }
     decode_b64url(rest).map(|b| b.len() == 20).unwrap_or(false)
+}
+
+#[cfg(test)]
+mod rpc_kind_tests {
+    use super::*;
+    use std::str::FromStr;
+
+    #[test]
+    fn rpc_message_kinds_roundtrip_serde_and_from_str() {
+        let kinds = [
+            (MessageKind::RpcRequest, "rpc_request"),
+            (MessageKind::RpcResponse, "rpc_response"),
+            (MessageKind::RpcStreamChunk, "rpc_stream_chunk"),
+            (MessageKind::RpcStreamEnd, "rpc_stream_end"),
+        ];
+        for (kind, wire) in kinds {
+            assert_eq!(kind.as_str(), wire);
+            assert_eq!(kind.to_string(), wire);
+            assert_eq!(MessageKind::from_str(wire).unwrap(), kind);
+            let json = serde_json::to_string(&kind).unwrap();
+            assert_eq!(json, format!("\"{wire}\""));
+            let parsed: MessageKind = serde_json::from_str(&json).unwrap();
+            assert_eq!(parsed, kind);
+        }
+    }
+
+    #[test]
+    fn rpc_payload_seals_and_opens_through_outer_envelope() {
+        let phone = PeerIdentity::generate();
+        let gateway = PeerIdentity::generate();
+
+        for kind in [
+            MessageKind::RpcRequest,
+            MessageKind::RpcResponse,
+            MessageKind::RpcStreamChunk,
+            MessageKind::RpcStreamEnd,
+        ] {
+            let payload = InnerPayload {
+                kind,
+                thread_id: "rpc_test_1".to_string(),
+                hop: 0,
+                max_hops: DEFAULT_MAX_HOPS,
+                reply_to: None,
+                subject: None,
+                body: r#"{"req_id":"r1"}"#.to_string(),
+                artifacts: Vec::new(),
+                meta: PayloadMeta::default(),
+                card_uri: None,
+                invite_token: None,
+            };
+            let env = seal_envelope(
+                &phone,
+                gateway.peer_id(),
+                &gateway.enc_pk_b64(),
+                &payload,
+                300,
+            )
+            .unwrap();
+            let opened = open_envelope(&gateway, &phone.id_pk_b64(), &env).unwrap();
+            assert_eq!(opened, payload);
+        }
+    }
 }

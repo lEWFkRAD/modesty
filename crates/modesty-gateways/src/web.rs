@@ -18,7 +18,6 @@ use modesty_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::convert::Infallible;
-use std::path::Path as FsPath;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -1001,39 +1000,136 @@ pub(crate) fn pct_encode(s: &str) -> String {
     out
 }
 
-/// The pairing offer of this gateway: (public url, token, name,
-/// payload). The phone app pairs from the payload, carried by the QR
-/// code the desktop GUI shows. The URL and name are operator-set in
-/// <data_dir>/pairing_url and <data_dir>/pairing_name; without a
-/// pairing_url this gateway is not pairable and the routes say so.
-pub(crate) fn pairing_offer(data_dir: &FsPath) -> Option<(String, String, String, String)> {
-    let raw = std::fs::read_to_string(data_dir.join("pairing_url")).ok()?;
-    let url = raw.trim().trim_end_matches('/').to_string();
-    if url.is_empty() {
-        return None;
-    }
-    let token = load_gateway_token(data_dir)?;
+#[derive(Debug, Clone)]
+pub(crate) struct PairingOffer {
+    pub(crate) mode: &'static str,
+    pub(crate) url: String,
+    pub(crate) token: String,
+    pub(crate) name: String,
+    pub(crate) payload: String,
+    pub(crate) relay_url: Option<String>,
+    pub(crate) peer_id: Option<String>,
+}
+
+/// The pairing offer of this gateway.
+///
+/// When `TunnelKind::SelfHostedRelay` is active, mints a single-use invite token in
+/// `<data_dir>/tunnel/paired_devices.db` and returns a signed `modesty://pair?v=2&mode=relay...`
+/// URI (appending `&url=...&token=...` if `<data_dir>/pairing_url` and `gateway_token` also
+/// exist). For `TunnelKind::Direct` or `TunnelKind::CloudflarePlatform`, emits the compatible
+/// v1 `modesty://pair?url=...&token=...&name=...` URI.
+pub(crate) fn pairing_offer(state: &AppState) -> Option<PairingOffer> {
+    let data_dir = state.runtime.data_dir_path();
     let name = std::fs::read_to_string(data_dir.join("pairing_name"))
         .map(|t| t.trim().to_string())
         .ok()
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| "Modesty".to_string());
-    let payload = format!(
-        "modesty://pair?url={}&token={}&name={}",
-        pct_encode(&url),
-        pct_encode(&token),
-        pct_encode(&name)
-    );
-    Some((url, token, name, payload))
+    let direct_url = std::fs::read_to_string(data_dir.join("pairing_url"))
+        .ok()
+        .map(|raw| raw.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty());
+    let direct_token = load_gateway_token(&data_dir);
+
+    match state.tunnel.kind() {
+        tunnel::TunnelKind::SelfHostedRelay => {
+            let (opt_url, opt_tok) = match (&direct_url, &direct_token) {
+                (Some(u), Some(t)) => (Some(u.as_str()), Some(t.as_str())),
+                _ => (None, None),
+            };
+            match state
+                .tunnel
+                .mint_relay_pairing_offer(&name, opt_url, opt_tok)
+            {
+                Ok(Some(offer)) => Some(PairingOffer {
+                    mode: "relay",
+                    url: direct_url.unwrap_or_else(|| offer.relay_url.clone()),
+                    token: direct_token.unwrap_or_default(),
+                    name: offer.name,
+                    payload: offer.uri,
+                    relay_url: Some(offer.relay_url),
+                    peer_id: Some(offer.peer_id),
+                }),
+                Ok(None) => None,
+                Err(err) => {
+                    tracing::warn!("failed to mint relay pairing offer: {err:#}");
+                    if let (Some(url), Some(token)) = (direct_url, direct_token) {
+                        let payload = format!(
+                            "modesty://pair?url={}&token={}&name={}",
+                            pct_encode(&url),
+                            pct_encode(&token),
+                            pct_encode(&name)
+                        );
+                        Some(PairingOffer {
+                            mode: "direct",
+                            url,
+                            token,
+                            name,
+                            payload,
+                            relay_url: None,
+                            peer_id: None,
+                        })
+                    } else {
+                        None
+                    }
+                }
+            }
+        }
+        tunnel::TunnelKind::CloudflarePlatform => {
+            let url = state.tunnel.public_url_sync().or(direct_url)?;
+            let token = direct_token?;
+            let payload = format!(
+                "modesty://pair?url={}&token={}&name={}",
+                pct_encode(&url),
+                pct_encode(&token),
+                pct_encode(&name)
+            );
+            Some(PairingOffer {
+                mode: "cloudflare_platform",
+                url,
+                token,
+                name,
+                payload,
+                relay_url: None,
+                peer_id: None,
+            })
+        }
+        tunnel::TunnelKind::Direct => {
+            let url = direct_url.or_else(|| state.tunnel.public_url_sync())?;
+            let token = direct_token?;
+            let payload = format!(
+                "modesty://pair?url={}&token={}&name={}",
+                pct_encode(&url),
+                pct_encode(&token),
+                pct_encode(&name)
+            );
+            Some(PairingOffer {
+                mode: "direct",
+                url,
+                token,
+                name,
+                payload,
+                relay_url: None,
+                peer_id: None,
+            })
+        }
+    }
 }
 
-pub(crate) async fn api_pairing(State(rt): State<Arc<ModestyRuntime>>) -> axum::response::Response {
+pub(crate) async fn api_pairing(State(state): State<AppState>) -> axum::response::Response {
     use axum::response::IntoResponse;
-    match pairing_offer(&rt.data_dir_path()) {
-        Some((url, token, name, payload)) => (
+    match pairing_offer(&state) {
+        Some(offer) => (
             [(header::CACHE_CONTROL, "no-store")],
             Json(json!({
-                "ok": true, "url": url, "token": token, "name": name, "payload": payload
+                "ok": true,
+                "mode": offer.mode,
+                "url": offer.url,
+                "token": offer.token,
+                "name": offer.name,
+                "payload": offer.payload,
+                "relay_url": offer.relay_url,
+                "peer_id": offer.peer_id,
             })),
         )
             .into_response(),
@@ -1042,18 +1138,16 @@ pub(crate) async fn api_pairing(State(rt): State<Arc<ModestyRuntime>>) -> axum::
             [(header::CACHE_CONTROL, "no-store")],
             Json(json!({
                 "ok": false,
-                "error": "pairing is not configured on this gateway (no pairing_url in the data dir)"
+                "error": "pairing is not configured on this gateway (no pairing_url or active tunnel)"
             })),
         )
             .into_response(),
     }
 }
 
-pub(crate) async fn api_pairing_svg(
-    State(rt): State<Arc<ModestyRuntime>>,
-) -> axum::response::Response {
+pub(crate) async fn api_pairing_svg(State(state): State<AppState>) -> axum::response::Response {
     use axum::response::IntoResponse;
-    let Some((_, _, _, payload)) = pairing_offer(&rt.data_dir_path()) else {
+    let Some(offer) = pairing_offer(&state) else {
         return (
             StatusCode::NOT_FOUND,
             [(header::CACHE_CONTROL, "no-store")],
@@ -1061,7 +1155,7 @@ pub(crate) async fn api_pairing_svg(
         )
             .into_response();
     };
-    let code = match qrcode::QrCode::new(payload.as_bytes()) {
+    let code = match qrcode::QrCode::new(offer.payload.as_bytes()) {
         Ok(c) => c,
         Err(_) => {
             return (
@@ -1370,4 +1464,125 @@ pub(crate) async fn api_decide_stream(
             .text("keepalive"),
     );
     (crate::sse_response_headers(), sse).into_response()
+}
+
+#[cfg(test)]
+mod pairing_tests {
+    use super::*;
+    use modesty_core::{TunnelConfig, TunnelKind};
+    use modesty_peer::{decode_b64url, decode_verifying_key};
+    use modesty_secrets::SecretVault;
+    use p256::ecdsa::signature::Verifier;
+    use p256::ecdsa::Signature;
+
+    fn init_test_state(dir: &std::path::Path, tunnel: TunnelConfig) -> AppState {
+        let cfg = ModestyConfig {
+            data_dir: dir.to_string_lossy().into_owned(),
+            cwd: dir.to_string_lossy().into_owned(),
+            tunnel,
+            ..ModestyConfig::default()
+        };
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        AppState::new(rt)
+    }
+
+    #[test]
+    fn direct_mode_preserves_v1_pairing_and_returns_none_without_pairing_url() {
+        let tmp = tempfile::tempdir().unwrap();
+        let st = init_test_state(
+            tmp.path(),
+            TunnelConfig {
+                provider: TunnelKind::Direct,
+                relay_url: modesty_core::DEFAULT_RELAY_URL.to_string(),
+                public_url: None,
+            },
+        );
+        assert!(pairing_offer(&st).is_none());
+
+        std::fs::write(tmp.path().join("pairing_url"), "https://gw.example.com/\n").unwrap();
+        std::fs::write(tmp.path().join("gateway_token"), "tok-v1-test\n").unwrap();
+        std::fs::write(tmp.path().join("pairing_name"), "Home Desk\n").unwrap();
+
+        let offer = pairing_offer(&st).expect("v1 offer");
+        assert_eq!(offer.mode, "direct");
+        assert_eq!(offer.url, "https://gw.example.com");
+        assert_eq!(offer.token, "tok-v1-test");
+        assert_eq!(offer.name, "Home Desk");
+        assert!(offer.payload.starts_with(
+            "modesty://pair?url=https%3A%2F%2Fgw.example.com&token=tok-v1-test&name=Home%20Desk"
+        ));
+    }
+
+    #[test]
+    fn relay_mode_emits_signed_v2_uri_and_optional_direct_fallback() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("pairing_url"), "https://gw.example.com\n").unwrap();
+        std::fs::write(tmp.path().join("gateway_token"), "tok-hybrid\n").unwrap();
+        std::fs::write(tmp.path().join("pairing_name"), "Studio Mac\n").unwrap();
+
+        let st = init_test_state(
+            tmp.path(),
+            TunnelConfig {
+                provider: TunnelKind::SelfHostedRelay,
+                relay_url: "https://relay.onyxisystems.com/".to_string(),
+                public_url: None,
+            },
+        );
+        let offer = pairing_offer(&st).expect("v2 relay offer");
+        assert_eq!(offer.mode, "relay");
+        assert_eq!(offer.url, "https://gw.example.com");
+        assert_eq!(offer.token, "tok-hybrid");
+
+        let parsed = url::Url::parse(&offer.payload).unwrap();
+        let params: std::collections::BTreeMap<String, String> =
+            parsed.query_pairs().into_owned().collect();
+        assert_eq!(params.get("v").map(String::as_str), Some("2"));
+        assert_eq!(params.get("mode").map(String::as_str), Some("relay"));
+        assert_eq!(
+            params.get("url").map(String::as_str),
+            Some("https://gw.example.com")
+        );
+        assert_eq!(params.get("token").map(String::as_str), Some("tok-hybrid"));
+
+        let canonical = crate::tunnel::canonical_pair_v2_string(
+            params.get("peer").unwrap(),
+            params.get("name").unwrap(),
+            params.get("relay").unwrap(),
+            params.get("ik").unwrap(),
+            params.get("ek").unwrap(),
+            params.get("inv").unwrap(),
+        );
+        let vk = decode_verifying_key(params.get("ik").unwrap()).unwrap();
+        let sig_bytes = decode_b64url(params.get("sig").unwrap()).unwrap();
+        let sig = Signature::from_slice(&sig_bytes).unwrap();
+        vk.verify(canonical.as_bytes(), &sig).unwrap();
+    }
+
+    #[test]
+    fn cloudflare_mode_uses_configured_public_url_or_returns_none_when_unprovisioned() {
+        let tmp = tempfile::tempdir().unwrap();
+        let unprov = init_test_state(
+            tmp.path(),
+            TunnelConfig {
+                provider: TunnelKind::CloudflarePlatform,
+                relay_url: modesty_core::DEFAULT_RELAY_URL.to_string(),
+                public_url: None,
+            },
+        );
+        assert!(pairing_offer(&unprov).is_none());
+
+        std::fs::write(tmp.path().join("gateway_token"), "cf-tok\n").unwrap();
+        let prov = init_test_state(
+            tmp.path(),
+            TunnelConfig {
+                provider: TunnelKind::CloudflarePlatform,
+                relay_url: modesty_core::DEFAULT_RELAY_URL.to_string(),
+                public_url: Some("https://cust-42.modesty.onyxisystems.com/".to_string()),
+            },
+        );
+        let offer = pairing_offer(&prov).expect("cf offer");
+        assert_eq!(offer.mode, "cloudflare_platform");
+        assert_eq!(offer.url, "https://cust-42.modesty.onyxisystems.com");
+        assert_eq!(offer.token, "cf-tok");
+    }
 }

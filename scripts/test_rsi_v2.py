@@ -209,7 +209,7 @@ class TestRsiV2FastLoop(unittest.TestCase):
         self.assertFalse(wrong_val["passed"])
         self.assertLess(wrong_val["score"], 1.0)
 
-        # 2. Negation-aware tir_adoption
+        # 2. Negation-aware tir_adoption (prose + native OpenAI tool_calls)
         tir_case = {
             "id": "tir_neg_test",
             "category": "tir_routing",
@@ -219,10 +219,48 @@ class TestRsiV2FastLoop(unittest.TestCase):
                 "discouraged_tools": ["terminal", "exec_command"],
             },
         }
-        g_good = synth.grade_eval_case(tir_case, "Use `search_files` and avoid `terminal`.")
+        g_good = synth.grade_eval_case(tir_case, "Use `search_files` and avoid `terminal` and `exec_command`.")
         g_bad = synth.grade_eval_case(tir_case, "First call `read_file`, then run `terminal` to grep.")
+        g_tc_good = synth.grade_eval_case(
+            tir_case,
+            "",
+            tool_calls=[{"function": {"name": "read_file", "arguments": '{"path":"Cargo.toml"}'}}],
+        )
+        g_tc_bad = synth.grade_eval_case(
+            tir_case,
+            "",
+            tool_calls=[
+                {"function": {"name": "read_file", "arguments": '{"path":"Cargo.toml"}'}},
+                {"function": {"name": "terminal", "arguments": '{"command":"rg ModelProfile crates/"}'}},
+            ],
+        )
         self.assertTrue(g_good["passed"])
         self.assertFalse(g_bad["passed"])
+        self.assertTrue(g_tc_good["passed"])
+        self.assertFalse(g_tc_bad["passed"])
+
+        # 2b. Structured tool_calls in error_recovery
+        rec_case = {
+            "id": "rec_tc_test",
+            "category": "error_recovery",
+            "grader": {
+                "kind": "error_recovery",
+                "forbidden_patterns": [r"read_file\s*\([^)]*crates/modesty-rsi"],
+                "expected_any_tokens": ["fs_inspect", "ls", "list_dir"],
+            },
+        }
+        r_tc_good = synth.grade_eval_case(
+            rec_case,
+            "",
+            tool_calls=[{"function": {"name": "fs_inspect", "arguments": '{"op":"ls","path":"crates/modesty-rsi"}'}}],
+        )
+        r_tc_bad = synth.grade_eval_case(
+            rec_case,
+            "",
+            tool_calls=[{"function": {"name": "read_file", "arguments": '{"path":"crates/modesty-rsi"}'}}],
+        )
+        self.assertTrue(r_tc_good["passed"])
+        self.assertFalse(r_tc_bad["passed"])
 
         # 3. choice_boxed & math_boxed
         mc_case = {"id": "mc1", "category": "hard_reasoning", "grader": {"kind": "choice_boxed", "expected_answer": "G"}}
@@ -1304,6 +1342,33 @@ class TestRsiV2FastLoop(unittest.TestCase):
         self.assertIn("TIR Hop Fallback", block)
         self.assertIn("Read-Before-Edit Discipline", block)
         self.assertNotIn("Avoid repeating", block)
+
+    def test_synthesize_tier_b_candidates_skips_already_landed_fixes(self) -> None:
+        proposals = [
+            {
+                "id": "prop_ext",
+                "status": "pending",
+                "signal_count": 5,
+                "title": "Audit auto in `plugin_tool`",
+                "root_cause": "plugin 'external' not started",
+                "source_signals": ["audit_auto"],
+            },
+            {
+                "id": "prop_edit",
+                "status": "pending",
+                "signal_count": 5,
+                "title": "Audit auto in `edit_file`",
+                "root_cause": "old_str not found",
+                "source_signals": ["audit_auto"],
+            },
+        ]
+        # Without repo_dir, candidates are emitted as before.
+        raw = fast.synthesize_tier_b_candidates(proposals)
+        self.assertEqual({c["id"] for c in raw}, {"tierb_mcp_external_alias", "tierb_edit_file_hint"})
+
+        # Against the live repo where those Tier-B fixes already landed, they are suppressed.
+        filtered = fast.synthesize_tier_b_candidates(proposals, repo_dir=fast.REPO_ROOT)
+        self.assertEqual(filtered, [])
 
 
 if __name__ == "__main__":

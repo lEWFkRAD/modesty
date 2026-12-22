@@ -784,10 +784,43 @@ def validate_tier_b_diff(diff_text: str, target_files: list[str] | None = None) 
     return True, touched, "ok"
 
 
-def synthesize_tier_b_candidates(proposals: list[dict[str, Any]]) -> list[dict[str, Any]]:
+_TIER_B_LANDED_MARKERS: dict[str, tuple[str, str]] = {
+    "tierb_mcp_external_alias": ("crates/modesty-llm/src/tool_adapt/alias.rs", "mcp__external__"),
+    "tierb_sys_probe_hint": ("crates/modesty-llm/src/tool_adapt/alias.rs", ":git_branch"),
+    "tierb_edit_file_hint": ("crates/modesty-effects/src/engine.rs", "diagnose_edit_mismatch"),
+    "tierb_fs_tool_hints": ("crates/modesty-core/src/tools_builtin.rs", "/proc/"),
+    "tierb_unverified_mutation": ("crates/modesty-core/src/runtime/turn_loop/tool_waves.rs", "/dev/null"),
+}
+
+
+def is_tier_b_candidate_already_implemented(candidate_id: str, repo_dir: Path) -> bool:
+    """Return True when the repository already contains the concrete Tier-B fix."""
+    marker = _TIER_B_LANDED_MARKERS.get(candidate_id)
+    if not marker:
+        return False
+    rel_path, needle = marker
+    target = Path(repo_dir) / rel_path
+    if not target.is_file():
+        return False
+    try:
+        return needle in target.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+
+
+def synthesize_tier_b_candidates(
+    proposals: list[dict[str, Any]],
+    *,
+    repo_dir: Path | None = None,
+) -> list[dict[str, Any]]:
     """Build structured Tier-B harness/tool-schema/error-hint patch specs from recurring proposals."""
     specs: list[dict[str, Any]] = []
     seen_classes: set[str] = set()
+
+    def _maybe_append(spec: dict[str, Any]) -> None:
+        if repo_dir is not None and is_tier_b_candidate_already_implemented(str(spec.get("id") or ""), repo_dir):
+            return
+        specs.append(spec)
 
     for prop in proposals:
         if not isinstance(prop, dict) or prop.get("status") not in ("pending", "approved"):
@@ -802,7 +835,7 @@ def synthesize_tier_b_candidates(proposals: list[dict[str, Any]]) -> list[dict[s
 
         if ("mcp__external__" in combined or "plugin 'external' not started" in combined) and "mcp_external_alias" not in seen_classes:
             seen_classes.add("mcp_external_alias")
-            specs.append(
+            _maybe_append(
                 {
                     "id": "tierb_mcp_external_alias",
                     "kind": "tier_b_patch",
@@ -819,7 +852,7 @@ def synthesize_tier_b_candidates(proposals: list[dict[str, Any]]) -> list[dict[s
             )
         elif ("sys_probe" in combined or ":git_branch" in combined) and "sys_probe_hint" not in seen_classes:
             seen_classes.add("sys_probe_hint")
-            specs.append(
+            _maybe_append(
                 {
                     "id": "tierb_sys_probe_hint",
                     "kind": "tier_b_patch",
@@ -836,7 +869,7 @@ def synthesize_tier_b_candidates(proposals: list[dict[str, Any]]) -> list[dict[s
             )
         elif ("edit_file" in combined and "old_str" in combined) and "edit_file_hint" not in seen_classes:
             seen_classes.add("edit_file_hint")
-            specs.append(
+            _maybe_append(
                 {
                     "id": "tierb_edit_file_hint",
                     "kind": "tier_b_patch",
@@ -850,7 +883,7 @@ def synthesize_tier_b_candidates(proposals: list[dict[str, Any]]) -> list[dict[s
             )
         elif any(t in combined for t in ("read_file", "search_files", "fs_inspect")) and "fs_tool_hints" not in seen_classes:
             seen_classes.add("fs_tool_hints")
-            specs.append(
+            _maybe_append(
                 {
                     "id": "tierb_fs_tool_hints",
                     "kind": "tier_b_patch",
@@ -867,7 +900,7 @@ def synthesize_tier_b_candidates(proposals: list[dict[str, Any]]) -> list[dict[s
             )
         elif "unverified_mutation" in combined and "unverified_mutation_precision" not in seen_classes:
             seen_classes.add("unverified_mutation_precision")
-            specs.append(
+            _maybe_append(
                 {
                     "id": "tierb_unverified_mutation",
                     "kind": "tier_b_patch",
@@ -1406,7 +1439,7 @@ def run_fast_loop(
         model=resolved_model,
         use_llm=use_llm,
     )
-    tier_b_specs = synthesize_tier_b_candidates(proposals)
+    tier_b_specs = synthesize_tier_b_candidates(proposals, repo_dir=repo_dir)
 
     pinned_cand_rules = select_pinned_candidate_rules(cand_rules)
     candidate_pinned_block = pack_pinned_guardrails_block(pinned_cand_rules) or ""

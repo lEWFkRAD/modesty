@@ -400,7 +400,7 @@ pub fn minimal_frontier_system_lead(profile: &ModelProfile) -> String {
         profile.raw_model.trim()
     };
     let tool_line = if profile.is_tir {
-        "- Prefer native in-GPU TIR tools (`fs_inspect`, `python_calc`, `sys_probe`, `sandbox_shell`, `sandbox_test`) for file reads, code search, math, and read-only checks (zero HTTP round-trips); use `edit_file` / `write_file` for clean edits, `terminal` (with optional `timeout_secs` up to 1800s) for builds/git/mutating commands, and `bg_task` for detached long-running processes."
+        "- Prefer native in-GPU TIR tools (`fs_inspect`, `python_calc`, `sys_probe`, `sandbox_shell`, `sandbox_test`) or structured read tools (`read_file`, `search_files`) for file reads, code search, math, and read-only checks instead of shelling out to `terminal`; use `edit_file` / `write_file` for clean edits, `terminal` (with optional `timeout_secs` up to 1800s) for builds/git/mutating commands, and `bg_task` for detached long-running processes."
     } else {
         "- Use `terminal` (with optional `timeout_secs` up to 1800s) for inspecting files, searching, git, tests, and builds; use `edit_file` / `write_file` for clean file edits, and `bg_task` for detached long-running processes."
     };

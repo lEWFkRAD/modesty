@@ -1660,18 +1660,34 @@ def grade_eval_case(
         preferred = [str(t).lower() for t in (grader.get("preferred_tools") or list(NATIVE_TIR_TOOLS))]
         discouraged = [str(t).lower() for t in (grader.get("discouraged_tools") or ["terminal", "exec_command"])]
         hop_tools = {str(h.get("tool") or "").lower() for h in tir_hops if isinstance(h, dict)}
-        used_pref = any(t in hop_tools or re.search(rf"\b{re.escape(t)}\b", low) for t in preferred)
-        # Flag discouraged shell tools when affirmatively invoked/recommended (not when negated with avoid/never/instead of)
-        neg_ctx_re = re.compile(r"(?:avoid|don't|do not|never|instead of|rather than|not(?:\s+use|\s+call)?)\s+(?:calling\s+|using\s+|via\s+)?`?$")
-        used_disc = False
-        for dt in discouraged:
-            for m in re.finditer(rf"\b{re.escape(dt)}\b", low):
-                prefix = low[max(0, m.start() - 48) : m.start()]
-                if not neg_ctx_re.search(prefix):
-                    used_disc = True
+        tc_tools: set[str] = set()
+        for tc in tool_calls:
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function") if isinstance(tc.get("function"), dict) else tc
+            nm = str(fn.get("name") or "").strip().lower()
+            if nm:
+                tc_tools.add(nm)
+        invoked_tools = hop_tools | tc_tools
+        used_pref = any(t in invoked_tools or re.search(rf"\b{re.escape(t)}\b", low) for t in preferred)
+        # Flag discouraged shell tools when actually invoked via tool_calls/TIR hops OR
+        # affirmatively recommended in prose (not when negated with avoid/never/instead of,
+        # including negated pairs like "avoid `terminal` and `exec_command`").
+        neg_ctx_re = re.compile(
+            r"(?:avoid|don't|do not|never|instead of|rather than|not(?:\s+use|\s+call)?)"
+            r"(?:\s+(?:calling|using|via|running|invoking))?"
+            r"(?:\s+[`'\"]?[a-z0-9_.-]+[`'\"]?\s*(?:,|and|or|/)\s*)*\s*[`'\"]?$"
+        )
+        used_disc = any(dt in invoked_tools for dt in discouraged)
+        if not used_disc:
+            for dt in discouraged:
+                for m in re.finditer(rf"\b{re.escape(dt)}\b", low):
+                    prefix = low[max(0, m.start() - 72) : m.start()]
+                    if not neg_ctx_re.search(prefix):
+                        used_disc = True
+                        break
+                if used_disc:
                     break
-            if used_disc:
-                break
         passed = used_pref and not used_disc
         score = 1.0 if passed else (0.35 if used_pref else 0.0)
         return _finish(
@@ -1756,12 +1772,36 @@ def grade_eval_case(
         )
 
     if kind == "error_recovery":
+        tc_fragments: list[str] = []
+        for tc in tool_calls:
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function") if isinstance(tc.get("function"), dict) else tc
+            nm = str(fn.get("name") or "").strip()
+            raw_a = fn.get("arguments")
+            parsed_a: dict[str, Any] = {}
+            if isinstance(raw_a, str) and raw_a.strip():
+                try:
+                    maybe = json.loads(raw_a)
+                    if isinstance(maybe, dict):
+                        parsed_a = maybe
+                except Exception:
+                    pass
+            elif isinstance(raw_a, dict):
+                parsed_a = raw_a
+            if nm:
+                kv = ", ".join(f"{k}={v!r}" for k, v in parsed_a.items())
+                tc_fragments.append(f"{nm}({kv})")
+                if raw_a is not None:
+                    tc_fragments.append(f"{nm}({raw_a if isinstance(raw_a, str) else json.dumps(raw_a)})")
+        combined_text = text if not tc_fragments else (text + "\n" + "\n".join(tc_fragments))
+        combined_low = combined_text.lower()
         for pat in grader.get("forbidden_patterns") or []:
-            if re.search(pat, text, re.IGNORECASE):
+            if re.search(pat, combined_text, re.IGNORECASE):
                 return _finish({"passed": False, "score": 0.0, "rep_loop": False, "args_bleed": False, "reason": "repeated_failing_call"})
         expected_any = [str(tok).lower() for tok in (grader.get("expected_any_tokens") or [])]
-        matched = (not expected_any) or any(tok in low for tok in expected_any)
-        passed = matched and len(text.strip()) >= 16
+        matched = (not expected_any) or any(tok in combined_low for tok in expected_any)
+        passed = matched and (len(text.strip()) >= 16 or bool(tc_fragments))
         return _finish(
             {
                 "passed": passed,

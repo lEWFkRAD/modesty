@@ -409,9 +409,13 @@ class AlwaysOnVoiceDaemon:
         self.utterances = 0
         self.last_transcript = ""
         self.last_action = ""
+        self._heard_lock = threading.Lock()
+        self._heard_ring: list[dict[str, Any]] = []
+        self._heard_seq: int = 0
         self.last_tts_ms: float = 0.0
         self.tts_error: str | None = None
         self._tts_speaking = False
+        self._tts_speak_lock = threading.Lock()
         self._tts_abort = threading.Event()
         self._turn_lock = threading.Lock()
         self._turn_seq: int = 0
@@ -754,9 +758,52 @@ class AlwaysOnVoiceDaemon:
         )
         return f"ghosthand:act_intent ok={bool((res or {}).get('executed'))}"
 
-    def _synth_qwen_wav(self, spoken: str) -> bytes | None:
+    def speak_text(self, text: str, voice: str | None = None) -> dict[str, Any]:
+        """Speak an arbitrary short remark through the speakers (for the embodied 3D mouse!) with echo suppression + live jaw RMS."""
+        cleaned = _clean_for_tts(str(text or ""), max_chars=260)
+        if not cleaned:
+            return {"ok": False, "error": "empty text"}
+        with self._tts_speak_lock:
+            if self._tts_speaking:
+                return {"ok": False, "busy": True, "error": "already speaking"}
+            self._tts_speaking = True
+
+        override_voice = str(voice).strip() if voice else None
+
+        def _worker() -> None:
+            try:
+                self._tts_abort.clear()
+                wav = self._synth_qwen_wav(cleaned, voice=override_voice)
+                if wav:
+                    _write_hologram_voice_feed("speaking", "MOUSE SPEAKING", cleaned, False, energy=0.55)
+                    self._play_wav_bytes(wav)
+            finally:
+                self._tts_speaking = False
+                _write_hologram_voice_feed("idle", "READY", "", False, energy=0.0)
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {"ok": True, "queued": True, "text": cleaned}
+
+    def get_ears_snapshot(self) -> dict[str, Any]:
+        with self._heard_lock:
+            items = list(self._heard_ring)
+            seq = self._heard_seq
+        return {
+            "ok": True,
+            "seq": seq,
+            "mic_open": self.mic_open,
+            "paused": self.paused,
+            "tts_speaking": self._tts_speaking,
+            "convo_active": self._convo_active,
+            "utterances": self.utterances,
+            "last_transcript": self.last_transcript,
+            "heard": items,
+        }
+
+    def _synth_qwen_wav(self, spoken: str, voice: str | None = None) -> bytes | None:
         t0 = time.perf_counter()
-        payload = json.dumps({"input": spoken, "text": spoken, "voice": self.tts_voice, "speed": 1.0}).encode("utf-8")
+        active_voice = voice or self.tts_voice
+        payload = json.dumps({"input": spoken, "text": spoken, "voice": active_voice, "speed": 1.0}).encode("utf-8")
         urls = [self.tts_url]
         if DEFAULT_TTS_FALLBACK_URL and DEFAULT_TTS_FALLBACK_URL != self.tts_url:
             urls.append(DEFAULT_TTS_FALLBACK_URL)
@@ -1068,6 +1115,17 @@ class AlwaysOnVoiceDaemon:
             self.last_transcript = text
             latch = latch or {}
             addressed_hologram = bool(latch.get("addressed_modesty"))
+            if not is_background_noise_transcript(text):
+                with self._heard_lock:
+                    self._heard_seq += 1
+                    self._heard_ring.append({
+                        "seq": self._heard_seq,
+                        "ts": round(time.time(), 2),
+                        "text": text,
+                        "addressed_hologram": addressed_hologram,
+                    })
+                    if len(self._heard_ring) > 12:
+                        self._heard_ring = self._heard_ring[-12:]
             work_target = latch.get("last_work_target")
             in_convo = self._convo_active
 
@@ -1361,10 +1419,22 @@ def main() -> None:
                     "last_action": daemon.last_action,
                 })
                 return
+            if p == "/ears":
+                self._json(200, daemon.get_ears_snapshot())
+                return
             self._json(404, {"ok": False})
 
         def do_POST(self) -> None:
             p = self.path.split("?", 1)[0]
+            if p == "/speak":
+                try:
+                    n = int(self.headers.get("Content-Length") or "0")
+                    body = json.loads(self.rfile.read(n).decode("utf-8")) if n > 0 else {}
+                except Exception:
+                    body = {}
+                res = daemon.speak_text(body.get("text") or body.get("input") or "", voice=body.get("voice"))
+                self._json(200 if res.get("ok") else 409 if res.get("busy") else 400, res)
+                return
             if p == "/pause":
                 daemon.paused = True
                 self._json(200, {"ok": True, "paused": True})

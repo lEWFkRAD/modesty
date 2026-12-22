@@ -245,6 +245,8 @@ class SightDaemon:
         self._cal_proc: subprocess.Popen[bytes] | None = None
         self._preview_lock = threading.Lock()
         self._last_preview_jpg: bytes | None = None
+        self._last_raw_jpg: bytes | None = None
+        self._raw_requested_ts: float = 0.0
 
         self.frames_processed = 0
         self.last_push_ok = False
@@ -588,6 +590,11 @@ class SightDaemon:
         with self._preview_lock:
             return self._last_preview_jpg
 
+    def get_raw_jpeg(self) -> bytes | None:
+        self._raw_requested_ts = time.monotonic()
+        with self._preview_lock:
+            return self._last_raw_jpg or self._last_preview_jpg
+
     @staticmethod
     def _annotate_cam(frame: np.ndarray, obs: RawSightObservation | None, tag: str) -> np.ndarray:
         vis = cv2.flip(cv2.resize(frame, (320, 180)), 1)
@@ -680,6 +687,27 @@ class SightDaemon:
             return
         cap = self._open_camera(self.camera, 1280, 720, max(self.fps, 60))
         if cap is None:
+            # Auto-recover when USB cameras re-enumerate (e.g. BRIO moved from /dev/video2 -> /dev/video0)
+            cands: list[tuple[int, int]] = []
+            try:
+                for p in sorted(Path("/sys/class/video4linux").glob("video*")):
+                    idx_s = p.name.removeprefix("video")
+                    if not idx_s.isdigit():
+                        continue
+                    idx = int(idx_s)
+                    if idx == self.camera:
+                        continue
+                    name = (p / "name").read_text(encoding="utf-8", errors="ignore").strip().lower()
+                    prio = 0 if "brio" in name else 1
+                    cands.append((prio, idx))
+            except Exception:
+                pass
+            for _, cand_idx in sorted(cands):
+                cap = self._open_camera(cand_idx, 1280, 720, max(self.fps, 60))
+                if cap is not None:
+                    self.camera = cand_idx
+                    break
+        if cap is None:
             self.camera_error = f"failed to open camera index {self.camera}"
             return
         self.camera_open = True
@@ -716,6 +744,7 @@ class SightDaemon:
                     or self.looking_at_hologram
                     or self._in_holo_hit_raw
                     or (t0 - self._preview_requested_ts) <= 3.0
+                    or (t0 - self._raw_requested_ts) <= 3.5
                 )
                 target_period = period if full_rate else (mid_period if mid_rate else idle_period)
                 self._check_double_esc(t0)
@@ -857,10 +886,20 @@ class SightDaemon:
                     looking_at_hologram=self.looking_at_hologram,
                 )
 
-                # 3. Lazy on-demand /preview.jpg
+                # 3. Lazy on-demand /preview.jpg & /raw.jpg (clean unannotated camera eye for Mouse Mind!)
                 if self.frames_processed <= 3 or (now_m - self._preview_requested_ts) <= 2.5:
                     if self.frames_processed % 3 == 0:
                         self._render_preview(frame, obs, st, aux_frame=aux_fr if aux_fresh else None, aux_obs=aux_fresh)
+                if self.frames_processed <= 2 or (now_m - self._raw_requested_ts) <= 3.5:
+                    if self.frames_processed % 3 == 0:
+                        try:
+                            raw_vis = cv2.flip(cv2.resize(frame, (640, 360)), 1)
+                            ok_r, buf_r = cv2.imencode(".jpg", raw_vis, [int(cv2.IMWRITE_JPEG_QUALITY), 74])
+                            if ok_r:
+                                with self._preview_lock:
+                                    self._last_raw_jpg = buf_r.tobytes()
+                        except Exception:
+                            pass
 
                 # 4. Async HTTP push to Ghosthand :8767
                 if self.frames_processed % 2 == 0 or st.gesture == "pinch_click":
@@ -1052,6 +1091,19 @@ def main() -> None:
                 return
             if p == "/preview.jpg":
                 jpg = daemon.get_preview_jpeg()
+                if not jpg:
+                    self._json(503, {"ok": False, "error": "no camera frame yet"})
+                    return
+                self.send_response(200)
+                self._cors()
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(jpg)))
+                self.end_headers()
+                self.wfile.write(jpg)
+                return
+            if p == "/raw.jpg":
+                jpg = daemon.get_raw_jpeg()
                 if not jpg:
                     self._json(503, {"ok": False, "error": "no camera frame yet"})
                     return

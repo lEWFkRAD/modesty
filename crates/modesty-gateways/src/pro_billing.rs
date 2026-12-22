@@ -22,16 +22,19 @@ use std::sync::Arc;
 use anyhow::{anyhow, Context, Result};
 use axum::{
     extract::{Path as AxumPath, State},
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, StatusCode},
+    response::IntoResponse,
     Json,
 };
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, KeyInit, Mac};
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
+use crate::load_gateway_token;
 use crate::pro_hosting::{
     validate_customer_id, DeprovisionPolicy, DeprovisionReceipt, ProHostManager,
     ProvisionCustomerRequest, DEFAULT_ARCHIVE_RETENTION_DAYS,
@@ -114,6 +117,16 @@ pub struct ProAccountRecord {
     pub archive_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purge_after: Option<DateTime<Utc>>,
+    /// SHA-256 hex digest of the customer's revocable Pro desktop activation key (MOD-1150).
+    /// Plaintext activation keys are never persisted on disk or logged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activation_key_sha256: Option<String>,
+    #[serde(default)]
+    pub activation_key_revoked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activation_key_issued_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activation_key_last_exchanged_at: Option<DateTime<Utc>>,
     pub notices: Vec<CustomerNotice>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -173,6 +186,38 @@ pub struct WebhookProcessOutcome {
     pub action_taken: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deprovision_receipt: Option<DeprovisionReceipt>,
+    /// Newly issued one-time display activation key (MOD-1150) handed to the signup
+    /// receipt channel on provisioning. Never stored plaintext in billing.json.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activation_key_issued: Option<String>,
+}
+
+/// Request sent by Modesty Desktop during first-run Pro activation (MOD-1150).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProActivateRequest {
+    pub activation_key: String,
+}
+
+/// Exchange response returned by `POST /api/pro/activate` (`Cache-Control: no-store`).
+/// The desktop stores `gateway_token` silently and never displays it to the user.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProActivateResponse {
+    pub customer_id: String,
+    pub display_name: String,
+    pub mode: String,
+    pub tier: String,
+    pub gateway_url: String,
+    pub gateway_token: String,
+}
+
+/// Structured activation rejection allowing the desktop to explain why Pro is inactive
+/// and offer a 1-click fallback to the free local setup.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProActivateError {
+    pub status_code: u16,
+    pub code: String,
+    pub message: String,
+    pub fallback: String,
 }
 
 /// Verify a `Stripe-Signature` header (`t=<unix_ts>,v1=<hex_hmac_sha256>`) using
@@ -381,6 +426,10 @@ impl ProBillingManager {
                 archive_path: None,
                 archive_sha256: None,
                 purge_after: None,
+                activation_key_sha256: None,
+                activation_key_revoked: false,
+                activation_key_issued_at: None,
+                activation_key_last_exchanged_at: None,
                 notices: Vec::new(),
                 created_at: now,
                 updated_at: now,
@@ -419,6 +468,162 @@ impl ProBillingManager {
         Ok(ledger.accounts.get(&cid).cloned())
     }
 
+    /// Issue (or rotate) a per-customer revocable Pro desktop activation key (`MPRO-...`).
+    /// Stores only the SHA-256 digest in `billing.json`; returns the plaintext key once.
+    pub fn issue_activation_key(&self, customer_id: &str) -> Result<String> {
+        let cid = validate_customer_id(customer_id)?;
+        let mut ledger = self.load_ledger()?;
+        let acct = ledger
+            .accounts
+            .get_mut(&cid)
+            .ok_or_else(|| anyhow!("unknown Pro account '{cid}'"))?;
+        let raw_key = generate_activation_key();
+        let now = Utc::now();
+        acct.activation_key_sha256 = Some(sha256_activation_key(&raw_key));
+        acct.activation_key_revoked = false;
+        acct.activation_key_issued_at = Some(now);
+        acct.updated_at = now;
+        self.save_ledger(&ledger)?;
+        Ok(raw_key)
+    }
+
+    /// Explicitly revoke a customer's Pro desktop activation key.
+    pub fn revoke_activation_key(&self, customer_id: &str) -> Result<()> {
+        let cid = validate_customer_id(customer_id)?;
+        let mut ledger = self.load_ledger()?;
+        let acct = ledger
+            .accounts
+            .get_mut(&cid)
+            .ok_or_else(|| anyhow!("unknown Pro account '{cid}'"))?;
+        acct.activation_key_revoked = true;
+        acct.updated_at = Utc::now();
+        self.save_ledger(&ledger)?;
+        Ok(())
+    }
+
+    /// Exchange a customer's Pro activation key for their hosted gateway URL and token (MOD-1150).
+    ///
+    /// Constant-time hash comparison prevents key oracle timing leaks.
+    /// Revoked or paused keys return a structured plain-language error with `fallback: "free_local"`.
+    pub fn exchange_activation_key(
+        &self,
+        raw_key: &str,
+    ) -> std::result::Result<ProActivateResponse, ProActivateError> {
+        let normalized = normalize_activation_key(raw_key);
+        if normalized.is_empty() {
+            return Err(ProActivateError {
+                status_code: 400,
+                code: "missing_key".to_string(),
+                message: "Enter your Modesty Pro activation key, or choose Free local setup."
+                    .to_string(),
+                fallback: "free_local".to_string(),
+            });
+        }
+        let candidate_hash = sha256_activation_key(&normalized);
+        let candidate_bytes = candidate_hash.as_bytes();
+
+        let mut ledger = self.load_ledger().map_err(|_| ProActivateError {
+            status_code: 500,
+            code: "ledger_unavailable".to_string(),
+            message: "Pro activation service is temporarily unavailable. Try again or use Free local Modesty.".to_string(),
+            fallback: "free_local".to_string(),
+        })?;
+
+        let mut matched_id: Option<String> = None;
+        for (cid, acct) in &ledger.accounts {
+            if let Some(ref stored_hash) = acct.activation_key_sha256 {
+                let sb = stored_hash.as_bytes();
+                if sb.len() == candidate_bytes.len() && bool::from(sb.ct_eq(candidate_bytes)) {
+                    matched_id = Some(cid.clone());
+                }
+            }
+        }
+
+        let Some(customer_id) = matched_id else {
+            return Err(ProActivateError {
+                status_code: 401,
+                code: "invalid_key".to_string(),
+                message: "That activation key was not recognized. Check for typos or switch to Free local Modesty.".to_string(),
+                fallback: "free_local".to_string(),
+            });
+        };
+
+        let Some(acct) = ledger.accounts.get_mut(&customer_id) else {
+            return Err(ProActivateError {
+                status_code: 401,
+                code: "invalid_key".to_string(),
+                message: "Activation key is no longer valid.".to_string(),
+                fallback: "free_local".to_string(),
+            });
+        };
+
+        if acct.activation_key_revoked
+            || matches!(
+                acct.state,
+                ProSubscriptionState::CancelledPendingPurge | ProSubscriptionState::Purged
+            )
+        {
+            return Err(ProActivateError {
+                status_code: 403,
+                code: "key_revoked".to_string(),
+                message: "This Modesty Pro activation key has been deactivated. Switch to Free local Modesty to keep using Modesty on this computer.".to_string(),
+                fallback: "free_local".to_string(),
+            });
+        }
+
+        if acct.state == ProSubscriptionState::PaymentPaused {
+            return Err(ProActivateError {
+                status_code: 403,
+                code: "payment_paused".to_string(),
+                message: "Your Modesty Pro subscription is paused due to a failed payment. Your data is safe. Update billing to resume, or switch to Free local Modesty.".to_string(),
+                fallback: "free_local".to_string(),
+            });
+        }
+
+        if acct.state != ProSubscriptionState::Active {
+            return Err(ProActivateError {
+                status_code: 403,
+                code: "subscription_inactive".to_string(),
+                message: "Your Modesty Pro gateway is not active yet. Finish signup or use Free local Modesty.".to_string(),
+                fallback: "free_local".to_string(),
+            });
+        }
+
+        let gw = self
+            .host_manager
+            .get_customer(&customer_id)
+            .ok()
+            .flatten()
+            .ok_or_else(|| ProActivateError {
+                status_code: 503,
+                code: "gateway_unavailable".to_string(),
+                message: "Your hosted gateway is not provisioned yet. Try again shortly or use Free local Modesty.".to_string(),
+                fallback: "free_local".to_string(),
+            })?;
+
+        let gateway_token = load_gateway_token(&gw.data_dir).ok_or_else(|| ProActivateError {
+            status_code: 503,
+            code: "gateway_token_unavailable".to_string(),
+            message: "Hosted gateway credentials are not ready yet. Try again shortly.".to_string(),
+            fallback: "free_local".to_string(),
+        })?;
+
+        let now = Utc::now();
+        acct.activation_key_last_exchanged_at = Some(now);
+        acct.updated_at = now;
+        let display_name = acct.display_name.clone();
+        let _ = self.save_ledger(&ledger);
+
+        Ok(ProActivateResponse {
+            customer_id,
+            display_name,
+            mode: "hosted".to_string(),
+            tier: "pro".to_string(),
+            gateway_url: gw.public_url,
+            gateway_token,
+        })
+    }
+
     /// Verify a raw Stripe webhook payload + `Stripe-Signature` header and apply the event.
     pub fn handle_signed_webhook(
         &self,
@@ -445,6 +650,7 @@ impl ProBillingManager {
                 new_state: None,
                 action_taken: "duplicate_ignored".to_string(),
                 deprovision_receipt: None,
+                activation_key_issued: None,
             });
         }
 
@@ -452,7 +658,10 @@ impl ProBillingManager {
         let customer_id = resolve_customer_id_from_event(&ledger, obj)?;
         let now = Utc::now();
 
-        let (new_state, action_taken, deprovision_receipt) = match event.event_type.as_str() {
+        let (new_state, action_taken, deprovision_receipt, activation_key_issued) = match event
+            .event_type
+            .as_str()
+        {
             "checkout.session.completed" | "customer.subscription.created" => {
                 let stripe_cust = obj
                     .get("customer")
@@ -492,6 +701,10 @@ impl ProBillingManager {
                             archive_path: None,
                             archive_sha256: None,
                             purge_after: None,
+                            activation_key_sha256: None,
+                            activation_key_revoked: false,
+                            activation_key_issued_at: None,
+                            activation_key_last_exchanged_at: None,
                             notices: Vec::new(),
                             created_at: now,
                             updated_at: now,
@@ -527,24 +740,31 @@ impl ProBillingManager {
                     }
                 };
 
+                // Issue a fresh per-customer revocable desktop activation key (MOD-1150).
+                let issued_key = generate_activation_key();
+                acct.activation_key_sha256 = Some(sha256_activation_key(&issued_key));
+                acct.activation_key_revoked = false;
+                acct.activation_key_issued_at = Some(now);
+
                 acct.gateway_public_url = Some(gw.public_url.clone());
                 acct.gateway_bind_addr = Some(gw.bind_addr.clone());
                 acct.state = ProSubscriptionState::Active;
                 acct.updated_at = now;
                 acct.notices.push(CustomerNotice {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    severity: "info".to_string(),
-                    code: "gateway_provisioned".to_string(),
-                    message: format!(
-                        "Your Modesty Pro hosted gateway is active at {}. Scan the pairing QR in Settings to connect your phone.",
-                        gw.public_url
-                    ),
-                    created_at: now,
-                });
+                        id: uuid::Uuid::new_v4().to_string(),
+                        severity: "info".to_string(),
+                        code: "gateway_provisioned".to_string(),
+                        message: format!(
+                            "Your Modesty Pro hosted gateway is active at {}. Enter your activation key in Modesty Desktop or scan the pairing QR in Settings to connect your phone.",
+                            gw.public_url
+                        ),
+                        created_at: now,
+                    });
                 (
                     Some(ProSubscriptionState::Active),
                     "provisioned_and_started".to_string(),
                     None,
+                    Some(issued_key),
                 )
             }
             "invoice.payment_failed" => {
@@ -558,15 +778,16 @@ impl ProBillingManager {
                 acct.state = ProSubscriptionState::PaymentPaused;
                 acct.updated_at = now;
                 acct.notices.push(CustomerNotice {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    severity: "action_required".to_string(),
-                    code: "payment_failed_gateway_paused".to_string(),
-                    message: "Payment failed. Your hosted gateway has been paused while keeping all sessions, connectors, and vault data intact. Update your billing method to resume immediately.".to_string(),
-                    created_at: now,
-                });
+                        id: uuid::Uuid::new_v4().to_string(),
+                        severity: "action_required".to_string(),
+                        code: "payment_failed_gateway_paused".to_string(),
+                        message: "Payment failed. Your hosted gateway has been paused while keeping all sessions, connectors, and vault data intact. Update your billing method to resume immediately.".to_string(),
+                        created_at: now,
+                    });
                 (
                     Some(ProSubscriptionState::PaymentPaused),
                     "paused_preserving_data".to_string(),
+                    None,
                     None,
                 )
             }
@@ -591,9 +812,15 @@ impl ProBillingManager {
                         Some(ProSubscriptionState::Active),
                         "resumed_after_payment".to_string(),
                         None,
+                        None,
                     )
                 } else {
-                    (Some(acct.state), "invoice_paid_noop".to_string(), None)
+                    (
+                        Some(acct.state),
+                        "invoice_paid_noop".to_string(),
+                        None,
+                        None,
+                    )
                 }
             }
             "customer.subscription.deleted" => {
@@ -607,27 +834,29 @@ impl ProBillingManager {
                 };
                 let receipt = self.host_manager.deprovision(&customer_id, &policy)?;
                 acct.state = ProSubscriptionState::CancelledPendingPurge;
+                acct.activation_key_revoked = true;
                 acct.archive_path = receipt.archive_path.clone();
                 acct.archive_sha256 = receipt.archive_sha256.clone();
                 acct.purge_after = receipt.purge_after;
                 acct.updated_at = now;
                 acct.notices.push(CustomerNotice {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    severity: "warning".to_string(),
-                    code: "subscription_cancelled_archived".to_string(),
-                    message: format!(
-                        "Subscription cancelled. Your hosted gateway has stopped, active server data has been removed, and an encrypted export archive is retained for {} days before automatic purge.",
-                        self.config.cancel_retention_days
-                    ),
-                    created_at: now,
-                });
+                        id: uuid::Uuid::new_v4().to_string(),
+                        severity: "warning".to_string(),
+                        code: "subscription_cancelled_archived".to_string(),
+                        message: format!(
+                            "Subscription cancelled. Your hosted gateway has stopped, your activation key has been deactivated, active server data has been removed, and an encrypted export archive is retained for {} days before automatic purge.",
+                            self.config.cancel_retention_days
+                        ),
+                        created_at: now,
+                    });
                 (
                     Some(ProSubscriptionState::CancelledPendingPurge),
                     "deprovisioned_with_encrypted_archive".to_string(),
                     Some(receipt),
+                    None,
                 )
             }
-            other => (None, format!("ignored_event:{other}"), None),
+            other => (None, format!("ignored_event:{other}"), None, None),
         };
 
         ledger.processed_event_ids.insert(event.id.clone());
@@ -641,6 +870,7 @@ impl ProBillingManager {
             new_state,
             action_taken,
             deprovision_receipt,
+            activation_key_issued,
         })
     }
 }
@@ -680,8 +910,93 @@ fn resolve_customer_id_from_event(ledger: &ProBillingLedger, obj: &Value) -> Res
 }
 
 // ---------------------------------------------------------------------------
+// Activation key helpers (MOD-1150)
+// ---------------------------------------------------------------------------
+
+const ACTIVATION_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+/// Generate a high-entropy per-customer Pro activation key (`MPRO-XXXX-XXXX-XXXX-XXXX`).
+pub fn generate_activation_key() -> String {
+    let mut bytes = [0u8; 16];
+    rand::rng().fill_bytes(&mut bytes);
+    let mut groups = Vec::with_capacity(4);
+    for chunk in bytes.chunks(4) {
+        let mut g = String::with_capacity(4);
+        for &b in chunk {
+            let idx = (b as usize) % ACTIVATION_ALPHABET.len();
+            g.push(ACTIVATION_ALPHABET[idx] as char);
+        }
+        groups.push(g);
+    }
+    format!("MPRO-{}", groups.join("-"))
+}
+
+pub fn normalize_activation_key(raw: &str) -> String {
+    raw.trim().to_ascii_uppercase()
+}
+
+fn sha256_activation_key(key: &str) -> String {
+    let digest = Sha256::digest(normalize_activation_key(key).as_bytes());
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
 // Optional HTTP routes for Pro control-plane gateways
 // ---------------------------------------------------------------------------
+
+pub(crate) async fn api_pro_activate(
+    State(state): State<crate::AppState>,
+    Json(req): Json<ProActivateRequest>,
+) -> axum::response::Response {
+    let Some(ref billing) = state.pro_billing else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({
+                "ok": false,
+                "code": "activation_unavailable",
+                "message": "Pro activation is not enabled on this gateway.",
+                "fallback": "free_local"
+            })),
+        )
+            .into_response();
+    };
+    match billing.exchange_activation_key(&req.activation_key) {
+        Ok(resp) => (
+            StatusCode::OK,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({
+                "ok": true,
+                "customer_id": resp.customer_id,
+                "display_name": resp.display_name,
+                "mode": resp.mode,
+                "tier": resp.tier,
+                "gateway_url": resp.gateway_url,
+                "gateway_token": resp.gateway_token,
+            })),
+        )
+            .into_response(),
+        Err(err) => {
+            let status = StatusCode::from_u16(err.status_code).unwrap_or(StatusCode::FORBIDDEN);
+            (
+                status,
+                [(header::CACHE_CONTROL, "no-store")],
+                Json(json!({
+                    "ok": false,
+                    "code": err.code,
+                    "message": err.message,
+                    "fallback": err.fallback,
+                })),
+            )
+                .into_response()
+        }
+    }
+}
 
 pub(crate) async fn api_pro_billing_signup(
     State(state): State<crate::AppState>,
@@ -943,5 +1258,147 @@ mod tests {
         let restored = decrypt_export_archive(&arc_path, &arc_key).unwrap();
         assert_eq!(restored.customer_id, "northstar-cpa");
         assert!(restored.files.contains_key("data/vault.enc"));
+    }
+
+    #[tokio::test]
+    async fn activation_key_exchange_connects_desktop_and_revokes_cleanly_on_cancel() {
+        use crate::{build_router_with_state, AppState};
+        use axum::body::Body;
+        use axum::http::Request;
+        use modesty_core::ModestyRuntime;
+        use modesty_secrets::SecretVault;
+        use tower::ServiceExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let host = Arc::new(
+            ProHostManager::new(
+                tmp.path().to_path_buf(),
+                Arc::new(LocalTestTunnelProvisioner::default()),
+                ProProcessDriver::Unmanaged,
+            )
+            .with_port_range(29_401, 29_500),
+        );
+        let billing = Arc::new(ProBillingManager::new(
+            tmp.path(),
+            ProBillingConfig::default(),
+            Arc::clone(&host),
+        ));
+        let secret = "whsec_test_mod1150_activation_001";
+        let now = Utc::now().timestamp();
+
+        // 1. Provision customer via signed checkout webhook -> issues activation key.
+        let _ = billing
+            .start_signup(ProSignupRequest {
+                customer_id: "pilot-firm".to_string(),
+                display_name: "Pilot Firm".to_string(),
+                email: "pilot@example.com".to_string(),
+                test_mode: true,
+            })
+            .unwrap();
+        let checkout_evt = json!({
+            "id": "evt_mod1150_checkout_1",
+            "type": "checkout.session.completed",
+            "data": {
+                "object": {
+                    "customer": "cus_pilot_1",
+                    "subscription": "sub_pilot_1",
+                    "client_reference_id": "pilot-firm",
+                    "customer_email": "pilot@example.com"
+                }
+            }
+        });
+        let raw = serde_json::to_vec(&checkout_evt).unwrap();
+        let sig = build_stripe_signature_header(&raw, now, secret).unwrap();
+        let out = billing
+            .handle_signed_webhook(&raw, &sig, secret, now)
+            .unwrap();
+        let issued_key = out
+            .activation_key_issued
+            .expect("activation key issued on checkout");
+        assert!(issued_key.starts_with("MPRO-"));
+
+        // Plaintext key must NEVER appear in billing.json on disk.
+        let ledger_disk = std::fs::read_to_string(tmp.path().join("billing.json")).unwrap();
+        assert!(!ledger_disk.contains(&issued_key));
+
+        // 2. Mount control-plane router with ProBillingManager and call POST /api/pro/activate.
+        let cp_dir = tempfile::tempdir().unwrap();
+        let cp_cfg = modesty_core::ModestyConfig {
+            data_dir: cp_dir.path().to_string_lossy().to_string(),
+            cwd: cp_dir.path().to_string_lossy().to_string(),
+            hindsight_url: String::new(),
+            ..modesty_core::ModestyConfig::default()
+        };
+        let cp_vault = SecretVault::open_or_create_auto(cp_dir.path(), None).unwrap();
+        let cp_rt = ModestyRuntime::init(cp_cfg, cp_vault).unwrap();
+        let cp_router =
+            build_router_with_state(AppState::new(cp_rt).with_pro_billing(Arc::clone(&billing)));
+
+        let act_resp = cp_router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/pro/activate")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({ "activation_key": issued_key.to_lowercase() }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(act_resp.status(), StatusCode::OK);
+        let act_bytes = axum::body::to_bytes(act_resp.into_body(), 1024 * 64)
+            .await
+            .unwrap();
+        let act_json: Value = serde_json::from_slice(&act_bytes).unwrap();
+        assert_eq!(act_json["ok"], true);
+        assert_eq!(act_json["customer_id"], "pilot-firm");
+        assert_eq!(act_json["mode"], "hosted");
+        let exchanged_token = act_json["gateway_token"].as_str().unwrap().to_string();
+
+        // 3. Prove exchanged token authenticates cleanly against the customer's isolated hosted gateway.
+        let cust_cfg = host.load_customer_config("pilot-firm").unwrap();
+        let cust_rec = host.get_customer("pilot-firm").unwrap().unwrap();
+        let cust_vault = SecretVault::open_or_create_auto(&cust_rec.data_dir, None).unwrap();
+        let cust_rt = ModestyRuntime::init(cust_cfg, cust_vault).unwrap();
+        let cust_router = crate::build_router(cust_rt);
+        let sess_resp = cust_router
+            .oneshot(
+                Request::builder()
+                    .uri("/api/sessions")
+                    .header("host", &cust_rec.bind_addr)
+                    .header("authorization", format!("Bearer {exchanged_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sess_resp.status(), StatusCode::OK);
+
+        // 4. Revoke key (and cancel subscription) -> subsequent exchange returns 403 key_revoked + fallback.
+        billing.revoke_activation_key("pilot-firm").unwrap();
+        let rev_resp = cp_router
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/pro/activate")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({ "activation_key": issued_key }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rev_resp.status(), StatusCode::FORBIDDEN);
+        let rev_bytes = axum::body::to_bytes(rev_resp.into_body(), 1024 * 64)
+            .await
+            .unwrap();
+        let rev_json: Value = serde_json::from_slice(&rev_bytes).unwrap();
+        assert_eq!(rev_json["ok"], false);
+        assert_eq!(rev_json["code"], "key_revoked");
+        assert_eq!(rev_json["fallback"], "free_local");
     }
 }

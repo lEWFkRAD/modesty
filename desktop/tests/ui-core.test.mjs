@@ -466,7 +466,7 @@ test('SetupWizard preserves keyboard focus on pack card selection and contains z
     },
   });
 
-  await ctx.window.StudioModules.SetupWizard.open();
+  await ctx.window.StudioModules.SetupWizard.open({ step: 'select' });
   assert.equal(bodyButtons.length, 2);
   // Simulate keyboard focus on Pack B, then activating click
   ctx.document.activeElement = bodyButtons[1];

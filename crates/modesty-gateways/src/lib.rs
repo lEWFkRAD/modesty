@@ -538,6 +538,10 @@ pub fn build_router_with_state(state: AppState) -> Router {
             json_limited(post(pro_connectors::api_pro_connector_refresh)),
         )
         .route(
+            "/api/pro/activate",
+            json_limited(post(pro_billing::api_pro_activate)),
+        )
+        .route(
             "/api/pro/billing/signup",
             json_limited(post(pro_billing::api_pro_billing_signup)),
         )

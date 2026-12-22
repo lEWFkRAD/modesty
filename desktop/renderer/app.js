@@ -2,6 +2,9 @@ const $ = (s) => (window.ModestyUtils ? window.ModestyUtils.$(s) : document.quer
 const $$ = (s) => (window.ModestyUtils ? window.ModestyUtils.$$(s) : Array.from(document.querySelectorAll(s)));
 
 let API = 'http://127.0.0.1:8790';
+let LOCAL_API_DEFAULT = 'http://127.0.0.1:8790';
+let PRO_HOSTED_ACTIVE = false;
+let PRO_DISPLAY_NAME = '';
 let HOME_DIR = '';
 let CLIENT_ORIGIN = '';
 let API_TOKEN = '';
@@ -1035,6 +1038,12 @@ async function pollStatus(force = false) {
   pollStatusInFlight = true;
   try {
     const r = await apiFetch('/api/status');
+    if (PRO_HOSTED_ACTIVE && (r.status === 401 || r.status === 403)) {
+      window.StudioModules?.SetupWizard?.openProDeactivated?.(
+        'Your Modesty Pro gateway rejected your credentials (key revoked or subscription paused). Switch to Free local Modesty or enter a new activation key.'
+      );
+      throw new Error(`HTTP ${r.status}`);
+    }
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const d = await r.json();
     const b = d.basalt || {};
@@ -1073,9 +1082,11 @@ async function pollStatus(force = false) {
     const used = Number(b.vram_used_mib || 0);
     const total = Number(b.vram_total_mib || 0);
     const pct = total > 0 ? Math.min(100, (used / total) * 100) : 0;
-    const vramLabel = total > 0
-      ? `${(used / 1024).toFixed(1)} / ${(total / 1024).toFixed(1)} GiB`
-      : (reachable ? (b.telemetry === false ? 'Remote · no telemetry' : 'Online') : 'Offline');
+    const vramLabel = PRO_HOSTED_ACTIVE
+      ? (reachable ? `Pro Hosted · ${PRO_DISPLAY_NAME || 'Online'}` : 'Pro Hosted · Reconnecting')
+      : (total > 0
+        ? `${(used / 1024).toFixed(1)} / ${(total / 1024).toFixed(1)} GiB`
+        : (reachable ? (b.telemetry === false ? 'Remote · no telemetry' : 'Online') : 'Offline'));
     if (lastStatusUi.vramLabel !== vramLabel) {
       lastStatusUi.vramLabel = vramLabel;
       $('#vram-label').textContent = vramLabel;
@@ -2917,6 +2928,21 @@ async function init() {
     getSessions: () => cachedSessions,
     refreshSessions,
     pollStatus: () => pollStatus(true),
+    applyProGateway: async ({ gatewayUrl, gatewayToken, displayName }) => {
+      if (!PRO_HOSTED_ACTIVE) LOCAL_API_DEFAULT = API;
+      API = String(gatewayUrl || API).replace(/\/+$/, '');
+      API_TOKEN = String(gatewayToken || '');
+      PRO_HOSTED_ACTIVE = true;
+      PRO_DISPLAY_NAME = String(displayName || 'Modesty Pro');
+      await pollStatus(true);
+    },
+    clearProGateway: async () => {
+      PRO_HOSTED_ACTIVE = false;
+      PRO_DISPLAY_NAME = '';
+      API = LOCAL_API_DEFAULT || 'http://127.0.0.1:8790';
+      API_TOKEN = '';
+      await pollStatus(true);
+    },
     isBackendSessionActive: (id) => Boolean(id && backendActiveSessions.has(id)),
     loadRsi,
     loadAudit,

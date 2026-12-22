@@ -540,6 +540,7 @@ pub(crate) async fn public_host_token_gate(
         || path == "/api/sms/twilio"
         || path == "/api/connectors/oauth/callback"
         || path == "/api/pro/billing/webhook"
+        || path == "/api/pro/activate"
         || (hosted_strict && !pub_host && path == "/api/health")
     {
         return next.run(req).await;

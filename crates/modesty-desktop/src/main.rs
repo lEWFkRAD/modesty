@@ -1,16 +1,17 @@
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::net::TcpStream;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Icon, ResizeDirection, Window, WindowBuilder};
-use wry::http::header::{HeaderValue, CONTENT_TYPE};
+use wry::http::header::{HeaderValue, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE};
 use wry::http::{Response, StatusCode};
 use wry::{NewWindowResponse, PermissionKind, PermissionResponse, WebView, WebViewBuilder};
 
@@ -42,8 +43,60 @@ struct AppConfig {
     api_base: String,
     api_token: String,
     bind_addr: String,
+    client_origin: String,
     glass_window: bool,
     backend_child: Arc<Mutex<Option<Child>>>,
+}
+
+const MAX_CACHED_ASSET_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_CACHED_ASSET_ENTRIES: usize = 128;
+
+struct CachedAsset {
+    mtime: Option<SystemTime>,
+    bytes: Vec<u8>,
+}
+
+struct ProtocolAssetCache {
+    entries: Mutex<HashMap<PathBuf, CachedAsset>>,
+}
+
+impl ProtocolAssetCache {
+    fn new() -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn read_file(&self, target: &Path) -> std::io::Result<Vec<u8>> {
+        let meta = fs::metadata(target)?;
+        let len = meta.len();
+        let mtime = meta.modified().ok();
+        if len <= MAX_CACHED_ASSET_BYTES {
+            if let Ok(guard) = self.entries.lock() {
+                if let Some(entry) = guard.get(target) {
+                    if entry.mtime == mtime {
+                        return Ok(entry.bytes.clone());
+                    }
+                }
+            }
+        }
+        let bytes = fs::read(target)?;
+        if len <= MAX_CACHED_ASSET_BYTES {
+            if let Ok(mut guard) = self.entries.lock() {
+                if guard.len() >= MAX_CACHED_ASSET_ENTRIES && !guard.contains_key(target) {
+                    guard.clear();
+                }
+                guard.insert(
+                    target.to_path_buf(),
+                    CachedAsset {
+                        mtime,
+                        bytes: bytes.clone(),
+                    },
+                );
+            }
+        }
+        Ok(bytes)
+    }
 }
 
 fn home_dir() -> PathBuf {
@@ -388,11 +441,25 @@ fn mime_for_path(path: &Path) -> &'static str {
 }
 
 fn build_response(status: StatusCode, content_type: &str, body: Vec<u8>) -> Response<Vec<u8>> {
+    let body_len = body.len();
     let mut response = Response::new(body);
     *response.status_mut() = status;
     if let Ok(value) = HeaderValue::from_str(content_type) {
         response.headers_mut().insert(CONTENT_TYPE, value);
     }
+    if let Ok(len_val) = HeaderValue::from_str(&body_len.to_string()) {
+        response.headers_mut().insert(CONTENT_LENGTH, len_val);
+    }
+    response
+}
+
+fn with_cache_control(
+    mut response: Response<Vec<u8>>,
+    directive: &'static str,
+) -> Response<Vec<u8>> {
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static(directive));
     response
 }
 
@@ -426,12 +493,19 @@ fn serve_linux_wallpaper() -> Option<Response<Vec<u8>>> {
 fn serve_wallpaper_response() -> Response<Vec<u8>> {
     #[cfg(target_os = "linux")]
     if let Some(resp) = serve_linux_wallpaper() {
-        return resp;
+        return with_cache_control(resp, "no-store");
     }
-    build_response(StatusCode::NOT_FOUND, "text/plain", b"Not found".to_vec())
+    with_cache_control(
+        build_response(StatusCode::NOT_FOUND, "text/plain", b"Not found".to_vec()),
+        "no-store",
+    )
 }
 
-fn serve_protocol_asset(desktop_dir: &Path, uri_path: &str) -> Response<Vec<u8>> {
+fn serve_protocol_asset_cached(
+    canonical_root: &Path,
+    uri_path: &str,
+    cache: Option<&ProtocolAssetCache>,
+) -> Response<Vec<u8>> {
     let raw = uri_path.trim_start_matches('/');
     let rel = if raw.is_empty() {
         "renderer/index.html"
@@ -448,11 +522,18 @@ fn serve_protocol_asset(desktop_dir: &Path, uri_path: &str) -> Response<Vec<u8>>
             }
         }
     }
-    let full = desktop_dir.join(&clean);
-    match (desktop_dir.canonicalize(), full.canonicalize()) {
-        (Ok(root), Ok(target)) if target.starts_with(&root) && target.is_file() => {
-            match fs::read(&target) {
-                Ok(bytes) => build_response(StatusCode::OK, mime_for_path(&target), bytes),
+    let full = canonical_root.join(&clean);
+    match full.canonicalize() {
+        Ok(target) if target.starts_with(canonical_root) && target.is_file() => {
+            let read_res = match cache {
+                Some(c) => c.read_file(&target),
+                None => fs::read(&target),
+            };
+            match read_res {
+                Ok(bytes) => with_cache_control(
+                    build_response(StatusCode::OK, mime_for_path(&target), bytes),
+                    "private, max-age=3600",
+                ),
                 Err(_) => build_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "text/plain",
@@ -462,6 +543,14 @@ fn serve_protocol_asset(desktop_dir: &Path, uri_path: &str) -> Response<Vec<u8>>
         }
         _ => build_response(StatusCode::NOT_FOUND, "text/plain", b"Not found".to_vec()),
     }
+}
+
+#[cfg(test)]
+fn serve_protocol_asset(desktop_dir: &Path, uri_path: &str) -> Response<Vec<u8>> {
+    let Ok(root) = desktop_dir.canonicalize() else {
+        return build_response(StatusCode::NOT_FOUND, "text/plain", b"Not found".to_vec());
+    };
+    serve_protocol_asset_cached(&root, uri_path, None)
 }
 
 fn is_sensitive_home_path(resolved: &Path, home_real: &Path) -> bool {
@@ -673,7 +762,7 @@ fn handle_ipc(ctx: IpcCtx<'_>, id: u64, cmd: &str, args: Value) {
                     "apiToken": cfg.api_token,
                     "bindAddr": cfg.bind_addr,
                     "homeDir": home_dir().to_string_lossy(),
-                    "clientOrigin": hostname_str(),
+                    "clientOrigin": cfg.client_origin,
                     "glassWindow": cfg.glass_window,
                     "glassWindowSaved": glass_saved,
                     "uiScale": ui_scale,
@@ -905,7 +994,7 @@ fn handle_ipc(ctx: IpcCtx<'_>, id: u64, cmd: &str, args: Value) {
                 &json!({
                     "apiBase": cfg.api_base,
                     "apiToken": cfg.api_token,
-                    "clientOrigin": hostname_str(),
+                    "clientOrigin": cfg.client_origin,
                     "shortcut": std::env::var("MODESTY_WIDGET_SHORTCUT").unwrap_or_else(|_| "CommandOrControl+Shift+M".into()),
                     "platform": std::env::consts::OS,
                     "prefs": load_widget_prefs(),
@@ -1117,6 +1206,7 @@ fn main() -> wry::Result<()> {
         api_base,
         api_token,
         bind_addr,
+        client_origin: hostname_str(),
         glass_window,
         backend_child: backend_child.clone(),
     };
@@ -1183,7 +1273,11 @@ fn main() -> wry::Result<()> {
         frost_chat_window(&window);
     }
 
-    let proto_dir = desktop_dir.clone();
+    let proto_root = desktop_dir
+        .canonicalize()
+        .unwrap_or_else(|_| desktop_dir.clone());
+    let proto_cache = Arc::new(ProtocolAssetCache::new());
+    let debug_protocol = std::env::var_os("MODESTY_DESKTOP_DEBUG").is_some();
     let ipc_proxy = proxy.clone();
     let ext_proxy = proxy.clone();
     let start_url = if widget_mode {
@@ -1209,11 +1303,13 @@ fn main() -> wry::Result<()> {
         .with_initialization_script(BRIDGE_JS)
         .with_custom_protocol("modesty".into(), move |_id, req| {
             let path = req.uri().path();
-            eprintln!("[modesty-desktop] protocol request: {path}");
+            if debug_protocol {
+                eprintln!("[modesty-desktop] protocol request: {path}");
+            }
             let resp = if path.trim_start_matches('/') == "__wallpaper" {
                 serve_wallpaper_response()
             } else {
-                serve_protocol_asset(&proto_dir, path)
+                serve_protocol_asset_cached(&proto_root, path, Some(&proto_cache))
             };
             resp.map(Into::into)
         })
@@ -1608,5 +1704,45 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn serve_protocol_asset_cached_sets_cache_headers_and_refreshes_on_change() {
+        let dir = temp_dir("serve-cache");
+        let renderer = dir.join("renderer");
+        fs::create_dir_all(&renderer).expect("create renderer dir");
+        let app_path = renderer.join("app.js");
+        fs::write(&app_path, b"v1").expect("write v1");
+
+        let root = dir.canonicalize().expect("canonicalize root");
+        let cache = ProtocolAssetCache::new();
+
+        let r1 = serve_protocol_asset_cached(&root, "/renderer/app.js", Some(&cache));
+        assert_eq!(r1.status(), StatusCode::OK);
+        assert_eq!(
+            r1.headers()
+                .get(CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("private, max-age=3600")
+        );
+        assert_eq!(
+            r1.headers()
+                .get(CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok()),
+            Some("2")
+        );
+        assert_eq!(r1.into_body(), b"v1");
+
+        // Second read serves cached bytes.
+        let r2 = serve_protocol_asset_cached(&root, "/renderer/app.js", Some(&cache));
+        assert_eq!(r2.into_body(), b"v1");
+
+        // Changing content and advancing mtime invalidates cache cleanly.
+        std::thread::sleep(Duration::from_millis(15));
+        fs::write(&app_path, b"version-2").expect("write v2");
+        let r3 = serve_protocol_asset_cached(&root, "/renderer/app.js", Some(&cache));
+        assert_eq!(r3.into_body(), b"version-2");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

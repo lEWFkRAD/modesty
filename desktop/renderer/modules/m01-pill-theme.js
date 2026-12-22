@@ -662,11 +662,7 @@
       }
     }, true);
 
-    const obs = new MutationObserver(() => {
-      if (isPillTheme()) scheduleSync();
-    });
-    obs.observe(document.body, { attributes: true, attributeFilter: ['data-theme', 'data-active-view'] });
-    [
+    const SUBTREE_SELECTORS = [
       '#sessions',
       '.split-tablist',
       '#settings-subnav',
@@ -682,13 +678,32 @@
       '#header-title',
       '#desktop-mic-btn',
       '#desktop-sight-btn',
-    ].forEach((sel) => {
-      const node = document.querySelector(sel);
-      if (node) obs.observe(node, { attributes: true, childList: true, subtree: true, characterData: true });
-    });
+    ];
+    let subtreeObs = null;
+    const syncSubtreeObserver = () => {
+      if (isPillTheme()) {
+        if (!subtreeObs) {
+          subtreeObs = new MutationObserver(() => {
+            if (isPillTheme()) scheduleSync();
+          });
+          SUBTREE_SELECTORS.forEach((sel) => {
+            const node = document.querySelector(sel);
+            if (node) subtreeObs.observe(node, { attributes: true, childList: true, subtree: true, characterData: true });
+          });
+        }
+        scheduleSync();
+      } else if (subtreeObs) {
+        subtreeObs.disconnect();
+        subtreeObs = null;
+      }
+    };
+
+    const bodyObs = new MutationObserver(syncSubtreeObserver);
+    bodyObs.observe(document.body, { attributes: true, attributeFilter: ['data-theme', 'data-active-view'] });
+    syncSubtreeObserver();
 
     mountUnifiedTitlebar();
-    syncAllPills();
+    if (isPillTheme()) syncAllPills();
   }
 
   function getCurrentModeId() {

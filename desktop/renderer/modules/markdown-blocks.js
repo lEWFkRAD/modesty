@@ -116,7 +116,7 @@ function highlightCode(code, lang) {
   } else if (l === 'sql') {
     s = s.replace(/(--[^\n]*)/g, (m) => stash('com', m));
   }
-  s = s.replace(/(&quot;(?:\\.|[^&]|&(?!quot;))*?&quot;|&#39;(?:\\.|[^&]|&(?!#39;))*?&#39;|"(?:\\.|[^"\n])*"|'(?:\\.|[^'\n])*')/g, (m) => stash('str', m));
+  s = s.replace(/(&quot;(?:\\.|[^&\n]|&(?!quot;))*?&quot;|&#39;(?:\\.|[^&\n]|&(?!#39;))*?&#39;|"(?:\\.|[^"\n])*"|'(?:\\.|[^'\n])*')/g, (m) => stash('str', m));
   if (l === 'json') {
     s = s.replace(/\b(true|false|null)\b/g, (m) => stash('kw', m));
   } else {
@@ -124,6 +124,37 @@ function highlightCode(code, lang) {
   }
   s = s.replace(/\b(\d+(?:\.\d+)?)\b/g, (m) => stash('num', m));
   return s.replace(/\u0000TOK(\d+)\u0000/g, (_m, i) => tokens[Number(i)]);
+}
+
+let streamHighlightCache = { lang: '', prefix: '', html: '' };
+
+function highlightCodeStreaming(code, lang) {
+  const src = String(code ?? '');
+  const l = String(lang || '').toLowerCase();
+  if (src.length < 256 || src.includes('/*')) {
+    return highlightCode(src, l);
+  }
+  const lastNl = src.lastIndexOf('\n');
+  if (lastNl < 0) {
+    return highlightCode(src, l);
+  }
+  const stablePrefix = src.slice(0, lastNl + 1);
+  const liveLine = src.slice(lastNl + 1);
+  let prefixHtml;
+  if (
+    streamHighlightCache.lang === l &&
+    stablePrefix.length >= streamHighlightCache.prefix.length &&
+    stablePrefix.startsWith(streamHighlightCache.prefix)
+  ) {
+    const delta = stablePrefix.slice(streamHighlightCache.prefix.length);
+    prefixHtml = delta
+      ? streamHighlightCache.html + highlightCode(delta, l)
+      : streamHighlightCache.html;
+  } else {
+    prefixHtml = highlightCode(stablePrefix, l);
+  }
+  streamHighlightCache = { lang: l, prefix: stablePrefix, html: prefixHtml };
+  return liveLine ? prefixHtml + highlightCode(liveLine, l) : prefixHtml;
 }
 
 function renderMarkdown(raw, streaming = false) {
@@ -144,7 +175,7 @@ function renderMarkdown(raw, streaming = false) {
     if (flang === 'html' || flang === 'htm' || flang === 'svg') {
       trailingFenceHtml = renderHtmlCard(flang, fcode, true);
     } else {
-      trailingFenceHtml = `<div class="code-wrap"><div class="code-head"><span>${escHtml(flang)}</span></div><pre><code class="language-${escAttr(flang || 'text')}">${highlightCode(fcode, flang)}</code></pre></div>`;
+      trailingFenceHtml = `<div class="code-wrap"><div class="code-head"><span>${escHtml(flang)}</span></div><pre><code class="language-${escAttr(flang || 'text')}">${highlightCodeStreaming(fcode, flang)}</code></pre></div>`;
     }
   }
 
@@ -163,7 +194,13 @@ function renderMarkdown(raw, streaming = false) {
         const inspectBtn = langLow === 'diff'
           ? `<button class="html-action" data-inspect-diff="${id}">Inspector</button>`
           : '';
-        html += `<div class="code-wrap"><div class="code-head"><span>${escHtml(lang || 'text')}</span><div class="code-head-btns">${inspectBtn}<button class="copy-btn" data-copy="${id}">Copy</button></div></div><pre><code id="${id}" class="language-${escAttr(langLow || 'text')}">${highlightCode(code, langLow)}</code></pre></div>`;
+        const highlighted = (!streaming && code.length >= 256 && !code.includes('/*') &&
+          streamHighlightCache.lang === langLow &&
+          streamHighlightCache.prefix.length > 0 &&
+          code.startsWith(streamHighlightCache.prefix))
+          ? streamHighlightCache.html + highlightCode(code.slice(streamHighlightCache.prefix.length), langLow)
+          : highlightCode(code, langLow);
+        html += `<div class="code-wrap"><div class="code-head"><span>${escHtml(lang || 'text')}</span><div class="code-head-btns">${inspectBtn}<button class="copy-btn" data-copy="${id}">Copy</button></div></div><pre><code id="${id}" class="language-${escAttr(langLow || 'text')}">${highlighted}</code></pre></div>`;
       }
     }
   }

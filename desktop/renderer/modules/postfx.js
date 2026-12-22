@@ -62,6 +62,8 @@
     }
   }
 
+  let grainTileBaked = false;
+
   function applyVars(cfg) {
     const root = document.documentElement.style;
     root.setProperty('--glass-alpha', (cfg.glassOpacity / 100).toFixed(2));
@@ -71,6 +73,37 @@
     root.setProperty('--fx-grain', (cfg.grain / 100).toFixed(2));
     root.setProperty('--fx-fringe', (cfg.fringe / 100).toFixed(2));
     root.setProperty('--fx-state-glow', (cfg.stateGlow / 100).toFixed(2));
+
+    // Cull near-invisible full-viewport layers from WebKitGTK's compositing
+    // tree (especially .pp-grain with mix-blend-mode: overlay, which forces a
+    // full-screen framebuffer readback on every scroll/stream frame even at
+    // imperceptible 0.5% opacity).
+    const stack = document.getElementById('m01-postfx-stack');
+    if (stack) {
+      const grainVisible = (cfg.grain / 100) * 0.24 >= 0.015;
+      const scanlinesVisible = (cfg.scanlines / 100) * 0.42 >= 0.015;
+      const vignetteVisible = cfg.vignette > 0;
+      const fringeVisible = cfg.fringe > 0;
+      const glowVisible = cfg.stateGlow > 0;
+
+      const grainEl = document.getElementById('m01-pp-grain');
+      if (grainEl) {
+        if (grainVisible && !grainTileBaked) {
+          grainTileBaked = true;
+          const tile = bakeGrainTile();
+          if (tile) grainEl.style.backgroundImage = `url(${tile})`;
+        }
+        grainEl.classList.toggle('is-off', !grainVisible);
+      }
+      stack.querySelector('.pp-scanlines')?.classList.toggle('is-off', !scanlinesVisible);
+      stack.querySelector('.pp-vignette')?.classList.toggle('is-off', !vignetteVisible);
+      stack.querySelector('.pp-fringe')?.classList.toggle('is-off', !fringeVisible);
+      stack.querySelector('.pp-state-glow')?.classList.toggle('is-off', !glowVisible);
+      stack.classList.toggle(
+        'is-all-off',
+        !grainVisible && !scanlinesVisible && !vignetteVisible && !fringeVisible && !glowVisible
+      );
+    }
   }
 
   function bakeGrainTile() {
@@ -109,9 +142,6 @@
       <div class="pp-layer pp-fringe"></div>
     `;
     document.body.appendChild(stack);
-    const grainEl = document.getElementById('m01-pp-grain');
-    const tile = bakeGrainTile();
-    if (grainEl && tile) grainEl.style.backgroundImage = `url(${tile})`;
   }
 
   function detectHarnessState() {
@@ -129,7 +159,10 @@
   }
 
   function syncHarnessState() {
-    document.body.dataset.postfxState = detectHarnessState();
+    const next = detectHarnessState();
+    if (document.body.dataset.postfxState !== next) {
+      document.body.dataset.postfxState = next;
+    }
   }
 
   function firePulse() {
@@ -156,8 +189,8 @@
 
   function init() {
     const cfg = loadConfig();
-    applyVars(cfg);
     mountOverlays();
+    applyVars(cfg);
     syncHarnessState();
     syncSettingsUI(cfg);
 
@@ -204,18 +237,27 @@
       const editable = e.target.closest('input, textarea, select, [contenteditable="true"]');
       const inComposer = e.target.closest('#msg') || (e.target.closest('.composer-shell') && !e.target.closest('button, .m01-exp-pill'));
       if (editable || inComposer) {
-        if (window.modestyDesktop && typeof window.modestyDesktop.focusWebview === 'function') {
+        const target = editable || document.getElementById('msg');
+        const needsFocus = !document.hasFocus() || (target && document.activeElement !== target);
+        if (needsFocus && window.modestyDesktop && typeof window.modestyDesktop.focusWebview === 'function') {
           window.modestyDesktop.focusWebview().catch(() => {});
         }
-        const target = editable || document.getElementById('msg');
         if (target && document.activeElement !== target) {
           setTimeout(() => target.focus(), 0);
         }
       }
     });
 
-    // Observe live harness state for ambient perimeter edge glow
-    const obs = new MutationObserver(() => syncHarnessState());
+    // Observe live harness state for ambient perimeter edge glow (coalesced per frame)
+    let stateSyncRaf = 0;
+    const scheduleStateSync = () => {
+      if (stateSyncRaf) return;
+      stateSyncRaf = requestAnimationFrame(() => {
+        stateSyncRaf = 0;
+        syncHarnessState();
+      });
+    };
+    const obs = new MutationObserver(scheduleStateSync);
     ['#condition-pill', '#sidebar-approvals-alert', '#sessions'].forEach((sel) => {
       const el = document.querySelector(sel);
       if (el) obs.observe(el, { attributes: true, childList: true, subtree: true, characterData: true });

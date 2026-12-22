@@ -201,6 +201,8 @@ function safeSliceEnd(str, targetLen) {
 
 function createStreamMarkdownPainter(bub, onAfterPaint) {
   let committed = [];
+  let frozenCount = 0;
+  let frozenOffset = 0;
   let rawMd = '';
   let displayedLen = 0;
   let lastTs = 0;
@@ -229,17 +231,25 @@ function createStreamMarkdownPainter(bub, onAfterPaint) {
     bub.classList.remove('hidden');
     if (!streaming) finalized = true;
     const { stableWrap, tailWrap } = ensureContainers();
-    const { stable, tail } = splitStableMarkdownBlocks(text);
-    let d = 0;
-    while (d < committed.length && d < stable.length && committed[d] === stable[d]) d++;
+    const slice = frozenOffset > 0 ? text.slice(frozenOffset) : text;
+    const { stable, blockNextStarts, tail } = splitStableMarkdownBlocksWithOffsets(slice);
+    const totalStable = frozenCount + stable.length;
+    let d = frozenCount;
+    while (d < committed.length && d < totalStable && committed[d] === stable[d - frozenCount]) d++;
     while (stableWrap.children.length > d) stableWrap.removeChild(stableWrap.lastElementChild);
     committed.length = d;
-    for (let i = d; i < stable.length; i++) {
+    for (let i = d; i < totalStable; i++) {
+      const blk = stable[i - frozenCount];
       const blockEl = document.createElement('div');
       blockEl.className = 'md-block';
-      blockEl.innerHTML = renderMarkdown(stable[i], false);
+      blockEl.innerHTML = renderMarkdown(blk, false);
       stableWrap.appendChild(blockEl);
-      committed.push(stable[i]);
+      committed.push(blk);
+    }
+    if (stable.length >= 2) {
+      const newlyFrozen = stable.length - 1;
+      frozenOffset += blockNextStarts[newlyFrozen - 1];
+      frozenCount += newlyFrozen;
     }
     tailWrap.innerHTML = tail.trim() ? renderMarkdown(tail, streaming) : '';
     if (typeof onAfterPaint === 'function') onAfterPaint();
@@ -264,7 +274,7 @@ function createStreamMarkdownPainter(bub, onAfterPaint) {
     raf = requestAnimationFrame(step);
   };
   return {
-    append(text) { rawMd += text; schedule(); },
+    append(text) { rawMd += String(text || '').replace(/\r\n/g, '\n'); schedule(); },
     getText() { return rawMd; },
     isFinalized() { return finalized; },
     flush() { cancel(); displayedLen = rawMd.length; if (rawMd) paint(rawMd, false); },
@@ -296,11 +306,18 @@ function resolveAssetSrc(raw) {
  * Never splits inside an open fenced code block, table, list, or blockquote continuation.
  */
 function splitStableMarkdownBlocks(raw) {
+  const { stable, tail } = splitStableMarkdownBlocksWithOffsets(raw);
+  return { stable, tail };
+}
+
+function splitStableMarkdownBlocksWithOffsets(raw) {
   const text = String(raw || '').replace(/\r\n/g, '\n');
   const lines = text.split('\n');
   const blocks = [];
+  const blockNextStarts = [];
   let inFence = false;
   let buf = [];
+  let pos = 0;
 
   const isContinuationLine = (ln) => {
     const t = ln.trim();
@@ -315,11 +332,13 @@ function splitStableMarkdownBlocks(raw) {
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    const lineEnd = pos + line.length + (i + 1 < lines.length ? 1 : 0);
     const trimmed = line.trim();
     if (/^```/.test(trimmed)) {
       if (!inFence) {
         if (buf.length && buf.some((l) => l.trim())) {
           blocks.push(buf.join('\n'));
+          blockNextStarts.push(pos);
           buf = [];
         }
         inFence = true;
@@ -328,13 +347,16 @@ function splitStableMarkdownBlocks(raw) {
         buf.push(line);
         inFence = false;
         blocks.push(buf.join('\n'));
+        blockNextStarts.push(lineEnd);
         buf = [];
       }
+      pos = lineEnd;
       continue;
     }
 
     if (inFence) {
       buf.push(line);
+      pos = lineEnd;
       continue;
     }
 
@@ -344,15 +366,19 @@ function splitStableMarkdownBlocks(raw) {
       while (nextIdx < lines.length && lines[nextIdx].trim() === '') nextIdx++;
       if (nextIdx < lines.length && buf.some((l) => l.trim()) && !isContinuationLine(lines[nextIdx])) {
         blocks.push(buf.join('\n'));
+        blockNextStarts.push(lineEnd);
         buf = [];
+        pos = lineEnd;
         continue;
       }
     }
     buf.push(line);
+    pos = lineEnd;
   }
 
   return {
     stable: blocks,
+    blockNextStarts,
     tail: buf.join('\n').replace(/^\n+/, ''),
   };
 }
@@ -955,6 +981,18 @@ window.apiFetch = apiFetch;
 window.loadPluginsAndVault = loadPluginsAndVault;
 
 let pollStatusInFlight = false;
+const lastStatusUi = {
+  reachable: null,
+  temp: null,
+  ctx: null,
+  plugins: null,
+  vramLabel: null,
+  vramWidth: null,
+  pendingCount: null,
+  autoApprove: null,
+  model: null,
+  thinking: null,
+};
 async function pollStatus(force = false) {
   if (!force && document.hidden) return true;
   if (pollStatusInFlight) return true;
@@ -967,35 +1005,72 @@ async function pollStatus(force = false) {
     if (d.active_model) activeModel = d.active_model;
     else if (b.model) activeModel = b.model;
     if (d.thinking_level) activeThinkingLevel = d.thinking_level;
-    $('#conn-dot')?.classList.toggle('online', Boolean(b.reachable));
-    $('#gpu-conn-dot')?.classList.toggle('online', Boolean(b.reachable));
-    renderModelAndThinking();
-    $('#temp-label').textContent = b.temp_c ? `${Math.round(b.temp_c)}°C` : '—°C';
-    $('#ctx-label').textContent = b.ctx ? `${Math.round(b.ctx / 1024)}K` : '—';
-    if (b.ctx) updateKvMeter({ ctx: Number(b.ctx) });
-    $('#plugins-chip').textContent = `${d.plugins || 0} MCP`;
+
+    const reachable = Boolean(b.reachable);
+    if (lastStatusUi.reachable !== reachable) {
+      lastStatusUi.reachable = reachable;
+      $('#conn-dot')?.classList.toggle('online', reachable);
+      $('#gpu-conn-dot')?.classList.toggle('online', reachable);
+    }
+    if (lastStatusUi.model !== activeModel || lastStatusUi.thinking !== activeThinkingLevel) {
+      lastStatusUi.model = activeModel;
+      lastStatusUi.thinking = activeThinkingLevel;
+      renderModelAndThinking();
+    }
+    const tempText = b.temp_c ? `${Math.round(b.temp_c)}°C` : '—°C';
+    if (lastStatusUi.temp !== tempText) {
+      lastStatusUi.temp = tempText;
+      $('#temp-label').textContent = tempText;
+    }
+    const ctxText = b.ctx ? `${Math.round(b.ctx / 1024)}K` : '—';
+    if (lastStatusUi.ctx !== ctxText) {
+      lastStatusUi.ctx = ctxText;
+      $('#ctx-label').textContent = ctxText;
+      if (b.ctx) updateKvMeter({ ctx: Number(b.ctx) });
+    }
+    const pluginsText = `${d.plugins || 0} MCP`;
+    if (lastStatusUi.plugins !== pluginsText) {
+      lastStatusUi.plugins = pluginsText;
+      $('#plugins-chip').textContent = pluginsText;
+    }
 
     const used = Number(b.vram_used_mib || 0);
     const total = Number(b.vram_total_mib || 0);
     const pct = total > 0 ? Math.min(100, (used / total) * 100) : 0;
-    $('#vram-label').textContent = total > 0
+    const vramLabel = total > 0
       ? `${(used / 1024).toFixed(1)} / ${(total / 1024).toFixed(1)} GiB`
-      : (b.reachable ? (b.telemetry === false ? 'Remote · no telemetry' : 'Online') : 'Offline');
-    $('#vram-fill').style.width = `${pct.toFixed(1)}%`;
-
-    pendingCount = d.pending_approvals || 0;
-    autoApproveEnabled = Boolean(d.auto_approve);
-    renderAutoExecBtn();
-    const badge = $('#approval-count');
-    if (badge) {
-      badge.textContent = pendingCount;
-      badge.classList.toggle('hidden', pendingCount === 0);
+      : (reachable ? (b.telemetry === false ? 'Remote · no telemetry' : 'Online') : 'Offline');
+    if (lastStatusUi.vramLabel !== vramLabel) {
+      lastStatusUi.vramLabel = vramLabel;
+      $('#vram-label').textContent = vramLabel;
     }
-    const sideAlert = $('#sidebar-approvals-alert');
-    const sideCount = $('#sidebar-approval-count');
-    if (sideAlert && sideCount) {
-      sideCount.textContent = pendingCount;
-      sideAlert.classList.toggle('hidden', pendingCount === 0);
+    const vramWidth = `${pct.toFixed(1)}%`;
+    if (lastStatusUi.vramWidth !== vramWidth) {
+      lastStatusUi.vramWidth = vramWidth;
+      $('#vram-fill').style.width = vramWidth;
+    }
+
+    const nextPending = d.pending_approvals || 0;
+    const nextAuto = Boolean(d.auto_approve);
+    pendingCount = nextPending;
+    autoApproveEnabled = nextAuto;
+    if (lastStatusUi.autoApprove !== nextAuto) {
+      lastStatusUi.autoApprove = nextAuto;
+      renderAutoExecBtn();
+    }
+    if (lastStatusUi.pendingCount !== nextPending) {
+      lastStatusUi.pendingCount = nextPending;
+      const badge = $('#approval-count');
+      if (badge) {
+        badge.textContent = pendingCount;
+        badge.classList.toggle('hidden', pendingCount === 0);
+      }
+      const sideAlert = $('#sidebar-approvals-alert');
+      const sideCount = $('#sidebar-approval-count');
+      if (sideAlert && sideCount) {
+        sideCount.textContent = pendingCount;
+        sideAlert.classList.toggle('hidden', pendingCount === 0);
+      }
     }
     const nextActive = Array.isArray(d.active_sessions) ? d.active_sessions : [];
     const nextSet = new Set(nextActive);
@@ -1023,32 +1098,65 @@ async function pollStatus(force = false) {
     updateSysState();
     return true;
   } catch {
-    $('#conn-dot')?.classList.remove('online');
-    $('#gpu-conn-dot')?.classList.remove('online');
-    $('#vram-label').textContent = 'Offline';
+    if (lastStatusUi.reachable !== false) {
+      lastStatusUi.reachable = false;
+      $('#conn-dot')?.classList.remove('online');
+      $('#gpu-conn-dot')?.classList.remove('online');
+    }
+    if (lastStatusUi.vramLabel !== 'Offline') {
+      lastStatusUi.vramLabel = 'Offline';
+      $('#vram-label').textContent = 'Offline';
+    }
     return false;
   } finally {
     pollStatusInFlight = false;
   }
 }
 
+const sessionMonthFmt = typeof Intl !== 'undefined'
+  ? new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' })
+  : null;
+let sessionBucketDayKey = '';
+let sessionBucketTodayMs = 0;
+const sessionBucketCache = new Map();
+
+function ensureSessionBucketDay() {
+  const now = new Date();
+  const key = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`;
+  if (key !== sessionBucketDayKey) {
+    sessionBucketDayKey = key;
+    sessionBucketTodayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    sessionBucketCache.clear();
+  }
+}
+
 function sessionDayBucket(isoTs) {
   if (!isoTs) return 'Older';
-  const d = new Date(isoTs);
-  if (Number.isNaN(d.getTime())) return 'Older';
-  const now = new Date();
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const startOfItem = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-  const diffDays = Math.round((startOfToday.getTime() - startOfItem.getTime()) / 86400000);
-  if (diffDays <= 0) return 'Today';
-  if (diffDays === 1) return 'Yesterday';
-  if (diffDays <= 7) return 'Previous 7 Days';
-  if (diffDays <= 30) return 'Previous 30 Days';
-  try {
-    return d.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
-  } catch {
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  ensureSessionBucketDay();
+  const cached = sessionBucketCache.get(isoTs);
+  if (cached !== undefined) return cached;
+  const ms = Date.parse(isoTs);
+  if (Number.isNaN(ms)) return 'Older';
+  const d = new Date(ms);
+  const startOfItem = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((sessionBucketTodayMs - startOfItem) / 86400000);
+  let bucket;
+  if (diffDays <= 0) bucket = 'Today';
+  else if (diffDays === 1) bucket = 'Yesterday';
+  else if (diffDays <= 7) bucket = 'Previous 7 Days';
+  else if (diffDays <= 30) bucket = 'Previous 30 Days';
+  else if (sessionMonthFmt) {
+    try {
+      bucket = sessionMonthFmt.format(d);
+    } catch {
+      bucket = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    }
+  } else {
+    bucket = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   }
+  if (sessionBucketCache.size > 1024) sessionBucketCache.clear();
+  sessionBucketCache.set(isoTs, bucket);
+  return bucket;
 }
 
 let lastSessionsSig = '';
@@ -1383,6 +1491,7 @@ async function selectSession(id, label) {
   let rendered = 0;
   let estChars = 0;
   const assistantRows = [];
+  const histFrag = document.createDocumentFragment();
   for (const m of msgs) {
     if (m.role === 'system' || m.role === 'tool') continue;
     const { text: rawText, images: imgs } = extractMessageTextAndImages(m);
@@ -1395,7 +1504,7 @@ async function selectSession(id, label) {
       name: `image-${idx + 1}`,
       dataUrl: resolveAssetSrc(url),
     }));
-    const row = addMessage(m.role === 'user' ? 'user' : 'assistant', rawText, false, atts, { deferLayout: true });
+    const row = addMessage(m.role === 'user' ? 'user' : 'assistant', rawText, false, atts, { deferLayout: true, detached: true });
     if (m.role === 'user' && body) {
       lastUserPrompt = body;
     }
@@ -1413,7 +1522,11 @@ async function selectSession(id, label) {
       }
       assistantRows.push(row);
     }
+    histFrag.appendChild(row);
     rendered++;
+  }
+  if (rendered > 0) {
+    chat.appendChild(histFrag);
   }
   liveStream = getSessionStream(id);
   if (liveStream) {
@@ -1508,9 +1621,20 @@ function unpinChatScroll() {
   lastProgrammaticScrollTop = -1;
 }
 
+let cachedChatScrollEl = null;
+let cachedScrollLatestPill = null;
+function getChatScrollEl() {
+  if (!cachedChatScrollEl || !cachedChatScrollEl.isConnected) cachedChatScrollEl = $('#chat-scroll');
+  return cachedChatScrollEl;
+}
+function getScrollLatestPill() {
+  if (!cachedScrollLatestPill || !cachedScrollLatestPill.isConnected) cachedScrollLatestPill = $('#scroll-latest-btn');
+  return cachedScrollLatestPill;
+}
+
 function updateScrollLatestPill() {
-  const sc = $('#chat-scroll');
-  const pill = $('#scroll-latest-btn');
+  const sc = getChatScrollEl();
+  const pill = getScrollLatestPill();
   if (!sc || !pill) return;
   const distFromBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
   const now = performance.now();
@@ -1524,7 +1648,10 @@ function updateScrollLatestPill() {
     chatPinnedToBottom = false;
   }
   lastChatScrollTop = sc.scrollTop;
-  pill.classList.toggle('hidden', chatPinnedToBottom || distFromBottom <= 48);
+  const shouldHide = chatPinnedToBottom || distFromBottom <= 48;
+  if (pill.classList.contains('hidden') !== shouldHide) {
+    pill.classList.toggle('hidden', shouldHide);
+  }
 }
 
 function scheduleScrollLatestPill() {
@@ -1536,7 +1663,7 @@ function scheduleScrollLatestPill() {
 }
 
 function applyScrollChat(force, smooth = false) {
-  const sc = $('#chat-scroll');
+  const sc = getChatScrollEl();
   if (!sc) return;
   if (force || chatPinnedToBottom) {
     chatPinnedToBottom = true;
@@ -1550,7 +1677,8 @@ function applyScrollChat(force, smooth = false) {
     }
     lastChatScrollTop = targetTop;
     lastProgrammaticScrollTop = targetTop;
-    $('#scroll-latest-btn')?.classList.add('hidden');
+    const pill = getScrollLatestPill();
+    if (pill && !pill.classList.contains('hidden')) pill.classList.add('hidden');
   } else {
     updateScrollLatestPill();
   }
@@ -1747,10 +1875,13 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
 
   const latestReasoningWhisper = () => {
     if (!rawReasoning) return '';
-    const lines = rawReasoning.split('\n');
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const s = lines[i].trim();
+    let end = rawReasoning.length;
+    while (end > 0) {
+      const nl = rawReasoning.lastIndexOf('\n', end - 1);
+      const s = rawReasoning.slice(nl + 1, end).trim();
       if (s) return s.length > 56 ? '…' + s.slice(-56) : s;
+      if (nl < 0) break;
+      end = nl;
     }
     return '';
   };
@@ -1767,6 +1898,11 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
   let displayedLen = 0;
   let finalizedMarkdown = false;
   let committedBlockTexts = [];
+  let frozenBlockCount = 0;
+  let frozenCharOffset = 0;
+  let fenceCount = 0;
+  let fenceScanPos = 0;
+  let hasHtmlOrSvgFence = false;
   let inkRaf = null;
   let cachedBub = null;
 
@@ -1802,15 +1938,17 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
     }
 
     const { stableWrap, tailWrap } = ensureStreamContainers(bub);
-    const { stable, tail } = splitStableMarkdownBlocks(sourceMd);
+    const scanSlice = frozenCharOffset > 0 ? sourceMd.slice(frozenCharOffset) : sourceMd;
+    const { stable, blockNextStarts, tail } = splitStableMarkdownBlocksWithOffsets(scanSlice);
+    const totalStable = frozenBlockCount + stable.length;
 
     // Reconcile committed blocks monotonically from the first divergent index so a
     // mid-stream block merge (e.g. partial list marker) can never duplicate or drop content.
-    let divergeIdx = 0;
+    let divergeIdx = frozenBlockCount;
     while (
       divergeIdx < committedBlockTexts.length &&
-      divergeIdx < stable.length &&
-      committedBlockTexts[divergeIdx] === stable[divergeIdx]
+      divergeIdx < totalStable &&
+      committedBlockTexts[divergeIdx] === stable[divergeIdx - frozenBlockCount]
     ) {
       divergeIdx++;
     }
@@ -1818,13 +1956,19 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       stableWrap.removeChild(stableWrap.lastElementChild);
     }
     committedBlockTexts.length = divergeIdx;
-    for (let idx = divergeIdx; idx < stable.length; idx++) {
+    for (let idx = divergeIdx; idx < totalStable; idx++) {
+      const blkText = stable[idx - frozenBlockCount];
       const blockEl = document.createElement('div');
       blockEl.className = 'md-block';
       blockEl.dataset.mdIdx = String(idx);
-      blockEl.innerHTML = renderMarkdown(stable[idx], false);
+      blockEl.innerHTML = renderMarkdown(blkText, false);
       stableWrap.appendChild(blockEl);
-      committedBlockTexts.push(stable[idx]);
+      committedBlockTexts.push(blkText);
+    }
+    if (stable.length >= 2) {
+      const newlyFrozen = stable.length - 1;
+      frozenCharOffset += blockNextStarts[newlyFrozen - 1];
+      frozenBlockCount += newlyFrozen;
     }
 
     if (tail.trim()) {
@@ -1919,7 +2063,9 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
 
     if (kind === 'reasoning_delta') {
       window.ThemeBgEngine?.pulseEnergy?.(0.18);
-      if (isVisibleSession()) document.body.dataset.workMode = 'thinking';
+      if (isVisibleSession() && document.body.dataset.workMode !== 'thinking') {
+        document.body.dataset.workMode = 'thinking';
+      }
       const chunk = ev.text || '';
       if (chunk) {
         rawReasoning += chunk;
@@ -1934,13 +2080,28 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
           const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
           reasoning.setComplete(null, hopCount, sec);
         }
-        rawMarkdown += chunk;
+        const normChunk = chunk.includes('\r') ? chunk.replace(/\r\n/g, '\n') : chunk;
+        const prevLen = rawMarkdown.length;
+        rawMarkdown += normChunk;
+        let fIdx = rawMarkdown.indexOf('```', fenceScanPos);
+        while (fIdx !== -1) {
+          fenceCount++;
+          fenceScanPos = fIdx + 3;
+          fIdx = rawMarkdown.indexOf('```', fenceScanPos);
+        }
+        fenceScanPos = Math.max(fenceScanPos, rawMarkdown.length - 2);
+        if (!hasHtmlOrSvgFence) {
+          const probe = rawMarkdown.slice(Math.max(0, prevLen - 12));
+          if (/```(?:html?|svg)/i.test(probe)) hasHtmlOrSvgFence = true;
+        }
         if (isVisibleSession()) {
-          const inCodeFence = ((rawMarkdown.match(/```/g) || []).length % 2) === 1;
-          document.body.dataset.workMode = inCodeFence ? 'coding' : 'writing';
+          const nextMode = (fenceCount % 2) === 1 ? 'coding' : 'writing';
+          if (document.body.dataset.workMode !== nextMode) {
+            document.body.dataset.workMode = nextMode;
+          }
         }
         scheduleMarkdownRender();
-        if (!bwToolHtmlActive && isVisibleSession()) {
+        if (hasHtmlOrSvgFence && !bwToolHtmlActive && isVisibleSession()) {
           const nowMs = performance.now();
           if (nowMs - bwLastInlinePush >= 260) {
             const fence = extractStreamingHtmlFence(rawMarkdown);
@@ -2286,7 +2447,9 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       if (visibleAtDone && splitState.open && (splitState.tab === 'steps' || splitState.tab === 'inside')) {
         renderSplitCanvas();
       }
-      await Promise.all([refreshSessions(), loadRsi(), pollStatus(true)]);
+      const doneJobs = [refreshSessions(), pollStatus(true)];
+      if (document.body.dataset.activeView === 'rsi') doneJobs.push(loadRsi());
+      await Promise.all(doneJobs);
       // Pick up async model-generated thread title right after turn completion
       setTimeout(() => { refreshSessions(); }, 1500);
       if (isVisibleSession()) {
@@ -2790,11 +2953,15 @@ async function init() {
   let lastTaHeight = '';
   const syncTextareaHeight = () => {
     taResizeRaf = 0;
-    if (!ta.value) {
+    const val = ta.value;
+    if (!val) {
       if (lastTaHeight !== '') {
         ta.style.height = '';
         lastTaHeight = '';
       }
+      return;
+    }
+    if (lastTaHeight === '' && val.length < 48 && !val.includes('\n')) {
       return;
     }
     ta.style.height = 'auto';
@@ -3244,7 +3411,12 @@ async function init() {
   $('#dc-stop').onclick = () => saveDiscord(false);
   $('#sms-save').onclick = saveSms;
 
-  await Promise.all([pollStatus(true), loadModels(true), refreshSessions(), loadGateways(), loadRsi()]);
+  await Promise.all([pollStatus(true), loadModels(true), refreshSessions()]);
+  // Defer non-chat settings/telemetry requests off the critical boot path so
+  // interactive chat and window.__modestyReady settle immediately.
+  setTimeout(() => {
+    if (!document.hidden) loadGateways();
+  }, 450);
 
   // Truncated exponential backoff with jitter when offline/failing; pause while hidden.
   let statusFailCount = 0;

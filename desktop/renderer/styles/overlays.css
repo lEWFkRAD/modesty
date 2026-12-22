@@ -1212,10 +1212,13 @@ body[data-postfx-state="approval"] { --postfx-state-color: var(--m01-led-coral);
   pointer-events: none;
   z-index: var(--z-toast);
   overflow: hidden;
+  contain: strict;
   transition: opacity 0.16s ease;
 }
-body:not([data-active-view="chat"]):not([data-active-view="appearance"]) .m01-postfx-stack { opacity: 0; }
+.m01-postfx-stack.is-all-off,
+body:not([data-active-view="chat"]):not([data-active-view="appearance"]) .m01-postfx-stack { display: none; }
 .m01-postfx-stack .pp-layer { position: absolute; inset: 0; pointer-events: none; }
+.m01-postfx-stack .pp-layer.is-off { display: none; }
 .m01-postfx-stack .pp-vignette {
   background: radial-gradient(ellipse at center, transparent 54%, rgba(0, 0, 0, calc(var(--fx-vignette) * 0.45)) 100%);
 }
@@ -1243,7 +1246,7 @@ body:not([data-active-view="chat"]):not([data-active-view="appearance"]) .m01-po
   animation: m01StateBreath 2.8s ease-in-out infinite;
 }
 body[data-postfx-state="idle"] .m01-postfx-stack .pp-state-glow,
-body:not([data-postfx-state]) .m01-postfx-stack .pp-state-glow { opacity: 0; animation: none; will-change: auto; }
+body:not([data-postfx-state]) .m01-postfx-stack .pp-state-glow { display: none; opacity: 0; animation: none; will-change: auto; }
 
 .m01-postfx-stack .pp-fringe {
   box-shadow:

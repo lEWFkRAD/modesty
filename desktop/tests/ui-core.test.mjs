@@ -475,3 +475,96 @@ test('SetupWizard preserves keyboard focus on pack card selection and contains z
   assert.equal(focusedPack, 'pack-b', 'Focus must be restored onto newly rendered Pack B button');
   assert.equal(ctx.document.activeElement.dataset.setupPack, 'pack-b');
 });
+
+test('Incremental streaming markdown blocks and code highlighting match full pass', () => {
+  const utilsSrc = read('renderer/modules/utils.js');
+  const mdBlocksSrc = read('renderer/modules/markdown-blocks.js');
+  const appSrc = read('renderer/app.js');
+
+  const ctx = {
+    window: {},
+    document: { querySelector: () => null, querySelectorAll: () => [], documentElement: {} },
+    frameSeq: 0,
+    API: 'http://127.0.0.1:8790',
+    HOME_DIR: '/home/tester',
+  };
+  vm.runInNewContext(utilsSrc, ctx);
+  ctx.escHtml = ctx.window.ModestyUtils.escHtml;
+  ctx.escAttr = ctx.escHtml;
+  ctx.unescapeBasicEntities = (s) =>
+    String(s || '').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+  ctx.resolveAssetSrc = (s) => String(s || '');
+
+  const sSplit = appSrc.indexOf('function splitStableMarkdownBlocks(raw)');
+  const eSplit = appSrc.indexOf('\n/* ── Sandboxed HTML/SVG Preview', sSplit);
+  vm.runInNewContext(appSrc.slice(sSplit, eSplit), ctx);
+
+  const sInline = appSrc.indexOf('const INLINE_HTML_TAGS = new Set');
+  const eInline = appSrc.indexOf('\n/* ── Global Event Delegation', sInline);
+  vm.runInNewContext(appSrc.slice(sInline, eInline), ctx);
+  vm.runInNewContext(mdBlocksSrc, ctx);
+
+  const sampleDoc = [
+    '# Heading',
+    '',
+    'Intro paragraph with `code`.',
+    '',
+    '- item 1',
+    '- item 2',
+    '',
+    '```rust',
+    'pub fn demo(x: usize) -> usize { // comment',
+    '    let msg = "hello world";',
+    '    if x > 0 { x + 1 } else { 0 }',
+    '}',
+    '```',
+    '',
+    'Closing paragraph.',
+  ].join('\n');
+
+  let committed = [];
+  let frozenCount = 0;
+  let frozenOffset = 0;
+  for (let len = 1; len <= sampleDoc.length; len += 3) {
+    const slice = sampleDoc.slice(0, len);
+    const scanSlice = frozenOffset > 0 ? slice.slice(frozenOffset) : slice;
+    const { stable, blockNextStarts, tail } = ctx.splitStableMarkdownBlocksWithOffsets(scanSlice);
+    const totalStable = frozenCount + stable.length;
+    let d = frozenCount;
+    while (d < committed.length && d < totalStable && committed[d] === stable[d - frozenCount]) d++;
+    committed.length = d;
+    for (let i = d; i < totalStable; i++) {
+      committed.push(stable[i - frozenCount]);
+    }
+    if (stable.length >= 2) {
+      const newlyFrozen = stable.length - 1;
+      frozenOffset += blockNextStarts[newlyFrozen - 1];
+      frozenCount += newlyFrozen;
+    }
+    const ref = ctx.splitStableMarkdownBlocks(slice);
+    assert.deepEqual(committed, [...ref.stable], `stable mismatch at len=${len}`);
+    assert.equal(tail, ref.tail, `tail mismatch at len=${len}`);
+  }
+
+  const bigCode = Array.from({ length: 40 }, (_, i) => `const line_${i} = "val_${i}"; // num ${i}`).join('\n');
+  let streamedHtml = '';
+  for (let cut = 50; cut <= bigCode.length; cut += 77) {
+    streamedHtml = ctx.highlightCodeStreaming(bigCode.slice(0, cut), 'js');
+    assert.equal(streamedHtml, ctx.highlightCode(bigCode.slice(0, cut), 'js'), `highlight mismatch at cut=${cut}`);
+  }
+  assert.equal(ctx.highlightCodeStreaming(bigCode, 'js'), ctx.highlightCode(bigCode, 'js'));
+  const blockCommentCode = '/* multi\nline */\nconst a = 1;\n'.repeat(15);
+  assert.equal(ctx.highlightCodeStreaming(blockCommentCode, 'js'), ctx.highlightCode(blockCommentCode, 'js'));
+});
+
+test('Desktop GUI performance invariants: lazy Theme Studio, postfx layer culling, and gated m01 observers', () => {
+  const ts = read('renderer/modules/theme-studio.js');
+  const pfx = read('renderer/modules/postfx.js');
+  const pill = read('renderer/modules/m01-pill-theme.js');
+  const bg = read('renderer/modules/theme-bg-engine.js');
+
+  assert.match(ts, /function bootThemeStudio\(/, 'Theme Studio must lazy-boot without rendering hidden DOM on startup');
+  assert.match(pfx, /grainVisible/, 'postfx must cull near-invisible grain overlay to avoid full-screen mix-blend-mode cost');
+  assert.match(pill, /syncSubtreeObserver/, 'm01-pill-theme must gate subtree MutationObservers to when m01-pill is active');
+  assert.match(bg, /canvasSizeCache/, 'ThemeBgEngine must cache canvas CSS size instead of calling getBoundingClientRect every frame');
+});

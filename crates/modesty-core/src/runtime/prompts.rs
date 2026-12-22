@@ -1244,49 +1244,6 @@ pub(crate) fn cap_prompt_section(text: &str, max_bytes: usize, pointer: &str) ->
     }
 }
 
-/// Terse system lead for `HarnessMode::Lean` that preserves callable workspace/TIR tools,
-/// `file_attach`, `web_search`/`web_fetch`, `describe_tool`, and authority rules.
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) fn lean_local_system_lead(profile: &ModelProfile) -> String {
-    let default_tools: &[&str] = if profile.is_tir {
-        &[
-            "read_file",
-            "search_files",
-            "edit_file",
-            "write_file",
-            "terminal",
-            "sys_probe",
-            "file_attach",
-            "web_search",
-            "web_fetch",
-            "memory_update",
-            "hindsight_recall",
-            "load_skill",
-            "ask_user",
-            "describe_tool",
-        ]
-    } else {
-        &[
-            "read_file",
-            "search_files",
-            "list_dir",
-            "edit_file",
-            "write_file",
-            "terminal",
-            "file_attach",
-            "web_search",
-            "web_fetch",
-            "memory_update",
-            "hindsight_recall",
-            "load_skill",
-            "ask_user",
-            "describe_tool",
-        ]
-    };
-    lean_local_system_lead_for_tools(profile, default_tools)
-}
-
 pub(crate) fn lean_local_system_lead_for_tools(
     profile: &ModelProfile,
     callable_tool_names: &[&str],

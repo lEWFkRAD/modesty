@@ -256,9 +256,11 @@ fn rsi_prompt_spec_and_fast_loop_cli_parsing_and_config_defaults() {
         })
     ));
 
-    let mut cfg = ModestyConfig::default();
-    cfg.base_url = "http://127.0.0.1:8010/v1".to_string();
-    cfg.model = "glimmer-1.5-abliterated".to_string();
+    let cfg = ModestyConfig {
+        base_url: "http://127.0.0.1:8010/v1".to_string(),
+        model: "glimmer-1.5-abliterated".to_string(),
+        ..Default::default()
+    };
     assert_eq!(
         resolve_fast_loop_defaults(&cfg, None, None),
         (
@@ -283,12 +285,14 @@ async fn rsi_prompt_spec_readonly_respects_flags_and_spawns_zero_plugins() {
         "name = \"bad\"\nenabled = true\ncommand = \"/nonexistent/mcp-bin\"\n",
     )
     .unwrap();
-    let mut cfg = ModestyConfig::default();
-    cfg.data_dir = data_dir.to_string_lossy().to_string();
-    cfg.cwd = tmp.path().to_string_lossy().to_string();
-    cfg.model = "glimmer-1.5-abliterated".to_string();
-    cfg.harness_mode = HarnessMode::Minimal;
-    cfg.base_url = "http://127.0.0.1:8010/v1".to_string();
+    let cfg = ModestyConfig {
+        data_dir: data_dir.to_string_lossy().to_string(),
+        cwd: tmp.path().to_string_lossy().to_string(),
+        model: "glimmer-1.5-abliterated".to_string(),
+        harness_mode: HarnessMode::Minimal,
+        base_url: "http://127.0.0.1:8010/v1".to_string(),
+        ..Default::default()
+    };
     cfg.save_to(&data_dir.join("config.toml")).unwrap();
     std::fs::write(
         data_dir.join("pinned_guardrails.json"),
@@ -315,10 +319,9 @@ async fn rsi_prompt_spec_readonly_respects_flags_and_spawns_zero_plugins() {
     ])
     .unwrap();
 
-    let with_pinned =
-        build_rsi_prompt_spec_readonly(&cli, None, None, false)
-            .await
-            .unwrap();
+    let with_pinned = build_rsi_prompt_spec_readonly(&cli, None, None, false)
+        .await
+        .unwrap();
     assert_eq!(with_pinned.model, "glimmer-1.5-abliterated");
     assert_eq!(with_pinned.harness_mode, HarnessMode::Minimal);
     assert!(with_pinned.pinned_guardrails_block.is_some());
@@ -329,14 +332,10 @@ async fn rsi_prompt_spec_readonly_respects_flags_and_spawns_zero_plugins() {
         .base_system_prompt
         .contains("## Pinned RSI Guardrails (auto-verified)"));
 
-    let without_pinned = build_rsi_prompt_spec_readonly(
-        &cli,
-        Some("qwen4-35b-a3b"),
-        Some("standard"),
-        true,
-    )
-    .await
-    .unwrap();
+    let without_pinned =
+        build_rsi_prompt_spec_readonly(&cli, Some("qwen4-35b-a3b"), Some("standard"), true)
+            .await
+            .unwrap();
     assert_eq!(without_pinned.model, "qwen4-35b-a3b");
     assert_eq!(without_pinned.harness_mode, HarnessMode::Standard);
     assert!(without_pinned.pinned_guardrails_block.is_none());

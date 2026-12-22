@@ -1163,8 +1163,7 @@ for line in sys.stdin:
 
         // 1. read_file on a directory gives exact list_dir/fs_inspect hint.
         let dir_out =
-            BuiltinToolExecutor::execute_read_file(&ctx, &serde_json::json!({"path": "sub"}))
-                .await;
+            BuiltinToolExecutor::execute_read_file(&ctx, &serde_json::json!({"path": "sub"})).await;
         assert!(!dir_out.ok);
         assert_eq!(
             dir_out.output,
@@ -1178,7 +1177,9 @@ for line in sys.stdin:
         )
         .await;
         assert!(!sys_out.ok);
-        assert!(sys_out.output.contains("use terminal (cat/head) or sys_probe"));
+        assert!(sys_out
+            .output
+            .contains("use terminal (cat/head) or sys_probe"));
 
         let proc_out = BuiltinToolExecutor::execute_read_file(
             &ctx,
@@ -1186,25 +1187,25 @@ for line in sys.stdin:
         )
         .await;
         assert!(!proc_out.ok);
-        assert!(proc_out.output.contains("use terminal (cat/head) or sys_probe"));
+        assert!(proc_out
+            .output
+            .contains("use terminal (cat/head) or sys_probe"));
 
         // 3. read_file on /sys/... I/O error without scope restriction also includes hint.
-        let unscoped_ctx = ToolExecutionContext {
-            scope: None,
-            ..ctx
-        };
+        let unscoped_ctx = ToolExecutionContext { scope: None, ..ctx };
         let sys_io = BuiltinToolExecutor::execute_read_file(
             &unscoped_ctx,
             &serde_json::json!({"path": "/sys/nonexistent_modesty_probe_attr"}),
         )
         .await;
         assert!(!sys_io.ok);
-        assert!(sys_io.output.contains("use terminal (cat/head) or sys_probe"));
+        assert!(sys_io
+            .output
+            .contains("use terminal (cat/head) or sys_probe"));
 
         // 4. search_files with empty pattern and glob returns exact parameter hint.
         let empty_sf =
-            BuiltinToolExecutor::execute_search_files(&unscoped_ctx, &serde_json::json!({}))
-                .await;
+            BuiltinToolExecutor::execute_search_files(&unscoped_ctx, &serde_json::json!({})).await;
         assert!(!empty_sf.ok);
         assert!(empty_sf.output.contains("'pattern'"));
         assert!(empty_sf.output.contains("'glob'"));

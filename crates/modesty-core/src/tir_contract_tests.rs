@@ -35,7 +35,6 @@ fn tool_names(specs: &[serde_json::Value]) -> Vec<String> {
         .collect()
 }
 
-
 #[test]
 fn tir_read_advice_neutral_is_capability_neutral_and_actionable() {
     // Exact text handed to the pending nudge (round_loop.rs: tir_read_advice).
@@ -45,13 +44,30 @@ fn tir_read_advice_neutral_is_capability_neutral_and_actionable() {
     assert!(hint.contains("different approach"), "hint={hint}");
     assert!(hint.contains("check what you already have"), "hint={hint}");
     assert!(hint.contains("different way"), "hint={hint}");
-    assert!(hint.contains("use the evidence you gathered"), "hint={hint}");
+    assert!(
+        hint.contains("use the evidence you gathered"),
+        "hint={hint}"
+    );
     for forbidden in [
-        "fs_inspect", "read_file", "search_files", "sys_probe", "kb_recall",
-        "sandbox_shell", "terminal", "shell", "TIR", "native", "in-GPU", "GPU",
-        "0 native", "read-only",
+        "fs_inspect",
+        "read_file",
+        "search_files",
+        "sys_probe",
+        "kb_recall",
+        "sandbox_shell",
+        "terminal",
+        "shell",
+        "TIR",
+        "native",
+        "in-GPU",
+        "GPU",
+        "0 native",
+        "read-only",
     ] {
-        assert!(!hint.contains(forbidden), "neutral hint names/claims {forbidden:?}: {hint}");
+        assert!(
+            !hint.contains(forbidden),
+            "neutral hint names/claims {forbidden:?}: {hint}"
+        );
     }
     // Default/control and incorrect values keep legacy wording.
     assert_eq!(tir_read_advice(""), tir_read_advice("legacy"));

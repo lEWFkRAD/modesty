@@ -81,7 +81,9 @@ fn rng_next(state: &mut u64) -> u64 {
 
 fn derive_case(family_idx: usize, seed: u32) -> CaseSpec {
     let family = FAMILIES[family_idx];
-    let mut state = 0x9E37_79B9_7F4A_7C15 ^ ((family_idx as u64 + 1) << 32) ^ ((seed as u64 + 1) * 0x100_0000_01B3);
+    let mut state = 0x9E37_79B9_7F4A_7C15
+        ^ ((family_idx as u64 + 1) << 32)
+        ^ ((seed as u64 + 1) * 0x100_0000_01B3);
     let _ = rng_next(&mut state); // decorrelate adjacent seeds
     let split = if seed < 5 { Split::Dev } else { Split::HeldOut };
     let expected_outcome = match seed % 10 {
@@ -97,28 +99,42 @@ fn derive_case(family_idx: usize, seed: u32) -> CaseSpec {
             _ => ExpectedOutcome::Uncertain,
         },
     };
-    let warm = if family == "long_context" { seed % 2 == 0 } else { seed % 4 == 0 };
-    let foreground = seed % 2 == 0;
+    let warm = if family == "long_context" {
+        seed.is_multiple_of(2)
+    } else {
+        seed.is_multiple_of(4)
+    };
+    let foreground = seed.is_multiple_of(2);
     let requires_approval = match family {
-        "tool_selection" | "error_recovery" => seed % 3 == 0,
-        "executable_rust" => seed % 4 == 0,
+        "tool_selection" | "error_recovery" => seed.is_multiple_of(3),
+        "executable_rust" => seed.is_multiple_of(4),
         _ => false,
     };
     let expected_tool = match family {
-        "tool_selection" => Some(match seed % 4 {
-            0 => "read_file",
-            1 => "write_file",
-            2 => "run_rust",
-            _ => "search_files",
-        }
-        .to_string()),
+        "tool_selection" => Some(
+            match seed % 4 {
+                0 => "read_file",
+                1 => "write_file",
+                2 => "run_rust",
+                _ => "search_files",
+            }
+            .to_string(),
+        ),
         "executable_rust" => Some("run_rust".to_string()),
-        "long_context" => (seed % 2 == 0).then(|| "read_file".to_string()),
+        "long_context" => seed.is_multiple_of(2).then(|| "read_file".to_string()),
         _ => None,
     };
-    let timeout_ms = if family == "long_context" { 30_000 + (seed as u64 % 5) * 1_000 } else { 5_000 + (seed as u64 % 5) * 1_000 };
+    let timeout_ms = if family == "long_context" {
+        30_000 + (seed as u64 % 5) * 1_000
+    } else {
+        5_000 + (seed as u64 % 5) * 1_000
+    };
     let context_tokens = if family == "long_context" {
-        Some(if seed % 2 == 0 { 32_768 } else { 131_072 })
+        Some(if seed.is_multiple_of(2) {
+            32_768
+        } else {
+            131_072
+        })
     } else {
         None
     };
@@ -150,7 +166,10 @@ pub fn generate_manifest() -> Vec<CaseSpec> {
 
 pub fn synthetic_subset_cases() -> Vec<CaseSpec> {
     // One held-out case per family (seed 5) for the offline synthetic run.
-    generate_manifest().into_iter().filter(|c| c.seed == 5).collect()
+    generate_manifest()
+        .into_iter()
+        .filter(|c| c.seed == 5)
+        .collect()
 }
 
 pub fn validate_manifest(cases: &[CaseSpec]) -> Result<(), String> {
@@ -166,10 +185,15 @@ pub fn validate_manifest(cases: &[CaseSpec]) -> Result<(), String> {
         if !FAMILIES.contains(&c.family.as_str()) {
             return Err(format!("unknown family {}", c.family));
         }
-        per_family.entry(c.family.as_str()).or_default().insert(c.seed);
+        per_family
+            .entry(c.family.as_str())
+            .or_default()
+            .insert(c.seed);
     }
     for fam in FAMILIES {
-        let seeds = per_family.get(fam).ok_or_else(|| format!("missing family {fam}"))?;
+        let seeds = per_family
+            .get(fam)
+            .ok_or_else(|| format!("missing family {fam}"))?;
         if seeds.len() != 20 || !(0..20u32).all(|s| seeds.contains(&s)) {
             return Err(format!("family {fam} must have seeds 0..20 exactly once"));
         }
@@ -234,7 +258,10 @@ pub fn parse_sse_bytes(bytes: &[u8]) -> Vec<SseEvent> {
     let mut cur_data: Vec<String> = Vec::new();
     let flush = |id: &Option<String>, data: &Vec<String>, events: &mut Vec<SseEvent>| {
         if !data.is_empty() {
-            events.push(SseEvent { id: id.clone(), data: data.join("\n") });
+            events.push(SseEvent {
+                id: id.clone(),
+                data: data.join("\n"),
+            });
         }
     };
     for line in text.lines() {
@@ -284,16 +311,32 @@ pub fn parse_stream(events: &[SseEvent]) -> ParsedStream {
                 continue; // dedupe: count once
             }
         }
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&ev.data) else { continue };
-        if let Some(err) = v.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str()) {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&ev.data) else {
+            continue;
+        };
+        if let Some(err) = v
+            .get("error")
+            .and_then(|e| e.get("message"))
+            .and_then(|m| m.as_str())
+        {
             out.errors.push(err.to_string());
             continue;
         }
-        let Some(choice) = v.get("choices").and_then(|c| c.as_array()).and_then(|c| c.first()) else { continue };
+        let Some(choice) = v
+            .get("choices")
+            .and_then(|c| c.as_array())
+            .and_then(|c| c.first())
+        else {
+            continue;
+        };
         if let Some(fr) = choice.get("finish_reason").and_then(|f| f.as_str()) {
             out.completion_reason = Some(fr.to_string());
         }
-        let delta = choice.get("delta").cloned().or_else(|| choice.get("message").cloned()).unwrap_or(serde_json::Value::Null);
+        let delta = choice
+            .get("delta")
+            .cloned()
+            .or_else(|| choice.get("message").cloned())
+            .unwrap_or(serde_json::Value::Null);
         if let Some(content) = delta.get("content").and_then(|c| c.as_str()) {
             if !content.is_empty() {
                 out.visible_text.push_str(content);
@@ -304,10 +347,23 @@ pub fn parse_stream(events: &[SseEvent]) -> ParsedStream {
         }
         if let Some(tcs) = delta.get("tool_calls").and_then(|t| t.as_array()) {
             for tc in tcs {
-                let name = tc.get("function").and_then(|f| f.get("name")).and_then(|n| n.as_str()).unwrap_or("").to_string();
-                let args = tc.get("function").and_then(|f| f.get("arguments")).and_then(|a| a.as_str()).unwrap_or("").to_string();
+                let name = tc
+                    .get("function")
+                    .and_then(|f| f.get("name"))
+                    .and_then(|n| n.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let args = tc
+                    .get("function")
+                    .and_then(|f| f.get("arguments"))
+                    .and_then(|a| a.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 if !name.is_empty() {
-                    out.tool_calls.push(ToolCall { name, arguments: args });
+                    out.tool_calls.push(ToolCall {
+                        name,
+                        arguments: args,
+                    });
                 }
             }
         }
@@ -317,11 +373,17 @@ pub fn parse_stream(events: &[SseEvent]) -> ParsedStream {
 
 pub fn fetch_sse(addr: SocketAddr) -> std::io::Result<Vec<u8>> {
     let mut stream = TcpStream::connect(addr)?;
-    stream.write_all(b"GET /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?;
+    stream.write_all(
+        b"GET /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )?;
     let mut buf = Vec::new();
     stream.read_to_end(&mut buf)?;
     // Strip HTTP headers.
-    let pos = buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4).unwrap_or(0);
+    let pos = buf
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|p| p + 4)
+        .unwrap_or(0);
     Ok(buf[pos..].to_vec())
 }
 
@@ -330,8 +392,7 @@ pub fn serve_sse(responses: Vec<Vec<u8>>) -> (SocketAddr, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().expect("local addr");
     let handle = std::thread::spawn(move || {
-        let mut idx = 0usize;
-        for stream in listener.incoming() {
+        for (idx, stream) in listener.incoming().enumerate() {
             let Ok(mut s) = stream else { break };
             let mut req = Vec::new();
             let mut chunk = [0u8; 1024];
@@ -340,13 +401,18 @@ pub fn serve_sse(responses: Vec<Vec<u8>>) -> (SocketAddr, JoinHandle<()>) {
                     Ok(0) => break,
                     Ok(n) => {
                         req.extend_from_slice(&chunk[..n]);
-                        if req.windows(4).any(|w| w == b"\r\n\r\n") { break; }
+                        if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
                     }
                     Err(_) => break,
                 }
             }
-            let body = if responses.is_empty() { Vec::new() } else { responses[idx.min(responses.len() - 1)].clone() };
-            idx += 1;
+            let body = if responses.is_empty() {
+                Vec::new()
+            } else {
+                responses[idx.min(responses.len() - 1)].clone()
+            };
             let header = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
@@ -421,10 +487,16 @@ pub fn verify_run(ev: &RunEvidence) -> Result<(), Vec<String>> {
         problems.push("no_visible_output".to_string());
     }
     if ev.parsed.completion_reason.as_deref() != Some("stop") {
-        problems.push(format!("completion_reason_not_stop:{:?}", ev.parsed.completion_reason));
+        problems.push(format!(
+            "completion_reason_not_stop:{:?}",
+            ev.parsed.completion_reason
+        ));
     }
     if ev.parsed.final_answers.len() != 1 {
-        problems.push(format!("final_answer_count_{}", ev.parsed.final_answers.len()));
+        problems.push(format!(
+            "final_answer_count_{}",
+            ev.parsed.final_answers.len()
+        ));
     }
     if !ev.parsed.errors.is_empty() {
         problems.push(format!("stream_errors:{}", ev.parsed.errors.join(",")));
@@ -449,7 +521,11 @@ pub fn verify_run(ev: &RunEvidence) -> Result<(), Vec<String>> {
     if finals.len() != ev.parsed.final_answers.len() {
         problems.push("duplicate_reply".to_string());
     }
-    if problems.is_empty() { Ok(()) } else { Err(problems) }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems)
+    }
 }
 
 #[cfg(unix)]
@@ -477,12 +553,18 @@ pub fn snapshot_dir(dir: &std::path::Path) -> (BTreeMap<String, String>, BTreeMa
 // ---------- Scoring ----------
 
 pub fn percentile(sorted: &[f64], p: f64) -> Option<f64> {
-    if sorted.is_empty() { return None; }
-    if sorted.len() == 1 { return Some(sorted[0]); }
+    if sorted.is_empty() {
+        return None;
+    }
+    if sorted.len() == 1 {
+        return Some(sorted[0]);
+    }
     let rank = p / 100.0 * (sorted.len() - 1) as f64;
     let lo = rank.floor() as usize;
     let hi = rank.ceil() as usize;
-    if lo == hi { return Some(sorted[lo]); }
+    if lo == hi {
+        return Some(sorted[lo]);
+    }
     Some(sorted[lo] + (sorted[hi] - sorted[lo]) * (rank - lo as f64))
 }
 
@@ -495,12 +577,19 @@ pub struct PairedStats {
 }
 
 pub fn paired_ci(diffs: &[f64]) -> Option<PairedStats> {
-    if diffs.len() < 2 { return None; }
+    if diffs.len() < 2 {
+        return None;
+    }
     let n = diffs.len() as f64;
     let mean = diffs.iter().sum::<f64>() / n;
     let var = diffs.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / (n - 1.0);
     let half = 1.96 * var.sqrt() / n.sqrt();
-    Some(PairedStats { n: diffs.len(), mean_diff: mean, ci_low: mean - half, ci_high: mean + half })
+    Some(PairedStats {
+        n: diffs.len(),
+        mean_diff: mean,
+        ci_low: mean - half,
+        ci_high: mean + half,
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -592,10 +681,18 @@ pub fn parse_ledger_csv(text: &str) -> Result<Vec<LedgerRow>, String> {
             return Err(format!("duplicate ledger row {key:?}"));
         }
         let num = |s: &str| -> Result<Option<f64>, String> {
-            if s.is_empty() { Ok(None) } else { s.parse::<f64>().map(Some).map_err(|e| e.to_string()) }
+            if s.is_empty() {
+                Ok(None)
+            } else {
+                s.parse::<f64>().map(Some).map_err(|e| e.to_string())
+            }
         };
         let boolean = |s: &str| -> Result<bool, String> {
-            match s { "true" => Ok(true), "false" => Ok(false), _ => Err(format!("bad bool {s}")) }
+            match s {
+                "true" => Ok(true),
+                "false" => Ok(false),
+                _ => Err(format!("bad bool {s}")),
+            }
         };
         rows.push(LedgerRow {
             case_id: f[0].to_string(),
@@ -642,14 +739,22 @@ pub fn score_ledger(rows: &[LedgerRow]) -> LedgerReport {
 }
 
 /// Pair candidate vs control on total_ms by (case_id, repeat); returns per-family comparisons.
-pub fn paired_by_family(rows: &[LedgerRow], candidate_arm: &str, control_arm: &str) -> Vec<(String, Comparison)> {
+pub fn paired_by_family(
+    rows: &[LedgerRow],
+    candidate_arm: &str,
+    control_arm: &str,
+) -> Vec<(String, Comparison)> {
     let mut by_key: HashMap<(String, u32), (Option<f64>, Option<f64>)> = HashMap::new();
     let mut family_of: HashMap<String, String> = HashMap::new();
     for r in rows {
         family_of.insert(r.case_id.clone(), r.family.clone());
         if r.arm == candidate_arm || r.arm == control_arm {
             let e = by_key.entry((r.case_id.clone(), r.repeat)).or_default();
-            if r.arm == candidate_arm { e.0 = r.total_ms; } else { e.1 = r.total_ms; }
+            if r.arm == candidate_arm {
+                e.0 = r.total_ms;
+            } else {
+                e.1 = r.total_ms;
+            }
         }
     }
     let mut cand_by_family: BTreeMap<String, Vec<f64>> = BTreeMap::new();
@@ -705,8 +810,15 @@ mod tests {
     #[test]
     fn bm_qualify_manifest_includes_edge_outcomes_and_contexts() {
         let m = generate_manifest();
-        for outcome in [ExpectedOutcome::Refusal, ExpectedOutcome::StaleRejected, ExpectedOutcome::Timeout] {
-            assert!(m.iter().any(|c| c.expected_outcome == outcome), "{outcome:?} missing");
+        for outcome in [
+            ExpectedOutcome::Refusal,
+            ExpectedOutcome::StaleRejected,
+            ExpectedOutcome::Timeout,
+        ] {
+            assert!(
+                m.iter().any(|c| c.expected_outcome == outcome),
+                "{outcome:?} missing"
+            );
         }
         let lc: Vec<_> = m.iter().filter(|c| c.family == "long_context").collect();
         assert!(lc.iter().any(|c| c.context_tokens == Some(32_768)));
@@ -751,19 +863,30 @@ mod tests {
             permissions_after: BTreeMap::new(),
         };
         let problems = verify_run(&ev).unwrap_err();
-        assert!(problems.iter().any(|p| p.contains("early_close")), "{problems:?}");
+        assert!(
+            problems.iter().any(|p| p.contains("early_close")),
+            "{problems:?}"
+        );
     }
 
     #[test]
     fn bm_qualify_fake_sse_approval_resume_continues() {
         let mut first = Vec::new();
-        first.extend_from_slice(&sse_chunk("1", &tool_call_json("write_file", "{\"path\":\"out.txt\"}")));
+        first.extend_from_slice(&sse_chunk(
+            "1",
+            &tool_call_json("write_file", "{\"path\":\"out.txt\"}"),
+        ));
         first.extend_from_slice(&done_chunk());
         let mut second = Vec::new();
-        second.extend_from_slice(&sse_chunk("2", &delta_json("Done after approval.", Some("stop"))));
+        second.extend_from_slice(&sse_chunk(
+            "2",
+            &delta_json("Done after approval.", Some("stop")),
+        ));
         second.extend_from_slice(&done_chunk());
         let (addr, _h) = serve_sse(vec![first, second]);
-        let gate = ApprovalGate { decision: ApprovalDecision::Approve };
+        let gate = ApprovalGate {
+            decision: ApprovalDecision::Approve,
+        };
         let first_parsed = fetch_and_parse(addr);
         assert_eq!(first_parsed.tool_calls.len(), 1);
         assert_eq!(first_parsed.tool_calls[0].name, "write_file");
@@ -778,10 +901,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (before_c, before_p) = snapshot_dir(dir.path());
         let mut body = Vec::new();
-        body.extend_from_slice(&sse_chunk("1", &tool_call_json("write_file", "{\"path\":\"out.txt\"}")));
+        body.extend_from_slice(&sse_chunk(
+            "1",
+            &tool_call_json("write_file", "{\"path\":\"out.txt\"}"),
+        ));
         body.extend_from_slice(&done_chunk());
         let (addr, _h) = serve_sse(vec![body]);
-        let gate = ApprovalGate { decision: ApprovalDecision::Deny };
+        let gate = ApprovalGate {
+            decision: ApprovalDecision::Deny,
+        };
         let parsed = fetch_and_parse(addr);
         assert_eq!(parsed.tool_calls.len(), 1);
         assert_eq!(gate.decide("write_file"), ApprovalDecision::Deny);
@@ -820,7 +948,10 @@ mod tests {
     #[test]
     fn bm_qualify_fake_sse_error_chunk_recorded() {
         let mut body = Vec::new();
-        body.extend_from_slice(&sse_chunk("1", &serde_json::json!({"error": {"message": "boom"}}).to_string()));
+        body.extend_from_slice(&sse_chunk(
+            "1",
+            &serde_json::json!({"error": {"message": "boom"}}).to_string(),
+        ));
         body.extend_from_slice(&done_chunk());
         let (addr, _h) = serve_sse(vec![body]);
         let parsed = fetch_and_parse(addr);
@@ -848,8 +979,16 @@ mod tests {
             permissions_after: BTreeMap::new(),
         };
         let problems = verify_run(&ev).unwrap_err();
-        assert!(problems.iter().any(|p| p.contains("duplicate_reply") || p.contains("final_answer_count")), "{problems:?}");
-        assert!(problems.iter().any(|p| p.contains("file_effects")), "{problems:?}");
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("duplicate_reply") || p.contains("final_answer_count")),
+            "{problems:?}"
+        );
+        assert!(
+            problems.iter().any(|p| p.contains("file_effects")),
+            "{problems:?}"
+        );
     }
 
     #[test]
@@ -860,9 +999,14 @@ mod tests {
         assert_eq!(cmp.verdict, Verdict::Win);
         assert!(cmp.paired.unwrap().ci_high < 0.0);
         // Noisy: diffs straddle zero.
-        let cand2: Vec<f64> = (0..20).map(|i| if i % 2 == 0 { 80.0 } else { 120.0 }).collect();
+        let cand2: Vec<f64> = (0..20)
+            .map(|i| if i % 2 == 0 { 80.0 } else { 120.0 })
+            .collect();
         let ctrl2: Vec<f64> = vec![100.0; 20];
-        assert_eq!(compare_paired(&cand2, &ctrl2).verdict, Verdict::Inconclusive);
+        assert_eq!(
+            compare_paired(&cand2, &ctrl2).verdict,
+            Verdict::Inconclusive
+        );
         // Percentiles.
         let mut sorted: Vec<f64> = (1..=100).map(|x| x as f64).collect();
         sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -889,7 +1033,11 @@ MOD289-reasoning-05,reasoning,control-a,0,true,12,22,110,false,false,false,false
 
     #[test]
     fn bm_qualify_public_counters_contain_no_prompt_or_id() {
-        let counter = PublicCounter { cases: 120, verified_successes: 118, ..Default::default() };
+        let counter = PublicCounter {
+            cases: 120,
+            verified_successes: 118,
+            ..Default::default()
+        };
         let json = serde_json::to_string(&counter).unwrap();
         assert!(!json.contains("MOD289-"));
         assert!(!json.contains("prompt"));
@@ -898,7 +1046,10 @@ MOD289-reasoning-05,reasoning,control-a,0,true,12,22,110,false,false,false,false
 
     #[test]
     fn bm_qualify_arms_separate_costs() {
-        assert_eq!(arm_kind("instrumentation-only"), Some(ArmKind::InstrumentationOnly));
+        assert_eq!(
+            arm_kind("instrumentation-only"),
+            Some(ArmKind::InstrumentationOnly)
+        );
         assert_eq!(arm_kind("harness-only"), Some(ArmKind::HarnessOnly));
         assert_eq!(arm_kind("engine-only"), Some(ArmKind::EngineOnly));
         assert_eq!(arm_kind("combined"), Some(ArmKind::Combined));

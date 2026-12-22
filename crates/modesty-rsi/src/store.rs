@@ -16,10 +16,7 @@ pub struct RsiStore {
 
 /// Scrub common PII patterns (SSNs, emails, `/home/<user>/` or `/Users/<user>/` paths)
 /// on top of `SecretRedactor`'s API-key / credential scrubbing.
-pub fn scrub_pii_and_secrets(
-    text: &str,
-    redactor: &modesty_secrets::SecretRedactor,
-) -> String {
+pub fn scrub_pii_and_secrets(text: &str, redactor: &modesty_secrets::SecretRedactor) -> String {
     let base = redactor.scrub(text);
     let mut out = String::with_capacity(base.len());
     let bytes = base.as_bytes();
@@ -1151,11 +1148,10 @@ impl RsiStore {
         let id = reflex_id(&scope, &tool_name, &repo_key, &error_signature);
 
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let now: String = conn.query_row(
-            "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
-            [],
-            |r| r.get(0),
-        )?;
+        let now: String =
+            conn.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", [], |r| {
+                r.get(0)
+            })?;
         conn.execute(
             "INSERT INTO episodic_reflexes (
                 id, created_at, updated_at, last_seen_at,
@@ -1301,11 +1297,10 @@ impl RsiStore {
         succeeded: bool,
     ) -> Result<Option<EpisodicReflex>> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let now: String = conn.query_row(
-            "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
-            [],
-            |r| r.get(0),
-        )?;
+        let now: String =
+            conn.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", [], |r| {
+                r.get(0)
+            })?;
         let changed = if succeeded {
             conn.execute(
                 "UPDATE episodic_reflexes

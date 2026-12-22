@@ -540,7 +540,9 @@ fn sys_probe_routes_to_exec_command_not_external_plugin() {
                 assert_eq!(command, expected, "args={args}");
                 assert_eq!(timeout_secs, Some(30));
             }
-            other => panic!("sys_probe must not fall through to PluginTool/external, got {other:?}"),
+            other => {
+                panic!("sys_probe must not fall through to PluginTool/external, got {other:?}")
+            }
         }
     }
 
@@ -557,11 +559,7 @@ fn sys_probe_routes_to_exec_command_not_external_plugin() {
             ":git_branch ",
             "git -C '/tmp' branch -vv",
         ),
-        (
-            "external:sys_probe",
-            r#"{"probe": "free"}"#,
-            "free -h",
-        ),
+        ("external:sys_probe", r#"{"probe": "free"}"#, "free -h"),
     ] {
         let tc = ToolCall {
             id: "c2".into(),
@@ -580,8 +578,14 @@ fn sys_probe_routes_to_exec_command_not_external_plugin() {
     // Unwrapped read_file / search_files / fs_inspect and unknown mcp__external__* never fall through to PluginTool("external").
     for (name, raw_args) in [
         ("mcp__external__read_file", r#"{"path": "/tmp/a.rs"}"#),
-        ("mcp__external__search_files", r#"{"query": "main", "dir": "/tmp"}"#),
-        ("mcp__external__fs_inspect", r#"{"op": "read_lines", "target": "/sys/class/input/event6/device/inhibited"}"#),
+        (
+            "mcp__external__search_files",
+            r#"{"query": "main", "dir": "/tmp"}"#,
+        ),
+        (
+            "mcp__external__fs_inspect",
+            r#"{"op": "read_lines", "target": "/sys/class/input/event6/device/inhibited"}"#,
+        ),
         ("mcp__external__bogus_tool", "{}"),
     ] {
         let tc = ToolCall {
@@ -4981,17 +4985,27 @@ fn proactivity_phase6_epistemic_honesty_shell_mutations_and_compaction_digest() 
     assert!(is_likely_mutating_shell_cmd(
         "python -c \"open('a.txt','w').write('hi')\""
     ));
-    assert!(is_likely_mutating_shell_cmd("echo 'fn x() {}' > src/lib.rs"));
+    assert!(is_likely_mutating_shell_cmd(
+        "echo 'fn x() {}' > src/lib.rs"
+    ));
     assert!(is_likely_mutating_shell_cmd("rm -f src/old.rs"));
     assert!(is_likely_mutating_shell_cmd("mv src/a.rs src/b.rs"));
     assert!(!is_likely_mutating_shell_cmd("git status"));
     assert!(!is_likely_mutating_shell_cmd("cargo test --workspace"));
     assert!(!is_likely_mutating_shell_cmd("ls -la > /dev/null 2>&1"));
-    assert!(!is_likely_mutating_shell_cmd("cat /proc/cpuinfo 2>/dev/null"));
-    assert!(!is_likely_mutating_shell_cmd("git log -n 5 --oneline > /tmp/git.log"));
+    assert!(!is_likely_mutating_shell_cmd(
+        "cat /proc/cpuinfo 2>/dev/null"
+    ));
+    assert!(!is_likely_mutating_shell_cmd(
+        "git log -n 5 --oneline > /tmp/git.log"
+    ));
     assert!(!is_likely_mutating_shell_cmd("rm -rf /tmp/build_scratch && mkdir -p /tmp/build_scratch && ln -s /usr/bin/python3 /tmp/build_scratch/py"));
-    assert!(!is_likely_mutating_shell_cmd("rm -rf ~/.cache/pip target/debug __pycache__"));
-    assert!(!is_likely_mutating_shell_cmd("cp src/lib.rs /tmp/lib.rs.bak"));
+    assert!(!is_likely_mutating_shell_cmd(
+        "rm -rf ~/.cache/pip target/debug __pycache__"
+    ));
+    assert!(!is_likely_mutating_shell_cmd(
+        "cp src/lib.rs /tmp/lib.rs.bak"
+    ));
     assert!(!is_likely_mutating_shell_cmd("grep \"a > b\" src/lib.rs"));
 
     // 5. Compaction orders digest surfaces firm + owner orders concisely.

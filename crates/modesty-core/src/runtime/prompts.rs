@@ -671,8 +671,8 @@ impl ModestyRuntime {
             .unwrap_or_default();
         let head_inputs_fingerprint = {
             let dir = self.data_dir_path();
-            let pinned_raw = std::fs::read_to_string(dir.join(PINNED_GUARDRAILS_FILE))
-                .unwrap_or_default();
+            let pinned_raw =
+                std::fs::read_to_string(dir.join(PINNED_GUARDRAILS_FILE)).unwrap_or_default();
             let mut fp = format!(
                 "{}\0{}\0{}",
                 read_orders_md_capped(&firm_orders_md_path(&dir)),
@@ -1784,7 +1784,8 @@ mod prompt_efficiency_tests {
         assert!(hi_pos < lo_pos, "higher last_eval_delta must sort first");
 
         // Local Glimmer in Minimal, Standard, Lean, Auto receives pinned guardrails.
-        let glimmer = ModelProfile::from_model_and_tir_mode("glimmer-1.5-abliterated", "kernel_merge");
+        let glimmer =
+            ModelProfile::from_model_and_tir_mode("glimmer-1.5-abliterated", "kernel_merge");
         for mode in [
             HarnessMode::Standard,
             HarnessMode::Lean,
@@ -1859,11 +1860,7 @@ mod prompt_efficiency_tests {
 
         // rsi_prompt_spec is strictly read-only (does not mutate live_model or live_harness_mode).
         let spec = rt
-            .rsi_prompt_spec(
-                Some("qwen4-35b-a3b"),
-                Some(HarnessMode::Standard),
-                false,
-            )
+            .rsi_prompt_spec(Some("qwen4-35b-a3b"), Some(HarnessMode::Standard), false)
             .await;
         assert_eq!(spec.model, "qwen4-35b-a3b");
         assert_eq!(spec.harness_mode, HarnessMode::Standard);

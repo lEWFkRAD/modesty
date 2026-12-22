@@ -1384,7 +1384,11 @@ async fn exec_command_preserves_output_above_12kb_and_honors_capture_cap() {
         )
         .await;
     assert!(capped.ok, "unexpected failure: {}", capped.output);
-    assert!(capped.output.contains("stdout capped:"), "expected MAX_CAPTURE_BYTES cap notice, got {} bytes", capped.output.len());
+    assert!(
+        capped.output.contains("stdout capped:"),
+        "expected MAX_CAPTURE_BYTES cap notice, got {} bytes",
+        capped.output.len()
+    );
     assert!(capped.output.len() < 560_000);
 }
 

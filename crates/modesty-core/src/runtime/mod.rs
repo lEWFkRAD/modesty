@@ -84,13 +84,17 @@ fn sys_probe_arg_u64(args: &Value, key: &str) -> Option<u64> {
 fn sys_probe_arg_bool(args: &Value, key: &str) -> bool {
     match args.get(key) {
         Some(Value::Bool(b)) => *b,
-        Some(Value::String(s)) => matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes"),
+        Some(Value::String(s)) => {
+            matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes")
+        }
         _ => false,
     }
 }
 
 fn sys_probe_clamp(key: &str, args: &Value, default: u64, min: u64, max: u64) -> u64 {
-    sys_probe_arg_u64(args, key).unwrap_or(default).clamp(min, max)
+    sys_probe_arg_u64(args, key)
+        .unwrap_or(default)
+        .clamp(min, max)
 }
 
 fn sys_probe_valid_unit(unit: &str) -> bool {
@@ -104,10 +108,9 @@ fn sys_probe_valid_unit(unit: &str) -> bool {
 fn sys_probe_valid_rev(rev: &str) -> bool {
     !rev.is_empty()
         && rev.len() <= 80
-        && rev
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '~' | '^' | '/' | '@'))
+        && rev.chars().next().is_some_and(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '~' | '^' | '/' | '@')
+        })
         && rev.chars().all(|c| {
             c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '~' | '^' | '/' | '@' | '-')
         })

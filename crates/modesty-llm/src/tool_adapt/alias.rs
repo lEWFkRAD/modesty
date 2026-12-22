@@ -99,7 +99,11 @@ fn collapse_dotted_builtin(s: &str) -> Option<String> {
         return None;
     }
     let segs: Vec<&str> = s.split('.').collect();
-    if segs.len() < 2 || !segs.iter().all(|seg| !seg.is_empty() && is_ident_segment(seg)) {
+    if segs.len() < 2
+        || !segs
+            .iter()
+            .all(|seg| !seg.is_empty() && is_ident_segment(seg))
+    {
         return None;
     }
     let first = segs[0];
@@ -154,10 +158,7 @@ fn strip_hallucinated_namespace(raw_name: &str) -> Option<String> {
                 .map(|(head, _)| head.trim())
                 .unwrap_or(rest);
             let collapsed = collapse_dotted_builtin(fn_head);
-            let candidate_lower = collapsed
-                .as_deref()
-                .unwrap_or(fn_head)
-                .to_ascii_lowercase();
+            let candidate_lower = collapsed.as_deref().unwrap_or(fn_head).to_ascii_lowercase();
             if is_known_builtin_tool(&candidate_lower) {
                 if rest.contains('(') {
                     return Some(rest.to_string());
@@ -431,16 +432,13 @@ pub fn normalize_tool_call(tc: &ToolCall) -> ToolCall {
         // whitespace padding, and `command`/`cmd`/`op`/`action` alias keys -> `probe`.
         "sys_probe" => {
             let mut m = args.as_object().cloned().unwrap_or_default();
-            let raw_probe = first_nonempty_str(
-                &args,
-                &["probe", "command", "cmd", "op", "action"],
-            )
-            .or_else(|| {
-                call_style_sys_probe
-                    .as_ref()
-                    .map(|(p, _)| p.clone())
-                    .filter(|p| !p.is_empty())
-            });
+            let raw_probe = first_nonempty_str(&args, &["probe", "command", "cmd", "op", "action"])
+                .or_else(|| {
+                    call_style_sys_probe
+                        .as_ref()
+                        .map(|(p, _)| p.clone())
+                        .filter(|p| !p.is_empty())
+                });
             if let Some(raw_p) = raw_probe {
                 let norm_p = normalize_sys_probe_name(&raw_p);
                 if !norm_p.is_empty() {
@@ -448,10 +446,7 @@ pub fn normalize_tool_call(tc: &ToolCall) -> ToolCall {
                 }
             }
             if !has_nonempty_str(&m, "target") {
-                if let Some(t) = call_style_sys_probe
-                    .as_ref()
-                    .and_then(|(_, t)| t.clone())
-                {
+                if let Some(t) = call_style_sys_probe.as_ref().and_then(|(_, t)| t.clone()) {
                     m.insert("target".into(), Value::String(t));
                 }
             }

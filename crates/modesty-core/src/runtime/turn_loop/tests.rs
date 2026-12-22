@@ -45,8 +45,13 @@ mod turn_loop_transport_tests {
         pub(super) reasoning_budget_override: Option<u32>,
     }
     pub(super) enum ScriptedResponse {
-        Ok(TurnCompletion),
+        Ok(Box<TurnCompletion>),
         Err(LlmError),
+    }
+    impl ScriptedResponse {
+        pub(super) fn ok(comp: TurnCompletion) -> Self {
+            Self::Ok(Box::new(comp))
+        }
     }
     pub(super) struct InMemoryTransport {
         responses: StdMutex<VecDeque<ScriptedResponse>>,
@@ -105,7 +110,7 @@ mod turn_loop_transport_tests {
                                 text: comp.content.clone(),
                             });
                         }
-                        Ok(comp)
+                        Ok(*comp)
                     }
                     ScriptedResponse::Err(err) => Err(err.into()),
                 }
@@ -169,8 +174,8 @@ mod turn_loop_transport_tests {
                 extra_content: None,
             });
             let transport = Arc::new(InMemoryTransport::new(vec![
-                ScriptedResponse::Ok(first),
-                ScriptedResponse::Ok(text_completion(next, "")),
+                ScriptedResponse::ok(first),
+                ScriptedResponse::ok(text_completion(next, "")),
             ]));
             rt.basalt.set_transport_override(Some(transport.clone()));
             let sid = rt.create_session().await;
@@ -216,9 +221,9 @@ mod turn_loop_transport_tests {
             extra_content: None,
         });
         let transport = Arc::new(InMemoryTransport::new(vec![
-            ScriptedResponse::Ok(first),
-            ScriptedResponse::Ok(second),
-            ScriptedResponse::Ok(text_completion("This reply must never be generated.", "")),
+            ScriptedResponse::ok(first),
+            ScriptedResponse::ok(second),
+            ScriptedResponse::ok(text_completion("This reply must never be generated.", "")),
         ]));
         rt.basalt.set_transport_override(Some(transport.clone()));
         let sid = rt.create_session().await;
@@ -277,9 +282,9 @@ mod turn_loop_transport_tests {
             extra_content: None,
         });
         let transport = Arc::new(InMemoryTransport::new(vec![
-            ScriptedResponse::Ok(first),
-            ScriptedResponse::Ok(second),
-            ScriptedResponse::Ok(text_completion("Done — your follow-up is tracked.", "")),
+            ScriptedResponse::ok(first),
+            ScriptedResponse::ok(second),
+            ScriptedResponse::ok(text_completion("Done — your follow-up is tracked.", "")),
         ]));
         rt.basalt.set_transport_override(Some(transport.clone()));
         let sid = rt.create_session().await;
@@ -310,7 +315,7 @@ mod turn_loop_transport_tests {
                 body: "context overflow in prefill: pos=327220 + rows=512 > max_ctx=327680"
                     .to_string(),
             }),
-            ScriptedResponse::Ok(text_completion("Compaction recovery succeeded.", "")),
+            ScriptedResponse::ok(text_completion("Compaction recovery succeeded.", "")),
         ]));
         rt.basalt.set_transport_override(Some(transport.clone()));
         let sid = rt.create_session().await;
@@ -365,8 +370,8 @@ mod turn_loop_transport_tests {
         cfg.thinking_level = ThinkingLevel::High;
         let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
         let transport = Arc::new(InMemoryTransport::new(vec![
-            ScriptedResponse::Ok(text_completion("", "thinking endlessly without output")),
-            ScriptedResponse::Ok(text_completion("Recovered after empty retry.", "")),
+            ScriptedResponse::ok(text_completion("", "thinking endlessly without output")),
+            ScriptedResponse::ok(text_completion("Recovered after empty retry.", "")),
         ]));
         rt.basalt.set_transport_override(Some(transport.clone()));
         let sid = rt.create_session().await;
@@ -423,8 +428,8 @@ mod turn_loop_transport_tests {
             let cfg = test_config(&dir, "off");
             let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
             let transport = Arc::new(InMemoryTransport::new(vec![
-                ScriptedResponse::Ok(full_window_completion(finish_reason)),
-                ScriptedResponse::Ok(text_completion("Recovered after compaction.", "")),
+                ScriptedResponse::ok(full_window_completion(finish_reason)),
+                ScriptedResponse::ok(text_completion("Recovered after compaction.", "")),
             ]));
             rt.basalt.set_transport_override(Some(transport.clone()));
             let sid = rt.create_session().await;
@@ -476,7 +481,7 @@ mod turn_loop_transport_tests {
         let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
         let transport = Arc::new(InMemoryTransport::new(
             (0..8)
-                .map(|_| ScriptedResponse::Ok(full_window_completion("length")))
+                .map(|_| ScriptedResponse::ok(full_window_completion("length")))
                 .collect(),
         ));
         rt.basalt.set_transport_override(Some(transport.clone()));
@@ -511,7 +516,7 @@ mod turn_loop_transport_tests {
                 arguments: json!({ "path": name }).to_string(),
                 extra_content: None,
             });
-            replies.push(ScriptedResponse::Ok(read));
+            replies.push(ScriptedResponse::ok(read));
         }
         replies.extend(after_reads);
         let transport = Arc::new(InMemoryTransport::new(replies));
@@ -552,8 +557,8 @@ mod turn_loop_transport_tests {
             let (transport, detail) = run_subagent_after_reads(
                 400,
                 vec![
-                    ScriptedResponse::Ok(full_window_completion(finish_reason)),
-                    ScriptedResponse::Ok(text_completion("Recovered after compaction.", "")),
+                    ScriptedResponse::ok(full_window_completion(finish_reason)),
+                    ScriptedResponse::ok(text_completion("Recovered after compaction.", "")),
                 ],
             )
             .await;
@@ -580,7 +585,7 @@ mod turn_loop_transport_tests {
     #[tokio::test]
     async fn subagent_window_still_full_after_compaction_falls_back_to_bounded_retries() {
         let still_full = (0..8)
-            .map(|_| ScriptedResponse::Ok(full_window_completion("length")))
+            .map(|_| ScriptedResponse::ok(full_window_completion("length")))
             .collect();
         let (transport, detail) = run_subagent_after_reads(400, still_full).await;
         assert_eq!(
@@ -601,7 +606,7 @@ mod turn_loop_transport_tests {
                     status: 400,
                     body: "context overflow in prefill".to_string(),
                 }),
-                ScriptedResponse::Ok(text_completion("Recovered after overflow.", "")),
+                ScriptedResponse::ok(text_completion("Recovered after overflow.", "")),
             ],
         )
         .await;
@@ -621,7 +626,7 @@ mod turn_loop_transport_tests {
                 body: "context overflow in prefill".to_string(),
             })
         };
-        let full_window = || ScriptedResponse::Ok(full_window_completion("length"));
+        let full_window = || ScriptedResponse::ok(full_window_completion("length"));
         let request = format!(
             "Check the notes. {} Never edit the config file.",
             "Work through them one at a time and compare each with the last. ".repeat(3)
@@ -640,7 +645,7 @@ mod turn_loop_transport_tests {
                     arguments: json!({ "path": name }).to_string(),
                     extra_content: None,
                 });
-                ScriptedResponse::Ok(read)
+                ScriptedResponse::ok(read)
             };
             // Two compactions in one turn: the request must survive the second as well.
             let transport = Arc::new(InMemoryTransport::new(vec![
@@ -651,7 +656,7 @@ mod turn_loop_transport_tests {
                 read(3),
                 read(4),
                 cut_off(),
-                ScriptedResponse::Ok(text_completion("All checked.", "")),
+                ScriptedResponse::ok(text_completion("All checked.", "")),
             ]));
             rt.basalt.set_transport_override(Some(transport.clone()));
             let sid = rt.create_session().await;
@@ -718,8 +723,8 @@ mod turn_loop_transport_tests {
             rt.sessions.append_message(&sid, m).await.unwrap();
         }
         let transport = Arc::new(InMemoryTransport::new(vec![
-            ScriptedResponse::Ok(full_window_completion("length")),
-            ScriptedResponse::Ok(text_completion("All checked.", "")),
+            ScriptedResponse::ok(full_window_completion("length")),
+            ScriptedResponse::ok(text_completion("All checked.", "")),
         ]));
         rt.basalt.set_transport_override(Some(transport.clone()));
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -749,8 +754,8 @@ mod turn_loop_transport_tests {
         );
         err_comp.finish_reason = Some("error".to_string());
         let transport = Arc::new(InMemoryTransport::new(vec![
-            ScriptedResponse::Ok(err_comp),
-            ScriptedResponse::Ok(text_completion("Recovered after overflow.", "")),
+            ScriptedResponse::ok(err_comp),
+            ScriptedResponse::ok(text_completion("Recovered after overflow.", "")),
         ]));
         rt.basalt.set_transport_override(Some(transport.clone()));
         let sid = rt.create_session().await;
@@ -798,7 +803,7 @@ mod turn_loop_transport_tests {
         let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
         let mut err_comp = text_completion("generation failed hard", "");
         err_comp.finish_reason = Some("error".to_string());
-        let transport = Arc::new(InMemoryTransport::new(vec![ScriptedResponse::Ok(err_comp)]));
+        let transport = Arc::new(InMemoryTransport::new(vec![ScriptedResponse::ok(err_comp)]));
         rt.basalt.set_transport_override(Some(transport.clone()));
         let sid = rt.create_session().await;
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -821,9 +826,9 @@ mod turn_loop_transport_tests {
         let cfg = test_config(&dir, "off");
         let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
         let transport = Arc::new(InMemoryTransport::new(vec![
-            ScriptedResponse::Ok(text_completion("", "short think")),
-            ScriptedResponse::Ok(text_completion("", "still thinking")),
-            ScriptedResponse::Ok(text_completion("Hello! How can I help?", "")),
+            ScriptedResponse::ok(text_completion("", "short think")),
+            ScriptedResponse::ok(text_completion("", "still thinking")),
+            ScriptedResponse::ok(text_completion("Hello! How can I help?", "")),
         ]));
         rt.basalt.set_transport_override(Some(transport.clone()));
         let sid = rt.create_session().await;
@@ -866,9 +871,9 @@ mod turn_loop_transport_tests {
             extra_content: None,
         });
         let transport = Arc::new(InMemoryTransport::new(vec![
-            ScriptedResponse::Ok(first),
-            ScriptedResponse::Ok(text_completion("", "thinking after tool")),
-            ScriptedResponse::Ok(text_completion("Done now.", "")),
+            ScriptedResponse::ok(first),
+            ScriptedResponse::ok(text_completion("", "thinking after tool")),
+            ScriptedResponse::ok(text_completion("Done now.", "")),
         ]));
         rt.basalt.set_transport_override(Some(transport.clone()));
         let sid = rt.create_session().await;
@@ -900,9 +905,9 @@ mod turn_loop_transport_tests {
                 arguments: json!({"action": "list"}).to_string(),
                 extra_content: None,
             });
-            responses.push(ScriptedResponse::Ok(c));
+            responses.push(ScriptedResponse::ok(c));
         }
-        responses.push(ScriptedResponse::Ok(text_completion("All set.", "")));
+        responses.push(ScriptedResponse::ok(text_completion("All set.", "")));
         let transport = Arc::new(InMemoryTransport::new(responses));
         rt.basalt.set_transport_override(Some(transport.clone()));
         let sid = rt.create_session().await;
@@ -953,8 +958,8 @@ mod turn_loop_transport_tests {
             extra_content: None,
         });
         let transport = Arc::new(InMemoryTransport::new(vec![
-            ScriptedResponse::Ok(first),
-            ScriptedResponse::Ok(text_completion("Done.", "")),
+            ScriptedResponse::ok(first),
+            ScriptedResponse::ok(text_completion("Done.", "")),
         ]));
         rt.basalt.set_transport_override(Some(transport.clone()));
         let sid = rt.create_session().await;
@@ -1034,8 +1039,8 @@ mod turn_loop_transport_tests {
         cfg.decision_routing_enabled = false;
         let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
         let transport = Arc::new(InMemoryTransport::new(vec![
-            ScriptedResponse::Ok(text_completion("Here is the answer.", "")),
-            ScriptedResponse::Ok(text_completion("Updated.", "")),
+            ScriptedResponse::ok(text_completion("Here is the answer.", "")),
+            ScriptedResponse::ok(text_completion("Updated.", "")),
         ]));
         rt.basalt.set_transport_override(Some(transport.clone()));
         let sid = rt.create_session().await;
@@ -1062,8 +1067,8 @@ mod turn_loop_transport_tests {
         cfg2.decision_routing_enabled = true;
         let rt2 = ModestyRuntime::init(cfg2, SecretVault::in_memory()).unwrap();
         let transport2 = Arc::new(InMemoryTransport::new(vec![
-            ScriptedResponse::Ok(text_completion("Here is the answer.", "")),
-            ScriptedResponse::Ok(text_completion("Updated again.", "")),
+            ScriptedResponse::ok(text_completion("Here is the answer.", "")),
+            ScriptedResponse::ok(text_completion("Updated again.", "")),
         ]));
         rt2.basalt.set_transport_override(Some(transport2.clone()));
         let sid2 = rt2.create_session().await;
@@ -1100,7 +1105,7 @@ mod turn_loop_transport_tests {
             cfg.model = "glimmer-1.5-abliterated".to_string();
             cfg.thinking_level = ThinkingLevel::High;
             let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
-            let transport = Arc::new(InMemoryTransport::new(vec![ScriptedResponse::Ok(
+            let transport = Arc::new(InMemoryTransport::new(vec![ScriptedResponse::ok(
                 text_completion("Port 8080.", ""),
             )]));
             rt.basalt.set_transport_override(Some(transport.clone()));
@@ -1146,9 +1151,9 @@ mod turn_loop_transport_tests {
                 extra_content: None,
             });
             let transport = Arc::new(InMemoryTransport::new(vec![
-                ScriptedResponse::Ok(r0),
-                ScriptedResponse::Ok(r1),
-                ScriptedResponse::Ok(text_completion("Done.", "")),
+                ScriptedResponse::ok(r0),
+                ScriptedResponse::ok(r1),
+                ScriptedResponse::ok(text_completion("Done.", "")),
             ]));
             rt.basalt.set_transport_override(Some(transport.clone()));
             let sid = rt.create_session().await;
@@ -1170,7 +1175,7 @@ mod turn_loop_transport_tests {
             cfg.model = "nous/anthropic/claude-opus-4-6".to_string();
             cfg.thinking_level = ThinkingLevel::High;
             let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
-            let transport = Arc::new(InMemoryTransport::new(vec![ScriptedResponse::Ok(
+            let transport = Arc::new(InMemoryTransport::new(vec![ScriptedResponse::ok(
                 text_completion("Hello.", ""),
             )]));
             rt.basalt.set_transport_override(Some(transport.clone()));
@@ -1255,12 +1260,12 @@ max_repair_rounds = 1
         let turn2_reply = text_completion("Turn 2 saw compacted prefix.", "");
 
         let transport = Arc::new(InMemoryTransport::new(vec![
-            ScriptedResponse::Ok(round0),
-            ScriptedResponse::Ok(round1_rejected_draft),
-            ScriptedResponse::Ok(round2),
-            ScriptedResponse::Ok(round3),
-            ScriptedResponse::Ok(round4_final),
-            ScriptedResponse::Ok(turn2_reply),
+            ScriptedResponse::ok(round0),
+            ScriptedResponse::ok(round1_rejected_draft),
+            ScriptedResponse::ok(round2),
+            ScriptedResponse::ok(round3),
+            ScriptedResponse::ok(round4_final),
+            ScriptedResponse::ok(turn2_reply),
         ]));
         rt.basalt.set_transport_override(Some(transport.clone()));
 
@@ -1355,8 +1360,8 @@ max_repair_rounds = 1
         });
         let after_approval = text_completion("Continued with active image intact.", "");
         let transport = Arc::new(InMemoryTransport::new(vec![
-            ScriptedResponse::Ok(need_approval),
-            ScriptedResponse::Ok(after_approval),
+            ScriptedResponse::ok(need_approval),
+            ScriptedResponse::ok(after_approval),
         ]));
         rt.basalt.set_transport_override(Some(transport.clone()));
 
@@ -1435,10 +1440,10 @@ max_repair_rounds = 1
         let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
 
         let transport = Arc::new(InMemoryTransport::new(vec![
-            ScriptedResponse::Ok(text_completion("Turn 1 ok.", "")),
-            ScriptedResponse::Ok(text_completion("Turn 2 ok.", "")),
-            ScriptedResponse::Ok(text_completion("Turn 3 ok.", "")),
-            ScriptedResponse::Ok(text_completion("Turn 4 ok.", "")),
+            ScriptedResponse::ok(text_completion("Turn 1 ok.", "")),
+            ScriptedResponse::ok(text_completion("Turn 2 ok.", "")),
+            ScriptedResponse::ok(text_completion("Turn 3 ok.", "")),
+            ScriptedResponse::ok(text_completion("Turn 4 ok.", "")),
         ]));
         rt.basalt.set_transport_override(Some(transport.clone()));
         let sid = rt.create_session().await;
@@ -1637,12 +1642,12 @@ max_repair_rounds = 1
             });
 
             let transport = Arc::new(InMemoryTransport::new(vec![
-                ScriptedResponse::Ok(r0),
-                ScriptedResponse::Ok(r1_draft),
-                ScriptedResponse::Ok(r2),
-                ScriptedResponse::Ok(r3),
-                ScriptedResponse::Ok(text_completion("Turn 1 verified.", "")),
-                ScriptedResponse::Ok(text_completion("Turn 2 reply.", "")),
+                ScriptedResponse::ok(r0),
+                ScriptedResponse::ok(r1_draft),
+                ScriptedResponse::ok(r2),
+                ScriptedResponse::ok(r3),
+                ScriptedResponse::ok(text_completion("Turn 1 verified.", "")),
+                ScriptedResponse::ok(text_completion("Turn 2 reply.", "")),
             ]));
             rt.basalt.set_transport_override(Some(transport.clone()));
 
@@ -1721,12 +1726,12 @@ max_repair_rounds = 1
             });
 
             let transport = Arc::new(InMemoryTransport::new(vec![
-                ScriptedResponse::Ok(r0),
-                ScriptedResponse::Ok(r1_draft),
-                ScriptedResponse::Ok(r2),
-                ScriptedResponse::Ok(r3),
-                ScriptedResponse::Ok(text_completion("Part B verified.", "")),
-                ScriptedResponse::Ok(text_completion("Turn 2 reply.", "")),
+                ScriptedResponse::ok(r0),
+                ScriptedResponse::ok(r1_draft),
+                ScriptedResponse::ok(r2),
+                ScriptedResponse::ok(r3),
+                ScriptedResponse::ok(text_completion("Part B verified.", "")),
+                ScriptedResponse::ok(text_completion("Turn 2 reply.", "")),
             ]));
             rt.basalt.set_transport_override(Some(transport.clone()));
 
@@ -1790,8 +1795,8 @@ max_repair_rounds = 1
         });
         let after_approval = text_completion("Resumed with active image and tail note.", "");
         let transport = Arc::new(InMemoryTransport::new(vec![
-            ScriptedResponse::Ok(need_approval),
-            ScriptedResponse::Ok(after_approval),
+            ScriptedResponse::ok(need_approval),
+            ScriptedResponse::ok(after_approval),
         ]));
         rt.basalt.set_transport_override(Some(transport.clone()));
 
@@ -1929,9 +1934,9 @@ mod bm_advice_tests {
                     arguments: json!({"path": format!("f{i}.txt")}).to_string(),
                     extra_content: None,
                 });
-                responses.push(ScriptedResponse::Ok(c));
+                responses.push(ScriptedResponse::ok(c));
             }
-            responses.push(ScriptedResponse::Ok(text_completion("All read.", "")));
+            responses.push(ScriptedResponse::ok(text_completion("All read.", "")));
             let transport = Arc::new(InMemoryTransport::with_tir_mode(responses, "native"));
             rt.basalt.set_transport_override(Some(transport.clone()));
             let sid = rt.create_session().await;
@@ -1980,12 +1985,12 @@ mod bm_prefix_memory_tests {
             .unwrap();
         let transport = Arc::new(InMemoryTransport::with_tir_mode(
             vec![
-                ScriptedResponse::Ok(text_completion("turn1", "")),
-                ScriptedResponse::Ok(text_completion("turn2", "")),
-                ScriptedResponse::Ok(text_completion("turn3", "")),
-                ScriptedResponse::Ok(text_completion("turn4", "")),
-                ScriptedResponse::Ok(text_completion("turn5", "")),
-                ScriptedResponse::Ok(text_completion("turn6", "")),
+                ScriptedResponse::ok(text_completion("turn1", "")),
+                ScriptedResponse::ok(text_completion("turn2", "")),
+                ScriptedResponse::ok(text_completion("turn3", "")),
+                ScriptedResponse::ok(text_completion("turn4", "")),
+                ScriptedResponse::ok(text_completion("turn5", "")),
+                ScriptedResponse::ok(text_completion("turn6", "")),
             ],
             "native",
         ));
@@ -2134,14 +2139,20 @@ mod bm_prefix_memory_tests {
         let (sys_a, _) = rt
             .session_system_prompt_and_memory_delta(&sid, Some(&scope_a))
             .await;
-        assert!(sys_a.contains("bank-alpha-1213"), "warm head must use bank A");
+        assert!(
+            sys_a.contains("bank-alpha-1213"),
+            "warm head must use bank A"
+        );
         let (sys_b, delta_b) = rt
             .session_system_prompt_and_memory_delta(&sid, Some(&scope_b))
             .await;
         assert!(delta_b.is_none());
         assert_ne!(sys_b, sys_a, "same-name scope change must rebuild, not hit");
         assert!(sys_b.contains("bank-beta-1213"));
-        assert!(!sys_b.contains("bank-alpha-1213"), "stale bank A leaked into rebuilt head");
+        assert!(
+            !sys_b.contains("bank-alpha-1213"),
+            "stale bank A leaked into rebuilt head"
+        );
         // Cold replay of scope B must match the rebuilt warm head byte-for-byte.
         let cold = rt.create_session().await;
         let (cold_sys, _) = rt
@@ -2163,18 +2174,32 @@ mod bm_prefix_memory_tests {
         let cfg = test_config(&dir, "native");
         let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
         let sid = rt.create_session().await;
-        std::fs::write(dir.path().join("ORDERS.md"), "1. ORDER_ALPHA_1213: use port 4001").unwrap();
+        std::fs::write(
+            dir.path().join("ORDERS.md"),
+            "1. ORDER_ALPHA_1213: use port 4001",
+        )
+        .unwrap();
         let (sys_a, _) = rt.session_system_prompt_and_memory_delta(&sid, None).await;
         assert!(sys_a.contains("ORDER_ALPHA_1213"));
-        std::fs::write(dir.path().join("ORDERS.md"), "1. ORDER_BETA_1213: use port 9009").unwrap();
+        std::fs::write(
+            dir.path().join("ORDERS.md"),
+            "1. ORDER_BETA_1213: use port 9009",
+        )
+        .unwrap();
         let (sys_b, delta_b) = rt.session_system_prompt_and_memory_delta(&sid, None).await;
         assert!(delta_b.is_none());
         assert_ne!(sys_b, sys_a);
         assert!(sys_b.contains("ORDER_BETA_1213"));
-        assert!(!sys_b.contains("ORDER_ALPHA_1213"), "stale order leaked into rebuilt head");
+        assert!(
+            !sys_b.contains("ORDER_ALPHA_1213"),
+            "stale order leaked into rebuilt head"
+        );
         let cold = rt.create_session().await;
         let (cold_sys, _) = rt.session_system_prompt_and_memory_delta(&cold, None).await;
-        assert_eq!(sys_b, cold_sys, "rebuilt head must match fresh cold composition");
+        assert_eq!(
+            sys_b, cold_sys,
+            "rebuilt head must match fresh cold composition"
+        );
         std::fs::remove_file(dir.path().join("ORDERS.md")).unwrap();
         let (sys_c, _) = rt.session_system_prompt_and_memory_delta(&sid, None).await;
         assert_ne!(sys_c, sys_b);
@@ -2430,7 +2455,7 @@ mod glimmer_routing_and_reflex_tests {
             let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
 
             let transport = Arc::new(InMemoryTransport::with_tir_mode(
-                vec![ScriptedResponse::Ok(text_completion("42.", ""))],
+                vec![ScriptedResponse::ok(text_completion("42.", ""))],
                 "kernel_merge",
             ));
             rt.basalt.set_transport_override(Some(transport.clone()));
@@ -2457,7 +2482,7 @@ mod glimmer_routing_and_reflex_tests {
             let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
 
             let transport = Arc::new(InMemoryTransport::with_tir_mode(
-                vec![ScriptedResponse::Ok(text_completion("Paris.", ""))],
+                vec![ScriptedResponse::ok(text_completion("Paris.", ""))],
                 "kernel_merge",
             ));
             rt.basalt.set_transport_override(Some(transport.clone()));
@@ -2521,14 +2546,15 @@ mod glimmer_routing_and_reflex_tests {
         fail_edit.tool_calls.push(ToolCall {
             id: "tc_edit_bad".into(),
             name: "edit_file".into(),
-            arguments: json!({"path": "sample.txt", "old_str": "NOT_THERE", "new_str": "hi"}).to_string(),
+            arguments: json!({"path": "sample.txt", "old_str": "NOT_THERE", "new_str": "hi"})
+                .to_string(),
             extra_content: None,
         });
         // Turn 2: succeeds -> active repo_key retrieves reflex (NOT in message 0!) and records success_after_hint > 0.
         let transport = Arc::new(InMemoryTransport::new(vec![
-            ScriptedResponse::Ok(fail_edit),
-            ScriptedResponse::Ok(text_completion("Fixed edit.", "")),
-            ScriptedResponse::Ok(text_completion("Turn 2 done.", "")),
+            ScriptedResponse::ok(fail_edit),
+            ScriptedResponse::ok(text_completion("Fixed edit.", "")),
+            ScriptedResponse::ok(text_completion("Turn 2 done.", "")),
         ]));
         rt.basalt.set_transport_override(Some(transport.clone()));
 

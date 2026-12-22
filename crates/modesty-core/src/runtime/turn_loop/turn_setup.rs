@@ -616,9 +616,7 @@ pub(super) fn derive_repo_key(cwd: &str) -> String {
         .unwrap_or_default()
 }
 
-pub(super) fn format_reflex_hint_block(
-    reflexes: &[modesty_rsi::EpisodicReflex],
-) -> Option<String> {
+pub(super) fn format_reflex_hint_block(reflexes: &[modesty_rsi::EpisodicReflex]) -> Option<String> {
     if reflexes.is_empty() {
         return None;
     }

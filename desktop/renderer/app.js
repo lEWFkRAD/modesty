@@ -20,7 +20,130 @@ let sessionEpoch = 0;
 // aborts an in-flight turn. Map<sessionKey, streamEntry>
 const activeSessionStreams = new Map();
 const backendActiveSessions = new Set();
+const lastStoppedBySession = new Map();
 let pendingStreamSeq = 0;
+
+function createTurnLiveBar(onStop, onCheck) {
+  const bar = document.createElement('div');
+  bar.className = 'turn-live-bar';
+  bar.dataset.phase = 'connecting';
+  bar.dataset.tone = 'accent';
+  bar.setAttribute('role', 'status');
+  bar.setAttribute('aria-live', 'polite');
+
+  const led = document.createElement('span');
+  led.className = 'turn-live-led';
+  led.setAttribute('aria-hidden', 'true');
+
+  const textEl = document.createElement('span');
+  textEl.className = 'turn-live-text';
+  textEl.textContent = 'Waiting for model · 0.0s';
+
+  const metaEl = document.createElement('span');
+  metaEl.className = 'turn-live-meta hidden';
+
+  const actionsEl = document.createElement('div');
+  actionsEl.className = 'turn-live-actions';
+
+  const stopBtn = document.createElement('button');
+  stopBtn.type = 'button';
+  stopBtn.className = 'turn-live-btn turn-live-stop hidden';
+  stopBtn.textContent = 'Stop';
+  stopBtn.onclick = () => { if (typeof onStop === 'function') onStop(); };
+
+  const checkBtn = document.createElement('button');
+  checkBtn.type = 'button';
+  checkBtn.className = 'turn-live-btn turn-live-check hidden';
+  checkBtn.textContent = 'Check status';
+  checkBtn.onclick = () => { if (typeof onCheck === 'function') onCheck(); };
+
+  actionsEl.appendChild(stopBtn);
+  actionsEl.appendChild(checkBtn);
+  bar.appendChild(led);
+  bar.appendChild(textEl);
+  bar.appendChild(metaEl);
+  bar.appendChild(actionsEl);
+  return bar;
+}
+
+function renderTurnLiveBar(bar, view) {
+  if (!bar || !view) return;
+  const om = window.ModestyOutputMode;
+  const fmt = om?.formatLivePhase
+    ? om.formatLivePhase(view, om.getOutputMode?.())
+    : { text: view.pillText || 'Working', meta: '', showStop: false, showCheck: false };
+  bar.dataset.phase = view.phase || 'connecting';
+  bar.dataset.tone = view.ledTone || 'accent';
+  const textEl = bar.querySelector('.turn-live-text');
+  const metaEl = bar.querySelector('.turn-live-meta');
+  const stopBtn = bar.querySelector('.turn-live-stop');
+  const checkBtn = bar.querySelector('.turn-live-check');
+  if (textEl) textEl.textContent = fmt.text || '';
+  if (metaEl) {
+    metaEl.textContent = fmt.meta || '';
+    metaEl.classList.toggle('hidden', !fmt.meta);
+  }
+  if (stopBtn) stopBtn.classList.toggle('hidden', !fmt.showStop);
+  if (checkBtn) checkBtn.classList.toggle('hidden', !fmt.showCheck);
+}
+
+function recordStoppedSession(sessionId, view) {
+  if (!sessionId || !view || view.phase !== 'stopped') return;
+  lastStoppedBySession.set(sessionId, {
+    stopReason: view.stopReason || 'error',
+    stopDetail: view.stopDetail || '',
+    view,
+  });
+}
+
+function clearStoppedSession(sessionId) {
+  if (sessionId) lastStoppedBySession.delete(sessionId);
+}
+
+function formatFooterElement(foot, mode) {
+  if (!foot) return;
+  const om = window.ModestyOutputMode;
+  const resolvedMode = mode || om?.getOutputMode?.() || 'standard';
+  if (foot._footerStats && om?.formatTurnFooter) {
+    const fmt = om.formatTurnFooter(foot._footerStats, resolvedMode);
+    const meta = foot.querySelector('.meta-txt');
+    if (meta) meta.textContent = fmt.metaText;
+    foot.querySelectorAll('.fb-btn[data-fb]').forEach((b) => {
+      b.classList.toggle('hidden', !fmt.showFeedback);
+    });
+    foot.querySelectorAll('.undo-turn-btn').forEach((b) => {
+      b.classList.toggle('hidden', !fmt.showUndo);
+    });
+  } else if (om?.formatTurnFooter) {
+    const fmt = om.formatTurnFooter({ stepCount: 0, elapsedSec: '0.0' }, resolvedMode);
+    foot.querySelectorAll('.undo-turn-btn').forEach((b) => {
+      b.classList.toggle('hidden', !fmt.showUndo);
+    });
+  }
+}
+
+function initStreamEntryTurnUi(streamEntry, detached) {
+  if (!streamEntry) return;
+  if (!streamEntry.liveness && window.ModestyTurnLiveness?.createTurnLiveness) {
+    streamEntry.liveness = window.ModestyTurnLiveness.createTurnLiveness();
+  }
+  if (!streamEntry.row) {
+    streamEntry.row = addMessage('assistant', '', false, [], { detached: Boolean(detached) });
+  }
+  if (!streamEntry.liveBar) {
+    const onStop = () => stopSessionStream(streamEntry.sessionId || streamEntry.key, true);
+    const onCheck = async () => {
+      await pollStatus(true);
+      await syncOpenSessionFromPoll();
+    };
+    const bar = createTurnLiveBar(onStop, onCheck);
+    streamEntry.row.insertBefore(bar, streamEntry.row.querySelector('.bubble'));
+    streamEntry.liveBar = bar;
+  }
+  if (streamEntry.liveness && streamEntry.liveBar) {
+    renderTurnLiveBar(streamEntry.liveBar, streamEntry.liveness.getView());
+  }
+}
 
 function getSessionStream(sessionId) {
   if (!sessionId) return null;
@@ -853,8 +976,14 @@ async function setAutoApprove(enabled) {
 function setStreamingUi(isStreaming) {
   busy = isStreaming;
   window.ThemeBgEngine?.setStreaming?.(isStreaming);
+  const activeEntry = getSessionStream(currentSession);
+  const lvView = activeEntry?.liveness?.getView?.();
   if (!isStreaming) {
     document.body.dataset.workMode = 'idle';
+  } else if (lvView) {
+    if (lvView.phase === 'writing') document.body.dataset.workMode = 'writing';
+    else if (lvView.phase === 'drafting_tool' || lvView.phase === 'running_tool') document.body.dataset.workMode = 'coding';
+    else document.body.dataset.workMode = 'thinking';
   } else if (!document.body.dataset.workMode || document.body.dataset.workMode === 'idle') {
     document.body.dataset.workMode = 'thinking';
   }
@@ -869,13 +998,30 @@ function setStreamingUi(isStreaming) {
 }
 
 function updateSysState() {
-  const mode = pendingCount > 0 ? 'alert' : busy ? 'busy' : 'normal';
+  const activeEntry = getSessionStream(currentSession);
+  const lvView = activeEntry?.liveness?.getView?.() || null;
+  const backendRunning = Boolean(currentSession && backendActiveSessions.has(currentSession));
+  const mode = pendingCount > 0 ? 'alert' : (busy || activeEntry || backendRunning) ? 'busy' : 'normal';
   document.body.dataset.sysState = mode;
   const cond = $('#condition-pill');
   if (!cond) return;
-  if (mode === 'alert') cond.textContent = `Approval (${pendingCount})`;
-  else if (mode === 'busy') cond.textContent = 'Thinking…';
-  else cond.textContent = 'Ready';
+  if (pendingCount > 0) {
+    cond.textContent = `Approval (${pendingCount})`;
+    cond.dataset.live = '1';
+    cond.dataset.phase = 'waiting_user';
+  } else if (lvView && !lvView.isTerminal) {
+    cond.textContent = lvView.pillText || 'Thinking';
+    cond.dataset.live = '1';
+    cond.dataset.phase = lvView.phase || 'connecting';
+  } else if (backendRunning) {
+    cond.textContent = 'Working…';
+    cond.dataset.live = '1';
+    cond.dataset.phase = 'thinking';
+  } else {
+    cond.textContent = 'Ready';
+    cond.dataset.live = '0';
+    cond.dataset.phase = 'ready';
+  }
 }
 
 async function createNewChat() {
@@ -1244,6 +1390,7 @@ async function refreshSessions(force = false) {
           return;
         }
         window.StudioModules?.SplitChat?.onSessionDeleted?.(s.id);
+        clearStoppedSession(s.id);
         const deletedStream = getSessionStream(s.id);
         if (deletedStream) {
           activeSessionStreams.delete(s.id);
@@ -1438,10 +1585,27 @@ async function selectSession(id, label) {
     scrollChat(true);
     requestAnimationFrame(() => scrollChat(true));
     syncCurrentSessionStreamUi();
-  } else if (rendered === 0) {
+  } else if (rendered === 0 && !lastStoppedBySession.has(id)) {
     resetChatView();
     updateKvMeter({ tokens: 0 });
   } else {
+    if (lastStoppedBySession.has(id)) {
+      const stopped = lastStoppedBySession.get(id);
+      let targetRow = assistantRows[assistantRows.length - 1] || null;
+      if (!targetRow) {
+        targetRow = addMessage('assistant', '', false, [], { deferLayout: true });
+        assistantRows.push(targetRow);
+      }
+      if (empty) empty.classList.add('hidden');
+      const existingBar = targetRow.querySelector('.turn-live-bar');
+      if (existingBar) existingBar.remove();
+      const stoppedBar = createTurnLiveBar(null, () => {
+        pollStatus(true);
+        syncOpenSessionFromPoll();
+      });
+      renderTurnLiveBar(stoppedBar, stopped.view);
+      targetRow.insertBefore(stoppedBar, targetRow.querySelector('.bubble'));
+    }
     syncEmptyChatLayout();
     updateKvMeter({ tokens: Math.round(estChars / 4) });
     const lastAssist = assistantRows[assistantRows.length - 1];
@@ -1481,6 +1645,7 @@ async function selectSession(id, label) {
               row.appendChild(foot);
             }
             window.StudioModules?.HarnessErgonomics?.attachUndoCheckpointButton?.(foot, cpSlice[i], id);
+            formatFooterElement(foot);
           }
         }
       }
@@ -1707,27 +1872,63 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         }
       }
     } catch {}
-    if (isVisibleSession()) {
-      addMessage('assistant', `> **Request failed:** ${detail}`);
-    } else if (!isCancelledStream()) {
+    if (streamEntry) {
+      initStreamEntryTurnUi(streamEntry, !isVisibleSession());
+      const view = streamEntry.liveness?.onError?.(detail);
+      if (view && streamEntry.liveBar) renderTurnLiveBar(streamEntry.liveBar, view);
+      recordStoppedSession(getStreamSessionId(), view);
+    } else if (isVisibleSession()) {
+      const errRow = addMessage('assistant', '', false);
+      const errBar = createTurnLiveBar(null, () => { pollStatus(true); syncOpenSessionFromPoll(); });
+      errRow.insertBefore(errBar, errRow.querySelector('.bubble'));
+      const lv = window.ModestyTurnLiveness?.createTurnLiveness?.();
+      if (lv) renderTurnLiveBar(errBar, lv.onError(detail));
+    }
+    if (!isVisibleSession() && !isCancelledStream()) {
       showToast(`Background session failed: ${detail}`, 'warn');
     }
     return { sawDone: false, sawError: true };
   }
   if (!res.body) {
-    if (isVisibleSession()) {
-      addMessage('assistant', '> **Stream error:** Backend returned an empty response body.');
+    const detail = 'Backend returned an empty response body.';
+    if (streamEntry) {
+      initStreamEntryTurnUi(streamEntry, !isVisibleSession());
+      const view = streamEntry.liveness?.onError?.(detail);
+      if (view && streamEntry.liveBar) renderTurnLiveBar(streamEntry.liveBar, view);
+      recordStoppedSession(getStreamSessionId(), view);
+    } else if (isVisibleSession()) {
+      const errRow = addMessage('assistant', '', false);
+      const errBar = createTurnLiveBar(null, () => { pollStatus(true); syncOpenSessionFromPoll(); });
+      errRow.insertBefore(errBar, errRow.querySelector('.bubble'));
+      const lv = window.ModestyTurnLiveness?.createTurnLiveness?.();
+      if (lv) renderTurnLiveBar(errBar, lv.onError(detail));
     }
     return { sawDone: false, sawError: true };
   }
 
-  const row = addMessage('assistant', '', false, [], { detached: !isVisibleSession() });
-  const showThinking = Boolean($('#show-thinking')?.checked);
-  const reasoning = createReasoningPanel(showThinking);
-  row.insertBefore(reasoning.el, row.querySelector('.bubble'));
+  if (streamEntry) {
+    initStreamEntryTurnUi(streamEntry, !isVisibleSession());
+  }
+  const row = streamEntry?.row || addMessage('assistant', '', false, [], { detached: !isVisibleSession() });
+  const liveness = streamEntry?.liveness || window.ModestyTurnLiveness?.createTurnLiveness?.() || null;
+  let liveBar = streamEntry?.liveBar || row.querySelector('.turn-live-bar');
+  if (!liveBar) {
+    liveBar = createTurnLiveBar(
+      () => stopSessionStream(getStreamSessionId() || streamEntry?.key, true),
+      async () => { await pollStatus(true); await syncOpenSessionFromPoll(); }
+    );
+    row.insertBefore(liveBar, row.querySelector('.bubble'));
+  }
   if (streamEntry) {
     streamEntry.row = row;
+    streamEntry.liveness = liveness;
+    streamEntry.liveBar = liveBar;
   }
+
+  const outMode = window.ModestyOutputMode?.getOutputMode?.() || 'standard';
+  const showThinking = outMode === 'technical' ? true : Boolean($('#show-thinking')?.checked);
+  const reasoning = createReasoningPanel(showThinking);
+  row.insertBefore(reasoning.el, liveBar || row.querySelector('.bubble'));
 
   let rawMarkdown = '';
   let rawReasoning = '';
@@ -1751,13 +1952,34 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
     return '';
   };
 
-  const elapsedTimer = setInterval(() => {
+  const syncLiveUi = (view) => {
+    if (!view) return;
+    if (liveBar) renderTurnLiveBar(liveBar, view);
+    if (isVisibleSession()) {
+      if (view.phase === 'writing') document.body.dataset.workMode = 'writing';
+      else if (view.phase === 'drafting_tool' || view.phase === 'running_tool') document.body.dataset.workMode = 'coding';
+      else if (view.isTerminal) document.body.dataset.workMode = 'idle';
+      else document.body.dataset.workMode = 'thinking';
+      updateSysState();
+    }
+  };
+
+  if (liveness) {
+    syncLiveUi(liveness.getView());
+  }
+
+  const tickMs = window.ModestyTurnLiveness?.RENDER_TICK_MS || 250;
+  const renderTimer = setInterval(() => {
+    if (isCancelledStream()) return;
+    if (liveness) {
+      syncLiveUi(liveness.tick());
+    }
     const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
     const hopStr = hopCount > 0 ? ` · ${hopCount} TIR (${hopMs.toFixed(0)}ms)` : '';
     if (!rawMarkdown) {
       reasoning.setLabel(`Thinking · ${sec}s${hopStr}`, latestReasoningWhisper());
     }
-  }, 150);
+  }, tickMs);
 
   let lastPaintTs = 0;
   let displayedLen = 0;
@@ -1877,6 +2099,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
   if (streamEntry) {
     streamEntry.flushRender = () => {
       if (rawMarkdown) flushMarkdown(true);
+      if (liveness && liveBar) renderTurnLiveBar(liveBar, liveness.getView());
     };
   }
 
@@ -1907,11 +2130,21 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
   const dispatchSseFrame = async (frame) => {
     if (isCancelledStream()) return;
     const payload = parseSseDataPayload(frame);
+    if (typeof isSseKeepaliveFrame === 'function' && isSseKeepaliveFrame(frame, payload)) {
+      if (liveness) {
+        syncLiveUi(liveness.onKeepalive());
+      }
+      return;
+    }
     if (payload === null) return;
     let ev;
     try { ev = JSON.parse(payload); } catch { return; }
     const kind = ev.event || ev.type;
     const activeSid = getStreamSessionId();
+
+    if (liveness) {
+      syncLiveUi(liveness.onEvent(ev));
+    }
 
     if (kind === 'reasoning_delta') {
       window.ThemeBgEngine?.pulseEnergy?.(0.18);
@@ -1972,6 +2205,8 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
           keepAfterDone: false,
         });
       }
+    } else if (kind === 'tool_call_heartbeat') {
+      window.ThemeBgEngine?.pulseEnergy?.(0.12);
     } else if (kind === 'tir_hop') {
       if (isVisibleSession()) document.body.dataset.workMode = 'coding';
       hopCount += 1;
@@ -1998,7 +2233,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         const act = ensureTirBar(row);
         act._stats.rollbacks += 1;
         const chip = document.createElement('span');
-        chip.className = 'tir-chip warn';
+        chip.className = 'tir-chip warn tir-chip-kv';
         chip.textContent = `↩ KV rollback -${reclaimed} tok`;
         act.querySelector('.tir-chips-tray').appendChild(chip);
         act._refreshSummary();
@@ -2010,7 +2245,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         const act = ensureTirBar(row);
         act._stats.folds += 1;
         const chip = document.createElement('span');
-        chip.className = 'tir-chip ok';
+        chip.className = 'tir-chip ok tir-chip-kv';
         chip.textContent = `⤓ KV fold -${saved} tok`;
         act.querySelector('.tir-chips-tray').appendChild(chip);
         act._refreshSummary();
@@ -2055,6 +2290,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       } else if (liveTirEnabled) {
         const act = ensureTirBar(row);
         act._stats.tools += 1;
+        act._recordPlainTool?.(ev.tool);
         const chip = document.createElement('span');
         chip.className = 'tir-chip ' + (ev.outcome.ok ? 'ok' : 'err');
         chip.title = (ev.outcome.output || '').slice(0, 400);
@@ -2132,24 +2368,29 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       }
     } else if (kind === 'error') {
       sawError = true;
+      if (liveness) {
+        recordStoppedSession(activeSid, liveness.getView());
+      }
       rawMarkdown += `\n\n> **Error:** ${ev.message || 'unknown'}`;
       flushMarkdown(false);
-    } else if (kind === 'done' && ev.trace) {
+    } else if (kind === 'done') {
       sawDone = true;
-      const resolvedSid = ev.trace.session_id || activeSid;
-      if (ev.trace.session_id) {
-        streamSessionId = ev.trace.session_id;
+      const trace = ev.trace || {};
+      const resolvedSid = trace.session_id || activeSid;
+      clearStoppedSession(resolvedSid);
+      if (trace.session_id) {
+        streamSessionId = trace.session_id;
         if (streamEntry) {
           const prevKey = streamEntry.key;
-          streamEntry.sessionId = ev.trace.session_id;
-          if (prevKey && prevKey !== ev.trace.session_id && activeSessionStreams.get(prevKey) === streamEntry) {
+          streamEntry.sessionId = trace.session_id;
+          if (prevKey && prevKey !== trace.session_id && activeSessionStreams.get(prevKey) === streamEntry) {
             activeSessionStreams.delete(prevKey);
-            streamEntry.key = ev.trace.session_id;
-            activeSessionStreams.set(ev.trace.session_id, streamEntry);
+            streamEntry.key = trace.session_id;
+            activeSessionStreams.set(trace.session_id, streamEntry);
           }
         }
         if (streamEpoch === sessionEpoch && !currentSession) {
-          currentSession = ev.trace.session_id;
+          currentSession = trace.session_id;
         }
       }
       const visibleAtDone = isVisibleSession();
@@ -2185,10 +2426,10 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       }
       if (visibleAtDone) {
         triggerHairlineDone();
-        const trPrompt = Number(ev.trace.prompt_tokens || 0);
-        const trComp = Number(ev.trace.completion_tokens || 0);
-        const trCtx = Number(ev.trace.context_tokens || 0) || (trPrompt + trComp);
-        const trCached = Number(ev.trace.cached_prompt_tokens || 0);
+        const trPrompt = Number(trace.prompt_tokens || 0);
+        const trComp = Number(trace.completion_tokens || 0);
+        const trCtx = Number(trace.context_tokens || 0) || (trPrompt + trComp);
+        const trCached = Number(trace.cached_prompt_tokens || 0);
         if (trCtx > 0) {
           updateKvMeter({
             tokens: trCtx,
@@ -2199,11 +2440,19 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       const foot = document.createElement('div');
       foot.className = 'msg-footer';
       turnFooter = foot;
-      const tokS = Number(ev.trace.decode_tok_s || 0).toFixed(0);
+      const tokS = Number(trace.decode_tok_s || 0);
+      const trPromptForKv = Number(trace.prompt_tokens || 0);
+      const trCachedForKv = Number(trace.cached_prompt_tokens || 0);
+      const kvHitPct = trPromptForKv > 0 ? (trCachedForKv / trPromptForKv) * 100 : null;
+      const stepCount = Number(trace.tir_hops?.length || 0) + Number(trace.client_tool_calls || 0);
+      foot._footerStats = { stepCount, tokPerSec: tokS, elapsedSec: totalSec, kvHitPct };
+      const om = window.ModestyOutputMode;
+      const fmtFoot = om?.formatTurnFooter
+        ? om.formatTurnFooter(foot._footerStats, om.getOutputMode?.())
+        : { metaText: `${stepCount} step${stepCount === 1 ? '' : 's'} · ${tokS.toFixed(0)} tok/s · ${totalSec}s`, showFeedback: true, showUndo: true };
       const meta = document.createElement('span');
       meta.className = 'meta-txt';
-      const stepCount = Number(ev.trace.tir_hops?.length || 0) + Number(ev.trace.client_tool_calls || 0);
-      meta.textContent = `${stepCount} step${stepCount === 1 ? '' : 's'} · ${tokS} tok/s · ${totalSec}s`;
+      meta.textContent = fmtFoot.metaText;
       foot.appendChild(meta);
 
       if (rawMarkdown.trim()) {
@@ -2229,11 +2478,13 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       const lockReason = window.StudioModules?.ScopeFrame?.getLockReason?.()
         || 'RSI feedback is disabled in vaulted scopes.';
       const up = document.createElement('button');
-      up.className = 'fb-btn' + (rsiLocked ? ' btn-locked' : '');
+      up.className = 'fb-btn' + (rsiLocked ? ' btn-locked' : '') + (fmtFoot.showFeedback ? '' : ' hidden');
+      up.dataset.fb = 'good';
       up.title = rsiLocked ? lockReason : 'Good response';
       up.textContent = rsiLocked ? '🔒 👍' : '👍';
       const down = document.createElement('button');
-      down.className = 'fb-btn' + (rsiLocked ? ' btn-locked' : '');
+      down.className = 'fb-btn' + (rsiLocked ? ' btn-locked' : '') + (fmtFoot.showFeedback ? '' : ' hidden');
+      down.dataset.fb = 'bad';
       down.title = rsiLocked ? lockReason : 'Needs improvement';
       down.textContent = rsiLocked ? '🔒 👎' : '👎';
       const fbSessionId = resolvedSid || currentSession;
@@ -2263,14 +2514,23 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       foot.appendChild(up);
       foot.appendChild(down);
 
-      const cp = turnCheckpoint || ev.trace.checkpoint || null;
+      const cp = turnCheckpoint || trace.checkpoint || null;
       if (cp) {
-        window.StudioModules?.HarnessErgonomics?.attachUndoCheckpointButton?.(foot, cp, fbSessionId);
+        const undoBtn = window.StudioModules?.HarnessErgonomics?.attachUndoCheckpointButton?.(foot, cp, fbSessionId);
+        if (undoBtn && !fmtFoot.showUndo) {
+          undoBtn.classList.add('hidden');
+        }
       }
 
       row.appendChild(foot);
+      if (liveBar) {
+        liveBar.classList.add('hidden');
+        liveBar.remove();
+      }
 
-      studioEmit('turn:completed', ev.trace);
+      if (ev.trace) {
+        studioEmit('turn:completed', ev.trace);
+      }
       if (visibleAtDone && splitState.open && (splitState.tab === 'steps' || splitState.tab === 'inside')) {
         renderSplitCanvas();
       }
@@ -2337,9 +2597,15 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       }
     }
   } finally {
-    clearInterval(elapsedTimer);
+    clearInterval(renderTimer);
     if (inkRaf) { cancelAnimationFrame(inkRaf); inkRaf = null; }
-    if (!isCancelledStream()) {
+    if (isCancelledStream()) {
+      if (liveness) {
+        const view = liveness.onAbort();
+        if (liveBar) renderTurnLiveBar(liveBar, view);
+        recordStoppedSession(getStreamSessionId(), view);
+      }
+    } else {
       if (rawMarkdown && (!finalizedMarkdown || displayedLen < rawMarkdown.length)) {
         flushMarkdown(false);
       }
@@ -2348,6 +2614,11 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         reasoning.el.remove();
       } else if (reasoning.el.classList.contains('thinking')) {
         reasoning.setComplete(null, hopCount, totalSec);
+      }
+      if (!sawDone && !sawError && liveness) {
+        const view = liveness.onEofWithoutDone();
+        if (liveBar) renderTurnLiveBar(liveBar, view);
+        recordStoppedSession(getStreamSessionId(), view);
       }
     }
   }
@@ -2358,9 +2629,44 @@ function makeApprovalCard(ap, container, ownerSessionId = null) {
   const card = document.createElement('div');
   card.className = 'approval-card';
   const h = document.createElement('h4');
-  h.textContent = `Approval required · ${(ap.risk || 'medium').toUpperCase()} · ${ap.request?.kind || 'effect'}`;
-  const pre = document.createElement('pre');
-  pre.textContent = ap.summary || JSON.stringify(ap.request, null, 2);
+  const bodySlot = document.createElement('div');
+  bodySlot.className = 'approval-body';
+  const rawDetailsText = ap.summary || JSON.stringify(ap.request, null, 2);
+
+  const renderApprovalBody = (mode) => {
+    const om = window.ModestyOutputMode;
+    const fmt = om?.formatApprovalPrompt
+      ? om.formatApprovalPrompt(ap, mode || om.getOutputMode?.())
+      : {
+          heading: `Approval required · ${(ap.risk || 'medium').toUpperCase()} · ${ap.request?.kind || 'effect'}`,
+          summary: rawDetailsText,
+          showRawDetailsCollapsed: false,
+        };
+    h.textContent = fmt.heading;
+    bodySlot.innerHTML = '';
+    if (fmt.showRawDetailsCollapsed) {
+      const p = document.createElement('p');
+      p.className = 'approval-plain-summary';
+      p.textContent = fmt.summary;
+      bodySlot.appendChild(p);
+      const det = document.createElement('details');
+      det.className = 'approval-raw-details';
+      const sum = document.createElement('summary');
+      sum.textContent = 'Show details';
+      const pre = document.createElement('pre');
+      pre.textContent = rawDetailsText;
+      det.appendChild(sum);
+      det.appendChild(pre);
+      bodySlot.appendChild(det);
+    } else {
+      const pre = document.createElement('pre');
+      pre.textContent = fmt.summary;
+      bodySlot.appendChild(pre);
+    }
+  };
+  renderApprovalBody();
+  card._refreshMode = renderApprovalBody;
+
   const actions = document.createElement('div');
   actions.className = 'approval-actions';
 
@@ -2384,8 +2690,10 @@ function makeApprovalCard(ap, container, ownerSessionId = null) {
     okAuto.disabled = true;
     no.disabled = true;
     if (enableAuto) await setAutoApprove(true);
-    actions.textContent = approve ? 'Executing & continuing…' : 'Denied — notifying model…';
+    actions.textContent = approve ? 'Executing & continuing…' : 'Denied: notifying model…';
+    clearStoppedSession(streamSessionId);
     const streamEpoch = sessionEpoch;
+    const isTargetVisible = streamSessionId ? currentSession === streamSessionId : streamEpoch === sessionEpoch;
     const myAbort = new AbortController();
     const streamKey = streamSessionId || `__pending_${++pendingStreamSeq}`;
     const streamEntry = {
@@ -2393,6 +2701,8 @@ function makeApprovalCard(ap, container, ownerSessionId = null) {
       sessionId: streamSessionId,
       abort: myAbort,
       row: null,
+      liveBar: null,
+      liveness: null,
       userRow: null,
       userText: '',
       baseRenderedCount: null,
@@ -2401,6 +2711,7 @@ function makeApprovalCard(ap, container, ownerSessionId = null) {
       steps: [],
       flushRender: null,
     };
+    initStreamEntryTurnUi(streamEntry, !isTargetVisible);
     activeSessionStreams.set(streamKey, streamEntry);
     syncCurrentSessionStreamUi();
     refreshSessions();
@@ -2422,15 +2733,23 @@ function makeApprovalCard(ap, container, ownerSessionId = null) {
           const preview = (outcome.output || outcome.status || '').trim();
           const clipped = preview.length > 220 ? preview.slice(0, 220) + '…' : preview;
           actions.textContent = (approve ? `✓ Approved (${tool}: ${outcome.status})` : `✗ Denied (${tool})`)
-            + (clipped ? ` — ${clipped}` : '');
+            + (clipped ? ` : ${clipped}` : '');
         },
         { streamEpoch, streamSessionId, streamEntry }
       );
     } catch (err) {
       streamFailed = true;
-      if (err.name !== 'AbortError') {
+      let view = null;
+      if (err.name === 'AbortError') {
+        view = streamEntry.liveness?.onAbort?.();
+      } else if (err.name === 'StreamStallError') {
+        view = streamEntry.liveness?.onEofWithoutDone?.();
+      } else {
+        view = streamEntry.liveness?.onError?.(err.message);
         actions.textContent = `⚠ Error continuing turn: ${err.message}`;
       }
+      if (view && streamEntry.liveBar) renderTurnLiveBar(streamEntry.liveBar, view);
+      recordStoppedSession(streamEntry.sessionId || streamSessionId, view);
     } finally {
       if (activeSessionStreams.get(streamEntry.key) === streamEntry) {
         activeSessionStreams.delete(streamEntry.key);
@@ -2465,7 +2784,7 @@ function makeApprovalCard(ap, container, ownerSessionId = null) {
   actions.appendChild(okAuto);
   actions.appendChild(no);
   card.appendChild(h);
-  card.appendChild(pre);
+  card.appendChild(bodySlot);
   card.appendChild(actions);
   container.appendChild(card);
   if (container === $('#chat')) {
@@ -2538,6 +2857,7 @@ async function send() {
   const userRow = addMessage('user', text, true, atts, { detached: !stillOnTarget });
   if (text && stillOnTarget) lastUserPrompt = text;
 
+  clearStoppedSession(streamSessionId);
   const myAbort = new AbortController();
   const streamKey = streamSessionId || `__pending_${++pendingStreamSeq}`;
   const streamEntry = {
@@ -2545,6 +2865,8 @@ async function send() {
     sessionId: streamSessionId,
     abort: myAbort,
     row: null,
+    liveBar: null,
+    liveness: null,
     userRow,
     userText: text,
     baseRenderedCount,
@@ -2553,6 +2875,7 @@ async function send() {
     steps: [],
     flushRender: null,
   };
+  initStreamEntryTurnUi(streamEntry, !stillOnTarget);
   lastTurnSteps = streamEntry.steps;
   activeSessionStreams.set(streamKey, streamEntry);
   syncCurrentSessionStreamUi();
@@ -2572,6 +2895,7 @@ async function send() {
       message: text,
       model: activeModel,
       thinking_level: activeThinkingLevel,
+      output_mode: window.ModestyOutputMode?.getBackendOutputMode?.() || 'standard',
       scope: window.StudioModules?.ScopeFrame?.getActive?.()?.name || 'code',
       images: payloadImages,
       files: payloadFiles,
@@ -2591,13 +2915,21 @@ async function send() {
     const isStillVisible = streamEntry.sessionId
       ? currentSession === streamEntry.sessionId
       : streamEpoch === sessionEpoch;
-    if (err.name !== 'AbortError') {
-      if (isStillVisible) {
-        addMessage('assistant', `> **Connection error:** ${err.message}`);
-      } else {
+    let view = null;
+    if (err.name === 'AbortError') {
+      view = streamEntry.liveness?.onAbort?.();
+    } else if (err.name === 'StreamStallError') {
+      view = streamEntry.liveness?.onEofWithoutDone?.();
+    } else {
+      view = streamEntry.liveness?.onError?.(err.message);
+      if (!isStillVisible) {
         showToast(`Background session connection error: ${err.message}`, 'warn');
       }
     }
+    if (view && streamEntry.liveBar) {
+      renderTurnLiveBar(streamEntry.liveBar, view);
+    }
+    recordStoppedSession(streamEntry.sessionId || streamSessionId, view);
   } finally {
     if (activeSessionStreams.get(streamEntry.key) === streamEntry) {
       activeSessionStreams.delete(streamEntry.key);
@@ -2710,6 +3042,16 @@ async function init() {
     createStreamMarkdownPainter,
     readSseEvents,
     buildApprovalCardDom,
+    onAskAnswered: ({ sessionId }) => {
+      const entry = getSessionStream(sessionId || currentSession);
+      if (entry?.liveness) {
+        const view = entry.liveness.onUserResponded();
+        if (entry.liveBar) renderTurnLiveBar(entry.liveBar, view);
+        if (!entry.sessionId || entry.sessionId === currentSession) {
+          updateSysState();
+        }
+      }
+    },
     on: studioOn,
     emit: studioEmit,
   };
@@ -3156,6 +3498,56 @@ async function init() {
     localStorage.setItem('modesty_default_trace', on ? '1' : '0');
     if ($('#set-default-trace')) $('#set-default-trace').checked = on;
   });
+
+  // Output Mode (plain / standard / technical) synchronization
+  const OUTPUT_MODE_LABELS = {
+    plain: 'Plain (STE-100)',
+    standard: 'Standard',
+    technical: 'Technical',
+  };
+  const syncOutputModeUi = (mode, plainReplyStyle) => {
+    const om = window.ModestyOutputMode;
+    const m = mode || om?.getOutputMode?.() || 'standard';
+    const prs = plainReplyStyle !== undefined ? Boolean(plainReplyStyle) : (om?.getPlainReplyStyle?.() ?? true);
+    document.body.dataset.outputMode = m;
+    document.documentElement.dataset.outputMode = m;
+    const m01Val = $('#m01-output-mode-val');
+    if (m01Val) m01Val.textContent = OUTPUT_MODE_LABELS[m] || 'Standard';
+    $$('#m01-output-mode-seg [data-m01-output-mode]').forEach((btn) => {
+      const active = btn.dataset.m01OutputMode === m;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-checked', active ? 'true' : 'false');
+    });
+    const m01Plain = $('#m01-plain-reply-style');
+    if (m01Plain) m01Plain.checked = prs;
+    const setModeSel = $('#set-output-mode');
+    if (setModeSel) setModeSel.value = m;
+    const setPlainReply = $('#set-plain-reply-style');
+    if (setPlainReply) setPlainReply.checked = prs;
+  };
+
+  $('#set-output-mode')?.addEventListener('change', (e) => {
+    window.ModestyOutputMode?.setOutputMode?.(e.target.value);
+  });
+  $('#set-plain-reply-style')?.addEventListener('change', (e) => {
+    window.ModestyOutputMode?.setPlainReplyStyle?.(e.target.checked);
+  });
+  studioOn('outputMode:changed', (payload) => {
+    const m = payload?.mode || window.ModestyOutputMode?.getOutputMode?.() || 'standard';
+    syncOutputModeUi(m, payload?.plainReplyStyle);
+    for (const entry of activeSessionStreams.values()) {
+      if (entry.liveness && entry.liveBar) {
+        renderTurnLiveBar(entry.liveBar, entry.liveness.getView());
+      }
+    }
+    $$('#chat .tir-activity').forEach((act) => act._refreshSummary?.());
+    $$('#chat .msg-footer').forEach((foot) => formatFooterElement(foot, m));
+    $$('#chat .approval-card').forEach((card) => card._refreshMode?.(m));
+    $$('#chat .ask-user-card:not(.resolved) [data-ask-badge-label]').forEach((el) => {
+      el.textContent = m === 'plain' ? 'Question' : 'Clarification';
+    });
+  });
+  syncOutputModeUi();
 
   let searchTimer = null;
   $('#session-search').addEventListener('input', () => {

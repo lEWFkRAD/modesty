@@ -41,6 +41,8 @@ pub(crate) struct ChatRequest {
     #[serde(default)]
     pub(crate) thinking_level: Option<String>,
     #[serde(default)]
+    pub(crate) output_mode: Option<String>,
+    #[serde(default)]
     pub(crate) scope: Option<String>,
     #[serde(default)]
     pub(crate) origin: Option<String>,

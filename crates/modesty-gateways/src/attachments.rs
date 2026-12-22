@@ -561,6 +561,10 @@ pub(crate) async fn api_chat(
     if let Some(lvl) = req_thinking {
         rt.set_thinking_level(lvl).await;
     }
+    let req_output_mode = body
+        .output_mode
+        .as_deref()
+        .and_then(modesty_core::OutputMode::parse_str);
     let sid = match body.session_id {
         Some(id) if !id.is_empty() => id,
         _ => {
@@ -634,6 +638,7 @@ pub(crate) async fn api_chat(
                     model: req_model,
                     thinking: req_thinking,
                     max_tokens: None,
+                    output_mode: req_output_mode,
                 },
                 tx.clone(),
             )

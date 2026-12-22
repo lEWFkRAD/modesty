@@ -48,7 +48,8 @@ pub use bg_tasks::{BackgroundTaskInfo, BackgroundTaskManager, BackgroundTaskOutp
 pub use checkpoints::{CheckpointInfo, CheckpointManager, CheckpointRestoreResult};
 pub use config::{
     extract_router_keys_from_vault, extract_search_keys_from_vault, resolve_secret_handle,
-    ExtensionControlsConfig, HarnessMode, ModelInfo, ModestyConfig, RouterApiKeys, ThinkingLevel,
+    ExtensionControlsConfig, HarnessMode, ModelInfo, ModestyConfig, OutputMode, RouterApiKeys,
+    ThinkingLevel, PLAIN_STE100_OVERLAY_HEADER,
 };
 pub use decision::{
     DecisionCandidate, DecisionClient, DecisionOutcome, DecisionPriority, DecisionRecord,

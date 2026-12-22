@@ -5,7 +5,7 @@ use super::fast_paths::{
 use super::message::{system_message, user_message};
 use super::policy::TurnVerifyTracker;
 use super::round_loop::{TurnCounters, TurnRunner};
-use crate::config::ThinkingLevel;
+use crate::config::{OutputMode, ThinkingLevel};
 use crate::decision::TurnRouteVerdict;
 use crate::events::StreamEvent;
 use crate::history::estimate_tool_schema_tokens_for_profile;
@@ -33,6 +33,7 @@ pub(super) struct TurnStartParams<'a> {
     pub(super) model_override: Option<String>,
     pub(super) thinking_override: Option<ThinkingLevel>,
     pub(super) max_tokens_override: Option<u32>,
+    pub(super) output_mode_override: Option<OutputMode>,
     pub(super) tx: UnboundedSender<StreamEvent>,
 }
 
@@ -46,6 +47,7 @@ struct TurnMessageAssembly<'a> {
     phatic_fast_path: bool,
     vision_fast_path: bool,
     prompt_open_loops: &'a [crate::store::OpenLoop],
+    output_mode_override: Option<OutputMode>,
 }
 
 struct MessageComposition<'a> {
@@ -58,6 +60,7 @@ struct MessageComposition<'a> {
     attention_pinned: bool,
     trailing_tail_notes: usize,
     images: Option<Vec<String>>,
+    output_mode_overlay: Option<&'static str>,
 }
 
 pub(super) async fn prepare_runner<'a>(
@@ -73,6 +76,7 @@ pub(super) async fn prepare_runner<'a>(
         model_override,
         thinking_override,
         max_tokens_override,
+        output_mode_override,
         tx,
     } = params;
     let active_scope = rt.resolve_scope(Some(session_id)).await?;
@@ -219,6 +223,7 @@ pub(super) async fn prepare_runner<'a>(
                 phatic_fast_path,
                 vision_fast_path,
                 prompt_open_loops: &prompt_open_loops,
+                output_mode_override,
             },
             history,
         )
@@ -364,6 +369,7 @@ async fn assemble_turn_messages(
         phatic_fast_path,
         vision_fast_path,
         prompt_open_loops,
+        output_mode_override,
     } = ctx;
     let (frozen_sys_prompt, memory_delta) = rt
         .session_system_prompt_and_memory_delta_for_profile(session_id, active_scope, model_profile)
@@ -473,6 +479,7 @@ async fn assemble_turn_messages(
         .iter()
         .filter(|(idx, _)| *idx >= history_len)
         .count();
+    let output_mode_overlay = output_mode_override.and_then(OutputMode::turn_suffix_overlay);
     let messages = compose_messages(
         history,
         MessageComposition {
@@ -485,6 +492,7 @@ async fn assemble_turn_messages(
             attention_pinned,
             trailing_tail_notes,
             images,
+            output_mode_overlay,
         },
     );
     let search_end = messages.len().saturating_sub(trailing_tail_notes);
@@ -521,6 +529,7 @@ fn compose_messages(history: Vec<ChatMessage>, comp: MessageComposition<'_>) -> 
         attention_pinned,
         trailing_tail_notes,
         images,
+        output_mode_overlay,
     } = comp;
     let mut messages = Vec::with_capacity(history.len() + pinned_tail_notes.len() + 16);
     messages.push(system_message(frozen_sys_prompt));
@@ -578,6 +587,9 @@ fn compose_messages(history: Vec<ChatMessage>, comp: MessageComposition<'_>) -> 
             if let Some(ref block) = sense_prologue.attention_block {
                 append(&mut last_user.content, block);
             }
+        }
+        if let Some(overlay) = output_mode_overlay {
+            append(&mut last_user.content, overlay);
         }
     }
     if let Some(imgs) = images.filter(|v| !v.is_empty()) {

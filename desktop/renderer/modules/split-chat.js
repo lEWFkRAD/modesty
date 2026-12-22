@@ -701,13 +701,17 @@
         await host.readSseEvents(res.body.getReader(), (ev) => {
           const kind = ev.event || ev.type;
           if (kind === 'reasoning_delta' && ev.text) {
+            painter.markHopBoundary?.();
             queueReasonDelta(ev.text);
           } else if (kind === 'content_delta' && ev.text) {
             rp.classList.remove('thinking');
             painter.append(ev.text);
           } else if (kind === 'tir_hop') {
+            painter.markHopBoundary?.();
             hopCount += 1;
             rpLabel.textContent = `Working · ${hopCount} step${hopCount === 1 ? '' : 's'}…`;
+          } else if (kind === 'tool_call_progress' || kind === 'tool_executed') {
+            painter.markHopBoundary?.();
           } else if (kind === 'file_attached') {
             const fp = String(ev.path || '');
             const bar = ensurePaneFileAttachBar(row);
@@ -739,6 +743,7 @@
                 }).catch(() => {});
             }
           } else if (kind === 'tool_call_pending' && ev.approval) {
+            painter.markHopBoundary?.();
             rpLabel.textContent = `Waiting for approval (${ev.approval.request?.kind || 'effect'})`;
             const attachedPane = getAttachedPane();
             const targetCol = attachedPane ? attachedPane.el.querySelector('.split-chat-messages') : streamEntry.extraHost;
@@ -747,6 +752,7 @@
               if (apCard) streamEntry.extraNodes.push(apCard);
             }
           } else if (kind === 'ask_user') {
+            painter.markHopBoundary?.();
             rpLabel.textContent = 'Waiting for your clarification…';
             const attachedPane = getAttachedPane();
             const targetCol = attachedPane ? attachedPane.el.querySelector('.split-chat-messages') : streamEntry.extraHost;
@@ -755,10 +761,12 @@
               if (askCard) streamEntry.extraNodes.push(askCard);
             }
           } else if (kind === 'subagent_start') {
+            painter.markHopBoundary?.();
             window.StudioModules?.SubagentsPanel?.handleSubagentStart?.({ ...ev, parent_session_id: ev.parent_session_id || streamEntry.sessionId });
           } else if (kind === 'subagent_progress') {
             window.StudioModules?.SubagentsPanel?.handleSubagentProgress?.({ ...ev, parent_session_id: ev.parent_session_id || streamEntry.sessionId });
           } else if (kind === 'subagent_done') {
+            painter.markHopBoundary?.();
             window.StudioModules?.SubagentsPanel?.handleSubagentDone?.({ ...ev, parent_session_id: ev.parent_session_id || streamEntry.sessionId });
           } else if (kind === 'error') {
             sawError = true;

@@ -544,31 +544,48 @@ function addApproval(ap) {
         body.textContent = '[Error] HTTP ' + r.status;
         return;
       }
+      let contNeedsHopBreak = false;
       await consumeSseStream(r, ev => {
         const kind = ev.event || ev.type;
         if (kind === 'content_delta') {
           if (contDiv.classList.contains('thinking')) { contDiv.classList.remove('thinking'); foldReason(); }
-          rawText += ev.text || '';
+          let chunk = String(ev.text || '').replace(/\r\n/g, '\n');
+          if (contNeedsHopBreak) {
+            if (!chunk.trim()) return;
+            if (!/\n[ \t]*\n[ \t]*$/.test(rawText) && !/^[ \t]*\n[ \t]*\n/.test(chunk)) {
+              const sep = (/\n[ \t]*$/.test(rawText) || /^[ \t]*\n/.test(chunk)) ? '\n' : '\n\n';
+              chunk = sep + chunk.replace(/^[ \t]+/, '');
+            }
+            contNeedsHopBreak = false;
+          }
+          rawText += chunk;
           scheduleContPaint();
         } else if (kind === 'reasoning_delta') {
+          if (rawText.trim()) contNeedsHopBreak = true;
           rawReason += ev.text || '';
         } else if (kind === 'tir_hop') {
+          if (rawText.trim()) contNeedsHopBreak = true;
           hopCount++; addTirPill(contDiv, ev);
         } else if (kind === 'tool_call_pending' && ev.approval) {
+          if (rawText.trim()) contNeedsHopBreak = true;
           addApproval(ev.approval); pollStatus();
         } else if (kind === 'ask_user') {
+          if (rawText.trim()) contNeedsHopBreak = true;
           addAskUserCard(ev);
         } else if (kind === 'todo_updated') {
           renderTodos(ev.items);
         } else if (kind === 'subagent_start') {
+          if (rawText.trim()) contNeedsHopBreak = true;
           upsertSubagentBadge(contDiv, ev, false);
         } else if (kind === 'subagent_done') {
+          if (rawText.trim()) contNeedsHopBreak = true;
           upsertSubagentBadge(contDiv, ev, true);
         } else if (kind === 'checkpoint_created') {
           turnCp = ev;
         } else if (kind === 'file_attached') {
           addFileAttach(contDiv, ev);
         } else if (kind === 'tool_executed' && ev.outcome) {
+          if (rawText.trim()) contNeedsHopBreak = true;
           addBadge(contDiv, 'fold', (ev.outcome.ok ? '✓ ' : '✗ ') + ev.tool);
         } else if (kind === 'error') {
           contDiv.classList.remove('thinking');
@@ -836,38 +853,55 @@ async function send() {
   const scheduleInk = () => { if (!raf) { lastTs = performance.now(); raf = requestAnimationFrame(stepInk); } };
   const clearThinking = () => assistantDiv.classList.remove('thinking');
 
+  let needsHopBreak = false;
   const handleEvent = (ev) => {
     const kind = ev.event || ev.type;
     if (kind === 'content_delta') {
       if (assistantDiv.classList.contains('thinking')) { clearThinking(); foldReasoning(); body.innerHTML = ''; }
-      rawText += ev.text || '';
+      let chunk = String(ev.text || '').replace(/\r\n/g, '\n');
+      if (needsHopBreak) {
+        if (!chunk.trim()) return;
+        if (!/\n[ \t]*\n[ \t]*$/.test(rawText) && !/^[ \t]*\n[ \t]*\n/.test(chunk)) {
+          const sep = (/\n[ \t]*$/.test(rawText) || /^[ \t]*\n/.test(chunk)) ? '\n' : '\n\n';
+          chunk = sep + chunk.replace(/^[ \t]+/, '');
+        }
+        needsHopBreak = false;
+      }
+      rawText += chunk;
       scheduleInk();
     } else if (kind === 'reasoning_delta') {
+      if (rawText.trim()) needsHopBreak = true;
       rawReason += ev.text || '';
       if (!rawText) updateWhisper();
     } else if (kind === 'tir_hop') {
+      if (rawText.trim()) needsHopBreak = true;
       hopCount++; addTirPill(assistantDiv, ev);
     } else if (kind === 'kv_rollback') {
       addBadge(assistantDiv, 'rollback', '↩ KV -' + (ev.tokens_reclaimed || 0) + 't');
     } else if (kind === 'kv_fold') {
       addBadge(assistantDiv, 'fold', '⤓ fold -' + (ev.tokens_saved || 0) + 't');
     } else if (kind === 'tool_call_pending' && ev.approval) {
+      if (rawText.trim()) needsHopBreak = true;
       addApproval(ev.approval); pollStatus();
     } else if (kind === 'ask_user') {
+      if (rawText.trim()) needsHopBreak = true;
       addAskUserCard(ev);
     } else if (kind === 'todo_updated') {
       renderTodos(ev.items);
     } else if (kind === 'subagent_start') {
+      if (rawText.trim()) needsHopBreak = true;
       upsertSubagentBadge(assistantDiv, ev, false);
     } else if (kind === 'subagent_progress') {
       upsertSubagentBadge(assistantDiv, ev, false);
     } else if (kind === 'subagent_done') {
+      if (rawText.trim()) needsHopBreak = true;
       upsertSubagentBadge(assistantDiv, ev, true);
     } else if (kind === 'checkpoint_created') {
       turnCheckpoint = ev;
     } else if (kind === 'file_attached') {
       addFileAttach(assistantDiv, ev);
     } else if (kind === 'tool_executed' && ev.outcome) {
+      if (rawText.trim()) needsHopBreak = true;
       addBadge(assistantDiv, 'fold', (ev.outcome.ok ? '✓ ' : '✗ ') + ev.tool);
     } else if (kind === 'error') {
       sawError = true;

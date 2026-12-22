@@ -199,6 +199,16 @@ function safeSliceEnd(str, targetLen) {
   return end;
 }
 
+function hopParagraphSeparator(prev, next, inCodeFence = false) {
+  if (inCodeFence || !prev || !prev.trim() || !next || !next.trim()) return '';
+  const prevEndsTwoNl = /\n[ \t]*\n[ \t]*$/.test(prev);
+  const nextStartsTwoNl = /^[ \t]*\n[ \t]*\n/.test(next);
+  if (prevEndsTwoNl || nextStartsTwoNl) return '';
+  const prevEndsOneNl = /\n[ \t]*$/.test(prev);
+  const nextStartsOneNl = /^[ \t]*\n/.test(next);
+  return (prevEndsOneNl || nextStartsOneNl) ? '\n' : '\n\n';
+}
+
 function createStreamMarkdownPainter(bub, onAfterPaint) {
   let committed = [];
   let frozenCount = 0;
@@ -208,6 +218,9 @@ function createStreamMarkdownPainter(bub, onAfterPaint) {
   let lastTs = 0;
   let raf = null;
   let finalized = false;
+  let needsHopBreak = false;
+  let fenceCount = 0;
+  let fenceScanPos = 0;
 
   const ensureContainers = () => {
     let stableWrap = bub.querySelector(':scope > .md-stable');
@@ -274,7 +287,30 @@ function createStreamMarkdownPainter(bub, onAfterPaint) {
     raf = requestAnimationFrame(step);
   };
   return {
-    append(text) { rawMd += String(text || '').replace(/\r\n/g, '\n'); schedule(); },
+    markHopBoundary() {
+      if (rawMd.trim()) needsHopBreak = true;
+    },
+    append(text) {
+      let norm = String(text || '').replace(/\r\n/g, '\n');
+      if (!norm) return;
+      if (needsHopBreak) {
+        if (!norm.trim()) return;
+        const sep = hopParagraphSeparator(rawMd, norm, (fenceCount % 2) === 1);
+        if (sep) {
+          norm = sep + norm.replace(/^[ \t]+/, '');
+        }
+        needsHopBreak = false;
+      }
+      rawMd += norm;
+      let fIdx = rawMd.indexOf('```', fenceScanPos);
+      while (fIdx !== -1) {
+        fenceCount++;
+        fenceScanPos = fIdx + 3;
+        fIdx = rawMd.indexOf('```', fenceScanPos);
+      }
+      fenceScanPos = Math.max(fenceScanPos, rawMd.length - 2);
+      schedule();
+    },
     getText() { return rawMd; },
     isFinalized() { return finalized; },
     flush() { cancel(); displayedLen = rawMd.length; if (rawMd) paint(rawMd, false); },
@@ -1903,6 +1939,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
   let fenceCount = 0;
   let fenceScanPos = 0;
   let hasHtmlOrSvgFence = false;
+  let needsHopBreak = false;
   let inkRaf = null;
   let cachedBub = null;
 
@@ -2063,6 +2100,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
 
     if (kind === 'reasoning_delta') {
       window.ThemeBgEngine?.pulseEnergy?.(0.18);
+      if (rawMarkdown.trim()) needsHopBreak = true;
       if (isVisibleSession() && document.body.dataset.workMode !== 'thinking') {
         document.body.dataset.workMode = 'thinking';
       }
@@ -2080,7 +2118,15 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
           const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
           reasoning.setComplete(null, hopCount, sec);
         }
-        const normChunk = chunk.includes('\r') ? chunk.replace(/\r\n/g, '\n') : chunk;
+        let normChunk = chunk.includes('\r') ? chunk.replace(/\r\n/g, '\n') : chunk;
+        if (needsHopBreak) {
+          if (!normChunk.trim()) return;
+          const sep = hopParagraphSeparator(rawMarkdown, normChunk, (fenceCount % 2) === 1);
+          if (sep) {
+            normChunk = sep + normChunk.replace(/^[ \t]+/, '');
+          }
+          needsHopBreak = false;
+        }
         const prevLen = rawMarkdown.length;
         rawMarkdown += normChunk;
         let fIdx = rawMarkdown.indexOf('```', fenceScanPos);
@@ -2122,6 +2168,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         }
       }
     } else if (kind === 'tool_call_progress') {
+      if (rawMarkdown.trim()) needsHopBreak = true;
       if (isVisibleSession()) document.body.dataset.workMode = 'coding';
       const kb = (Number(ev.bytes || 0) / 1024).toFixed(1);
       reasoning.setLabel(`Drafting ${ev.tool || 'tool'} (${kb} KB)…`);
@@ -2138,6 +2185,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         });
       }
     } else if (kind === 'tir_hop') {
+      if (rawMarkdown.trim()) needsHopBreak = true;
       if (isVisibleSession()) document.body.dataset.workMode = 'coding';
       hopCount += 1;
       const ms = Number(ev.latency_ms || 0);
@@ -2215,6 +2263,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
           .catch(() => {});
       }
     } else if (kind === 'tool_executed' && ev.outcome) {
+      if (rawMarkdown.trim()) needsHopBreak = true;
       if (onToolExecuted) {
         onToolExecuted(ev.tool, ev.outcome);
       } else if (liveTirEnabled) {
@@ -2236,6 +2285,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         setTimeout(() => window.StudioModules?.BuildWatchPanel?.pollNow?.(), 800);
       }
     } else if (kind === 'tool_call_pending' && ev.approval) {
+      if (rawMarkdown.trim()) needsHopBreak = true;
       reasoning.setLabel(`Waiting for approval (${ev.approval.request?.kind || 'effect'})`);
       const targetBox = isVisibleSession() ? $('#chat') : (streamEntry?.extraHost || null);
       if (targetBox) {
@@ -2250,6 +2300,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         window.StudioModules?.HarnessErgonomics?.handleTodoUpdated?.(ev);
       }
     } else if (kind === 'ask_user') {
+      if (rawMarkdown.trim()) needsHopBreak = true;
       reasoning.setLabel('Waiting for your clarification…');
       const targetBox = isVisibleSession() ? $('#chat') : (streamEntry?.extraHost || null);
       if (targetBox) {
@@ -2259,6 +2310,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         }
       }
     } else if (kind === 'subagent_start') {
+      if (rawMarkdown.trim()) needsHopBreak = true;
       subagentCount += 1;
       stepList.push({
         index: stepList.length + 1,
@@ -2279,6 +2331,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         row
       );
     } else if (kind === 'subagent_done') {
+      if (rawMarkdown.trim()) needsHopBreak = true;
       if (subagentCount === 0) subagentCount = 1;
       const stepEntry = stepList.find((s) => s.kind === 'Subagent' && ev.id && s.id === ev.id);
       if (stepEntry) {

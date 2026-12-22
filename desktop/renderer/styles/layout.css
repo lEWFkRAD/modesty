@@ -256,6 +256,7 @@ body[data-sys-state="alert"] .condition-pill { background: var(--red-dim); color
 .msg-row { contain: layout style; }
 .msg-row:not(:last-child) { content-visibility: auto; contain-intrinsic-size: auto 92px; }
 .md-block { contain: layout style; }
+.msg-row.assistant + .msg-row.assistant { margin-top: 8px; }
 .msg-row.assistant + .msg-row.user { margin-top: 22px; }
 /* ── Centered Hero Layout on Empty Thread ─────────────────────────────────── */
 .chat-pane.is-empty { justify-content: center; }
@@ -289,7 +290,7 @@ body[data-sys-state="alert"] .condition-pill { background: var(--red-dim); color
   white-space: pre-wrap;
   word-break: break-word;
 }
-.msg-row.assistant .bubble { font-size: var(--chat-font-size); line-height: 1.66; color: var(--text); padding: 2px 2px; }
+.msg-row.assistant .bubble { font-size: var(--chat-font-size); line-height: 1.7; color: var(--text); padding: 2px 2px; }
 /* ── Collapsible Grok-Style ReasoningPanel ────────────────────────────────── */
 .reasoning-panel { overflow: hidden; }
 .reasoning-head {
@@ -437,14 +438,14 @@ body[data-sys-state="alert"] .condition-pill { background: var(--red-dim); color
 /* ── Markdown & Code ──────────────────────────────────────────────────────── */
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }
-.md p { margin: 0 0 11px; }
-.md h1, .md h2, .md h3, .md h4 { margin: 18px 0 8px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.3; }
+.md p { margin: 0 0 14px; }
+.md h1, .md h2, .md h3, .md h4 { margin: 20px 0 9px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.3; }
 .md h1 { font-size: 1.35em; }
 .md h2 { font-size: 1.18em; }
 .md h3 { font-size: 1.05em; }
-.md ul, .md ol { margin: 6px 0 12px; padding-left: 22px; }
-.md li { margin: 4px 0; }
-.md blockquote { margin: 10px 0; padding: 6px 14px; border-left: 3px solid var(--accent); background: var(--tool-bg); border-radius: 0 8px 8px 0; color: var(--text-muted); }
+.md ul, .md ol { margin: 8px 0 14px; padding-left: 22px; }
+.md li { margin: 5px 0; line-height: 1.65; }
+.md blockquote { margin: 12px 0; padding: 8px 14px; border-left: 3px solid var(--accent); background: var(--tool-bg); border-radius: 0 8px 8px 0; color: var(--text-muted); }
 .md hr { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
 .md code { font-family: var(--font-mono); font-size: 0.87em; padding: 1.5px 5.5px; border-radius: 6px; background: var(--bg-elevated); border: 1px solid var(--border); }
 .md a.md-link { color: var(--accent); text-decoration: none; border-bottom: 1px solid var(--accent-border); }

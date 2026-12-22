@@ -568,3 +568,24 @@ test('Desktop GUI performance invariants: lazy Theme Studio, postfx layer cullin
   assert.match(pill, /syncSubtreeObserver/, 'm01-pill-theme must gate subtree MutationObservers to when m01-pill is active');
   assert.match(bg, /canvasSizeCache/, 'ThemeBgEngine must cache canvas CSS size instead of calling getBoundingClientRect every frame');
 });
+
+test('Multi-hop streaming inserts paragraph breaks between tool rounds instead of gluing sentences', () => {
+  const appSrc = read('renderer/app.js');
+  const start = appSrc.indexOf('function hopParagraphSeparator(');
+  const end = appSrc.indexOf('\nfunction createStreamMarkdownPainter(', start);
+  assert.ok(start > 0 && end > start, 'hopParagraphSeparator must exist in app.js');
+
+  const ctx = {};
+  vm.runInNewContext(appSrc.slice(start, end) + '\nthis.hopParagraphSeparator = hopParagraphSeparator;', ctx);
+
+  assert.equal(ctx.hopParagraphSeparator('Checking free space.', 'Pre-flight is clean.', false), '\n\n');
+  assert.equal(ctx.hopParagraphSeparator('Checking free space.\n', 'Pre-flight is clean.', false), '\n');
+  assert.equal(ctx.hopParagraphSeparator('Checking free space.\n\n', 'Pre-flight is clean.', false), '');
+  assert.equal(ctx.hopParagraphSeparator('Checking free space.', '\n\nPre-flight is clean.', false), '');
+  assert.equal(ctx.hopParagraphSeparator('let x = 1;', 'let y = 2;', true), '');
+
+  assert.match(appSrc, /markHopBoundary\(\)/, 'createStreamMarkdownPainter must expose markHopBoundary()');
+  assert.match(appSrc, /needsHopBreak\s*=\s*true/, 'consumeSseStream must mark hop boundaries');
+  assert.match(read('renderer/modules/split-chat.js'), /painter\.markHopBoundary\?\.\(\)/, 'split-chat must separate multi-hop paragraphs');
+  assert.match(read('widget/widget.js'), /needsHopBreak/, 'widget must separate multi-hop paragraphs');
+});

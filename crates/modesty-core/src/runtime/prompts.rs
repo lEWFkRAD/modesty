@@ -1158,13 +1158,26 @@ impl ModestyRuntime {
     }
 }
 
-/// Truncate `text` at a UTF-8 char boundary <= `max_bytes`, appending `pointer` if truncated.
+/// Truncate `text` at a UTF-8 char boundary <= `max_bytes`, preferring a clean
+/// newline or whitespace boundary near the limit so prompt sections never end mid-word,
+/// and appending `pointer` if truncated.
 pub(crate) fn cap_prompt_section(text: &str, max_bytes: usize, pointer: &str) -> String {
     if text.len() <= max_bytes {
         return text.to_string();
     }
-    let end = text.floor_char_boundary(max_bytes);
-    let head = text[..end].trim_end();
+    let hard_end = text.floor_char_boundary(max_bytes);
+    let slice = &text[..hard_end];
+    let min_keep = (hard_end * 3) / 4;
+    let soft_end = slice
+        .rfind('\n')
+        .filter(|&pos| pos >= min_keep)
+        .or_else(|| {
+            slice
+                .rfind(|c: char| c.is_whitespace())
+                .filter(|&pos| pos >= min_keep)
+        })
+        .unwrap_or(hard_end);
+    let head = text[..soft_end].trim_end();
     if pointer.is_empty() {
         head.to_string()
     } else if head.is_empty() {
@@ -1479,6 +1492,16 @@ mod prompt_efficiency_tests {
         let utf8 = "a🦀b";
         // 'a' is 1 byte, '🦀' is 4 bytes (bytes 1..5). Capping at 3 bytes must back up to 1.
         assert_eq!(cap_prompt_section(utf8, 3, "[more]"), "a\n[more]");
+
+        // Prefer a clean whitespace/newline break near max_bytes instead of chopping mid-word.
+        let prose =
+            "First line stays intact.\nSecond sentence ends cleanly before cutoff_word_tail.";
+        let capped = cap_prompt_section(prose, 68, "[more]");
+        assert!(
+            !capped.contains("cutoff_w"),
+            "must not chop mid-word: {capped}"
+        );
+        assert!(capped.ends_with("before\n[more]"), "got: {capped}");
     }
 
     #[tokio::test]

@@ -524,25 +524,32 @@ impl<'a> TurnRunner<'a> {
         fold_earlier_in_turn_images(&mut self.msgs);
         self.base_len = self.msgs.len();
         let retry = self.c.empty_retry.take();
+        let mut ephemerals: Vec<String> = Vec::new();
         if let Some(ref r) = retry {
-            self.msgs.push(user_message(r.nudge.clone()));
+            ephemerals.push(r.nudge.clone());
         }
         if let Some(nudge) = self.c.tir_nudge.take() {
-            self.msgs.push(user_message(nudge));
+            ephemerals.push(nudge);
         }
         if let Some(reflex_hint) = self.c.pending_reflex_hint.take() {
-            self.msgs.push(user_message(reflex_hint));
+            ephemerals.push(reflex_hint);
         }
-        if let Some(meter) = self.pending_resource_meter.take() {
-            // Transient only: pushed after `base_len` and truncated after the
-            // round, so it never mutates persisted tool messages or leaks into
-            // the next turn's history rebuild.
-            self.msgs.push(user_message(meter.trim_start().to_string()));
-        }
-        if round + 3 == self.max_rounds {
-            self.msgs.push(user_message(
+        let has_meter = if let Some(meter) = self.pending_resource_meter.take() {
+            ephemerals.push(meter.trim_start().to_string());
+            true
+        } else {
+            false
+        };
+        if !has_meter && round + 3 == self.max_rounds {
+            ephemerals.push(
                 "[Harness note: 3 tool rounds remain in this turn. Finish your active edits or give a concise status report.]".to_string(),
-            ));
+            );
+        }
+        if !ephemerals.is_empty() {
+            // Coalesce all transient notes into a single ephemeral user message after
+            // `base_len` so strict role alternation is preserved and persisted history
+            // stays untouched when `truncate(base_len)` runs after the round.
+            self.msgs.push(user_message(ephemerals.join("\n\n")));
         }
         retry
     }

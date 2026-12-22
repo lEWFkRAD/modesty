@@ -105,8 +105,7 @@ impl ModestyRuntime {
                             "type": "object",
                             "properties": {
                                 "command": {"type": "string"},
-                                "workdir": {"type": "string"},
-                                "cwd": {"type": "string"},
+                                "cwd": {"type": "string", "description": "Optional working directory"},
                                 "timeout_secs": {"type": "integer", "description": "Timeout in seconds (1..=1800, default 120)"}
                             },
                             "required": ["command"]

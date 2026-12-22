@@ -1491,7 +1491,7 @@ async fn edit_file_diagnostics_report_empty_old_str_and_nearest_candidate_lines(
         .execute(
             "s1",
             &EffectRequest::EditFile {
-                path: path_str,
+                path: path_str.clone(),
                 old_str: String::new(),
                 new_str: "fn added() {}".to_string(),
             },
@@ -1501,4 +1501,27 @@ async fn edit_file_diagnostics_report_empty_old_str_and_nearest_candidate_lines(
         .await;
     assert!(!empty_on_existing.ok);
     assert!(empty_on_existing.output.contains("read_file"));
+
+    // 5. Successful edit reports edited line span and any remaining duplicate match lines.
+    let dup_file = tmp.path().join("dup.rs");
+    std::fs::write(&dup_file, "let x = 1;\nlet y = 2;\nlet x = 1;\n").unwrap();
+    let dup_res = eng
+        .execute(
+            "s1",
+            &EffectRequest::EditFile {
+                path: dup_file.to_string_lossy().to_string(),
+                old_str: "let x = 1;".to_string(),
+                new_str: "let x = 2;".to_string(),
+            },
+            "auto",
+            None,
+        )
+        .await;
+    assert!(dup_res.ok, "unexpected: {}", dup_res.output);
+    assert!(
+        dup_res.output.contains("line 1")
+            && dup_res.output.contains("remaining match(es) at line(s) 3"),
+        "expected line span and remaining match hint, got: {}",
+        dup_res.output
+    );
 }

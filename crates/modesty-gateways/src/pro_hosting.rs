@@ -978,10 +978,23 @@ fn collect_files_recursive(
     dir: &Path,
     out: &mut BTreeMap<String, String>,
 ) -> Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
         let path = entry.path();
-        let meta = entry.metadata()?;
+        let meta = match entry.metadata() {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
         if meta.is_dir() {
             collect_files_recursive(root, &path, out)?;
         } else if meta.is_file() {
@@ -990,7 +1003,11 @@ fn collect_files_recursive(
                 .map_err(|e| anyhow!("path strip error: {e}"))?
                 .to_string_lossy()
                 .replace('\\', "/");
-            let bytes = std::fs::read(&path)?;
+            let bytes = match std::fs::read(&path) {
+                Ok(b) => b,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
             out.insert(rel, B64.encode(bytes));
         }
     }
@@ -1129,10 +1146,23 @@ fn spawn_customer_process(binary_path: &Path, rec: &ProCustomerRecord) -> Result
 fn terminate_pid(pid: u32) {
     #[cfg(unix)]
     {
-        let _ = Command::new("kill")
-            .arg("-TERM")
-            .arg(pid.to_string())
-            .status();
+        let pid_str = pid.to_string();
+        let _ = Command::new("kill").arg("-TERM").arg(&pid_str).status();
+        // Wait cleanly for graceful shutdown (SQLite WAL checkpoint + unlink) up to 3s.
+        for _ in 0..60 {
+            let alive = Command::new("kill")
+                .arg("-0")
+                .arg(&pid_str)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            if !alive {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = Command::new("kill").arg("-KILL").arg(&pid_str).status();
     }
     #[cfg(not(unix))]
     {

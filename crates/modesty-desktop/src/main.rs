@@ -1581,10 +1581,8 @@ mod tests {
 
     #[test]
     fn resolve_desktop_dir_from_exe_handles_macos_app_and_linux_fhs() {
-        let tmp = std::env::temp_dir().join(format!(
-            "modesty-desktop-paths-{}",
-            std::process::id()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("modesty-desktop-paths-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
 
         // macOS .app layout: Modesty.app/Contents/MacOS/modesty-desktop -> Contents/Resources/desktop

@@ -1009,6 +1009,8 @@ pub(crate) struct PairingOffer {
     pub(crate) payload: String,
     pub(crate) relay_url: Option<String>,
     pub(crate) peer_id: Option<String>,
+    pub(crate) hosted: bool,
+    pub(crate) customer_id: Option<String>,
 }
 
 /// The pairing offer of this gateway.
@@ -1031,6 +1033,42 @@ pub(crate) fn pairing_offer(state: &AppState) -> Option<PairingOffer> {
         .filter(|s| !s.is_empty());
     let direct_token = load_gateway_token(&data_dir);
 
+    // Modesty Pro hosted gateway pairing (MOD-1143 / MOD-1146):
+    // Emit a dedicated hosted pairing URI (`mode=hosted&customer=<id>`) so the mobile
+    // companion creates a first-class hosted gateway entry isolated from any local gateway.
+    if state.runtime.config.hosted.enabled {
+        let url = state
+            .tunnel
+            .public_url_sync()
+            .or_else(|| state.runtime.config.hosted.public_url.clone())
+            .or(direct_url)?;
+        let token = direct_token?;
+        let customer_id = state.runtime.config.hosted.customer_id.clone();
+        let mut payload = format!(
+            "modesty://pair?url={}&token={}&name={}&mode=hosted",
+            pct_encode(&url),
+            pct_encode(&token),
+            pct_encode(&name)
+        );
+        if let Some(ref cid) = customer_id {
+            if !cid.trim().is_empty() {
+                payload.push_str("&customer=");
+                payload.push_str(&pct_encode(cid.trim()));
+            }
+        }
+        return Some(PairingOffer {
+            mode: "hosted",
+            url,
+            token,
+            name,
+            payload,
+            relay_url: None,
+            peer_id: None,
+            hosted: true,
+            customer_id,
+        });
+    }
+
     match state.tunnel.kind() {
         tunnel::TunnelKind::SelfHostedRelay => {
             let (opt_url, opt_tok) = match (&direct_url, &direct_token) {
@@ -1049,6 +1087,8 @@ pub(crate) fn pairing_offer(state: &AppState) -> Option<PairingOffer> {
                     payload: offer.uri,
                     relay_url: Some(offer.relay_url),
                     peer_id: Some(offer.peer_id),
+                    hosted: false,
+                    customer_id: None,
                 }),
                 Ok(None) => None,
                 Err(err) => {
@@ -1068,6 +1108,8 @@ pub(crate) fn pairing_offer(state: &AppState) -> Option<PairingOffer> {
                             payload,
                             relay_url: None,
                             peer_id: None,
+                            hosted: false,
+                            customer_id: None,
                         })
                     } else {
                         None
@@ -1092,6 +1134,8 @@ pub(crate) fn pairing_offer(state: &AppState) -> Option<PairingOffer> {
                 payload,
                 relay_url: None,
                 peer_id: None,
+                hosted: false,
+                customer_id: None,
             })
         }
         tunnel::TunnelKind::Direct => {
@@ -1111,6 +1155,8 @@ pub(crate) fn pairing_offer(state: &AppState) -> Option<PairingOffer> {
                 payload,
                 relay_url: None,
                 peer_id: None,
+                hosted: false,
+                customer_id: None,
             })
         }
     }
@@ -1124,6 +1170,8 @@ pub(crate) async fn api_pairing(State(state): State<AppState>) -> axum::response
             Json(json!({
                 "ok": true,
                 "mode": offer.mode,
+                "hosted": offer.hosted,
+                "customer_id": offer.customer_id,
                 "url": offer.url,
                 "token": offer.token,
                 "name": offer.name,

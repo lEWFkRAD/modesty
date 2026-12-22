@@ -475,7 +475,8 @@ pub(crate) async fn api_auth_check(
     headers: HeaderMap,
 ) -> axum::response::Response {
     let pub_host = is_public_host(&headers);
-    if !pub_host {
+    let hosted_strict = rt.config.hosted.enabled;
+    if !pub_host && !hosted_strict {
         return Json(json!({
             "authenticated": true,
             "public_host": false,
@@ -522,17 +523,24 @@ pub(crate) async fn public_host_token_gate(
     req: axum::http::Request<Body>,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    if !is_public_host(req.headers()) {
+    let pub_host = is_public_host(req.headers());
+    let hosted_strict = rt.config.hosted.enabled;
+    if !pub_host && !hosted_strict {
         return next.run(req).await;
     }
 
     let path = req.uri().path();
-    // Auth endpoints, OAuth state-verified callback, & Twilio HMAC-verified webhook handle their own authentication
+    // Auth endpoints, OAuth state-verified callback, Twilio HMAC-verified webhook,
+    // and Stripe HMAC-verified billing webhook handle their own authentication.
+    // On loopback-only probes of a hosted gateway, `/api/health` remains accessible
+    // for the host supervisor's readiness/liveness poll.
     if path == "/api/auth/login"
         || path == "/api/auth/logout"
         || path == "/api/auth/check"
         || path == "/api/sms/twilio"
         || path == "/api/connectors/oauth/callback"
+        || path == "/api/pro/billing/webhook"
+        || (hosted_strict && !pub_host && path == "/api/health")
     {
         return next.run(req).await;
     }

@@ -885,6 +885,69 @@ pub fn catalog_templates() -> Vec<ConnectorTemplate> {
             presets: vec![],
         },
         ConnectorTemplate {
+            id: "calendar",
+            name: "Calendar (CalDAV)",
+            category: "Productivity",
+            tagline: "Read, list, create, and delete calendar events via CalDAV",
+            description: "Standards-based CalDAV calendar connector working with iCloud Calendar, Fastmail, Nextcloud, and custom CalDAV servers.",
+            script_file: "caldav_mcp.py",
+            secret_scope: "calendar",
+            health_tool: "calendar_check_connection",
+            docs_hint: "For iCloud or Fastmail, use an App Password with your CalDAV calendar URL. Stored encrypted in vault.enc.",
+            oauth_mcp_url: None,
+            oauth_scopes: "",
+            token_help_url: "https://support.apple.com/en-us/102654",
+            fields: vec![
+                ConnectorFieldSpec {
+                    key: "url",
+                    label: "CalDAV Calendar URL",
+                    env_var: "CALDAV_URL",
+                    kind: "text",
+                    required: true,
+                    placeholder: "https://caldav.icloud.com/",
+                    default_value: "",
+                    help: "Full HTTPS CalDAV principal or calendar collection URL.",
+                    options: &[],
+                },
+                ConnectorFieldSpec {
+                    key: "username",
+                    label: "Username / Email",
+                    env_var: "CALDAV_USERNAME",
+                    kind: "text",
+                    required: true,
+                    placeholder: "you@example.com",
+                    default_value: "",
+                    help: "CalDAV login username or email address.",
+                    options: &[],
+                },
+                ConnectorFieldSpec {
+                    key: "password",
+                    label: "App Password / Password",
+                    env_var: "CALDAV_PASSWORD",
+                    kind: "secret",
+                    required: true,
+                    placeholder: "Paste app password…",
+                    default_value: "",
+                    help: "Stored encrypted in vault.enc as secret://calendar/password.",
+                    options: &[],
+                },
+            ],
+            presets: vec![
+                preset(
+                    "icloud",
+                    "iCloud Calendar",
+                    "https://support.apple.com/en-us/102654",
+                    &[("url", "https://caldav.icloud.com/")],
+                ),
+                preset(
+                    "fastmail",
+                    "Fastmail Calendar",
+                    "https://www.fastmail.help/hc/en-us/articles/1500000278342",
+                    &[("url", "https://caldav.fastmail.com/dav/calendars/")],
+                ),
+            ],
+        },
+        ConnectorTemplate {
             id: "google_calendar",
             name: "Google Calendar",
             category: "Productivity",
@@ -2098,6 +2161,7 @@ mod tests {
             "hubspot",
             "salesforce",
             "shopify",
+            "calendar",
             "google_calendar",
             "google_drive",
             "dropbox",
@@ -2107,7 +2171,7 @@ mod tests {
                 "missing catalog template {expected}"
             );
         }
-        assert_eq!(ids.len(), 19);
+        assert_eq!(ids.len(), 20);
     }
 
     #[test]

@@ -62,6 +62,136 @@ pub(crate) fn pct_of_dim(dim: u16, pct: u32) -> u16 {
     ((dim as u32).saturating_mul(pct) / 100).min(u16::MAX as u32) as u16
 }
 
+/// Fast integer RGB blend (avoids sRGB pow in full-screen backdrop/shadow loops).
+fn fast_mix_rgb(
+    a: ratatui::style::Color,
+    b: ratatui::style::Color,
+    pct: u16,
+) -> ratatui::style::Color {
+    use ratatui::style::Color;
+    match (a, b) {
+        (Color::Rgb(r1, g1, b1), Color::Rgb(r2, g2, b2)) => {
+            let k = pct.min(100);
+            let inv = 100 - k;
+            Color::Rgb(
+                ((u16::from(r1) * inv + u16::from(r2) * k) / 100) as u8,
+                ((u16::from(g1) * inv + u16::from(g2) * k) / 100) as u8,
+                ((u16::from(b1) * inv + u16::from(b2) * k) / 100) as u8,
+            )
+        }
+        _ => a,
+    }
+}
+
+/// Softly dim the entire background behind a floating glass modal without altering
+/// any character glyphs (pure lighting pass; skipped in `NO_COLOR`).
+pub(crate) fn paint_modal_backdrop(f: &mut Frame, screen: Rect, pal: Palette) {
+    use ratatui::style::Color;
+    if pal.shadow == Color::Reset || screen.is_empty() {
+        return;
+    }
+    let buf = f.buffer_mut();
+    for y in screen.top()..screen.bottom() {
+        for x in screen.left()..screen.right() {
+            let cell = &mut buf[(x, y)];
+            if cell.fg != Color::Reset {
+                cell.fg = fast_mix_rgb(cell.fg, pal.shadow, 46);
+            }
+            if cell.bg != Color::Reset {
+                cell.bg = fast_mix_rgb(cell.bg, pal.shadow, 40);
+            }
+        }
+    }
+}
+
+/// Paint a crisp 2-col right / 1-row bottom soft drop shadow behind a floating modal
+/// or popover without overwriting underlying character glyphs.
+pub(crate) fn paint_glass_shadow(f: &mut Frame, bounds: Rect, rect: Rect, pal: Palette) {
+    use ratatui::style::Color;
+    if pal.shadow == Color::Reset || rect.is_empty() || bounds.is_empty() {
+        return;
+    }
+    let buf = f.buffer_mut();
+    let shade = |cell: &mut ratatui::buffer::Cell| {
+        if cell.fg != Color::Reset {
+            cell.fg = fast_mix_rgb(cell.fg, pal.shadow, 72);
+        }
+        if cell.bg != Color::Reset {
+            cell.bg = fast_mix_rgb(cell.bg, pal.shadow, 78);
+        } else {
+            cell.bg = pal.shadow;
+        }
+    };
+    // Right edge shadow (2 columns wide, shifted down by 1 row)
+    for dx in 0..2u16 {
+        let sx = rect.right().saturating_add(dx);
+        if sx >= bounds.right() {
+            break;
+        }
+        for y in rect.top().saturating_add(1)..rect.bottom().saturating_add(1).min(bounds.bottom())
+        {
+            shade(&mut buf[(sx, y)]);
+        }
+    }
+    // Bottom edge shadow (1 row tall, shifted right by 2 columns)
+    let sy = rect.bottom();
+    if sy < bounds.bottom() {
+        for x in rect.left().saturating_add(2)..rect.right().min(bounds.right()) {
+            shade(&mut buf[(x, sy)]);
+        }
+    }
+}
+
+/// Subtle specular top-rim highlight & 280ms crystal sheen sweep when a modal opens.
+pub(crate) fn paint_modal_glass_sheen(
+    f: &mut Frame,
+    rect: Rect,
+    opened_at: Option<std::time::Instant>,
+    pal: Palette,
+    motion: bool,
+) {
+    use ratatui::style::Color;
+    if pal.shadow == Color::Reset || rect.width < 6 || rect.height < 3 {
+        return;
+    }
+    let Some(t0) = opened_at else {
+        return;
+    };
+    if !motion {
+        return;
+    }
+    let ms = t0.elapsed().as_secs_f32() * 1000.0;
+    if ms >= 300.0 {
+        return;
+    }
+    let p = ms / 300.0;
+    let fade = (1.0 - p).powf(0.8);
+    let head = p * (rect.width as f32 + 12.0) - 4.0;
+    let spark = brighten_rgb(pal.accent, 0.72);
+    let buf = f.buffer_mut();
+    let y = rect.top();
+    for dx in 0..rect.width {
+        let dist = (dx as f32 - head).abs();
+        if dist < 9.0 {
+            let g = (-(dist * dist) / (2.0 * 3.5 * 3.5)).exp() * fade;
+            let cell = &mut buf[(rect.left() + dx, y)];
+            if cell.fg != Color::Reset {
+                cell.fg = lerp_rgb(cell.fg, spark, g * 0.9);
+            }
+        }
+    }
+}
+
+/// Prepare a floating glass modal frame: soft drop shadow + clear + elevated surface fill.
+pub(crate) fn prepare_glass_modal(f: &mut Frame, bounds: Rect, rect: Rect, pal: Palette) {
+    paint_glass_shadow(f, bounds, rect, pal);
+    f.render_widget(Clear, rect);
+    let bg = pal.modal_bg();
+    if bg != ratatui::style::Color::Reset {
+        f.render_widget(Block::default().style(Style::default().bg(bg)), rect);
+    }
+}
+
 pub(crate) fn render_modal(
     f: &mut Frame,
     area: Rect,
@@ -170,10 +300,10 @@ pub(crate) fn render_modal(
             render_artifacts_modal(f, area, art, state, pal);
         }
         ActiveModal::CommandPalette(pm) => {
-            render_command_palette_modal(f, area, pm, pal);
+            render_command_palette_modal(f, area, pm, state, pal);
         }
         ActiveModal::ThemePicker { selected, .. } => {
-            render_theme_picker_modal(f, area, *selected, state.theme, pal);
+            render_theme_picker_modal(f, area, *selected, state.theme, state, pal);
         }
     }
 }
@@ -275,14 +405,19 @@ pub(crate) fn render_picker_modal(
     let Some(rect) = centered_modal_rect(area, 60, 42, 72, desired_h, 4, 18) else {
         return;
     };
-    f.render_widget(Clear, rect);
+    prepare_glass_modal(f, area, rect, pal);
 
     let block = Block::default()
-        .title(title)
+        .title(Span::styled(
+            title,
+            Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+        ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(pal.accent));
+        .border_style(Style::default().fg(pal.accent))
+        .style(Style::default().bg(pal.modal_bg()));
     f.render_widget(List::new(items).block(block), rect);
+    paint_modal_glass_sheen(f, rect, state.modal_opened_at, pal, state.motion_enabled);
 }
 
 pub(crate) fn render_scope_modal(
@@ -297,15 +432,20 @@ pub(crate) fn render_scope_modal(
     let Some(rect) = centered_modal_rect(area, 72, 46, 84, desired_h, 11, 22) else {
         return;
     };
-    f.render_widget(Clear, rect);
+    prepare_glass_modal(f, area, rect, pal);
 
     let block = Block::default()
-        .title(" Switch Compartment Scope · Ctrl+G (↑/↓ Enter · Esc close) ")
+        .title(Span::styled(
+            " Switch Compartment Scope · Ctrl+G (↑/↓ Enter · Esc close) ",
+            Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+        ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(pal.accent));
+        .border_style(Style::default().fg(pal.accent))
+        .style(Style::default().bg(pal.modal_bg()));
     let inner = block.inner(rect);
     f.render_widget(block, rect);
+    paint_modal_glass_sheen(f, rect, state.modal_opened_at, pal, state.motion_enabled);
 
     let list_h = (scopes.len() as u16).min(inner.height.saturating_sub(5).max(1));
     let chunks = Layout::vertical([
@@ -359,7 +499,7 @@ pub(crate) fn render_scope_modal(
     f.render_widget(
         Paragraph::new(Span::styled(
             "─".repeat(chunks[1].width as usize),
-            Style::default().fg(pal.border),
+            Style::default().fg(pal.hairline),
         )),
         chunks[1],
     );
@@ -418,7 +558,7 @@ pub(crate) fn render_sentinel_drawer(
     else {
         return;
     };
-    f.render_widget(Clear, rect);
+    prepare_glass_modal(f, area, rect, pal);
 
     let title = format!(
         " Sentinel Pulse · {} open (↑/↓ select · a Approve & Apply · d Dismiss · Esc close) ",
@@ -428,7 +568,8 @@ pub(crate) fn render_sentinel_drawer(
         .title(title)
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(if cases.is_empty() { pal.ok } else { pal.warn }));
+        .border_style(Style::default().fg(if cases.is_empty() { pal.ok } else { pal.warn }))
+        .style(Style::default().bg(pal.modal_bg()));
     let inner = block.inner(rect);
     f.render_widget(block, rect);
 
@@ -492,7 +633,7 @@ pub(crate) fn render_sentinel_drawer(
         f.render_widget(
             Paragraph::new(Span::styled(
                 "─".repeat(body[1].width as usize),
-                Style::default().fg(pal.border),
+                Style::default().fg(pal.hairline),
             )),
             body[1],
         );
@@ -558,7 +699,7 @@ pub(crate) fn render_sentinel_drawer(
     f.render_widget(
         Paragraph::new(Span::styled(
             "─".repeat(rows[1].width as usize),
-            Style::default().fg(pal.border),
+            Style::default().fg(pal.hairline),
         )),
         rows[1],
     );
@@ -588,7 +729,7 @@ pub(crate) fn render_approval_modal(
     let Some(rect) = centered_modal_rect(area, 66, 44, 84, 12, 6, 14) else {
         return;
     };
-    f.render_widget(Clear, rect);
+    prepare_glass_modal(f, area, rect, pal);
 
     let title = if queue_len > 1 {
         format!(" ⚠ Approval Required (1 of {queue_len} queued) ")
@@ -596,10 +737,14 @@ pub(crate) fn render_approval_modal(
         " ⚠ Approval Required ".to_string()
     };
     let block = Block::default()
-        .title(title)
+        .title(Span::styled(
+            title,
+            Style::default().fg(pal.warn).add_modifier(Modifier::BOLD),
+        ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(pal.warn));
+        .border_style(Style::default().fg(pal.warn))
+        .style(Style::default().bg(pal.modal_bg()));
     let inner = block.inner(rect);
     f.render_widget(block, rect);
 
@@ -688,7 +833,7 @@ pub(crate) fn render_ask_user_modal(
     let Some(rect) = centered_modal_rect(area, 72, 46, 86, desired_h, 10, 24) else {
         return;
     };
-    f.render_widget(Clear, rect);
+    prepare_glass_modal(f, area, rect, pal);
 
     let title = if multi_select {
         " ❓ Question (↑/↓ select · Space toggle · Enter submit · Esc dismiss) "
@@ -696,10 +841,14 @@ pub(crate) fn render_ask_user_modal(
         " ❓ Question (↑/↓ select · Enter submit · type custom · Esc dismiss) "
     };
     let block = Block::default()
-        .title(title)
+        .title(Span::styled(
+            title,
+            Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+        ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(pal.accent));
+        .border_style(Style::default().fg(pal.accent))
+        .style(Style::default().bg(pal.modal_bg()));
     let inner = block.inner(rect);
     f.render_widget(block, rect);
 

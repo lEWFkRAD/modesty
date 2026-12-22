@@ -1,6 +1,6 @@
 pub(crate) mod conversation;
-mod input_bar;
-mod modals;
+pub(crate) mod input_bar;
+pub(crate) mod modals;
 mod modals_artifacts;
 mod modals_palette;
 mod modals_sites_update;
@@ -253,8 +253,18 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
             };
             let w = display_width(&label).min(usize::from(area.width.saturating_sub(2))) as u16;
             let hit = Rect::new(rows[idx].right() - w - 1, rows[idx].y, w, 1);
+            let pill_bg = if state.theme == TuiTheme::AfterDark {
+                pal.bg
+            } else {
+                pal.surface_hi
+            };
             f.render_widget(
-                Paragraph::new(label).style(Style::default().fg(pal.accent).bg(pal.bg)),
+                Paragraph::new(label).style(
+                    Style::default()
+                        .fg(pal.accent)
+                        .bg(pill_bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
                 hit,
             );
             state.ease.jump = Some(hit);
@@ -273,6 +283,7 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
     }
 
     if let Some(mut modal) = state.modal.take() {
+        modals::paint_modal_backdrop(f, area, pal);
         render_modal(f, area, &mut modal, state);
         state.modal = Some(modal);
     }
@@ -281,6 +292,7 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
         crate::fx::paint(f, state);
     }
     if let Some(p) = state.pending() {
+        modals::paint_modal_backdrop(f, area, pal);
         render_approval_modal(
             f,
             area,

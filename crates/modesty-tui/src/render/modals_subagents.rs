@@ -1,5 +1,5 @@
 use super::conversation::wrapped_line_rows;
-use super::modals::{centered_modal_rect, pct_of_dim};
+use super::modals::{centered_modal_rect, pct_of_dim, prepare_glass_modal};
 use crate::*;
 use modesty_core::{
     BackgroundTaskInfo, BackgroundTaskOutput, SubagentDetail, SubagentInfo, SUBAGENT_MAX_CONCURRENT,
@@ -8,7 +8,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, List, ListItem, Paragraph, Wrap},
+    widgets::{Block, BorderType, Borders, List, ListItem, Paragraph, Wrap},
     Frame,
 };
 
@@ -38,7 +38,7 @@ pub(crate) fn render_bg_tasks_modal(
     else {
         return;
     };
-    f.render_widget(Clear, rect);
+    prepare_glass_modal(f, area, rect, pal);
 
     let running_count = tasks.iter().filter(|t| t.running).count();
     let title = if let Some(cid) = confirm_kill_id {
@@ -61,7 +61,8 @@ pub(crate) fn render_bg_tasks_modal(
             pal.accent
         } else {
             pal.muted
-        }));
+        }))
+        .style(Style::default().bg(pal.modal_bg()));
     let inner = block.inner(rect);
     f.render_widget(block, rect);
 
@@ -247,7 +248,7 @@ pub(crate) fn render_subagents_modal(
         return;
     };
 
-    f.render_widget(Clear, modal_area);
+    prepare_glass_modal(f, area, modal_area, pal);
 
     let active_n = items
         .iter()
@@ -271,7 +272,7 @@ pub(crate) fn render_subagents_modal(
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(pal.accent))
-        .style(Style::default().bg(pal.bg));
+        .style(Style::default().bg(pal.modal_bg()));
     let inner = block.inner(modal_area);
     f.render_widget(block, modal_area);
 

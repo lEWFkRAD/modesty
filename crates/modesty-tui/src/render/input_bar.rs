@@ -55,7 +55,13 @@ pub(crate) fn render_input(f: &mut Frame, area: Rect, state: &mut AppState) {
     );
     let glyph_area = Rect::new(area.x + pad_x, area.y + 1, prompt_w, 1);
 
-    let prompt_fg = pal.text;
+    let prompt_fg = if state.is_streaming() {
+        pal.secondary
+    } else if !state.input.is_empty() {
+        pal.accent
+    } else {
+        lerp_rgb(pal.muted, pal.accent, 0.35)
+    };
     f.render_widget(
         Paragraph::new(Span::styled(
             "› ",
@@ -100,9 +106,10 @@ pub(crate) fn render_input(f: &mut Frame, area: Rect, state: &mut AppState) {
     };
     f.render_widget(display, text_area);
 
-    // Subtle overflow indicator on the rail when content extends past the viewport.
+    // Subtle overflow or queued follow-up indicator on the rail.
     let hidden_above = state.input_scroll;
     let hidden_below = total_rows.saturating_sub(state.input_scroll.saturating_add(visible_rows));
+    let queued = state.queued_followup_count();
     if (hidden_above > 0 || hidden_below > 0) && area.width >= 16 {
         let badge = match (hidden_above > 0, hidden_below > 0) {
             (true, true) => format!(" ↑{hidden_above} ↓{hidden_below} "),
@@ -115,6 +122,21 @@ pub(crate) fn render_input(f: &mut Frame, area: Rect, state: &mut AppState) {
             let badge_rect = Rect::new(rail.x + rail.width - bw, area.y, bw, 1);
             f.render_widget(
                 Paragraph::new(Span::styled(badge, Style::default().fg(pal.text))),
+                badge_rect,
+            );
+        }
+    } else if queued > 0 && area.width >= 36 && state.scroll == 0 {
+        let badge = format!(" ◈ {queued} queued · ^K ");
+        let bw = display_width(&badge) as u16;
+        if bw > 0 && bw + 4 < rail.width {
+            let badge_rect = Rect::new(rail.x + rail.width - bw - 1, area.y, bw, 1);
+            f.render_widget(
+                Paragraph::new(Span::styled(
+                    badge,
+                    Style::default()
+                        .fg(pal.secondary)
+                        .add_modifier(Modifier::BOLD),
+                )),
                 badge_rect,
             );
         }
@@ -348,22 +370,26 @@ pub(crate) fn compute_cursor_offset(before: &str, area_width: u16) -> (u16, u16)
     (layout.cursor_row, layout.cursor_col)
 }
 
-pub(crate) fn render_slash_hints(f: &mut Frame, conv_area: Rect, state: &AppState) {
-    let pal = state.palette();
-    let prefix = state.input.to_ascii_lowercase();
-    let matches: Vec<(&str, &str)> = SLASH_COMMANDS
+pub(crate) fn matching_slash_commands(input: &str) -> Vec<(&'static str, &'static str)> {
+    let prefix = input.to_ascii_lowercase();
+    SLASH_COMMANDS
         .iter()
         .copied()
         .filter(|(c, _)| c.starts_with(&prefix))
-        .take(7)
-        .collect();
+        .take(8)
+        .collect()
+}
+
+pub(crate) fn render_slash_hints(f: &mut Frame, conv_area: Rect, state: &AppState) {
+    let pal = state.palette();
+    let matches = matching_slash_commands(&state.input);
     if matches.is_empty() || conv_area.height < 5 || conv_area.width < 6 {
         return;
     }
     let h = (matches.len() as u16 + 2)
         .min(conv_area.height.saturating_sub(1))
         .min(conv_area.height);
-    let w = 54u16.min(conv_area.width.saturating_sub(2)).max(1);
+    let w = 62u16.min(conv_area.width.saturating_sub(2)).max(1);
     let rect = Rect::new(
         conv_area.x.saturating_add(1),
         conv_area
@@ -376,19 +402,49 @@ pub(crate) fn render_slash_hints(f: &mut Frame, conv_area: Rect, state: &AppStat
     if rect.width < 4 || rect.height < 3 {
         return;
     }
+    super::modals::paint_glass_shadow(f, conv_area, rect, pal);
     f.render_widget(Clear, rect);
+    let modal_bg = pal.modal_bg();
     let block = Block::default()
-        .title(" Commands (Tab to complete) ")
+        .title(Span::styled(
+            " Commands · ↑↓ select · Tab complete ",
+            Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+        ))
         .borders(Borders::ALL)
-        .border_type(BorderType::Plain)
-        .border_style(Style::default().fg(pal.accent));
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(pal.accent))
+        .style(Style::default().bg(modal_bg));
+    let sel = state
+        .slash_hint_selected
+        .min(matches.len().saturating_sub(1));
+    let inner_w = rect.width.saturating_sub(2) as usize;
     let items: Vec<ListItem> = matches
         .into_iter()
-        .map(|(c, d)| {
-            ListItem::from(Line::from(vec![
-                Span::styled(format!(" {c:<10} "), Style::default().fg(pal.accent)),
-                Span::styled(d, Style::default().fg(pal.muted)),
-            ]))
+        .enumerate()
+        .map(|(i, (c, d))| {
+            let is_sel = i == sel;
+            let desc_budget = inner_w.saturating_sub(16);
+            let desc = truncate_to_width(d, desc_budget);
+            if is_sel {
+                let mut row_txt = format!(" ▸ {c:<12} {desc}");
+                let pad = inner_w.saturating_sub(display_width(&row_txt));
+                row_txt.push_str(&" ".repeat(pad));
+                ListItem::from(Line::from(Span::styled(
+                    row_txt,
+                    Style::default()
+                        .fg(pal.accent_fg)
+                        .bg(pal.accent)
+                        .add_modifier(Modifier::BOLD),
+                )))
+            } else {
+                ListItem::from(Line::from(vec![
+                    Span::styled(
+                        format!("   {c:<12} "),
+                        Style::default().fg(pal.accent).bg(modal_bg),
+                    ),
+                    Span::styled(desc, Style::default().fg(pal.muted).bg(modal_bg)),
+                ]))
+            }
         })
         .collect();
     f.render_widget(List::new(items).block(block), rect);

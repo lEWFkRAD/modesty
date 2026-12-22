@@ -1,6 +1,6 @@
 //! Ratatui rendering for the in-terminal Artifact Viewer modal (`Ctrl+O` / `/artifacts` / `/view`).
 
-use super::modals::{centered_modal_rect, pct_of_dim};
+use super::modals::{centered_modal_rect, pct_of_dim, prepare_glass_modal};
 use crate::artifacts::render_diagram::{
     render_ascii_diagram, render_chart_ascii, render_math_unicode, render_mermaid_ascii,
     render_sdoc_reader, render_svg_summary,
@@ -45,12 +45,16 @@ pub(crate) fn render_artifacts_modal(
         return;
     }
 
-    f.render_widget(Clear, modal_rect);
-    if pal.bg != Color::Reset {
-        f.render_widget(
-            Block::default().style(Style::default().bg(pal.bg)),
-            modal_rect,
-        );
+    if !art.fullscreen {
+        prepare_glass_modal(f, area, modal_rect, pal);
+    } else {
+        f.render_widget(Clear, modal_rect);
+        if pal.bg != Color::Reset {
+            f.render_widget(
+                Block::default().style(Style::default().bg(pal.bg)),
+                modal_rect,
+            );
+        }
     }
 
     art.clamp_selection();

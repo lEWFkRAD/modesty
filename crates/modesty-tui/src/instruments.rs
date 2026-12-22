@@ -123,10 +123,16 @@ pub(crate) fn corner(f: &mut Frame, a: Rect, s: &AppState) {
         "—".into()
     };
     let cap = capacity(s);
-    let ctx = if cap > 0 && s.kv_used > 0 {
-        format!("{:.0}%", 100. * s.kv_used as f64 / cap as f64)
+    let ctx_pct = if cap > 0 && s.kv_used > 0 {
+        Some(100. * s.kv_used as f64 / cap as f64)
     } else {
-        "—".into()
+        None
+    };
+    let ctx = ctx_pct.map_or_else(|| "—".into(), |v| format!("{v:.0}%"));
+    let ctx_col = match ctx_pct {
+        Some(v) if v >= 90.0 => p.err,
+        Some(v) if v >= 75.0 => p.warn,
+        _ => p.text,
     };
     let first = s.dark.samples.first_ms.map_or_else(
         || "—".into(),
@@ -143,17 +149,28 @@ pub(crate) fn corner(f: &mut Frame, a: Rect, s: &AppState) {
         .samples
         .cache_hit
         .map_or_else(|| "—".into(), |v| format!("{v:.0}%"));
+    let cache_col = match s.dark.samples.cache_hit {
+        Some(v) if v >= 50.0 => p.ok,
+        _ => p.text,
+    };
+    let spark = if s.dark.samples.rates.len() >= 2 {
+        s.dark.samples.spark(6)
+    } else {
+        String::new()
+    };
     let rate = format!("{speed} tok/s");
     if a.height >= 5 {
         let width = a.width - if a.height >= 7 { 20 } else { 16 };
-        let rows = [("OUT", rate), ("CTX", ctx), ("KV", cache), ("TTFT", first)];
-        for (i, (label, value)) in rows.into_iter().enumerate() {
+        let rows = [
+            ("OUT", rate, p.accent),
+            ("CTX", ctx, ctx_col),
+            ("KV", cache, cache_col),
+            ("TTFT", first, p.text),
+        ];
+        for (i, (label, value, val_col)) in rows.into_iter().enumerate() {
             let line = Line::from(vec![
                 Span::styled(format!("{label:<4}"), Style::default().fg(p.dim)),
-                Span::styled(
-                    format!("{value:>12}"),
-                    Style::default().fg(if i == 0 { p.accent } else { p.text }),
-                ),
+                Span::styled(format!("{value:>12}"), Style::default().fg(val_col)),
             ]);
             f.render_widget(
                 Paragraph::new(line).right_aligned(),
@@ -167,17 +184,24 @@ pub(crate) fn corner(f: &mut Frame, a: Rect, s: &AppState) {
     } else {
         format!("CTX {ctx}   TTFT {first}")
     };
-    for (y, width, text, color) in [
-        (0, a.width - 18, rate, p.text),
-        (1, a.width - 2, bottom, p.muted),
-    ] {
-        f.render_widget(
-            Paragraph::new(text)
-                .right_aligned()
-                .style(Style::default().fg(color)),
-            Rect::new(a.x, a.y + y, width, 1),
-        );
-    }
+    let rate_line = if !spark.is_empty() && a.width >= 40 {
+        Line::from(vec![
+            Span::styled(format!("{spark} "), Style::default().fg(p.secondary)),
+            Span::styled(rate, Style::default().fg(p.text)),
+        ])
+    } else {
+        Line::from(Span::styled(rate, Style::default().fg(p.text)))
+    };
+    f.render_widget(
+        Paragraph::new(rate_line).right_aligned(),
+        Rect::new(a.x, a.y, a.width - 18, 1),
+    );
+    f.render_widget(
+        Paragraph::new(bottom)
+            .right_aligned()
+            .style(Style::default().fg(p.muted)),
+        Rect::new(a.x, a.y + 1, a.width - 2, 1),
+    );
 }
 fn capacity(s: &AppState) -> u64 {
     if s.kv_total > 0 {
@@ -469,6 +493,12 @@ pub(crate) fn panel(f: &mut Frame, area: Rect, s: &AppState, mission: bool) {
     let mut lines = Vec::new();
     let mut add = |key: &str, v: String, c| lines.push(row(key, v, c, s.no_color));
     let pal = s.palette();
+    let deck_bg = pal.deck_bg();
+    let frame_block = ratatui::widgets::Block::default()
+        .borders(ratatui::widgets::Borders::LEFT)
+        .border_style(Style::default().fg(pal.hairline))
+        .style(Style::default().bg(deck_bg));
+    let framed = frame_block.inner(area);
     let accent = pal.secondary;
     let live = pal.accent;
     let running = s
@@ -477,7 +507,10 @@ pub(crate) fn panel(f: &mut Frame, area: Rect, s: &AppState, mission: bool) {
         .filter(|a| a.status == "running")
         .count();
     if mission {
-        let pal = s.palette();
+        f.render_widget(frame_block, area);
+        if framed.width < 3 || framed.height == 0 {
+            return;
+        }
         let task = s
             .mission
             .selected
@@ -486,21 +519,21 @@ pub(crate) fn panel(f: &mut Frame, area: Rect, s: &AppState, mission: bool) {
             .and_then(|id| s.active_todos.iter().find(|t| t.id == id))
             .filter(|_| s.mission.focused);
         let depth = if task.is_some() {
-            (area.height / 3).min(area.height.saturating_sub(4))
+            (framed.height / 3).min(framed.height.saturating_sub(4))
         } else {
             0
         };
         let body = mission_rows(
             s,
-            area.width.saturating_sub(3) as usize,
-            (area.height - depth) as usize,
+            framed.width.saturating_sub(2) as usize,
+            (framed.height - depth) as usize,
         );
-        let inner = area.inner(ratatui::layout::Margin {
+        let inner = framed.inner(ratatui::layout::Margin {
             horizontal: 1,
             vertical: 0,
         });
         f.render_widget(
-            Paragraph::new(body).style(Style::default().bg(pal.bg).fg(pal.text)),
+            Paragraph::new(body).style(Style::default().bg(deck_bg).fg(pal.text)),
             inner,
         );
         for (r, _) in s.mission.hits.borrow_mut().iter_mut() {
@@ -519,7 +552,7 @@ pub(crate) fn panel(f: &mut Frame, area: Rect, s: &AppState, mission: bool) {
                 Paragraph::new(detail)
                     .wrap(ratatui::widgets::Wrap { trim: false })
                     .scroll((s.mission.scroll.min(65535) as u16, 0))
-                    .style(Style::default().fg(pal.text).bg(pal.bg)),
+                    .style(Style::default().fg(pal.text).bg(pal.surface_hi)),
                 Rect::new(inner.x, inner.bottom() - depth, inner.width, depth),
             );
         }
@@ -646,7 +679,17 @@ pub(crate) fn panel(f: &mut Frame, area: Rect, s: &AppState, mission: bool) {
         add("Approvals", s.pending_queue.len().to_string(), accent);
     }
     f.render_widget(Clear, area);
-    f.render_widget(Paragraph::new(lines), area);
+    f.render_widget(frame_block, area);
+    if framed.width >= 2 && framed.height > 0 {
+        let inner = framed.inner(ratatui::layout::Margin {
+            horizontal: 1,
+            vertical: 0,
+        });
+        f.render_widget(
+            Paragraph::new(lines).style(Style::default().bg(deck_bg).fg(pal.text)),
+            inner,
+        );
+    }
 }
 #[cfg(test)]
 mod tests {

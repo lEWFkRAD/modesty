@@ -476,6 +476,7 @@ fn fallback_qwen_voices() -> Vec<Value> {
     vec![
         json!({"id": "joi", "label": "Joi · Soft warm companion", "group": "Featured", "engine": "qwen3-tts", "description": "Warm, intimate female voice with a subtle Cuban Spanish lilt"}),
         json!({"id": "gandalf", "label": "Gandalf · Ian McKellen", "group": "Characters", "engine": "qwen3-tts", "description": "Resonant, noble theatrical British baritone (Ian McKellen)"}),
+        json!({"id": "arwen", "label": "Arwen · Liv Tyler", "group": "Characters", "engine": "qwen3-tts", "description": "Soft, ethereal, warm elven cadence (Liv Tyler, Lord of the Rings)"}),
         json!({"id": "ocean", "label": "Danny Ocean · George Clooney", "group": "Characters", "engine": "qwen3-tts", "description": "Smooth, effortlessly cool baritone charm (George Clooney)"}),
         json!({"id": "bob", "label": "Bob Belcher · Bob's Burgers", "group": "Characters", "engine": "qwen3-tts", "description": "Dry, deadpan everyday baritone (H. Jon Benjamin)"}),
         json!({"id": "coolidge", "label": "Coolidge · Jennifer Coolidge", "group": "Characters", "engine": "qwen3-tts", "description": "Expressive, breathy comedic delivery (Jennifer Coolidge)"}),

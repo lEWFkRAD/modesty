@@ -923,15 +923,30 @@ def _is_usable_prompt(prompt: str) -> bool:
 
 
 _INSPECTION_HINT_RE = re.compile(
-    r"\b(audit|inspect|check|find|search|grep|status|log|logs|crate|crates|repo|git|gitea|file|files|config|service|systemd|error|bug|fix|build|test|schema|sqlite|db|port|health|diff|code|script|api|endpoint|benchmark|fleet|tir)\b",
+    r"(?:(?:~/|/|crates/|scripts/|desktop/|docs/|\b[a-z0-9_-]+\.(?:rs|py|js|mjs|ts|toml|json|md|html|css|sh)\b)"
+    r"|\b(audit|inspect|search|grep|rg|find all|occurrences|log|logs|crate|crates|repo|git status|git diff|git log|file|files|config|service|systemd|systemctl|sqlite|db|port|health|diff|codebase|script|endpoint|benchmark|schema|function|struct)\b)",
+    re.IGNORECASE,
+)
+
+_NON_LOCAL_TIR_RE = re.compile(
+    r"\b(gitea|github|pull request|pr\s*#?\d+|imessage|discord|telegram|slack|email|stripe|invoice|calendar)\b",
     re.IGNORECASE,
 )
 
 
 def _is_inspection_worthy_prompt(prompt: str, domain: str) -> bool:
-    if domain in ("code", "tir_tool", "fleet"):
+    p = (prompt or "").strip()
+    if len(p) < 18:
+        return False
+    if domain == "tir_tool":
         return True
-    return bool(_INSPECTION_HINT_RE.search(prompt))
+    if _NON_LOCAL_TIR_RE.search(p) and not re.search(
+        r"(?:crates/|scripts/|desktop/|\.[a-z]{1,4}\b|~/|systemd|systemctl|cargo|pytest)",
+        p,
+        re.IGNORECASE,
+    ):
+        return False
+    return bool(_INSPECTION_HINT_RE.search(p))
 
 
 def synthesize_eval_suite(

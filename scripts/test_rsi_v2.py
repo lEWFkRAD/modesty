@@ -1370,6 +1370,23 @@ class TestRsiV2FastLoop(unittest.TestCase):
         filtered = fast.synthesize_tier_b_candidates(proposals, repo_dir=fast.REPO_ROOT)
         self.assertEqual(filtered, [])
 
+    def test_is_inspection_worthy_prompt_rejects_chat_and_external_gitea(self) -> None:
+        self.assertFalse(synth._is_inspection_worthy_prompt("Did the refactor land", "code"))
+        self.assertFalse(synth._is_inspection_worthy_prompt("I did not send those images...", "code"))
+        self.assertFalse(synth._is_inspection_worthy_prompt("Let's review the status of everything on gitea", "code"))
+        self.assertTrue(
+            synth._is_inspection_worthy_prompt(
+                "Inspect crates/modesty-core/src/runtime/prompts.rs for cap_prompt_section",
+                "code",
+            )
+        )
+        self.assertTrue(
+            synth._is_inspection_worthy_prompt(
+                "Check systemctl status for barbatos and inspect ~/modesty git status",
+                "general",
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

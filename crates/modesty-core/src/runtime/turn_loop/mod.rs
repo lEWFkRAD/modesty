@@ -8,7 +8,7 @@ mod round_loop;
 mod tests;
 mod tool_waves;
 mod turn_setup;
-use crate::config::ThinkingLevel;
+use crate::config::{OutputMode, ThinkingLevel};
 use crate::events::StreamEvent;
 use crate::runtime::ModestyRuntime;
 use crate::store::ChatMessage;
@@ -34,12 +34,13 @@ use tokio::sync::mpsc::UnboundedSender;
 use turn_setup::{prepare_runner, TurnStartParams};
 use uuid::Uuid;
 
-/// Optional per-turn model, thinking level, and token-cap overrides.
+/// Optional per-turn model, thinking level, token-cap, and output-mode overrides.
 #[derive(Debug, Default, Clone)]
 pub struct TurnOverrides {
     pub model: Option<String>,
     pub thinking: Option<ThinkingLevel>,
     pub max_tokens: Option<u32>,
+    pub output_mode: Option<OutputMode>,
 }
 
 type SteeringInbox = tokio::sync::mpsc::Receiver<(String, tokio::sync::oneshot::Sender<()>)>;
@@ -99,6 +100,7 @@ impl ModestyRuntime {
             model_override: overrides.model,
             thinking_override: overrides.thinking,
             max_tokens_override: overrides.max_tokens,
+            output_mode_override: overrides.output_mode,
             tx,
         })
         .await
@@ -127,6 +129,7 @@ impl ModestyRuntime {
             model_override: None,
             thinking_override: None,
             max_tokens_override: None,
+            output_mode_override: None,
             tx,
         })
         .await
@@ -146,6 +149,7 @@ impl ModestyRuntime {
                 model_override: None,
                 thinking_override: None,
                 max_tokens_override: None,
+                output_mode_override: None,
                 tx,
             },
             cancel_rx,

@@ -149,10 +149,23 @@
     if (approvalAlert && !approvalAlert.classList.contains('hidden')) {
       return 'approval';
     }
-    const cond = (document.getElementById('condition-pill')?.textContent || '').trim().toLowerCase();
-    if (/\b(approv\w*|confirm\w*|gate\w*|wait\w*)\b/.test(cond)) return 'approval';
-    if (/\b(tool\w*|exec\w*|run|running|shell|reading|search\w*|build\w*)\b/.test(cond)) return 'tools';
-    if (/\b(stream\w*|think\w*|generat\w*|reply\w*|working|busy)\b/.test(cond)) return 'streaming';
+    const condEl = document.getElementById('condition-pill');
+    const phase = (condEl?.dataset?.phase || '').trim().toLowerCase();
+    if (phase === 'waiting_user') return 'approval';
+    if (phase === 'drafting_tool' || phase === 'running_tool') return 'tools';
+    if (
+      phase === 'connecting' ||
+      phase === 'thinking' ||
+      phase === 'writing' ||
+      phase === 'quiet' ||
+      phase === 'stalled'
+    ) {
+      return 'streaming';
+    }
+    const cond = (condEl?.textContent || '').trim().toLowerCase();
+    if (/approv|confirm|gate|wait|answer/.test(cond)) return 'approval';
+    if (/tool|exec|run|shell|read|search|build|prepar/.test(cond)) return 'tools';
+    if (/stream|think|generat|reply|working|busy|connect|writ|quiet|stall/.test(cond)) return 'streaming';
     const anyRunning = Boolean(document.querySelector('#sessions .session-item.running'));
     if (anyRunning) return 'streaming';
     return 'idle';

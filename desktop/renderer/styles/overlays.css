@@ -530,7 +530,7 @@ body[data-theme="rose"], body[data-theme="sage"], body[data-theme="classic-light
   --m01-led-violet: var(--tir);
 }
 /* Collapse permanent sidebar & redundant chrome across all themes */
-#sidebar, #sidebar-toggle, #header-title, #condition-pill, #top-new-chat, .split-tablist, #audit-seal-wrap, #build-watch-toggle-btn, #split-toggle-btn, #auto-exec-btn, .composer-left > :not(#attach-btn), #slash-btn, .slash-trigger-btn, .doc-reader-trigger-btn {
+#sidebar, #sidebar-toggle, #header-title, #condition-pill:not([data-live="1"]), #top-new-chat, .split-tablist, #audit-seal-wrap, #build-watch-toggle-btn, #split-toggle-btn, #auto-exec-btn, .composer-left > :not(#attach-btn), #slash-btn, .slash-trigger-btn, .doc-reader-trigger-btn {
   display: none !important;
 }
 /* Clean Settings Sub-Navigation Strip (visible only in Settings views) */
@@ -2790,4 +2790,174 @@ body[data-anim-level="off"] * { animation-duration: 0.01ms !important; transitio
   text-align: center;
   color: var(--text-muted);
   font-size: 13px;
+}
+
+/* ── Turn Liveness Bar & Live Condition Pill (M-01) ─────────────────────── */
+#condition-pill[data-live="1"] {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 6px;
+  border-radius: 5px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--accent);
+  color: var(--text);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+#condition-pill[data-live="1"][data-phase="waiting_user"],
+#condition-pill[data-live="1"][data-phase="quiet"] {
+  border-left-color: var(--amber);
+}
+#condition-pill[data-live="1"][data-phase="stalled"] {
+  border-left-color: var(--red);
+}
+
+.turn-live-bar {
+  border-radius: 5px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 6px 9px;
+  margin-bottom: 6px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.turn-live-bar.hidden { display: none; }
+.turn-live-led {
+  width: 3px;
+  align-self: stretch;
+  min-height: 14px;
+  border-radius: 2px;
+  flex: none;
+  background: var(--accent);
+}
+.turn-live-bar[data-tone="accent"] .turn-live-led {
+  background: var(--accent);
+  animation: turnLiveLedPulse 1.8s ease-in-out infinite;
+}
+.turn-live-bar[data-tone="amber"] .turn-live-led { background: var(--amber); }
+.turn-live-bar[data-tone="red"] .turn-live-led { background: var(--red); }
+.turn-live-bar[data-tone="muted"] .turn-live-led { background: var(--text-dim); }
+.turn-live-bar[data-tone="green"] .turn-live-led { background: var(--green); }
+@keyframes turnLiveLedPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+.turn-live-text {
+  color: var(--text);
+  font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.turn-live-meta {
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 46%;
+}
+.turn-live-meta.hidden { display: none; }
+.turn-live-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  margin-left: auto;
+}
+.turn-live-meta:not(.hidden) + .turn-live-actions { margin-left: 6px; }
+.turn-live-actions:empty { display: none; }
+.turn-live-btn {
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 8px;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.turn-live-btn:hover { background: var(--bg-hover); border-color: var(--accent-border); }
+.turn-live-btn.hidden { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .turn-live-bar[data-tone="accent"] .turn-live-led { animation: none !important; }
+}
+
+/* ── 3-Way Output Mode inside Settings Menu & Mode-Specific Rules ───────── */
+.m01-output-foot {
+  display: block !important;
+  padding: 9px 10px 10px;
+  border-top: 1px solid var(--border);
+}
+.m01-output-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.m01-output-seg {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+.m01-output-seg .m01-ef-btn {
+  border-radius: 5px;
+  padding: 5px 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.m01-output-toggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 2px 1px 0;
+}
+.m01-output-toggle:hover {
+  color: var(--text);
+}
+.m01-output-toggle input[type="checkbox"] {
+  flex: none;
+}
+body[data-output-mode="plain"] .reasoning-panel:not(.user-opened) {
+  display: none;
+}
+body[data-output-mode="plain"] .tir-chip-ms,
+body[data-output-mode="plain"] .tir-split-link,
+body[data-output-mode="plain"] .tir-chip-kv {
+  display: none;
+}
+.approval-plain-summary {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+}
+.approval-raw-details summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  user-select: none;
+}
+.approval-raw-details pre {
+  margin-top: 6px;
+}
+.fb-btn.hidden,
+.undo-turn-btn.hidden {
+  display: none;
 }

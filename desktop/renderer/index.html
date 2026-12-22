@@ -1023,7 +1023,24 @@
                   </select>
                 </label>
               </div>
+              <div class="form-grid" style="margin-top: 10px;">
+                <label>
+                  <span>Output Mode</span>
+                  <select id="set-output-mode">
+                    <option value="plain">Plain (STE-100)</option>
+                    <option value="standard" selected>Standard</option>
+                    <option value="technical">Technical</option>
+                  </select>
+                </label>
+              </div>
               <div class="toggle-list">
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Also write replies in Plain English (STE-100)</div>
+                    <div class="toggle-sub">Use short, active-voice sentences when Plain mode is selected.</div>
+                  </div>
+                  <input type="checkbox" id="set-plain-reply-style" checked />
+                </label>
                 <label class="toggle-row">
                   <div>
                     <div class="toggle-title">Expand thinking while streaming</div>
@@ -1167,6 +1184,8 @@
   <script src="modules/chat-widgets.js"></script>
   <script src="modules/settings-views.js"></script>
   <script src="modules/sse-transport.js"></script>
+  <script src="modules/turn-liveness.js"></script>
+  <script src="modules/output-mode.js"></script>
   <script src="modules/model-deck.js"></script>
   <script src="app.js"></script>
   <script src="modules/nocturne-upgrades.js"></script>

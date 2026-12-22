@@ -3234,3 +3234,184 @@ async fn bounded_sse_stream_emits_keepalive_when_idle() {
         "unexpected first payload: {first:?}"
     );
 }
+
+#[test]
+fn chat_request_deserializes_output_mode_variants() {
+    use modesty_core::OutputMode;
+
+    let missing: ChatRequest = serde_json::from_value(json!({
+        "message": "hello"
+    }))
+    .unwrap();
+    assert_eq!(missing.output_mode, None);
+
+    let null_val: ChatRequest = serde_json::from_value(json!({
+        "message": "hello",
+        "output_mode": null
+    }))
+    .unwrap();
+    assert_eq!(null_val.output_mode, None);
+
+    for (raw, expected) in [
+        ("plain", Some(OutputMode::PlainSte100)),
+        ("standard", Some(OutputMode::Standard)),
+        ("technical", Some(OutputMode::Technical)),
+    ] {
+        let parsed: ChatRequest = serde_json::from_value(json!({
+            "message": "hello",
+            "output_mode": raw
+        }))
+        .unwrap();
+        assert_eq!(parsed.output_mode.as_deref(), Some(raw));
+        assert_eq!(
+            parsed
+                .output_mode
+                .as_deref()
+                .and_then(OutputMode::parse_str),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn api_chat_propagates_output_mode_per_turn_without_mutating_runtime() {
+    use axum::routing::{get, post};
+    use modesty_core::PLAIN_STE100_OVERLAY_HEADER;
+    use tokio::sync::Mutex as TokioMutex;
+
+    let captured_bodies: Arc<TokioMutex<Vec<Value>>> = Arc::new(TokioMutex::new(Vec::new()));
+    let captured_clone = Arc::clone(&captured_bodies);
+
+    let mock_app = axum::Router::new()
+        .route(
+            "/v1/models",
+            get(|| async {
+                Json(json!({
+                    "object": "list",
+                    "data": [{ "id": "mock-qwen", "object": "model", "owned_by": "test" }]
+                }))
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(move |Json(req_body): Json<Value>| {
+                let captured = Arc::clone(&captured_clone);
+                async move {
+                    captured.lock().await.push(req_body);
+                    let body = concat!(
+                        "data: {\"id\":\"cmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"mock-qwen\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Done.\"},\"finish_reason\":null}]}\n\n",
+                        "data: {\"id\":\"cmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"mock-qwen\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: [DONE]\n\n"
+                    );
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                        body,
+                    )
+                }
+            }),
+        );
+
+    let mock_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = mock_listener.local_addr().unwrap();
+    let mock_server = tokio::spawn(async move {
+        let _ = axum::serve(mock_listener, mock_app).await;
+    });
+
+    let tmp = std::env::temp_dir().join(format!("modesty-chat-om-{}", uuid::Uuid::new_v4()));
+    let data_dir = tmp.join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let cfg = ModestyConfig {
+        base_url: format!("http://{mock_addr}/v1"),
+        model: "mock-qwen".to_string(),
+        data_dir: data_dir.to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
+    let rt = ModestyRuntime::init(cfg, vault).unwrap();
+    let initial_sys_prompt = rt.live_system_prompt.read().await.clone();
+    let sid = rt.create_session().await;
+
+    let app = build_router(rt.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = reqwest::Client::new();
+    let url = format!("http://{addr}/api/chat");
+
+    // Turn 1: output_mode = "plain"
+    let r1 = client
+        .post(&url)
+        .json(&json!({
+            "session_id": sid,
+            "message": "Turn one plain",
+            "output_mode": "plain"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r1.status(), StatusCode::OK);
+    let b1 = r1.text().await.unwrap();
+    assert!(b1.contains("\"done\""), "expected done SSE frame: {b1}");
+
+    // Turn 2: output_mode = "standard" on the same session
+    let r2 = client
+        .post(&url)
+        .json(&json!({
+            "session_id": sid,
+            "message": "Turn two standard",
+            "output_mode": "standard"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r2.status(), StatusCode::OK);
+    let b2 = r2.text().await.unwrap();
+    assert!(b2.contains("\"done\""), "expected done SSE frame: {b2}");
+
+    let reqs = captured_bodies.lock().await;
+    let turn_reqs: Vec<&Value> = reqs
+        .iter()
+        .filter(|body| {
+            body.get("tools")
+                .and_then(|v| v.as_array())
+                .is_some_and(|t| !t.is_empty())
+        })
+        .collect();
+    assert_eq!(
+        turn_reqs.len(),
+        2,
+        "expected exactly 2 chat turn requests, got {turn_reqs:?}"
+    );
+
+    let msgs1 = turn_reqs[0]["messages"].as_array().unwrap();
+    assert!(
+        !msgs1[0]["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains(PLAIN_STE100_OVERLAY_HEADER),
+        "message 0 must stay untouched"
+    );
+    let last_user1 = msgs1.iter().rev().find(|m| m["role"] == "user").unwrap()["content"]
+        .as_str()
+        .unwrap();
+    assert!(last_user1.contains("Turn one plain"));
+    assert!(last_user1.contains(PLAIN_STE100_OVERLAY_HEADER));
+
+    let msgs2 = turn_reqs[1]["messages"].as_array().unwrap();
+    assert!(
+        msgs2.iter().all(|m| !m["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains(PLAIN_STE100_OVERLAY_HEADER)),
+        "standard follow-up turn must not carry STE-100 overlay"
+    );
+
+    assert_eq!(*rt.live_system_prompt.read().await, initial_sys_prompt);
+
+    server.abort();
+    mock_server.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}

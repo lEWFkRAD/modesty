@@ -172,18 +172,87 @@ function showToast(message, kind = 'info') {
 }
 
 
-async function readSseEvents(reader, onEvent) {
+function parseSseDataPayload(frame) {
+  const dataLines = [];
+  const normalized = String(frame || '').replace(/\r\n/g, '\n');
+  for (const line of normalized.split('\n')) {
+    if (!line || line.startsWith(':')) continue;
+    if (line === 'data' || line.startsWith('data:')) {
+      let val = line.length > 5 ? line.slice(5) : '';
+      if (val.startsWith(' ')) val = val.slice(1);
+      dataLines.push(val);
+    }
+  }
+  return dataLines.length ? dataLines.join('\n') : null;
+}
+
+function isSseKeepaliveFrame(frame, rawPayload = parseSseDataPayload(frame)) {
+  if (rawPayload !== null) {
+    return String(rawPayload).trimStart().startsWith(':');
+  }
+  const normalized = String(frame || '').replace(/\r\n/g, '\n');
+  return normalized.split('\n').some((line) => line.trimStart().startsWith(':'));
+}
+
+function createSseActivityTracker(nowFn = () => Date.now()) {
+  let lastSemanticEventAt = nowFn();
+  let lastKeepaliveAt = null;
+
+  function markSemanticEvent(ts = nowFn()) {
+    lastSemanticEventAt = ts;
+    return lastSemanticEventAt;
+  }
+
+  function markKeepalive(ts = nowFn()) {
+    lastKeepaliveAt = ts;
+    return lastKeepaliveAt;
+  }
+
+  function snapshot(now = nowFn()) {
+    return {
+      lastSemanticEventAt,
+      lastKeepaliveAt,
+      semanticSilenceMs: Math.max(0, now - lastSemanticEventAt),
+      keepaliveAgeMs: lastKeepaliveAt == null ? null : Math.max(0, now - lastKeepaliveAt),
+    };
+  }
+
+  return {
+    get lastSemanticEventAt() { return lastSemanticEventAt; },
+    get lastKeepaliveAt() { return lastKeepaliveAt; },
+    markSemanticEvent,
+    markKeepalive,
+    snapshot,
+  };
+}
+
+async function readSseEvents(reader, onEvent, opts = {}) {
   const dec = new TextDecoder();
+  const stallMs = typeof opts.stallMs === 'number' ? opts.stallMs : SSE_CLIENT_STALL_MS;
+  const tracker = opts && opts.tracker ? opts.tracker : null;
+  const onKeepalive = opts && typeof opts.onKeepalive === 'function' ? opts.onKeepalive : null;
   let buf = '';
   const dispatch = (frame) => {
     const rawPayload = parseSseDataPayload(frame);
+    if (isSseKeepaliveFrame(frame, rawPayload)) {
+      if (tracker && typeof tracker.markKeepalive === 'function') {
+        tracker.markKeepalive();
+      }
+      if (onKeepalive) {
+        onKeepalive(frame);
+      }
+      return;
+    }
     if (!rawPayload) return;
     let ev;
     try { ev = JSON.parse(rawPayload); } catch { return; }
+    if (tracker && typeof tracker.markSemanticEvent === 'function') {
+      tracker.markSemanticEvent();
+    }
     onEvent(ev);
   };
   while (true) {
-    const { done, value } = await readChunkWithStallWatchdog(reader);
+    const { done, value } = await readChunkWithStallWatchdog(reader, stallMs);
     if (done) {
       buf += dec.decode().replace(/\r\n/g, '\n');
       break;
@@ -222,5 +291,30 @@ function buildApprovalCardDom(ap, onDecide) {
   card.querySelector('[data-ap="approve"]').onclick = () => onDecide(true, card);
   card.querySelector('[data-ap="deny"]').onclick = () => onDecide(false, card);
   return card;
+}
+
+const sseTransportApi = {
+  SSE_CLIENT_STALL_MS,
+  readChunkWithStallWatchdog,
+  apiStreamFetch,
+  studioOn,
+  studioEmit,
+  showToast,
+  parseSseDataPayload,
+  isSseKeepaliveFrame,
+  createSseActivityTracker,
+  readSseEvents,
+  buildApprovalCardDom,
+};
+
+if (typeof globalThis !== 'undefined') {
+  globalThis.ModestySseTransport = sseTransportApi;
+}
+if (typeof window !== 'undefined') {
+  window.StudioModules = window.StudioModules || {};
+  window.StudioModules.SseTransport = sseTransportApi;
+}
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = sseTransportApi;
 }
 

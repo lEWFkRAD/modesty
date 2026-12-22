@@ -589,6 +589,7 @@ pub(crate) async fn api_openai_chat_completions(
                         model: model_override,
                         thinking: None,
                         max_tokens: max_tokens_cap,
+                        output_mode: None,
                     },
                     tx.clone(),
                 )
@@ -639,6 +640,7 @@ pub(crate) async fn api_openai_chat_completions(
                 model: model_override,
                 thinking: None,
                 max_tokens: max_tokens_cap,
+                output_mode: None,
             },
             tx,
         )

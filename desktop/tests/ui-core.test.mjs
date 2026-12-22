@@ -589,3 +589,59 @@ test('Multi-hop streaming inserts paragraph breaks between tool rounds instead o
   assert.match(read('renderer/modules/split-chat.js'), /painter\.markHopBoundary\?\.\(\)/, 'split-chat must separate multi-hop paragraphs');
   assert.match(read('widget/widget.js'), /needsHopBreak/, 'widget must separate multi-hop paragraphs');
 });
+
+test('Turn liveness bar and output mode UI pass M-01 structure and WCAG AA contrast on --bg-input', () => {
+  const html = read('renderer/index.html');
+  const css = readStyles();
+  const noComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
+
+  const livenessIdx = html.indexOf('<script src="modules/turn-liveness.js"></script>');
+  const outputModeIdx = html.indexOf('<script src="modules/output-mode.js"></script>');
+  const appIdx = html.indexOf('<script src="app.js"></script>');
+  assert.ok(livenessIdx > 0 && outputModeIdx > 0 && appIdx > 0, 'turn-liveness.js, output-mode.js, and app.js must be loaded');
+  assert.ok(livenessIdx < appIdx && outputModeIdx < appIdx, 'turn-liveness.js and output-mode.js must load before app.js');
+  const m01PillJs = read('renderer/modules/m01-pill-theme.js');
+  assert.match(m01PillJs, /id="m01-output-mode-seg"/, 'Settings menu deck must include #m01-output-mode-seg');
+  assert.match(m01PillJs, /id="m01-plain-reply-style"/, 'Settings menu deck must include #m01-plain-reply-style');
+  assert.doesNotMatch(html, /id="composer-output-mode-seg"/, 'Composer must not include #composer-output-mode-seg');
+  assert.doesNotMatch(html, /id="topbar-output-mode-pill"/, 'Topbar must not add an extra output mode pill outside Settings');
+  assert.match(html, /id="set-output-mode"/, 'Settings Appearance must include #set-output-mode');
+  assert.match(html, /id="set-plain-reply-style"/, 'Settings Appearance must include #set-plain-reply-style');
+
+  assert.match(css, /#condition-pill:not\(\[data-live="1"\]\)/, 'Resting #condition-pill must hide only when not live');
+  assert.match(css, /\.composer-left > :not\(#attach-btn\)/, '.composer-left must stay minimal without output mode controls');
+  assert.match(css, /\.m01-output-seg \.m01-ef-btn\s*\{[\s\S]*?border-radius:\s*5px/, '.m01-output-seg keys must use M-01 5px radius');
+  assert.match(css, /\.turn-live-bar\s*\{[\s\S]*?border-radius:\s*5px[\s\S]*?background:\s*var\(--bg-input\)/, '.turn-live-bar must use M-01 5px radius and --bg-input');
+  assert.match(css, /\.turn-live-led\s*\{[\s\S]*?width:\s*3px/, '.turn-live-led must use 3px vertical left tick');
+  assert.match(css, /body\[data-output-mode="plain"\] \.reasoning-panel:not\(\.user-opened\)\s*\{\s*display:\s*none;/, 'Plain mode must hide reasoning panel unless user-opened');
+
+  const themes = new Map();
+  const blockRe = /(?::root|body\[data-theme="([^"]+)"\]|html\[data-theme="([^"]+)"\]|\[data-theme="([^"]+)"\])\s*\{([^}]+)\}/g;
+  let m;
+  while ((m = blockRe.exec(noComments))) {
+    const tname = m[1] || m[2] || m[3] || ':root';
+    if (!themes.has(tname)) themes.set(tname, {});
+    const vars = themes.get(tname);
+    for (const vm of m[4].matchAll(/(--[A-Za-z0-9_-]+)\s*:\s*([^;]+);/g)) {
+      vars[vm[1]] = vm[2].trim();
+    }
+  }
+  const root = themes.get(':root') || {};
+  let checkedThemes = 0;
+  for (const [tname, tvars] of themes.entries()) {
+    if (tname === ':root') continue;
+    const merged = { ...root, ...tvars };
+    const bgInput = merged['--bg-input'] ? parseColor(merged['--bg-input']) : null;
+    if (!bgInput) continue;
+    checkedThemes++;
+    const bgRgb = bgInput.slice(0, 3);
+    for (const key of ['--text', '--text-dim']) {
+      const c = merged[key] ? parseColor(merged[key]) : null;
+      assert.ok(c, `Theme ${tname} must define ${key}`);
+      const fg = c[3] < 1 ? alphaBlend(c, bgRgb) : c.slice(0, 3);
+      const cr = contrastRatio(fg, bgRgb);
+      assert.ok(cr >= 4.5, `Theme ${tname} ${key} on --bg-input (.turn-live-bar) failed WCAG AA: ${cr.toFixed(2)}:1 (< 4.5)`);
+    }
+  }
+  assert.ok(checkedThemes >= 9, `Expected >= 9 desktop themes checked for --bg-input contrast, got ${checkedThemes}`);
+});

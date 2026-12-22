@@ -496,6 +496,40 @@
         activateMode(MODE_ITEMS[(curIdx + step + MODE_ITEMS.length) % MODE_ITEMS.length]);
       }, { passive: false });
 
+      const foot = modePill.querySelector('.m01-exp-foot');
+      if (foot) {
+        foot.classList.add('m01-output-foot');
+        foot.innerHTML = `
+          <div class="m01-output-sec">
+            <div class="m01-scope-head">
+              <span class="m01-scope-lbl">Output mode</span>
+              <span class="m01-scope-val" id="m01-output-mode-val">Standard</span>
+            </div>
+            <div class="m01-effort-seg m01-output-seg" id="m01-output-mode-seg" role="radiogroup" aria-label="Output mode">
+              <button type="button" class="m01-ef-btn" data-m01-output-mode="plain" role="radio" aria-checked="false">Plain</button>
+              <button type="button" class="m01-ef-btn is-active" data-m01-output-mode="standard" role="radio" aria-checked="true">Standard</button>
+              <button type="button" class="m01-ef-btn" data-m01-output-mode="technical" role="radio" aria-checked="false">Technical</button>
+            </div>
+            <label class="m01-output-toggle">
+              <input type="checkbox" id="m01-plain-reply-style" checked />
+              <span>Plain English replies (STE-100)</span>
+            </label>
+          </div>
+        `;
+        foot.addEventListener('click', (e) => {
+          const btn = e.target.closest('[data-m01-output-mode]');
+          if (!btn) return;
+          e.stopPropagation();
+          window.ModestyOutputMode?.setOutputMode?.(btn.dataset.m01OutputMode);
+          scheduleSync();
+        });
+        foot.querySelector('#m01-plain-reply-style')?.addEventListener('change', (e) => {
+          e.stopPropagation();
+          window.ModestyOutputMode?.setPlainReplyStyle?.(e.target.checked);
+          scheduleSync();
+        });
+      }
+
       const sessPill = document.getElementById('m01-desk-sessions-pill');
       if (sessPill && sessPill.nextSibling) {
         topLeft.insertBefore(modePill, sessPill.nextSibling);
@@ -699,7 +733,7 @@
     };
 
     const bodyObs = new MutationObserver(syncSubtreeObserver);
-    bodyObs.observe(document.body, { attributes: true, attributeFilter: ['data-theme', 'data-active-view'] });
+    bodyObs.observe(document.body, { attributes: true, attributeFilter: ['data-theme', 'data-active-view', 'data-output-mode'] });
     syncSubtreeObserver();
 
     mountUnifiedTitlebar();
@@ -888,6 +922,19 @@
       modePill.querySelectorAll('[data-m01-mode]').forEach((k) => {
         k.classList.toggle('is-active', k.dataset.m01Mode === meta.id);
       });
+      const om = window.ModestyOutputMode;
+      const curOutMode = om?.getOutputMode?.() || document.body.dataset.outputMode || 'standard';
+      const curPlainStyle = om?.getPlainReplyStyle?.() ?? true;
+      const outLabels = { plain: 'Plain (STE-100)', standard: 'Standard', technical: 'Technical' };
+      const outVal = document.getElementById('m01-output-mode-val');
+      if (outVal) outVal.textContent = outLabels[curOutMode] || 'Standard';
+      modePill.querySelectorAll('[data-m01-output-mode]').forEach((b) => {
+        const active = b.dataset.m01OutputMode === curOutMode;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-checked', active ? 'true' : 'false');
+      });
+      const outChk = document.getElementById('m01-plain-reply-style');
+      if (outChk) outChk.checked = Boolean(curPlainStyle);
     }
 
     // Sync Tools Deck (Topbar Left)

@@ -132,7 +132,7 @@ pub struct ProprioceptionConfig {
     /// HTTP timeout (seconds) for optional dashboard fetch.
     #[serde(default = "default_timeout_seconds")]
     pub timeout_seconds: f64,
-    /// Optional Command Center rollup URL (e.g. `http://127.0.0.1:8787/api/home`).
+    /// Optional Command Center rollup URL (e.g. `http://127.0.0.1:8790/api/home`).
     /// When `None`, no external dashboard HTTP probe is attempted.
     #[serde(default)]
     pub dashboard_url: Option<String>,

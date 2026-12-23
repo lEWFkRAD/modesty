@@ -20,6 +20,11 @@ Modesty is a local-first agent harness that executes filesystem edits, shell com
    - Electron runs with `contextIsolation: true` and `nodeIntegration: false`.
    - Inline HTML/SVG previews render inside `<iframe sandbox="allow-scripts">` without `allow-same-origin`.
    - Local file preview IPC restricts reads to the user's home directory or `/tmp` and allowlisted extensions (`.html`, `.htm`, `.svg`).
+7. **Gateway Token (`gateway_auth`):**
+   - The public host and hosted gateways always ask for the token in `<data_dir>/gateway_token`. `gateway_auth` in `config.toml` decides for everyone else: this machine, the LAN and the tailnet.
+   - `warn` (default) serves callers without a token and logs each one, at most hourly. `on` refuses them. `off` serves them silently. `MODESTY_GATEWAY_AUTH` overrides the setting. With a firm config, the stricter of the two settings counts.
+   - On Linux, programs that run as the gateway's own account need no token. On Windows and macOS the gateway can't see which account is calling, so there `on` refuses every caller without a token.
+   - Where a token is required, `/api/health` still answers without one, but only says that the gateway is alive.
 
 ## Supported Versions
 

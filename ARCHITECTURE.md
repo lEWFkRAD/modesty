@@ -94,8 +94,8 @@ tool-calling loops. Every small read forces a full prompt re-submission and roun
 
 ### 9. `modesty-gateways`
 - **Hardened Axum HTTP/SSE API (`127.0.0.1:8790`):** Powers the native Desktop UI, embedded iPhone PWA,
-  and API clients. Includes constant-time token verification, cookie login/logout, CSRF and
-  Host/Origin guards, session CRUD, SSE chat, approvals, tasks, checkpoints, todos, settings, memory,
+  and API clients. Includes constant-time token verification (`gateway_auth`, see `SECURITY.md`),
+  cookie login/logout, CSRF and Host/Origin guards, session CRUD, SSE chat, approvals, tasks, checkpoints, todos, settings, memory,
   secrets, plugins, audit, RSI, sentinels, proposals, and peer routes.
 - **OpenAI Compatibility:** `GET /v1/models` and `POST /v1/chat/completions` (streaming SSE `stream: true` and non-streaming, caller `model` & `max_tokens` overrides, per-request session isolation).
 - **Client Diagnostics:** `POST /api/client-diagnostics` stores client crash JSON verbatim for mobile/desktop triage.

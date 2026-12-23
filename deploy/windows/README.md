@@ -38,6 +38,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\install-staff
 ```
 Add `-EnableSage50` only on authorized accounting machines.
 
+Leave `gateway_auth` at `warn` on staff PCs. The installer, the heartbeat and `fleet-push-modesty.ps1` call the
+gateway without its token, and on Windows `on` would refuse them.
+
 ### 3. Promote canary to stable after testing
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\publish-release.ps1 -PromoteCanaryToStable

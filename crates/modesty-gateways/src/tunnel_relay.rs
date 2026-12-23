@@ -1214,6 +1214,7 @@ async fn handle_rpc_request(ctx: RpcDispatchCtx) {
         let mut pending_utf8: Vec<u8> = Vec::new();
         let mut seq: u64 = 0;
         let mut stream_err: Option<String> = None;
+        let mut stream_done = false;
 
         loop {
             let first = data_stream.next().await;
@@ -1243,7 +1244,14 @@ async fn handle_rpc_request(ctx: RpcDispatchCtx) {
                         stream_err = Some(format!("SSE body error: {e}"));
                         break;
                     }
-                    Ok(None) | Err(_) => break,
+                    Ok(None) => {
+                        // The body stream is finished. The outer loop must not
+                        // poll it again: the SSE unfold panics when polled
+                        // after returning None (futures-util unfold.rs).
+                        stream_done = true;
+                        break;
+                    }
+                    Err(_) => break,
                 }
             }
 
@@ -1254,7 +1262,7 @@ async fn handle_rpc_request(ctx: RpcDispatchCtx) {
                     break;
                 }
             }
-            if stream_err.is_some() {
+            if stream_err.is_some() || stream_done {
                 break;
             }
         }

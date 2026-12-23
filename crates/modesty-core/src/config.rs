@@ -21,7 +21,7 @@ pub(crate) const DEFAULT_KERNEL_TOKEN_FILE: &str =
 pub(crate) const DEFAULT_TIR_MODE: &str = "kernel_merge";
 pub(crate) const DEFAULT_DATA_DIR: &str = "~/.modesty";
 pub const ENV_MODESTY_DATA_DIR: &str = "MODESTY_DATA_DIR";
-pub(crate) const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8787";
+pub(crate) const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8790";
 pub(crate) const DEFAULT_HINDSIGHT_URL: &str = "";
 pub(crate) const DEFAULT_HINDSIGHT_BANK: &str = "hermes";
 pub(crate) const DEFAULT_MAX_TOOL_ROUNDS: usize = 80;
@@ -1111,6 +1111,13 @@ mod config_tests {
         assert!(HarnessMode::Auto.uses_lean_cold_start(&frontier));
         assert!(!HarnessMode::Auto.uses_lean_cold_start(&tir));
         assert!(!HarnessMode::Auto.uses_lean_cold_start(&local));
+    }
+
+    #[test]
+    fn default_bind_addr_matches_desktop_and_phone_port() {
+        // Desktop/phone gateways bind 8790; the config default must agree
+        // (regression for Gitea #99: was 8787).
+        assert_eq!(ModestyConfig::default().bind_addr, "127.0.0.1:8790");
     }
 
     #[test]

@@ -287,7 +287,6 @@ impl ModestyRuntime {
         tc: &ToolCall,
         args: &Value,
         scope: Option<&ScopeDefinition>,
-        force_auto: bool,
     ) -> EffectOutcome {
         // MOD-262: hard-deny the peers domain at dispatch when disabled by config.
         if !self.config.extension_controls.peers_enabled {
@@ -305,10 +304,7 @@ impl ModestyRuntime {
         if let Err(e) = enforce_scope_for_effect(scope, &self.config.cwd, &eff) {
             return self.effects.record_denied(session_id, &eff, &e.to_string());
         }
-        let policy_decision = match self.effects.evaluate(&eff) {
-            EffectDecision::Confirm if force_auto => EffectDecision::Auto,
-            other => other,
-        };
+        let policy_decision = self.effects.evaluate(&eff);
         if matches!(policy_decision, EffectDecision::Deny) {
             return self
                 .effects

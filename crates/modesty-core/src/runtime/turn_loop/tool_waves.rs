@@ -127,7 +127,6 @@ pub(super) struct ToolCallEnv<'a> {
     pub(super) tools_slice: &'a [Value],
     pub(super) model_ref: &'a str,
     pub(super) active_thinking: ThinkingLevel,
-    pub(super) force_auto: bool,
     pub(super) round_verify_passed: bool,
     pub(super) cp_flag: &'a Arc<AtomicBool>,
     pub(super) cp_lock: &'a Arc<Mutex<()>>,
@@ -222,10 +221,7 @@ async fn execute_tool_call(
     if let Some(gated) = check_cua_risk_gate(env, &tc, &wire_name, &eff, &args).await {
         return gated;
     }
-    let decision = match rt.effects.evaluate(&eff) {
-        EffectDecision::Confirm if env.force_auto => EffectDecision::Auto,
-        other => other,
-    };
+    let decision = rt.effects.evaluate(&eff);
     match decision {
         EffectDecision::Auto => {
             run_auto_effect(env, tc, wire_name, eff, &args, target_path.as_deref()).await
@@ -440,22 +436,15 @@ async fn dispatch_special_tool(
                     active_scope: env.scope_ref.cloned(),
                     active_model: env.model_ref,
                     active_thinking: env.active_thinking,
-                    force_auto: env.force_auto,
                     parent_tools: env.tools_slice,
                     tx: env.tx_ref,
                 },
             )
             .await
         }
-        "bg_task" => {
-            rt.execute_bg_task_tool(sid, args, env.force_auto, env.scope_ref)
-                .await
-        }
+        "bg_task" => rt.execute_bg_task_tool(sid, args, env.scope_ref).await,
         "job" => rt.execute_job_tool(sid, args, env.scope_ref).await,
-        "peer_list" | "peer_message" => {
-            rt.execute_peer_tool(sid, tc, args, env.scope_ref, env.force_auto)
-                .await
-        }
+        "peer_list" | "peer_message" => rt.execute_peer_tool(sid, tc, args, env.scope_ref).await,
         _ => {
             if let Some(err_msg) = unknown_external_tool_message(&tc.name) {
                 error_outcome("error", err_msg)
@@ -856,7 +845,6 @@ mod cua_gate_tests {
             tools_slice: &[],
             model_ref: "m",
             active_thinking: ThinkingLevel::Off,
-            force_auto: false,
             round_verify_passed: false,
             cp_flag: &cp_flag,
             cp_lock: &cp_lock,
@@ -888,7 +876,6 @@ mod cua_gate_tests {
             tools_slice: &[],
             model_ref: "m",
             active_thinking: ThinkingLevel::Off,
-            force_auto: false,
             round_verify_passed: false,
             cp_flag: &cp_flag,
             cp_lock: &cp_lock,
@@ -929,7 +916,6 @@ mod cua_gate_tests {
             tools_slice: &[],
             model_ref: "m",
             active_thinking: ThinkingLevel::Off,
-            force_auto: false,
             round_verify_passed: false,
             cp_flag: &cp_flag,
             cp_lock: &cp_lock,
@@ -971,7 +957,6 @@ mod cua_gate_tests {
             tools_slice: &[],
             model_ref: "m",
             active_thinking: ThinkingLevel::Off,
-            force_auto: false,
             round_verify_passed: false,
             cp_flag: &cp_flag,
             cp_lock: &cp_lock,
@@ -1008,7 +993,6 @@ mod cua_gate_tests {
             tools_slice: &[],
             model_ref: "m",
             active_thinking: ThinkingLevel::Off,
-            force_auto: false,
             round_verify_passed: false,
             cp_flag: &cp_flag,
             cp_lock: &cp_lock,
@@ -1067,7 +1051,6 @@ mod cua_gate_tests {
             tools_slice: &[],
             model_ref: "m",
             active_thinking: ThinkingLevel::Off,
-            force_auto: false,
             round_verify_passed: false,
             cp_flag: &cp_flag,
             cp_lock: &cp_lock,
@@ -1123,7 +1106,6 @@ mod cua_gate_tests {
             tools_slice: &[],
             model_ref: "m",
             active_thinking: ThinkingLevel::Off,
-            force_auto: false,
             round_verify_passed: false,
             cp_flag: &cp_flag,
             cp_lock: &cp_lock,
@@ -1168,7 +1150,6 @@ mod cua_gate_tests {
             tools_slice: &[],
             model_ref: "m",
             active_thinking: ThinkingLevel::Off,
-            force_auto: false,
             round_verify_passed: false,
             cp_flag: &cp_flag,
             cp_lock: &cp_lock,

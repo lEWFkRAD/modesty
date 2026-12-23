@@ -2439,6 +2439,7 @@ fn test_subagent_ctx() -> SubagentWorkerCtx {
         Arc::clone(&redactor),
         None,
     ));
+    effects.set_auto_approve(true);
     SubagentWorkerCtx {
         basalt: BasaltClient::new(&config),
         effects,
@@ -2451,11 +2452,30 @@ fn test_subagent_ctx() -> SubagentWorkerCtx {
         active_thinking: ThinkingLevel::Off,
         active_scope: None,
         parent_session_id: "test-session".to_string(),
-        force_auto: true,
         tools: vec![],
         allowed_tools: None,
         checkpoints: None,
     }
+}
+
+#[tokio::test]
+async fn subagents_ask_whenever_the_policy_says_confirm() {
+    let ctx = test_subagent_ctx();
+    ctx.effects.set_auto_approve(false);
+    let call = ToolCall {
+        id: "c1".to_string(),
+        name: "terminal".to_string(),
+        arguments: json!({"command": "true"}).to_string(),
+        extra_content: None,
+    };
+    let run = || async {
+        crate::subagents::tools::execute_subagent_tool(&ctx, &call, None, &mut false).await
+    };
+    let (ok, out) = run().await;
+    assert!(!ok && out.starts_with("CONFIRM REQUIRED"), "{out}");
+    ctx.effects.set_auto_approve(true);
+    let (ok, out) = run().await;
+    assert!(ok, "{out}");
 }
 
 #[tokio::test]

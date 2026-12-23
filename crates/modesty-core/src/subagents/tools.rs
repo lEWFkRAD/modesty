@@ -185,10 +185,7 @@ pub(crate) async fn subagent_effect_dispatch(
             .record_denied(&ctx.parent_session_id, &eff, &e.to_string());
         return (false, format!("DENIED: {}", out.output));
     }
-    let decision = match ctx.effects.evaluate(&eff) {
-        EffectDecision::Confirm if ctx.force_auto => EffectDecision::Auto,
-        other => other,
-    };
+    let decision = ctx.effects.evaluate(&eff);
     match decision {
         EffectDecision::Auto => {
             let tctx = build_tool_ctx(ctx);
@@ -315,7 +312,6 @@ mod subagent_audit_tests {
             active_thinking: ThinkingLevel::Off,
             active_scope: Some(scope),
             parent_session_id: "sub-audit-session".to_string(),
-            force_auto: true,
             tools: vec![],
             allowed_tools: None,
             checkpoints: None,

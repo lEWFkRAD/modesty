@@ -39,7 +39,10 @@ tool-calling loops. Every small read forces a full prompt re-submission and roun
 - **Policy Evaluation:** Every mutating tool call maps to an `EffectRequest` evaluated into `Auto`,
   `Confirm`, or `Deny`.
 - **Hard-Deny Precedence:** `deny_command_patterns` are checked case-insensitively before any
-  auto-approve override can take effect.
+  other rule.
+- **`Confirm` always asks:** Auto-approve is a shortcut that sets file writes, shell commands and
+  connector writes to `Auto`. Nothing overrides a decision afterwards, in the main turn, subagents,
+  background tasks, peers or Telegram.
 - **SSRF Guard (`is_blocked_ip`):** Blocks outbound fetches to loopback, RFC1918 private ranges, CGNAT,
   link-local and cloud metadata addresses, IPv6 ULA, and IPv4-mapped IPv6 private addresses.
 - **Atomic Unified-Diff Applier:** Validates every target path against `..` traversal, absolute paths,

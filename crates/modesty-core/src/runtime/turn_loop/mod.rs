@@ -95,41 +95,11 @@ impl ModestyRuntime {
         self.run_turn_inner(TurnStartParams {
             session_id,
             prompt_label: user_text,
-            force_auto: false,
             images,
             model_override: overrides.model,
             thinking_override: overrides.thinking,
             max_tokens_override: overrides.max_tokens,
             output_mode_override: overrides.output_mode,
-            tx,
-        })
-        .await
-    }
-    pub async fn run_turn_auto(
-        &self,
-        session_id: &str,
-        user_text: &str,
-        tx: UnboundedSender<StreamEvent>,
-    ) -> Result<TurnTrace> {
-        self.run_turn_auto_with_images(session_id, user_text, None, tx)
-            .await
-    }
-    pub async fn run_turn_auto_with_images(
-        &self,
-        session_id: &str,
-        user_text: &str,
-        images: Option<Vec<String>>,
-        tx: UnboundedSender<StreamEvent>,
-    ) -> Result<TurnTrace> {
-        self.run_turn_inner(TurnStartParams {
-            session_id,
-            prompt_label: user_text,
-            force_auto: true,
-            images,
-            model_override: None,
-            thinking_override: None,
-            max_tokens_override: None,
-            output_mode_override: None,
             tx,
         })
         .await
@@ -144,7 +114,6 @@ impl ModestyRuntime {
             TurnStartParams {
                 session_id,
                 prompt_label: "[continued after approval]",
-                force_auto: false,
                 images: None,
                 model_override: None,
                 thinking_override: None,

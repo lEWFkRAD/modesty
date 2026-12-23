@@ -6,7 +6,7 @@ use axum::body::{to_bytes, Body};
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode};
 use modesty_core::{GatewayAuth, ModestyConfig, ModestyRuntime};
-use serde_json::Value;
+use serde_json::{json, Value};
 use tower::ServiceExt;
 
 const TOKEN: &str = "front-door-test-token";
@@ -303,4 +303,53 @@ async fn recognizes_this_account_over_a_real_socket() {
         .await
         .unwrap();
     assert_eq!(proxied.status(), 401);
+}
+
+/// "Ask first" chosen in the settings form survives the auto-approve switch it is sent with.
+#[tokio::test]
+async fn settings_form_cannot_undo_its_own_ask_first() {
+    let gw = gateway(GatewayAuth::Off, None);
+    let post = |path: &'static str, body: Value| {
+        let app = gw.app.clone();
+        async move {
+            let req = Request::post(path)
+                .header("host", LOOPBACK)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            let resp = app.oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        }
+    };
+    let saved = || {
+        let cfg = ModestyConfig::load(Some(&gw._dir.path().join("config.toml"))).unwrap();
+        let on = |d| d == modesty_effects::EffectDecision::Auto;
+        let p = &cfg.policy;
+        (
+            cfg.auto_approve,
+            [on(p.write_file), on(p.exec_command), on(p.plugin_tool)],
+        )
+    };
+
+    let pill = "/api/policy/auto-approve";
+    let on = post(pill, json!({ "enabled": true })).await;
+    assert_eq!(on["auto_approve"], true);
+    assert_eq!(saved(), (true, [true; 3]));
+
+    let form = json!({
+        "auto_approve": true, "write_file": "auto", "exec_command": "confirm", "plugin_tool": "auto",
+    });
+    let reply = post("/api/settings", form.clone()).await;
+    assert_eq!(reply["auto_approve"], false);
+    assert_eq!(saved(), (false, [true, false, true]));
+
+    // Flipping the switch in the form still works.
+    let reply = post("/api/settings", form).await;
+    assert_eq!(reply["auto_approve"], true);
+    assert_eq!(saved(), (true, [true; 3]));
+
+    post(pill, json!({ "enabled": false })).await;
+    assert_eq!(saved(), (false, [false; 3]));
 }

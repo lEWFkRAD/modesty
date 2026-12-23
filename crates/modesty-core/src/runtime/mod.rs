@@ -897,7 +897,6 @@ pub(crate) struct SubagentCtxSpec<'a> {
     pub(crate) thinking_override: Option<ThinkingLevel>,
     pub(crate) allowed_tools: Option<Vec<String>>,
     pub(crate) cwd_override: Option<String>,
-    pub(crate) force_auto: bool,
     pub(crate) parent_tools: Option<&'a [Value]>,
 }
 
@@ -922,7 +921,11 @@ impl ModestyRuntime {
         let backup_root = Some(data_dir.join("backups"));
         let effects =
             EffectEngine::new(config.policy.clone(), audit, redactor.clone(), backup_root);
-        if config.auto_approve {
+        if config.auto_approve && !effects.is_auto_approve() {
+            tracing::warn!(
+                "config.toml sets auto_approve = true, so file writes, shell commands and \
+                 connector writes that it lists as \"confirm\" start as \"auto\""
+            );
             effects.set_auto_approve(true);
         }
         // Module 1: Populate search API keys from vault + env MODESTY_SEARXNG_URL
@@ -1169,7 +1172,6 @@ impl ModestyRuntime {
             thinking_override,
             allowed_tools,
             cwd_override,
-            force_auto,
             parent_tools,
         } = spec;
         let active_scope = match scope_override {
@@ -1217,7 +1219,6 @@ impl ModestyRuntime {
             active_thinking,
             active_scope,
             parent_session_id: parent_session_id.to_string(),
-            force_auto,
             tools,
             allowed_tools,
             checkpoints: Some(self.checkpoints.clone()),
@@ -1253,7 +1254,6 @@ impl ModestyRuntime {
             Some(ctx_text) => format!("{prompt_trimmed}\n\n## Context from Parent\n{ctx_text}"),
             None => prompt_trimmed.to_string(),
         };
-        let force_auto = self.effects.is_auto_approve();
         let ctx = self
             .build_subagent_worker_ctx(SubagentCtxSpec {
                 parent_session_id: &req.parent_session_id,
@@ -1261,7 +1261,6 @@ impl ModestyRuntime {
                 thinking_override: req.thinking_level,
                 allowed_tools: req.allowed_tools,
                 cwd_override: req.cwd,
-                force_auto,
                 ..Default::default()
             })
             .await?;
@@ -1303,13 +1302,11 @@ impl ModestyRuntime {
         let thinking_ov = detail_opt
             .as_ref()
             .and_then(|d| ThinkingLevel::parse_str(&d.info.thinking_level));
-        let force_auto = self.effects.is_auto_approve();
         let ctx = self
             .build_subagent_worker_ctx(SubagentCtxSpec {
                 parent_session_id: &parent_sid,
                 model_override: model_ov,
                 thinking_override: thinking_ov,
-                force_auto,
                 ..Default::default()
             })
             .await?;

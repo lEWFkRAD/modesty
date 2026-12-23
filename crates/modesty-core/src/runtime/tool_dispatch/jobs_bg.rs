@@ -25,11 +25,10 @@ impl ModestyRuntime {
         &self,
         session_id: &str,
         args: &Value,
-        force_auto: bool,
         scope: Option<&ScopeDefinition>,
     ) -> EffectOutcome {
         match arg_action(args).as_str() {
-            "run" => self.bg_task_run(session_id, args, force_auto, scope).await,
+            "run" => self.bg_task_run(session_id, args, scope).await,
             "list" => self.bg_task_list().await,
             "output" => self.bg_task_output(args).await,
             "send" => self.bg_task_send(args).await,
@@ -42,7 +41,6 @@ impl ModestyRuntime {
         &self,
         session_id: &str,
         args: &Value,
-        force_auto: bool,
         scope: Option<&ScopeDefinition>,
     ) -> EffectOutcome {
         let command = arg_trimmed(args, "command");
@@ -64,10 +62,7 @@ impl ModestyRuntime {
         if let Err(e) = enforce_scope_path_for_def(scope, &cwd_str) {
             return self.effects.record_denied(session_id, &eff, &e.to_string());
         }
-        let decision = match self.effects.evaluate(&eff) {
-            EffectDecision::Confirm if force_auto => EffectDecision::Auto,
-            other => other,
-        };
+        let decision = self.effects.evaluate(&eff);
         match decision {
             EffectDecision::Deny => {
                 return self.effects.record_denied(

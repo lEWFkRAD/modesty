@@ -74,8 +74,11 @@ Copy-Item -Path (Join-Path $ScriptDir "update-modesty.ps1") -Destination (Join-P
 Copy-Item -Path (Join-Path $ScriptDir "send-heartbeat.ps1") -Destination (Join-Path $ReleaseDir "send-heartbeat.ps1") -Force
 Copy-Item -Path (Join-Path $ScriptDir "ModestyDesktop.psm1") -Destination (Join-Path $ReleaseDir "ModestyDesktop.psm1") -Force
 
-foreach ($p in @("anydoc-mcp.toml", "openaccountants.toml", "zvec-grep.toml", "cua-history.toml")) {
-    Copy-Item -Path (Join-Path $ScriptDir "plugins\$p") -Destination (Join-Path $RelPluginsDir $p) -Force
+foreach ($p in @("anydoc-mcp.toml", "openaccountants.toml", "zvec-grep.toml", "cua-history.toml", "oa-cite.toml.example")) {
+    $srcP = Join-Path $ScriptDir "plugins\$p"
+    if (Test-Path $srcP) {
+        Copy-Item -Path $srcP -Destination (Join-Path $RelPluginsDir $p) -Force
+    }
 }
 
 # Native desktop app: modesty-desktop.exe + desktop/ renderer assets, both
@@ -98,6 +101,10 @@ if (-not $SkipDesktop) {
     Write-Host "[publish-release] Staged native desktop app (sha256=$($Desktop.binary_sha256.Substring(0,12)))"
 }
 
+if (-not $SkillsSource) {
+    $shareSkills = Join-Path $DeployRoot "skills"
+    if (Test-Path $shareSkills) { $SkillsSource = $shareSkills }
+}
 if ($SkillsSource -and (Test-Path $SkillsSource)) {
     $RelSkillsDir = Join-Path $ReleaseDir "skills"
     New-Item -ItemType Directory -Force -Path $RelSkillsDir | Out-Null

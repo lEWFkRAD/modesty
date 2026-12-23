@@ -632,6 +632,25 @@ pub async fn annotate_plugin_tool_read_only(
     }
 }
 
+/// Apply firm plugin-policy read-only clamping: when `force_confirm_third_party`
+/// is active, plugins outside `allowed_plugins` always fail closed (`read_only = false`).
+pub fn apply_firm_plugin_read_only_clamp(
+    policy: &crate::config::FirmPluginPolicy,
+    eff: &mut EffectRequest,
+) {
+    if !policy.force_confirm_third_party {
+        return;
+    }
+    if let EffectRequest::PluginTool {
+        plugin, read_only, ..
+    } = eff
+    {
+        if plugin != "tailscale_site" && !policy.is_explicitly_allowed(plugin) {
+            *read_only = false;
+        }
+    }
+}
+
 /// Resolve an MCP plugin tool call to its server name and trusted read-only flag.
 ///
 /// Handles both the eager qualified form (`mcp__<server>__<tool>`) and the deferred
@@ -2512,6 +2531,14 @@ impl ModestyRuntime {
         if !enabled {
             return Ok(0);
         }
+        if let Err(err) = self.config.plugin_policy.check_manifest(
+            &manifest.name,
+            manifest.transport == modesty_plugins::PluginTransport::Stdio,
+        ) {
+            let mut reg = self.plugins.lock().await;
+            reg.record_error(&name, &err);
+            return Err(err);
+        }
 
         self.reload_vault_from_disk().await;
         let prepared = {
@@ -2567,6 +2594,10 @@ impl ModestyRuntime {
         &self,
         manifest: &modesty_plugins::PluginManifest,
     ) -> Result<Vec<modesty_plugins::PluginToolDef>, String> {
+        self.config.plugin_policy.check_manifest(
+            &manifest.name,
+            manifest.transport == modesty_plugins::PluginTransport::Stdio,
+        )?;
         self.reload_vault_from_disk().await;
         let (m, resolved) = {
             let vault_guard = self.vault.read().await;
@@ -2598,11 +2629,22 @@ impl ModestyRuntime {
         }
 
         self.reload_vault_from_disk().await;
-        let (ready, mut results) = {
+        let (ready_raw, mut results) = {
             let reg = self.plugins.lock().await;
             let vault_guard = self.vault.read().await;
             reg.prepare_enabled_connections(&vault_guard)
         };
+        let mut ready = Vec::with_capacity(ready_raw.len());
+        for (m, resolved) in ready_raw {
+            if let Err(err) = self.config.plugin_policy.check_manifest(
+                &m.name,
+                m.transport == modesty_plugins::PluginTransport::Stdio,
+            ) {
+                results.push((m.name, Err(err)));
+            } else {
+                ready.push((m, resolved));
+            }
+        }
         {
             let mut reg = self.plugins.lock().await;
             for (name, res) in &results {

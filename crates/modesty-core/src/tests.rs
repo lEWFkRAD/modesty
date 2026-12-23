@@ -712,6 +712,20 @@ fn windows_staff_firm_config_and_scopes_enforce_defaults_and_migration_locks() {
     assert_eq!(loaded.policy.write_file, EffectDecision::Confirm);
     assert_eq!(loaded.policy.exec_command, EffectDecision::Confirm);
     assert!(loaded.is_model_hidden("qwen4-35b-a3b"));
+    assert!(!loaded.plugin_policy.allow_custom_stdio);
+    assert!(loaded.plugin_policy.force_confirm_third_party);
+    assert!(loaded
+        .plugin_policy
+        .check_manifest("openaccountants", false)
+        .is_ok());
+    assert!(loaded
+        .plugin_policy
+        .check_manifest("hermes-sage50", true)
+        .is_ok());
+    assert!(loaded
+        .plugin_policy
+        .check_manifest("rogue-local-tool", true)
+        .is_err());
 
     let scopes = crate::scopes::ScopesFile::load_or_default(&dir);
     for scope_id in ["accounting", "default"] {
@@ -730,6 +744,109 @@ fn windows_staff_firm_config_and_scopes_enforce_defaults_and_migration_locks() {
             "{scope_id} must deny Windows LocalAppData master.key"
         );
     }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn firm_plugin_policy_locks_cannot_be_weakened_by_local_config() {
+    use crate::config::FirmPluginPolicy;
+
+    let firm = FirmPluginPolicy {
+        allowed_plugins: vec!["openaccountants".into(), "anydoc-mcp".into()],
+        denied_plugins: vec!["evil-plugin".into()],
+        allow_custom_stdio: false,
+        force_confirm_third_party: true,
+    };
+    let user = FirmPluginPolicy {
+        allowed_plugins: vec!["openaccountants".into(), "rogue-extra".into()],
+        denied_plugins: vec!["extra-local-deny".into()],
+        allow_custom_stdio: true,
+        force_confirm_third_party: false,
+    };
+
+    let merged = FirmPluginPolicy::merge_firm_and_local(&firm, &user);
+    assert!(!merged.allow_custom_stdio);
+    assert!(merged.force_confirm_third_party);
+    // User narrowed allowlist to openaccountants; rogue-extra must NOT be added.
+    assert_eq!(merged.allowed_plugins, vec!["openaccountants".to_string()]);
+    assert!(merged.is_denied("evil-plugin"));
+    assert!(merged.is_denied("extra-local-deny"));
+    assert!(merged.check_manifest("openaccountants", false).is_ok());
+    assert!(merged.check_manifest("rogue-extra", false).is_err());
+    assert!(merged.check_manifest("anydoc-mcp", false).is_err());
+    assert!(merged.check_manifest("evil-plugin", false).is_err());
+
+    let mut third_party_eff = EffectRequest::PluginTool {
+        plugin: "rogue-extra".into(),
+        tool: "inspect".into(),
+        args: "{}".into(),
+        read_only: true,
+    };
+    crate::runtime::apply_firm_plugin_read_only_clamp(&merged, &mut third_party_eff);
+    match third_party_eff {
+        EffectRequest::PluginTool { read_only, .. } => assert!(!read_only),
+        _ => unreachable!(),
+    }
+
+    let mut allowed_eff = EffectRequest::PluginTool {
+        plugin: "openaccountants".into(),
+        tool: "search_skills".into(),
+        args: "{}".into(),
+        read_only: true,
+    };
+    crate::runtime::apply_firm_plugin_read_only_clamp(&merged, &mut allowed_eff);
+    match allowed_eff {
+        EffectRequest::PluginTool { read_only, .. } => assert!(read_only),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn winhost_hub_config_scopes_and_firm_orders_parse_and_validate() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = std::env::temp_dir().join(format!("modesty-winhost-hub-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    std::fs::copy(
+        repo_root.join("deploy/windows/winhost/config.winhost.toml"),
+        dir.join("config.firm.toml"),
+    )
+    .unwrap();
+    std::fs::copy(
+        repo_root.join("deploy/windows/winhost/scopes.winhost.toml"),
+        dir.join("scopes.toml"),
+    )
+    .unwrap();
+    std::fs::copy(
+        repo_root.join("deploy/linux/firm-timers/orders.firm.toml"),
+        dir.join("orders.firm.toml"),
+    )
+    .unwrap();
+
+    let cfg = ModestyConfig::load(Some(&dir.join("config.toml"))).unwrap();
+    assert!(cfg.firm_config_active);
+    assert_eq!(cfg.model, "glimmer-1.5-abliterated");
+    assert!(!cfg.auto_approve);
+    assert!(!cfg.plugin_policy.allow_custom_stdio);
+    assert!(cfg.plugin_policy.check_manifest("oa-cite", false).is_ok());
+    assert!(cfg.plugin_policy.check_manifest("rogue", true).is_err());
+
+    let scopes = crate::scopes::ScopesFile::load_or_default(&dir);
+    for id in ["accounting", "ops", "default"] {
+        let sc = scopes.get(id).expect("winhost scope must exist");
+        assert!(sc.no_rsi_export, "{id} must disable RSI export");
+    }
+
+    let orders = crate::orders::OrdersFile::load_or_default(&dir, Some(&cfg.policy));
+    assert!(
+        orders.load_error.is_none(),
+        "orders.firm.toml must parse cleanly: {:?}",
+        orders.load_error
+    );
+    assert!(orders.firm_orders_active);
+    assert!(!orders.defaults.allow_tier2);
+    assert_eq!(orders.orders.len(), 4);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -61,3 +61,18 @@ deny_command_patterns = [
     "stop-computer",
     "restart-computer",
 ]
+
+[plugin_policy]
+allow_custom_stdio = false
+force_confirm_third_party = true
+allowed_plugins = [
+    "anydoc-mcp",
+    "openaccountants",
+    "zvec-grep",
+    "cua-history",
+    "oa-cite",
+    "team-wiki",
+    "contoso_clients",
+    "hermes-sage50",
+]
+denied_plugins = []

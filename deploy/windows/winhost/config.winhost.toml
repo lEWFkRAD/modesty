@@ -1,0 +1,80 @@
+# Contoso Firm WINHOST Hub Modesty Configuration
+# Consolidates WINHOST's firm agent duties (accounting, ops/infra-guardian, default)
+# into a single loopback-bound Modesty daemon exposed over Tailscale Serve.
+# Standalone HTTP MCP servers on WINHOST (:8091-:8096) remain independent services.
+
+base_url = "http://onyx-linux.tail0a1b2c.ts.net:8010/v1"
+model = "glimmer-1.5-abliterated"
+thinking_level = "medium"
+tir_mode = "off"
+cwd = "C:/Users/Administrator"
+bind_addr = "127.0.0.1:8790"
+telegram_allowed_chat_ids = []
+
+system_prompt = "You are Modesty on WINHOST, the Contoso firm hub agent. Use sovereign scopes (`accounting` for client workpapers/vault, `ops` for fleet health and backup checks, `default` for coordination). Treat STATION accounting shares as read-only unless explicitly authorized. Never expose client data or vault secrets across scopes or channels."
+
+auto_approve = false
+hindsight_url = "http://onyx-linux.tail0a1b2c.ts.net:9177"
+hindsight_bank = "winhost-hub"
+hindsight_shared_bank = "firm-shared"
+hindsight_auto_retain = false
+max_tool_rounds = 40
+max_tokens = 16384
+reasoning_budget_tokens = 8192
+eager_plugins = [
+    "openaccountants",
+    "anydoc-mcp",
+]
+hidden_models = [
+    "qwen4-35b-a3b",
+    "dual-motor",
+    "dual-barycenter",
+    "dual-verify",
+    "cosd-collab",
+    "barbatos",
+    "barbatos-barycenter",
+]
+
+[policy]
+auto_apply_verified_diff = false
+allowed_workspaces = []
+write_file = "confirm"
+exec_command = "confirm"
+plugin_tool = "confirm"
+send_message = "confirm"
+deny_command_patterns = [
+    "rm -rf /",
+    "mkfs",
+    "dd if=",
+    ":(){ :|:& };:",
+    "shutdown",
+    "reboot",
+    "poweroff",
+    "halt",
+    "format c:",
+    "format d:",
+    "rd /s /q c:\\",
+    "rd /s /q d:\\",
+    "rmdir /s /q c:\\",
+    "rmdir /s /q d:\\",
+    "del /f /s /q c:\\",
+    "del /f /s /q d:\\",
+    "remove-item -recurse -force c:\\",
+    "remove-item -recurse -force d:\\",
+    "clear-disk",
+    "stop-computer",
+    "restart-computer",
+]
+
+[plugin_policy]
+allow_custom_stdio = false
+force_confirm_third_party = true
+allowed_plugins = [
+    "anydoc-mcp",
+    "openaccountants",
+    "zvec-grep",
+    "contoso_clients",
+    "team-wiki",
+    "oa-cite",
+]
+denied_plugins = []

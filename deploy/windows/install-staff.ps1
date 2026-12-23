@@ -23,6 +23,7 @@ param(
     [string]$HeartbeatUrl = "",
     [string]$HeartbeatToken = "",
     [switch]$ForceConfig,
+    [switch]$EnableOaCite,
     [switch]$EnableSage50,
     [string]$Sage50Script = "",
     [switch]$InstallUpdaterTask,
@@ -177,9 +178,23 @@ if (Test-Path "C:\ProgramData\Contoso\Cua\bin\cua-driver.exe") {
     Write-Host "[modesty-install] Enabled local cua-history MCP (read-only allowlist)"
 }
 
+if ($EnableOaCite) {
+    $oaCiteSrc = Join-Path $PluginSrcDir "oa-cite.toml.example"
+    if (Test-Path $oaCiteSrc) {
+        Copy-Item -Path $oaCiteSrc -Destination (Join-Path $PluginsDir "oa-cite.toml") -Force
+        Write-Host "[modesty-install] Enabled WINHOST oa-cite MCP (:8096/mcp)"
+    } else {
+        Write-Warning "[modesty-install] -EnableOaCite requested, but oa-cite.toml.example was not found."
+    }
+}
+
 if ($EnableSage50) {
+    $vendorSageDir = Join-Path $DataDir "vendor\sage50"
+    $vendorSageScript = Join-Path $vendorSageDir "sage50_mcp.py"
     if (-not $Sage50Script) {
         $candidates = @(
+            $vendorSageScript,
+            (Join-Path $DeployRoot "opt-in\sage50\sage50_mcp.py"),
             (Join-Path $env:LOCALAPPDATA "hermes\plugins\hermes-sage50\scripts\sage50_mcp.py"),
             (Join-Path $env:USERPROFILE ".hermes\plugins\hermes-sage50\scripts\sage50_mcp.py")
         )
@@ -188,21 +203,33 @@ if ($EnableSage50) {
         }
     }
     if ($Sage50Script -and (Test-Path $Sage50Script)) {
+        # Copy into Modesty-owned vendor directory so uninstalling Hermes never breaks Sage 50 lookups.
+        if (-not [string]::Equals((Resolve-Path $Sage50Script).ProviderPath, $vendorSageScript, [StringComparison]::OrdinalIgnoreCase)) {
+            $srcSageRoot = Split-Path -Parent $Sage50Script
+            New-Item -ItemType Directory -Force -Path $vendorSageDir | Out-Null
+            Copy-Item -Path (Join-Path $srcSageRoot "*.py") -Destination $vendorSageDir -Force -ErrorAction SilentlyContinue
+            Copy-Item -Path $Sage50Script -Destination $vendorSageScript -Force
+        }
         $tmpl = Get-Content -Path (Join-Path $PluginSrcDir "hermes-sage50.toml.example") -Raw
-        $escaped = $Sage50Script -replace '\\', '\\'
+        $escaped = $vendorSageScript -replace '\\', '\\'
         $rendered = $tmpl.Replace("__SAGE50_SCRIPT__", $escaped)
         [System.IO.File]::WriteAllText((Join-Path $PluginsDir "hermes-sage50.toml"), $rendered, (New-Object System.Text.UTF8Encoding($false)))
-        Write-Host "[modesty-install] Enabled read-only hermes-sage50 MCP ($Sage50Script)"
+        Write-Host "[modesty-install] Enabled read-only hermes-sage50 MCP ($vendorSageScript)"
     } else {
         Write-Warning "[modesty-install] -EnableSage50 requested, but sage50_mcp.py was not found."
     }
 }
 
-# 5. Mirror SKILL.md skill folders
+# 5. Mirror SKILL.md skill folders (prefer Modesty deploy share over legacy Hermes folder)
 if (-not $SkipSkills) {
     if (-not $SkillsSource) {
-        $defaultHermesSkills = Join-Path $env:LOCALAPPDATA "hermes\skills"
-        if (Test-Path $defaultHermesSkills) { $SkillsSource = $defaultHermesSkills }
+        foreach ($candSkills in @(
+            (Join-Path $DeployRoot "skills"),
+            (Join-Path $ScriptDir "skills"),
+            (Join-Path $env:LOCALAPPDATA "hermes\skills")
+        )) {
+            if (Test-Path $candSkills) { $SkillsSource = $candSkills; break }
+        }
     }
     if ($SkillsSource -and (Test-Path $SkillsSource)) {
         $copied = 0

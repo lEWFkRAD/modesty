@@ -66,6 +66,19 @@ class OneEuroFilter2D:
         return self.fx.filter(x, now), self.fy.filter(y, now)
 
 
+EYE_CONTACT_MAX_ERROR = 0.05  # of the screen; above this, reading a page can look like eye contact
+
+
+def eye_contact_margins(rmse: float | None) -> tuple[float, float] | None:
+    """How far outside the 3D mouse a look still counts, or None if tracking is too rough to tell.
+
+    Eye contact replaces the wake word, so a wrong yes sends whatever is said next to Modesty.
+    """
+    if rmse is None or not 0.0 < rmse <= EYE_CONTACT_MAX_ERROR:
+        return None
+    return max(0.02, rmse), max(0.03, 1.5 * rmse)
+
+
 class GazeCalibrator:
     """Head-tilt & parallax-proof ultrawide standardized Ridge + smooth Gaussian RBF calibrator.
 

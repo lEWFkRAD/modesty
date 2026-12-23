@@ -120,6 +120,23 @@ class TestWindow(unittest.TestCase):
         self.assertEqual(self.asked, ["how are you", "open the door to new ideas"])
 
 
+class TestEyeContact(unittest.TestCase):
+    def test_rough_tracking_never_counts_as_eye_contact(self) -> None:
+        from sight.filters import eye_contact_margins
+
+        for rmse in (None, 0.0, 0.051, 0.0889):
+            self.assertIsNone(eye_contact_margins(rmse), rmse)
+
+    def test_better_tracking_means_a_smaller_zone(self) -> None:
+        from sight.filters import eye_contact_margins
+
+        rough, good = eye_contact_margins(0.05), eye_contact_margins(0.02)
+        assert rough and good
+        self.assertLess(good[0], rough[0])
+        self.assertLess(good[1], rough[1])
+        self.assertLess(rough[0], 0.075)
+
+
 class TestCalibrationSource(unittest.TestCase):
     def test_clicks_do_not_teach_from_a_frozen_pointer(self) -> None:
         src = (Path(__file__).parent / "ghosthand_sight.py").read_text(encoding="utf-8")

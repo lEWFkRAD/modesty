@@ -41,6 +41,7 @@ from ghosthand_common import (  # noqa: E402
     load_ghosthand_token as load_ghosthand_auth_token,
 )
 
+from sight.filters import eye_contact_margins  # noqa: E402
 from sight import (  # noqa: E402
     BrioIrGazeTracker,
     DEFAULT_AUX_CALIBRATION_PATH,
@@ -848,10 +849,12 @@ class SightDaemon:
                 hrect = self.hologram_reader.read_rect(max_age_s=1.5)
                 self.hologram_rect = hrect
                 in_holo_hit = False
-                if hrect is not None and gaze_xy is not None:
+                margins = eye_contact_margins(self.calibrator.rmse if self.calibrator.calibrated else None)
+                if hrect is not None and gaze_xy is not None and margins is not None:
                     hx0, hy0, hx1, hy1 = hrect
                     gx, gy = gaze_xy
-                    if (hx0 - 0.075) <= gx <= (hx1 + 0.075) and (hy0 - 0.12) <= gy <= (hy1 + 0.12):
+                    mx, my = margins
+                    if (hx0 - mx) <= gx <= (hx1 + mx) and (hy0 - my) <= gy <= (hy1 + my):
                         in_holo_hit = True
                 self._in_holo_hit_raw = in_holo_hit
                 if in_holo_hit:

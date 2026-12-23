@@ -2058,6 +2058,8 @@ def main() -> None:
                     "tts_speaking": daemon._tts_speaking,
                     "convo_active": daemon._convo_active,
                     "followup_active": daemon._convo_active,
+                    "no_wake_word_s": round(max(0.0, daemon._followup_until - time.monotonic()), 1),
+                    "hands_free": daemon._hands_free,
                     "wake_word_only": daemon.wake_word_only,
                     "tts_url": daemon.tts_url,
                     "tts_voice": daemon.tts_voice,

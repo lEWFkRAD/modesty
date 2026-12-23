@@ -373,6 +373,49 @@ def pause_needed_ms(text: str) -> int:
     return PAUSE_COMPLETE_MS
 
 
+FOLLOWUP_S = 30.0  # after a command, how long the next one needs no wake word
+HANDS_FREE_S = 600.0  # the same after "keep listening"
+_LEAD_IN_RE = re.compile(r"^(?:(?:and|then|now|next|okay|ok|please|also)[\s,]+)+", re.IGNORECASE)
+_FOLLOWUP_VERBS = frozenset(
+    "click press tap hit open close type write dictate select choose scroll copy paste undo redo save switch focus "
+    "find search launch highlight double right page go show point remember forget run".split()
+)
+# Everyday talk that starts like a command.
+_NOT_A_COMMAND_RE = re.compile(
+    r"^(?:open\s+(?:to|for|up\s+(?:to|about))|close\s+(?:to|enough|call)|hit\s+(?:me|him|her|them|us)|"
+    r"find\s+(?:out|it|that|him|her)|run\s+(?:that|it|this|out|into|by|to|late)|right(?!\s+click)|double(?!\s+click)|"
+    r"page(?!\s+(?:up|down))|go(?!\s+(?:back|forward|to|up|down)\b)|go\s+(?:to\s+(?:sleep|bed|work|lunch|dinner|hell|the\s+(?:store|bathroom|gym))|up\s+to|down\s+to)|"
+    r"show\s+(?:me(?!\s+where)|him|her|them|up|off)|point\s+(?:is|being|taken)|remember\s+(?:when|that|how|what|to|the\s+time)|"
+    r"forget\s+(?:it|about|that|him|her)|save\s+(?:it\s+for|your|me|some|room)|press\s+(?:on|release)|write\s+(?:me|him|her|them|back)|"
+    r"type\s+of|tap\s+out|search\s+me|choose\s+(?:your|wisely))\b",
+    re.IGNORECASE,
+)
+_KEEP_LISTENING_RE = re.compile(
+    r"^(?:keep\s+listening|stay\s+(?:on|with\s+me|awake)|start\s+listening|go\s+hands[\s-]*free|hands[\s-]*free(?:\s+(?:on|mode))?)$",
+    re.IGNORECASE,
+)
+
+_DONE_LISTENING_RE = re.compile(
+    r"^(?:(?:ok|okay|alright|thanks|thank\s+you)[\s,]+)*(?:i'?m\s+done|we'?re\s+done|all\s+done|that'?s\s+(?:all|it)|that\s+is\s+all|"
+    r"stop\s+listening|go\s+to\s+sleep|goodbye|bye)(?:[\s,]+(?:for\s+now|thanks|thank\s+you))*$",
+    re.IGNORECASE,
+)
+
+
+def followup_command(text: str) -> str | None:
+    """`text` without its lead-in if it is clearly meant as a command, else None. Used when no wake word was said."""
+    said = _LEAD_IN_RE.sub("", (text or "").strip()).strip()
+    low = re.sub(r"[^a-z0-9' -]+", " ", said.lower()).strip()
+    words = low.split()
+    if not words or (text or "").rstrip().endswith("?") and not _LOOK_AND_ASK_RE.match(low):
+        return None
+    if low in _INSTANT_COMMANDS or _KEEP_LISTENING_RE.match(low) or _DONE_LISTENING_RE.match(low) or _LOOK_AND_ASK_RE.match(low):
+        return said
+    if len(words) < 2 or words[0] not in _FOLLOWUP_VERBS or _NOT_A_COMMAND_RE.match(low):
+        return None
+    return said
+
+
 def continued_command(first: str, whole: str) -> str | None:
     """What `whole` adds to the command `first`: "open settings" + "open settings and then hit refresh" -> "hit refresh"."""
     said = strip_wake_word(whole)
@@ -622,6 +665,8 @@ class AlwaysOnVoiceDaemon:
         self._done: list[dict[str, Any]] = []  # recent spoken commands, for "remember this as ..."
         self._routine_stop: threading.Event | None = None  # set while a routine runs
         self._last_command = ""  # what the previous utterance asked for, if it was a command
+        self._followup_until: float = 0.0  # until then, commands need no wake word
+        self._hands_free = False
         self._wake_until: float = 0.0  # a bare "Ghosthand" makes the next utterance a command
         self._stop = threading.Event()
         self._audio_q: queue.Queue[bytes] = queue.Queue(maxsize=250)
@@ -956,7 +1001,61 @@ class AlwaysOnVoiceDaemon:
         found = self.routines.find(cmd)
         return self._run_routine(found) if found is not None else None
 
+    def followup_open(self) -> bool:
+        return time.monotonic() < self._followup_until
+
+    def _open_followup(self) -> None:
+        self._followup_until = time.monotonic() + (HANDS_FREE_S if self._hands_free else FOLLOWUP_S)
+        if not self._convo_active:
+            _write_hologram_voice_feed("listening", "LISTENING", "", False)
+
+    def _close_followup(self) -> None:
+        self._followup_until, self._hands_free = 0.0, False
+        if not self._convo_active:
+            _write_hologram_voice_feed("idle", "READY", "", False)
+
+    def _followup_tick(self) -> None:
+        if self._followup_until and not self.followup_open():
+            was_hands_free = self._hands_free
+            self._close_followup()
+            if was_hands_free:
+                self._play_earcon("cancel")
+
+    def _listening_command(self, cmd: str) -> str | None:
+        """"Keep listening" and "that's all". None if `cmd` is something else."""
+        low = cmd.lower().strip(" .!?,")
+        if _KEEP_LISTENING_RE.match(low):
+            self._hands_free = True
+            self._open_followup()
+            self.speak_text("Okay, I'm listening.")
+            return "listening:hands_free"
+        if _DONE_LISTENING_RE.match(low) and not self._convo_active:
+            self._close_followup()
+            self._play_earcon("cancel")
+            return "listening:off"
+        return None
+
+    def _without_wake_word(self, text: str, looking_at_mouse: bool) -> str | None:
+        """The command in `text` if it may be acted on although nobody said "Ghosthand"."""
+        if not (self.followup_open() or looking_at_mouse) or strip_modesty_wake_word(text) is not None:
+            return None
+        cmd = followup_command(text)
+        if cmd is None and self.followup_open() and self.routines.has(text):
+            cmd = text.strip()
+        return cmd
+
     def _dispatch_command(self, cmd: str, work_target: dict[str, Any] | None = None) -> str:
+        handled = self._listening_command(cmd)
+        if handled is not None:
+            return handled
+        self._open_followup()
+        try:
+            return self._dispatch_action(cmd, work_target=work_target)
+        finally:
+            if self._followup_until:
+                self._open_followup()  # count from when the command is done
+
+    def _dispatch_action(self, cmd: str, work_target: dict[str, Any] | None = None) -> str:
         # Anything new the user says takes over from a routine that is still running.
         if self._routine_stop is not None:
             self._stop_routine()
@@ -1204,6 +1303,8 @@ class AlwaysOnVoiceDaemon:
             "paused": self.paused,
             "tts_speaking": self._tts_speaking,
             "convo_active": self._convo_active,
+            "no_wake_word_s": round(max(0.0, self._followup_until - time.monotonic()), 1),
+            "hands_free": self._hands_free,
             "utterances": self.utterances,
             "last_transcript": self.last_transcript,
             "heard": items,
@@ -1585,7 +1686,8 @@ class AlwaysOnVoiceDaemon:
     def _on_partial(self, pcm_bytes: bytes) -> None:
         """Check the first words. If they are the wake word, get the screen ready before the user finishes."""
         text, _ = _stt_pcm(pcm_bytes, self.stt_url)
-        if strip_wake_word(text) is None:
+        first = _LEAD_IN_RE.sub("", text.strip().lower()).split()[:1]
+        if strip_wake_word(text) is None and not (self.followup_open() and first and first[0] in _FOLLOWUP_VERBS):
             return
         _http_post_json(f"{self.sight_url}/voice_state", {"state": "wake", "latch": False}, timeout=0.2)
         if self.reflex_url:
@@ -1639,6 +1741,8 @@ class AlwaysOnVoiceDaemon:
                 # A clipped fragment is not safe to act on ("then hit" was once heard as "don't hit"),
                 # so read both halves together.
                 cmd = continued_command(previous, _stt_pcm(joined, self.stt_url)[0])
+            if cmd is None and not in_convo:
+                cmd = self._without_wake_word(text, addressed_hologram)
             if cmd is not None:
                 if cmd:
                     self._last_command = cmd
@@ -1769,6 +1873,7 @@ class AlwaysOnVoiceDaemon:
                 self.mic_open = True
                 self.mic_error = None
                 while not self._stop.is_set():
+                    self._followup_tick()
                     try:
                         chunk = self._audio_q.get(timeout=0.1)
                     except queue.Empty:

@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Commands without the wake word: which speech counts, and when."""
+from __future__ import annotations
+
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+import ghosthand_voice as voice
+
+COMMANDS = (
+    "Scroll down.", "Open Thunderbird.", "And then click the reply button.", "Now switch to Chrome", "Copy that.",
+    "type hello there", "Go back.", "Go to the settings page", "Double click the folder", "Press enter", "Stop.",
+    "Close the window", "Remember this as morning setup", "Read this", "Keep listening", "That's all, thanks.",
+    "Page down", "Show me where to click save", "search for invoices", "Please hit refresh",
+)
+TALK = (
+    "Yeah I think so.", "Open to ideas on that.", "Close enough.", "Hit me up later.", "Right, that makes sense.",
+    "Remember when we went there?", "Go to bed.", "Find out what he wants.", "Run that by me again", "Double that.",
+    "Forget about it.", "Can you hear me?", "Click what?", "Open", "The door is open.", "I'll type it later",
+    "Show me the money", "Save it for later", "Thank you.", "",
+)
+
+
+class TestWhatCounts(unittest.TestCase):
+    def test_commands(self) -> None:
+        for said in COMMANDS:
+            self.assertIsNotNone(voice.followup_command(said), said)
+
+    def test_ordinary_talk(self) -> None:
+        for said in TALK:
+            self.assertIsNone(voice.followup_command(said), said)
+
+    def test_lead_in_is_dropped(self) -> None:
+        self.assertEqual(voice.followup_command("And then click the reply button"), "click the reply button")
+
+
+class TestWindow(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        os.environ["GHOSTHAND_ROUTINES_FILE"] = str(Path(tmp.name) / "r.json")
+        self.addCleanup(os.environ.pop, "GHOSTHAND_ROUTINES_FILE", None)
+        d = self.d = voice.AlwaysOnVoiceDaemon(sight_url="http://127.0.0.1:1", ghosthand_url="http://127.0.0.1:1")
+        d.earcons_enabled = False
+        self.done: list[str] = []
+        self.asked: list[str] = []
+        d._dispatch_action = lambda cmd, work_target=None: self.done.append(cmd) or "ok"  # type: ignore[method-assign]
+        d._talk_to_modesty = lambda p, *a, **k: self.asked.append(p) or "ok"  # type: ignore[method-assign]
+        d.speak_text = lambda t, voice=None: {}  # type: ignore[method-assign]
+        self._stt, self._feed = voice._stt_pcm, voice._write_hologram_voice_feed
+        voice._write_hologram_voice_feed = lambda *a, **k: None  # type: ignore[assignment]
+        self.addCleanup(setattr, voice, "_stt_pcm", self._stt)
+        self.addCleanup(setattr, voice, "_write_hologram_voice_feed", self._feed)
+
+    def say(self, text: str, latch: dict | None = None) -> None:
+        voice._stt_pcm = lambda *a, **k: (text, 1.0)  # type: ignore[assignment]
+        self.d._handle_utterance(b"\0\0" * 1600, latch)
+
+    def test_wake_word_is_needed_first(self) -> None:
+        self.say("scroll down")
+        self.assertEqual(self.done, [])
+
+    def test_followups_need_no_wake_word_and_keep_it_open(self) -> None:
+        self.say("Ghosthand, open Thunderbird")
+        first = self.d._followup_until
+        time.sleep(0.01)
+        self.say("Scroll down.")
+        self.say("Yeah, I think so.")
+        self.say("And then click reply")
+        self.assertEqual(self.done, ["open Thunderbird", "Scroll down.", "click reply"])
+        self.assertGreater(self.d._followup_until, first)
+
+    def test_it_closes_again(self) -> None:
+        self.say("Ghosthand, open Thunderbird")
+        self.d._followup_until = time.monotonic() - 1
+        self.d._followup_tick()
+        self.say("scroll down")
+        self.assertEqual(len(self.done), 1)
+
+    def test_talk_does_not_extend_it(self) -> None:
+        self.say("Ghosthand, scroll down")
+        until = self.d._followup_until
+        self.say("Well that was a long meeting.")
+        self.assertEqual(self.d._followup_until, until)
+
+    def test_keep_listening_until_thats_all(self) -> None:
+        self.say("Ghosthand, keep listening")
+        self.assertGreater(self.d._followup_until - time.monotonic(), voice.FOLLOWUP_S + 60)
+        self.say("scroll down")
+        self.assertGreater(self.d._followup_until - time.monotonic(), voice.FOLLOWUP_S + 60)
+        self.say("That's all.")
+        self.say("scroll up")
+        self.assertEqual(self.done, ["scroll down"])
+
+    def test_dismiss_is_still_a_normal_command(self) -> None:
+        self.say("Ghosthand, dismiss the notification")
+        self.assertEqual(self.done, ["dismiss the notification"])
+
+    def test_only_an_exact_routine_name_runs_without_the_wake_word(self) -> None:
+        self.d.routines.put("morning setup", [{"cmd": "open mail"}])
+        self.say("Ghosthand, scroll down")
+        self.say("mourning setup")
+        self.say("Morning setup.")
+        self.assertEqual(self.done, ["scroll down", "Morning setup."])
+
+    def test_looking_at_the_mouse(self) -> None:
+        look = {"addressed_modesty": True}
+        self.say("scroll down", look)
+        self.say("what should I work on today", look)
+        self.assertEqual((self.done, self.asked), (["scroll down"], ["what should I work on today"]))
+
+    def test_modesty_conversation_is_unchanged(self) -> None:
+        self.say("Ghosthand, scroll down")
+        self.say("Modesty, how are you")
+        self.say("open the door to new ideas")
+        self.assertEqual(self.done, ["scroll down"])
+        self.assertEqual(self.asked, ["how are you", "open the door to new ideas"])
+
+
+class TestCalibrationSource(unittest.TestCase):
+    def test_clicks_do_not_teach_from_a_frozen_pointer(self) -> None:
+        src = (Path(__file__).parent / "ghosthand_sight.py").read_text(encoding="utf-8")
+        self.assertIn("click_xy is None and not self.pointer_unknown", src)
+
+
+if __name__ == "__main__":
+    unittest.main()

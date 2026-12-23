@@ -128,6 +128,11 @@ class RoutineStore:
         with self._lock:
             return [v["name"] for v in self._items.values()]
 
+    def has(self, name: str) -> bool:
+        """Whether a routine has exactly this name."""
+        with self._lock:
+            return _squash(name) in self._items
+
     def find(self, cmd: str) -> dict[str, Any] | None:
         """The routine `cmd` asks for, if any. Allows a small mishearing ("mourning setup")."""
         text = (cmd or "").strip(" .!?")

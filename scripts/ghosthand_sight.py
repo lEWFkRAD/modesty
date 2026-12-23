@@ -163,6 +163,8 @@ class SightDaemon:
         self.hologram_reader = HologramBoundsReader()
         self.hologram_rect: tuple[float, float, float, float] | None = None
         self.looking_at_hologram: bool = False
+        # On Wayland the X11 position freezes over native windows. Learning from it would spoil the calibration.
+        self.pointer_unknown = bool(os.environ.get("WAYLAND_DISPLAY"))
         self._in_holo_hit_raw: bool = False
         self._hologram_dwell_start: float = 0.0
         self._hologram_look_until: float = 0.0
@@ -837,7 +839,7 @@ class SightDaemon:
                 # 1a. Zero-effort online gaze drift adaptation on intentional physical or snapped clicks
                 if self.online_drift and self.calibrator.calibrated and obs.gaze_feat is not None and obs.blink_score < 0.22:
                     click_xy: tuple[float, float] | None = self.hand_ctl.consume_click_xy() or xptr_click_xy
-                    if click_xy is None and self.mouse_watcher.consume_click() is not None:
+                    if self.mouse_watcher.consume_click() is not None and click_xy is None and not self.pointer_unknown:
                         click_xy = self.cursor_reader.query_norm()
                     if click_xy is not None:
                         self.calibrator.adapt_bias(obs.gaze_feat, click_xy[0], click_xy[1])

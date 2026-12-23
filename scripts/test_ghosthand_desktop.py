@@ -47,6 +47,16 @@ class TestWindows(unittest.TestCase):
         g.list_windows()
         self.assertEqual(calls, ["GetRects"])
 
+    def test_one_malformed_window_does_not_hide_the_rest(self) -> None:
+        good = _rects({"id": 1, "pid": 11, "focused": True})
+        import ast
+        import json
+
+        rows = json.loads(ast.literal_eval(good)[0])
+        both = repr((json.dumps([{"id": 2, "visible": True}, *rows]),))
+        got = desktop.GnomeWindows({}, call=lambda *a: both).list_windows()
+        self.assertEqual([w["window_id"] for w in got or []], [1])
+
     def test_missing_extension_falls_back(self) -> None:
         def call(method: str, *args: str) -> str:
             raise OSError("no gdbus")

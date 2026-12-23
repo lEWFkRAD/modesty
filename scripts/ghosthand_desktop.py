@@ -66,19 +66,22 @@ class GnomeWindows:
             for w in raw:
                 if not w.get("visible") or w.get("minimized"):
                     continue
-                pid = int(w.get("pid") or 0)
-                rows.append({
-                    "window_id": int(w["id"]),
-                    "pid": pid,
-                    "title": str(w.get("title") or ""),
-                    "app_name": (app_names or {}).get(pid) or self._process_name(pid),
-                    "is_on_screen": True,
-                    # The focused window counts as the top one even if another floats above it.
-                    "z_index": int(w.get("stacking") or 0) + (1000 if w.get("focused") else 0),
-                    "focused": bool(w.get("focused")),
-                    "bounds": {"x": int(w["x"]), "y": int(w["y"]), "w": int(w["w"]), "h": int(w["h"])},
-                    "buffer_xy": (int(w.get("buffer_x", w["x"])), int(w.get("buffer_y", w["y"]))),
-                })
+                try:
+                    pid = int(w.get("pid") or 0)
+                    rows.append({
+                        "window_id": int(w["id"]),
+                        "pid": pid,
+                        "title": str(w.get("title") or ""),
+                        "app_name": (app_names or {}).get(pid) or self._process_name(pid),
+                        "is_on_screen": True,
+                        # The focused window counts as the top one even if another floats above it.
+                        "z_index": int(w.get("stacking") or 0) + (1000 if w.get("focused") else 0),
+                        "focused": bool(w.get("focused")),
+                        "bounds": {"x": int(w["x"]), "y": int(w["y"]), "w": int(w["w"]), "h": int(w["h"])},
+                        "buffer_xy": (int(w.get("buffer_x", w["x"])), int(w.get("buffer_y", w["y"]))),
+                    })
+                except (KeyError, TypeError, ValueError):
+                    continue  # one odd window must not hide the others
             self._rows, self._ts = rows, now
             return [dict(r) for r in rows]
 

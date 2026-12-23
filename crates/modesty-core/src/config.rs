@@ -611,24 +611,25 @@ impl FirmPluginPolicy {
 
     /// Merge firm base with local user overrides without ever weakening firm restrictions.
     pub fn merge_firm_and_local(firm: &Self, user: &Self) -> Self {
-        let denied_plugins = ModestyConfig::merge_dedup_ci(&firm.denied_plugins, &user.denied_plugins);
-        let allowed_plugins = if !firm.allowed_plugins.is_empty() && !user.allowed_plugins.is_empty()
-        {
-            // User may narrow the firm allowlist, never widen it.
-            firm.allowed_plugins
-                .iter()
-                .filter(|fp| {
-                    user.allowed_plugins
-                        .iter()
-                        .any(|up| up.eq_ignore_ascii_case(fp))
-                })
-                .cloned()
-                .collect()
-        } else if !firm.allowed_plugins.is_empty() {
-            firm.allowed_plugins.clone()
-        } else {
-            user.allowed_plugins.clone()
-        };
+        let denied_plugins =
+            ModestyConfig::merge_dedup_ci(&firm.denied_plugins, &user.denied_plugins);
+        let allowed_plugins =
+            if !firm.allowed_plugins.is_empty() && !user.allowed_plugins.is_empty() {
+                // User may narrow the firm allowlist, never widen it.
+                firm.allowed_plugins
+                    .iter()
+                    .filter(|fp| {
+                        user.allowed_plugins
+                            .iter()
+                            .any(|up| up.eq_ignore_ascii_case(fp))
+                    })
+                    .cloned()
+                    .collect()
+            } else if !firm.allowed_plugins.is_empty() {
+                firm.allowed_plugins.clone()
+            } else {
+                user.allowed_plugins.clone()
+            };
         Self {
             allowed_plugins,
             denied_plugins,

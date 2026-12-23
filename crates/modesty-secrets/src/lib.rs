@@ -694,6 +694,23 @@ impl SecretRedactor {
             .sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     }
 
+    /// Merge literals from another redactor while retaining previously known secrets
+    /// (e.g. rotated OAuth access/refresh tokens) so in-flight error messages or logs
+    /// referencing a just-rotated credential are still scrubbed for the process lifetime.
+    pub fn merge_from(&mut self, other: &SecretRedactor) {
+        let mut changed = false;
+        for lit in &other.literals {
+            if lit.len() >= 6 && !self.literals.iter().any(|existing| existing == lit) {
+                self.literals.push(lit.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            self.literals
+                .sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        }
+    }
+
     pub fn scrub(&self, text: &str) -> String {
         self.scrub_cow(text).into_owned()
     }

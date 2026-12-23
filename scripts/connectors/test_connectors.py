@@ -16,6 +16,7 @@ if str(CONNECTORS_DIR) not in sys.path:
 
 import _mcp_common  # noqa: E402
 import airtable_mcp  # noqa: E402
+import caldav_mcp  # noqa: E402
 import cloudflare_mcp  # noqa: E402
 import dropbox_mcp  # noqa: E402
 import expedia_mcp  # noqa: E402
@@ -37,6 +38,7 @@ import stripe_mcp  # noqa: E402
 
 ALL_CONNECTORS = [
     ("mail_mcp.py", mail_mcp),
+    ("caldav_mcp.py", caldav_mcp),
     ("cloudflare_mcp.py", cloudflare_mcp),
     ("stripe_mcp.py", stripe_mcp),
     ("github_mcp.py", github_mcp),
@@ -303,6 +305,26 @@ class ConnectorTests(unittest.TestCase):
             return_value={"account_id": "dbid:1", "name": {"display_name": "Jeff"}, "email": "j@example.com"},
         ):
             self.assertEqual(dropbox_mcp._call_tool("dropbox_whoami", {})["name"], "Jeff")
+
+        caldav_env = {
+            "CALDAV_URL": "https://caldav.example.test/dav/calendars/user/home",
+            "CALDAV_USERNAME": "alice@example.test",
+            "CALDAV_PASSWORD": "app-password-test",
+        }
+        with mock.patch.dict(os.environ, caldav_env, clear=False), mock.patch.object(
+            caldav_mcp, "_dav_request", return_value=(207, "<d:multistatus xmlns:d='DAV:'/>")
+        ):
+            res = caldav_mcp._call_tool("calendar_check_connection", {})
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["status"], 207)
+
+        ics_sample = (
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:evt-1\r\nSUMMARY:Pro Kickoff\r\n"
+            "DTSTART:20261223T150000Z\r\nDTEND:20261223T160000Z\r\nEND:VEVENT\r\nEND:VCALENDAR"
+        )
+        events = caldav_mcp._parse_ics_events(ics_sample)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["summary"], "Pro Kickoff")
 
     def test_live_stdio_mcp_handshake_all_connectors(self) -> None:
         rpc_input = (

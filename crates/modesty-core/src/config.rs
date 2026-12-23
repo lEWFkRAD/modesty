@@ -273,6 +273,53 @@ pub struct ModestyConfig {
     /// the gateway and running clients after changing these process-level settings.
     #[serde(default)]
     pub extension_controls: ExtensionControlsConfig,
+    /// Modesty Pro hosted-gateway configuration (MOD-1143). Defaults to disabled
+    /// for local/free gateways so local behavior stays unchanged.
+    #[serde(default)]
+    pub hosted: HostedConfig,
+}
+
+/// Modesty Pro hosted-gateway runtime settings (MOD-1143 / MOD-1144).
+///
+/// When `enabled` is true, this gateway runs as a dedicated single-customer
+/// hosted instance:
+/// - Strict Bearer/session token authentication is enforced on EVERY request
+///   (including loopback) except local health probes and signature-verified webhooks.
+/// - Pairing URIs advertise `mode=hosted&customer=<customer_id>` so the mobile
+///   app registers the entry as a first-class hosted gateway isolated from local entries.
+/// - Connectors bind strictly to this customer's vault and run the hosted refresh/health supervisor.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostedConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub customer_id: Option<String>,
+    #[serde(default = "default_hosted_tier")]
+    pub tier: String,
+    #[serde(default)]
+    pub public_url: Option<String>,
+    #[serde(default = "default_connector_refresh_secs")]
+    pub connector_refresh_secs: u64,
+}
+
+fn default_hosted_tier() -> String {
+    "pro".to_string()
+}
+
+fn default_connector_refresh_secs() -> u64 {
+    60
+}
+
+impl Default for HostedConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            customer_id: None,
+            tier: default_hosted_tier(),
+            public_url: None,
+            connector_refresh_secs: default_connector_refresh_secs(),
+        }
+    }
 }
 
 /// MOD-262: independent on/off switches for Modesty's trusted native
@@ -426,6 +473,7 @@ impl Default for ModestyConfig {
             chronoception: ChronoceptionConfig::default(),
             proprioception: ProprioceptionConfig::default(),
             extension_controls: ExtensionControlsConfig::default(),
+            hosted: HostedConfig::default(),
         }
     }
 }

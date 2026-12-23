@@ -1,4 +1,5 @@
 mod jobs_worker;
+mod pro;
 mod setup;
 mod sites;
 mod update;
@@ -280,6 +281,8 @@ enum Command {
         #[command(subcommand)]
         action: sites::SitesAction,
     },
+    /// Manage Modesty Pro per-customer hosted gateways, connectors, and billing lifecycle
+    Pro(pro::ProArgs),
     /// Prepare a portable drive layout: binary + data dir + launcher
     Portable {
         /// Target directory on the drive (e.g. /mnt/usb/modesty)
@@ -2236,6 +2239,9 @@ fn main() -> Result<()> {
             let cfg = load_config(&cli)?;
             return tui_rt()?.block_on(sites::run_sites_cmd(&cfg, action));
         }
+        Some(Command::Pro(args)) => {
+            return tui_rt()?.block_on(pro::run_pro_command(args));
+        }
         Some(Command::Portable {
             dir,
             base_url,
@@ -2316,6 +2322,7 @@ fn main() -> Result<()> {
             | Command::Ui { .. }
             | Command::Update { .. }
             | Command::Sites { .. }
+            | Command::Pro(_)
             | Command::Portable { .. },
         ) => {
             unreachable!()

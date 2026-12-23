@@ -42,7 +42,7 @@ import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 import torch
@@ -58,6 +58,7 @@ from ghosthand_common import (
     default_token_path as _default_token_path,
     load_ghosthand_token as load_ghosthand_auth_token,
 )
+from ghosthand_desktop import GnomeWindows, UinputDesktopInput, screen_offset
 from ghosthand_guards import (
     BoundedIdempotencyStore,
     ObservationStateStore,
@@ -269,6 +270,8 @@ _KEY_ALIASES: dict[str, str] = {
 
 class DirectXTestInput:
     """Zero-subprocess direct libX11 + libXtst mouse & keyboard driver."""
+
+    delivery = "direct_xtest"
 
     def __init__(self, display: str | None = None) -> None:
         self.display_name = display
@@ -569,6 +572,7 @@ class DirectCAtspiEngine:
         self._lock = threading.Lock()
         self.available = False
         self._cache: dict[int, tuple[float, str, list[dict[str, Any]]]] = {}
+        self.window_frame: dict[int, dict[str, int] | None] = {}  # pid -> the walked window, as the app reports it
         try:
             self._atspi = ctypes.CDLL("libatspi.so.0")
             self._gobj = ctypes.CDLL("libgobject-2.0.so.0")
@@ -602,6 +606,11 @@ class DirectCAtspiEngine:
             self._atspi.atspi_text_get_character_count.restype = ctypes.c_int
             self._atspi.atspi_text_get_text.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
             self._atspi.atspi_text_get_text.restype = ctypes.c_void_p
+            self._atspi.atspi_accessible_get_state_set.argtypes = [ctypes.c_void_p]
+            self._atspi.atspi_accessible_get_state_set.restype = ctypes.c_void_p
+            self._atspi.atspi_state_set_contains.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            self._atspi.atspi_state_set_contains.restype = ctypes.c_int
+            self._atspi.atspi_accessible_clear_cache_single.argtypes = [ctypes.c_void_p]
             self._gobj.g_object_unref.argtypes = [ctypes.c_void_p]
             self._glib.g_free.argtypes = [ctypes.c_void_p]
             self._atspi.atspi_init()
@@ -616,6 +625,58 @@ class DirectCAtspiEngine:
             return ctypes.string_at(ptr).decode("utf-8", errors="replace")
         finally:
             self._glib.g_free(ptr)
+
+    def _is_active(self, window: int) -> bool | None:
+        self._atspi.atspi_accessible_clear_cache_single(window)
+        states = self._atspi.atspi_accessible_get_state_set(window)
+        if not states:
+            return None
+        try:
+            return bool(self._atspi.atspi_state_set_contains(states, 1))  # ATSPI_STATE_ACTIVE
+        finally:
+            self._gobj.g_object_unref(states)
+
+    def window_active(self, pid: int) -> bool | None:
+        """Does this app believe one of its windows is getting input? None if the app can't be asked."""
+        if not self.available:
+            return None
+        a, unref = self._atspi, self._gobj.g_object_unref
+
+        def child(acc: int, i: int) -> int | None:
+            return a.atspi_accessible_get_child_at_index(acc, i, ctypes.byref(ctypes.c_void_p()))
+
+        with self._lock:
+            desk = a.atspi_get_desktop(0)
+            if not desk:
+                return None
+            try:
+                a.atspi_accessible_clear_cache_single(desk)
+                for i in range(max(0, a.atspi_accessible_get_child_count(desk, ctypes.byref(ctypes.c_void_p())))):
+                    app = child(desk, i)
+                    if not app:
+                        continue
+                    try:
+                        if int(a.atspi_accessible_get_process_id(app, ctypes.byref(ctypes.c_void_p()))) != int(pid):
+                            continue
+                        a.atspi_accessible_clear_cache_single(app)
+                        known = False
+                        for k in range(max(0, a.atspi_accessible_get_child_count(app, ctypes.byref(ctypes.c_void_p())))):
+                            top = child(app, k)
+                            if not top:
+                                continue
+                            try:
+                                active = self._is_active(top)
+                                if active:
+                                    return True
+                                known = known or active is not None
+                            finally:
+                                unref(top)
+                        return False if known else None
+                    finally:
+                        unref(app)
+            finally:
+                unref(desk)
+        return None
 
     def _release_nodes(self, nodes: list[dict[str, Any]]) -> None:
         for n in nodes:
@@ -659,9 +720,22 @@ class DirectCAtspiEngine:
             wcnt = self._atspi.atspi_accessible_get_child_count(target_app, ctypes.byref(err))
             if wcnt <= 0:
                 return "", []
-            # Last child is topmost window / modal dialog
-            err = ctypes.c_void_p()
-            top = self._atspi.atspi_accessible_get_child_at_index(target_app, wcnt - 1, ctypes.byref(err))
+            # The active window if the app names one, else the last child (topmost window / modal dialog)
+            top = None
+            for k in range(wcnt - 1, -1, -1):
+                err = ctypes.c_void_p()
+                cand = self._atspi.atspi_accessible_get_child_at_index(target_app, k, ctypes.byref(err))
+                if not cand:
+                    continue
+                if wcnt > 1 and self._is_active(cand):
+                    if top:
+                        self._gobj.g_object_unref(top)
+                    top = cand
+                    break
+                if top is None:
+                    top = cand
+                else:
+                    self._gobj.g_object_unref(cand)
             if not top:
                 return "", []
             try:
@@ -707,6 +781,8 @@ class DirectCAtspiEngine:
                                 frame = {"x": int(r.x), "y": int(r.y), "w": int(r.width), "h": int(r.height)}
                             self._glib.g_free(rp)
                         self._gobj.g_object_unref(ci)
+                    if depth == 0:
+                        self.window_frame[int(pid)] = frame
 
                     if has_act or role in _ACTIONABLE_ROLES or val:
                         nodes.append({
@@ -1203,6 +1279,27 @@ def _is_overlay_window(win: dict[str, Any]) -> bool:
     return any(m in title or m in app for m in _OVERLAY_WINDOW_MARKERS)
 
 
+class _GuardedInput:
+    """Refuses real input while a system prompt would receive it. Moving, reading and focusing still work."""
+
+    _GUARDED = frozenset({"click", "drag", "hold", "scroll", "type_text", "press_key", "hotkey"})
+
+    def __init__(self, inp: Any, blocked: Callable[[], bool]) -> None:
+        self._inp, self._blocked = inp, blocked
+
+    def __getattr__(self, name: str) -> Any:
+        fn = getattr(self._inp, name)
+        if name not in self._GUARDED:
+            return fn
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            if self._blocked():
+                raise RuntimeError("a system prompt is open on the desktop, so nothing was sent")
+            return fn(*args, **kwargs)
+
+        return call
+
+
 class UnifiedGhosthand:
     """Single unified daemon owning Xvfb :99, MIT-SHM, XTest, libatspi2, and in-process Dexter."""
 
@@ -1224,7 +1321,7 @@ class UnifiedGhosthand:
         if self.desktop_env.get("XAUTHORITY"):
             os.environ["XAUTHORITY"] = self.desktop_env["XAUTHORITY"]
         self.desktop_win_index = FastX11WindowIndex(display=self.desktop_env.get("DISPLAY", ":0"), ttl_s=0.6)
-        self.desktop_input = DirectXTestInput(display=self.desktop_env.get("DISPLAY", ":0"))
+        self._bind_desktop()
         self.desktop_wayland = WaylandShmDesktopCapture(self.desktop_env, idle_timeout_s=30.0)
         self._last_env_refresh_ts: float = time.monotonic()
         self.last_desktop_backend: str = "wayland_pipewire" if self.desktop_wayland.is_wayland else "x11"
@@ -1322,6 +1419,9 @@ class UnifiedGhosthand:
         self.ghost_shm = ShmDisplayCapture(self.ghost_display, self.width, self.height)
         self.ghost_win_index = FastX11WindowIndex(display=self.ghost_display, ttl_s=0.3)
         self.ghost_input = DirectXTestInput(display=self.ghost_display)
+        if isinstance(self.desktop_input, UinputDesktopInput):
+            # Ready before the first click: a new input device takes a moment to be noticed.
+            threading.Thread(target=self._prepare_desktop_input, daemon=True, name="desktop-input").start()
 
         # 2. Load in-process Dexter-1-0.8B on cuda:0 + warm CUDA Graph
         if load_model:
@@ -1396,8 +1496,12 @@ class UnifiedGhosthand:
                     roi_kind = "delta"
             elif foveate and (float(w) / float(max(1, h))) > 2.2:
                 fx: int | None = None
+                top = self.resolve_window(ws) if ws == "desktop" else None
                 if isinstance(ptr, dict) and ptr.get("fresh") and ptr.get("x") is not None:
                     fx = int(ptr["x"])
+                elif top is not None and int(top["bounds"]["w"]) <= w * 0.6:
+                    # Look at the window being used. X11 can't tell where the pointer is over Wayland windows.
+                    fx = int(top["bounds"]["x"]) + int(top["bounds"]["w"]) // 2
                 else:
                     try:
                         inp = self.desktop_input if ws == "desktop" else self.ghost_input
@@ -1617,7 +1721,51 @@ class UnifiedGhosthand:
             "cancel_seq": self._cancel_seq,
         }
 
+    def _bind_desktop(self) -> None:
+        """Choose how to see and drive the real desktop. X11 calls miss native Wayland windows."""
+        display = self.desktop_env.get("DISPLAY", ":0")
+        x11 = DirectXTestInput(display=display)
+        self.gnome_windows: GnomeWindows | None = None
+        self.desktop_input: DirectXTestInput | UinputDesktopInput = x11
+        if self.desktop_env.get("WAYLAND_DISPLAY") and os.access("/dev/uinput", os.W_OK):
+            self.gnome_windows = GnomeWindows(self.desktop_env)
+            self.desktop_input = UinputDesktopInput(
+                lambda: self._workspace_size("desktop"), self.gnome_windows, x11.cursor_pos
+            )
+
+    def desktop_input_blocked(self) -> bool:
+        """True while something else holds the keyboard and mouse, such as a system password prompt.
+
+        The shell then still names a focused window, but that window no longer thinks it is active.
+        """
+        if self.gnome_windows is None:
+            return False
+        deadline = time.monotonic() + 0.3  # a window that just came forward needs a moment
+        while True:
+            self.gnome_windows.invalidate()
+            top = next((w for w in self.gnome_windows.list_windows() or [] if w["focused"]), None)
+            if top is None or self.atspi.window_active(int(top["pid"])) is not False:
+                return False
+            if time.monotonic() >= deadline:
+                return True
+            time.sleep(0.04)
+
+    def _prepare_desktop_input(self) -> None:
+        try:
+            self.desktop_input.prepare()
+        except Exception as err:
+            print(f"[ghosthand] desktop input not ready: {err}", flush=True)
+
     def list_windows(self, workspace: str = "ghost") -> list[dict[str, Any]]:
+        if workspace == "desktop" and self.gnome_windows is not None:
+            try:
+                x11_rows = self.desktop_win_index.list_windows()
+            except Exception:
+                x11_rows = []
+            rows = self.gnome_windows.list_windows({r["pid"]: r["app_name"] for r in x11_rows if r.get("app_name")})
+            if rows is not None:
+                return rows
+            return x11_rows
         idx = self.ghost_win_index if workspace == "ghost" else self.desktop_win_index
         if idx is None:
             return []
@@ -1728,7 +1876,8 @@ class UnifiedGhosthand:
         if fresh.get("XAUTHORITY"):
             os.environ["XAUTHORITY"] = fresh["XAUTHORITY"]
         self.desktop_win_index = FastX11WindowIndex(display=fresh.get("DISPLAY", ":0"), ttl_s=0.6)
-        self.desktop_input = DirectXTestInput(display=fresh.get("DISPLAY", ":0"))
+        self.desktop_input.close()
+        self._bind_desktop()
         self.desktop_wayland = WaylandShmDesktopCapture(self.desktop_env, idle_timeout_s=30.0)
 
     def _grab_bgr(self, workspace: str) -> tuple[np.ndarray, float]:
@@ -1751,7 +1900,7 @@ class UnifiedGhosthand:
         # 2. X11 fallback (non-Wayland sessions or if Mutter ScreenCast is unavailable)
         t0 = time.perf_counter()
         self.last_desktop_backend = "x11"
-        wins = self.list_windows("desktop")
+        wins = self.desktop_win_index.list_windows()  # this path needs X11 window ids
         import dexter_pointer_mcp as _dpm  # reuse FastX11Capture cleanly
         fx = _dpm.FastX11Capture(display=self.desktop_env.get("DISPLAY", ":0"))
         canvas = np.full((dh, dw, 3), 24, dtype=np.uint8)
@@ -1785,6 +1934,9 @@ class UnifiedGhosthand:
         inp = self.ghost_input if workspace == "ghost" else self.desktop_input
         assert inp is not None
 
+        if workspace == "desktop" and eff_mode != "coach":
+            inp = _GuardedInput(inp, self.desktop_input_blocked)
+
         if action == "sleep":
             ms = max(0, min(int(step.get("ms") or 100), 10000))
             time.sleep(ms / 1000.0)
@@ -1809,20 +1961,22 @@ class UnifiedGhosthand:
         if action in ("type", "type_text"):
             text = str(step.get("text") or "")
             w = self.resolve_window(workspace, window_title=title, pid=pid)
-            if w is not None and workspace == "ghost":
+            if w is None and (title or pid is not None):
+                raise RuntimeError(f"Window not found for typing (title={title!r}, pid={pid!r})")
+            if w is not None and (workspace == "ghost" or ((title or pid is not None) and not w.get("focused"))):
                 inp.focus_window(int(w["window_id"]))
             ms = inp.type_text(text)
-            return {"action": "type", "ok": True, "chars": len(text), "delivery": "direct_xtest", "dispatch_ms": round(ms, 3)}
+            return {"action": "type", "ok": True, "chars": len(text), "delivery": inp.delivery, "dispatch_ms": round(ms, 3)}
 
         if action in ("key", "press_key"):
             key = str(step.get("key") or "").strip()
             ms = inp.press_key(key, modifiers=step.get("modifiers"))
-            return {"action": "key", "ok": True, "key": key, "delivery": "direct_xtest", "dispatch_ms": round(ms, 3)}
+            return {"action": "key", "ok": True, "key": key, "delivery": inp.delivery, "dispatch_ms": round(ms, 3)}
 
         if action == "hotkey":
             keys = [str(k) for k in (step.get("keys") or [])]
             ms = inp.hotkey(keys)
-            return {"action": "hotkey", "ok": True, "keys": keys, "delivery": "direct_xtest", "dispatch_ms": round(ms, 3)}
+            return {"action": "hotkey", "ok": True, "keys": keys, "delivery": inp.delivery, "dispatch_ms": round(ms, 3)}
 
         if action == "scroll":
             ticks = int(step.get("ticks") or step.get("delta") or -3)
@@ -1925,12 +2079,12 @@ class UnifiedGhosthand:
                         pass
                     return {
                         "action": action, "ok": True, "mode": "background", "strategy": "direct_xy_restore",
-                        "delivery": "direct_xtest_restored", "click_x": tx, "click_y": ty,
+                        "delivery": f"{inp.delivery}_restored", "click_x": tx, "click_y": ty,
                         "observation_ms": 0.0, "inference_ms": 0.0, "dispatch_ms": round(ms, 3),
                     }
                 ms = inp.click(tx, ty, button=button, count=count)
                 return {
-                    "action": action, "ok": True, "strategy": "direct_xy", "delivery": "direct_xtest",
+                    "action": action, "ok": True, "strategy": "direct_xy", "delivery": inp.delivery,
                     "click_x": tx, "click_y": ty,
                     "observation_ms": 0.0, "inference_ms": 0.0, "dispatch_ms": round(ms, 3),
                 }
@@ -1962,7 +2116,7 @@ class UnifiedGhosthand:
                 allow_cold_load=bool(step.get("allow_cold_load", True)),
             )
             tx, ty = int(g["x"]), int(g["y"])
-            if win is not None and workspace == "ghost":
+            if win is not None and (workspace == "ghost" or ((title or pid is not None) and not win.get("focused"))):
                 inp.focus_window(int(win["window_id"]))
             saved_pos = inp.cursor_pos() if (eff_mode == "background" and workspace == "desktop") else None
             disp_ms = inp.click(tx, ty, button=button, count=count)
@@ -1975,7 +2129,7 @@ class UnifiedGhosthand:
                 "action": action, "ok": True,
                 "strategy": g["strategy"], "model": g["model"], "model_calls": g["model_calls"],
                 "ncc_rho": g.get("ncc_rho"),
-                "delivery": "direct_xtest_restored" if saved_pos is not None else "direct_xtest",
+                "delivery": inp.delivery + ("_restored" if saved_pos is not None else ""),
                 "click_x": tx, "click_y": ty,
                 "observation_ms": round(grab_ms + g["dma_ms"], 3),
                 "inference_ms": g["inference_ms"],
@@ -2327,6 +2481,13 @@ class UnifiedGhosthand:
         if target_win is not None and self.atspi.available:
             _, nodes, _, _ = self.atspi.get_nodes(int(target_win["pid"]))
             pub = [{k: v for k, v in n.items() if k != "_act_ptr"} for n in nodes]
+            if workspace == "desktop" and self.gnome_windows is not None:
+                shift = screen_offset(self.atspi.window_frame.get(int(target_win["pid"])), target_win)
+                for n in pub:
+                    f = n.get("frame")
+                    if isinstance(f, dict):
+                        # A position we can't place on the screen is worse than none: it gets clicked.
+                        n["frame"] = {**f, "x": f["x"] + shift[0], "y": f["y"] + shift[1]} if shift else None
             if pub:
                 digest = build_ui_salience_digest(pub)
         return target_win, digest, round((time.perf_counter() - t0) * 1000.0, 3), False
@@ -3471,6 +3632,9 @@ def make_handler(
                 return
             if path == "/windows":
                 self._send_json(200, {"display": rt.ghost_display, "windows": rt.list_windows("ghost")})
+                return
+            if path == "/desktop/blocked":
+                self._send_json(200, {"ok": True, "blocked": rt.desktop_input_blocked()})
                 return
             if path in ("/pointer", "/sight/pointer"):
                 self._send_json(200, {"ok": True, "pointer": rt.get_pointer(), "cancel_seq": rt._cancel_seq})

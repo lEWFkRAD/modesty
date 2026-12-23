@@ -43,6 +43,8 @@ SCRIPT_TEST_MODULES = [
     "test_dexter_pointer_mcp",
     "test_ghosthand_multimodal",
     "test_ghosthand_latency",
+    "test_ghosthand_routines",
+    "test_ghosthand_desktop",
     "test_w3_cua",
     "connectors.test_connectors",
 ]

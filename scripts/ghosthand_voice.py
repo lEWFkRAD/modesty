@@ -42,6 +42,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
+import ghosthand_routines as routines  # noqa: E402
 from ghosthand_common import (  # noqa: E402
     HOLOGRAM_VOICE_FEED_PATH,
     HTTP_POOL as _HTTP_POOL,
@@ -351,7 +352,7 @@ _UNFINISHED_LAST_WORDS = frozenset(
     "a an the my your to of in on at for from with into onto about and or but then so if when because "
     "is are was were do does can could would should will not i you we they it's what's where how why which who "
     "click press tap hit open close type write dictate select choose find search focus switch launch show go "
-    "double right scroll please hey ok okay".split()
+    "double right scroll please hey ok okay as remember".split()
 )
 
 
@@ -393,6 +394,19 @@ def continued_command(first: str, whole: str) -> str | None:
     if not links or n + links >= len(words):
         return None
     return said[words[n + links].start() :].strip()
+
+
+ROUTINE_BREAK_S = 180.0  # commands further apart than this are not one routine
+_POINTER_COMMANDS = frozenset({
+    "click", "click that", "click here", "click this", "tap that", "double click", "double click that",
+    "double click here", "right click", "right click that", "right click here",
+})
+
+
+def _is_blind_step(say: str) -> bool:
+    """True for keys, typing and scrolling, which land wherever the focus is."""
+    low = say.lower().strip(" .!?")
+    return bool(re.match(r"^(?:type|dictate|write|scroll|press\s+(?:enter|escape)|hit\s+enter)\b", low)) or low in _INSTANT_COMMANDS
 
 
 class DesktopInput:
@@ -603,6 +617,10 @@ class AlwaysOnVoiceDaemon:
         self.earcons_enabled: bool = True
         self._speech_latch_lock = threading.Lock()
         self._speech_latch: dict[str, Any] = {}
+        self.routines = routines.RoutineStore()
+        self._done_lock = threading.Lock()
+        self._done: list[dict[str, Any]] = []  # recent spoken commands, for "remember this as ..."
+        self._routine_stop: threading.Event | None = None  # set while a routine runs
         self._last_command = ""  # what the previous utterance asked for, if it was a command
         self._wake_until: float = 0.0  # a bare "Ghosthand" makes the next utterance a command
         self._stop = threading.Event()
@@ -611,6 +629,11 @@ class AlwaysOnVoiceDaemon:
 
     def _uinput(self, kind: str, body: dict[str, Any], label: str, timeout: float = 2.0) -> str:
         """Send desktop input and say so out loud if it did not happen."""
+        state = _http_get_json(f"{self.ghosthand_url}/desktop/blocked", timeout=0.8)
+        if isinstance(state, dict) and state.get("blocked"):
+            # Dictated words must never end up in a password box.
+            self.speak_text("A system prompt is open, so I didn't do that.")
+            return f"uinput:FAILED {label} (system prompt open)"
         if self.desktop_input.send(kind, body, timeout=timeout):
             return f"uinput:{label}"
         self._play_earcon("cancel")
@@ -679,6 +702,7 @@ class AlwaysOnVoiceDaemon:
         """Abort active risky countdown, TTS, reflex loop, and coach overlay immediately."""
         self._countdown_cancel.set()
         self._countdown_active = False
+        self._stop_routine()
         self.stop_speaking()
         if self.reflex_url:
             _http_post_json(f"{self.reflex_url}/cancel", {}, timeout=0.5)
@@ -744,7 +768,209 @@ class AlwaysOnVoiceDaemon:
         threading.Thread(target=_worker, daemon=True, name="risky-countdown").start()
         return f"ghosthand:countdown[{secs}s] ({reason})"
 
+    # ---- Named routines -------------------------------------------------
+
+    def _stop_routine(self) -> None:
+        stop = self._routine_stop
+        if stop is not None:
+            stop.set()
+
+    def _reflex_status(self) -> dict[str, Any]:
+        st = _http_get_json(f"{self.reflex_url}/status", timeout=0.5) if self.reflex_url else None
+        return st if isinstance(st, dict) else {}
+
+    def _goal_mark(self) -> Any:
+        return (self._reflex_status().get("last_goal_metrics") or {}).get("started_ms")
+
+    def _await_goal(self, mark: Any, stop: threading.Event | None = None, timeout: float = 60.0) -> dict[str, Any] | None:
+        """Wait for the goal queued after `mark` was read. None if it was stopped or never finished."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and not self._stop.is_set() and not (stop is not None and stop.is_set()):
+            st = self._reflex_status()
+            m = st.get("last_goal_metrics") or {}
+            if st and not st.get("active_goal") and m.get("started_ms") != mark:
+                return m
+            time.sleep(0.03)
+        return None
+
+    def _note_done(self, cmd: str, result: str, mark: Any, at: float) -> None:
+        """Remember a command that acted on the screen, so it can become part of a routine."""
+        entry: dict[str, Any] = {"say": cmd.strip(), "at": at, "ok": None, "ready": threading.Event()}
+        low = cmd.lower().strip(" .!?")
+        if "deictic" in result or low in _POINTER_COMMANDS:
+            entry["why_not"] = "it depends on where the mouse is"
+        elif "countdown" in result:
+            entry["why_not"] = "it's a risky action"
+        elif result.startswith(("reflex:goal", "reflex:steered")):
+            def _watch() -> None:
+                m = self._await_goal(mark)
+                entry["ok"] = bool(m and m.get("done") and not m.get("cancelled"))
+                if m and m.get("not_found"):
+                    self.speak_text("I don't see that on the screen.")
+                entry["ready"].set()
+
+            threading.Thread(target=_watch, daemon=True, name="goal-watch").start()
+        elif result.startswith("uinput:") or "tier01" in result:
+            entry["ok"] = "FAILED" not in result
+        else:
+            return  # a question or a setting, not a step
+        if entry["ok"] is not None or "why_not" in entry:
+            entry["ready"].set()
+        with self._done_lock:
+            self._done = (self._done + [entry])[-40:]
+
+    def _save_routine(self, name: str, count: int | None) -> str:
+        problem = routines.name_problem(name)
+        if problem:
+            self.speak_text(problem)
+            return f"routine:bad_name ({name})"
+        with self._done_lock:
+            items = list(self._done)
+        if count is not None:
+            items = items[-count:]
+        else:
+            # "This" is the run of commands leading up to now: stop at a long break or the last save.
+            later, picked = time.monotonic(), []
+            for e in reversed(items):
+                if later - e["at"] > ROUTINE_BREAK_S or e.get("saved"):
+                    break
+                picked.append(e)
+                later = e["at"]
+            items = picked[::-1]
+        for e in items:
+            e["ready"].wait(timeout=8.0)
+        good = [e for e in items if e["ok"] and "why_not" not in e]
+        left_out = [e for e in items if "why_not" in e]
+        if not good:
+            self.speak_text("There's nothing to save yet. Do the steps first, then tell me the name.")
+            return "routine:nothing_to_save"
+        if len(good) > routines.MAX_STEPS:
+            self.speak_text(f"That's {len(good)} steps, and I can keep {routines.MAX_STEPS}. Say, remember the last five as {name}.")
+            return "routine:too_long"
+        steps = [
+            {"say": e["say"], "gap_s": round(min(e["at"] - p["at"], 30.0), 1) if p else 0.0}
+            for p, e in zip([None, *good], good)
+        ]
+        try:
+            replaced = self.routines.put(name, steps)
+        except OSError as err:
+            self.speak_text("I couldn't save that routine.")
+            return f"routine:save FAILED ({err})"
+        for e in items:
+            e["saved"] = True
+        said = ", then ".join(x["say"].strip(" .!?") for x in steps)
+        note = f" I left out {left_out[0]['say'].strip(' .!?')}, because {left_out[0]['why_not']}." if left_out else ""
+        self.speak_text(f"{'Updated' if replaced else 'Saved'} {name}: {said}.{note}")
+        return f"routine:saved ({name}, {len(steps)} steps)"
+
+    def _run_routine(self, routine: dict[str, Any]) -> str:
+        stop = threading.Event()
+        self._routine_stop = stop
+        name, steps = routine["name"], routine["steps"]
+
+        def _worker() -> None:
+            failed: tuple[int, str] | None = None
+            try:
+                before = ""
+                for i, step in enumerate(steps):
+                    if i:
+                        stop.wait(self._routine_pause(before, step))
+                    if stop.is_set():
+                        break
+                    before = self._routine_step(step["say"], stop)
+                    if not before:
+                        if not stop.is_set():
+                            failed = (i, step["say"])
+                        break
+            finally:
+                if self._routine_stop is stop:
+                    self._routine_stop = None
+            if failed:
+                self.last_action = f"routine:stopped ({name}, step {failed[0] + 1})"
+                self._play_earcon("cancel")
+                self.speak_text(f"{name} stopped at step {failed[0] + 1}, {failed[1].strip(' .!?')}.")
+            elif stop.is_set():
+                self.last_action = f"routine:cancelled ({name})"
+            else:
+                self.last_action = f"routine:done ({name}, {len(steps)} steps)"
+                self._play_earcon("confirm")
+
+        threading.Thread(target=_worker, daemon=True, name="routine").start()
+        return f"routine:started ({name})"
+
+    @staticmethod
+    def _routine_pause(previous: str, step: dict[str, Any]) -> float:
+        """Time for the screen to catch up. Keys and typing go to whatever has focus, so after a step that
+        may open something they wait about as long as the user did (less the time it took to speak)."""
+        blind = _is_blind_step(step["say"])
+        opened = not previous.startswith("uinput:") or previous.startswith("uinput:enter")
+        if blind and opened:
+            return max(0.5, min(float(step.get("gap_s") or 0.0) - 1.5, 5.0))
+        return 0.4
+
+    def _routine_step(self, say: str, stop: threading.Event) -> str:
+        """Do one step and wait for it. Returns what happened, or "" if it did not work."""
+        for attempt in range(3):
+            if attempt and stop.wait(1.0):
+                return ""
+            mark = self._goal_mark()
+            res = self._do_command(say)
+            if "countdown" in res:
+                self._countdown_cancel.set()  # risky steps need their own spoken request
+                return ""
+            if res.startswith("uinput:"):
+                return "" if "FAILED" in res else res
+            if "tier01" in res:
+                return res
+            if not res.startswith("reflex:goal") or "queued=True" not in res:
+                return ""
+            m = self._await_goal(mark, stop)
+            if m is None:
+                _http_post_json(f"{self.reflex_url}/cancel", {}, timeout=0.5)  # it may have been queued after "stop"
+            if m is None or m.get("cancelled"):
+                return ""
+            if m.get("done") and m.get("actions"):
+                return res
+            if m.get("actions"):
+                return ""  # it did something: trying again could do it twice
+        return ""
+
+    def _routine_command(self, cmd: str) -> str | None:
+        """Handle a command about routines. None if it is about something else."""
+        save = routines.parse_save(cmd)
+        if save is not None:
+            return self._save_routine(*save)
+        if routines.is_list_request(cmd):
+            names = self.routines.names()
+            self.speak_text(f"You have {', '.join(names)}." if names else "You have no routines yet.")
+            return f"routine:list ({len(names)})"
+        gone = self.routines.find_to_forget(cmd)
+        if gone is not None:
+            try:
+                self.routines.delete(gone)
+            except OSError as err:
+                self.speak_text("I couldn't change your routines.")
+                return f"routine:forget FAILED ({err})"
+            self.speak_text(f"Forgot {gone}.")
+            return f"routine:forgot ({gone})"
+        found = self.routines.find(cmd)
+        return self._run_routine(found) if found is not None else None
+
     def _dispatch_command(self, cmd: str, work_target: dict[str, Any] | None = None) -> str:
+        # Anything new the user says takes over from a routine that is still running.
+        if self._routine_stop is not None:
+            self._stop_routine()
+            if self.reflex_url:
+                _http_post_json(f"{self.reflex_url}/cancel", {}, timeout=0.5)
+        handled = self._routine_command(cmd)
+        if handled is not None:
+            return handled
+        at, mark = time.monotonic(), self._goal_mark()
+        res = self._do_command(cmd, work_target=work_target)
+        self._note_done(cmd, res, mark, at)
+        return res
+
+    def _do_command(self, cmd: str, work_target: dict[str, Any] | None = None) -> str:
         low = cmd.lower().strip(" .!?")
         # 0) Emergency stop / barge-in cancellation across TTS, Countdown, Reflex loop & Ghosthand daemon
         if low in ("stop", "cancel", "abort", "halt", "stop that", "cancel that", "never mind", "shut up", "be quiet"):
@@ -1398,7 +1624,7 @@ class AlwaysOnVoiceDaemon:
             in_convo = self._convo_active
 
             # 0) Wake-word-free emergency cancel while a risky countdown pill is ticking!
-            if self._countdown_active and text.lower().strip(" .!?") in ("stop", "cancel", "abort", "no", "wait", "stop that", "cancel that"):
+            if (self._countdown_active or self._routine_stop is not None) and text.lower().strip(" .!?") in ("stop", "cancel", "abort", "no", "wait", "stop that", "cancel that"):
                 self.cancel_action()
                 self.last_action = f"countdown:voice_aborted ({text})"
                 return
@@ -1738,6 +1964,8 @@ def main() -> None:
                     "utterances": daemon.utterances,
                     "barge_in_enabled": daemon.barge_in_enabled,
                     "barge_in_count": daemon.barge_in_count,
+                    "routines": daemon.routines.names(),
+                    "routines_error": daemon.routines.error,
                     "last_transcript": daemon.last_transcript,
                     "last_action": daemon.last_action,
                 })

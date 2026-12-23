@@ -130,6 +130,7 @@ scroll <ticks>                (negative scrolls down)
 wait <ms>                     (pause, e.g. wait 300)
 look_full                     (zoom out to the full multi-monitor display if your target isn't in the current foveated view)
 done                          (emit this alone when the goal is complete)
+not_found                     (emit this alone when what the goal names is not on the screen. Never click something else instead)
 
 Write each action on its own line. Each line executes the instant you stream it. \
 Action chunking: when multiple consecutive steps are already visible on screen \
@@ -137,7 +138,8 @@ Action chunking: when multiple consecutive steps are already visible on screen \
 entire cohesive burst on consecutive lines in ONE turn instead of stopping after \
 one click (e.g. `click_id 4`, `type hello`, `key Return`, `done`). Prefer `click_id <N>` \
 for listed controls and `click_target <desc>` for visible buttons/icons whose exact \
-pixels are clearer semantically. The moment the goal is complete, emit `done` and stop."""
+pixels are clearer semantically. If a system prompt asking for a password or permission covers \
+the screen, emit only `not_found`: never type into it or press its buttons. The moment the goal is complete, emit `done` and stop."""
 
 
 # --------------------------------------------------------------------------- #
@@ -333,7 +335,7 @@ _KNOWN_KEYS = sorted(
      "up", "down", "tab"] + [f"F{i}" for i in range(1, 13)] + [f"f{i}" for i in range(1, 13)],
     key=len, reverse=True)
 _VERB_START = re.compile(
-    r"(double_click_target|right_click_target|click_target|double_click_id|right_click_id|click_id|double_click|right_click|look_full|click|type|key|hotkey|scroll|wait|done)(?![A-Za-z_])",
+    r"(double_click_target|right_click_target|click_target|double_click_id|right_click_id|click_id|double_click|right_click|look_full|click|type|key|hotkey|scroll|wait|not_found|done)(?![A-Za-z_])",
     re.IGNORECASE)
 _VERB_JAM = re.compile(r"(click|hotkey|scroll|wait|done|key)", re.IGNORECASE)
 _NUM = r"-?\d+(?:\.\d+)?"
@@ -377,6 +379,8 @@ def _parse_one(s: str):
     rest = s[m.end():]
     if verb == "done":
         return {"__done__": True}, ""
+    if verb == "not_found":
+        return {"__not_found__": True}, ""
     if verb == "look_full":
         return {"__look_full__": True}, ""
     if verb == "type":
@@ -448,7 +452,7 @@ def parse_commands(line: str) -> list:
             _log(f"rejected garbled action segment in line: {line!r}")
             break
         out.append(payload)
-        if payload.get("__done__"):
+        if payload.get("__done__") or payload.get("__not_found__"):
             break
     return out
 
@@ -529,8 +533,8 @@ class ToolCallFilter:
             line = f"scroll {vals[0]}"
         elif f == "look_full":
             line = "look_full"
-        elif f == "done":
-            line = "done"
+        elif f in ("done", "not_found"):
+            line = f
         if line:
             self.emit(line)
         else:
@@ -1228,7 +1232,7 @@ class ReflexLoop:
             self.last_goal_metrics = metrics
             return metrics
 
-        done_flag = {"done": False, "look_full": False}
+        done_flag = {"done": False, "look_full": False, "missing": False}
         # Actions from earlier rounds that landed and changed the screen. Doing one of them
         # again is a mistake (a second "Send") unless the goal asks for repetition.
         settled: list[dict] = []
@@ -1323,6 +1327,7 @@ class ReflexLoop:
                     state_ref["offset_x"] = int(roi_r1[0])
                     state_ref["offset_y"] = int(roi_r1[1])
                     metrics["foveated"] = (roi_kind_r1 == "foveated")
+                    state_ref["cropped"] = True
                 else:
                     state_ref["offset_x"] = 0
                     state_ref["offset_y"] = 0
@@ -1349,6 +1354,12 @@ class ReflexLoop:
                         return
                     if payload.get("__look_full__"):
                         done_flag["look_full"] = True
+                        return
+                    if payload.get("__not_found__"):
+                        if state_ref.get("cropped"):
+                            done_flag["look_full"] = True  # it may be outside the part we looked at
+                        else:
+                            done_flag["done"] = done_flag["missing"] = True
                         return
                     if payload.get("__skip__"):
                         continue
@@ -1504,8 +1515,10 @@ class ReflexLoop:
                     if isinstance(roi, list) and len(roi) == 4:
                         state_ref["offset_x"] = int(roi[0])
                         state_ref["offset_y"] = int(roi[1])
+                        state_ref["cropped"] = True
                         metrics["roi_crops"] += 1
                     else:
+                        state_ref["cropped"] = False
                         state_ref["offset_x"] = 0
                         state_ref["offset_y"] = 0
                     img_b64 = snap.get("image_b64") if (snap.get("changed") or steers or wants_full or recovery_zoom) else None
@@ -1601,7 +1614,8 @@ class ReflexLoop:
         metrics["takeover"] = bool(takeover_flag.get("reason"))
         if takeover_flag.get("reason"):
             metrics["takeover_reason"] = takeover_flag["reason"]
-        metrics["done"] = done_flag["done"]
+        metrics["not_found"] = done_flag["missing"]
+        metrics["done"] = done_flag["done"] and not done_flag["missing"]
         metrics["wall_ms"] = round(_now_ms() - t_goal_start, 1)
         if metrics["actions"]:
             metrics["first_action_ms"] = round(metrics["actions"][0]["at_ms"] - t_goal_start, 1)
@@ -1610,6 +1624,8 @@ class ReflexLoop:
             metrics["macro_recorded"] = self.macros.record(ws, active_app, goal, executor.payloads)
         if metrics["cancelled"]:
             _publish_hologram_reflex("idle", "PAUSED (TAKEOVER)" if metrics["takeover"] else "CANCELLED", goal[:80])
+        elif metrics["not_found"]:
+            _publish_hologram_reflex("idle", "NOT FOUND", goal[:80])
         elif metrics["done"]:
             _publish_hologram_reflex("idle", f"DONE ({metrics['wall_ms']:.0f}ms)", goal[:80], celebrate=True)
         self.last_goal_metrics = metrics

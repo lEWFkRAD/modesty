@@ -9,13 +9,15 @@ falls back to the streaming VLM reflex loop if any step fails or UI drifts.
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
-DEFAULT_MACROS_PATH = Path.home() / ".modesty" / "ghosthand_macros.json"
+# Tests must set GHOSTHAND_MACROS_FILE, or they share (and clear) the live file.
+DEFAULT_MACROS_PATH = Path(os.environ.get("GHOSTHAND_MACROS_FILE") or Path.home() / ".modesty" / "ghosthand_macros.json")
 _PORTABLE_ACTIONS = {"type", "key", "hotkey", "scroll", "sleep"}
 _CLICK_ACTIONS = {"click", "double_click", "right_click"}
 

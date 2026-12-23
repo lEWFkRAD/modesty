@@ -1506,7 +1506,8 @@ class UnifiedGhosthand:
                     try:
                         inp = self.desktop_input if ws == "desktop" else self.ghost_input
                         if inp is not None:
-                            fx = int(inp.cursor_pos()[0])
+                            pos = inp.cursor_pos()
+                            fx = int(pos[0]) if pos is not None else None
                     except Exception:
                         fx = None
                 chosen_roi = compute_foveated_roi(w, h, focus_x=fx, zoom=False)
@@ -1730,7 +1731,7 @@ class UnifiedGhosthand:
         if self.desktop_env.get("WAYLAND_DISPLAY") and os.access("/dev/uinput", os.W_OK):
             self.gnome_windows = GnomeWindows(self.desktop_env)
             self.desktop_input = UinputDesktopInput(
-                lambda: self._workspace_size("desktop"), self.gnome_windows, x11.cursor_pos
+                lambda: self._workspace_size("desktop"), self.gnome_windows
             )
 
     def desktop_input_blocked(self) -> bool:
@@ -1749,6 +1750,29 @@ class UnifiedGhosthand:
             if time.monotonic() >= deadline:
                 return True
             time.sleep(0.04)
+
+    @staticmethod
+    def _cursor_norm(inp: Any, w: int, h: int) -> tuple[float, float]:
+        """Pointer position for the vision model, or the middle of the screen when it can't be known."""
+        pos = inp.cursor_pos()
+        return (pos[0] / max(1, w), pos[1] / max(1, h)) if pos is not None else (0.5, 0.5)
+
+    def _attention_point(
+        self, ptr: Any, win: dict[str, Any] | None, w: int, h: int
+    ) -> tuple[int, int, bool]:
+        """Where to center the desktop close-up, and whether the user is really pointing or looking there."""
+        if isinstance(ptr, dict) and ptr.get("fresh") and ptr.get("x") is not None and ptr.get("y") is not None:
+            return int(ptr["x"]), int(ptr["y"]), True
+        try:
+            pos = self.desktop_input.cursor_pos()
+        except Exception:
+            pos = None
+        if pos is not None:
+            return int(pos[0]), int(pos[1]), True
+        if win is not None:
+            b = win["bounds"]
+            return int(b["x"]) + int(b["w"]) // 2, int(b["y"]) + int(b["h"]) // 2, False
+        return w // 2, h // 2, False
 
     def _prepare_desktop_input(self) -> None:
         try:
@@ -2034,14 +2058,13 @@ class UnifiedGhosthand:
                             "_elements": hit["elements"],
                         }
                 bgr, grab_ms = self._grab_bgr(workspace)
-                cur_x, cur_y = inp.cursor_pos()
                 h, w = bgr.shape[:2]
                 cache_key = f"{workspace}:{str(title or (win or {}).get('title') or 'root').lower()}:{instr.lower()}"
                 g = self.vision.ground(
                     bgr,
                     instr or "Locate the target",
                     cache_key=cache_key,
-                    cursor_norm=(cur_x / max(1, w), cur_y / max(1, h)),
+                    cursor_norm=self._cursor_norm(inp, w, h),
                     allow_ncc=(strategy_req != "dexter"),
                     allow_cold_load=bool(step.get("allow_cold_load", True)),
                 )
@@ -2071,12 +2094,13 @@ class UnifiedGhosthand:
                                 "observation_ms": hit["walk_ms"], "inference_ms": 0.0, "dispatch_ms": hit["click_ms"],
                                 "_elements": hit["elements"],
                             }
-                    saved_x, saved_y = inp.cursor_pos()
+                    saved = inp.cursor_pos()
                     ms = inp.click(tx, ty, button=button, count=count)
-                    try:
-                        inp.move(saved_x, saved_y)
-                    except Exception:
-                        pass
+                    if saved is not None:
+                        try:
+                            inp.move(*saved)
+                        except Exception:
+                            pass
                     return {
                         "action": action, "ok": True, "mode": "background", "strategy": "direct_xy_restore",
                         "delivery": f"{inp.delivery}_restored", "click_x": tx, "click_y": ty,
@@ -2104,14 +2128,13 @@ class UnifiedGhosthand:
 
             # 2. Zero-JPEG MIT-SHM -> CUDA DMA -> GPU NCC Cache (~0.4 ms) -> In-Process Dexter CUDA Graph (~30 ms)
             bgr, grab_ms = self._grab_bgr(workspace)
-            cur_x, cur_y = inp.cursor_pos()
             h, w = bgr.shape[:2]
             cache_key = f"{workspace}:{str(title or (win or {}).get('title') or 'root').lower()}:{instr.lower()}"
             g = self.vision.ground(
                 bgr,
                 instr or "Click the target",
                 cache_key=cache_key,
-                cursor_norm=(cur_x / max(1, w), cur_y / max(1, h)),
+                cursor_norm=self._cursor_norm(inp, w, h),
                 allow_ncc=(strategy_req != "dexter"),
                 allow_cold_load=bool(step.get("allow_cold_load", True)),
             )
@@ -3080,21 +3103,12 @@ class UnifiedGhosthand:
                 # On ultrawide desktop, ALSO attach a sharp foveated crop centered on the user's gaze/cursor
                 # so small text at the user's attention point is 100% readable!
                 if ws == "desktop" and (float(dw) / float(max(1, dh))) > 2.2:
-                    fx: int | None = None
-                    fy: int | None = None
-                    if isinstance(ptr, dict) and ptr.get("fresh") and ptr.get("x") is not None and ptr.get("y") is not None:
-                        fx, fy = int(ptr["x"]), int(ptr["y"])
-                    else:
-                        try:
-                            cx, cy = self.desktop_input.cursor_pos()
-                            fx, fy = int(cx), int(cy)
-                        except Exception:
-                            fx, fy = dw // 2, dh // 2
+                    fx, fy, pointing = self._attention_point(ptr, target_win, dw, dh)
                     z_roi = compute_foveated_roi(dw, dh, focus_x=fx, focus_y=fy, zoom=True)
                     if z_roi is not None:
                         rx0, ry0, rw, rh = z_roi
                         crop = bgr[ry0 : ry0 + rh, rx0 : rx0 + rw]
-                        if fx is not None and fy is not None:
+                        if pointing:  # never mark a spot nobody is pointing at
                             crop = draw_gaze_reticle_bgr(crop, fx - rx0, fy - ry0)
                         foveated_jpg = _encode_model_jpeg(crop, max_side=960, quality=84)
                         foveated_roi = [rx0, ry0, rw, rh]

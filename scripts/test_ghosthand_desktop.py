@@ -56,7 +56,7 @@ class TestWindows(unittest.TestCase):
 
 class TestInput(unittest.TestCase):
     def _input(self) -> desktop.UinputDesktopInput:
-        d = desktop.UinputDesktopInput(lambda: (1000, 500), desktop.GnomeWindows({}, call=lambda *a: "(false,)"), lambda: (0, 0))
+        d = desktop.UinputDesktopInput(lambda: (1000, 500), desktop.GnomeWindows({}, call=lambda *a: "(false,)"))
         d._ready = True
         d.pointer = FakePointer()
         return d
@@ -126,6 +126,57 @@ class TestSystemPromptGuard(unittest.TestCase):
         self.assertIn("FAILED", d._do_command("type my secret"))
         self.assertEqual(sent, [])
         self.assertIn("system prompt", said[0])
+
+
+class TestPointerPosition(unittest.TestCase):
+    WIN = {"bounds": {"x": 1600, "y": 200, "w": 800, "h": 600}}
+
+    def _daemon(self, pos: tuple[int, int] | None):
+        import ghosthand_daemon as daemon
+
+        d = object.__new__(daemon.UnifiedGhosthand)
+        d.desktop_input = type("I", (), {"cursor_pos": lambda self: pos})()
+        return d
+
+    def test_wayland_never_claims_to_know_the_pointer(self) -> None:
+        d = desktop.UinputDesktopInput(lambda: (1000, 500), desktop.GnomeWindows({}, call=lambda *a: "(false,)"))
+        self.assertIsNone(d.cursor_pos())
+        self.assertEqual(self._daemon(None)._cursor_norm(d, 1000, 500), (0.5, 0.5))
+
+    def test_known_pointer_is_still_used(self) -> None:
+        d = self._daemon((250, 100))
+        self.assertEqual(d._cursor_norm(d.desktop_input, 1000, 400), (0.25, 0.25))
+        self.assertEqual(d._attention_point(None, self.WIN, 4096, 1152), (250, 100, True))
+
+    def test_close_up_uses_the_window_when_the_pointer_is_unknown(self) -> None:
+        d = self._daemon(None)
+        self.assertEqual(d._attention_point({"fresh": False, "x": 5, "y": 5}, self.WIN, 4096, 1152), (2000, 500, False))
+        self.assertEqual(d._attention_point({"fresh": True, "x": 5, "y": 6}, self.WIN, 4096, 1152), (5, 6, True))
+        self.assertEqual(d._attention_point(None, None, 4096, 1152), (2048, 576, False))
+
+    def test_background_click_does_not_move_the_pointer_to_a_guess(self) -> None:
+        import numpy as np
+
+        for pos, want in ((None, ["click"]), ((9, 8), ["click", "move"])):
+            d, calls = self._daemon(pos), []
+            inp = type("I", (), {
+                "delivery": "uinput",
+                "cursor_pos": lambda self, _p=pos: _p,
+                "click": lambda self, *a, _c=calls, **k: _c.append("click") or 1.0,
+                "move": lambda self, *a, _c=calls: _c.append("move") or 1.0,
+            })()
+            d.desktop_input = inp
+            d.gnome_windows = None
+            d.atspi = type("A", (), {"available": False})()
+            d.resolve_window = lambda *a, **k: None  # type: ignore[method-assign]
+            d._grab_bgr = lambda ws: (np.zeros((100, 200, 3), np.uint8), 0.0)  # type: ignore[method-assign]
+            d.vision = type("V", (), {"ground": lambda self, *a, **k: {
+                "x": 50, "y": 40, "strategy": "s", "model": "m", "model_calls": 1, "dma_ms": 0.0, "inference_ms": 0.0}})()
+            res = d._exec_single_step(
+                {"action": "click", "instruction": "the icon", "mode": "background"},
+                workspace="desktop", default_title=None, default_pid=None,
+            )
+            self.assertEqual(calls, want, res)
 
 
 class TestOffset(unittest.TestCase):

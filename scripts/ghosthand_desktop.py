@@ -108,11 +108,9 @@ class UinputDesktopInput:
         self,
         size: Callable[[], tuple[int, int]],
         windows: GnomeWindows,
-        read_cursor: Callable[[], tuple[int, int]],
     ) -> None:
         self._size = size
         self._windows = windows
-        self._read_cursor = read_cursor
         self._lock = threading.RLock()
         self.pointer = UinputAbsolutePointer()
         self.wheel = UinputRelativeMouse()
@@ -130,8 +128,9 @@ class UinputDesktopInput:
             time.sleep(0.35)
             self._ready = True
 
-    def cursor_pos(self) -> tuple[int, int]:
-        return self._read_cursor()
+    def cursor_pos(self) -> None:
+        """Unknown. X11 keeps reporting an old spot while the pointer is over a Wayland window."""
+        return None
 
     def _goto(self, x: int, y: int) -> None:
         self.prepare()

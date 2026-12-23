@@ -443,7 +443,18 @@ impl SessionStore {
             .truncate(false)
             .write(true)
             .open(root.join("lock"))?;
-        lock.try_lock()?;
+        // Another window holds this lock only for one short write, so wait briefly
+        // instead of reporting the draft as unavailable on the first collision.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
         for (file, max) in [("vault.enc", 16 << 20), ("master.key", 32)] {
             if let Ok(m) = root.join(file).symlink_metadata() {
                 anyhow::ensure!(m.is_file() && m.len() <= max);

@@ -372,6 +372,35 @@ mod tests {
         Ok(())
     }
     #[tokio::test]
+    async fn restore_waits_out_a_brief_lock() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cfg = modesty_core::ModestyConfig {
+            data_dir: dir.path().display().to_string(),
+            ..Default::default()
+        };
+        let rt = ModestyRuntime::init(cfg, modesty_secrets::SecretVault::in_memory())?;
+        let id = rt.sessions.create_session("brief lock").await?;
+        let fresh = || AppState {
+            session_id: Some(id.clone()),
+            ..Default::default()
+        };
+        let mut s = fresh();
+        restore(&mut s, &rt).await;
+        s.set_input("unsent draft".into());
+        assert!(leave(&mut s, &rt).await);
+        let lock = std::fs::File::create(dir.path().join("tui-workspace-v1/lock"))?;
+        lock.try_lock()?;
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            drop(lock);
+        });
+        let mut again = fresh();
+        restore(&mut again, &rt).await;
+        assert_eq!(again.input, "unsent draft");
+        holder.join().unwrap();
+        Ok(())
+    }
+    #[tokio::test]
     async fn image_edit_refuses_before_branch_creation() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let cfg = modesty_core::ModestyConfig {

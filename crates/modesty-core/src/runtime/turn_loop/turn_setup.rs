@@ -167,6 +167,12 @@ pub(super) async fn prepare_runner<'a>(
         }
     }
     let model_profile = rt.basalt.model_profile(&active_model);
+    crate::scopes::enforce_scope_model_locality(
+        active_scope.as_ref(),
+        &active_model,
+        &rt.config.base_url,
+        &model_profile,
+    )?;
     let prompt_open_loops = if rt.config.extension_controls.proactivity_enabled {
         let _ = rt.sessions.expire_stale_open_loops().await;
         rt.sessions
@@ -628,9 +634,7 @@ pub(super) fn derive_repo_key(cwd: &str) -> String {
         .unwrap_or_default()
 }
 
-pub(super) fn format_reflex_hint_block(
-    reflexes: &[modesty_rsi::EpisodicReflex],
-) -> Option<String> {
+pub(super) fn format_reflex_hint_block(reflexes: &[modesty_rsi::EpisodicReflex]) -> Option<String> {
     if reflexes.is_empty() {
         return None;
     }

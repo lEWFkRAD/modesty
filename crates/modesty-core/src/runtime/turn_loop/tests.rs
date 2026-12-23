@@ -2400,14 +2400,20 @@ mod bm_prefix_memory_tests {
         let (sys_a, _) = rt
             .session_system_prompt_and_memory_delta(&sid, Some(&scope_a))
             .await;
-        assert!(sys_a.contains("bank-alpha-1213"), "warm head must use bank A");
+        assert!(
+            sys_a.contains("bank-alpha-1213"),
+            "warm head must use bank A"
+        );
         let (sys_b, delta_b) = rt
             .session_system_prompt_and_memory_delta(&sid, Some(&scope_b))
             .await;
         assert!(delta_b.is_none());
         assert_ne!(sys_b, sys_a, "same-name scope change must rebuild, not hit");
         assert!(sys_b.contains("bank-beta-1213"));
-        assert!(!sys_b.contains("bank-alpha-1213"), "stale bank A leaked into rebuilt head");
+        assert!(
+            !sys_b.contains("bank-alpha-1213"),
+            "stale bank A leaked into rebuilt head"
+        );
         // Cold replay of scope B must match the rebuilt warm head byte-for-byte.
         let cold = rt.create_session().await;
         let (cold_sys, _) = rt
@@ -2429,18 +2435,32 @@ mod bm_prefix_memory_tests {
         let cfg = test_config(&dir, "native");
         let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
         let sid = rt.create_session().await;
-        std::fs::write(dir.path().join("ORDERS.md"), "1. ORDER_ALPHA_1213: use port 4001").unwrap();
+        std::fs::write(
+            dir.path().join("ORDERS.md"),
+            "1. ORDER_ALPHA_1213: use port 4001",
+        )
+        .unwrap();
         let (sys_a, _) = rt.session_system_prompt_and_memory_delta(&sid, None).await;
         assert!(sys_a.contains("ORDER_ALPHA_1213"));
-        std::fs::write(dir.path().join("ORDERS.md"), "1. ORDER_BETA_1213: use port 9009").unwrap();
+        std::fs::write(
+            dir.path().join("ORDERS.md"),
+            "1. ORDER_BETA_1213: use port 9009",
+        )
+        .unwrap();
         let (sys_b, delta_b) = rt.session_system_prompt_and_memory_delta(&sid, None).await;
         assert!(delta_b.is_none());
         assert_ne!(sys_b, sys_a);
         assert!(sys_b.contains("ORDER_BETA_1213"));
-        assert!(!sys_b.contains("ORDER_ALPHA_1213"), "stale order leaked into rebuilt head");
+        assert!(
+            !sys_b.contains("ORDER_ALPHA_1213"),
+            "stale order leaked into rebuilt head"
+        );
         let cold = rt.create_session().await;
         let (cold_sys, _) = rt.session_system_prompt_and_memory_delta(&cold, None).await;
-        assert_eq!(sys_b, cold_sys, "rebuilt head must match fresh cold composition");
+        assert_eq!(
+            sys_b, cold_sys,
+            "rebuilt head must match fresh cold composition"
+        );
         std::fs::remove_file(dir.path().join("ORDERS.md")).unwrap();
         let (sys_c, _) = rt.session_system_prompt_and_memory_delta(&sid, None).await;
         assert_ne!(sys_c, sys_b);
@@ -2778,6 +2798,7 @@ mod glimmer_routing_and_reflex_tests {
 
         let mut cfg = test_config(&dir, "off");
         cfg.auto_approve = true;
+        cfg.rsi_enabled = true;
         cfg.hindsight_url = format!("http://127.0.0.1:{hs_port}");
         cfg.hindsight_auto_retain = false;
         let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
@@ -2787,7 +2808,8 @@ mod glimmer_routing_and_reflex_tests {
         fail_edit.tool_calls.push(ToolCall {
             id: "tc_edit_bad".into(),
             name: "edit_file".into(),
-            arguments: json!({"path": "sample.txt", "old_str": "NOT_THERE", "new_str": "hi"}).to_string(),
+            arguments: json!({"path": "sample.txt", "old_str": "NOT_THERE", "new_str": "hi"})
+                .to_string(),
             extra_content: None,
         });
         // Turn 2: succeeds -> active repo_key retrieves reflex (NOT in message 0!) and records success_after_hint > 0.

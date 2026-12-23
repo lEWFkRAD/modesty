@@ -174,6 +174,55 @@ fn redaction_scrubs_previews() {
 }
 
 #[test]
+fn scrub_pii_and_secrets_redacts_ein_cards_phones_and_labeled_tins() {
+    let r = redactor();
+    // EIN, dashed SSN, labeled 9-digit SSN/ITIN/EIN, Luhn-valid Visa/Amex, US phones
+    let input = "Client EIN 12-3456789, SSN 123-45-6789, ssn: 987654321, itin=912345678, \
+                 card 4111-1111-1111-1111, amex 3782 822463 10005, phone (555) 234-5678, \
+                 alt +1-555-867-5309, date 2026-12-22, version 1.2.3, nonluhn 4111-1111-1111-1112";
+    let scrubbed = scrub_pii_and_secrets(input, &r);
+    assert!(!scrubbed.contains("12-3456789"), "EIN leaked: {scrubbed}");
+    assert!(scrubbed.contains("[PII-EIN]"), "{scrubbed}");
+    assert!(!scrubbed.contains("123-45-6789"), "SSN leaked: {scrubbed}");
+    assert!(
+        !scrubbed.contains("987654321"),
+        "labeled SSN leaked: {scrubbed}"
+    );
+    assert!(
+        !scrubbed.contains("912345678"),
+        "labeled ITIN leaked: {scrubbed}"
+    );
+    assert!(
+        !scrubbed.contains("4111-1111-1111-1111"),
+        "Visa leaked: {scrubbed}"
+    );
+    assert!(
+        !scrubbed.contains("3782 822463 10005"),
+        "Amex leaked: {scrubbed}"
+    );
+    assert!(scrubbed.contains("[PII-CARD]"), "{scrubbed}");
+    assert!(
+        !scrubbed.contains("(555) 234-5678"),
+        "Phone 1 leaked: {scrubbed}"
+    );
+    assert!(
+        !scrubbed.contains("555-867-5309"),
+        "Phone 2 leaked: {scrubbed}"
+    );
+    assert!(scrubbed.contains("[PII-PHONE]"), "{scrubbed}");
+    // Benign values stay intact
+    assert!(
+        scrubbed.contains("2026-12-22"),
+        "ISO date mangled: {scrubbed}"
+    );
+    assert!(scrubbed.contains("1.2.3"), "version mangled: {scrubbed}");
+    assert!(
+        scrubbed.contains("4111-1111-1111-1112"),
+        "non-Luhn number should not trigger card redaction: {scrubbed}"
+    );
+}
+
+#[test]
 fn scorecard_math() {
     let store = RsiStore::in_memory().unwrap();
     let r = redactor();
@@ -723,7 +772,13 @@ fn episodic_reflexes_upsert_query_pii_scrub_scope_isolation_and_suppression() {
         )
         .unwrap();
     let default_sees_priv = store
-        .query_episodic_reflexes("default", false, Some("edit_file"), Some("client-ledger"), 5)
+        .query_episodic_reflexes(
+            "default",
+            false,
+            Some("edit_file"),
+            Some("client-ledger"),
+            5,
+        )
         .unwrap();
     assert!(
         default_sees_priv.iter().all(|x| x.id != priv_reflex.id),
@@ -789,7 +844,10 @@ fn episodic_reflexes_upsert_query_pii_scrub_scope_isolation_and_suppression() {
             &r,
         )
         .unwrap();
-    let good = store.record_reflex_outcome(&good.id, true).unwrap().unwrap();
+    let good = store
+        .record_reflex_outcome(&good.id, true)
+        .unwrap()
+        .unwrap();
     assert_eq!(good.success_after_hint, 1);
     assert!(!good.suppressed);
     for _ in 0..5 {

@@ -14,12 +14,190 @@ pub struct RsiStore {
     conn: Mutex<Connection>,
 }
 
-/// Scrub common PII patterns (SSNs, emails, `/home/<user>/` or `/Users/<user>/` paths)
-/// on top of `SecretRedactor`'s API-key / credential scrubbing.
-pub fn scrub_pii_and_secrets(
-    text: &str,
-    redactor: &modesty_secrets::SecretRedactor,
-) -> String {
+fn luhn_valid(digits: &[u8]) -> bool {
+    let mut sum = 0u32;
+    let mut double = false;
+    for &d in digits.iter().rev() {
+        let mut n = u32::from(d);
+        if double {
+            n *= 2;
+            if n > 9 {
+                n -= 9;
+            }
+        }
+        sum += n;
+        double = !double;
+    }
+    sum.is_multiple_of(10)
+}
+
+fn has_known_card_iin(digits: &[u8]) -> bool {
+    if !(13..=19).contains(&digits.len()) {
+        return false;
+    }
+    let d0 = digits[0];
+    let d1 = digits[1];
+    let prefix2 = d0 * 10 + d1;
+    let prefix4 = u16::from(digits[0]) * 1000
+        + u16::from(digits[1]) * 100
+        + u16::from(digits[2]) * 10
+        + u16::from(digits[3]);
+    d0 == 4
+        || (51..=55).contains(&prefix2)
+        || (2221..=2720).contains(&prefix4)
+        || prefix2 == 34
+        || prefix2 == 37
+        || prefix4 == 6011
+        || prefix2 == 65
+}
+
+fn match_luhn_card_at(bytes: &[u8], start: usize) -> Option<usize> {
+    if start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'-') {
+        return None;
+    }
+    if !bytes[start].is_ascii_digit() {
+        return None;
+    }
+    let mut digits = [0u8; 20];
+    let mut dlen = 0usize;
+    let mut j = start;
+    let mut last_digit_end = start;
+    let mut prev_sep = false;
+    while j < bytes.len() && dlen < 20 {
+        let b = bytes[j];
+        if b.is_ascii_digit() {
+            digits[dlen] = b - b'0';
+            dlen += 1;
+            j += 1;
+            last_digit_end = j;
+            prev_sep = false;
+        } else if (b == b' ' || b == b'-') && !prev_sep && dlen > 0 {
+            prev_sep = true;
+            j += 1;
+        } else {
+            break;
+        }
+    }
+    if !(13..=19).contains(&dlen) {
+        return None;
+    }
+    if last_digit_end < bytes.len()
+        && (bytes[last_digit_end].is_ascii_alphanumeric() || bytes[last_digit_end] == b'-')
+    {
+        return None;
+    }
+    let slice = &digits[..dlen];
+    if has_known_card_iin(slice) && luhn_valid(slice) {
+        Some(last_digit_end)
+    } else {
+        None
+    }
+}
+
+fn match_labeled_tin_at(bytes: &[u8], start: usize) -> Option<(usize, usize, &'static str)> {
+    if start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+        return None;
+    }
+    let labels: [(&[u8], &str); 6] = [
+        (b"tax_id", "[PII-TIN]"),
+        (b"taxid", "[PII-TIN]"),
+        (b"itin", "[PII-SSN]"),
+        (b"ssn", "[PII-SSN]"),
+        (b"ein", "[PII-EIN]"),
+        (b"tin", "[PII-TIN]"),
+    ];
+    let mut matched: Option<(usize, &'static str)> = None;
+    for (lbl, tag) in labels {
+        if bytes.len() >= start + lbl.len()
+            && bytes[start..start + lbl.len()].eq_ignore_ascii_case(lbl)
+        {
+            matched = Some((start + lbl.len(), tag));
+            break;
+        }
+    }
+    let (mut j, tag) = matched?;
+    let mut saw_sep = false;
+    while j < bytes.len() && matches!(bytes[j], b' ' | b'\t' | b':' | b'=' | b'#') {
+        saw_sep = true;
+        j += 1;
+    }
+    if !saw_sep || j + 9 > bytes.len() {
+        return None;
+    }
+    if !bytes[j..j + 9].iter().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if j + 9 < bytes.len() && bytes[j + 9].is_ascii_alphanumeric() {
+        return None;
+    }
+    Some((j, j + 9, tag))
+}
+
+fn match_us_phone_at(bytes: &[u8], start: usize) -> Option<usize> {
+    let len = bytes.len();
+    // Form 1: (NXX) NXX-XXXX or (NXX)NXX-XXXX
+    if bytes[start] == b'(' && start + 13 <= len {
+        if start > 0 && bytes[start - 1].is_ascii_alphanumeric() {
+            return None;
+        }
+        let area_ok = (b'2'..=b'9').contains(&bytes[start + 1])
+            && bytes[start + 2].is_ascii_digit()
+            && bytes[start + 3].is_ascii_digit()
+            && bytes[start + 4] == b')';
+        if area_ok {
+            let mut j = start + 5;
+            if j < len && bytes[j] == b' ' {
+                j += 1;
+            }
+            if j + 8 <= len
+                && (b'2'..=b'9').contains(&bytes[j])
+                && bytes[j + 1].is_ascii_digit()
+                && bytes[j + 2].is_ascii_digit()
+                && matches!(bytes[j + 3], b'-' | b'.' | b' ')
+                && bytes[j + 4..j + 8].iter().all(|b| b.is_ascii_digit())
+                && (j + 8 == len || !bytes[j + 8].is_ascii_alphanumeric())
+            {
+                return Some(j + 8);
+            }
+        }
+    }
+    // Form 2: [+1[- .]]NXX-NXX-XXXX (requires '-' or '.' consistently with valid NANP NXX)
+    if start > 0
+        && (bytes[start - 1].is_ascii_alphanumeric() || matches!(bytes[start - 1], b'-' | b'.'))
+    {
+        return None;
+    }
+    let mut j = start;
+    if j + 3 <= len
+        && bytes[j] == b'+'
+        && bytes[j + 1] == b'1'
+        && matches!(bytes[j + 2], b'-' | b' ' | b'.')
+    {
+        j += 3;
+    }
+    if j + 12 <= len
+        && (b'2'..=b'9').contains(&bytes[j])
+        && bytes[j + 1].is_ascii_digit()
+        && bytes[j + 2].is_ascii_digit()
+        && matches!(bytes[j + 3], b'-' | b'.')
+        && bytes[j + 7] == bytes[j + 3]
+        && (b'2'..=b'9').contains(&bytes[j + 4])
+        && bytes[j + 5].is_ascii_digit()
+        && bytes[j + 6].is_ascii_digit()
+        && bytes[j + 8..j + 12].iter().all(|b| b.is_ascii_digit())
+        && (j + 12 == len
+            || (!bytes[j + 12].is_ascii_alphanumeric() && !matches!(bytes[j + 12], b'-' | b'.')))
+    {
+        return Some(j + 12);
+    }
+    None
+}
+
+/// Best-effort scrubbing of common PII patterns (SSNs, EINs, labeled 9-digit TINs,
+/// Luhn-valid payment cards, US phone numbers, emails, and user home-directory paths)
+/// on top of `SecretRedactor`'s credential scrubbing. Pattern scrubbing is not a
+/// substitute for `no_rsi_export = true` and `rsi_enabled = false` on regulated scopes.
+pub fn scrub_pii_and_secrets(text: &str, redactor: &modesty_secrets::SecretRedactor) -> String {
     let base = redactor.scrub(text);
     let mut out = String::with_capacity(base.len());
     let bytes = base.as_bytes();
@@ -45,6 +223,38 @@ pub fn scrub_pii_and_secrets(
         {
             out.push_str("[PII-SSN]");
             i += 11;
+            continue;
+        }
+        // 1b. Labeled 9-digit SSN/ITIN/EIN/TIN (e.g. `ssn: 123456789`, `ein=123456789`)
+        if let Some((digits_start, digits_end, tag)) = match_labeled_tin_at(bytes, i) {
+            out.push_str(&base[i..digits_start]);
+            out.push_str(tag);
+            i = digits_end;
+            continue;
+        }
+        // 1c. EIN pattern: DD-DDDDDDD bounded by non-alphanumeric and non-hyphen
+        if i + 10 <= len
+            && bytes[i].is_ascii_digit()
+            && bytes[i + 1].is_ascii_digit()
+            && bytes[i + 2] == b'-'
+            && bytes[i + 3..i + 10].iter().all(|b| b.is_ascii_digit())
+            && (i == 0 || (!bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'-'))
+            && (i + 10 == len || (!bytes[i + 10].is_ascii_alphanumeric() && bytes[i + 10] != b'-'))
+        {
+            out.push_str("[PII-EIN]");
+            i += 10;
+            continue;
+        }
+        // 1d. Luhn-valid payment card (PAN) with major-network IIN prefix
+        if let Some(end) = match_luhn_card_at(bytes, i) {
+            out.push_str("[PII-CARD]");
+            i = end;
+            continue;
+        }
+        // 1e. US phone numbers: (NXX) NXX-XXXX or [+1-]NXX-NXX-XXXX
+        if let Some(end) = match_us_phone_at(bytes, i) {
+            out.push_str("[PII-PHONE]");
+            i = end;
             continue;
         }
         // 2. Home directory username: /home/<user>/, /Users/<user>/, or C:\Users\<user> / C:/Users/<user>
@@ -1151,11 +1361,10 @@ impl RsiStore {
         let id = reflex_id(&scope, &tool_name, &repo_key, &error_signature);
 
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let now: String = conn.query_row(
-            "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
-            [],
-            |r| r.get(0),
-        )?;
+        let now: String =
+            conn.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", [], |r| {
+                r.get(0)
+            })?;
         conn.execute(
             "INSERT INTO episodic_reflexes (
                 id, created_at, updated_at, last_seen_at,
@@ -1301,11 +1510,10 @@ impl RsiStore {
         succeeded: bool,
     ) -> Result<Option<EpisodicReflex>> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let now: String = conn.query_row(
-            "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
-            [],
-            |r| r.get(0),
-        )?;
+        let now: String =
+            conn.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", [], |r| {
+                r.get(0)
+            })?;
         let changed = if succeeded {
             conn.execute(
                 "UPDATE episodic_reflexes

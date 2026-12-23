@@ -215,6 +215,16 @@ async fn execute_tool_call(
     {
         *verified_badge = env.round_verify_passed;
     }
+    if matches!(eff, EffectRequest::SelfRebuild { .. })
+        && !rt.config.extension_controls.self_modify_enabled
+    {
+        let outcome = rt.effects.record_denied(
+            sid,
+            &eff,
+            "DENIED: self-modification is disabled (config [extension_controls].self_modify_enabled = false)",
+        );
+        return denied(tc, wire_name, outcome);
+    }
     if let Err(e) = enforce_scope_for_effect(scope, &rt.config.cwd, &eff) {
         let outcome = rt.effects.record_denied(sid, &eff, &e.to_string());
         return denied(tc, wire_name, outcome);

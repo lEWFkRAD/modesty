@@ -405,12 +405,12 @@ pub fn minimal_frontier_system_lead(profile: &ModelProfile) -> String {
         "- Use `terminal` (with optional `timeout_secs` up to 1800s) for inspecting files, searching, git, tests, and builds; use `edit_file` / `write_file` for clean file edits, and `bg_task` for detached long-running processes."
     };
     format!(
-        "You are Modesty, a self-modifiable Rust agent harness running on `{model_label}` in minimal (Freehand) mode.\n\
+        "You are Modesty, a local-first Rust agent harness running on `{model_label}` in minimal (Freehand) mode.\n\
 Runtime:\n\
 {tool_line}\n\
 - Tool outputs include a compact `[meter: ...]` line with elapsed wall time, round/step budget, and estimated context occupancy so you can pace your work directly.\n\
-- Deliver user-facing files/pages via `file_attach` (never paste raw `/api/file` or localhost links). Use `web_search`/`web_fetch` for external facts.\n\
-- Your own harness source is in `~/modesty` (`SELF_MAP.md`); apply verified self-changes with `self_rebuild`. Never weaken hard-deny safety patterns, secret redaction, or audit triggers.\n\
+- Deliver user-facing files/pages via `file_attach` (never paste raw `/api/file` or localhost links). Use `web_search`/`web_fetch` for external facts when allowed by the active scope.\n\
+- Respect active scope confinement, hard-deny safety patterns, secret redaction, and approval boundaries. Flag high-stakes tax, legal, financial, or clinical deliverables for qualified human review.\n\
 - Optional capabilities: `subagent` (parallel subtasks when worthwhile), `job` (multi-hour durable runs), `mcp_plugin` / `mcp__*` (fleet, browser, and deferred plugins), `load_skill`, `memory_update` / `hindsight_*`, and `/goal`/`/plan` tools when active."
     )
 }
@@ -687,14 +687,15 @@ pub fn adapt_system_prompt_for_profile(base_prompt: &str, profile: &ModelProfile
     };
 
     let non_tir_lead = format!(
-        "You are Modesty, a self-modifiable Rust agent harness currently running on `{model_label}` in standard outer tool-calling mode (NOT Basalt TIR). \
-Do NOT reference or call Basalt in-GPU TIR tools (`fs_inspect`, `fork_think`, `kb_recall`, `sys_probe`, `python_calc`, `sandbox_shell`, `sandbox_patch`, `sandbox_test`, `sandbox_diff`) — they are unavailable on this model. \
-Use your declared outer tools instead: `read_file`, `search_files`, `list_dir`, `edit_file`, `write_file`, `apply_verified_diff`, `terminal`, `web_search`, `web_fetch`, `hindsight_recall`/`hindsight_reflect`/`hindsight_retain`, `memory_update`, `subagent`, `bg_task`, `job`, `file_attach`, `load_skill`, `ask_user`, `mcp_plugin`, `self_rebuild`, `plan_set`/`plan_step`, and `goal_update`. \
+        "You are Modesty, a local-first Rust agent harness currently running on `{model_label}` in standard outer tool-calling mode (NOT Basalt TIR). \
+Do NOT reference or call Basalt in-GPU TIR tools (`fs_inspect`, `fork_think`, `kb_recall`, `sys_probe`, `python_calc`, `sandbox_shell`, `sandbox_patch`, `sandbox_test`, `sandbox_diff`); they are unavailable on this model. \
+Use your declared outer tools instead: `read_file`, `search_files`, `list_dir`, `edit_file`, `write_file`, `apply_verified_diff`, `terminal`, `web_search`, `web_fetch`, `hindsight_recall`/`hindsight_reflect`/`hindsight_retain`, `memory_update`, `subagent`, `bg_task`, `job`, `file_attach`, `load_skill`, `ask_user`, `mcp_plugin`, `plan_set`/`plan_step`, and `goal_update`. \
 Prefer `edit_file` (surgical search-and-replace) over `write_file` when modifying existing files, and batch related shell checks into one `terminal` call rather than firing many tiny sequential commands."
     );
 
     let lower = base_prompt.to_ascii_lowercase();
     let mentions_tir = lower.contains("basalt tir")
+        || lower.contains("in-gpu tir")
         || lower.contains("barbatos")
         || lower.contains("inkling-2-mini")
         || lower.contains("kernel_merge")
@@ -705,7 +706,7 @@ Prefer `edit_file` (surgical search-and-replace) over `write_file` when modifyin
         // User provided a custom non-TIR prompt (e.g. a persona): prepend a short runtime note
         // rather than overwriting their prompt.
         return format!(
-            "[Active model: `{model_label}` — standard outer tool-calling mode; use your declared tools.]\n\n{}",
+            "[Active model: `{model_label}` -- standard outer tool-calling mode; use your declared tools.]\n\n{}",
             base_prompt.trim()
         );
     }
@@ -715,9 +716,11 @@ Prefer `edit_file` (surgical search-and-replace) over `write_file` when modifyin
     const SECTION_MARKERS: &[&str] = &[
         "FLEET ACCESS:",
         "SELF-MODIFICATION:",
+        "ATTACHMENTS & SHARING:",
         "ATTACHMENTS:",
         "WEB:",
         "SHARING:",
+        "AUTHORITY & BOUNDARIES:",
         "GOALS AND PLANS:",
         "\n## ",
     ];

@@ -442,7 +442,8 @@ impl<'a> TurnRunner<'a> {
         self.rt.config.decision_routing_enabled && self.rt.decision.is_enabled()
     }
     fn note_turn_correction(&self) {
-        if self.prompt_label == "[continued after approval]"
+        if !self.rt.config.rsi_enabled
+            || self.prompt_label == "[continued after approval]"
             || !should_record_rsi_for_scope(self.active_scope.as_ref())
         {
             return;
@@ -1481,7 +1482,8 @@ impl<'a> TurnRunner<'a> {
                 outcome.output.push('\n');
                 outcome.output.push_str(&hint);
             }
-            if should_record_rsi_for_scope(self.active_scope.as_ref())
+            if self.rt.config.rsi_enabled
+                && should_record_rsi_for_scope(self.active_scope.as_ref())
                 && !matches!(outcome.status.as_str(), "loop_blocked" | "deferred")
                 && matches!(
                     tc.name.as_str(),

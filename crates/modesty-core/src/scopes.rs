@@ -42,6 +42,10 @@ pub struct VerificationProfile {
     pub max_repair_rounds: u8,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ScopeDefinition {
     #[serde(default)]
@@ -58,11 +62,24 @@ pub struct ScopeDefinition {
     pub hindsight_bank: String,
     #[serde(default)]
     pub no_rsi_export: bool,
+    /// When `true`, refuses cloud LLM providers (`openrouter/*`, `gemini/*`, `nous/*`)
+    /// and non-local/non-private `base_url` endpoints before any turn leaves the host.
+    #[serde(default)]
+    pub local_only: bool,
+    /// When `false`, denies `web_search`, `web_fetch`, and outbound `send_message` effects
+    /// and hides web tools from the turn catalog to prevent indirect prompt-injection leaks.
+    #[serde(default = "default_true")]
+    pub allow_web_egress: bool,
+    /// When `true`, an empty `enabled_plugins` list denies all MCP plugins instead of
+    /// permitting all installed plugins.
+    #[serde(default)]
+    pub restrict_plugins: bool,
     #[serde(default)]
     pub locked_reason: Option<String>,
     #[serde(default)]
     pub accent_hint: String,
-    /// Optional allow-list of MCP plugin names active in this scope (empty = all plugins pass).
+    /// Optional allow-list of MCP plugin names active in this scope (empty = all plugins pass
+    /// unless `restrict_plugins = true`).
     #[serde(default)]
     pub enabled_plugins: Vec<String>,
     /// Optional scope-specific verification profile (defaults by scope kind when omitted).
@@ -140,17 +157,15 @@ impl ScopesFile {
             ScopeDefinition {
                 name: "code".to_string(),
                 label: "Code".to_string(),
-                description: "Local engineering repositories; standard TIR & RSI learning enabled."
+                description: "Local engineering workspaces; configure allowed_roots in scopes.toml to confine paths."
                     .to_string(),
-                allowed_roots: vec![
-                    "~/modesty".to_string(),
-                    "~/basalt-tir-rsi".to_string(),
-                    "~/model-tests/basalt-inkling-20261121".to_string(),
-                    "~/recursive-self-improving-loopers".to_string(),
-                ],
-                denied_subpaths: vec!["contoso-ledger".to_string(), "contoso-portal".to_string()],
+                allowed_roots: vec![],
+                denied_subpaths: vec![],
                 hindsight_bank: "hermes-code".to_string(),
                 no_rsi_export: false,
+                local_only: false,
+                allow_web_egress: true,
+                restrict_plugins: false,
                 locked_reason: None,
                 accent_hint: "amber".to_string(),
                 enabled_plugins: vec![],
@@ -162,16 +177,16 @@ impl ScopesFile {
             ScopeDefinition {
                 name: "accounting".to_string(),
                 label: "Accounting".to_string(),
-                description: "Client ledger & tax compartment; encrypted timelines and zero RSI export.".to_string(),
-                allowed_roots: vec![
-                    "~/contoso-ledger".to_string(),
-                    "~/contoso-portal".to_string(),
-                ],
+                description: "Client ledger and tax compartment; local-only LLM, no web egress, explicit plugin allowlist, and zero RSI export.".to_string(),
+                allowed_roots: vec![],
                 denied_subpaths: vec![],
                 hindsight_bank: "hermes-accounting".to_string(),
                 no_rsi_export: true,
+                local_only: true,
+                allow_web_egress: false,
+                restrict_plugins: true,
                 locked_reason: Some(
-                    "Accounting scope is vaulted: RSI training export is locked to prevent client PII leakage."
+                    "Accounting scope is vaulted: local-only models, web egress blocked, unlisted plugins denied, and RSI export locked to prevent client PII leakage."
                         .to_string(),
                 ),
                 accent_hint: "gold".to_string(),
@@ -184,11 +199,14 @@ impl ScopesFile {
             ScopeDefinition {
                 name: "fleet".to_string(),
                 label: "Fleet".to_string(),
-                description: "Tailscale & systemd diagnostics only; zero home-directory file reads.".to_string(),
+                description: "Tailscale and systemd diagnostics only; zero home-directory file reads.".to_string(),
                 allowed_roots: vec![],
                 denied_subpaths: vec!["~".to_string()],
                 hindsight_bank: "hermes-fleet".to_string(),
                 no_rsi_export: false,
+                local_only: false,
+                allow_web_egress: true,
+                restrict_plugins: false,
                 locked_reason: Some(
                     "Fleet scope blocks home-directory file reads; only sys_probe and fleet tools are permitted."
                         .to_string(),
@@ -203,16 +221,16 @@ impl ScopesFile {
             ScopeDefinition {
                 name: "personal".to_string(),
                 label: "Personal".to_string(),
-                description: "Private personal compartment; isolated Hindsight bank and zero RSI export.".to_string(),
+                description: "Private personal compartment; local-only LLM, isolated Hindsight bank, and zero RSI export.".to_string(),
                 allowed_roots: vec!["~/Documents".to_string(), "~/Notes".to_string()],
-                denied_subpaths: vec![
-                    "contoso-ledger".to_string(),
-                    "contoso-portal".to_string(),
-                ],
+                denied_subpaths: vec![],
                 hindsight_bank: "hermes-personal".to_string(),
                 no_rsi_export: true,
+                local_only: true,
+                allow_web_egress: true,
+                restrict_plugins: false,
                 locked_reason: Some(
-                    "Personal scope is private: RSI training export is locked and stays in your local encrypted store."
+                    "Personal scope is private: local-only models and RSI training export is locked."
                         .to_string(),
                 ),
                 accent_hint: "sage".to_string(),
@@ -230,6 +248,9 @@ impl ScopesFile {
                 denied_subpaths: vec![],
                 hindsight_bank: DEFAULT_HINDSIGHT_BANK.to_string(),
                 no_rsi_export: false,
+                local_only: false,
+                allow_web_egress: true,
+                restrict_plugins: false,
                 locked_reason: None,
                 accent_hint: "default".to_string(),
                 enabled_plugins: vec![],
@@ -245,11 +266,18 @@ impl ScopesFile {
     pub fn load_or_default(data_dir: &Path) -> Self {
         let mut merged = Self::builtin_defaults();
         let path = data_dir.join("scopes.toml");
-        let parsed = match std::fs::read_to_string(&path) {
-            Ok(text) => toml::from_str::<ScopesFile>(&text).map_err(|e| e.to_string()),
+        let raw_text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return merged,
-            Err(e) => Err(e.to_string()),
+            Err(e) => {
+                let msg = format!("{} is invalid: {e}", path.display());
+                tracing::error!("{msg}; scope enforcement will refuse tool access until fixed");
+                merged.load_error = Some(msg);
+                return merged;
+            }
         };
+        let raw_val = toml::from_str::<toml::Value>(&raw_text).ok();
+        let parsed = toml::from_str::<ScopesFile>(&raw_text).map_err(|e| e.to_string());
         match parsed {
             Err(e) => {
                 let msg = format!("{} is invalid: {e}", path.display());
@@ -257,12 +285,35 @@ impl ScopesFile {
                 merged.load_error = Some(msg);
             }
             Ok(parsed) => {
+                let raw_scopes = raw_val
+                    .as_ref()
+                    .and_then(|v| v.get("scopes"))
+                    .and_then(|v| v.as_table());
                 for (key, mut def) in parsed.scopes {
                     let norm = key.trim().to_ascii_lowercase();
                     if norm.is_empty() {
                         continue;
                     }
+                    let raw_tbl = raw_scopes
+                        .and_then(|t| t.get(&key))
+                        .and_then(|v| v.as_table());
+                    let has_key = |k: &str| raw_tbl.is_some_and(|t| t.contains_key(k));
                     let existing = merged.scopes.get(&norm).cloned();
+                    if let Some(e) = &existing {
+                        // Preserve built-in safety locks when an override table omits them.
+                        if !has_key("no_rsi_export") {
+                            def.no_rsi_export = e.no_rsi_export;
+                        }
+                        if !has_key("local_only") {
+                            def.local_only = e.local_only;
+                        }
+                        if !has_key("allow_web_egress") {
+                            def.allow_web_egress = e.allow_web_egress;
+                        }
+                        if !has_key("restrict_plugins") {
+                            def.restrict_plugins = e.restrict_plugins;
+                        }
+                    }
                     if def.name.trim().is_empty() {
                         def.name = norm.clone();
                     }
@@ -348,6 +399,70 @@ impl ScopesFile {
 /// Hard invariant helper: returns `false` whenever an active scope marks `no_rsi_export = true`.
 pub fn should_record_rsi_for_scope(scope: Option<&ScopeDefinition>) -> bool {
     !scope.is_some_and(|s| s.no_rsi_export)
+}
+
+/// Returns `true` when `base_url` targets a loopback, RFC1918 private, Tailscale/CGNAT,
+/// IPv6 ULA, `.local`, or `.ts.net` host (never a public internet cloud API).
+fn is_local_or_private_llm_url(base_url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(base_url.trim()) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let clean = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if clean == "localhost"
+        || clean.ends_with(".localhost")
+        || clean.ends_with(".local")
+        || clean.ends_with(".ts.net")
+        || clean.ends_with(".internal")
+    {
+        return true;
+    }
+    if let Ok(ip) = clean.parse::<std::net::IpAddr>() {
+        return modesty_effects::is_blocked_ip(ip);
+    }
+    false
+}
+
+/// Enforce `scope.local_only`: refuse cloud router models (`openrouter/*`, `gemini/*`,
+/// `nous/*`, or `profile.is_cloud`) and public-internet `base_url` endpoints before any
+/// turn leaves the host.
+pub fn enforce_scope_model_locality(
+    scope: Option<&ScopeDefinition>,
+    model: &str,
+    base_url: &str,
+    profile: &crate::tool_adapt::ModelProfile,
+) -> Result<()> {
+    let Some(sc) = scope else {
+        return Ok(());
+    };
+    if !sc.local_only {
+        return Ok(());
+    }
+    let lower = model.trim().to_ascii_lowercase();
+    let is_cloud_prefix = lower.starts_with("openrouter/")
+        || lower.starts_with("gemini/")
+        || lower.starts_with("nous/");
+    if profile.is_cloud || is_cloud_prefix {
+        anyhow::bail!(
+            "scope '{}' is locked to local-only models (local_only = true); refusing cloud model '{}'. Switch to a local model or another scope.",
+            sc.name,
+            model.trim()
+        );
+    }
+    if !is_local_or_private_llm_url(base_url) {
+        anyhow::bail!(
+            "scope '{}' is locked to local-only models (local_only = true); refusing non-local endpoint '{}'.",
+            sc.name,
+            base_url.trim()
+        );
+    }
+    Ok(())
 }
 
 fn resolve_path_for_scope_depth(path: &Path, depth: u8) -> PathBuf {
@@ -581,11 +696,20 @@ pub fn enforce_scope_plugin_for_def(
     let Some(sc) = scope else {
         return Ok(());
     };
-    if sc.enabled_plugins.is_empty()
-        || sc
-            .enabled_plugins
-            .iter()
-            .any(|p| p.trim() == "*" || p.trim().eq_ignore_ascii_case("all"))
+    if sc.enabled_plugins.is_empty() {
+        if sc.restrict_plugins {
+            anyhow::bail!(
+                "scope '{}' denies MCP plugin '{}' (restrict_plugins is enabled with an empty allowlist)",
+                sc.name,
+                plugin_name.trim()
+            );
+        }
+        return Ok(());
+    }
+    if sc
+        .enabled_plugins
+        .iter()
+        .any(|p| p.trim() == "*" || p.trim().eq_ignore_ascii_case("all"))
     {
         return Ok(());
     }
@@ -605,7 +729,7 @@ pub fn enforce_scope_plugin_for_def(
     )
 }
 
-/// Enforce scope path/plugin constraints for an `EffectRequest`.
+/// Enforce scope path/plugin/egress constraints for an `EffectRequest`.
 pub(crate) fn enforce_scope_for_effect(
     scope: Option<&ScopeDefinition>,
     default_cwd: &str,
@@ -642,6 +766,18 @@ pub(crate) fn enforce_scope_for_effect(
         }
         EffectRequest::PluginTool { plugin, .. } => {
             enforce_scope_plugin_for_def(Some(sc), plugin)?;
+        }
+        EffectRequest::WebSearch { .. }
+        | EffectRequest::WebSearchEx { .. }
+        | EffectRequest::WebFetch { .. }
+        | EffectRequest::SendMessage { .. }
+            if !sc.allow_web_egress =>
+        {
+            anyhow::bail!(
+                "scope '{}' denies external egress '{}' (allow_web_egress = false)",
+                sc.name,
+                req.kind_name()
+            );
         }
         _ => {}
     }

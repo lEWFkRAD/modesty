@@ -322,7 +322,7 @@ impl ModestyRuntime {
             if minimal_mode {
                 tool_adapt::minimal_frontier_system_lead(profile)
             } else if lean_cold_start {
-                lean_local_system_lead(profile)
+                lean_local_system_lead(profile, self.config.extension_controls.self_modify_enabled)
             } else {
                 tool_adapt::adapt_system_prompt_for_profile(&raw_base, profile)
             }
@@ -671,8 +671,8 @@ impl ModestyRuntime {
             .unwrap_or_default();
         let head_inputs_fingerprint = {
             let dir = self.data_dir_path();
-            let pinned_raw = std::fs::read_to_string(dir.join(PINNED_GUARDRAILS_FILE))
-                .unwrap_or_default();
+            let pinned_raw =
+                std::fs::read_to_string(dir.join(PINNED_GUARDRAILS_FILE)).unwrap_or_default();
             let mut fp = format!(
                 "{}\0{}\0{}",
                 read_orders_md_capped(&firm_orders_md_path(&dir)),
@@ -1175,20 +1175,28 @@ pub(crate) fn cap_prompt_section(text: &str, max_bytes: usize, pointer: &str) ->
 }
 
 /// Terse system lead for `HarnessMode::Lean` that preserves `read_file`/`search_files`/TIR,
-/// `self_rebuild`, `file_attach`, `web_search`/`web_fetch`, and authority rules in ~450-520 bytes.
-pub(crate) fn lean_local_system_lead(profile: &ModelProfile) -> String {
-    if profile.is_tir {
-        "You are Modesty, a self-modifiable Rust agent harness.\n\
-         Prefer parallel read-only calls (`read_file`, `search_files`, `hindsight_recall`) and native TIR (`python_calc`, `sys_probe`, `sandbox_*`); use `edit_file`/`write_file` and `terminal` for edits/commands.\n\
-         Self-edits: `~/modesty` (`SELF_MAP.md`) -> `self_rebuild` (never weaken safety/redaction/audit). Share files via `file_attach`; use `web_search`/`web_fetch` for external facts.\n\
-         Authority: safety > turn/`/plan` > General Orders > `/goal`/loops. Verify with real tool output."
-            .to_string()
+/// `file_attach`, `web_search`/`web_fetch`, and authority rules in ~450-520 bytes.
+/// Includes `self_rebuild` guidance only when `self_modify_enabled` is true.
+pub(crate) fn lean_local_system_lead(profile: &ModelProfile, self_modify_enabled: bool) -> String {
+    let self_edit_clause = if self_modify_enabled {
+        "Self-edits: `~/modesty` (`SELF_MAP.md`) -> `self_rebuild` (never weaken safety/redaction/audit). "
     } else {
-        "You are Modesty, a self-modifiable Rust agent harness.\n\
-         Use `read_file`, `search_files`, `edit_file`/`write_file`, `terminal`, and `hindsight_recall` for workspace and memory work.\n\
-         Self-edits: `~/modesty` (`SELF_MAP.md`) -> `self_rebuild` (never weaken safety/redaction/audit). Share files via `file_attach`; use `web_search`/`web_fetch` for external facts.\n\
-         Authority: safety > turn/`/plan` > General Orders > `/goal`/loops. Verify with real tool output."
-            .to_string()
+        ""
+    };
+    if profile.is_tir {
+        format!(
+            "You are Modesty, a local-first Rust agent harness.\n\
+             Prefer parallel read-only calls (`read_file`, `search_files`, `hindsight_recall`) and native TIR (`python_calc`, `sys_probe`, `sandbox_*`); use `edit_file`/`write_file` and `terminal` for edits/commands.\n\
+             {self_edit_clause}Share files via `file_attach`; use `web_search`/`web_fetch` for external facts when allowed by scope.\n\
+             Authority: safety > turn/`/plan` > General Orders > `/goal`/loops. Verify with real tool output."
+        )
+    } else {
+        format!(
+            "You are Modesty, a local-first Rust agent harness.\n\
+             Use `read_file`, `search_files`, `edit_file`/`write_file`, `terminal`, and `hindsight_recall` for workspace and memory work.\n\
+             {self_edit_clause}Share files via `file_attach`; use `web_search`/`web_fetch` for external facts when allowed by scope.\n\
+             Authority: safety > turn/`/plan` > General Orders > `/goal`/loops. Verify with real tool output."
+        )
     }
 }
 
@@ -1536,7 +1544,8 @@ mod prompt_efficiency_tests {
         assert!(lean_prompt.len() < std_prompt.len());
         assert!(!lean_prompt.contains("## Extended Tools & Memory"));
         assert!(!lean_prompt.contains("RSI Learned Routing"));
-        assert!(lean_prompt.contains("`self_rebuild`"));
+        assert!(!lean_prompt.contains("`self_rebuild`"));
+        assert!(lean_local_system_lead(&tir, true).contains("`self_rebuild`"));
         assert!(lean_prompt.contains("`file_attach`"));
         assert!(lean_prompt.contains("General Orders active at ~/.modesty/ORDERS.md"));
         assert!(!lean_prompt.contains(&"O".repeat(200)));
@@ -1784,7 +1793,8 @@ mod prompt_efficiency_tests {
         assert!(hi_pos < lo_pos, "higher last_eval_delta must sort first");
 
         // Local Glimmer in Minimal, Standard, Lean, Auto receives pinned guardrails.
-        let glimmer = ModelProfile::from_model_and_tir_mode("glimmer-1.5-abliterated", "kernel_merge");
+        let glimmer =
+            ModelProfile::from_model_and_tir_mode("glimmer-1.5-abliterated", "kernel_merge");
         for mode in [
             HarnessMode::Standard,
             HarnessMode::Lean,
@@ -1859,11 +1869,7 @@ mod prompt_efficiency_tests {
 
         // rsi_prompt_spec is strictly read-only (does not mutate live_model or live_harness_mode).
         let spec = rt
-            .rsi_prompt_spec(
-                Some("qwen4-35b-a3b"),
-                Some(HarnessMode::Standard),
-                false,
-            )
+            .rsi_prompt_spec(Some("qwen4-35b-a3b"), Some(HarnessMode::Standard), false)
             .await;
         assert_eq!(spec.model, "qwen4-35b-a3b");
         assert_eq!(spec.harness_mode, HarnessMode::Standard);

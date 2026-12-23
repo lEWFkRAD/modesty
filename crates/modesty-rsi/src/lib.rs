@@ -1,6 +1,8 @@
-//! Zero-PII RSI trajectory store, implicit outcome capture, interactive feedback,
-//! scorecard vs pre-TIR baseline, full-trajectory JSONL exporter, and closed-loop
-//! Barbatos/Qwen4 trainer orchestrator.
+//! Opt-in RSI trajectory store with best-effort credential and PII pattern
+//! scrubbing, implicit outcome capture, interactive feedback, scorecard vs
+//! pre-TIR baseline, full-trajectory JSONL exporter, and closed-loop trainer
+//! orchestrator. Sensitive/regulated scopes must keep `no_rsi_export = true`
+//! and `rsi_enabled = false`.
 
 mod anomalies;
 mod store;

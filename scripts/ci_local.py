@@ -28,7 +28,14 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = ROOT / "scripts"
 
 # Gate order matters: cheap/fast gates run first so you get signal early.
-GATE_ORDER = ["fmt", "scripts", "desktop", "rust-test", "clippy", "rust-build"]
+GATE_ORDER = ["fmt", "hygiene", "scripts", "desktop", "rust-test", "clippy", "rust-build"]
+
+# Internal/firm path identifiers that must never ship in production Rust crates.
+FORBIDDEN_COMMERCIAL_IDENTIFIERS = (
+    "contoso-ledger",
+    "contoso-portal",
+    "basalt-inkling-20261121",
+)
 
 SCRIPT_TEST_MODULES = [
     "test_browser_mcp",
@@ -84,6 +91,39 @@ def gate_fmt(log: list[str], offline: bool = False) -> bool:
     if shutil.which("cargo") is None:
         return _missing_tool("cargo", log)
     return _run(["cargo", "fmt", "--all", "--", "--check"], ROOT, log)
+
+
+def _is_test_only_rust_file(rel: Path) -> bool:
+    name = rel.name
+    return (
+        "tests" in rel.parts
+        or name == "tests.rs"
+        or name.endswith("_tests.rs")
+    )
+
+
+def gate_hygiene(log: list[str], offline: bool = False) -> bool:
+    crates_dir = ROOT / "crates"
+    if not crates_dir.is_dir():
+        log.append(f"FAIL: crates directory missing ({crates_dir})")
+        return False
+    hits: list[str] = []
+    for rs_path in sorted(crates_dir.rglob("*.rs")):
+        rel = rs_path.relative_to(ROOT)
+        if _is_test_only_rust_file(rel):
+            continue
+        text = rs_path.read_text(encoding="utf-8", errors="replace")
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            lower = line.lower()
+            for marker in FORBIDDEN_COMMERCIAL_IDENTIFIERS:
+                if marker in lower:
+                    hits.append(f"{rel}:{lineno}: forbidden internal identifier '{marker}'")
+    if hits:
+        log.extend(hits)
+        log.append(f"FAIL: {len(hits)} forbidden internal identifier match(es) in production crates")
+        return False
+    log.append("OK: zero forbidden internal identifiers in production Rust crates")
+    return True
 
 
 def _python_has_deps(py: str) -> bool:
@@ -185,6 +225,7 @@ def gate_rust_build(log: list[str], offline: bool = False) -> bool:
 
 GATES = {
     "fmt": gate_fmt,
+    "hygiene": gate_hygiene,
     "scripts": gate_scripts,
     "desktop": gate_desktop,
     "rust-test": gate_rust_test,

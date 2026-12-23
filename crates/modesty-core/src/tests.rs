@@ -540,7 +540,9 @@ fn sys_probe_routes_to_exec_command_not_external_plugin() {
                 assert_eq!(command, expected, "args={args}");
                 assert_eq!(timeout_secs, Some(30));
             }
-            other => panic!("sys_probe must not fall through to PluginTool/external, got {other:?}"),
+            other => {
+                panic!("sys_probe must not fall through to PluginTool/external, got {other:?}")
+            }
         }
     }
 
@@ -557,11 +559,7 @@ fn sys_probe_routes_to_exec_command_not_external_plugin() {
             ":git_branch ",
             "git -C '/tmp' branch -vv",
         ),
-        (
-            "external:sys_probe",
-            r#"{"probe": "free"}"#,
-            "free -h",
-        ),
+        ("external:sys_probe", r#"{"probe": "free"}"#, "free -h"),
     ] {
         let tc = ToolCall {
             id: "c2".into(),
@@ -580,8 +578,14 @@ fn sys_probe_routes_to_exec_command_not_external_plugin() {
     // Unwrapped read_file / search_files / fs_inspect and unknown mcp__external__* never fall through to PluginTool("external").
     for (name, raw_args) in [
         ("mcp__external__read_file", r#"{"path": "/tmp/a.rs"}"#),
-        ("mcp__external__search_files", r#"{"query": "main", "dir": "/tmp"}"#),
-        ("mcp__external__fs_inspect", r#"{"op": "read_lines", "target": "/sys/class/input/event6/device/inhibited"}"#),
+        (
+            "mcp__external__search_files",
+            r#"{"query": "main", "dir": "/tmp"}"#,
+        ),
+        (
+            "mcp__external__fs_inspect",
+            r#"{"op": "read_lines", "target": "/sys/class/input/event6/device/inhibited"}"#,
+        ),
         ("mcp__external__bogus_tool", "{}"),
     ] {
         let tc = ToolCall {
@@ -974,6 +978,9 @@ async fn job_tool_create_narrate_amend_and_refuses_self_approval() {
         denied_subpaths: vec![],
         hindsight_bank: "hermes".to_string(),
         no_rsi_export: true,
+        local_only: false,
+        allow_web_egress: true,
+        restrict_plugins: false,
         locked_reason: None,
         accent_hint: String::new(),
         enabled_plugins: vec![],
@@ -2906,7 +2913,8 @@ async fn local_non_tir_model_disables_basalt_tir_header_and_refreshes_prompt_cac
     let (sys_tir, _) = rt
         .session_system_prompt_and_memory_delta_for_profile(&sid, None, &tir_profile)
         .await;
-    assert!(sys_tir.contains("local Barbatos"));
+    assert!(sys_tir.contains("in-GPU TIR"));
+    assert!(!sys_tir.contains("NOT Basalt TIR"));
 
     // Switch active model to local non-TIR llama3-70b: prompt cache MUST refresh!
     rt.set_model("llama3-70b").await;
@@ -2948,6 +2956,9 @@ async fn list_dir_enforces_scope_confinement() {
         denied_subpaths: vec![],
         hindsight_bank: "hermes".into(),
         no_rsi_export: true,
+        local_only: false,
+        allow_web_egress: true,
+        restrict_plugins: false,
         locked_reason: None,
         accent_hint: String::new(),
         enabled_plugins: vec![],
@@ -4084,9 +4095,12 @@ async fn lean_qwen4_harness_gates_tools_and_scales_context_and_budgets() {
         "stale Twin-Reactor mention removed"
     );
     assert!(!sys.contains("tax_lookup"), "ghost tool tax_lookup removed");
-    assert!(sys.contains("SELF-MODIFICATION:"));
+    assert!(
+        !sys.contains("SELF-MODIFICATION:"),
+        "commercial default prompt omits self-modification instructions"
+    );
     assert!(sys.contains("ATTACHMENTS"));
-    assert!(sys.contains("AUTHORITY:"));
+    assert!(sys.contains("AUTHORITY & BOUNDARIES:"));
 
     // 2. Default context window matches 256K Barbatos, compaction scales to 70%.
     let cfg = ModestyConfig::default();
@@ -4981,17 +4995,27 @@ fn proactivity_phase6_epistemic_honesty_shell_mutations_and_compaction_digest() 
     assert!(is_likely_mutating_shell_cmd(
         "python -c \"open('a.txt','w').write('hi')\""
     ));
-    assert!(is_likely_mutating_shell_cmd("echo 'fn x() {}' > src/lib.rs"));
+    assert!(is_likely_mutating_shell_cmd(
+        "echo 'fn x() {}' > src/lib.rs"
+    ));
     assert!(is_likely_mutating_shell_cmd("rm -f src/old.rs"));
     assert!(is_likely_mutating_shell_cmd("mv src/a.rs src/b.rs"));
     assert!(!is_likely_mutating_shell_cmd("git status"));
     assert!(!is_likely_mutating_shell_cmd("cargo test --workspace"));
     assert!(!is_likely_mutating_shell_cmd("ls -la > /dev/null 2>&1"));
-    assert!(!is_likely_mutating_shell_cmd("cat /proc/cpuinfo 2>/dev/null"));
-    assert!(!is_likely_mutating_shell_cmd("git log -n 5 --oneline > /tmp/git.log"));
+    assert!(!is_likely_mutating_shell_cmd(
+        "cat /proc/cpuinfo 2>/dev/null"
+    ));
+    assert!(!is_likely_mutating_shell_cmd(
+        "git log -n 5 --oneline > /tmp/git.log"
+    ));
     assert!(!is_likely_mutating_shell_cmd("rm -rf /tmp/build_scratch && mkdir -p /tmp/build_scratch && ln -s /usr/bin/python3 /tmp/build_scratch/py"));
-    assert!(!is_likely_mutating_shell_cmd("rm -rf ~/.cache/pip target/debug __pycache__"));
-    assert!(!is_likely_mutating_shell_cmd("cp src/lib.rs /tmp/lib.rs.bak"));
+    assert!(!is_likely_mutating_shell_cmd(
+        "rm -rf ~/.cache/pip target/debug __pycache__"
+    ));
+    assert!(!is_likely_mutating_shell_cmd(
+        "cp src/lib.rs /tmp/lib.rs.bak"
+    ));
     assert!(!is_likely_mutating_shell_cmd("grep \"a > b\" src/lib.rs"));
 
     // 5. Compaction orders digest surfaces firm + owner orders concisely.
@@ -5424,4 +5448,187 @@ async fn mcp_cross_server_calls_run_concurrently_while_one_server_stays_ordered(
     );
 
     reg.shutdown_all().await;
+}
+
+#[test]
+fn commercial_defaults_have_no_internal_paths_and_lock_accounting_scope() {
+    let cfg = ModestyConfig::default();
+    assert!(cfg.kernel_token_file.is_none());
+    assert!(!cfg.rsi_enabled, "RSI capture must be opt-in by default");
+    assert!(
+        !cfg.extension_controls.self_modify_enabled,
+        "self_rebuild must be disabled by default in commercial builds"
+    );
+
+    let defaults = ScopesFile::builtin_defaults();
+    for def in defaults.scopes.values() {
+        for r in def.allowed_roots.iter().chain(def.denied_subpaths.iter()) {
+            let lower = r.to_ascii_lowercase();
+            assert!(
+                !lower.contains("contoso") && !lower.contains("basalt-inkling"),
+                "internal identifier leaked in scope '{}': {r}",
+                def.name
+            );
+        }
+    }
+
+    let acct = defaults.get("accounting").unwrap();
+    assert!(acct.no_rsi_export);
+    assert!(acct.local_only);
+    assert!(!acct.allow_web_egress);
+    assert!(acct.restrict_plugins);
+
+    // Partial override in scopes.toml must preserve built-in accounting safety locks.
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("scopes.toml"),
+        "[scopes.accounting]\nallowed_roots = [\"~/client-books\"]\n",
+    )
+    .unwrap();
+    let loaded = ScopesFile::load_or_default(tmp.path());
+    let acct_ov = loaded.get("accounting").unwrap();
+    assert_eq!(acct_ov.allowed_roots, vec!["~/client-books".to_string()]);
+    assert!(acct_ov.no_rsi_export);
+    assert!(acct_ov.local_only);
+    assert!(!acct_ov.allow_web_egress);
+    assert!(acct_ov.restrict_plugins);
+}
+
+#[tokio::test]
+async fn accounting_scope_blocks_cloud_models_web_egress_and_unlisted_plugins() {
+    let defaults = ScopesFile::builtin_defaults();
+    let acct = defaults.get("accounting").unwrap();
+
+    // 1. local_only refuses cloud models and public endpoints, permits loopback/Tailscale.
+    let cloud_prof =
+        crate::tool_adapt::ModelProfile::from_model_and_tir_mode("gemini/gemini-2.5-pro", "off");
+    assert!(crate::scopes::enforce_scope_model_locality(
+        Some(acct),
+        "gemini/gemini-2.5-pro",
+        "http://127.0.0.1:8010/v1",
+        &cloud_prof,
+    )
+    .is_err());
+    let or_prof = crate::tool_adapt::ModelProfile::from_model_and_tir_mode(
+        "openrouter/openai/gpt-4.1",
+        "off",
+    );
+    assert!(crate::scopes::enforce_scope_model_locality(
+        Some(acct),
+        "openrouter/openai/gpt-4.1",
+        "http://127.0.0.1:8010/v1",
+        &or_prof,
+    )
+    .is_err());
+    let local_prof =
+        crate::tool_adapt::ModelProfile::from_model_and_tir_mode("qwen4-35b-a3b", "kernel_merge");
+    assert!(crate::scopes::enforce_scope_model_locality(
+        Some(acct),
+        "qwen4-35b-a3b",
+        "https://api.public-vendor.example/v1",
+        &local_prof,
+    )
+    .is_err());
+    assert!(crate::scopes::enforce_scope_model_locality(
+        Some(acct),
+        "qwen4-35b-a3b",
+        "http://127.0.0.1:8010/v1",
+        &local_prof,
+    )
+    .is_ok());
+    assert!(crate::scopes::enforce_scope_model_locality(
+        Some(acct),
+        "qwen4-35b-a3b",
+        "http://100.64.0.20:8019/v1",
+        &local_prof,
+    )
+    .is_ok());
+
+    // 2. allow_web_egress = false denies web_search, web_fetch, send_message.
+    for req in [
+        EffectRequest::WebSearch {
+            query: "client tax".to_string(),
+            count: 3,
+        },
+        EffectRequest::WebFetch {
+            url: "https://example.com".to_string(),
+        },
+        EffectRequest::SendMessage {
+            gateway: "telegram".to_string(),
+            target: "123".to_string(),
+            text: "hi".to_string(),
+        },
+    ] {
+        assert!(
+            crate::scopes::enforce_scope_for_effect(Some(acct), ".", &req).is_err(),
+            "accounting scope must deny {}",
+            req.kind_name()
+        );
+    }
+
+    // 3. restrict_plugins = true with empty enabled_plugins denies all MCP plugins.
+    assert!(crate::scopes::enforce_scope_plugin_for_def(Some(acct), "browser").is_err());
+
+    // 4. Turn tool catalog hides web_search, web_fetch, and self_rebuild in accounting scope.
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = ModestyConfig {
+        data_dir: tmp.path().to_string_lossy().to_string(),
+        cwd: tmp.path().to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+    let specs = rt
+        .turn_tool_specs_for_session(Some(acct), false, false, false)
+        .await;
+    let names: Vec<&str> = specs
+        .iter()
+        .filter_map(|v| v.pointer("/function/name").and_then(|n| n.as_str()))
+        .collect();
+    assert!(!names.contains(&"web_search"));
+    assert!(!names.contains(&"web_fetch"));
+    assert!(!names.contains(&"self_rebuild"));
+}
+
+#[tokio::test]
+async fn self_rebuild_denied_when_disabled_and_firm_config_locks_rsi() {
+    let mut firm = ModestyConfig {
+        rsi_enabled: false,
+        ..Default::default()
+    };
+    firm.extension_controls.self_modify_enabled = false;
+
+    let mut user = ModestyConfig {
+        rsi_enabled: true,
+        ..Default::default()
+    };
+    user.extension_controls.self_modify_enabled = true;
+
+    let merged = ModestyConfig::merge_firm_and_local(firm, user);
+    assert!(!merged.rsi_enabled, "firm config must lock rsi_enabled");
+    assert!(
+        !merged.extension_controls.self_modify_enabled,
+        "firm config must lock self_modify_enabled"
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = ModestyConfig {
+        data_dir: tmp.path().to_string_lossy().to_string(),
+        cwd: tmp.path().to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+    let req = EffectRequest::SelfRebuild {
+        commit_message: "test".to_string(),
+        restart: false,
+        ui_only: false,
+    };
+    let out = rt
+        .execute_effect_with_plugins("sess-1", &req, "auto", None, None)
+        .await;
+    assert!(!out.ok);
+    assert!(
+        out.output.contains("self_modify_enabled = false"),
+        "expected self_modify_enabled denial, got: {}",
+        out.output
+    );
 }

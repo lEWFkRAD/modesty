@@ -1,0 +1,7 @@
+[Unit]
+Description=Deterministic Onyx Fleet Manifest & Modesty Desk Drift Check
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/fleet-ops
+ExecStart=/usr/bin/python3 %h/fleet-ops/fleet.py verify --no-tailscale

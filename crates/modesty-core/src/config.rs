@@ -245,6 +245,7 @@ pub struct ModestyConfig {
     pub kernel_token_file: Option<String>,
     pub tir_mode: String,
     pub cwd: String,
+    #[serde(default = "default_modesty_data_dir_string")]
     pub data_dir: String,
     pub bind_addr: String,
     pub telegram_allowed_chat_ids: Vec<i64>,
@@ -252,6 +253,9 @@ pub struct ModestyConfig {
     #[serde(default)]
     pub persona: Option<String>,
     pub policy: EffectPolicy,
+    /// Firm-level MCP plugin allowlist/denylist and custom-stdio locks (`PLUGIN_RULES.md` §8.4).
+    #[serde(default)]
+    pub plugin_policy: FirmPluginPolicy,
     #[serde(default)]
     pub auto_approve: bool,
     #[serde(default = "default_hindsight_url")]
@@ -543,6 +547,98 @@ impl Default for TunnelConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FirmPluginPolicy {
+    /// When non-empty, ONLY plugin names in this allowlist may connect.
+    #[serde(default)]
+    pub allowed_plugins: Vec<String>,
+    /// Plugin names explicitly blocked from connecting (takes precedence over `allowed_plugins`).
+    #[serde(default)]
+    pub denied_plugins: Vec<String>,
+    /// Whether stdio plugins outside `allowed_plugins` may spawn local commands.
+    /// Defaults to `true` for standalone installs; firm configs may lock this to `false`.
+    #[serde(default = "default_true")]
+    pub allow_custom_stdio: bool,
+    /// When `true`, plugin tools outside `allowed_plugins` never auto-approve via server
+    /// `readOnlyHint` and always require `Confirm`.
+    #[serde(default)]
+    pub force_confirm_third_party: bool,
+}
+
+impl Default for FirmPluginPolicy {
+    fn default() -> Self {
+        Self {
+            allowed_plugins: Vec::new(),
+            denied_plugins: Vec::new(),
+            allow_custom_stdio: true,
+            force_confirm_third_party: false,
+        }
+    }
+}
+
+impl FirmPluginPolicy {
+    pub fn is_explicitly_allowed(&self, plugin_name: &str) -> bool {
+        self.allowed_plugins
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(plugin_name))
+    }
+
+    pub fn is_denied(&self, plugin_name: &str) -> bool {
+        self.denied_plugins
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(plugin_name))
+    }
+
+    /// Evaluate whether a plugin manifest is permitted to connect/test under this policy.
+    pub fn check_manifest(&self, plugin_name: &str, is_stdio: bool) -> Result<(), String> {
+        if self.is_denied(plugin_name) {
+            return Err(format!(
+                "plugin '{plugin_name}' is blocked by firm plugin_policy.denied_plugins"
+            ));
+        }
+        if !self.allowed_plugins.is_empty() && !self.is_explicitly_allowed(plugin_name) {
+            return Err(format!(
+                "plugin '{plugin_name}' is not in firm plugin_policy.allowed_plugins"
+            ));
+        }
+        if !self.allow_custom_stdio && is_stdio && !self.is_explicitly_allowed(plugin_name) {
+            return Err(format!(
+                "stdio plugin '{plugin_name}' is blocked by firm plugin_policy.allow_custom_stdio = false"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Merge firm base with local user overrides without ever weakening firm restrictions.
+    pub fn merge_firm_and_local(firm: &Self, user: &Self) -> Self {
+        let denied_plugins = ModestyConfig::merge_dedup_ci(&firm.denied_plugins, &user.denied_plugins);
+        let allowed_plugins = if !firm.allowed_plugins.is_empty() && !user.allowed_plugins.is_empty()
+        {
+            // User may narrow the firm allowlist, never widen it.
+            firm.allowed_plugins
+                .iter()
+                .filter(|fp| {
+                    user.allowed_plugins
+                        .iter()
+                        .any(|up| up.eq_ignore_ascii_case(fp))
+                })
+                .cloned()
+                .collect()
+        } else if !firm.allowed_plugins.is_empty() {
+            firm.allowed_plugins.clone()
+        } else {
+            user.allowed_plugins.clone()
+        };
+        Self {
+            allowed_plugins,
+            denied_plugins,
+            allow_custom_stdio: firm.allow_custom_stdio && user.allow_custom_stdio,
+            force_confirm_third_party: firm.force_confirm_third_party
+                || user.force_confirm_third_party,
+        }
+    }
+}
+
 impl Default for ModestyConfig {
     fn default() -> Self {
         Self {
@@ -561,6 +657,7 @@ impl Default for ModestyConfig {
             system_prompt: SYSTEM_PROMPT.to_string(),
             persona: None,
             policy: EffectPolicy::default(),
+            plugin_policy: FirmPluginPolicy::default(),
             auto_approve: false,
             hindsight_url: default_hindsight_url(),
             hindsight_bank: default_hindsight_bank(),
@@ -849,6 +946,8 @@ impl ModestyConfig {
             &firm.policy.deny_command_patterns,
             &user.policy.deny_command_patterns,
         );
+        merged.plugin_policy =
+            FirmPluginPolicy::merge_firm_and_local(&firm.plugin_policy, &user.plugin_policy);
 
         merged
     }

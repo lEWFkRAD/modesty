@@ -1,0 +1,60 @@
+# Onyx-Linux Firm Operational Standing Orders (replaces agentic Hermes crons)
+# Copy to ~/.modesty/orders.firm.toml (or merge into ~/.modesty/standing-orders.toml)
+# and enable deploy/systemd/modesty-watch.timer once Hermes cron is retired.
+# Tier 2 autonomous mutation remains disabled by default (allow_tier2 = false).
+
+[defaults]
+quiet_hours = "22:00-06:30"
+max_daily_bg_loop_passes = 60
+max_urgent_alerts_per_hour = 2
+idle_minutes_before_watch = 15
+allow_tier2 = false
+allow_idle_goal_watch = false
+
+[[orders]]
+id = "firm-night-shift"
+title = "Overnight firm vault & workspace review"
+scope = "accounting"
+trigger = "schedule:02:00"
+max_tier = 0
+delivery = "morning_desk"
+max_steps = 8
+max_loop_passes = 10
+prompt = "Review firm workspace status, pending Contoso ledger draft postings, and any stale desk heartbeats in ~/.cache/fleet-health/modesty-desks.json. Summarize findings for Morning Desk without mutating live files."
+enabled = true
+
+[[orders]]
+id = "firm-memory-consolidation"
+title = "Nightly Hindsight memory hygiene"
+scope = "default"
+trigger = "schedule:03:00"
+max_tier = 1
+delivery = "morning_desk"
+max_steps = 6
+max_loop_passes = 8
+prompt = "Inspect recent Hindsight memories and open loops for contradictions or stale Hermes references. Stage concise cleanup notes in Morning Desk."
+enabled = true
+
+[[orders]]
+id = "firm-fleet-maintenance"
+title = "Pre-dawn fleet drift & backup audit"
+scope = "ops"
+trigger = "schedule:04:30"
+max_tier = 0
+delivery = "morning_desk"
+max_steps = 8
+max_loop_passes = 10
+prompt = "Run read-only fleet drift check (`python3 ~/fleet-ops/fleet.py verify --no-tailscale`) and report any drift, audit-chain failures, or Windows desk heartbeats older than 24h to Morning Desk."
+enabled = true
+
+[[orders]]
+id = "firm-vault-harvest"
+title = "Nightly vault summary harvest"
+scope = "default"
+trigger = "schedule:01:00"
+max_tier = 0
+delivery = "morning_desk"
+max_steps = 6
+max_loop_passes = 8
+prompt = "Scan recent session summaries and work logs for unresolved client action items or follow-ups; file a compact digest in Morning Desk."
+enabled = true

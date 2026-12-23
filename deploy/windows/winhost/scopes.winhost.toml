@@ -1,0 +1,70 @@
+# WINHOST Firm Hub Sovereign Scopes
+# Replaces WINHOST's separate Hermes profiles (`accounting`, `infra-guardian`, `default`).
+
+[scopes.accounting]
+label = "Accounting"
+tint = "#38b27c"
+allowed_roots = [
+    "C:/Users/Administrator/Documents/ContosoVault",
+    "D:/ContosoClients",
+    "D:/Cameron-Workpapers",
+]
+denied_subpaths = [
+    ".modesty/vault.enc",
+    ".modesty/master.key",
+    "AppData/Local/Modesty/vault.enc",
+    "AppData/Local/Modesty/master.key",
+    ".ssh",
+]
+hindsight_bank = "accounting"
+no_rsi_export = true
+encrypt_melange_timeline = true
+enabled_plugins = [
+    "anydoc-mcp",
+    "openaccountants",
+    "zvec-grep",
+    "contoso_clients",
+    "oa-cite",
+    "team-wiki",
+]
+
+[scopes.ops]
+label = "Firm Ops"
+tint = "#f59e0b"
+allowed_roots = []
+denied_subpaths = [
+    ".modesty/vault.enc",
+    ".modesty/master.key",
+    "AppData/Local/Modesty/vault.enc",
+    "AppData/Local/Modesty/master.key",
+    ".ssh",
+]
+hindsight_bank = "winhost-ops"
+no_rsi_export = true
+encrypt_melange_timeline = false
+enabled_plugins = [
+    "team-wiki",
+    "zvec-grep",
+]
+
+[scopes.default]
+label = "General"
+tint = "#5b8def"
+allowed_roots = []
+denied_subpaths = [
+    ".modesty/vault.enc",
+    ".modesty/master.key",
+    "AppData/Local/Modesty/vault.enc",
+    "AppData/Local/Modesty/master.key",
+    ".ssh",
+]
+hindsight_bank = "winhost-hub"
+no_rsi_export = true
+encrypt_melange_timeline = false
+enabled_plugins = [
+    "anydoc-mcp",
+    "openaccountants",
+    "zvec-grep",
+    "oa-cite",
+    "team-wiki",
+]

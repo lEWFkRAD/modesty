@@ -47,6 +47,24 @@ pub(crate) struct OpenAiChatReq {
     /// Optional OpenAI `stream_options` (supports `include_usage: true`).
     #[serde(default)]
     pub(crate) stream_options: Option<OpenAiStreamOptions>,
+    /// Optional OpenAI `tool_choice`. When `"none"` (or `{"type":"none"}`), runs a
+    /// stateless zero-tool completion with TIR disabled (e.g. Excel sidecar JSON proposals).
+    #[serde(default)]
+    pub(crate) tool_choice: Option<Value>,
+    /// Optional sampling temperature for stateless `tool_choice: "none"` completions.
+    #[serde(default)]
+    pub(crate) temperature: Option<f32>,
+}
+
+pub(crate) fn is_tool_choice_none(tc: Option<&Value>) -> bool {
+    match tc {
+        Some(Value::String(s)) => s.trim().eq_ignore_ascii_case("none"),
+        Some(Value::Object(map)) => map
+            .get("type")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("none")),
+        _ => false,
+    }
 }
 
 pub(crate) fn resolve_openai_scope_and_persona(
@@ -471,6 +489,127 @@ pub(crate) async fn api_openai_chat_completions(
     let session_key = resolve_openai_session_key(&headers, req.user.as_deref());
 
     let (req_scope, req_persona) = resolve_openai_scope_and_persona(&headers, &session_key, &rt)?;
+
+    // Stateless zero-tool fast path when the caller explicitly passes
+    // `tool_choice: "none"` (e.g. Excel sidecar structured workbook proposals).
+    // Preserves the caller's exact system/history messages, disables TIR and all
+    // host/MCP tools, and never mutates sessions.db.
+    if is_tool_choice_none(req.tool_choice.as_ref()) {
+        let model = match model_override {
+            Some(m) => m,
+            None => rt.active_model().await,
+        };
+        let mut chat_messages = Vec::with_capacity(req.messages.len());
+        for m in &req.messages {
+            let role = m.role.trim();
+            if !matches!(role, "system" | "user" | "assistant") {
+                continue;
+            }
+            let text = extract_openai_text(&m.content);
+            let imgs = extract_openai_images(&m.content);
+            if text.trim().is_empty() && imgs.is_empty() {
+                continue;
+            }
+            chat_messages.push(ChatMessage {
+                role: role.to_string(),
+                content: text,
+                reasoning_content: None,
+                tool_call_id: None,
+                name: None,
+                tool_calls: None,
+                images: (!imgs.is_empty()).then_some(imgs),
+                tir_hops: None,
+            });
+        }
+        let max_tokens_cap = req
+            .max_tokens
+            .map(|m| m.min(rt.config.max_tokens).max(1))
+            .unwrap_or(rt.config.max_tokens);
+        let opts = modesty_core::BasaltRequestOptions {
+            disable_tir: true,
+            max_tokens_override: Some(max_tokens_cap),
+            temperature: req.temperature.map(|t| t.clamp(0.0, 2.0)),
+            ..Default::default()
+        };
+        let completion = rt
+            .complete_oneshot(&model, ThinkingLevel::Off, &chat_messages, &opts, None)
+            .await
+            .map_err(|e| (StatusCode::BAD_GATEWAY, rt.scrub(&e.to_string())))?;
+        let reply = rt.scrub(&completion.content);
+        let completion_id = format!("chatcmpl-{}", uuid::Uuid::new_v4());
+        let created = chrono::Utc::now().timestamp();
+
+        if req.stream {
+            let role_chunk = json!({
+                "id": completion_id,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": model,
+                "modesty_stateless": true,
+                "modesty_scope": req_scope,
+                "choices": [{
+                    "index": 0,
+                    "delta": { "role": "assistant", "content": "" },
+                    "finish_reason": Value::Null,
+                }],
+            })
+            .to_string();
+            let content_chunk = json!({
+                "id": completion_id,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": model,
+                "choices": [{
+                    "index": 0,
+                    "delta": { "content": reply },
+                    "finish_reason": Value::Null,
+                }],
+            })
+            .to_string();
+            let stop_chunk = json!({
+                "id": completion_id,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": model,
+                "choices": [{
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "stop",
+                }],
+            })
+            .to_string();
+            let stream = futures_util::stream::iter(vec![
+                Ok::<Event, Infallible>(Event::default().data(role_chunk)),
+                Ok::<Event, Infallible>(Event::default().data(content_chunk)),
+                Ok::<Event, Infallible>(Event::default().data(stop_chunk)),
+                Ok::<Event, Infallible>(Event::default().data("[DONE]")),
+            ]);
+            return Ok((sse_response_headers(), Sse::new(stream)).into_response());
+        }
+
+        return Ok(Json(json!({
+            "id": completion_id,
+            "object": "chat.completion",
+            "created": created,
+            "model": model,
+            "modesty_stateless": true,
+            "modesty_scope": req_scope,
+            "choices": [{
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": reply,
+                },
+                "finish_reason": "stop",
+            }],
+            "usage": {
+                "prompt_tokens": completion.prompt_tokens,
+                "completion_tokens": completion.completion_tokens,
+                "total_tokens": completion.prompt_tokens + completion.completion_tokens,
+            },
+        }))
+        .into_response());
+    }
 
     // If the caller passed an existing Modesty sessions.db ID (e.g. Kindle Scribe
     // GamePad send-back to the originating Modesty chat), attach directly to that

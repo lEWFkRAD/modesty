@@ -14,22 +14,49 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$DataDir = Join-Path $env:USERPROFILE ".modesty"
+$DataDir = if ($env:MODESTY_DATA_DIR -and $env:MODESTY_DATA_DIR.Trim()) {
+    $env:MODESTY_DATA_DIR.Trim()
+} elseif ($env:LOCALAPPDATA -and $env:LOCALAPPDATA.Trim()) {
+    Join-Path $env:LOCALAPPDATA.Trim() "Modesty"
+} else {
+    Join-Path $env:USERPROFILE "AppData\Local\Modesty"
+}
+$LegacyDir = Join-Path $env:USERPROFILE ".modesty"
+
 if (-not $Token) {
     $tokFile = Join-Path $DataDir "heartbeat_token"
+    if (-not (Test-Path $tokFile)) {
+        $legacyTok = Join-Path $LegacyDir "heartbeat_token"
+        if (Test-Path $legacyTok) { $tokFile = $legacyTok }
+    }
     if (-not (Test-Path $tokFile)) {
         throw "Heartbeat token not found at $tokFile."
     }
     $Token = (Get-Content -Path $tokFile -Raw).Trim()
 }
 
-$health = Invoke-RestMethod -Uri "http://$BindAddr/api/health" -TimeoutSec 5
-$plugins = Invoke-RestMethod -Uri "http://$BindAddr/api/plugins" -TimeoutSec 5
-$docReader = Invoke-RestMethod -Uri "http://$BindAddr/api/doc-reader/status" -TimeoutSec 5
-$audit = Invoke-RestMethod -Method Post -Uri "http://$BindAddr/api/audit/verify" -TimeoutSec 10
+$gwHeaders = @{}
+$gwTokFile = Join-Path $DataDir "gateway_token"
+if (-not (Test-Path $gwTokFile)) {
+    $legacyGw = Join-Path $LegacyDir "gateway_token"
+    if (Test-Path $legacyGw) { $gwTokFile = $legacyGw }
+}
+if (Test-Path $gwTokFile) {
+    $gwTok = (Get-Content -Path $gwTokFile -Raw).Trim()
+    if ($gwTok) { $gwHeaders["Authorization"] = "Bearer $gwTok" }
+}
+
+$health = Invoke-RestMethod -Uri "http://$BindAddr/api/health" -Headers $gwHeaders -TimeoutSec 5
+$plugins = Invoke-RestMethod -Uri "http://$BindAddr/api/plugins" -Headers $gwHeaders -TimeoutSec 5
+$docReader = Invoke-RestMethod -Uri "http://$BindAddr/api/doc-reader/status" -Headers $gwHeaders -TimeoutSec 5
+$audit = Invoke-RestMethod -Method Post -Uri "http://$BindAddr/api/audit/verify" -Headers $gwHeaders -TimeoutSec 10
 
 $relState = $null
 $stateFile = Join-Path $DataDir "release-state.json"
+if (-not (Test-Path $stateFile)) {
+    $legacyState = Join-Path $LegacyDir "release-state.json"
+    if (Test-Path $legacyState) { $stateFile = $legacyState }
+}
 if (Test-Path $stateFile) {
     try { $relState = Get-Content -Path $stateFile -Raw | ConvertFrom-Json } catch {}
 }

@@ -1,0 +1,20 @@
+# Streamable HTTP oa-cite MCP manifest (hosted on WINHOST :8096/mcp via install-oa-cite-server.ps1).
+# Copy to %LOCALAPPDATA%\Modesty\plugins\oa-cite.toml or enable via `install-staff.ps1 -EnableOaCite`.
+
+name = "oa-cite"
+transport = "http"
+url = "https://winhost.tail0a1b2c.ts.net:8096/mcp"
+secret_scopes = []
+description = "OpenAccountants tax-rule citation lookup with staleness and quality-tier checks"
+enabled = true
+eager = false
+tools_include = [
+    "oa_cite_health",
+    "oa_cite",
+    "oa_cite_skill",
+]
+read_only_tools = [
+    "oa_cite_health",
+    "oa_cite",
+    "oa_cite_skill",
+]

@@ -3019,6 +3019,125 @@ async fn openai_bridge_sse_stream_handles_preview_fallback_and_errors() {
 }
 
 #[tokio::test]
+async fn openai_bridge_tool_choice_none_runs_stateless_without_tools_or_session() {
+    use axum::routing::{get, post};
+    use std::sync::Mutex as StdMutex;
+
+    let captured_body: Arc<StdMutex<Option<Value>>> = Arc::new(StdMutex::new(None));
+    let captured_ref = captured_body.clone();
+
+    let mock_app = axum::Router::new()
+        .route(
+            "/v1/models",
+            get(|| async {
+                Json(json!({
+                    "object": "list",
+                    "data": [{ "id": "mock-glimmer", "object": "model", "owned_by": "test" }]
+                }))
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let captured = captured_ref.clone();
+                async move {
+                    *captured.lock().unwrap() = Some(body);
+                    let reply = r#"{"message":"Ready.","actions":[{"type":"write_cells","start_cell":"A1","values":[["Total","=SUM(B2:B4)"]]}]}"#;
+                    let chunk1 = json!({
+                        "id": "cmpl-excel-1",
+                        "object": "chat.completion.chunk",
+                        "created": 1,
+                        "model": "mock-glimmer",
+                        "choices": [{
+                            "index": 0,
+                            "delta": { "role": "assistant", "content": reply },
+                            "finish_reason": Value::Null
+                        }]
+                    });
+                    let chunk2 = json!({
+                        "id": "cmpl-excel-1",
+                        "object": "chat.completion.chunk",
+                        "created": 1,
+                        "model": "mock-glimmer",
+                        "choices": [{
+                            "index": 0,
+                            "delta": {},
+                            "finish_reason": "stop"
+                        }],
+                        "usage": { "prompt_tokens": 20, "completion_tokens": 15, "total_tokens": 35 }
+                    });
+                    let sse = format!("data: {chunk1}\n\ndata: {chunk2}\n\ndata: [DONE]\n\n");
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                        sse,
+                    )
+                }
+            }),
+        );
+
+    let mock_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = mock_listener.local_addr().unwrap();
+    let mock_server = tokio::spawn(async move {
+        let _ = axum::serve(mock_listener, mock_app).await;
+    });
+
+    let tmp = std::env::temp_dir().join(format!("modesty-oai-excel-{}", uuid::Uuid::new_v4()));
+    let data_dir = tmp.join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let cfg = ModestyConfig {
+        base_url: format!("http://{mock_addr}/v1"),
+        model: "mock-glimmer".to_string(),
+        data_dir: data_dir.to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
+    let rt = ModestyRuntime::init(cfg, vault).unwrap();
+    let rt_check = rt.clone();
+    let app = build_router(rt);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = reqwest::Client::new();
+    let resp = client
+        .post(format!("http://{addr}/v1/chat/completions"))
+        .json(&json!({
+            "model": "mock-glimmer",
+            "tool_choice": "none",
+            "temperature": 0.1,
+            "max_tokens": 2048,
+            "messages": [
+                { "role": "system", "content": "Return workbook JSON only." },
+                { "role": "user", "content": "Add a total row." }
+            ]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["modesty_stateless"], true);
+    let content = body["choices"][0]["message"]["content"].as_str().unwrap();
+    assert!(content.contains("\"write_cells\""));
+
+    // Verify upstream received caller system prompt verbatim and zero tools.
+    let sent = captured_body.lock().unwrap().clone().expect("upstream called");
+    assert!(sent.get("tools").is_none() || sent["tools"].is_null());
+    assert_eq!(sent["messages"][0]["role"], "system");
+    assert_eq!(sent["messages"][0]["content"], "Return workbook JSON only.");
+
+    // Verify zero sessions were created in sessions.db.
+    let sessions = rt_check.sessions.list_sessions().await.unwrap();
+    assert!(sessions.is_empty(), "stateless tool_choice=none must not create sessions");
+
+    server.abort();
+    mock_server.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
 async fn openai_bridge_http_stream_true_emits_sse_and_preserves_non_streaming() {
     use axum::routing::{get, post};
 

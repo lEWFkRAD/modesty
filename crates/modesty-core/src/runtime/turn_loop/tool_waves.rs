@@ -7,8 +7,8 @@ use crate::events::StreamEvent;
 use crate::llm::ToolCall;
 use crate::parallel_tools::{self, BatchCallDescriptor};
 use crate::runtime::{
-    annotate_plugin_tool_read_only, resolve_plugin_call_target, unknown_external_tool_message,
-    ModestyRuntime,
+    annotate_plugin_tool_read_only, apply_firm_plugin_read_only_clamp, resolve_plugin_call_target,
+    unknown_external_tool_message, ModestyRuntime,
 };
 use crate::scopes::{
     enforce_scope_for_effect, enforce_scope_path_for_def, extract_diff_target_paths,
@@ -207,6 +207,7 @@ async fn execute_tool_call(
     }
     let mut eff = rt.tool_call_to_effect(&tc);
     annotate_plugin_tool_read_only(&rt.plugins, &mut eff).await;
+    apply_firm_plugin_read_only_clamp(&rt.config.plugin_policy, &mut eff);
     if let EffectRequest::ApplyVerifiedDiff {
         ref mut verified_badge,
         ..

@@ -1,0 +1,13 @@
+[Unit]
+Description=Onyx Fleet Health Board & Modesty Desk Heartbeat Receiver (:8778)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/fleet-health
+ExecStart=/usr/bin/python3 %h/fleet-health/server.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

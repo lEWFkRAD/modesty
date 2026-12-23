@@ -9,6 +9,8 @@ allowed_roots = []
 denied_subpaths = [
     ".modesty/vault.enc",
     ".modesty/master.key",
+    "AppData/Local/Modesty/vault.enc",
+    "AppData/Local/Modesty/master.key",
     ".ssh",
 ]
 hindsight_bank = "accounting"
@@ -30,6 +32,8 @@ allowed_roots = []
 denied_subpaths = [
     ".modesty/vault.enc",
     ".modesty/master.key",
+    "AppData/Local/Modesty/vault.enc",
+    "AppData/Local/Modesty/master.key",
     ".ssh",
 ]
 hindsight_bank = "accounting"

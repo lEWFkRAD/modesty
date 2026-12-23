@@ -126,13 +126,18 @@ pub use subagents::{
 pub use tool_adapt::{ModelFamily, ModelProfile, ProviderKind};
 pub use tools_builtin::{BuiltinToolExecutor, ToolExecutionContext};
 pub use updates::{
-    current_desktop_platform, current_server_platform, evaluate_update_check,
-    find_matching_release, install_staged_binary, is_newer_version, load_manifest,
-    normalize_channel, normalize_platform, platform_candidates, publish_release,
-    resolve_registered_artifact, save_manifest, sha256_bytes, sha256_file, validate_segment,
-    verify_sha256_file, LatestReleaseInfo, PublishReleaseInput, ReleaseArtifact,
-    UpdateCheckRequest, UpdateCheckResponse, UpdatesManifest, DEFAULT_UPDATE_CHANNEL,
-    UPDATES_SCHEMA_VERSION,
+    canonical_manifest_signing_bytes, current_desktop_platform, current_server_platform,
+    derive_key_id, evaluate_update_check, find_matching_release,
+    generate_and_write_signing_key_file, generate_update_signing_key, install_staged_binary,
+    is_newer_version, load_manifest, load_manifest_verified, normalize_channel, normalize_platform,
+    platform_candidates, publish_release, resolve_registered_artifact, save_manifest, sha256_bytes,
+    sha256_file, sign_manifest_file, sign_manifest_from_key_file, sign_manifest_with_pem,
+    validate_segment, verify_manifest_for_client, verify_manifest_signature,
+    verify_manifest_signature_with_keys, verify_manifest_signature_with_verifying_keys,
+    verify_required_sha256_file, verify_sha256_file, GeneratedUpdateSigningKey, LatestReleaseInfo,
+    ManifestVerifyMode, PinnedUpdateKey, PublishReleaseInput, ReleaseArtifact, UpdateCheckRequest,
+    UpdateCheckResponse, UpdateVerifyingKey, UpdatesManifest, DEFAULT_UPDATE_CHANNEL,
+    MANIFEST_SIGNING_ALG, MANIFEST_SIGNING_DOMAIN, PINNED_RELEASE_KEYS, UPDATES_SCHEMA_VERSION,
 };
 pub use watchstander::{
     acquire_watch_lease, is_order_due, SensorFinding, WatchBudgetState, WatchContext,

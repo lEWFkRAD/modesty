@@ -410,7 +410,7 @@ class SightDaemon:
         )
         recently_looked_holo = (
             self.hologram_rect is not None
-            and (self.looking_at_hologram or (self._last_hologram_look_ts > 0.0 and (now - self._last_hologram_look_ts) <= 1.5))
+            and self.looking_at_hologram
         )
         return {
             "ok": True,
@@ -863,8 +863,8 @@ class SightDaemon:
                 if in_holo_hit:
                     if self._hologram_dwell_start <= 0.0:
                         self._hologram_dwell_start = now_m
-                    if (now_m - self._hologram_dwell_start) >= 0.30:
-                        self._hologram_look_until = now_m + 1.40
+                    if (now_m - self._hologram_dwell_start) >= 0.50:
+                        self._hologram_look_until = now_m + 0.60  # bridges a blink; longer catches talk after looking away
                         self._last_hologram_look_ts = now_m
                 else:
                     self._hologram_dwell_start = 0.0

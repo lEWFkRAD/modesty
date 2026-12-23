@@ -117,11 +117,24 @@ class TestWindow(unittest.TestCase):
         self.d._convo_until = min(self.d._convo_until, time.monotonic() - 1)
         self.d._convo_tick()
 
-    def test_a_look_does_not_leave_the_conversation_open(self) -> None:
-        self.say("what should I work on today", {"addressed_modesty": True})
-        self.say("and after that")  # still talking to it, without looking
+    LOOK = {"addressed_modesty": True}
+
+    def test_a_look_covers_one_sentence(self) -> None:
+        self.say("what should I work on today", self.LOOK)
+        for said in ("hand me the salt please", "yes I saw that game", "what is going on"):
+            self.say(said)
+        self.assertEqual(self.asked, ["what should I work on today"])
+
+    def test_a_word_or_two_while_glancing_is_not_for_modesty(self) -> None:
+        for said in ("Great.", "All right.", "Okay then."):
+            self.say(said, self.LOOK)
+        self.assertEqual((self.done, self.asked), ([], []))
+
+    def test_the_name_gives_time_to_go_on_then_closes(self) -> None:
+        self.say("Modesty, what should I work on today")
+        self.say("and after that")
         self.quiet()
-        self.say("Merry Christmas, that is for Charlie")
+        self.say("hand me the salt please")
         self.assertEqual(self.asked, ["what should I work on today", "and after that"])
 
     def test_it_closes_while_modesty_is_still_working(self) -> None:
@@ -132,31 +145,24 @@ class TestWindow(unittest.TestCase):
             return "ok"
 
         self.d._talk_to_modesty = work  # type: ignore[method-assign]
-        self.say("what is our customer number", {"addressed_modesty": True})
+        self.say("Modesty, what is our customer number")
+        self.assertEqual(len(self.asked), 1)
         self.assertTrue(self.d._convo_active)  # open again, so the reply can be answered
         self.quiet()
         self.assertFalse(self.d._convo_active)
 
     def test_hanging_up_stays_hung_up(self) -> None:
         self.d._talk_to_modesty = lambda p, *a, **k: self.asked.append(p) or self.d.hangup() or "ok"  # type: ignore[method-assign]
-        self.say("what is our customer number", {"addressed_modesty": True})
+        self.say("Modesty, what is our customer number")
         self.assertEqual(len(self.asked), 1)
         self.assertFalse(self.d._convo_active)
 
-    def test_commands_still_work_in_a_conversation_started_by_a_look(self) -> None:
-        look = {"addressed_modesty": True}
-        self.say("what should I work on today", look)
-        self.say("scroll down", look)
+    def test_looking_makes_a_command_work_in_a_conversation(self) -> None:
+        self.say("Modesty, what should I work on today")
+        self.say("scroll down", self.LOOK)
         self.assertEqual((self.done, self.asked), (["scroll down"], ["what should I work on today"]))
 
-    def test_a_conversation_started_by_name_stays_open(self) -> None:
-        self.say("Modesty, what should I work on today")
-        self.quiet()
-        self.say("and after that", {"addressed_modesty": True})
-        self.quiet()
-        self.assertTrue(self.d._convo_active)
-
-    def test_modesty_conversation_is_unchanged(self) -> None:
+    def test_talk_in_a_conversation_goes_to_modesty(self) -> None:
         self.say("Ghosthand, scroll down")
         self.say("Modesty, how are you")
         self.say("open the door to new ideas")

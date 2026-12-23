@@ -374,8 +374,8 @@ def pause_needed_ms(text: str) -> int:
 
 
 FOLLOWUP_S = 30.0  # after a command, how long the next one needs no wake word
-LOOK_CONVO_S = 15.0  # a conversation opened by a look closes after this much quiet
-CALL_CONVO_S = 60.0  # one opened by the 3D mouse, which can start a call by itself
+NAME_CONVO_S = 10.0  # after "Modesty ...", and after each reply: time to go on without repeating the name
+CALL_CONVO_S = 60.0  # the same for a voice call opened from the 3D mouse
 HANDS_FREE_S = 600.0  # the same after "keep listening"
 _LEAD_IN_RE = re.compile(r"^(?:(?:and|then|now|next|okay|ok|please|also)[\s,]+)+", re.IGNORECASE)
 _FOLLOWUP_VERBS = frozenset(
@@ -651,7 +651,7 @@ class AlwaysOnVoiceDaemon:
         self._turn_lock = threading.Lock()
         self._turn_seq: int = 0
         self._convo_active: bool = False
-        self._convo_quiet_s: float | None = None  # None: open until "hang up" (it was started by name)
+        self._convo_quiet_s: float = NAME_CONVO_S
         self._convo_until: float = 0.0
         self._hangups: int = 0
         self._pending_approval_id: str | None = None
@@ -1020,14 +1020,14 @@ class AlwaysOnVoiceDaemon:
         if not self._convo_active:
             _write_hologram_voice_feed("idle", "READY", "", False)
 
-    def _open_convo(self, quiet_s: float | None) -> None:
-        """Without a limit, one look at the 3D mouse would send everything said afterwards to Modesty."""
+    def _open_convo(self, quiet_s: float) -> None:
+        """Always with a limit: left open, everything said in the room afterwards goes to Modesty."""
         self._convo_active = True
         self._convo_quiet_s = quiet_s
-        self._convo_until = time.monotonic() + (quiet_s or 0.0)
+        self._convo_until = time.monotonic() + quiet_s
 
     def _convo_tick(self) -> None:
-        if not self._convo_active or self._convo_quiet_s is None or self._tts_speaking:
+        if not self._convo_active or self._tts_speaking:
             return
         if time.monotonic() >= self._convo_until:
             self._convo_active = False  # not hangup(): a reply still being worked out should be heard
@@ -1761,7 +1761,7 @@ class AlwaysOnVoiceDaemon:
                 # A clipped fragment is not safe to act on ("then hit" was once heard as "don't hit"),
                 # so read both halves together.
                 cmd = continued_command(previous, _stt_pcm(joined, self.stt_url)[0])
-            if cmd is None and (not in_convo or self._convo_quiet_s is not None):
+            if cmd is None and (not in_convo or addressed_hologram):
                 cmd = self._without_wake_word(text, addressed_hologram)
             if cmd is not None:
                 if cmd:
@@ -1811,25 +1811,30 @@ class AlwaysOnVoiceDaemon:
                 if (addressed_hologram or in_convo) and modesty_prompt is None and is_background_noise_transcript(prompt):
                     self.last_action = f"ignored:noise_filler ({prompt})"
                     return
+                if addressed_hologram and not in_convo and modesty_prompt is None and len(prompt.split()) < 3:
+                    self.last_action = "ignored:too_short"  # "Great." while glancing at the mouse
+                    return
                 if not prompt:
                     # Just "Modesty": open the conversation and listen, there is nothing to answer yet.
-                    self._open_convo(None)
+                    self._open_convo(NAME_CONVO_S)
                     self._play_earcon("wake")
                     _write_hologram_voice_feed("listening", "IN CALL · LISTENING", "", False)
                     self.last_action = "convo:started"
                     return
                 if prompt:
-                    just_started = not self._convo_active
-                    by_name = modesty_prompt is not None or (in_convo and self._convo_quiet_s is None)
-                    quiet_s = None if by_name else (self._convo_quiet_s or LOOK_CONVO_S)
-                    self._open_convo(quiet_s)
+                    just_started = not in_convo
+                    # A look covers this one sentence. Only the name or a call lets the next one follow without it.
+                    keep_open = in_convo or modesty_prompt is not None
+                    quiet_s = self._convo_quiet_s if in_convo else NAME_CONVO_S
+                    if keep_open:
+                        self._open_convo(quiet_s)
                     hangups = self._hangups
                     _http_post_json(f"{self.sight_url}/voice_state", {"state": "wake", "latch": False}, timeout=0.2)
                     if just_started:
                         self._play_earcon("wake")
                     act = self._talk_to_modesty(prompt, work_target, via_hologram=(addressed_hologram or in_convo))
-                    if quiet_s is not None and self._hangups == hangups:
-                        self._open_convo(quiet_s if self._convo_quiet_s is not None else None)  # time to answer
+                    if keep_open and self._hangups == hangups:
+                        self._open_convo(quiet_s)  # time to answer
                     tag = "hologram_gaze" if addressed_hologram else ("convo" if in_convo and modesty_prompt is None else "modesty_wake")
                     self.last_action = f"{tag}:{act} ({stt_ms:.0f}ms)"
                 return

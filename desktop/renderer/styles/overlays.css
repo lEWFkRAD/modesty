@@ -1357,6 +1357,13 @@ body[data-custom-theme] .msg-row .bubble {
   line-height: var(--theme-line-height, 1.62);
   font-size: calc(var(--msg-font-size, 14px) * var(--theme-font-scale, 1));
 }
+/* The Nocturne/Daylight bases paint window chrome with fixed colours. A custom
+   theme repaints it from its own tokens (glass windows keep their tint). */
+body[data-custom-theme][data-theme] .sidebar { background-color: var(--bg-sidebar); background-image: none; border-color: var(--border); }
+body[data-custom-theme][data-theme]:not(.glass-window) .workspace { background-color: var(--bg); background-image: none; }
+body[data-custom-theme][data-theme]:not(.glass-window) .topbar { background: var(--bg-deep); border-bottom-color: var(--border); }
+body[data-custom-theme][data-theme] .composer-card { background: var(--bg-elevated); border-color: var(--border-strong); }
+body[data-custom-theme][data-theme] .composer-card:focus-within { border-color: var(--accent-border); }
 body[data-custom-theme] .chat-column { gap: var(--theme-density-gap, 12px); }
 body[data-custom-theme][data-glass-active="1"] .composer,
 body[data-custom-theme][data-glass-active="1"] .panel-card,

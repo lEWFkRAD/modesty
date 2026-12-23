@@ -659,7 +659,41 @@
     '--font-display', '--font-sans', '--radius', '--radius-sm', '--radius-lg',
     '--theme-line-height', '--theme-density-gap', '--theme-font-scale',
     '--theme-glass-blur', '--theme-surface-glass', '--theme-card-shadow', '--glass-tint',
+    '--bg-sidebar', '--bg-card', '--user-bubble', '--tool-bg', '--accent-dim', '--accent-ink',
+    '--stop', '--stop-fg', '--tir', '--green-dim', '--red-dim', '--scroll-thumb',
+    '--led-cyan', '--led-cyan-glow', '--led-coral', '--led-coral-glow',
   ];
+
+  // Base themes declare their tokens on html[data-theme] AND body[data-theme], so
+  // a value set only on <html> is shadowed by the body rule. Write inline on both.
+  const themeVars = {
+    setProperty(k, v) {
+      document.documentElement.style.setProperty(k, v);
+      document.body.style.setProperty(k, v);
+    },
+    removeProperty(k) {
+      document.documentElement.style.removeProperty(k);
+      document.body.style.removeProperty(k);
+    },
+  };
+
+  // Saved themes first, then the bundled presets (ids 'builtin-*').
+  function findThemeDoc(list, id) {
+    if (!id) return null;
+    return list.find((t) => t.id === id) || Object.values(PHONE_PRESETS).find((p) => p.id === id) || null;
+  }
+
+  // Exactly one theme is "active": the custom one when applied, else the built-in.
+  function syncActiveThemeCards() {
+    const customId = document.body.getAttribute('data-custom-theme') || '';
+    const builtin = document.body.dataset.theme || '';
+    const mark = (el, on) => {
+      el.classList.toggle('active', on);
+      el.setAttribute('aria-pressed', on ? 'true' : 'false');
+    };
+    document.querySelectorAll('[data-pick-theme]').forEach((el) => mark(el, !customId && el.dataset.pickTheme === builtin));
+    document.querySelectorAll('[data-pick-custom]').forEach((el) => mark(el, Boolean(customId) && el.dataset.pickCustom === customId));
+  }
 
   function fontStackFor(name) {
     const hit = FONT_CHOICES.find((f) => f.id === name);
@@ -702,7 +736,7 @@
   function clearCustomThemeFromDesktop(keepStorage) {
     activeAppliedDoc = null;
     stopDesktopBgAnimator();
-    const root = document.documentElement.style;
+    const root = themeVars;
     for (const v of CUSTOM_CSS_VARS) root.removeProperty(v);
     document.body.removeAttribute('data-custom-theme');
     document.body.removeAttribute('data-anim-level');
@@ -716,6 +750,7 @@
     if (!keepStorage) {
       try { localStorage.removeItem(STORAGE_ACTIVE_KEY); } catch {}
     }
+    syncActiveThemeCards();
   }
 
   function applyCustomThemeToDesktop(doc, persist) {
@@ -723,7 +758,7 @@
     const { doc: safe } = validateAndRepairTheme(doc, true);
     activeAppliedDoc = safe;
     const c = safe.colors;
-    const root = document.documentElement.style;
+    const root = themeVars;
 
     document.body.dataset.theme = safe.flags && safe.flags.isLight ? 'daylight' : 'nocturne';
     document.body.setAttribute('data-custom-theme', safe.id || 'custom');
@@ -754,6 +789,22 @@
     root.setProperty('--green', toCssColor(c.success));
     root.setProperty('--amber', toCssColor(c.warning));
     root.setProperty('--red', toCssColor(c.error));
+    root.setProperty('--bg-sidebar', toCssColor(c.backgroundDeep));
+    root.setProperty('--bg-card', toCssColor(c.surface));
+    root.setProperty('--user-bubble', toCssColor(c.bubbleMine));
+    root.setProperty('--tool-bg', toCssColor(c.surfaceMuted));
+    root.setProperty('--accent-dim', `color-mix(in srgb, ${toCssColor(c.accent)} 16%, transparent)`);
+    root.setProperty('--accent-ink', toCssColor(c.onAccent));
+    root.setProperty('--stop', toCssColor(c.stopFill));
+    root.setProperty('--stop-fg', toCssColor(c.stopGlyph));
+    root.setProperty('--tir', toCssColor(c.tir));
+    root.setProperty('--green-dim', `color-mix(in srgb, ${toCssColor(c.success)} 14%, transparent)`);
+    root.setProperty('--red-dim', `color-mix(in srgb, ${toCssColor(c.error)} 18%, transparent)`);
+    root.setProperty('--scroll-thumb', toCssColor(c.borderStrong));
+    root.setProperty('--led-cyan', toCssColor(c.secondary));
+    root.setProperty('--led-cyan-glow', `color-mix(in srgb, ${toCssColor(c.secondary)} 48%, transparent)`);
+    root.setProperty('--led-coral', toCssColor(c.accent));
+    root.setProperty('--led-coral-glow', `color-mix(in srgb, ${toCssColor(c.accent)} 52%, transparent)`);
 
     if (safe.typography) {
       root.setProperty('--font-display', fontStackFor(safe.typography.headingFont));
@@ -816,6 +867,14 @@
     if (persist) {
       try { localStorage.setItem(STORAGE_ACTIVE_KEY, safe.id); } catch {}
     }
+    syncActiveThemeCards();
+  }
+
+  // applyTheme() in app.js restores the stored built-in on startup, which would
+  // reset data-theme underneath an active custom theme. Put the custom one back.
+  function reapplyActiveTheme() {
+    if (activeAppliedDoc) applyCustomThemeToDesktop(activeAppliedDoc, false);
+    else syncActiveThemeCards();
   }
 
   function loadLibrary() {
@@ -865,7 +924,7 @@
     };
 
     if (activeId) {
-      const found = library.find((t) => t.id === activeId);
+      const found = findThemeDoc(library, activeId);
       if (found) {
         draft = clone(found);
         applyCustomThemeToDesktop(draft, false);
@@ -1900,7 +1959,28 @@
       });
     }
 
+    // render() replaces the studio DOM; carry keyboard focus and caret across it.
+    function focusKeyOf(el) {
+      if (!el || el === rootEl || !rootEl.contains(el)) return '';
+      if (el.id) return `#${CSS.escape(el.id)}`;
+      const attr = Array.from(el.attributes).find((a) => a.name.startsWith('data-ts-'));
+      return attr ? `[${attr.name}="${CSS.escape(attr.value)}"]` : '';
+    }
+
     function render() {
+      const focused = document.activeElement;
+      const focusKey = focusKeyOf(focused);
+      let caret = null;
+      try { if (focusKey && typeof focused.selectionStart === 'number') caret = [focused.selectionStart, focused.selectionEnd]; } catch {}
+      renderDom();
+      if (!focusKey) return;
+      const next = rootEl.querySelector(focusKey);
+      if (!next) return;
+      next.focus({ preventScroll: true });
+      try { if (caret) next.setSelectionRange(caret[0], caret[1]); } catch {}
+    }
+
+    function renderDom() {
       const tabContent = activeTab === 'vibe' ? renderVibeTab()
         : activeTab === 'backdrop' ? renderBackdropTab()
         : activeTab === 'craft' ? renderCraftTab()
@@ -2145,7 +2225,7 @@
           applyCustomThemeToDesktop(draft, false);
         } else {
           if (preLiveCustomDoc) applyCustomThemeToDesktop(preLiveCustomDoc, false);
-          else { clearCustomThemeFromDesktop(true); if (preLiveTheme) document.body.dataset.theme = preLiveTheme; }
+          else { clearCustomThemeFromDesktop(true); if (preLiveTheme) document.body.dataset.theme = preLiveTheme; syncActiveThemeCards(); }
         }
         render();
       });
@@ -3134,7 +3214,7 @@
     } catch {}
     if (activeId) {
       const library = loadLibrary();
-      const found = library.find((t) => t.id === activeId);
+      const found = findThemeDoc(library, activeId);
       if (found) applyCustomThemeToDesktop(found, false);
     }
     if (circadianEnabled || document.body?.dataset?.activeView === 'appearance') {
@@ -3156,6 +3236,7 @@
     mount: mountThemeStudio,
     applyCustomTheme: applyCustomThemeToDesktop,
     clearCustomTheme: clearCustomThemeFromDesktop,
+    reapplyActive: reapplyActiveTheme,
     validateAndRepairTheme,
     renderThemeBackground: renderBgFrame,
     PHONE_PRESETS,

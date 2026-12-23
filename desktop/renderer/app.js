@@ -3529,11 +3529,13 @@ async function init() {
   // Theme selection (dots + settings cards — Fireside default, GlassOS & all themes supported)
   const savedTheme = localStorage.getItem('modesty_theme') || 'rack';
   applyTheme(savedTheme);
+  window.ThemeStudio?.reapplyActive?.();
   $$('[data-pick-theme]').forEach((el) => {
     el.onclick = () => {
       const t = el.dataset.pickTheme;
       applyTheme(t);
       localStorage.setItem('modesty_theme', t);
+      window.ThemeStudio?.reapplyActive?.();
     };
   });
 

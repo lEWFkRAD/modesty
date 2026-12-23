@@ -197,6 +197,8 @@ pub enum MessageKind {
     RpcResponse,
     RpcStreamChunk,
     RpcStreamEnd,
+    RpcRequestChunk,
+    RpcRequestEnd,
 }
 
 impl MessageKind {
@@ -215,6 +217,8 @@ impl MessageKind {
             Self::RpcResponse => "rpc_response",
             Self::RpcStreamChunk => "rpc_stream_chunk",
             Self::RpcStreamEnd => "rpc_stream_end",
+            Self::RpcRequestChunk => "rpc_request_chunk",
+            Self::RpcRequestEnd => "rpc_request_end",
         }
     }
 }
@@ -243,6 +247,8 @@ impl std::str::FromStr for MessageKind {
             "rpc_response" => Ok(Self::RpcResponse),
             "rpc_stream_chunk" => Ok(Self::RpcStreamChunk),
             "rpc_stream_end" => Ok(Self::RpcStreamEnd),
+            "rpc_request_chunk" => Ok(Self::RpcRequestChunk),
+            "rpc_request_end" => Ok(Self::RpcRequestEnd),
             other => Err(PeerError::InvalidEnvelope(format!(
                 "unknown message kind '{other}'"
             ))),

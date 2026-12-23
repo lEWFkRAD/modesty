@@ -108,6 +108,138 @@ struct RpcStreamEndWire {
     error: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RpcRequestChunkWire {
+    req_id: String,
+    seq: u64,
+    #[serde(default)]
+    data: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RpcRequestEndWire {
+    req_id: String,
+    chunks: u64,
+    #[serde(default)]
+    sha256: String,
+}
+
+/// Largest reassembled RPC request payload (the serialized `RpcRequestWire`
+/// JSON). The decoded request-body cap (`MAX_RPC_REQUEST_BODY_BYTES`) still
+/// applies after dispatch; this bounds the reassembly buffer itself.
+const MAX_REASSEMBLED_REQUEST_BYTES: usize = 48 * 1024 * 1024;
+/// How long a partial chunked request is kept waiting for its remaining
+/// chunks before it is dropped.
+const RPC_REQUEST_PARTIAL_TTL_SECS: u64 = 180;
+/// Concurrent partial requests kept per sender peer.
+const MAX_PARTIAL_REQUESTS_PER_SENDER: usize = 4;
+/// Concurrent partial requests kept across all senders.
+const MAX_PARTIAL_REQUESTS_GLOBAL: usize = 64;
+
+struct PartialRpcRequest {
+    chunks: BTreeMap<u64, String>,
+    total_bytes: usize,
+    first_seen: std::time::Instant,
+}
+
+/// Reassembles chunked RPC requests (`MessageKind::RpcRequestChunk` /
+/// `RpcRequestEnd`) from clients whose serialized request exceeds one relay
+/// envelope. Mirrors the response-side `RpcStreamChunk` framing: chunks are
+/// sequence-numbered slices of the request JSON, and an end frame carrying
+/// the chunk count and a SHA-256 of the full payload completes the request.
+#[derive(Default)]
+struct RpcRequestReassembler {
+    partials: std::sync::Mutex<std::collections::HashMap<(String, String), PartialRpcRequest>>,
+}
+
+impl RpcRequestReassembler {
+    fn evict_stale(
+        map: &mut std::collections::HashMap<(String, String), PartialRpcRequest>,
+    ) {
+        let now = std::time::Instant::now();
+        map.retain(|_, p| {
+            now.duration_since(p.first_seen).as_secs() <= RPC_REQUEST_PARTIAL_TTL_SECS
+        });
+    }
+
+    /// Store one chunk. `Err` carries a client-facing message for abuse or
+    /// corruption (oversize, too many partials, conflicting chunk).
+    fn add_chunk(&self, sender: &str, wire: &RpcRequestChunkWire) -> Result<(), String> {
+        if wire.data.len() > modesty_peer::MAX_ENVELOPE_BYTES {
+            return Err("request chunk exceeds envelope limit".to_string());
+        }
+        let mut map = self.partials.lock().unwrap_or_else(|p| p.into_inner());
+        Self::evict_stale(&mut map);
+        let key = (sender.to_string(), wire.req_id.clone());
+        if !map.contains_key(&key) {
+            let per_sender = map.keys().filter(|(s, _)| s == sender).count();
+            if per_sender >= MAX_PARTIAL_REQUESTS_PER_SENDER
+                || map.len() >= MAX_PARTIAL_REQUESTS_GLOBAL
+            {
+                return Err("too many partial requests in flight".to_string());
+            }
+        }
+        let entry = map.entry(key.clone()).or_insert_with(|| PartialRpcRequest {
+            chunks: BTreeMap::new(),
+            total_bytes: 0,
+            first_seen: std::time::Instant::now(),
+        });
+        if let Some(prev) = entry.chunks.get(&wire.seq) {
+            if prev == &wire.data {
+                return Ok(()); // duplicate delivery of the same chunk
+            }
+            return Err("conflicting chunk for sequence number".to_string());
+        }
+        entry.total_bytes += wire.data.len();
+        if entry.total_bytes > MAX_REASSEMBLED_REQUEST_BYTES {
+            map.remove(&key);
+            return Err("reassembled request exceeds size limit".to_string());
+        }
+        entry.chunks.insert(wire.seq, wire.data.clone());
+        Ok(())
+    }
+
+    /// Complete a chunked request: verify the chunk count and the SHA-256 of
+    /// the concatenated payload, then parse it. The partial is consumed
+    /// either way, so a failed request never lingers.
+    fn finish(&self, sender: &str, end: &RpcRequestEndWire) -> Result<RpcRequestWire, String> {
+        let mut map = self.partials.lock().unwrap_or_else(|p| p.into_inner());
+        Self::evict_stale(&mut map);
+        let partial = map
+            .remove(&(sender.to_string(), end.req_id.clone()))
+            .ok_or_else(|| "no partial request for end frame".to_string())?;
+        if partial.chunks.len() as u64 != end.chunks {
+            return Err(format!(
+                "chunk count mismatch: got {}, expected {}",
+                partial.chunks.len(),
+                end.chunks
+            ));
+        }
+        let mut body = String::with_capacity(partial.total_bytes);
+        for i in 0..end.chunks {
+            let part = partial
+                .chunks
+                .get(&i)
+                .ok_or_else(|| format!("missing chunk {i}"))?;
+            body.push_str(part);
+        }
+        if !end.sha256.is_empty() {
+            use sha2::Digest;
+            let digest = sha2::Sha256::digest(body.as_bytes());
+            let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+            if !hex.eq_ignore_ascii_case(&end.sha256) {
+                return Err("reassembled request hash mismatch".to_string());
+            }
+        }
+        let wire: RpcRequestWire = serde_json::from_str(&body)
+            .map_err(|e| format!("bad reassembled RpcRequest: {e}"))?;
+        if wire.req_id != end.req_id {
+            return Err("reassembled request id mismatch".to_string());
+        }
+        Ok(wire)
+    }
+}
+
 pub fn tunnel_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("tunnel")
 }
@@ -413,6 +545,13 @@ enum TunnelInboundAction {
         contact_ek: String,
         req: RpcRequestWire,
     },
+    DispatchRpcError {
+        contact_peer_id: String,
+        contact_ek: String,
+        req_id: String,
+        status: u16,
+        message: String,
+    },
 }
 
 enum ProcessError {
@@ -444,6 +583,7 @@ fn process_tunnel_envelope_sync(
     base_relay_url: &str,
     allow_http_local: bool,
     env: &OuterEnvelope,
+    reassembler: &RpcRequestReassembler,
 ) -> std::result::Result<TunnelInboundAction, ProcessError> {
     if env.to != identity.peer_id() {
         return Err(ProcessError::Permanent(anyhow!(
@@ -534,6 +674,46 @@ fn process_tunnel_envelope_sync(
                         contact_peer_id: contact.peer_id,
                         contact_ek: contact.enc_pk,
                         req: rpc_req,
+                    }
+                }
+                MessageKind::RpcRequestChunk => {
+                    let val = extract_rpc_json_value(&payload).map_err(ProcessError::Permanent)?;
+                    let chunk: RpcRequestChunkWire = serde_json::from_value(val)
+                        .map_err(|e| ProcessError::Permanent(anyhow!("bad RpcRequestChunk: {e}")))?;
+                    match reassembler.add_chunk(&contact.peer_id, &chunk) {
+                        Ok(()) => TunnelInboundAction::Ignore,
+                        Err(msg) => {
+                            warn!(peer_id = %contact.peer_id, req_id = %chunk.req_id, error = %msg, "rejected RPC request chunk");
+                            TunnelInboundAction::DispatchRpcError {
+                                contact_peer_id: contact.peer_id,
+                                contact_ek: contact.enc_pk,
+                                req_id: chunk.req_id,
+                                status: 413,
+                                message: msg,
+                            }
+                        }
+                    }
+                }
+                MessageKind::RpcRequestEnd => {
+                    let val = extract_rpc_json_value(&payload).map_err(ProcessError::Permanent)?;
+                    let end: RpcRequestEndWire = serde_json::from_value(val)
+                        .map_err(|e| ProcessError::Permanent(anyhow!("bad RpcRequestEnd: {e}")))?;
+                    match reassembler.finish(&contact.peer_id, &end) {
+                        Ok(rpc_req) => TunnelInboundAction::DispatchRpc {
+                            contact_peer_id: contact.peer_id,
+                            contact_ek: contact.enc_pk,
+                            req: rpc_req,
+                        },
+                        Err(msg) => {
+                            warn!(peer_id = %contact.peer_id, req_id = %end.req_id, error = %msg, "rejected reassembled RPC request");
+                            TunnelInboundAction::DispatchRpcError {
+                                contact_peer_id: contact.peer_id,
+                                contact_ek: contact.enc_pk,
+                                req_id: end.req_id,
+                                status: 400,
+                                message: msg,
+                            }
+                        }
                     }
                 }
                 MessageKind::Ping => {
@@ -658,6 +838,7 @@ async fn run_tunnel_loop(
     let api_client = peer_http_client();
     let mut backoff_secs = SSE_INITIAL_BACKOFF_SECS;
     let mut last_seq_id: Option<i64> = None;
+    let reassembler = RpcRequestReassembler::default();
 
     loop {
         if *shutdown.borrow() || is_offline_env() {
@@ -823,6 +1004,7 @@ async fn run_tunnel_loop(
                             &base_url,
                             allow_http_local,
                             &env,
+                            &reassembler,
                         ),
                         Err(e) => Err(ProcessError::Transient(e)),
                     }
@@ -867,6 +1049,39 @@ async fn run_tunnel_loop(
                                         req,
                                     })
                                     .await;
+                                });
+                            }
+                            TunnelInboundAction::DispatchRpcError {
+                                contact_peer_id,
+                                contact_ek,
+                                req_id,
+                                status,
+                                message,
+                            } => {
+                                let rtr = router.clone();
+                                let id_cl = Arc::clone(&identity);
+                                let client_cl = api_client.clone();
+                                let base_cl = base_url.clone();
+                                let dir_cl = data_dir.clone();
+                                tokio::spawn(async move {
+                                    let ctx = RpcDispatchCtx {
+                                        router: rtr,
+                                        identity: id_cl,
+                                        client: client_cl,
+                                        relay_base_url: base_cl,
+                                        allow_http_local,
+                                        data_dir: dir_cl,
+                                        peer_id: contact_peer_id,
+                                        peer_ek: contact_ek,
+                                        req: RpcRequestWire {
+                                            req_id,
+                                            method: String::new(),
+                                            path: String::new(),
+                                            headers: BTreeMap::new(),
+                                            body_b64: String::new(),
+                                        },
+                                    };
+                                    send_simple_rpc_error(&ctx, status, &message).await;
                                 });
                             }
                         }
@@ -1408,5 +1623,69 @@ mod tests {
         assert!(tunnel_db_path(data_dir).is_file());
         assert!(!data_dir.join("peers").join("identity.key").exists());
         assert!(!data_dir.join("peers.db").exists());
+    }
+
+    fn chunk_wire(req_id: &str, seq: u64, data: &str) -> RpcRequestChunkWire {
+        RpcRequestChunkWire {
+            req_id: req_id.to_string(),
+            seq,
+            data: data.to_string(),
+        }
+    }
+
+    fn end_wire(req_id: &str, chunks: u64, body: &str) -> RpcRequestEndWire {
+        use sha2::Digest;
+        let digest = sha2::Sha256::digest(body.as_bytes());
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        RpcRequestEndWire {
+            req_id: req_id.to_string(),
+            chunks,
+            sha256: hex,
+        }
+    }
+
+    #[test]
+    fn reassembler_round_trip_in_order_and_out_of_order() {
+        let body = serde_json::to_string(&RpcRequestWire {
+            req_id: "req-1".to_string(),
+            method: "POST".to_string(),
+            path: "/api/chat".to_string(),
+            headers: BTreeMap::new(),
+            body_b64: "aGVsbG8=".to_string(),
+        })
+        .unwrap();
+        let mid = body.len() / 2;
+        let (a, b) = body.split_at(mid);
+
+        let r = RpcRequestReassembler::default();
+        // Out of order delivery must still reassemble.
+        r.add_chunk("peer-a", &chunk_wire("req-1", 1, b)).unwrap();
+        r.add_chunk("peer-a", &chunk_wire("req-1", 0, a)).unwrap();
+        // A different sender cannot finish peer-a's request.
+        assert!(r.finish("peer-b", &end_wire("req-1", 2, &body)).is_err());
+        let wire = r.finish("peer-a", &end_wire("req-1", 2, &body)).unwrap();
+        assert_eq!(wire.req_id, "req-1");
+        assert_eq!(wire.path, "/api/chat");
+        // The partial is consumed: a second finish fails.
+        assert!(r.finish("peer-a", &end_wire("req-1", 2, &body)).is_err());
+    }
+
+    #[test]
+    fn reassembler_rejects_bad_hash_missing_and_conflicts() {
+        let r = RpcRequestReassembler::default();
+        r.add_chunk("peer-a", &chunk_wire("req-2", 0, "abc")).unwrap();
+        // Hash of a different payload.
+        let bad = end_wire("req-2", 1, "xyz");
+        assert!(r.finish("peer-a", &bad).is_err());
+
+        // Missing chunk: end claims 2 chunks, only seq 1 arrived.
+        r.add_chunk("peer-a", &chunk_wire("req-3", 1, "def")).unwrap();
+        let missing = end_wire("req-3", 2, "abcdef");
+        assert!(r.finish("peer-a", &missing).is_err());
+
+        // Conflicting duplicate chunk is rejected; identical duplicate is fine.
+        r.add_chunk("peer-a", &chunk_wire("req-4", 0, "abc")).unwrap();
+        r.add_chunk("peer-a", &chunk_wire("req-4", 0, "abc")).unwrap();
+        assert!(r.add_chunk("peer-a", &chunk_wire("req-4", 0, "abd")).is_err());
     }
 }

@@ -749,7 +749,9 @@ pub fn process_incoming_envelope(
                 MessageKind::RpcRequest
                 | MessageKind::RpcResponse
                 | MessageKind::RpcStreamChunk
-                | MessageKind::RpcStreamEnd => {
+                | MessageKind::RpcStreamEnd
+                | MessageKind::RpcRequestChunk
+                | MessageKind::RpcRequestEnd => {
                     audit_peer_event(
                         rt,
                         "peer_drop_tunnel_rpc_on_peer_mailbox",

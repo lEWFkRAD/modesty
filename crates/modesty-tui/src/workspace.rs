@@ -353,14 +353,14 @@ mod tests {
             ..Default::default()
         };
         let mut s = fresh();
-        lock.try_lock()?;
+        lock.lock()?;
         restore(&mut s, &rt).await;
         assert!(s.workspace.key.is_none());
         lock.unlock()?;
         s.set_input("first window".into());
         assert!(leave(&mut s, &rt).await);
         let mut other = fresh();
-        lock.try_lock()?;
+        lock.lock()?;
         restore(&mut other, &rt).await;
         lock.unlock()?;
         other.set_input("other window".into());
@@ -389,7 +389,7 @@ mod tests {
         s.set_input("unsent draft".into());
         assert!(leave(&mut s, &rt).await);
         let lock = std::fs::File::create(dir.path().join("tui-workspace-v1/lock"))?;
-        lock.try_lock()?;
+        lock.lock()?;
         let holder = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(80));
             drop(lock);

@@ -113,7 +113,13 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
                 Span::styled("   modesty", tone(pal.text).add_modifier(Modifier::BOLD)),
             ]));
         }
-        if space >= 4 && width >= 28 {
+        // The two-row After Dark header already names the model at this size.
+        let header_has_model = state.theme == TuiTheme::AfterDark
+            && state.dark.pulse
+            && state.dark.layout != "zen"
+            && width >= 58
+            && inner.height >= 9;
+        if space >= 4 && width >= 28 && !header_has_model {
             let model = truncate_to_width(&state.active_model, width.saturating_sub(20));
             content.push(Line::from(vec![
                 Span::styled(model, tone(pal.muted)),
@@ -128,7 +134,7 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
             let mut shortcuts = Vec::new();
             let pill_bg = pal.surface_hi;
             for (key, label) in [
-                ("Ctrl+P", "COMMANDS"),
+                ("Ctrl+K", "COMMANDS"),
                 ("Ctrl+S", "SESSIONS"),
                 ("Ctrl+M", "MODEL"),
                 ("@", "FILES"),

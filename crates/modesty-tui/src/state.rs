@@ -361,8 +361,6 @@ pub(crate) struct AppState {
     pub(crate) scrollbar_area: Option<Rect>,
     /// True while dragging the conversation scrollbar thumb.
     pub(crate) scrollbar_dragging: bool,
-    /// Selected index inside the slash-command completion popover.
-    pub(crate) slash_hint_selected: usize,
     /// Timestamp when the current modal was opened (subtle glass border shimmer).
     pub(crate) modal_opened_at: Option<Instant>,
     /// Absolute terminal rect of the transcript pane (set by the renderer each frame);
@@ -446,6 +444,8 @@ pub(crate) struct AppState {
     pub(crate) next_clip_img_id: u32,
     pub(crate) workspace_files: Option<Vec<String>>,
     pub(crate) at_hint_selected: usize,
+    /// Slash menu row chosen with the arrow keys. `None` until the user navigates.
+    pub(crate) slash_selected: Option<usize>,
     pub(crate) click_down_pos: Option<(u16, u16)>,
     pub(crate) update_in_flight: bool,
     pub(crate) update_last_state: Option<UpdateModalState>,
@@ -475,7 +475,6 @@ impl Default for AppState {
             last_scroll_at: None,
             scrollbar_area: None,
             scrollbar_dragging: false,
-            slash_hint_selected: 0,
             modal_opened_at: None,
             transcript_area: None,
             transcript_header_rows: 0,
@@ -545,6 +544,7 @@ impl Default for AppState {
             next_clip_img_id: 1,
             workspace_files: None,
             at_hint_selected: 0,
+            slash_selected: None,
             click_down_pos: None,
             update_in_flight: false,
             update_last_state: None,
@@ -626,7 +626,7 @@ impl AppState {
             .unwrap_or(0);
         self.last_key_at = Some(Instant::now());
         self.last_key_col = col;
-        self.slash_hint_selected = 0;
+        self.slash_selected = None;
     }
 
     /// Glide smoothly toward `target` (clamped to `max_scroll`) when `motion_enabled`

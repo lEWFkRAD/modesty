@@ -9,7 +9,9 @@ pub(crate) mod sidebar;
 pub(crate) mod split_pane;
 
 use self::conversation::render_conversation;
-use self::input_bar::{input_text_width, render_input, render_slash_hints, wrap_input_layout};
+use self::input_bar::{
+    input_text_width, render_input, render_shortcut_hints, render_slash_hints, wrap_input_layout,
+};
 use self::modals::{render_approval_modal, render_modal};
 use self::modals_palette::{render_at_file_hints, render_image_attach_strip, render_search_bar};
 use self::sidebar::render_sidebar;
@@ -275,6 +277,8 @@ pub(crate) fn render(f: &mut Frame, state: &mut AppState) {
     if state.modal.is_none() && !state.search.active {
         if state.input.starts_with('/') && !state.input.contains(' ') {
             render_slash_hints(f, conv_area, state);
+        } else if state.input == "?" {
+            render_shortcut_hints(f, conv_area, state);
         } else if crate::palette_search::active_at_mention(&state.input, state.cursor_byte_idx())
             .is_some()
         {
@@ -480,7 +484,7 @@ pub(crate) fn render_top_bar(f: &mut Frame, area: Rect, state: &AppState) {
         let scope = truncate_to_width(scope_name, w.saturating_sub(budget + 37).clamp(7, 28));
         add(&scope, scope_accent_color(state.active_scope.as_ref(), pal));
         if gpu_txt == "offline" {
-            add("offline", pal.err);
+            add("model offline", pal.err);
         }
         if state.audit_report.is_none() {
             add("unchecked", pal.warn);

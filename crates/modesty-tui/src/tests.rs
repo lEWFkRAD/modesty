@@ -956,7 +956,7 @@ fn after_dark_keeps_attention_and_reading_space() {
         };
         term.draw(|f| render(f, &mut s)).unwrap();
         let start = buffer_text(&term);
-        assert!(start.contains("AUTO") && start.contains("Ctrl+P"));
+        assert!(start.contains("AUTO") && start.contains("Ctrl+K"));
         let row = &term.backend().buffer().content()[..w as usize];
         let auto = row
             .windows(4)
@@ -969,7 +969,7 @@ fn after_dark_keeps_attention_and_reading_space() {
         assert!(s.transcript_header_lines.is_empty());
         let chat = buffer_text(&term);
         assert!(chat.contains("Read this first") && chat.contains("Draft"));
-        assert!(!chat.contains("Ctrl+P"));
+        assert!(!chat.contains("Ctrl+K"));
     }
 }
 
@@ -3369,6 +3369,100 @@ fn command_palette_theme_picker_at_file_search_and_mouse_hits_work() {
         !s.inline_mode_overrides.is_empty(),
         "clicking inline artifact header must toggle its view mode"
     );
+}
+
+#[test]
+fn slash_menu_uses_the_width_and_scrolls_to_the_selection() {
+    let mut t = Terminal::new(ratatui::backend::TestBackend::new(120, 34)).unwrap();
+    let mut s = AppState::default();
+    s.set_input("/".to_string());
+    t.draw(|f| render(f, &mut s)).unwrap();
+    let text = buffer_text(&t);
+    assert!(text.contains("Set thinking level (off|low|medium|high|max)"));
+    assert!(text.contains(&format!("1 of {}", SLASH_COMMANDS.len())));
+    assert!(!text.contains("/quit"));
+    s.slash_selected = Some(SLASH_COMMANDS.len() - 1);
+    t.draw(|f| render(f, &mut s)).unwrap();
+    assert!(buffer_text(&t).contains("› /quit"));
+    for (w, h) in [(40, 12), (12, 5), (1, 1)] {
+        let mut t = Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+        for draft in ["/", "?"] {
+            s.set_input(draft.to_string());
+            t.draw(|f| render(f, &mut s)).unwrap();
+        }
+    }
+}
+
+#[test]
+fn question_mark_shows_shortcuts_only_while_it_is_the_whole_draft() {
+    let mut t = Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    let mut s = AppState::default();
+    s.set_input("?".to_string());
+    t.draw(|f| render(f, &mut s)).unwrap();
+    assert!(buffer_text(&t).contains("Search this conversation"));
+    s.set_input("? why".to_string());
+    t.draw(|f| render(f, &mut s)).unwrap();
+    assert!(!buffer_text(&t).contains("Search this conversation"));
+}
+
+#[test]
+fn idle_header_hides_unmeasured_stats() {
+    let mut t = Terminal::new(ratatui::backend::TestBackend::new(120, 34)).unwrap();
+    let mut s = AppState {
+        theme: TuiTheme::AfterDark,
+        ..Default::default()
+    };
+    t.draw(|f| render(f, &mut s)).unwrap();
+    assert!(!buffer_text(&t).contains("TTFT"));
+    s.last_tok_s = 42.0;
+    t.draw(|f| render(f, &mut s)).unwrap();
+    assert!(buffer_text(&t).contains("42.0 tok/s"));
+}
+
+#[tokio::test]
+async fn enter_runs_a_highlighted_command_only_after_arrow_navigation() {
+    let tmp = std::env::temp_dir().join(format!("modesty-tui-test-slash-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp);
+    let cfg = ModestyConfig {
+        data_dir: tmp.to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let vault = modesty_secrets::SecretVault::open_or_create_auto(&tmp, None).unwrap();
+    let runtime = ModestyRuntime::init_with_passphrase(cfg, vault, None).unwrap();
+    let (ev_tx, _ev_rx) = tokio::sync::mpsc::unbounded_channel();
+
+    let mut state = AppState::default();
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+    // A partial name must not run its nearest match: `/aut` would enable auto-approval.
+    for c in "/aut".chars() {
+        handle_key(&mut state, key(KeyCode::Char(c)), &runtime, &ev_tx).await;
+    }
+    handle_key(&mut state, key(KeyCode::Enter), &runtime, &ev_tx).await;
+    assert!(!state.auto_approve);
+    assert!(state
+        .messages
+        .last()
+        .unwrap()
+        .text
+        .contains("Unknown command"));
+
+    // Typing after navigating drops the selection, so Tab completes the new prefix.
+    handle_key(&mut state, key(KeyCode::Char('/')), &runtime, &ev_tx).await;
+    handle_key(&mut state, key(KeyCode::Down), &runtime, &ev_tx).await;
+    assert_eq!(state.slash_selected, Some(1));
+    handle_key(&mut state, key(KeyCode::Char('q')), &runtime, &ev_tx).await;
+    assert_eq!(state.slash_selected, None);
+    handle_key(&mut state, key(KeyCode::Tab), &runtime, &ev_tx).await;
+    assert_eq!(state.input, "/quit");
+    state.clear_input();
+
+    // Up from the first row wraps to the last command, and Enter runs it.
+    handle_key(&mut state, key(KeyCode::Char('/')), &runtime, &ev_tx).await;
+    handle_key(&mut state, key(KeyCode::Up), &runtime, &ev_tx).await;
+    handle_key(&mut state, key(KeyCode::Enter), &runtime, &ev_tx).await;
+    assert!(state.should_quit);
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]

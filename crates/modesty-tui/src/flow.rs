@@ -73,6 +73,14 @@ impl AppState {
         let (_, text, imgs, _, _) = self.flow.queue.remove(i)?;
         Some((text, imgs))
     }
+    /// True when `recall_followup` has a queued message for this session and scope.
+    pub(crate) fn has_queued_followup(&self) -> bool {
+        let scope = self.active_scope.as_ref().map(|s| &s.name);
+        self.flow
+            .queue
+            .iter()
+            .any(|(id, _, _, _, s)| Some(id) == self.session_id.as_ref() && s.as_ref() == scope)
+    }
     pub(crate) fn recall_followup(&mut self) {
         if !self.input.is_empty() || !self.pending_images.is_empty() {
             self.push_system("Clear draft before recalling a follow-up");

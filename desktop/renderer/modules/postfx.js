@@ -144,6 +144,10 @@
     document.body.appendChild(stack);
   }
 
+  function anySessionRunning() {
+    return Boolean(document.querySelector('#sessions .session-item.running'));
+  }
+
   function detectHarnessState() {
     const approvalAlert = document.getElementById('sidebar-approvals-alert');
     if (approvalAlert && !approvalAlert.classList.contains('hidden')) {
@@ -163,12 +167,12 @@
       return 'streaming';
     }
     const cond = (condEl?.textContent || '').trim().toLowerCase();
+    // "Ready" contains "read": resolve rest first, and match tool verbs as whole words.
+    if (!cond || /^(ready|idle)\b/.test(cond)) return anySessionRunning() ? 'streaming' : 'idle';
     if (/approv|confirm|gate|wait|answer/.test(cond)) return 'approval';
-    if (/tool|exec|run|shell|read|search|build|prepar/.test(cond)) return 'tools';
+    if (/tool|exec|\brun|shell|\bread(ing)?\b|search|build|prepar/.test(cond)) return 'tools';
     if (/stream|think|generat|reply|working|busy|connect|writ|quiet|stall/.test(cond)) return 'streaming';
-    const anyRunning = Boolean(document.querySelector('#sessions .session-item.running'));
-    if (anyRunning) return 'streaming';
-    return 'idle';
+    return anySessionRunning() ? 'streaming' : 'idle';
   }
 
   function syncHarnessState() {

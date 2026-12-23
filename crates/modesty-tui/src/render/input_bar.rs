@@ -370,81 +370,119 @@ pub(crate) fn compute_cursor_offset(before: &str, area_width: u16) -> (u16, u16)
     (layout.cursor_row, layout.cursor_col)
 }
 
-pub(crate) fn matching_slash_commands(input: &str) -> Vec<(&'static str, &'static str)> {
-    let prefix = input.to_ascii_lowercase();
-    SLASH_COMMANDS
-        .iter()
-        .copied()
-        .filter(|(c, _)| c.starts_with(&prefix))
-        .take(8)
-        .collect()
+/// Bottom-anchored popover rect above the input, clamped to the conversation area.
+fn popover_rect(conv: Rect, content_w: usize, rows: usize) -> Option<Rect> {
+    if conv.width < 6 || conv.height < 5 {
+        return None;
+    }
+    let w = u16::try_from(content_w + 2)
+        .unwrap_or(u16::MAX)
+        .min(conv.width - 2);
+    let h = u16::try_from(rows + 2)
+        .unwrap_or(u16::MAX)
+        .min(conv.height - 1);
+    Some(Rect::new(conv.x + 1, conv.bottom() - h, w, h))
 }
+
+const SLASH_MENU_ROWS: usize = 10;
 
 pub(crate) fn render_slash_hints(f: &mut Frame, conv_area: Rect, state: &AppState) {
     let pal = state.palette();
-    let matches = matching_slash_commands(&state.input);
-    if matches.is_empty() || conv_area.height < 5 || conv_area.width < 6 {
+    let matches = crate::palette_search::slash_matches(&state.input);
+    if matches.is_empty() {
         return;
     }
-    let h = (matches.len() as u16 + 2)
-        .min(conv_area.height.saturating_sub(1))
-        .min(conv_area.height);
-    let w = 62u16.min(conv_area.width.saturating_sub(2)).max(1);
-    let rect = Rect::new(
-        conv_area.x.saturating_add(1),
-        conv_area
-            .y
-            .saturating_add(conv_area.height.saturating_sub(h)),
-        w,
-        h,
-    )
-    .intersection(conv_area);
-    if rect.width < 4 || rect.height < 3 {
+    // Size to every match, not just the visible rows, so the box never jumps on scroll.
+    let content_w = matches
+        .iter()
+        .map(|(_, d)| 15 + display_width(d))
+        .max()
+        .unwrap_or(0)
+        .max(40);
+    let Some(rect) = popover_rect(conv_area, content_w, matches.len().min(SLASH_MENU_ROWS)) else {
         return;
-    }
+    };
+    let visible = usize::from(rect.height - 2);
+    let sel = state.slash_selected.unwrap_or(0).min(matches.len() - 1);
+    let first = (sel + 1).saturating_sub(visible);
+    let title = if matches.len() > visible {
+        format!(" Commands · {} of {} ", sel + 1, matches.len())
+    } else {
+        " Commands ".to_string()
+    };
     super::modals::paint_glass_shadow(f, conv_area, rect, pal);
     f.render_widget(Clear, rect);
-    let modal_bg = pal.modal_bg();
     let block = Block::default()
-        .title(Span::styled(
-            " Commands · ↑↓ select · Tab complete ",
-            Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
-        ))
+        .title(title)
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(pal.accent))
-        .style(Style::default().bg(modal_bg));
-    let sel = state
-        .slash_hint_selected
-        .min(matches.len().saturating_sub(1));
-    let inner_w = rect.width.saturating_sub(2) as usize;
+        .style(Style::default().bg(pal.modal_bg()));
+    let inner_w = usize::from(rect.width - 2);
     let items: Vec<ListItem> = matches
         .into_iter()
         .enumerate()
+        .skip(first)
+        .take(visible)
         .map(|(i, (c, d))| {
-            let is_sel = i == sel;
-            let desc_budget = inner_w.saturating_sub(16);
-            let desc = truncate_to_width(d, desc_budget);
-            if is_sel {
-                let mut row_txt = format!(" ▸ {c:<12} {desc}");
-                let pad = inner_w.saturating_sub(display_width(&row_txt));
-                row_txt.push_str(&" ".repeat(pad));
-                ListItem::from(Line::from(Span::styled(
-                    row_txt,
-                    Style::default()
-                        .fg(pal.accent_fg)
-                        .bg(pal.accent)
-                        .add_modifier(Modifier::BOLD),
-                )))
+            let (marker, name) = if i == sel {
+                (
+                    "›",
+                    Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+                )
             } else {
-                ListItem::from(Line::from(vec![
-                    Span::styled(
-                        format!("   {c:<12} "),
-                        Style::default().fg(pal.accent).bg(modal_bg),
-                    ),
-                    Span::styled(desc, Style::default().fg(pal.muted).bg(modal_bg)),
-                ]))
-            }
+                (" ", Style::default().fg(pal.text))
+            };
+            ListItem::from(Line::from(vec![
+                Span::styled(format!("{marker} {c:<12} "), name),
+                Span::styled(
+                    truncate_to_width(d, inner_w.saturating_sub(15)),
+                    Style::default().fg(if i == sel { pal.text } else { pal.muted }),
+                ),
+            ]))
+        })
+        .collect();
+    f.render_widget(List::new(items).block(block), rect);
+}
+
+const SHORTCUTS: &[(&str, &str)] = &[
+    ("Ctrl+K", "Commands, themes, models and sessions"),
+    ("Ctrl+S", "Switch session"),
+    ("Ctrl+M", "Switch model"),
+    ("Ctrl+T", "Change thinking level"),
+    ("Ctrl+R", "Search this conversation"),
+    ("Ctrl+F", "Subagents"),
+    ("Ctrl+J", "New line"),
+    ("Ctrl+V", "Attach a screenshot"),
+    ("Esc", "Stop the reply, or clear the draft"),
+    ("/help", "Everything else"),
+];
+
+/// Quick key reference shown while the draft is exactly `?`. Typing on dismisses it.
+pub(crate) fn render_shortcut_hints(f: &mut Frame, conv_area: Rect, state: &AppState) {
+    let pal = state.palette();
+    let Some(rect) = popover_rect(conv_area, 48, SHORTCUTS.len()) else {
+        return;
+    };
+    super::modals::paint_glass_shadow(f, conv_area, rect, pal);
+    f.render_widget(Clear, rect);
+    let block = Block::default()
+        .title(" Shortcuts ")
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(pal.accent))
+        .style(Style::default().bg(pal.modal_bg()));
+    let inner_w = usize::from(rect.width - 2);
+    let items: Vec<ListItem> = SHORTCUTS
+        .iter()
+        .map(|(k, d)| {
+            ListItem::from(Line::from(vec![
+                Span::styled(format!("  {k:<8} "), Style::default().fg(pal.accent)),
+                Span::styled(
+                    truncate_to_width(d, inner_w.saturating_sub(11)),
+                    Style::default().fg(pal.text),
+                ),
+            ]))
         })
         .collect();
     f.render_widget(List::new(items).block(block), rect);

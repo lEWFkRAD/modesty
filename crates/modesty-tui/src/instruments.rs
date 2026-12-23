@@ -117,6 +117,14 @@ pub(crate) fn corner(f: &mut Frame, a: Rect, s: &AppState) {
     if a.height < 2 || a.width < 31 {
         return;
     }
+    // Before the first measurement every cell would be a dash, so show nothing.
+    let measured = s.last_tok_s > 0.
+        || s.kv_used > 0
+        || s.dark.samples.first_ms.is_some()
+        || s.dark.samples.cache_hit.is_some();
+    if !measured && !s.is_streaming() {
+        return;
+    }
     let speed = if s.last_tok_s.is_finite() && s.last_tok_s > 0. {
         format!("{:.1}", s.last_tok_s)
     } else {

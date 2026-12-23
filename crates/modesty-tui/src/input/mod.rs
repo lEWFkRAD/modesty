@@ -224,7 +224,13 @@ pub(crate) async fn handle_key(
                 return;
             }
             KeyCode::Char('k' | 'K') => {
-                state.recall_followup();
+                // Recall wins when a follow-up is queued. Otherwise Ctrl+K opens the
+                // command palette, the same key the desktop app uses.
+                if state.has_queued_followup() {
+                    state.recall_followup();
+                } else {
+                    open_command_palette(state, runtime).await;
+                }
                 return;
             }
             KeyCode::Char('m') => {
@@ -439,6 +445,14 @@ pub(crate) async fn handle_key(
             state.insert_char('\n');
         }
         KeyCode::Enter => {
+            // Enter runs the highlighted command only after explicit arrow navigation,
+            // so a partial name never triggers a command the user did not choose.
+            if state.slash_selected.is_some() {
+                if let Some(cmd) = selected_slash_command(state) {
+                    state.set_input(cmd.to_string());
+                }
+                state.slash_selected = None;
+            }
             let input = state.expand_input().trim().to_string();
             if input.is_empty() {
                 return;
@@ -458,8 +472,14 @@ pub(crate) async fn handle_key(
                 launch_chat_turn(state, &input, runtime, ev_tx).await;
             }
         }
-        KeyCode::Backspace => state.backspace(),
-        KeyCode::Delete => state.delete_char(),
+        KeyCode::Backspace => {
+            state.slash_selected = None;
+            state.backspace();
+        }
+        KeyCode::Delete => {
+            state.slash_selected = None;
+            state.delete_char();
+        }
         KeyCode::Left => {
             state.cursor = state.cursor.saturating_sub(1);
         }
@@ -472,16 +492,10 @@ pub(crate) async fn handle_key(
         KeyCode::Tab => {
             // 1. Slash command completion (honors ↑/↓ popover selection)
             if state.input.starts_with('/') && !state.input.contains(' ') {
-                let matches = crate::render::input_bar::matching_slash_commands(&state.input);
-                if !matches.is_empty() {
-                    let sel = state
-                        .slash_hint_selected
-                        .min(matches.len().saturating_sub(1));
-                    if let Some((cmd, _)) = matches.get(sel) {
-                        state.set_input((*cmd).to_string());
-                        state.slash_hint_selected = 0;
-                        return;
-                    }
+                if let Some(cmd) = selected_slash_command(state) {
+                    state.set_input(cmd.to_string());
+                    state.slash_selected = None;
+                    return;
                 }
             }
             // 2. `@file` fuzzy completion
@@ -528,21 +542,9 @@ pub(crate) async fn handle_key(
                 }
             }
         }
+        KeyCode::Up if slash_menu_open(state) => move_slash_selection(state, false),
+        KeyCode::Down if slash_menu_open(state) => move_slash_selection(state, true),
         KeyCode::Up => {
-            if state.input.starts_with('/') && !state.input.contains(' ') {
-                let matches = crate::render::input_bar::matching_slash_commands(&state.input);
-                if !matches.is_empty() {
-                    let sel = state
-                        .slash_hint_selected
-                        .min(matches.len().saturating_sub(1));
-                    state.slash_hint_selected = if sel == 0 {
-                        matches.len().saturating_sub(1)
-                    } else {
-                        sel - 1
-                    };
-                    return;
-                }
-            }
             let cur_byte = state.cursor_byte_idx();
             if let Some((_, query)) =
                 crate::palette_search::active_at_mention(&state.input, cur_byte)
@@ -576,16 +578,6 @@ pub(crate) async fn handle_key(
             }
         }
         KeyCode::Down => {
-            if state.input.starts_with('/') && !state.input.contains(' ') {
-                let matches = crate::render::input_bar::matching_slash_commands(&state.input);
-                if !matches.is_empty() {
-                    let sel = state
-                        .slash_hint_selected
-                        .min(matches.len().saturating_sub(1));
-                    state.slash_hint_selected = (sel + 1) % matches.len();
-                    return;
-                }
-            }
             let cur_byte = state.cursor_byte_idx();
             if let Some((_, query)) =
                 crate::palette_search::active_at_mention(&state.input, cur_byte)
@@ -633,6 +625,7 @@ pub(crate) async fn handle_key(
             }
         }
         KeyCode::Char(c) => {
+            state.slash_selected = None;
             state.insert_char(c);
             if c == '@' {
                 ensure_workspace_files_loaded(state);
@@ -641,6 +634,30 @@ pub(crate) async fn handle_key(
         }
         _ => {}
     }
+}
+
+/// True while the slash menu is showing. Recalled history keeps its own arrow keys.
+fn slash_menu_open(state: &AppState) -> bool {
+    state.history_idx.is_none() && !crate::palette_search::slash_matches(&state.input).is_empty()
+}
+
+fn selected_slash_command(state: &AppState) -> Option<&'static str> {
+    let matches = crate::palette_search::slash_matches(&state.input);
+    let last = matches.len().checked_sub(1)?;
+    Some(matches[state.slash_selected.unwrap_or(0).min(last)].0)
+}
+
+fn move_slash_selection(state: &mut AppState, down: bool) {
+    let n = crate::palette_search::slash_matches(&state.input).len();
+    if n == 0 {
+        return;
+    }
+    let cur = state.slash_selected.unwrap_or(0).min(n - 1);
+    state.slash_selected = Some(if down {
+        (cur + 1) % n
+    } else {
+        (cur + n - 1) % n
+    });
 }
 
 fn ensure_workspace_files_loaded(state: &mut AppState) {

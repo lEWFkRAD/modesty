@@ -734,7 +734,7 @@ pub(crate) async fn handle_command(
         "/help" => {
             let mut text = String::from(
                 "── Shortcuts ──\n\
-                 • Enter queue while working · Ctrl+K recall · Ctrl+D steer next round\n\
+                 • Enter queue while working · Ctrl+K recall queued or open commands · Ctrl+D steer next round\n\
                  • F6 Mission · arrows select · Enter inspect · Esc return\n\
                  • Artifacts: c copy · p path · o open · X ZIP · b/n PDF pages\n\
                  • F8 Dictate/finish (Linux) · Ctrl+Z Restore cleared input\n\

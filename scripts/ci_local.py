@@ -11,24 +11,31 @@ Usage:
   python3 scripts/ci_local.py --list              # list gate names
   python3 scripts/ci_local.py --offline           # pass --offline to cargo
 
-Gates: fmt, scripts, desktop, rust-test, clippy, rust-build
+Gates: fmt, scripts, desktop, rust-test, clippy, rust-build, licenses
 The Windows-only jobs from ci.yml (rust-windows) are reported as skipped on
 Linux hosts; run those on a Windows desk or via the cross toolchain.
 """
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover - Python < 3.11 fallback
+    tomllib = None
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = ROOT / "scripts"
 
 # Gate order matters: cheap/fast gates run first so you get signal early.
-GATE_ORDER = ["fmt", "scripts", "desktop", "rust-test", "clippy", "rust-build"]
+GATE_ORDER = ["fmt", "scripts", "desktop", "rust-test", "clippy", "rust-build", "licenses"]
 
 SCRIPT_TEST_MODULES = [
     "test_browser_mcp",
@@ -37,6 +44,7 @@ SCRIPT_TEST_MODULES = [
     "test_rsi_v2",
     "test_team_wiki_http_mcp",
     "test_ci_local",
+    "test_licenses_gate",
     "test_triage_loop",
     "test_modesty_sentinel",
     "test_sight_suite",
@@ -183,6 +191,269 @@ def gate_rust_build(log: list[str], offline: bool = False) -> bool:
     return _run([str(binary), "--version"], ROOT, log) and _run([str(binary), "personas"], ROOT, log)
 
 
+_REQUIRED_MPL_CRATES = (
+    "cssparser",
+    "cssparser-macros",
+    "dtoa-short",
+    "option-ext",
+    "selectors",
+)
+_REQUIRED_ELECTION_CRATES = ("r-efi", "ryu")
+_REQUIRED_OFL_FONTS = (
+    ("Chakra Petch", "ChakraPetch"),
+    ("Fraunces",),
+    ("Nunito",),
+    ("Lora",),
+    ("Karla",),
+    ("Atkinson Hyperlegible", "AtkinsonHyperlegible"),
+)
+
+
+def _parse_deny_licenses(deny_path: Path) -> tuple[bool, set[str], str]:
+    if not deny_path.exists():
+        return False, set(), f"FAIL: missing {deny_path.name}"
+    raw_text = deny_path.read_text(encoding="utf-8")
+    if tomllib is not None:
+        try:
+            data = tomllib.loads(raw_text)
+        except Exception as exc:
+            return False, set(), f"FAIL: invalid TOML in {deny_path.name}: {exc}"
+        licenses = data.get("licenses")
+    else:
+        licenses = _fallback_parse_licenses_toml(raw_text)
+    if not isinstance(licenses, dict):
+        return False, set(), f"FAIL: [licenses] section missing in {deny_path.name}"
+    for bad_key in ("unlicensed", "deny", "copyleft", "default"):
+        if bad_key in licenses:
+            return (
+                False,
+                set(),
+                f"FAIL: invalid cargo-deny v1 key [licenses].{bad_key} in {deny_path.name}",
+            )
+    if licenses.get("version") != 2:
+        return False, set(), f"FAIL: [licenses].version must be 2 in {deny_path.name}"
+    allow = licenses.get("allow")
+    if not isinstance(allow, list) or not allow or not all(isinstance(x, str) and x.strip() for x in allow):
+        return False, set(), f"FAIL: [licenses].allow must be a non-empty list in {deny_path.name}"
+    return True, {x.strip() for x in allow}, ""
+
+
+def _fallback_parse_licenses_toml(raw_text: str) -> dict | None:
+    in_licenses = False
+    section: dict[str, object] = {}
+    lines = raw_text.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i].split("#", 1)[0].strip()
+        i += 1
+        if not line:
+            continue
+        if line.startswith("["):
+            in_licenses = line == "[licenses]"
+            continue
+        if not in_licenses or "=" not in line:
+            continue
+        key, val = [part.strip() for part in line.split("=", 1)]
+        if val.startswith("["):
+            buf = val
+            while "]" not in buf and i < len(lines):
+                buf += " " + lines[i].split("#", 1)[0].strip()
+                i += 1
+            section[key] = [m.group(1) for m in re.finditer(r'"([^"]+)"', buf)]
+        elif val.isdigit():
+            section[key] = int(val)
+        elif val.startswith('"') and val.endswith('"'):
+            section[key] = val[1:-1]
+        else:
+            section[key] = val
+    return section if section else None
+
+
+def _tokenize_spdx(expr: str) -> list[str]:
+    tokens: list[str] = []
+    i = 0
+    n = len(expr)
+    while i < n:
+        ch = expr[i]
+        if ch.isspace():
+            i += 1
+        elif ch in ("(", ")"):
+            tokens.append(ch)
+            i += 1
+        elif ch == "/":
+            tokens.append("OR")
+            i += 1
+        else:
+            j = i
+            while j < n and not expr[j].isspace() and expr[j] not in ("(", ")", "/"):
+                j += 1
+            tokens.append(expr[i:j])
+            i = j
+    return tokens
+
+
+def evaluate_spdx_expression(expr: str, allowed: set[str]) -> bool:
+    """Evaluate an SPDX license expression against an allowlist (handles AND/OR/WITH/parens and '/')."""
+    if not expr or not expr.strip():
+        return False
+    tokens = _tokenize_spdx(expr)
+    if not tokens:
+        return False
+    pos = 0
+
+    def peek() -> str | None:
+        return tokens[pos] if pos < len(tokens) else None
+
+    def consume() -> str:
+        nonlocal pos
+        tok = tokens[pos]
+        pos += 1
+        return tok
+
+    def parse_or() -> bool:
+        val = parse_and()
+        while peek() == "OR":
+            consume()
+            rhs = parse_and()
+            val = val or rhs
+        return val
+
+    def parse_and() -> bool:
+        val = parse_atom()
+        while peek() == "AND":
+            consume()
+            rhs = parse_atom()
+            val = val and rhs
+        return val
+
+    def parse_atom() -> bool:
+        tok = peek()
+        if tok is None:
+            raise ValueError(f"unexpected end of SPDX expression: {expr!r}")
+        if tok == "(":
+            consume()
+            val = parse_or()
+            if peek() != ")":
+                raise ValueError(f"missing closing ')' in SPDX expression: {expr!r}")
+            consume()
+            return val
+        if tok in (")", "AND", "OR", "WITH"):
+            raise ValueError(f"unexpected token {tok!r} in SPDX expression: {expr!r}")
+        ident = consume()
+        if peek() == "WITH":
+            consume()
+            exc = peek()
+            if exc is None or exc in ("(", ")", "AND", "OR", "WITH"):
+                raise ValueError(f"missing exception after WITH in SPDX expression: {expr!r}")
+            ident = f"{ident} WITH {consume()}"
+        return ident in allowed
+
+    result = parse_or()
+    if pos != len(tokens):
+        raise ValueError(f"trailing tokens in SPDX expression: {expr!r}")
+    return result
+
+
+def gate_licenses(log: list[str], offline: bool = False) -> bool:
+    ok_toml, allowed, err_msg = _parse_deny_licenses(ROOT / "deny.toml")
+    if not ok_toml:
+        log.append(err_msg)
+        return False
+
+    if shutil.which("cargo") is None:
+        return _missing_tool("cargo", log)
+
+    cmd = ["cargo", "metadata", "--format-version", "1", *_cargo_args(offline)]
+    log.append(f"$ {' '.join(cmd)}  (cwd={ROOT})")
+    try:
+        proc = subprocess.run(
+            cmd, cwd=str(ROOT), capture_output=True, text=True, timeout=300
+        )
+    except FileNotFoundError as exc:
+        log.append(f"FAIL: command not found ({exc})")
+        return False
+    except subprocess.TimeoutExpired:
+        log.append("FAIL: cargo metadata timed out after 300s")
+        return False
+    if proc.returncode != 0:
+        tail = ((proc.stdout or "") + (proc.stderr or "")).strip().splitlines()[-20:]
+        log.extend(tail)
+        log.append(f"exit={proc.returncode}")
+        return False
+
+    try:
+        meta = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        log.append(f"FAIL: invalid cargo metadata JSON: {exc}")
+        return False
+
+    ws_ids = set(meta.get("workspace_members") or [])
+    packages = meta.get("packages") or []
+    external = [p for p in packages if p.get("id") not in ws_ids]
+    if not external:
+        log.append("FAIL: cargo metadata returned zero external crates")
+        return False
+
+    violations: list[str] = []
+    for pkg in external:
+        name = pkg.get("name", "<unknown>")
+        version = pkg.get("version", "?")
+        spdx = (pkg.get("license") or "").strip()
+        try:
+            passed = evaluate_spdx_expression(spdx, allowed)
+        except ValueError as exc:
+            violations.append(f"{name} {version}: invalid SPDX ({exc})")
+            continue
+        if not passed:
+            violations.append(f"{name} {version}: disallowed or missing license ({spdx or '<NONE>'})")
+
+    if violations:
+        log.append(f"FAIL: {len(violations)} crate license violation(s):")
+        log.extend(f"  - {v}" for v in violations[:30])
+        return False
+
+    for doc_name in ("THIRD_PARTY_LICENSES.md", "NOTICE"):
+        doc_path = ROOT / doc_name
+        if not doc_path.exists():
+            log.append(f"FAIL: missing {doc_name}")
+            return False
+        text = doc_path.read_text(encoding="utf-8")
+        if "\u2014" in text:
+            log.append(f"FAIL: em dash found in {doc_name}")
+            return False
+        for crate_name in (*_REQUIRED_MPL_CRATES, *_REQUIRED_ELECTION_CRATES):
+            if crate_name not in text:
+                log.append(f"FAIL: {doc_name} missing required crate attribution: {crate_name}")
+                return False
+        for aliases in _REQUIRED_OFL_FONTS:
+            if not any(alias in text for alias in aliases):
+                log.append(f"FAIL: {doc_name} missing required OFL font attribution: {aliases[0]}")
+                return False
+
+    sec_path = ROOT / "SECURITY.md"
+    if not sec_path.exists():
+        log.append("FAIL: missing SECURITY.md")
+        return False
+    sec_text = sec_path.read_text(encoding="utf-8")
+    if "\u2014" in sec_text:
+        log.append("FAIL: em dash found in SECURITY.md")
+        return False
+    sec_lower = sec_text.lower()
+    for stale in ("electron", "contextisolation", "nodeintegration"):
+        if stale in sec_lower:
+            log.append(f"FAIL: SECURITY.md contains stale reference {stale!r}")
+            return False
+    for required in ("tao", "wry", "modesty-relay", "security@onyxisystems.com"):
+        if required not in sec_lower:
+            log.append(f"FAIL: SECURITY.md missing required detail {required!r}")
+            return False
+
+    log.append(
+        f"licenses ok: {len(external)} external crates, 5 MPL-2.0 crates, 6 SIL OFL 1.1 fonts, SECURITY.md verified"
+    )
+    return True
+
+
 GATES = {
     "fmt": gate_fmt,
     "scripts": gate_scripts,
@@ -190,6 +461,7 @@ GATES = {
     "rust-test": gate_rust_test,
     "clippy": gate_clippy,
     "rust-build": gate_rust_build,
+    "licenses": gate_licenses,
 }
 
 

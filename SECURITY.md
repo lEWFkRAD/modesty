@@ -1,25 +1,39 @@
 # Security Policy
 
-## Security Model & Hard Invariants
+## Security Architecture and Hard Invariants
 
-Modesty is a local-first agent harness that executes filesystem edits, shell commands, and MCP plugin tools on behalf of an LLM. Its security architecture relies on defense-in-depth invariants enforced in Rust:
+Modesty is a local-first AI agent harness and native desktop client that executes filesystem edits, shell commands, and MCP connector tools under defense-in-depth controls enforced in Rust:
 
-1. **Encrypted Secrets Vault (`modesty-secrets`):**
-   - Secrets are encrypted at rest in `~/.modesty/vault.enc` using `XChaCha20-Poly1305` with a `0600` local keyfile (`master.key`) or Argon2id-derived passphrase key.
-   - Plugins receive only explicitly declared `secret_scopes` via `secret://<scope>/<name>` handles.
-   - HTTP `GET /api/secrets` returns only handle names—never raw secret values.
-2. **Automatic Output Redaction (`SecretRedactor`):**
-   - All vault secret values (`>= 6` chars) and built-in token patterns (`sk-...`, `ghp_...`, `xox[baprs]-...`, `Bearer ...`, PEM private keys) are scrubbed to `[REDACTED]` before entering model history, tool outcomes, `audit.db`, `rsi.db`, or external memory retains.
-3. **Tiered Effect Policy & Hard-Deny Commands (`modesty-effects`):**
-   - Destructive patterns (`rm -rf /`, `mkfs`, `dd if=`, fork bombs, `shutdown`, `reboot`, plus user-configured `deny_command_patterns`) always evaluate to `EffectDecision::Deny`—even when auto-approval / `--yolo` mode is enabled.
-4. **Symlink-Safe Atomic Diff Application:**
-   - `apply_unified_diff` rejects path traversal (`..`), absolute paths, and symlinks whose canonicalized target escapes `repo_dir`. Backups are captured before writes and automatically restored on write error.
-5. **Append-Only Audit Trail:**
-   - `~/.modesty/audit.db` enforces `BEFORE UPDATE` and `BEFORE DELETE` SQLite triggers so audit records cannot be mutated or erased via SQL.
-6. **Sandboxed Desktop Previews (`desktop/`):**
-   - Electron runs with `contextIsolation: true` and `nodeIntegration: false`.
-   - Inline HTML/SVG previews render inside `<iframe sandbox="allow-scripts">` without `allow-same-origin`.
-   - Local file preview IPC restricts reads to the user's home directory or `/tmp` and allowlisted extensions (`.html`, `.htm`, `.svg`).
+1. **Native Desktop WebView Shell (`crates/modesty-desktop`):**
+   - Built on native Rust `tao` windowing and `wry` platform WebView (WebKitGTK on Linux, WebView2 on Windows, WKWebView on macOS), serving bundled renderer assets locally over the custom `modesty://` protocol.
+   - Enforces a strict Content Security Policy (CSP) blocking remote script execution and `eval`.
+   - Renders inline HTML and SVG previews inside sandboxed `<iframe sandbox="allow-scripts">` frames without `allow-same-origin`.
+   - Restricts native file-open requests to allowlisted extensions and blocks access to sensitive credential directories (`is_sensitive_home_path`).
+   - Enforces default-deny / explicit user-consent gating for camera and microphone permissions.
+
+2. **Encrypted Secrets Vault (`modesty-secrets`):**
+   - Stores credentials encrypted at rest in `~/.modesty/vault.enc` using `XChaCha20-Poly1305` with a `0600` local keyfile (`master.key`) or an Argon2id-derived passphrase key, with key material zeroized on drop.
+   - Connectors and MCP plugins receive only explicitly declared `secret_scopes` via `secret://<scope>/<name>` handles.
+   - `GET /api/secrets` returns handle names only and never exposes raw secret values.
+
+3. **Automatic Output Redaction (`SecretRedactor`):**
+   - Vault secret values (`>= 6` characters) and built-in credential patterns (`sk-...`, `ghp_...`, `xox[baprs]-...`, `Bearer ...`, PEM private keys) are scrubbed to `[REDACTED]` before entering model history, tool outcomes, `audit.db`, `rsi.db`, diagnostics, or external memory retains.
+
+4. **Tiered Effect Policy, SSRF Guard, and Append-Only Audit Log (`modesty-effects`):**
+   - Hard-deny patterns (`rm -rf /`, `mkfs`, `dd if=`, fork bombs, `shutdown`, `reboot`, plus configured `deny_command_patterns`) always evaluate to `EffectDecision::Deny`, even when auto-approve mode is enabled.
+   - Outbound HTTP fetches validate resolved DNS addresses through `is_blocked_ip` to block loopback, private, link-local, and metadata SSRF targets.
+   - `apply_unified_diff` rejects path traversal (`..`), absolute paths, and symlinks whose canonicalized target escapes `repo_dir`, taking backups before writes and restoring on error.
+   - `~/.modesty/audit.db` enforces `BEFORE UPDATE` and `BEFORE DELETE` SQLite triggers and a SHA-256 hash chain (`v2`) so audit records remain tamper-evident and append-only.
+
+5. **Compartmented Workspace Scopes (`crates/modesty-core/src/scopes.rs`):**
+   - Vaulted and client-isolated scopes enforce `no_rsi_export`, `local_only`, egress isolation, and firm-locked configuration merging so restricted client data cannot leak into training exports or external providers.
+
+6. **End-to-End Encrypted Peer Messaging and Relay (`modesty-peer`, `modesty-relay`):**
+   - Peer sessions use P-256 identity keys, ephemeral ECDH key exchange, and `XChaCha20-Poly1305` authenticated envelopes.
+   - `modesty-relay` acts as a zero-knowledge transport and store-and-forward relay without access to plaintext message payloads.
+
+7. **Cryptographically Signed Software Updates:**
+   - Update manifests (`UpdatesManifest`) use `p256` ECDSA signatures verified against pinned release verifying keys (`ecdsa-p256-sha256`), paired with SHA-256 artifact digests before installing desktop or gateway updates.
 
 ## Supported Versions
 
@@ -29,10 +43,16 @@ Modesty is a local-first agent harness that executes filesystem edits, shell com
 
 ## Reporting a Vulnerability
 
-If you discover a security vulnerability (secret leakage, policy bypass, path traversal, sandbox escape, or auth bypass):
+If you discover a security vulnerability (such as secret leakage, policy or scope bypass, SSRF, path traversal, WebView sandbox escape, signature bypass, or authentication bypass):
 
-1. **Please do NOT file a public GitHub issue.**
-2. Use GitHub's **Private Vulnerability Reporting** ("Security" tab -> "Report a vulnerability") on this repository, or contact the maintainer directly.
-3. Include a clear description, reproduction steps or minimal proof-of-concept, affected crate/file, and any suggested mitigation.
+1. **Do NOT open a public GitHub issue, discussion, or pull request.**
+2. Email **security@onyxisystems.com** (or follow the disclosure instructions at **https://onyxisystems.com/security**), or use GitHub Private Vulnerability Reporting on the repository if available to you.
+3. Include a clear description, affected crate or file, reproduction steps or a minimal proof of concept, and any suggested mitigation.
 
-We aim to acknowledge reports within 48 hours and coordinate a fix and advisory before public disclosure.
+## Commercial Disclosure SLAs
+
+Onyx Intelligence Systems LLC operates the following coordinated vulnerability disclosure schedule:
+
+- **Initial acknowledgement:** within 48 hours of receipt.
+- **Severity triage and validation:** within 7 calendar days of receipt.
+- **Remediation and coordinated disclosure:** target resolution within 90 calendar days (faster for critical active-exploitation findings), with optional researcher credit upon mutual consent after a fix is released.

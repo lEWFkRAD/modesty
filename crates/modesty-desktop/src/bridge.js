@@ -54,6 +54,10 @@
     setGlassWindow: (enabled) => invoke('desktop:set-glass-window', { enabled: Boolean(enabled) }),
     focusWebview: () => invoke('focus_webview'),
     setUiScale: (scale) => invoke('desktop:set-ui-scale', { scale: Number(scale) }),
+    getPermissions: () => invoke('desktop:get-permissions'),
+    setPermission: (kind, granted) =>
+      invoke('desktop:set-permission', { kind: String(kind || ''), granted: Boolean(granted) }),
+    onPermissionDenied: (cb) => on('modesty:permission-denied', cb),
     launchDesktopHologram: () => invoke('desktop:launch-hologram'),
     launchWidget: () => invoke('desktop:launch-widget'),
     relaunch: () => invoke('desktop:relaunch'),

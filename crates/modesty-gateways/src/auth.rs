@@ -118,6 +118,31 @@ pub(crate) async fn host_header_guard(
     next.run(req).await
 }
 
+/// Returns `true` when requests arriving under `headers` must present a valid
+/// `gateway_token`.
+///
+/// Every non-loopback host (public domains, RFC1918 LAN IPs, Tailscale CGNAT IPs,
+/// and `.ts.net` hosts) requires authentication so shared office networks or tailnets
+/// never get unauthenticated access. Loopback hosts also require auth when
+/// `MODESTY_REQUIRE_LOOPBACK_AUTH=1`.
+pub(crate) fn requires_token_auth(headers: &HeaderMap) -> bool {
+    let require_loopback = std::env::var("MODESTY_REQUIRE_LOOPBACK_AUTH")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE"));
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let normalized = normalize_host(host);
+    if normalized.is_empty() {
+        return require_loopback;
+    }
+    if is_loopback_host(normalized) {
+        return require_loopback;
+    }
+    true
+}
+
 pub(crate) fn is_public_host(headers: &HeaderMap) -> bool {
     let host = headers
         .get(header::HOST)
@@ -208,23 +233,66 @@ pub(crate) fn auth_rate_limiter() -> &'static std::sync::Mutex<AuthRateState> {
     LIMITER.get_or_init(|| std::sync::Mutex::new(AuthRateState::default()))
 }
 
-pub(crate) fn auth_client_key(headers: &HeaderMap) -> String {
-    if let Some(cf) = headers
-        .get("cf-connecting-ip")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return cf.to_string();
+pub(crate) fn trusted_proxies_from_env() -> std::collections::HashSet<std::net::IpAddr> {
+    let mut set = std::collections::HashSet::new();
+    if let Ok(raw) = std::env::var("MODESTY_TRUSTED_PROXIES") {
+        for part in raw.split(',') {
+            if let Ok(ip) = part.trim().parse::<std::net::IpAddr>() {
+                set.insert(ip);
+            }
+        }
     }
-    if let Some(xff) = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return xff.to_string();
+    set
+}
+
+fn is_trusted_proxy_peer(peer_ip: std::net::IpAddr, headers: &HeaderMap) -> bool {
+    if trusted_proxies_from_env().contains(&peer_ip) {
+        return true;
+    }
+    // Local reverse proxies (cloudflared, Tailscale Funnel, local nginx) connect over
+    // loopback while forwarding a public Host header. Honor proxy headers in that case
+    // unless explicitly disabled via `MODESTY_TRUST_LOOPBACK_PROXY=0`.
+    if peer_ip.is_loopback() && is_public_host(headers) {
+        let disabled = std::env::var("MODESTY_TRUST_LOOPBACK_PROXY")
+            .ok()
+            .is_some_and(|v| matches!(v.trim(), "0" | "false" | "FALSE"));
+        return !disabled;
+    }
+    false
+}
+
+/// Derive a rate-limiting client key without blindly trusting spoofable proxy headers.
+/// `CF-Connecting-IP` and `X-Forwarded-For` are honored ONLY when the actual TCP peer IP
+/// is explicitly trusted via `MODESTY_TRUSTED_PROXIES` or is a local loopback reverse proxy
+/// forwarding a public host (unless `MODESTY_TRUST_LOOPBACK_PROXY=0`).
+pub(crate) fn auth_client_key_for_peer(
+    headers: &HeaderMap,
+    peer_ip: Option<std::net::IpAddr>,
+) -> String {
+    if let Some(ip) = peer_ip {
+        if is_trusted_proxy_peer(ip, headers) {
+            if let Some(cf) = headers
+                .get("cf-connecting-ip")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return cf.to_string();
+            }
+            if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+                let trusted = trusted_proxies_from_env();
+                for candidate in xff.rsplit(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    if let Ok(parsed) = candidate.parse::<std::net::IpAddr>() {
+                        if !trusted.contains(&parsed) {
+                            return parsed.to_string();
+                        }
+                    } else {
+                        return candidate.to_string();
+                    }
+                }
+            }
+        }
+        return ip.to_string();
     }
     "local".to_string()
 }
@@ -405,10 +473,14 @@ pub(crate) struct AuthLoginReq {
 
 pub(crate) async fn api_auth_login(
     State(rt): State<Arc<ModestyRuntime>>,
+    extensions: axum::http::Extensions,
     headers: HeaderMap,
     Json(req): Json<AuthLoginReq>,
 ) -> axum::response::Response {
-    let client_key = auth_client_key(&headers);
+    let peer_ip = extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|c| c.0.ip());
+    let client_key = auth_client_key_for_peer(&headers, peer_ip);
     if is_auth_per_key_rate_limited(&client_key) {
         return rate_limited_response();
     }
@@ -438,7 +510,7 @@ pub(crate) async fn api_auth_login(
             (StatusCode::OK, resp_headers, Json(json!({ "ok": true }))).into_response()
         }
         None => {
-            if is_public_host(&headers) {
+            if requires_token_auth(&headers) {
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
                     [(header::CACHE_CONTROL, "no-store")],
@@ -472,18 +544,23 @@ pub(crate) async fn api_auth_logout(headers: HeaderMap) -> impl IntoResponse {
 
 pub(crate) async fn api_auth_check(
     State(rt): State<Arc<ModestyRuntime>>,
+    extensions: axum::http::Extensions,
     headers: HeaderMap,
 ) -> axum::response::Response {
     let pub_host = is_public_host(&headers);
-    if !pub_host {
+    let auth_req = requires_token_auth(&headers);
+    if !auth_req {
         return Json(json!({
             "authenticated": true,
-            "public_host": false,
+            "public_host": pub_host,
             "auth_required": false,
         }))
         .into_response();
     }
-    let client_key = auth_client_key(&headers);
+    let peer_ip = extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|c| c.0.ip());
+    let client_key = auth_client_key_for_peer(&headers, peer_ip);
     let provided = extract_bearer_token(&headers).or_else(|| extract_cookie_token(&headers));
     if provided.is_some() && is_auth_per_key_rate_limited(&client_key) {
         return rate_limited_response();
@@ -501,28 +578,21 @@ pub(crate) async fn api_auth_check(
     }
     Json(json!({
         "authenticated": authenticated,
-        "public_host": true,
+        "public_host": pub_host,
         "auth_required": true,
     }))
     .into_response()
 }
 
-/// Token gate for the public Cloudflare hostname.
-/// Loopback callers and the tailnet Serve host are already access-controlled,
-/// so only requests arriving under `MODESTY_PUBLIC_HOST` (default `modesty.onyxisystems.com`,
-/// matched case-insensitively with optional `:port` stripped) must present the shared token
-/// from `<data_dir>/gateway_token` via:
-///   (a) `Authorization: Bearer <token>` (native iOS / API clients),
-///   (b) `HttpOnly; Secure; SameSite=Lax` cookie `modesty_session=<token>` (Safari PWA), or
-///   (c) `?token=<token>` on `/api/file` & `/api/raw/*` (native iOS AVPlayer/WKWebView/AsyncImage)
-///       plus initial `GET /?token=<token>` bootstrap redirect that sets the cookie & strips `?token=`.
-/// Fails closed when the token file is missing.
+/// Token gate for all non-loopback hosts (public host, LAN IPs, Tailscale IPs, `.ts.net`)
+/// and optionally loopback when `MODESTY_REQUIRE_LOOPBACK_AUTH=1`.
+/// Fails closed when the `gateway_token` file is missing.
 pub(crate) async fn public_host_token_gate(
     State(rt): State<Arc<ModestyRuntime>>,
     req: axum::http::Request<Body>,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    if !is_public_host(req.headers()) {
+    if !requires_token_auth(req.headers()) {
         return next.run(req).await;
     }
 
@@ -537,7 +607,11 @@ pub(crate) async fn public_host_token_gate(
         return next.run(req).await;
     }
 
-    let client_key = auth_client_key(req.headers());
+    let peer_ip = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|c| c.0.ip());
+    let client_key = auth_client_key_for_peer(req.headers(), peer_ip);
     let expected = load_gateway_token(&rt.data_dir_path());
 
     // Initial bootstrap redirect: GET /?token=<valid> sets HttpOnly cookie and strips ?token= from URL

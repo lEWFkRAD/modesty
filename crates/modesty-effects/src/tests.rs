@@ -1384,7 +1384,11 @@ async fn exec_command_preserves_output_above_12kb_and_honors_capture_cap() {
         )
         .await;
     assert!(capped.ok, "unexpected failure: {}", capped.output);
-    assert!(capped.output.contains("stdout capped:"), "expected MAX_CAPTURE_BYTES cap notice, got {} bytes", capped.output.len());
+    assert!(
+        capped.output.contains("stdout capped:"),
+        "expected MAX_CAPTURE_BYTES cap notice, got {} bytes",
+        capped.output.len()
+    );
     assert!(capped.output.len() < 560_000);
 }
 
@@ -1465,4 +1469,46 @@ async fn edit_file_diagnostics_report_empty_old_str_and_nearest_candidate_lines(
     assert!(!missing.ok);
     assert!(missing.output.contains("old_str not found"));
     assert!(missing.output.contains("read_file"));
+}
+
+#[tokio::test]
+async fn shell_command_scrubs_secret_env_vars_and_policy_guards_sensitive_paths() {
+    // 1. WriteFile / EditFile are Medium risk and sensitive paths resist auto_approve.
+    let write_ssh = EffectRequest::WriteFile {
+        path: "~/.ssh/authorized_keys".into(),
+        content: "ssh-ed25519 AAAA".into(),
+    };
+    assert_eq!(write_ssh.risk_tier(), RiskTier::Medium);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, _audit) = engine(tmp.path());
+    eng.set_auto_approve(true);
+    assert_eq!(
+        eng.evaluate(&write_ssh),
+        EffectDecision::Confirm,
+        "auto_approve must not auto-allow writes to ~/.ssh"
+    );
+    assert_eq!(
+        eng.evaluate(&EffectRequest::EditFile {
+            path: "~/.modesty/config.firm.toml".into(),
+            old_str: "a".into(),
+            new_str: "b".into(),
+        }),
+        EffectDecision::Confirm
+    );
+    assert_eq!(
+        eng.evaluate(&EffectRequest::FileAttach {
+            path: "~/.modesty/master.key".into(),
+            label: None,
+        }),
+        EffectDecision::Deny,
+        "FileAttach must hard-deny raw vault/key files"
+    );
+
+    // 2. build_shell_command strips secret env vars from child processes.
+    std::env::set_var("MODESTY_GATEWAY_TOKEN", "top-secret-gateway-token-xyz");
+    let mut cmd =
+        crate::shell::build_shell_command("printf '%s' \"${MODESTY_GATEWAY_TOKEN:-CLEAN}\"");
+    let out = cmd.output().await.unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "CLEAN");
 }

@@ -4,20 +4,43 @@ use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::process::Stdio;
 
+/// Secret credential environment variables stripped from every LLM-spawned child shell
+/// so commands executed by the agent cannot passively read host API keys or gateway tokens.
+pub const SCRUBBED_SHELL_ENV_VARS: &[&str] = &[
+    "MODESTY_GATEWAY_TOKEN",
+    "OPENROUTER_API_KEY",
+    "NOUS_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "BRAVE_API_KEY",
+    "TAVILY_API_KEY",
+    "EXA_API_KEY",
+    "TELEGRAM_BOT_TOKEN",
+    "DISCORD_BOT_TOKEN",
+    "TWILIO_AUTH_TOKEN",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+];
+
 /// Build an async OS-appropriate shell command (`sh -c` on Unix, PowerShell on
-/// Windows with `CREATE_NO_WINDOW` so background commands do not flash consoles).
+/// Windows with `CREATE_NO_WINDOW` so background commands do not flash consoles),
+/// stripping known secret environment variables before spawn.
 pub fn build_shell_command(command: &str) -> tokio::process::Command {
     #[cfg(unix)]
-    {
-        let mut cmd = tokio::process::Command::new("sh");
-        cmd.arg("-c").arg(command).process_group(0);
-        cmd
-    }
+    let mut cmd = {
+        let mut c = tokio::process::Command::new("sh");
+        c.arg("-c").arg(command).process_group(0);
+        c
+    };
     #[cfg(windows)]
-    {
+    let mut cmd = {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let mut cmd = tokio::process::Command::new("powershell.exe");
-        cmd.args([
+        let mut c = tokio::process::Command::new("powershell.exe");
+        c.args([
             "-NoProfile",
             "-NonInteractive",
             "-ExecutionPolicy",
@@ -26,26 +49,31 @@ pub fn build_shell_command(command: &str) -> tokio::process::Command {
             command,
         ])
         .creation_flags(CREATE_NO_WINDOW);
-        cmd
+        c
+    };
+    for var in SCRUBBED_SHELL_ENV_VARS {
+        cmd.env_remove(var);
     }
+    cmd
 }
 
 /// Build a synchronous OS-appropriate shell command (`sh -c` on Unix,
-/// PowerShell on Windows with `CREATE_NO_WINDOW`).
+/// PowerShell on Windows with `CREATE_NO_WINDOW`), stripping known secret
+/// environment variables before spawn.
 pub fn build_sync_shell_command(command: &str) -> std::process::Command {
     #[cfg(unix)]
-    {
+    let mut cmd = {
         use std::os::unix::process::CommandExt;
-        let mut cmd = std::process::Command::new("sh");
-        cmd.arg("-c").arg(command).process_group(0);
-        cmd
-    }
+        let mut c = std::process::Command::new("sh");
+        c.arg("-c").arg(command).process_group(0);
+        c
+    };
     #[cfg(windows)]
-    {
+    let mut cmd = {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let mut cmd = std::process::Command::new("powershell.exe");
-        cmd.args([
+        let mut c = std::process::Command::new("powershell.exe");
+        c.args([
             "-NoProfile",
             "-NonInteractive",
             "-ExecutionPolicy",
@@ -54,8 +82,12 @@ pub fn build_sync_shell_command(command: &str) -> std::process::Command {
             command,
         ])
         .creation_flags(CREATE_NO_WINDOW);
-        cmd
+        c
+    };
+    for var in SCRUBBED_SHELL_ENV_VARS {
+        cmd.env_remove(var);
     }
+    cmd
 }
 
 /// Send a POSIX signal to the entire process group rooted at `pid`.

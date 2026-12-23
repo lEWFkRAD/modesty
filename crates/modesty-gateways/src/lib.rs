@@ -723,10 +723,13 @@ pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<
         .await
         .with_context(|| format!("failed to bind {bind_addr}"))?;
     info!("Modesty web UI listening on http://{bind_addr}");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("web server error")?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .context("web server error")?;
     // The server has stopped: terminate supervised site processes so they do
     // not outlive the gateway, keep holding their ports, or get duplicated by
     // the next gateway start.

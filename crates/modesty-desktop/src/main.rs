@@ -34,6 +34,7 @@ enum UserEvent {
     Ipc { id: u64, cmd: String, args: Value },
     IpcReply { id: u64, ok: bool, payload: Value },
     OpenExternal(String),
+    PermissionDenied(&'static str),
     FocusWebView,
 }
 
@@ -77,9 +78,54 @@ fn write_json_map(path: &Path, map: &serde_json::Map<String, Value>) {
     let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
     if let Ok(text) = serde_json::to_string_pretty(&Value::Object(map.clone())) {
         if fs::write(&tmp, format!("{text}\n")).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+            }
             let _ = fs::rename(&tmp, path);
         }
     }
+}
+
+fn permission_key(kind: PermissionKind) -> Option<&'static str> {
+    match kind {
+        PermissionKind::Microphone => Some("microphone"),
+        PermissionKind::Camera => Some("camera"),
+        PermissionKind::DisplayCapture => Some("displayCapture"),
+        _ => None,
+    }
+}
+
+fn permission_allowed_in_prefs(prefs: &serde_json::Map<String, Value>, key: &str) -> bool {
+    prefs
+        .get("permissions")
+        .and_then(|v| v.as_object())
+        .and_then(|m| m.get(key))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+fn load_media_permissions(prefs: &serde_json::Map<String, Value>) -> Value {
+    json!({
+        "microphone": permission_allowed_in_prefs(prefs, "microphone"),
+        "camera": permission_allowed_in_prefs(prefs, "camera"),
+        "displayCapture": permission_allowed_in_prefs(prefs, "displayCapture"),
+    })
+}
+
+fn is_media_permission_allowed(kind: PermissionKind) -> bool {
+    let Some(key) = permission_key(kind) else {
+        return false;
+    };
+    if std::env::var("MODESTY_ALLOW_MEDIA_PERMISSIONS")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE"))
+    {
+        return true;
+    }
+    let prefs = read_json_map(&desktop_prefs_path());
+    permission_allowed_in_prefs(&prefs, key)
 }
 
 fn patch_json_map(path: &Path, patch: &serde_json::Map<String, Value>) -> Value {
@@ -665,6 +711,36 @@ fn handle_ipc(ctx: IpcCtx<'_>, id: u64, cmd: &str, args: Value) {
             patch_json_map(&desktop_prefs_path(), &patch);
             send_ipc_reply(webview, id, true, &json!({ "ok": true, "uiScale": scale }));
         }
+        "desktop:get-permissions" => {
+            let prefs = read_json_map(&desktop_prefs_path());
+            send_ipc_reply(webview, id, true, &load_media_permissions(&prefs));
+        }
+        "desktop:set-permission" => {
+            let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            let granted = args
+                .get("granted")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if !matches!(kind, "microphone" | "camera" | "displayCapture") {
+                send_ipc_reply(
+                    webview,
+                    id,
+                    false,
+                    &Value::String(format!("unsupported permission kind: {kind}")),
+                );
+                return;
+            }
+            let mut cur = read_json_map(&desktop_prefs_path());
+            let mut perms = cur
+                .get("permissions")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
+            perms.insert(kind.to_string(), Value::Bool(granted));
+            cur.insert("permissions".into(), Value::Object(perms));
+            write_json_map(&desktop_prefs_path(), &cur);
+            send_ipc_reply(webview, id, true, &load_media_permissions(&cur));
+        }
         "desktop:launch-hologram" => {
             let res = if let Some(bin) = find_sibling_binary("modesty-hologram") {
                 match Command::new(bin)
@@ -1098,6 +1174,7 @@ fn main() -> wry::Result<()> {
     let proto_dir = desktop_dir.clone();
     let ipc_proxy = proxy.clone();
     let ext_proxy = proxy.clone();
+    let perm_proxy = proxy.clone();
     let start_url = if widget_mode {
         "modesty://localhost/widget/widget.html"
     } else {
@@ -1106,14 +1183,17 @@ fn main() -> wry::Result<()> {
 
     let builder = WebViewBuilder::new()
         .with_user_agent(format!("ModestyDesktop/{APP_VERSION}"))
-        // WebKitGTK denies getUserMedia (mic/camera) unless the embedder
-        // grants it; without a handler every media request fails with
-        // "request is not allowed by the user agent".
-        .with_permission_handler(|kind| match kind {
-            PermissionKind::Microphone
-            | PermissionKind::Camera
-            | PermissionKind::DisplayCapture => PermissionResponse::Allow,
-            _ => PermissionResponse::Deny,
+        // Default-deny microphone, camera, and screen capture until the user
+        // explicitly grants the capability in desktop preferences.
+        .with_permission_handler(move |kind| {
+            if is_media_permission_allowed(kind) {
+                PermissionResponse::Allow
+            } else {
+                if let Some(key) = permission_key(kind) {
+                    let _ = perm_proxy.send_event(UserEvent::PermissionDenied(key));
+                }
+                PermissionResponse::Deny
+            }
         })
         .with_transparent(widget_mode || glass_window)
         .with_clipboard(true)
@@ -1198,6 +1278,13 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(UserEvent::OpenExternal(url)) => {
                 let _ = handle_open_path(&url);
             }
+            Event::UserEvent(UserEvent::PermissionDenied(kind)) => {
+                let payload = json!({ "kind": kind });
+                let js = format!(
+                    "window.__modestyIpcEmit && window.__modestyIpcEmit('modesty:permission-denied', {payload});"
+                );
+                let _ = webview.evaluate_script(&js);
+            }
             Event::UserEvent(UserEvent::FocusWebView) => {
                 window.set_focus();
                 let _ = webview.focus();
@@ -1237,6 +1324,27 @@ fn main() -> wry::Result<()> {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn media_permissions_default_deny_until_explicitly_granted() {
+        let empty = serde_json::Map::new();
+        assert!(!permission_allowed_in_prefs(&empty, "microphone"));
+        assert!(!permission_allowed_in_prefs(&empty, "camera"));
+        assert!(!permission_allowed_in_prefs(&empty, "displayCapture"));
+        assert_eq!(
+            load_media_permissions(&empty),
+            json!({ "microphone": false, "camera": false, "displayCapture": false })
+        );
+
+        let mut prefs = serde_json::Map::new();
+        prefs.insert(
+            "permissions".into(),
+            json!({ "microphone": true, "camera": false }),
+        );
+        assert!(permission_allowed_in_prefs(&prefs, "microphone"));
+        assert!(!permission_allowed_in_prefs(&prefs, "camera"));
+        assert!(!permission_allowed_in_prefs(&prefs, "displayCapture"));
+    }
 
     #[test]
     fn accepts_webview2_startup_urls_only_on_windows() {

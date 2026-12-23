@@ -398,3 +398,16 @@ test('Turn liveness bar and output mode UI pass M-01 structure and WCAG AA contr
   }
   assert.ok(checkedThemes >= 9, `Expected >= 9 desktop themes checked for --bg-input contrast, got ${checkedThemes}`);
 });
+
+test('Desktop renderer CSP blocks unsafe-inline scripts, external frames, and object/base injection', () => {
+  const html = read('renderer/index.html');
+  const m = html.match(/http-equiv="Content-Security-Policy"\s+content="([^"]+)"/);
+  assert.ok(m, 'index.html must declare a Content-Security-Policy meta tag');
+  const csp = m[1];
+  const scriptSrc = csp.match(/script-src\s+([^;]+)/)?.[1] || '';
+  const frameSrc = csp.match(/frame-src\s+([^;]+)/)?.[1] || '';
+  assert.ok(!scriptSrc.includes("'unsafe-inline'"), `script-src must not allow unsafe-inline: ${scriptSrc}`);
+  assert.ok(!frameSrc.includes('https:'), `frame-src must not allow arbitrary https framing: ${frameSrc}`);
+  assert.ok(csp.includes("object-src 'none'"), 'CSP must set object-src none');
+  assert.ok(csp.includes("base-uri 'none'"), 'CSP must set base-uri none');
+});

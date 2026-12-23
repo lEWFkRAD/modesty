@@ -182,12 +182,20 @@ impl EffectEngine {
         match decision {
             EffectDecision::Deny => EffectDecision::Deny,
             // Never allow the session auto_approve toggle to silently escalate
-            // host binary self-rebuilds or external outbound messages.
+            // host binary self-rebuilds, external outbound messages, or writes to
+            // sensitive credential/shell/Modesty config paths.
             EffectDecision::Confirm
                 if self.is_auto_approve()
                     && !matches!(
                         req,
                         EffectRequest::SelfRebuild { .. } | EffectRequest::SendMessage { .. }
+                    )
+                    && !matches!(
+                        req,
+                        EffectRequest::WriteFile { path, .. }
+                            | EffectRequest::EditFile { path, .. }
+                            | EffectRequest::FileAttach { path, .. }
+                            if crate::policy::is_sensitive_target_path(path)
                     ) =>
             {
                 EffectDecision::Auto

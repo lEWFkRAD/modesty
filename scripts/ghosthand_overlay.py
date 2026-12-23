@@ -329,10 +329,11 @@ class FullscreenCalibratorWindow(Gtk.Window):
         self._status = (
             "Look right at the center bullseye and press Space or Click (Esc cancels)"
             if recenter_only
-            else "Aim cameras at your face (check green LOCK below), look at the dot & press Space / Click (15 pts, Esc cancels)"
+            else "Aim cameras at your face (check green LOCK below), look at the dot, press Space, and keep looking until it moves (15 pts, Esc cancels)"
         )
         self._cam_status = "Checking cameras..."
         self._cam_both_ok = False
+        self._ignore_until = 0.0
         self._done_at: float | None = None
         self._preview_pixbuf: GdkPixbuf.Pixbuf | None = None
         self._stop = threading.Event()
@@ -396,7 +397,7 @@ class FullscreenCalibratorWindow(Gtk.Window):
         return True
 
     def _capture_current(self) -> None:
-        if self._done_at is not None or self._idx >= len(self._points):
+        if self._done_at is not None or self._idx >= len(self._points) or time.monotonic() < self._ignore_until:
             return
         nx, ny, label = self._points[self._idx]
         if self._recenter_only:
@@ -411,7 +412,8 @@ class FullscreenCalibratorWindow(Gtk.Window):
             self._done_at = time.monotonic() + 0.9
             self.queue_draw()
             return
-        res = _http_json(f"{SIGHT_URL}/calibrate/point", {"nx": nx, "ny": ny}, timeout=1.0)
+        res = _http_json(f"{SIGHT_URL}/calibrate/point", {"nx": nx, "ny": ny}, timeout=3.0)
+        self._ignore_until = time.monotonic() + 0.3  # presses made meanwhile are not for the next dot
         if not res or not res.get("ok"):
             self._status = f"⚠ {(res or {}).get('error', 'No eyes detected — look at the dot and retry')}"
             self.queue_draw()
@@ -420,19 +422,19 @@ class FullscreenCalibratorWindow(Gtk.Window):
         if self._idx >= len(self._points):
             sol = _http_json(f"{SIGHT_URL}/calibrate/solve", {}, timeout=1.0)
             if sol and sol.get("ok"):
-                rmse_pct = float(sol.get("rmse_norm") or 0.0) * 100.0
+                # Error on left-out dots. The fit's own error always looks better than real use.
+                best = sol["cam0"] if (sol.get("cam0") or {}).get("ok") else (sol.get("cam1") or {})
+                ex, ey = (100.0 * float(best.get(k) or 0.0) for k in ("err_x", "err_y"))
                 c0 = (sol.get("cam0") or {}).get("ok")
                 c1 = (sol.get("cam1") or {}).get("ok")
                 cams_lbl = "Dual-Cam" if (c0 and c1) else ("BRIO" if c0 else "Aux Cam")
-                self._status = f"✓ {cams_lbl} full-screen calibration complete! (RMSE {rmse_pct:.1f}%)"
-                # Automatically turn on the transparent full-screen reticle HUD so tracking is immediately visible!
-                _http_json(f"{SIGHT_URL}/overlay/hud", {"enabled": True}, timeout=0.5)
+                self._status = f"✓ {cams_lbl} calibration saved. Typical miss: {ex:.0f}% of the screen sideways, {ey:.0f}% up and down"
             else:
                 self._status = f"⚠ Solve failed: {(sol or {}).get('error', 'unknown')}"
-            self._done_at = time.monotonic() + 1.4
+            self._done_at = time.monotonic() + 4.0
         else:
             _, _, nxt = self._points[self._idx]
-            self._status = f"Point {self._idx + 1}/{len(self._points)} ({nxt}) — look at the glowing dot & press Space / Click"
+            self._status = f"Point {self._idx + 1}/{len(self._points)} ({nxt}) — look at the glowing dot, press Space, keep looking until it moves"
         self.queue_draw()
 
     def _on_click(self, _w: Gtk.Widget, _ev: Gdk.EventButton) -> bool:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import random
 import tempfile
 import time
 import unittest
@@ -121,20 +122,66 @@ class TestWindow(unittest.TestCase):
 
 
 class TestEyeContact(unittest.TestCase):
-    def test_rough_tracking_never_counts_as_eye_contact(self) -> None:
-        from sight.filters import eye_contact_margins
+    LEFT, MIDDLE = (0.02, 0.35, 0.10, 0.64), (0.44, 0.35, 0.52, 0.64)
 
-        for rmse in (None, 0.0, 0.051, 0.0889):
-            self.assertIsNone(eye_contact_margins(rmse), rmse)
+    def test_rough_or_unknown_tracking_never_counts(self) -> None:
+        from sight.filters import eye_contact_zone
 
-    def test_better_tracking_means_a_smaller_zone(self) -> None:
-        from sight.filters import eye_contact_margins
+        for ex, ey in ((None, None), (0.0, 0.1), (0.061, 0.1), (0.03, None)):
+            self.assertIsNone(eye_contact_zone(self.LEFT, ex, ey), (ex, ey))
 
-        rough, good = eye_contact_margins(0.05), eye_contact_margins(0.02)
-        assert rough and good
-        self.assertLess(good[0], rough[0])
-        self.assertLess(good[1], rough[1])
-        self.assertLess(rough[0], 0.075)
+    def test_mouse_in_the_middle_never_counts(self) -> None:
+        from sight.filters import eye_contact_zone
+
+        self.assertIsNone(eye_contact_zone(self.MIDDLE, 0.02, 0.02))
+
+    def test_reading_the_middle_is_outside_the_zone(self) -> None:
+        from sight.filters import eye_contact_zone
+
+        for ey in (0.02, 0.2, 0.9):
+            zone = eye_contact_zone(self.LEFT, 0.06, ey)
+            assert zone
+            self.assertLess(zone[2], 0.25)
+
+
+class TestCalibration(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "cal.json"
+
+    def calibrated(self, y_noise: float = 0.0):
+        from sight.filters import GazeCalibrator
+
+        cal, rng = GazeCalibrator(path=self.path), random.Random(4)
+        for y in (0.08, 0.5, 0.92):
+            for x in (0.03, 0.26, 0.5, 0.74, 0.97):
+                iy = 0.4 + 0.1 * y + rng.gauss(0, y_noise)
+                cal.add_sample([0.7 - 0.4 * x, iy, 0.0, 0.0, 1.6 * (x - 0.5), 0.4 * (y - 0.5), 0.5, 0.5, 0.14], x, y)
+        return cal, cal.solve()
+
+    def test_error_is_measured_on_unseen_dots(self) -> None:
+        cal, res = self.calibrated(y_noise=0.08)
+        self.assertLess(res["err_x"], 0.06)
+        self.assertGreater(res["err_y"], res["err_x"])
+        self.assertGreater((res["err_x"] ** 2 + res["err_y"] ** 2) ** 0.5, res["rmse_norm"])
+
+    def test_errors_and_dots_survive_a_restart(self) -> None:
+        from sight.filters import GazeCalibrator
+
+        cal, res = self.calibrated()
+        again = GazeCalibrator(path=self.path)
+        again.save()
+        again = GazeCalibrator(path=self.path)
+        self.assertEqual((again.err_x, again.err_y), (res["err_x"], res["err_y"]))
+        self.assertEqual(len(again._samples), 15)
+
+    def test_cancelling_keeps_the_old_calibration(self) -> None:
+        cal, _ = self.calibrated()
+        cal.start_over()
+        self.assertTrue(cal.calibrated)
+        self.assertTrue(self.path.exists())
+        self.assertFalse(cal.solve()["ok"])
 
 
 class TestCalibrationSource(unittest.TestCase):

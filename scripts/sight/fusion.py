@@ -72,8 +72,8 @@ class SightFusionEngine:
         self._hand_filter = OneEuroFilter2D(min_cutoff=0.85, beta=0.07)
         self._fixation_xy: tuple[float, float] | None = None
         self.last_saccade_ts: float = 0.0
-        self._recent_gaze_feats: collections.deque[tuple[float, list[float]]] = collections.deque(maxlen=8)
-        self._recent_aux_gaze_feats: collections.deque[tuple[float, list[float]]] = collections.deque(maxlen=8)
+        self._recent_gaze_feats: collections.deque[tuple[float, list[float]]] = collections.deque(maxlen=90)
+        self._recent_aux_gaze_feats: collections.deque[tuple[float, list[float]]] = collections.deque(maxlen=90)
         self.face_cam0: bool = False
         self.face_cam1: bool = False
         self._last_valid_gaze_ts: float = 0.0

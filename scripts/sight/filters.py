@@ -1,6 +1,7 @@
 """One-Euro adaptive low-pass filters and head-tilt-proof ultrawide gaze calibrator."""
 from __future__ import annotations
 
+import copy
 import json
 import math
 import time
@@ -66,17 +67,26 @@ class OneEuroFilter2D:
         return self.fx.filter(x, now), self.fy.filter(y, now)
 
 
-EYE_CONTACT_MAX_ERROR = 0.05  # of the screen; above this, reading a page can look like eye contact
+EYE_CONTACT_MAX_ERROR = 0.06  # side to side, of the screen width
+EYE_CONTACT_EDGE = 0.18  # the mouse has to sit in this outer part of the screen
 
 
-def eye_contact_margins(rmse: float | None) -> tuple[float, float] | None:
-    """How far outside the 3D mouse a look still counts, or None if tracking is too rough to tell.
+def eye_contact_zone(
+    rect: tuple[float, float, float, float], err_x: float | None, err_y: float | None
+) -> tuple[float, float, float, float] | None:
+    """Where a look counts as looking at the 3D mouse, or None if that can't be told reliably.
 
-    Eye contact replaces the wake word, so a wrong yes sends whatever is said next to Modesty.
+    Eye contact replaces the wake word, so a wrong yes sends whatever is said next to Modesty. A webcam
+    measures side to side well and up and down poorly, so the mouse must be off to one side, away from
+    what the user normally reads.
     """
-    if rmse is None or not 0.0 < rmse <= EYE_CONTACT_MAX_ERROR:
+    if err_x is None or err_y is None or not 0.0 < err_x <= EYE_CONTACT_MAX_ERROR:
         return None
-    return max(0.02, rmse), max(0.03, 1.5 * rmse)
+    x0, y0, x1, y1 = rect
+    if EYE_CONTACT_EDGE < (x0 + x1) / 2 < 1.0 - EYE_CONTACT_EDGE:
+        return None
+    mx, my = max(0.02, err_x), min(0.30, max(0.03, 1.5 * err_y))
+    return x0 - mx, y0 - my, x1 + mx, y1 + my
 
 
 class GazeCalibrator:
@@ -111,7 +121,9 @@ class GazeCalibrator:
         self._last_bias_save_ts: float = 0.0
         self._saved_bias: tuple[float, float] = (0.0, 0.0)
         self.adapt_count: int = 0
-        self.rmse: float | None = None
+        self.rmse: float | None = None  # on the dots it learned from, so it looks better than it is
+        self.err_x: float | None = None  # on dots left out of the fit
+        self.err_y: float | None = None
         self.load()
 
     @classmethod
@@ -137,12 +149,16 @@ class GazeCalibrator:
         self._rbf_wy = None
         self.bias_x = 0.0
         self.bias_y = 0.0
-        self.rmse = None
+        self.rmse = self.err_x = self.err_y = None
         try:
             if self.path.exists():
                 self.path.unlink()
         except OSError:
             pass
+
+    def start_over(self) -> None:
+        """Begin a new set of dots. The current fit stays in use until the new one is solved."""
+        self._samples = []
 
     def recenter(self, feat: list[float], target_nx: float = 0.5, target_ny: float = 0.5) -> dict[str, Any]:
         """Instant 1-point zero-drift bias adjustment without redoing full calibration."""
@@ -201,6 +217,14 @@ class GazeCalibrator:
         }
 
     def solve(self) -> dict[str, Any]:
+        res = self._fit()
+        if res.get("ok"):
+            self.err_x, self.err_y = self._left_out_error()
+            self.save()
+            res["err_x"], res["err_y"] = self.err_x, self.err_y
+        return res
+
+    def _fit(self) -> dict[str, Any]:
         if len(self._samples) < 4:
             return {"ok": False, "error": f"need at least 4 calibration points (have {len(self._samples)})"}
         F_real = np.asarray([f for f, _ in self._samples], dtype=np.float64)
@@ -316,8 +340,23 @@ class GazeCalibrator:
 
         err = np.sqrt((pred_x - yx_real) ** 2 + (pred_y - yy_real) ** 2)
         self.rmse = float(np.sqrt(np.mean(err ** 2)))
-        self.save()
         return {"ok": True, "samples": len(self._samples), "rmse_norm": round(self.rmse, 4)}
+
+    def _left_out_error(self) -> tuple[float | None, float | None]:
+        """Typical error (x, y) on a dot the fit has not seen: refit without each one in turn."""
+        n = len(self._samples)
+        if n < 6:
+            return None, None
+        errs = []
+        for i, (feat, (tx, ty)) in enumerate(self._samples):
+            other = copy.copy(self)
+            other._samples = self._samples[:i] + self._samples[i + 1 :]
+            if not other._fit().get("ok"):
+                return None, None
+            px, py = other.predict_raw(feat)
+            errs.append((px - tx, py - ty))
+        ex, ey = np.sqrt(np.mean(np.square(errs), axis=0))
+        return float(ex), float(ey)
 
     def predict_raw(self, feat: list[float]) -> tuple[float, float]:
         """Return UNCLAMPED (nx, ny) so off-screen/keyboard glances can be detected."""
@@ -361,6 +400,10 @@ class GazeCalibrator:
                 "bias_y": self.bias_y,
                 "rmse": self.rmse,
                 "samples": len(self._samples),
+                "err_x": self.err_x,
+                "err_y": self.err_y,
+                # Eye position numbers per dot, no images: lets a better fit be tried without redoing the dots.
+                "raw": [[*f, *pt] for f, pt in self._samples],
             }
             if self._rbf_z is not None and self._rbf_wx is not None and self._rbf_wy is not None:
                 payload["rbf_z"] = self._rbf_z.tolist()
@@ -400,6 +443,9 @@ class GazeCalibrator:
                 self.bias_y = float(data.get("bias_y") or 0.0)
                 self._saved_bias = (self.bias_x, self.bias_y)
                 self.rmse = float(data.get("rmse") or 0.0)
+                self.err_x, self.err_y = data.get("err_x"), data.get("err_y")
+                k = self.FEAT_DIM
+                self._samples = [(r[:k], (r[k], r[k + 1])) for r in data.get("raw") or [] if len(r) == k + 2]
                 if "rbf_z" in data and "rbf_wx" in data and "rbf_wy" in data:
                     rz = np.array(data["rbf_z"], dtype=np.float64)
                     if rz.ndim == 2 and rz.shape[1] == 6:

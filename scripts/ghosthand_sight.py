@@ -41,7 +41,7 @@ from ghosthand_common import (  # noqa: E402
     load_ghosthand_token as load_ghosthand_auth_token,
 )
 
-from sight.filters import eye_contact_margins  # noqa: E402
+from sight.filters import eye_contact_zone  # noqa: E402
 from sight import (  # noqa: E402
     BrioIrGazeTracker,
     DEFAULT_AUX_CALIBRATION_PATH,
@@ -89,6 +89,9 @@ OVERLAY_SCRIPT = _SCRIPTS_DIR / "ghosthand_overlay.py"
 _PointerPusher = PointerPusher
 
 
+CAL_SAMPLE_S = 0.8
+
+
 class AuthenticatedPointerPusher(PointerPusher):
     """PointerPusher that attaches Ghosthand's bearer token to every push (alias kept for compatibility)."""
 
@@ -132,7 +135,7 @@ class SightDaemon:
         eff_mode = str(saved_prefs.get("mode") or mode)
         if eff_mode not in ("eyes_pinch", "hand_ray", "fused"):
             eff_mode = mode
-        self.online_drift: bool = bool(saved_prefs.get("online_drift", True))
+        self.online_drift: bool = bool(saved_prefs.get("online_drift", False))
 
         self.camera = camera
         self.hand_camera = hand_camera
@@ -164,6 +167,7 @@ class SightDaemon:
         self.hologram_reader = HologramBoundsReader()
         self.hologram_rect: tuple[float, float, float, float] | None = None
         self.looking_at_hologram: bool = False
+        self.eye_contact_ready = False
         # On Wayland the X11 position freezes over native windows. Learning from it would spoil the calibration.
         self.pointer_unknown = bool(os.environ.get("WAYLAND_DISPLAY"))
         self._in_holo_hit_raw: bool = False
@@ -849,18 +853,17 @@ class SightDaemon:
                 hrect = self.hologram_reader.read_rect(max_age_s=1.5)
                 self.hologram_rect = hrect
                 in_holo_hit = False
-                margins = eye_contact_margins(self.calibrator.rmse if self.calibrator.calibrated else None)
-                if hrect is not None and gaze_xy is not None and margins is not None:
-                    hx0, hy0, hx1, hy1 = hrect
+                zone = eye_contact_zone(hrect, self.calibrator.err_x, self.calibrator.err_y) if hrect is not None else None
+                self.eye_contact_ready = zone is not None
+                if gaze_xy is not None and zone is not None:
                     gx, gy = gaze_xy
-                    mx, my = margins
-                    if (hx0 - mx) <= gx <= (hx1 + mx) and (hy0 - my) <= gy <= (hy1 + my):
+                    if zone[0] <= gx <= zone[2] and zone[1] <= gy <= zone[3]:
                         in_holo_hit = True
                 self._in_holo_hit_raw = in_holo_hit
                 if in_holo_hit:
                     if self._hologram_dwell_start <= 0.0:
                         self._hologram_dwell_start = now_m
-                    if (now_m - self._hologram_dwell_start) >= 0.14:
+                    if (now_m - self._hologram_dwell_start) >= 0.30:
                         self._hologram_look_until = now_m + 1.40
                         self._last_hologram_look_ts = now_m
                 else:
@@ -1041,6 +1044,9 @@ def main() -> None:
                     "mode": daemon.fusion.mode,
                     "calibrated": daemon.calibrator.calibrated,
                     "rmse_norm": daemon.calibrator.rmse,
+                    "gaze_err_x": daemon.calibrator.err_x,
+                    "gaze_err_y": daemon.calibrator.err_y,
+                    "eye_contact_ready": daemon.eye_contact_ready,
                     "camera_open": daemon.camera_open,
                     "camera_error": daemon.camera_error,
                     "camera_res": daemon.camera_res,
@@ -1142,8 +1148,10 @@ def main() -> None:
             cl = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(cl).decode("utf-8")) if cl > 0 else {}
             if p == "/calibrate/point":
-                feat = body.get("feat") or daemon.fusion.get_averaged_gaze_feat(max_age_s=0.35)
-                aux_feat = daemon.fusion.get_averaged_aux_gaze_feat(max_age_s=0.35)
+                if not body.get("feat"):
+                    time.sleep(CAL_SAMPLE_S)  # a longer look averages out blinks and eye flicker
+                feat = body.get("feat") or daemon.fusion.get_averaged_gaze_feat(max_age_s=CAL_SAMPLE_S)
+                aux_feat = daemon.fusion.get_averaged_aux_gaze_feat(max_age_s=CAL_SAMPLE_S)
                 if not feat and not aux_feat:
                     self._json(200, {"ok": False, "error": "No eyes/face detected — make sure your face is visible and lit."})
                     return
@@ -1166,8 +1174,8 @@ def main() -> None:
                     self._json(200, sol0)
                 return
             if p == "/calibrate/reset":
-                daemon.calibrator.reset()
-                daemon.aux_calibrator.reset()
+                daemon.calibrator.start_over()
+                daemon.aux_calibrator.start_over()
                 self._json(200, {"ok": True})
                 return
             if p == "/calibrate/recenter":

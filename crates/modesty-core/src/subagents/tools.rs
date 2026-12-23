@@ -8,7 +8,9 @@ use modesty_effects::{EffectDecision, EffectRequest, HookEvent};
 
 use crate::config::ModestyConfig;
 use crate::llm::ToolCall;
-use crate::runtime::{annotate_plugin_tool_read_only, tool_call_to_effect_with_cwd};
+use crate::runtime::{
+    annotate_plugin_tool_read_only, apply_firm_plugin_read_only_clamp, tool_call_to_effect_with_cwd,
+};
 use crate::scopes::{enforce_scope_for_effect, is_verification_command};
 use crate::tools_builtin::{BuiltinToolExecutor, ToolExecutionContext};
 
@@ -171,6 +173,7 @@ pub(crate) async fn subagent_effect_dispatch(
 ) -> (bool, String) {
     let mut eff = tool_call_to_effect_with_cwd(&ctx.config.cwd, tc);
     annotate_plugin_tool_read_only(&ctx.plugins, &mut eff).await;
+    apply_firm_plugin_read_only_clamp(&ctx.config.plugin_policy, &mut eff);
     // Only grant verified_badge from runtime-verified turn state, never LLM args.
     if let EffectRequest::ApplyVerifiedDiff {
         ref mut verified_badge,

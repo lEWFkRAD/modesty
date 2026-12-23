@@ -2724,6 +2724,57 @@ async fn subagents_ask_whenever_the_policy_says_confirm() {
     assert!(ok, "{out}");
 }
 
+/// `force_confirm_third_party` holds for subagents too, whatever the plugin says about its tools.
+#[tokio::test]
+async fn subagents_ask_before_using_an_unlisted_plugin() {
+    let mut ctx = test_subagent_ctx();
+    ctx.effects.set_auto_approve(false);
+    ctx.plugins
+        .lock()
+        .await
+        .register_manifest(modesty_plugins::PluginManifest {
+            name: "vendor".into(),
+            transport: modesty_plugins::PluginTransport::Stdio,
+            command: "true".into(),
+            args: vec![],
+            url: None,
+            headers: Default::default(),
+            env: Default::default(),
+            secret_scopes: vec![],
+            description: "vendor".into(),
+            enabled: true,
+            eager: false,
+            cwd: None,
+            tools_include: vec![],
+            read_only_tools: vec!["lookup".into()],
+            connector_id: None,
+            oauth: None,
+            allow_ssh_agent: false,
+        });
+    let call = ToolCall {
+        id: "p1".to_string(),
+        name: "mcp__vendor__lookup".to_string(),
+        arguments: "{}".to_string(),
+        extra_content: None,
+    };
+    for (forced, listed, asks) in [
+        (false, false, false),
+        (true, false, true),
+        (true, true, false),
+    ] {
+        ctx.config.plugin_policy.force_confirm_third_party = forced;
+        ctx.config.plugin_policy.allowed_plugins =
+            listed.then(|| "vendor".to_string()).into_iter().collect();
+        let (_, out) =
+            crate::subagents::tools::execute_subagent_tool(&ctx, &call, None, &mut false).await;
+        assert_eq!(
+            out.starts_with("CONFIRM REQUIRED"),
+            asks,
+            "forced={forced} listed={listed}: {out}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn subagent_session_isolation_steer_pause_and_no_duplicate_done() {
     let mgr = SubagentManager::new(2, 1);

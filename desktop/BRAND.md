@@ -37,8 +37,9 @@ editions:
 ## Wordmark
 
 `renderer/assets/wordmark-light-on-transparent.png` (dark surfaces) and
-`renderer/assets/wordmark-dark-on-transparent.png` (light surfaces) show in
-the chat empty state, swapped by theme. The sidebar header uses the V6 icon
+`renderer/assets/wordmark-dark-on-transparent.png` (light surfaces) are not
+shown in the app: the exported art crops the final "y". Re-export both before
+using them. The topbar carries the brand instead. The sidebar header uses the V6 icon
 art (`renderer/assets/app-icon-dark-256.png` and
 `renderer/assets/app-icon-light-256.png`) next to the "Modesty" name.
 

@@ -224,7 +224,13 @@ pub(crate) async fn handle_key(
                 return;
             }
             KeyCode::Char('k' | 'K') => {
-                state.recall_followup();
+                // Recall wins when a follow-up is queued. Otherwise Ctrl+K opens the
+                // command palette, the same key the desktop app uses.
+                if state.has_queued_followup() {
+                    state.recall_followup();
+                } else {
+                    open_command_palette(state, runtime).await;
+                }
                 return;
             }
             KeyCode::Char('m') => {
@@ -410,6 +416,14 @@ pub(crate) async fn handle_key(
             state.insert_char('\n');
         }
         KeyCode::Enter => {
+            // Enter runs the highlighted command only after explicit arrow navigation,
+            // so a partial name never triggers a command the user did not choose.
+            if state.slash_selected.is_some() {
+                if let Some(cmd) = selected_slash_command(state) {
+                    state.set_input(cmd.to_string());
+                }
+                state.slash_selected = None;
+            }
             let input = state.expand_input().trim().to_string();
             if input.is_empty() {
                 return;
@@ -429,8 +443,14 @@ pub(crate) async fn handle_key(
                 launch_chat_turn(state, &input, runtime, ev_tx).await;
             }
         }
-        KeyCode::Backspace => state.backspace(),
-        KeyCode::Delete => state.delete_char(),
+        KeyCode::Backspace => {
+            state.slash_selected = None;
+            state.backspace();
+        }
+        KeyCode::Delete => {
+            state.slash_selected = None;
+            state.delete_char();
+        }
         KeyCode::Left => {
             state.cursor = state.cursor.saturating_sub(1);
         }
@@ -443,10 +463,9 @@ pub(crate) async fn handle_key(
         KeyCode::Tab => {
             // 1. Slash command completion
             if state.input.starts_with('/') && !state.input.contains(' ') {
-                let prefix = state.input.to_ascii_lowercase();
-                if let Some((cmd, _)) = SLASH_COMMANDS.iter().find(|(c, _)| c.starts_with(&prefix))
-                {
-                    state.set_input((*cmd).to_string());
+                if let Some(cmd) = selected_slash_command(state) {
+                    state.set_input(cmd.to_string());
+                    state.slash_selected = None;
                     return;
                 }
             }
@@ -494,6 +513,8 @@ pub(crate) async fn handle_key(
                 }
             }
         }
+        KeyCode::Up if slash_menu_open(state) => move_slash_selection(state, false),
+        KeyCode::Down if slash_menu_open(state) => move_slash_selection(state, true),
         KeyCode::Up => {
             if (state.input.is_empty() || state.history_idx.is_some())
                 && !state.history.is_empty()
@@ -544,6 +565,7 @@ pub(crate) async fn handle_key(
             }
         }
         KeyCode::Char(c) => {
+            state.slash_selected = None;
             state.insert_char(c);
             if c == '@' {
                 ensure_workspace_files_loaded(state);
@@ -552,6 +574,30 @@ pub(crate) async fn handle_key(
         }
         _ => {}
     }
+}
+
+/// True while the slash menu is showing. Recalled history keeps its own arrow keys.
+fn slash_menu_open(state: &AppState) -> bool {
+    state.history_idx.is_none() && !crate::palette_search::slash_matches(&state.input).is_empty()
+}
+
+fn selected_slash_command(state: &AppState) -> Option<&'static str> {
+    let matches = crate::palette_search::slash_matches(&state.input);
+    let last = matches.len().checked_sub(1)?;
+    Some(matches[state.slash_selected.unwrap_or(0).min(last)].0)
+}
+
+fn move_slash_selection(state: &mut AppState, down: bool) {
+    let n = crate::palette_search::slash_matches(&state.input).len();
+    if n == 0 {
+        return;
+    }
+    let cur = state.slash_selected.unwrap_or(0).min(n - 1);
+    state.slash_selected = Some(if down {
+        (cur + 1) % n
+    } else {
+        (cur + n - 1) % n
+    });
 }
 
 fn ensure_workspace_files_loaded(state: &mut AppState) {

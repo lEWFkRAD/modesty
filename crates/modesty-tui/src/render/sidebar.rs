@@ -410,9 +410,9 @@ pub(crate) fn render_reactive_hairline(f: &mut Frame, area: Rect, state: &AppSta
         if state.dark.layout == "zen" {
             String::new()
         } else if state.input.is_empty() {
-            "  / Commands   @ Files".into()
+            "  ? Shortcuts   / Commands   @ Files".into()
         } else if state.input.starts_with('/') && !state.input.contains(' ') {
-            "  Tab Complete   Enter Run".into()
+            "  ↑↓ Choose   Tab Complete   Enter Run".into()
         } else {
             "  Ctrl+J New line   Enter Send".into()
         }

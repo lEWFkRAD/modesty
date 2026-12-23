@@ -331,6 +331,19 @@ pub(crate) fn collect_workspace_files(root: &Path) -> Vec<String> {
     out
 }
 
+/// Commands that complete `input`, or none once it is not a bare `/prefix`.
+pub(crate) fn slash_matches(input: &str) -> Vec<(&'static str, &'static str)> {
+    if !input.starts_with('/') || input.contains(char::is_whitespace) {
+        return Vec::new();
+    }
+    let prefix = input.to_ascii_lowercase();
+    SLASH_COMMANDS
+        .iter()
+        .copied()
+        .filter(|(c, _)| c.starts_with(&prefix))
+        .collect()
+}
+
 /// If the cursor is inside an `@<query>` token in `input`, returns `(token_start_byte, query)`.
 pub(crate) fn active_at_mention(input: &str, cursor_byte: usize) -> Option<(usize, String)> {
     let safe_end = input.floor_char_boundary(cursor_byte.min(input.len()));

@@ -8,16 +8,17 @@
 (() => {
   'use strict';
 
+  // Items sharing a `group` must stay adjacent: the deck prints one heading per run.
   const MODE_ITEMS = [
-    { id: 'chat', idx: '01', label: 'Chat', triggerLabel: 'Settings', sub: 'Main chat', tone: 'coral', clickSel: '.nav-item[data-view="chat"]' },
-    { id: 'settings', idx: '02', label: 'General', sub: 'Model & host', tone: 'teal', clickSel: '.subnav-tab[data-subview="settings"]', parentView: 'settings' },
-    { id: 'appearance', idx: '03', label: 'Appearance', sub: 'Themes & fx', tone: 'amber', clickSel: '.subnav-tab[data-subview="appearance"]', parentView: 'settings' },
-    { id: 'memory', idx: '04', label: 'Memory', sub: 'Memory & notes', tone: 'sky', clickSel: '.subnav-tab[data-subview="memory"]', parentView: 'settings' },
-    { id: 'gateways', idx: '05', label: 'Channels', sub: 'Telegram & bots', tone: 'teal', clickSel: '.subnav-tab[data-subview="gateways"]', parentView: 'settings' },
-    { id: 'plugins', idx: '06', label: 'Connectors', sub: 'Plugins & keys', tone: 'amber', clickSel: '.subnav-tab[data-subview="plugins"]', parentView: 'settings' },
-    { id: 'approvals', idx: '07', label: 'Permissions', sub: 'Approval rules', tone: 'coral', clickSel: '.subnav-tab[data-subview="approvals"]', parentView: 'settings' },
-    { id: 'audit', idx: '08', label: 'Activity log', sub: 'Audit history', tone: 'violet', clickSel: '.subnav-tab[data-subview="audit"]', parentView: 'settings' },
-    { id: 'rsi', idx: '09', label: 'Telemetry', sub: 'Engine & metrics', tone: 'teal', clickSel: '.subnav-tab[data-subview="rsi"]', parentView: 'settings' },
+    { id: 'chat', idx: '01', label: 'Back to chat', triggerLabel: 'Settings', sub: 'Return to the conversation', tone: 'coral', clickSel: '.nav-item[data-view="chat"]' },
+    { group: 'Assistant', id: 'settings', idx: '02', label: 'General', sub: 'Model & host', tone: 'teal', clickSel: '.subnav-tab[data-subview="settings"]', parentView: 'settings' },
+    { group: 'Assistant', id: 'appearance', idx: '03', label: 'Appearance', sub: 'Themes & fx', tone: 'amber', clickSel: '.subnav-tab[data-subview="appearance"]', parentView: 'settings' },
+    { group: 'Assistant', id: 'memory', idx: '04', label: 'Memory', sub: 'Memory & notes', tone: 'sky', clickSel: '.subnav-tab[data-subview="memory"]', parentView: 'settings' },
+    { group: 'Connections', id: 'gateways', idx: '05', label: 'Channels', sub: 'Telegram & bots', tone: 'teal', clickSel: '.subnav-tab[data-subview="gateways"]', parentView: 'settings' },
+    { group: 'Connections', id: 'plugins', idx: '06', label: 'Connectors', sub: 'Plugins & keys', tone: 'amber', clickSel: '.subnav-tab[data-subview="plugins"]', parentView: 'settings' },
+    { group: 'Safety and history', id: 'approvals', idx: '07', label: 'Permissions', sub: 'Approval rules', tone: 'coral', clickSel: '.subnav-tab[data-subview="approvals"]', parentView: 'settings' },
+    { group: 'Safety and history', id: 'audit', idx: '08', label: 'Activity log', sub: 'Audit history', tone: 'violet', clickSel: '.subnav-tab[data-subview="audit"]', parentView: 'settings' },
+    { group: 'Safety and history', id: 'rsi', idx: '09', label: 'Telemetry', sub: 'Engine & metrics', tone: 'teal', clickSel: '.subnav-tab[data-subview="rsi"]', parentView: 'settings' },
   ];
 
   const SIDECAR_ITEMS = [
@@ -29,14 +30,14 @@
   ];
 
   const PANEL_ACTIONS = [
-    { id: 'inspector', idx: '01', label: 'Inspector', sub: 'Diffs & trace', tone: 'teal', targetSel: '#split-toggle-btn' },
-    { id: 'preview', idx: '02', label: 'Preview', sub: 'Live preview', tone: 'sky', targetSel: '#build-watch-toggle-btn' },
-    { id: 'autoexec', idx: '03', label: 'Auto-approve', sub: 'Ask / Auto', tone: 'amber', targetSel: '#auto-exec-btn' },
-    { id: 'auditseal', idx: '04', label: 'Verify log', sub: 'SHA-256 seal', tone: 'teal', targetSel: '#audit-seal-pill' },
-    { id: 'subagents', idx: '05', label: 'Agents', sub: 'Subagents', tone: 'violet', targetSel: '#subagents-pill-btn' },
-    { id: 'jobs', idx: '06', label: 'Tasks', sub: 'Background jobs', tone: 'coral', targetSel: '#jobs-pill-btn' },
-    { id: 'voice', idx: '07', label: 'Voice', sub: 'Ctrl+Shift+V', tone: 'teal', targetSel: '#desktop-mic-btn' },
-    { id: 'sight', idx: '08', label: 'Eye / Hand', sub: 'Ctrl+Shift+E', tone: 'sky', targetSel: '#desktop-sight-btn' },
+    { group: 'Workspace', id: 'inspector', idx: '01', label: 'Inspector', sub: 'Diffs & trace', tone: 'teal', targetSel: '#split-toggle-btn' },
+    { group: 'Workspace', id: 'preview', idx: '02', label: 'Preview', sub: 'Live preview', tone: 'sky', targetSel: '#build-watch-toggle-btn' },
+    { group: 'Workspace', id: 'subagents', idx: '03', label: 'Agents', sub: 'Subagents', tone: 'violet', targetSel: '#subagents-pill-btn' },
+    { group: 'Workspace', id: 'jobs', idx: '04', label: 'Tasks', sub: 'Background jobs', tone: 'coral', targetSel: '#jobs-pill-btn' },
+    { group: 'Hands-free', id: 'voice', idx: '05', label: 'Voice', sub: 'Ctrl+Shift+V', tone: 'teal', targetSel: '#desktop-mic-btn' },
+    { group: 'Hands-free', id: 'sight', idx: '06', label: 'Eye / Hand', sub: 'Ctrl+Shift+E', tone: 'sky', targetSel: '#desktop-sight-btn' },
+    { group: 'Safety', id: 'autoexec', idx: '07', label: 'Auto-approve', sub: 'Ask / Auto', tone: 'amber', targetSel: '#auto-exec-btn' },
+    { group: 'Safety', id: 'auditseal', idx: '08', label: 'Verify log', sub: 'SHA-256 seal', tone: 'teal', targetSel: '#audit-seal-pill' },
   ];
 
   const SETTINGS_ICON_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M12.2 3.8l-1.1 1.1M4.9 11.1l-1.1 1.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
@@ -68,6 +69,16 @@
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
+  }
+
+  // Render deck items with one heading at the start of each group.
+  function groupedKeys(items, renderKey) {
+    let last = '';
+    return items.map((it) => {
+      const head = it.group && it.group !== last ? `<div class="m01-ek-group" role="presentation">${esc(it.group)}</div>` : '';
+      last = it.group || last;
+      return head + renderKey(it);
+    }).join('');
   }
 
   function shortLabel(str, max = 26) {
@@ -302,7 +313,7 @@
       panelsPill.setAttribute('data-tone', 'amber');
       const grid = panelsPill.querySelector('.m01-exp-grid');
       grid.classList.add('cols-2');
-      grid.innerHTML = PANEL_ACTIONS.map((act) => `
+      grid.innerHTML = groupedKeys(PANEL_ACTIONS, (act) => `
         <button type="button" class="m01-exp-key" data-m01-panel="${act.id}" data-tone="${act.tone}" role="menuitem">
           <span class="m01-ek-row">
             <span class="m01-ek-label">${act.label}</span>
@@ -310,7 +321,7 @@
           </span>
           <span class="m01-ek-sub" data-m01-panel-sub="${act.id}">${act.sub}</span>
         </button>
-      `).join('');
+      `);
       grid.addEventListener('click', (e) => {
         const btn = e.target.closest('[data-m01-panel]');
         if (!btn) return;
@@ -340,7 +351,7 @@
       });
       const grid = modePill.querySelector('.m01-exp-grid');
       grid.classList.add('cols-2');
-      grid.innerHTML = MODE_ITEMS.map((it) => `
+      grid.innerHTML = groupedKeys(MODE_ITEMS, (it) => `
         <button type="button" class="m01-exp-key" data-m01-mode="${it.id}" data-tone="${it.tone}" role="menuitem">
           <span class="m01-ek-row">
             <span class="m01-ek-label">${it.label}</span>
@@ -348,7 +359,7 @@
           </span>
           <span class="m01-ek-sub">${it.sub}</span>
         </button>
-      `).join('');
+      `);
       grid.addEventListener('click', (e) => {
         const btn = e.target.closest('[data-m01-mode]');
         if (!btn) return;

@@ -432,6 +432,8 @@ pub(crate) struct AppState {
     pub(crate) next_clip_img_id: u32,
     pub(crate) workspace_files: Option<Vec<String>>,
     pub(crate) at_hint_selected: usize,
+    /// Slash menu row chosen with the arrow keys. `None` until the user navigates.
+    pub(crate) slash_selected: Option<usize>,
     pub(crate) click_down_pos: Option<(u16, u16)>,
     pub(crate) update_in_flight: bool,
     pub(crate) update_last_state: Option<UpdateModalState>,
@@ -524,6 +526,7 @@ impl Default for AppState {
             next_clip_img_id: 1,
             workspace_files: None,
             at_hint_selected: 0,
+            slash_selected: None,
             click_down_pos: None,
             update_in_flight: false,
             update_last_state: None,

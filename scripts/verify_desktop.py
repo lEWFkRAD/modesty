@@ -1259,6 +1259,23 @@ def scenario_m01_decks(cdp: CDP, ctx: dict, shots: list, checks: list):
             f"M-01 {label} deck closed",
         )
 
+    # Settings must offer a way back: the return key shows only away from chat.
+    pill = "#m01-desk-mode-pill"
+    back = f"{pill} [data-m01-mode='chat']"
+    visible = f"document.querySelector({json.dumps(back)}).offsetParent !== null"
+    if cdp.evaluate(visible):
+        raise AssertionError("Back to chat is visible while already in chat")
+    click_selector(cdp, f"{pill} .m01-exp-trigger")
+    click_selector(cdp, f"{pill} [data-m01-mode='settings']")
+    wait_for_js(cdp, "document.body.dataset.activeView === 'settings'", 5, "settings view open")
+    click_selector(cdp, f"{pill} .m01-exp-trigger")
+    wait_for_js(cdp, visible, 5, "Back to chat visible in settings")
+    time.sleep(0.3)
+    capture_png(cdp, ctx["out_dir"], "m01-back-to-chat", shots)
+    click_selector(cdp, back)
+    wait_for_js(cdp, "document.body.dataset.activeView === 'chat'", 5, "returned to chat")
+    checks.append({"name": "m01:back-to-chat", "ok": True, "detail": "settings -> chat"})
+
 
 def scenario_chat_stream(cdp: CDP, ctx: dict, shots: list, checks: list):
     ensure_ready(cdp, ctx["url"])
@@ -1708,7 +1725,7 @@ def launch_chrome(chrome_bin: str, profile_dir: Path, log_path: Path) -> tuple[s
         "--no-sandbox",
         "--remote-debugging-port=0",
         "--remote-allow-origins=*",
-        "--window-size=1360,860",
+        f"--window-size={os.environ.get('MODESTY_VERIFY_WINDOW', '1360,860')}",
         "--force-prefers-reduced-motion",
         "--force-device-scale-factor=1",
         "--hide-scrollbars",

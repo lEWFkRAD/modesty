@@ -571,7 +571,8 @@
         renderAuditSeal(d, 'done');
         renderAuditVerifyOut('done', d);
         const ok = d.ok !== false && d.valid !== false && !d.tampered;
-        host.showToast?.(ok
+        // The automatic startup check stays quiet on success. Failures always surface.
+        if (!ok || openPopover) host.showToast?.(ok
           ? `Audit chain verified (${d.verified ?? d.total ?? '?'} of ${d.total ?? '?'} records).`
           : `Audit chain failed: ${d.message || d.broken_rowid || d.broken_id || 'mismatch'}`, ok ? 'ok' : 'warn');
       } catch (err) {

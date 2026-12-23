@@ -398,3 +398,24 @@ test('Turn liveness bar and output mode UI pass M-01 structure and WCAG AA contr
   }
   assert.ok(checkedThemes >= 9, `Expected >= 9 desktop themes checked for --bg-input contrast, got ${checkedThemes}`);
 });
+
+test('Resting "Ready" status never lights the tool-activity edge glow', () => {
+  const src = read('renderer/modules/postfx.js');
+  const body = src.slice(src.indexOf('function anySessionRunning'), src.indexOf('function syncHarnessState'));
+  const stateFor = (text) => new Function('document', `${body}; return detectHarnessState();`)({
+    getElementById: (id) => (id === 'condition-pill' ? { dataset: {}, textContent: text } : null),
+    querySelector: () => null,
+  });
+  assert.equal(stateFor('Ready'), 'idle');
+  assert.equal(stateFor('Reading file'), 'tools');
+  assert.equal(stateFor('Running shell'), 'tools');
+  assert.equal(stateFor('Thinking'), 'streaming');
+  assert.equal(stateFor('Waiting for approval'), 'approval');
+});
+
+test('Output mode keys are fully styled and show the selected mode', () => {
+  const css = read('renderer/styles.css');
+  const base = css.match(/\.m01-output-seg \.m01-ef-btn\s*\{([^}]+)\}/)[1];
+  for (const prop of ['background', 'border', 'color', 'font-family']) assert.match(base, new RegExp(`(^|\\s)${prop}:`));
+  assert.match(css, /\.m01-output-seg \.m01-ef-btn\.is-active\s*\{[^}]*border-color/);
+});

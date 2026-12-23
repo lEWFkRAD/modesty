@@ -1736,13 +1736,22 @@ function scrollChat(force = false, smooth = false) {
 
 /* ── Hairline, Ink Prism & Attachments (see modules/chat-widgets.js) ────── */
 
+const FB_ICON_PATHS = {
+  retry: 'M13 8a5 5 0 1 1-1.5-3.5M13 2.5v3h-3',
+  up: 'M5 7l2.5-5c1 0 1.8.8 1.8 1.8V6h3a1.3 1.3 0 0 1 1.3 1.5l-.8 4.8a1.3 1.3 0 0 1-1.3 1.2H5zM5 7H2.5v6.5H5',
+  down: 'M5 9l2.5 5c1 0 1.8-.8 1.8-1.8V10h3a1.3 1.3 0 0 0 1.3-1.5l-.8-4.8a1.3 1.3 0 0 0-1.3-1.2H5zM5 9H2.5V2.5H5',
+};
+function fbIcon(name) {
+  return `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="${FB_ICON_PATHS[name]}"/></svg>`;
+}
+
 function attachRetryButton(foot, promptText) {
   if (!foot || !promptText || foot.querySelector('.retry-btn')) return;
   const retryBtn = document.createElement('button');
   retryBtn.type = 'button';
   retryBtn.className = 'fb-btn retry-btn';
   retryBtn.title = 'Regenerate response';
-  retryBtn.textContent = '↻ Retry';
+  retryBtn.innerHTML = `${fbIcon('retry')}<span>Retry</span>`;
   retryBtn.onclick = () => {
     if (busy) return;
     const ta = $('#msg');
@@ -2481,12 +2490,14 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       up.className = 'fb-btn' + (rsiLocked ? ' btn-locked' : '') + (fmtFoot.showFeedback ? '' : ' hidden');
       up.dataset.fb = 'good';
       up.title = rsiLocked ? lockReason : 'Good response';
-      up.textContent = rsiLocked ? '🔒 👍' : '👍';
+      up.setAttribute('aria-label', up.title);
+      up.innerHTML = fbIcon('up');
       const down = document.createElement('button');
       down.className = 'fb-btn' + (rsiLocked ? ' btn-locked' : '') + (fmtFoot.showFeedback ? '' : ' hidden');
       down.dataset.fb = 'bad';
       down.title = rsiLocked ? lockReason : 'Needs improvement';
-      down.textContent = rsiLocked ? '🔒 👎' : '👎';
+      down.setAttribute('aria-label', down.title);
+      down.innerHTML = fbIcon('down');
       const fbSessionId = resolvedSid || currentSession;
       const sendFb = async (fb, btn) => {
         if (window.StudioModules?.ScopeFrame?.isRsiExportLocked?.()) {

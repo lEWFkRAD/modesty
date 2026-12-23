@@ -220,29 +220,18 @@ if ($EnableSage50) {
     }
 }
 
-# 5. Mirror SKILL.md skill folders (prefer Modesty deploy share over legacy Hermes folder)
-if (-not $SkipSkills) {
-    if (-not $SkillsSource) {
-        foreach ($candSkills in @(
-            (Join-Path $DeployRoot "skills"),
-            (Join-Path $ScriptDir "skills"),
-            (Join-Path $env:LOCALAPPDATA "hermes\skills")
-        )) {
-            if (Test-Path $candSkills) { $SkillsSource = $candSkills; break }
+# 5. Mirror SKILL.md skill folders only when explicitly provided via -SkillsSource
+if (-not $SkipSkills -and $SkillsSource -and (Test-Path $SkillsSource)) {
+    $copied = 0
+    Get-ChildItem -Path $SkillsSource -Directory | ForEach-Object {
+        $skillMd = Join-Path $_.FullName "SKILL.md"
+        if (Test-Path $skillMd) {
+            $dest = Join-Path $SkillsDir $_.Name
+            Copy-Item -Path $_.FullName -Destination $dest -Recurse -Force
+            $copied++
         }
     }
-    if ($SkillsSource -and (Test-Path $SkillsSource)) {
-        $copied = 0
-        Get-ChildItem -Path $SkillsSource -Directory | ForEach-Object {
-            $skillMd = Join-Path $_.FullName "SKILL.md"
-            if (Test-Path $skillMd) {
-                $dest = Join-Path $SkillsDir $_.Name
-                Copy-Item -Path $_.FullName -Destination $dest -Recurse -Force
-                $copied++
-            }
-        }
-        Write-Host "[modesty-install] Synced $copied SKILL.md folders from $SkillsSource"
-    }
+    Write-Host "[modesty-install] Synced $copied SKILL.md folders from $SkillsSource"
 }
 
 # 6. Start / restart Modesty Server and health-check (with automatic rollback)

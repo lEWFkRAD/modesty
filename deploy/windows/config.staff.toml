@@ -74,5 +74,6 @@ allowed_plugins = [
     "team-wiki",
     "contoso_clients",
     "hermes-sage50",
+    "hermes-archive",
 ]
 denied_plugins = []

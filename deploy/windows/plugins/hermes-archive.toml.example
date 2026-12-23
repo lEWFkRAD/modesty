@@ -1,0 +1,26 @@
+# Optional read-only MCP manifest for searching frozen Hermes state.db archives
+# without importing 3 GB of historical tool logs into Modesty's sessions.db.
+# Copy to ~/.modesty/plugins/hermes-archive.toml (or %LOCALAPPDATA%\Modesty\plugins\hermes-archive.toml)
+# and set HERMES_ARCHIVE_DB to your archived state.db path(s).
+
+name = "hermes-archive"
+transport = "stdio"
+command = "python3"
+args = ["-u", "/home/modesty-owner/modesty/scripts/migration/hermes_archive_mcp.py"]
+secret_scopes = []
+description = "Read-only full-text search over frozen historical Hermes state.db archives"
+enabled = true
+eager = false
+tools_include = [
+    "hermes_archive_status",
+    "hermes_archive_search",
+    "hermes_archive_read_session",
+]
+read_only_tools = [
+    "hermes_archive_status",
+    "hermes_archive_search",
+    "hermes_archive_read_session",
+]
+
+[env]
+HERMES_ARCHIVE_DB = "/home/modesty-owner/.hermes/state.db"

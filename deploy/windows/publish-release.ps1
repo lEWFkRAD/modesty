@@ -101,10 +101,6 @@ if (-not $SkipDesktop) {
     Write-Host "[publish-release] Staged native desktop app (sha256=$($Desktop.binary_sha256.Substring(0,12)))"
 }
 
-if (-not $SkillsSource) {
-    $shareSkills = Join-Path $DeployRoot "skills"
-    if (Test-Path $shareSkills) { $SkillsSource = $shareSkills }
-}
 if ($SkillsSource -and (Test-Path $SkillsSource)) {
     $RelSkillsDir = Join-Path $ReleaseDir "skills"
     New-Item -ItemType Directory -Force -Path $RelSkillsDir | Out-Null

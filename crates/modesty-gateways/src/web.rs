@@ -884,7 +884,10 @@ pub(crate) fn health_status(
     }
 }
 
-pub(crate) async fn api_health(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
+pub(crate) async fn api_health(
+    State(rt): State<Arc<ModestyRuntime>>,
+    tokenless: Option<axum::Extension<crate::auth::TokenlessProbe>>,
+) -> Json<Value> {
     let basalt = rt.basalt.fetch_status().await;
     let hindsight = rt.hindsight.status().await;
     let pending = rt.effects.pending_count();
@@ -930,6 +933,17 @@ pub(crate) async fn api_health(State(rt): State<Arc<ModestyRuntime>>) -> Json<Va
         hindsight.healthy,
         hindsight.configured,
     );
+
+    if tokenless.is_some() {
+        return Json(json!({
+            "ok": basalt.reachable,
+            "status": status,
+            "version": env!("CARGO_PKG_VERSION"),
+            "uptime_secs": uptime_secs,
+            "build_git_sha": build_git_sha,
+            "build_in_sync": build_in_sync,
+        }));
+    }
 
     Json(json!({
         "ok": basalt.reachable,

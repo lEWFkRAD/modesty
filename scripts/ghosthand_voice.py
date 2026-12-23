@@ -43,6 +43,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
+import ghosthand_apps as programs  # noqa: E402
 import ghosthand_routines as routines  # noqa: E402
 from ghosthand_common import (  # noqa: E402
     HOLOGRAM_VOICE_FEED_PATH,
@@ -1121,6 +1122,17 @@ class AlwaysOnVoiceDaemon:
         self._note_done(cmd, res, mark, at)
         return res
 
+    def _open_program(self, app: programs.App) -> str:
+        from ghosthand_desktop import GnomeWindows
+
+        self._play_earcon("wake")
+        res = programs.open_app(app, GnomeWindows(dict(os.environ)))
+        if res.startswith("failed"):
+            self.speak_text(f"I couldn't open {app.name}.")
+        else:
+            self._play_earcon("confirm")
+        return f"program:{app.name} ({res})"
+
     def _open_website(self, url: str) -> str:
         """Open `url` in the default browser and bring that window to the front."""
         try:
@@ -1292,9 +1304,18 @@ class AlwaysOnVoiceDaemon:
                 timeout=max(1.5, 0.5 + 0.01 * len(to_type)),
             )
 
-        url = website_url(cmd)
+        # "Open ...": a program by its full name, then a website, then a program by its short name.
+        name = programs.spoken_name(cmd)
+        apps = programs.installed() if name else []
+        app = programs.find(name, apps, full_name_only=True) if name else None
+        url = website_url(cmd) if app is None else None
         if url:
             return self._open_website(url)
+        if app is None and name:
+            app = programs.find(name, apps)
+        on_screen_first = bool(app and name in programs.COMMON_WORDS)
+        if app and not on_screen_first:
+            return self._open_program(app)
 
         # Optional workspace / background mode prefix ("in the background ..." / "on desktop ..." / "on ghost ...")
         # Spoken commands are about the screen in front of the user unless they say otherwise.
@@ -1332,6 +1353,9 @@ class AlwaysOnVoiceDaemon:
             if fast_res.get("executed"):
                 src = (fast_res.get("decision") or {}).get("source") or "fast"
                 return f"ghosthand:tier01[{src}] ok=True"
+
+        if app:
+            return self._open_program(app)
 
         # 4) Escalate multi-step / visual goals to the streaming reflex loop, falling back to full /act_intent.
         if self.reflex_url:

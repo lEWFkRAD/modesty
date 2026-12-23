@@ -2665,6 +2665,36 @@ body[data-anim-level="off"] * { animation-duration: 0.01ms !important; transitio
   grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   gap: 10px;
 }
+.setup-plan-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+.setup-plan-card {
+  min-height: 132px;
+}
+.setup-pro-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.setup-pro-label {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-dim, var(--muted));
+}
+.setup-pro-input {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong, var(--border));
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--mono, monospace);
+  font-size: 13px;
+}
 .setup-pack-card {
   text-align: left;
   border: 1px solid var(--border-strong, var(--border));

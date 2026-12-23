@@ -1,4 +1,5 @@
 mod jobs_worker;
+mod pro;
 mod setup;
 mod sites;
 mod update;
@@ -15,7 +16,7 @@ use clap::{Parser, Subcommand};
 
 use modesty_core::{
     BasaltClient, CheckpointManager, HarnessMode, ModestyConfig, ModestyRuntime, RsiPromptSpec,
-    ScopesFile, StreamEvent, ThinkingLevel,
+    ScopesFile, StreamEvent, ThinkingLevel, resolve_secret_handle,
 };
 use modesty_effects::AuditLog;
 use modesty_gateways::serve_web;
@@ -280,6 +281,8 @@ enum Command {
         #[command(subcommand)]
         action: sites::SitesAction,
     },
+    /// Manage Modesty Pro per-customer hosted gateways, connectors, and billing lifecycle
+    Pro(pro::ProArgs),
     /// Prepare a portable drive layout: binary + data dir + launcher
     Portable {
         /// Target directory on the drive (e.g. /mnt/usb/modesty)
@@ -1206,10 +1209,29 @@ async fn cmd_ask(
     Ok(())
 }
 
+/// Resolve a `secret://` api_key from the vault into a bare `BasaltClient`,
+/// mirroring ModestyRuntime. `BasaltClient::new` deliberately drops
+/// `secret://` handles, so without this status/models would send no bearer
+/// at all; plain keys keep their existing behaviour, and an unresolvable
+/// handle leaves the default (no bearer) rather than sending the literal handle.
+fn basalt_with_resolved_key(cli: &Cli, cfg: &ModestyConfig) -> BasaltClient {
+    let basalt = BasaltClient::new(cfg);
+    let Some(raw) = cfg.api_key.as_deref().filter(|k| k.trim().starts_with("secret://")) else {
+        return basalt;
+    };
+    let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
+    if let Ok(vault) = SecretVault::open_or_create_auto(&data_dir, passphrase(cli).as_deref()) {
+        if let Some(key) = resolve_secret_handle(&vault, raw) {
+            basalt.set_local_api_key(Some(key));
+        }
+    }
+    basalt
+}
+
 async fn cmd_status(cli: &Cli) -> Result<()> {
     let cfg = load_config(cli)?;
     let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
-    let basalt = BasaltClient::new(&cfg);
+    let basalt = basalt_with_resolved_key(cli, &cfg);
     let st = basalt.fetch_status().await;
     let tok_ok = cfg.load_kernel_token().is_some();
     println!("Modesty Status");
@@ -1255,7 +1277,7 @@ async fn cmd_status(cli: &Cli) -> Result<()> {
 
 async fn cmd_models(cli: &Cli) -> Result<()> {
     let cfg = load_config(cli)?;
-    let basalt = BasaltClient::new(&cfg);
+    let basalt = basalt_with_resolved_key(cli, &cfg);
     let models = basalt.fetch_models(&cfg.model).await;
     println!("Active model:    {}", cfg.model);
     println!(
@@ -2236,6 +2258,9 @@ fn main() -> Result<()> {
             let cfg = load_config(&cli)?;
             return tui_rt()?.block_on(sites::run_sites_cmd(&cfg, action));
         }
+        Some(Command::Pro(args)) => {
+            return tui_rt()?.block_on(pro::run_pro_command(args));
+        }
         Some(Command::Portable {
             dir,
             base_url,
@@ -2316,6 +2341,7 @@ fn main() -> Result<()> {
             | Command::Ui { .. }
             | Command::Update { .. }
             | Command::Sites { .. }
+            | Command::Pro(_)
             | Command::Portable { .. },
         ) => {
             unreachable!()

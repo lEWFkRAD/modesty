@@ -396,7 +396,7 @@ fn proprioception_flap_suppression_and_dashboard_sanitization() {
     let eng = ProprioceptionEngine::new();
     let cfg = ProprioceptionConfig {
         min_interval_seconds: 60,
-        dashboard_url: Some("http://127.0.0.1:8787/api/home".to_string()),
+        dashboard_url: Some("http://127.0.0.1:8790/api/home".to_string()),
         ..Default::default()
     };
     let t0 = Instant::now();

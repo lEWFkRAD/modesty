@@ -2327,7 +2327,9 @@ impl ModestyRuntime {
             )
         };
         if let Ok(mut guard) = self.redactor.write() {
-            *guard = fresh;
+            // Merge rather than replace so secrets rotated out of vault.enc (e.g. previous
+            // OAuth access/refresh tokens) remain redacted in error strings and logs.
+            guard.merge_from(&fresh);
             // MOD-50 section 5: keep env-resolved router keys registered with the redactor.
             for k in [
                 router_keys.gemini.as_deref(),

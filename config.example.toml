@@ -3,7 +3,7 @@ model = "qwen4-35b-a3b"
 kernel_token_file = "~/model-tests/basalt-inkling-20261121/.tir_kernel_token"
 tir_mode = "kernel_merge"
 data_dir = "~/.modesty"
-bind_addr = "127.0.0.1:8787"
+bind_addr = "127.0.0.1:8790"
 telegram_allowed_chat_ids = []
 
 [policy]
@@ -43,7 +43,7 @@ min_interval_seconds = 60
 cache_ttl_seconds = 30
 hardware = true
 firewall_enabled = true
-# dashboard_url = "http://127.0.0.1:8787/api/home"
+# dashboard_url = "http://127.0.0.1:8790/api/home"
 
 # Restart the gateway to apply. A firm-level false wins over local settings.
 [extension_controls]

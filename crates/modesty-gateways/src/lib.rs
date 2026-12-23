@@ -19,6 +19,9 @@ mod doc_reader;
 mod oauth;
 pub mod peers;
 pub mod peers_worker;
+pub mod pro_billing;
+pub mod pro_connectors;
+pub mod pro_hosting;
 mod push;
 mod routes;
 mod sse_coalesce;
@@ -168,6 +171,8 @@ pub struct AppState {
     pub peer_workers: Arc<peers_worker::PeerWorkerRegistry>,
     pub setup: Arc<routes::setup::SetupManager>,
     pub tunnel: Arc<tunnel::TunnelManager>,
+    pub hosted_connectors: Arc<pro_connectors::HostedConnectorSupervisor>,
+    pub pro_billing: Option<Arc<pro_billing::ProBillingManager>>,
 }
 
 impl AppState {
@@ -179,7 +184,14 @@ impl AppState {
             peer_workers: Arc::new(peers_worker::PeerWorkerRegistry::new()),
             setup: Arc::new(routes::setup::SetupManager::new()),
             tunnel: Arc::new(tunnel::TunnelManager::from_config(tunnel_cfg, data_dir)),
+            hosted_connectors: Arc::new(pro_connectors::HostedConnectorSupervisor::new()),
+            pro_billing: None,
         }
+    }
+
+    pub fn with_pro_billing(mut self, billing: Arc<pro_billing::ProBillingManager>) -> Self {
+        self.pro_billing = Some(billing);
+        self
     }
 }
 
@@ -518,6 +530,30 @@ pub fn build_router_with_state(state: AppState) -> Router {
             get(oauth::api_connectors_oauth_status),
         )
         .route(
+            "/api/pro/connectors/health",
+            get(pro_connectors::api_pro_connectors_health),
+        )
+        .route(
+            "/api/pro/connectors/{name}/refresh",
+            json_limited(post(pro_connectors::api_pro_connector_refresh)),
+        )
+        .route(
+            "/api/pro/activate",
+            json_limited(post(pro_billing::api_pro_activate)),
+        )
+        .route(
+            "/api/pro/billing/signup",
+            json_limited(post(pro_billing::api_pro_billing_signup)),
+        )
+        .route(
+            "/api/pro/billing/webhook",
+            json_limited(post(pro_billing::api_pro_billing_webhook)),
+        )
+        .route(
+            "/api/pro/billing/accounts/{customer_id}",
+            get(pro_billing::api_pro_billing_account),
+        )
+        .route(
             "/api/connectors/github/import-gh",
             post(oauth::api_connectors_github_import_gh),
         )
@@ -761,6 +797,11 @@ pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<
         }
     });
     let app = build_router_with_state(state.clone());
+    // When running in Modesty Pro hosted mode, start the connector powering/refresh supervisor.
+    state
+        .hosted_connectors
+        .clone()
+        .spawn_background_loop(runtime.clone());
     // Start the configured zero-dependency gateway tunnel asynchronously in the background
     // so server startup never blocks or fails when MODESTY_OFFLINE=1 or the relay is unreachable.
     let tunnel_mgr = state.tunnel.clone();

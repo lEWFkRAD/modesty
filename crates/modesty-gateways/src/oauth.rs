@@ -868,7 +868,19 @@ pub async fn maybe_refresh_oauth_token(
         };
     };
 
+    #[cfg(not(test))]
     let _ = validate_https_endpoint(&oauth.token_endpoint, "token_endpoint")?;
+    #[cfg(test)]
+    {
+        let parsed = url::Url::parse(oauth.token_endpoint.trim())
+            .map_err(|e| format!("invalid token_endpoint URL: {e}"))?;
+        let is_loopback = parsed
+            .host_str()
+            .is_some_and(|h| h == "127.0.0.1" || h == "localhost" || h == "::1");
+        if !(parsed.scheme() == "http" && is_loopback) {
+            let _ = validate_https_endpoint(&oauth.token_endpoint, "token_endpoint")?;
+        }
+    }
     let mut form_params: Vec<(&str, String)> = vec![
         ("grant_type", "refresh_token".to_string()),
         ("refresh_token", rtok),

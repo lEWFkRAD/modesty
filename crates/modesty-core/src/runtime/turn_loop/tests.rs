@@ -1872,6 +1872,272 @@ max_repair_rounds = 1
             .expect("active-turn user message must be in session_compactions");
         assert_eq!(stored_u.images.as_deref(), Some(&[active_img][..]));
     }
+
+    #[tokio::test]
+    async fn output_mode_turn_override_isolates_turns_and_preserves_kv_prefix() {
+        use crate::config::{OutputMode, PLAIN_STE100_OVERLAY_HEADER};
+        use crate::runtime::TurnOverrides;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = test_config(&dir, "off");
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let initial_sys_prompt = rt.live_system_prompt.read().await.clone();
+
+        let transport = Arc::new(InMemoryTransport::new(vec![
+            ScriptedResponse::Ok(Box::new(text_completion("Plain reply.", ""))),
+            ScriptedResponse::Ok(Box::new(text_completion("Standard reply.", ""))),
+            ScriptedResponse::Ok(Box::new(text_completion("Technical reply.", ""))),
+        ]));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+
+        let sid = rt.create_session().await;
+
+        let (tx1, _rx1) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn_with_overrides(
+            &sid,
+            "Explain the backup",
+            None,
+            TurnOverrides {
+                output_mode: Some(OutputMode::PlainSte100),
+                ..Default::default()
+            },
+            tx1,
+        )
+        .await
+        .unwrap();
+
+        let (tx2, _rx2) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn_with_overrides(
+            &sid,
+            "Show exact details",
+            None,
+            TurnOverrides {
+                output_mode: Some(OutputMode::Standard),
+                ..Default::default()
+            },
+            tx2,
+        )
+        .await
+        .unwrap();
+
+        let (tx3, _rx3) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn_with_overrides(
+            &sid,
+            "Show KV telemetry",
+            None,
+            TurnOverrides {
+                output_mode: Some(OutputMode::Technical),
+                ..Default::default()
+            },
+            tx3,
+        )
+        .await
+        .unwrap();
+
+        {
+            let calls = transport.recorded.lock().unwrap();
+            assert_eq!(calls.len(), 3);
+
+            // Message 0 frozen_sys_prompt stays untouched across all three modes (Tier-0 KV cache).
+            assert!(!calls[0].messages[0]
+                .content
+                .contains(PLAIN_STE100_OVERLAY_HEADER));
+            assert_eq!(calls[0].messages[0].content, calls[1].messages[0].content);
+            assert_eq!(calls[0].messages[0].content, calls[2].messages[0].content);
+
+            // Turn 1 (PlainSte100) attaches the STE-100 overlay onto last_user in memory.
+            let plain_last_user = calls[0]
+                .messages
+                .iter()
+                .rev()
+                .find(|m| m.role == "user" && m.content.contains("Explain the backup"))
+                .expect("Turn 1 user message present");
+            assert!(plain_last_user
+                .content
+                .contains(PLAIN_STE100_OVERLAY_HEADER));
+
+            // Turn 2 (Standard) and Turn 3 (Technical) add zero STE-100 tokens anywhere.
+            for turn_idx in [1usize, 2usize] {
+                assert!(
+                    calls[turn_idx]
+                        .messages
+                        .iter()
+                        .all(|m| !m.content.contains(PLAIN_STE100_OVERLAY_HEADER)),
+                    "turn {turn_idx} must not receive STE-100 overlay"
+                );
+            }
+        }
+
+        // sessions.db never persists the transient overlay.
+        let stored = rt.sessions.get_messages(&sid).await.unwrap();
+        assert!(stored
+            .iter()
+            .all(|m| !m.content.contains(PLAIN_STE100_OVERLAY_HEADER)));
+
+        // Global ModestyRuntime state is untouched.
+        assert_eq!(*rt.live_system_prompt.read().await, initial_sys_prompt);
+    }
+
+    #[tokio::test]
+    async fn output_mode_concurrent_sessions_stay_isolated() {
+        use crate::config::{OutputMode, PLAIN_STE100_OVERLAY_HEADER};
+        use crate::runtime::TurnOverrides;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = test_config(&dir, "off");
+        let rt = Arc::new(ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap());
+        let transport = Arc::new(InMemoryTransport::new(vec![
+            ScriptedResponse::Ok(Box::new(text_completion("Reply A.", ""))),
+            ScriptedResponse::Ok(Box::new(text_completion("Reply B.", ""))),
+        ]));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+
+        let sid_plain = rt.create_session().await;
+        let sid_std = rt.create_session().await;
+
+        let (tx_a, _rx_a) = tokio::sync::mpsc::unbounded_channel();
+        let (tx_b, _rx_b) = tokio::sync::mpsc::unbounded_channel();
+        let (res_a, res_b) = tokio::join!(
+            rt.run_turn_with_overrides(
+                &sid_plain,
+                "PROMPT_PLAIN_SESSION",
+                None,
+                TurnOverrides {
+                    output_mode: Some(OutputMode::PlainSte100),
+                    ..Default::default()
+                },
+                tx_a,
+            ),
+            rt.run_turn_with_overrides(
+                &sid_std,
+                "PROMPT_STD_SESSION",
+                None,
+                TurnOverrides {
+                    output_mode: Some(OutputMode::Standard),
+                    ..Default::default()
+                },
+                tx_b,
+            ),
+        );
+        res_a.unwrap();
+        res_b.unwrap();
+
+        let calls = transport.recorded.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        let plain_call = calls
+            .iter()
+            .find(|c| {
+                c.messages
+                    .iter()
+                    .any(|m| m.content.contains("PROMPT_PLAIN_SESSION"))
+            })
+            .expect("plain call recorded");
+        let std_call = calls
+            .iter()
+            .find(|c| {
+                c.messages
+                    .iter()
+                    .any(|m| m.content.contains("PROMPT_STD_SESSION"))
+            })
+            .expect("standard call recorded");
+
+        assert!(plain_call
+            .messages
+            .iter()
+            .any(|m| m.role == "user" && m.content.contains(PLAIN_STE100_OVERLAY_HEADER)));
+        assert!(std_call
+            .messages
+            .iter()
+            .all(|m| !m.content.contains(PLAIN_STE100_OVERLAY_HEADER)));
+    }
+
+    #[tokio::test]
+    async fn persist_compaction_snapshot_strips_output_mode_overlay() {
+        use crate::config::{OutputMode, PLAIN_STE100_OVERLAY_HEADER};
+        use crate::runtime::TurnOverrides;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = test_config(&dir, "off");
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let transport = Arc::new(InMemoryTransport::new(vec![
+            ScriptedResponse::Err(LlmError::ContextOverflow {
+                provider: "basalt".to_string(),
+                status: 400,
+                body: "context overflow in prefill: pos=327220 + rows=512 > max_ctx=327680"
+                    .to_string(),
+            }),
+            ScriptedResponse::Ok(Box::new(text_completion("Plain compacted reply.", ""))),
+            ScriptedResponse::Ok(Box::new(text_completion("Standard follow-up.", ""))),
+        ]));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+
+        let sid = rt.create_session().await;
+        seed_large_history(&rt, &sid).await;
+
+        // Turn 1 uses PlainSte100 and triggers intra-turn compaction via overflow recovery.
+        let (tx1, _rx1) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn_with_overrides(
+            &sid,
+            "Summarize now",
+            None,
+            TurnOverrides {
+                output_mode: Some(OutputMode::PlainSte100),
+                ..Default::default()
+            },
+            tx1,
+        )
+        .await
+        .unwrap();
+
+        // Compacted snapshot in session_compactions must retain the user prompt
+        // while stripping the transient STE-100 overlay.
+        let compacted_prompt_msgs = rt.sessions.get_messages_for_prompt(&sid, 0).await.unwrap();
+        assert!(
+            compacted_prompt_msgs
+                .iter()
+                .any(|m| m.role == "user" && m.content.contains("Summarize now")),
+            "active user message must persist in compacted history"
+        );
+        assert!(
+            compacted_prompt_msgs
+                .iter()
+                .all(|m| !m.content.contains(PLAIN_STE100_OVERLAY_HEADER)),
+            "session_compactions must never retain the STE-100 overlay"
+        );
+
+        // Turn 2 in Standard mode loads from session_compactions and must receive zero STE-100 overlay.
+        let (tx2, _rx2) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn_with_overrides(
+            &sid,
+            "Continue in standard",
+            None,
+            TurnOverrides {
+                output_mode: Some(OutputMode::Standard),
+                ..Default::default()
+            },
+            tx2,
+        )
+        .await
+        .unwrap();
+
+        let calls = transport.recorded.lock().unwrap();
+        assert_eq!(calls.len(), 3);
+        assert!(calls[0]
+            .messages
+            .iter()
+            .any(|m| m.role == "user" && m.content.contains(PLAIN_STE100_OVERLAY_HEADER)));
+        assert!(calls[1]
+            .messages
+            .iter()
+            .any(|m| m.role == "user" && m.content.contains(PLAIN_STE100_OVERLAY_HEADER)));
+        assert!(
+            calls[2]
+                .messages
+                .iter()
+                .all(|m| !m.content.contains(PLAIN_STE100_OVERLAY_HEADER)),
+            "follow-up Standard turn after PlainSte100 compaction must not inherit STE-100 overlay"
+        );
+    }
 }
 #[cfg(test)]
 mod bm_advice_tests {

@@ -206,6 +206,7 @@ async function ingestDroppedOrPickedFiles(fileList) {
 /* ── ReasoningPanel, TIR Activity Bar & File Attachments ───────────────── */
 
 function createReasoningPanel(autoOpen) {
+  const getMode = () => window.ModestyOutputMode?.getOutputMode?.() || 'standard';
   const el = document.createElement('div');
   el.className = 'reasoning-panel thinking' + (autoOpen ? ' open' : '');
   const head = document.createElement('button');
@@ -217,7 +218,8 @@ function createReasoningPanel(autoOpen) {
   let userToggled = false;
   head.onclick = () => {
     userToggled = true;
-    el.classList.toggle('open');
+    const isOpen = el.classList.toggle('open');
+    el.classList.toggle('user-opened', isOpen);
   };
   el.appendChild(head);
   el.appendChild(body);
@@ -269,7 +271,7 @@ function createReasoningPanel(autoOpen) {
       else parts.push('Reasoning');
       if (hopCount > 0) parts.push(`${hopCount} step${hopCount === 1 ? '' : 's'}`);
       labelEl.textContent = parts.join(' · ');
-      if (!userToggled) el.classList.remove('open');
+      if (!userToggled && getMode() !== 'technical') el.classList.remove('open');
     },
   };
 }
@@ -279,7 +281,15 @@ function ensureTirBar(row) {
   if (!wrap) {
     wrap = document.createElement('div');
     wrap.className = 'tir-activity';
-    wrap._stats = { hops: 0, hopMs: 0, tools: 0, rollbacks: 0, folds: 0, batches: new Map() };
+    wrap._stats = {
+      hops: 0,
+      hopMs: 0,
+      tools: 0,
+      rollbacks: 0,
+      folds: 0,
+      batches: new Map(),
+      plainCounts: Object.create(null),
+    };
 
     const headRow = document.createElement('div');
     headRow.className = 'tir-activity-head';
@@ -290,6 +300,7 @@ function ensureTirBar(row) {
     summaryBtn.setAttribute('aria-expanded', 'false');
     summaryBtn.innerHTML = '<span class="tir-sum-text">⚡ Activity</span><span class="tir-sum-chev">▸</span>';
     summaryBtn.onclick = () => {
+      wrap.dataset.userToggled = '1';
       const open = wrap.classList.toggle('expanded');
       summaryBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
     };
@@ -309,10 +320,31 @@ function ensureTirBar(row) {
 
     wrap.appendChild(headRow);
     wrap.appendChild(tray);
-    row.insertBefore(wrap, row.querySelector('.bubble'));
+    row.insertBefore(wrap, row.querySelector('.turn-live-bar') || row.querySelector('.bubble'));
+
+    wrap._recordPlainTool = (toolName) => {
+      const om = window.ModestyOutputMode;
+      if (om?.classifyToolPlainCategory) {
+        const cat = om.classifyToolPlainCategory(toolName);
+        wrap._stats.plainCounts[cat] = (wrap._stats.plainCounts[cat] || 0) + 1;
+      }
+    };
 
     wrap._refreshSummary = () => {
       const s = wrap._stats;
+      const om = window.ModestyOutputMode;
+      const mode = om?.getOutputMode?.() || 'standard';
+      if (wrap.dataset.userToggled !== '1') {
+        const shouldExpand = mode === 'technical';
+        wrap.classList.toggle('expanded', shouldExpand);
+        summaryBtn.setAttribute('aria-expanded', shouldExpand ? 'true' : 'false');
+      }
+      const label = summaryBtn.querySelector('.tir-sum-text');
+      if (mode === 'plain' && om?.narrateToolActivitySummary) {
+        const plainSum = om.narrateToolActivitySummary(s.plainCounts);
+        if (label) label.textContent = plainSum || 'Activity';
+        return;
+      }
       const parts = [];
       const batchCount = s.batches ? s.batches.size : 0;
       if (s.hops > 0) {
@@ -327,9 +359,9 @@ function ensureTirBar(row) {
       if (s.tools > 0) parts.push(`${s.tools} change${s.tools === 1 ? '' : 's'}`);
       if (s.rollbacks > 0) parts.push(`${s.rollbacks} rollback${s.rollbacks === 1 ? '' : 's'}`);
       if (s.folds > 0) parts.push(`${s.folds} compacted`);
-      const label = summaryBtn.querySelector('.tir-sum-text');
       if (label) label.textContent = parts.join(' · ') || '⚡ Activity';
     };
+    wrap._refreshSummary();
   }
   return wrap;
 }
@@ -344,6 +376,7 @@ function renderTirHopChip(act, ev) {
 
   act._stats.hops += 1;
   act._stats.hopMs += ms;
+  act._recordPlainTool?.(tool);
 
   const batchId = ev.batch_id ? String(ev.batch_id).trim() : '';
   if (batchId) {
@@ -431,7 +464,7 @@ function ensureFileAttachBar(row) {
   if (!bar) {
     bar = document.createElement('div');
     bar.className = 'file-attach-bar';
-    row.insertBefore(bar, row.querySelector('.bubble'));
+    row.insertBefore(bar, row.querySelector('.turn-live-bar') || row.querySelector('.bubble'));
   }
   return bar;
 }

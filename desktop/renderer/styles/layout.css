@@ -1413,7 +1413,7 @@ body[data-sys-state="alert"] .condition-pill { background: var(--red-dim); color
 }
 body[data-chrome-theme-dots="0"] .theme-dots { display: none; }
 body[data-chrome-topbar-tools="0"] #artifacts-toggle-btn, body[data-chrome-topbar-tools="0"] #split-toggle-btn { display: none; }
-body[data-chrome-topbar-status="0"] #audit-seal-wrap:not(.force-visible), body[data-chrome-topbar-status="0"] #auto-exec-btn:not(.on):not(.active), body[data-chrome-topbar-status="0"] #condition-pill {
+body[data-chrome-topbar-status="0"] #audit-seal-wrap:not(.force-visible), body[data-chrome-topbar-status="0"] #auto-exec-btn:not(.on):not(.active), body[data-chrome-topbar-status="0"] #condition-pill:not([data-live="1"]) {
   display: none;
 }
 .sidebar:not(.collapsed) ~ .workspace #top-new-chat { display: none; }

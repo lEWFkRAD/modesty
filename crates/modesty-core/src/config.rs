@@ -149,6 +149,92 @@ impl std::fmt::Display for HarnessMode {
     }
 }
 
+pub const PLAIN_STE100_OVERLAY_HEADER: &str = "[Output Mode: Plain English (ASD-STE100)]";
+
+const PLAIN_STE100_OVERLAY: &str = "\
+[Output Mode: Plain English (ASD-STE100)]
+- Use short, direct sentences (maximum 20 words for steps, 25 words for explanations).
+- Use active voice and common everyday words.
+- Put one action in each sentence.
+- Avoid technical jargon and acronyms; if a technical term is required, define it in one short phrase.
+- State the result first, then list next steps in numbered bullets.";
+
+/// Per-turn presentation and reply style mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum OutputMode {
+    #[serde(
+        rename = "plain",
+        alias = "plain_ste100",
+        alias = "ste100",
+        alias = "ste-100"
+    )]
+    PlainSte100,
+    #[default]
+    #[serde(rename = "standard", alias = "std", alias = "default")]
+    Standard,
+    #[serde(rename = "technical", alias = "tech")]
+    Technical,
+}
+
+impl OutputMode {
+    pub const ALL: &'static [OutputMode] = &[
+        OutputMode::PlainSte100,
+        OutputMode::Standard,
+        OutputMode::Technical,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OutputMode::PlainSte100 => "plain",
+            OutputMode::Standard => "standard",
+            OutputMode::Technical => "technical",
+        }
+    }
+
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "plain" | "ste100" | "ste-100" | "plain_ste100" => Some(OutputMode::PlainSte100),
+            "standard" | "default" | "std" => Some(OutputMode::Standard),
+            "technical" | "tech" => Some(OutputMode::Technical),
+            _ => None,
+        }
+    }
+
+    pub fn turn_suffix_overlay(self) -> Option<&'static str> {
+        match self {
+            OutputMode::PlainSte100 => Some(PLAIN_STE100_OVERLAY),
+            OutputMode::Standard | OutputMode::Technical => None,
+        }
+    }
+
+    /// Remove any appended `PLAIN_STE100_OVERLAY` block so intra-turn compaction
+    /// never persists a transient `OutputMode` overlay into `session_compactions`.
+    pub fn strip_turn_suffix_overlay(content: &str) -> String {
+        let mut out = content.to_string();
+        while let Some(idx) = out
+            .match_indices(PLAIN_STE100_OVERLAY)
+            .find_map(|(pos, _)| (pos == 0 || out.as_bytes()[pos - 1] == b'\n').then_some(pos))
+        {
+            let end = idx + PLAIN_STE100_OVERLAY.len();
+            let prefix = out[..idx].trim_end_matches('\n');
+            let suffix = out[end..].trim_start_matches('\n');
+            out = match (prefix.is_empty(), suffix.is_empty()) {
+                (true, true) => String::new(),
+                (true, false) => suffix.to_string(),
+                (false, true) => prefix.to_string(),
+                (false, false) => format!("{prefix}\n\n{suffix}"),
+            };
+        }
+        out
+    }
+}
+
+impl std::fmt::Display for OutputMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModestyConfig {
     pub base_url: String,
@@ -1241,5 +1327,100 @@ mod config_tests {
 
         std::env::remove_var("MODESTY_TUNNEL_PROVIDER");
         std::env::remove_var("MODESTY_RELAY_URL");
+    }
+
+    #[test]
+    fn output_mode_parsing_serde_and_strip_overlay() {
+        assert_eq!(OutputMode::default(), OutputMode::Standard);
+        assert_eq!(OutputMode::ALL.len(), 3);
+        assert_eq!(OutputMode::PlainSte100.as_str(), "plain");
+        assert_eq!(OutputMode::Standard.as_str(), "standard");
+        assert_eq!(OutputMode::Technical.as_str(), "technical");
+        assert_eq!(OutputMode::PlainSte100.to_string(), "plain");
+
+        for (raw, expected) in [
+            ("plain", Some(OutputMode::PlainSte100)),
+            (" PLAIN ", Some(OutputMode::PlainSte100)),
+            ("ste100", Some(OutputMode::PlainSte100)),
+            ("ste-100", Some(OutputMode::PlainSte100)),
+            ("plain_ste100", Some(OutputMode::PlainSte100)),
+            ("standard", Some(OutputMode::Standard)),
+            ("std", Some(OutputMode::Standard)),
+            ("default", Some(OutputMode::Standard)),
+            ("technical", Some(OutputMode::Technical)),
+            ("tech", Some(OutputMode::Technical)),
+            ("unknown", None),
+            ("", None),
+        ] {
+            assert_eq!(OutputMode::parse_str(raw), expected, "raw={raw}");
+        }
+
+        // Serde round-trip and aliases
+        let plain_json = serde_json::to_string(&OutputMode::PlainSte100).unwrap();
+        assert_eq!(plain_json, "\"plain\"");
+        assert_eq!(
+            serde_json::from_str::<OutputMode>(&plain_json).unwrap(),
+            OutputMode::PlainSte100
+        );
+        for alias in ["\"plain_ste100\"", "\"ste100\"", "\"ste-100\""] {
+            assert_eq!(
+                serde_json::from_str::<OutputMode>(alias).unwrap(),
+                OutputMode::PlainSte100
+            );
+        }
+        assert_eq!(
+            serde_json::to_string(&OutputMode::Standard).unwrap(),
+            "\"standard\""
+        );
+        assert_eq!(
+            serde_json::from_str::<OutputMode>("\"standard\"").unwrap(),
+            OutputMode::Standard
+        );
+        assert_eq!(
+            serde_json::to_string(&OutputMode::Technical).unwrap(),
+            "\"technical\""
+        );
+        assert_eq!(
+            serde_json::from_str::<OutputMode>("\"technical\"").unwrap(),
+            OutputMode::Technical
+        );
+
+        let overlay = OutputMode::PlainSte100
+            .turn_suffix_overlay()
+            .expect("PlainSte100 has overlay");
+        assert!(overlay.starts_with(PLAIN_STE100_OVERLAY_HEADER));
+        assert!(!overlay.contains('\u{2014}'));
+        assert!(OutputMode::Standard.turn_suffix_overlay().is_none());
+        assert!(OutputMode::Technical.turn_suffix_overlay().is_none());
+
+        assert_eq!(OutputMode::strip_turn_suffix_overlay("Hello"), "Hello");
+        assert_eq!(OutputMode::strip_turn_suffix_overlay(overlay), "");
+        let combined = format!("Check the status\n\n{overlay}");
+        assert_eq!(
+            OutputMode::strip_turn_suffix_overlay(&combined),
+            "Check the status"
+        );
+        let with_trailing = format!("{overlay}\n\nCheck the status");
+        assert_eq!(
+            OutputMode::strip_turn_suffix_overlay(&with_trailing),
+            "Check the status"
+        );
+        let middle = format!("Check the status\n\n{overlay}\n\n[Turn time: 12:00]");
+        assert_eq!(
+            OutputMode::strip_turn_suffix_overlay(&middle),
+            "Check the status\n\n[Turn time: 12:00]"
+        );
+        let user_header_only = format!(
+            "Explain what this line means:\n{PLAIN_STE100_OVERLAY_HEADER}\nPlease keep this paragraph."
+        );
+        assert_eq!(
+            OutputMode::strip_turn_suffix_overlay(&user_header_only),
+            user_header_only
+        );
+        let user_header_with_real_overlay = format!("{user_header_only}\n\n{overlay}");
+        assert_eq!(
+            OutputMode::strip_turn_suffix_overlay(&user_header_with_real_overlay),
+            user_header_only
+        );
     }
 }

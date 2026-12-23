@@ -275,13 +275,19 @@
 
       const selectedIndices = new Set();
 
+      const outMode = window.ModestyOutputMode?.getOutputMode?.() || 'standard';
+      const badgeLabel = outMode === 'plain' ? 'Question' : 'Clarification';
+      const rawIdHtml = outMode === 'technical' && askId
+        ? `<span class="ask-mode-hint">${esc(askId)}</span>`
+        : '';
+
       const headerHtml = `
         <div class="ask-card-head">
           <span class="ask-card-badge">
             <span class="ask-card-dot" aria-hidden="true"></span>
-            <span>Clarification</span>
+            <span data-ask-badge-label="1">${esc(badgeLabel)}</span>
           </span>
-          ${multiSelect ? '<span class="ask-mode-hint">Select one or more</span>' : (options.length ? '<span class="ask-mode-hint">Choose one</span>' : '')}
+          ${rawIdHtml}${multiSelect ? '<span class="ask-mode-hint">Select one or more</span>' : (options.length ? '<span class="ask-mode-hint">Choose one</span>' : '')}
         </div>
         <div class="ask-card-question">${esc(question)}</div>
       `;
@@ -415,6 +421,9 @@
               </div>
             </div>
           `;
+          const answeredPayload = { askId, sessionId: host?.getSessionId?.() || null, answer, selected };
+          host?.onAskAnswered?.(answeredPayload);
+          host?.emit?.('ask:answered', answeredPayload);
           host?.scrollChat?.();
         } catch (err) {
           card.classList.remove('submitting');

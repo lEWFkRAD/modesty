@@ -210,6 +210,19 @@ impl<'a> TurnRunner<'a> {
         } else {
             &[]
         };
+        let cleaned_slice: Vec<ChatMessage> = slice
+            .iter()
+            .map(|msg| {
+                if msg.role == "user" {
+                    let mut cloned = msg.clone();
+                    cloned.content =
+                        crate::config::OutputMode::strip_turn_suffix_overlay(&cloned.content);
+                    cloned
+                } else {
+                    msg.clone()
+                }
+            })
+            .collect();
         let excluded_rel_indices: Vec<usize> = self
             .unpersisted_draft_indices
             .iter()
@@ -222,7 +235,7 @@ impl<'a> TurnRunner<'a> {
             .filter(|&i| i >= 1 && i < slice_end)
             .map(|i| i - 1);
         let snapshot = crate::history::build_compaction_snapshot(
-            slice,
+            &cleaned_slice,
             &excluded_rel_indices,
             active_user_rel_idx,
         );

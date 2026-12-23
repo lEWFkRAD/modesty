@@ -19,6 +19,7 @@ import argparse
 import base64
 import ctypes
 import gc
+import getpass
 import hmac
 import http.server
 import io
@@ -30,6 +31,7 @@ import secrets
 import shlex
 import shutil
 import signal
+import socket
 import socketserver
 import subprocess
 import sys
@@ -1106,7 +1108,11 @@ class InProcessDexterEngine:
         cache_key: str,
         cursor_norm: tuple[float, float] = (0.5, 0.5),
         allow_ncc: bool = True,
+        allow_cold_load: bool = True,
     ) -> dict[str, Any]:
+        if not allow_cold_load and not self.loaded:
+            # Loading takes 15 s or more. A caller that can see the screen does better on its own.
+            raise RuntimeError("no control has that name; use click <x> <y> from the screenshot")
         h, w = bgr_frame.shape[:2]
         with self._lock:
             rgb_gpu, dma_ms = self._bgr_to_gpu_rgb_chw(bgr_frame)
@@ -1147,6 +1153,19 @@ class InProcessDexterEngine:
 # ---------------------------------------------------------------------------
 # 4. Unified Ghosthand Runtime (Owns :99 Ghost Workspace + :0 Desktop + GPU VLA)
 # ---------------------------------------------------------------------------
+
+def _x_socket_alive(path: str) -> bool:
+    """True when an X server is accepting connections on this unix socket."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(0.5)
+    try:
+        s.connect(path)
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
 
 def _resolve_desktop_x11_env() -> dict[str, str]:
     env = os.environ.copy()
@@ -1253,20 +1272,46 @@ class UnifiedGhosthand:
         env["NO_AT_BRIDGE"] = "0"
         return env
 
-    def start(self, load_model: bool = True) -> None:
-        # 1. Start Xvfb :99 + Openbox
-        disp_num = self.ghost_display.lstrip(":")
-        lock_file = f"/tmp/.X{disp_num}-lock"
-        if not os.path.exists(lock_file):
-            self.xvfb_proc = subprocess.Popen(
-                ["Xvfb", self.ghost_display, "-screen", "0", f"{self.width}x{self.height}x24", "-ac", "-noreset", "+extension", "RANDR", "+extension", "XTEST"],
+    def _start_xvfb(self) -> None:
+        """Start our own Xvfb on the preferred display, or on the next free one.
+
+        Another program (or another user's xvfb-run) can already hold :99. Sharing it is
+        never right: it is either unreadable to us or shows someone else's windows.
+        """
+        preferred = int(self.ghost_display.lstrip(":"))
+        for num in [preferred, *(n for n in range(100, 130) if n != preferred)]:
+            sock = f"/tmp/.X11-unix/X{num}"
+            if _x_socket_alive(sock):
+                continue
+            proc = subprocess.Popen(
+                ["Xvfb", f":{num}", "-screen", "0", f"{self.width}x{self.height}x24", "-nolisten", "tcp",
+                 "-noreset", "+extension", "RANDR", "+extension", "XTEST"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            for _ in range(50):
-                if os.path.exists(f"/tmp/.X11-unix/X{disp_num}"):
+            for _ in range(100):
+                if proc.poll() is not None or _x_socket_alive(sock):
                     break
-                time.sleep(0.05)
+                time.sleep(0.02)
+            if proc.poll() is None and _x_socket_alive(sock):
+                self.xvfb_proc = proc
+                self.ghost_display = f":{num}"
+                break
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=2)
+        else:
+            raise RuntimeError("no free X display for the ghost workspace")
+        if num != preferred:
+            print(f"display :{preferred} is in use; ghost workspace is on {self.ghost_display}", flush=True)
+        # Only this user may connect. Other accounts on this box must not see or drive it.
+        env = self.ghost_child_env()
+        for rule in (f"+si:localuser:{getpass.getuser()}", "-local:"):
+            subprocess.run(["xhost", rule], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=True)
+
+    def start(self, load_model: bool = True) -> None:
+        # 1. Start Xvfb + Openbox
+        self._start_xvfb()
         env = self.ghost_child_env()
         if shutil.which("openbox"):
             self.wm_proc = subprocess.Popen(["openbox"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1844,6 +1889,7 @@ class UnifiedGhosthand:
                     cache_key=cache_key,
                     cursor_norm=(cur_x / max(1, w), cur_y / max(1, h)),
                     allow_ncc=(strategy_req != "dexter"),
+                    allow_cold_load=bool(step.get("allow_cold_load", True)),
                 )
                 tx, ty = int(g["x"]), int(g["y"])
                 self.coach_highlight(x=tx, y=ty, label=label, kind="coach", ttl_s=float(step.get("ttl_s") or 5.0))
@@ -1913,6 +1959,7 @@ class UnifiedGhosthand:
                 cache_key=cache_key,
                 cursor_norm=(cur_x / max(1, w), cur_y / max(1, h)),
                 allow_ncc=(strategy_req != "dexter"),
+                allow_cold_load=bool(step.get("allow_cold_load", True)),
             )
             tx, ty = int(g["x"]), int(g["y"])
             if win is not None and workspace == "ghost":
@@ -2339,6 +2386,7 @@ class UnifiedGhosthand:
         act_min_confidence: float = 0.70,
         verify: bool = True,
         allow_vision_fallback: bool = True,
+        deadline_ms: float | None = None,
     ) -> dict[str, Any]:
         """Collapsed observe -> Tier 0 / Barbatos logprobs decide -> immediate execute in ONE call."""
         t0 = time.perf_counter()
@@ -2359,6 +2407,19 @@ class UnifiedGhosthand:
                 "workspace": ws,
                 "goal": goal,
                 "spoken": f"That sounds risky ({goal}). Say yes to confirm.",
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+        # One action must not claim a multi-step goal: "type hello, then click Save" would
+        # type the whole sentence and report success. The reflex loop handles these.
+        if _decider.is_compound_goal(goal):
+            return {
+                "ok": True,
+                "executed": False,
+                "needs_confirmation": False,
+                "reason": "multi-step goal",
+                "workspace": ws,
+                "goal": goal,
                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             }
 
@@ -2447,9 +2508,14 @@ class UnifiedGhosthand:
                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             }
 
-        # Tier 0B / Tier 1: direct label match (<0.2 ms) or 1-token Barbatos logprobs (~20 ms).
+        # Tier 0B / Tier 1: direct label match (<0.2 ms) or a 1-token Barbatos pick (~20 ms).
         t_dec = time.perf_counter()
-        decision = _decider.score_options(goal, options, act_min_confidence=act_min_confidence)
+        decide_timeout_s = _decider.DEFAULT_TIMEOUT_S
+        if deadline_ms is not None:
+            decide_timeout_s = max(0.05, deadline_ms / 1000.0 - (t_dec - t0))
+        decision = _decider.score_options(
+            goal, options, act_min_confidence=act_min_confidence, timeout_s=decide_timeout_s
+        )
         dec_ms = round((time.perf_counter() - t_dec) * 1000.0, 2)
 
         chosen = decision.get("chosen")
@@ -2490,6 +2556,18 @@ class UnifiedGhosthand:
                 "options": options,
                 "earcon": "ask",
                 "timings_ms": {"observation_ms": obs_ms, "decision_ms": dec_ms, "prewarm_hit": prewarm_hit},
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+        # The caller has stopped waiting and moved on; acting now would act twice.
+        if deadline_ms is not None and (time.perf_counter() - t0) * 1000.0 > deadline_ms:
+            return {
+                "ok": True,
+                "executed": False,
+                "needs_confirmation": False,
+                "reason": "deadline passed",
+                "workspace": ws,
+                "goal": goal,
                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             }
 
@@ -2565,6 +2643,7 @@ class UnifiedGhosthand:
         state_id: str | None = None,
         max_visual_drift: float = 0.06,
         idempotency_key: str | None = None,
+        deadline_ms: float | None = None,
     ) -> dict[str, Any]:
         """Guarded entry point: optional state_id admission gate + idempotency.
 
@@ -2622,6 +2701,7 @@ class UnifiedGhosthand:
                 act_min_confidence=act_min_confidence,
                 verify=verify,
                 allow_vision_fallback=allow_vision_fallback,
+                deadline_ms=deadline_ms,
             )
         except Exception:
             if idem_hash is not None:
@@ -3594,6 +3674,7 @@ def make_handler(
                         state_id=body.get("state_id"),
                         max_visual_drift=float(body.get("max_visual_drift", 0.06)),
                         idempotency_key=body.get("idempotency_key"),
+                        deadline_ms=float(body["deadline_ms"]) if body.get("deadline_ms") is not None else None,
                     ))
                 except Exception as err:
                     self._send_json(400, {"ok": False, "error": str(err)})

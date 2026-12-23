@@ -9,10 +9,10 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import select
 import socket
 import threading
 import urllib.parse
-import urllib.request
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -62,21 +62,53 @@ def ghosthand_auth_headers(
     return {"Authorization": hdr} if hdr else {}
 
 
+def _peer_closed(conn: http.client.HTTPConnection) -> bool:
+    """True when an idle keep-alive socket was already closed by the server."""
+    sock = conn.sock
+    if sock is None:
+        return True
+    try:
+        readable, _, _ = select.select([sock], [], [], 0)
+    except (OSError, ValueError):
+        return True
+    # Nothing is outstanding on an idle connection, so readable means EOF or garbage.
+    return bool(readable)
+
+
 class LocalHttpPool:
-    """Thread-safe stdlib HTTP/1.1 TCP_NODELAY keep-alive pool for sub-ms local calls."""
+    """Thread-safe stdlib HTTP/1.1 TCP_NODELAY keep-alive pool for sub-ms local calls.
+
+    Two rules keep GUI control safe:
+      - A POST is sent at most once. A click that timed out may still have landed,
+        so resending it would click twice.
+      - Callers never share a connection, so "stop" is not queued behind the action
+        it is meant to stop.
+    """
+
+    MAX_IDLE_PER_HOST = 8
 
     def __init__(self) -> None:
-        self._locks: dict[tuple[str, int], threading.Lock] = {}
-        self._conns: dict[tuple[str, int], http.client.HTTPConnection] = {}
-        self._meta_lock = threading.Lock()
+        self._idle: dict[tuple[str, int], list[http.client.HTTPConnection]] = {}
+        self._lock = threading.Lock()
 
-    def _get_lock(self, key: tuple[str, int]) -> threading.Lock:
-        with self._meta_lock:
-            lk = self._locks.get(key)
-            if lk is None:
-                lk = threading.Lock()
-                self._locks[key] = lk
-            return lk
+    def _checkout(self, key: tuple[str, int]) -> http.client.HTTPConnection | None:
+        while True:
+            with self._lock:
+                idle = self._idle.get(key)
+                conn = idle.pop() if idle else None
+            if conn is None:
+                return None
+            if not _peer_closed(conn):
+                return conn
+            conn.close()
+
+    def _checkin(self, key: tuple[str, int], conn: http.client.HTTPConnection) -> None:
+        with self._lock:
+            idle = self._idle.setdefault(key, [])
+            if len(idle) < self.MAX_IDLE_PER_HOST:
+                idle.append(conn)
+                return
+        conn.close()
 
     def request(
         self,
@@ -90,46 +122,34 @@ class LocalHttpPool:
         parsed = urllib.parse.urlsplit(url)
         if parsed.scheme != "http" or not parsed.hostname:
             return None
-        host = parsed.hostname
-        port = parsed.port or 80
+        key = (parsed.hostname, parsed.port or 80)
         path = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
-        key = (host, port)
         headers = {"Connection": "keep-alive"}
         if content_type:
             headers["Content-Type"] = content_type
         if extra_headers:
             headers.update(extra_headers)
-        lk = self._get_lock(key)
-        with lk:
-            for attempt in range(2):
-                conn = self._conns.get(key)
-                try:
-                    if conn is None:
-                        conn = http.client.HTTPConnection(host, port, timeout=timeout)
-                        conn.connect()
-                        if conn.sock is not None:
-                            conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                        self._conns[key] = conn
-                    else:
-                        conn.timeout = timeout
-                        if conn.sock is not None:
-                            conn.sock.settimeout(timeout)
-                    conn.request(method, path, body=raw, headers=headers)
-                    resp = conn.getresponse()
-                    data = resp.read()
-                    if 200 <= resp.status < 300:
-                        return data
-                    return None
-                except Exception:
-                    try:
-                        if conn is not None:
-                            conn.close()
-                    except Exception:
-                        pass
-                    self._conns.pop(key, None)
-                    if attempt == 0:
-                        continue
-        return None
+        conn = self._checkout(key)
+        try:
+            if conn is None:
+                conn = http.client.HTTPConnection(key[0], key[1], timeout=timeout)
+                conn.connect()
+                conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            else:
+                conn.timeout = timeout
+                conn.sock.settimeout(timeout)
+            conn.request(method, path, body=raw, headers=headers)
+            resp = conn.getresponse()
+            data = resp.read()
+        except (OSError, http.client.HTTPException):
+            if conn is not None:
+                conn.close()
+            return None
+        if resp.will_close:
+            conn.close()
+        else:
+            self._checkin(key, conn)
+        return data if 200 <= resp.status < 300 else None
 
     def post(
         self,
@@ -150,17 +170,11 @@ class LocalHttpPool:
         return self.request("GET", url, raw=None, content_type=None, timeout=timeout, extra_headers=extra_headers)
 
     def close_all(self) -> None:
-        with self._meta_lock:
-            keys = list(self._conns.keys())
-        for key in keys:
-            lk = self._get_lock(key)
-            with lk:
-                conn = self._conns.pop(key, None)
-                if conn is not None:
-                    try:
-                        conn.close()
-                    except Exception:
-                        pass
+        with self._lock:
+            conns = [c for idle in self._idle.values() for c in idle]
+            self._idle.clear()
+        for conn in conns:
+            conn.close()
 
 
 HTTP_POOL = LocalHttpPool()
@@ -183,11 +197,7 @@ def http_get_json(
     try:
         headers = _auto_auth_headers(url, extra_headers)
         data = HTTP_POOL.get(url, timeout=timeout, extra_headers=headers)
-        if data is not None:
-            return json.loads(data.decode("utf-8"))
-        req = urllib.request.Request(url, headers=headers, method="GET")
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode("utf-8"))
+        return json.loads(data.decode("utf-8")) if data is not None else None
     except Exception:
         return None
 
@@ -202,16 +212,7 @@ def http_post_json(
         raw = json.dumps(body).encode("utf-8")
         headers = _auto_auth_headers(url, extra_headers)
         data = HTTP_POOL.post(url, raw, "application/json", timeout=timeout, extra_headers=headers)
-        if data is not None:
-            return json.loads(data.decode("utf-8"))
-        req = urllib.request.Request(
-            url,
-            data=raw,
-            headers={"Content-Type": "application/json", **headers},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode("utf-8"))
+        return json.loads(data.decode("utf-8")) if data is not None else None
     except Exception:
         return None
 

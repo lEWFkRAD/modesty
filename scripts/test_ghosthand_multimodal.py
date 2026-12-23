@@ -334,6 +334,7 @@ class TestSightAndReflexUpgrades(unittest.TestCase):
 
             gvoice._http_post_json = _fake_post  # type: ignore[assignment]
             d = gvoice.AlwaysOnVoiceDaemon(reflex_url="http://127.0.0.1:8771")
+            d.desktop_input._sight_up = lambda: True  # type: ignore[method-assign]
             self.assertEqual(d._dispatch_command("turn off hand tracking"), "sight:hand_control=off")
             self.assertEqual(calls[-1], ("http://127.0.0.1:8769/mode", {"hand_control": False}))
 

@@ -17,6 +17,8 @@ Pipeline:
 from __future__ import annotations
 
 import argparse
+import difflib
+import http.client
 import http.server
 import io
 import json
@@ -32,7 +34,7 @@ import urllib.parse
 import urllib.request
 import wave
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable, Iterator
 
 import numpy as np
 
@@ -48,6 +50,7 @@ from ghosthand_common import (  # noqa: E402
     http_post_json as _http_post_json,
     write_hologram_feed,
 )
+from ghosthand_decider import is_compound_goal  # noqa: E402
 
 try:
     import sounddevice as sd  # type: ignore
@@ -59,6 +62,7 @@ BLOCK_SAMPLES = 320  # 20 ms frames
 DEFAULT_PORT = 8768
 DEFAULT_STT_URL = os.environ.get("MODESTY_STT_URL", "http://127.0.0.1:8120/stt/pcm")
 DEFAULT_TTS_URL = os.environ.get("MODESTY_TTS_URL", "http://127.0.0.1:8122/tts")
+DEFAULT_TTS_STREAM_URL = os.environ.get("MODESTY_TTS_STREAM_URL", "")
 DEFAULT_TTS_FALLBACK_URL = os.environ.get("MODESTY_TTS_FALLBACK_URL", "http://127.0.0.1:8120/tts")
 DEFAULT_TTS_VOICE = os.environ.get("MODESTY_TTS_VOICE", "joi")
 DEFAULT_SIGHT_URL = os.environ.get("MODESTY_SIGHT_URL", "http://127.0.0.1:8769").rstrip("/")
@@ -70,7 +74,7 @@ _WAKE_RE = re.compile(
     re.IGNORECASE,
 )
 _MODESTY_WAKE_RE = re.compile(
-    r"^\s*(?:(?:hey|ok|okay|yo)[\s,]+)?(?:modesty|modesti|modisty|montesty)\b[\s,:.\-!]*",
+    r"^\s*(?:(?:hey|ok|okay|yo)[\s,]+)?(?:(?:modesty|modesti|modisty|montesty)\b|modest(?=\s*[,.!]|\s*$))[\s,:.\-!]*",
     re.IGNORECASE,
 )
 _HANGUP_RE = re.compile(
@@ -196,22 +200,30 @@ def _pop_complete_sentences(buf: str, *, fast_first: bool = False) -> tuple[list
     return out, cur
 
 
+# The STT server primes Whisper with a list that starts "Ghosthand, Modesty, Barbatos, Alacritty, ...".
+# On a very short clip Whisper can carry on reciting it, which must never become a command.
+_STT_HINT_RE = re.compile(
+    r"^\s*(ghosthand|modesty)(?:[\s,.]+(?:ghosthand|modesty|barbatos|alacritty|firefox|git|cargo|pytest)\b)+[\s,.]*$"
+    r"|^\s*(ghosthand)[\s,.]+modesty[\s,.]+barbatos\b.*$",
+    re.IGNORECASE,
+)
+
+
+def drop_stt_hint_echo(text: str) -> str:
+    """"Ghosthand, Modesty, Barbatos," -> "Ghosthand,": keep the word that was said, not the recited list."""
+    m = _STT_HINT_RE.match(text)
+    return f"{m.group(1) or m.group(2)}," if m else text
+
+
 def _stt_pcm(pcm16_bytes: bytes, stt_url: str, language: str = "en") -> tuple[str, float]:
     t0 = time.perf_counter()
     try:
         url = f"{stt_url}?sample_rate={SAMPLE_RATE}&language={language}"
         data = _HTTP_POOL.post(url, pcm16_bytes, "application/octet-stream", timeout=4.0)
         if data is None:
-            req = urllib.request.Request(
-                url,
-                data=pcm16_bytes,
-                headers={"Content-Type": "application/octet-stream"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=4.0) as r:
-                data = r.read()
+            return "", (time.perf_counter() - t0) * 1000.0
         d = json.loads(data.decode("utf-8"))
-        return str(d.get("text") or "").strip(), (time.perf_counter() - t0) * 1000.0
+        return drop_stt_hint_echo(str(d.get("text") or "").strip()), (time.perf_counter() - t0) * 1000.0
     except Exception:
         return "", (time.perf_counter() - t0) * 1000.0
 
@@ -256,6 +268,12 @@ class AdaptiveSpeechVad:
         self.speech_ms = 0
         self.silence_ms = 0
         self.consecutive_voiced = 0
+
+    def finish(self, min_speech_ms: int = 220) -> bool:
+        """End the utterance now. Returns False if it was too short to be speech."""
+        had_speech = self.speech_ms >= min_speech_ms
+        self.reset()
+        return had_speech
 
     def reset(self) -> None:
         self.speaking = False
@@ -311,10 +329,132 @@ class AdaptiveSpeechVad:
         self.silence_ms += frame_ms
         end_ms = self.short_silence_ms if self.speech_ms <= 1600 else self.long_silence_ms
         if self.silence_ms >= end_ms:
-            had_speech = self.speech_ms >= 220
-            self.reset()
-            return "ready" if had_speech else "none"
+            return "ready" if self.finish() else "none"
         return "none"
+
+
+# How long a pause ends an utterance. The transcript decides which one applies.
+PAUSE_INSTANT_MS = 260  # a whole known command: "scroll down"
+PAUSE_COMPLETE_MS = 380  # reads as finished
+PAUSE_UNFINISHED_MS = 900  # stops on a word that needs another: "open the ..."
+PAUSE_WAKE_MS = 1500  # only the wake word so far: "Ghosthand, ..."
+WAKE_ARMED_S = 6.0
+CONTINUE_GAP_MS = 1500  # "... and then hit refresh", said this soon after a command, still belongs to it
+
+_INSTANT_COMMANDS = frozenset({
+    "stop", "cancel", "stop that", "cancel that", "never mind", "scroll down", "scroll up", "page down", "page up",
+    "copy", "copy that", "paste", "paste that", "paste here", "undo", "undo that", "redo", "select all", "save that",
+    "click that", "click here", "click this", "tap that", "double click that", "double click here", "right click that",
+    "right click here", "press enter", "hit enter", "press escape", "escape", "close tab", "new tab",
+})
+_UNFINISHED_LAST_WORDS = frozenset(
+    "a an the my your to of in on at for from with into onto about and or but then so if when because "
+    "is are was were do does can could would should will not i you we they it's what's where how why which who "
+    "click press tap hit open close type write dictate select choose find search focus switch launch show go "
+    "double right scroll please hey ok okay".split()
+)
+
+
+def pause_needed_ms(text: str) -> int:
+    """How much silence should end an utterance that so far reads as `text`."""
+    if not text.strip():
+        return PAUSE_COMPLETE_MS
+    rest = strip_wake_word(text)
+    if rest is None:
+        rest = strip_modesty_wake_word(text)
+    said = re.sub(r"[^a-z0-9' ]+", " ", (text if rest is None else rest).lower()).split()
+    if not said:
+        return PAUSE_WAKE_MS
+    if " ".join(said) in _INSTANT_COMMANDS:
+        return PAUSE_INSTANT_MS
+    if said[-1] in _UNFINISHED_LAST_WORDS:
+        return PAUSE_UNFINISHED_MS
+    return PAUSE_COMPLETE_MS
+
+
+def continued_command(first: str, whole: str) -> str | None:
+    """What `whole` adds to the command `first`: "open settings" + "open settings and then hit refresh" -> "hit refresh"."""
+    said = strip_wake_word(whole)
+    if said is None:
+        said = whole  # the wake word came on its own, before `first`
+    done = re.findall(r"[a-z0-9']+", first.lower())
+    if not done:
+        return None
+    words = list(re.finditer(r"[a-z0-9']+", said.lower()))
+    n = len(done)
+    # Two passes over the same audio can differ by a letter ("setting", "settings").
+    if len(words) < n or any(
+        difflib.SequenceMatcher(None, w.group(), d).ratio() < 0.8 for w, d in zip(words, done)
+    ):
+        return None
+    links = 0
+    while n + links < len(words) and words[n + links].group() in ("and", "then"):
+        links += 1
+    if not links or n + links >= len(words):
+        return None
+    return said[words[n + links].start() :].strip()
+
+
+class DesktopInput:
+    """Mouse and keyboard for the real desktop.
+
+    Ghosthand Sight owns the virtual devices while it runs. It also owns the camera, so it is
+    often off, and voice clicks must still work then: fall back to devices of our own.
+    """
+
+    def __init__(self, sight_url: str) -> None:
+        self.sight_url = sight_url
+        self._mouse: Any = None
+        self._keyboard: Any = None
+        self._lock = threading.Lock()
+        self._armed = False  # only a started daemon may touch the real keyboard and mouse
+
+    def _local(self) -> tuple[Any, Any]:
+        with self._lock:
+            if self._mouse is None:
+                from sight.uinput_io import UinputKeyboard, UinputRelativeMouse
+
+                self._mouse, self._keyboard = UinputRelativeMouse(), UinputKeyboard()
+            return self._mouse, self._keyboard
+
+    def prepare(self) -> None:
+        """Create the devices early: the compositor ignores input from a device it just met."""
+        self._armed = True
+        if not self._sight_up():
+            mouse, keyboard = self._local()
+            mouse._ensure_open()
+            keyboard._ensure_open()
+
+    def _sight_up(self) -> bool:
+        return _http_get_json(f"{self.sight_url}/health", timeout=0.2) is not None
+
+    def send(self, kind: str, body: dict[str, Any], timeout: float = 2.0) -> bool:
+        if self._sight_up():
+            res = _http_post_json(f"{self.sight_url}/uinput/{kind}", body, timeout=timeout)
+            return res is not None and res.get("ok", True) is not False
+        if not self._armed:
+            return False
+        try:
+            mouse, keyboard = self._local()
+        except Exception:
+            return False
+        if kind == "click":
+            return bool(mouse.click(str(body.get("button") or "left"), int(body.get("count") or 1)))
+        if kind == "scroll":
+            return bool(mouse.scroll_hires(int(body.get("ticks") or 0) * 120))
+        if kind == "key":
+            return bool(keyboard.press_key(str(body.get("key") or ""), ctrl=bool(body.get("ctrl"))))
+        if kind == "dictate":
+            return int(keyboard.type_text(str(body.get("text") or ""))) > 0
+        return False
+
+    def close(self) -> None:
+        self._armed = False
+        with self._lock:
+            for dev in (self._mouse, self._keyboard):
+                if dev is not None:
+                    dev.close()
+            self._mouse = self._keyboard = None
 
 
 class BargeInDetector:
@@ -376,6 +516,33 @@ class BargeInDetector:
         return False
 
 
+class _EarlyTranscript:
+    """Transcribes during the end-of-speech pause, so the text is ready when the pause is long enough."""
+
+    def __init__(self, pcm: bytes, stt_url: str) -> None:
+        self._out: tuple[str, float] = ("", 0.0)
+        self._pause_ms: int | None = None
+        self._thread = threading.Thread(target=self._run, args=(pcm, stt_url), daemon=True)
+        self._thread.start()
+
+    def _run(self, pcm: bytes, stt_url: str) -> None:
+        self._out = _stt_pcm(pcm, stt_url)
+        self._pause_ms = pause_needed_ms(self._out[0])
+
+    @property
+    def pause_ms(self) -> int:
+        """Silence to wait for. Until the text is known, assume a normal sentence end."""
+        return self._pause_ms if self._pause_ms is not None else PAUSE_COMPLETE_MS
+
+    @property
+    def has_words(self) -> bool:
+        return bool(self._out[0]) and not is_background_noise_transcript(self._out[0])
+
+    def result(self) -> tuple[str, float]:
+        self._thread.join(timeout=4.5)
+        return self._out
+
+
 class AlwaysOnVoiceDaemon:
     def __init__(
         self,
@@ -393,6 +560,11 @@ class AlwaysOnVoiceDaemon:
         self.tts_url = tts_url
         self.tts_voice = tts_voice
         self.sight_url = sight_url
+        self.desktop_input = DesktopInput(sight_url)
+        self.tts_stream_url = DEFAULT_TTS_STREAM_URL or f"{tts_url.rstrip('/')}/stream"
+        self._tts_stream_ok = True
+        self.last_first_audio_ms: float = 0.0
+        self.last_turn: dict[str, float] = {}
         self.ghosthand_url = ghosthand_url
         # Optional streaming reflex loop endpoint (ghosthand_stream.py --resident). When set,
         # fall-through GUI-action goals are handed to the hot continuous loop
@@ -431,11 +603,21 @@ class AlwaysOnVoiceDaemon:
         self.earcons_enabled: bool = True
         self._speech_latch_lock = threading.Lock()
         self._speech_latch: dict[str, Any] = {}
+        self._last_command = ""  # what the previous utterance asked for, if it was a command
+        self._wake_until: float = 0.0  # a bare "Ghosthand" makes the next utterance a command
         self._stop = threading.Event()
         self._audio_q: queue.Queue[bytes] = queue.Queue(maxsize=250)
         self._thread: threading.Thread | None = None
 
+    def _uinput(self, kind: str, body: dict[str, Any], label: str, timeout: float = 2.0) -> str:
+        """Send desktop input and say so out loud if it did not happen."""
+        if self.desktop_input.send(kind, body, timeout=timeout):
+            return f"uinput:{label}"
+        self._play_earcon("cancel")
+        return f"uinput:FAILED {label}"
+
     def start(self) -> None:
+        threading.Thread(target=self.desktop_input.prepare, daemon=True).start()
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
@@ -443,6 +625,7 @@ class AlwaysOnVoiceDaemon:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=2.0)
+        self.desktop_input.close()
 
     def stop_speaking(self) -> None:
         """Immediately abort active TTS playback without ending an active conversation."""
@@ -525,12 +708,13 @@ class AlwaysOnVoiceDaemon:
                 # Speak brief non-blocking warning while countdown ticks
                 warn = f"Running {goal_cmd[:60]} in {secs} seconds. Say stop or press Escape twice to cancel."
                 def _say() -> None:
-                    wav_b = self._synth_qwen_wav(warn)
-                    if wav_b and not self._countdown_cancel.is_set():
-                        try:
-                            self._play_wav_bytes(wav_b)
-                        finally:
-                            self._tts_speaking = False
+                    self._tts_abort.clear()
+                    if self._countdown_cancel.is_set():
+                        return
+                    try:
+                        self._play_pcm(self._synth_stream(warn))
+                    finally:
+                        self._tts_speaking = False
                 threading.Thread(target=_say, daemon=True).start()
 
                 deadline = time.monotonic() + float(secs)
@@ -663,48 +847,44 @@ class AlwaysOnVoiceDaemon:
             "new tab": "t",
         }
         if low in _CTRL_SHORTCUTS:
-            _http_post_json(f"{self.sight_url}/uinput/key", {"key": _CTRL_SHORTCUTS[low], "ctrl": True})
-            self._play_earcon("confirm")
-            return f"uinput:ctrl+{_CTRL_SHORTCUTS[low]}"
+            res = self._uinput("key", {"key": _CTRL_SHORTCUTS[low], "ctrl": True}, f"ctrl+{_CTRL_SHORTCUTS[low]}")
+            if "FAILED" not in res:
+                self._play_earcon("confirm")
+            return res
         if low in ("click", "click that", "click here", "click this", "tap that"):
-            _http_post_json(f"{self.sight_url}/uinput/click", {"button": "left", "count": 1})
-            return f"uinput:click ({cmd})"
+            return self._uinput("click", {"button": "left", "count": 1}, f"click ({cmd})")
         if low in ("double click", "double click that", "double click here"):
-            _http_post_json(f"{self.sight_url}/uinput/click", {"button": "left", "count": 2})
-            return f"uinput:double_click ({cmd})"
+            return self._uinput("click", {"button": "left", "count": 2}, f"double_click ({cmd})")
         if low in ("right click", "right click that", "right click here"):
-            _http_post_json(f"{self.sight_url}/uinput/click", {"button": "right", "count": 1})
-            return f"uinput:right_click ({cmd})"
+            return self._uinput("click", {"button": "right", "count": 1}, f"right_click ({cmd})")
         if low.startswith("scroll down"):
             ticks = -10 if ("lot" in low or "page" in low) else -5
-            _http_post_json(f"{self.sight_url}/uinput/scroll", {"ticks": ticks})
-            return f"uinput:scroll_down ({cmd})"
+            return self._uinput("scroll", {"ticks": ticks}, f"scroll_down ({cmd})")
         if low.startswith("scroll up"):
             ticks = 10 if ("lot" in low or "page" in low) else 5
-            _http_post_json(f"{self.sight_url}/uinput/scroll", {"ticks": ticks})
-            return f"uinput:scroll_up ({cmd})"
+            return self._uinput("scroll", {"ticks": ticks}, f"scroll_up ({cmd})")
         if low in ("press enter", "hit enter", "enter"):
-            _http_post_json(f"{self.sight_url}/uinput/key", {"key": "enter"})
-            return "uinput:enter"
+            return self._uinput("key", {"key": "enter"}, "enter")
         if low in ("escape", "press escape"):
-            _http_post_json(f"{self.sight_url}/uinput/key", {"key": "escape"})
-            return "uinput:escape"
+            return self._uinput("key", {"key": "escape"}, "escape")
         if low in ("recenter", "recenter eyes", "recenter gaze"):
             _http_post_json(f"{self.sight_url}/calibrate/recenter", {"nx": 0.5, "ny": 0.5})
             return "sight:recenter"
         # Explicit wake-word dictation: "Ghosthand type <text>" or "Ghosthand dictate <text>"
+        # ("type hello, then click Save" has a second step, so it goes to the reflex loop.)
         m_type = re.match(r"^(?:type|dictate|write)\s+(.+)$", cmd, re.IGNORECASE)
-        if m_type:
+        if m_type and not is_compound_goal(cmd):
             to_type = m_type.group(1).strip()
-            _http_post_json(
-                f"{self.sight_url}/uinput/dictate",
+            return self._uinput(
+                "dictate",
                 {"text": to_type, "click_to_focus": False, "auto_enter": False},
-                timeout=1.5,
+                f"type ({to_type})",
+                timeout=max(1.5, 0.5 + 0.01 * len(to_type)),
             )
-            return f"uinput:type ({to_type})"
 
         # Optional workspace / background mode prefix ("in the background ..." / "on desktop ..." / "on ghost ...")
-        target_ws = "ghost"
+        # Spoken commands are about the screen in front of the user unless they say otherwise.
+        target_ws = "desktop"
         target_mode: str | None = None
         goal_cmd = cmd
         m_bg = re.match(r"^(?:in\s+(?:the\s+)?background[\s,:]+)(.+)$", goal_cmd, re.IGNORECASE)
@@ -726,10 +906,10 @@ class AlwaysOnVoiceDaemon:
                     return f"reflex:steered ({goal_cmd})"
 
         # 3) Fast Tier-0 / Tier-1 path (<25ms deictic / direct / AT-SPI / logprobs) BEFORE waking the 35B reflex loop!
-        fast_ws = "desktop" if m_ws is None else target_ws
+        fast_ws = target_ws
         fast_res = _http_post_json(
             f"{self.ghosthand_url}/act_intent",
-            {"goal": goal_cmd, "workspace": fast_ws, "verify": False, "allow_vision_fallback": False},
+            {"goal": goal_cmd, "workspace": fast_ws, "verify": False, "allow_vision_fallback": False, "deadline_ms": 1400},
             timeout=1.8,
         )
         if isinstance(fast_res, dict):
@@ -741,7 +921,12 @@ class AlwaysOnVoiceDaemon:
 
         # 4) Escalate multi-step / visual goals to the streaming reflex loop, falling back to full /act_intent.
         if self.reflex_url:
-            goal_body: dict[str, Any] = {"text": goal_cmd, "workspace": target_ws}
+            goal_body: dict[str, Any] = {
+                "text": goal_cmd,
+                "workspace": target_ws,
+                # The fast path has already answered "not me"; asking it again only adds delay.
+                "skip_fast": isinstance(fast_res, dict),
+            }
             if target_mode:
                 goal_body["mode"] = target_mode
             queued = _http_post_json(
@@ -773,10 +958,8 @@ class AlwaysOnVoiceDaemon:
         def _worker() -> None:
             try:
                 self._tts_abort.clear()
-                wav = self._synth_qwen_wav(cleaned, voice=override_voice)
-                if wav:
-                    _write_hologram_voice_feed("speaking", "MOUSE SPEAKING", cleaned, False, energy=0.55)
-                    self._play_wav_bytes(wav)
+                _write_hologram_voice_feed("speaking", "MOUSE SPEAKING", cleaned, False, energy=0.55)
+                self._play_pcm(self._synth_stream(cleaned, voice=override_voice))
             finally:
                 self._tts_speaking = False
                 _write_hologram_voice_feed("idle", "READY", "", False, energy=0.0)
@@ -822,37 +1005,97 @@ class AlwaysOnVoiceDaemon:
         self.tts_error = last_err
         return None
 
-    def _play_wav_bytes(self, wav_bytes: bytes) -> None:
-        if not wav_bytes or sd is None:
+    def _synth_stream(self, spoken: str, voice: str | None = None) -> Iterator[tuple[int, bytes]]:
+        """Yield (sample_rate, mono PCM16) as it is generated, or in one piece if the server cannot stream."""
+        if self._tts_stream_ok:
+            url = urllib.parse.urlsplit(self.tts_stream_url)
+            conn = http.client.HTTPConnection(url.hostname or "127.0.0.1", url.port or 80, timeout=25.0)
+            started = False
+            t0 = time.perf_counter()
+            try:
+                body = json.dumps({"input": spoken, "voice": voice or self.tts_voice, "speed": 1.0})
+                conn.request("POST", url.path, body, {"Content-Type": "application/json"})
+                resp = conn.getresponse()
+                if resp.status == 200:
+                    sr = int(resp.headers.get("X-Sample-Rate") or 24000)
+                    odd = b""
+                    while not self._tts_abort.is_set():
+                        data = resp.read1(65536)
+                        if not data:
+                            break
+                        data = odd + data
+                        cut = len(data) & ~1
+                        odd = data[cut:]
+                        if not started:
+                            started = True
+                            self.last_tts_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                            self.tts_error = None
+                        if cut:
+                            yield sr, data[:cut]
+                    return
+                if resp.status in (404, 405):
+                    self._tts_stream_ok = False  # older speech server: whole clips only
+            except (OSError, http.client.HTTPException) as err:
+                self.tts_error = str(err)
+                if started:
+                    return  # half the sentence is out; starting it over would be worse
+            finally:
+                conn.close()
+        if self._tts_abort.is_set():
             return
+        wav_b = self._synth_qwen_wav(spoken, voice=voice)
+        if wav_b:
+            with wave.open(io.BytesIO(wav_b), "rb") as wf:
+                pcm = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16)
+                if wf.getnchannels() > 1:
+                    pcm = pcm.reshape(-1, wf.getnchannels()).mean(axis=1).astype(np.int16)
+                yield wf.getframerate(), pcm.tobytes()
+
+    def _play_pcm(self, pieces: Iterable[tuple[int, bytes]]) -> bool:
+        """Play PCM16 pieces on one output stream, so sentences run on without a gap."""
+        if sd is None:
+            return False
+        stream: Any = None
+        stream_sr = 0
+        last_feed_ts = 0.0
         try:
-            with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
-                sr = wf.getframerate()
-                ch = wf.getnchannels()
-                raw = wf.readframes(wf.getnframes())
-            pcm = np.frombuffer(raw, dtype=np.int16)
-            if ch > 1:
-                pcm = pcm.reshape(-1, ch)
-            self._tts_speaking = True
-            # Stream in 40ms chunks so barge-in aborts in <40ms and publishes live voice RMS to the 3D mouse!
-            chunk_n = max(1, int(sr * 0.04))
-            last_feed_ts = 0.0
-            with sd.OutputStream(samplerate=sr, channels=ch, dtype="int16") as stream:
-                for i in range(0, len(pcm), chunk_n):
+            for sr, data in pieces:
+                if self._tts_abort.is_set() or self._stop.is_set():
+                    break
+                if stream is None or sr != stream_sr:
+                    if stream is not None:
+                        stream.stop()
+                        stream.close()
+                    stream = sd.OutputStream(samplerate=sr, channels=1, dtype="int16", latency="low")
+                    stream.start()
+                    stream_sr = sr
+                    self._tts_speaking = True
+                pcm = np.frombuffer(data, dtype=np.int16)
+                step = max(1, int(sr * 0.04))  # 40 ms: how fast "stop" cuts the voice off
+                for i in range(0, len(pcm), step):
                     if self._tts_abort.is_set() or self._stop.is_set():
                         break
-                    sl = pcm[i : i + chunk_n]
-                    rms = float(np.sqrt(np.mean((sl.astype(np.float32) / 32768.0) ** 2)))
-                    self._tts_out_rms = rms
+                    sl = pcm[i : i + step]
+                    self._tts_out_rms = float(np.sqrt(np.mean((sl.astype(np.float32) / 32768.0) ** 2)))
                     now_f = time.monotonic()
                     if (now_f - last_feed_ts) >= 0.08:
                         last_feed_ts = now_f
-                        _write_hologram_voice_feed("speaking", "SPEAKING...", "", False, energy=min(1.25, rms * 5.2))
-                    stream.write(sl)
+                        _write_hologram_voice_feed("speaking", "SPEAKING...", "", False, energy=min(1.25, self._tts_out_rms * 5.2))
+                    stream.write(np.ascontiguousarray(sl).reshape(-1, 1))
         except Exception as err:
             self.tts_error = str(err)
         finally:
             self._tts_out_rms = 0.0
+            if stream is not None:
+                try:
+                    if self._tts_abort.is_set():
+                        stream.abort()
+                    else:
+                        stream.stop()
+                    stream.close()
+                except Exception:
+                    pass
+        return stream is not None
 
     def _ensure_modesty_session(self, *, force_new: bool = False) -> str | None:
         if not force_new and self._modesty_session_id:
@@ -923,13 +1166,11 @@ class AlwaysOnVoiceDaemon:
             new_sid = self._ensure_modesty_session(force_new=True)
             msg = "Started a fresh conversation."
             _write_hologram_voice_feed("replying", "NEW CHAT", msg, True)
-            wav_b = self._synth_qwen_wav(msg)
-            if wav_b:
-                try:
-                    self._play_wav_bytes(wav_b)
-                finally:
-                    time.sleep(0.15)
-                    self._tts_speaking = False
+            self._tts_abort.clear()
+            try:
+                self._play_pcm(self._synth_stream(msg))
+            finally:
+                self._tts_speaking = False
             _write_hologram_voice_feed("idle", "READY", msg, False)
             return f"modesty:new_session ({new_sid})"
         ctx_bits: list[str] = []
@@ -985,32 +1226,39 @@ class AlwaysOnVoiceDaemon:
 
         # Sentence-pipelined Qwen3-TTS Joi synthesis & playback (speaks sentence 1 while sentence 2 streams!)
         synth_q: queue.Queue[str | None] = queue.Queue()
-        play_q: queue.Queue[bytes | None] = queue.Queue()
+        play_q: queue.Queue[tuple[int, bytes] | None] = queue.Queue()
+        t_turn = time.perf_counter()
+        turn_ms: dict[str, float] = {}
 
         def _synth_worker() -> None:
-            while True:
-                sent = synth_q.get()
-                if sent is None:
-                    play_q.put(None)
-                    return
-                wav_b = self._synth_qwen_wav(sent)
-                if wav_b:
-                    play_q.put(wav_b)
-
-        def _play_worker() -> None:
-            played_any = False
             try:
                 while True:
-                    wav_b = play_q.get()
-                    if wav_b is None:
+                    sent = synth_q.get()
+                    if sent is None:
                         return
                     if self._tts_abort.is_set():
                         continue
-                    played_any = True
-                    self._play_wav_bytes(wav_b)
+                    for piece in self._synth_stream(sent):
+                        play_q.put(piece)
             finally:
-                if played_any and not self._tts_abort.is_set():
+                play_q.put(None)
+
+        def _pieces() -> Iterator[tuple[int, bytes]]:
+            while True:
+                piece = play_q.get()
+                if piece is None:
+                    return
+                if "first_audio_ms" not in turn_ms:
+                    turn_ms["first_audio_ms"] = round((time.perf_counter() - t_turn) * 1000.0, 1)
+                    self.last_first_audio_ms = turn_ms["first_audio_ms"]
+                yield piece
+
+        def _play_worker() -> None:
+            try:
+                played = self._play_pcm(_pieces())
+                if played and not self._tts_abort.is_set():
                     time.sleep(0.16)
+            finally:
                 self._tts_speaking = False
 
         self._tts_abort.clear()
@@ -1055,6 +1303,7 @@ class AlwaysOnVoiceDaemon:
                     elif kind == "content_delta":
                         chunk = str(ev.get("text") or ev.get("delta") or "")
                         if chunk:
+                            turn_ms.setdefault("first_text_ms", round((time.perf_counter() - t_turn) * 1000.0, 1))
                             reply_chunks.append(chunk)
                             _write_hologram_voice_feed("replying", "SPEAKING...", "".join(reply_chunks), False)
                             if tts_chars_queued < MAX_TTS_CHARS:
@@ -1090,6 +1339,7 @@ class AlwaysOnVoiceDaemon:
             synth_q.put(tail)
         synth_q.put(None)
         t_play.join(timeout=60.0)
+        self.last_turn = dict(turn_ms)
 
         if err_msg and not reply_chunks:
             return f"modesty:error ({err_msg})"
@@ -1106,9 +1356,27 @@ class AlwaysOnVoiceDaemon:
             _write_hologram_voice_feed("idle", "READY", "Done!", True)
         return "modesty:done"
 
-    def _handle_utterance(self, pcm_bytes: bytes, latch: dict[str, Any] | None = None) -> None:
+    def _on_partial(self, pcm_bytes: bytes) -> None:
+        """Check the first words. If they are the wake word, get the screen ready before the user finishes."""
+        text, _ = _stt_pcm(pcm_bytes, self.stt_url)
+        if strip_wake_word(text) is None:
+            return
+        _http_post_json(f"{self.sight_url}/voice_state", {"state": "wake", "latch": False}, timeout=0.2)
+        if self.reflex_url:
+            _http_post_json(f"{self.reflex_url}/prewarm", {"workspace": "desktop"}, timeout=0.5)
+
+    def _handle_utterance(
+        self,
+        pcm_bytes: bytes,
+        latch: dict[str, Any] | None = None,
+        early: _EarlyTranscript | None = None,
+        joined: bytes | None = None,
+    ) -> None:
+        """`joined` is this utterance with the one just before it, when they were only a beat apart."""
         try:
-            text, stt_ms = _stt_pcm(pcm_bytes, self.stt_url)
+            text, stt_ms = early.result() if early is not None else ("", 0.0)
+            if not text:
+                text, stt_ms = _stt_pcm(pcm_bytes, self.stt_url)
             if not text:
                 return
             self.utterances += 1
@@ -1137,18 +1405,31 @@ class AlwaysOnVoiceDaemon:
 
             # 1) Explicit "Ghosthand ..." command anywhere on screen (preserves active Modesty call!)
             cmd = strip_wake_word(text)
+            armed, self._wake_until = time.monotonic() < self._wake_until, 0.0
+            if cmd is None and armed and strip_modesty_wake_word(text) is None and not is_background_noise_transcript(text):
+                cmd = text.strip()
+            previous, self._last_command = self._last_command, ""
+            if cmd is None and not in_convo and joined and previous:
+                # A clipped fragment is not safe to act on ("then hit" was once heard as "don't hit"),
+                # so read both halves together.
+                cmd = continued_command(previous, _stt_pcm(joined, self.stt_url)[0])
             if cmd is not None:
                 if cmd:
+                    self._last_command = cmd
                     _http_post_json(f"{self.sight_url}/voice_state", {"state": "wake", "latch": False}, timeout=0.2)
                     act = self._dispatch_command(cmd, work_target=work_target)
                     self.last_action = f"wake:{act} ({stt_ms:.0f}ms)"
+                else:
+                    self._wake_until = time.monotonic() + WAKE_ARMED_S
+                    self._play_earcon("wake")
+                    self.last_action = "wake:armed"
                 return
 
             # 2) Active Modesty conversation (persists until you say "I'm done" / "hang up"),
             #    3D Holographic Mouse eye-contact (zero wake word!), OR explicit "Modesty ..."!
             modesty_prompt = strip_modesty_wake_word(text)
             if in_convo or addressed_hologram or modesty_prompt is not None:
-                prompt = modesty_prompt if modesty_prompt else text
+                prompt = modesty_prompt if modesty_prompt is not None else text
                 cleaned_p = prompt.strip(" .!?")
                 # Voice approve/deny for any pending hard-gated approval (no clicking needed!)
                 if self._pending_approval_id and cleaned_p.lower() in ("approve", "yes", "yes approve", "go ahead", "confirm", "do it", "deny", "no", "reject"):
@@ -1179,6 +1460,13 @@ class AlwaysOnVoiceDaemon:
                     return
                 if (addressed_hologram or in_convo) and modesty_prompt is None and is_background_noise_transcript(prompt):
                     self.last_action = f"ignored:noise_filler ({prompt})"
+                    return
+                if not prompt:
+                    # Just "Modesty": open the conversation and listen, there is nothing to answer yet.
+                    self._convo_active = True
+                    self._play_earcon("wake")
+                    _write_hologram_voice_feed("listening", "IN CALL · LISTENING", "", False)
+                    self.last_action = "convo:started"
                     return
                 if prompt:
                     just_started = not self._convo_active
@@ -1232,11 +1520,17 @@ class AlwaysOnVoiceDaemon:
                 self._last_prefetch_ts = now_pf
                 _http_get_json(f"{self.ghosthand_url}/reflex/snapshot?workspace=desktop&prefetch=1", timeout=0.6)
 
-        vad = AdaptiveSpeechVad()
+        # The loop below ends utterances from the transcript; these are only the upper limit.
+        vad = AdaptiveSpeechVad(short_silence_ms=PAUSE_WAKE_MS + 200, long_silence_ms=PAUSE_WAKE_MS + 200)
         barge = BargeInDetector()
         was_speaking_tts = False
         pre_ring: list[bytes] = []
         buf = bytearray()
+        early: _EarlyTranscript | None = None
+        before = bytearray()  # the previous utterance and the pause after it
+        gap_ms = CONTINUE_GAP_MS + 1
+        lead, pre_len = b"", 0
+        partial_marks: list[int] = []  # speech lengths (ms) at which to look for the wake word
         try:
             with sd.RawInputStream(
                 samplerate=SAMPLE_RATE,
@@ -1269,6 +1563,9 @@ class AlwaysOnVoiceDaemon:
                             buf.clear()
                             for pre in pre_ring:
                                 buf.extend(pre)
+                            early = None
+                            lead = b""
+                            partial_marks = []
                             vad.speaking = True
                             vad.speech_ms = len(pre_ring) * 20
                             vad.silence_ms = 0
@@ -1284,7 +1581,11 @@ class AlwaysOnVoiceDaemon:
                         buf.clear()
                         for pre in pre_ring:
                             buf.extend(pre)
+                        pre_len = len(buf)
+                        lead = bytes(before) if gap_ms <= CONTINUE_GAP_MS else b""
                         buf.extend(chunk)
+                        early = None
+                        partial_marks = [600, 1000]
                         with self._speech_latch_lock:
                             self._speech_latch = {}
                         # Speech-Start Gaze & Hologram Eye-Contact Latch!
@@ -1292,15 +1593,35 @@ class AlwaysOnVoiceDaemon:
                     elif vad.speaking or tr == "ready":
                         if len(buf) < SAMPLE_RATE * 2 * 18:
                             buf.extend(chunk)
+                        if vad.speaking and vad.silence_ms == 0:
+                            early = None  # still talking: an earlier transcript is stale
+                            if partial_marks and vad.speech_ms >= partial_marks[0] and not self._convo_active:
+                                partial_marks.pop(0)
+                                threading.Thread(target=self._on_partial, args=(bytes(buf),), daemon=True).start()
+                        elif vad.speaking and vad.silence_ms >= 120:
+                            if early is None:
+                                early = _EarlyTranscript(bytes(buf), self.stt_url)
+                            elif vad.silence_ms >= early.pause_ms:
+                                # Short phrases ("hit refresh") have little voiced sound. They count if
+                                # they were transcribed as words, or if a yes or no is being waited for.
+                                answer_due = self._countdown_active or bool(self._pending_approval_id)
+                                counts = answer_due or early.has_words
+                                tr = "ready" if vad.finish(80 if counts else 220) else "none"
                         if tr == "ready":
                             utt = bytes(buf)
+                            joined = lead + utt[pre_len:] if lead else None
+                            before, gap_ms = bytearray(utt), 0
                             buf.clear()
                             with self._speech_latch_lock:
                                 latch_snap = dict(self._speech_latch)
-                            threading.Thread(target=self._handle_utterance, args=(utt, latch_snap), daemon=True).start()
+                            threading.Thread(target=self._handle_utterance, args=(utt, latch_snap, early, joined), daemon=True).start()
+                            early = None
                     else:
+                        if gap_ms <= CONTINUE_GAP_MS:
+                            before.extend(chunk)
+                            gap_ms += 20
                         pre_ring.append(chunk)
-                        if len(pre_ring) > 12:  # 240ms pre-roll so first consonant is never clipped!
+                        if len(pre_ring) > 30:  # 600ms: quiet lead-in words ("and then hit") start below the threshold
                             pre_ring.pop(0)
         except Exception as err:
             self.mic_error = str(err)
@@ -1410,6 +1731,8 @@ def main() -> None:
                     "tts_url": daemon.tts_url,
                     "tts_voice": daemon.tts_voice,
                     "last_tts_ms": daemon.last_tts_ms,
+                    "tts_streaming": daemon._tts_stream_ok,
+                    "last_turn": daemon.last_turn,
                     "tts_error": daemon.tts_error,
                     "session_id": daemon._modesty_session_id,
                     "utterances": daemon.utterances,

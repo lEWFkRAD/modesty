@@ -35,9 +35,10 @@ import urllib.parse
 from typing import Any
 
 DEFAULT_ENGINE_URL = "http://127.0.0.1:8010/v1/chat/completions"
-DEFAULT_MODEL = "qwen4-35b-a3b"
+DEFAULT_MODEL = "glimmer-1.5-abliterated"
 DEFAULT_ACT_MIN_CONFIDENCE = 0.70  # matches qwen4-decision-adapter threshold_set.v1
 DEFAULT_TIMEOUT_S = 6.0
+GREEDY_CONFIDENCE = 0.75  # uncalibrated: clears the default gate, not a stricter one
 DEFAULT_TOP_LOGPROBS = 12
 
 
@@ -113,7 +114,8 @@ class _KeepAlivePool:
                     conn.close()
                 except Exception:
                     pass
-                if attempt == 0:
+                # A second full wait after a timeout would double the caller's deadline.
+                if attempt == 0 and not isinstance(err, TimeoutError):
                     continue
         assert last_err is not None
         raise last_err
@@ -154,6 +156,21 @@ _QA_FAST_PREFIX_RE = re.compile(
     r"^\s*(?:what|why|how|who|where|when|explain|tell\s+me|can\s+you\s+explain|is\s+it|are\s+there|summarize)\b",
     re.I,
 )
+
+
+# A second action after "then", "and" or a comma: "click Save, then close the window".
+_COMPOUND_RE = re.compile(
+    r"(?:\bthen\b|\bafter\s+that\b|(?:\band\b|[,;])\s*(?:please\s+|also\s+)?"
+    r"(?:click|double[\s_-]?click|right[\s_-]?click|press|tap|hit|type|enter|scroll|drag|focus|"
+    r"switch|launch|open|close|quit|select|choose|search|find|go|save|copy|paste|send|submit)\b)",
+    re.I,
+)
+_QUOTED_RE = re.compile(r"\"[^\"]*\"|(?<!\w)'[^']*'(?!\w)")
+
+
+def is_compound_goal(goal: str) -> bool:
+    """True when a goal names more than one step, so a one-action fast path must not claim it."""
+    return bool(_COMPOUND_RE.search(_QUOTED_RE.sub(" ", goal or "")))
 
 
 def _norm_label(s: str) -> str:
@@ -266,8 +283,9 @@ def _build_prompt(goal: str, options: list[dict[str, Any]]) -> str:
     # KV-prefix-friendly order: static instruction + stable screen options FIRST,
     # variable Goal LAST so Barbatos reuses the KV cache on repeat screen turns.
     lines = [
-        "Pick the single best next action for the goal.",
-        "Reply with ONLY the option label letter. No other text.",
+        "Pick the single control that directly completes the goal.",
+        "Reply with ONLY the option letter. If no listed control clearly completes the goal, "
+        "or the goal needs more than one step, reply Z.",
         "",
         "Options:",
     ]
@@ -327,30 +345,37 @@ def score_options(
     try:
         raw = _call_engine(_build_prompt(goal, options), engine_url=engine_url, model=model, timeout_s=timeout_s, top_logprobs=top_logprobs)
         content = ((raw.get("choices") or [{}])[0].get("logprobs") or {}).get("content") or []
-        if not content:
-            raise ValueError("engine returned no content logprobs")
-        first = content[0]
-        alts = first.get("top_logprobs") or []
-        label_to_lp: dict[str, float] = {}
-        for alt in alts:
-            tok = str(alt.get("token") or "").strip().upper()
-            if len(tok) == 1 and tok.isalpha() and tok not in label_to_lp:
-                # top_logprobs is sorted by logprob desc, so the FIRST occurrence
-                # of a label is its highest logprob. Lowercase variants ('a')
-                # collide with uppercase ('A') after .upper(); keep the first.
-                lp = alt.get("logprob")
-                label_to_lp[tok] = float(lp) if lp is not None else -1e9
-        valid = {o.get("label"): label_to_lp[str(o.get("label")).strip().upper()] for o in options if str(o.get("label")).strip().upper() in label_to_lp}
-        if not valid:
-            raise ValueError("no option labels found in first-token logprobs")
-        # Softmax over the option labels (temperature sharpening available for calibration).
-        labels = list(valid)
-        lps = [valid[l] / max(temperature, 1e-6) for l in labels]
-        m = max(lps)
-        exps = [math.exp(lp - m) for lp in lps]
-        total = sum(exps)
-        probs = {l: e / total for l, e in zip(labels, exps)}
-        chosen = max(probs, key=lambda l: probs[l])
+        if content:
+            label_to_lp: dict[str, float] = {}
+            for alt in content[0].get("top_logprobs") or []:
+                tok = str(alt.get("token") or "").strip().upper()
+                if len(tok) == 1 and tok.isalpha() and tok not in label_to_lp:
+                    # top_logprobs is sorted by logprob desc, so the FIRST occurrence
+                    # of a label is its highest logprob. Lowercase variants ('a')
+                    # collide with uppercase ('A') after .upper(); keep the first.
+                    lp = alt.get("logprob")
+                    label_to_lp[tok] = float(lp) if lp is not None else -1e9
+            valid = {o.get("label"): label_to_lp[str(o.get("label")).strip().upper()] for o in options if str(o.get("label")).strip().upper() in label_to_lp}
+            if not valid:
+                raise ValueError("no option labels found in first-token logprobs")
+            # Softmax over the option labels (temperature sharpening available for calibration).
+            labels = list(valid)
+            lps = [valid[l] / max(temperature, 1e-6) for l in labels]
+            m = max(lps)
+            exps = [math.exp(lp - m) for lp in lps]
+            total = sum(exps)
+            probs = {l: e / total for l, e in zip(labels, exps)}
+            chosen = max(probs, key=lambda l: probs[l])
+            source = "logprobs"
+        else:
+            # Glimmer on Barbatos returns no logprobs. The greedy letter is still the model's
+            # own pick, and the prompt sends anything unclear to Z (wait).
+            letter = str(((raw.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip().upper()
+            chosen = next((o.get("label") for o in options if str(o.get("label")).strip().upper() == letter), None)
+            if chosen is None:
+                raise ValueError(f"engine returned no option letter: {letter!r}")
+            probs = {chosen: GREEDY_CONFIDENCE}
+            source = "greedy_letter"
         conf = probs[chosen]
         decision_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         # Risky goals (or risky matched control labels) always ask, even when confident.
@@ -364,10 +389,10 @@ def score_options(
                 break
         risky_goal = bool(RISKY.search(goal.lower()) or RISKY.search(chosen_target.lower()))
         if risky_goal and mutating:
-            return {"chosen": None, "confidence": round(conf, 4), "probabilities": {k: round(v, 4) for k, v in probs.items()}, "source": "logprobs", "decision_ms": decision_ms, "reason": "risky goal"}
+            return {"chosen": None, "confidence": round(conf, 4), "probabilities": {k: round(v, 4) for k, v in probs.items()}, "source": source, "decision_ms": decision_ms, "reason": "risky goal"}
         if conf < act_min_confidence:
-            return {"chosen": None, "confidence": round(conf, 4), "probabilities": {k: round(v, 4) for k, v in probs.items()}, "source": "logprobs", "decision_ms": decision_ms, "reason": "below confidence gate"}
-        return {"chosen": chosen, "confidence": round(conf, 4), "probabilities": {k: round(v, 4) for k, v in probs.items()}, "source": "logprobs", "decision_ms": decision_ms}
+            return {"chosen": None, "confidence": round(conf, 4), "probabilities": {k: round(v, 4) for k, v in probs.items()}, "source": source, "decision_ms": decision_ms, "reason": "below confidence gate"}
+        return {"chosen": chosen, "confidence": round(conf, 4), "probabilities": {k: round(v, 4) for k, v in probs.items()}, "source": source, "decision_ms": decision_ms}
     except Exception as err:  # engine down / timeout / malformed -> never stall
         out = _heuristic_decide(goal, options)
         out["decision_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -457,6 +482,14 @@ def route_voice_intent(
                 "confidence": round(probs[best], 4),
                 "probabilities": {_INTENT_MAP[k]: round(v, 4) for k, v in probs.items()},
                 "source": "logprobs",
+                "decision_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+        letter = str(((raw.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip().upper()
+        if letter in _INTENT_MAP:
+            return {
+                "intent": _INTENT_MAP[letter],
+                "confidence": GREEDY_CONFIDENCE,
+                "source": "greedy_letter",
                 "decision_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             }
     except Exception:

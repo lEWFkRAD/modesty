@@ -1012,6 +1012,9 @@ class DirectAtspiEngine:
         }
 
 
+_TEXT_INPUT_ROLES = {"text", "entry", "password text"}
+
+
 def build_ui_salience_digest(
     elements: list[dict[str, Any]],
     *,
@@ -1033,7 +1036,10 @@ def build_ui_salience_digest(
         label = str(el.get("label") or "").strip()
         val = str(el.get("value") or "").strip()
         if not label and not val:
-            continue
+            # Text boxes often have no accessible name, and they are what "type X into ..." needs.
+            if role not in _TEXT_INPUT_ROLES or not isinstance(el.get("frame"), dict):
+                continue
+            label = "unlabeled text box"
         salience = 1.0
         if label in changed_labels:
             salience += 10.0

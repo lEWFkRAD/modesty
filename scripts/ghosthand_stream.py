@@ -5,7 +5,7 @@ A resident prototype of the Skydive-style computer-use loop, rebuilt on the
 public APIs already live on this box:
 
     * Ghosthand unified daemon  -> http://127.0.0.1:8767  (frames + actions)
-    * Barbatos Qwen4-35B-A3B    -> http://127.0.0.1:8012  (OpenAI-compatible, native vision)
+    * Barbatos Muse Glimmer 1.5 -> http://127.0.0.1:8010  (OpenAI-compatible, native vision)
 
 The point of this file is the *loop structure*, not a new model. A traditional
 computer-use agent is turn-based: screenshot -> model writes a whole reply ->
@@ -100,8 +100,8 @@ def _make_nodelay_session(*, with_ghosthand_auth: bool = False) -> requests.Sess
     return s
 
 DAEMON_URL_DEFAULT = "http://127.0.0.1:8767"
-MODEL_URL_DEFAULT = "http://127.0.0.1:8012"
-MODEL_NAME_DEFAULT = "qwen4-35b-a3b"
+MODEL_URL_DEFAULT = "http://127.0.0.1:8010"
+MODEL_NAME_DEFAULT = "glimmer-1.5-abliterated"
 
 # The daemon display is 1920x1080 and we send frames at that resolution, so the
 # model reasons in display space and coordinates map 1:1 to actions.
@@ -611,12 +611,18 @@ def execute_action(
     body.setdefault("workspace", workspace)
     body.setdefault("mode", mode)
     body.setdefault("verify", verify)
+    body.setdefault("allow_cold_load", False)
     sess = session or _EXEC_SESSION
     try:
         r = sess.post(url, json=body, headers=ghosthand_auth_headers(), timeout=15.0)
-        return {"status": r.status_code, "body": (r.text or "")[:200]}
+        try:
+            d = r.json()
+        except ValueError:
+            d = {}
+        ok = r.status_code == 200 and bool(d.get("ok"))
+        return {"status": r.status_code, "ok": ok, "error": None if ok else str(d.get("error") or r.text)[:160], "body": (r.text or "")[:200]}
     except Exception as exc:
-        return {"status": -1, "error": repr(exc)}
+        return {"status": -1, "ok": False, "error": repr(exc)[:160]}
 
 
 def resolve_control_payload(
@@ -686,6 +692,68 @@ def _format_snapshot_context(snap: dict) -> tuple[str, dict[int, dict]]:
     return "\n".join(lines), controls_by_id
 
 
+def _same_picture(a_b64: Optional[str], b_b64: Optional[str]) -> bool:
+    """True when two screenshots differ by no more than a blinking caret or a clock tick."""
+    if not a_b64 or not b_b64:
+        return False
+    if a_b64 == b_b64:
+        return True
+    imgs = []
+    for raw in (a_b64, b_b64):
+        img = Image.open(io.BytesIO(base64.b64decode(raw)))
+        img.draft("L", (img.width // 2, img.height // 2))
+        imgs.append(np.asarray(img.convert("L"), dtype=np.int16))
+    if imgs[0].shape != imgs[1].shape:
+        return False
+    return float(np.mean(np.abs(imgs[0] - imgs[1]) > 24)) < 0.0004
+
+
+def _first_turn(snap: dict, goal_text: str) -> list:
+    """Round-1 messages: everything about the screen first, the goal last.
+
+    Order matters for speed. The model reuses its work up to the first difference, so the
+    screenshot must come before the words that change from goal to goal.
+    """
+    ctrl_text, _ = _format_snapshot_context({**snap, "pointer": None})
+    sw, sh = int(snap.get("send_w") or DISPLAY_W), int(snap.get("send_h") or DISPLAY_H)
+    screen_text = f"Screenshot: {sw}x{sh}"
+    if ctrl_text:
+        screen_text += f"\n{ctrl_text}"
+    return [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": screen_text},
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + snap["image_b64"]}},
+                {"type": "text", "text": goal_text},
+            ],
+        },
+    ]
+
+
+_REPEAT_GOAL_RE = re.compile(
+    r"\b(?:again|repeat\w*|until|times|twice|thrice|each|every|all|keep|more|another|next)\b|\b\d+\s*x\b", re.I
+)
+
+
+def _same_action(a: dict, b: dict) -> bool:
+    """True when two payloads would do the same thing to the same place."""
+    act = a.get("action")
+    if act != b.get("action"):
+        return False
+    if act in ("click", "double_click", "right_click"):
+        la, lb = str(a.get("target_text") or "").strip().lower(), str(b.get("target_text") or "").strip().lower()
+        if la and lb and (la in lb or lb in la):
+            return True
+        if "x" in a and "x" in b:
+            return abs(int(a["x"]) - int(b["x"])) <= 12 and abs(int(a["y"]) - int(b["y"])) <= 12
+        return False
+    if act == "type":
+        return a.get("text") == b.get("text")
+    return False
+
+
 class _OrderedActionExecutor:
     """Non-blocking ordered action worker with zero-verify burst execution and TCP_NODELAY keep-alive."""
 
@@ -709,6 +777,7 @@ class _OrderedActionExecutor:
         self.last_bot_action_ts: float = 0.0
         self.last_click_xy: Optional[tuple[int, int]] = None
         self.payloads: list[dict] = []
+        self.delivered: list[dict] = []
         self.results: list[dict] = []
         self._t = threading.Thread(target=self._worker, daemon=True, name="reflex-exec")
         self._t.start()
@@ -752,11 +821,15 @@ class _OrderedActionExecutor:
                 self.last_bot_action_ts = time.monotonic()
                 self.executed_count += 1
                 self.payloads.append(dict(payload))
+                if res.get("ok"):
+                    self.delivered.append(dict(payload))
                 if payload.get("action") in ("click", "double_click", "right_click") and "x" in payload and "y" in payload:
                     self.last_click_xy = (int(payload["x"]), int(payload["y"]))
                 self.results.append({
                     "cmd": _payload_str(payload),
                     "status": res.get("status"),
+                    "ok": bool(res.get("ok")),
+                    "error": res.get("error"),
                     "exec_ms": round(_now_ms() - t_exec, 2),
                     "at_ms": t_exec,
                 })
@@ -810,6 +883,9 @@ class ReflexLoop:
         self.session_warmed: bool = False
         self.last_warm_ms: float = 0.0
         self.last_goal_metrics: Optional[dict] = None
+        self._prewarm_lock = threading.Lock()
+        self._prewarmed: Optional[tuple[float, str, dict]] = None
+        self.last_prewarm_ms: float = 0.0
         scripts_dir = str(Path(__file__).resolve().parent)
         if scripts_dir not in sys.path:
             sys.path.insert(0, scripts_dir)
@@ -871,6 +947,55 @@ class ReflexLoop:
             _log(f"session warm skipped: {exc!r}")
         return False
 
+    def prewarm_screen(self, workspace: str) -> bool:
+        """Load the current screen into the model while the user is still speaking.
+
+        The screenshot is most of the prompt. `_first_turn` puts it before the goal, so a
+        goal that arrives later reuses this work and only pays for its own few words.
+        """
+        ws = (workspace or "ghost").lower()
+        if self.active_goal is not None or not self._prewarm_lock.acquire(blocking=False):
+            return False
+        try:
+            t0 = _now_ms()
+            snap = self._get_snapshot(ws)
+            if snap is None or not snap.get("image_b64"):
+                return False
+            body = {
+                "model": self.model_name,
+                "stream": False,
+                "temperature": 0.0,
+                "max_tokens": 1,
+                "reasoning_effort": "none",
+                "messages": _first_turn(snap, "Goal: wait"),
+            }
+            r = self._session.post(self.model_url, json=body, headers={"X-Basalt-Session": self.session_id}, timeout=5.0)
+            if r.status_code != 200:
+                return False
+            self._prewarmed = (time.monotonic(), ws, snap)
+            self.last_prewarm_ms = round(_now_ms() - t0, 1)
+            return True
+        except requests.RequestException as exc:
+            _log(f"screen prewarm skipped: {exc!r}")
+            return False
+        finally:
+            self._prewarm_lock.release()
+
+    def _reuse_prewarmed(self, ws: str, fresh: dict) -> dict:
+        """Return the prewarmed snapshot if the screen still looks the same, else `fresh`."""
+        # A prewarm still in flight finishes sooner than a second copy of the same work.
+        if self._prewarm_lock.acquire(timeout=0.4):
+            self._prewarm_lock.release()
+        held, self._prewarmed = self._prewarmed, None
+        if held is None or held[1] != ws or time.monotonic() - held[0] > 15.0:
+            return fresh
+        old = held[2]
+        if any(old.get(k) != fresh.get(k) for k in ("salient_controls", "roi", "send_w", "send_h")):
+            return fresh
+        if not _same_picture(old.get("image_b64"), fresh.get("image_b64")):
+            return fresh
+        return {**fresh, "image_b64": old["image_b64"], "from_prefetch": True}
+
     def _try_tier0_bypass(self, goal: str, ws: str) -> Optional[dict]:
         """Try <5ms daemon Tier-0/1 fast path (deictic / direct / AT-SPI) before waking the 35B VLM."""
         if not self.fast_bypass:
@@ -878,7 +1003,7 @@ class ReflexLoop:
         try:
             r = self._daemon_session.post(
                 self.daemon_url + "/act_intent",
-                json={"goal": goal, "workspace": ws, "verify": False, "allow_vision_fallback": False},
+                json={"goal": goal, "workspace": ws, "verify": False, "allow_vision_fallback": False, "deadline_ms": 700},
                 headers=self._ghosthand_headers,
                 timeout=0.9,
             )
@@ -886,7 +1011,7 @@ class ReflexLoop:
                 self._ghosthand_headers = ghosthand_auth_headers()
                 r = self._daemon_session.post(
                     self.daemon_url + "/act_intent",
-                    json={"goal": goal, "workspace": ws, "verify": False, "allow_vision_fallback": False},
+                    json={"goal": goal, "workspace": ws, "verify": False, "allow_vision_fallback": False, "deadline_ms": 700},
                     headers=self._ghosthand_headers,
                     timeout=0.9,
                 )
@@ -1055,7 +1180,7 @@ class ReflexLoop:
         t.start()
         return t
 
-    def run_goal(self, goal: str, eyes: Optional[Eyes] = None, workspace: str = "ghost", mode: Optional[str] = None) -> dict:
+    def run_goal(self, goal: str, eyes: Optional[Eyes] = None, workspace: str = "ghost", mode: Optional[str] = None, skip_fast: bool = False) -> dict:
         """Run one goal through the zero-bottleneck streaming reflex loop."""
         ws = (workspace or "ghost").lower()
         eff_mode = (mode or ("background" if ws == "ghost" else "drive")).strip().lower()
@@ -1086,7 +1211,7 @@ class ReflexLoop:
         _publish_hologram_reflex("working", f"GHOSTHAND: {eff_mode.upper()}", goal[:80])
 
         # 0) Zero-VLM Tier-0/1 fast bypass (~1-5ms for direct/deictic/AT-SPI goals; skipped in coach mode!)
-        fast = None if eff_mode == "coach" else self._try_tier0_bypass(goal, ws)
+        fast = None if (eff_mode == "coach" or skip_fast) else self._try_tier0_bypass(goal, ws)
         if fast is not None:
             self.active_goal = None
             wall_ms = round(_now_ms() - t_goal_start, 2)
@@ -1104,6 +1229,11 @@ class ReflexLoop:
             return metrics
 
         done_flag = {"done": False, "look_full": False}
+        # Actions from earlier rounds that landed and changed the screen. Doing one of them
+        # again is a mistake (a second "Send") unless the goal asks for repetition.
+        settled: list[dict] = []
+        skipped = {"n": 0}
+        allow_repeats = bool(_REPEAT_GOAL_RE.search(goal))
         takeover_flag: dict = {}
         state_ref: dict = {"by_id": {}, "scale_x": 1.0, "scale_y": 1.0, "offset_x": 0, "offset_y": 0}
         executor = _OrderedActionExecutor(
@@ -1122,7 +1252,9 @@ class ReflexLoop:
         active_app = "any"
         try:
             # 1) Single collapsed zero-copy snapshot (consumes speech-start speculative prefetch if warm!)
-            snap = self._get_snapshot(ws, wait=False, use_prefetch=True)
+            snap = self._get_snapshot(ws, wait=False, use_prefetch=False)
+            if snap is not None:
+                snap = self._reuse_prewarmed(ws, snap)
             roi_r1 = None
             roi_kind_r1 = None
             dw, dh = DISPLAY_W, DISPLAY_H
@@ -1157,7 +1289,7 @@ class ReflexLoop:
                                 mode=eff_mode,
                                 verify=False,
                             )
-                            ok_st = (r_st.get("status") == 200) and ('"ok": true' in str(r_st.get("body") or "").lower() or '"ok":true' in str(r_st.get("body") or "").lower())
+                            ok_st = bool(r_st.get("ok"))
                             replay_actions.append({
                                 "cmd": _payload_str(st_step),
                                 "status": r_st.get("status"),
@@ -1230,12 +1362,16 @@ class ReflexLoop:
                     )
                     if resolved is None:
                         continue
+                    if not allow_repeats and any(_same_action(resolved, p) for p in settled):
+                        skipped["n"] += 1
+                        _log(f"skipped repeat of delivered action {_payload_str(resolved)!r}")
+                        continue
                     executor.submit(resolved, line)
                     if eff_mode == "coach" and resolved.get("action") in ("click", "double_click", "right_click"):
                         done_flag["done"] = True
                         return
 
-            goal_text = f"Workspace: {ws} | Mode: {eff_mode} | Screenshot: {sw}x{sh}\nGoal: {goal}\n"
+            goal_text = f"Workspace: {ws} | Mode: {eff_mode}\nGoal: {goal}\n"
             if isinstance(roi_r1, list) and len(roi_r1) == 4:
                 goal_text += (
                     f"Foveated high-res view ({sw}x{sh} cropped from offset {roi_r1[0]},{roi_r1[1]} "
@@ -1248,12 +1384,18 @@ class ReflexLoop:
                     "`click_id N`, `click_target <desc>`, or `click <x> <y>` for the target to "
                     "highlight on screen for the user, then emit `done`.\n"
                 )
-            if ui_ctx:
-                goal_text += f"\n{ui_ctx}\n"
-            goal_text += "\nExecute it. One action per line. Emit `done` when finished."
+            gaze_ctx, _ = _format_snapshot_context({"pointer": (snap or {}).get("pointer")})
+            if gaze_ctx:
+                goal_text += f"\n{gaze_ctx}\n"
+            goal_text += (
+                "\nExecute it. One action per line. If these actions finish the goal, end this same "
+                "reply with `done`."
+            )
 
             messages: list = [{"role": "system", "content": SYSTEM_PROMPT}]
-            if img_b64:
+            if img_b64 and snap is not None:
+                messages = _first_turn({**snap, "image_b64": img_b64}, goal_text)
+            elif img_b64:
                 messages.append({
                     "role": "user",
                     "content": [
@@ -1276,6 +1418,20 @@ class ReflexLoop:
             metrics["stream_ms"] = round(t_total, 1)
             assistant_buffer.append(content)
             done = done_flag["done"]
+            failed: list[dict] = []
+
+            def _recheck_done(is_done: bool, since: int) -> bool:
+                """The model says `done` before its actions have run. Do not believe it if one failed."""
+                nonlocal failed
+                if not is_done or self.cancel_event.is_set():
+                    return is_done
+                executor._q.join()
+                failed = [r for r in executor.results[since:] if not r["ok"]]
+                if failed:
+                    done_flag["done"] = False
+                return not failed
+
+            done = _recheck_done(done, 0)
 
             # Follow-up react rounds: steering + look_full + stuck-loop zoom recovery + 5ms settle + Delta-ROI
             round_idx = 0
@@ -1321,6 +1477,10 @@ class ReflexLoop:
 
                 if self.cancel_event.is_set():
                     break
+                if steers:
+                    settled.clear()  # a correction may well mean "do that one again"
+                elif snap is not None and snap.get("changed"):
+                    settled[:] = executor.delivered
                 roi = None
                 if snap is not None:
                     cur_cancel_seq = int(snap.get("cancel_seq") or self._last_daemon_cancel_seq)
@@ -1389,6 +1549,19 @@ class ReflexLoop:
                     )
                 else:
                     msg_txt = f"The screen updated ({sw}x{sh}). Continue with the next action line, or `done` if finished."
+                if failed:
+                    msg_txt = (
+                        "These actions FAILED: "
+                        + "; ".join(f"{r['cmd']} ({r['error']})" for r in failed[:4])
+                        + ". Try another way.\n" + msg_txt
+                    )
+                    failed = []
+                if settled and not allow_repeats:
+                    msg_txt = (
+                        "Already delivered, do not repeat: "
+                        + "; ".join(_payload_str(p) + (f" ({p['target_text']})" if p.get("target_text") and "x" in p else "") for p in settled[-6:])
+                        + ". If that completes the goal, emit `done` now.\n" + msg_txt
+                    )
                 if ui_ctx:
                     msg_txt += f"\n\n{ui_ctx}"
 
@@ -1404,9 +1577,16 @@ class ReflexLoop:
                     })
                 assistant_buffer = []
                 metrics["rounds"] += 1
+                n_before = len(executor.results)
+                skipped["n"] = 0
                 content, t_first, t_total = self._stream(messages, max_tokens=192, on_line=filtered_on_line, early_exit=done_flag)
                 assistant_buffer.append(content)
-                done = done_flag["done"]
+                done = _recheck_done(done_flag["done"], n_before)
+                if not done and skipped["n"] and not self._steer_event.is_set():
+                    executor._q.join()
+                    if len(executor.results) == n_before:
+                        # Nothing new to do: the model only proposed what is already done.
+                        done = done_flag["done"] = True
         finally:
             guard_stop.set()
             if guard_thread is not None:
@@ -1426,7 +1606,7 @@ class ReflexLoop:
         if metrics["actions"]:
             metrics["first_action_ms"] = round(metrics["actions"][0]["at_ms"] - t_goal_start, 1)
         # Record successful semantic trajectories into Ghosthand Muscle Memory for <15ms future replay!
-        if metrics["done"] and not metrics["cancelled"] and not metrics["steers"] and eff_mode != "coach" and executor.payloads:
+        if metrics["done"] and not metrics["cancelled"] and not metrics["steers"] and eff_mode != "coach" and executor.payloads and all(r["ok"] for r in executor.results):
             metrics["macro_recorded"] = self.macros.record(ws, active_app, goal, executor.payloads)
         if metrics["cancelled"]:
             _publish_hologram_reflex("idle", "PAUSED (TAKEOVER)" if metrics["takeover"] else "CANCELLED", goal[:80])
@@ -1466,6 +1646,7 @@ class _ControlHandler(BaseHTTPRequestHandler):
                 "idle_paused": not eyes.is_active,
                 "session_warmed": reflex.session_warmed if reflex else False,
                 "last_warm_ms": reflex.last_warm_ms if reflex else 0.0,
+                "last_prewarm_ms": reflex.last_prewarm_ms if reflex else 0.0,
                 "model_max_side": reflex.model_max_side if reflex else DISPLAY_W,
                 "react_max_side": reflex.react_max_side if reflex else DISPLAY_W,
                 "last_goal_metrics": reflex.last_goal_metrics if reflex else None,
@@ -1499,8 +1680,18 @@ class _ControlHandler(BaseHTTPRequestHandler):
             if not goal:
                 self._send(400, {"error": "need text"})
                 return
-            self.server.goal_queue.put((goal, workspace, mode))  # type: ignore[attr-defined]
+            self.server.goal_queue.put((goal, workspace, mode, bool(body.get("skip_fast"))))  # type: ignore[attr-defined]
             self._send(200, {"ok": True, "queued": goal, "workspace": workspace, "mode": mode})
+        elif self.path == "/prewarm":
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                ws = str(json.loads(self.rfile.read(length) or b"{}").get("workspace") or "ghost").lower()
+            except (ValueError, AttributeError):
+                ws = "ghost"
+            reflex = getattr(self.server, "reflex", None)
+            if reflex is not None and ws in ("ghost", "desktop"):
+                threading.Thread(target=reflex.prewarm_screen, args=(ws,), daemon=True, name="screen-prewarm").start()
+            self._send(200, {"ok": True})
         elif self.path == "/steer":
             length = int(self.headers.get("Content-Length") or 0)
             try:
@@ -1594,7 +1785,10 @@ def resident(args) -> int:
             item = server.goal_queue.get()  # type: ignore[attr-defined]
             if item is None:
                 break
-            if isinstance(item, tuple) and len(item) == 3:
+            skip_fast = False
+            if isinstance(item, tuple) and len(item) == 4:
+                goal, ws, mode, skip_fast = item
+            elif isinstance(item, tuple) and len(item) == 3:
                 goal, ws, mode = item
             elif isinstance(item, tuple) and len(item) == 2:
                 goal, ws, mode = item[0], item[1], None
@@ -1602,7 +1796,7 @@ def resident(args) -> int:
                 goal, ws, mode = str(item), "ghost", None
             _log(f"goal [{ws}/{mode or 'auto'}]: {goal!r}")
             try:
-                metrics = reflex.run_goal(goal, eyes, workspace=ws, mode=mode)
+                metrics = reflex.run_goal(goal, eyes, workspace=ws, mode=mode, skip_fast=skip_fast)
             except Exception as exc:
                 _log(f"goal failed: {exc!r}")
                 continue

@@ -151,7 +151,7 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: scripts
         run: |
-          python -m unittest test_browser_mcp test_sight_suite test_ghosthand_multimodal test_w3_cua -v
+          python -m unittest test_browser_mcp test_sight_suite test_ghosthand_multimodal test_ghosthand_latency test_w3_cua -v
 
   ci-gate:
     name: CI Gate (all jobs must pass)

@@ -1024,6 +1024,23 @@
             </button>
                 <div id="theme-gallery-custom" class="theme-gallery-custom"></div>
               </div>
+              <div class="toggle-list">
+                <label class="toggle-row">
+                  <div>
+                    <div class="toggle-title">Follow the time of day</div>
+                    <div class="toggle-sub">Blends between a day theme and a night theme.</div>
+                  </div>
+                  <input type="checkbox" id="daynight-enable" />
+                </label>
+              </div>
+              <div class="form-grid three-col hidden" id="daynight-fields">
+                <label><span>Day theme</span><select id="daynight-day"></select></label>
+                <label><span>Night theme</span><select id="daynight-night"></select></label>
+                <label>
+                  <span class="postfx-item-head"><span>Preview another time</span><strong id="daynight-time"></strong></span>
+                  <input type="range" id="daynight-scrub" min="0" max="23.75" step="0.25" />
+                </label>
+              </div>
             </div>
 
             <div class="panel-card" id="display-settings-card">
@@ -1139,6 +1156,14 @@
                 <p>Nothing changes in the app until you choose Apply Theme or turn on Live on App.</p>
               </div>
               <button type="button" class="btn-ghost" id="theme-studio-back">← Appearance</button>
+            </div>
+            <div class="theme-leave-bar hidden" id="theme-leave-bar" role="alertdialog" aria-labelledby="theme-leave-text">
+              <span id="theme-leave-text">This theme has unsaved changes. Kept changes last until you close Modesty.</span>
+              <div class="appearance-actions">
+                <button type="button" class="btn-primary btn-xs" id="theme-leave-save">Save</button>
+                <button type="button" class="btn-ghost btn-xs" id="theme-leave-keep">Keep for Now</button>
+                <button type="button" class="btn-ghost btn-xs" id="theme-leave-discard">Discard</button>
+              </div>
             </div>
             <div class="panel-card ts2-studio-card">
               <div id="theme-studio-root"></div>

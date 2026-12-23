@@ -29,6 +29,7 @@ const KNOWN_BUILTIN_TOOLS: &[&str] = &[
     "read_session",
     "hindsight_retain",
     "hindsight_reflect",
+    "hindsight_thoughts",
     "session_stats",
     "body_state",
     "loop_track",

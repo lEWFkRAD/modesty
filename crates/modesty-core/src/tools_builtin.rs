@@ -525,6 +525,42 @@ impl BuiltinToolExecutor {
         }
     }
 
+    pub async fn execute_hindsight_thoughts(
+        ctx: &ToolExecutionContext<'_>,
+        args: &Value,
+    ) -> EffectOutcome {
+        let session_id = args
+            .get("session_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(ctx.session_id);
+        let messages: Vec<Value> = args
+            .get("messages")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let turn_end = args
+            .get("turn_end")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let hs = ctx.hindsight_for_scope();
+        match hs.thoughts(session_id, &messages, turn_end).await {
+            Ok(out) => EffectOutcome {
+                ok: true,
+                status: "ok".to_string(),
+                output: ctx.scrub(&out),
+                audit_id: Uuid::new_v4().to_string(),
+            },
+            Err(e) => EffectOutcome {
+                ok: false,
+                status: "error".to_string(),
+                output: format!("hindsight_thoughts error: {e}"),
+                audit_id: Uuid::new_v4().to_string(),
+            },
+        }
+    }
+
     /// Execute an [`EffectRequest`], routing [`EffectRequest::PluginTool`] through detached
     /// MCP plugin clients with scope enforcement, Kindle page origin injection, secret scrubbing,
     /// private-scope audit redaction, and audit logging.

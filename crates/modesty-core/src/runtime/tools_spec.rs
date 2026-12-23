@@ -434,6 +434,21 @@ impl ModestyRuntime {
                 json!({
                     "type": "function",
                     "function": {
+                        "name": "hindsight_thoughts",
+                        "description": "Fetch pending Hindsight live-session Thoughts for this session (mid-turn memory checks). Optionally append messages first so the server can check them; thoughts are delivered once and acked by sequence.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "session_id": {"type": "string", "description": "Hindsight session id; defaults to the current Modesty session."},
+                                "messages": {"type": "array", "items": {"type": "object"}, "description": "OpenAI-style messages to append before polling for thoughts."},
+                                "turn_end": {"type": "boolean", "description": "Mark the end of a turn on this append."}
+                            }
+                        }
+                    }
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
                         "name": "subagent",
                         "description": "Delegate subtasks to concurrent specialist subagents and inspect or steer them. Actions: spawn, wait, list, inspect, steer, pause, resume, stop, kill.",
                         "parameters": {
@@ -684,6 +699,7 @@ impl ModestyRuntime {
         "read_session",
         "hindsight_retain",
         "hindsight_reflect",
+        "hindsight_thoughts",
         "session_stats",
         "body_state",
         "loop_track",

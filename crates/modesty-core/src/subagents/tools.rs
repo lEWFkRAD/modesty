@@ -107,6 +107,10 @@ pub(crate) async fn execute_subagent_tool(
             let out = BuiltinToolExecutor::execute_hindsight_reflect(&tctx, &args).await;
             (out.ok, out.output)
         }
+        "hindsight_thoughts" => {
+            let out = BuiltinToolExecutor::execute_hindsight_thoughts(&tctx, &args).await;
+            (out.ok, out.output)
+        }
         _ => {
             subagent_effect_dispatch(ctx, tc, &args, target_path, scope_name, last_verify_passed)
                 .await

@@ -72,6 +72,9 @@ impl ModestyRuntime {
             BuiltinTool::HindsightReflect => {
                 BuiltinToolExecutor::execute_hindsight_reflect(&tctx, &args).await
             }
+            BuiltinTool::HindsightThoughts => {
+                BuiltinToolExecutor::execute_hindsight_thoughts(&tctx, &args).await
+            }
             BuiltinTool::ApplyVerifiedDiff
             | BuiltinTool::WriteFile
             | BuiltinTool::EditFile

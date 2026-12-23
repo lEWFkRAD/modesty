@@ -242,6 +242,12 @@ define_builtin_tools! {
         subagent_read_only: true, subagent_read_write: true,
         base_mutability: BuiltinBaseMutability::GlobalSideEffect,
     }
+    HindsightThoughts => "hindsight_thoughts" {
+        in_builtin_catalog: true, fast_memory_dispatch: true, core_turn: false,
+        extended_builtin: true, minimal_mode_allowed: true,
+        subagent_read_only: true, subagent_read_write: true,
+        base_mutability: BuiltinBaseMutability::ReadOnly,
+    }
     Subagent => "subagent" {
         in_builtin_catalog: true, fast_memory_dispatch: false, core_turn: false,
         extended_builtin: true, minimal_mode_allowed: true,

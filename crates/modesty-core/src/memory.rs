@@ -1,6 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
@@ -281,6 +282,136 @@ impl HindsightClient {
             .unwrap_or_else(|| v.to_string());
         Ok(text)
     }
+
+    /// Poll (and optionally append to) a Hindsight live session for Thoughts.
+    ///
+    /// Mirrors the Hermes plugin's `SessionLink`: an empty append fetches pending
+    /// thoughts; `messages` appends turns first so the server can check them.
+    /// Ack state is tracked per bank+session so thoughts are delivered once.
+    pub async fn thoughts(
+        &self,
+        session_id: &str,
+        messages: &[Value],
+        turn_end: bool,
+    ) -> Result<String> {
+        if self.base_url.trim().is_empty() {
+            return Ok("Hindsight memory is not configured (no HINDSIGHT_URL).".to_string());
+        }
+        if session_id.trim().is_empty() {
+            return Ok("hindsight_thoughts: no session_id for this session.".to_string());
+        }
+        let key = format!("{}\0{}", self.bank, session_id);
+        let (acked, initialized) = {
+            let map = thought_state();
+            let guard = map.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .get(&key)
+                .map(|s| (s.acked, s.initialized))
+                .unwrap_or((0, false))
+        };
+        let mut body = json!({
+            "messages": messages,
+            "acked_thought": acked,
+        });
+        if turn_end {
+            body["turn_end"] = Value::Bool(true);
+        }
+        if !initialized {
+            body["session"] = json!({
+                "document_id": session_id,
+                "thoughts": true,
+                "document": true,
+                "metadata": {"harness": "modesty", "session_id": session_id},
+            });
+        }
+        let url = format!(
+            "{}/v1/default/banks/{}/sessions/{}",
+            self.base_url.trim_end_matches('/'),
+            self.bank,
+            session_id
+        );
+        let resp = self
+            .http
+            .post(&url)
+            .json(&body)
+            .send()
+            .await
+            .context("Hindsight thoughts request failed")?;
+        let status = resp.status();
+        if status.as_u16() == 404 || status.as_u16() == 405 {
+            return Ok(format!(
+                "Hindsight sessions not supported on this server (HTTP {}); upgrade the daemon to 1.4+ for Thoughts.",
+                status
+            ));
+        }
+        if !status.is_success() {
+            let code = status;
+            let body_text = resp.text().await.unwrap_or_default();
+            anyhow::bail!("Hindsight thoughts HTTP {code}: {body_text}");
+        }
+        let v: Value = resp.json().await?;
+        let thoughts = v
+            .get("thoughts")
+            .and_then(|t| t.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let checking = v
+            .get("checking")
+            .and_then(|c| c.as_bool())
+            .unwrap_or(false);
+        let max_seq = thoughts
+            .iter()
+            .filter_map(|t| t.get("seq").and_then(|s| s.as_u64()))
+            .max()
+            .unwrap_or(0);
+        {
+            let map = thought_state();
+            let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = guard.entry(key).or_default();
+            entry.initialized = true;
+            entry.acked = entry.acked.max(max_seq);
+        }
+        if thoughts.is_empty() {
+            if checking {
+                return Ok(
+                    "Hindsight is still checking this session; call hindsight_thoughts again for pending thoughts."
+                        .to_string(),
+                );
+            }
+            return Ok("No Hindsight thoughts pending for this session.".to_string());
+        }
+        let mut lines = vec![
+            "# Hindsight live session".to_string(),
+            "Thoughts from this project's memory about what you are doing now. Check the quoted source before acting on one."
+                .to_string(),
+        ];
+        for t in &thoughts {
+            let seq = t.get("seq").and_then(|s| s.as_u64()).unwrap_or(0);
+            let number = t.get("number").and_then(|n| n.as_u64()).unwrap_or(0);
+            let label = if number > 0 { number } else { seq };
+            let text = t.get("text").and_then(|x| x.as_str()).unwrap_or("");
+            lines.push(format!("- Hindsight thought #{}: {}", label, text));
+            if let Some(src) = t.get("source") {
+                let quote = src.get("quote").and_then(|q| q.as_str()).unwrap_or("");
+                let doc = src.get("document_id").and_then(|d| d.as_str()).unwrap_or("");
+                if !quote.is_empty() {
+                    lines.push(format!("  Source ({}): \"{}\"", doc, quote));
+                }
+            }
+        }
+        Ok(lines.join("\n"))
+    }
+}
+
+#[derive(Default)]
+struct ThoughtState {
+    acked: u64,
+    initialized: bool,
+}
+
+fn thought_state() -> &'static Mutex<HashMap<String, ThoughtState>> {
+    static STATE: OnceLock<Mutex<HashMap<String, ThoughtState>>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 // ---------------------------------------------------------------------------

@@ -176,6 +176,38 @@ def _start_screencast(
     return str(sess_path), int(node_holder[0])
 
 
+class LookBudget:
+    """Limits how fast looks happen. GNOME holds on to about 0.1 to 0.2 GB per captured frame for up to
+    25 s, so capturing without a limit fills the PC's memory."""
+
+    BURST = 15
+    PER_S = 2.0
+    MIN_FREE_GB = 10.0
+
+    def __init__(self, now: float) -> None:
+        self._left = float(self.BURST)
+        self._ts = now
+
+    def wait_s(self, now: float, free_gb: float) -> float:
+        """0 and one look is spent, or how long to wait before asking again."""
+        self._left = min(float(self.BURST), self._left + (now - self._ts) * self.PER_S)
+        self._ts = now
+        if free_gb < self.MIN_FREE_GB:
+            return 0.25
+        if self._left < 0.999:  # not 1.0: rounding could ask for an endless string of tiny waits
+            return (1.0 - self._left) / self.PER_S
+        self._left -= 1.0
+        return 0.0
+
+
+def _free_gb() -> float:
+    with open("/proc/meminfo", encoding="ascii") as fh:
+        for line in fh:
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) / 1048576
+    return 0.0
+
+
 class _ShmFrameWriter:
     """Double-buffered /dev/shm writer for raw BGRx compositor frames."""
 
@@ -196,8 +228,7 @@ class _ShmFrameWriter:
         fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
         os.ftruncate(fd, total)
         mm = mmap.mmap(fd, total)
-        now_ns = time.monotonic_ns()
-        mm[0:SHM_HEADER_SIZE] = struct.pack(SHM_HEADER_FMT, SHM_MAGIC, 0, 0, 0, 0, 0, 0, now_ns)
+        mm[0:SHM_HEADER_SIZE] = struct.pack(SHM_HEADER_FMT, SHM_MAGIC, 0, 0, 0, 0, 0, 0, 0)
         self._fd = fd
         self._mm = mm
         self._slot_bytes = slot_bytes
@@ -212,19 +243,19 @@ class _ShmFrameWriter:
         except Exception:
             return 0
 
-    def publish(self, raw_bytes: bytes, width: int, height: int, stride: int) -> None:
+    def publish(self, raw_bytes: bytes, width: int, height: int, stride: int, ts_ns: int) -> None:
+        """`ts_ns` is when the capture began, so a reader can tell if the frame is newer than its request."""
         nbytes = len(raw_bytes)
         self._ensure_capacity(nbytes)
         assert self._mm is not None
         next_slot = 1 - self._active_slot
         offset = SHM_HEADER_SIZE + next_slot * self._slot_bytes
         self._mm[offset : offset + nbytes] = raw_bytes
-        ts_ns = time.monotonic_ns()
-        touch_ns = self.read_client_touch_ns()
         self._seq = (self._seq + 2) & 0x7FFF_FFFE
         self._active_slot = next_slot
+        # The reader owns the request time that follows these fields: writing it here could lose a request.
         hdr = struct.pack(
-            SHM_HEADER_FMT,
+            "<IIIIIIQ",
             SHM_MAGIC,
             self._seq,
             int(width),
@@ -232,9 +263,8 @@ class _ShmFrameWriter:
             int(stride),
             int(next_slot),
             int(ts_ns),
-            int(touch_ns),
         )
-        self._mm[0:SHM_HEADER_SIZE] = hdr
+        self._mm[0 : len(hdr)] = hdr
 
     def close(self) -> None:
         if self._mm is not None:
@@ -276,54 +306,63 @@ def main() -> int:
 
     pipe_str = (
         f"pipewiresrc path={node_id} do-timestamp=true ! "
-        "video/x-raw,format=BGRx ! "
+        f"video/x-raw,format=BGRx,max-framerate={max(1, int(args.max_fps))}/1 ! "
         "appsink name=sink max-buffers=1 drop=true sync=false"
     )
     pipe = Gst.parse_launch(pipe_str)
     sink = pipe.get_by_name("sink")
     writer = _ShmFrameWriter(args.shm)
-    min_interval = 1.0 / max(1.0, float(args.max_fps))
-    last_pub_ts = 0.0
-    start_ns = time.monotonic_ns()
-    frames_published = 0
+    budget = LookBudget(time.monotonic())
+    served_ns = 0
+    request_ns = time.monotonic_ns()  # starting up is the first request
+    last_request = time.monotonic()
 
-    pipe.set_state(Gst.State.PLAYING)
+    # Record only while a look is waiting. A running stream piles up gigabytes a second in GNOME.
     try:
         while running:
-            sample = sink.emit("try-pull-sample", int(0.5 * Gst.SECOND))
-            now = time.monotonic()
-            if sample is not None:
-                if frames_published == 0 or (now - last_pub_ts) >= min_interval:
-                    buf = sample.get_buffer()
-                    caps = sample.get_caps().get_structure(0)
-                    w = int(caps.get_int("width").value)
-                    h = int(caps.get_int("height").value)
-                    ok, mapinfo = buf.map(Gst.MapFlags.READ)
-                    if ok:
-                        try:
-                            raw = bytes(mapinfo.data)
-                            stride = len(raw) // max(1, h)
-                            if w > 0 and h > 0 and stride >= w * 4:
-                                writer.publish(raw, w, h, stride)
-                                last_pub_ts = now
-                                frames_published += 1
-                                if frames_published == 1:
-                                    print(
-                                        f"[wayland-cap] live {w}x{h} BGRx node={node_id} shm={args.shm}",
-                                        flush=True,
-                                    )
-                        finally:
-                            buf.unmap(mapinfo)
-                if args.oneshot and frames_published >= 1:
-                    break
-
-            if not args.oneshot and args.idle_timeout > 0 and frames_published >= 1:
+            if request_ns <= served_ns:
                 touch_ns = writer.read_client_touch_ns()
-                ref_ns = max(touch_ns, start_ns)
-                idle_s = (time.monotonic_ns() - ref_ns) / 1e9
-                if idle_s >= args.idle_timeout:
+                if touch_ns > served_ns:
+                    request_ns = touch_ns
+                    last_request = time.monotonic()
+                    continue
+                idle_s = time.monotonic() - last_request
+                if args.oneshot or (args.idle_timeout > 0 and idle_s >= args.idle_timeout):
                     print(f"[wayland-cap] idle {idle_s:.1f}s -> stopping ScreenCast cleanly", flush=True)
                     break
+                time.sleep(0.003 if idle_s < 2.0 else 0.01)
+                continue
+            wait_s = budget.wait_s(time.monotonic(), _free_gb())
+            if wait_s > 0:
+                time.sleep(min(wait_s, 0.25))
+                continue
+            begin_ns = time.monotonic_ns()
+            pipe.set_state(Gst.State.PLAYING)
+            sample = sink.emit("try-pull-sample", int((0.4 if served_ns else 2.0) * Gst.SECOND))
+            pipe.set_state(Gst.State.PAUSED)
+            if sample is None:
+                print("[wayland-cap] no frame, stopping so the reader can start a fresh session", flush=True)
+                break
+            buf = sample.get_buffer()
+            caps = sample.get_caps().get_structure(0)
+            w = int(caps.get_int("width").value)
+            h = int(caps.get_int("height").value)
+            ok, mapinfo = buf.map(Gst.MapFlags.READ)
+            if ok:
+                try:
+                    raw = bytes(mapinfo.data)
+                    stride = len(raw) // max(1, h)
+                    if w > 0 and h > 0 and stride >= w * 4:
+                        writer.publish(raw, w, h, stride, begin_ns)
+                finally:
+                    buf.unmap(mapinfo)
+            if not served_ns:
+                print(f"[wayland-cap] live {w}x{h} BGRx node={node_id} shm={args.shm}", flush=True)
+            served_ns = begin_ns
+            del sample, buf
+            pipe.get_state(int(0.3 * Gst.SECOND))
+            while sink.emit("try-pull-sample", 0) is not None:  # frames that arrived while pausing
+                pass
     finally:
         pipe.set_state(Gst.State.NULL)
         writer.close()

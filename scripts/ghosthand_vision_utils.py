@@ -274,10 +274,17 @@ class WaylandShmDesktopCapture:
                 self._last_fail_ts = time.monotonic()
                 return None
 
-            deadline = time.monotonic() + (startup_timeout_s if launch_ns > 0 else 0.5)
+            request_ns = 0  # set once the shared memory is open; only a frame captured after it counts
+            relaunched = False
+            deadline = time.monotonic() + startup_timeout_s
             bgrx_view: np.ndarray | None = None
             w = h = stride = 0
             while time.monotonic() <= deadline:
+                if self._proc is not None and self._proc.poll() == 0 and not relaunched:
+                    relaunched = True  # it stopped by itself (idle, or no frame) just as we asked
+                    launch_ns, request_ns = self._ensure_helper_locked(target_w, target_h), 0
+                    if launch_ns > 0:
+                        continue
                 if self._proc is not None and self._proc.poll() is not None:
                     self.last_error = f"wayland helper exited rc={self._proc.returncode}"
                     self._last_fail_ts = time.monotonic()
@@ -285,11 +292,12 @@ class WaylandShmDesktopCapture:
                 if not self._open_mmap() or self._mm is None:
                     time.sleep(0.015)
                     continue
-                # Touch client heartbeat so helper stays alive during active capture
-                try:
-                    struct.pack_into("<Q", self._mm, 32, time.monotonic_ns())
-                except Exception:
-                    pass
+                if not request_ns:
+                    if launch_ns > 0:
+                        request_ns = launch_ns  # a new helper takes its first frame without being asked
+                    else:
+                        request_ns = time.monotonic_ns()
+                        struct.pack_into("<Q", self._mm, 32, request_ns)
                 magic, seq1, fw, fh, fstride, slot, ts_ns, _touch = struct.unpack_from(
                     WAYLAND_SHM_HEADER_FMT, self._mm, 0
                 )
@@ -299,9 +307,9 @@ class WaylandShmDesktopCapture:
                     or (seq1 & 1) != 0
                     or fw == 0
                     or fh == 0
-                    or (launch_ns > 0 and ts_ns < launch_ns)
+                    or ts_ns < request_ns
                 ):
-                    time.sleep(0.015)
+                    time.sleep(0.003)
                     continue
                 slot_bytes = (self._mm_size - WAYLAND_SHM_HEADER_SIZE) // 2
                 needed = fstride * fh

@@ -113,6 +113,49 @@ class TestWindow(unittest.TestCase):
         self.say("what should I work on today", look)
         self.assertEqual((self.done, self.asked), (["scroll down"], ["what should I work on today"]))
 
+    def quiet(self) -> None:
+        self.d._convo_until = min(self.d._convo_until, time.monotonic() - 1)
+        self.d._convo_tick()
+
+    def test_a_look_does_not_leave_the_conversation_open(self) -> None:
+        self.say("what should I work on today", {"addressed_modesty": True})
+        self.say("and after that")  # still talking to it, without looking
+        self.quiet()
+        self.say("Merry Christmas, that is for Charlie")
+        self.assertEqual(self.asked, ["what should I work on today", "and after that"])
+
+    def test_it_closes_while_modesty_is_still_working(self) -> None:
+        def work(prompt: str, *a, **k) -> str:
+            self.asked.append(prompt)
+            self.quiet()
+            self.assertFalse(self.d._convo_active)
+            return "ok"
+
+        self.d._talk_to_modesty = work  # type: ignore[method-assign]
+        self.say("what is our customer number", {"addressed_modesty": True})
+        self.assertTrue(self.d._convo_active)  # open again, so the reply can be answered
+        self.quiet()
+        self.assertFalse(self.d._convo_active)
+
+    def test_hanging_up_stays_hung_up(self) -> None:
+        self.d._talk_to_modesty = lambda p, *a, **k: self.asked.append(p) or self.d.hangup() or "ok"  # type: ignore[method-assign]
+        self.say("what is our customer number", {"addressed_modesty": True})
+        self.assertEqual(len(self.asked), 1)
+        self.assertFalse(self.d._convo_active)
+
+    def test_commands_still_work_in_a_conversation_started_by_a_look(self) -> None:
+        look = {"addressed_modesty": True}
+        self.say("what should I work on today", look)
+        self.say("scroll down", look)
+        self.assertEqual((self.done, self.asked), (["scroll down"], ["what should I work on today"]))
+
+    def test_a_conversation_started_by_name_stays_open(self) -> None:
+        self.say("Modesty, what should I work on today")
+        self.quiet()
+        self.say("and after that", {"addressed_modesty": True})
+        self.quiet()
+        self.assertTrue(self.d._convo_active)
+
     def test_modesty_conversation_is_unchanged(self) -> None:
         self.say("Ghosthand, scroll down")
         self.say("Modesty, how are you")

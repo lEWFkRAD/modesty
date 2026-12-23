@@ -723,14 +723,18 @@ impl EffectEngine {
             }
             EffectRequest::WriteFile { path, content } => {
                 let p = PathBuf::from(path);
+                let path_label = path.clone();
                 let bytes = content.as_bytes().to_vec();
                 tokio::task::spawn_blocking(move || -> Result<()> {
                     if let Some(parent) = p.parent() {
                         if !parent.as_os_str().is_empty() {
-                            fs::create_dir_all(parent)?;
+                            fs::create_dir_all(parent).map_err(|e| {
+                                annotate_fs_permission_err(e, "create directory for", &path_label)
+                            })?;
                         }
                     }
-                    write_file_atomic(&p, &bytes)?;
+                    write_file_atomic(&p, &bytes)
+                        .map_err(|e| annotate_fs_permission_err(e, "write", &path_label))?;
                     Ok(())
                 })
                 .await
@@ -741,8 +745,17 @@ impl EffectEngine {
                 path,
                 old_str,
                 new_str,
+                replace_all,
             } => {
                 if old_str.is_empty() {
+                    let p = PathBuf::from(path);
+                    let empty_or_missing = fs::metadata(&p).map(|m| m.len() == 0).unwrap_or(true);
+                    if empty_or_missing {
+                        return Err(anyhow!(
+                            "old_str must not be empty; '{}' is missing or empty, so use write_file instead of edit_file",
+                            path
+                        ));
+                    }
                     return Err(anyhow!(
                         "old_str must not be empty; call read_file first and pass exact verbatim lines to replace"
                     ));
@@ -751,26 +764,106 @@ impl EffectEngine {
                 let old_owned = old_str.clone();
                 let new_owned = new_str.clone();
                 let path_label = path.clone();
-                let matches = tokio::task::spawn_blocking(move || -> Result<usize> {
+                let replace_all_flag = *replace_all;
+                struct EditFileStats {
+                    matches: usize,
+                    start_line: usize,
+                    end_line: usize,
+                    extra_lines: Vec<usize>,
+                    all_lines: Vec<usize>,
+                }
+                let stats = tokio::task::spawn_blocking(move || -> Result<EditFileStats> {
                     let text = fs::read_to_string(&p)
-                        .with_context(|| format!("failed to read {}", path_label))?;
-                    let matches = text.matches(&old_owned).count();
+                        .map_err(|e| annotate_fs_permission_err(e, "read", &path_label))?;
+                    let match_offsets: Vec<usize> =
+                        text.match_indices(&old_owned).map(|(off, _)| off).collect();
+                    let matches = match_offsets.len();
                     if matches == 0 {
                         return Err(anyhow!(
                             "{}",
                             diagnose_edit_mismatch(&text, &old_owned, &path_label)
                         ));
                     }
-                    let updated = text.replacen(&old_owned, &new_owned, 1);
-                    write_file_atomic(&p, updated.as_bytes())?;
-                    Ok(matches)
+                    let first_off = match_offsets[0];
+                    let start_line = text[..first_off].bytes().filter(|&b| b == b'\n').count() + 1;
+                    let new_newlines = new_owned.bytes().filter(|&b| b == b'\n').count();
+                    let end_line = start_line + new_newlines;
+                    let extra_lines: Vec<usize> = match_offsets
+                        .iter()
+                        .skip(1)
+                        .take(5)
+                        .map(|&off| text[..off].bytes().filter(|&b| b == b'\n').count() + 1)
+                        .collect();
+                    let mut all_lines: Vec<usize> = match_offsets
+                        .iter()
+                        .map(|&off| text[..off].bytes().filter(|&b| b == b'\n').count() + 1)
+                        .collect();
+                    all_lines.dedup();
+                    let updated = if replace_all_flag {
+                        text.replace(&old_owned, &new_owned)
+                    } else {
+                        text.replacen(&old_owned, &new_owned, 1)
+                    };
+                    write_file_atomic(&p, updated.as_bytes())
+                        .map_err(|e| annotate_fs_permission_err(e, "write", &path_label))?;
+                    Ok(EditFileStats {
+                        matches,
+                        start_line,
+                        end_line,
+                        extra_lines,
+                        all_lines,
+                    })
                 })
                 .await
                 .map_err(|e| anyhow!("edit worker join failed: {e}"))??;
-                Ok(format!(
-                    "edited {} (replaced 1 of {} match(es))",
-                    path, matches
-                ))
+                let EditFileStats {
+                    matches,
+                    start_line,
+                    end_line,
+                    extra_lines,
+                    all_lines,
+                } = stats;
+                let line_span = if start_line == end_line {
+                    format!("line {start_line}")
+                } else {
+                    format!("lines {start_line}-{end_line}")
+                };
+                if replace_all_flag {
+                    if matches == 1 {
+                        Ok(format!(
+                            "edited {} ({line_span}, replaced all 1 match(es))",
+                            path
+                        ))
+                    } else {
+                        let sample: Vec<String> =
+                            all_lines.iter().take(5).map(|ln| ln.to_string()).collect();
+                        let more = if all_lines.len() > 5 { ", ..." } else { "" };
+                        Ok(format!(
+                            "edited {} (replaced all {} match(es) at line(s) {}{more})",
+                            path,
+                            matches,
+                            sample.join(", ")
+                        ))
+                    }
+                } else if extra_lines.is_empty() {
+                    Ok(format!(
+                        "edited {} ({line_span}, replaced 1 of {} match(es))",
+                        path, matches
+                    ))
+                } else {
+                    let others: Vec<String> = extra_lines.iter().map(|ln| ln.to_string()).collect();
+                    let more = if matches > extra_lines.len() + 1 {
+                        ", ..."
+                    } else {
+                        ""
+                    };
+                    Ok(format!(
+                        "edited {} ({line_span}, replaced 1 of {} match(es); remaining match(es) at line(s) {}{more})",
+                        path,
+                        matches,
+                        others.join(", ")
+                    ))
+                }
             }
             EffectRequest::ExecCommand {
                 command,
@@ -922,6 +1015,14 @@ impl EffectEngine {
                     ));
                 }
                 if !status.success() {
+                    let low = s.to_ascii_lowercase();
+                    if low.contains(".git/index.lock") && low.contains("permission denied") {
+                        return Err(anyhow!(
+                            "command failed ({}): {}\n[Hint: target git repository is not writable by this user; do not retry mutating git commands there. Check ownership or work in a writable clone/worktree.]",
+                            status,
+                            s
+                        ));
+                    }
                     return Err(anyhow!("command failed ({}): {}", status, s));
                 }
                 Ok(s)
@@ -1062,7 +1163,7 @@ impl EffectEngine {
         EffectOutcome {
             ok: false,
             status: "denied".to_string(),
-            output: scrubbed,
+            output: append_policy_denial_hint(&scrubbed),
             audit_id,
         }
     }
@@ -1081,7 +1182,7 @@ impl EffectEngine {
         EffectOutcome {
             ok: false,
             status: "denied".to_string(),
-            output: scrubbed,
+            output: append_policy_denial_hint(&scrubbed),
             audit_id,
         }
     }
@@ -1176,5 +1277,29 @@ fn diagnose_edit_mismatch(text: &str, old_str: &str, path_label: &str) -> String
             "old_str not found in {path_label}; nearest candidate line(s): {} — call read_file on {path_label} first and pass exact verbatim lines (including indentation)",
             hints.join(", ")
         )
+    }
+}
+
+fn append_policy_denial_hint(scrubbed_reason: &str) -> String {
+    if scrubbed_reason == "denied by hard-deny policy"
+        || scrubbed_reason == "denied by Modesty effect policy"
+        || scrubbed_reason == "denied by effect policy"
+        || scrubbed_reason.ends_with("denied by Modesty effect policy")
+    {
+        format!(
+            "{scrubbed_reason}\n[Hint: denied by policy; revise the command/arguments or choose an allowed alternative rather than repeating unchanged.]"
+        )
+    } else {
+        scrubbed_reason.to_string()
+    }
+}
+
+fn annotate_fs_permission_err(err: std::io::Error, op: &str, path: &str) -> anyhow::Error {
+    if err.kind() == std::io::ErrorKind::PermissionDenied {
+        anyhow!(
+            "failed to {op} {path}: {err}\n[Hint: path is not writable by this user; do not retry editing this path. Check ownership/permissions or work in a writable worktree.]"
+        )
+    } else {
+        anyhow!("failed to {op} {path}: {err}")
     }
 }

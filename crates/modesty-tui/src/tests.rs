@@ -3464,3 +3464,216 @@ async fn enter_runs_a_highlighted_command_only_after_arrow_navigation() {
     assert!(state.should_quit);
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn kinetic_smooth_scroll_converges_and_respects_reduced_motion() {
+    let mut s = AppState {
+        max_scroll: 100,
+        motion_enabled: true,
+        ..Default::default()
+    };
+    s.scroll_by_smooth(24);
+    assert!(s.scroll > 0 && s.scroll < 24, "immediate frame-0 kick");
+    assert_eq!(s.scroll_target, Some(24));
+    assert!(s.needs_fast_tick());
+    for _ in 0..40 {
+        s.advance_animation();
+    }
+    assert_eq!(s.scroll, 24);
+    assert_eq!(s.scroll_target, None);
+
+    // Reduced motion snaps instantaneously
+    s.motion_enabled = false;
+    s.scroll_to_smooth(0);
+    assert_eq!(s.scroll, 0);
+    assert_eq!(s.scroll_target, None);
+}
+
+#[test]
+fn scrollbar_renders_on_overflow_and_scrubs_on_mouse_drag() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    use ratatui::backend::TestBackend;
+
+    let mut s = AppState {
+        theme: TuiTheme::AfterDark,
+        motion_enabled: false,
+        ..Default::default()
+    };
+    let long_body = (1..=60)
+        .map(|i| format!("Transcript row #{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    s.apply_event(&StreamEvent::ContentDelta { text: long_body });
+
+    let mut term = Terminal::new(TestBackend::new(90, 20)).unwrap();
+    term.draw(|f| render(f, &mut s)).unwrap();
+    let track = s
+        .scrollbar_area
+        .expect("scrollbar should appear when transcript overflows viewport");
+    assert!(s.max_scroll > 10);
+
+    // Click near top of scrollbar track -> jumps toward oldest messages
+    handle_mouse(
+        &mut s,
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: track.x,
+            row: track.top(),
+            modifiers: KeyModifiers::NONE,
+        },
+    );
+    assert!(s.scrollbar_dragging);
+    assert_eq!(s.scroll, s.max_scroll);
+
+    // Drag to bottom of track -> scrubs back to live edge (scroll = 0)
+    handle_mouse(
+        &mut s,
+        MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: track.x,
+            row: track.bottom().saturating_sub(1),
+            modifiers: KeyModifiers::NONE,
+        },
+    );
+    assert_eq!(s.scroll, 0);
+    handle_mouse(
+        &mut s,
+        MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: track.x,
+            row: track.bottom().saturating_sub(1),
+            modifiers: KeyModifiers::NONE,
+        },
+    );
+    assert!(!s.scrollbar_dragging);
+}
+
+#[test]
+fn glass_modal_backdrop_and_shadow_preserve_glyphs_and_contrast() {
+    use ratatui::backend::TestBackend;
+
+    // Verify all themes maintain WCAG AA contrast for text on elevated modal surface
+    for &theme in crate::palette_search::ALL_TUI_THEMES {
+        let p = theme.palette();
+        assert!(
+            wcag_contrast_ratio(p.text, p.surface_hi) >= 4.5,
+            "theme {:?} text on surface_hi must meet WCAG AA",
+            theme
+        );
+    }
+
+    let mut s = AppState {
+        theme: TuiTheme::AfterDark,
+        modal_opened_at: Some(Instant::now()),
+        ..Default::default()
+    };
+    s.push_user("background transcript text");
+    let pm = crate::palette_search::PaletteModalState::build(&s, Vec::new(), Vec::new());
+    s.modal = Some(ActiveModal::CommandPalette(Box::new(pm)));
+    let mut term = Terminal::new(TestBackend::new(100, 34)).unwrap();
+    term.draw(|f| render(f, &mut s)).unwrap();
+    let txt = buffer_text(&term);
+    assert!(txt.contains("Commands") && txt.contains("╭") && txt.contains("╯"));
+    // Background header & transcript outside modal stay intact while dimmed by backdrop scrim
+    assert!(txt.contains("modesty") && txt.contains("background transcript text"));
+    let buf = term.backend().buffer();
+    assert_ne!(
+        buf[(2, 0)].fg,
+        s.palette().text,
+        "backdrop scrim should softly dim header text behind floating modal"
+    );
+}
+
+#[test]
+fn rich_markdown_supports_italic_strike_links_checkboxes_and_code_cards() {
+    use ratatui::style::Modifier;
+
+    let mut s = AppState {
+        theme: TuiTheme::AfterDark,
+        motion_enabled: false,
+        ..Default::default()
+    };
+    s.apply_event(&StreamEvent::ContentDelta {
+        text: "See *italic*, ~~old~~, [Modesty](https://example.com/m)\n- [x] Ship glass\n- [ ] Nap\n1. First step\n---\n```rust\nlet x = 42;\n```"
+            .into(),
+    });
+    let lines = build_conversation_lines(&s);
+    let plain: String = lines
+        .iter()
+        .map(|l| l.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(plain.contains("italic") && plain.contains("old"));
+    assert!(plain.contains("Modesty (https://example.com/m)"));
+    assert!(plain.contains("- [x] Ship glass") && plain.contains("- [ ] Nap"));
+    assert!(plain.contains("1. First step"));
+    assert!(plain.contains("◇"), "ornamental horizontal rule");
+    assert!(plain.contains("┌─ rust") && plain.contains("1 line"));
+
+    // Verify italic & crossed-out & underlined modifiers are applied
+    assert!(lines[0]
+        .spans
+        .iter()
+        .any(|sp| sp.content == "italic" && sp.style.add_modifier.contains(Modifier::ITALIC)));
+    assert!(lines[0]
+        .spans
+        .iter()
+        .any(|sp| sp.content == "old" && sp.style.add_modifier.contains(Modifier::CROSSED_OUT)));
+    assert!(lines[0]
+        .spans
+        .iter()
+        .any(|sp| sp.content == "Modesty" && sp.style.add_modifier.contains(Modifier::UNDERLINED)));
+}
+
+#[test]
+fn word_navigation_and_modal_mouse_wheel_work() {
+    use crossterm::event::MouseEventKind;
+
+    let mut s = AppState::default();
+    s.set_input("alpha beta gamma".into());
+    assert_eq!(s.cursor, 16);
+    s.move_word_left();
+    assert_eq!(s.cursor, 11);
+    s.move_word_left();
+    assert_eq!(s.cursor, 6);
+    s.move_word_right();
+    assert_eq!(s.cursor, 11);
+
+    // Theme picker live-previews on mouse wheel scroll
+    let mut modal = ActiveModal::ThemePicker {
+        selected: 0,
+        prev_theme: TuiTheme::Brand,
+    };
+    let mut active = TuiTheme::Brand;
+    handle_modal_mouse_wheel(&mut modal, MouseEventKind::ScrollDown, &mut active);
+    assert_eq!(active, crate::palette_search::ALL_TUI_THEMES[1]);
+    handle_modal_mouse_wheel(&mut modal, MouseEventKind::ScrollUp, &mut active);
+    assert_eq!(active, crate::palette_search::ALL_TUI_THEMES[0]);
+}
+
+#[test]
+fn after_dark_reactive_hairline_animates_keystroke_ripple() {
+    use ratatui::backend::TestBackend;
+
+    let mut s = AppState {
+        theme: TuiTheme::AfterDark,
+        motion_enabled: true,
+        ..Default::default()
+    };
+    s.insert_char('a');
+    let mut term = Terminal::new(TestBackend::new(60, 1)).unwrap();
+    term.draw(|f| crate::render::sidebar::render_reactive_hairline(f, f.area(), &s))
+        .unwrap();
+    let colors: std::collections::HashSet<Color> = term
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .filter(|c| c.symbol() == "─")
+        .map(|c| c.fg)
+        .collect();
+    assert!(
+        colors.len() > 2,
+        "AfterDark hairline must render smooth true-color light gradient, got {colors:?}"
+    );
+}

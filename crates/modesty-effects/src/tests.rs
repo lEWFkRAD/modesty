@@ -1384,7 +1384,11 @@ async fn exec_command_preserves_output_above_12kb_and_honors_capture_cap() {
         )
         .await;
     assert!(capped.ok, "unexpected failure: {}", capped.output);
-    assert!(capped.output.contains("stdout capped:"), "expected MAX_CAPTURE_BYTES cap notice, got {} bytes", capped.output.len());
+    assert!(
+        capped.output.contains("stdout capped:"),
+        "expected MAX_CAPTURE_BYTES cap notice, got {} bytes",
+        capped.output.len()
+    );
     assert!(capped.output.len() < 560_000);
 }
 
@@ -1408,6 +1412,7 @@ async fn edit_file_diagnostics_report_empty_old_str_and_nearest_candidate_lines(
                 path: path_str.clone(),
                 old_str: String::new(),
                 new_str: "x".to_string(),
+                replace_all: false,
             },
             "auto",
             None,
@@ -1427,6 +1432,7 @@ async fn edit_file_diagnostics_report_empty_old_str_and_nearest_candidate_lines(
                 path: path_str.clone(),
                 old_str: "fn target_fn(a: i32) -> i32 {\n  let val = a + 1;\n  val\n}".to_string(),
                 new_str: "replacement".to_string(),
+                replace_all: false,
             },
             "auto",
             None,
@@ -1454,9 +1460,10 @@ async fn edit_file_diagnostics_report_empty_old_str_and_nearest_candidate_lines(
         .execute(
             "s1",
             &EffectRequest::EditFile {
-                path: path_str,
+                path: path_str.clone(),
                 old_str: "nonexistent_symbol_xyz_123()".to_string(),
                 new_str: "replacement".to_string(),
+                replace_all: false,
             },
             "auto",
             None,
@@ -1465,4 +1472,218 @@ async fn edit_file_diagnostics_report_empty_old_str_and_nearest_candidate_lines(
     assert!(!missing.ok);
     assert!(missing.output.contains("old_str not found"));
     assert!(missing.output.contains("read_file"));
+
+    // 4. Empty old_str on a missing/empty file steers toward write_file; on existing file steers toward read_file/write_file.
+    let missing_file = tmp.path().join("does_not_exist_yet.rs");
+    let empty_on_missing = eng
+        .execute(
+            "s1",
+            &EffectRequest::EditFile {
+                path: missing_file.to_string_lossy().to_string(),
+                old_str: String::new(),
+                new_str: "fn brand_new() {}".to_string(),
+                replace_all: false,
+            },
+            "auto",
+            None,
+        )
+        .await;
+    assert!(!empty_on_missing.ok);
+    assert!(empty_on_missing.output.contains("use write_file"));
+
+    let empty_on_existing = eng
+        .execute(
+            "s1",
+            &EffectRequest::EditFile {
+                path: path_str.clone(),
+                old_str: String::new(),
+                new_str: "fn added() {}".to_string(),
+                replace_all: false,
+            },
+            "auto",
+            None,
+        )
+        .await;
+    assert!(!empty_on_existing.ok);
+    assert!(empty_on_existing.output.contains("read_file"));
+
+    // 5. Successful edit reports edited line span and any remaining duplicate match lines.
+    let dup_file = tmp.path().join("dup.rs");
+    std::fs::write(&dup_file, "let x = 1;\nlet y = 2;\nlet x = 1;\n").unwrap();
+    let dup_res = eng
+        .execute(
+            "s1",
+            &EffectRequest::EditFile {
+                path: dup_file.to_string_lossy().to_string(),
+                old_str: "let x = 1;".to_string(),
+                new_str: "let x = 2;".to_string(),
+                replace_all: false,
+            },
+            "auto",
+            None,
+        )
+        .await;
+    assert!(dup_res.ok, "unexpected: {}", dup_res.output);
+    assert!(
+        dup_res.output.contains("line 1")
+            && dup_res.output.contains("remaining match(es) at line(s) 3"),
+        "expected line span and remaining match hint, got: {}",
+        dup_res.output
+    );
+}
+
+#[tokio::test]
+async fn edit_file_replace_all_vs_single_and_backward_compat_deser() {
+    // Legacy JSON without `replace_all` deserializes cleanly with `replace_all = false`.
+    let legacy: EffectRequest = serde_json::from_value(serde_json::json!({
+        "kind": "edit_file",
+        "path": "/tmp/a.rs",
+        "old_str": "foo",
+        "new_str": "bar"
+    }))
+    .unwrap();
+    match legacy {
+        EffectRequest::EditFile { replace_all, .. } => assert!(!replace_all),
+        other => panic!("unexpected variant: {other:?}"),
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, _) = engine(tmp.path());
+
+    // Multi-occurrence replace_all (> 5 lines) replaces all matches and previews up to 5 lines + ", ..."
+    let multi_file = tmp.path().join("multi.txt");
+    let content = (1..=7)
+        .map(|i| format!("row {i}: token"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    fs::write(&multi_file, &content).unwrap();
+    let res = eng
+        .execute(
+            "s1",
+            &EffectRequest::EditFile {
+                path: multi_file.to_string_lossy().to_string(),
+                old_str: "token".to_string(),
+                new_str: "REPLACED".to_string(),
+                replace_all: true,
+            },
+            "auto",
+            None,
+        )
+        .await;
+    assert!(res.ok, "unexpected error: {}", res.output);
+    assert!(
+        res.output
+            .contains("replaced all 7 match(es) at line(s) 1, 2, 3, 4, 5, ..."),
+        "unexpected replace_all output: {}",
+        res.output
+    );
+    assert!(
+        !res.output.contains("remaining match(es)"),
+        "replace_all must not claim remaining matches: {}",
+        res.output
+    );
+    let after = fs::read_to_string(&multi_file).unwrap();
+    assert!(!after.contains("token"));
+    assert_eq!(after.matches("REPLACED").count(), 7);
+
+    // Single-occurrence replace_all reports clean line span without remaining matches.
+    let single_file = tmp.path().join("single.txt");
+    fs::write(&single_file, "alpha\nbeta\ngamma\n").unwrap();
+    let single_res = eng
+        .execute(
+            "s1",
+            &EffectRequest::EditFile {
+                path: single_file.to_string_lossy().to_string(),
+                old_str: "beta".to_string(),
+                new_str: "BETA".to_string(),
+                replace_all: true,
+            },
+            "auto",
+            None,
+        )
+        .await;
+    assert!(single_res.ok, "unexpected error: {}", single_res.output);
+    assert!(
+        single_res.output.contains("line 2")
+            && single_res.output.contains("replaced all 1 match(es)"),
+        "unexpected single replace_all output: {}",
+        single_res.output
+    );
+    assert!(!single_res.output.contains("remaining match(es)"));
+}
+
+#[tokio::test]
+async fn ssrf_hints_and_blocked_ip_invariants() {
+    let file_err = validate_public_url("file:///etc/passwd").await.unwrap_err();
+    let file_msg = file_err.to_string();
+    assert!(
+        file_msg.contains("Use read_file for local files."),
+        "expected read_file hint for file://, got: {file_msg}"
+    );
+
+    for local_url in [
+        "http://localhost:8080/health",
+        "http://127.0.0.1:8010/health",
+        "http://10.0.0.1/admin",
+    ] {
+        let err = validate_public_url(local_url).await.unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("web_fetch only allows public http/https URLs; use terminal or browser_open(allow_localhost=true) for local services."),
+            "expected local service hint for {local_url}, got: {msg}"
+        );
+    }
+
+    assert!(is_blocked_ip("127.0.0.1".parse().unwrap()));
+    assert!(is_blocked_ip("169.254.169.254".parse().unwrap()));
+    assert!(!is_blocked_ip("1.1.1.1".parse().unwrap()));
+}
+
+#[tokio::test]
+async fn record_denied_appends_policy_hint_without_altering_audit_log() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, audit) = engine(tmp.path());
+    let req = EffectRequest::ExecCommand {
+        command: "rm -rf /".to_string(),
+        cwd: None,
+        timeout_secs: None,
+    };
+
+    // Sync policy denial (e.g. tool_waves.rs)
+    let sync_out = eng.record_denied("sess-1", &req, "denied by Modesty effect policy");
+    assert!(!sync_out.ok);
+    assert_eq!(sync_out.status, "denied");
+    assert!(
+        sync_out
+            .output
+            .starts_with("denied by Modesty effect policy\n[Hint:"),
+        "expected hint in outcome.output, got: {}",
+        sync_out.output
+    );
+
+    // Async hard-deny execution path
+    let async_out = eng.execute("sess-1", &req, "auto", None).await;
+    assert!(!async_out.ok);
+    assert_eq!(async_out.status, "denied");
+    assert!(
+        async_out
+            .output
+            .starts_with("denied by hard-deny policy\n[Hint:"),
+        "expected hint in async hard-deny output, got: {}",
+        async_out.output
+    );
+
+    // Non-policy user denial stays untouched
+    let user_out = eng.record_denied("sess-1", &req, "denied by user");
+    assert_eq!(user_out.output, "denied by user");
+
+    // Audit records keep raw reason untouched and hash chain remains valid
+    let recent = audit.recent(5).unwrap();
+    assert_eq!(recent.len(), 3);
+    assert_eq!(recent[0].output_preview, "denied by user");
+    assert_eq!(recent[1].output_preview, "denied by hard-deny policy");
+    assert_eq!(recent[2].output_preview, "denied by Modesty effect policy");
+    let verify = eng.audit_verify().unwrap();
+    assert!(verify.ok, "audit hash chain broken: {verify:?}");
 }

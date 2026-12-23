@@ -55,7 +55,13 @@ pub(crate) fn render_input(f: &mut Frame, area: Rect, state: &mut AppState) {
     );
     let glyph_area = Rect::new(area.x + pad_x, area.y + 1, prompt_w, 1);
 
-    let prompt_fg = pal.text;
+    let prompt_fg = if state.is_streaming() {
+        pal.secondary
+    } else if !state.input.is_empty() {
+        pal.accent
+    } else {
+        lerp_rgb(pal.muted, pal.accent, 0.35)
+    };
     f.render_widget(
         Paragraph::new(Span::styled(
             "› ",
@@ -100,9 +106,10 @@ pub(crate) fn render_input(f: &mut Frame, area: Rect, state: &mut AppState) {
     };
     f.render_widget(display, text_area);
 
-    // Subtle overflow indicator on the rail when content extends past the viewport.
+    // Subtle overflow or queued follow-up indicator on the rail.
     let hidden_above = state.input_scroll;
     let hidden_below = total_rows.saturating_sub(state.input_scroll.saturating_add(visible_rows));
+    let queued = state.queued_followup_count();
     if (hidden_above > 0 || hidden_below > 0) && area.width >= 16 {
         let badge = match (hidden_above > 0, hidden_below > 0) {
             (true, true) => format!(" ↑{hidden_above} ↓{hidden_below} "),
@@ -115,6 +122,21 @@ pub(crate) fn render_input(f: &mut Frame, area: Rect, state: &mut AppState) {
             let badge_rect = Rect::new(rail.x + rail.width - bw, area.y, bw, 1);
             f.render_widget(
                 Paragraph::new(Span::styled(badge, Style::default().fg(pal.text))),
+                badge_rect,
+            );
+        }
+    } else if queued > 0 && area.width >= 36 && state.scroll == 0 {
+        let badge = format!(" ◈ {queued} queued · ^K ");
+        let bw = display_width(&badge) as u16;
+        if bw > 0 && bw + 4 < rail.width {
+            let badge_rect = Rect::new(rail.x + rail.width - bw - 1, area.y, bw, 1);
+            f.render_widget(
+                Paragraph::new(Span::styled(
+                    badge,
+                    Style::default()
+                        .fg(pal.secondary)
+                        .add_modifier(Modifier::BOLD),
+                )),
                 badge_rect,
             );
         }
@@ -388,12 +410,14 @@ pub(crate) fn render_slash_hints(f: &mut Frame, conv_area: Rect, state: &AppStat
     } else {
         " Commands ".to_string()
     };
+    super::modals::paint_glass_shadow(f, conv_area, rect, pal);
     f.render_widget(Clear, rect);
     let block = Block::default()
         .title(title)
         .borders(Borders::ALL)
-        .border_type(BorderType::Plain)
-        .border_style(Style::default().fg(pal.border));
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(pal.accent))
+        .style(Style::default().bg(pal.modal_bg()));
     let inner_w = usize::from(rect.width - 2);
     let items: Vec<ListItem> = matches
         .into_iter()
@@ -440,12 +464,14 @@ pub(crate) fn render_shortcut_hints(f: &mut Frame, conv_area: Rect, state: &AppS
     let Some(rect) = popover_rect(conv_area, 48, SHORTCUTS.len()) else {
         return;
     };
+    super::modals::paint_glass_shadow(f, conv_area, rect, pal);
     f.render_widget(Clear, rect);
     let block = Block::default()
         .title(" Shortcuts ")
         .borders(Borders::ALL)
-        .border_type(BorderType::Plain)
-        .border_style(Style::default().fg(pal.border));
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(pal.accent))
+        .style(Style::default().bg(pal.modal_bg()));
     let inner_w = usize::from(rect.width - 2);
     let items: Vec<ListItem> = SHORTCUTS
         .iter()

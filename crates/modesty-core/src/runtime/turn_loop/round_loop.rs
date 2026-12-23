@@ -139,6 +139,7 @@ pub(super) struct TurnRunner<'a> {
     pub(super) thinking: ThinkingLevel,
     pub(super) fast_direct: bool,
     pub(super) mp: ModelProfile,
+    pub(super) minimal_mode: bool,
     pub(super) has_plan: bool,
     pub(super) has_goal: bool,
     pub(super) tools: std::borrow::Cow<'static, [Value]>,
@@ -418,13 +419,15 @@ impl<'a> TurnRunner<'a> {
                 self.reason("\n[Harness: loop guard tripped repeatedly — switching to final text-only response]\n".to_string());
                 break;
             }
-            if should_emit_tir_bypass_nudge(
-                self.mp.is_tir,
-                self.c.bypass_sent,
-                self.c.tir_hops.len(),
-                self.c.bypass_candidates,
-                self.c.tir_nudge.is_some(),
-            ) {
+            if !self.minimal_mode
+                && should_emit_tir_bypass_nudge(
+                    self.mp.is_tir,
+                    self.c.bypass_sent,
+                    self.c.tir_hops.len(),
+                    self.c.bypass_candidates,
+                    self.c.tir_nudge.is_some(),
+                )
+            {
                 self.c.bypass_sent = true;
                 let mode = std::env::var("MODESTY_TIR_ADVICE").unwrap_or_default();
                 self.c.tir_nudge = tir_read_advice(&mode).map(str::to_owned);
@@ -537,25 +540,32 @@ impl<'a> TurnRunner<'a> {
         fold_earlier_in_turn_images(&mut self.msgs);
         self.base_len = self.msgs.len();
         let retry = self.c.empty_retry.take();
+        let mut ephemerals: Vec<String> = Vec::new();
         if let Some(ref r) = retry {
-            self.msgs.push(user_message(r.nudge.clone()));
+            ephemerals.push(r.nudge.clone());
         }
         if let Some(nudge) = self.c.tir_nudge.take() {
-            self.msgs.push(user_message(nudge));
+            ephemerals.push(nudge);
         }
         if let Some(reflex_hint) = self.c.pending_reflex_hint.take() {
-            self.msgs.push(user_message(reflex_hint));
+            ephemerals.push(reflex_hint);
         }
-        if let Some(meter) = self.pending_resource_meter.take() {
-            // Transient only: pushed after `base_len` and truncated after the
-            // round, so it never mutates persisted tool messages or leaks into
-            // the next turn's history rebuild.
-            self.msgs.push(user_message(meter.trim_start().to_string()));
-        }
-        if round + 3 == self.max_rounds {
-            self.msgs.push(user_message(
+        let has_meter = if let Some(meter) = self.pending_resource_meter.take() {
+            ephemerals.push(meter.trim_start().to_string());
+            true
+        } else {
+            false
+        };
+        if !has_meter && round + 3 == self.max_rounds {
+            ephemerals.push(
                 "[Harness note: 3 tool rounds remain in this turn. Finish your active edits or give a concise status report.]".to_string(),
-            ));
+            );
+        }
+        if !ephemerals.is_empty() {
+            // Coalesce all transient notes into a single ephemeral user message after
+            // `base_len` so strict role alternation is preserved and persisted history
+            // stays untouched when `truncate(base_len)` runs after the round.
+            self.msgs.push(user_message(ephemerals.join("\n\n")));
         }
         retry
     }
@@ -1062,19 +1072,19 @@ impl<'a> TurnRunner<'a> {
             && !self.c.final_content.trim().is_empty()
         {
             let failed: Vec<String> = self.c.failed_tool_names.iter().cloned().collect();
-            let gate = self
-                .tracker
-                .next_gate_nudge(&self.profile, self.fast_direct, &self.scope_str)
-                .or_else(|| {
-                    self.tracker.next_epistemic_nudge(
-                        &self.profile,
-                        self.fast_direct,
-                        &self.scope_str,
-                        &self.c.final_content,
-                        self.c.saw_verify_cmd && self.c.last_verify_passed,
-                        &failed,
-                    )
-                });
+            let mut gate =
+                self.tracker
+                    .next_gate_nudge(&self.profile, self.fast_direct, &self.scope_str);
+            if gate.is_none() && !self.minimal_mode {
+                gate = self.tracker.next_epistemic_nudge(
+                    &self.profile,
+                    self.fast_direct,
+                    &self.scope_str,
+                    &self.c.final_content,
+                    self.c.saw_verify_cmd && self.c.last_verify_passed,
+                    &failed,
+                );
+            }
             if let Some((tag, nudge)) = gate {
                 if !self.c.extra_tags.iter().any(|t| t == tag) {
                     self.c.extra_tags.push(tag.to_string());
@@ -1104,7 +1114,7 @@ impl<'a> TurnRunner<'a> {
                 self.c.tir_nudge = Some(nudge);
                 return Ok(FinalTextAction::Continue);
             }
-            if self.run_completeness_critic(&failed, round).await? {
+            if !self.minimal_mode && self.run_completeness_critic(&failed, round).await? {
                 self.msgs.push(assistant);
                 self.unpersisted_draft_indices
                     .push(Some(self.msgs.len() - 1));

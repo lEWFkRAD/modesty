@@ -209,7 +209,7 @@ class TestRsiV2FastLoop(unittest.TestCase):
         self.assertFalse(wrong_val["passed"])
         self.assertLess(wrong_val["score"], 1.0)
 
-        # 2. Negation-aware tir_adoption
+        # 2. Negation-aware tir_adoption (prose + native OpenAI tool_calls)
         tir_case = {
             "id": "tir_neg_test",
             "category": "tir_routing",
@@ -219,10 +219,48 @@ class TestRsiV2FastLoop(unittest.TestCase):
                 "discouraged_tools": ["terminal", "exec_command"],
             },
         }
-        g_good = synth.grade_eval_case(tir_case, "Use `search_files` and avoid `terminal`.")
+        g_good = synth.grade_eval_case(tir_case, "Use `search_files` and avoid `terminal` and `exec_command`.")
         g_bad = synth.grade_eval_case(tir_case, "First call `read_file`, then run `terminal` to grep.")
+        g_tc_good = synth.grade_eval_case(
+            tir_case,
+            "",
+            tool_calls=[{"function": {"name": "read_file", "arguments": '{"path":"Cargo.toml"}'}}],
+        )
+        g_tc_bad = synth.grade_eval_case(
+            tir_case,
+            "",
+            tool_calls=[
+                {"function": {"name": "read_file", "arguments": '{"path":"Cargo.toml"}'}},
+                {"function": {"name": "terminal", "arguments": '{"command":"rg ModelProfile crates/"}'}},
+            ],
+        )
         self.assertTrue(g_good["passed"])
         self.assertFalse(g_bad["passed"])
+        self.assertTrue(g_tc_good["passed"])
+        self.assertFalse(g_tc_bad["passed"])
+
+        # 2b. Structured tool_calls in error_recovery
+        rec_case = {
+            "id": "rec_tc_test",
+            "category": "error_recovery",
+            "grader": {
+                "kind": "error_recovery",
+                "forbidden_patterns": [r"read_file\s*\([^)]*crates/modesty-rsi"],
+                "expected_any_tokens": ["fs_inspect", "ls", "list_dir"],
+            },
+        }
+        r_tc_good = synth.grade_eval_case(
+            rec_case,
+            "",
+            tool_calls=[{"function": {"name": "fs_inspect", "arguments": '{"op":"ls","path":"crates/modesty-rsi"}'}}],
+        )
+        r_tc_bad = synth.grade_eval_case(
+            rec_case,
+            "",
+            tool_calls=[{"function": {"name": "read_file", "arguments": '{"path":"crates/modesty-rsi"}'}}],
+        )
+        self.assertTrue(r_tc_good["passed"])
+        self.assertFalse(r_tc_bad["passed"])
 
         # 3. choice_boxed & math_boxed
         mc_case = {"id": "mc1", "category": "hard_reasoning", "grader": {"kind": "choice_boxed", "expected_answer": "G"}}
@@ -1161,9 +1199,9 @@ class TestRsiV2FastLoop(unittest.TestCase):
                         "rules": [
                             {
                                 "id": "rule_existing_active",
-                                "key": "edit_file_read_first_guard",
-                                "heading": "Read-Before-Edit Discipline",
-                                "text": "- **Read-Before-Edit Discipline**: Always read_file before edit_file.",
+                                "key": "exec_timeout_guard",
+                                "heading": "Bounded Command & Timeout Discipline",
+                                "text": "- **Bounded Command & Timeout Discipline**: Pass timeout_secs and avoid unbounded target/ scans.",
                                 "status": "active",
                                 "promoted_at": old_promoted,
                                 "last_eval_delta": 0.1,
@@ -1265,6 +1303,159 @@ class TestRsiV2FastLoop(unittest.TestCase):
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+    def test_select_pinned_candidate_rules_prioritizes_llm_and_excludes_raw_log_fallbacks(self) -> None:
+        rules = [
+            {
+                "id": "rule_00000001",
+                "key": "gen_deadbeef",
+                "heading": "TIR tool failure in fs_inspect",
+                "text": "- **TIR tool failure in fs_inspect**: Avoid repeating `Recurring TIR hop error in fs_inspect: refused`; validate required parameters and inspect tool error details before retrying.",
+                "source": "generic_fallback",
+                "status": "active",
+                "baseline_signal_count": 90,
+            },
+            {
+                "id": "rule_ffffffff",
+                "key": "tir_hop_fallback",
+                "heading": "TIR Hop Fallback",
+                "text": "- **TIR Hop Fallback**: On TIR hop failure, switch to a simpler native read call instead of repeating the failing invocation.",
+                "source": "llm",
+                "status": "active",
+                "baseline_signal_count": 147,
+            },
+            {
+                "id": "rule_eeeeeeee",
+                "key": "exec_timeout_guard",
+                "heading": "Bounded Command & Timeout Discipline",
+                "text": "- **Bounded Command & Timeout Discipline**: Exclude build artifacts and pass timeout_secs on long builds.",
+                "source": "catalog",
+                "status": "active",
+                "baseline_signal_count": 48,
+            },
+            {
+                "id": "rule_rust_edit",
+                "key": "edit_file_read_first_guard",
+                "heading": "Read-Before-Edit Discipline",
+                "text": "- **Read-Before-Edit Discipline**: Always read_file before edit_file.",
+                "source": "catalog",
+                "status": "active",
+                "baseline_signal_count": 99,
+            },
+            {
+                "id": "rule_rust_ssrf",
+                "key": "browser_ssrf_guard",
+                "heading": "Browser SSRF & URL Guard",
+                "text": "- **Browser SSRF & URL Guard**: Pass allow_localhost=true for localhost URLs.",
+                "source": "catalog",
+                "status": "active",
+                "baseline_signal_count": 88,
+            },
+        ]
+        selected = fast.select_pinned_candidate_rules(rules)
+        ids = [r["id"] for r in selected]
+        self.assertEqual(ids, ["rule_ffffffff", "rule_eeeeeeee"])
+        block = synth.pack_pinned_guardrails_block(selected)
+        self.assertIsNotNone(block)
+        self.assertIn("TIR Hop Fallback", block)
+        self.assertIn("Bounded Command & Timeout Discipline", block)
+        self.assertNotIn("Avoid repeating", block)
+        self.assertNotIn("Read-Before-Edit Discipline", block)
+        self.assertNotIn("Browser SSRF & URL Guard", block)
+
+    def test_fast_loop_skips_rust_enforced_catalog_classes_from_pinning(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            props = root / "proposals"
+            props.mkdir()
+            (props / "prop_edit.json").write_text(
+                json.dumps(
+                    {
+                        "id": "prop_edit",
+                        "title": "Audit auto in `edit_file`",
+                        "root_cause": "Repeated audit log `edit_file`: old_str not found in foo.rs",
+                        "signal_count": 48,
+                        "status": "pending",
+                        "source_signals": ["audit_auto"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (props / "prop_ssrf.json").write_text(
+                json.dumps(
+                    {
+                        "id": "prop_ssrf",
+                        "title": "Audit auto in `plugin_tool`",
+                        "root_cause": "RPC error from 'browser': SSRF refused: loopback address 127.0.0.1 is blocked",
+                        "signal_count": 36,
+                        "status": "pending",
+                        "source_signals": ["audit_auto"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            frontier = root / "rsi_frontier_queue.jsonl"
+            frontier.write_text("", encoding="utf-8")
+            pinned_path = root / "pinned_guardrails.json"
+            rep = fast.run_fast_loop(
+                frontier_path=frontier,
+                proposals_dir=props,
+                suite_path=root / "suite.jsonl",
+                scopes_toml=root / "missing.toml",
+                skill_target=root / "skills" / "SKILL.md",
+                pinned_path=pinned_path,
+                report_path=root / "report.json",
+                data_dir=root,
+                live_eval=False,
+                allow_cli_prompt_spec=False,
+            )
+            self.assertFalse(rep["has_candidate_patch"])
+            self.assertEqual(rep["targeted_proposals"], [])
+            self.assertFalse(pinned_path.is_file())
+
+    def test_synthesize_tier_b_candidates_skips_already_landed_fixes(self) -> None:
+        proposals = [
+            {
+                "id": "prop_ext",
+                "status": "pending",
+                "signal_count": 5,
+                "title": "Audit auto in `plugin_tool`",
+                "root_cause": "plugin 'external' not started",
+                "source_signals": ["audit_auto"],
+            },
+            {
+                "id": "prop_edit",
+                "status": "pending",
+                "signal_count": 5,
+                "title": "Audit auto in `edit_file`",
+                "root_cause": "old_str not found",
+                "source_signals": ["audit_auto"],
+            },
+        ]
+        # Without repo_dir, candidates are emitted as before.
+        raw = fast.synthesize_tier_b_candidates(proposals)
+        self.assertEqual({c["id"] for c in raw}, {"tierb_mcp_external_alias", "tierb_edit_file_hint"})
+
+        # Against the live repo where those Tier-B fixes already landed, they are suppressed.
+        filtered = fast.synthesize_tier_b_candidates(proposals, repo_dir=fast.REPO_ROOT)
+        self.assertEqual(filtered, [])
+
+    def test_is_inspection_worthy_prompt_rejects_chat_and_external_gitea(self) -> None:
+        self.assertFalse(synth._is_inspection_worthy_prompt("Did the refactor land", "code"))
+        self.assertFalse(synth._is_inspection_worthy_prompt("I did not send those images...", "code"))
+        self.assertFalse(synth._is_inspection_worthy_prompt("Let's review the status of everything on gitea", "code"))
+        self.assertTrue(
+            synth._is_inspection_worthy_prompt(
+                "Inspect crates/modesty-core/src/runtime/prompts.rs for cap_prompt_section",
+                "code",
+            )
+        )
+        self.assertTrue(
+            synth._is_inspection_worthy_prompt(
+                "Check systemctl status for barbatos and inspect ~/modesty git status",
+                "general",
+            )
+        )
 
 
 if __name__ == "__main__":

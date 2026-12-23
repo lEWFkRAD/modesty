@@ -558,6 +558,7 @@
       let pendingCr = false;
       let firstChunk = true;
       let toolCount = 0;
+      let needsHopBreak = false;
 
       const dispatchFrame = (frame) => {
         if (myEpoch !== sessionEpoch) return;
@@ -571,14 +572,25 @@
         }
         const kind = ev.event || ev.type;
         if (kind === 'content_delta' && ev.text) {
-          rawMarkdown += ev.text;
+          let chunk = String(ev.text).replace(/\r\n/g, '\n');
+          if (needsHopBreak) {
+            if (!chunk.trim()) return;
+            if (!/\n[ \t]*\n[ \t]*$/.test(rawMarkdown) && !/^[ \t]*\n[ \t]*\n/.test(chunk)) {
+              const sep = (/\n[ \t]*$/.test(rawMarkdown) || /^[ \t]*\n/.test(chunk)) ? '\n' : '\n\n';
+              chunk = sep + chunk.replace(/^[ \t]+/, '');
+            }
+            needsHopBreak = false;
+          }
+          rawMarkdown += chunk;
           scheduleRender();
         } else if (kind === 'reasoning_delta') {
+          if (rawMarkdown.trim()) needsHopBreak = true;
           const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
           if (thinkEl && !rawMarkdown) {
             thinkEl.textContent = `Thinking · ${sec}s`;
           }
-        } else if (kind === 'tool_call_progress' || kind === 'tir_hop' || kind === 'tool_start') {
+        } else if (kind === 'tool_call_progress' || kind === 'tir_hop' || kind === 'tool_start' || kind === 'tool_executed' || kind === 'tool_call_pending' || kind === 'subagent_start' || kind === 'subagent_done') {
+          if (rawMarkdown.trim()) needsHopBreak = true;
           toolCount += 1;
           if (thinkEl && !rawMarkdown) {
             const name = ev.tool || 'tool';

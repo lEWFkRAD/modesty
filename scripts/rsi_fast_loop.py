@@ -259,6 +259,15 @@ def save_pinned_guardrails_doc(
 # R2: Tier-A LLM Guardrail Synthesizer (+ Deterministic Fallback & Dedup/TTL)
 # ---------------------------------------------------------------------------
 
+# Rust code + runtime error hints already enforce these failure classes cleanly,
+# so fast-loop pinning must not re-bloat `pinned_guardrails.json` with them.
+RUST_ENFORCED_GUARDRAIL_KEYS = frozenset(
+    {
+        "edit_file_read_first_guard",
+        "browser_ssrf_guard",
+    }
+)
+
 # Declarative rule table (replaces hardcoded if/elif cascade) + generic fallback for novel proposals
 _TIER_A_CATALOG: list[tuple[tuple[str, ...], str, str, str]] = [
     (
@@ -329,6 +338,7 @@ def _fallback_synthesize_tier_a_rule(prop: dict[str, Any]) -> dict[str, Any] | N
     matched_key = ""
     matched_heading = ""
     matched_body = ""
+    rule_source = "catalog"
 
     # Match declarative catalog by signal/root tokens
     if "tir bypass" in combined or "tir_bypass_burst" in sigs:
@@ -362,6 +372,7 @@ def _fallback_synthesize_tier_a_rule(prop: dict[str, Any]) -> dict[str, Any] | N
         matched_key = "gen_" + hashlib.sha256(canonical_root_cause_key(title=title, root_cause=root).encode("utf-8")).hexdigest()[:8]
         matched_heading = norm_title
         matched_body = f"Avoid repeating `{clean_root}`; validate required parameters and inspect tool error details before retrying."
+        rule_source = "generic_fallback"
 
     rc_norm = canonical_root_cause_key(
         title=title,
@@ -373,6 +384,7 @@ def _fallback_synthesize_tier_a_rule(prop: dict[str, Any]) -> dict[str, Any] | N
         "key": matched_key,
         "heading": matched_heading,
         "rule_text": text,
+        "source": rule_source,
         "target_signals": sigs or ["unknown"],
         "ttl_days": DEFAULT_TIER_A_TTL_DAYS,
         "root_cause_norm": rc_norm,
@@ -448,6 +460,7 @@ def _llm_synthesize_tier_a_rules(
                 "key": re.sub(r"[^a-z0-9_]+", "_", str(item.get("key") or heading).lower()).strip("_") or "llm_rule",
                 "heading": heading,
                 "rule_text": rtext,
+                "source": "llm",
                 "target_signals": sigs,
                 "ttl_days": ttl,
                 "root_cause_norm": str(item.get("root_cause_norm") or _normalize_heading(heading)),
@@ -475,6 +488,9 @@ def deduplicate_tier_a_rules(
         if not heading:
             heading, text = _parse_rule_bullet(text)
         key = str(cand.get("key") or "").strip() or "rule"
+        source = str(cand.get("source") or "").strip().lower()
+        if not source:
+            source = "generic_fallback" if key.startswith("gen_") else "existing"
         rc_norm = str(cand.get("root_cause_norm") or "").strip() or _normalize_heading(heading)
         head_norm = _normalize_heading(heading)
         pids = [str(x) for x in (cand.get("source_proposal_ids") or []) if x]
@@ -494,6 +510,12 @@ def deduplicate_tier_a_rules(
                 if pids:
                     ex["text"] = text
                     ex["heading"] = heading
+                    if source in ("llm", "catalog"):
+                        ex["source"] = source
+                ex["baseline_signal_count"] = max(
+                    int(ex.get("baseline_signal_count") or 0),
+                    int(cand.get("baseline_signal_count") or 0),
+                )
                 ex["source_proposal_ids"] = sorted(set(ex.get("source_proposal_ids") or []) | set(pids))
                 ex["source_signals"] = sorted(set(ex.get("source_signals") or []) | set(sigs))
                 ex["expires_at"] = exp
@@ -506,6 +528,7 @@ def deduplicate_tier_a_rules(
                 "key": key,
                 "heading": heading,
                 "text": text,
+                "source": source,
                 "root_cause_norm": rc_norm,
                 "source_proposal_ids": sorted(set(pids)),
                 "source_signals": sorted(set(sigs)),
@@ -536,6 +559,7 @@ def synthesize_tier_a_rules(
     base_url: str | None = None,
     model: str | None = None,
     use_llm: bool = False,
+    include_rust_enforced: bool = True,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Synthesize deduplicated, TTL-tagged Tier-A rules via LLM (with deterministic fallback)."""
     actionable = [
@@ -549,7 +573,11 @@ def synthesize_tier_a_rules(
         return [], []
 
     # Preserve existing bullets from SKILL.md when no structured existing_rules passed
-    seeded_existing: list[dict[str, Any]] = list(existing_rules or [])
+    seeded_existing: list[dict[str, Any]] = [
+        r
+        for r in (existing_rules or [])
+        if include_rust_enforced or str(r.get("key") or "").strip() not in RUST_ENFORCED_GUARDRAIL_KEYS
+    ]
     for ex_key, ex_line in _extract_existing_rules(existing_skill):
         h, b = _parse_rule_bullet(ex_line)
         seeded_existing.append(
@@ -582,6 +610,8 @@ def synthesize_tier_a_rules(
     prop_by_id = {str(p.get("id") or ""): p for p in actionable}
 
     for r in llm_rules:
+        if not include_rust_enforced and str(r.get("key") or "").strip() in RUST_ENFORCED_GUARDRAIL_KEYS:
+            continue
         pids = [pid for pid in (r.get("source_proposal_ids") or []) if pid in prop_by_id]
         base_cnt = sum(int(prop_by_id[pid].get("signal_count") or 0) for pid in pids)
         r["baseline_signal_count"] = base_cnt
@@ -596,6 +626,8 @@ def synthesize_tier_a_rules(
             continue
         fb = _fallback_synthesize_tier_a_rule(prop)
         if fb is not None:
+            if not include_rust_enforced and str(fb.get("key") or "").strip() in RUST_ENFORCED_GUARDRAIL_KEYS:
+                continue
             fb["baseline_signal_count"] = int(prop.get("signal_count") or 0)
             synthesized.append(fb)
             targeted.append(prop)
@@ -615,6 +647,76 @@ def synthesize_tier_a_rules(
 
     deduped = deduplicate_tier_a_rules(synthesized, existing_rules=seeded_existing)
     return deduped, targeted[:10]
+
+
+def _is_generic_fallback_rule(rule: dict[str, Any]) -> bool:
+    src = str(rule.get("source") or "").strip().lower()
+    key = str(rule.get("key") or "").strip().lower()
+    txt = str(rule.get("text") or "").strip().lower()
+    return src == "generic_fallback" or key.startswith("gen_") or "avoid repeating `" in txt
+
+
+def select_pinned_candidate_rules(
+    rules: list[dict[str, Any]],
+    *,
+    max_tokens: int = PINNED_GUARDRAILS_MAX_TOKENS,
+    max_bytes: int = PINNED_GUARDRAILS_MAX_BYTES,
+) -> list[dict[str, Any]]:
+    """Select the highest-signal non-boilerplate active rules that fit the pinned budget.
+
+    Prioritizes LLM-synthesized and curated catalog rules over raw-log fallback echoes so
+    the <=300-token / <=1200-byte KV-pinned message-0 block never wastes space on noisy logs,
+    and Rust/Python loaders render the exact same rule set.
+    """
+    active = [
+        r
+        for r in (rules or [])
+        if isinstance(r, dict)
+        and str(r.get("status") or "active").strip().lower() == "active"
+        and str(r.get("key") or "").strip() not in RUST_ENFORCED_GUARDRAIL_KEYS
+        and str(r.get("text") or "").strip()
+    ]
+    if not active:
+        return []
+
+    non_generic = [r for r in active if not _is_generic_fallback_rule(r)]
+    pool = non_generic if non_generic else active
+
+    def _priority_tier(r: dict[str, Any]) -> int:
+        src = str(r.get("source") or "").strip().lower()
+        sig = int(r.get("baseline_signal_count") or 0)
+        if src == "llm":
+            return 4
+        if src == "catalog" and sig > 0:
+            return 3
+        if src == "existing":
+            return 2
+        if not _is_generic_fallback_rule(r):
+            return 1
+        return 0
+
+    ranked = sorted(
+        pool,
+        key=lambda r: (
+            -_priority_tier(r),
+            -int(r.get("baseline_signal_count") or 0),
+            -float(r.get("last_eval_delta") or 0.0),
+            str(r.get("id") or ""),
+        ),
+    )
+
+    selected: list[dict[str, Any]] = []
+    block = PINNED_GUARDRAILS_HEADER
+    for rule in ranked:
+        line = str(rule.get("text") or "").strip()
+        if not line.startswith("- "):
+            heading = str(rule.get("heading") or rule.get("key") or "Rule").strip()
+            line = f"- **{heading}**: {line}"
+        candidate = f"{block}\n{line}"
+        if len(candidate.encode("utf-8")) <= max_bytes and estimate_pinned_tokens(candidate) <= max_tokens:
+            block = candidate
+            selected.append(rule)
+    return selected
 
 
 def _synthesize_skill_rules_from_proposals(
@@ -701,10 +803,43 @@ def validate_tier_b_diff(diff_text: str, target_files: list[str] | None = None) 
     return True, touched, "ok"
 
 
-def synthesize_tier_b_candidates(proposals: list[dict[str, Any]]) -> list[dict[str, Any]]:
+_TIER_B_LANDED_MARKERS: dict[str, tuple[str, str]] = {
+    "tierb_mcp_external_alias": ("crates/modesty-llm/src/tool_adapt/alias.rs", "mcp__external__"),
+    "tierb_sys_probe_hint": ("crates/modesty-llm/src/tool_adapt/alias.rs", ":git_branch"),
+    "tierb_edit_file_hint": ("crates/modesty-effects/src/engine.rs", "diagnose_edit_mismatch"),
+    "tierb_fs_tool_hints": ("crates/modesty-core/src/tools_builtin.rs", "/proc/"),
+    "tierb_unverified_mutation": ("crates/modesty-core/src/runtime/turn_loop/tool_waves.rs", "/dev/null"),
+}
+
+
+def is_tier_b_candidate_already_implemented(candidate_id: str, repo_dir: Path) -> bool:
+    """Return True when the repository already contains the concrete Tier-B fix."""
+    marker = _TIER_B_LANDED_MARKERS.get(candidate_id)
+    if not marker:
+        return False
+    rel_path, needle = marker
+    target = Path(repo_dir) / rel_path
+    if not target.is_file():
+        return False
+    try:
+        return needle in target.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+
+
+def synthesize_tier_b_candidates(
+    proposals: list[dict[str, Any]],
+    *,
+    repo_dir: Path | None = None,
+) -> list[dict[str, Any]]:
     """Build structured Tier-B harness/tool-schema/error-hint patch specs from recurring proposals."""
     specs: list[dict[str, Any]] = []
     seen_classes: set[str] = set()
+
+    def _maybe_append(spec: dict[str, Any]) -> None:
+        if repo_dir is not None and is_tier_b_candidate_already_implemented(str(spec.get("id") or ""), repo_dir):
+            return
+        specs.append(spec)
 
     for prop in proposals:
         if not isinstance(prop, dict) or prop.get("status") not in ("pending", "approved"):
@@ -719,7 +854,7 @@ def synthesize_tier_b_candidates(proposals: list[dict[str, Any]]) -> list[dict[s
 
         if ("mcp__external__" in combined or "plugin 'external' not started" in combined) and "mcp_external_alias" not in seen_classes:
             seen_classes.add("mcp_external_alias")
-            specs.append(
+            _maybe_append(
                 {
                     "id": "tierb_mcp_external_alias",
                     "kind": "tier_b_patch",
@@ -736,7 +871,7 @@ def synthesize_tier_b_candidates(proposals: list[dict[str, Any]]) -> list[dict[s
             )
         elif ("sys_probe" in combined or ":git_branch" in combined) and "sys_probe_hint" not in seen_classes:
             seen_classes.add("sys_probe_hint")
-            specs.append(
+            _maybe_append(
                 {
                     "id": "tierb_sys_probe_hint",
                     "kind": "tier_b_patch",
@@ -753,7 +888,7 @@ def synthesize_tier_b_candidates(proposals: list[dict[str, Any]]) -> list[dict[s
             )
         elif ("edit_file" in combined and "old_str" in combined) and "edit_file_hint" not in seen_classes:
             seen_classes.add("edit_file_hint")
-            specs.append(
+            _maybe_append(
                 {
                     "id": "tierb_edit_file_hint",
                     "kind": "tier_b_patch",
@@ -767,7 +902,7 @@ def synthesize_tier_b_candidates(proposals: list[dict[str, Any]]) -> list[dict[s
             )
         elif any(t in combined for t in ("read_file", "search_files", "fs_inspect")) and "fs_tool_hints" not in seen_classes:
             seen_classes.add("fs_tool_hints")
-            specs.append(
+            _maybe_append(
                 {
                     "id": "tierb_fs_tool_hints",
                     "kind": "tier_b_patch",
@@ -784,7 +919,7 @@ def synthesize_tier_b_candidates(proposals: list[dict[str, Any]]) -> list[dict[s
             )
         elif "unverified_mutation" in combined and "unverified_mutation_precision" not in seen_classes:
             seen_classes.add("unverified_mutation_precision")
-            specs.append(
+            _maybe_append(
                 {
                     "id": "tierb_unverified_mutation",
                     "kind": "tier_b_patch",
@@ -1322,10 +1457,12 @@ def run_fast_loop(
         base_url=resolved_base_url,
         model=resolved_model,
         use_llm=use_llm,
+        include_rust_enforced=False,
     )
-    tier_b_specs = synthesize_tier_b_candidates(proposals)
+    tier_b_specs = synthesize_tier_b_candidates(proposals, repo_dir=repo_dir)
 
-    candidate_pinned_block = pack_pinned_guardrails_block(cand_rules) or ""
+    pinned_cand_rules = select_pinned_candidate_rules(cand_rules)
+    candidate_pinned_block = pack_pinned_guardrails_block(pinned_cand_rules) or ""
     active_pinned_block = pack_pinned_guardrails_block(existing_pinned_rules)
 
     candidate_skill, _ = _synthesize_skill_rules_from_proposals(
@@ -1428,6 +1565,7 @@ def run_fast_loop(
                 "delta_accuracy": delta_acc,
                 "delta_mean_score": delta_score,
                 "pinned_regressed": pinned_regressed,
+                "rep_regressed": rep_regressed,
                 "mod289": mod289_result,
                 "accepted": accepted,
                 "reason": (
@@ -1439,7 +1577,11 @@ def run_fast_loop(
                         else (
                             "pinned_regression"
                             if pinned_regressed
-                            else ("mod289_regression" if not mod289_ok else "no_measurable_gain")
+                            else (
+                                "rep_loop_regression"
+                                if rep_regressed
+                                else ("mod289_regression" if not mod289_ok else "no_measurable_gain")
+                            )
                         )
                     )
                 ),
@@ -1452,7 +1594,7 @@ def run_fast_loop(
     # 5. Auto-promote pinned_guardrails.json + mark targeted proposals applied when live A/B passes
     promoted = False
     should_promote = (live_eval or auto_promote) and bool(gate_result.get("accepted")) and not dry_run
-    if should_promote and cand_rules:
+    if should_promote and pinned_cand_rules:
         total_frontier = max(1, len(frontier_rows))
         delta_val = float(gate_result.get("delta_accuracy") or gate_result.get("delta_mean_score") or 0.0)
         promoted_rules: list[dict[str, Any]] = []
@@ -1468,7 +1610,7 @@ def run_fast_loop(
             if isinstance(er, dict) and str(er.get("status") or "").lower() == "active" and er.get("key")
         }
         seen_rule_ids: set[str] = set()
-        for r in cand_rules:
+        for r in pinned_cand_rules:
             r_copy = dict(r)
             prev_active = existing_active_by_id.get(str(r_copy.get("id") or "")) or existing_active_by_key.get(
                 str(r_copy.get("key") or "")

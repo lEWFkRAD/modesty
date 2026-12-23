@@ -124,6 +124,9 @@ impl AppState {
             }
         }
     }
+    pub(crate) fn queued_followup_count(&self) -> usize {
+        self.flow.queue.len()
+    }
     pub(crate) fn disarm_quit(&mut self) {
         self.flow.quit = None;
     }

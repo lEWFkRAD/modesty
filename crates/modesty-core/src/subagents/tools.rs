@@ -41,7 +41,7 @@ pub(crate) async fn execute_subagent_tool(
     tc: &ToolCall,
     scope_name: Option<&str>,
     last_verify_passed: &mut bool,
-) -> String {
+) -> (bool, String) {
     let args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
     let target_path = args
         .get("path")
@@ -60,31 +60,31 @@ pub(crate) async fn execute_subagent_tool(
         .await;
     if pre.blocked {
         let fb = scrub_with_rwlock(&ctx.redactor, pre.feedback.trim());
-        return format!("Blocked by PreToolUse hook: {fb}");
+        return (false, format!("Blocked by PreToolUse hook: {fb}"));
     }
 
     let tctx = build_tool_ctx(ctx);
     match tc.name.as_str() {
         "read_file" => {
-            BuiltinToolExecutor::execute_read_file(&tctx, &args)
-                .await
-                .output
+            let out = BuiltinToolExecutor::execute_read_file(&tctx, &args).await;
+            (out.ok, out.output)
         }
         "search_files" => {
-            BuiltinToolExecutor::execute_search_files(&tctx, &args)
-                .await
-                .output
+            let out = BuiltinToolExecutor::execute_search_files(&tctx, &args).await;
+            (out.ok, out.output)
         }
         "list_dir" => {
-            BuiltinToolExecutor::execute_list_dir(&tctx, &args)
-                .await
-                .output
+            let out = BuiltinToolExecutor::execute_list_dir(&tctx, &args).await;
+            (out.ok, out.output)
         }
-        "load_skill" => BuiltinToolExecutor::execute_load_skill(&tctx, &args).output,
+        "load_skill" => {
+            let out = BuiltinToolExecutor::execute_load_skill(&tctx, &args);
+            (out.ok, out.output)
+        }
         "mcp_plugin" => {
             if let Some(meta_out) = BuiltinToolExecutor::execute_mcp_plugin_meta(&tctx, &args).await
             {
-                meta_out.output
+                (meta_out.ok, meta_out.output)
             } else {
                 subagent_effect_dispatch(
                     ctx,
@@ -98,14 +98,12 @@ pub(crate) async fn execute_subagent_tool(
             }
         }
         "hindsight_recall" => {
-            BuiltinToolExecutor::execute_hindsight_recall(&tctx, &args)
-                .await
-                .output
+            let out = BuiltinToolExecutor::execute_hindsight_recall(&tctx, &args).await;
+            (out.ok, out.output)
         }
         "hindsight_reflect" => {
-            BuiltinToolExecutor::execute_hindsight_reflect(&tctx, &args)
-                .await
-                .output
+            let out = BuiltinToolExecutor::execute_hindsight_reflect(&tctx, &args).await;
+            (out.ok, out.output)
         }
         _ => {
             subagent_effect_dispatch(ctx, tc, &args, target_path, scope_name, last_verify_passed)
@@ -170,7 +168,7 @@ pub(crate) async fn subagent_effect_dispatch(
     target_path: Option<&str>,
     scope_name: Option<&str>,
     last_verify_passed: &mut bool,
-) -> String {
+) -> (bool, String) {
     let mut eff = tool_call_to_effect_with_cwd(&ctx.config.cwd, tc);
     annotate_plugin_tool_read_only(&ctx.plugins, &mut eff).await;
     // Only grant verified_badge from runtime-verified turn state, never LLM args.
@@ -185,7 +183,7 @@ pub(crate) async fn subagent_effect_dispatch(
         let out = ctx
             .effects
             .record_denied(&ctx.parent_session_id, &eff, &e.to_string());
-        return format!("DENIED: {}", out.output);
+        return (false, format!("DENIED: {}", out.output));
     }
     let decision = match ctx.effects.evaluate(&eff) {
         EffectDecision::Confirm if ctx.force_auto => EffectDecision::Auto,
@@ -234,17 +232,20 @@ pub(crate) async fn subagent_effect_dispatch(
                     outcome.output.push_str(&fb);
                 }
             }
-            outcome.output
+            (outcome.ok, outcome.output)
         }
-        EffectDecision::Confirm => format!(
-            "CONFIRM REQUIRED: '{}' requires user approval; return to parent agent to request confirmation.",
-            tc.name
+        EffectDecision::Confirm => (
+            false,
+            format!(
+                "CONFIRM REQUIRED: '{}' requires user approval; return to parent agent to request confirmation.",
+                tc.name
+            ),
         ),
         EffectDecision::Deny => {
             let out = ctx
                 .effects
                 .record_denied(&ctx.parent_session_id, &eff, "denied in subagent");
-            format!("DENIED: {}", out.output)
+            (false, format!("DENIED: {}", out.output))
         }
     }
 }
@@ -342,12 +343,22 @@ mod subagent_audit_tests {
             extra_content: None,
         };
 
-        let r1 = execute_subagent_tool(&ctx, &read_tc, Some("sandbox"), &mut verified).await;
-        let r2 = execute_subagent_tool(&ctx, &list_tc, Some("sandbox"), &mut verified).await;
-        let r3 = execute_subagent_tool(&ctx, &search_tc, Some("sandbox"), &mut verified).await;
-        assert!(r1.starts_with("DENIED:"), "expected DENIED, got: {r1}");
-        assert!(r2.starts_with("DENIED:"), "expected DENIED, got: {r2}");
-        assert!(r3.starts_with("DENIED:"), "expected DENIED, got: {r3}");
+        let (ok1, r1) = execute_subagent_tool(&ctx, &read_tc, Some("sandbox"), &mut verified).await;
+        let (ok2, r2) = execute_subagent_tool(&ctx, &list_tc, Some("sandbox"), &mut verified).await;
+        let (ok3, r3) =
+            execute_subagent_tool(&ctx, &search_tc, Some("sandbox"), &mut verified).await;
+        assert!(
+            !ok1 && r1.starts_with("DENIED:"),
+            "expected DENIED, got: {r1}"
+        );
+        assert!(
+            !ok2 && r2.starts_with("DENIED:"),
+            "expected DENIED, got: {r2}"
+        );
+        assert!(
+            !ok3 && r3.starts_with("DENIED:"),
+            "expected DENIED, got: {r3}"
+        );
 
         let entries = audit.recent(20).unwrap();
         let denied_kinds: Vec<&str> = entries

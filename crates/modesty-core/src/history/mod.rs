@@ -1558,13 +1558,7 @@ impl ToolLoopGuard {
             self.per_tool_error_streaks.remove(tool_name);
             return None;
         }
-        let err_norm: String = output
-            .trim()
-            .chars()
-            .take(140)
-            .collect::<String>()
-            .to_ascii_lowercase();
-        let err_sig = format!("{tool_name}::{err_norm}");
+        let err_sig = format!("{tool_name}::{}", classify_tool_error_signature(output));
         let streak = match self.per_tool_error_streaks.get_mut(tool_name) {
             Some((prev_sig, count)) if prev_sig == &err_sig => {
                 *count += 1;
@@ -1616,6 +1610,40 @@ impl ToolLoopGuard {
                 .collect(),
         )
     }
+}
+
+/// Normalize recurring tool error classes so consecutive failures of the same root cause
+/// across different paths or arguments (for example `Permission denied` on 3 files in a
+/// read-only directory) still trip `ToolLoopGuard::record_after_exec`.
+fn classify_tool_error_signature(output: &str) -> String {
+    let low = output.trim().to_ascii_lowercase();
+    if low.contains(".git/index.lock") && low.contains("permission denied") {
+        return "class:git_index_lock_permission_denied".to_string();
+    }
+    if low.contains("permission denied") || low.contains("os error 13") {
+        return "class:permission_denied".to_string();
+    }
+    if low.contains("old_str must not be empty") {
+        return "class:empty_old_str".to_string();
+    }
+    if low.contains("old_str not found") {
+        return "class:old_str_not_found".to_string();
+    }
+    if low.contains("scheme 'file' is not allowed")
+        || (low.contains("ssrf refused") && low.contains("file"))
+    {
+        return "class:ssrf_file_scheme".to_string();
+    }
+    if low.contains("unfinished message") || (low.contains("409") && low.contains("receipt")) {
+        return "class:plugin_409_unfinished_message".to_string();
+    }
+    if low.contains("no module named") {
+        return "class:plugin_missing_module".to_string();
+    }
+    if low.contains("timed out") {
+        return "class:timeout".to_string();
+    }
+    low.chars().take(140).collect()
 }
 
 pub use modesty_llm::stream_helpers::{

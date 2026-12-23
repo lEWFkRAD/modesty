@@ -8,7 +8,11 @@ pub mod bm_qualify;
 pub mod checkpoints;
 pub mod config;
 pub mod decision;
+pub mod engine_supervisor;
 pub mod github_update;
+pub mod hardware;
+pub mod model_installer;
+pub mod recommendations;
 pub mod updates;
 pub use modesty_llm::builtin_tools;
 pub use modesty_llm::builtin_tools::{
@@ -49,11 +53,18 @@ pub use checkpoints::{CheckpointInfo, CheckpointManager, CheckpointRestoreResult
 pub use config::{
     extract_router_keys_from_vault, extract_search_keys_from_vault, resolve_secret_handle,
     ExtensionControlsConfig, HarnessMode, ModelInfo, ModestyConfig, OutputMode, RouterApiKeys,
-    ThinkingLevel, PLAIN_STE100_OVERLAY_HEADER,
+    ThinkingLevel, TunnelConfig, TunnelKind, DEFAULT_RECOMMENDATIONS_URL, DEFAULT_RELAY_URL,
+    PLAIN_STE100_OVERLAY_HEADER,
 };
 pub use decision::{
     DecisionCandidate, DecisionClient, DecisionOutcome, DecisionPriority, DecisionRecord,
     SentinelTriageVerdict, TurnRouteVerdict,
+};
+pub use engine_supervisor::{
+    build_barbatos_serve_args, default_barbatos_port, launch_spec_for_pack,
+    resolve_barbatos_binary, update_config_toml_for_pack, EngineLaunchResult, EngineLaunchSpec,
+    EngineSupervisor, EngineSupervisorStatus, DEFAULT_BARBATOS_PORT, ENV_BARBATOS_BIN,
+    ENV_BARBATOS_PORT,
 };
 pub use events::{
     AskUserResponse, BasaltStatus, GoalLogEntry, GoalState, PlanState, PlanStep, StreamEvent,
@@ -66,6 +77,10 @@ pub use github_update::{
     DesktopAssetsInstallResult, DesktopBinaryInstallResult, GithubInstallOptions,
     GithubInstallResult, GithubReleaseAsset, GithubReleaseCheck, UpdateProgressEvent,
     DEFAULT_GITHUB_API_URL, DEFAULT_GITHUB_REPO,
+};
+pub use hardware::{
+    collect_hardware_profile, CpuProbe, DiskProbe, GpuProbe, HardwareProbeSource,
+    HardwareProfileProbe, MockHardwareProbe, NativeHardwareProbe, RamProbe,
 };
 pub use history::{
     clean_generated_session_title, extract_live_html_draft, fold_completed_turns_history,
@@ -80,6 +95,15 @@ pub use memory::{
     load_repo_rules, offload_large_tool_output, parse_skill_frontmatter, HindsightClient,
     HindsightStatus, MemorySnapshot, SkillEntry, SkillRegistry,
 };
+pub use model_installer::{
+    build_hf_pack_url, canonical_profile_sha256, default_barbatos_config_dir,
+    download_and_install_pack, first_run_state_path, is_first_run_needed, list_installed_packs,
+    load_first_run_state, resolve_hf_base_url, save_first_run_state, uninstall_pack,
+    write_active_barbatos_profile, FirstRunState, InstallProgress, InstallStage, InstalledPack,
+    InstalledPackSummary, PackInstallError, ACTIVE_PROFILE_FILE, DEFAULT_HF_BASE_URL,
+    ENV_ALLOW_LOCAL_HF, ENV_BARBATOS_CONFIG_DIR, ENV_HF_BASE_URL, FIRST_RUN_STATE_FILE,
+    MIN_DISK_HEADROOM_BYTES,
+};
 pub use orders::{
     effective_initiative_tier, is_within_quiet_hours, parse_quiet_hours, parse_trigger,
     DeliveryPolicy, InitiativeTier, OrderTrigger, OrdersDefaults, OrdersFile, OrdersSnapshot,
@@ -90,6 +114,13 @@ pub use parallel_tools::{
     ToolBatchWave, ToolMutability,
 };
 pub use personas::{persona_by_name, persona_names, Persona};
+pub use recommendations::{
+    evaluate_hardware_recommendations, is_unmetered_network, load_bundled_dataset,
+    load_recommendations, maybe_refresh_recommendations, validate_dataset, DatasetSource,
+    HardwareTier, LoadOutcome, PackRecommendation, PackTradeoffs, RecommendationDataset,
+    RecommendationMeta, RecommendationPack, RecommendationReport, BUNDLED_RECOMMENDATIONS_JSON,
+    WEEKLY_REFRESH_SECS,
+};
 pub use runtime::{
     annotate_plugin_tool_read_only, ModestyRuntime, PublicQaOptions, PublicQaReply,
     RuntimeMilestoneEffector, TurnOverrides,

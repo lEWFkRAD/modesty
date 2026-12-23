@@ -351,6 +351,18 @@ pub(crate) struct AppState {
     pub(crate) history_idx: Option<usize>,
     pub(crate) scroll: usize,
     pub(crate) max_scroll: usize,
+    /// Target scroll offset for kinetic spring easing when `motion_enabled` is true.
+    pub(crate) scroll_target: Option<usize>,
+    /// Sub-row floating-point scroll position during smooth scroll easing.
+    pub(crate) scroll_pos: f32,
+    /// Timestamp of the last scroll interaction (drives subtle scrollbar glow fade).
+    pub(crate) last_scroll_at: Option<Instant>,
+    /// Right-edge proportional scrollbar hit region (set by `render_conversation`).
+    pub(crate) scrollbar_area: Option<Rect>,
+    /// True while dragging the conversation scrollbar thumb.
+    pub(crate) scrollbar_dragging: bool,
+    /// Timestamp when the current modal was opened (subtle glass border shimmer).
+    pub(crate) modal_opened_at: Option<Instant>,
     /// Absolute terminal rect of the transcript pane (set by the renderer each frame);
     /// mouse selection coordinates are resolved against it.
     pub(crate) transcript_area: Option<Rect>,
@@ -458,6 +470,12 @@ impl Default for AppState {
             history_idx: None,
             scroll: 0,
             max_scroll: 0,
+            scroll_target: None,
+            scroll_pos: 0.0,
+            last_scroll_at: None,
+            scrollbar_area: None,
+            scrollbar_dragging: false,
+            modal_opened_at: None,
             transcript_area: None,
             transcript_header_rows: 0,
             transcript_header_lines: Vec::new(),
@@ -608,6 +626,93 @@ impl AppState {
             .unwrap_or(0);
         self.last_key_at = Some(Instant::now());
         self.last_key_col = col;
+        self.slash_selected = None;
+    }
+
+    /// Glide smoothly toward `target` (clamped to `max_scroll`) when `motion_enabled`
+    /// is true; snaps immediately when motion is disabled. Steps at least 1 row
+    /// immediately on frame 0 so input feels zero-latency.
+    pub(crate) fn scroll_to_smooth(&mut self, target: usize) {
+        let clamped = target.min(self.max_scroll);
+        self.last_scroll_at = Some(Instant::now());
+        if !self.motion_enabled {
+            self.scroll = clamped;
+            self.scroll_pos = clamped as f32;
+            self.scroll_target = None;
+            return;
+        }
+        if self.scroll_target.is_none() {
+            self.scroll_pos = self.scroll as f32;
+        }
+        if clamped == self.scroll {
+            self.scroll_pos = clamped as f32;
+            self.scroll_target = None;
+            return;
+        }
+        // Immediate 1-row (or proportional) step on frame 0 for tactile zero-lag feel.
+        let diff = clamped as isize - self.scroll as isize;
+        let kick = if diff.abs() <= 2 {
+            diff
+        } else {
+            diff.signum() * (diff.abs() / 3).clamp(1, 3)
+        };
+        let next = (self.scroll as isize + kick).clamp(0, self.max_scroll as isize) as usize;
+        self.scroll = next;
+        self.scroll_pos = next as f32;
+        if next == clamped {
+            self.scroll_target = None;
+        } else {
+            self.scroll_target = Some(clamped);
+        }
+    }
+
+    /// Relative smooth scroll (`+delta` scrolls up into history, `-delta` scrolls toward latest).
+    pub(crate) fn scroll_by_smooth(&mut self, delta: isize) {
+        let base = self.scroll_target.unwrap_or(self.scroll) as isize;
+        let target = (base + delta).clamp(0, self.max_scroll as isize) as usize;
+        self.scroll_to_smooth(target);
+    }
+
+    /// Move cursor left by one word boundary (`Ctrl+Left` / `Alt+Left`).
+    pub(crate) fn move_word_left(&mut self) {
+        let len = self.grapheme_len();
+        if self.cursor > len {
+            self.cursor = len;
+        }
+        if self.cursor == 0 {
+            return;
+        }
+        let graphemes: Vec<&str> = self.input.graphemes(true).collect();
+        let is_ws = |g: &str| g.chars().all(char::is_whitespace);
+        let mut cur = self.cursor;
+        while cur > 0 && is_ws(graphemes[cur - 1]) {
+            cur -= 1;
+        }
+        while cur > 0 && !is_ws(graphemes[cur - 1]) {
+            cur -= 1;
+        }
+        self.cursor = cur;
+        self.note_keystroke();
+    }
+
+    /// Move cursor right by one word boundary (`Ctrl+Right` / `Alt+Right`).
+    pub(crate) fn move_word_right(&mut self) {
+        let graphemes: Vec<&str> = self.input.graphemes(true).collect();
+        let len = graphemes.len();
+        if self.cursor >= len {
+            self.cursor = len;
+            return;
+        }
+        let is_ws = |g: &str| g.chars().all(char::is_whitespace);
+        let mut cur = self.cursor;
+        while cur < len && !is_ws(graphemes[cur]) {
+            cur += 1;
+        }
+        while cur < len && is_ws(graphemes[cur]) {
+            cur += 1;
+        }
+        self.cursor = cur;
+        self.note_keystroke();
     }
 
     pub(crate) fn needs_fast_tick(&self) -> bool {
@@ -620,7 +725,20 @@ impl AppState {
         if self.is_streaming() {
             return true;
         }
+        if self.scroll_target.is_some() {
+            return true;
+        }
         let now = Instant::now();
+        if let Some(t) = self.last_scroll_at {
+            if now.duration_since(t) < Duration::from_millis(850) {
+                return true;
+            }
+        }
+        if let Some(t) = self.modal_opened_at {
+            if now.duration_since(t) < Duration::from_millis(320) {
+                return true;
+            }
+        }
         if let Some(t) = self.last_key_at {
             if now.duration_since(t) < Duration::from_millis(440) {
                 return true;
@@ -669,6 +787,34 @@ impl AppState {
         if self.frame_tick.is_multiple_of(4) {
             self.spinner_tick = (self.spinner_tick + 1) % SPINNER_FRAMES.len();
         }
+        // Smooth kinetic spring scrolling
+        if let Some(target) = self.scroll_target {
+            let clamped = target.min(self.max_scroll);
+            let target_f = clamped as f32;
+            if !self.motion_enabled || (target_f - self.scroll_pos).abs() < 0.35 {
+                self.scroll = clamped;
+                self.scroll_pos = target_f;
+                self.scroll_target = None;
+            } else {
+                let alpha = 1.0 - (-dt * 24.0).exp();
+                self.scroll_pos += (target_f - self.scroll_pos) * alpha;
+                let rounded = self.scroll_pos.round().clamp(0.0, self.max_scroll as f32) as usize;
+                // Guarantee monotonic progress of at least 1 row when close so it never stalls.
+                self.scroll = if rounded == self.scroll && clamped != self.scroll {
+                    if clamped > self.scroll {
+                        self.scroll + 1
+                    } else {
+                        self.scroll.saturating_sub(1)
+                    }
+                } else {
+                    rounded
+                };
+                if self.scroll == clamped {
+                    self.scroll_pos = target_f;
+                    self.scroll_target = None;
+                }
+            }
+        }
         if let Some(last) = self.messages.last_mut() {
             if last.role == Some(Role::Assistant) {
                 let total = last.total_chars();
@@ -679,8 +825,8 @@ impl AppState {
                         last.reveal_vel = 0.0;
                     } else {
                         let backlog = (total as f32 - last.revealed_pos).max(0.0);
-                        let target_vel = (backlog * 11.5).max(54.0);
-                        let blend = 1.0 - (-dt * 14.0).exp();
+                        let target_vel = (backlog * 13.0).max(62.0);
+                        let blend = 1.0 - (-dt * 16.0).exp();
                         last.reveal_vel += (target_vel - last.reveal_vel) * blend;
                         last.revealed_pos =
                             (last.revealed_pos + last.reveal_vel * dt).min(total as f32);

@@ -51,8 +51,8 @@ pub(crate) fn restore_terminal() {
     }
     let _ = disable_raw_mode();
     let mut out = std::io::stdout();
-    // Pop saved terminal title (xterm CSI 23;0t) instead of clobbering with "Terminal".
-    let _ = out.write_all(b"\x1b[23;0t");
+    // End any open Synchronized Output frame (DEC 2026) and pop saved terminal title.
+    let _ = out.write_all(b"\x1b[?2026l\x1b[23;0t");
     let _ = execute!(
         out,
         DisableBracketedPaste,
@@ -463,9 +463,17 @@ pub async fn run_tui(
             );
             last_title_sid = state.session_id.clone();
         }
+        // Wrap frame + native graphics/hyperlink overlays in DEC Mode 2026 Synchronized Output
+        // so modern terminals (Kitty, WezTerm, Ghostty, Alacritty, Foot, iTerm2, Windows Terminal)
+        // present every 60fps animation frame atomically with zero mid-frame tearing.
+        let _ = terminal.backend_mut().write_all(b"\x1b[?2026h");
         let completed = match terminal.draw(|f| render(f, &mut state)) {
             Ok(c) => c,
-            Err(e) => break Err(anyhow::anyhow!(e)),
+            Err(e) => {
+                let _ = terminal.backend_mut().write_all(b"\x1b[?2026l");
+                let _ = terminal.backend_mut().flush();
+                break Err(anyhow::anyhow!(e));
+            }
         };
         let desired_overlays = std::mem::take(&mut state.frame_overlays);
         let desired_links = std::mem::take(&mut state.frame_links);
@@ -480,9 +488,13 @@ pub async fn run_tui(
             completed.buffer,
         );
         overlay_mgr.flush_hyperlinks(desired_links);
+        let _ = terminal.backend_mut().write_all(b"\x1b[?2026l");
+        let _ = terminal.backend_mut().flush();
 
         let fast_active = !state.dark.sleeping && state.needs_fast_tick();
-        let welcome_breathe = animate && !fast_active;
+        let welcome_idle_shimmer =
+            state.motion_enabled && !state.dark.sleeping && state.messages.is_empty();
+        let welcome_breathe = (animate || welcome_idle_shimmer) && !fast_active;
 
         tokio::select! {
             _ = async {if let Some(deadline)=draft_due {tokio::time::sleep_until(deadline).await;}}, if draft_due.is_some() => {
@@ -493,90 +505,91 @@ pub async fn run_tui(
                 break Ok(());
             }
             maybe_ev = ui_rx.recv() => {
-                let Some(ct_ev) = maybe_ev else {
+                let Some(first_ev) = maybe_ev else {
                     break Ok(());
                 };
-                if !dark::route_input(&mut state, &ct_ev) { continue; }
-                match ct_ev {
-                    CtEvent::Key(key) => {
-                        let had_input=!state.input.is_empty();
-                        state.should_quit=false; handle_key(&mut state, key, &runtime, &ev_tx).await;
-                        if had_input && state.input.is_empty(){draft_due=None;state::workspace::checkpoint(&mut state,&runtime).await;}else if !state.input.is_empty(){draft_due=Some(tokio::time::Instant::now()+Duration::from_millis(700));}
-                        if state.should_quit && state.confirm_quit() {
-                            if let Some(ActiveModal::AskUser {id,..})=&state.modal {
-                                let _=runtime.resolve_ask_user(id,String::new(),Vec::new()).await;
-                            }
-                            break Ok(());
-                        }
+                // Coalesce bursty trackpad scroll / drag / resize events into a single tear-free
+                // frame while preserving exact ordering for key presses and pastes.
+                let mut batch = Vec::with_capacity(8);
+                batch.push(first_ev);
+                while batch.len() < 16 {
+                    match ui_rx.try_recv() {
+                        Ok(more) => batch.push(more),
+                        Err(_) => break,
                     }
-                    CtEvent::Paste(text) => {
-                        state.disarm_quit(); handle_paste(&mut state, &text);
-                        draft_due=Some(tokio::time::Instant::now()+Duration::from_millis(700));
-                    }
-                    CtEvent::Mouse(m) => {
-                        if state.pending().is_none() && state.modal.is_none() && !state.search.active && !state.mission.hits.borrow().is_empty() && state::mission::mouse(&mut state,m,&runtime).await {continue;}
-                        if state.pending().is_some() {
-                            // Swallow mouse scroll while an approval modal is active.
-                        } else if let Some(modal) = &mut state.modal {
-                            match (modal, m.kind) {
-                                (ActiveModal::Subagents { scroll, .. }, MouseEventKind::ScrollUp)
-                                | (ActiveModal::BackgroundTasks { output_scroll: scroll, .. }, MouseEventKind::ScrollUp) => {
-                                    *scroll = scroll.saturating_sub(3);
+                }
+                let mut exit_now = false;
+                for ct_ev in batch {
+                    let had_modal = state.modal.is_some();
+                    if !dark::route_input(&mut state, &ct_ev) { continue; }
+                    match ct_ev {
+                        CtEvent::Key(key) => {
+                            let had_input=!state.input.is_empty();
+                            state.should_quit=false; handle_key(&mut state, key, &runtime, &ev_tx).await;
+                            if had_input && state.input.is_empty(){draft_due=None;state::workspace::checkpoint(&mut state,&runtime).await;}else if !state.input.is_empty(){draft_due=Some(tokio::time::Instant::now()+Duration::from_millis(700));}
+                            if state.should_quit && state.confirm_quit() {
+                                if let Some(ActiveModal::AskUser {id,..})=&state.modal {
+                                    let _=runtime.resolve_ask_user(id,String::new(),Vec::new()).await;
                                 }
-                                (ActiveModal::Update(upd), MouseEventKind::ScrollUp) => {
-                                    upd.scroll = upd.scroll.saturating_sub(3);
-                                }
-                                (ActiveModal::Artifacts(art), MouseEventKind::ScrollUp) => {
-                                    art.scroll_y = art.scroll_y.saturating_sub(3);
-                                }
-                                (ActiveModal::Subagents { scroll, .. }, MouseEventKind::ScrollDown)
-                                | (ActiveModal::BackgroundTasks { output_scroll: scroll, .. }, MouseEventKind::ScrollDown) => {
-                                    *scroll = scroll.saturating_add(3);
-                                }
-                                (ActiveModal::Update(upd), MouseEventKind::ScrollDown) => {
-                                    upd.scroll = upd.scroll.saturating_add(3);
-                                }
-                                (ActiveModal::Artifacts(art), MouseEventKind::ScrollDown) => {
-                                    art.scroll_y = art.scroll_y.saturating_add(3);
-                                }
-                                _ => {}
-                            }
-                        } else {
-                            // Left-button drag-selection + click-to-expand / click-to-toggle;
-                            // wheel over split pane scrolls the split pane independently.
-                            let kind = m.kind;
-                            let over_split = state.split_pane.visible
-                                && state.split_pane.area.is_some_and(|r| {
-                                    m.column >= r.left()
-                                        && m.column < r.right()
-                                        && m.row >= r.top()
-                                        && m.row < r.bottom()
-                                });
-                            handle_mouse(&mut state, m);
-                            match kind {
-                                MouseEventKind::ScrollUp if over_split => {
-                                    state.split_pane.scroll_y =
-                                        state.split_pane.scroll_y.saturating_sub(3);
-                                }
-                                MouseEventKind::ScrollDown if over_split => {
-                                    state.split_pane.scroll_y =
-                                        state.split_pane.scroll_y.saturating_add(3);
-                                }
-                                MouseEventKind::ScrollUp => {
-                                    state.scroll = state.scroll.saturating_add(3).min(state.max_scroll);
-                                }
-                                MouseEventKind::ScrollDown => {
-                                    state.scroll = state.scroll.saturating_sub(3);
-                                }
-                                _ => {}
+                                exit_now = true;
+                                break;
                             }
                         }
+                        CtEvent::Paste(text) => {
+                            state.disarm_quit(); handle_paste(&mut state, &text);
+                            draft_due=Some(tokio::time::Instant::now()+Duration::from_millis(700));
+                        }
+                        CtEvent::Mouse(m) => {
+                            if state.pending().is_none() && state.modal.is_none() && !state.search.active && !state.mission.hits.borrow().is_empty() && state::mission::mouse(&mut state,m,&runtime).await {continue;}
+                            if state.pending().is_some() {
+                                // Swallow mouse scroll while an approval modal is active.
+                            } else if let Some(modal) = &mut state.modal {
+                                handle_modal_mouse_wheel(modal, m.kind, &mut state.theme);
+                            } else {
+                                // Left-button drag-selection + scrollbar scrub + click-to-expand;
+                                // wheel over split pane scrolls the split pane independently.
+                                let kind = m.kind;
+                                let over_split = state.split_pane.visible
+                                    && state.split_pane.area.is_some_and(|r| {
+                                        m.column >= r.left()
+                                            && m.column < r.right()
+                                            && m.row >= r.top()
+                                            && m.row < r.bottom()
+                                    });
+                                handle_mouse(&mut state, m);
+                                match kind {
+                                    MouseEventKind::ScrollUp if over_split => {
+                                        state.split_pane.scroll_y =
+                                            state.split_pane.scroll_y.saturating_sub(3);
+                                    }
+                                    MouseEventKind::ScrollDown if over_split => {
+                                        state.split_pane.scroll_y =
+                                            state.split_pane.scroll_y.saturating_add(3);
+                                    }
+                                    MouseEventKind::ScrollUp => {
+                                        state.scroll_by_smooth(3);
+                                    }
+                                    MouseEventKind::ScrollDown => {
+                                        state.scroll_by_smooth(-3);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        CtEvent::Resize(_, _) => {
+                            overlay_mgr.refresh_metrics();
+                            state.cell_metrics = overlay_mgr.metrics;
+                        }
+                        _ => {}
                     }
-                    CtEvent::Resize(_, _) => {
-                        overlay_mgr.refresh_metrics();
-                        state.cell_metrics = overlay_mgr.metrics;
+                    if !had_modal && state.modal.is_some() {
+                        state.modal_opened_at = Some(std::time::Instant::now());
+                    } else if state.modal.is_none() {
+                        state.modal_opened_at = None;
                     }
-                    _ => {}
+                }
+                if exit_now {
+                    break Ok(());
                 }
             }
             Some(ev) = ev_rx.recv() => {
@@ -746,6 +759,136 @@ pub async fn run_tui(
     }
 
     result
+}
+
+pub(crate) fn handle_modal_mouse_wheel(
+    modal: &mut ActiveModal,
+    kind: MouseEventKind,
+    active_theme: &mut TuiTheme,
+) {
+    match (modal, kind) {
+        (ActiveModal::Subagents { scroll, .. }, MouseEventKind::ScrollUp)
+        | (
+            ActiveModal::BackgroundTasks {
+                output_scroll: scroll,
+                ..
+            },
+            MouseEventKind::ScrollUp,
+        )
+        | (
+            ActiveModal::Sites {
+                logs_scroll: scroll,
+                ..
+            },
+            MouseEventKind::ScrollUp,
+        ) => {
+            *scroll = scroll.saturating_sub(3);
+        }
+        (ActiveModal::Update(upd), MouseEventKind::ScrollUp) => {
+            upd.scroll = upd.scroll.saturating_sub(3);
+        }
+        (ActiveModal::Artifacts(art), MouseEventKind::ScrollUp) => {
+            art.scroll_y = art.scroll_y.saturating_sub(3);
+        }
+        (ActiveModal::Subagents { scroll, .. }, MouseEventKind::ScrollDown)
+        | (
+            ActiveModal::BackgroundTasks {
+                output_scroll: scroll,
+                ..
+            },
+            MouseEventKind::ScrollDown,
+        )
+        | (
+            ActiveModal::Sites {
+                logs_scroll: scroll,
+                ..
+            },
+            MouseEventKind::ScrollDown,
+        ) => {
+            *scroll = scroll.saturating_add(3);
+        }
+        (ActiveModal::Update(upd), MouseEventKind::ScrollDown) => {
+            upd.scroll = upd.scroll.saturating_add(3);
+        }
+        (ActiveModal::Artifacts(art), MouseEventKind::ScrollDown) => {
+            art.scroll_y = art.scroll_y.saturating_add(3);
+        }
+        (ActiveModal::CommandPalette(pm), MouseEventKind::ScrollUp) => {
+            pm.selected = pm.selected.saturating_sub(1);
+            if let Some(entry) = pm.selected_entry() {
+                if let palette_search::PaletteAction::SwitchTheme(t) = entry.action {
+                    *active_theme = t;
+                } else {
+                    *active_theme = pm.prev_theme;
+                }
+            }
+        }
+        (ActiveModal::CommandPalette(pm), MouseEventKind::ScrollDown) => {
+            let count = pm.filtered_indices().len();
+            if pm.selected + 1 < count {
+                pm.selected += 1;
+            }
+            if let Some(entry) = pm.selected_entry() {
+                if let palette_search::PaletteAction::SwitchTheme(t) = entry.action {
+                    *active_theme = t;
+                } else {
+                    *active_theme = pm.prev_theme;
+                }
+            }
+        }
+        (ActiveModal::ThemePicker { selected, .. }, MouseEventKind::ScrollUp) => {
+            *selected = selected.saturating_sub(1);
+            if let Some(&t) = palette_search::ALL_TUI_THEMES.get(*selected) {
+                *active_theme = t;
+            }
+        }
+        (ActiveModal::ThemePicker { selected, .. }, MouseEventKind::ScrollDown) => {
+            if *selected + 1 < palette_search::ALL_TUI_THEMES.len() {
+                *selected += 1;
+            }
+            if let Some(&t) = palette_search::ALL_TUI_THEMES.get(*selected) {
+                *active_theme = t;
+            }
+        }
+        (ActiveModal::ModelPicker { selected, .. }, MouseEventKind::ScrollUp)
+        | (ActiveModal::SessionPicker { selected, .. }, MouseEventKind::ScrollUp)
+        | (ActiveModal::ScopePicker { selected, .. }, MouseEventKind::ScrollUp)
+        | (ActiveModal::SentinelDrawer { selected, .. }, MouseEventKind::ScrollUp) => {
+            *selected = selected.saturating_sub(1);
+        }
+        (ActiveModal::ModelPicker { models, selected }, MouseEventKind::ScrollDown) => {
+            if *selected + 1 < models.len() {
+                *selected += 1;
+            }
+        }
+        (ActiveModal::SessionPicker { sessions, selected }, MouseEventKind::ScrollDown) => {
+            if *selected + 1 < sessions.len() {
+                *selected += 1;
+            }
+        }
+        (ActiveModal::ScopePicker { scopes, selected }, MouseEventKind::ScrollDown) => {
+            if *selected + 1 < scopes.len() {
+                *selected += 1;
+            }
+        }
+        (ActiveModal::SentinelDrawer { cases, selected }, MouseEventKind::ScrollDown) => {
+            if *selected + 1 < cases.len() {
+                *selected += 1;
+            }
+        }
+        (ActiveModal::AskUser { cursor, .. }, MouseEventKind::ScrollUp) => {
+            *cursor = cursor.saturating_sub(1);
+        }
+        (
+            ActiveModal::AskUser {
+                options, cursor, ..
+            },
+            MouseEventKind::ScrollDown,
+        ) if *cursor < options.len() => {
+            *cursor += 1;
+        }
+        _ => {}
+    }
 }
 
 pub(crate) fn build_restart_args(

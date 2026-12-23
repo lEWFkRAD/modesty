@@ -15,11 +15,23 @@ if str(CONNECTORS_DIR) not in sys.path:
     sys.path.insert(0, str(CONNECTORS_DIR))
 
 import _mcp_common  # noqa: E402
+import airtable_mcp  # noqa: E402
 import cloudflare_mcp  # noqa: E402
+import dropbox_mcp  # noqa: E402
+import expedia_mcp  # noqa: E402
+import figma_mcp  # noqa: E402
 import github_mcp  # noqa: E402
+import gitlab_mcp  # noqa: E402
+import google_calendar_mcp  # noqa: E402
+import google_drive_mcp  # noqa: E402
+import hubspot_mcp  # noqa: E402
+import jira_mcp  # noqa: E402
 import linear_mcp  # noqa: E402
 import mail_mcp  # noqa: E402
 import notion_mcp  # noqa: E402
+import salesforce_mcp  # noqa: E402
+import sentry_mcp  # noqa: E402
+import shopify_mcp  # noqa: E402
 import slack_mcp  # noqa: E402
 import stripe_mcp  # noqa: E402
 
@@ -28,9 +40,21 @@ ALL_CONNECTORS = [
     ("cloudflare_mcp.py", cloudflare_mcp),
     ("stripe_mcp.py", stripe_mcp),
     ("github_mcp.py", github_mcp),
+    ("gitlab_mcp.py", gitlab_mcp),
     ("linear_mcp.py", linear_mcp),
     ("slack_mcp.py", slack_mcp),
     ("notion_mcp.py", notion_mcp),
+    ("expedia_mcp.py", expedia_mcp),
+    ("figma_mcp.py", figma_mcp),
+    ("jira_mcp.py", jira_mcp),
+    ("sentry_mcp.py", sentry_mcp),
+    ("airtable_mcp.py", airtable_mcp),
+    ("hubspot_mcp.py", hubspot_mcp),
+    ("salesforce_mcp.py", salesforce_mcp),
+    ("shopify_mcp.py", shopify_mcp),
+    ("google_calendar_mcp.py", google_calendar_mcp),
+    ("google_drive_mcp.py", google_drive_mcp),
+    ("dropbox_mcp.py", dropbox_mcp),
 ]
 
 
@@ -155,7 +179,132 @@ class ConnectorTests(unittest.TestCase):
         ):
             self.assertEqual(notion_mcp._call_tool("notion_whoami", {})["workspace"], "HQ")
 
-    def test_live_stdio_mcp_handshake_all_seven_connectors(self) -> None:
+    def test_gitlab_mocked_calls(self) -> None:
+        with mock.patch.dict(os.environ, {"GITLAB_TOKEN": "glpat_test"}, clear=False), mock.patch.object(
+            gitlab_mcp,
+            "http_json_request",
+            return_value={"id": 42, "username": "jeff", "name": "Jeff", "email": "j@example.com", "web_url": "https://gitlab.com/jeff", "state": "active"},
+        ):
+            self.assertEqual(gitlab_mcp._call_tool("gl_whoami", {})["username"], "jeff")
+
+        # group/project paths must be URL-encoded (%2F), not split into segments.
+        seen: list[str] = []
+
+        def _capture(method: str, url: str, **_kw: object) -> dict:
+            seen.append(url)
+            return {"id": 7, "name": "Proj", "name_with_namespace": "group/Proj", "path_with_namespace": "group/proj", "visibility": "private", "default_branch": "main", "web_url": "https://gitlab.com/group/proj"}
+
+        with mock.patch.dict(os.environ, {"GITLAB_TOKEN": "glpat_test"}, clear=False), mock.patch.object(
+            gitlab_mcp, "http_json_request", side_effect=_capture
+        ):
+            proj = gitlab_mcp._call_tool("gl_get_project", {"project": "group/proj"})
+            self.assertEqual(proj["id"], 7)
+            self.assertIn("group%2Fproj", seen[0])
+
+        with mock.patch.dict(os.environ, {"GITLAB_TOKEN": "glpat_test"}, clear=False), mock.patch.object(
+            gitlab_mcp,
+            "http_json_request",
+            return_value={"iid": 3, "web_url": "https://gitlab.com/group/proj/-/issues/3", "state": "opened"},
+        ):
+            created = gitlab_mcp._call_tool("gl_create_issue", {"project": "12345", "title": "Bug", "labels": ["bug", "urgent"]})
+            self.assertEqual(created["iid"], 3)
+
+    def test_expedia_mocked_calls(self) -> None:
+        with mock.patch.dict(os.environ, {"EXPEDIA_API_KEY": "exp_test"}, clear=False), mock.patch.object(
+            expedia_mcp,
+            "http_json_request",
+            return_value={"id": "u1", "name": "Jeff", "email": "j@example.com"},
+        ):
+            self.assertEqual(expedia_mcp._call_tool("expedia_whoami", {})["name"], "Jeff")
+
+        with mock.patch.dict(os.environ, {"EXPEDIA_API_KEY": "exp_test"}, clear=False), mock.patch.object(
+            expedia_mcp,
+            "http_json_request",
+            return_value={"id": "b1", "confirmation": "CONF-123"},
+        ):
+            created = expedia_mcp._call_tool(
+                "expedia_create_booking",
+                {
+                    "offer_id": "offer-1",
+                    "property_id": "prop-1",
+                    "check_in": "2026-12-24",
+                    "check_out": "2026-12-26",
+                    "contact_name": "Jeff Watts",
+                },
+            )
+            self.assertEqual(created["confirmation"], "CONF-123")
+
+    def test_second_wave_connectors_mocked_calls(self) -> None:
+        with mock.patch.dict(os.environ, {"FIGMA_TOKEN": "figd_test"}, clear=False), mock.patch.object(
+            figma_mcp, "http_json_request", return_value={"id": "f1", "handle": "jeff", "email": "j@example.com"}
+        ):
+            self.assertEqual(figma_mcp._call_tool("figma_whoami", {})["handle"], "jeff")
+
+        with mock.patch.dict(
+            os.environ,
+            {"JIRA_BASE_URL": "https://acme.atlassian.net", "JIRA_EMAIL": "j@example.com", "JIRA_API_TOKEN": "jt"},
+            clear=False,
+        ), mock.patch.object(
+            jira_mcp, "http_json_request", return_value={"accountId": "a1", "displayName": "Jeff", "active": True}
+        ):
+            self.assertEqual(jira_mcp._call_tool("jira_whoami", {})["displayName"], "Jeff")
+
+        with mock.patch.dict(os.environ, {"SENTRY_AUTH_TOKEN": "sntrys_test"}, clear=False), mock.patch.object(
+            sentry_mcp, "http_json_request", return_value=[{"id": "1", "slug": "acme", "name": "Acme"}]
+        ):
+            orgs = sentry_mcp._call_tool("sentry_whoami", {})
+            self.assertEqual(orgs[0]["slug"], "acme")
+
+        with mock.patch.dict(os.environ, {"AIRTABLE_TOKEN": "pat_test"}, clear=False), mock.patch.object(
+            airtable_mcp, "http_json_request", return_value={"id": "usr1", "email": "j@example.com"}
+        ):
+            self.assertEqual(airtable_mcp._call_tool("airtable_whoami", {})["id"], "usr1")
+
+        with mock.patch.dict(os.environ, {"HUBSPOT_TOKEN": "pat-na1-secret-value"}, clear=False), mock.patch.object(
+            hubspot_mcp, "http_json_request", return_value={"portalId": 12345}
+        ):
+            hs = hubspot_mcp._call_tool("hubspot_whoami", {})
+            self.assertEqual(hs["portalId"], 12345)
+            self.assertNotIn("token_prefix", hs)
+
+        with mock.patch.dict(
+            os.environ,
+            {"SALESFORCE_INSTANCE_URL": "https://acme.my.salesforce.com", "SALESFORCE_ACCESS_TOKEN": "sf_tok"},
+            clear=False,
+        ), mock.patch.object(
+            salesforce_mcp, "http_json_request", return_value={"name": "User", "label": "User"}
+        ):
+            self.assertEqual(salesforce_mcp._call_tool("salesforce_whoami", {})["name"], "User")
+
+        with mock.patch.dict(
+            os.environ,
+            {"SHOPIFY_STORE": "acme.myshopify.com", "SHOPIFY_ACCESS_TOKEN": "shpat_test"},
+            clear=False,
+        ), mock.patch.object(
+            shopify_mcp, "http_json_request", return_value={"shop": {"id": 9, "name": "Acme Shop"}}
+        ):
+            self.assertEqual(shopify_mcp._call_tool("shopify_whoami", {})["name"], "Acme Shop")
+
+        with mock.patch.dict(os.environ, {"GOOGLE_ACCESS_TOKEN": "ya29_test"}, clear=False), mock.patch.object(
+            google_calendar_mcp, "http_json_request", return_value={"id": "primary", "summary": "Jeff"}
+        ):
+            self.assertEqual(google_calendar_mcp._call_tool("google_calendar_whoami", {})["summary"], "Jeff")
+
+        with mock.patch.dict(os.environ, {"GOOGLE_ACCESS_TOKEN": "ya29_test"}, clear=False), mock.patch.object(
+            google_drive_mcp,
+            "http_json_request",
+            return_value={"user": {"displayName": "Jeff", "emailAddress": "j@example.com"}},
+        ):
+            self.assertEqual(google_drive_mcp._call_tool("google_drive_whoami", {})["displayName"], "Jeff")
+
+        with mock.patch.dict(os.environ, {"DROPBOX_ACCESS_TOKEN": "sl_test"}, clear=False), mock.patch.object(
+            dropbox_mcp,
+            "http_json_request",
+            return_value={"account_id": "dbid:1", "name": {"display_name": "Jeff"}, "email": "j@example.com"},
+        ):
+            self.assertEqual(dropbox_mcp._call_tool("dropbox_whoami", {})["name"], "Jeff")
+
+    def test_live_stdio_mcp_handshake_all_connectors(self) -> None:
         rpc_input = (
             json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
             + "\n"

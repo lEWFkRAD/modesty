@@ -340,7 +340,24 @@ pub(crate) async fn handle_key(
                 return;
             }
             KeyCode::Char('u') => {
-                state.scroll = state.scroll.saturating_add(10).min(state.max_scroll);
+                state.scroll_by_smooth(10);
+                return;
+            }
+            KeyCode::Left => {
+                state.move_word_left();
+                return;
+            }
+            KeyCode::Right => {
+                state.move_word_right();
+                return;
+            }
+            KeyCode::Home => {
+                state.scroll_to_smooth(state.max_scroll);
+                return;
+            }
+            KeyCode::End => {
+                state.scroll_to_smooth(0);
+                state.ease.unread = 0;
                 return;
             }
             KeyCode::Char('w') => {
@@ -360,9 +377,21 @@ pub(crate) async fn handle_key(
         }
     }
 
-    // 3b. Alt shortcuts for Split Pane navigation while keeping focus in composer.
+    // 3b. Alt shortcuts for word editing & Split Pane navigation while keeping focus in composer.
     if key.modifiers.contains(KeyModifiers::ALT) {
         match key.code {
+            KeyCode::Left | KeyCode::Char('b' | 'B') => {
+                state.move_word_left();
+                return;
+            }
+            KeyCode::Right | KeyCode::Char('f' | 'F') => {
+                state.move_word_right();
+                return;
+            }
+            KeyCode::Backspace => {
+                state.delete_word_back();
+                return;
+            }
             KeyCode::Char('1') if state.split_pane.visible => {
                 state.split_pane.tab = crate::render::split_pane::SplitTab::Preview;
                 state.split_pane.scroll_y = 0;
@@ -461,7 +490,7 @@ pub(crate) async fn handle_key(
             }
         }
         KeyCode::Tab => {
-            // 1. Slash command completion
+            // 1. Slash command completion (honors ↑/↓ popover selection)
             if state.input.starts_with('/') && !state.input.contains(' ') {
                 if let Some(cmd) = selected_slash_command(state) {
                     state.set_input(cmd.to_string());
@@ -516,6 +545,23 @@ pub(crate) async fn handle_key(
         KeyCode::Up if slash_menu_open(state) => move_slash_selection(state, false),
         KeyCode::Down if slash_menu_open(state) => move_slash_selection(state, true),
         KeyCode::Up => {
+            let cur_byte = state.cursor_byte_idx();
+            if let Some((_, query)) =
+                crate::palette_search::active_at_mention(&state.input, cur_byte)
+            {
+                if let Some(files) = state.workspace_files.as_deref() {
+                    let matches = crate::palette_search::match_at_files(files, &query, 8);
+                    if !matches.is_empty() {
+                        let sel = state.at_hint_selected.min(matches.len().saturating_sub(1));
+                        state.at_hint_selected = if sel == 0 {
+                            matches.len().saturating_sub(1)
+                        } else {
+                            sel - 1
+                        };
+                        return;
+                    }
+                }
+            }
             if (state.input.is_empty() || state.history_idx.is_some())
                 && !state.history.is_empty()
                 && state.scroll == 0
@@ -528,10 +574,23 @@ pub(crate) async fn handle_key(
                 let prev = state.history[next_idx].clone();
                 state.set_input(prev);
             } else {
-                state.scroll = state.scroll.saturating_add(1).min(state.max_scroll);
+                state.scroll_by_smooth(1);
             }
         }
         KeyCode::Down => {
+            let cur_byte = state.cursor_byte_idx();
+            if let Some((_, query)) =
+                crate::palette_search::active_at_mention(&state.input, cur_byte)
+            {
+                if let Some(files) = state.workspace_files.as_deref() {
+                    let matches = crate::palette_search::match_at_files(files, &query, 8);
+                    if !matches.is_empty() {
+                        let sel = state.at_hint_selected.min(matches.len().saturating_sub(1));
+                        state.at_hint_selected = (sel + 1) % matches.len();
+                        return;
+                    }
+                }
+            }
             if let Some(i) = state.history_idx {
                 if i + 1 < state.history.len() {
                     state.history_idx = Some(i + 1);
@@ -541,27 +600,28 @@ pub(crate) async fn handle_key(
                     state.clear_input();
                 }
             } else {
-                state.scroll = state.scroll.saturating_sub(1);
+                state.scroll_by_smooth(-1);
             }
         }
         KeyCode::PageUp => {
-            state.scroll = state.scroll.saturating_add(10).min(state.max_scroll);
+            state.scroll_by_smooth(10);
         }
         KeyCode::PageDown => {
-            state.scroll = state.scroll.saturating_sub(10);
+            state.scroll_by_smooth(-10);
         }
         KeyCode::Home => {
             if !state.input.is_empty() {
                 state.cursor = 0;
             } else {
-                state.scroll = state.max_scroll;
+                state.scroll_to_smooth(state.max_scroll);
             }
         }
         KeyCode::End => {
             if !state.input.is_empty() {
                 state.cursor = state.grapheme_len();
             } else {
-                state.scroll = 0;
+                state.scroll_to_smooth(0);
+                state.ease.unread = 0;
             }
         }
         KeyCode::Char(c) => {

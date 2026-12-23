@@ -42,10 +42,10 @@
     };
 
     const poller = createInterval(() => {
-      if (state.open) refresh({ silent: true });
+      if (state.open && !document.hidden) refresh({ silent: true });
     }, 6000);
     const bgPoller = createInterval(() => {
-      if (!state.open) refresh({ silent: true });
+      if (!state.open && !document.hidden) refresh({ silent: true });
     }, 30000);
 
     // ---- Modal Shell ----

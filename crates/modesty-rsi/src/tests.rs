@@ -723,7 +723,13 @@ fn episodic_reflexes_upsert_query_pii_scrub_scope_isolation_and_suppression() {
         )
         .unwrap();
     let default_sees_priv = store
-        .query_episodic_reflexes("default", false, Some("edit_file"), Some("client-ledger"), 5)
+        .query_episodic_reflexes(
+            "default",
+            false,
+            Some("edit_file"),
+            Some("client-ledger"),
+            5,
+        )
         .unwrap();
     assert!(
         default_sees_priv.iter().all(|x| x.id != priv_reflex.id),
@@ -789,7 +795,10 @@ fn episodic_reflexes_upsert_query_pii_scrub_scope_isolation_and_suppression() {
             &r,
         )
         .unwrap();
-    let good = store.record_reflex_outcome(&good.id, true).unwrap().unwrap();
+    let good = store
+        .record_reflex_outcome(&good.id, true)
+        .unwrap()
+        .unwrap();
     assert_eq!(good.success_after_hint, 1);
     assert!(!good.suppressed);
     for _ in 0..5 {

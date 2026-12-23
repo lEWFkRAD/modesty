@@ -232,7 +232,11 @@ impl<'a> TurnRunner<'a> {
                     );
                 }
             }
-            if trace.anomaly_tags.iter().any(|t| t == "unverified_mutation") {
+            if trace
+                .anomaly_tags
+                .iter()
+                .any(|t| t == "unverified_mutation")
+            {
                 let _ = self.rt.rsi.upsert_episodic_reflex(
                     &modesty_rsi::EpisodicReflexUpsert {
                         scope: self.scope_str.clone(),
@@ -267,7 +271,10 @@ impl<'a> TurnRunner<'a> {
 
         if !self.c.cancelled && !self.c.injected_reflex_ids.is_empty() {
             let succeeded = matches!(trace.outcome_status.as_str(), "success" | "recovered")
-                && !trace.anomaly_tags.iter().any(|t| t == "unverified_mutation");
+                && !trace
+                    .anomaly_tags
+                    .iter()
+                    .any(|t| t == "unverified_mutation");
             for reflex_id in &self.c.injected_reflex_ids {
                 if let Ok(Some(updated)) = self.rt.rsi.record_reflex_outcome(reflex_id, succeeded) {
                     if succeeded
@@ -284,7 +291,11 @@ impl<'a> TurnRunner<'a> {
                         let doc_id = format!("modesty-reflex-{}", updated.id);
                         tokio::spawn(async move {
                             let _ = hs
-                                .retain(&content, Some("Modesty verified episodic reflex"), Some(&doc_id))
+                                .retain(
+                                    &content,
+                                    Some("Modesty verified episodic reflex"),
+                                    Some(&doc_id),
+                                )
                                 .await;
                         });
                     }

@@ -37,7 +37,7 @@ pub(crate) fn validate_public_url_precheck(parsed: &reqwest::Url) -> Result<Stri
         "http" | "https" => {}
         other => {
             return Err(anyhow!(
-                "SSRF guard blocked unsupported URL scheme '{}://' (only http/https allowed)",
+                "SSRF guard blocked unsupported URL scheme '{}://' (only http/https allowed). Use read_file for local files.",
                 other
             ));
         }
@@ -52,13 +52,16 @@ pub(crate) fn validate_public_url_precheck(parsed: &reqwest::Url) -> Result<Stri
         .to_ascii_lowercase();
     if is_blocked_hostname(&host_clean) {
         return Err(anyhow!(
-            "SSRF guard blocked restricted hostname '{}'",
+            "SSRF guard blocked restricted hostname '{}'. web_fetch only allows public http/https URLs; use terminal or browser_open(allow_localhost=true) for local services.",
             host_clean
         ));
     }
     if let Ok(ip) = host_clean.parse::<IpAddr>() {
         if is_blocked_ip(ip) {
-            return Err(anyhow!("SSRF guard blocked non-public IP '{}'", ip));
+            return Err(anyhow!(
+                "SSRF guard blocked non-public IP '{}'. web_fetch only allows public http/https URLs; use terminal or browser_open(allow_localhost=true) for local services.",
+                ip
+            ));
         }
     }
     Ok(host_clean)
@@ -89,7 +92,7 @@ pub async fn validate_public_url(raw: &str) -> Result<String> {
     for addr in addrs {
         if is_blocked_ip(addr.ip()) {
             return Err(anyhow!(
-                "SSRF guard: host '{}' resolved to blocked IP '{}'",
+                "SSRF guard: host '{}' resolved to blocked IP '{}'. web_fetch only allows public http/https URLs; use terminal or browser_open(allow_localhost=true) for local services.",
                 host_clean,
                 addr.ip()
             ));

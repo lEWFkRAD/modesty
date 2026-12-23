@@ -67,6 +67,9 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
                 inner.width,
                 inner.height,
                 state.no_color,
+                anim,
+                state.motion_enabled,
+                pal,
             ));
         } else if let Some(tier) = art_tier {
             content.extend(render_geometric_mouse_lines(tier, breathe, state.no_color));
@@ -129,17 +132,22 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
         if space >= 6 && width >= 24 {
             content.push(Line::default());
             let mut shortcuts = Vec::new();
+            let pill_bg = pal.surface_hi;
             for (key, label) in [
                 ("Ctrl+K", "COMMANDS"),
                 ("Ctrl+S", "SESSIONS"),
+                ("Ctrl+M", "MODEL"),
                 ("@", "FILES"),
             ] {
                 let mut group = vec![
-                    Span::styled(format!(" {key} "), tone(pal.accent).bg(pal.code_bg)),
+                    Span::styled(
+                        format!(" {key} "),
+                        tone(pal.accent).bg(pill_bg).add_modifier(Modifier::BOLD),
+                    ),
                     Span::styled(format!(" {label}"), tone(pal.muted)),
                 ];
                 if !shortcuts.is_empty() {
-                    group.insert(0, Span::raw("   "));
+                    group.insert(0, Span::styled("   ", tone(pal.dim)));
                 }
                 if shortcuts
                     .iter()
@@ -163,6 +171,9 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
         f.render_widget(p, inner);
         state.max_scroll = 0;
         state.scroll = 0;
+        state.scroll_target = None;
+        state.scroll_pos = 0.0;
+        state.scrollbar_area = None;
         state.transcript_area = None;
         state.transcript_header_rows = 0;
         state.transcript_header_lines = Vec::new();
@@ -268,6 +279,13 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
     if state.scroll > max_scroll {
         state.scroll = max_scroll;
     }
+    if let Some(t) = state.scroll_target {
+        if t > max_scroll {
+            state.scroll_target = Some(max_scroll);
+        }
+    } else {
+        state.scroll_pos = state.scroll as f32;
+    }
     let top_visual_row = max_scroll.saturating_sub(state.scroll);
 
     // Slice to the visible viewport before constructing Paragraph — eliminates the u16::MAX (65,535-row) ceiling
@@ -300,6 +318,57 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
         .wrap(Wrap { trim: false })
         .scroll((sub_offset.min(u16::MAX as usize) as u16, 0));
     f.render_widget(para, msg_area);
+
+    // Whisper-thin glassy proportional right-edge scrollbar (lives in the right margin
+    // outside `msg_area` so transcript wrapping and copy/selection never shift).
+    if max_scroll > 0 && area.width >= 16 && msg_area.height >= 3 {
+        let track_x = area.right().saturating_sub(1);
+        let track_rect = Rect::new(track_x, msg_area.y, 1, msg_area.height);
+        state.scrollbar_area = Some(track_rect);
+        let h = msg_area.height as usize;
+        let thumb_h = ((inner_height * h) / visual_rows.max(1)).clamp(1, h);
+        let travel = h.saturating_sub(thumb_h);
+        let thumb_top = (top_visual_row * travel + max_scroll / 2)
+            .checked_div(max_scroll)
+            .unwrap_or(travel)
+            .min(travel);
+
+        let glow = if state.scrollbar_dragging {
+            1.0
+        } else if state.motion_enabled {
+            state
+                .last_scroll_at
+                .map(|t| (1.0 - t.elapsed().as_secs_f32() / 0.85).clamp(0.0, 1.0))
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let track_fg = pal.hairline;
+        let thumb_base = if state.scroll > 0 {
+            lerp_rgb(pal.border, pal.secondary, 0.35)
+        } else {
+            pal.border
+        };
+        let thumb_fg = lerp_rgb(thumb_base, pal.accent, glow * 0.85);
+        let buf = f.buffer_mut();
+        for row in 0..h {
+            let y = msg_area.y + row as u16;
+            let cell = &mut buf[(track_x, y)];
+            if row >= thumb_top && row < thumb_top + thumb_h {
+                cell.set_symbol(if glow > 0.15 || state.scroll > 0 {
+                    "┃"
+                } else {
+                    "│"
+                });
+                cell.fg = thumb_fg;
+            } else {
+                cell.set_symbol("┆");
+                cell.fg = track_fg;
+            }
+        }
+    } else {
+        state.scrollbar_area = None;
+    }
 
     // Record clickable screen hit regions and OSC 8 hyperlinks for visible lines.
     let vp_top = top_visual_row;

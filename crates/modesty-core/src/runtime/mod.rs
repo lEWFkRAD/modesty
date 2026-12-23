@@ -84,13 +84,17 @@ fn sys_probe_arg_u64(args: &Value, key: &str) -> Option<u64> {
 fn sys_probe_arg_bool(args: &Value, key: &str) -> bool {
     match args.get(key) {
         Some(Value::Bool(b)) => *b,
-        Some(Value::String(s)) => matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes"),
+        Some(Value::String(s)) => {
+            matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes")
+        }
         _ => false,
     }
 }
 
 fn sys_probe_clamp(key: &str, args: &Value, default: u64, min: u64, max: u64) -> u64 {
-    sys_probe_arg_u64(args, key).unwrap_or(default).clamp(min, max)
+    sys_probe_arg_u64(args, key)
+        .unwrap_or(default)
+        .clamp(min, max)
 }
 
 fn sys_probe_valid_unit(unit: &str) -> bool {
@@ -104,10 +108,9 @@ fn sys_probe_valid_unit(unit: &str) -> bool {
 fn sys_probe_valid_rev(rev: &str) -> bool {
     !rev.is_empty()
         && rev.len() <= 80
-        && rev
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '~' | '^' | '/' | '@'))
+        && rev.chars().next().is_some_and(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '~' | '^' | '/' | '@')
+        })
         && rev.chars().all(|c| {
             c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '~' | '^' | '/' | '@' | '-')
         })
@@ -326,6 +329,10 @@ pub(crate) fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> 
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string(),
+            replace_all: args
+                .get("replace_all")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
         },
         "terminal" | "exec" => {
             let raw_cwd = args
@@ -2075,6 +2082,22 @@ impl ModestyRuntime {
         let trimmed = model.trim();
         if !trimmed.is_empty() {
             *self.live_model.write().await = trimmed.to_string();
+        }
+    }
+
+    pub fn active_base_url(&self) -> String {
+        self.basalt.base_url()
+    }
+
+    /// Reload the active `BasaltClient` endpoint URL and optionally update the active model
+    /// at runtime without restarting `ModestyRuntime`.
+    pub async fn reload_basalt_endpoint(&self, base_url: &str, model: Option<&str>) {
+        let trimmed_url = base_url.trim();
+        if !trimmed_url.is_empty() {
+            self.basalt.set_base_url(trimmed_url);
+        }
+        if let Some(m) = model {
+            self.set_model(m).await;
         }
     }
 

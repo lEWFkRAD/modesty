@@ -314,7 +314,7 @@
       modal.dataset.renderSig = sig;
 
       modal.innerHTML = `
-        <div class="nocturne-modal wide jobs-modal-shell"><div class="nocturne-modal-head"><div><h3>Durable Long-Running Jobs</h3><div class="nocturne-modal-sub">Background tasks that pause for your approval before sensitive steps and resume where they left off.</div></div><div style="display:flex;gap:8px;align-items:center;"><button type="button" class="nocturne-mini-btn" id="jobs-refresh-btn">↻ Refresh</button><button type="button" class="icon-btn" id="jobs-close-btn" aria-label="Close" title="Close (Esc)">×</button></div></div><div class="jobs-layout"><div class="jobs-list-col">
+        <div class="nocturne-modal wide jobs-modal-shell" tabindex="-1"><div class="nocturne-modal-head"><div><h3>Durable Long-Running Jobs</h3><div class="nocturne-modal-sub">Background tasks that pause for your approval before sensitive steps and resume where they left off.</div></div><div style="display:flex;gap:8px;align-items:center;"><button type="button" class="btn-secondary small" id="jobs-refresh-btn">Refresh</button><button type="button" class="icon-btn" id="jobs-close-btn" aria-label="Close" title="Close (Esc)">×</button></div></div><div class="jobs-layout"><div class="jobs-list-col">
               ${state.jobs.length ? state.jobs.map((j) => `
                 <button type="button" class="jobs-list-item ${j.job_id === state.selectedId ? 'active' : ''}" data-job-id="${escA(j.job_id)}"><div class="jobs-list-top"><span class="jobs-pill ${statusTone(j.status)}">${esc(statusLabel(j.status))}</span><span class="jobs-list-steps">${Number(j.steps_done || 0)}/${(j.plan?.steps || []).length}</span></div><div class="jobs-list-goal">${esc(j.plan?.goal || j.job_id)}</div><div class="jobs-list-sub">${esc(j.plan?.scope || 'code')} · active ${esc(fmtMs(j.active_wall_ms))}</div></button>
               `).join('') : '<div class="nocturne-empty">No background jobs yet. Ask Modesty to start a long-running task.</div>'}
@@ -358,7 +358,7 @@
       state.open = true;
       if (jobId) state.selectedId = jobId;
       const modal = ensureModal();
-      openModal(modal, close, { initialFocus: '#jobs-close-btn' });
+      openModal(modal, close, { initialFocus: '.nocturne-modal' });
       renderModal();
       refreshList(true);
     }

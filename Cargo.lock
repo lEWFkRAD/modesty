@@ -2141,6 +2141,7 @@ name = "modesty-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "dirs",
  "futures-util",
@@ -2152,6 +2153,7 @@ dependencies = [
  "modesty-secrets",
  "modesty-tui",
  "reqwest",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -2253,6 +2255,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "toml 1.2.3+spec-1.1.0",
+ "tower",
  "tracing",
  "url",
  "uuid",

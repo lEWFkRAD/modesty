@@ -658,7 +658,7 @@
     '--code-bg', '--code-fg', '--code-text', '--green', '--amber', '--red',
     '--font-display', '--font-sans', '--radius', '--radius-sm', '--radius-lg',
     '--theme-line-height', '--theme-density-gap', '--theme-font-scale',
-    '--theme-glass-blur', '--theme-surface-glass', '--theme-card-shadow',
+    '--theme-glass-blur', '--theme-surface-glass', '--theme-card-shadow', '--glass-tint',
   ];
 
   function fontStackFor(name) {
@@ -678,14 +678,19 @@
   let desktopBgAnimator = null;
 
   function ensureDesktopBgCanvas() {
-    const pane = document.getElementById('chat-pane');
-    if (!pane) return null;
-    if (liveDesktopCanvas && liveDesktopCanvas.isConnected) return liveDesktopCanvas;
+    const stage = document.getElementById('chat-stage') || document.getElementById('chat-pane');
+    if (!stage) return null;
+    if (liveDesktopCanvas && liveDesktopCanvas.isConnected) {
+      if (liveDesktopCanvas.parentNode !== stage) {
+        stage.insertBefore(liveDesktopCanvas, stage.firstChild);
+      }
+      return liveDesktopCanvas;
+    }
     const c = document.createElement('canvas');
     c.id = 'custom-theme-bg-canvas';
     c.className = 'custom-theme-bg-canvas';
     c.setAttribute('aria-hidden', 'true');
-    pane.insertBefore(c, pane.firstChild);
+    stage.insertBefore(c, stage.firstChild);
     liveDesktopCanvas = c;
     return c;
   }
@@ -725,6 +730,7 @@
     document.body.setAttribute('data-anim-level', (safe.effects && safe.effects.animation) || 'full');
 
     root.setProperty('--bg', toCssColor(c.background));
+    root.setProperty('--glass-tint', `color-mix(in srgb, ${toCssColor(c.background)} calc(var(--glass-alpha, 0.78) * 100%), transparent)`);
     root.setProperty('--bg-deep', toCssColor(c.backgroundDeep));
     root.setProperty('--bg-elevated', toCssColor(c.surface));
     root.setProperty('--bg-panel', toCssColor(c.surface));
@@ -2392,6 +2398,7 @@
       rootEl.querySelector('#ts2-circ-enable')?.addEventListener('change', (e) => {
         circadian.enabled = e.target.checked;
         try { localStorage.setItem('modesty_circadian_v1', JSON.stringify(circadian)); } catch {}
+        syncCircadianTimer();
         if (circadian.enabled) {
           const now = new Date();
           circadian.hour = now.getHours() + now.getMinutes() / 60;
@@ -3060,23 +3067,89 @@
       if (changed) { saveLibrary(library); render(); }
     }).catch(() => {});
 
-    window.addEventListener('resize', () => {
-      if (liveDesktopCanvas && activeAppliedDoc) renderBgFrame(liveDesktopCanvas, activeAppliedDoc, 0);
-    });
+    let circadianTimer = 0;
+    function syncCircadianTimer() {
+      if (circadian.enabled && !circadianTimer) {
+        circadianTimer = setInterval(() => {
+          if (!circadian.enabled || document.hidden) return;
+          const now = new Date();
+          circadian.hour = now.getHours() + now.getMinutes() / 60;
+          applyCircadianHour(circadian.hour, true);
+        }, 60 * 1000);
+      } else if (!circadian.enabled && circadianTimer) {
+        clearInterval(circadianTimer);
+        circadianTimer = 0;
+      }
+    }
 
     if (circadian.enabled) {
       const now = new Date();
       circadian.hour = now.getHours() + now.getMinutes() / 60;
       applyCircadianHour(circadian.hour, true);
+      syncCircadianTimer();
     }
-    setInterval(() => {
-      if (!circadian.enabled) return;
-      const now = new Date();
-      circadian.hour = now.getHours() + now.getMinutes() / 60;
-      applyCircadianHour(circadian.hour, true);
-    }, 60 * 1000);
 
     render();
+  }
+
+  let resizeListenerWired = false;
+  let preMountClickWired = false;
+  function wireSharedDesktopListeners() {
+    if (!resizeListenerWired) {
+      resizeListenerWired = true;
+      let resizeRaf = 0;
+      window.addEventListener('resize', () => {
+        if (!liveDesktopCanvas || !activeAppliedDoc || resizeRaf) return;
+        resizeRaf = requestAnimationFrame(() => {
+          resizeRaf = 0;
+          if (liveDesktopCanvas && activeAppliedDoc) {
+            renderBgFrame(liveDesktopCanvas, activeAppliedDoc, 0);
+          }
+        });
+      });
+    }
+    if (!preMountClickWired) {
+      preMountClickWired = true;
+      document.addEventListener('click', (e) => {
+        const rootEl = document.getElementById('theme-studio-root');
+        if (rootEl && rootEl.dataset.mounted === '3') return;
+        if (e.target.closest('[data-pick-theme]') && document.body.hasAttribute('data-custom-theme')) {
+          clearCustomThemeFromDesktop(false);
+        }
+      }, true);
+    }
+  }
+
+  function bootThemeStudio() {
+    wireSharedDesktopListeners();
+    // Apply any persisted custom theme immediately on boot without constructing
+    // the full Theme Studio DOM or compiling WebGL preview shaders until the
+    // user actually opens the Appearance view.
+    let activeId = '';
+    let circadianEnabled = false;
+    try {
+      activeId = localStorage.getItem(STORAGE_ACTIVE_KEY) || '';
+      const savedCirc = JSON.parse(localStorage.getItem('modesty_circadian_v1') || 'null');
+      circadianEnabled = Boolean(savedCirc && savedCirc.enabled);
+    } catch {}
+    if (activeId) {
+      const library = loadLibrary();
+      const found = library.find((t) => t.id === activeId);
+      if (found) applyCustomThemeToDesktop(found, false);
+    }
+    if (circadianEnabled || document.body?.dataset?.activeView === 'appearance') {
+      mountThemeStudio();
+      return;
+    }
+    if (typeof MutationObserver === 'function' && document.body) {
+      const viewObs = new MutationObserver(() => {
+        if (document.body.dataset.activeView === 'appearance') {
+          viewObs.disconnect();
+          mountThemeStudio();
+        }
+      });
+      viewObs.observe(document.body, { attributes: true, attributeFilter: ['data-active-view'] });
+    }
   }
 
   window.ThemeStudio = {
@@ -3089,8 +3162,8 @@
   };
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', mountThemeStudio);
+    document.addEventListener('DOMContentLoaded', bootThemeStudio);
   } else {
-    mountThemeStudio();
+    bootThemeStudio();
   }
 })();

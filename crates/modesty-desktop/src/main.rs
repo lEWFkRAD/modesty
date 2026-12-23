@@ -1,16 +1,17 @@
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::net::TcpStream;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-use tao::window::{Icon, Window, WindowBuilder};
-use wry::http::header::{HeaderValue, CONTENT_TYPE};
+use tao::window::{Icon, ResizeDirection, Window, WindowBuilder};
+use wry::http::header::{HeaderValue, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE};
 use wry::http::{Response, StatusCode};
 use wry::{NewWindowResponse, PermissionKind, PermissionResponse, WebView, WebViewBuilder};
 
@@ -42,16 +43,104 @@ struct AppConfig {
     api_base: String,
     api_token: String,
     bind_addr: String,
+    client_origin: String,
     glass_window: bool,
     backend_child: Arc<Mutex<Option<Child>>>,
+}
+
+const MAX_CACHED_ASSET_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_CACHED_ASSET_ENTRIES: usize = 128;
+
+struct CachedAsset {
+    mtime: Option<SystemTime>,
+    bytes: Vec<u8>,
+}
+
+struct ProtocolAssetCache {
+    entries: Mutex<HashMap<PathBuf, CachedAsset>>,
+}
+
+impl ProtocolAssetCache {
+    fn new() -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn read_file(&self, target: &Path) -> std::io::Result<Vec<u8>> {
+        let meta = fs::metadata(target)?;
+        let len = meta.len();
+        let mtime = meta.modified().ok();
+        if len <= MAX_CACHED_ASSET_BYTES {
+            if let Ok(guard) = self.entries.lock() {
+                if let Some(entry) = guard.get(target) {
+                    if entry.mtime == mtime {
+                        return Ok(entry.bytes.clone());
+                    }
+                }
+            }
+        }
+        let bytes = fs::read(target)?;
+        if len <= MAX_CACHED_ASSET_BYTES {
+            if let Ok(mut guard) = self.entries.lock() {
+                if guard.len() >= MAX_CACHED_ASSET_ENTRIES && !guard.contains_key(target) {
+                    guard.clear();
+                }
+                guard.insert(
+                    target.to_path_buf(),
+                    CachedAsset {
+                        mtime,
+                        bytes: bytes.clone(),
+                    },
+                );
+            }
+        }
+        Ok(bytes)
+    }
 }
 
 fn home_dir() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
+fn expand_tilde(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed == "~" {
+        return home_dir();
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
+        return home_dir().join(rest);
+    }
+    PathBuf::from(trimmed)
+}
+
 fn modesty_dir() -> PathBuf {
-    home_dir().join(".modesty")
+    if let Ok(override_dir) = std::env::var("MODESTY_DATA_DIR") {
+        let trimmed = override_dir.trim();
+        if !trimmed.is_empty() {
+            return expand_tilde(trimmed);
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            let trimmed = local_app_data.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("Modesty");
+            }
+        }
+        if let Some(local_dir) = dirs::data_local_dir() {
+            return local_dir.join("Modesty");
+        }
+        home_dir().join("AppData").join("Local").join("Modesty")
+    }
+    #[cfg(not(windows))]
+    {
+        home_dir().join(".modesty")
+    }
 }
 
 fn desktop_prefs_path() -> PathBuf {
@@ -112,6 +201,27 @@ fn normalize_ui_scale(raw: f64) -> f64 {
     }
 }
 
+fn resolve_desktop_dir_from_exe(exe: &Path) -> Option<PathBuf> {
+    if let Some(exe_dir) = exe.parent() {
+        // macOS .app bundle: Modesty.app/Contents/MacOS/modesty-desktop -> ../Resources/desktop
+        if let Some(parent) = exe_dir.parent() {
+            for rel in ["Resources/desktop", "share/modesty/desktop"] {
+                let cand = parent.join(rel);
+                if cand.join("renderer/index.html").is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    for ancestor in exe.ancestors() {
+        let cand = ancestor.join("desktop");
+        if cand.join("renderer/index.html").is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
 fn resolve_desktop_dir() -> PathBuf {
     if let Ok(env_dir) = std::env::var("MODESTY_DESKTOP_DIR") {
         let p = PathBuf::from(env_dir);
@@ -122,7 +232,7 @@ fn resolve_desktop_dir() -> PathBuf {
     if let Ok(env_data) = std::env::var("MODESTY_DATA_DIR") {
         let trimmed = env_data.trim();
         if !trimmed.is_empty() {
-            let p = PathBuf::from(trimmed).join("desktop");
+            let p = expand_tilde(trimmed).join("desktop");
             if p.join("renderer/index.html").is_file() {
                 return p;
             }
@@ -133,11 +243,8 @@ fn resolve_desktop_dir() -> PathBuf {
         return installed_cand;
     }
     if let Ok(exe) = std::env::current_exe() {
-        for ancestor in exe.ancestors() {
-            let cand = ancestor.join("desktop");
-            if cand.join("renderer/index.html").is_file() {
-                return cand;
-            }
+        if let Some(found) = resolve_desktop_dir_from_exe(&exe) {
+            return found;
         }
     }
     let cwd_cand = PathBuf::from("desktop");
@@ -334,11 +441,25 @@ fn mime_for_path(path: &Path) -> &'static str {
 }
 
 fn build_response(status: StatusCode, content_type: &str, body: Vec<u8>) -> Response<Vec<u8>> {
+    let body_len = body.len();
     let mut response = Response::new(body);
     *response.status_mut() = status;
     if let Ok(value) = HeaderValue::from_str(content_type) {
         response.headers_mut().insert(CONTENT_TYPE, value);
     }
+    if let Ok(len_val) = HeaderValue::from_str(&body_len.to_string()) {
+        response.headers_mut().insert(CONTENT_LENGTH, len_val);
+    }
+    response
+}
+
+fn with_cache_control(
+    mut response: Response<Vec<u8>>,
+    directive: &'static str,
+) -> Response<Vec<u8>> {
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static(directive));
     response
 }
 
@@ -372,12 +493,19 @@ fn serve_linux_wallpaper() -> Option<Response<Vec<u8>>> {
 fn serve_wallpaper_response() -> Response<Vec<u8>> {
     #[cfg(target_os = "linux")]
     if let Some(resp) = serve_linux_wallpaper() {
-        return resp;
+        return with_cache_control(resp, "no-store");
     }
-    build_response(StatusCode::NOT_FOUND, "text/plain", b"Not found".to_vec())
+    with_cache_control(
+        build_response(StatusCode::NOT_FOUND, "text/plain", b"Not found".to_vec()),
+        "no-store",
+    )
 }
 
-fn serve_protocol_asset(desktop_dir: &Path, uri_path: &str) -> Response<Vec<u8>> {
+fn serve_protocol_asset_cached(
+    canonical_root: &Path,
+    uri_path: &str,
+    cache: Option<&ProtocolAssetCache>,
+) -> Response<Vec<u8>> {
     let raw = uri_path.trim_start_matches('/');
     let rel = if raw.is_empty() {
         "renderer/index.html"
@@ -394,11 +522,18 @@ fn serve_protocol_asset(desktop_dir: &Path, uri_path: &str) -> Response<Vec<u8>>
             }
         }
     }
-    let full = desktop_dir.join(&clean);
-    match (desktop_dir.canonicalize(), full.canonicalize()) {
-        (Ok(root), Ok(target)) if target.starts_with(&root) && target.is_file() => {
-            match fs::read(&target) {
-                Ok(bytes) => build_response(StatusCode::OK, mime_for_path(&target), bytes),
+    let full = canonical_root.join(&clean);
+    match full.canonicalize() {
+        Ok(target) if target.starts_with(canonical_root) && target.is_file() => {
+            let read_res = match cache {
+                Some(c) => c.read_file(&target),
+                None => fs::read(&target),
+            };
+            match read_res {
+                Ok(bytes) => with_cache_control(
+                    build_response(StatusCode::OK, mime_for_path(&target), bytes),
+                    "private, max-age=3600",
+                ),
                 Err(_) => build_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "text/plain",
@@ -408,6 +543,14 @@ fn serve_protocol_asset(desktop_dir: &Path, uri_path: &str) -> Response<Vec<u8>>
         }
         _ => build_response(StatusCode::NOT_FOUND, "text/plain", b"Not found".to_vec()),
     }
+}
+
+#[cfg(test)]
+fn serve_protocol_asset(desktop_dir: &Path, uri_path: &str) -> Response<Vec<u8>> {
+    let Ok(root) = desktop_dir.canonicalize() else {
+        return build_response(StatusCode::NOT_FOUND, "text/plain", b"Not found".to_vec());
+    };
+    serve_protocol_asset_cached(&root, uri_path, None)
 }
 
 fn is_sensitive_home_path(resolved: &Path, home_real: &Path) -> bool {
@@ -619,11 +762,12 @@ fn handle_ipc(ctx: IpcCtx<'_>, id: u64, cmd: &str, args: Value) {
                     "apiToken": cfg.api_token,
                     "bindAddr": cfg.bind_addr,
                     "homeDir": home_dir().to_string_lossy(),
-                    "clientOrigin": hostname_str(),
+                    "clientOrigin": cfg.client_origin,
                     "glassWindow": cfg.glass_window,
                     "glassWindowSaved": glass_saved,
                     "uiScale": ui_scale,
                     "appVersion": APP_VERSION,
+                    "frameless": !cfg.widget_mode && std::env::var("MODESTY_NATIVE_TITLEBAR").as_deref() != Ok("1"),
                     "desktopPlatform": desktop_plat,
                     "serverPlatform": server_plat,
                 }),
@@ -793,7 +937,31 @@ fn handle_ipc(ctx: IpcCtx<'_>, id: u64, cmd: &str, args: Value) {
         }
         "window:maximize" => {
             window.set_maximized(!window.is_maximized());
+            send_ipc_reply(webview, id, true, &Value::Bool(window.is_maximized()));
+        }
+        "window:is-maximized" => {
+            send_ipc_reply(webview, id, true, &Value::Bool(window.is_maximized()));
+        }
+        "window:start-drag" => {
+            let _ = window.drag_window();
             send_ipc_reply(webview, id, true, &Value::Bool(true));
+        }
+        "window:start-resize" => {
+            let dir = match args.get("dir").and_then(|v| v.as_str()).unwrap_or("") {
+                "n" => Some(ResizeDirection::North),
+                "s" => Some(ResizeDirection::South),
+                "e" => Some(ResizeDirection::East),
+                "w" => Some(ResizeDirection::West),
+                "ne" => Some(ResizeDirection::NorthEast),
+                "nw" => Some(ResizeDirection::NorthWest),
+                "se" => Some(ResizeDirection::SouthEast),
+                "sw" => Some(ResizeDirection::SouthWest),
+                _ => None,
+            };
+            if let Some(d) = dir {
+                let _ = window.drag_resize_window(d);
+            }
+            send_ipc_reply(webview, id, true, &Value::Bool(dir.is_some()));
         }
         "window:close" => {
             send_ipc_reply(webview, id, true, &Value::Bool(true));
@@ -826,7 +994,7 @@ fn handle_ipc(ctx: IpcCtx<'_>, id: u64, cmd: &str, args: Value) {
                 &json!({
                     "apiBase": cfg.api_base,
                     "apiToken": cfg.api_token,
-                    "clientOrigin": hostname_str(),
+                    "clientOrigin": cfg.client_origin,
                     "shortcut": std::env::var("MODESTY_WIDGET_SHORTCUT").unwrap_or_else(|_| "CommandOrControl+Shift+M".into()),
                     "platform": std::env::consts::OS,
                     "prefs": load_widget_prefs(),
@@ -1038,6 +1206,7 @@ fn main() -> wry::Result<()> {
         api_base,
         api_token,
         bind_addr,
+        client_origin: hostname_str(),
         glass_window,
         backend_child: backend_child.clone(),
     };
@@ -1060,13 +1229,22 @@ fn main() -> wry::Result<()> {
             .with_min_inner_size(LogicalSize::new(WIDGET_COMPACT_W, WIDGET_COMPACT_H))
             .with_decorations(false)
             .with_transparent(true)
+            .with_background_color((0, 0, 0, 0))
             .with_resizable(false)
             .with_always_on_top(pinned)
     } else {
-        wb.with_title("Modesty")
+        let native_bar = std::env::var("MODESTY_NATIVE_TITLEBAR").as_deref() == Ok("1");
+        let main_wb = wb
+            .with_title("Modesty")
             .with_inner_size(LogicalSize::new(1340.0, 860.0))
             .with_min_inner_size(LogicalSize::new(920.0, 620.0))
-            .with_transparent(glass_window)
+            .with_decorations(native_bar)
+            .with_transparent(glass_window);
+        if glass_window {
+            main_wb.with_background_color((0, 0, 0, 0))
+        } else {
+            main_wb
+        }
     };
     #[cfg(windows)]
     let wb = if glass_window && !widget_mode {
@@ -1095,7 +1273,11 @@ fn main() -> wry::Result<()> {
         frost_chat_window(&window);
     }
 
-    let proto_dir = desktop_dir.clone();
+    let proto_root = desktop_dir
+        .canonicalize()
+        .unwrap_or_else(|_| desktop_dir.clone());
+    let proto_cache = Arc::new(ProtocolAssetCache::new());
+    let debug_protocol = std::env::var_os("MODESTY_DESKTOP_DEBUG").is_some();
     let ipc_proxy = proxy.clone();
     let ext_proxy = proxy.clone();
     let start_url = if widget_mode {
@@ -1121,11 +1303,13 @@ fn main() -> wry::Result<()> {
         .with_initialization_script(BRIDGE_JS)
         .with_custom_protocol("modesty".into(), move |_id, req| {
             let path = req.uri().path();
-            eprintln!("[modesty-desktop] protocol request: {path}");
+            if debug_protocol {
+                eprintln!("[modesty-desktop] protocol request: {path}");
+            }
             let resp = if path.trim_start_matches('/') == "__wallpaper" {
                 serve_wallpaper_response()
             } else {
-                serve_protocol_asset(&proto_dir, path)
+                serve_protocol_asset_cached(&proto_root, path, Some(&proto_cache))
             };
             resp.map(Into::into)
         })
@@ -1480,5 +1664,85 @@ mod tests {
             mime_for_path(Path::new("no-extension")),
             "application/octet-stream"
         );
+    }
+
+    #[test]
+    fn expand_tilde_expands_home_prefix() {
+        let home = home_dir();
+        assert_eq!(expand_tilde("~"), home);
+        assert_eq!(expand_tilde("~/custom"), home.join("custom"));
+        assert_eq!(expand_tilde(r"~\custom"), home.join("custom"));
+        assert_eq!(expand_tilde("/abs/path"), PathBuf::from("/abs/path"));
+    }
+
+    #[test]
+    fn resolve_desktop_dir_from_exe_handles_macos_app_and_linux_fhs() {
+        let tmp =
+            std::env::temp_dir().join(format!("modesty-desktop-paths-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+
+        // macOS .app layout: Modesty.app/Contents/MacOS/modesty-desktop -> Contents/Resources/desktop
+        let mac_exe = tmp.join("Modesty.app/Contents/MacOS/modesty-desktop");
+        let mac_res = tmp.join("Modesty.app/Contents/Resources/desktop/renderer");
+        fs::create_dir_all(mac_exe.parent().unwrap()).unwrap();
+        fs::create_dir_all(&mac_res).unwrap();
+        fs::write(mac_res.join("index.html"), "<!doctype html>").unwrap();
+        assert_eq!(
+            resolve_desktop_dir_from_exe(&mac_exe),
+            Some(tmp.join("Modesty.app/Contents/Resources/desktop"))
+        );
+
+        // Linux FHS layout: <prefix>/bin/modesty-desktop -> <prefix>/share/modesty/desktop
+        let lin_exe = tmp.join("usr/bin/modesty-desktop");
+        let lin_share = tmp.join("usr/share/modesty/desktop/renderer");
+        fs::create_dir_all(lin_exe.parent().unwrap()).unwrap();
+        fs::create_dir_all(&lin_share).unwrap();
+        fs::write(lin_share.join("index.html"), "<!doctype html>").unwrap();
+        assert_eq!(
+            resolve_desktop_dir_from_exe(&lin_exe),
+            Some(tmp.join("usr/share/modesty/desktop"))
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn serve_protocol_asset_cached_sets_cache_headers_and_refreshes_on_change() {
+        let dir = temp_dir("serve-cache");
+        let renderer = dir.join("renderer");
+        fs::create_dir_all(&renderer).expect("create renderer dir");
+        let app_path = renderer.join("app.js");
+        fs::write(&app_path, b"v1").expect("write v1");
+
+        let root = dir.canonicalize().expect("canonicalize root");
+        let cache = ProtocolAssetCache::new();
+
+        let r1 = serve_protocol_asset_cached(&root, "/renderer/app.js", Some(&cache));
+        assert_eq!(r1.status(), StatusCode::OK);
+        assert_eq!(
+            r1.headers()
+                .get(CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("private, max-age=3600")
+        );
+        assert_eq!(
+            r1.headers()
+                .get(CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok()),
+            Some("2")
+        );
+        assert_eq!(r1.into_body(), b"v1");
+
+        // Second read serves cached bytes.
+        let r2 = serve_protocol_asset_cached(&root, "/renderer/app.js", Some(&cache));
+        assert_eq!(r2.into_body(), b"v1");
+
+        // Changing content and advancing mtime invalidates cache cleanly.
+        std::thread::sleep(Duration::from_millis(15));
+        fs::write(&app_path, b"version-2").expect("write v2");
+        let r3 = serve_protocol_asset_cached(&root, "/renderer/app.js", Some(&cache));
+        assert_eq!(r3.into_body(), b"version-2");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

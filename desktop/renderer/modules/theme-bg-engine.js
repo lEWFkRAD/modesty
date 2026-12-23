@@ -851,13 +851,40 @@
   }
 
   const loadedImages = new Map();
+  const canvasSizeCache = new WeakMap();
+  const canvasResizeObserver = typeof ResizeObserver === 'function'
+    ? new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          const rect = entry.contentRect;
+          if (rect && rect.width > 0 && rect.height > 0) {
+            canvasSizeCache.set(entry.target, { w: rect.width, h: rect.height });
+          }
+        }
+      })
+    : null;
 
-  function renderFrame(canvas, doc, timeSec, energyOverride) {
+  function getCanvasCssSize(canvas, dpr) {
+    let cached = canvasSizeCache.get(canvas);
+    if (!cached) {
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        cached = { w: rect.width, h: rect.height };
+        canvasSizeCache.set(canvas, cached);
+        if (canvasResizeObserver) {
+          try { canvasResizeObserver.observe(canvas); } catch {}
+        }
+      } else {
+        return { w: (canvas.width / dpr) || 260, h: (canvas.height / dpr) || 180 };
+      }
+    }
+    return cached;
+  }
+
+  function renderFrame(canvas, doc, timeSec, energyOverride, renderOpts) {
     if (!canvas || !doc) return;
-    const rect = canvas.getBoundingClientRect();
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const cssW = rect.width || (canvas.width / dpr) || 260;
-    const cssH = rect.height || (canvas.height / dpr) || 180;
+    const maxDpr = (renderOpts && renderOpts.maxDpr) || 2;
+    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+    const { w: cssW, h: cssH } = getCanvasCssSize(canvas, dpr);
     const w = Math.max(64, Math.round(cssW * dpr));
     const h = Math.max(48, Math.round(cssH * dpr));
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
@@ -925,8 +952,9 @@
 
   function createAnimator(getCanvasesAndDocs, options) {
     const opts = options || {};
-    let rafId = 0, running = false, startMs = performance.now(), elapsedSec = 0;
+    let rafId = 0, running = false, startMs = performance.now(), elapsedSec = 0, lastDrawMs = 0;
     let viewObserver = null;
+    const isAmbientDesktop = opts.onlyWhenView === 'chat';
 
     function isActiveNow() {
       if (!running || document.hidden) return false;
@@ -937,6 +965,7 @@
     function scheduleIfActive() {
       if (rafId || !isActiveNow()) return;
       startMs = performance.now();
+      lastDrawMs = 0;
       rafId = requestAnimationFrame(tick);
     }
 
@@ -954,12 +983,20 @@
       if (!isActiveNow()) return;
       rafId = requestAnimationFrame(tick);
 
+      // Pace full-viewport ambient desktop shaders to ~30fps at rest and ramp
+      // immediately to 60fps when streaming or energy pulses are active.
+      if (isAmbientDesktop && !streamingActive && smoothEnergy < 0.05 && lastDrawMs && (now - lastDrawMs) < 31) {
+        return;
+      }
+      lastDrawMs = now;
+
       const items = getCanvasesAndDocs();
       if (!items || !items.length) return;
       const dt = Math.min(0.05, Math.max(0, (now - startMs) / 1000));
       startMs = now;
       elapsedSec += dt;
       const energy = sampleEnergy(now);
+      const frameOpts = isAmbientDesktop ? { maxDpr: 1.5 } : undefined;
 
       for (const item of items) {
         if (!item || !item.canvas || !item.canvas.isConnected || !item.doc) continue;
@@ -967,7 +1004,7 @@
         const isAnimatedBg = item.doc.background && item.doc.background.type === 'pattern';
         if (!isAnimatedBg || animLvl === 'off' || (opts.isPaused && opts.isPaused())) continue;
         const speed = animLvl === 'reduced' ? 0.30 : 1.0;
-        renderFrame(item.canvas, item.doc, elapsedSec * speed, energy);
+        renderFrame(item.canvas, item.doc, elapsedSec * speed, energy, frameOpts);
       }
     }
 

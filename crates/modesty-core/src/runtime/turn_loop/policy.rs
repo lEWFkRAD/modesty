@@ -613,8 +613,7 @@ fn parse_shell_segment(seg: &str) -> ParsedSegment {
             }
             if ch == '>' {
                 // Separate fd prefix like `2>` or `&>` or `1>` from the redirection op.
-                let prefix_is_fd =
-                    !cur_quoted && matches!(cur.as_str(), "1" | "2" | "&");
+                let prefix_is_fd = !cur_quoted && matches!(cur.as_str(), "1" | "2" | "&");
                 if prefix_is_fd {
                     cur.clear();
                 } else {
@@ -721,10 +720,7 @@ fn segment_is_likely_mutating(seg: &str) -> bool {
         return false;
     }
     let parsed = parse_shell_segment(seg);
-    let is_test_bracket = parsed
-        .words
-        .first()
-        .is_some_and(|w| w == "[" || w == "[[");
+    let is_test_bracket = parsed.words.first().is_some_and(|w| w == "[" || w == "[[");
     if !is_test_bracket
         && parsed
             .redirect_targets
@@ -768,7 +764,11 @@ fn segment_is_likely_mutating(seg: &str) -> bool {
             .is_some_and(|sub| sub.eq_ignore_ascii_case("fix")),
         "rustfmt" | "patch" => true,
         "set-content" | "add-content" | "out-file" => {
-            let non_flags: Vec<&str> = rest.iter().copied().filter(|a| !a.starts_with('-')).collect();
+            let non_flags: Vec<&str> = rest
+                .iter()
+                .copied()
+                .filter(|a| !a.starts_with('-'))
+                .collect();
             non_flags.is_empty() || non_flags.iter().any(|a| !is_benign_shell_target(a))
         }
         "sed" => {
@@ -778,7 +778,11 @@ fn segment_is_likely_mutating(seg: &str) -> bool {
             if !in_place {
                 return false;
             }
-            let non_flags: Vec<&str> = rest.iter().copied().filter(|a| !a.starts_with('-')).collect();
+            let non_flags: Vec<&str> = rest
+                .iter()
+                .copied()
+                .filter(|a| !a.starts_with('-'))
+                .collect();
             // First non-flag arg is the sed script unless `-e`/`-f` was used.
             let has_script_flag = rest.iter().any(|a| *a == "-e" || *a == "-f");
             let file_args = if has_script_flag {
@@ -811,7 +815,11 @@ fn segment_is_likely_mutating(seg: &str) -> bool {
             if let Some(dir) = target_dir {
                 return is_mutating_target_path(dir);
             }
-            let non_flags: Vec<&str> = rest.iter().copied().filter(|a| !a.starts_with('-')).collect();
+            let non_flags: Vec<&str> = rest
+                .iter()
+                .copied()
+                .filter(|a| !a.starts_with('-'))
+                .collect();
             non_flags
                 .last()
                 .copied()

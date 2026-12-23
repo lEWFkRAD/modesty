@@ -1207,6 +1207,7 @@ class UnifiedGhosthand:
         self.desktop_win_index = FastX11WindowIndex(display=self.desktop_env.get("DISPLAY", ":0"), ttl_s=0.6)
         self.desktop_input = DirectXTestInput(display=self.desktop_env.get("DISPLAY", ":0"))
         self.desktop_wayland = WaylandShmDesktopCapture(self.desktop_env, idle_timeout_s=30.0)
+        self._last_env_refresh_ts: float = time.monotonic()
         self.last_desktop_backend: str = "wayland_pipewire" if self.desktop_wayland.is_wayland else "x11"
         self.atspi = DirectCAtspiEngine()
         self.vision = InProcessDexterEngine("cuda:0" if torch.cuda.is_available() else "cpu")
@@ -1665,6 +1666,26 @@ class UnifiedGhosthand:
             self.ghost_win_index.invalidate()
         return {"ok": True, "closed": closed}
 
+    def _maybe_refresh_desktop_env(self) -> None:
+        now = time.monotonic()
+        if (now - self._last_env_refresh_ts) < 8.0:
+            return
+        self._last_env_refresh_ts = now
+        fresh = _resolve_desktop_x11_env()
+        changed = any(
+            fresh.get(k) != self.desktop_env.get(k)
+            for k in ("WAYLAND_DISPLAY", "XDG_SESSION_TYPE", "XAUTHORITY", "DISPLAY")
+        )
+        if not changed:
+            return
+        self.desktop_env = fresh
+        os.environ["DISPLAY"] = fresh.get("DISPLAY", ":0")
+        if fresh.get("XAUTHORITY"):
+            os.environ["XAUTHORITY"] = fresh["XAUTHORITY"]
+        self.desktop_win_index = FastX11WindowIndex(display=fresh.get("DISPLAY", ":0"), ttl_s=0.6)
+        self.desktop_input = DirectXTestInput(display=fresh.get("DISPLAY", ":0"))
+        self.desktop_wayland = WaylandShmDesktopCapture(self.desktop_env, idle_timeout_s=30.0)
+
     def _grab_bgr(self, workspace: str) -> tuple[np.ndarray, float]:
         if workspace == "ghost":
             assert self.ghost_shm is not None
@@ -1673,11 +1694,15 @@ class UnifiedGhosthand:
         # 1. Native Wayland compositor capture via Mutter ScreenCast -> PipeWire -> /dev/shm
         #    Captures ALL Wayland + XWayland windows across the full desktop (e.g. 5120x1440 -> 4096x1152 logical)
         wl_cap = getattr(self, "desktop_wayland", None)
+        if wl_cap is None or not wl_cap.is_wayland:
+            self._maybe_refresh_desktop_env()
+            wl_cap = getattr(self, "desktop_wayland", None)
         if wl_cap is not None and wl_cap.is_wayland:
             wl_res = wl_cap.grab_bgr(target_w=dw, target_h=dh)
             if wl_res is not None:
                 self.last_desktop_backend = "wayland_pipewire"
                 return wl_res
+            self._maybe_refresh_desktop_env()
         # 2. X11 fallback (non-Wayland sessions or if Mutter ScreenCast is unavailable)
         t0 = time.perf_counter()
         self.last_desktop_backend = "x11"

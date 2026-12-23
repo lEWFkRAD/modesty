@@ -72,9 +72,11 @@ pub(crate) fn render_split_pane(f: &mut Frame, area: Rect, state: &mut AppState)
     }
 
     let pal = state.palette();
+    let deck_bg = pal.deck_bg();
     let block = Block::default()
         .borders(Borders::LEFT)
-        .border_style(Style::default().fg(pal.border));
+        .border_style(Style::default().fg(pal.hairline))
+        .style(Style::default().bg(deck_bg));
     let raw_inner = block.inner(area);
     f.render_widget(block, area);
     let inner = Rect::new(
@@ -95,7 +97,7 @@ pub(crate) fn render_split_pane(f: &mut Frame, area: Rect, state: &mut AppState)
     f.render_widget(
         Paragraph::new(Span::styled(
             "─".repeat(chunks[1].width as usize),
-            Style::default().fg(pal.border),
+            Style::default().fg(pal.hairline),
         )),
         chunks[1],
     );

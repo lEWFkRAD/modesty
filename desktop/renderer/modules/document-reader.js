@@ -107,6 +107,7 @@
 
     const modal = document.createElement('div');
     modal.className = 'nocturne-modal wide doc-reader-modal';
+    modal.tabIndex = -1;
 
     // Header (matches native .nocturne-modal-head)
     const head = document.createElement('div');
@@ -450,7 +451,7 @@
       empty.className = 'dr-rail-empty';
       empty.textContent = backendInfo.available
         ? 'No documents yet. Drop a file above or click Scan files.'
-        : 'No OCR backend detected. Enable anydoc-mcp in Keys & Plugins or start local OCR.';
+        : 'No OCR backend detected. Enable anydoc-mcp in Connectors & Keys or start local OCR.';
       listEl.append(empty);
     } else {
       for (const it of items) {
@@ -675,7 +676,7 @@
     buildModal();
     open = true;
     modalEl.classList.remove('hidden');
-    window.StudioModules?.ModalManager?.open?.(modalEl, closeModal, { initialFocus: '#dr-scan-btn' });
+    window.StudioModules?.ModalManager?.open?.(modalEl, closeModal, { initialFocus: '.nocturne-modal' });
     updateTriggerState();
     refreshStatus();
     if (!pollTimer) {

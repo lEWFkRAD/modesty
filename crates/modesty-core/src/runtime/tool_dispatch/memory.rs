@@ -37,7 +37,11 @@ impl ModestyRuntime {
             return None;
         }
         let args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
-        let tctx = self.tool_exec_ctx(session_id, None, scope);
+        let path_rules = match self.path_rules(scope) {
+            Ok(rules) => rules,
+            Err(e) => return Some(err_out(e.to_string())),
+        };
+        let tctx = self.tool_exec_ctx(session_id, None, path_rules.as_deref());
         let out = match tool {
             BuiltinTool::ListDir => BuiltinToolExecutor::execute_list_dir(&tctx, &args).await,
             BuiltinTool::ReadFile => BuiltinToolExecutor::execute_read_file(&tctx, &args).await,

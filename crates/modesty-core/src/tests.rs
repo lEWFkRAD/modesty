@@ -2451,11 +2451,79 @@ fn test_subagent_ctx() -> SubagentWorkerCtx {
         active_model: "test".to_string(),
         active_thinking: ThinkingLevel::Off,
         active_scope: None,
+        path_rules: None,
         parent_session_id: "test-session".to_string(),
         tools: vec![],
         allowed_tools: None,
         checkpoints: None,
     }
+}
+
+/// The folders the `default` scope blocks are off limits even when no scope is chosen, and
+/// nothing else about the turn changes.
+#[tokio::test]
+async fn turns_without_a_scope_still_respect_the_blocked_folders() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = |name: &str| {
+        let d = tmp.path().join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("note.txt"), name).unwrap();
+        d.to_string_lossy().to_string()
+    };
+    let (data, home, ledger, elsewhere) = (
+        dir("data"),
+        dir("home"),
+        dir("home/ledger"),
+        dir("elsewhere"),
+    );
+    std::fs::write(
+        tmp.path().join("data/scopes.toml"),
+        format!(
+            "[scopes.default]\nname = \"default\"\nhindsight_bank = \"other-bank\"\n\
+             allowed_roots = [{home:?}]\ndenied_subpaths = [{ledger:?}]\n"
+        ),
+    )
+    .unwrap();
+    let cfg = ModestyConfig {
+        data_dir: data,
+        cwd: home.clone(),
+        ..ModestyConfig::default()
+    };
+    let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+    let sid = rt.create_session().await;
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let read = |folder: &str| ToolCall {
+        id: "r".to_string(),
+        name: "read_file".to_string(),
+        arguments: json!({"path": format!("{folder}/note.txt")}).to_string(),
+        extra_content: None,
+    };
+
+    for (folder, allowed) in [(&home, true), (&elsewhere, true), (&ledger, false)] {
+        let out = rt
+            .try_execute_memory_tool(&sid, &read(folder), None, &tx)
+            .await
+            .unwrap();
+        assert_eq!(out.ok, allowed, "{folder}: {}", out.output);
+        let ctx = rt
+            .build_subagent_worker_ctx(Default::default())
+            .await
+            .unwrap();
+        let (ok, out) =
+            crate::subagents::tools::execute_subagent_tool(&ctx, &read(folder), None, &mut false)
+                .await;
+        assert_eq!(ok, allowed, "subagent {folder}: {out}");
+        assert!(ctx.active_scope.is_none());
+    }
+    assert!(rt.resolve_scope(Some(&sid)).await.unwrap().is_none());
+
+    // A scopes file that can't be read must not lift the block.
+    std::fs::write(tmp.path().join("data/scopes.toml"), "not toml [").unwrap();
+    let out = rt
+        .try_execute_memory_tool(&sid, &read(&ledger), None, &tx)
+        .await
+        .unwrap();
+    assert!(!out.ok);
 }
 
 #[tokio::test]

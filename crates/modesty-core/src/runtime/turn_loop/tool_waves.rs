@@ -214,7 +214,10 @@ async fn execute_tool_call(
     {
         *verified_badge = env.round_verify_passed;
     }
-    if let Err(e) = enforce_scope_for_effect(scope, &rt.config.cwd, &eff) {
+    if let Err(e) = rt
+        .path_rules(scope)
+        .and_then(|rules| enforce_scope_for_effect(rules.as_deref(), &rt.config.cwd, &eff))
+    {
         let outcome = rt.effects.record_denied(sid, &eff, &e.to_string());
         return denied(tc, wire_name, outcome);
     }

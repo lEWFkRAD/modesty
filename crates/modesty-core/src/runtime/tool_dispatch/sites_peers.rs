@@ -5,9 +5,7 @@ use serde_json::{json, Value};
 use modesty_effects::{EffectDecision, EffectOutcome, EffectPolicy, EffectRequest};
 
 use crate::llm::ToolCall;
-use crate::scopes::{
-    enforce_scope_for_effect, enforce_scope_path_for_def, resolve_tool_path, ScopeDefinition,
-};
+use crate::scopes::{enforce_scope_for_effect, resolve_tool_path, ScopeDefinition};
 
 use super::helpers::{
     arg_bool, arg_first_trimmed, arg_opt_str, arg_str, arg_trimmed, arg_u64_or, err_out, ok_out,
@@ -277,7 +275,8 @@ impl ModestyRuntime {
         raw: &str,
     ) -> Result<String, String> {
         let resolved = resolve_tool_path(&self.config.cwd, raw);
-        enforce_scope_path_for_def(scope, &resolved).map_err(|e| e.to_string())?;
+        self.check_path(scope, &resolved)
+            .map_err(|e| e.to_string())?;
         Ok(resolved.to_string_lossy().into_owned())
     }
 

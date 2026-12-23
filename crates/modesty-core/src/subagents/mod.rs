@@ -373,6 +373,8 @@ pub(crate) struct SubagentWorkerCtx {
     pub(crate) active_model: String,
     pub(crate) active_thinking: ThinkingLevel,
     pub(crate) active_scope: Option<ScopeDefinition>,
+    /// What to check paths against; see `ModestyRuntime::path_rules`.
+    pub(crate) path_rules: Option<ScopeDefinition>,
     pub(crate) parent_session_id: String,
     pub(crate) tools: Vec<Value>,
     pub(crate) allowed_tools: Option<Vec<String>>,

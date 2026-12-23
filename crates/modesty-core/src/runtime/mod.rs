@@ -6,6 +6,7 @@ pub(crate) mod tool_dispatch;
 pub(crate) mod tools_spec;
 pub(crate) mod turn_loop;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1185,6 +1186,7 @@ impl ModestyRuntime {
                 self.resolve_scope(sid).await?
             }
         };
+        let path_rules = self.path_rules(active_scope.as_ref())?.map(Cow::into_owned);
         let active_model = match model_override.filter(|s| !s.trim().is_empty()) {
             Some(m) => m,
             None => self.active_model().await,
@@ -1197,7 +1199,7 @@ impl ModestyRuntime {
         cfg.harness_mode = self.active_harness_mode().await;
         if let Some(raw_cwd) = cwd_override.filter(|s| !s.trim().is_empty()) {
             let resolved = resolve_tool_path(&self.config.cwd, &raw_cwd);
-            enforce_scope_path_for_def(active_scope.as_ref(), &resolved)?;
+            enforce_scope_path_for_def(path_rules.as_ref(), &resolved)?;
             cfg.cwd = resolved.to_string_lossy().to_string();
         }
         let tools = match parent_tools {
@@ -1218,6 +1220,7 @@ impl ModestyRuntime {
             active_model,
             active_thinking,
             active_scope,
+            path_rules,
             parent_session_id: parent_session_id.to_string(),
             tools,
             allowed_tools,
@@ -1646,6 +1649,28 @@ impl ModestyRuntime {
             }
             Err(_) => anyhow::bail!("scope state is currently being updated; retry request"),
         }
+    }
+
+    /// The scope to check a turn's paths against. With no scope chosen, that is the folders
+    /// the `default` scope blocks, such as client ledgers and SSH keys.
+    ///
+    /// Use this only for checks. A turn without a scope keeps its own memory bank, tools and
+    /// name, which `resolve_scope` reports.
+    pub(crate) fn path_rules<'a>(
+        &self,
+        scope: Option<&'a ScopeDefinition>,
+    ) -> Result<Option<Cow<'a, ScopeDefinition>>> {
+        if let Some(scope) = scope {
+            return Ok(Some(Cow::Borrowed(scope)));
+        }
+        let default = self.checked_scopes()?.get("default").cloned();
+        Ok(default
+            .and_then(ScopeDefinition::blocked_folders_only)
+            .map(Cow::Owned))
+    }
+
+    pub(crate) fn check_path(&self, scope: Option<&ScopeDefinition>, path: &Path) -> Result<()> {
+        enforce_scope_path_for_def(self.path_rules(scope)?.as_deref(), path)
     }
 
     /// Enforce the active scope's `allowed_roots` and `denied_subpaths` for `path`.

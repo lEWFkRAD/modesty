@@ -27,7 +27,7 @@ fn build_tool_ctx<'a>(ctx: &'a SubagentWorkerCtx) -> ToolExecutionContext<'a> {
         session_title: None,
         cwd: &ctx.config.cwd,
         data_dir,
-        scope: ctx.active_scope.as_ref(),
+        scope: ctx.path_rules.as_ref(),
         effects: &ctx.effects,
         plugins: &ctx.plugins,
         hindsight: &ctx.hindsight,
@@ -179,7 +179,7 @@ pub(crate) async fn subagent_effect_dispatch(
     {
         *verified_badge = *last_verify_passed;
     }
-    if let Err(e) = enforce_scope_for_effect(ctx.active_scope.as_ref(), &ctx.config.cwd, &eff) {
+    if let Err(e) = enforce_scope_for_effect(ctx.path_rules.as_ref(), &ctx.config.cwd, &eff) {
         let out = ctx
             .effects
             .record_denied(&ctx.parent_session_id, &eff, &e.to_string());
@@ -310,7 +310,8 @@ mod subagent_audit_tests {
             data_dir: PathBuf::from(&cfg.data_dir),
             active_model: "test".to_string(),
             active_thinking: ThinkingLevel::Off,
-            active_scope: Some(scope),
+            active_scope: Some(scope.clone()),
+            path_rules: Some(scope),
             parent_session_id: "sub-audit-session".to_string(),
             tools: vec![],
             allowed_tools: None,

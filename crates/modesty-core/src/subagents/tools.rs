@@ -8,7 +8,9 @@ use modesty_effects::{EffectDecision, EffectRequest, HookEvent};
 
 use crate::config::ModestyConfig;
 use crate::llm::ToolCall;
-use crate::runtime::{annotate_plugin_tool_read_only, tool_call_to_effect_with_cwd};
+use crate::runtime::{
+    annotate_plugin_tool_read_only, apply_firm_plugin_read_only_clamp, tool_call_to_effect_with_cwd,
+};
 use crate::scopes::{enforce_scope_for_effect, is_verification_command};
 use crate::tools_builtin::{BuiltinToolExecutor, ToolExecutionContext};
 
@@ -27,7 +29,7 @@ fn build_tool_ctx<'a>(ctx: &'a SubagentWorkerCtx) -> ToolExecutionContext<'a> {
         session_title: None,
         cwd: &ctx.config.cwd,
         data_dir,
-        scope: ctx.active_scope.as_ref(),
+        scope: ctx.path_rules.as_ref(),
         effects: &ctx.effects,
         plugins: &ctx.plugins,
         hindsight: &ctx.hindsight,
@@ -171,6 +173,7 @@ pub(crate) async fn subagent_effect_dispatch(
 ) -> (bool, String) {
     let mut eff = tool_call_to_effect_with_cwd(&ctx.config.cwd, tc);
     annotate_plugin_tool_read_only(&ctx.plugins, &mut eff).await;
+    apply_firm_plugin_read_only_clamp(&ctx.config.plugin_policy, &mut eff);
     // Only grant verified_badge from runtime-verified turn state, never LLM args.
     if let EffectRequest::ApplyVerifiedDiff {
         ref mut verified_badge,
@@ -179,16 +182,13 @@ pub(crate) async fn subagent_effect_dispatch(
     {
         *verified_badge = *last_verify_passed;
     }
-    if let Err(e) = enforce_scope_for_effect(ctx.active_scope.as_ref(), &ctx.config.cwd, &eff) {
+    if let Err(e) = enforce_scope_for_effect(ctx.path_rules.as_ref(), &ctx.config.cwd, &eff) {
         let out = ctx
             .effects
             .record_denied(&ctx.parent_session_id, &eff, &e.to_string());
         return (false, format!("DENIED: {}", out.output));
     }
-    let decision = match ctx.effects.evaluate(&eff) {
-        EffectDecision::Confirm if ctx.force_auto => EffectDecision::Auto,
-        other => other,
-    };
+    let decision = ctx.effects.evaluate(&eff);
     match decision {
         EffectDecision::Auto => {
             let tctx = build_tool_ctx(ctx);
@@ -313,9 +313,9 @@ mod subagent_audit_tests {
             data_dir: PathBuf::from(&cfg.data_dir),
             active_model: "test".to_string(),
             active_thinking: ThinkingLevel::Off,
-            active_scope: Some(scope),
+            active_scope: Some(scope.clone()),
+            path_rules: Some(scope),
             parent_session_id: "sub-audit-session".to_string(),
-            force_auto: true,
             tools: vec![],
             allowed_tools: None,
             checkpoints: None,

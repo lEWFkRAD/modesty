@@ -892,7 +892,7 @@ pub(crate) async fn run_subagent_worker(
                         )
                     {
                         if let Some(ref cp) = ctx.checkpoints {
-                            if enforce_scope_path_for_def(ctx.active_scope.as_ref(), cp.repo_dir())
+                            if enforce_scope_path_for_def(ctx.path_rules.as_ref(), cp.repo_dir())
                                 .is_ok()
                             {
                                 let cp_clone = cp.clone();

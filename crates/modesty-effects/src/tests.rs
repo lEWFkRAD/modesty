@@ -178,6 +178,79 @@ fn policy_enforces_canonical_workspaces_and_auto_approve_does_not_override_self_
 }
 
 #[test]
+fn confirm_always_asks_and_auto_approve_only_moves_the_visible_settings() {
+    use EffectDecision::{Auto, Confirm, Deny};
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, _) = engine(tmp.path());
+    let shell = EffectRequest::ExecCommand {
+        command: "ls".into(),
+        cwd: None,
+        timeout_secs: None,
+    };
+
+    eng.set_policy(EffectPolicy::default());
+    assert!(!eng.is_auto_approve());
+    eng.set_auto_approve(true);
+    let on = eng.policy();
+    assert_eq!(
+        [
+            on.write_file,
+            on.exec_command,
+            on.plugin_tool,
+            on.send_message
+        ],
+        [Auto, Auto, Auto, Confirm]
+    );
+    assert!(eng.is_auto_approve());
+
+    // "Ask first" on one setting is honored, and the switch no longer claims to be on.
+    eng.set_policy(EffectPolicy {
+        exec_command: Confirm,
+        ..on
+    });
+    assert_eq!(eng.evaluate(&shell), Confirm);
+    assert!(!eng.is_auto_approve());
+
+    // Off means asking, even when each setting had been "Allow" from the start.
+    eng.set_policy(EffectPolicy {
+        write_file: Auto,
+        exec_command: Auto,
+        plugin_tool: Deny,
+        ..EffectPolicy::default()
+    });
+    assert!(eng.is_auto_approve());
+    eng.set_auto_approve(false);
+    let off = eng.policy();
+    assert_eq!(
+        [off.write_file, off.exec_command, off.plugin_tool],
+        [Confirm, Confirm, Deny]
+    );
+}
+
+#[test]
+fn an_untested_diff_follows_the_file_write_setting() {
+    let diff = |verified_badge| EffectRequest::ApplyVerifiedDiff {
+        repo_dir: "/tmp/ws".into(),
+        diff: String::new(),
+        verified_badge,
+    };
+    for (write_file, untested) in [
+        (EffectDecision::Auto, EffectDecision::Auto),
+        (EffectDecision::Confirm, EffectDecision::Confirm),
+        (EffectDecision::Deny, EffectDecision::Deny),
+    ] {
+        let mut p = EffectPolicy {
+            write_file,
+            ..EffectPolicy::default()
+        };
+        assert_eq!(p.evaluate(&diff(false)), untested);
+        assert_eq!(p.evaluate(&diff(true)), EffectDecision::Auto);
+        p.allowed_workspaces = vec!["/tmp/elsewhere".into()];
+        assert_eq!(p.evaluate(&diff(true)), EffectDecision::Confirm);
+    }
+}
+
+#[test]
 fn append_only_trigger_rejects_delete_update() {
     let audit = AuditLog::in_memory().unwrap();
     let rec = AuditRecord {

@@ -19,7 +19,6 @@ use chrono::Utc;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
@@ -87,7 +86,6 @@ pub struct EffectEngine {
     redactor: Arc<RwLock<modesty_secrets::SecretRedactor>>,
     backup_root: Option<PathBuf>,
     pending: Mutex<Vec<PendingApproval>>,
-    auto_approve: AtomicBool,
     search_keys: RwLock<SearchApiKeys>,
     web_cache: Arc<WebCache>,
     hooks: HookEngine,
@@ -100,8 +98,6 @@ impl EffectEngine {
         redactor: Arc<RwLock<modesty_secrets::SecretRedactor>>,
         backup_root: Option<PathBuf>,
     ) -> Self {
-        let initial_auto = policy.write_file == EffectDecision::Auto
-            && policy.exec_command == EffectDecision::Auto;
         let data_dir = derive_data_dir(&backup_root);
         let web_cache = Arc::new(
             data_dir
@@ -119,7 +115,6 @@ impl EffectEngine {
             redactor,
             backup_root,
             pending: Mutex::new(Vec::new()),
-            auto_approve: AtomicBool::new(initial_auto),
             search_keys: RwLock::new(SearchApiKeys::default()),
             web_cache,
             hooks,
@@ -157,43 +152,29 @@ impl EffectEngine {
     }
 
     pub fn set_policy(&self, policy: EffectPolicy) {
-        let derived_auto = policy.write_file == EffectDecision::Auto
-            && policy.exec_command == EffectDecision::Auto;
         *self.policy.write().unwrap_or_else(|e| e.into_inner()) = policy;
-        if derived_auto {
-            self.auto_approve.store(true, Ordering::Release);
-        }
     }
 
+    /// See [`EffectPolicy::set_auto_approve`].
     pub fn set_auto_approve(&self, enabled: bool) {
-        self.auto_approve.store(enabled, Ordering::Release);
+        self.policy
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_auto_approve(enabled);
     }
 
     pub fn is_auto_approve(&self) -> bool {
-        self.auto_approve.load(Ordering::Acquire)
+        self.policy
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_auto_approve()
     }
 
     pub fn evaluate(&self, req: &EffectRequest) -> EffectDecision {
-        let decision = self
-            .policy
+        self.policy
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .evaluate(req);
-        match decision {
-            EffectDecision::Deny => EffectDecision::Deny,
-            // Never allow the session auto_approve toggle to silently escalate
-            // host binary self-rebuilds or external outbound messages.
-            EffectDecision::Confirm
-                if self.is_auto_approve()
-                    && !matches!(
-                        req,
-                        EffectRequest::SelfRebuild { .. } | EffectRequest::SendMessage { .. }
-                    ) =>
-            {
-                EffectDecision::Auto
-            }
-            other => other,
-        }
+            .evaluate(req)
     }
 
     pub fn queue_approval(&self, session_id: &str, req: EffectRequest) -> PendingApproval {

@@ -29,7 +29,6 @@ pub(crate) struct SubagentCallContext<'a> {
     pub(crate) active_scope: Option<ScopeDefinition>,
     pub(crate) active_model: &'a str,
     pub(crate) active_thinking: ThinkingLevel,
-    pub(crate) force_auto: bool,
     pub(crate) parent_tools: &'a [Value],
     pub(crate) tx: &'a UnboundedSender<StreamEvent>,
 }
@@ -41,7 +40,6 @@ struct SubagentCall<'a> {
     scope: Option<ScopeDefinition>,
     model: &'a str,
     thinking: ThinkingLevel,
-    force_auto: bool,
     parent_tools: &'a [Value],
     tx: &'a UnboundedSender<StreamEvent>,
 }
@@ -58,7 +56,6 @@ impl ModestyRuntime {
             scope: ctx.active_scope,
             model: ctx.active_model,
             thinking: ctx.active_thinking,
-            force_auto: ctx.force_auto,
             parent_tools: ctx.parent_tools,
             tx: ctx.tx,
         };
@@ -93,7 +90,6 @@ impl SubagentCall<'_> {
             thinking_override: Some(thinking_override.unwrap_or(self.thinking)),
             allowed_tools,
             cwd_override,
-            force_auto: self.force_auto,
             parent_tools: Some(self.parent_tools),
         }
     }

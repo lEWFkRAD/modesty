@@ -1037,8 +1037,7 @@ async function setAutoApprove(enabled) {
     const d = await r.json();
     autoApproveEnabled = Boolean(d.auto_approve);
     renderAutoExecBtn();
-    const setAuto = $('#set-auto-approve');
-    if (setAuto) setAuto.checked = autoApproveEnabled;
+    showAutoApprove(autoApproveEnabled);
   } catch {}
 }
 

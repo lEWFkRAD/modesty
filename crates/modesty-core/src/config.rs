@@ -367,6 +367,36 @@ pub struct ModestyConfig {
     /// for local/free gateways so local behavior stays unchanged.
     #[serde(default)]
     pub hosted: HostedConfig,
+    /// Whether callers on this machine, the LAN or the tailnet must present the gateway
+    /// token. The public host always requires it. Overridable via `MODESTY_GATEWAY_AUTH`.
+    #[serde(default)]
+    pub gateway_auth: GatewayAuth,
+}
+
+/// How strictly the gateway checks callers that don't arrive under the public host.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GatewayAuth {
+    /// Loopback, private and tailnet hosts need no token.
+    Off,
+    /// Like `off`, but logs each caller that `on` would refuse.
+    #[default]
+    Warn,
+    /// Every caller needs the token, except programs running as the gateway's own account.
+    On,
+}
+
+impl GatewayAuth {
+    /// An unrecognized override counts as `on`, so a typo can't leave the gateway open
+    /// unnoticed.
+    fn overridden_by(self, raw: Option<&str>) -> Self {
+        match raw.map(|r| r.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("") => self,
+            Some("off") => Self::Off,
+            Some("warn") => Self::Warn,
+            Some(_) => Self::On,
+        }
+    }
 }
 
 /// Modesty Pro hosted-gateway runtime settings (MOD-1143 / MOD-1144).
@@ -658,6 +688,7 @@ impl Default for ModestyConfig {
             proprioception: ProprioceptionConfig::default(),
             extension_controls: ExtensionControlsConfig::default(),
             hosted: HostedConfig::default(),
+            gateway_auth: GatewayAuth::default(),
         }
     }
 }
@@ -803,13 +834,23 @@ impl ModestyConfig {
         cfg
     }
 
+    /// `gateway_auth`, unless `MODESTY_GATEWAY_AUTH` overrides it.
+    pub fn effective_gateway_auth(&self) -> GatewayAuth {
+        self.gateway_auth
+            .overridden_by(std::env::var("MODESTY_GATEWAY_AUTH").ok().as_deref())
+    }
+
+    /// Save as a whole new file that replaces the old one, so a crash or a full disk can't
+    /// leave a truncated config that the next start refuses to load.
     pub fn save_to(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let body = toml::to_string_pretty(self)?;
-        std::fs::write(path, body)?;
-        Ok(())
+        // Replace the file a symlink points to, not the symlink.
+        let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        modesty_secrets::write_atomic_private(&target, body.as_bytes())
+            .with_context(|| format!("failed to save {}", target.display()))
     }
 
     fn strictest_decision(a: EffectDecision, b: EffectDecision) -> EffectDecision {
@@ -887,6 +928,7 @@ impl ModestyConfig {
 
         // Hard firm security locks (cannot be weakened by local config.toml)
         merged.auto_approve = firm.auto_approve && user.auto_approve;
+        merged.gateway_auth = firm.gateway_auth.max(user.gateway_auth);
         merged.hindsight_auto_retain = firm.hindsight_auto_retain && user.hindsight_auto_retain;
         merged.hidden_models = Self::merge_dedup_ci(&firm.hidden_models, &user.hidden_models);
         merged.policy.auto_apply_verified_diff =
@@ -1231,6 +1273,56 @@ impl From<&ModestyConfig> for LlmClientConfig {
 #[cfg(test)]
 mod config_tests {
     use super::*;
+
+    #[test]
+    fn gateway_auth_fails_closed_on_typos_and_firm_settings_win() {
+        use GatewayAuth::{Off, On, Warn};
+        assert_eq!(GatewayAuth::default(), Warn);
+        assert_eq!(On.overridden_by(None), On);
+        assert_eq!(On.overridden_by(Some(" ")), On);
+        assert_eq!(On.overridden_by(Some("off")), Off);
+        assert_eq!(Off.overridden_by(Some(" WARN ")), Warn);
+        assert_eq!(Off.overridden_by(Some("onn")), On);
+
+        let with = |gateway_auth| ModestyConfig {
+            gateway_auth,
+            ..ModestyConfig::default()
+        };
+        for (firm, user, expected) in [(On, Off, On), (Off, On, On), (Warn, Off, Warn)] {
+            let merged = ModestyConfig::merge_firm_and_local(with(firm), with(user));
+            assert_eq!(merged.gateway_auth, expected);
+        }
+        let file = toml::to_string(&with(On)).unwrap();
+        let parse = |text: &str| toml::from_str::<ModestyConfig>(text);
+        assert_eq!(parse(&file).unwrap().gateway_auth, On);
+        let line = "gateway_auth = \"on\"\n";
+        assert_eq!(parse(&file.replace(line, "")).unwrap().gateway_auth, Warn);
+        assert!(parse(&file.replace(line, "gateway_auth = \"onn\"\n")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_replaces_the_whole_file_and_keeps_symlinks() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real.toml");
+        let link = tmp.path().join("config.toml");
+        std::fs::write(&real, "model = \"old\"\n").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        let cfg = ModestyConfig {
+            model: "new".to_string(),
+            ..ModestyConfig::default()
+        };
+        cfg.save_to(&link).unwrap();
+
+        assert!(link.is_symlink());
+        assert_eq!(ModestyConfig::parse_file(&real).unwrap().model, "new");
+        let mode = std::fs::metadata(&real).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let names = std::fs::read_dir(tmp.path()).unwrap().count();
+        assert_eq!(names, 2, "no temporary file left behind");
+    }
 
     #[test]
     fn resolve_secret_handle_parses_and_resolves_vault_entries() {

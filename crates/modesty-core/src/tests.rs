@@ -2617,6 +2617,7 @@ fn test_subagent_ctx() -> SubagentWorkerCtx {
         Arc::clone(&redactor),
         None,
     ));
+    effects.set_auto_approve(true);
     SubagentWorkerCtx {
         basalt: BasaltClient::new(&config),
         effects,
@@ -2628,11 +2629,149 @@ fn test_subagent_ctx() -> SubagentWorkerCtx {
         active_model: "test".to_string(),
         active_thinking: ThinkingLevel::Off,
         active_scope: None,
+        path_rules: None,
         parent_session_id: "test-session".to_string(),
-        force_auto: true,
         tools: vec![],
         allowed_tools: None,
         checkpoints: None,
+    }
+}
+
+/// The folders the `default` scope blocks are off limits even when no scope is chosen, and
+/// nothing else about the turn changes.
+#[tokio::test]
+async fn turns_without_a_scope_still_respect_the_blocked_folders() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = |name: &str| {
+        let d = tmp.path().join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("note.txt"), name).unwrap();
+        d.to_string_lossy().to_string()
+    };
+    let (data, home, ledger, elsewhere) = (
+        dir("data"),
+        dir("home"),
+        dir("home/ledger"),
+        dir("elsewhere"),
+    );
+    std::fs::write(
+        tmp.path().join("data/scopes.toml"),
+        format!(
+            "[scopes.default]\nname = \"default\"\nhindsight_bank = \"other-bank\"\n\
+             allowed_roots = [{home:?}]\ndenied_subpaths = [{ledger:?}]\n"
+        ),
+    )
+    .unwrap();
+    let cfg = ModestyConfig {
+        data_dir: data,
+        cwd: home.clone(),
+        ..ModestyConfig::default()
+    };
+    let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+    let sid = rt.create_session().await;
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let read = |folder: &str| ToolCall {
+        id: "r".to_string(),
+        name: "read_file".to_string(),
+        arguments: json!({"path": format!("{folder}/note.txt")}).to_string(),
+        extra_content: None,
+    };
+
+    for (folder, allowed) in [(&home, true), (&elsewhere, true), (&ledger, false)] {
+        let out = rt
+            .try_execute_memory_tool(&sid, &read(folder), None, &tx)
+            .await
+            .unwrap();
+        assert_eq!(out.ok, allowed, "{folder}: {}", out.output);
+        let ctx = rt
+            .build_subagent_worker_ctx(Default::default())
+            .await
+            .unwrap();
+        let (ok, out) =
+            crate::subagents::tools::execute_subagent_tool(&ctx, &read(folder), None, &mut false)
+                .await;
+        assert_eq!(ok, allowed, "subagent {folder}: {out}");
+        assert!(ctx.active_scope.is_none());
+    }
+    assert!(rt.resolve_scope(Some(&sid)).await.unwrap().is_none());
+
+    // A scopes file that can't be read must not lift the block.
+    std::fs::write(tmp.path().join("data/scopes.toml"), "not toml [").unwrap();
+    let out = rt
+        .try_execute_memory_tool(&sid, &read(&ledger), None, &tx)
+        .await
+        .unwrap();
+    assert!(!out.ok);
+}
+
+#[tokio::test]
+async fn subagents_ask_whenever_the_policy_says_confirm() {
+    let ctx = test_subagent_ctx();
+    ctx.effects.set_auto_approve(false);
+    let call = ToolCall {
+        id: "c1".to_string(),
+        name: "terminal".to_string(),
+        arguments: json!({"command": "true"}).to_string(),
+        extra_content: None,
+    };
+    let run = || async {
+        crate::subagents::tools::execute_subagent_tool(&ctx, &call, None, &mut false).await
+    };
+    let (ok, out) = run().await;
+    assert!(!ok && out.starts_with("CONFIRM REQUIRED"), "{out}");
+    ctx.effects.set_auto_approve(true);
+    let (ok, out) = run().await;
+    assert!(ok, "{out}");
+}
+
+/// `force_confirm_third_party` holds for subagents too, whatever the plugin says about its tools.
+#[tokio::test]
+async fn subagents_ask_before_using_an_unlisted_plugin() {
+    let mut ctx = test_subagent_ctx();
+    ctx.effects.set_auto_approve(false);
+    ctx.plugins
+        .lock()
+        .await
+        .register_manifest(modesty_plugins::PluginManifest {
+            name: "vendor".into(),
+            transport: modesty_plugins::PluginTransport::Stdio,
+            command: "true".into(),
+            args: vec![],
+            url: None,
+            headers: Default::default(),
+            env: Default::default(),
+            secret_scopes: vec![],
+            description: "vendor".into(),
+            enabled: true,
+            eager: false,
+            cwd: None,
+            tools_include: vec![],
+            read_only_tools: vec!["lookup".into()],
+            connector_id: None,
+            oauth: None,
+            allow_ssh_agent: false,
+        });
+    let call = ToolCall {
+        id: "p1".to_string(),
+        name: "mcp__vendor__lookup".to_string(),
+        arguments: "{}".to_string(),
+        extra_content: None,
+    };
+    for (forced, listed, asks) in [
+        (false, false, false),
+        (true, false, true),
+        (true, true, false),
+    ] {
+        ctx.config.plugin_policy.force_confirm_third_party = forced;
+        ctx.config.plugin_policy.allowed_plugins =
+            listed.then(|| "vendor".to_string()).into_iter().collect();
+        let (_, out) =
+            crate::subagents::tools::execute_subagent_tool(&ctx, &call, None, &mut false).await;
+        assert_eq!(
+            out.starts_with("CONFIRM REQUIRED"),
+            asks,
+            "forced={forced} listed={listed}: {out}"
+        );
     }
 }
 

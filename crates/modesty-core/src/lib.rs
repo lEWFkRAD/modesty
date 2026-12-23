@@ -52,8 +52,8 @@ pub use bg_tasks::{BackgroundTaskInfo, BackgroundTaskManager, BackgroundTaskOutp
 pub use checkpoints::{CheckpointInfo, CheckpointManager, CheckpointRestoreResult};
 pub use config::{
     extract_router_keys_from_vault, extract_search_keys_from_vault, resolve_secret_handle,
-    ExtensionControlsConfig, FirmPluginPolicy, HarnessMode, HostedConfig, ModelInfo, ModestyConfig,
-    OutputMode, RouterApiKeys, ThinkingLevel, TunnelConfig, TunnelKind,
+    ExtensionControlsConfig, FirmPluginPolicy, GatewayAuth, HarnessMode, HostedConfig, ModelInfo,
+    ModestyConfig, OutputMode, RouterApiKeys, ThinkingLevel, TunnelConfig, TunnelKind,
     DEFAULT_RECOMMENDATIONS_URL, DEFAULT_RELAY_URL, PLAIN_STE100_OVERLAY_HEADER,
 };
 pub use decision::{

@@ -219,7 +219,9 @@ pub fn restrict_path_to_owner(path: &Path) {
     }
 }
 
-fn write_atomic_private(path: &Path, data: &[u8]) -> Result<(), SecretError> {
+/// Write `data` to a new owner-only file beside `path`, then move it into place. Readers see
+/// either the old contents or the new, never part of a file.
+pub fn write_atomic_private(path: &Path, data: &[u8]) -> Result<(), SecretError> {
     use std::io::Write;
     let parent = path
         .parent()

@@ -577,6 +577,23 @@ async function saveModelSettings() {
   }
 }
 
+/* Auto-approve is a shortcut for these settings, so the page keeps them in step. */
+const AUTO_APPROVE_SELECTS = ['#set-pol-write', '#set-pol-exec', '#set-pol-plugin'];
+
+function showAutoApprove(enabled) {
+  const [from, to] = enabled ? ['confirm', 'auto'] : ['auto', 'confirm'];
+  for (const sel of AUTO_APPROVE_SELECTS.map((id) => $(id))) {
+    if (sel && sel.value === from) sel.value = to;
+  }
+  showAutoApproveSwitch();
+}
+
+function showAutoApproveSwitch() {
+  const chosen = AUTO_APPROVE_SELECTS.map((id) => $(id)?.value);
+  const box = $('#set-auto-approve');
+  if (box) box.checked = chosen.includes('auto') && !chosen.includes('confirm');
+}
+
 async function savePolicySettings() {
   const msg = $('#set-policy-msg');
   msg.textContent = 'Saving…';
@@ -614,6 +631,8 @@ async function savePolicySettings() {
 
 /* ── Settings Submenu Ergonomics (Memory KB meter, Audit filters, Plugin tabs) ── */
 document.addEventListener('DOMContentLoaded', () => {
+  $('#set-auto-approve')?.addEventListener('change', (e) => showAutoApprove(e.target.checked));
+  for (const id of AUTO_APPROVE_SELECTS) $(id)?.addEventListener('change', showAutoApproveSwitch);
   const memTa = $('#mem-memory');
   if (memTa) {
     memTa.addEventListener('input', updateMemoryKbMeter);

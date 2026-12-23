@@ -58,9 +58,9 @@ impl ModestyRuntime {
         let active_scope = self.resolve_scope(Some(&sid)).await?;
         let mut created_cp: Option<CheckpointInfo> = None;
         let mut outcome = if approve {
-            if let Err(e) =
-                enforce_scope_for_effect(active_scope.as_ref(), &self.config.cwd, &pending.request)
-            {
+            if let Err(e) = self.path_rules(active_scope.as_ref()).and_then(|rules| {
+                enforce_scope_for_effect(rules.as_deref(), &self.config.cwd, &pending.request)
+            }) {
                 self.effects
                     .record_denied(&sid, &pending.request, &e.to_string())
             } else {

@@ -1682,7 +1682,11 @@ async fn security_hardening_csrf_dns_rebinding_xml_logout_and_fcm() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<crate::client_conn::ClientConn>(),
+        )
+        .await;
     });
     let client = crate::build_http_client(None, None, true);
     let base = format!("http://{addr}");

@@ -48,6 +48,9 @@ Add `-EnableSage50` only on authorized accounting machines.
 
 > **One-time migration note for pre-Dec-2026 desks:** Desks whose existing `"Modesty Updater"` scheduled task still points at `%USERPROFILE%\.modesty\update-modesty.ps1` must be upgraded once via `fleet-push-modesty.ps1 -Stage push` or by running the new `install-staff.ps1` / `releases\<ver>\update-modesty.ps1`. That migrates state into `%LOCALAPPDATA%\Modesty` and repoints the scheduled tasks; all future updates then pull automatically.
 
+Keep `gateway_auth` at `warn` on staff PCs until the gateway's log shows no more callers without a token.
+`fleet-push-modesty.ps1 -Stage check` is one of them: it asks `/api/plugins` without it.
+
 ### 3. Promote canary to stable after testing
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File deploy\windows\publish-release.ps1 -PromoteCanaryToStable

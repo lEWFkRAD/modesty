@@ -6,6 +6,7 @@ pub(crate) mod tool_dispatch;
 pub(crate) mod tools_spec;
 pub(crate) mod turn_loop;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -916,7 +917,6 @@ pub(crate) struct SubagentCtxSpec<'a> {
     pub(crate) thinking_override: Option<ThinkingLevel>,
     pub(crate) allowed_tools: Option<Vec<String>>,
     pub(crate) cwd_override: Option<String>,
-    pub(crate) force_auto: bool,
     pub(crate) parent_tools: Option<&'a [Value]>,
 }
 
@@ -941,7 +941,11 @@ impl ModestyRuntime {
         let backup_root = Some(data_dir.join("backups"));
         let effects =
             EffectEngine::new(config.policy.clone(), audit, redactor.clone(), backup_root);
-        if config.auto_approve {
+        if config.auto_approve && !effects.is_auto_approve() {
+            tracing::warn!(
+                "config.toml sets auto_approve = true, so file writes, shell commands and \
+                 connector writes that it lists as \"confirm\" start as \"auto\""
+            );
             effects.set_auto_approve(true);
         }
         // Module 1: Populate search API keys from vault + env MODESTY_SEARXNG_URL
@@ -1188,7 +1192,6 @@ impl ModestyRuntime {
             thinking_override,
             allowed_tools,
             cwd_override,
-            force_auto,
             parent_tools,
         } = spec;
         let active_scope = match scope_override {
@@ -1202,6 +1205,7 @@ impl ModestyRuntime {
                 self.resolve_scope(sid).await?
             }
         };
+        let path_rules = self.path_rules(active_scope.as_ref())?.map(Cow::into_owned);
         let active_model = match model_override.filter(|s| !s.trim().is_empty()) {
             Some(m) => m,
             None => self.active_model().await,
@@ -1214,7 +1218,7 @@ impl ModestyRuntime {
         cfg.harness_mode = self.active_harness_mode().await;
         if let Some(raw_cwd) = cwd_override.filter(|s| !s.trim().is_empty()) {
             let resolved = resolve_tool_path(&self.config.cwd, &raw_cwd);
-            enforce_scope_path_for_def(active_scope.as_ref(), &resolved)?;
+            enforce_scope_path_for_def(path_rules.as_ref(), &resolved)?;
             cfg.cwd = resolved.to_string_lossy().to_string();
         }
         let tools = match parent_tools {
@@ -1235,8 +1239,8 @@ impl ModestyRuntime {
             active_model,
             active_thinking,
             active_scope,
+            path_rules,
             parent_session_id: parent_session_id.to_string(),
-            force_auto,
             tools,
             allowed_tools,
             checkpoints: Some(self.checkpoints.clone()),
@@ -1272,7 +1276,6 @@ impl ModestyRuntime {
             Some(ctx_text) => format!("{prompt_trimmed}\n\n## Context from Parent\n{ctx_text}"),
             None => prompt_trimmed.to_string(),
         };
-        let force_auto = self.effects.is_auto_approve();
         let ctx = self
             .build_subagent_worker_ctx(SubagentCtxSpec {
                 parent_session_id: &req.parent_session_id,
@@ -1280,7 +1283,6 @@ impl ModestyRuntime {
                 thinking_override: req.thinking_level,
                 allowed_tools: req.allowed_tools,
                 cwd_override: req.cwd,
-                force_auto,
                 ..Default::default()
             })
             .await?;
@@ -1322,13 +1324,11 @@ impl ModestyRuntime {
         let thinking_ov = detail_opt
             .as_ref()
             .and_then(|d| ThinkingLevel::parse_str(&d.info.thinking_level));
-        let force_auto = self.effects.is_auto_approve();
         let ctx = self
             .build_subagent_worker_ctx(SubagentCtxSpec {
                 parent_session_id: &parent_sid,
                 model_override: model_ov,
                 thinking_override: thinking_ov,
-                force_auto,
                 ..Default::default()
             })
             .await?;
@@ -1668,6 +1668,28 @@ impl ModestyRuntime {
             }
             Err(_) => anyhow::bail!("scope state is currently being updated; retry request"),
         }
+    }
+
+    /// The scope to check a turn's paths against. With no scope chosen, that is the folders
+    /// the `default` scope blocks, such as client ledgers and SSH keys.
+    ///
+    /// Use this only for checks. A turn without a scope keeps its own memory bank, tools and
+    /// name, which `resolve_scope` reports.
+    pub(crate) fn path_rules<'a>(
+        &self,
+        scope: Option<&'a ScopeDefinition>,
+    ) -> Result<Option<Cow<'a, ScopeDefinition>>> {
+        if let Some(scope) = scope {
+            return Ok(Some(Cow::Borrowed(scope)));
+        }
+        let default = self.checked_scopes()?.get("default").cloned();
+        Ok(default
+            .and_then(ScopeDefinition::blocked_folders_only)
+            .map(Cow::Owned))
+    }
+
+    pub(crate) fn check_path(&self, scope: Option<&ScopeDefinition>, path: &Path) -> Result<()> {
+        enforce_scope_path_for_def(self.path_rules(scope)?.as_deref(), path)
     }
 
     /// Enforce the active scope's `allowed_roots` and `denied_subpaths` for `path`.

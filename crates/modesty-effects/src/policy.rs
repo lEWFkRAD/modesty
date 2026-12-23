@@ -326,6 +326,32 @@ impl EffectPolicy {
         path_under_workspace(repo_dir, &self.allowed_workspaces)
     }
 
+    /// Auto-approve is a shortcut for three of the settings above, not a layer on top of
+    /// them, so what the settings say is always what happens. Outbound messages keep their
+    /// own setting, and anything blocked stays blocked.
+    pub fn set_auto_approve(&mut self, enabled: bool) {
+        let (from, to) = if enabled {
+            (EffectDecision::Confirm, EffectDecision::Auto)
+        } else {
+            (EffectDecision::Auto, EffectDecision::Confirm)
+        };
+        for decision in [
+            &mut self.write_file,
+            &mut self.exec_command,
+            &mut self.plugin_tool,
+        ] {
+            if *decision == from {
+                *decision = to;
+            }
+        }
+    }
+
+    /// On when none of those three would ask first.
+    pub fn is_auto_approve(&self) -> bool {
+        let covered = [self.write_file, self.exec_command, self.plugin_tool];
+        covered.contains(&EffectDecision::Auto) && !covered.contains(&EffectDecision::Confirm)
+    }
+
     pub fn evaluate(&self, req: &EffectRequest) -> EffectDecision {
         match req {
             EffectRequest::ApplyVerifiedDiff {
@@ -333,13 +359,13 @@ impl EffectPolicy {
                 verified_badge,
                 ..
             } => {
-                if self.auto_apply_verified_diff
-                    && *verified_badge
-                    && self.diff_is_in_allowed_workspace(repo_dir)
-                {
+                if !self.diff_is_in_allowed_workspace(repo_dir) {
+                    EffectDecision::Confirm
+                } else if self.auto_apply_verified_diff && *verified_badge {
                     EffectDecision::Auto
                 } else {
-                    EffectDecision::Confirm
+                    // An untested diff is an ordinary file write.
+                    self.write_file
                 }
             }
             EffectRequest::WriteFile { path, .. } | EffectRequest::EditFile { path, .. } => {

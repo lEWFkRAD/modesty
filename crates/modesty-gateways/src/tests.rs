@@ -1682,7 +1682,11 @@ async fn security_hardening_csrf_dns_rebinding_xml_logout_and_fcm() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<crate::client_conn::ClientConn>(),
+        )
+        .await;
     });
     let client = crate::build_http_client(None, None, true);
     let base = format!("http://{addr}");
@@ -3119,14 +3123,21 @@ async fn openai_bridge_tool_choice_none_runs_stateless_without_tools_or_session(
     assert!(content.contains("\"write_cells\""));
 
     // Verify upstream received caller system prompt verbatim and zero tools.
-    let sent = captured_body.lock().unwrap().clone().expect("upstream called");
+    let sent = captured_body
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("upstream called");
     assert!(sent.get("tools").is_none() || sent["tools"].is_null());
     assert_eq!(sent["messages"][0]["role"], "system");
     assert_eq!(sent["messages"][0]["content"], "Return workbook JSON only.");
 
     // Verify zero sessions were created in sessions.db.
     let sessions = rt_check.sessions.list_sessions().await.unwrap();
-    assert!(sessions.is_empty(), "stateless tool_choice=none must not create sessions");
+    assert!(
+        sessions.is_empty(),
+        "stateless tool_choice=none must not create sessions"
+    );
 
     server.abort();
     mock_server.abort();

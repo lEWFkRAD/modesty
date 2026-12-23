@@ -211,15 +211,16 @@ pub(crate) async fn api_save_settings(
     if let Some(dp) = req.deny_command_patterns {
         pol.deny_command_patterns = dp;
     }
-    rt.effects.set_policy(pol.clone());
-    cfg.policy = pol;
-
-    if let Some(aa) = req.auto_approve {
-        rt.effects.set_auto_approve(aa);
-        cfg.auto_approve = aa;
-    } else {
-        cfg.auto_approve = rt.effects.is_auto_approve();
+    // The settings form sends this switch along with the individual settings. It only counts
+    // when someone flipped it; otherwise it would undo an "Ask first" chosen in the same form.
+    if let Some(enabled) = req.auto_approve {
+        if enabled != rt.effects.is_auto_approve() {
+            pol.set_auto_approve(enabled);
+        }
     }
+    rt.effects.set_policy(pol.clone());
+    cfg.auto_approve = pol.is_auto_approve();
+    cfg.policy = pol;
 
     let path = rt.config.config_file_path();
     cfg.save_to(&path)
@@ -248,7 +249,8 @@ pub(crate) async fn api_set_auto_approve(
             }))
         }
     };
-    cfg.auto_approve = body.enabled;
+    cfg.policy.set_auto_approve(body.enabled);
+    cfg.auto_approve = cfg.policy.is_auto_approve();
     let _ = cfg.save_to(&rt.config.config_file_path());
     Json(json!({"ok": true, "auto_approve": rt.effects.is_auto_approve()}))
 }

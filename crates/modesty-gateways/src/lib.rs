@@ -14,6 +14,9 @@ use tracing::info;
 mod attachments;
 pub mod attention;
 mod auth;
+#[cfg(test)]
+mod auth_gate_tests;
+mod client_conn;
 mod connectors;
 mod doc_reader;
 mod oauth;
@@ -816,10 +819,14 @@ pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<
         .await
         .with_context(|| format!("failed to bind {bind_addr}"))?;
     info!("Modesty web UI listening on http://{bind_addr}");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("web server error")?;
+    announce_gateway_auth(&runtime);
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<client_conn::ClientConn>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .context("web server error")?;
     // The server has stopped: terminate tunnel workers, supervised site processes, and
     // Barbatos engine subprocesses so they do not outlive the gateway.
     if let Err(err) = state.tunnel.stop().await {
@@ -828,6 +835,21 @@ pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<
     state.setup.engine.stop().await;
     runtime.sites.shutdown_all().await;
     Ok(())
+}
+
+/// Say at startup how strict the front door is, and catch the one setting that locks
+/// everyone else out: `on` without a token to present.
+fn announce_gateway_auth(rt: &ModestyRuntime) {
+    let mode = rt.config.effective_gateway_auth();
+    info!(gateway_auth = ?mode, "callers outside the public host");
+    let data_dir = rt.data_dir_path();
+    if mode == modesty_core::GatewayAuth::On && load_gateway_token(&data_dir).is_none() {
+        tracing::error!(
+            "gateway_auth is on, but {} is missing: only programs running as this account can \
+             connect until it holds a token",
+            data_dir.join("gateway_token").display()
+        );
+    }
 }
 
 /// Resolves when the process is asked to stop (Ctrl-C, or SIGTERM e.g. from a

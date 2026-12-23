@@ -5,9 +5,7 @@ use serde_json::{json, Value};
 use modesty_effects::{EffectDecision, EffectOutcome, EffectPolicy, EffectRequest};
 
 use crate::llm::ToolCall;
-use crate::scopes::{
-    enforce_scope_for_effect, enforce_scope_path_for_def, resolve_tool_path, ScopeDefinition,
-};
+use crate::scopes::{enforce_scope_for_effect, resolve_tool_path, ScopeDefinition};
 
 use super::helpers::{
     arg_bool, arg_first_trimmed, arg_opt_str, arg_str, arg_trimmed, arg_u64_or, err_out, ok_out,
@@ -277,7 +275,8 @@ impl ModestyRuntime {
         raw: &str,
     ) -> Result<String, String> {
         let resolved = resolve_tool_path(&self.config.cwd, raw);
-        enforce_scope_path_for_def(scope, &resolved).map_err(|e| e.to_string())?;
+        self.check_path(scope, &resolved)
+            .map_err(|e| e.to_string())?;
         Ok(resolved.to_string_lossy().into_owned())
     }
 
@@ -287,7 +286,6 @@ impl ModestyRuntime {
         tc: &ToolCall,
         args: &Value,
         scope: Option<&ScopeDefinition>,
-        force_auto: bool,
     ) -> EffectOutcome {
         // MOD-262: hard-deny the peers domain at dispatch when disabled by config.
         if !self.config.extension_controls.peers_enabled {
@@ -305,10 +303,7 @@ impl ModestyRuntime {
         if let Err(e) = enforce_scope_for_effect(scope, &self.config.cwd, &eff) {
             return self.effects.record_denied(session_id, &eff, &e.to_string());
         }
-        let policy_decision = match self.effects.evaluate(&eff) {
-            EffectDecision::Confirm if force_auto => EffectDecision::Auto,
-            other => other,
-        };
+        let policy_decision = self.effects.evaluate(&eff);
         if matches!(policy_decision, EffectDecision::Deny) {
             return self
                 .effects

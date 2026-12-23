@@ -71,6 +71,22 @@ pub struct ScopeDefinition {
 }
 
 impl ScopeDefinition {
+    /// Only the folders this scope blocks: none of its allowed roots, plugins or memory bank.
+    /// `None` if it blocks nothing.
+    pub(crate) fn blocked_folders_only(self) -> Option<Self> {
+        if self.denied_subpaths.iter().all(|p| p.trim().is_empty()) {
+            return None;
+        }
+        Some(Self {
+            allowed_roots: Vec::new(),
+            enabled_plugins: Vec::new(),
+            hindsight_bank: String::new(),
+            no_rsi_export: false,
+            locked_reason: None,
+            ..self
+        })
+    }
+
     pub fn effective_verification_profile(&self) -> VerificationProfile {
         if let Some(ref v) = self.verification {
             return v.clone();

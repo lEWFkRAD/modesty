@@ -127,7 +127,6 @@ pub(super) struct TurnRunner<'a> {
     pub(super) rt: &'a ModestyRuntime,
     pub(super) sid: &'a str,
     pub(super) prompt_label: &'a str,
-    pub(super) force_auto: bool,
     pub(super) tx: UnboundedSender<StreamEvent>,
     pub(super) cancel_rx: tokio::sync::watch::Receiver<bool>,
     pub(super) active_scope: Option<ScopeDefinition>,
@@ -1244,7 +1243,7 @@ impl<'a> TurnRunner<'a> {
         let tx_ref = &self.tx;
         let tools_slice = self.tools.as_ref();
         let model = self.model.as_str();
-        let (thinking, force_auto) = (self.thinking, self.force_auto);
+        let thinking = self.thinking;
         let turn_id = self.turn_id.as_str();
         let turn_label = self.turn_label.as_str();
         let turn_goal = self
@@ -1279,7 +1278,6 @@ impl<'a> TurnRunner<'a> {
                         tools_slice,
                         model_ref: model,
                         active_thinking: thinking,
-                        force_auto,
                         round_verify_passed,
                         cp_flag: &cp_flag,
                         cp_lock: &cp_lock,

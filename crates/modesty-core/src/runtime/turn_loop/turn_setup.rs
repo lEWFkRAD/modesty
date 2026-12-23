@@ -28,7 +28,6 @@ use uuid::Uuid;
 pub(super) struct TurnStartParams<'a> {
     pub(super) session_id: &'a str,
     pub(super) prompt_label: &'a str,
-    pub(super) force_auto: bool,
     pub(super) images: Option<Vec<String>>,
     pub(super) model_override: Option<String>,
     pub(super) thinking_override: Option<ThinkingLevel>,
@@ -72,7 +71,6 @@ pub(super) async fn prepare_runner<'a>(
     let TurnStartParams {
         session_id,
         prompt_label,
-        force_auto,
         images,
         model_override,
         thinking_override,
@@ -316,7 +314,6 @@ pub(super) async fn prepare_runner<'a>(
         rt,
         sid: session_id,
         prompt_label,
-        force_auto,
         tx,
         cancel_rx,
         active_scope,

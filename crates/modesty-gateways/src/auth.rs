@@ -1,13 +1,14 @@
+use crate::client_conn::ClientConn;
 use crate::*;
 use anyhow::Result;
 use axum::{
     body::Body,
     extract::{Path, State},
-    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    http::{header, Extensions, HeaderMap, HeaderValue, Method, StatusCode},
     response::IntoResponse,
     Json,
 };
-use modesty_core::{ModestyRuntime, StreamEvent};
+use modesty_core::{GatewayAuth, ModestyRuntime, StreamEvent};
 use modesty_effects::{AuditRecord, EffectOutcome, PendingApproval};
 use modesty_rsi::RsiScorecard;
 use serde::Deserialize;
@@ -118,12 +119,12 @@ pub(crate) async fn host_header_guard(
     next.run(req).await
 }
 
+fn host_header(headers: &HeaderMap) -> Option<&str> {
+    headers.get(header::HOST).and_then(|v| v.to_str().ok())
+}
+
 pub(crate) fn is_public_host(headers: &HeaderMap) -> bool {
-    let host = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let normalized = normalize_host(host);
+    let normalized = normalize_host(host_header(headers).unwrap_or(""));
     if normalized.is_empty() {
         return false;
     }
@@ -208,25 +209,74 @@ pub(crate) fn auth_rate_limiter() -> &'static std::sync::Mutex<AuthRateState> {
     LIMITER.get_or_init(|| std::sync::Mutex::new(AuthRateState::default()))
 }
 
-pub(crate) fn auth_client_key(headers: &HeaderMap) -> String {
-    if let Some(cf) = headers
-        .get("cf-connecting-ip")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return cf.to_string();
+/// Who to count failed sign-ins against.
+///
+/// Forwarding headers name the real caller only when a proxy wrote them; anyone else could
+/// use them to dodge the limit, or to lock another caller out. Local callers are counted by
+/// account, so one account's bad guesses can't lock out another's programs.
+pub(crate) fn auth_client_key(headers: &HeaderMap, conn: Option<&ClientConn>) -> String {
+    let Some(conn) = conn else {
+        return "local".to_string();
+    };
+    if is_proxy(headers, conn) {
+        if let Some(caller) = forwarded_client(headers) {
+            return caller;
+        }
     }
-    if let Some(xff) = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return xff.to_string();
+    match conn.owner_uid() {
+        Some(uid) => format!("uid:{uid}"),
+        None => rate_key_for_ip(conn.peer_ip()),
     }
-    "local".to_string()
+}
+
+/// Proxies listed in `MODESTY_TRUSTED_PROXIES`, plus local ones: cloudflared and
+/// `tailscale serve` run as system accounts, or as this one.
+fn is_proxy(headers: &HeaderMap, conn: &ClientConn) -> bool {
+    const FIRST_PERSONAL_UID: u32 = 1000;
+    if is_trusted_proxy_ip(conn.peer_ip()) {
+        return true;
+    }
+    if !conn.peer_ip().is_loopback() {
+        return false;
+    }
+    if cfg!(target_os = "linux") {
+        return conn.is_own_account()
+            || conn.owner_uid().is_some_and(|uid| uid < FIRST_PERSONAL_UID);
+    }
+    !host_header(headers).is_some_and(is_loopback_host)
+}
+
+fn is_trusted_proxy_ip(ip: std::net::IpAddr) -> bool {
+    std::env::var("MODESTY_TRUSTED_PROXIES").is_ok_and(|list| {
+        list.split(',')
+            .filter_map(|entry| entry.trim().parse::<std::net::IpAddr>().ok())
+            .any(|proxy| proxy.to_canonical() == ip)
+    })
+}
+
+/// The caller a proxy speaks for. Each proxy appends to `X-Forwarded-For`, so only its last
+/// entries are reliable: take the last one that isn't itself a trusted proxy.
+fn forwarded_client(headers: &HeaderMap) -> Option<String> {
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    if let Some(ip) = header("cf-connecting-ip").and_then(|v| v.trim().parse().ok()) {
+        return Some(rate_key_for_ip(ip));
+    }
+    header("x-forwarded-for")?
+        .rsplit(',')
+        .filter_map(|entry| entry.trim().parse().ok())
+        .find(|ip| !is_trusted_proxy_ip(*ip))
+        .map(rate_key_for_ip)
+}
+
+/// One IPv6 customer controls at least a /64, so counting single addresses limits nobody.
+fn rate_key_for_ip(ip: std::net::IpAddr) -> String {
+    match ip.to_canonical() {
+        std::net::IpAddr::V4(v4) => v4.to_string(),
+        std::net::IpAddr::V6(v6) => {
+            let [a, b, c, d, ..] = v6.segments();
+            format!("{a:x}:{b:x}:{c:x}:{d:x}::/64")
+        }
+    }
 }
 
 pub(crate) fn is_auth_per_key_rate_limited(key: &str) -> bool {
@@ -405,10 +455,12 @@ pub(crate) struct AuthLoginReq {
 
 pub(crate) async fn api_auth_login(
     State(rt): State<Arc<ModestyRuntime>>,
+    extensions: Extensions,
     headers: HeaderMap,
     Json(req): Json<AuthLoginReq>,
 ) -> axum::response::Response {
-    let client_key = auth_client_key(&headers);
+    let conn = ClientConn::of(&extensions);
+    let client_key = auth_client_key(&headers, conn);
     if is_auth_per_key_rate_limited(&client_key) {
         return rate_limited_response();
     }
@@ -438,7 +490,7 @@ pub(crate) async fn api_auth_login(
             (StatusCode::OK, resp_headers, Json(json!({ "ok": true }))).into_response()
         }
         None => {
-            if is_public_host(&headers) {
+            if token_required(&rt, &headers, conn) {
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
                     [(header::CACHE_CONTROL, "no-store")],
@@ -472,28 +524,26 @@ pub(crate) async fn api_auth_logout(headers: HeaderMap) -> impl IntoResponse {
 
 pub(crate) async fn api_auth_check(
     State(rt): State<Arc<ModestyRuntime>>,
+    extensions: Extensions,
     headers: HeaderMap,
 ) -> axum::response::Response {
+    let conn = ClientConn::of(&extensions);
     let pub_host = is_public_host(&headers);
-    let hosted_strict = rt.config.hosted.enabled;
-    if !pub_host && !hosted_strict {
+    if !token_required(&rt, &headers, conn) {
         return Json(json!({
             "authenticated": true,
-            "public_host": false,
+            "public_host": pub_host,
             "auth_required": false,
         }))
         .into_response();
     }
-    let client_key = auth_client_key(&headers);
+    let client_key = auth_client_key(&headers, conn);
     let provided = extract_bearer_token(&headers).or_else(|| extract_cookie_token(&headers));
     if provided.is_some() && is_auth_per_key_rate_limited(&client_key) {
         return rate_limited_response();
     }
     let expected = load_gateway_token(&rt.data_dir_path());
-    let authenticated = match (&expected, &provided) {
-        (Some(e), Some(p)) => constant_time_eq(e.as_bytes(), p.as_bytes()),
-        _ => false,
-    };
+    let authenticated = token_matches(expected.as_deref(), provided.as_deref());
     if provided.is_some() && !authenticated {
         record_auth_failure(&client_key);
         if is_auth_global_rate_limited() {
@@ -502,17 +552,154 @@ pub(crate) async fn api_auth_check(
     }
     Json(json!({
         "authenticated": authenticated,
-        "public_host": true,
+        "public_host": pub_host,
         "auth_required": true,
     }))
     .into_response()
 }
 
-/// Token gate for the public Cloudflare hostname.
-/// Loopback callers and the tailnet Serve host are already access-controlled,
-/// so only requests arriving under `MODESTY_PUBLIC_HOST` (default `modesty.onyxisystems.com`,
-/// matched case-insensitively with optional `:port` stripped) must present the shared token
-/// from `<data_dir>/gateway_token` via:
+/// Whether this caller has to present the gateway token.
+///
+/// The public host and hosted gateways always ask for it. `gateway_auth` decides for the
+/// rest: loopback, the LAN and the tailnet.
+fn token_required(rt: &ModestyRuntime, headers: &HeaderMap, conn: Option<&ClientConn>) -> bool {
+    is_public_host(headers)
+        || rt.config.hosted.enabled
+        || (rt.config.effective_gateway_auth() == GatewayAuth::On && !is_own_program(headers, conn))
+}
+
+/// A program running as the gateway's own account needs no token: it could read the token
+/// file anyway. That leaves out requests a proxy passed on for someone else, and requests
+/// that a web page made through this account's browser.
+fn is_own_program(headers: &HeaderMap, conn: Option<&ClientConn>) -> bool {
+    const FORWARDING_HEADERS: [&str; 7] = [
+        "forwarded",
+        "via",
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-forwarded-proto",
+        "x-real-ip",
+        "cf-connecting-ip",
+    ];
+    host_header(headers).is_some_and(is_loopback_host)
+        && !FORWARDING_HEADERS.iter().any(|h| headers.contains_key(*h))
+        && !is_from_another_site(headers)
+        && conn.is_some_and(ClientConn::is_own_account)
+}
+
+/// Whether a browser sent this on behalf of a page the gateway didn't serve.
+fn is_from_another_site(headers: &HeaderMap) -> bool {
+    let value = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+    };
+    let foreign_site = value("sec-fetch-site")
+        .is_some_and(|s| !["same-origin", "none"].contains(&s.to_ascii_lowercase().as_str()));
+    let foreign_origin = headers.contains_key(header::ORIGIN)
+        && !value("origin").is_some_and(|o| origin_matches_host(headers, o));
+    foreign_site || foreign_origin
+}
+
+/// Paths that need no token: they check their own credentials, or give nothing away.
+fn is_open_path(req: &axum::http::Request<Body>) -> bool {
+    let path = req.uri().path();
+    matches!(
+        path,
+        "/api/auth/login"
+            | "/api/auth/logout"
+            | "/api/auth/check"
+            // State-verified OAuth callback; HMAC-verified Twilio and Stripe webhooks.
+            | "/api/connectors/oauth/callback"
+            | "/api/sms/twilio"
+            | "/api/pro/billing/webhook"
+            | "/api/pro/activate"
+    ) || (req.method() == Method::GET
+        && (is_static_pwa_shell_path(path) || has_theme_share_token(req.uri())))
+}
+
+/// Short-lived, theme-scoped share tokens for phone QR transfer
+/// (`GET /api/themes/{id}[/share]?share=...`).
+fn has_theme_share_token(uri: &axum::http::Uri) -> bool {
+    let Some(rest) = uri.path().strip_prefix("/api/themes/") else {
+        return false;
+    };
+    let theme_id = rest.strip_suffix("/share").unwrap_or(rest);
+    !theme_id.is_empty()
+        && !theme_id.contains('/')
+        && uri.query().is_some_and(|q| {
+            q.split('&')
+                .filter_map(|pair| pair.split_once('='))
+                .any(|(k, v)| {
+                    k == "share" && crate::routes::themes::verify_share_token(theme_id, v)
+                })
+        })
+}
+
+/// The token this request presents: a Bearer header, the session cookie or, for media and
+/// socket URLs that can't carry headers, `?token=`.
+fn presented_token(req: &axum::http::Request<Body>) -> Option<String> {
+    extract_bearer_token(req.headers())
+        .or_else(|| extract_cookie_token(req.headers()))
+        .or_else(|| {
+            is_media_path(req.uri().path())
+                .then(|| extract_query_token(req.uri().query()))
+                .flatten()
+        })
+}
+
+fn token_matches(expected: Option<&str>, provided: Option<&str>) -> bool {
+    matches!((expected, provided), (Some(e), Some(p)) if constant_time_eq(e.as_bytes(), p.as_bytes()))
+}
+
+/// Marks a health check from a caller without the token, so `/api/health` answers it with
+/// liveness only.
+#[derive(Clone, Copy)]
+pub(crate) struct TokenlessProbe;
+
+/// `gateway_auth = "warn"`: log a caller that `on` would refuse, at most hourly each.
+fn note_tokenless_caller(req: &axum::http::Request<Body>, conn: Option<&ClientConn>) {
+    const REPEAT_AFTER: Duration = Duration::from_secs(3600);
+    static SEEN: OnceLock<std::sync::Mutex<HashMap<String, std::time::Instant>>> = OnceLock::new();
+
+    // Keep file names, and anything a caller could use to flood the log, out of it.
+    let route: String = req
+        .uri()
+        .path()
+        .split('/')
+        .take(4)
+        .collect::<Vec<_>>()
+        .join("/");
+    let route: String = route.chars().take(80).collect();
+    let agent: String = req
+        .headers()
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("none")
+        .chars()
+        .take(80)
+        .collect();
+    let caller = auth_client_key(req.headers(), conn);
+
+    let Ok(mut seen) = SEEN.get_or_init(Default::default).lock() else {
+        return;
+    };
+    let now = std::time::Instant::now();
+    seen.retain(|_, at| now.saturating_duration_since(*at) < REPEAT_AFTER);
+    let key = format!("{caller} {route} {agent}");
+    if seen.len() >= 512 || seen.contains_key(&key) {
+        return;
+    }
+    seen.insert(key, now);
+    drop(seen);
+    tracing::warn!(
+        %caller, method = %req.method(), %route, %agent,
+        "caller without a gateway token; gateway_auth = \"on\" would refuse it"
+    );
+}
+
+/// Asks callers for the token in `<data_dir>/gateway_token` (see [`token_required`] for whom):
 ///   (a) `Authorization: Bearer <token>` (native iOS / API clients),
 ///   (b) `HttpOnly; Secure; SameSite=Lax` cookie `modesty_session=<token>` (Safari PWA), or
 ///   (c) `?token=<token>` on `/api/file` & `/api/raw/*` (native iOS AVPlayer/WKWebView/AsyncImage)
@@ -520,34 +707,27 @@ pub(crate) async fn api_auth_check(
 /// Fails closed when the token file is missing.
 pub(crate) async fn public_host_token_gate(
     State(rt): State<Arc<ModestyRuntime>>,
-    req: axum::http::Request<Body>,
+    mut req: axum::http::Request<Body>,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
+    let conn = ClientConn::of(req.extensions()).cloned();
+    let conn = conn.as_ref();
     let pub_host = is_public_host(req.headers());
-    let hosted_strict = rt.config.hosted.enabled;
-    if !pub_host && !hosted_strict {
-        return next.run(req).await;
-    }
-
-    let path = req.uri().path();
-    // Auth endpoints, OAuth state-verified callback, Twilio HMAC-verified webhook,
-    // and Stripe HMAC-verified billing webhook handle their own authentication.
-    // On loopback-only probes of a hosted gateway, `/api/health` remains accessible
-    // for the host supervisor's readiness/liveness poll.
-    if path == "/api/auth/login"
-        || path == "/api/auth/logout"
-        || path == "/api/auth/check"
-        || path == "/api/sms/twilio"
-        || path == "/api/connectors/oauth/callback"
-        || path == "/api/pro/billing/webhook"
-        || path == "/api/pro/activate"
-        || (hosted_strict && !pub_host && path == "/api/health")
-    {
-        return next.run(req).await;
-    }
-
-    let client_key = auth_client_key(req.headers());
     let expected = load_gateway_token(&rt.data_dir_path());
+    if !token_required(&rt, req.headers(), conn) {
+        if rt.config.effective_gateway_auth() == GatewayAuth::Warn
+            && !is_open_path(&req)
+            && req.uri().path() != "/api/health"
+            && !token_matches(expected.as_deref(), presented_token(&req).as_deref())
+            && !is_own_program(req.headers(), conn)
+        {
+            note_tokenless_caller(&req, conn);
+        }
+        return next.run(req).await;
+    }
+
+    let path = req.uri().path().to_string();
+    let client_key = auth_client_key(req.headers(), conn);
 
     // Initial bootstrap redirect: GET /?token=<valid> sets HttpOnly cookie and strips ?token= from URL
     if path == "/" && req.method() == Method::GET {
@@ -560,9 +740,11 @@ pub(crate) async fn public_host_token_gate(
                 .is_some_and(|e| constant_time_eq(e.as_bytes(), qtok.as_bytes()));
             if valid {
                 clear_auth_failures(&client_key);
-                let cookie = build_session_cookie(&qtok, true);
+                let cookie = build_session_cookie(&qtok, is_https_request(req.headers()));
+                // Relative, because `tailscale serve` strips a `/modesty` prefix we can't see.
+                let target = if pub_host { "/" } else { "?" };
                 let mut headers = HeaderMap::new();
-                headers.insert(header::LOCATION, HeaderValue::from_static("/"));
+                headers.insert(header::LOCATION, HeaderValue::from_static(target));
                 headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
                 if let Ok(val) = HeaderValue::from_str(&cookie) {
                     headers.insert(header::SET_COOKIE, val);
@@ -575,57 +757,23 @@ pub(crate) async fn public_host_token_gate(
             }
             return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
         }
-        // Serve static PWA shell so Safari can show the clean cookie-login modal
+    }
+
+    // The static PWA shell is open so Safari can show the clean cookie-login modal.
+    if is_open_path(&req) {
         return next.run(req).await;
     }
 
-    if is_static_pwa_shell_path(path) && req.method() == Method::GET {
+    let provided = presented_token(&req);
+    if provided.is_none() && path == "/api/health" && !pub_host {
+        // Local supervisors and fleet monitors poll this without a token.
+        req.extensions_mut().insert(TokenlessProbe);
         return next.run(req).await;
     }
-
-    // Short-lived, theme-scoped share tokens for phone QR transfer (GET /api/themes/{id}[/share]?share=...)
-    if req.method() == Method::GET && path.starts_with("/api/themes/") {
-        let rest = &path["/api/themes/".len()..];
-        let theme_id_opt = if let Some(id) = rest.strip_suffix("/share") {
-            (!id.contains('/') && !id.is_empty()).then_some(id)
-        } else if !rest.contains('/') && !rest.is_empty() {
-            Some(rest)
-        } else {
-            None
-        };
-        if let Some(theme_id) = theme_id_opt {
-            if let Some(q) = req.uri().query() {
-                for pair in q.split('&') {
-                    if let Some((k, v)) = pair.split_once('=') {
-                        if k == "share" && crate::routes::themes::verify_share_token(theme_id, v) {
-                            return next.run(req).await;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let bearer_tok = extract_bearer_token(req.headers());
-    let cookie_tok = extract_cookie_token(req.headers());
-    let mut provided = bearer_tok.clone().or_else(|| cookie_tok.clone());
-    let mut used_query_token = false;
-    if provided.is_none() && is_media_path(path) {
-        if let Some(qt) = extract_query_token(req.uri().query()) {
-            used_query_token = true;
-            provided = Some(qt);
-        }
-    }
-
     if provided.is_some() && is_auth_per_key_rate_limited(&client_key) {
         return rate_limited_response();
     }
-
-    let ok = match (&expected, &provided) {
-        (Some(e), Some(p)) => constant_time_eq(e.as_bytes(), p.as_bytes()),
-        _ => false,
-    };
-    if !ok {
+    if !token_matches(expected.as_deref(), provided.as_deref()) {
         if provided.is_some() {
             record_auth_failure(&client_key);
             if is_auth_global_rate_limited() {
@@ -639,13 +787,8 @@ pub(crate) async fn public_host_token_gate(
     // Bearer or ?token= on the Build Watch shell so subresources (./web/app.js, /api/state)
     // authenticate inside WKWebView/iframes without leaking a root `/` cookie.
     let should_mint_bw_cookie = (path == "/api/build-watch" || path == "/api/build-watch/")
-        && cookie_tok.is_none()
-        && (used_query_token || bearer_tok.is_some());
-    let bw_token = if should_mint_bw_cookie {
-        provided.clone()
-    } else {
-        None
-    };
+        && extract_cookie_token(req.headers()).is_none();
+    let bw_token = provided.filter(|_| should_mint_bw_cookie);
     let https = is_https_request(req.headers());
     let mut resp = next.run(req).await;
     if let Some(tok) = bw_token {
@@ -655,6 +798,14 @@ pub(crate) async fn public_host_token_gate(
         }
     }
     resp
+}
+
+/// Another web server on this machine, on any port. Its owner may be another account.
+fn is_loopback_origin(origin: &str) -> bool {
+    origin
+        .trim()
+        .split_once("://")
+        .is_some_and(|(_, rest)| is_loopback_host(rest.split('/').next().unwrap_or("")))
 }
 
 pub(crate) fn is_allowed_origin(origin_raw: &str) -> bool {
@@ -702,7 +853,27 @@ pub(crate) fn is_allowed_origin(origin_raw: &str) -> bool {
     false
 }
 
-/// CSRF / Origin / Sec-Fetch-Site guard on all mutating `/api/*` and `/v1/*` routes.
+/// Whether `origin` is the site this request was sent to: same host, same port.
+fn origin_matches_host(headers: &HeaderMap, origin: &str) -> bool {
+    let Some(host_hdr) = host_header(headers) else {
+        return false;
+    };
+    let trimmed = origin.trim().trim_end_matches('/');
+    let (is_https, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        (false, r)
+    } else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    !normalize_host(authority).is_empty()
+        && (is_https || !is_public_host(headers))
+        && authority.eq_ignore_ascii_case(host_hdr.trim())
+}
+
+/// CSRF / Origin / Sec-Fetch-Site guard on all mutating `/api/*` and `/v1/*` routes, and on
+/// WebSockets: browsers let any page open one to any host, and only the server can refuse.
 /// Allows requests with no `Origin` header (native iOS, CLI, curl) unless `Sec-Fetch-Site: cross-site`.
 /// `Origin: null` / `file://` is ONLY permitted when the request carries a valid
 /// `Authorization: Bearer <token>` OR comes from Electron targeting a loopback host (never public hosts).
@@ -719,8 +890,13 @@ pub(crate) async fn csrf_origin_guard(
     let path = req.uri().path();
     let is_api = path.starts_with("/api/") || path.starts_with("/v1/");
 
-    if is_mutating && is_api && path != "/api/sms/twilio" {
-        let headers = req.headers();
+    let headers = req.headers();
+    let is_websocket = headers
+        .get(header::UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("websocket"));
+
+    if (is_mutating || is_websocket) && is_api && path != "/api/sms/twilio" {
         let origin = headers
             .get(header::ORIGIN)
             .and_then(|v| v.to_str().ok())
@@ -731,14 +907,17 @@ pub(crate) async fn csrf_origin_guard(
             .and_then(|v| v.to_str().ok())
             .map(str::trim);
 
-        let has_valid_bearer = || {
-            let Some(provided) = extract_bearer_token(headers) else {
-                return false;
-            };
-            let Some(expected) = load_gateway_token(&rt.data_dir_path()) else {
-                return false;
-            };
-            constant_time_eq(expected.as_bytes(), provided.as_bytes())
+        // Sockets can't carry headers, so they may present the token in the URL instead.
+        let has_valid_token = || {
+            let provided = extract_bearer_token(headers).or_else(|| {
+                (is_websocket && is_media_path(path))
+                    .then(|| extract_query_token(req.uri().query()))
+                    .flatten()
+            });
+            token_matches(
+                load_gateway_token(&rt.data_dir_path()).as_deref(),
+                provided.as_deref(),
+            )
         };
         let is_electron_loopback = || {
             if is_public_host(headers) {
@@ -756,31 +935,10 @@ pub(crate) async fn csrf_origin_guard(
             is_loopback_host(host) && is_desktop_ua
         };
 
-        let is_same_origin_with_host = |orig: &str| -> bool {
-            if sec_fetch_site.is_some_and(|s| s.eq_ignore_ascii_case("cross-site")) {
-                return false;
-            }
-            let Some(host_hdr) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
-                return false;
-            };
-            let trimmed = orig.trim().trim_end_matches('/');
-            let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
-                ("https", r)
-            } else if let Some(r) = trimmed.strip_prefix("http://") {
-                ("http", r)
-            } else {
-                return false;
-            };
-            let authority = rest.split('/').next().unwrap_or("");
-            let orig_host = normalize_host(authority);
-            let req_host = normalize_host(host_hdr);
-            if orig_host.is_empty() || !orig_host.eq_ignore_ascii_case(req_host) {
-                return false;
-            }
-            if is_public_host(headers) && scheme != "https" {
-                return false;
-            }
-            authority.eq_ignore_ascii_case(host_hdr.trim())
+        let is_cross_site = sec_fetch_site.is_some_and(|s| s.eq_ignore_ascii_case("cross-site"));
+        let is_known_origin = |orig: &str| {
+            (!is_cross_site && origin_matches_host(headers, orig))
+                || (is_allowed_origin(orig) && !(is_websocket && is_loopback_origin(orig)))
         };
 
         if let Some(orig) = origin {
@@ -790,16 +948,14 @@ pub(crate) async fn csrf_origin_guard(
                 || orig.eq_ignore_ascii_case("http://modesty.localhost")
                 || orig.eq_ignore_ascii_case("https://modesty.localhost");
             if is_null_or_file {
-                if !(has_valid_bearer() || is_electron_loopback()) {
+                if !(has_valid_token() || is_electron_loopback()) {
                     return (StatusCode::FORBIDDEN, "forbidden cross-origin request")
                         .into_response();
                 }
-            } else if !(is_allowed_origin(orig) || is_same_origin_with_host(orig)) {
+            } else if !(is_known_origin(orig) || (is_websocket && has_valid_token())) {
                 return (StatusCode::FORBIDDEN, "forbidden cross-origin request").into_response();
             }
-        } else if sec_fetch_site.is_some_and(|s| s.eq_ignore_ascii_case("cross-site"))
-            && !(has_valid_bearer() || is_electron_loopback())
-        {
+        } else if is_cross_site && !(has_valid_token() || is_electron_loopback()) {
             return (StatusCode::FORBIDDEN, "forbidden cross-site request").into_response();
         }
     }

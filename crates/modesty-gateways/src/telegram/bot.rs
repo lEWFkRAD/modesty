@@ -777,9 +777,9 @@ pub(crate) async fn handle_telegram_update(
         }
     };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    // Telegram always runs in auto-approval mode (hard-deny safety rules remain enforced)
+    // Anything the policy wants confirmed comes back below with Approve / Deny buttons.
     match runtime
-        .run_turn_auto_with_images(
+        .run_turn_with_images(
             &sid,
             &text,
             if images.is_empty() {

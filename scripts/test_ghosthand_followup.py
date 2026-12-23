@@ -170,6 +170,33 @@ class TestWindow(unittest.TestCase):
         self.assertEqual(self.asked, ["how are you", "open the door to new ideas"])
 
 
+class TestWebsites(unittest.TestCase):
+    def test_known_names_and_spoken_addresses(self) -> None:
+        for said, url in {
+            "Open up Google.": "https://www.google.com",
+            "open the IRS website": "https://www.irs.gov",
+            "Go to irs dot gov": "https://irs.gov",
+            "Open YouTube in a new tab": "https://www.youtube.com",
+            "pull up Google Maps": "https://www.google.com/maps",
+            "open example.com": "https://example.com",
+        }.items():
+            self.assertEqual(voice.website_url(said), url, said)
+
+    def test_everything_else_keeps_its_old_path(self) -> None:
+        for said in (
+            "Open Thunderbird", "Open Google Chrome", "open Google and search for invoices", "go to the settings page",
+            "open the file report dot pdf", "open file:///etc/passwd", "open example.com/login", "click Google", "Google",
+        ):
+            self.assertIsNone(voice.website_url(said), said)
+
+    def test_it_opens_the_browser_and_not_the_goal_loop(self) -> None:
+        daemon = voice.AlwaysOnVoiceDaemon.__new__(voice.AlwaysOnVoiceDaemon)
+        opened: list[str] = []
+        daemon._open_website = lambda url: opened.append(url) or "website"  # type: ignore[method-assign]
+        self.assertEqual(daemon._do_command("Open up Google."), "website")
+        self.assertEqual(opened, ["https://www.google.com"])
+
+
 class TestEyeContact(unittest.TestCase):
     LEFT, MIDDLE = (0.02, 0.35, 0.10, 0.64), (0.44, 0.35, 0.52, 0.64)
 

@@ -27,6 +27,7 @@ import queue
 import re
 import signal
 import socketserver
+import subprocess
 import sys
 import threading
 import time
@@ -374,6 +375,8 @@ def pause_needed_ms(text: str) -> int:
 
 
 FOLLOWUP_S = 30.0  # after a command, how long the next one needs no wake word
+BROWSER_START_S = 6.0
+_BROWSER_TITLES = {"chrome": "Google Chrome", "firefox": "Firefox", "chromium": "Chromium", "brave": "Brave", "edge": "Edge"}
 NAME_CONVO_S = 10.0  # after "Modesty ...", and after each reply: time to go on without repeating the name
 CALL_CONVO_S = 60.0  # the same for a voice call opened from the 3D mouse
 HANDS_FREE_S = 600.0  # the same after "keep listening"
@@ -416,6 +419,35 @@ def followup_command(text: str) -> str | None:
     if len(words) < 2 or words[0] not in _FOLLOWUP_VERBS or _NOT_A_COMMAND_RE.match(low):
         return None
     return said
+
+
+_WEBSITES = {
+    "google": "https://www.google.com", "gmail": "https://mail.google.com",
+    "google calendar": "https://calendar.google.com", "google drive": "https://drive.google.com",
+    "google docs": "https://docs.google.com", "google sheets": "https://sheets.google.com",
+    "google maps": "https://www.google.com/maps", "youtube": "https://www.youtube.com",
+    "amazon": "https://www.amazon.com", "ebay": "https://www.ebay.com", "wikipedia": "https://www.wikipedia.org",
+    "github": "https://github.com", "reddit": "https://www.reddit.com", "facebook": "https://www.facebook.com",
+    "linkedin": "https://www.linkedin.com", "netflix": "https://www.netflix.com", "chatgpt": "https://chatgpt.com",
+    "irs": "https://www.irs.gov", "quickbooks online": "https://qbo.intuit.com",
+}
+_OPEN_SITE_RE = re.compile(
+    r"^(?:please\s+)?(?:open(?:\s+up)?|go\s+to|pull\s+up|bring\s+up|take\s+me\s+to|launch)\s+(?:the\s+)?(.+?)"
+    r"(?:\s+(?:website|web\s*site|site|home\s*page))?(?:\s+(?:in|on)\s+(?:my|the|a)\s+(?:new\s+)?(?:browser|tab))?$"
+)
+_DOMAIN_RE = re.compile(r"^(?:[a-z0-9][a-z0-9-]*\.)+(?:com|org|net|gov|edu|io|ai|dev|app|co|us|tv|info)$")
+
+
+def website_url(cmd: str) -> str | None:
+    """The address if `cmd` only asks to open a website: a well-known name, or a spoken one like "irs dot gov"."""
+    m = _OPEN_SITE_RE.match(re.sub(r"\s+", " ", cmd.lower()).strip(" .!?,"))
+    if not m:
+        return None
+    name = m.group(1).strip()
+    if name in _WEBSITES:
+        return _WEBSITES[name]
+    domain = re.sub(r"\s+dot\s+", ".", name)
+    return f"https://{domain}" if _DOMAIN_RE.match(domain) else None
 
 
 def continued_command(first: str, whole: str) -> str | None:
@@ -1089,6 +1121,39 @@ class AlwaysOnVoiceDaemon:
         self._note_done(cmd, res, mark, at)
         return res
 
+    def _open_website(self, url: str) -> str:
+        """Open `url` in the default browser and bring that window to the front."""
+        try:
+            # Its own scope: a browser started from here must outlive this service and its memory limit.
+            proc = subprocess.Popen(
+                ["systemd-run", "--user", "--scope", "--collect", "--quiet", "--slice=app.slice", "xdg-open", url],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            )
+            browser = subprocess.run(
+                ["xdg-settings", "get", "default-web-browser"], capture_output=True, text=True, timeout=3.0
+            ).stdout.lower()
+        except (OSError, subprocess.SubprocessError) as err:
+            self.speak_text("I couldn't open the browser.")
+            return f"website:FAILED {url} ({err})"
+        title = next((t for k, t in _BROWSER_TITLES.items() if k in browser), "")
+        deadline = time.monotonic() + BROWSER_START_S
+        while time.monotonic() < deadline:
+            if proc.poll():
+                self.speak_text("I couldn't open the browser.")
+                return f"website:FAILED {url} (exit {proc.returncode})"
+            focused = title and _http_post_json(
+                f"{self.ghosthand_url}/do",
+                {"action": "focus", "window_title": title, "workspace": "desktop", "verify": False},
+                timeout=1.5,
+            )
+            if focused and focused.get("ok"):
+                self._play_earcon("confirm")
+                return f"website:{url}"
+            if not title and proc.poll() == 0:
+                break
+            time.sleep(0.25)
+        return f"website:{url} (window not brought to the front)"
+
     def _do_command(self, cmd: str, work_target: dict[str, Any] | None = None) -> str:
         low = cmd.lower().strip(" .!?")
         # 0) Emergency stop / barge-in cancellation across TTS, Countdown, Reflex loop & Ghosthand daemon
@@ -1226,6 +1291,10 @@ class AlwaysOnVoiceDaemon:
                 f"type ({to_type})",
                 timeout=max(1.5, 0.5 + 0.01 * len(to_type)),
             )
+
+        url = website_url(cmd)
+        if url:
+            return self._open_website(url)
 
         # Optional workspace / background mode prefix ("in the background ..." / "on desktop ..." / "on ghost ...")
         # Spoken commands are about the screen in front of the user unless they say otherwise.

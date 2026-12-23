@@ -4,11 +4,12 @@
 .DESCRIPTION
     Checks a firm release channel (canary or stable) on \\WINHOST\M\modesty-deploy
     (or a local test root), verifies modesty.exe SHA-256 before touching disk,
-    updates ONLY fleet-owned files (modesty.exe, config.firm.toml, scopes.toml,
-    fleet MCP manifests, skills), preserves all user state and opt-in plugins,
-    restarts Modesty Server, and automatically rolls back if /api/health fails.
-    Then updates the desktop app when the release carries one, after checking
-    its app and Electron tree hashes against manifest.json.
+    migrates legacy ~/.modesty state to %LOCALAPPDATA%\Modesty if needed, updates
+    ONLY fleet-owned files (modesty.exe, config.firm.toml, scopes.toml, fleet MCP
+    manifests, skills), preserves all user state and opt-in plugins, restarts
+    Modesty Server, and automatically rolls back if /api/health fails. Then updates
+    the native modesty-desktop.exe app and desktop/ assets after checking their
+    SHA-256 hashes against manifest.json.
 #>
 [CmdletBinding()]
 param(
@@ -22,7 +23,22 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$DataDir = Join-Path $env:USERPROFILE ".modesty"
+function Resolve-LocalDataDir {
+    if ($env:MODESTY_DATA_DIR -and $env:MODESTY_DATA_DIR.Trim()) {
+        $raw = $env:MODESTY_DATA_DIR.Trim()
+        if ($raw -eq '~') { return $env:USERPROFILE }
+        if ($raw.StartsWith('~/') -or $raw.StartsWith('~\')) {
+            return Join-Path $env:USERPROFILE ($raw.Substring(2) -replace '/', '\')
+        }
+        return $raw
+    }
+    if ($env:LOCALAPPDATA -and $env:LOCALAPPDATA.Trim()) {
+        return Join-Path $env:LOCALAPPDATA.Trim() "Modesty"
+    }
+    return Join-Path $env:USERPROFILE "AppData\Local\Modesty"
+}
+
+$DataDir = Resolve-LocalDataDir
 $BinDir = Join-Path $env:USERPROFILE ".local\bin"
 $DestBin = Join-Path $BinDir "modesty.exe"
 $PluginsDir = Join-Path $DataDir "plugins"
@@ -73,6 +89,25 @@ if (Test-Path $StatePath) {
 if (-not $Force -and $CurrentState -and $CurrentState.version -eq $TargetVersion -and $CurrentState.sha256 -eq $ExpectedHash -and (Test-Path $DestBin)) {
     Write-Log "Up to date ($Channel @ $TargetVersion)"
     exit 0
+}
+
+# 0. Load ModestyDesktop helper from the release (or local copy) and migrate legacy ~/.modesty
+$DesktopModule = Join-Path $ReleaseDir "ModestyDesktop.psm1"
+if (-not (Test-Path $DesktopModule)) {
+    $localMod = Join-Path $DataDir "ModestyDesktop.psm1"
+    if (Test-Path $localMod) { $DesktopModule = $localMod }
+}
+if (Test-Path $DesktopModule) {
+    Import-Module $DesktopModule -Force
+    if (Get-Command Migrate-ModestyLegacyDataDir -ErrorAction SilentlyContinue) {
+        $mig = Migrate-ModestyLegacyDataDir -TargetDataDir $DataDir
+        if ($mig.migrated) {
+            Write-Log "Migrated $($mig.copied_files) user files from $($mig.legacy_dir) -> $DataDir"
+        }
+        if ($mig.config_repaired) {
+            Write-Log "Repaired stale legacy data_dir/model defaults in $DataDir\config.toml"
+        }
+    }
 }
 
 # 1. Verify SHA-256 BEFORE touching the running workstation binary (fail-closed)
@@ -159,9 +194,8 @@ $NewState = [PSCustomObject]@{
 }
 [IO.File]::WriteAllText($StatePath, ($NewState | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding($false)))
 
-# 5. Desktop app (hash-verified; a failure here never rolls back the server)
+# 5. Native desktop app (hash-verified; a failure here never rolls back the server)
 $ManifestPath = Join-Path $ReleaseDir "manifest.json"
-$DesktopModule = Join-Path $ReleaseDir "ModestyDesktop.psm1"
 $RelDesktop = $null
 if (Test-Path $ManifestPath) {
     $rel = Get-Content -Path $ManifestPath -Raw | ConvertFrom-Json
@@ -175,16 +209,56 @@ if ($RelDesktop -and (Test-Path $DesktopModule)) {
         $ShortcutDirs = @(Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs")
         $UserDesktop = [Environment]::GetFolderPath("Desktop")
         if (Test-Path (Join-Path $UserDesktop "Modesty.lnk")) { $ShortcutDirs += $UserDesktop }
-        $d = Install-ModestyDesktop `
-            -ShortcutDirs $ShortcutDirs `
-            -AppSource (Join-Path $ReleaseDir "desktop") `
-            -ElectronDist (Join-Path $DeployRoot "runtime\electron-$($RelDesktop.electron_version)") `
-            -ExpectedAppHash $RelDesktop.app_tree_sha256 `
-            -ExpectedElectronHash $RelDesktop.electron_tree_sha256
-        Write-Log "Desktop app updated (Electron $($d.electron_version))"
+
+        $relExe = Join-Path $ReleaseDir "modesty-desktop.exe"
+        $relAssets = Join-Path $ReleaseDir "desktop"
+        if ($RelDesktop.PSObject.Properties["binary_sha256"] -and (Test-Path $relExe)) {
+            $d = Install-ModestyDesktop `
+                -DesktopExe $relExe `
+                -AssetsSource $relAssets `
+                -ExpectedBinaryHash $RelDesktop.binary_sha256 `
+                -ExpectedAssetsHash $RelDesktop.assets_tree_sha256 `
+                -InstallRoot $DataDir `
+                -ShortcutDirs $ShortcutDirs
+            Write-Log "Native desktop app updated (sha256=$($d.binary_sha256.Substring(0,12)))"
+        } else {
+            Write-Log "WARNING: release desktop manifest is not native format; skipping desktop update."
+        }
     } catch {
         Write-Log "WARNING: desktop app update failed: $($_.Exception.Message)"
     }
 }
+
+# 6. Refresh helper scripts in %LOCALAPPDATA%\Modesty so scheduled tasks pick up updates
+foreach ($helper in @("ModestyDesktop.psm1", "send-heartbeat.ps1", "update-modesty.ps1")) {
+    $srcH = Join-Path $ReleaseDir $helper
+    if (Test-Path $srcH) {
+        Copy-Item -Path $srcH -Destination (Join-Path $DataDir $helper) -Force
+    }
+}
+
+# 6b. Repoint legacy ~/.modesty scheduled tasks onto %LOCALAPPDATA%\Modesty if present
+foreach ($taskSpec in @(
+    @{ Name = "Modesty Updater"; Script = "update-modesty.ps1" },
+    @{ Name = "Modesty Heartbeat"; Script = "send-heartbeat.ps1" }
+)) {
+    try {
+        $existing = Get-ScheduledTask -TaskName $taskSpec.Name -ErrorAction SilentlyContinue
+        if ($existing -and $existing.Actions.Count -gt 0) {
+            $oldArgs = [string]$existing.Actions[0].Arguments
+            $legacyPattern = [regex]::Escape((Join-Path $env:USERPROFILE ".modesty\$($taskSpec.Script)"))
+            if ($oldArgs -match $legacyPattern) {
+                $replacementPath = (Join-Path $DataDir $taskSpec.Script) -replace '\$', '$$$$'
+                $newArgs = [regex]::Replace($oldArgs, $legacyPattern, $replacementPath)
+                $newAction = New-ScheduledTaskAction -Execute $existing.Actions[0].Execute -Argument $newArgs
+                Set-ScheduledTask -TaskName $taskSpec.Name -Action $newAction | Out-Null
+                Write-Log "Migrated scheduled task '$($taskSpec.Name)' script path -> $DataDir"
+            }
+        }
+    } catch {
+        Write-Log "WARNING: could not repoint scheduled task '$($taskSpec.Name)': $($_.Exception.Message)"
+    }
+}
+
 Write-Log "OK: updated to $TargetVersion ($Channel)"
 return $NewState

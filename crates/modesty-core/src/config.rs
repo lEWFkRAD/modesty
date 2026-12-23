@@ -245,6 +245,7 @@ pub struct ModestyConfig {
     pub kernel_token_file: Option<String>,
     pub tir_mode: String,
     pub cwd: String,
+    #[serde(default = "default_modesty_data_dir_string")]
     pub data_dir: String,
     pub bind_addr: String,
     pub telegram_allowed_chat_ids: Vec<i64>,

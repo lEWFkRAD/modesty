@@ -674,6 +674,67 @@ fn firm_config_layered_merge_enforces_security_locks() {
 }
 
 #[test]
+fn windows_staff_firm_config_and_scopes_enforce_defaults_and_migration_locks() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let staff_cfg_src = repo_root.join("deploy/windows/config.staff.toml");
+    let staff_scopes_src = repo_root.join("deploy/windows/scopes.staff.toml");
+
+    let dir = std::env::temp_dir().join(format!("modesty-win-staff-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    std::fs::copy(&staff_cfg_src, dir.join("config.firm.toml")).unwrap();
+    std::fs::copy(&staff_scopes_src, dir.join("scopes.toml")).unwrap();
+
+    // Simulate an unmigrated desk config.toml still pinning retired model + legacy data_dir.
+    let staff_text = std::fs::read_to_string(&staff_cfg_src).unwrap();
+    let legacy_user_text = staff_text
+        .replace(
+            "model = \"glimmer-1.5-abliterated\"",
+            "model = \"qwen4-35b-a3b\"\ndata_dir = \"~/.modesty\"",
+        )
+        .replace(
+            "hindsight_bank = \"staff-local\"",
+            "hindsight_bank = \"staff-robin-work\"",
+        )
+        .replace("auto_approve = false", "auto_approve = true");
+    std::fs::write(dir.join("config.toml"), legacy_user_text).unwrap();
+
+    let loaded = ModestyConfig::load(Some(&dir.join("config.toml"))).unwrap();
+    assert!(loaded.firm_config_active);
+    assert_eq!(loaded.model, "glimmer-1.5-abliterated");
+    assert_eq!(
+        ModestyConfig::expand_path(&loaded.data_dir),
+        crate::config::default_modesty_data_dir()
+    );
+    assert!(!loaded.auto_approve);
+    assert_eq!(loaded.hindsight_bank, "staff-robin-work");
+    assert_eq!(loaded.hindsight_shared_bank.as_deref(), Some("firm-shared"));
+    assert_eq!(loaded.policy.write_file, EffectDecision::Confirm);
+    assert_eq!(loaded.policy.exec_command, EffectDecision::Confirm);
+    assert!(loaded.is_model_hidden("qwen4-35b-a3b"));
+
+    let scopes = crate::scopes::ScopesFile::load_or_default(&dir);
+    for scope_id in ["accounting", "default"] {
+        let def = scopes.get(scope_id).expect("staff scope must exist");
+        assert!(def.no_rsi_export, "{scope_id} must block RSI export");
+        assert!(
+            def.denied_subpaths
+                .iter()
+                .any(|p| p == "AppData/Local/Modesty/vault.enc"),
+            "{scope_id} must deny Windows LocalAppData vault"
+        );
+        assert!(
+            def.denied_subpaths
+                .iter()
+                .any(|p| p == "AppData/Local/Modesty/master.key"),
+            "{scope_id} must deny Windows LocalAppData master.key"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn builtin_tools_minimal() {
     let tools = ModestyRuntime::builtin_tool_specs();
     assert!(!tools.is_empty());

@@ -3,7 +3,7 @@
     Publishes a SHA-256 verified Modesty release bundle into the firm deploy share
     and advances the canary or stable release channel.
 .EXAMPLE
-    .\publish-release.ps1 -Version "firm-2026.12.06-1" -Channel canary
+    .\publish-release.ps1 -Version "firm-2026.12.23-1" -Channel canary
     .\publish-release.ps1 -PromoteCanaryToStable
 #>
 [CmdletBinding()]
@@ -13,8 +13,8 @@ param(
     [string]$Channel = "canary",
     [string]$DeployRoot = "\\WINHOST\M\modesty-deploy",
     [string]$BinaryPath = "",
+    [string]$DesktopBinaryPath = "",
     [string]$SkillsSource = "",
-    [string]$ElectronDist = "",
     [switch]$SkipDesktop,
     [switch]$PromoteCanaryToStable
 )
@@ -57,7 +57,7 @@ if (-not $BinaryPath) {
     $BinaryPath = Join-Path $RepoRoot "target\release\modesty.exe"
 }
 if (-not (Test-Path $BinaryPath)) {
-    throw "modesty.exe not found at $BinaryPath. Build it first."
+    throw "modesty.exe not found at $BinaryPath. Build it first (`cargo build --release -p modesty-cli -p modesty-desktop`)."
 }
 
 $ReleaseDir = Join-Path $ReleasesDir $Version
@@ -71,23 +71,31 @@ $Hash = (Get-FileHash -Path $DestBin -Algorithm SHA256).Hash.ToLowerInvariant()
 Copy-Item -Path (Join-Path $ScriptDir "config.staff.toml") -Destination (Join-Path $ReleaseDir "config.firm.toml") -Force
 Copy-Item -Path (Join-Path $ScriptDir "scopes.staff.toml") -Destination (Join-Path $ReleaseDir "scopes.staff.toml") -Force
 Copy-Item -Path (Join-Path $ScriptDir "update-modesty.ps1") -Destination (Join-Path $ReleaseDir "update-modesty.ps1") -Force
+Copy-Item -Path (Join-Path $ScriptDir "send-heartbeat.ps1") -Destination (Join-Path $ReleaseDir "send-heartbeat.ps1") -Force
 Copy-Item -Path (Join-Path $ScriptDir "ModestyDesktop.psm1") -Destination (Join-Path $ReleaseDir "ModestyDesktop.psm1") -Force
 
 foreach ($p in @("anydoc-mcp.toml", "openaccountants.toml", "zvec-grep.toml", "cua-history.toml")) {
     Copy-Item -Path (Join-Path $ScriptDir "plugins\$p") -Destination (Join-Path $RelPluginsDir $p) -Force
 }
 
-# Desktop app: full app files into the release, Electron runtime once per
-# version under runtime\, both tree-hashed into the manifest so staff PCs can
-# verify them before installing.
+# Native desktop app: modesty-desktop.exe + desktop/ renderer assets, both
+# SHA-256 verified into manifest.json before staff PCs install or update.
 $Desktop = $null
 if (-not $SkipDesktop) {
     Import-Module (Join-Path $ScriptDir "ModestyDesktop.psm1") -Force
-    if (-not $ElectronDist) {
-        $ElectronDist = Join-Path $RepoRoot "desktop\node_modules\electron\dist"
+    if (-not $DesktopBinaryPath) {
+        $siblingDesktop = Join-Path (Split-Path -Parent $BinaryPath) "modesty-desktop.exe"
+        if (Test-Path $siblingDesktop) {
+            $DesktopBinaryPath = $siblingDesktop
+        } else {
+            $DesktopBinaryPath = Join-Path $RepoRoot "target\release\modesty-desktop.exe"
+        }
     }
-    $Desktop = Publish-ModestyDesktop -DesktopSource (Join-Path $RepoRoot "desktop") -ElectronDist $ElectronDist -ReleaseDir $ReleaseDir -DeployRoot $DeployRoot
-    Write-Host "[publish-release] Staged desktop app (Electron $($Desktop.electron_version))"
+    $Desktop = Publish-ModestyDesktop `
+        -DesktopExe $DesktopBinaryPath `
+        -DesktopSource (Join-Path $RepoRoot "desktop") `
+        -ReleaseDir $ReleaseDir
+    Write-Host "[publish-release] Staged native desktop app (sha256=$($Desktop.binary_sha256.Substring(0,12)))"
 }
 
 if ($SkillsSource -and (Test-Path $SkillsSource)) {

@@ -9,15 +9,24 @@
   guards, daily loop-pass caps, and interactive yield automatically.
 #>
 param(
-    [string]$ModestyExe = "$env:USERPROFILE\modesty\target\release\modesty.exe",
-    [string]$DataDir = "$env:USERPROFILE\.modesty",
+    [string]$ModestyExe = "$env:USERPROFILE\.local\bin\modesty.exe",
+    [string]$DataDir = "",
     [int]$IntervalMinutes = 15,
     [string]$TaskName = "Modesty_Watchstander"
 )
 
 $ErrorActionPreference = "Stop"
+if (-not $DataDir) {
+    $DataDir = if ($env:MODESTY_DATA_DIR -and $env:MODESTY_DATA_DIR.Trim()) {
+        $env:MODESTY_DATA_DIR.Trim()
+    } elseif ($env:LOCALAPPDATA -and $env:LOCALAPPDATA.Trim()) {
+        Join-Path $env:LOCALAPPDATA.Trim() "Modesty"
+    } else {
+        Join-Path $env:USERPROFILE "AppData\Local\Modesty"
+    }
+}
 if (-not (Test-Path $ModestyExe)) {
-    throw "modesty.exe not found at '$ModestyExe'. Build release binary first or pass -ModestyExe."
+    throw "modesty.exe not found at '$ModestyExe'. Build/install modesty.exe first or pass -ModestyExe."
 }
 
 $argString = "--data-dir `"$DataDir`" watch tick --json"
@@ -31,4 +40,4 @@ $settings = New-ScheduledTaskSettingsSet `
     -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
 
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
-Write-Host "Registered scheduled task '$TaskName' running every $IntervalMinutes minutes."
+Write-Host "Registered scheduled task '$TaskName' running every $IntervalMinutes minutes (data_dir=$DataDir)."

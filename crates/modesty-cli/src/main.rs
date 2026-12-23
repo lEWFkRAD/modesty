@@ -15,8 +15,8 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 use modesty_core::{
-    BasaltClient, CheckpointManager, HarnessMode, ModestyConfig, ModestyRuntime, RsiPromptSpec,
-    ScopesFile, StreamEvent, ThinkingLevel, resolve_secret_handle,
+    resolve_secret_handle, BasaltClient, CheckpointManager, HarnessMode, ModestyConfig,
+    ModestyRuntime, RsiPromptSpec, ScopesFile, StreamEvent, ThinkingLevel,
 };
 use modesty_effects::AuditLog;
 use modesty_gateways::serve_web;
@@ -1216,7 +1216,11 @@ async fn cmd_ask(
 /// handle leaves the default (no bearer) rather than sending the literal handle.
 fn basalt_with_resolved_key(cli: &Cli, cfg: &ModestyConfig) -> BasaltClient {
     let basalt = BasaltClient::new(cfg);
-    let Some(raw) = cfg.api_key.as_deref().filter(|k| k.trim().starts_with("secret://")) else {
+    let Some(raw) = cfg
+        .api_key
+        .as_deref()
+        .filter(|k| k.trim().starts_with("secret://"))
+    else {
         return basalt;
     };
     let data_dir = ModestyConfig::expand_path(&cfg.data_dir);

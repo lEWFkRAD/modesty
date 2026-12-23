@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Modesty Desktop Download | Onyx Intelligence Systems</title>
+  <meta name="description" content="One-time fifteen-dollar purchase through Stripe for the signed Modesty Desktop installer and its published SHA-256 hash.">
+  <link rel="canonical" href="https://onyxisystems.com/modesty/download/">
+  <link rel="icon" href="/favicon.svg">
+  <link rel="preload" href="/images/nyc-loft.jpg" as="image">
+  <link rel="preload" href="/onyx-mark-on-light.svg" as="image">
+  <link rel="stylesheet" href="/_next/static/css/index.DmL1YVIZ.css">
+  <style>
+    .status-banner {
+      display: none;
+      margin-top: 24px;
+      padding: 14px 18px;
+      border-radius: 4px;
+      font-size: 14.5px;
+      line-height: 1.5;
+      border: 1px solid var(--rule);
+      background: var(--white);
+      color: var(--ink);
+      max-width: 720px;
+    }
+    .status-banner.visible { display: block; }
+    .status-banner.ok {
+      border-color: rgba(20, 108, 67, 0.35);
+      background: rgba(20, 108, 67, 0.08);
+      color: #0e4f31;
+    }
+    .status-banner.warn {
+      border-color: rgba(184, 40, 46, 0.35);
+      background: rgba(184, 40, 46, 0.07);
+      color: #7d191d;
+    }
+    .btn-ink:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+      transform: none;
+    }
+    .verify-band {
+      padding-block: clamp(64px, 8vw, 112px);
+    }
+    .verify-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      flex-wrap: wrap;
+      gap: 20px;
+      margin-top: clamp(32px, 4.5vw, 56px);
+    }
+    .verify-top h2 {
+      color: var(--white);
+      font-size: clamp(28px, 3.4vw, 44px);
+      line-height: 1.1;
+    }
+    .release-tag {
+      font: 11px/1 var(--font-mono);
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      padding: 7px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--noir-rule-strong);
+      color: var(--noir-secondary);
+    }
+    .spec-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 24px;
+      margin-top: 36px;
+      padding-block: 24px;
+      border-top: 1px solid var(--noir-rule);
+      border-bottom: 1px solid var(--noir-rule);
+    }
+    .kv-label {
+      font: 10.5px/1.4 var(--font-mono);
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--noir-muted);
+    }
+    .kv-val {
+      margin-top: 6px;
+      font: 14px/1.45 var(--font-mono);
+      color: var(--noir-ink);
+      word-break: break-all;
+    }
+    .sha-bar {
+      margin-top: 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      padding: 16px 20px;
+      background: var(--noir-elevated);
+      border: 1px solid var(--noir-rule);
+      border-radius: 4px;
+    }
+    .sha-bar .kv-val {
+      margin-top: 4px;
+      font-size: 13px;
+    }
+    .verify-pre {
+      margin-top: 14px;
+      padding: 14px 20px;
+      background: var(--noir-elevated);
+      border: 1px solid var(--noir-rule);
+      border-radius: 4px;
+      font: 12.5px/1.55 var(--font-mono);
+      color: var(--noir-secondary);
+      overflow-x: auto;
+    }
+    .btn-copy {
+      min-height: 36px;
+      padding: 6px 16px;
+      font: 11.5px/1 var(--font-mono);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      flex-shrink: 0;
+    }
+    @media (max-width: 900px) {
+      .spec-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 540px) {
+      .spec-strip { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+
+  <div class="site-header-wrap">
+    <header class="site-header shell" id="top">
+      <a class="brand-lockup" href="/" aria-label="Onyx Intelligence Systems home">
+        <img src="/onyx-mark-on-light.svg" width="26" height="26" alt="">
+        <span class="brand-wordmark">
+          <strong>ONYX</strong>
+          <small>Intelligence Systems</small>
+        </span>
+      </a>
+      <nav class="primary-nav" aria-label="Primary navigation">
+        <a href="/modesty/">Modesty</a>
+        <a href="/modesty/download/" aria-current="page">Download</a>
+        <a href="/barbatos/">Barbatos</a>
+        <a href="/case-study/">Firm</a>
+        <a href="/about/">About</a>
+      </nav>
+      <div class="header-actions">
+        <a class="nav-ghost" href="https://github.com/lEWFkRAD/modesty" target="_blank" rel="noopener noreferrer">Docs <span aria-hidden="true">&#8599;</span></a>
+        <a class="btn-ink" href="#verify">SHA-256</a>
+      </div>
+    </header>
+  </div>
+
+  <main id="main" tabindex="-1">
+    <section class="gallery-hero">
+      <div class="shell">
+        <span class="hero-eyebrow"><i aria-hidden="true"></i>Direct Download &middot; Windows x64</span>
+        <h1 class="hero-headline">
+          <span class="mask-line"><span>Modesty Desktop,</span></span>
+          <span class="mask-line"><span><em>direct from Onyx.</em></span></span>
+        </h1>
+
+        <div class="hero-subrow">
+          <p class="hero-lede">One-time fifteen-dollar purchase through Stripe for the signed Windows installer and its published SHA-256 hash.</p>
+          <div class="hero-actions">
+            <button id="buy-btn" class="btn-ink btn-lg" type="button">Buy via Stripe ($15) <span class="arrow-glide" aria-hidden="true">&rarr;</span></button>
+            <a id="direct-dl-btn" class="btn-outline btn-lg" href="#verify" style="display:none;">Download Signed Installer</a>
+            <a class="editorial-link subtle" href="#verify">Verify SHA-256 &darr;</a>
+          </div>
+        </div>
+
+        <div id="order-status" class="status-banner" role="status" aria-live="polite"></div>
+
+        <figure class="cinema-frame compact">
+          <img src="/images/nyc-loft.jpg" alt="Sunlit architectural loft windows casting geometric daylight across plaster walls and timber flooring" width="1376" height="768">
+        </figure>
+        <div class="cinema-caption">
+          <span>MODESTY DESKTOP &middot; SIGNED WINDOWS X64 MSIX</span>
+          <span>LOCAL BARBATOS ENGINE &middot; FREE MOBILE COMPANION</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="band band-white">
+      <div class="shell">
+        <div class="hairline"></div>
+        <div class="chapter-label">
+          <span>FIRST LAUNCH</span>
+          <span>ZERO CLOUD COPY</span>
+        </div>
+        <p class="manifesto-quote">Runs on hardware <em>the buyer owns.</em></p>
+
+        <div class="pillars-row">
+          <div class="pillar-item">
+            <span class="pillar-num">01</span>
+            <h3>Hardware scan</h3>
+            <p>Modesty inspects local GPU, VRAM, and memory on first launch to match compatible Barbatos models.</p>
+          </div>
+          <div class="pillar-item">
+            <span class="pillar-num">02</span>
+            <h3>Verified weights</h3>
+            <p>The installer ships zero weights and pulls Muse Glimmer or Qwen4 directly from Hugging Face with SHA-256 checks.</p>
+          </div>
+          <div class="pillar-item">
+            <span class="pillar-num">03</span>
+            <h3>Phone pairing</h3>
+            <p>The free Google Play companion pairs directly to the local desktop gateway with zero VPN and zero Onyx account.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="band band-noir verify-band" id="verify">
+      <div class="shell">
+        <div class="hairline"></div>
+        <div class="chapter-label">
+          <span>SIGNED INSTALLER INTEGRITY</span>
+          <span>WINDOWS X64 MSIX</span>
+        </div>
+
+        <div class="verify-top">
+          <h2>Published <em>checksum.</em></h2>
+          <span id="rel-status" class="release-tag">Loading manifest...</span>
+        </div>
+
+        <div class="spec-strip">
+          <div>
+            <div class="kv-label">Version</div>
+            <div id="rel-version" class="kv-val">Pending</div>
+          </div>
+          <div>
+            <div class="kv-label">Package</div>
+            <div id="rel-filename" class="kv-val">Modesty-1.0.0.0.msix</div>
+          </div>
+          <div>
+            <div class="kv-label">Size</div>
+            <div id="rel-size" class="kv-val">Pending</div>
+          </div>
+          <div>
+            <div class="kv-label">Published</div>
+            <div id="rel-date" class="kv-val">Pending</div>
+          </div>
+        </div>
+
+        <div class="sha-bar">
+          <div>
+            <div class="kv-label">SHA-256</div>
+            <div id="rel-sha" class="kv-val">Published when the signed installer is uploaded.</div>
+          </div>
+          <button id="copy-sha-btn" class="btn-outline btn-copy" type="button">Copy SHA-256</button>
+        </div>
+
+        <pre id="verify-cmd" class="verify-pre">Get-FileHash .\Modesty-1.0.0.0.msix -Algorithm SHA256</pre>
+      </div>
+    </section>
+  </main>
+
+  <div class="site-footer-wrap">
+    <footer class="shell">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand-lockup" href="/" aria-label="Onyx Intelligence Systems home">
+            <img src="/onyx-mark.svg" width="26" height="26" alt="">
+            <span class="brand-wordmark">
+              <strong>ONYX</strong>
+              <small>Intelligence Systems</small>
+            </span>
+          </a>
+          <p>Private AI infrastructure, built and operated from Dalton, Georgia.</p>
+        </div>
+        <div class="footer-col">
+          <h4>Software &amp; Docs</h4>
+          <ul>
+            <li><a href="/modesty/">Modesty</a></li>
+            <li><a href="/modesty/download/">Direct Download</a></li>
+            <li><a href="/barbatos/">Barbatos</a></li>
+            <li><a href="https://github.com/lEWFkRAD/modesty" target="_blank" rel="noopener noreferrer">Modesty Docs &#8599;</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h4>Deployments</h4>
+          <ul>
+            <li><a href="/case-study/">Case study</a></li>
+            <li><a href="/private-llm-deployment/">Private deployments</a></li>
+            <li><a href="/security/">Security</a></li>
+            <li><a href="/investment/">Investment</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h4>Company</h4>
+          <ul>
+            <li><a href="/about/">About</a></li>
+            <li><a href="/faq/">Questions</a></li>
+            <li><a href="/contact/">Contact</a></li>
+            <li><a href="/privacy/">Privacy</a></li>
+            <li><a href="/terms/">Terms</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>&copy; 2026 ONYX INTELLIGENCE SYSTEMS LLC &middot; DALTON, GEORGIA</span>
+        <a href="mailto:hello@onyxisystems.com">HELLO@ONYXISYSTEMS.COM</a>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+  (function () {
+    var buyBtn = document.getElementById("buy-btn");
+    var dlBtn = document.getElementById("direct-dl-btn");
+    var banner = document.getElementById("order-status");
+    var copyShaBtn = document.getElementById("copy-sha-btn");
+    var currentSha = "";
+
+    function showBanner(kind, text) {
+      banner.className = "status-banner visible " + (kind || "");
+      banner.textContent = text;
+    }
+
+    function formatBytes(n) {
+      if (typeof n !== "number" || !isFinite(n) || n <= 0) return "Pending";
+      var mb = n / (1024 * 1024);
+      return mb.toFixed(1) + " MiB";
+    }
+
+    function applyManifest(m) {
+      if (!m || typeof m !== "object") return;
+      document.getElementById("rel-version").textContent = m.version || "Pending";
+      document.getElementById("rel-filename").textContent = m.filename || "Modesty-1.0.0.0.msix";
+      document.getElementById("rel-size").textContent = formatBytes(m.size_bytes);
+      document.getElementById("rel-date").textContent = m.published_at || "Pending";
+      currentSha = m.sha256 || "";
+      document.getElementById("rel-sha").textContent = currentSha || "Pending signed build";
+      document.getElementById("rel-status").textContent = m.available ? "SIGNED RELEASE LIVE" : "PRE-RELEASE STAGING";
+      if (m.filename) {
+        document.getElementById("verify-cmd").textContent =
+          "Get-FileHash .\\" + m.filename + " -Algorithm SHA256";
+      }
+    }
+
+    fetch("/api/modesty/release", { headers: { Accept: "application/json" } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (data) applyManifest(data);
+        else document.getElementById("rel-status").textContent = "LOCAL PREVIEW";
+      })
+      .catch(function () {
+        document.getElementById("rel-status").textContent = "LOCAL PREVIEW";
+      });
+
+    var params = new URLSearchParams(window.location.search);
+    var sessionId = params.get("session_id");
+    if (params.get("canceled") === "1") {
+      showBanner("warn", "Stripe checkout was canceled before payment. No charge was made.");
+    } else if (sessionId) {
+      showBanner("", "Verifying Stripe payment receipt...");
+      fetch("/api/modesty/order?session_id=" + encodeURIComponent(sessionId), {
+        headers: { Accept: "application/json" }
+      })
+        .then(function (r) {
+          return r.json().then(function (body) { return { ok: r.ok, body: body }; });
+        })
+        .then(function (res) {
+          if (!res.ok || !res.body || !res.body.download_url) {
+            var msg = (res.body && res.body.error) || "Payment verification failed.";
+            showBanner("warn", msg);
+            return;
+          }
+          showBanner(
+            "ok",
+            "Payment verified for Modesty Desktop " + (res.body.version || "") +
+            ". Your signed download link is ready for 15 minutes."
+          );
+          dlBtn.href = res.body.download_url;
+          dlBtn.style.display = "inline-flex";
+          if (res.body.sha256) {
+            currentSha = res.body.sha256;
+            document.getElementById("rel-sha").textContent = currentSha;
+          }
+        })
+        .catch(function () {
+          showBanner("warn", "Unable to reach the order verification endpoint.");
+        });
+    }
+
+    buyBtn.addEventListener("click", function () {
+      buyBtn.disabled = true;
+      showBanner("", "Creating Stripe checkout session...");
+      fetch("/api/modesty/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ product: "modesty-desktop" })
+      })
+        .then(function (r) {
+          return r.json().then(function (body) { return { ok: r.ok, body: body }; });
+        })
+        .then(function (res) {
+          if (!res.ok || !res.body || !res.body.checkout_url) {
+            buyBtn.disabled = false;
+            var msg = (res.body && res.body.error) || "Direct Stripe checkout is not enabled yet.";
+            showBanner("warn", msg);
+            return;
+          }
+          window.location.assign(res.body.checkout_url);
+        })
+        .catch(function () {
+          buyBtn.disabled = false;
+          showBanner("warn", "Could not reach the checkout endpoint.");
+        });
+    });
+
+    copyShaBtn.addEventListener("click", function () {
+      if (!currentSha || !navigator.clipboard) return;
+      navigator.clipboard.writeText(currentSha).then(function () {
+        var orig = copyShaBtn.textContent;
+        copyShaBtn.textContent = "Copied";
+        setTimeout(function () { copyShaBtn.textContent = orig; }, 1400);
+      });
+    });
+  })();
+  </script>
+</body>
+</html>

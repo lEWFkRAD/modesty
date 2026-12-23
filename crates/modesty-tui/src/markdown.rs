@@ -43,14 +43,89 @@ pub(crate) fn render_inline_md(s: &str, pal: Palette) -> Vec<Span<'static>> {
         if i + 1 < chars.len() && chars[i] == '*' && chars[i + 1] == '*' {
             let rest = &chars[i + 2..];
             if let Some(pos) = rest.windows(2).position(|w| w == ['*', '*']) {
+                if pos > 0 {
+                    flush(&mut cur, &mut spans);
+                    let inner: String = rest[..pos].iter().collect();
+                    spans.push(Span::styled(
+                        inner,
+                        Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
+                    ));
+                    i += pos + 4;
+                    continue;
+                }
+            }
+        }
+        // ~~strikethrough~~
+        if i + 1 < chars.len() && chars[i] == '~' && chars[i + 1] == '~' {
+            let rest = &chars[i + 2..];
+            if let Some(pos) = rest.windows(2).position(|w| w == ['~', '~']) {
+                if pos > 0 {
+                    flush(&mut cur, &mut spans);
+                    let inner: String = rest[..pos].iter().collect();
+                    spans.push(Span::styled(
+                        inner,
+                        Style::default()
+                            .fg(pal.dim)
+                            .add_modifier(Modifier::CROSSED_OUT),
+                    ));
+                    i += pos + 4;
+                    continue;
+                }
+            }
+        }
+        // *italic* (single asterisk, non-space inner bounds)
+        if chars[i] == '*'
+            && chars
+                .get(i + 1)
+                .is_some_and(|c| !c.is_whitespace() && *c != '*')
+        {
+            if let Some(rel_end) = chars[i + 1..]
+                .iter()
+                .position(|&c| c == '*')
+                .filter(|&p| p > 0 && !chars[i + p].is_whitespace())
+            {
                 flush(&mut cur, &mut spans);
-                let inner: String = rest[..pos].iter().collect();
+                let inner: String = chars[i + 1..i + 1 + rel_end].iter().collect();
                 spans.push(Span::styled(
                     inner,
-                    Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
+                    Style::default().fg(pal.text).add_modifier(Modifier::ITALIC),
                 ));
-                i += pos + 4;
+                i += rel_end + 2;
                 continue;
+            }
+        }
+        // [label](url)
+        if chars[i] == '[' {
+            if let Some(close_br) = chars[i + 1..].iter().position(|&c| c == ']') {
+                let after_br = i + 1 + close_br + 1;
+                if chars.get(after_br) == Some(&'(') {
+                    if let Some(close_par) = chars[after_br + 1..].iter().position(|&c| c == ')') {
+                        let label: String = chars[i + 1..i + 1 + close_br].iter().collect();
+                        let url: String = chars[after_br + 1..after_br + 1 + close_par]
+                            .iter()
+                            .collect();
+                        if !label.is_empty() && !url.is_empty() && !url.contains(' ') {
+                            flush(&mut cur, &mut spans);
+                            spans.push(Span::styled(
+                                label,
+                                Style::default()
+                                    .fg(pal.tir)
+                                    .add_modifier(Modifier::UNDERLINED),
+                            ));
+                            if url.starts_with("http://")
+                                || url.starts_with("https://")
+                                || url.starts_with("file://")
+                            {
+                                spans.push(Span::styled(
+                                    format!(" ({url})"),
+                                    Style::default().fg(pal.dim),
+                                ));
+                            }
+                            i = after_br + 1 + close_par + 1;
+                            continue;
+                        }
+                    }
+                }
             }
         }
         cur.push(chars[i]);
@@ -322,29 +397,70 @@ pub(crate) fn push_markdown_lines(
                 continue;
             }
 
-            // Standard code fence with token syntax highlighting (and colored unified diffs)
-            let header = if lang.is_empty() {
-                "┌─ code".to_string()
+            // Standard code fence with elevated card surface & token syntax highlighting
+            let lang_label = if lang.is_empty() { "code" } else { lang };
+            let seam = if pal.hairline != Color::Reset {
+                pal.hairline
             } else {
-                format!("┌─ {lang}")
+                pal.border
             };
+            let max_code_w = body.iter().map(|l| display_width(l)).max().unwrap_or(0);
+            let avail_card = inline_ctx
+                .map(|c| c.pane_width.saturating_sub(display_width(cont_indent) + 4))
+                .unwrap_or(72);
+            let card_w = max_code_w
+                .saturating_add(2)
+                .clamp(28, avail_card.clamp(28, 92));
+            let count_tag = match body.len() {
+                0 => String::new(),
+                1 => " 1 line".to_string(),
+                n => format!(" {n} lines"),
+            };
+            let header_prefix = format!("┌─ {lang_label}");
+            let rule_fill = card_w
+                .saturating_add(2)
+                .saturating_sub(display_width(&header_prefix) + display_width(&count_tag) + 1);
             let pfx = take_prefix(&mut is_first);
-            out.lines.push(Line::from(vec![
+            let mut hdr_spans = vec![
                 pfx,
-                Span::styled(header, Style::default().fg(pal.dim)),
-            ]));
-            for cl in body {
+                Span::styled("┌─ ", Style::default().fg(seam)),
+                Span::styled(
+                    lang_label.to_string(),
+                    Style::default().fg(pal.tir).add_modifier(Modifier::BOLD),
+                ),
+            ];
+            if rule_fill > 0 {
+                hdr_spans.push(Span::styled(
+                    format!(" {}", "─".repeat(rule_fill)),
+                    Style::default().fg(seam),
+                ));
+            }
+            if !count_tag.is_empty() {
+                hdr_spans.push(Span::styled(count_tag, Style::default().fg(pal.dim)));
+            }
+            out.lines.push(Line::from(hdr_spans));
+            for cl in &body {
                 let mut row_spans = vec![
                     Span::raw(cont_indent),
-                    Span::styled("│ ", Style::default().fg(pal.dim)),
+                    Span::styled("│ ", Style::default().fg(seam)),
                 ];
+                let line_w = display_width(cl);
                 row_spans.extend(crate::syntax::highlight_code_line(cl, lang, pal));
+                if pal.code_bg != Color::Reset && line_w < card_w {
+                    row_spans.push(Span::styled(
+                        " ".repeat(card_w - line_w),
+                        Style::default().bg(pal.code_bg),
+                    ));
+                }
                 out.lines.push(Line::from(row_spans));
             }
             if closed {
                 out.lines.push(Line::from(vec![
                     Span::raw(cont_indent),
-                    Span::styled("└─", Style::default().fg(pal.dim)),
+                    Span::styled(
+                        format!("└{}", "─".repeat(card_w.saturating_add(1))),
+                        Style::default().fg(seam),
+                    ),
                 ]));
             }
             continue;
@@ -456,28 +572,115 @@ pub(crate) fn push_markdown_lines(
             continue;
         }
 
-        // Blockquotes
+        // Blockquotes (styled accent rail + inline markdown)
         if let Some(q) = trimmed.strip_prefix("> ") {
             let mut spans = vec![prefix, Span::styled("▎ ", Style::default().fg(pal.accent))];
-            spans.push(Span::styled(
-                q.to_string(),
-                Style::default()
-                    .fg(pal.muted)
-                    .add_modifier(Modifier::ITALIC),
-            ));
+            for sp in render_inline_md(q, pal) {
+                let st = if sp.style.bg.is_some() {
+                    sp.style
+                } else {
+                    sp.style.fg(pal.muted).add_modifier(Modifier::ITALIC)
+                };
+                spans.push(Span::styled(sp.content, st));
+            }
             out.lines.push(Line::from(spans));
             i += 1;
             continue;
         }
 
-        // Horizontal rules
-        if trimmed == "---" || trimmed == "***" {
+        // Horizontal rules (graceful ornamental hairline scaled to pane width)
+        if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+            let rule_w = inline_ctx
+                .map(|c| c.pane_width.saturating_sub(display_width(cont_indent) + 6))
+                .unwrap_or(32)
+                .clamp(12, 48);
+            let half = rule_w.saturating_sub(3) / 2;
+            let seam = if pal.hairline != Color::Reset {
+                pal.hairline
+            } else {
+                pal.border
+            };
             out.lines.push(Line::from(vec![
                 prefix,
-                Span::styled("────────────────────────", Style::default().fg(pal.border)),
+                Span::styled("─".repeat(half), Style::default().fg(seam)),
+                Span::styled(" ◇ ", Style::default().fg(pal.dim)),
+                Span::styled("─".repeat(half), Style::default().fg(seam)),
             ]));
             i += 1;
             continue;
+        }
+
+        // Styled lists & task checkboxes (preserving exact source text for selection & tests)
+        let indent_len = raw_line.len() - raw_line.trim_start_matches(' ').len();
+        let lead_ws = &raw_line[..indent_len];
+        let after_ws = &raw_line[indent_len..];
+        if let Some(rest) = after_ws
+            .strip_prefix("- [x] ")
+            .or_else(|| after_ws.strip_prefix("- [X] "))
+        {
+            let mut spans = vec![
+                prefix,
+                Span::raw(lead_ws.to_string()),
+                Span::styled("- ", Style::default().fg(pal.ok)),
+                Span::styled(
+                    "[x] ",
+                    Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
+                ),
+            ];
+            spans.extend(render_inline_md(rest, pal));
+            out.lines.push(Line::from(spans));
+            i += 1;
+            continue;
+        }
+        if let Some(rest) = after_ws.strip_prefix("- [ ] ") {
+            let mut spans = vec![
+                prefix,
+                Span::raw(lead_ws.to_string()),
+                Span::styled("- ", Style::default().fg(pal.accent)),
+                Span::styled("[ ] ", Style::default().fg(pal.dim)),
+            ];
+            spans.extend(render_inline_md(rest, pal));
+            out.lines.push(Line::from(spans));
+            i += 1;
+            continue;
+        }
+        if let Some(rest) = after_ws
+            .strip_prefix("- ")
+            .or_else(|| after_ws.strip_prefix("* "))
+        {
+            let bullet = &after_ws[..2];
+            let mut spans = vec![
+                prefix,
+                Span::raw(lead_ws.to_string()),
+                Span::styled(
+                    bullet.to_string(),
+                    Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+                ),
+            ];
+            spans.extend(render_inline_md(rest, pal));
+            out.lines.push(Line::from(spans));
+            i += 1;
+            continue;
+        }
+        if let Some(dot_pos) = after_ws.find(". ") {
+            let num_part = &after_ws[..dot_pos];
+            if !num_part.is_empty()
+                && num_part.len() <= 4
+                && num_part.bytes().all(|b| b.is_ascii_digit())
+            {
+                let mut spans = vec![
+                    prefix,
+                    Span::raw(lead_ws.to_string()),
+                    Span::styled(
+                        format!("{num_part}. "),
+                        Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+                    ),
+                ];
+                spans.extend(render_inline_md(&after_ws[dot_pos + 2..], pal));
+                out.lines.push(Line::from(spans));
+                i += 1;
+                continue;
+            }
         }
 
         let mut spans = vec![prefix];

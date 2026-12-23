@@ -44,9 +44,12 @@ def main() -> int:
     out_dir = pathlib.Path(args.out_dir)
     if not source.exists():
         raise SystemExit(f"error: source icon not found: {source}")
-    out_dir.mkdir(parents=True, exist_ok=True)
-
     src = Image.open(source)
+    if src.width != src.height:
+        raise SystemExit(
+            f"error: source icon must be square, got {src.width}x{src.height}: {source}"
+        )
+    out_dir.mkdir(parents=True, exist_ok=True)
     jobs = [
         ("StoreLogo.png", square(src, 50)),
         ("Square44x44Logo.png", square(src, 44)),

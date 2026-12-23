@@ -17,7 +17,9 @@ use modesty_plugins::PluginRegistry;
 use modesty_secrets::SecretRedactor;
 
 use crate::memory::{format_loaded_skill, HindsightClient, SkillRegistry};
-use crate::runtime::ModestyRuntime;
+use crate::runtime::{
+    is_sys_or_proc_path, unknown_external_tool_message, ModestyRuntime, SYS_PROC_HINT,
+};
 use crate::scopes::{
     enforce_scope_path_for_def, enforce_scope_plugin_for_def, enforce_scope_read_path_for_def,
     resolve_tool_path, ScopeDefinition,
@@ -63,6 +65,7 @@ impl BuiltinToolExecutor {
     pub async fn execute_list_dir(ctx: &ToolExecutionContext<'_>, args: &Value) -> EffectOutcome {
         let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
         let full_path = resolve_tool_path(ctx.cwd, raw_path);
+        let sys_proc = is_sys_or_proc_path(raw_path, &full_path);
         if let Err(e) = enforce_scope_path_for_def(ctx.scope, &full_path) {
             let msg = e.to_string();
             let audit_id = ctx.effects.record_custom_audit(
@@ -73,10 +76,15 @@ impl BuiltinToolExecutor {
                 false,
                 &msg,
             );
+            let output = if sys_proc {
+                format!("DENIED: {msg}. {SYS_PROC_HINT}")
+            } else {
+                format!("DENIED: {msg}")
+            };
             return EffectOutcome {
                 ok: false,
                 status: "denied".to_string(),
-                output: format!("DENIED: {msg}"),
+                output,
                 audit_id,
             };
         }
@@ -97,18 +105,39 @@ impl BuiltinToolExecutor {
                 output: ctx.scrub(&out),
                 audit_id: Uuid::new_v4().to_string(),
             },
-            Err(e) => EffectOutcome {
-                ok: false,
-                status: "error".to_string(),
-                output: ctx.scrub(&e),
-                audit_id: Uuid::new_v4().to_string(),
-            },
+            Err(e) => {
+                let mut output = ctx.scrub(&e);
+                if sys_proc {
+                    output = format!("{output}. {SYS_PROC_HINT}");
+                }
+                EffectOutcome {
+                    ok: false,
+                    status: "error".to_string(),
+                    output,
+                    audit_id: Uuid::new_v4().to_string(),
+                }
+            }
         }
     }
 
     pub async fn execute_read_file(ctx: &ToolExecutionContext<'_>, args: &Value) -> EffectOutcome {
-        let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let raw_path = args
+            .get("path")
+            .or_else(|| args.get("file_path"))
+            .or_else(|| args.get("file"))
+            .or_else(|| args.get("target"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if raw_path.trim().is_empty() {
+            return EffectOutcome {
+                ok: false,
+                status: "error".to_string(),
+                output: "ERROR: read_file requires a non-empty 'path' (e.g. {\"path\": \"src/main.rs\", \"offset\": 1, \"limit\": 200}).".to_string(),
+                audit_id: Uuid::new_v4().to_string(),
+            };
+        }
         let full_path = resolve_tool_path(ctx.cwd, raw_path);
+        let sys_proc = is_sys_or_proc_path(raw_path, &full_path);
         if let Err(e) = enforce_scope_read_path_for_def(ctx.scope, &ctx.data_dir, &full_path) {
             let msg = e.to_string();
             let audit_id = ctx.effects.record_custom_audit(
@@ -119,11 +148,27 @@ impl BuiltinToolExecutor {
                 false,
                 &msg,
             );
+            let output = if sys_proc {
+                format!("DENIED: {msg}. {SYS_PROC_HINT}")
+            } else {
+                format!("DENIED: {msg}")
+            };
             return EffectOutcome {
                 ok: false,
                 status: "denied".to_string(),
-                output: format!("DENIED: {msg}"),
+                output,
                 audit_id,
+            };
+        }
+        if full_path.is_dir() {
+            let disp = raw_path.trim();
+            return EffectOutcome {
+                ok: false,
+                status: "error".to_string(),
+                output: format!(
+                    "ERROR: '{disp}' is a directory; use list_dir(path=...) or fs_inspect(op='ls', path=...)"
+                ),
+                audit_id: Uuid::new_v4().to_string(),
             };
         }
         let offset = args
@@ -147,12 +192,19 @@ impl BuiltinToolExecutor {
                 output: ctx.scrub(&out_buf),
                 audit_id: Uuid::new_v4().to_string(),
             },
-            Err(e) => EffectOutcome {
-                ok: false,
-                status: "error".to_string(),
-                output: format!("read_file error: {e}"),
-                audit_id: Uuid::new_v4().to_string(),
-            },
+            Err(e) => {
+                let output = if sys_proc {
+                    format!("read_file error: {e}. {SYS_PROC_HINT}")
+                } else {
+                    format!("read_file error: {e}")
+                };
+                EffectOutcome {
+                    ok: false,
+                    status: "error".to_string(),
+                    output,
+                    audit_id: Uuid::new_v4().to_string(),
+                }
+            }
         }
     }
 
@@ -160,9 +212,43 @@ impl BuiltinToolExecutor {
         ctx: &ToolExecutionContext<'_>,
         args: &Value,
     ) -> EffectOutcome {
-        let pattern = args.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
-        let base_raw = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+        let pattern = ["pattern", "query", "regex"]
+            .into_iter()
+            .find_map(|k| {
+                args.get(k)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or("");
+        let glob_arg = ["glob", "file_glob"]
+            .into_iter()
+            .find_map(|k| {
+                args.get(k)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .map(ToString::to_string);
+        if pattern.is_empty() && glob_arg.is_none() {
+            return EffectOutcome {
+                ok: false,
+                status: "error".to_string(),
+                output: "ERROR: search_files requires a non-empty 'pattern' (for content search) or 'glob' (for file name search). Example: {\"pattern\": \"fn main\", \"path\": \".\"} or {\"target\": \"files\", \"glob\": \"*.rs\", \"path\": \".\"}".to_string(),
+                audit_id: Uuid::new_v4().to_string(),
+            };
+        }
+        let base_raw = ["path", "dir", "directory"]
+            .into_iter()
+            .find_map(|k| {
+                args.get(k)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or(".");
         let full_path = resolve_tool_path(ctx.cwd, base_raw);
+        let sys_proc = is_sys_or_proc_path(base_raw, &full_path);
         if let Err(e) = enforce_scope_read_path_for_def(ctx.scope, &ctx.data_dir, &full_path) {
             let msg = e.to_string();
             let audit_id = ctx.effects.record_custom_audit(
@@ -173,10 +259,15 @@ impl BuiltinToolExecutor {
                 false,
                 &msg,
             );
+            let output = if sys_proc {
+                format!("DENIED: {msg}. {SYS_PROC_HINT}")
+            } else {
+                format!("DENIED: {msg}")
+            };
             return EffectOutcome {
                 ok: false,
                 status: "denied".to_string(),
-                output: format!("DENIED: {msg}"),
+                output,
                 audit_id,
             };
         }
@@ -184,10 +275,6 @@ impl BuiltinToolExecutor {
             .get("target")
             .and_then(|v| v.as_str())
             .unwrap_or("content");
-        let glob_arg = args
-            .get("glob")
-            .and_then(|v| v.as_str())
-            .map(ToString::to_string);
         let ignore_case = args
             .get("ignore_case")
             .and_then(|v| v.as_bool())
@@ -207,12 +294,19 @@ impl BuiltinToolExecutor {
                 output: ctx.scrub(&clipped),
                 audit_id: Uuid::new_v4().to_string(),
             },
-            Err(e) => EffectOutcome {
-                ok: false,
-                status: "error".to_string(),
-                output: format!("search_files error: {e}"),
-                audit_id: Uuid::new_v4().to_string(),
-            },
+            Err(e) => {
+                let output = if sys_proc {
+                    format!("search_files error: {e}. {SYS_PROC_HINT}")
+                } else {
+                    format!("search_files error: {e}")
+                };
+                EffectOutcome {
+                    ok: false,
+                    status: "error".to_string(),
+                    output,
+                    audit_id: Uuid::new_v4().to_string(),
+                }
+            }
         }
     }
 
@@ -445,6 +539,25 @@ impl BuiltinToolExecutor {
         } = req
         {
             let qualified = format!("mcp__{plugin}__{tool}");
+            if plugin.eq_ignore_ascii_case("external") {
+                let msg = unknown_external_tool_message(&qualified).unwrap_or_else(|| {
+                    format!("ERROR: unknown external tool '{qualified}'; omit 'mcp__external__' prefix.")
+                });
+                let audit_id = ctx.effects.record_custom_audit(
+                    ctx.session_id,
+                    "plugin_tool",
+                    &format!("plugin {plugin}.{tool}"),
+                    decision_label,
+                    false,
+                    &msg,
+                );
+                return EffectOutcome {
+                    ok: false,
+                    status: "error".to_string(),
+                    output: msg,
+                    audit_id,
+                };
+            }
             // Resolve & detach per-plugin client handle under a brief lock, then DROP
             // `ctx.plugins.lock()` BEFORE performing stdio/HTTP MCP RPC I/O!
             let resolved = {
@@ -546,10 +659,11 @@ impl BuiltinToolExecutor {
                         false,
                         &audit_out,
                     );
+                    let output = enrich_plugin_tool_error(&res_plugin, &res_tool, &scrubbed);
                     EffectOutcome {
                         ok: false,
                         status: "error".to_string(),
-                        output: scrubbed,
+                        output,
                         audit_id,
                     }
                 }
@@ -558,6 +672,33 @@ impl BuiltinToolExecutor {
         ctx.effects
             .execute(ctx.session_id, req, decision_label, heartbeat_tx)
             .await
+    }
+}
+
+/// Append a concise, actionable recovery hint to known recurring MCP plugin failure modes
+/// without altering the raw error logged to the audit chain.
+pub(crate) fn enrich_plugin_tool_error(plugin: &str, tool: &str, raw_err: &str) -> String {
+    let low = raw_err.to_ascii_lowercase();
+    let hint = if low.contains("scheme 'file' is not allowed")
+        || (low.contains("ssrf refused") && low.contains("file"))
+    {
+        Some("browser tools only accept http/https URLs; use read_file or fs_inspect for local files, or pass allow_localhost=true for 127.0.0.1/localhost.")
+    } else if low.contains("unfinished message") || (low.contains("409") && low.contains("receipt"))
+    {
+        Some("a prior message is still in flight; check or acknowledge its receipt before sending another message instead of retrying the same call.")
+    } else if low.contains("timed out") || low.contains("timeout") {
+        Some("plugin RPC timed out; check plugin health or narrow the request before retrying.")
+    } else if low.contains("no module named")
+        || low.contains("http request to plugin")
+        || low.contains("connection refused")
+    {
+        Some("plugin runtime dependency or backing service is unavailable; do not retry blindly—report the missing runtime/service or use another tool.")
+    } else {
+        None
+    };
+    match hint {
+        Some(h) => format!("{raw_err}\n[Hint for {plugin}.{tool}: {h}]"),
+        None => raw_err.to_string(),
     }
 }
 
@@ -574,20 +715,27 @@ pub(crate) fn read_file_lines_bounded(
     let mut reader = BufReader::new(file);
     let mut raw_buf = Vec::with_capacity(512);
     let mut out_buf = String::new();
-    let mut line_no = 0usize;
+    let mut total_lines = 0usize;
     let mut emitted = 0usize;
+    let mut first_line = 0usize;
+    let mut last_line = 0usize;
+    let mut hit_byte_cap = false;
     loop {
         raw_buf.clear();
         let n = reader.read_until(b'\n', &mut raw_buf)?;
         if n == 0 {
             break;
         }
-        line_no += 1;
-        if line_no < offset {
+        total_lines += 1;
+        if total_lines < offset {
             continue;
         }
-        if emitted >= limit || out_buf.len() >= MAX_TOTAL_BYTES {
-            break;
+        if emitted >= limit {
+            continue;
+        }
+        if out_buf.len() >= MAX_TOTAL_BYTES {
+            hit_byte_cap = true;
+            continue;
         }
         if raw_buf.ends_with(b"\n") {
             raw_buf.pop();
@@ -605,11 +753,35 @@ pub(crate) fn read_file_lines_bounded(
         if !out_buf.is_empty() {
             out_buf.push('\n');
         }
-        let _ = write!(&mut out_buf, "{:>4}| {}", line_no, line_str);
+        let _ = write!(&mut out_buf, "{:>4}| {}", total_lines, line_str);
         if truncated_line {
             out_buf.push_str(" ...[line truncated]");
         }
+        if first_line == 0 {
+            first_line = total_lines;
+        }
+        last_line = total_lines;
         emitted += 1;
+    }
+    if total_lines == 0 {
+        return Ok("[empty file: 0 lines]".to_string());
+    }
+    if emitted == 0 {
+        return Ok(format!(
+            "[EOF: offset {offset} > {total_lines} total lines; 0 lines remaining]"
+        ));
+    }
+    let remaining = total_lines.saturating_sub(last_line);
+    if hit_byte_cap {
+        let _ = write!(
+            &mut out_buf,
+            "\n[lines {first_line}-{last_line} of {total_lines}; output capped at 512 KiB; {remaining} line(s) remaining]"
+        );
+    } else {
+        let _ = write!(
+            &mut out_buf,
+            "\n[lines {first_line}-{last_line} of {total_lines}; {remaining} line(s) remaining]"
+        );
     }
     Ok(out_buf)
 }
@@ -1004,6 +1176,202 @@ for line in sys.stdin:
             !excluded.output.contains("called:excluded"),
             "excluded tool must not be invoked; got: {}",
             excluded.output
+        );
+    }
+
+    #[tokio::test]
+    async fn read_file_and_search_files_emit_actionable_directory_sys_proc_and_param_hints() {
+        let dir = tempfile::tempdir().unwrap();
+        let subdir = dir.path().join("sub");
+        std::fs::create_dir_all(&subdir).unwrap();
+        std::fs::write(subdir.join("hello.rs"), "pub fn greet() {}\n").unwrap();
+
+        let config = ModestyConfig::default();
+        let redactor = Arc::new(std::sync::RwLock::new(SecretRedactor::new(vec![])));
+        let audit = Arc::new(AuditLog::in_memory().expect("in-memory audit log"));
+        let effects =
+            EffectEngine::new(EffectPolicy::default(), audit, Arc::clone(&redactor), None);
+        let hindsight = HindsightClient::new(&config);
+        let plugins = Mutex::new(PluginRegistry::new());
+        let scope = crate::scopes::ScopeDefinition {
+            name: "code".into(),
+            label: "Code".into(),
+            description: String::new(),
+            allowed_roots: vec![dir.path().to_string_lossy().into_owned()],
+            denied_subpaths: vec![],
+            enabled_plugins: vec![],
+            hindsight_bank: String::new(),
+            no_rsi_export: false,
+            locked_reason: None,
+            accent_hint: String::new(),
+            verification: None,
+        };
+        let cwd_str = dir.path().to_string_lossy().into_owned();
+        let ctx = ToolExecutionContext {
+            session_id: "hints-test",
+            session_title: None,
+            cwd: &cwd_str,
+            data_dir: dir.path().to_path_buf(),
+            scope: Some(&scope),
+            effects: &effects,
+            plugins: &plugins,
+            hindsight: &hindsight,
+            hindsight_shared_bank: None,
+            redactor: &redactor,
+        };
+
+        // 1. read_file on a directory gives exact list_dir/fs_inspect hint.
+        let dir_out =
+            BuiltinToolExecutor::execute_read_file(&ctx, &serde_json::json!({"path": "sub"})).await;
+        assert!(!dir_out.ok);
+        assert_eq!(
+            dir_out.output,
+            "ERROR: 'sub' is a directory; use list_dir(path=...) or fs_inspect(op='ls', path=...)"
+        );
+
+        // 2. read_file on /sys/... or /proc/... scope denial gives terminal/sys_probe hint.
+        let sys_out = BuiltinToolExecutor::execute_read_file(
+            &ctx,
+            &serde_json::json!({"path": "/sys/class/input/event6/device/inhibited"}),
+        )
+        .await;
+        assert!(!sys_out.ok);
+        assert!(sys_out
+            .output
+            .contains("use terminal (cat/head) or sys_probe"));
+
+        let proc_out = BuiltinToolExecutor::execute_read_file(
+            &ctx,
+            &serde_json::json!({"path": "/proc/1/status"}),
+        )
+        .await;
+        assert!(!proc_out.ok);
+        assert!(proc_out
+            .output
+            .contains("use terminal (cat/head) or sys_probe"));
+
+        // 3. read_file on /sys/... I/O error without scope restriction also includes hint.
+        let unscoped_ctx = ToolExecutionContext { scope: None, ..ctx };
+        let sys_io = BuiltinToolExecutor::execute_read_file(
+            &unscoped_ctx,
+            &serde_json::json!({"path": "/sys/nonexistent_modesty_probe_attr"}),
+        )
+        .await;
+        assert!(!sys_io.ok);
+        assert!(sys_io
+            .output
+            .contains("use terminal (cat/head) or sys_probe"));
+
+        // 4. search_files with empty pattern and glob returns exact parameter hint.
+        let empty_sf =
+            BuiltinToolExecutor::execute_search_files(&unscoped_ctx, &serde_json::json!({})).await;
+        assert!(!empty_sf.ok);
+        assert!(empty_sf.output.contains("'pattern'"));
+        assert!(empty_sf.output.contains("'glob'"));
+
+        // 5. search_files with query/dir/file_glob aliases succeeds directly.
+        let alias_sf = BuiltinToolExecutor::execute_search_files(
+            &unscoped_ctx,
+            &serde_json::json!({"query": "greet", "dir": "sub", "file_glob": "*.rs"}),
+        )
+        .await;
+        assert!(alias_sf.ok, "unexpected: {}", alias_sf.output);
+        assert!(alias_sf.output.contains("pub fn greet()"));
+    }
+
+    #[test]
+    fn enrich_plugin_tool_error_adds_targeted_recovery_hints() {
+        let ssrf = enrich_plugin_tool_error(
+            "browser",
+            "browser_open",
+            "RPC error from 'browser': SSRF refused: scheme 'file' is not allowed",
+        );
+        assert!(ssrf.contains("read_file") && ssrf.contains("allow_localhost=true"));
+
+        let relay = enrich_plugin_tool_error(
+            "fleet",
+            "fleet_send",
+            "Fleet relay HTTP 409: Sender or recipient has an unfinished message; check its receipt first",
+        );
+        assert!(relay.contains("receipt") && relay.contains("in flight"));
+
+        let timeout = enrich_plugin_tool_error(
+            "fleet",
+            "fleet_inbox",
+            "RPC 'tools/call' to plugin 'fleet' timed out after 30s",
+        );
+        assert!(timeout.contains("timed out") && timeout.contains("Hint for fleet.fleet_inbox"));
+
+        let missing_mod = enrich_plugin_tool_error(
+            "cua-pointer",
+            "cua_click",
+            "RPC error from 'cua-pointer': No module named 'msgpack'",
+        );
+        assert!(missing_mod.contains("unavailable"));
+
+        let generic = enrich_plugin_tool_error("github", "gh_get_pr", "404 Not Found");
+        assert_eq!(generic, "404 Not Found");
+    }
+
+    #[test]
+    fn read_file_lines_bounded_emits_total_and_remaining_footers() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Empty file
+        let empty = dir.path().join("empty.txt");
+        std::fs::write(&empty, "").unwrap();
+        assert_eq!(
+            read_file_lines_bounded(&empty, 1, 200).unwrap(),
+            "[empty file: 0 lines]"
+        );
+
+        // 2. Normal read (full file fits)
+        let normal = dir.path().join("normal.txt");
+        std::fs::write(&normal, "alpha\nbeta\ngamma\ndelta\n").unwrap();
+        let norm_out = read_file_lines_bounded(&normal, 1, 200).unwrap();
+        assert!(norm_out.contains("   1| alpha"));
+        assert!(norm_out.contains("   4| delta"));
+        assert!(
+            norm_out.ends_with("\n[lines 1-4 of 4; 0 line(s) remaining]"),
+            "unexpected normal footer: {norm_out}"
+        );
+
+        // 3. Bounded read (offset + limit < total lines)
+        let bounded_out = read_file_lines_bounded(&normal, 2, 2).unwrap();
+        assert!(bounded_out.contains("   2| beta"));
+        assert!(bounded_out.contains("   3| gamma"));
+        assert!(!bounded_out.contains("delta"));
+        assert!(
+            bounded_out.ends_with("\n[lines 2-3 of 4; 1 line(s) remaining]"),
+            "unexpected bounded footer: {bounded_out}"
+        );
+
+        // 4. Past-EOF read
+        let eof_out = read_file_lines_bounded(&normal, 10, 50).unwrap();
+        assert_eq!(
+            eof_out,
+            "[EOF: offset 10 > 4 total lines; 0 lines remaining]"
+        );
+
+        // 5. Byte-capped read (> 512 KiB before limit reached) still counts to EOF
+        let big = dir.path().join("big.txt");
+        let long_line = "x".repeat(15_000);
+        let big_body = (0..50)
+            .map(|_| long_line.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        std::fs::write(&big, big_body).unwrap();
+        let capped_out = read_file_lines_bounded(&big, 1, 500).unwrap();
+        assert!(
+            capped_out.contains("of 50; output capped at 512 KiB;"),
+            "expected byte-cap footer with total 50, got tail: {:?}",
+            &capped_out[capped_out.len().saturating_sub(120)..]
+        );
+        assert!(
+            capped_out.ends_with("line(s) remaining]"),
+            "unexpected tail: {:?}",
+            &capped_out[capped_out.len().saturating_sub(120)..]
         );
     }
 }

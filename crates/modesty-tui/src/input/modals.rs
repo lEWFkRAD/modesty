@@ -14,6 +14,38 @@ pub(super) async fn handle_modal_key(
     runtime: &Arc<ModestyRuntime>,
     ev_tx: &tokio::sync::mpsc::UnboundedSender<StreamEvent>,
 ) {
+    if matches!(modal, ActiveModal::SessionPicker { .. }) {
+        use crate::state::workspace;
+        match key.code {
+            KeyCode::Tab => {
+                let cmd = if state.workspace.archived {
+                    "/sessions"
+                } else {
+                    "/reopen"
+                };
+                workspace::command(state, runtime, cmd, "").await;
+                return;
+            }
+            KeyCode::Backspace => {
+                state.workspace.query.pop();
+                workspace::filter(state);
+                return;
+            }
+            KeyCode::Char(c)
+                if !c.is_control()
+                    && !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                if state.workspace.query.chars().count() < 96 {
+                    state.workspace.query.push(c);
+                }
+                workspace::filter(state);
+                return;
+            }
+            _ => {}
+        }
+    }
     if matches!(modal, ActiveModal::Subagents { .. }) {
         handle_subagents_modal_key(state, modal, key, runtime, ev_tx).await;
         return;
@@ -591,6 +623,12 @@ pub(super) async fn handle_modal_key(
             ActiveModal::SessionPicker { sessions, selected } => {
                 if let Some(s) = sessions.get(selected) {
                     load_session_into_state(state, runtime, &s.id).await;
+                    if state.session_id.as_ref() != Some(&s.id) {
+                        return;
+                    }
+                    if state.workspace.archived {
+                        crate::state::workspace::command(state, runtime, "/unarchive", "").await;
+                    }
                     state.push_system(format!(
                         "── Loaded session {} ({}) ──",
                         short_id(&s.id),

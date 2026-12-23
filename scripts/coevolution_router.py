@@ -34,6 +34,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+import rsi_endpoints  # noqa: E402
+
 HOME = Path.home()
 DEFAULT_MODESTY_DIR = HOME / ".modesty"
 DEFAULT_SCOPES_TOML = DEFAULT_MODESTY_DIR / "scopes.toml"
@@ -41,6 +47,7 @@ DEFAULT_RSI_DB = DEFAULT_MODESTY_DIR / "rsi.db"
 DEFAULT_AUDIT_DB = DEFAULT_MODESTY_DIR / "audit.db"
 DEFAULT_DREAM_JOURNAL = DEFAULT_MODESTY_DIR / "dream-journal.md"
 DEFAULT_MELANGE_DIR = DEFAULT_MODESTY_DIR / "melange"
+ROLLBACK_COOLDOWN_DAYS = 14
 
 # Fail-closed baseline PII scopes and sensitive path markers
 HARD_NO_EXPORT_SCOPES = frozenset({"accounting", "personal"})
@@ -66,8 +73,11 @@ SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 
 LOW_DECODE_THRESHOLD_TOK_S = 120.0
 QWEN4_LOW_DECODE_THRESHOLD_TOK_S = 80.0
+GLIMMER_LOW_DECODE_THRESHOLD_TOK_S = 60.0
 MIN_DECODE_TPS_COMPLETION_TOKENS = 100
 DRAFTER_AVG_TOK_S_THRESHOLD = 140.0
+QWEN4_DRAFTER_AVG_TOK_S_THRESHOLD = 110.0
+GLIMMER_DRAFTER_AVG_TOK_S_THRESHOLD = 85.0
 DRAFTER_MIN_LOW_TURNS = 5
 DRAFTER_LOW_RATIO_THRESHOLD = 0.15
 DRAFTER_WINDOW_DAYS = 7
@@ -107,9 +117,20 @@ def is_non_tir_or_cloud_model(model: str) -> bool:
 
 def low_decode_tps_threshold(model: str) -> float:
     lower = (model or "").strip().lower()
+    if "glimmer" in lower:
+        return GLIMMER_LOW_DECODE_THRESHOLD_TOK_S
     if "qwen4" in lower:
         return QWEN4_LOW_DECODE_THRESHOLD_TOK_S
     return LOW_DECODE_THRESHOLD_TOK_S
+
+
+def drafter_avg_tok_s_threshold(model: str) -> float:
+    lower = (model or "").strip().lower()
+    if "glimmer" in lower:
+        return GLIMMER_DRAFTER_AVG_TOK_S_THRESHOLD
+    if "qwen4" in lower:
+        return QWEN4_DRAFTER_AVG_TOK_S_THRESHOLD
+    return DRAFTER_AVG_TOK_S_THRESHOLD
 
 
 def is_actionable_harness_audit_failure(kind: str, decision: str, summary: str, output_preview: str) -> bool:
@@ -143,8 +164,13 @@ def is_actionable_harness_audit_failure(kind: str, decision: str, summary: str, 
     return True
 
 
-def _parse_iso_ts(raw: str | None) -> float | None:
-    if not raw or not isinstance(raw, str):
+def _parse_iso_ts(raw: str | int | float | None) -> float | None:
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        return val if val > 0 else None
+    if not isinstance(raw, str):
         return None
     s = raw.strip()
     if not s:
@@ -152,7 +178,11 @@ def _parse_iso_ts(raw: str | None) -> float | None:
     try:
         if s.endswith("Z"):
             s = s[:-1] + "+00:00"
-        return datetime.fromisoformat(s).timestamp()
+        s = re.sub(r"(\.\d{6})\d+", r"\1", s)
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
     except Exception:
         return None
 
@@ -386,6 +416,144 @@ def normalize_error_signature(tool: str, raw_reason: str) -> str:
     return f"{tool_norm}:{reason_norm}"
 
 
+def _normalize_tool_token(raw_tool: str | None) -> str:
+    t = (raw_tool or "").strip().strip("`'\"").lower()
+    for prefix in ("mcp__external__", "external.", "external:"):
+        if t.startswith(prefix):
+            t = t[len(prefix):]
+            break
+    t = re.sub(r"[^a-z0-9_]+", "_", t).strip("_")
+    return t or "unknown_tool"
+
+
+def _normalize_canonical_fragment(text: str) -> str:
+    """Normalize paths, line numbers, tool wrappers, whitespace, and punctuation."""
+    s = scrub_text(text or "", max_len=360).lower()
+    s = re.sub(
+        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+        "<uuid>",
+        s,
+    )
+    s = re.sub(r"\b\d{4}-\d{2}-\d{2}(?:[t ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?z?)?\b", "<ts>", s)
+    s = re.sub(r"\b\d{1,2}:\d{2}(?::\d{2})?\b", "<ts>", s)
+    # Normalize external tool prefixes
+    s = re.sub(r"\b(?:mcp__external__|external[.:])([a-z0-9_]+)\b", r"\1", s)
+    # Paths (including ~/..., /home/..., /sys/..., relative src/foo.rs:42)
+    s = re.sub(r"(?:~|/(?:home|users|tmp|var|etc|opt|srv|mnt|root|sys|proc|dev))[^\s'\"(),]*", "<path>", s)
+    s = re.sub(r"\b[a-z]:\\[^\s'\"]+", "<path>", s)
+    s = re.sub(r"\b[\w./-]+/[\w./-]+\.[a-z0-9]{1,8}(?::\d+)?\b", "<path>", s)
+    # Quoted arguments & tool arg bodies
+    s = re.sub(r"'[^']*'", "<arg>", s)
+    s = re.sub(r'"[^"]*"', "<arg>", s)
+    s = re.sub(r"\b([a-z_][a-z0-9_]*)\([^)]*\)", r"\1(<args>)", s)
+    # Line numbers and bare integers
+    s = re.sub(r"\bline\s+\d+\b", "line <n>", s)
+    s = re.sub(r"(?<=:)\d+\b", "<n>", s)
+    s = re.sub(r"(?<![a-z_])\d+", "<n>", s)
+    # Normalize punctuation while preserving placeholder tags <...> and colon delimiters
+    s = s.replace("`", "")
+    s = re.sub(r"[,;!?.]+(?=\s|$)", " ", s)
+    s = re.sub(r"\s*:\s*", ":", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s[:180]
+
+
+def canonical_root_cause_key(
+    title: str | None = None,
+    root_cause: str | None = None,
+    signature: str | None = None,
+) -> str:
+    """Compute a deterministic canonical root-cause key across legacy and new proposals.
+
+    Normalizes tool names, file paths, line numbers, whitespace, and punctuation
+    so duplicate proposals (including legacy proposals missing `signature`) map
+    to the same canonical key.
+    """
+    t = str(title or "").strip()
+    rc = str(root_cause or "").strip()
+    sig = str(signature or "").strip()
+
+    if sig:
+        if ":" in sig:
+            raw_tool, rest = sig.split(":", 1)
+            tool_norm = _normalize_tool_token(raw_tool)
+            rest_norm = _normalize_canonical_fragment(rest)
+            return f"{tool_norm}:{rest_norm}" if rest_norm else tool_norm
+        return re.sub(r"[^a-z0-9_<>-]+", "_", sig.lower()).strip("_") or "unknown"
+
+    # Reconstruct canonical signature from structured router title/root_cause patterns
+    m_audit = re.match(
+        r"^Repeated audit log `(?P<tool>[^`]+)`\s*\((?P<decision>[^,)]+)[^)]*\)\s*:\s*(?P<detail>.*)$",
+        rc,
+        re.IGNORECASE,
+    )
+    if m_audit:
+        tool_norm = _normalize_tool_token(m_audit.group("tool"))
+        detail = f"{m_audit.group('decision').strip()}:{m_audit.group('detail').strip()}"
+        return f"{tool_norm}:{_normalize_canonical_fragment(detail)}"
+
+    m_tir = re.match(
+        r"^Recurring TIR hop error in `(?P<tool>[^`]+)`\s*:\s*(?P<detail>.*)$",
+        rc,
+        re.IGNORECASE,
+    )
+    if m_tir:
+        tool_norm = _normalize_tool_token(m_tir.group("tool"))
+        return f"{tool_norm}:{_normalize_canonical_fragment(m_tir.group('detail'))}"
+
+    m_dream = re.match(
+        r"^Dream journal captured repeated TIR error\s*:\s*(?P<detail>.*)$",
+        rc,
+        re.IGNORECASE,
+    )
+    if m_dream:
+        return f"dream:{_normalize_canonical_fragment(m_dream.group('detail'))}"
+
+    low_all = f"{t} {rc}".lower()
+    if "tir_bypass_burst" in low_all or "tir bypass burst" in low_all or "without engaging basalt tir-kernel" in low_all:
+        return "tir_bypass_burst_zero_hops"
+    if "kv_rollback_spike" in low_all or "kv rollback spike" in low_all or "repeated kv rollbacks" in low_all:
+        return "kv_rollback_spike"
+
+    m_pain = re.search(r"pain-loop on `([^`]+)`", t, re.IGNORECASE)
+    if m_pain:
+        return f"{_normalize_tool_token(m_pain.group(1))}:pain_loop"
+
+    m_dir = re.search(r"TIR `([^`]+)` directory-vs-file path mismatch", t, re.IGNORECASE)
+    if m_dir:
+        return f"{_normalize_tool_token(m_dir.group(1))}:is_a_directory"
+
+    # Generic fallback: extract tool name if backticked, normalize title + root_cause
+    m_bt = re.search(r"`([^`]+)`", t) or re.search(r"`([^`]+)`", rc)
+    tool_norm = _normalize_tool_token(m_bt.group(1)) if m_bt else ""
+    body_src = rc or t
+    body_norm = _normalize_canonical_fragment(body_src)
+    if tool_norm:
+        return f"{tool_norm}:{body_norm}" if body_norm else tool_norm
+    return body_norm or _normalize_canonical_fragment(t) or "unknown"
+
+
+def is_in_rollback_cooldown(
+    prop: dict[str, Any],
+    *,
+    now_epoch: float | None = None,
+    cooldown_days: int = ROLLBACK_COOLDOWN_DAYS,
+) -> bool:
+    """Return True if a `rolled_back` proposal is still within its cooldown window."""
+    if str(prop.get("status") or "").strip().lower() != "rolled_back":
+        return False
+    now = time.time() if now_epoch is None else float(now_epoch)
+    rb_ts = (
+        _parse_iso_ts(prop.get("rolled_back_at"))
+        or _parse_iso_ts(prop.get("updated_at"))
+        or _parse_iso_ts(prop.get("last_seen_ts"))
+    )
+    if rb_ts is None:
+        # Fail closed: preserve rolled_back status if timestamp is missing/corrupt
+        return True
+    return (now - rb_ts) < cooldown_days * 86400.0
+
+
 def atomic_write_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
@@ -550,17 +718,35 @@ def parse_dream_journal(journal_path: Path) -> list[dict[str, Any]]:
         return []
     events: list[dict[str, Any]] = []
     line_re = re.compile(r"^-\s+(?:(\d{2}:\d{2})\s+)?(tir_error|kv_rollback|flinch|error)\s*:\s*(.+)$")
+    dream_hdr_re = re.compile(r"^##\s+Dream\s+(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})")
+    sleep_hdr_re = re.compile(r"^##\s+Sleep Consolidation\s+(\S+)")
     try:
         text = journal_path.read_text(encoding="utf-8", errors="replace")
+        fallback_ts = journal_path.stat().st_mtime
     except OSError:
         return []
+    current_section_ts: float | None = None
     for line in text.splitlines():
-        m = line_re.match(line.strip())
+        s = line.strip()
+        m_hdr = dream_hdr_re.match(s)
+        if m_hdr:
+            parsed = _parse_iso_ts(f"{m_hdr.group(1)}T{m_hdr.group(2)}:00Z")
+            if parsed is not None:
+                current_section_ts = parsed
+            continue
+        m_sleep = sleep_hdr_re.match(s)
+        if m_sleep:
+            parsed = _parse_iso_ts(m_sleep.group(1))
+            if parsed is not None:
+                current_section_ts = parsed
+            continue
+        m = line_re.match(s)
         if m:
             events.append({
                 "time": m.group(1) or "",
                 "kind": m.group(2),
                 "detail": m.group(3).strip(),
+                "obs_ts": current_section_ts if current_section_ts is not None else fallback_ts,
             })
     return events
 
@@ -695,6 +881,210 @@ def iter_melange_counterfactuals(melange_dir: Path, policy: dict[str, Any]) -> t
     return pairs, skipped_encrypted
 
 
+def _proposal_effective_ts(data: dict[str, Any], fallback_mtime: float) -> float:
+    if isinstance(data.get("last_seen_ts"), (int, float)):
+        return float(data["last_seen_ts"])
+    parsed = _parse_iso_ts(
+        data.get("last_seen_at") or data.get("updated_at") or data.get("created_at")
+    )
+    return parsed if parsed is not None else fallback_mtime
+
+
+def _collect_merged_traces(members: list[dict[str, Any]], *, limit: int = 8) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Merge `evidence_traces`, `sample_traces`, and `sample_trace` across duplicate proposals."""
+    evidence: list[dict[str, Any]] = []
+    samples: list[dict[str, Any]] = []
+    seen_ev: set[str] = set()
+    seen_sm: set[str] = set()
+
+    def _dedup_key(item: Any) -> str:
+        try:
+            return json.dumps(item, sort_keys=True, ensure_ascii=False)
+        except Exception:
+            return str(item)
+
+    for m in members:
+        ev_list = m.get("evidence_traces")
+        if isinstance(ev_list, list):
+            for tr in ev_list:
+                if isinstance(tr, dict):
+                    dk = _dedup_key(tr)
+                    if dk not in seen_ev:
+                        seen_ev.add(dk)
+                        evidence.append(tr)
+        sm_list = m.get("sample_traces")
+        if isinstance(sm_list, list):
+            for tr in sm_list:
+                if isinstance(tr, dict):
+                    dk = _dedup_key(tr)
+                    if dk not in seen_sm:
+                        seen_sm.add(dk)
+                        samples.append(tr)
+                    if dk not in seen_ev:
+                        seen_ev.add(dk)
+                        evidence.append(tr)
+        single = m.get("sample_trace")
+        if isinstance(single, dict):
+            dk = _dedup_key(single)
+            if dk not in seen_sm:
+                seen_sm.add(dk)
+                samples.append(single)
+            if dk not in seen_ev:
+                seen_ev.add(dk)
+                evidence.append(single)
+
+    return evidence[:limit], samples[:limit]
+
+
+def deduplicate_pending_proposals(
+    proposals_dir: Path,
+    archive_dir: Path | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Deduplicate on-disk pending `prop_*.json` files sharing a canonical root-cause key.
+
+    - Scans `prop_*.json` in `proposals_dir`.
+    - Never touches `applied`, `dismissed`, `rolled_back`, or `approved` files.
+    - Backfills missing `signature` fields on pending proposals.
+    - Merges duplicate pending proposals (summing `signal_count`, preserving newest
+      `last_seen_ts`, oldest `created_at`, union of `source_signals`, and merged
+      `evidence_traces` / `sample_traces`) and moves superseded duplicates to
+      `proposals_dir / "archive"` (or `archive_dir`).
+    """
+    archive_root = archive_dir if archive_dir is not None else (proposals_dir / "archive")
+    summary: dict[str, Any] = {
+        "scanned": 0,
+        "pending": 0,
+        "groups": 0,
+        "merged_groups": 0,
+        "backfilled": 0,
+        "archived": 0,
+        "dry_run": dry_run,
+        "archive_dir": str(archive_root),
+    }
+    if not proposals_dir.is_dir():
+        return summary
+
+    groups: dict[str, list[tuple[Path, dict[str, Any]]]] = defaultdict(list)
+    for p in sorted(proposals_dir.glob("prop_*.json")):
+        if not p.is_file():
+            continue
+        summary["scanned"] += 1
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        status = str(data.get("status") or "pending").strip().lower()
+        if status not in ("pending", "failed", ""):
+            # Do not touch applied / dismissed / rolled_back / approved proposals.
+            continue
+        summary["pending"] += 1
+        key = canonical_root_cause_key(
+            data.get("title"),
+            data.get("root_cause"),
+            data.get("signature"),
+        )
+        groups[key].append((p, data))
+
+    summary["groups"] = len(groups)
+
+    for key, entries in groups.items():
+        if len(entries) == 1:
+            p, data = entries[0]
+            if not str(data.get("signature") or "").strip():
+                summary["backfilled"] += 1
+                if not dry_run:
+                    updated = dict(data)
+                    updated["signature"] = key
+                    atomic_write_text(p, json.dumps(updated, indent=2) + "\n")
+            continue
+
+        summary["merged_groups"] += 1
+
+        def _survivor_sort_key(item: tuple[Path, dict[str, Any]]) -> tuple[int, float, int, str]:
+            path, doc = item
+            has_sig = 1 if str(doc.get("signature") or "").strip() else 0
+            try:
+                mtime = path.stat().st_mtime
+            except OSError:
+                mtime = 0.0
+            eff_ts = _proposal_effective_ts(doc, mtime)
+            cnt = int(doc.get("signal_count") or 0)
+            pid = str(doc.get("id") or path.stem)
+            # Negative values sort descending; pid sorts ascending for tie-break
+            return (-has_sig, -eff_ts, -cnt, pid)
+
+        ordered = sorted(entries, key=_survivor_sort_key)
+        survivor_path, survivor_doc = ordered[0]
+        superseded = ordered[1:]
+        all_docs = [doc for _, doc in ordered]
+
+        total_signals = sum(max(0, int(d.get("signal_count") or 0)) for d in all_docs)
+
+        newest_ts = 0.0
+        for path, doc in ordered:
+            try:
+                mtime = path.stat().st_mtime
+            except OSError:
+                mtime = 0.0
+            newest_ts = max(newest_ts, _proposal_effective_ts(doc, mtime))
+
+        oldest_created_iso: str | None = None
+        oldest_created_ts: float | None = None
+        for doc in all_docs:
+            raw_c = doc.get("created_at")
+            c_ts = _parse_iso_ts(raw_c)
+            if c_ts is not None and (oldest_created_ts is None or c_ts < oldest_created_ts):
+                oldest_created_ts = c_ts
+                oldest_created_iso = str(raw_c)
+
+        merged_signals: list[str] = []
+        for doc in all_docs:
+            for sig in doc.get("source_signals") or []:
+                if isinstance(sig, str) and sig and sig not in merged_signals:
+                    merged_signals.append(sig)
+
+        merged_evidence, merged_samples = _collect_merged_traces(all_docs)
+
+        merged = dict(survivor_doc)
+        if not str(merged.get("signature") or "").strip():
+            summary["backfilled"] += 1
+        merged["signature"] = str(merged.get("signature") or "").strip() or key
+        merged["canonical_root_cause_key"] = key
+        merged["signal_count"] = total_signals
+        if newest_ts > 0.0:
+            merged["last_seen_ts"] = newest_ts
+        if oldest_created_iso:
+            merged["created_at"] = oldest_created_iso
+        if merged_signals:
+            merged["source_signals"] = merged_signals
+        if merged_evidence:
+            merged["evidence_traces"] = merged_evidence
+        if merged_samples:
+            merged["sample_traces"] = merged_samples
+            merged.setdefault("sample_trace", merged_samples[0])
+        merged["updated_at"] = utc_now_iso()
+
+        if not dry_run:
+            atomic_write_text(survivor_path, json.dumps(merged, indent=2) + "\n")
+            archive_root.mkdir(parents=True, exist_ok=True)
+            for dup_path, _dup_doc in superseded:
+                target = archive_root / dup_path.name
+                if target.exists():
+                    target = archive_root / f"{dup_path.stem}.{int(time.time())}{dup_path.suffix}"
+                try:
+                    os.replace(dup_path, target)
+                    summary["archived"] += 1
+                except OSError:
+                    pass
+        else:
+            summary["archived"] += len(superseded)
+
+    return summary
+
+
 def prune_stale_proposals(
     proposals_dir: Path,
     max_age_days: int = 7,
@@ -703,9 +1093,9 @@ def prune_stale_proposals(
     """Archive stale auto-generated prop_*.json files older than max_age_days.
 
     Only pending/failed auto-generated prop_*.json files are eligible. Human
-    proposal records (rsi-order-*.json) and verified_*.json records are never
-    touched. Archived files are moved (not deleted) into archive_dir, which
-    defaults to proposals_dir / "archive".
+    proposal records (rsi-order-*.json), verified_*.json, applied, approved,
+    dismissed, and rolled_back proposals are never archived. Archived files are
+    moved (not deleted) into archive_dir, which defaults to proposals_dir / "archive".
     """
     if not proposals_dir.is_dir():
         return 0
@@ -722,14 +1112,10 @@ def prune_stale_proposals(
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(data, dict):
-                if isinstance(data.get("last_seen_ts"), (int, float)):
-                    effective_ts = float(data["last_seen_ts"])
-                else:
-                    parsed = _parse_iso_ts(
-                        data.get("last_seen_at") or data.get("updated_at") or data.get("created_at")
-                    )
-                    if parsed is not None:
-                        effective_ts = parsed
+                status = str(data.get("status") or "pending").strip().lower()
+                if status not in ("pending", "failed", ""):
+                    continue
+                effective_ts = _proposal_effective_ts(data, effective_ts)
         except Exception:
             pass
         if effective_ts >= cutoff:
@@ -756,8 +1142,14 @@ def route_coevolution(
     scopes_toml: Path,
     out_dir: Path,
     dry_run: bool,
+    config_path: Path | None = None,
+    base_url: str | None = None,
+    model: str | None = None,
 ) -> dict[str, Any]:
     policy = load_scope_policy(scopes_toml)
+    endpoint_cfg = rsi_endpoints.load_modesty_config(config_path=config_path, data_dir=out_dir)
+    resolved_base_url = rsi_endpoints.normalize_root_url(base_url) or endpoint_cfg["base_url"]
+    resolved_model = (model or "").strip() or endpoint_cfg["model"]
     now_iso = utc_now_iso()
     now_epoch = time.time()
     drafter_window_cutoff = now_epoch - DRAFTER_WINDOW_DAYS * 86400.0
@@ -911,6 +1303,7 @@ def route_coevolution(
                     "prompt_preview": scrub_text(prompt, 160),
                 },
                 source_signal="tir_hop_error",
+                observed_ts=obs_ts,
             )
 
         if "tir_bypass_burst" in tags:
@@ -928,6 +1321,7 @@ def route_coevolution(
                     "prompt_preview": scrub_text(prompt, 180),
                 },
                 source_signal="tir_bypass_burst",
+                observed_ts=obs_ts,
             )
 
         if kv_rollbacks >= 2 or "kv_rollback_spike" in tags:
@@ -946,6 +1340,7 @@ def route_coevolution(
                     "prompt_preview": scrub_text(prompt, 180),
                 },
                 source_signal="kv_rollback_spike",
+                observed_ts=obs_ts,
             )
 
         # --- Queue 2: Model RLVR Frontier Queue ---
@@ -1027,6 +1422,7 @@ def route_coevolution(
             continue
         layer = "tool_policy" if decision == "denied" else "modesty_harness"
         sig = normalize_error_signature(kind, f"{decision}:{output_preview or summary}")
+        audit_obs_ts = _parse_iso_ts(rec.get("ts"))
         record_proposal(
             suggested_layer=layer,
             title=f"Audit {decision or 'failure'} in `{kind}`",
@@ -1040,6 +1436,7 @@ def route_coevolution(
                 "output_preview": scrub_text(output_preview, 180),
             },
             source_signal=f"audit_{decision or 'error'}",
+            observed_ts=audit_obs_ts,
         )
 
     # 3. Ingest dream-journal.md events (Queue 1)
@@ -1050,6 +1447,7 @@ def route_coevolution(
             skipped_pii_rows += 1
             continue
         kind = ev["kind"]
+        ev_obs_ts = ev.get("obs_ts")
         if kind == "tir_error":
             layer = "tir_kernel"
             sig = normalize_error_signature("dream", detail)
@@ -1060,6 +1458,7 @@ def route_coevolution(
                 signature=sig,
                 sample_trace={"source": "dream-journal.md", "kind": kind, "detail": scrub_text(detail, 200)},
                 source_signal="dream_tir_error",
+                observed_ts=ev_obs_ts,
             )
         elif kind == "kv_rollback":
             record_proposal(
@@ -1069,6 +1468,7 @@ def route_coevolution(
                 signature="kv_rollback_spike",
                 sample_trace={"source": "dream-journal.md", "kind": kind, "detail": scrub_text(detail, 200)},
                 source_signal="dream_kv_rollback",
+                observed_ts=ev_obs_ts,
             )
 
     # 4. Ingest Melange counterfactual forks (Queue 2, skipping encrypted/PII)
@@ -1076,29 +1476,79 @@ def route_coevolution(
     for pair in melange_pairs:
         frontier_rows[pair["id"]] = pair
 
-    # Load existing proposal statuses so dismissed/applied entries do not consume top-25 pending slots
+    # Deduplicate existing pending proposals on disk first (backfilling legacy signatures)
     proposals_dir = out_dir / "proposals"
-    existing_status: dict[str, tuple[str, str | None]] = {}
+    if not dry_run and proposals_dir.is_dir():
+        deduplicate_pending_proposals(proposals_dir, dry_run=False)
+
+    # Load existing proposal statuses so dismissed/applied/rolled_back entries do not consume pending slots
+    existing_status: dict[str, dict[str, Any]] = {}
+    existing_by_canon: dict[str, dict[str, Any]] = {}
     if proposals_dir.is_dir():
-        for p_file in proposals_dir.glob("prop_*.json"):
+        for p_file in sorted(proposals_dir.glob("prop_*.json")):
             try:
                 ex = json.loads(p_file.read_text(encoding="utf-8"))
                 if isinstance(ex, dict) and isinstance(ex.get("id"), str):
-                    existing_status[ex["id"]] = (
-                        str(ex.get("status") or "pending"),
-                        str(ex.get("created_at")) if ex.get("created_at") else None,
+                    existing_status[ex["id"]] = ex
+                    ck = canonical_root_cause_key(
+                        ex.get("title"), ex.get("root_cause"), ex.get("signature")
                     )
+                    prev_ck = existing_by_canon.get(ck)
+                    if prev_ck is None or str(ex.get("status") or "") in (
+                        "rolled_back",
+                        "applied",
+                        "dismissed",
+                        "approved",
+                    ):
+                        existing_by_canon[ck] = ex
             except Exception:
                 pass
 
-    active_proposals: list[dict[str, Any]] = []
+    # Merge any in-memory buckets sharing the same canonical root-cause key before filtering/ranking
+    dedup_buckets: dict[str, dict[str, Any]] = {}
     for prop in proposal_buckets.values():
-        prev = existing_status.get(prop["id"])
-        if prev is not None:
-            st, created_at = prev
+        ck = canonical_root_cause_key(prop.get("title"), prop.get("root_cause"), prop.get("signature"))
+        prop["canonical_root_cause_key"] = ck
+        existing_b = dedup_buckets.get(ck)
+        if existing_b is None:
+            dedup_buckets[ck] = prop
+        else:
+            existing_b["signal_count"] = int(existing_b.get("signal_count", 0)) + int(prop.get("signal_count", 0))
+            if float(prop.get("last_seen_ts", 0.0)) > float(existing_b.get("last_seen_ts", 0.0)):
+                existing_b["last_seen_ts"] = prop["last_seen_ts"]
+            for s in prop.get("source_signals") or []:
+                if s not in existing_b["source_signals"]:
+                    existing_b["source_signals"].append(s)
+            samples = existing_b.setdefault("sample_traces", [])
+            for st_item in prop.get("sample_traces") or []:
+                if st_item not in samples and len(samples) < 5:
+                    samples.append(st_item)
+
+    active_proposals: list[dict[str, Any]] = []
+    for prop in dedup_buckets.values():
+        prev_doc = existing_status.get(prop["id"]) or existing_by_canon.get(prop["canonical_root_cause_key"])
+        if prev_doc is not None:
+            st = str(prev_doc.get("status") or "pending").strip().lower()
+            created_at = str(prev_doc.get("created_at")) if prev_doc.get("created_at") else None
             if st in ("dismissed", "applied"):
                 continue
-            if st == "approved":
+            if st == "rolled_back":
+                rb_ts = (
+                    _parse_iso_ts(prev_doc.get("rolled_back_at"))
+                    or _parse_iso_ts(prev_doc.get("updated_at"))
+                    or _parse_iso_ts(prev_doc.get("last_seen_ts"))
+                )
+                if is_in_rollback_cooldown(prev_doc, now_epoch=now_epoch) or (
+                    rb_ts is None or float(prop.get("last_seen_ts") or 0.0) <= rb_ts
+                ):
+                    continue
+                # Even past cooldown, never reset rolled_back back to pending
+                prop["status"] = "rolled_back"
+                if prev_doc.get("rolled_back_at"):
+                    prop["rolled_back_at"] = prev_doc["rolled_back_at"]
+                if prev_doc.get("rollback_reason"):
+                    prop["rollback_reason"] = prev_doc["rollback_reason"]
+            elif st == "approved":
                 prop["status"] = "approved"
             if created_at:
                 prop["created_at"] = created_at
@@ -1154,17 +1604,23 @@ def route_coevolution(
     p10_tok_s = round(_percentile_linear(sorted_speeds, 0.10), 2) if total_scored else 0.0
     low_speed_ratio = round(low_speed_turns / total_scored, 4) if total_scored else 0.0
 
+    # Resolve model-aware floor & mean target from the dominant local model in the rolling window
+    model_counts = Counter(r[2] for r in recent_records)
+    primary_model = model_counts.most_common(1)[0][0] if model_counts else ""
+    active_tps_floor = low_decode_tps_threshold(primary_model)
+    active_avg_target = drafter_avg_tok_s_threshold(primary_model)
+
     reasons: list[str] = []
     if total_scored == 0:
         needs_bng_refresh = False
         reason = "No turns with measured decode_tok_s available yet."
     else:
-        if low_speed_turns >= DRAFTER_MIN_LOW_TURNS:
-            reasons.append(f"{low_speed_turns} recent local turns fell below model TPS floor")
-        if low_speed_ratio >= DRAFTER_LOW_RATIO_THRESHOLD and low_speed_turns >= 2:
-            reasons.append(f"{low_speed_ratio * 100:.1f}% of recent turns are low-speed")
-        if total_scored >= 3 and avg_tok_s < DRAFTER_AVG_TOK_S_THRESHOLD:
-            reasons.append(f"recent mean decode speed {avg_tok_s:.1f} tok/s < {DRAFTER_AVG_TOK_S_THRESHOLD:.0f} tok/s target")
+        if low_speed_turns >= DRAFTER_MIN_LOW_TURNS and low_speed_ratio >= DRAFTER_LOW_RATIO_THRESHOLD:
+            reasons.append(
+                f"{low_speed_turns}/{total_scored} ({low_speed_ratio * 100:.1f}%) recent local turns fell below model TPS floor ({active_tps_floor:.0f} tok/s)"
+            )
+        if total_scored >= 3 and avg_tok_s < active_avg_target:
+            reasons.append(f"recent mean decode speed {avg_tok_s:.1f} tok/s < {active_avg_target:.0f} tok/s target")
         needs_bng_refresh = len(reasons) > 0
         reason = (
             "Refresh recommended: " + "; ".join(reasons) + "."
@@ -1174,6 +1630,7 @@ def route_coevolution(
 
     drafter_queue = {
         "updated_at": now_iso,
+        "primary_model": primary_model or None,
         "window_days": DRAFTER_WINDOW_DAYS,
         "window_max_turns": DRAFTER_WINDOW_MAX_TURNS,
         "avg_tok_s": avg_tok_s,
@@ -1183,7 +1640,8 @@ def route_coevolution(
         "total_scored_turns": total_scored,
         "low_speed_turns": low_speed_turns,
         "low_speed_ratio": low_speed_ratio,
-        "threshold_tok_s": LOW_DECODE_THRESHOLD_TOK_S,
+        "threshold_tok_s": active_tps_floor,
+        "target_avg_tok_s": active_avg_target,
         "needs_bng_refresh": needs_bng_refresh,
         "reason": reason,
         "sample_low_speed_traces": low_speed_samples,
@@ -1198,12 +1656,20 @@ def route_coevolution(
         proposals_dir.mkdir(parents=True, exist_ok=True)
         for prop in proposals:
             p_path = proposals_dir / f"{prop['id']}.json"
-            # Preserve existing user approval/dismissal decision if file already exists
+            # Preserve existing user approval/dismissal/applied/rolled_back decision if file already exists
             if p_path.exists():
                 try:
                     existing = json.loads(p_path.read_text(encoding="utf-8"))
-                    if isinstance(existing, dict) and existing.get("status") in ("approved", "dismissed", "applied"):
+                    if isinstance(existing, dict) and existing.get("status") in (
+                        "approved",
+                        "dismissed",
+                        "applied",
+                        "rolled_back",
+                    ):
                         prop["status"] = existing["status"]
+                        for keep_k in ("rolled_back_at", "rollback_reason", "applied_at", "applied_by_bundle"):
+                            if existing.get(keep_k) is not None:
+                                prop[keep_k] = existing[keep_k]
                     if isinstance(existing, dict) and existing.get("created_at"):
                         prop["created_at"] = existing["created_at"]
                 except Exception:
@@ -1212,6 +1678,7 @@ def route_coevolution(
             atomic_write_text(p_path, json.dumps(prop, indent=2) + "\n")
             written_files.append(str(p_path))
 
+        deduplicate_pending_proposals(proposals_dir, dry_run=False)
         prune_stale_proposals(proposals_dir, max_age_days=14)
 
         frontier_lines = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in frontier_list)
@@ -1228,6 +1695,12 @@ def route_coevolution(
     return {
         "dry_run": dry_run,
         "timestamp": now_iso,
+        "endpoints": {
+            "base_url": resolved_base_url,
+            "model": resolved_model,
+            "arch": rsi_endpoints.infer_arch(resolved_model),
+            "decision_adapter_url": endpoint_cfg["decision_adapter_url"],
+        },
         "inputs": {
             "jsonl": str(input_jsonl) if input_jsonl else None,
             "rsi_db": str(rsi_db),
@@ -1288,8 +1761,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--melange-dir", type=Path, default=DEFAULT_MELANGE_DIR, help="Path to ~/.modesty/melange")
     ap.add_argument("--scopes-toml", type=Path, default=DEFAULT_SCOPES_TOML, help="Path to ~/.modesty/scopes.toml")
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_MODESTY_DIR, help="Output base directory (default ~/.modesty)")
+    ap.add_argument("--config", type=Path, default=None, help="Optional config.toml path (default ~/.modesty/config.toml)")
+    ap.add_argument("--base-url", default=None, help="Optional LLM endpoint override (defaults via rsi_endpoints)")
+    ap.add_argument("--model", default=None, help="Optional model override (defaults via rsi_endpoints)")
     ap.add_argument("--dry-run", action="store_true", help="Classify and report without writing queue files")
     ap.add_argument("--json", action="store_true", help="Print JSON summary to stdout")
+    ap.add_argument(
+        "--dedup-pending",
+        action="store_true",
+        help="Deduplicate on-disk pending prop_*.json files by canonical root-cause key and exit",
+    )
     ap.add_argument(
         "--prune-stale",
         action="store_true",
@@ -1298,10 +1779,24 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--stale-days",
         type=int,
-        default=7,
-        help="Age cutoff in days for --prune-stale (default 7)",
+        default=14,
+        help="Age cutoff in days for --prune-stale (default 14)",
     )
     args = ap.parse_args(argv)
+
+    if args.dedup_pending:
+        proposals_dir = args.out_dir / "proposals"
+        dedup_res = deduplicate_pending_proposals(proposals_dir, dry_run=args.dry_run)
+        if args.json:
+            print(json.dumps(dedup_res, indent=2))
+        else:
+            mode = "DRY-RUN" if args.dry_run else "APPLIED"
+            print(
+                f"[coevolution-router] dedup-pending {mode} pending={dedup_res['pending']} "
+                f"merged_groups={dedup_res['merged_groups']} backfilled={dedup_res['backfilled']} "
+                f"archived={dedup_res['archived']} dir={dedup_res['archive_dir']}"
+            )
+        return 0
 
     if args.prune_stale:
         proposals_dir = args.out_dir / "proposals"
@@ -1314,13 +1809,13 @@ def main(argv: list[str] | None = None) -> int:
                     data = json.loads(p.read_text(encoding="utf-8"))
                 except Exception:
                     data = {}
-                ts = p.stat().st_mtime
-                if isinstance(data, dict) and isinstance(data.get("last_seen_ts"), (int, float)):
-                    ts = float(data["last_seen_ts"])
-                elif isinstance(data, dict):
-                    parsed = _parse_iso_ts(data.get("last_seen_at") or data.get("updated_at") or data.get("created_at"))
-                    if parsed is not None:
-                        ts = parsed
+                if isinstance(data, dict):
+                    st = str(data.get("status") or "pending").strip().lower()
+                    if st not in ("pending", "failed", ""):
+                        continue
+                    ts = _proposal_effective_ts(data, p.stat().st_mtime)
+                else:
+                    ts = p.stat().st_mtime
                 if ts < cutoff:
                     candidates += 1
             if args.json:
@@ -1335,6 +1830,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[coevolution-router] prune-stale archived={moved} days={args.stale_days} dir={proposals_dir / 'archive'}")
         return 0
 
+    resolved_ep = rsi_endpoints.discover_endpoints(
+        config_path=args.config,
+        data_dir=args.out_dir if args.out_dir != DEFAULT_MODESTY_DIR else None,
+        base_url=args.base_url,
+        model=args.model,
+        offline=args.dry_run,
+    )
+
     summary = route_coevolution(
         input_jsonl=args.input,
         rsi_db=args.rsi_db,
@@ -1344,6 +1847,9 @@ def main(argv: list[str] | None = None) -> int:
         scopes_toml=args.scopes_toml,
         out_dir=args.out_dir,
         dry_run=args.dry_run,
+        config_path=args.config,
+        base_url=args.base_url or resolved_ep["base_url"],
+        model=args.model or resolved_ep["model"],
     )
 
     if args.json:

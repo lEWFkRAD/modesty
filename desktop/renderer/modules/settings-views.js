@@ -1,6 +1,16 @@
 // Memory, Gateways, Approvals, RSI, Audit, Vault, Nous Usage & Settings Views — loaded before app.js.
 /* ── Memory View ────────────────────────────────────────────────────────── */
 
+function updateMemoryKbMeter() {
+  const ta = $('#mem-memory');
+  const meter = $('#mem-kb-meter');
+  if (!ta || !meter) return;
+  const bytes = new Blob([ta.value || '']).size;
+  const kb = (bytes / 1024).toFixed(1);
+  meter.textContent = `${kb} / 32 KB`;
+  meter.classList.toggle('live', bytes > 0 && bytes <= 28 * 1024);
+}
+
 async function loadMemory() {
   try {
     const r = await apiFetch('/api/memory');
@@ -9,6 +19,7 @@ async function loadMemory() {
     $('#mem-soul').value = m.soul || '';
     $('#mem-user').value = m.user || '';
     $('#mem-memory').value = m.memory || '';
+    updateMemoryKbMeter();
     const hs = $('#hindsight-state');
     if (hs) {
       const ok = Boolean(m.hindsight?.healthy);
@@ -229,10 +240,24 @@ async function loadRsi() {
     const r = await apiFetch('/api/rsi');
     if (!r.ok) return;
     const sc = await r.json();
-    const topTools = (sc.top_tir_tools || []).map(([t, n]) => `${t} (${n})`).join(' · ') || 'none yet';
+    const topArr = Array.isArray(sc.top_tir_tools) ? sc.top_tir_tools : [];
+    const maxCount = Math.max(1, ...topArr.map(([, n]) => Number(n || 0)));
+    const toolsHtml = topArr.length
+      ? topArr.slice(0, 8).map(([t, n]) => {
+          const pct = Math.max(4, Math.round((Number(n || 0) / maxCount) * 100));
+          return `
+            <div class="rsi-tool-row">
+              <span class="rsi-tool-name">${escHtml(t)}</span>
+              <div class="rsi-tool-track"><div class="rsi-tool-fill" style="width:${pct}%"></div></div>
+              <span class="rsi-tool-cnt">${Number(n || 0)}</span>
+            </div>
+          `;
+        }).join('')
+      : '<div class="card-sub">No tool calls recorded yet.</div>';
+
     $('#rsi-body').innerHTML = `
       <div class="stat-grid">
-        <div class="stat-card"><div class="k">Total Turns</div><div class="v">${Number(sc.total_turns || 0)}</div><div class="s">👍 ${Number(sc.feedback_good || 0)} · 👎 ${Number(sc.feedback_bad || 0)}</div></div>
+        <div class="stat-card"><div class="k">Total Turns</div><div class="v">${Number(sc.total_turns || 0)}</div><div class="s">${Number(sc.feedback_good || 0)} positive · ${Number(sc.feedback_bad || 0)} negative</div></div>
         <div class="stat-card"><div class="k">Step Efficiency</div><div class="v">${Number(sc.tir_efficiency_pct || 0).toFixed(1)}%</div><div class="s">${Number(sc.total_tir_hops || 0)} steps (${Number(sc.tir_ok_hops || 0)} ok)</div></div>
         <div class="stat-card"><div class="k">Memory Cache Hit</div><div class="v">${Number(sc.kv_cache_hit_pct || 0).toFixed(1)}%</div><div class="s">${Number(sc.total_kv_folds || 0)} folds · ${Number(sc.total_kv_rollbacks || 0)} rollbacks</div></div>
         <div class="stat-card"><div class="k">Median Speed</div><div class="v">${Number(sc.median_decode_tok_s || 0).toFixed(0)} tok/s</div><div class="s">Verified diffs: ${Number(sc.verified_diffs_applied || 0)}</div></div>
@@ -240,8 +265,8 @@ async function loadRsi() {
         <div class="stat-card"><div class="k">Flagged Turns</div><div class="v">${Number(sc.anomalous_turns || 0)}</div><div class="s">Prioritized for review</div></div>
       </div>
       <div class="panel-card">
-        <div class="card-sub">Most Used Tools</div>
-        <div style="font-family:var(--font-mono);font-size:12.5px;">${escHtml(topTools)}</div>
+        <div class="card-head"><div><h3>Most Used Tools</h3><div class="card-sub">Frequency across recorded turns.</div></div></div>
+        <div class="rsi-tool-bars">${toolsHtml}</div>
       </div>
     `;
   } catch {}
@@ -273,9 +298,55 @@ async function exportRsi() {
   }
 }
 
+let cachedAuditRows = [];
+let activeAuditFilter = 'all';
+
+function renderAuditList() {
+  const el = $('#audit-list');
+  if (!el) return;
+  el.innerHTML = '';
+  const q = ($('#audit-search')?.value || '').trim().toLowerCase();
+  const filtered = cachedAuditRows.filter((row) => {
+    const dec = String(row.decision || '').toLowerCase();
+    if (activeAuditFilter === 'allow' && dec !== 'allow' && dec !== 'auto') return false;
+    if (activeAuditFilter === 'deny' && dec !== 'deny' && dec !== 'block') return false;
+    if (activeAuditFilter === 'err' && row.ok !== false) return false;
+    if (q) {
+      const hay = `${row.decision || ''} ${row.kind || ''} ${row.summary || ''} ${row.ts || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  if (!filtered.length) {
+    el.innerHTML = `<div class="panel-card muted">${cachedAuditRows.length ? 'No matching activity records.' : 'No audit records yet.'}</div>`;
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const row of filtered) {
+    const div = document.createElement('div');
+    div.className = 'audit-row';
+    const dec = String(row.decision || 'allow').toLowerCase();
+    const toneClass = !row.ok ? 'is-err' : (dec === 'deny' || dec === 'block' ? 'is-deny' : 'is-ok');
+    div.innerHTML = `
+      <div class="audit-head">
+        <span class="audit-lead">
+          <span class="audit-badge ${toneClass}">${escHtml(row.decision)}</span>
+          <strong class="audit-kind">${escHtml(row.kind)}</strong>
+          ${row.ok ? '' : '<span class="audit-badge is-err">err</span>'}
+        </span>
+        <span class="audit-ts">${escHtml(row.ts)}</span>
+      </div>
+      <div class="audit-summary"></div>
+    `;
+    div.querySelector('.audit-summary').textContent = row.summary || '';
+    frag.appendChild(div);
+  }
+  el.appendChild(frag);
+}
+
 async function loadAudit() {
   const el = $('#audit-list');
-  el.innerHTML = '';
+  if (!el) return;
   try {
     const r = await apiFetch('/api/audit');
     if (!r.ok) {
@@ -283,17 +354,8 @@ async function loadAudit() {
       return;
     }
     const rows = await r.json().catch(() => []);
-    if (!Array.isArray(rows) || !rows.length) {
-      el.innerHTML = '<div class="panel-card muted">No audit records yet.</div>';
-      return;
-    }
-    for (const row of rows) {
-      const div = document.createElement('div');
-      div.className = 'audit-row';
-      div.innerHTML = `<div class="audit-head"><span>[${escHtml(row.decision)}] ${escHtml(row.kind)} (${row.ok ? 'ok' : 'err'})</span><span class="muted">${escHtml(row.ts)}</span></div><div class="muted"></div>`;
-      div.querySelectorAll('.muted')[1].textContent = row.summary;
-      el.appendChild(div);
-    }
+    cachedAuditRows = Array.isArray(rows) ? rows : [];
+    renderAuditList();
   } catch (err) {
     el.innerHTML = `<div class="panel-card muted">Could not load audit log: ${escHtml(err.message)}</div>`;
   }
@@ -467,16 +529,16 @@ async function loadNousUsage() {
     </div>`);
     for (const w of acct.windows || []) {
       const pct = Math.max(0, Math.min(100, Number(w.used_percent) || 0));
-      rows.push(`<div style="margin-top:10px">
-        <div class="row-between"><span>${escHtml(w.label || w.id || 'Window')}</span><span>${pct.toFixed(2)}% used</span></div>
-        <div style="height:6px;border-radius:3px;background:rgba(127,127,127,.25);overflow:hidden"><div style="height:100%;width:${pct}%;background:#e5b454"></div></div>
+      rows.push(`<div class="nous-win-row">
+        <div class="row-between"><span class="card-sub">${escHtml(w.label || w.id || 'Window')}</span><span class="nous-pct">${pct.toFixed(1)}% used</span></div>
+        <div class="nous-bar-track"><div class="nous-bar-fill" style="width:${pct}%"></div></div>
       </div>`);
     }
     const models = (d.usage && d.usage.last_30d && d.usage.last_30d.length ? d.usage.last_30d : (d.usage || {}).all_time || []).slice(0, 5);
     if (models.length) {
       const period = d.usage.last_30d && d.usage.last_30d.length ? 'last 30 days' : 'all time';
-      rows.push(`<h4 style="margin:14px 0 6px">Hermes calls by model (${period})</h4>` +
-        models.map(m => `<div class="row-between"><span>${escHtml(m.model)}</span><span>${nousNum(m.api_calls)} calls · ${nousNum((Number(m.input_tokens) || 0) + (Number(m.cache_read_tokens) || 0))} in · ${nousNum(m.output_tokens)} out</span></div>`).join(''));
+      rows.push(`<div class="nous-models-head">Hermes calls by model (${period})</div>` +
+        models.map(m => `<div class="row-between nous-model-row"><span>${escHtml(m.model)}</span><span class="card-sub">${nousNum(m.api_calls)} calls · ${nousNum((Number(m.input_tokens) || 0) + (Number(m.cache_read_tokens) || 0))} in · ${nousNum(m.output_tokens)} out</span></div>`).join(''));
     }
     body.innerHTML = rows.join('');
   } catch (e) {
@@ -549,4 +611,47 @@ async function savePolicySettings() {
     msg.textContent = `⚠ ${err.message}`;
   }
 }
+
+/* ── Settings Submenu Ergonomics (Memory KB meter, Audit filters, Plugin tabs) ── */
+document.addEventListener('DOMContentLoaded', () => {
+  const memTa = $('#mem-memory');
+  if (memTa) {
+    memTa.addEventListener('input', updateMemoryKbMeter);
+    updateMemoryKbMeter();
+  }
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && document.body.dataset.activeView === 'memory') {
+      e.preventDefault();
+      saveMemory();
+    }
+  });
+
+  const auditSearch = $('#audit-search');
+  if (auditSearch) auditSearch.addEventListener('input', renderAuditList);
+  const auditBar = $('#audit-filter-bar');
+  if (auditBar) {
+    auditBar.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-audit-filter]');
+      if (!btn) return;
+      activeAuditFilter = btn.dataset.auditFilter || 'all';
+      auditBar.querySelectorAll('[data-audit-filter]').forEach((b) => b.classList.toggle('active', b === btn));
+      renderAuditList();
+    });
+  }
+
+  const plugTabs = $('#plugins-section-tabs');
+  if (plugTabs) {
+    plugTabs.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-plugin-sec]');
+      if (!btn) return;
+      const sec = btn.dataset.pluginSec || 'all';
+      plugTabs.querySelectorAll('[data-plugin-sec]').forEach((b) => b.classList.toggle('active', b === btn));
+      const view = $('#view-plugins');
+      if (!view) return;
+      view.querySelectorAll('[data-plugin-group]').forEach((card) => {
+        card.classList.toggle('hidden', sec !== 'all' && card.dataset.pluginGroup !== sec);
+      });
+    });
+  }
+});
 

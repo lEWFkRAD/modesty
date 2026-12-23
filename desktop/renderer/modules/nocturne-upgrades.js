@@ -663,6 +663,7 @@
     const card = document.createElement('div');
     card.id = 'router-keys-card';
     card.className = 'panel-card';
+    card.dataset.pluginGroup = 'providers';
     card.innerHTML = `
       <div class="card-head">
         <div>

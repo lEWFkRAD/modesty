@@ -583,6 +583,8 @@ mod tests {
             decode_tok_s: 80.0,
             decode_elapsed_s: 0.2,
             kiln_loop_passes: 0,
+            barbatos_tir_hops: None,
+            barbatos_loop_passes: None,
             kiln_overlay_id: None,
             kiln_loop_mode: None,
             finish_reason: Some("stop".to_string()),

@@ -68,8 +68,211 @@ pub(crate) fn plan_steps_to_todos(steps: &[PlanStep]) -> Vec<TodoItem> {
         .collect()
 }
 
+/// Single-quote a value for safe embedding in a `sh -c` command.
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn sys_probe_arg_u64(args: &Value, key: &str) -> Option<u64> {
+    let v = args.get(key)?;
+    if let Some(n) = v.as_u64() {
+        return Some(n);
+    }
+    v.as_str().and_then(|s| s.trim().parse::<u64>().ok())
+}
+
+fn sys_probe_arg_bool(args: &Value, key: &str) -> bool {
+    match args.get(key) {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => {
+            matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes")
+        }
+        _ => false,
+    }
+}
+
+fn sys_probe_clamp(key: &str, args: &Value, default: u64, min: u64, max: u64) -> u64 {
+    sys_probe_arg_u64(args, key)
+        .unwrap_or(default)
+        .clamp(min, max)
+}
+
+fn sys_probe_valid_unit(unit: &str) -> bool {
+    !unit.is_empty()
+        && unit.len() <= 128
+        && unit
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '_' | ':' | '-'))
+}
+
+fn sys_probe_valid_rev(rev: &str) -> bool {
+    !rev.is_empty()
+        && rev.len() <= 80
+        && rev.chars().next().is_some_and(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '~' | '^' | '/' | '@')
+        })
+        && rev.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '~' | '^' | '/' | '@' | '-')
+        })
+}
+
+pub(crate) fn is_sys_or_proc_path(raw: &str, resolved: &Path) -> bool {
+    let t = raw.trim();
+    t == "/sys"
+        || t.starts_with("/sys/")
+        || t == "/proc"
+        || t.starts_with("/proc/")
+        || resolved.starts_with("/sys")
+        || resolved.starts_with("/proc")
+}
+
+pub(crate) const SYS_PROC_HINT: &str = "For /sys/ or /proc/ kernel/device attributes outside workspace roots, use terminal (cat/head) or sys_probe rather than retrying read_file or fs_inspect.";
+
+pub(crate) fn unknown_external_tool_message(name: &str) -> Option<String> {
+    let trimmed = name.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("mcp__external__")
+        || lower.starts_with("external.")
+        || lower.starts_with("external:")
+    {
+        Some(format!(
+            "ERROR: unknown external tool '{trimmed}'; there is no 'external' MCP plugin. Omit 'mcp__external__' / 'external.' / 'external:' prefixes and call built-in tools directly (sys_probe, fs_inspect, read_file, search_files, list_dir, edit_file, write_file, terminal, hindsight_recall) or use mcp__<server>__<tool> for configured MCP plugins."
+        ))
+    } else {
+        None
+    }
+}
+
+/// Build the outer-harness equivalent of a Basalt TIR `sys_probe` call.
+///
+/// TIR models normally execute `sys_probe` inside the GPU kernel, but when the
+/// model emits it as an outer `tool_call` it must not fall through to the
+/// `PluginTool { plugin: "external" }` fallback (there is no such plugin).
+/// Mirrors `tir_worker.py::sys_probe` (same probes, clamps, and validation).
+fn sys_probe_command(default_cwd: &str, args: &Value) -> String {
+    let raw_probe = ["probe", "command", "cmd", "op", "action"]
+        .into_iter()
+        .find_map(|k| {
+            args.get(k)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("");
+    let probe = raw_probe
+        .trim_start_matches(':')
+        .trim()
+        .to_ascii_lowercase();
+    let target = args
+        .get("target")
+        .or_else(|| args.get("unit"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("");
+    let repo = if target.is_empty() || target == "." {
+        default_cwd.to_string()
+    } else {
+        resolve_tool_path(default_cwd, target)
+            .to_string_lossy()
+            .into_owned()
+    };
+    let user_flag = if sys_probe_arg_bool(args, "user") {
+        " --user"
+    } else {
+        ""
+    };
+    let err = |msg: String| format!("printf '%s\\n' {}", shell_quote(&msg));
+    match probe.as_str() {
+        "git_status" => format!("git -C {} status -sb", shell_quote(&repo)),
+        "git_branch" => {
+            if sys_probe_arg_bool(args, "show_current") {
+                format!("git -C {} branch --show-current", shell_quote(&repo))
+            } else {
+                format!("git -C {} branch -vv", shell_quote(&repo))
+            }
+        }
+        "git_show" => {
+            let rev = args
+                .get("rev")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("HEAD");
+            if !sys_probe_valid_rev(rev) {
+                return err(format!("ERROR: invalid git revision: {rev}"));
+            }
+            let stat = if sys_probe_arg_bool(args, "stat_only") {
+                " --stat"
+            } else {
+                ""
+            };
+            format!(
+                "git -C {} show --no-ext-diff{stat} --end-of-options {}",
+                shell_quote(&repo),
+                shell_quote(rev)
+            )
+        }
+        "git_log" => {
+            let n = sys_probe_clamp("lines", args, 15, 1, 30);
+            format!(
+                "git -C {} log -n{n} --oneline --decorate",
+                shell_quote(&repo)
+            )
+        }
+        "git_diff" => {
+            // Kernel default: stat_only=true.
+            let stat = if sys_probe_arg_bool(args, "stat_only")
+                || args.get("stat_only").is_none()
+            {
+                " --stat"
+            } else {
+                ""
+            };
+            format!("git -C {} diff --no-ext-diff{stat}", shell_quote(&repo))
+        }
+        "systemctl_status" => {
+            if target.is_empty() {
+                format!(
+                    "systemctl{user_flag} list-units --type=service --state=running --no-pager"
+                )
+            } else if !sys_probe_valid_unit(target) {
+                err(format!("ERROR: invalid systemd unit name: {target}"))
+            } else {
+                format!(
+                    "systemctl{user_flag} status --no-pager -n 12 {}",
+                    shell_quote(target)
+                )
+            }
+        }
+        "journalctl_tail" => {
+            if !sys_probe_valid_unit(target) {
+                return err(format!("ERROR: invalid systemd unit name: {target}"));
+            }
+            let n = sys_probe_clamp("lines", args, 35, 1, 80);
+            format!(
+                "journalctl{user_flag} -u {} -n {n} --no-pager",
+                shell_quote(target)
+            )
+        }
+        "nvidia_smi" => "nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw --format=csv,noheader"
+            .to_string(),
+        "ps" => "ps -eo pid,ppid,pcpu,pmem,etime,comm --sort=-pcpu | head -n 200".to_string(),
+        "df" => "df -h -x tmpfs -x devtmpfs".to_string(),
+        "free" => "free -h".to_string(),
+        "ss_listen" => "ss -tlnp".to_string(),
+        "" => err(
+            "ERROR: missing sys_probe probe (expected git_status, git_branch, git_show, git_log, git_diff, systemctl_status, journalctl_tail, nvidia_smi, ps, df, free, ss_listen). Example: {\"probe\": \"git_branch\", \"target\": \".\"}".to_string(),
+        ),
+        _ => err(format!(
+            "ERROR: unsupported sys_probe probe={probe} (expected git_status, git_branch, git_show, git_log, git_diff, systemctl_status, journalctl_tail, nvidia_smi, ps, df, free, ss_listen). Example: {{\"probe\": \"git_branch\", \"target\": \".\"}}"
+        )),
+    }
+}
+
 pub(crate) fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> EffectRequest {
-    let args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
+    let norm_tc = tool_adapt::normalize_tool_call(tc);
+    let args: Value = serde_json::from_str(&norm_tc.arguments).unwrap_or_else(|_| json!({}));
     let resolve_non_empty = |raw: &str| -> String {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -80,7 +283,7 @@ pub(crate) fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> 
                 .into_owned()
         }
     };
-    match tc.name.as_str() {
+    match norm_tc.name.as_str() {
         "apply_verified_diff" => {
             let raw_repo = args
                 .get("repo_dir")
@@ -126,6 +329,10 @@ pub(crate) fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> 
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string(),
+            replace_all: args
+                .get("replace_all")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
         },
         "terminal" | "exec" => {
             let raw_cwd = args
@@ -244,7 +451,145 @@ pub(crate) fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> 
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
         },
+        "sys_probe" => EffectRequest::ExecCommand {
+            command: sys_probe_command(default_cwd, &args),
+            cwd: None,
+            timeout_secs: Some(30),
+        },
+        "read_file" => {
+            let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            let resolved = resolve_non_empty(raw_path);
+            if resolved.is_empty() {
+                let msg = "ERROR: read_file requires a non-empty 'path' (e.g. {\"path\": \"src/main.rs\", \"offset\": 1, \"limit\": 200}).";
+                return EffectRequest::ExecCommand {
+                    command: format!("printf '%s\\n' {} >&2; exit 1", shell_quote(msg)),
+                    cwd: None,
+                    timeout_secs: Some(5),
+                };
+            }
+            if is_sys_or_proc_path(raw_path, Path::new(&resolved)) {
+                let msg = format!("ERROR: read_file cannot inspect '{raw_path}'. {SYS_PROC_HINT}");
+                return EffectRequest::ExecCommand {
+                    command: format!("printf '%s\\n' {} >&2; exit 1", shell_quote(&msg)),
+                    cwd: None,
+                    timeout_secs: Some(5),
+                };
+            }
+            let offset = args
+                .get("offset")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(1)
+                .max(1);
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(200)
+                .clamp(1, 500);
+            let end = offset.saturating_add(limit - 1);
+            let disp = if raw_path.trim().is_empty() {
+                resolved.as_str()
+            } else {
+                raw_path.trim()
+            };
+            let dir_err = format!(
+                "ERROR: '{disp}' is a directory; use list_dir(path=...) or fs_inspect(op='ls', path=...)"
+            );
+            let q = shell_quote(&resolved);
+            EffectRequest::ExecCommand {
+                command: format!(
+                    "if [ -d {q} ]; then printf '%s\\n' {} >&2; exit 1; else sed -n '{offset},{end}p' {q}; fi",
+                    shell_quote(&dir_err)
+                ),
+                cwd: None,
+                timeout_secs: Some(15),
+            }
+        }
+        "list_dir" => {
+            let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            let resolved = resolve_tool_path(default_cwd, raw_path);
+            if is_sys_or_proc_path(raw_path, &resolved) {
+                let msg = format!("ERROR: list_dir cannot inspect '{raw_path}'. {SYS_PROC_HINT}");
+                return EffectRequest::ExecCommand {
+                    command: format!("printf '%s\\n' {} >&2; exit 1", shell_quote(&msg)),
+                    cwd: None,
+                    timeout_secs: Some(5),
+                };
+            }
+            EffectRequest::ExecCommand {
+                command: format!("ls -la {}", shell_quote(&resolved.to_string_lossy())),
+                cwd: None,
+                timeout_secs: Some(15),
+            }
+        }
+        "search_files" => {
+            let pattern = args
+                .get("pattern")
+                .or_else(|| args.get("query"))
+                .or_else(|| args.get("regex"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let glob = args
+                .get("glob")
+                .or_else(|| args.get("file_glob"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let raw_path = args
+                .get("path")
+                .or_else(|| args.get("dir"))
+                .or_else(|| args.get("directory"))
+                .and_then(|v| v.as_str())
+                .unwrap_or(".");
+            let resolved = resolve_tool_path(default_cwd, raw_path);
+            if is_sys_or_proc_path(raw_path, &resolved) {
+                let msg =
+                    format!("ERROR: search_files cannot inspect '{raw_path}'. {SYS_PROC_HINT}");
+                return EffectRequest::ExecCommand {
+                    command: format!("printf '%s\\n' {} >&2; exit 1", shell_quote(&msg)),
+                    cwd: None,
+                    timeout_secs: Some(5),
+                };
+            }
+            if pattern.trim().is_empty() && glob.trim().is_empty() {
+                let msg = "ERROR: search_files requires a non-empty 'pattern' (for content search) or 'glob' (for file name search). Example: {\"pattern\": \"fn main\", \"path\": \".\"} or {\"target\": \"files\", \"glob\": \"*.rs\", \"path\": \".\"}";
+                return EffectRequest::ExecCommand {
+                    command: format!("printf '%s\\n' {} >&2; exit 1", shell_quote(msg)),
+                    cwd: None,
+                    timeout_secs: Some(5),
+                };
+            }
+            let target = args
+                .get("target")
+                .and_then(|v| v.as_str())
+                .unwrap_or("content");
+            let path_q = shell_quote(&resolved.to_string_lossy());
+            let cmd = if target == "files" || pattern.trim().is_empty() {
+                format!("rg --files -g {} {path_q} | head -n 120", shell_quote(glob))
+            } else if glob.trim().is_empty() {
+                format!(
+                    "rg -n --no-heading -e {} {path_q} | head -n 120",
+                    shell_quote(pattern)
+                )
+            } else {
+                format!(
+                    "rg -n --no-heading -g {} -e {} {path_q} | head -n 120",
+                    shell_quote(glob),
+                    shell_quote(pattern)
+                )
+            };
+            EffectRequest::ExecCommand {
+                command: cmd,
+                cwd: None,
+                timeout_secs: Some(25),
+            }
+        }
         other => {
+            if let Some(err_msg) = unknown_external_tool_message(other) {
+                return EffectRequest::ExecCommand {
+                    command: format!("printf '%s\\n' {} >&2; exit 1", shell_quote(&err_msg)),
+                    cwd: None,
+                    timeout_secs: Some(5),
+                };
+            }
             let mut parts = other.splitn(3, "__");
             let (plugin, tool) = match (parts.next(), parts.next(), parts.next()) {
                 (Some("mcp"), Some(p), Some(t)) => (p.to_string(), t.to_string()),
@@ -363,6 +708,13 @@ pub(crate) struct FrozenSessionPrompt {
     pub(crate) user_md_snapshot: String,
     pub(crate) soul_md_snapshot: String,
     pub(crate) scope_name: Option<String>,
+    /// Full serialized scope definition (bank, plugins, roots, label, …). A name-only
+    /// match would let a same-named scope with a different bank/plugins spuriously hit
+    /// a frozen head baked for another scope (MOD-288).
+    pub(crate) scope_fingerprint: String,
+    /// Capped firm + owner orders and repo rules baked into the head. Compose embeds
+    /// these, so replacing/deleting ORDERS.md must rebuild rather than reuse (MOD-288).
+    pub(crate) head_inputs_fingerprint: String,
     pub(crate) base_prompt: String,
     pub(crate) model_mode_key: String,
     pub(crate) last_used_seq: u64,
@@ -1733,6 +2085,22 @@ impl ModestyRuntime {
         }
     }
 
+    pub fn active_base_url(&self) -> String {
+        self.basalt.base_url()
+    }
+
+    /// Reload the active `BasaltClient` endpoint URL and optionally update the active model
+    /// at runtime without restarting `ModestyRuntime`.
+    pub async fn reload_basalt_endpoint(&self, base_url: &str, model: Option<&str>) {
+        let trimmed_url = base_url.trim();
+        if !trimmed_url.is_empty() {
+            self.basalt.set_base_url(trimmed_url);
+        }
+        if let Some(m) = model {
+            self.set_model(m).await;
+        }
+    }
+
     pub async fn active_thinking_level(&self) -> ThinkingLevel {
         *self.live_thinking_level.read().await
     }
@@ -1959,7 +2327,9 @@ impl ModestyRuntime {
             )
         };
         if let Ok(mut guard) = self.redactor.write() {
-            *guard = fresh;
+            // Merge rather than replace so secrets rotated out of vault.enc (e.g. previous
+            // OAuth access/refresh tokens) remain redacted in error strings and logs.
+            guard.merge_from(&fresh);
             // MOD-50 section 5: keep env-resolved router keys registered with the redactor.
             for k in [
                 router_keys.gemini.as_deref(),

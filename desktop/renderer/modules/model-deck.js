@@ -2,9 +2,12 @@
 // Loaded before app.js in index.html.
 
 let lastModelOptionsSig = '';
+let lastRenderedModel = null;
+let lastRenderedThinking = null;
 
 function renderModelAndThinking() {
   const sel = $('#composer-model-select');
+  let optionsChanged = false;
   if (sel) {
     const list = availableModels.length
       ? availableModels
@@ -14,6 +17,7 @@ function renderModelAndThinking() {
     const sig = items.map((m) => `${m.id}:${m.loaded ? 1 : 0}:${m.provider || ''}`).join('|');
     if (sig !== lastModelOptionsSig) {
       lastModelOptionsSig = sig;
+      optionsChanged = true;
       sel.innerHTML = '';
       const groups = { local: [], nous: [], openrouter: [], gemini: [], other: [] };
       for (const m of items) {
@@ -42,20 +46,35 @@ function renderModelAndThinking() {
         if (multiGroup) sel.appendChild(container);
       }
     }
-    if (document.activeElement !== sel || sel.value !== activeModel) {
+    if ((document.activeElement !== sel || sel.value !== activeModel) && sel.value !== activeModel) {
       sel.value = activeModel;
     }
   }
-  $$('#composer-think-seg .think-opt').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.think === activeThinkingLevel);
-  });
-  syncEffortPillUi();
-  if ($('#model-label')) $('#model-label').textContent = activeModel;
-  if ($('#set-model') && document.activeElement !== $('#set-model')) {
-    $('#set-model').value = activeModel;
+  if (!optionsChanged && lastRenderedModel === activeModel && lastRenderedThinking === activeThinkingLevel) {
+    return;
   }
-  if ($('#set-thinking-level')) {
-    $('#set-thinking-level').value = activeThinkingLevel;
+  const thinkingChanged = lastRenderedThinking !== activeThinkingLevel;
+  const modelChanged = lastRenderedModel !== activeModel;
+  lastRenderedModel = activeModel;
+  lastRenderedThinking = activeThinkingLevel;
+
+  if (thinkingChanged) {
+    $$('#composer-think-seg .think-opt').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.think === activeThinkingLevel);
+    });
+    syncEffortPillUi();
+    const setThink = $('#set-thinking-level');
+    if (setThink && setThink.value !== activeThinkingLevel) {
+      setThink.value = activeThinkingLevel;
+    }
+  }
+  if (modelChanged) {
+    const modelLbl = $('#model-label');
+    if (modelLbl && modelLbl.textContent !== activeModel) modelLbl.textContent = activeModel;
+    const setModel = $('#set-model');
+    if (setModel && document.activeElement !== setModel && setModel.value !== activeModel) {
+      setModel.value = activeModel;
+    }
   }
 }
 
@@ -137,7 +156,8 @@ function updateKvMeter(opts = {}) {
 
   const rawPct = activeCtxTokens > 0 ? (activeKvTokens / activeCtxTokens) * 100 : 0;
   const clamped = Math.min(100, Math.max(0, rawPct));
-  fill.style.width = `${clamped.toFixed(2)}%`;
+  const nextWidth = `${clamped.toFixed(2)}%`;
+  if (fill.style.width !== nextWidth) fill.style.width = nextWidth;
   fill.classList.toggle('warn', clamped >= 75 && clamped < 90);
   fill.classList.toggle('hot', clamped >= 90);
 
@@ -148,12 +168,14 @@ function updateKvMeter(opts = {}) {
   }
 
   if (lbl) {
-    lbl.textContent = activeKvTokens > 0 ? formatCompactTokens(activeKvTokens) : '0%';
+    const nextLbl = activeKvTokens > 0 ? formatCompactTokens(activeKvTokens) : '0%';
+    if (lbl.textContent !== nextLbl) lbl.textContent = nextLbl;
   }
   if (row) {
     const ctxK = Math.round(activeCtxTokens / 1024);
     const hitStr = activeKvHitPct != null ? ` · ${Math.round(activeKvHitPct)}% cache hit` : '';
-    row.title = `KV Cache: ${activeKvTokens.toLocaleString()} / ${ctxK}K ctx (${clamped.toFixed(1)}%)${hitStr}`;
+    const nextTitle = `KV Cache: ${activeKvTokens.toLocaleString()} / ${ctxK}K ctx (${clamped.toFixed(1)}%)${hitStr}`;
+    if (row.title !== nextTitle) row.title = nextTitle;
   }
 }
 

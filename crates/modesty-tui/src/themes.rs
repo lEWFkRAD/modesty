@@ -36,6 +36,14 @@ pub(crate) struct Palette {
     /// Terminal base/background. `Color::Reset` (all legacy themes) leaves the
     /// terminal's own background alone; Brand paints Charcoal N-01.
     pub(crate) bg: Color,
+    /// Subtle frosted surface layer above `bg` (composer deck, side panels).
+    pub(crate) surface: Color,
+    /// Elevated glass surface for floating modals, popovers, and active pills.
+    pub(crate) surface_hi: Color,
+    /// Whisper-quiet hairline seam (softer than `border` for glass dividers).
+    pub(crate) hairline: Color,
+    /// Deep drop-shadow / scrim tint behind floating glass modals.
+    pub(crate) shadow: Color,
     pub(crate) accent: Color,
     pub(crate) secondary: Color,
     pub(crate) accent_fg: Color,
@@ -58,6 +66,10 @@ impl Palette {
     pub(crate) fn monochrome() -> Self {
         Self {
             bg: Color::Reset,
+            surface: Color::Reset,
+            surface_hi: Color::Reset,
+            hairline: Color::Reset,
+            shadow: Color::Reset,
             accent: Color::Reset,
             secondary: Color::Reset,
             accent_fg: Color::Reset,
@@ -74,6 +86,21 @@ impl Palette {
             err: Color::Reset,
             tir: Color::Reset,
         }
+    }
+
+    /// Background for anchored surfaces (composer well, side panels): uses
+    /// `surface` on opaque themes and preserves terminal transparency otherwise.
+    pub(crate) fn deck_bg(self) -> Color {
+        if self.bg != Color::Reset {
+            self.surface
+        } else {
+            Color::Reset
+        }
+    }
+
+    /// Background for floating glass modals & popovers.
+    pub(crate) fn modal_bg(self) -> Color {
+        self.surface_hi
     }
 }
 
@@ -126,6 +153,10 @@ impl TuiTheme {
                 let lavender = Color::Rgb(199, 177, 246);
                 Palette {
                     bg,
+                    surface: Color::Rgb(30, 29, 35),
+                    surface_hi: Color::Rgb(37, 35, 44),
+                    hairline: Color::Rgb(62, 58, 72),
+                    shadow: Color::Rgb(11, 10, 14),
                     accent: amber,
                     secondary: lavender,
                     accent_fg: bg,
@@ -148,6 +179,10 @@ impl TuiTheme {
             // (>=4.5:1 on bg, >=3.0:1 for borders).
             Self::Brand => Palette {
                 bg: BRAND_CHARCOAL_BG,
+                surface: Color::Rgb(40, 38, 35),
+                surface_hi: Color::Rgb(47, 44, 41),
+                hairline: Color::Rgb(68, 65, 61),
+                shadow: Color::Rgb(16, 15, 14),
                 accent: BRAND_CORAL,            // Coral Orange C-04
                 secondary: BRAND_TEAL,          // LED Teal T-05
                 accent_fg: BRAND_CHARCOAL_BG,   // dark ink on coral/teal/err fills
@@ -166,6 +201,10 @@ impl TuiTheme {
             },
             Self::Instrument => Palette {
                 bg: Color::Reset,
+                surface: Color::Rgb(24, 24, 22),
+                surface_hi: Color::Rgb(32, 32, 29),
+                hairline: Color::Rgb(62, 60, 56),
+                shadow: Color::Rgb(10, 10, 9),
                 accent: Color::Rgb(240, 84, 40), // TE Signal Orange (#F05428)
                 secondary: Color::Rgb(236, 234, 227), // Bead-Blasted Stone (#ECEAE3)
                 accent_fg: Color::Rgb(20, 20, 18), // Matte Charcoal Ink
@@ -184,6 +223,10 @@ impl TuiTheme {
             },
             Self::Synthwave => Palette {
                 bg: Color::Reset,
+                surface: Color::Rgb(18, 13, 36),
+                surface_hi: Color::Rgb(26, 19, 50),
+                hairline: Color::Rgb(58, 48, 92),
+                shadow: Color::Rgb(8, 5, 18),
                 accent: Color::Rgb(56, 242, 255), // electric neon cyan
                 secondary: Color::Rgb(255, 84, 176), // hot laser magenta
                 accent_fg: Color::Rgb(14, 10, 26),
@@ -202,6 +245,10 @@ impl TuiTheme {
             },
             Self::Fireside => Palette {
                 bg: Color::Reset,
+                surface: Color::Rgb(30, 25, 22),
+                surface_hi: Color::Rgb(40, 34, 30),
+                hairline: Color::Rgb(66, 58, 53),
+                shadow: Color::Rgb(14, 11, 9),
                 accent: Color::Rgb(224, 155, 82),
                 secondary: Color::Rgb(235, 118, 92),
                 accent_fg: Color::Rgb(25, 20, 17),
@@ -220,6 +267,10 @@ impl TuiTheme {
             },
             Self::Obsidian => Palette {
                 bg: Color::Reset,
+                surface: Color::Rgb(22, 24, 29),
+                surface_hi: Color::Rgb(31, 34, 41),
+                hairline: Color::Rgb(58, 61, 70),
+                shadow: Color::Rgb(8, 9, 12),
                 accent: Color::Rgb(244, 244, 245),
                 secondary: Color::Rgb(147, 197, 253),
                 accent_fg: Color::Rgb(10, 11, 13),
@@ -238,6 +289,10 @@ impl TuiTheme {
             },
             Self::Matcha => Palette {
                 bg: Color::Reset,
+                surface: Color::Rgb(23, 30, 26),
+                surface_hi: Color::Rgb(31, 40, 35),
+                hairline: Color::Rgb(56, 68, 61),
+                shadow: Color::Rgb(10, 14, 12),
                 accent: Color::Rgb(140, 194, 155),
                 secondary: Color::Rgb(223, 192, 116),
                 accent_fg: Color::Rgb(18, 23, 20),
@@ -256,6 +311,10 @@ impl TuiTheme {
             },
             Self::Twilight => Palette {
                 bg: Color::Reset,
+                surface: Color::Rgb(26, 25, 38),
+                surface_hi: Color::Rgb(35, 34, 51),
+                hairline: Color::Rgb(62, 60, 82),
+                shadow: Color::Rgb(11, 10, 18),
                 accent: Color::Rgb(166, 153, 237),
                 secondary: Color::Rgb(236, 130, 196),
                 accent_fg: Color::Rgb(19, 18, 28),
@@ -589,7 +648,34 @@ pub(crate) const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/sentinels", "Open Sentinel Pulse drawer (or Ctrl+E)"),
     ("/verify", "Verify SHA-256 audit log chain integrity"),
     ("/audit", "Verify SHA-256 chain & show recent audit entries"),
-    ("/sessions", "Open session switcher modal"),
+    (
+        "/recall",
+        "Fuzzy-match earlier prompt into draft · /recall words",
+    ),
+    ("/copy-answer", "Copy last assistant text without UI chrome"),
+    ("/prefs", "Save view preferences · /prefs save"),
+    ("/density", "Set compact or normal spacing"),
+    ("/width", "Set Mission or Inspector width · 32..80 or auto"),
+    ("/latest", "Return to live output"),
+    ("/bell", "Toggle local completion and attention bell"),
+    ("/notices", "Show recent session notices"),
+    (
+        "/sessions",
+        "Search recent sessions by title, pin or ID · Tab archives",
+    ),
+    ("/reopen", "Open archived sessions · optional query"),
+    ("/pin", "Pin this session under /pin NAME"),
+    ("/unpin", "Unpin current session"),
+    ("/archive", "Archive current session without deleting it"),
+    ("/unarchive", "Return current session to active list"),
+    (
+        "/edit",
+        "Branch before text prompt N from end · draft only; images stay in original",
+    ),
+    (
+        "/jobs",
+        "Text-only jobs · queue/run SECONDS PROMPT · list/start/status/attach/morning",
+    ),
     (
         "/theme",
         "Switch theme (after-dark|brand|instrument|synthwave|twilight|fireside|matcha|obsidian)",

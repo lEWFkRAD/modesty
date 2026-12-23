@@ -433,17 +433,65 @@ fn finalize_selection(state: &mut AppState) {
     }
 }
 
+/// Map a vertical row on the conversation scrollbar track to a `state.scroll` value.
+fn scrub_scrollbar_to_row(state: &mut AppState, row: u16) {
+    let Some(track) = state.scrollbar_area else {
+        return;
+    };
+    if track.height <= 1 || state.max_scroll == 0 {
+        state.scroll = 0;
+        state.scroll_pos = 0.0;
+        state.scroll_target = None;
+        return;
+    }
+    let rel = row
+        .saturating_sub(track.top())
+        .min(track.height.saturating_sub(1)) as usize;
+    let span = track.height.saturating_sub(1) as usize;
+    // Top of track => oldest (`max_scroll`), bottom of track => latest (`0`).
+    let top_visual_row = (rel * state.max_scroll + span / 2) / span;
+    let next = state.max_scroll.saturating_sub(top_visual_row);
+    state.scroll = next;
+    state.scroll_pos = next as f32;
+    state.scroll_target = None;
+    state.last_scroll_at = Some(std::time::Instant::now());
+    if next == 0 {
+        state.ease.unread = 0;
+    }
+}
+
 /// Handle one mouse event from the TUI event loop. Single clicks activate interactive
-/// regions (split tabs, expandable turns/tools, inline artifact mode toggles, URLs);
-/// left-button drags perform text selection & clipboard copy.
+/// regions (scrollbar scrub, split tabs, expandable turns/tools, inline artifact mode toggles, URLs);
+/// left-button drags perform scrollbar scrubbing or text selection & clipboard copy.
 pub(crate) fn handle_mouse(state: &mut AppState, m: MouseEvent) {
     match m.kind {
         MouseEventKind::Down(MouseButton::Left) => {
+            if state
+                .scrollbar_area
+                .is_some_and(|r| r.contains((m.column, m.row).into()))
+            {
+                state.scrollbar_dragging = true;
+                state.selection = None;
+                state.click_down_pos = None;
+                scrub_scrollbar_to_row(state, m.row);
+                return;
+            }
+            state.scrollbar_dragging = false;
             state.click_down_pos = Some((m.column, m.row));
             selection_mouse_down(state, &m);
         }
-        MouseEventKind::Drag(MouseButton::Left) => selection_mouse_drag(state, &m),
+        MouseEventKind::Drag(MouseButton::Left) => {
+            if state.scrollbar_dragging {
+                scrub_scrollbar_to_row(state, m.row);
+            } else {
+                selection_mouse_drag(state, &m);
+            }
+        }
         MouseEventKind::Up(MouseButton::Left) => {
+            if state.scrollbar_dragging {
+                state.scrollbar_dragging = false;
+                return;
+            }
             let was_click = state.click_down_pos == Some((m.column, m.row));
             state.click_down_pos = None;
             if was_click {
@@ -458,6 +506,15 @@ pub(crate) fn handle_mouse(state: &mut AppState, m: MouseEvent) {
 }
 
 fn handle_single_click(state: &mut AppState, col: u16, row: u16) {
+    if state
+        .ease
+        .jump
+        .is_some_and(|r| r.contains((col, row).into()))
+    {
+        state.scroll_to_smooth(0);
+        state.ease.unread = 0;
+        return;
+    }
     // 1. Split Pane tab clicks
     if state.split_pane.visible {
         for &(rect, tab) in &state.split_pane.tab_rects {

@@ -129,7 +129,9 @@ pub fn is_non_tir_model(model: &str) -> bool {
 /// Per-model decode throughput floor below which `low_decode_tps` fires.
 pub fn low_decode_tps_threshold(model: &str) -> f64 {
     let lower = model.trim().to_ascii_lowercase();
-    if lower.contains("qwen4") {
+    if lower.contains("glimmer") {
+        60.0
+    } else if lower.contains("qwen4") {
         80.0
     } else {
         120.0

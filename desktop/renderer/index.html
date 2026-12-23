@@ -159,7 +159,7 @@
           </button>
           <button type="button" class="subnav-tab" data-subview="plugins">Connectors &amp; Keys</button>
           <button type="button" class="subnav-tab" data-subview="approvals">
-            <span>Approvals</span>
+            <span>Permissions</span>
             <span class="nav-badge warn hidden" id="approval-count">0</span>
           </button>
           <button type="button" class="subnav-tab" data-subview="audit">Activity Log</button>
@@ -323,7 +323,9 @@
               </div>
               <div class="btn-row">
                 <span class="state-pill" id="hindsight-state">Hindsight: …</span>
+                <span class="inline-msg" id="mem-msg"></span>
                 <button class="btn-ghost" id="refresh-memory">Reload</button>
+                <button class="btn-primary" id="save-memory">Save All</button>
               </div>
             </div>
 
@@ -334,7 +336,7 @@
                   <div class="card-sub"><code>SOUL.md</code> — voice and style guidelines.</div>
                 </div>
               </div>
-              <textarea id="mem-soul" rows="5" class="settings-textarea" placeholder="Optional voice and behavior instructions…"></textarea>
+              <textarea id="mem-soul" rows="4" class="settings-textarea" placeholder="Optional voice and behavior instructions…"></textarea>
             </div>
 
             <div class="panel-card">
@@ -344,7 +346,7 @@
                   <div class="card-sub"><code>USER.md</code> — preferences, setup, and conventions.</div>
                 </div>
               </div>
-              <textarea id="mem-user" rows="5" class="settings-textarea" placeholder="Optional profile and preferences…"></textarea>
+              <textarea id="mem-user" rows="4" class="settings-textarea" placeholder="Optional profile and preferences…"></textarea>
             </div>
 
             <div class="panel-card">
@@ -353,12 +355,9 @@
                   <h3>Saved Notes</h3>
                   <div class="card-sub"><code>MEMORY.md</code> — persistent facts and project context (32 KB max).</div>
                 </div>
+                <span class="state-pill" id="mem-kb-meter">0.0 / 32 KB</span>
               </div>
-              <textarea id="mem-memory" rows="7" class="settings-textarea" placeholder="Persistent notes…"></textarea>
-              <div class="card-actions">
-                <button class="btn-primary" id="save-memory">Save</button>
-                <span class="inline-msg" id="mem-msg"></span>
-              </div>
+              <textarea id="mem-memory" rows="8" class="settings-textarea" placeholder="Persistent notes…"></textarea>
             </div>
           </div>
         </div>
@@ -374,77 +373,90 @@
             </div>
 
             <div class="stack">
-              <div class="panel-card">
-                <div class="card-head">
+              <details class="panel-card settings-disclosure" open>
+                <summary class="disclosure-head">
                   <div>
                     <h3>Telegram</h3>
                     <div class="card-sub">Chat and Approve/Deny via bot. Send <code>/id</code> to find your chat ID.</div>
                   </div>
-                  <span class="state-pill" id="tg-state">Offline</span>
-                </div>
-                <div class="form-grid">
+                  <div class="btn-row">
+                    <span class="state-pill" id="tg-state">Offline</span>
+                    <span class="disclosure-chev" aria-hidden="true">▾</span>
+                  </div>
+                </summary>
+                <div class="form-grid" style="margin-top:10px;">
                   <label>
                     <span>Bot Token</span>
                     <input type="password" id="tg-token" placeholder="Leave blank to keep saved token" />
                   </label>
-                  <label>
-                    <span>Allowed Chat IDs (optional)</span>
-                    <input type="text" id="tg-chats" placeholder="e.g. 123456789" />
-                  </label>
-                  <label>
-                    <span>Message Format</span>
-                    <select id="tg-parse">
-                      <option value="rich">HTML</option>
-                      <option value="markdown">Markdown</option>
-                      <option value="plain">Plain text</option>
-                    </select>
-                  </label>
+                  <div class="form-grid two-col">
+                    <label>
+                      <span>Allowed Chat IDs (optional)</span>
+                      <input type="text" id="tg-chats" placeholder="e.g. 123456789" />
+                    </label>
+                    <label>
+                      <span>Message Format</span>
+                      <select id="tg-parse">
+                        <option value="rich">HTML</option>
+                        <option value="markdown">Markdown</option>
+                        <option value="plain">Plain text</option>
+                      </select>
+                    </label>
+                  </div>
                 </div>
                 <div class="card-actions">
                   <button class="btn-primary" id="tg-save">Save &amp; Connect</button>
                   <button class="btn-ghost" id="tg-stop">Disconnect</button>
                   <span class="inline-msg" id="tg-msg"></span>
                 </div>
-              </div>
+              </details>
 
-              <div class="panel-card">
-                <div class="card-head">
+              <details class="panel-card settings-disclosure">
+                <summary class="disclosure-head">
                   <div>
                     <h3>Discord</h3>
                     <div class="card-sub">Supports <code>!approve</code>, <code>!deny</code>, <code>!new</code>, <code>!good</code>, and <code>!bad</code>.</div>
                   </div>
-                  <span class="state-pill" id="dc-state">Offline</span>
-                </div>
-                <div class="form-grid">
+                  <div class="btn-row">
+                    <span class="state-pill" id="dc-state">Offline</span>
+                    <span class="disclosure-chev" aria-hidden="true">▾</span>
+                  </div>
+                </summary>
+                <div class="form-grid" style="margin-top:10px;">
                   <label>
                     <span>Bot Token</span>
                     <input type="password" id="dc-token" placeholder="Leave blank to keep saved token" />
                   </label>
-                  <label>
-                    <span>Channel IDs</span>
-                    <input type="text" id="dc-channels" placeholder="Comma-separated channel IDs" />
-                  </label>
-                  <label>
-                    <span>Allowed User IDs (optional)</span>
-                    <input type="text" id="dc-users" placeholder="Blank allows anyone in the channel" />
-                  </label>
+                  <div class="form-grid two-col">
+                    <label>
+                      <span>Channel IDs</span>
+                      <input type="text" id="dc-channels" placeholder="Comma-separated channel IDs" />
+                    </label>
+                    <label>
+                      <span>Allowed User IDs (optional)</span>
+                      <input type="text" id="dc-users" placeholder="Blank allows anyone in the channel" />
+                    </label>
+                  </div>
                 </div>
                 <div class="card-actions">
                   <button class="btn-primary" id="dc-save">Save &amp; Connect</button>
                   <button class="btn-ghost" id="dc-stop">Disconnect</button>
                   <span class="inline-msg" id="dc-msg"></span>
                 </div>
-              </div>
+              </details>
 
-              <div class="panel-card">
-                <div class="card-head">
+              <details class="panel-card settings-disclosure">
+                <summary class="disclosure-head">
                   <div>
                     <h3>Twilio SMS</h3>
                     <div class="card-sub">Inbound webhook: <code>/api/sms/twilio</code></div>
                   </div>
-                  <span class="state-pill" id="sms-state">Ready</span>
-                </div>
-                <div class="form-grid two-col">
+                  <div class="btn-row">
+                    <span class="state-pill" id="sms-state">Ready</span>
+                    <span class="disclosure-chev" aria-hidden="true">▾</span>
+                  </div>
+                </summary>
+                <div class="form-grid two-col" style="margin-top:10px;">
                   <label>
                     <span>Account SID</span>
                     <input type="text" id="sms-sid" placeholder="ACxxxxxxxxxxxxxxxx" />
@@ -466,246 +478,30 @@
                   <button class="btn-primary" id="sms-save">Save</button>
                   <span class="inline-msg" id="sms-msg"></span>
                 </div>
-              </div>
+              </details>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- APPROVALS VIEW -->
+      <!-- PERMISSIONS & APPROVALS VIEW -->
       <section class="view" id="view-approvals">
         <div class="page-scroll">
           <div class="page-column">
             <div class="page-intro row-between">
               <div>
-                <h2>Approvals</h2>
-                <p>File edits and commands waiting for your confirmation before running.</p>
+                <h2>Permissions</h2>
+                <p>Pending confirmations and execution safety rules saved to <code>config.toml</code>.</p>
               </div>
               <button class="btn-ghost" id="refresh-approvals">Refresh</button>
             </div>
             <div id="approvals-list" class="stack"></div>
-          </div>
-        </div>
-      </section>
-
-      <!-- TELEMETRY VIEW -->
-      <section class="view" id="view-rsi">
-        <div class="page-scroll">
-          <div class="page-column page-column-wide">
-            <div class="page-intro row-between">
-              <div>
-                <h2>Telemetry</h2>
-                <p>Performance metrics and trace exports.</p>
-              </div>
-              <div class="btn-row">
-                <button class="btn-primary" id="rsi-export-btn">Export Traces</button>
-                <button class="btn-ghost" id="refresh-rsi">Refresh</button>
-              </div>
-            </div>
-
-            <div class="scope-lock-banner hidden" id="scope-lock-banner"></div>
-            <div id="rsi-export-out" class="panel-card hidden"></div>
-            <div id="rsi-body" class="stack"></div>
-          </div>
-        </div>
-      </section>
-
-      <!-- ACTIVITY LOG VIEW -->
-      <section class="view" id="view-audit">
-        <div class="page-scroll">
-          <div class="page-column">
-            <div class="page-intro row-between">
-              <div>
-                <h2>Activity Log</h2>
-                <p>Append-only, hash-verified history of edits, commands, and approvals.</p>
-              </div>
-              <div class="btn-row">
-                <button class="btn-primary" id="verify-audit-chain-btn">Verify Integrity</button>
-                <button class="btn-ghost" id="refresh-audit">Refresh</button>
-              </div>
-            </div>
-            <div id="audit-verify-out" class="panel-card hidden" role="status" aria-live="polite"></div>
-            <div id="audit-list" class="stack"></div>
-          </div>
-        </div>
-      </section>
-
-      <!-- CONNECTORS & KEYS VIEW -->
-      <section class="view" id="view-plugins">
-        <div class="page-scroll">
-          <div class="page-column">
-            <div class="page-intro row-between">
-              <div>
-                <h2>Connectors &amp; Keys</h2>
-                <p>One-click service connectors (Mail, Cloudflare, Stripe, GitHub, Linear, Slack, Notion), encrypted vault secrets, and MCP plugins.</p>
-              </div>
-              <div class="row-actions">
-                <button class="btn-ghost" id="btn-reload-all-connectors">Reload All</button>
-                <button class="btn-ghost" id="refresh-plugins">Refresh</button>
-              </div>
-            </div>
-
-            <div class="panel-card" id="connectors-catalog-card">
-              <div class="card-head">
-                <div>
-                  <h3>Connectors</h3>
-                  <div class="card-sub">Credentials are sealed in <code>vault.enc</code> and injected only into their scoped connector. <span id="connectors-policy-pill"></span></div>
-                </div>
-                <button type="button" class="btn-primary conn-sm" id="btn-add-custom-connector">+ Custom MCP</button>
-              </div>
-              <div class="conn-categories" id="connectors-categories"></div>
-              <div class="conn-grid" id="connectors-grid">
-                <div class="muted">Loading connectors…</div>
-              </div>
-            </div>
 
             <div class="panel-card">
               <div class="card-head">
                 <div>
-                  <h3>Installed Plugins &amp; Tools</h3>
-                  <div class="card-sub">Active MCP servers in <code>~/.modesty/plugins</code> with live test, reload, and read/write tool inspection.</div>
-                </div>
-              </div>
-              <div id="plugins-list" class="stack"></div>
-            </div>
-
-            <div class="panel-card">
-              <div class="card-head">
-                <div>
-                  <h3>Add Secret</h3>
-                  <div class="card-sub">Stored encrypted in <code>vault.enc</code> as <code>secret://group/name</code>. Values are never shown again.</div>
-                </div>
-              </div>
-              <div class="form-grid two-col">
-                <label>
-                  <span>Group</span>
-                  <input type="text" id="sec-scope" placeholder="e.g. github, telegram" />
-                </label>
-                <label>
-                  <span>Name</span>
-                  <input type="text" id="sec-name" placeholder="e.g. api_key" />
-                </label>
-              </div>
-              <div class="form-grid">
-                <label>
-                  <span>Value</span>
-                  <input type="password" id="sec-value" placeholder="Paste secret…" />
-                </label>
-              </div>
-              <div class="card-actions">
-                <button class="btn-primary" id="sec-save">Save Secret</button>
-                <span class="inline-msg" id="sec-msg"></span>
-              </div>
-            </div>
-
-            <div class="panel-card">
-              <div class="card-head"><h3>Saved Secrets</h3></div>
-              <div id="secrets-list" class="stack"></div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- GENERAL SETTINGS VIEW -->
-      <section class="view" id="view-settings">
-        <div class="page-scroll">
-          <div class="page-column">
-            <div class="page-intro row-between">
-              <div>
-                <h2>General</h2>
-                <p>Model connection, permissions, and phone pairing. Appearance has its own page.</p>
-              </div>
-              <button class="btn-ghost" id="refresh-settings">Reload</button>
-            </div>
-
-                        <div class="panel-card">
-              <div class="card-head">
-                <div>
-                  <h3>Desktop Companion</h3>
-                </div>
-              </div>
-              <div class="toggle-list">
-<div class="toggle-row" id="hologram-mouse-row">
-                  <div>
-                    <div class="toggle-title">Native Desktop Hologram</div>
-                    <div class="toggle-sub">Launch the lightweight native Rust <code>modesty-hologram</code> companion on your desktop.</div>
-                  </div>
-                  <div class="spiral-settings-controls">
-                    <button type="button" class="btn-ghost" id="btn-launch-desktop-hologram" title="Launch native modesty-hologram companion">Launch Native Hologram ↗</button>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-<div class="panel-card">
-              <div class="card-head">
-                <div>
-                  <h3>Model &amp; Engine</h3>
-                  <div class="card-sub">System prompt applies immediately; endpoint changes take effect on restart.</div>
-                </div>
-                <span class="state-pill" id="set-git-rev">rev —</span>
-              </div>
-              <div class="form-grid two-col">
-                <label>
-                  <span>Endpoint URL</span>
-                  <input type="text" id="set-base-url" placeholder="http://127.0.0.1:8010/v1" />
-                </label>
-                <label>
-                  <span>Default Model</span>
-                  <input type="text" id="set-model" placeholder="qwen4-35b-a3b" />
-                </label>
-                <label>
-                  <span>Default Thinking</span>
-                  <select id="set-thinking-level">
-                    <option value="off">Off</option>
-                    <option value="low">Low (2K)</option>
-                    <option value="medium">Medium (6K)</option>
-                    <option value="high">High (12K)</option>
-                    <option value="max">Max</option>
-                  </select>
-                </label>
-                <label>
-                  <span>Tool Execution Mode</span>
-                  <select id="set-tir-mode">
-                    <option value="kernel_merge">Native GPU tools (kernel_merge)</option>
-                    <option value="intercept">Intercept</option>
-                    <option value="off">Standard OpenAI tools</option>
-                  </select>
-                </label>
-                <label>
-                  <span>Working Directory</span>
-                  <input type="text" id="set-cwd" placeholder="~" />
-                </label>
-              </div>
-              <div class="form-grid">
-                <label>
-                  <span>System Instructions</span>
-                  <textarea id="set-system-prompt" rows="5" class="settings-textarea"></textarea>
-                </label>
-              </div>
-              <div class="card-actions">
-                <button class="btn-primary" id="set-save-model">Save</button>
-                <button class="btn-ghost" id="set-reset-prompt">Reset Default</button>
-                <span class="inline-msg" id="set-model-msg"></span>
-              </div>
-            </div>
-
-            <div class="panel-card" id="nous-panel">
-              <div class="card-head">
-                <div>
-                  <h3>Nous Portal</h3>
-                  <div class="card-sub">Nous usage for the Hermes fleet, collected on Omarchy every 15 minutes.</div>
-                </div>
-                <span class="state-pill" id="nous-fetched">—</span>
-              </div>
-              <div id="nous-body"><p class="card-sub">Loading…</p></div>
-            </div>
-
-            <div class="panel-card">
-              <div class="card-head">
-                <div>
-                  <h3>Permissions &amp; Safety</h3>
-                  <div class="card-sub">Saved to <code>config.toml</code>. Blocked commands are always refused.</div>
+                  <h3>Execution Policy</h3>
+                  <div class="card-sub">Choose what runs automatically vs. asks first. Hard-denied commands are always refused.</div>
                 </div>
               </div>
               <div class="toggle-list">
@@ -766,20 +562,258 @@
                   </select>
                 </label>
               </div>
-              <div class="form-grid two-col">
+              <details class="postfx-advanced">
+                <summary class="postfx-advanced-head">
+                  <span>Workspace boundaries &amp; blocked command patterns</span>
+                  <span class="disclosure-chev" aria-hidden="true">▾</span>
+                </summary>
+                <div class="form-grid two-col" style="margin-top:10px;">
+                  <label>
+                    <span>Allowed Folders (one per line, blank = any)</span>
+                    <textarea id="set-workspaces" rows="3" class="settings-textarea" placeholder="~/workspace"></textarea>
+                  </label>
+                  <label>
+                    <span>Blocked Command Patterns (one per line)</span>
+                    <textarea id="set-deny-patterns" rows="3" class="settings-textarea"></textarea>
+                  </label>
+                </div>
+              </details>
+              <div class="card-actions">
+                <button class="btn-primary" id="set-save-policy">Save Policy</button>
+                <span class="inline-msg" id="set-policy-msg"></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TELEMETRY VIEW -->
+      <section class="view" id="view-rsi">
+        <div class="page-scroll">
+          <div class="page-column page-column-wide">
+            <div class="page-intro row-between">
+              <div>
+                <h2>Telemetry</h2>
+                <p>Performance metrics, tool frequency, and trace exports.</p>
+              </div>
+              <div class="btn-row">
+                <button class="btn-primary" id="rsi-export-btn">Export Traces</button>
+                <button class="btn-ghost" id="refresh-rsi">Refresh</button>
+              </div>
+            </div>
+
+            <div class="scope-lock-banner hidden" id="scope-lock-banner"></div>
+            <div id="rsi-export-out" class="panel-card hidden"></div>
+            <div id="rsi-body" class="stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ACTIVITY LOG VIEW -->
+      <section class="view" id="view-audit">
+        <div class="page-scroll">
+          <div class="page-column">
+            <div class="page-intro row-between">
+              <div>
+                <h2>Activity Log</h2>
+                <p>Append-only, SHA-256 hash-verified history of edits, commands, and approvals.</p>
+              </div>
+              <div class="btn-row">
+                <button class="btn-primary" id="verify-audit-chain-btn">Verify Integrity</button>
+                <button class="btn-ghost" id="refresh-audit">Refresh</button>
+              </div>
+            </div>
+            <div class="settings-filter-bar" id="audit-filter-bar">
+              <input type="text" class="settings-filter-input" id="audit-search" placeholder="Filter by tool, action, or summary…" aria-label="Filter activity log" />
+              <div class="ts-seg" role="group" aria-label="Filter decision">
+                <button type="button" class="ts-seg-btn active" data-audit-filter="all">All</button>
+                <button type="button" class="ts-seg-btn" data-audit-filter="allow">Allowed</button>
+                <button type="button" class="ts-seg-btn" data-audit-filter="deny">Denied</button>
+                <button type="button" class="ts-seg-btn" data-audit-filter="err">Errors</button>
+              </div>
+            </div>
+            <div id="audit-verify-out" class="panel-card hidden" role="status" aria-live="polite"></div>
+            <div id="audit-list" class="stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- CONNECTORS & KEYS VIEW -->
+      <section class="view" id="view-plugins">
+        <div class="page-scroll">
+          <div class="page-column">
+            <div class="page-intro row-between">
+              <div>
+                <h2>Connectors &amp; Keys</h2>
+                <p>Cloud model keys, one-click service connectors, installed MCP plugins, and encrypted vault secrets.</p>
+              </div>
+              <div class="btn-row">
+                <button class="btn-ghost" id="btn-reload-all-connectors">Reload All</button>
+                <button class="btn-ghost" id="refresh-plugins">Refresh</button>
+              </div>
+            </div>
+
+            <div class="ts-seg settings-section-pills" id="plugins-section-tabs" role="tablist" aria-label="Connectors sections">
+              <button type="button" class="ts-seg-btn active" data-plugin-sec="all" role="tab">All</button>
+              <button type="button" class="ts-seg-btn" data-plugin-sec="providers" role="tab">Providers</button>
+              <button type="button" class="ts-seg-btn" data-plugin-sec="connectors" role="tab">Connectors</button>
+              <button type="button" class="ts-seg-btn" data-plugin-sec="installed" role="tab">Installed</button>
+              <button type="button" class="ts-seg-btn" data-plugin-sec="secrets" role="tab">Vault Secrets</button>
+            </div>
+
+            <div class="panel-card" id="connectors-catalog-card" data-plugin-group="connectors">
+              <div class="card-head">
+                <div>
+                  <h3>Connectors</h3>
+                  <div class="card-sub">Credentials are sealed in <code>vault.enc</code> and injected only into their scoped connector. <span id="connectors-policy-pill"></span></div>
+                </div>
+                <button type="button" class="btn-primary conn-sm" id="btn-add-custom-connector">+ Custom MCP</button>
+              </div>
+              <div class="conn-categories" id="connectors-categories"></div>
+              <div class="conn-grid" id="connectors-grid">
+                <div class="muted">Loading connectors…</div>
+              </div>
+            </div>
+
+            <div class="panel-card" data-plugin-group="installed">
+              <div class="card-head">
+                <div>
+                  <h3>Installed Plugins &amp; Tools</h3>
+                  <div class="card-sub">Active MCP servers in <code>~/.modesty/plugins</code> with live test, reload, and read/write tool inspection.</div>
+                </div>
+              </div>
+              <div id="plugins-list" class="stack"></div>
+            </div>
+
+            <details class="panel-card settings-disclosure" data-plugin-group="secrets">
+              <summary class="disclosure-head">
+                <div>
+                  <h3>Add Vault Secret</h3>
+                  <div class="card-sub">Sealed in <code>vault.enc</code> as <code>secret://group/name</code>. Values are never shown again.</div>
+                </div>
+                <span class="disclosure-chev" aria-hidden="true">▾</span>
+              </summary>
+              <div class="form-grid two-col" style="margin-top:10px;">
                 <label>
-                  <span>Allowed Folders (one per line, blank = any)</span>
-                  <textarea id="set-workspaces" rows="3" class="settings-textarea" placeholder="~/workspace"></textarea>
+                  <span>Group</span>
+                  <input type="text" id="sec-scope" placeholder="e.g. github, telegram" />
                 </label>
                 <label>
-                  <span>Blocked Command Patterns (one per line)</span>
-                  <textarea id="set-deny-patterns" rows="3" class="settings-textarea"></textarea>
+                  <span>Name</span>
+                  <input type="text" id="sec-name" placeholder="e.g. api_key" />
+                </label>
+              </div>
+              <div class="form-grid">
+                <label>
+                  <span>Value</span>
+                  <input type="password" id="sec-value" placeholder="Paste secret…" />
                 </label>
               </div>
               <div class="card-actions">
-                <button class="btn-primary" id="set-save-policy">Save</button>
-                <span class="inline-msg" id="set-policy-msg"></span>
+                <button class="btn-primary" id="sec-save">Save Secret</button>
+                <span class="inline-msg" id="sec-msg"></span>
               </div>
+            </details>
+
+            <div class="panel-card" data-plugin-group="secrets">
+              <div class="card-head"><h3>Saved Secrets</h3></div>
+              <div id="secrets-list" class="stack"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- GENERAL SETTINGS VIEW -->
+      <section class="view" id="view-settings">
+        <div class="page-scroll">
+          <div class="page-column">
+            <div class="page-intro row-between">
+              <div>
+                <h2>General</h2>
+                <p>Model connection, companion tools, phone pairing, and software updates.</p>
+              </div>
+              <button class="btn-ghost" id="refresh-settings">Reload</button>
+            </div>
+
+            <div class="panel-card">
+              <div class="card-head">
+                <div>
+                  <h3>Model &amp; Engine</h3>
+                  <div class="card-sub">Endpoint and tool-mode changes take effect on gateway restart.</div>
+                </div>
+                <span class="state-pill" id="set-git-rev">rev —</span>
+              </div>
+              <div class="form-grid two-col">
+                <label>
+                  <span>Endpoint URL</span>
+                  <input type="text" id="set-base-url" placeholder="http://127.0.0.1:8010/v1" />
+                </label>
+                <label>
+                  <span>Default Model</span>
+                  <input type="text" id="set-model" placeholder="qwen4-35b-a3b" />
+                </label>
+                <label>
+                  <span>Default Thinking</span>
+                  <select id="set-thinking-level">
+                    <option value="off">Off</option>
+                    <option value="low">Low (2K)</option>
+                    <option value="medium">Medium (6K)</option>
+                    <option value="high">High (12K)</option>
+                    <option value="max">Max</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Working Directory</span>
+                  <input type="text" id="set-cwd" placeholder="~" />
+                </label>
+              </div>
+              <details class="postfx-advanced">
+                <summary class="postfx-advanced-head">
+                  <span>System instructions &amp; tool execution mode</span>
+                  <span class="disclosure-chev" aria-hidden="true">▾</span>
+                </summary>
+                <div class="form-grid" style="margin-top:10px;">
+                  <label>
+                    <span>Tool Execution Mode</span>
+                    <select id="set-tir-mode">
+                      <option value="kernel_merge">Native GPU tools (kernel_merge)</option>
+                      <option value="intercept">Intercept</option>
+                      <option value="off">Standard OpenAI tools</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>System Instructions</span>
+                    <textarea id="set-system-prompt" rows="5" class="settings-textarea"></textarea>
+                  </label>
+                </div>
+              </details>
+              <div class="card-actions">
+                <button class="btn-primary" id="set-save-model">Save</button>
+                <button class="btn-ghost" id="set-reset-prompt">Reset Default</button>
+                <button type="button" class="btn-ghost" id="set-open-setup-wizard">Model Setup Wizard</button>
+                <span class="inline-msg" id="set-model-msg"></span>
+              </div>
+            </div>
+
+            <div class="panel-card">
+              <div class="card-head">
+                <div>
+                  <h3>Desktop Companion</h3>
+                  <div class="card-sub">Launch the lightweight native Rust <code>modesty-hologram</code> companion on your desktop.</div>
+                </div>
+                <button type="button" class="btn-ghost" id="btn-launch-desktop-hologram" title="Launch native modesty-hologram companion">Launch Hologram ↗</button>
+              </div>
+            </div>
+
+            <div class="panel-card" id="nous-panel">
+              <div class="card-head">
+                <div>
+                  <h3>Nous Portal</h3>
+                  <div class="card-sub">Nous usage for the Hermes fleet, collected every 15 minutes.</div>
+                </div>
+                <span class="state-pill" id="nous-fetched">—</span>
+              </div>
+              <div id="nous-body"><p class="card-sub">Loading…</p></div>
             </div>
 
             <div class="panel-card">
@@ -795,39 +829,6 @@
                 <div class="card-sub" id="pairing-caption" style="margin-top: 10px;"></div>
               </div>
             </div>
-
-            <details class="panel-card settings-disclosure">
-              <summary class="disclosure-head">
-                <div>
-                  <h3>Toolbar &amp; Advanced Controls</h3>
-                  <div class="card-sub">Optional pins for the sidebar, topbar, and composer.</div>
-                </div>
-                <span class="disclosure-chev" aria-hidden="true">▾</span>
-              </summary>
-              <div class="toggle-list" style="margin-top: 10px;">
-                                <label class="toggle-row">
-                  <div>
-                    <div class="toggle-title">Topbar inspector buttons</div>
-                    <div class="toggle-sub">Always show Preview (<code>Ctrl+Shift+W</code>) and Inspector (<code>Ctrl+\</code>) icons.</div>
-                  </div>
-                  <input type="checkbox" id="chrome-topbar-tools" />
-                </label>
-                <label class="toggle-row">
-                  <div>
-                    <div class="toggle-title">Topbar status badges</div>
-                    <div class="toggle-sub">Always show integrity check and permission chip.</div>
-                  </div>
-                  <input type="checkbox" id="chrome-topbar-status" />
-                </label>
-                <label class="toggle-row">
-                  <div>
-                    <div class="toggle-title">Expanded composer controls</div>
-                    <div class="toggle-sub">Show 5-button thinking bar and trace toggle inline.</div>
-                  </div>
-                  <input type="checkbox" id="chrome-composer-extra" />
-                </label>
-              </div>
-            </details>
 
             <div class="panel-card" id="updates-settings-card">
               <div class="card-head">
@@ -886,145 +887,111 @@
         </div>
       </section>
 
-      <!-- APPEARANCE SETTINGS VIEW -->
+      <!-- APPEARANCE & THEME STUDIO VIEW -->
       <section class="view" id="view-appearance">
         <div class="page-scroll">
-          <div class="page-column">
+          <div class="page-column page-column-wide">
             <div class="page-intro row-between">
               <div>
-                <h2>Appearance</h2>
-                <p>Themes, typography, and how the window presents itself. Changes apply immediately.</p>
+                <h2>Theme Studio</h2>
+                <p>Design live GPU themes with real-time Phone &amp; Desktop previews, PNG Cartridges, Omarchy export, and one-tap phone sync.</p>
               </div>
             </div>
 
-            <div class="panel-card">
-              <div class="card-head">
+            <div class="panel-card ts2-studio-card">
+              <div id="theme-studio-root"></div>
+            </div>
+
+            <details class="panel-card ts2-builtin-disclosure">
+              <summary class="ts2-builtin-summary">
                 <div>
-                  <h3>Theme</h3>
-                  <div class="card-sub">Each preview is rendered in that theme’s own colors and fonts.</div>
+                  <h3>Built-in Desktop Presets</h3>
+                  <div class="card-sub">10 classic palettes (Rack, Nocturne, Paper, Daylight, Rose, Sage, OLED, M-01) · Click to expand</div>
                 </div>
-              </div>
-              <div class="theme-grid theme-grid-appearance">
+                <span class="ts2-builtin-chev" aria-hidden="true">▾</span>
+              </summary>
+              <div class="theme-grid theme-grid-appearance" style="margin-top:12px;">
                 <button class="theme-card" data-pick-theme="rack">
                   <div class="theme-preview" data-preview-theme="rack" aria-hidden="true">
-                    <div class="tp-panel">
-                      <div class="tp-title">Modesty</div>
-                      <div class="tp-body">Reading should feel easy.</div>
-                      <div class="tp-chip">Accent</div>
-                    </div>
+                    <div class="tp-panel"><span class="tp-title">Rack</span><span class="tp-chip"></span></div>
                   </div>
                   <div class="theme-card-name">Rack</div>
                   <div class="theme-card-fonts">Chakra Petch</div>
                 </button>
                 <button class="theme-card" data-pick-theme="nocturne">
                   <div class="theme-preview" data-preview-theme="nocturne" aria-hidden="true">
-                    <div class="tp-panel">
-                      <div class="tp-title">Modesty</div>
-                      <div class="tp-body">Reading should feel easy.</div>
-                      <div class="tp-chip">Accent</div>
-                    </div>
+                    <div class="tp-panel"><span class="tp-title">Nocturne</span><span class="tp-chip"></span></div>
                   </div>
                   <div class="theme-card-name">Nocturne</div>
                   <div class="theme-card-fonts">Chakra Petch</div>
                 </button>
                 <button class="theme-card" data-pick-theme="nocturne-paper">
                   <div class="theme-preview" data-preview-theme="nocturne-paper" aria-hidden="true">
-                    <div class="tp-panel">
-                      <div class="tp-title">Modesty</div>
-                      <div class="tp-body">Reading should feel easy.</div>
-                      <div class="tp-chip">Accent</div>
-                    </div>
+                    <div class="tp-panel"><span class="tp-title">Paper</span><span class="tp-chip"></span></div>
                   </div>
                   <div class="theme-card-name">Paper</div>
                   <div class="theme-card-fonts">Chakra Petch</div>
                 </button>
                 <button class="theme-card" data-pick-theme="instrument">
                   <div class="theme-preview" data-preview-theme="instrument" aria-hidden="true">
-                    <div class="tp-panel">
-                      <div class="tp-title">Modesty</div>
-                      <div class="tp-body">Reading should feel easy.</div>
-                      <div class="tp-chip">Accent</div>
-                    </div>
+                    <div class="tp-panel"><span class="tp-title">Instrument</span><span class="tp-chip"></span></div>
                   </div>
                   <div class="theme-card-name">Instrument</div>
                   <div class="theme-card-fonts">Chakra Petch</div>
                 </button>
                 <button class="theme-card" data-pick-theme="daylight">
                   <div class="theme-preview" data-preview-theme="daylight" aria-hidden="true">
-                    <div class="tp-panel">
-                      <div class="tp-title">Modesty</div>
-                      <div class="tp-body">Reading should feel easy.</div>
-                      <div class="tp-chip">Accent</div>
-                    </div>
+                    <div class="tp-panel"><span class="tp-title">Daylight</span><span class="tp-chip"></span></div>
                   </div>
                   <div class="theme-card-name">Daylight</div>
                   <div class="theme-card-fonts">Chakra Petch</div>
                 </button>
                 <button class="theme-card" data-pick-theme="rose">
                   <div class="theme-preview" data-preview-theme="rose" aria-hidden="true">
-                    <div class="tp-panel">
-                      <div class="tp-title">Modesty</div>
-                      <div class="tp-body">Reading should feel easy.</div>
-                      <div class="tp-chip">Accent</div>
-                    </div>
+                    <div class="tp-panel"><span class="tp-title">Rose</span><span class="tp-chip"></span></div>
                   </div>
                   <div class="theme-card-name">Rose</div>
                   <div class="theme-card-fonts">Fraunces · Nunito</div>
                 </button>
                 <button class="theme-card" data-pick-theme="sage">
                   <div class="theme-preview" data-preview-theme="sage" aria-hidden="true">
-                    <div class="tp-panel">
-                      <div class="tp-title">Modesty</div>
-                      <div class="tp-body">Reading should feel easy.</div>
-                      <div class="tp-chip">Accent</div>
-                    </div>
+                    <div class="tp-panel"><span class="tp-title">Sage</span><span class="tp-chip"></span></div>
                   </div>
                   <div class="theme-card-name">Sage</div>
                   <div class="theme-card-fonts">Lora · Karla</div>
                 </button>
                 <button class="theme-card" data-pick-theme="classic-light">
                   <div class="theme-preview" data-preview-theme="classic-light" aria-hidden="true">
-                    <div class="tp-panel">
-                      <div class="tp-title">Modesty</div>
-                      <div class="tp-body">Reading should feel easy.</div>
-                      <div class="tp-chip">Accent</div>
-                    </div>
+                    <div class="tp-panel"><span class="tp-title">Classic Light</span><span class="tp-chip"></span></div>
                   </div>
                   <div class="theme-card-name">Classic Light</div>
                   <div class="theme-card-fonts">Atkinson Hyperlegible</div>
                 </button>
                 <button class="theme-card" data-pick-theme="oled">
                   <div class="theme-preview" data-preview-theme="oled" aria-hidden="true">
-                    <div class="tp-panel">
-                      <div class="tp-title">Modesty</div>
-                      <div class="tp-body">Reading should feel easy.</div>
-                      <div class="tp-chip">Accent</div>
-                    </div>
+                    <div class="tp-panel"><span class="tp-title">OLED</span><span class="tp-chip"></span></div>
                   </div>
                   <div class="theme-card-name">OLED</div>
                   <div class="theme-card-fonts">Chakra Petch</div>
                 </button>
                 <button class="theme-card" data-pick-theme="m01-pill">
                   <div class="theme-preview" data-preview-theme="m01-pill" aria-hidden="true">
-                    <div class="tp-panel">
-                      <div class="tp-title">Modesty</div>
-                      <div class="tp-body">Reading should feel easy.</div>
-                      <div class="tp-chip">Accent</div>
-                    </div>
+                    <div class="tp-panel"><span class="tp-title">M-01</span><span class="tp-chip"></span></div>
                   </div>
-                  <div class="theme-card-name">M-01 Pill <span class="exp-tag">EXP</span></div>
+                  <div class="theme-card-name">M-01 Pill</div>
                   <div class="theme-card-fonts">Chakra Petch</div>
                 </button>
               </div>
-            </div>
+            </details>
 
             <div class="panel-card">
               <div class="card-head">
                 <div>
-                  <h3>Text &amp; Layout</h3>
+                  <h3>Reading &amp; Display</h3>
+                  <div class="card-sub">Shift + Scroll anywhere resizes UI &amp; text live (Ctrl+0 resets).</div>
                 </div>
               </div>
-              <div class="form-grid two-col">
+              <div class="form-grid three-col">
                 <label>
                   <span>Text Size</span>
                   <select id="set-font-size">
@@ -1045,26 +1012,16 @@
                     <option value="100%">Full Width</option>
                   </select>
                 </label>
-              </div>
-
-              <label>
-                <span>Interface Scale</span>
-                <select id="set-ui-scale">
-                  <option value="0.9">Small (90%)</option>
-                  <option value="1">Default (100%)</option>
-                  <option value="1.1">Large (110%)</option>
-                  <option value="1.25">Bigger (125%)</option>
-                  <option value="1.5">Huge (150%)</option>
-                </select>
-                <div class="toggle-sub">Scales the whole desktop interface immediately. Tip: Shift + Scroll anywhere resizes UI &amp; text live (Ctrl+0 resets).</div>
-              </label>
-            </div>
-
-            <div class="panel-card">
-              <div class="card-head">
-                <div>
-                  <h3>Display</h3>
-                </div>
+                <label>
+                  <span>Interface Scale</span>
+                  <select id="set-ui-scale">
+                    <option value="0.9">Small (90%)</option>
+                    <option value="1">Default (100%)</option>
+                    <option value="1.1">Large (110%)</option>
+                    <option value="1.25">Bigger (125%)</option>
+                    <option value="1.5">Huge (150%)</option>
+                  </select>
+                </label>
               </div>
               <div class="toggle-list">
                 <label class="toggle-row">
@@ -1091,22 +1048,14 @@
                     <input type="checkbox" id="set-glass-window" />
                   </div>
                 </div>
-                <label class="toggle-row">
-                  <div>
-                    <div class="toggle-title">Sidebar theme dots</div>
-                    <div class="toggle-sub">Quick color dots next to the logo.</div>
-                  </div>
-                  <input type="checkbox" id="chrome-theme-dots" />
-                </label>
               </div>
             </div>
-          </div>
-        </div>
-<div class="panel-card" id="postfx-settings-card">
+
+            <div class="panel-card" id="postfx-settings-card">
               <div class="card-head">
                 <div>
-                  <h3>Window Glass &amp; Post-Processing</h3>
-                  <p class="card-sub">Live glass opacity, optical overlays, and selective emissive bloom. Prose and code stay crisp.</p>
+                  <h3>Glass &amp; Visual Effects</h3>
+                  <div class="card-sub">Window translucency and optional optical effects. Text and code always stay crisp.</div>
                 </div>
                 <div class="postfx-preset-row" role="group" aria-label="Post-processing presets">
                   <button type="button" class="btn-ghost btn-xs postfx-preset-btn" data-postfx-preset="clean">Clean</button>
@@ -1115,46 +1064,45 @@
                   <button type="button" class="btn-ghost btn-xs postfx-preset-btn" data-postfx-preset="overdrive">Overdrive</button>
                 </div>
               </div>
-              <div class="postfx-live-strip" aria-hidden="true">
-                <span class="postfx-live-leds">
-                  <i class="postfx-live-dot is-teal"></i>
-                  <i class="postfx-live-dot is-amber"></i>
-                  <i class="postfx-live-dot is-coral"></i>
-                  <span>LIVE BLOOM &amp; GLASS PREVIEW</span>
-                </span>
-                <span class="postfx-live-send">SEND ↑</span>
-              </div>
-              <div class="postfx-grid">
-                <label class="postfx-item postfx-item-wide">
-                  <span class="postfx-item-head"><span>Glass Opacity</span><strong data-postfx-val="glassOpacity">78%</strong></span>
-                  <input type="range" min="20" max="100" value="78" data-postfx-slider="glassOpacity" />
-                </label>
-                <label class="postfx-item">
-                  <span class="postfx-item-head"><span>Emissive Bloom</span><strong data-postfx-val="bloom">16%</strong></span>
-                  <input type="range" min="0" max="100" value="16" data-postfx-slider="bloom" />
-                </label>
-                <label class="postfx-item">
-                  <span class="postfx-item-head"><span>Optical Vignette</span><strong data-postfx-val="vignette">78%</strong></span>
-                  <input type="range" min="0" max="100" value="78" data-postfx-slider="vignette" />
-                </label>
-                <label class="postfx-item">
-                  <span class="postfx-item-head"><span>Micro-Scanlines</span><strong data-postfx-val="scanlines">2%</strong></span>
-                  <input type="range" min="0" max="100" value="2" data-postfx-slider="scanlines" />
-                </label>
-                <label class="postfx-item">
-                  <span class="postfx-item-head"><span>Film Grain</span><strong data-postfx-val="grain">2%</strong></span>
-                  <input type="range" min="0" max="100" value="2" data-postfx-slider="grain" />
-                </label>
-                <label class="postfx-item">
-                  <span class="postfx-item-head"><span>Chromatic Fringe</span><strong data-postfx-val="fringe">12%</strong></span>
-                  <input type="range" min="0" max="100" value="12" data-postfx-slider="fringe" />
-                </label>
-                <label class="postfx-item">
-                  <span class="postfx-item-head"><span>State Edge Glow</span><strong data-postfx-val="stateGlow">47%</strong></span>
-                  <input type="range" min="0" max="100" value="47" data-postfx-slider="stateGlow" />
-                </label>
-              </div>
+              <label class="postfx-item">
+                <span class="postfx-item-head"><span>Glass Opacity</span><strong data-postfx-val="glassOpacity">78%</strong></span>
+                <input type="range" min="20" max="100" value="78" data-postfx-slider="glassOpacity" />
+              </label>
+              <details class="postfx-advanced">
+                <summary class="postfx-advanced-head">
+                  <span>Fine-tune optical effects</span>
+                  <span class="disclosure-chev" aria-hidden="true">▾</span>
+                </summary>
+                <div class="postfx-grid">
+                  <label class="postfx-item">
+                    <span class="postfx-item-head"><span>Emissive Bloom</span><strong data-postfx-val="bloom">16%</strong></span>
+                    <input type="range" min="0" max="100" value="16" data-postfx-slider="bloom" />
+                  </label>
+                  <label class="postfx-item">
+                    <span class="postfx-item-head"><span>Optical Vignette</span><strong data-postfx-val="vignette">78%</strong></span>
+                    <input type="range" min="0" max="100" value="78" data-postfx-slider="vignette" />
+                  </label>
+                  <label class="postfx-item">
+                    <span class="postfx-item-head"><span>Micro-Scanlines</span><strong data-postfx-val="scanlines">2%</strong></span>
+                    <input type="range" min="0" max="100" value="2" data-postfx-slider="scanlines" />
+                  </label>
+                  <label class="postfx-item">
+                    <span class="postfx-item-head"><span>Film Grain</span><strong data-postfx-val="grain">2%</strong></span>
+                    <input type="range" min="0" max="100" value="2" data-postfx-slider="grain" />
+                  </label>
+                  <label class="postfx-item">
+                    <span class="postfx-item-head"><span>Chromatic Fringe</span><strong data-postfx-val="fringe">12%</strong></span>
+                    <input type="range" min="0" max="100" value="12" data-postfx-slider="fringe" />
+                  </label>
+                  <label class="postfx-item">
+                    <span class="postfx-item-head"><span>State Edge Glow</span><strong data-postfx-val="stateGlow">47%</strong></span>
+                    <input type="range" min="0" max="100" value="47" data-postfx-slider="stateGlow" />
+                  </label>
+                </div>
+              </details>
             </div>
+          </div>
+        </div>
       </section>
     </main>
   </div>
@@ -1225,8 +1173,12 @@
   <script src="modules/document-reader.js"></script>
   <script src="modules/word-peek.js"></script>
   <script src="modules/updates-panel.js"></script>
+  <script src="modules/setup-wizard.js"></script>
   <script src="modules/voice-sight.js"></script>
   <script src="modules/m01-pill-theme.js"></script>
+  <script src="modules/theme-bg-engine.js"></script>
+  <script src="modules/theme-cartridge.js"></script>
+  <script src="modules/theme-studio.js"></script>
   <script src="modules/postfx.js"></script>
 </body>
 </html>

@@ -51,9 +51,11 @@ pub(crate) fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
         return;
     }
     let pal = state.palette();
+    let deck_bg = pal.deck_bg();
     let block = Block::default()
         .borders(Borders::LEFT)
-        .border_style(Style::default().fg(pal.border));
+        .border_style(Style::default().fg(pal.hairline))
+        .style(Style::default().bg(deck_bg));
     let raw_inner = block.inner(area);
     f.render_widget(block, area);
     let inner = Rect::new(
@@ -170,7 +172,11 @@ pub(crate) fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
                 Style::default().fg(pal.dim),
             ),
             Span::styled(
-                format!("{:.0} t/s", state.last_tok_s),
+                if state.last_tok_s.is_finite() && state.last_tok_s > 0. {
+                    format!("{:.0} t/s", state.last_tok_s)
+                } else {
+                    "— t/s".into()
+                },
                 Style::default().fg(pal.ok),
             ),
             Span::styled(
@@ -320,9 +326,6 @@ pub(crate) fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
     f.render_widget(List::new(items), inner);
 }
 
-/// Seconds of silence (no stream event) before a turn is considered stalled.
-const STALL_THRESHOLD_SECS: u64 = 20;
-
 /// Truncate `s` to at most `max` display columns, appending an ellipsis when cut.
 fn truncate_to_width(s: &str, max: usize) -> String {
     if display_width(s) <= max {
@@ -368,17 +371,12 @@ pub(crate) fn render_reactive_hairline(f: &mut Frame, area: Rect, state: &AppSta
         let fitted = format!("{lead}{}{tail}", truncate_to_width(status, room));
         truncate_to_width(&fitted, usable)
     };
-    let hint = if let Some(st) = &state.live_status {
-        // Stall detection: a turn is active but no stream event has arrived for
-        // over the stall threshold. Silence becomes interpretable: the orb goes
-        // static/hollow and the strip says how long we've been deaf.
-        let deaf_secs = state
-            .last_event_at
-            .or(state.turn_started)
-            .map(|t| t.elapsed().as_secs());
-        let stalled = state.is_streaming() && deaf_secs.is_some_and(|s| s >= STALL_THRESHOLD_SECS);
-        if stalled {
-            let deaf = deaf_secs.unwrap_or(0);
+    let hint = if let Some(st) = state
+        .live_status
+        .as_deref()
+        .or_else(|| state.is_streaming().then_some("Waiting"))
+    {
+        if let Some(deaf) = crate::instruments::quiet(state) {
             fit_status("○ ".into(), st, format!(" · no activity {deaf}s · esc "))
         } else {
             let orb = if !state.is_streaming() {
@@ -424,7 +422,7 @@ pub(crate) fn render_reactive_hairline(f: &mut Frame, area: Rect, state: &AppSta
     let hint_w = Span::raw(&hint).width();
     // A live status is always shown, first, with the hairline filling the rest of the row.
     // When idle the hairline comes first and the hint follows only if it comfortably fits.
-    let active = state.live_status.is_some();
+    let active = state.live_status.is_some() || state.is_streaming();
     let show_hint = active || usable > hint_w + 10;
     let line_w = if show_hint {
         usable.saturating_sub(hint_w)
@@ -432,22 +430,6 @@ pub(crate) fn render_reactive_hairline(f: &mut Frame, area: Rect, state: &AppSta
         usable
     };
 
-    if state.theme == TuiTheme::AfterDark {
-        let rule = "─".repeat(line_w);
-        let text = if active {
-            format!("{hint}{rule}")
-        } else if show_hint {
-            format!("{rule}{hint}")
-        } else {
-            rule
-        };
-        f.render_widget(
-            Paragraph::new(format!("{}{text}", " ".repeat(pad_x)))
-                .style(Style::default().fg(pal.muted)),
-            area,
-        );
-        return;
-    }
     let key_ripple = if state.motion_enabled {
         state.last_key_at.and_then(|t| {
             let ms = now.duration_since(t).as_secs_f32() * 1000.0;
@@ -505,8 +487,18 @@ pub(crate) fn render_reactive_hairline(f: &mut Frame, area: Rect, state: &AppSta
         (pal.accent, pal.secondary)
     };
 
-    let mut spans: Vec<Span<'static>> = Vec::with_capacity(line_w + 4);
+    let mut spans: Vec<Span<'static>> = Vec::with_capacity(line_w + 6);
     spans.push(Span::raw(" ".repeat(pad_x)));
+
+    // Subtle glass base seam: softer hairline at rest, silky dual-chromatic sheen on activity.
+    let seam_base = if pal.hairline != Color::Reset {
+        pal.hairline
+    } else {
+        pal.border
+    };
+    let is_after_dark = state.theme == TuiTheme::AfterDark;
+    let ambient_mix = if is_after_dark { 0.10 } else { 0.16 };
+    let ripple_gain = if is_after_dark { 0.78 } else { 0.95 };
 
     let denom = line_w.saturating_sub(1).max(1) as f32;
     let c1 = ((anim * 1.85).sin() * 0.5 + 0.5) * (line_w as f32);
@@ -516,26 +508,24 @@ pub(crate) fn render_reactive_hairline(f: &mut Frame, area: Rect, state: &AppSta
     for x in 0..line_w {
         let xf = x as f32;
         let u = xf / denom;
-        // Whisper-quiet idle Synthwave horizon tint along the dark hairline
         let ambient = lerp_rgb(pal.accent, pal.secondary, u);
-        let mut fg = lerp_rgb(pal.border, ambient, 0.14);
+        let mut fg = lerp_rgb(seam_base, ambient, ambient_mix);
 
         if streaming_wave {
             let d1 = xf - c1;
             let d2 = xf - c2;
             let w1 = (-((d1 * d1) / (2.0 * sigma * sigma))).exp();
             let w2 = (-((d2 * d2) / (2.0 * sigma * sigma))).exp();
-            fg = lerp_rgb(fg, wave_a, w1 * 0.82);
-            fg = lerp_rgb(fg, wave_b, w2 * 0.78);
+            fg = lerp_rgb(fg, wave_a, w1 * 0.80);
+            fg = lerp_rgb(fg, wave_b, w2 * 0.76);
             if w1 * w2 > 0.35 {
-                fg = lerp_rgb(fg, spark, (w1 * w2 - 0.35) * 0.9);
+                fg = lerp_rgb(fg, spark, (w1 * w2 - 0.35) * 0.85);
             }
         }
         if let Some((center, radius, fade)) = key_ripple {
             let dist = (xf - center).abs();
             if dist < radius * 2.4 {
                 let g = (-((dist * dist) / (2.0 * radius * radius))).exp() * fade;
-                // Dual-chromatic cyan core + magenta halo ripple
                 let target = if dist < 2.2 {
                     spark
                 } else if dist < radius * 0.85 {
@@ -543,7 +533,7 @@ pub(crate) fn render_reactive_hairline(f: &mut Frame, area: Rect, state: &AppSta
                 } else {
                     pal.secondary
                 };
-                fg = lerp_rgb(fg, target, g * 0.95);
+                fg = lerp_rgb(fg, target, g * ripple_gain);
             }
         }
         if let Some((head, fade)) = send_comet {
@@ -554,7 +544,6 @@ pub(crate) fn render_reactive_hairline(f: &mut Frame, area: Rect, state: &AppSta
                 } else {
                     (1.0 - behind / 20.0).powf(1.45)
                 } * fade;
-                // Twin-stage neon shockwave: white-hot → cyan → magenta → ultraviolet
                 let target = if behind < 2.5 {
                     spark
                 } else if behind < 7.5 {
@@ -569,23 +558,60 @@ pub(crate) fn render_reactive_hairline(f: &mut Frame, area: Rect, state: &AppSta
         }
         if let Some(fade) = done_breath {
             let harmonic = lerp_rgb(pal.ok, pal.accent, u);
-            fg = lerp_rgb(fg, harmonic, fade * 0.7);
+            fg = lerp_rgb(fg, harmonic, fade * 0.72);
         }
 
         spans.push(Span::styled("─", Style::default().fg(fg)));
     }
 
     if show_hint {
-        let hint_fg = if state.is_streaming() {
-            lerp_rgb(pal.muted, pal.accent, 0.25)
-        } else {
-            pal.dim
-        };
-        let hint = Span::styled(hint, Style::default().fg(hint_fg));
         if active {
-            spans.insert(1, hint); // right after the left padding
+            // Jewel-like live status hierarchy: glowing orb + crisp status text + soft tail.
+            if let Some(first_ch) = hint.chars().next() {
+                let first_len = first_ch.len_utf8();
+                let orb_fg = if state.is_streaming() {
+                    let phase = ((anim * 4.2).sin() + 1.0) * 0.5;
+                    lerp_rgb(pal.accent, pal.secondary, phase)
+                } else if hint.contains('✓') {
+                    pal.ok
+                } else if hint.contains('⚠') {
+                    pal.warn
+                } else {
+                    pal.accent
+                };
+                let rest = &hint[first_len..];
+                let (body, tail) = if let Some(pos) = rest.find(" · esc") {
+                    (&rest[..pos], &rest[pos..])
+                } else {
+                    (rest, "")
+                };
+                let body_fg = if state.is_streaming() {
+                    lerp_rgb(pal.text, pal.accent, 0.22)
+                } else if rest.contains('✓') {
+                    pal.ok
+                } else if rest.contains('⚠') {
+                    pal.warn
+                } else if rest.contains('♡') || rest.contains('♥') {
+                    pal.secondary
+                } else {
+                    pal.muted
+                };
+                let mut status_spans = vec![
+                    Span::styled(
+                        first_ch.to_string(),
+                        Style::default().fg(orb_fg).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(body.to_string(), Style::default().fg(body_fg)),
+                ];
+                if !tail.is_empty() {
+                    status_spans.push(Span::styled(tail.to_string(), Style::default().fg(pal.dim)));
+                }
+                for (i, sp) in status_spans.into_iter().enumerate() {
+                    spans.insert(1 + i, sp);
+                }
+            }
         } else {
-            spans.push(hint);
+            spans.push(Span::styled(hint, Style::default().fg(pal.dim)));
         }
     }
 

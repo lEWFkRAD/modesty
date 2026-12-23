@@ -86,6 +86,7 @@ pub(crate) fn is_allowed_host_header(raw_host: &str) -> bool {
     if is_loopback_host(normalized)
         || normalized.eq_ignore_ascii_case(&public_host_name())
         || is_private_or_tailscale_ip(normalized)
+        || normalized.to_ascii_lowercase().ends_with(".ts.net")
     {
         return true;
     }
@@ -474,7 +475,8 @@ pub(crate) async fn api_auth_check(
     headers: HeaderMap,
 ) -> axum::response::Response {
     let pub_host = is_public_host(&headers);
-    if !pub_host {
+    let hosted_strict = rt.config.hosted.enabled;
+    if !pub_host && !hosted_strict {
         return Json(json!({
             "authenticated": true,
             "public_host": false,
@@ -521,17 +523,25 @@ pub(crate) async fn public_host_token_gate(
     req: axum::http::Request<Body>,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    if !is_public_host(req.headers()) {
+    let pub_host = is_public_host(req.headers());
+    let hosted_strict = rt.config.hosted.enabled;
+    if !pub_host && !hosted_strict {
         return next.run(req).await;
     }
 
     let path = req.uri().path();
-    // Auth endpoints, OAuth state-verified callback, & Twilio HMAC-verified webhook handle their own authentication
+    // Auth endpoints, OAuth state-verified callback, Twilio HMAC-verified webhook,
+    // and Stripe HMAC-verified billing webhook handle their own authentication.
+    // On loopback-only probes of a hosted gateway, `/api/health` remains accessible
+    // for the host supervisor's readiness/liveness poll.
     if path == "/api/auth/login"
         || path == "/api/auth/logout"
         || path == "/api/auth/check"
         || path == "/api/sms/twilio"
         || path == "/api/connectors/oauth/callback"
+        || path == "/api/pro/billing/webhook"
+        || path == "/api/pro/activate"
+        || (hosted_strict && !pub_host && path == "/api/health")
     {
         return next.run(req).await;
     }
@@ -571,6 +581,29 @@ pub(crate) async fn public_host_token_gate(
 
     if is_static_pwa_shell_path(path) && req.method() == Method::GET {
         return next.run(req).await;
+    }
+
+    // Short-lived, theme-scoped share tokens for phone QR transfer (GET /api/themes/{id}[/share]?share=...)
+    if req.method() == Method::GET && path.starts_with("/api/themes/") {
+        let rest = &path["/api/themes/".len()..];
+        let theme_id_opt = if let Some(id) = rest.strip_suffix("/share") {
+            (!id.contains('/') && !id.is_empty()).then_some(id)
+        } else if !rest.contains('/') && !rest.is_empty() {
+            Some(rest)
+        } else {
+            None
+        };
+        if let Some(theme_id) = theme_id_opt {
+            if let Some(q) = req.uri().query() {
+                for pair in q.split('&') {
+                    if let Some((k, v)) = pair.split_once('=') {
+                        if k == "share" && crate::routes::themes::verify_share_token(theme_id, v) {
+                            return next.run(req).await;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     let bearer_tok = extract_bearer_token(req.headers());
@@ -1027,7 +1060,7 @@ pub(crate) async fn api_webhook(
 
 #[cfg(test)]
 mod tui_media_path_tests {
-    use super::is_media_path;
+    use super::{is_allowed_host_header, is_media_path};
 
     #[test]
     fn tui_paths_accept_query_token() {
@@ -1043,5 +1076,15 @@ mod tui_media_path_tests {
         assert!(!is_media_path("/api/tui"));
         assert!(!is_media_path("/tui-other"));
         assert!(!is_media_path("/api/tui/ws/extra"));
+    }
+
+    #[test]
+    fn allowed_host_header_accepts_tailnet_ts_net_and_rejects_unknown_domains() {
+        assert!(is_allowed_host_header("127.0.0.1:8790"));
+        assert!(is_allowed_host_header("localhost:8790"));
+        assert!(is_allowed_host_header("omarchy.tail0a1b2c.ts.net:8790"));
+        assert!(is_allowed_host_header("OMARCHY.TAIL0A1B2C.TS.NET"));
+        assert!(!is_allowed_host_header("evil.example.com"));
+        assert!(!is_allowed_host_header("ts.net"));
     }
 }

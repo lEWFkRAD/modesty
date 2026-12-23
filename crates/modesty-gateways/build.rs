@@ -58,7 +58,7 @@ fn emit_git_env(manifest_dir: &Path) {
     };
     println!(
         "cargo:rustc-env=MODESTY_BUILD_GIT_SHA={}",
-        git(&["rev-parse", "--short", "HEAD"])
+        git(&["rev-parse", "--short=7", "HEAD"])
     );
     println!(
         "cargo:rustc-env=MODESTY_BUILD_COMMIT_AT={}",

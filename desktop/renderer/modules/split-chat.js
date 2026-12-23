@@ -103,6 +103,14 @@
         if (mEl) mEl.textContent = m;
         if (empM) empM.textContent = m;
         if (eEl) eEl.textContent = e;
+        const barTitle = p.el.querySelector('.split-pane-title');
+        if (barTitle) barTitle.textContent = p.title || 'New chat';
+      }
+      const primaryTitle = document.querySelector('#chat-pane > .split-pane-bar .split-pane-title');
+      if (primaryTitle) {
+        const curSid = host.getSessionId?.();
+        const sess = (host.getSessions?.() || []).find((s) => s.id === curSid);
+        primaryTitle.textContent = (sess?.title || '').trim() || 'Chat 1';
       }
     }
 
@@ -693,13 +701,17 @@
         await host.readSseEvents(res.body.getReader(), (ev) => {
           const kind = ev.event || ev.type;
           if (kind === 'reasoning_delta' && ev.text) {
+            painter.markHopBoundary?.();
             queueReasonDelta(ev.text);
           } else if (kind === 'content_delta' && ev.text) {
             rp.classList.remove('thinking');
             painter.append(ev.text);
           } else if (kind === 'tir_hop') {
+            painter.markHopBoundary?.();
             hopCount += 1;
             rpLabel.textContent = `Working · ${hopCount} step${hopCount === 1 ? '' : 's'}…`;
+          } else if (kind === 'tool_call_progress' || kind === 'tool_executed') {
+            painter.markHopBoundary?.();
           } else if (kind === 'file_attached') {
             const fp = String(ev.path || '');
             const bar = ensurePaneFileAttachBar(row);
@@ -731,6 +743,7 @@
                 }).catch(() => {});
             }
           } else if (kind === 'tool_call_pending' && ev.approval) {
+            painter.markHopBoundary?.();
             rpLabel.textContent = `Waiting for approval (${ev.approval.request?.kind || 'effect'})`;
             const attachedPane = getAttachedPane();
             const targetCol = attachedPane ? attachedPane.el.querySelector('.split-chat-messages') : streamEntry.extraHost;
@@ -739,6 +752,7 @@
               if (apCard) streamEntry.extraNodes.push(apCard);
             }
           } else if (kind === 'ask_user') {
+            painter.markHopBoundary?.();
             rpLabel.textContent = 'Waiting for your clarification…';
             const attachedPane = getAttachedPane();
             const targetCol = attachedPane ? attachedPane.el.querySelector('.split-chat-messages') : streamEntry.extraHost;
@@ -747,10 +761,12 @@
               if (askCard) streamEntry.extraNodes.push(askCard);
             }
           } else if (kind === 'subagent_start') {
+            painter.markHopBoundary?.();
             window.StudioModules?.SubagentsPanel?.handleSubagentStart?.({ ...ev, parent_session_id: ev.parent_session_id || streamEntry.sessionId });
           } else if (kind === 'subagent_progress') {
             window.StudioModules?.SubagentsPanel?.handleSubagentProgress?.({ ...ev, parent_session_id: ev.parent_session_id || streamEntry.sessionId });
           } else if (kind === 'subagent_done') {
+            painter.markHopBoundary?.();
             window.StudioModules?.SubagentsPanel?.handleSubagentDone?.({ ...ev, parent_session_id: ev.parent_session_id || streamEntry.sessionId });
           } else if (kind === 'error') {
             sawError = true;
@@ -901,14 +917,22 @@
       if (!stage) return null;
 
       const uid = 'sp_' + (++paneSeq);
+      const GRIP_SVG = '<svg viewBox="0 0 12 12" width="11" height="11" fill="currentColor" aria-hidden="true"><circle cx="4" cy="2.5" r="1"/><circle cx="8" cy="2.5" r="1"/><circle cx="4" cy="6" r="1"/><circle cx="8" cy="6" r="1"/><circle cx="4" cy="9.5" r="1"/><circle cx="8" cy="9.5" r="1"/></svg>';
       const el = document.createElement('div');
       el.className = 'chat-pane split-chat-pane is-empty';
       el.dataset.paneUid = uid;
       el.setAttribute('aria-label', 'Split chat pane');
       el.innerHTML = `
+        <div class="split-pane-bar" title="Drag to move or swap chat pane">
+          <span class="split-pane-grip">${GRIP_SVG}</span>
+          <span class="split-pane-title">New chat</span>
+          <button type="button" class="split-pane-close" title="Close pane" aria-label="Close pane">×</button>
+        </div>
         <div class="chat-scroll split-chat-scroll">
           <div class="chat-column split-chat-messages">
             <div class="empty-state split-empty-state">
+              <img class="empty-wordmark wm-dark-bg" src="assets/wordmark-light-on-transparent.png" alt="Modesty" />
+              <img class="empty-wordmark wm-light-bg" src="assets/wordmark-dark-on-transparent.png" alt="Modesty" />
               <h1 class="empty-heading">What shall we build?</h1>
               <p class="empty-sub">
                 Running <strong class="split-empty-model">qwen4-35b-a3b</strong> · drag any thread here or start typing.
@@ -958,6 +982,13 @@
         resizeObserver: null,
       };
       pane.dividerEl = createDivider(pane);
+
+      const paneBar = el.querySelector('.split-pane-bar');
+      wirePaneBarDrag(paneBar, () => pane.uid, () => pane.title || 'New chat');
+      el.querySelector('.split-pane-close')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closePane(pane.uid);
+      });
 
       const inspector = document.getElementById('split-inspector');
       if (inspector) {
@@ -1070,6 +1101,18 @@
 
       if (!primaryWired) {
         primaryWired = true;
+        if (!primary.querySelector(':scope > .split-pane-bar')) {
+          const bar = document.createElement('div');
+          bar.className = 'split-pane-bar';
+          bar.title = 'Drag to move or swap chat pane';
+          bar.innerHTML = '<span class="split-pane-grip"><svg viewBox="0 0 12 12" width="11" height="11" fill="currentColor" aria-hidden="true"><circle cx="4" cy="2.5" r="1"/><circle cx="8" cy="2.5" r="1"/><circle cx="4" cy="6" r="1"/><circle cx="8" cy="6" r="1"/><circle cx="4" cy="9.5" r="1"/><circle cx="8" cy="9.5" r="1"/></svg></span><span class="split-pane-title">Chat 1</span><button type="button" class="split-pane-close" title="Close pane" aria-label="Close pane">×</button>';
+          primary.insertBefore(bar, primary.firstChild);
+          wirePaneBarDrag(bar, () => null, () => bar.querySelector('.split-pane-title')?.textContent || 'Chat 1');
+          bar.querySelector('.split-pane-close')?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            closePane(null);
+          });
+        }
         wirePaneInteractions(primary, () => null);
         document.getElementById('msg')?.addEventListener('focus', () => {
           if (panes.length > 0) setFocusedPane(null);
@@ -1086,15 +1129,35 @@
       return true;
     }
 
-    function rebuildDropZones() {
+    function rebuildDropZones(mode = 'session', sourceUid = undefined) {
       if (!dropOverlayEl) return [];
       const targets = [];
-      targets.push({ key: 'primary', label: panes.length ? 'Open in Chat 1' : 'Open Here', ico: '◧' });
-      panes.forEach((p, idx) => {
-        targets.push({ key: p.uid, label: `Open in Chat ${idx + 2}`, ico: '▭' });
-      });
-      if (panes.length < MAX_EXTRA_PANES) {
-        targets.push({ key: 'add', label: panes.length ? `Add Chat ${panes.length + 2}` : 'Open Side-by-Side', ico: '＋' });
+      if (mode === 'pane') {
+        targets.push({
+          key: 'primary',
+          label: sourceUid === null ? 'Keep in Chat 1' : 'Move to Chat 1',
+          ico: sourceUid === null ? '●' : '⇄',
+        });
+        panes.forEach((p, idx) => {
+          const same = sourceUid === p.uid;
+          targets.push({
+            key: p.uid,
+            label: same ? `Keep in Chat ${idx + 2}` : `Move to Chat ${idx + 2}`,
+            ico: same ? '●' : '⇄',
+          });
+        });
+      } else if (panes.length === 0) {
+        targets.push({ key: 'split-left', label: 'Split Left', ico: '◧' });
+        targets.push({ key: 'primary', label: 'Open Here', ico: '▢' });
+        targets.push({ key: 'add', label: 'Split Right', ico: '◨' });
+      } else {
+        targets.push({ key: 'primary', label: 'Open in Chat 1', ico: '◧' });
+        panes.forEach((p, idx) => {
+          targets.push({ key: p.uid, label: `Open in Chat ${idx + 2}`, ico: '▭' });
+        });
+        if (panes.length < MAX_EXTRA_PANES) {
+          targets.push({ key: 'add', label: `Add Chat ${panes.length + 2}`, ico: '＋' });
+        }
       }
       dropOverlayEl.innerHTML = targets.map((t) => `
         <div class="split-drop-zone" data-drop-target="${escA(t.key)}">
@@ -1103,6 +1166,211 @@
         </div>
       `).join('');
       return targets;
+    }
+
+    async function swapPanes(sourceUid, targetKey) {
+      const targetUid = targetKey === 'primary' ? null : targetKey;
+      if (sourceUid === targetUid) return;
+
+      // Secondary <-> Secondary: swap DOM positions and panes array order cleanly in place
+      if (sourceUid !== null && targetUid !== null) {
+        const idxA = panes.findIndex((p) => p.uid === sourceUid);
+        const idxB = panes.findIndex((p) => p.uid === targetUid);
+        if (idxA === -1 || idxB === -1) return;
+        const tmp = panes[idxA];
+        panes[idxA] = panes[idxB];
+        panes[idxB] = tmp;
+        const stage = getStage();
+        const inspector = document.getElementById('split-inspector');
+        for (const p of panes) {
+          if (inspector && inspector.parentNode === stage) {
+            stage.insertBefore(p.dividerEl, inspector);
+            stage.insertBefore(p.el, inspector);
+          } else if (stage) {
+            stage.appendChild(p.dividerEl);
+            stage.appendChild(p.el);
+          }
+        }
+        applyWeights();
+        syncAllSecondaryMeta();
+        setFocusedPane(sourceUid);
+        return;
+      }
+
+      // Primary <-> Secondary: swap sessions cleanly between primary and target secondary pane
+      const secUid = sourceUid === null ? targetUid : sourceUid;
+      const secPane = panes.find((p) => p.uid === secUid);
+      if (!secPane) return;
+      const primId = host.getSessionId?.() || null;
+      const primSess = (host.getSessions?.() || []).find((s) => s.id === primId);
+      const primTitle = (primSess?.title || '').trim() || 'New chat';
+      const secId = secPane.sessionId || null;
+      const secTitle = secPane.title || 'New chat';
+
+      // Clear secondary sessionId briefly to avoid duplicate-pane guard blocking the swap
+      secPane.sessionId = null;
+      if (secId) {
+        await host.selectSession?.(secId, secTitle);
+      } else {
+        await host.createNewChat?.();
+      }
+      if (primId) {
+        await loadPaneSession(secPane, primId, primTitle);
+      } else {
+        resetPaneView(secPane);
+      }
+      setFocusedPane(targetUid);
+      syncAllSecondaryMeta();
+    }
+
+    async function handleSessionDrop(payload, target) {
+      if (!payload || !payload.id) return;
+      if (target === 'split-left') {
+        const prevId = host.getSessionId?.() || null;
+        const prevSess = (host.getSessions?.() || []).find((s) => s.id === prevId);
+        const prevTitle = (prevSess?.title || '').trim() || 'New chat';
+        await host.selectSession?.(payload.id, payload.title || 'Chat');
+        if (prevId && prevId !== payload.id) {
+          await open(prevId, prevTitle);
+        } else {
+          await open();
+        }
+        setFocusedPane(null);
+        syncAllSecondaryMeta();
+        return;
+      }
+      if (target === 'primary') {
+        const dup = findDuplicatePane(payload.id, null);
+        if (dup && !dup.isPrimary) {
+          await swapPanes(dup.pane.uid, 'primary');
+          return;
+        }
+        setFocusedPane(null);
+        await host.selectSession?.(payload.id, payload.title || 'Chat');
+        syncAllSecondaryMeta();
+      } else if (target === 'add') {
+        await open(payload.id, payload.title || 'New chat');
+      } else {
+        const pane = panes.find((p) => p.uid === target);
+        if (pane) {
+          const dup = findDuplicatePane(payload.id, pane.uid);
+          if (dup) {
+            await swapPanes(dup.isPrimary ? null : dup.pane.uid, pane.uid);
+            return;
+          }
+          setFocusedPane(pane.uid);
+          await loadPaneSession(pane, payload.id, payload.title || 'New chat');
+          syncAllSecondaryMeta();
+        }
+      }
+    }
+
+    let activePointerDrag = null;
+
+    function startPointerDrag(opts) {
+      if (!opts || !ensureBaseWiring()) return;
+      const stage = getStage();
+      if (!stage || !dropOverlayEl) return;
+      if (activePointerDrag) activePointerDrag.cleanup(false);
+
+      const mode = opts.kind === 'pane' ? 'pane' : 'session';
+      if (mode === 'session') host.switchView?.('chat');
+      const targets = rebuildDropZones(mode, opts.sourceUid);
+      dropOverlayEl.classList.remove('hidden');
+      document.body.classList.add('is-dragging-chat');
+
+      const ghost = document.createElement('div');
+      ghost.className = 'split-drag-ghost';
+      ghost.innerHTML = '<svg viewBox="0 0 12 12" width="11" height="11" fill="currentColor" aria-hidden="true"><circle cx="4" cy="2.5" r="1"/><circle cx="8" cy="2.5" r="1"/><circle cx="4" cy="6" r="1"/><circle cx="8" cy="6" r="1"/><circle cx="4" cy="9.5" r="1"/><circle cx="8" cy="9.5" r="1"/></svg><span></span>';
+      ghost.querySelector('span').textContent = (opts.title || 'Chat').trim();
+      document.body.appendChild(ghost);
+
+      let chosenKey = targets[0]?.key || null;
+      const updateAt = (cx, cy) => {
+        ghost.style.transform = `translate3d(${Math.round(cx + 12)}px, ${Math.round(cy - 16)}px, 0)`;
+        const rect = stage.getBoundingClientRect();
+        const inside = cx >= rect.left && cx <= rect.right && cy >= rect.top && cy <= rect.bottom;
+        if (!inside) {
+          chosenKey = null;
+          dropOverlayEl.querySelectorAll('.split-drop-zone').forEach((z) => z.classList.remove('active'));
+          return;
+        }
+        const rel = Math.max(0, Math.min(0.9999, (cx - rect.left) / Math.max(1, rect.width)));
+        const idx = Math.floor(rel * Math.max(1, targets.length));
+        chosenKey = targets[idx]?.key || null;
+        dropOverlayEl.querySelectorAll('.split-drop-zone').forEach((z) => {
+          z.classList.toggle('active', z.dataset.dropTarget === chosenKey);
+        });
+      };
+      updateAt(opts.clientX || 0, opts.clientY || 0);
+
+      const onMove = (ev) => {
+        ev.preventDefault();
+        updateAt(ev.clientX, ev.clientY);
+      };
+      const onKey = (ev) => {
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          cleanup(false);
+        }
+      };
+      const onUp = (ev) => {
+        updateAt(ev.clientX, ev.clientY);
+        const dropKey = chosenKey;
+        cleanup(true, dropKey);
+      };
+      const cleanup = (commit, dropKey = null) => {
+        window.removeEventListener('pointermove', onMove, true);
+        window.removeEventListener('pointerup', onUp, true);
+        window.removeEventListener('pointercancel', onUp, true);
+        window.removeEventListener('keydown', onKey, true);
+        ghost.remove();
+        dropOverlayEl?.classList.add('hidden');
+        document.body.classList.remove('is-dragging-chat');
+        activePointerDrag = null;
+        if (commit && dropKey) {
+          if (mode === 'pane') {
+            swapPanes(opts.sourceUid, dropKey);
+          } else {
+            handleSessionDrop({ id: opts.id, title: opts.title }, dropKey);
+          }
+        }
+      };
+
+      activePointerDrag = { cleanup };
+      window.addEventListener('pointermove', onMove, true);
+      window.addEventListener('pointerup', onUp, true);
+      window.addEventListener('pointercancel', onUp, true);
+      window.addEventListener('keydown', onKey, true);
+    }
+
+    function wirePaneBarDrag(bar, getUid, getTitle) {
+      if (!bar) return;
+      bar.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || e.target.closest('button')) return;
+        if (panes.length === 0) return;
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const onMove = (ev) => {
+          if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 6) return;
+          stopWatch();
+          startPointerDrag({
+            kind: 'pane',
+            sourceUid: getUid(),
+            title: getTitle(),
+            clientX: ev.clientX,
+            clientY: ev.clientY,
+          });
+        };
+        const stopWatch = () => {
+          window.removeEventListener('pointermove', onMove, true);
+          window.removeEventListener('pointerup', stopWatch, true);
+          window.removeEventListener('pointercancel', stopWatch, true);
+        };
+        window.addEventListener('pointermove', onMove, true);
+        window.addEventListener('pointerup', stopWatch, true);
+        window.addEventListener('pointercancel', stopWatch, true);
+      });
     }
 
     function wireDropOverlay(stage) {
@@ -1163,24 +1431,7 @@
         } catch {}
         if (!payload || !payload.id) return;
         const target = setActiveTarget(e.clientX);
-        if (target === 'primary') {
-          const dup = findDuplicatePane(payload.id, null);
-          if (dup && !dup.isPrimary) {
-            setFocusedPane(dup.pane.uid);
-            host.showToast?.('This thread is already open in another pane — focused existing pane.', 'info');
-            return;
-          }
-          setFocusedPane(null);
-          host.selectSession?.(payload.id, payload.title || 'Chat');
-        } else if (target === 'add') {
-          open(payload.id, payload.title || 'New chat');
-        } else {
-          const pane = panes.find((p) => p.uid === target);
-          if (pane) {
-            setFocusedPane(pane.uid);
-            loadPaneSession(pane, payload.id, payload.title || 'New chat');
-          }
-        }
+        handleSessionDrop(payload, target);
       });
 
       window.addEventListener('dragend', () => {
@@ -1340,6 +1591,7 @@
         target.abort?.abort();
       },
       attachDragToSessionItem,
+      startPointerDrag,
       refreshSessions: () => syncAllSecondaryMeta(),
       onBackendActiveSessionsChanged,
     };
@@ -1363,6 +1615,7 @@
     isSessionRunning(id) { return Boolean(this._api?.isSessionRunning?.(id)); },
     abort() { this._api?.abort?.(); },
     attachDragToSessionItem(el, id, label) { this._api?.attachDragToSessionItem?.(el, id, label); },
+    startPointerDrag(opts) { this._api?.startPointerDrag?.(opts); },
     refreshSessions() { this._api?.refreshSessions?.(); },
     onBackendActiveSessionsChanged(activeIds, finishedIds) {
       this._api?.onBackendActiveSessionsChanged?.(activeIds, finishedIds);

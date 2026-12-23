@@ -629,6 +629,8 @@ impl<'a> SseStreamAccumulator<'a> {
             kv_folds: self.telemetry.kv_folds,
             kv_tokens_saved: self.telemetry.kv_tokens_saved,
             kiln_loop_passes: self.kiln_loop_passes,
+            barbatos_tir_hops: self.native_hops,
+            barbatos_loop_passes: self.native_depth,
             kiln_overlay_id: self.kiln_overlay_id,
             kiln_loop_mode: self.kiln_loop_mode,
             finish_reason: self.finish_reason,
@@ -785,7 +787,7 @@ impl BasaltClient {
                     opts,
                 );
                 let req = apply_local_request_headers(
-                    self.apply_local_auth_no_tir(self.http.post(&self.chat_url))
+                    self.apply_local_auth_no_tir(self.http.post(self.chat_url()))
                         .json(&body),
                     opts,
                     false,
@@ -838,9 +840,9 @@ impl BasaltClient {
                         .or_else(|| thinking_level.budget_tokens(eff_budget_cap)),
                 };
                 let base_req = if opts.disable_tir {
-                    self.apply_local_auth_no_tir(self.http.post(&self.chat_url))
+                    self.apply_local_auth_no_tir(self.http.post(self.chat_url()))
                 } else {
-                    self.apply_local_auth(self.http.post(&self.chat_url))
+                    self.apply_local_auth(self.http.post(self.chat_url()))
                 };
                 let req = apply_local_request_headers(base_req.json(&payload), opts, true);
                 let r = send_request_with_timeout(req, "basalt/kiln", LOCAL_HEADER_TIMEOUT_SECS)

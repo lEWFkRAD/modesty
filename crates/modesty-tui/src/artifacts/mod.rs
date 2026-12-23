@@ -1,5 +1,6 @@
 //! In-terminal artifact discovery, extraction, and rendering for `modesty-tui`.
 
+pub(crate) mod drawer;
 pub(crate) mod inline;
 pub(crate) mod render_diagram;
 pub(crate) mod render_html;
@@ -225,6 +226,7 @@ pub(crate) struct ArtifactModalState {
     pub(crate) selected: usize,
     pub(crate) view_mode: ArtifactViewMode,
     pub(crate) fullscreen: bool,
+    pub(crate) page: usize,
     pub(crate) scroll_y: usize,
     pub(crate) scroll_x: usize,
     /// Zoom percentage in Pixel mode (0 means Fit to viewport).
@@ -247,6 +249,7 @@ impl ArtifactModalState {
             selected: 0,
             view_mode: initial_mode,
             fullscreen,
+            page: 0,
             scroll_y: 0,
             scroll_x: 0,
             zoom_pct: 0,
@@ -289,6 +292,7 @@ impl ArtifactModalState {
         let clamped = next.min(len - 1);
         if clamped != self.selected {
             self.selected = clamped;
+            self.page = 0;
             self.scroll_y = 0;
             self.scroll_x = 0;
             self.zoom_pct = 0;
@@ -331,6 +335,7 @@ impl ArtifactModalState {
         };
         if self.zoom_pct == 0 {
             self.scroll_x = 0;
+            self.page = 0;
             self.scroll_y = 0;
         }
     }
@@ -771,7 +776,17 @@ pub(crate) fn load_artifact_from_path(
         .to_string();
     let size = meta.len();
 
-    let (content, subtitle, title) = if kind == ArtifactKind::Image {
+    let (content, subtitle, title) = if expanded
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("pdf"))
+    {
+        (
+            drawer::pdf(&expanded)
+                .unwrap_or_else(|| "PDF preview unavailable · open externally".into()),
+            format!("PDF · {} · first 64 pages", fmt_bytes(size)),
+            file_name.clone(),
+        )
+    } else if kind == ArtifactKind::Image {
         if size > MAX_IMAGE_ARTIFACT_BYTES {
             return Err(format!(
                 "image {} exceeds {} MiB limit",
@@ -923,6 +938,13 @@ pub(crate) fn extract_artifacts_from_state(state: &AppState) -> Vec<ArtifactItem
         }
     }
 
+    for p in drawer::discover(state) {
+        if let Ok(item) = load_artifact_from_path(&p, None, None) {
+            if seen.insert(item.id.clone()) {
+                found.push(item)
+            }
+        }
+    }
     found.reverse();
     found
 }

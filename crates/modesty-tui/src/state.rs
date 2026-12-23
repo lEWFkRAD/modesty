@@ -1,4 +1,6 @@
 use crate::*;
+#[path = "mission.rs"]
+pub(crate) mod mission;
 use modesty_core::{
     BackgroundTaskInfo, BackgroundTaskOutput, BasaltStatus, GithubInstallResult,
     GithubReleaseCheck, ModelInfo, ModestyConfig, ModestyRuntime, ScopeDefinition, SentinelCase,
@@ -328,7 +330,13 @@ pub(crate) struct PastedChunk {
 pub(crate) const PASTE_CONDENSE_MIN_LINES: usize = 3;
 pub(crate) const PASTE_CONDENSE_MIN_CHARS: usize = 240;
 
+#[path = "workspace.rs"]
+pub(crate) mod workspace;
+
 pub(crate) struct AppState {
+    pub(crate) ease: crate::ease::Ease,
+    pub(crate) flow: crate::flow::Flow,
+    pub(crate) workspace: workspace::Workspace,
     pub(crate) dark: crate::dark::Dark,
     pub(crate) messages: Vec<Message>,
     pub(crate) input: String,
@@ -343,6 +351,20 @@ pub(crate) struct AppState {
     pub(crate) history_idx: Option<usize>,
     pub(crate) scroll: usize,
     pub(crate) max_scroll: usize,
+    /// Target scroll offset for kinetic spring easing when `motion_enabled` is true.
+    pub(crate) scroll_target: Option<usize>,
+    /// Sub-row floating-point scroll position during smooth scroll easing.
+    pub(crate) scroll_pos: f32,
+    /// Timestamp of the last scroll interaction (drives subtle scrollbar glow fade).
+    pub(crate) last_scroll_at: Option<Instant>,
+    /// Right-edge proportional scrollbar hit region (set by `render_conversation`).
+    pub(crate) scrollbar_area: Option<Rect>,
+    /// True while dragging the conversation scrollbar thumb.
+    pub(crate) scrollbar_dragging: bool,
+    /// Selected index inside the slash-command completion popover.
+    pub(crate) slash_hint_selected: usize,
+    /// Timestamp when the current modal was opened (subtle glass border shimmer).
+    pub(crate) modal_opened_at: Option<Instant>,
     /// Absolute terminal rect of the transcript pane (set by the renderer each frame);
     /// mouse selection coordinates are resolved against it.
     pub(crate) transcript_area: Option<Rect>,
@@ -367,6 +389,7 @@ pub(crate) struct AppState {
     pub(crate) audit_report: Option<AuditVerifyReport>,
     pub(crate) open_sentinels: Vec<SentinelCase>,
     pub(crate) active_todos: Vec<TodoItem>,
+    pub(crate) mission: mission::Mission,
     pub(crate) session_subagents: Vec<SubagentInfo>,
     pub(crate) latest_checkpoint: Option<LatestCheckpoint>,
     pub(crate) pending_queue: VecDeque<PendingApproval>,
@@ -434,17 +457,26 @@ impl Default for AppState {
     fn default() -> Self {
         let now = Instant::now();
         Self {
+            ease: Default::default(),
             dark: Default::default(),
             messages: Vec::new(),
             input: String::new(),
             cursor: 0,
             pasted_chunks: Vec::new(),
             next_paste_id: 1,
+            workspace: Default::default(),
             input_scroll: 0,
             history: Vec::new(),
             history_idx: None,
             scroll: 0,
             max_scroll: 0,
+            scroll_target: None,
+            scroll_pos: 0.0,
+            last_scroll_at: None,
+            scrollbar_area: None,
+            scrollbar_dragging: false,
+            slash_hint_selected: 0,
+            modal_opened_at: None,
             transcript_area: None,
             transcript_header_rows: 0,
             transcript_header_lines: Vec::new(),
@@ -461,6 +493,7 @@ impl Default for AppState {
             audit_report: None,
             open_sentinels: Vec::new(),
             active_todos: Vec::new(),
+            mission: Default::default(),
             session_subagents: Vec::new(),
             latest_checkpoint: None,
             pending_queue: VecDeque::new(),
@@ -492,6 +525,7 @@ impl Default for AppState {
             send_pulse_at: None,
             done_flash_at: None,
             active_turn: None,
+            flow: Default::default(),
             update_tx: None,
             artifact_tx: None,
             artifact_rendering: false,
@@ -534,7 +568,9 @@ impl AppState {
     }
 
     pub(crate) fn set_toast_status(&mut self, msg: impl Into<String>, ttl: Duration) {
-        self.live_status = Some(sanitize_single_line(&msg.into()));
+        let msg = msg.into();
+        self.ease.note(&msg);
+        self.live_status = Some(sanitize_single_line(&msg));
         self.live_status_expires = Some(Instant::now() + ttl);
     }
 
@@ -590,6 +626,93 @@ impl AppState {
             .unwrap_or(0);
         self.last_key_at = Some(Instant::now());
         self.last_key_col = col;
+        self.slash_hint_selected = 0;
+    }
+
+    /// Glide smoothly toward `target` (clamped to `max_scroll`) when `motion_enabled`
+    /// is true; snaps immediately when motion is disabled. Steps at least 1 row
+    /// immediately on frame 0 so input feels zero-latency.
+    pub(crate) fn scroll_to_smooth(&mut self, target: usize) {
+        let clamped = target.min(self.max_scroll);
+        self.last_scroll_at = Some(Instant::now());
+        if !self.motion_enabled {
+            self.scroll = clamped;
+            self.scroll_pos = clamped as f32;
+            self.scroll_target = None;
+            return;
+        }
+        if self.scroll_target.is_none() {
+            self.scroll_pos = self.scroll as f32;
+        }
+        if clamped == self.scroll {
+            self.scroll_pos = clamped as f32;
+            self.scroll_target = None;
+            return;
+        }
+        // Immediate 1-row (or proportional) step on frame 0 for tactile zero-lag feel.
+        let diff = clamped as isize - self.scroll as isize;
+        let kick = if diff.abs() <= 2 {
+            diff
+        } else {
+            diff.signum() * (diff.abs() / 3).clamp(1, 3)
+        };
+        let next = (self.scroll as isize + kick).clamp(0, self.max_scroll as isize) as usize;
+        self.scroll = next;
+        self.scroll_pos = next as f32;
+        if next == clamped {
+            self.scroll_target = None;
+        } else {
+            self.scroll_target = Some(clamped);
+        }
+    }
+
+    /// Relative smooth scroll (`+delta` scrolls up into history, `-delta` scrolls toward latest).
+    pub(crate) fn scroll_by_smooth(&mut self, delta: isize) {
+        let base = self.scroll_target.unwrap_or(self.scroll) as isize;
+        let target = (base + delta).clamp(0, self.max_scroll as isize) as usize;
+        self.scroll_to_smooth(target);
+    }
+
+    /// Move cursor left by one word boundary (`Ctrl+Left` / `Alt+Left`).
+    pub(crate) fn move_word_left(&mut self) {
+        let len = self.grapheme_len();
+        if self.cursor > len {
+            self.cursor = len;
+        }
+        if self.cursor == 0 {
+            return;
+        }
+        let graphemes: Vec<&str> = self.input.graphemes(true).collect();
+        let is_ws = |g: &str| g.chars().all(char::is_whitespace);
+        let mut cur = self.cursor;
+        while cur > 0 && is_ws(graphemes[cur - 1]) {
+            cur -= 1;
+        }
+        while cur > 0 && !is_ws(graphemes[cur - 1]) {
+            cur -= 1;
+        }
+        self.cursor = cur;
+        self.note_keystroke();
+    }
+
+    /// Move cursor right by one word boundary (`Ctrl+Right` / `Alt+Right`).
+    pub(crate) fn move_word_right(&mut self) {
+        let graphemes: Vec<&str> = self.input.graphemes(true).collect();
+        let len = graphemes.len();
+        if self.cursor >= len {
+            self.cursor = len;
+            return;
+        }
+        let is_ws = |g: &str| g.chars().all(char::is_whitespace);
+        let mut cur = self.cursor;
+        while cur < len && !is_ws(graphemes[cur]) {
+            cur += 1;
+        }
+        while cur < len && is_ws(graphemes[cur]) {
+            cur += 1;
+        }
+        self.cursor = cur;
+        self.note_keystroke();
     }
 
     pub(crate) fn needs_fast_tick(&self) -> bool {
@@ -602,7 +725,20 @@ impl AppState {
         if self.is_streaming() {
             return true;
         }
+        if self.scroll_target.is_some() {
+            return true;
+        }
         let now = Instant::now();
+        if let Some(t) = self.last_scroll_at {
+            if now.duration_since(t) < Duration::from_millis(850) {
+                return true;
+            }
+        }
+        if let Some(t) = self.modal_opened_at {
+            if now.duration_since(t) < Duration::from_millis(320) {
+                return true;
+            }
+        }
         if let Some(t) = self.last_key_at {
             if now.duration_since(t) < Duration::from_millis(440) {
                 return true;
@@ -651,6 +787,34 @@ impl AppState {
         if self.frame_tick.is_multiple_of(4) {
             self.spinner_tick = (self.spinner_tick + 1) % SPINNER_FRAMES.len();
         }
+        // Smooth kinetic spring scrolling
+        if let Some(target) = self.scroll_target {
+            let clamped = target.min(self.max_scroll);
+            let target_f = clamped as f32;
+            if !self.motion_enabled || (target_f - self.scroll_pos).abs() < 0.35 {
+                self.scroll = clamped;
+                self.scroll_pos = target_f;
+                self.scroll_target = None;
+            } else {
+                let alpha = 1.0 - (-dt * 24.0).exp();
+                self.scroll_pos += (target_f - self.scroll_pos) * alpha;
+                let rounded = self.scroll_pos.round().clamp(0.0, self.max_scroll as f32) as usize;
+                // Guarantee monotonic progress of at least 1 row when close so it never stalls.
+                self.scroll = if rounded == self.scroll && clamped != self.scroll {
+                    if clamped > self.scroll {
+                        self.scroll + 1
+                    } else {
+                        self.scroll.saturating_sub(1)
+                    }
+                } else {
+                    rounded
+                };
+                if self.scroll == clamped {
+                    self.scroll_pos = target_f;
+                    self.scroll_target = None;
+                }
+            }
+        }
         if let Some(last) = self.messages.last_mut() {
             if last.role == Some(Role::Assistant) {
                 let total = last.total_chars();
@@ -661,8 +825,8 @@ impl AppState {
                         last.reveal_vel = 0.0;
                     } else {
                         let backlog = (total as f32 - last.revealed_pos).max(0.0);
-                        let target_vel = (backlog * 11.5).max(54.0);
-                        let blend = 1.0 - (-dt * 14.0).exp();
+                        let target_vel = (backlog * 13.0).max(62.0);
+                        let blend = 1.0 - (-dt * 16.0).exp();
                         last.reveal_vel += (target_vel - last.reveal_vel) * blend;
                         last.revealed_pos =
                             (last.revealed_pos + last.reveal_vel * dt).min(total as f32);
@@ -958,6 +1122,8 @@ impl AppState {
     }
 
     pub(crate) fn apply_event(&mut self, ev: &StreamEvent) {
+        crate::instruments::observe(self, ev);
+        self.ease.event(ev);
         self.dark.event(ev);
         if let StreamEvent::ContentDelta { text } | StreamEvent::ReasoningDelta { text } = ev {
             if !text.is_empty() {
@@ -1169,7 +1335,7 @@ impl AppState {
                 self.turn_active = false;
                 self.live_status = None;
                 self.live_status_expires = None;
-                self.active_turn = None;
+                // Keep the join handle until the producer actually exits.
                 self.done_flash_at = Some(Instant::now());
                 self.last_tok_s = trace.decode_tok_s;
                 self.dark.samples.cache_hit =
@@ -1304,7 +1470,7 @@ impl AppState {
                         running: true,
                         status: "running".to_string(),
                         step: 0,
-                        max_steps: 8,
+                        max_steps: 50,
                         tool_calls: 0,
                         activity: "running…".to_string(),
                         elapsed_ms: 0,
@@ -1436,6 +1602,7 @@ impl AppState {
                 m.push_tir(hint);
             }
             StreamEvent::Error { message } => {
+                self.stop_flow();
                 self.drop_running_effects();
                 self.last_event_at = None;
                 self.phase_started = None;
@@ -1443,7 +1610,7 @@ impl AppState {
                 self.live_status = None;
                 self.live_status_expires = None;
                 self.turn_started = None;
-                self.active_turn = None;
+                // Keep the join handle until the producer actually exits.
                 self.push_system(format!("⚠ Error: {}", sanitize_terminal_text(message)));
             }
         }
@@ -1498,6 +1665,7 @@ impl AppState {
     }
 
     pub(crate) fn cancel_active_turn(&mut self, runtime: Option<&ModestyRuntime>) {
+        self.stop_flow();
         let was_active = self.is_streaming() || !self.pending_queue.is_empty();
         self.drop_running_effects();
         if let (Some(rt), Some(sid)) = (runtime, self.session_id.as_deref()) {
@@ -1522,6 +1690,13 @@ impl AppState {
     }
 
     pub(crate) fn reset_turn_state_for_session_change(&mut self) {
+        self.stop_flow();
+        self.ease.reset();
+        self.mission = Default::default();
+        self.clear_input();
+        self.history.clear();
+        self.pending_images.clear();
+        self.next_paste_id = 1;
         self.dark.auto_panel = false;
         self.dark.docked = false;
         self.last_tok_s = 0.;
@@ -1869,12 +2044,23 @@ pub(crate) async fn load_session_into_state(
     runtime: &Arc<ModestyRuntime>,
     session_id: &str,
 ) {
+    let Ok(scope) = runtime.resolve_scope(Some(session_id)).await else {
+        state.push_system("Scope unavailable");
+        return;
+    };
+    if !runtime
+        .sessions
+        .session_exists(session_id)
+        .await
+        .unwrap_or(false)
+        || !workspace::leave(state, runtime).await
+    {
+        return;
+    }
     state.reset_turn_state_for_session_change();
     state.session_id = Some(session_id.to_string());
-    state.active_scope = runtime
-        .resolve_scope(Some(session_id))
-        .await
-        .unwrap_or_default();
+    state.active_scope = scope;
+    workspace::restore(state, runtime).await;
     state.active_todos = runtime
         .get_session_todos(session_id)
         .await

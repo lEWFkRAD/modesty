@@ -70,7 +70,73 @@ pub(super) async fn handle_artifacts_modal_key(
         return;
     };
 
+    if matches!(key.code, KeyCode::Char('a' | 'f' | 'r')) {
+        art.page = 0;
+    }
     match key.code {
+        KeyCode::Char('X') => {
+            let msg = crate::artifacts::drawer::export(state, &art)
+                .map(|p| format!("Saved {}", p.display()))
+                .unwrap_or_else(|| "No eligible session outputs or ZIP blocked".into());
+            state.set_toast_status(msg, Duration::from_secs(6));
+        }
+        KeyCode::Char('p' | 'o') => {
+            let path = art
+                .current_item()
+                .and_then(|it| it.file_path.as_ref())
+                .filter(|p| p.is_file());
+            let msg = match path {
+                Some(p) if key.code == KeyCode::Char('p') => {
+                    if copy_to_clipboard(&p.display().to_string()).is_ok() {
+                        "Copied path"
+                    } else {
+                        "Clipboard unavailable"
+                    }
+                }
+                Some(p)
+                    if p.extension().and_then(|x| x.to_str()).is_some_and(|x| {
+                        matches!(
+                            x.to_ascii_lowercase().as_str(),
+                            "pdf" | "csv" | "png" | "jpg" | "jpeg" | "webp" | "txt" | "md"
+                        )
+                    }) =>
+                {
+                    if let Some(mut child) = p.canonicalize().ok().and_then(|p| {
+                        std::process::Command::new("/usr/bin/xdg-open")
+                            .arg(p)
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .spawn()
+                            .ok()
+                    }) {
+                        std::thread::spawn(move || {
+                            let _ = child.wait();
+                        });
+                        "Opening locally"
+                    } else {
+                        "Opener unavailable"
+                    }
+                }
+                _ => "No supported local file",
+            };
+            state.set_toast_status(msg, Duration::from_secs(3));
+        }
+        KeyCode::Char('n' | 'b') => {
+            if let Some(it) = art
+                .current_item()
+                .filter(|it| it.language.as_deref() == Some("pdf"))
+            {
+                let last = it.content.matches('\x0c').count();
+                art.page = if key.code == KeyCode::Char('n') {
+                    (art.page + 1).min(last)
+                } else {
+                    art.page.saturating_sub(1)
+                };
+                art.scroll_y = 0;
+                art.scroll_x = 0;
+            }
+        }
+
         KeyCode::Esc | KeyCode::Char('q') => {
             state.artifact_rendering = false;
             return;

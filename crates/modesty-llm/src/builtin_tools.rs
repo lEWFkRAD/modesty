@@ -140,6 +140,12 @@ define_builtin_tools! {
         subagent_read_only: false, subagent_read_write: true,
         base_mutability: BuiltinBaseMutability::GlobalSideEffect,
     }
+    SysProbe => "sys_probe" {
+        in_builtin_catalog: true, fast_memory_dispatch: false, core_turn: false,
+        extended_builtin: false, minimal_mode_allowed: true,
+        subagent_read_only: true, subagent_read_write: true,
+        base_mutability: BuiltinBaseMutability::ReadOnly,
+    }
     SelfRebuild => "self_rebuild" {
         in_builtin_catalog: true, fast_memory_dispatch: false, core_turn: false,
         extended_builtin: true, minimal_mode_allowed: true,

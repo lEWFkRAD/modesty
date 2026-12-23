@@ -11,6 +11,18 @@ function read(rel) {
   return fs.readFileSync(path.join(DESKTOP, rel), 'utf8');
 }
 
+// MOD-786 Wave 5: styles.css is now an @import entry point; expand it in
+// cascade order so assertions see the same CSS the WebView does.
+function readStyles() {
+  const entry = read('renderer/styles.css');
+  let out = '';
+  for (const line of entry.split('\n')) {
+    const m = line.match(/@import\s+"([^"]+)"/);
+    out += m ? read('renderer/' + m[1]) + '\n' : line + '\n';
+  }
+  return out;
+}
+
 function sliceFunction(src, signature) {
   const start = src.indexOf(signature);
   assert.ok(start >= 0, `Could not locate ${signature}`);
@@ -110,11 +122,21 @@ test('consumeSseStream keeps streaming in background and only stops on explicit 
     /detached:\s*!isVisibleSession\(\)/,
     'consumeSseStream must create a detached row when stream starts while another session is open'
   );
+  assert.doesNotMatch(
+    consumeBody,
+    /\binkTimer\b|\blastRenderedLen\b/,
+    'consumeSseStream must not reference removed inkTimer or lastRenderedLen variables'
+  );
+  assert.match(
+    consumeBody,
+    /displayedLen\s*<\s*rawMarkdown\.length/,
+    'consumeSseStream finally cleanup must check displayedLen against rawMarkdown.length'
+  );
 });
 
 test('Sidebar reflects running sessions and explicit stop/delete cancels only target session', () => {
   const app = read('renderer/app.js');
-  const css = read('renderer/styles.css');
+  const css = readStyles();
 
   assert.match(app, /const activeSessionStreams = new Map\(\)/, 'app.js must track active streams per session');
   assert.match(app, /session-running-dot/, 'refreshSessions must render running indicator for active sessions');

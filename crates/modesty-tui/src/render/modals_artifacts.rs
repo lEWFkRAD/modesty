@@ -1,6 +1,6 @@
 //! Ratatui rendering for the in-terminal Artifact Viewer modal (`Ctrl+O` / `/artifacts` / `/view`).
 
-use super::modals::{centered_modal_rect, pct_of_dim};
+use super::modals::{centered_modal_rect, pct_of_dim, prepare_glass_modal};
 use crate::artifacts::render_diagram::{
     render_ascii_diagram, render_chart_ascii, render_math_unicode, render_mermaid_ascii,
     render_sdoc_reader, render_svg_summary,
@@ -45,12 +45,16 @@ pub(crate) fn render_artifacts_modal(
         return;
     }
 
-    f.render_widget(Clear, modal_rect);
-    if pal.bg != Color::Reset {
-        f.render_widget(
-            Block::default().style(Style::default().bg(pal.bg)),
-            modal_rect,
-        );
+    if !art.fullscreen {
+        prepare_glass_modal(f, area, modal_rect, pal);
+    } else {
+        f.render_widget(Clear, modal_rect);
+        if pal.bg != Color::Reset {
+            f.render_widget(
+                Block::default().style(Style::default().bg(pal.bg)),
+                modal_rect,
+            );
+        }
     }
 
     art.clamp_selection();
@@ -261,6 +265,41 @@ fn render_artifact_preview(
     let view_w = view_area.width as usize;
     let view_h = view_area.height as usize;
 
+    if item.file_path.is_some() && matches!(item.language.as_deref(), Some("csv" | "pdf")) {
+        let (header, rows) = if item.language.as_deref() == Some("pdf") {
+            let pages: Vec<_> = item.content.split('\x0c').collect();
+            art.page = art.page.min(pages.len() - 1);
+            (
+                format!(
+                    " PDF   {}/{}   b previous · n next",
+                    art.page + 1,
+                    pages.len()
+                ),
+                pages[art.page]
+                    .lines()
+                    .map(String::from)
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            (
+                String::from(" CSV   preview · 1,000 rows × 64 cols · ← → pan"),
+                crate::artifacts::drawer::table(&item.content),
+            )
+        };
+        let parts = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(view_area);
+        f.render_widget(
+            Paragraph::new(header).style(Style::default().fg(pal.dim)),
+            parts[0],
+        );
+        render_scrollable_lines(
+            f,
+            parts[1],
+            rows.into_iter().map(Line::from).collect(),
+            &mut art.scroll_y,
+            &mut art.scroll_x,
+        );
+        return;
+    }
     match art.view_mode {
         ArtifactViewMode::Pixel if item.kind.supports_pixel() => {
             let status = art.pixel_cache.get(&item.id).cloned();
@@ -611,9 +650,9 @@ fn render_scrollable_lines(
 
 fn render_footer_bar(f: &mut Frame, area: Rect, art: &ArtifactModalState, pal: Palette) {
     let hint = if art.view_mode == ArtifactViewMode::Pixel {
-        " ↑/↓ or [/] item · Tab/1-3 mode · +/-/0 zoom · ←↑↓→/hjkl pan · z full · a scope · f filter · c copy · r reload · Esc close"
+        " c copy · p path · o open · X ZIP · ↑/↓ item · Tab/1-3 mode · +/-/0 zoom · ←↑↓→/hjkl pan · z full · a scope · f filter · r reload · Esc close"
     } else {
-        " ↑/↓ or [/] item · Tab/1-3 mode · PgUp/Dn/J/K scroll · ←/→ pan · z full · a scope · f filter · c copy · r reload · Esc close"
+        " c copy · p path · o open · X ZIP · ↑/↓ item · Tab/1-3 mode · PgUp/Dn/J/K scroll · ←/→ pan · z full · a scope · f filter · r reload · Esc close"
     };
     f.render_widget(
         Paragraph::new(Span::styled(

@@ -51,13 +51,14 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "edit_file",
-                        "description": "Exact search-and-replace inside an existing file (replaces first occurrence of old_str with new_str). Prefer over write_file.",
+                        "description": "Exact search-and-replace inside an existing file (replaces first occurrence of old_str with new_str by default, or all occurrences with replace_all=true). Prefer over write_file.",
                         "parameters": {
                             "type": "object",
                             "properties": {
                                 "path": {"type": "string"},
                                 "old_str": {"type": "string", "description": "Exact existing snippet to replace"},
-                                "new_str": {"type": "string", "description": "Replacement text"}
+                                "new_str": {"type": "string", "description": "Replacement text"},
+                                "replace_all": {"type": "boolean", "description": "Replace all occurrences of old_str instead of only the first (default false)"}
                             },
                             "required": ["path", "old_str", "new_str"]
                         }
@@ -105,11 +106,31 @@ impl ModestyRuntime {
                             "type": "object",
                             "properties": {
                                 "command": {"type": "string"},
-                                "workdir": {"type": "string"},
-                                "cwd": {"type": "string"},
+                                "cwd": {"type": "string", "description": "Optional working directory"},
                                 "timeout_secs": {"type": "integer", "description": "Timeout in seconds (1..=1800, default 120)"}
                             },
                             "required": ["command"]
+                        }
+                    }
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "sys_probe",
+                        "description": "Fast read-only host probe (git status/log/diff, systemctl/journalctl, nvidia-smi, ps, df, free, ss_listen). Prefer over terminal for read-only checks.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "probe": {"type": "string", "enum": ["git_status", "git_branch", "git_show", "git_log", "git_diff", "systemctl_status", "journalctl_tail", "nvidia_smi", "ps", "df", "free", "ss_listen"]},
+                                "target": {"type": "string", "description": "Repo path (git_*) or unit name (systemctl_status/journalctl_tail)"},
+                                "unit": {"type": "string", "description": "Alias for target (systemd unit name)"},
+                                "lines": {"type": "integer", "description": "Max lines for git_log (1..=30, default 15) or journalctl_tail (1..=80, default 35)"},
+                                "rev": {"type": "string", "description": "Revision for git_show (default HEAD)"},
+                                "show_current": {"type": "boolean", "description": "git_branch: only print current branch"},
+                                "stat_only": {"type": "boolean", "description": "git_show/git_diff: --stat only"},
+                                "user": {"type": "boolean", "description": "Use --user for systemctl/journalctl"}
+                            },
+                            "required": ["probe"]
                         }
                     }
                 }),
@@ -425,7 +446,7 @@ impl ModestyRuntime {
                                 "context": {"type": "string", "description": "Optional context or constraints (spawn)"},
                                 "read_only": {"type": "boolean", "description": "Restrict to read-only tools"},
                                 "wait": {"type": "boolean", "description": "Wait for completion (default true for spawn)"},
-                                "max_steps": {"type": "integer", "description": "Max rounds (1-20, default 8 spawn / 6 steer)"},
+                                "max_steps": {"type": "integer", "description": "Max rounds (1-50, default 50 spawn / 50 steer)"},
                                 "model": {"type": "string", "description": "Optional model override"},
                                 "thinking_level": {"type": "string", "enum": ["off", "low", "medium", "high", "max"], "description": "Optional thinking effort override"},
                                 "tools": {"type": "array", "items": {"type": "string"}, "description": "Optional tool name allowlist"},
@@ -894,18 +915,38 @@ impl ModestyRuntime {
     /// shared by ordinary turns and speculative branches, so identical scope, task state, and
     /// model profile always produce the same starting tool list.
     ///
-    /// `BasaltTir` profiles pass the catalog through untouched to preserve native tool names
-    /// (`fs_inspect`, `python_calc`, `sys_probe`, ...). Minimal (Freehand) trims redundant outer
-    /// read/search helpers; standard mode adds `list_dir` for non-TIR models.
-    pub(crate) async fn select_turn_tool_catalog(
+    /// `BasaltTir` profiles preserve native tool names (`fs_inspect`, `python_calc`, `sys_probe`,
+    /// ...) and ensure `sys_probe` is included in the returned catalog if not already present.
+    /// Minimal (Freehand) trims redundant outer read/search helpers; standard mode adds `list_dir`
+    /// for non-TIR models.
+    pub(crate) async fn select_turn_tool_catalog_with_mode(
         &self,
         base: Cow<'static, [Value]>,
         profile: &ModelProfile,
+        harness_override: Option<crate::config::HarnessMode>,
     ) -> Cow<'static, [Value]> {
         if profile.is_tir {
+            let has_sys_probe = base
+                .iter()
+                .any(|s| s.pointer("/function/name").and_then(|v| v.as_str()) == Some("sys_probe"));
+            if has_sys_probe {
+                return base;
+            }
+            if let Some(sys_probe) = Self::builtin_tool_specs_ref()
+                .iter()
+                .find(|s| s.pointer("/function/name").and_then(|v| v.as_str()) == Some("sys_probe"))
+            {
+                let mut out = base.into_owned();
+                out.push(sys_probe.clone());
+                return Cow::Owned(out);
+            }
             return base;
         }
-        if self.is_minimal_harness_for(profile).await {
+        let minimal = match harness_override {
+            Some(mode) => mode.is_minimal_for(profile),
+            None => self.is_minimal_harness_for(profile).await,
+        };
+        if minimal {
             Cow::Owned(tool_adapt::adapt_tools_for_profile_minimal(&base, profile))
         } else {
             Cow::Owned(tool_adapt::adapt_tools_for_profile(&base, profile, true))
@@ -922,7 +963,32 @@ impl ModestyRuntime {
         has_open_loops: bool,
         profile: &ModelProfile,
     ) -> Cow<'static, [Value]> {
-        let lean_gating = self.is_lean_cold_start_for(profile).await;
+        self.turn_tool_specs_for_profile_with_mode(
+            scope,
+            has_active_plan,
+            has_active_goal,
+            has_open_loops,
+            profile,
+            None,
+        )
+        .await
+    }
+
+    /// Build the lean catalog for an explicit task state with an optional read-only
+    /// `HarnessMode` override (never mutating `live_harness_mode`).
+    pub(crate) async fn turn_tool_specs_for_profile_with_mode(
+        &self,
+        scope: Option<&ScopeDefinition>,
+        has_active_plan: bool,
+        has_active_goal: bool,
+        has_open_loops: bool,
+        profile: &ModelProfile,
+        harness_override: Option<crate::config::HarnessMode>,
+    ) -> Cow<'static, [Value]> {
+        let lean_gating = match harness_override {
+            Some(mode) => mode.uses_lean_cold_start(profile),
+            None => self.is_lean_cold_start_for(profile).await,
+        };
         let base = self
             .turn_tool_specs_for_session_with_gating(
                 scope,
@@ -932,7 +998,8 @@ impl ModestyRuntime {
                 lean_gating,
             )
             .await;
-        self.select_turn_tool_catalog(base, profile).await
+        self.select_turn_tool_catalog_with_mode(base, profile, harness_override)
+            .await
     }
 
     /// Derive the same task-state flags the ordinary turn loop uses, then build the lean

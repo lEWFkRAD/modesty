@@ -20,12 +20,16 @@ pub(crate) const DEFAULT_KERNEL_TOKEN_FILE: &str =
     "~/model-tests/basalt-inkling-20261121/.tir_kernel_token";
 pub(crate) const DEFAULT_TIR_MODE: &str = "kernel_merge";
 pub(crate) const DEFAULT_DATA_DIR: &str = "~/.modesty";
-pub(crate) const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8787";
+pub const ENV_MODESTY_DATA_DIR: &str = "MODESTY_DATA_DIR";
+pub(crate) const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8790";
 pub(crate) const DEFAULT_HINDSIGHT_URL: &str = "";
 pub(crate) const DEFAULT_HINDSIGHT_BANK: &str = "hermes";
 pub(crate) const DEFAULT_MAX_TOOL_ROUNDS: usize = 80;
 pub(crate) const DEFAULT_MAX_TOKENS: u32 = 16384;
 pub(crate) const DEFAULT_REASONING_BUDGET_TOKENS: u32 = 12288;
+pub const DEFAULT_RELAY_URL: &str = "https://relay.onyxisystems.com";
+pub const DEFAULT_RECOMMENDATIONS_URL: &str =
+    "https://raw.githubusercontent.com/lEWFkRAD/modesty/main/data/model-recommendations.v1.json";
 
 fn default_hindsight_url() -> String {
     DEFAULT_HINDSIGHT_URL.to_string()
@@ -64,11 +68,11 @@ pub(crate) fn default_true() -> bool {
 }
 
 pub(crate) const SYSTEM_PROMPT: &str = "You are Modesty, a self-modifiable Rust agent harness running on local Barbatos (native in-GPU TIR when available). \
-Read-only calls (`read_file`, `search_files`, `hindsight_recall`) and native TIR tools (`python_calc`, `sys_probe`, `sandbox_patch`, `sandbox_test`, `sandbox_diff`, `sandbox_shell`) execute inside a single GPU turn — prefer them in parallel over chained shell commands in `terminal`. Use `edit_file` (preferred over `write_file` for existing files), `write_file`, and `terminal` for workspace mutations and host commands.\n\
-SELF-MODIFICATION: Harness source lives in `~/modesty` (or `$MODESTY_REPO_DIR`; read `SELF_MAP.md` first). Apply clean edits and run `self_rebuild` (tests, release build, checkpoint commit, health-checked restart with rollback). Never weaken hard-deny safety patterns, secret redaction, or append-only audit triggers.\n\
+Read-only calls (`read_file`, `search_files`, `hindsight_recall`) and native TIR tools (`fs_inspect`, `python_calc`, `sys_probe`, `sandbox_shell`, `sandbox_test`, `sandbox_diff`, `kb_recall`) execute inside a single GPU turn — prefer them in parallel over chained shell commands in `terminal`. Use `edit_file` (preferred over `write_file` for existing files), `write_file`, and `terminal` for workspace mutations and host commands.\n\
+SELF-MODIFICATION: Harness source lives in `~/modesty` (or `$MODESTY_REPO_DIR`; read `SELF_MAP.md` first). Never weaken hard-deny safety patterns, secret redaction, or append-only audit triggers.\n\
 ATTACHMENTS & SHARING: Every surface supports `file_attach` (absolute, `~/`, or workspace-relative paths). Attach user-facing files/media with `file_attach` (or fenced ```html for inline pages); never substitute raw `/api/file` or localhost URLs, bare local paths, or raw HTML text, and never claim a declared tool is unavailable — call it.\n\
 WEB: Use `web_search` and `web_fetch` for current or external facts rather than guessing.\n\
-AUTHORITY: Strict precedence: (1) hard safety invariants and scope boundaries, (2) current direct turn or approved `/plan`, (3) General Orders (`orders.firm.md`, `ORDERS.md`, `standing-orders.toml` — never edit directly), (4) active `/goal` and open loops. Verify file edits and high-stakes calculations with real tool output (tests, checks, or `python_calc`) before claiming success; state clearly what could not be verified.";
+AUTHORITY: Strict precedence: (1) hard safety invariants and scope boundaries, (2) current direct turn or approved `/plan`, (3) General Orders (`orders.firm.md`, `ORDERS.md`, `standing-orders.toml` — never edit directly), (4) active `/goal` and open loops. Verify file edits and high-stakes calculations with real tool output (tests or checks) before claiming success; state clearly what could not be verified.";
 
 pub use modesty_llm::{LlmClientConfig, ModelInfo, RouterApiKeys, ThinkingLevel};
 
@@ -230,6 +234,19 @@ pub struct ModestyConfig {
     /// (defaults to `lEWFkRAD/modesty`, overridable via `MODESTY_GITHUB_REPO`).
     #[serde(default)]
     pub github_repo: Option<String>,
+    /// Optional public URL for weekly Wi-Fi refresh of the model recommendation dataset
+    /// (overridable via `MODESTY_RECOMMENDATIONS_URL`).
+    #[serde(default)]
+    pub recommendations_url: Option<String>,
+    /// Optional directory where downloaded `.basalt` model packs are stored
+    /// (defaults to `~/.local/share/barbatos/packs` on Unix or `%LOCALAPPDATA%\Barbatos\packs`
+    /// on Windows; overridable via `MODESTY_PACKS_DIR`).
+    #[serde(default)]
+    pub packs_dir: Option<String>,
+    /// Zero-dependency mobile gateway tunnel configuration (defaults to `SelfHostedRelay`
+    /// against `https://relay.onyxisystems.com`, swappable to `CloudflarePlatform` or `Direct`).
+    #[serde(default)]
+    pub tunnel: TunnelConfig,
     /// Harness scaffolding mode (`standard` default, `minimal` / Freehand-style, or `auto`
     /// which uses `minimal` on frontier cloud models and `standard` on local/TIR models).
     #[serde(default)]
@@ -256,6 +273,53 @@ pub struct ModestyConfig {
     /// the gateway and running clients after changing these process-level settings.
     #[serde(default)]
     pub extension_controls: ExtensionControlsConfig,
+    /// Modesty Pro hosted-gateway configuration (MOD-1143). Defaults to disabled
+    /// for local/free gateways so local behavior stays unchanged.
+    #[serde(default)]
+    pub hosted: HostedConfig,
+}
+
+/// Modesty Pro hosted-gateway runtime settings (MOD-1143 / MOD-1144).
+///
+/// When `enabled` is true, this gateway runs as a dedicated single-customer
+/// hosted instance:
+/// - Strict Bearer/session token authentication is enforced on EVERY request
+///   (including loopback) except local health probes and signature-verified webhooks.
+/// - Pairing URIs advertise `mode=hosted&customer=<customer_id>` so the mobile
+///   app registers the entry as a first-class hosted gateway isolated from local entries.
+/// - Connectors bind strictly to this customer's vault and run the hosted refresh/health supervisor.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostedConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub customer_id: Option<String>,
+    #[serde(default = "default_hosted_tier")]
+    pub tier: String,
+    #[serde(default)]
+    pub public_url: Option<String>,
+    #[serde(default = "default_connector_refresh_secs")]
+    pub connector_refresh_secs: u64,
+}
+
+fn default_hosted_tier() -> String {
+    "pro".to_string()
+}
+
+fn default_connector_refresh_secs() -> u64 {
+    60
+}
+
+impl Default for HostedConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            customer_id: None,
+            tier: default_hosted_tier(),
+            public_url: None,
+            connector_refresh_secs: default_connector_refresh_secs(),
+        }
+    }
 }
 
 /// MOD-262: independent on/off switches for Modesty's trusted native
@@ -309,6 +373,60 @@ fn default_update_channel() -> String {
     crate::updates::DEFAULT_UPDATE_CHANNEL.to_string()
 }
 
+/// Transport provider backing zero-dependency phone-to-gateway connectivity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TunnelKind {
+    Direct,
+    #[default]
+    SelfHostedRelay,
+    CloudflarePlatform,
+}
+
+impl TunnelKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TunnelKind::Direct => "direct",
+            TunnelKind::SelfHostedRelay => "self_hosted_relay",
+            TunnelKind::CloudflarePlatform => "cloudflare_platform",
+        }
+    }
+
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "direct" => Some(TunnelKind::Direct),
+            "self_hosted_relay" | "relay" => Some(TunnelKind::SelfHostedRelay),
+            "cloudflare_platform" | "cloudflare" => Some(TunnelKind::CloudflarePlatform),
+            _ => None,
+        }
+    }
+}
+
+fn default_relay_url() -> String {
+    DEFAULT_RELAY_URL.to_string()
+}
+
+/// Configuration for the swappable phone pairing tunnel (`modesty serve`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TunnelConfig {
+    #[serde(default)]
+    pub provider: TunnelKind,
+    #[serde(default = "default_relay_url")]
+    pub relay_url: String,
+    #[serde(default)]
+    pub public_url: Option<String>,
+}
+
+impl Default for TunnelConfig {
+    fn default() -> Self {
+        Self {
+            provider: TunnelKind::SelfHostedRelay,
+            relay_url: default_relay_url(),
+            public_url: None,
+        }
+    }
+}
+
 impl Default for ModestyConfig {
     fn default() -> Self {
         Self {
@@ -321,7 +439,7 @@ impl Default for ModestyConfig {
             cwd: std::env::current_dir()
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_else(|_| ".".to_string()),
-            data_dir: DEFAULT_DATA_DIR.to_string(),
+            data_dir: default_modesty_data_dir_string(),
             bind_addr: DEFAULT_BIND_ADDR.to_string(),
             telegram_allowed_chat_ids: Vec::new(),
             system_prompt: SYSTEM_PROMPT.to_string(),
@@ -347,11 +465,15 @@ impl Default for ModestyConfig {
             updates_feed_url: None,
             update_channel: default_update_channel(),
             github_repo: None,
+            recommendations_url: None,
+            packs_dir: None,
+            tunnel: TunnelConfig::default(),
             harness_mode: HarnessMode::default(),
             resource_meter_enabled: true,
             chronoception: ChronoceptionConfig::default(),
             proprioception: ProprioceptionConfig::default(),
             extension_controls: ExtensionControlsConfig::default(),
+            hosted: HostedConfig::default(),
         }
     }
 }
@@ -442,6 +564,59 @@ impl ModestyConfig {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| crate::github_update::DEFAULT_GITHUB_REPO.to_string())
+    }
+
+    pub fn resolved_recommendations_url(&self) -> String {
+        if let Ok(env_url) = std::env::var("MODESTY_RECOMMENDATIONS_URL") {
+            let trimmed = env_url.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        self.recommendations_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| DEFAULT_RECOMMENDATIONS_URL.to_string())
+    }
+
+    pub fn resolved_packs_dir(&self) -> PathBuf {
+        if let Ok(env_dir) = std::env::var("MODESTY_PACKS_DIR") {
+            let trimmed = env_dir.trim();
+            if !trimmed.is_empty() {
+                return Self::expand_path(trimmed);
+            }
+        }
+        if let Some(raw) = self
+            .packs_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Self::expand_path(raw);
+        }
+        default_barbatos_packs_dir()
+    }
+
+    pub fn resolved_tunnel(&self) -> TunnelConfig {
+        let mut cfg = self.tunnel.clone();
+        if let Ok(env_provider) = std::env::var("MODESTY_TUNNEL_PROVIDER") {
+            if let Some(kind) = TunnelKind::parse_str(&env_provider) {
+                cfg.provider = kind;
+            }
+        }
+        if let Ok(env_relay) = std::env::var("MODESTY_RELAY_URL") {
+            let trimmed = env_relay.trim();
+            if !trimmed.is_empty() {
+                cfg.relay_url = trimmed.trim_end_matches('/').to_string();
+            }
+        } else if cfg.relay_url.trim().is_empty() {
+            cfg.relay_url = DEFAULT_RELAY_URL.to_string();
+        } else {
+            cfg.relay_url = cfg.relay_url.trim().trim_end_matches('/').to_string();
+        }
+        cfg
     }
 
     pub fn save_to(&self, path: &Path) -> Result<()> {
@@ -559,7 +734,7 @@ impl ModestyConfig {
     pub fn load(path: Option<&Path>) -> Result<Self> {
         let user_path = match path {
             Some(p) => p.to_path_buf(),
-            None => Self::expand_path(DEFAULT_DATA_DIR).join("config.toml"),
+            None => default_modesty_data_dir().join("config.toml"),
         };
         let firm_path = user_path.parent().map(|dir| dir.join("config.firm.toml"));
 
@@ -647,6 +822,115 @@ impl ModestyConfig {
         let path = Self::expand_path(&self.data_dir).join("gateway_token");
         modesty_llm::types::load_token_file(path.to_str())
     }
+}
+
+/// Resolve a platform-appropriate LocalApplicationData / XDG directory cleanly
+/// (MOD-808: pins packs, profiles, and config under `%LOCALAPPDATA%` on Windows so
+/// MSIX Store sandbox and non-sandbox installs resolve identically with no `~/.config`
+/// or Linux-home assumptions).
+pub fn resolve_platform_data_dir(
+    is_windows: bool,
+    local_app_data: Option<&str>,
+    xdg_dir: Option<&str>,
+    home_dir: Option<&Path>,
+    win_rel: &[&str],
+    unix_xdg_rel: &[&str],
+    unix_home_rel: &[&str],
+) -> PathBuf {
+    if is_windows {
+        let mut p = if let Some(base) = local_app_data
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+        {
+            base
+        } else if let Some(home) = home_dir {
+            home.join("AppData").join("Local")
+        } else {
+            std::env::temp_dir()
+        };
+        for seg in win_rel {
+            p.push(seg);
+        }
+        return p;
+    }
+
+    if let Some(base) = xdg_dir
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+    {
+        let mut p = base;
+        for seg in unix_xdg_rel {
+            p.push(seg);
+        }
+        return p;
+    }
+
+    let mut p = home_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(std::env::temp_dir);
+    for seg in unix_home_rel {
+        p.push(seg);
+    }
+    p
+}
+
+/// Default Modesty data/config directory:
+/// - Honors `MODESTY_DATA_DIR` when set.
+/// - On Windows: `%LOCALAPPDATA%\Modesty` (consistent inside and outside the MSIX sandbox).
+/// - On Unix: `~/.modesty`.
+pub fn default_modesty_data_dir() -> PathBuf {
+    if let Ok(override_dir) = std::env::var(ENV_MODESTY_DATA_DIR) {
+        let trimmed = override_dir.trim();
+        if !trimmed.is_empty() {
+            return ModestyConfig::expand_path(trimmed);
+        }
+    }
+    let local_app_data = std::env::var("LOCALAPPDATA")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| dirs::data_local_dir().map(|p| p.to_string_lossy().to_string()));
+    let home = dirs::home_dir();
+    resolve_platform_data_dir(
+        cfg!(windows),
+        local_app_data.as_deref(),
+        None,
+        home.as_deref(),
+        &["Modesty"],
+        &["modesty"],
+        &[".modesty"],
+    )
+}
+
+fn default_modesty_data_dir_string() -> String {
+    let has_env_override = std::env::var(ENV_MODESTY_DATA_DIR)
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty());
+    if cfg!(windows) || has_env_override {
+        default_modesty_data_dir().to_string_lossy().to_string()
+    } else {
+        DEFAULT_DATA_DIR.to_string()
+    }
+}
+
+fn default_barbatos_packs_dir() -> PathBuf {
+    let local_app_data = std::env::var("LOCALAPPDATA")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| dirs::data_local_dir().map(|p| p.to_string_lossy().to_string()));
+    let xdg_data = std::env::var("XDG_DATA_HOME").ok();
+    let home = dirs::home_dir();
+    resolve_platform_data_dir(
+        cfg!(windows),
+        local_app_data.as_deref(),
+        xdg_data.as_deref(),
+        home.as_deref(),
+        &["Barbatos", "packs"],
+        &["barbatos", "packs"],
+        &[".local", "share", "barbatos", "packs"],
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -827,5 +1111,135 @@ mod config_tests {
         assert!(HarnessMode::Auto.uses_lean_cold_start(&frontier));
         assert!(!HarnessMode::Auto.uses_lean_cold_start(&tir));
         assert!(!HarnessMode::Auto.uses_lean_cold_start(&local));
+    }
+
+    #[test]
+    fn default_bind_addr_matches_desktop_and_phone_port() {
+        // Desktop/phone gateways bind 8790; the config default must agree
+        // (regression for Gitea #99: was 8787).
+        assert_eq!(ModestyConfig::default().bind_addr, "127.0.0.1:8790");
+    }
+
+    #[test]
+    fn tunnel_config_defaults_to_self_hosted_relay() {
+        let cfg = ModestyConfig::default();
+        assert_eq!(cfg.tunnel.provider, TunnelKind::SelfHostedRelay);
+        assert_eq!(cfg.tunnel.relay_url, DEFAULT_RELAY_URL);
+        assert!(cfg.recommendations_url.is_none());
+        assert!(cfg.packs_dir.is_none());
+        assert_eq!(
+            cfg.resolved_recommendations_url(),
+            DEFAULT_RECOMMENDATIONS_URL
+        );
+        assert!(cfg.resolved_packs_dir().ends_with("packs"));
+    }
+
+    #[test]
+    fn resolve_platform_data_dir_covers_windows_and_unix_precedence() {
+        let home = Path::new("/home/tester");
+        // Windows: LOCALAPPDATA takes precedence over XDG and home (host and MSIX sandbox).
+        let win_host = resolve_platform_data_dir(
+            true,
+            Some(r"C:\Users\Jeff\AppData\Local"),
+            Some("/ignored/xdg"),
+            Some(home),
+            &["Barbatos", "packs"],
+            &["barbatos", "packs"],
+            &[".local", "share", "barbatos", "packs"],
+        );
+        assert_eq!(
+            win_host,
+            PathBuf::from(r"C:\Users\Jeff\AppData\Local")
+                .join("Barbatos")
+                .join("packs")
+        );
+
+        // Windows fallback when LOCALAPPDATA is blank/missing -> pinned under home AppData\Local (never CWD-relative).
+        let win_fallback = resolve_platform_data_dir(
+            true,
+            Some("   "),
+            Some("/ignored/xdg"),
+            Some(home),
+            &["Modesty"],
+            &["modesty"],
+            &[".modesty"],
+        );
+        assert_eq!(
+            win_fallback,
+            home.join("AppData").join("Local").join("Modesty")
+        );
+        assert!(win_fallback.is_absolute());
+
+        // Windows fallback when both LOCALAPPDATA and home are missing -> absolute temp_dir fallback.
+        let win_no_home = resolve_platform_data_dir(
+            true,
+            None,
+            None,
+            None,
+            &["Modesty"],
+            &["modesty"],
+            &[".modesty"],
+        );
+        assert!(win_no_home.is_absolute());
+        assert!(win_no_home.ends_with("Modesty"));
+
+        // Unix: absolute XDG takes precedence over home.
+        let unix_xdg = resolve_platform_data_dir(
+            false,
+            Some(r"C:\Ignored"),
+            Some("/var/lib/xdg-data"),
+            Some(home),
+            &["Barbatos", "packs"],
+            &["barbatos", "packs"],
+            &[".local", "share", "barbatos", "packs"],
+        );
+        assert_eq!(unix_xdg, PathBuf::from("/var/lib/xdg-data/barbatos/packs"));
+
+        // Unix: relative XDG is ignored per XDG spec and falls back to home.
+        let unix_rel_xdg = resolve_platform_data_dir(
+            false,
+            None,
+            Some("relative/xdg"),
+            Some(home),
+            &["Barbatos", "packs"],
+            &["barbatos", "packs"],
+            &[".local", "share", "barbatos", "packs"],
+        );
+        assert_eq!(
+            unix_rel_xdg,
+            PathBuf::from("/home/tester/.local/share/barbatos/packs")
+        );
+
+        // Unix: when neither XDG nor home is set, falls back to absolute temp_dir + unix_home_rel.
+        let unix_no_home = resolve_platform_data_dir(
+            false,
+            None,
+            None,
+            None,
+            &["Modesty"],
+            &["modesty"],
+            &[".modesty"],
+        );
+        assert!(unix_no_home.is_absolute());
+        assert!(unix_no_home.ends_with(".modesty"));
+    }
+
+    #[tokio::test]
+    async fn resolved_tunnel_honors_env_overrides() {
+        let _guard = crate::hardware::tests::env_lock().lock().await;
+        let cfg = ModestyConfig::default();
+
+        std::env::set_var("MODESTY_TUNNEL_PROVIDER", "cloudflare_platform");
+        std::env::set_var("MODESTY_RELAY_URL", "https://custom-relay.example.com/");
+        let resolved = cfg.resolved_tunnel();
+        assert_eq!(resolved.provider, TunnelKind::CloudflarePlatform);
+        assert_eq!(resolved.relay_url, "https://custom-relay.example.com");
+
+        std::env::set_var("MODESTY_TUNNEL_PROVIDER", "direct");
+        let resolved_direct = cfg.resolved_tunnel();
+        assert_eq!(resolved_direct.provider, TunnelKind::Direct);
+
+        std::env::remove_var("MODESTY_TUNNEL_PROVIDER");
+        std::env::remove_var("MODESTY_RELAY_URL");
     }
 }

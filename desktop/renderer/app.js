@@ -2,6 +2,9 @@ const $ = (s) => (window.ModestyUtils ? window.ModestyUtils.$(s) : document.quer
 const $$ = (s) => (window.ModestyUtils ? window.ModestyUtils.$$(s) : Array.from(document.querySelectorAll(s)));
 
 let API = 'http://127.0.0.1:8790';
+let LOCAL_API_DEFAULT = 'http://127.0.0.1:8790';
+let PRO_HOSTED_ACTIVE = false;
+let PRO_DISPLAY_NAME = '';
 let HOME_DIR = '';
 let CLIENT_ORIGIN = '';
 let API_TOKEN = '';
@@ -190,13 +193,37 @@ function escAttr(s) {
   return escHtml(s);
 }
 
+function safeSliceEnd(str, targetLen) {
+  if (targetLen >= str.length) return str.length;
+  let end = targetLen;
+  // Never split a UTF-16 surrogate pair (emoji, etc.)
+  const code = str.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff && end < str.length) end += 1;
+  return end;
+}
+
+function hopParagraphSeparator(prev, next, inCodeFence = false) {
+  if (inCodeFence || !prev || !prev.trim() || !next || !next.trim()) return '';
+  const prevEndsTwoNl = /\n[ \t]*\n[ \t]*$/.test(prev);
+  const nextStartsTwoNl = /^[ \t]*\n[ \t]*\n/.test(next);
+  if (prevEndsTwoNl || nextStartsTwoNl) return '';
+  const prevEndsOneNl = /\n[ \t]*$/.test(prev);
+  const nextStartsOneNl = /^[ \t]*\n/.test(next);
+  return (prevEndsOneNl || nextStartsOneNl) ? '\n' : '\n\n';
+}
+
 function createStreamMarkdownPainter(bub, onAfterPaint) {
   let committed = [];
+  let frozenCount = 0;
+  let frozenOffset = 0;
   let rawMd = '';
-  let lastPaint = 0;
+  let displayedLen = 0;
+  let lastTs = 0;
   let raf = null;
-  let timer = null;
   let finalized = false;
+  let needsHopBreak = false;
+  let fenceCount = 0;
+  let fenceScanPos = 0;
 
   const ensureContainers = () => {
     let stableWrap = bub.querySelector(':scope > .md-stable');
@@ -214,46 +241,82 @@ function createStreamMarkdownPainter(bub, onAfterPaint) {
   };
   const cancel = () => {
     if (raf) { cancelAnimationFrame(raf); raf = null; }
-    if (timer) { clearTimeout(timer); timer = null; }
   };
-  const paint = (streaming) => {
-    if (!bub || !rawMd) return;
+  const paint = (text, streaming) => {
+    if (!bub || !text) return;
     bub.classList.remove('hidden');
     if (!streaming) finalized = true;
     const { stableWrap, tailWrap } = ensureContainers();
-    const { stable, tail } = splitStableMarkdownBlocks(rawMd);
-    let d = 0;
-    while (d < committed.length && d < stable.length && committed[d] === stable[d]) d++;
+    const slice = frozenOffset > 0 ? text.slice(frozenOffset) : text;
+    const { stable, blockNextStarts, tail } = splitStableMarkdownBlocksWithOffsets(slice);
+    const totalStable = frozenCount + stable.length;
+    let d = frozenCount;
+    while (d < committed.length && d < totalStable && committed[d] === stable[d - frozenCount]) d++;
     while (stableWrap.children.length > d) stableWrap.removeChild(stableWrap.lastElementChild);
     committed.length = d;
-    for (let i = d; i < stable.length; i++) {
+    for (let i = d; i < totalStable; i++) {
+      const blk = stable[i - frozenCount];
       const blockEl = document.createElement('div');
       blockEl.className = 'md-block';
-      blockEl.innerHTML = renderMarkdown(stable[i], false);
+      blockEl.innerHTML = renderMarkdown(blk, false);
       stableWrap.appendChild(blockEl);
-      committed.push(stable[i]);
+      committed.push(blk);
+    }
+    if (stable.length >= 2) {
+      const newlyFrozen = stable.length - 1;
+      frozenOffset += blockNextStarts[newlyFrozen - 1];
+      frozenCount += newlyFrozen;
     }
     tailWrap.innerHTML = tail.trim() ? renderMarkdown(tail, streaming) : '';
     if (typeof onAfterPaint === 'function') onAfterPaint();
   };
+  const step = (ts) => {
+    raf = null;
+    if (finalized) return;
+    const dt = lastTs ? Math.min(48, Math.max(4, ts - lastTs)) : 16;
+    lastTs = ts;
+    const backlog = rawMd.length - displayedLen;
+    if (backlog <= 0) return;
+    const stride = Math.max(Math.ceil(dt * 0.16), Math.ceil(backlog * Math.min(1, dt / 60)));
+    displayedLen = safeSliceEnd(rawMd, Math.min(rawMd.length, displayedLen + stride));
+    paint(rawMd.slice(0, displayedLen), true);
+    if (displayedLen < rawMd.length) {
+      raf = requestAnimationFrame(step);
+    }
+  };
   const schedule = () => {
-    if (finalized || raf || timer) return;
-    raf = requestAnimationFrame((ts) => {
-      raf = null;
-      if (finalized) return;
-      if (ts - lastPaint < 40) {
-        timer = setTimeout(() => { timer = null; schedule(); }, 36);
-        return;
-      }
-      lastPaint = ts;
-      paint(true);
-    });
+    if (finalized || raf) return;
+    lastTs = 0;
+    raf = requestAnimationFrame(step);
   };
   return {
-    append(text) { rawMd += text; schedule(); },
+    markHopBoundary() {
+      if (rawMd.trim()) needsHopBreak = true;
+    },
+    append(text) {
+      let norm = String(text || '').replace(/\r\n/g, '\n');
+      if (!norm) return;
+      if (needsHopBreak) {
+        if (!norm.trim()) return;
+        const sep = hopParagraphSeparator(rawMd, norm, (fenceCount % 2) === 1);
+        if (sep) {
+          norm = sep + norm.replace(/^[ \t]+/, '');
+        }
+        needsHopBreak = false;
+      }
+      rawMd += norm;
+      let fIdx = rawMd.indexOf('```', fenceScanPos);
+      while (fIdx !== -1) {
+        fenceCount++;
+        fenceScanPos = fIdx + 3;
+        fIdx = rawMd.indexOf('```', fenceScanPos);
+      }
+      fenceScanPos = Math.max(fenceScanPos, rawMd.length - 2);
+      schedule();
+    },
     getText() { return rawMd; },
     isFinalized() { return finalized; },
-    flush() { cancel(); if (rawMd) paint(false); },
+    flush() { cancel(); displayedLen = rawMd.length; if (rawMd) paint(rawMd, false); },
     cancel,
   };
 }
@@ -282,11 +345,18 @@ function resolveAssetSrc(raw) {
  * Never splits inside an open fenced code block, table, list, or blockquote continuation.
  */
 function splitStableMarkdownBlocks(raw) {
+  const { stable, tail } = splitStableMarkdownBlocksWithOffsets(raw);
+  return { stable, tail };
+}
+
+function splitStableMarkdownBlocksWithOffsets(raw) {
   const text = String(raw || '').replace(/\r\n/g, '\n');
   const lines = text.split('\n');
   const blocks = [];
+  const blockNextStarts = [];
   let inFence = false;
   let buf = [];
+  let pos = 0;
 
   const isContinuationLine = (ln) => {
     const t = ln.trim();
@@ -301,11 +371,13 @@ function splitStableMarkdownBlocks(raw) {
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    const lineEnd = pos + line.length + (i + 1 < lines.length ? 1 : 0);
     const trimmed = line.trim();
     if (/^```/.test(trimmed)) {
       if (!inFence) {
         if (buf.length && buf.some((l) => l.trim())) {
           blocks.push(buf.join('\n'));
+          blockNextStarts.push(pos);
           buf = [];
         }
         inFence = true;
@@ -314,13 +386,16 @@ function splitStableMarkdownBlocks(raw) {
         buf.push(line);
         inFence = false;
         blocks.push(buf.join('\n'));
+        blockNextStarts.push(lineEnd);
         buf = [];
       }
+      pos = lineEnd;
       continue;
     }
 
     if (inFence) {
       buf.push(line);
+      pos = lineEnd;
       continue;
     }
 
@@ -330,15 +405,19 @@ function splitStableMarkdownBlocks(raw) {
       while (nextIdx < lines.length && lines[nextIdx].trim() === '') nextIdx++;
       if (nextIdx < lines.length && buf.some((l) => l.trim()) && !isContinuationLine(lines[nextIdx])) {
         blocks.push(buf.join('\n'));
+        blockNextStarts.push(lineEnd);
         buf = [];
+        pos = lineEnd;
         continue;
       }
     }
     buf.push(line);
+    pos = lineEnd;
   }
 
   return {
     stable: blocks,
+    blockNextStarts,
     tail: buf.join('\n').replace(/^\n+/, ''),
   };
 }
@@ -517,6 +596,10 @@ document.addEventListener('keydown', (e) => {
     }
     if (window.StudioModules?.SitesPanel?.isOpen?.()) {
       window.StudioModules.SitesPanel.close();
+      return;
+    }
+    if (window.StudioModules?.SetupWizard?.isOpen?.()) {
+      window.StudioModules.SetupWizard.close({ rememberDismiss: true });
       return;
     }
     for (const mid of ['nocturne-model-modal', 'nocturne-slash-modal', 'nocturne-artifact-modal']) {
@@ -838,6 +921,7 @@ async function setAutoApprove(enabled) {
 
 function setStreamingUi(isStreaming) {
   busy = isStreaming;
+  window.ThemeBgEngine?.setStreaming?.(isStreaming);
   if (!isStreaming) {
     document.body.dataset.workMode = 'idle';
   } else if (!document.body.dataset.workMode || document.body.dataset.workMode === 'idle') {
@@ -922,7 +1006,7 @@ function switchView(name) {
   }
   if (name === 'memory') loadMemory();
   if (name === 'gateways') loadGateways();
-  if (name === 'approvals') loadApprovals();
+  if (name === 'approvals') { loadApprovals(); loadSettings(); }
   if (name === 'rsi') loadRsi();
   if (name === 'audit') loadAudit();
   if (name === 'plugins') loadPluginsAndVault();
@@ -936,47 +1020,104 @@ window.apiFetch = apiFetch;
 window.loadPluginsAndVault = loadPluginsAndVault;
 
 let pollStatusInFlight = false;
+const lastStatusUi = {
+  reachable: null,
+  temp: null,
+  ctx: null,
+  plugins: null,
+  vramLabel: null,
+  vramWidth: null,
+  pendingCount: null,
+  autoApprove: null,
+  model: null,
+  thinking: null,
+};
 async function pollStatus(force = false) {
   if (!force && document.hidden) return true;
   if (pollStatusInFlight) return true;
   pollStatusInFlight = true;
   try {
     const r = await apiFetch('/api/status');
+    if (PRO_HOSTED_ACTIVE && (r.status === 401 || r.status === 403)) {
+      window.StudioModules?.SetupWizard?.openProDeactivated?.(
+        'Your Modesty Pro gateway rejected your credentials (key revoked or subscription paused). Switch to Free local Modesty or enter a new activation key.'
+      );
+      throw new Error(`HTTP ${r.status}`);
+    }
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const d = await r.json();
     const b = d.basalt || {};
     if (d.active_model) activeModel = d.active_model;
     else if (b.model) activeModel = b.model;
     if (d.thinking_level) activeThinkingLevel = d.thinking_level;
-    $('#conn-dot')?.classList.toggle('online', Boolean(b.reachable));
-    $('#gpu-conn-dot')?.classList.toggle('online', Boolean(b.reachable));
-    renderModelAndThinking();
-    $('#temp-label').textContent = b.temp_c ? `${Math.round(b.temp_c)}°C` : '—°C';
-    $('#ctx-label').textContent = b.ctx ? `${Math.round(b.ctx / 1024)}K` : '—';
-    if (b.ctx) updateKvMeter({ ctx: Number(b.ctx) });
-    $('#plugins-chip').textContent = `${d.plugins || 0} MCP`;
+
+    const reachable = Boolean(b.reachable);
+    if (lastStatusUi.reachable !== reachable) {
+      lastStatusUi.reachable = reachable;
+      $('#conn-dot')?.classList.toggle('online', reachable);
+      $('#gpu-conn-dot')?.classList.toggle('online', reachable);
+    }
+    if (lastStatusUi.model !== activeModel || lastStatusUi.thinking !== activeThinkingLevel) {
+      lastStatusUi.model = activeModel;
+      lastStatusUi.thinking = activeThinkingLevel;
+      renderModelAndThinking();
+    }
+    const tempText = b.temp_c ? `${Math.round(b.temp_c)}°C` : '—°C';
+    if (lastStatusUi.temp !== tempText) {
+      lastStatusUi.temp = tempText;
+      $('#temp-label').textContent = tempText;
+    }
+    const ctxText = b.ctx ? `${Math.round(b.ctx / 1024)}K` : '—';
+    if (lastStatusUi.ctx !== ctxText) {
+      lastStatusUi.ctx = ctxText;
+      $('#ctx-label').textContent = ctxText;
+      if (b.ctx) updateKvMeter({ ctx: Number(b.ctx) });
+    }
+    const pluginsText = `${d.plugins || 0} MCP`;
+    if (lastStatusUi.plugins !== pluginsText) {
+      lastStatusUi.plugins = pluginsText;
+      $('#plugins-chip').textContent = pluginsText;
+    }
 
     const used = Number(b.vram_used_mib || 0);
     const total = Number(b.vram_total_mib || 0);
     const pct = total > 0 ? Math.min(100, (used / total) * 100) : 0;
-    $('#vram-label').textContent = total > 0
-      ? `${(used / 1024).toFixed(1)} / ${(total / 1024).toFixed(1)} GiB`
-      : (b.reachable ? (b.telemetry === false ? 'Remote · no telemetry' : 'Online') : 'Offline');
-    $('#vram-fill').style.width = `${pct.toFixed(1)}%`;
-
-    pendingCount = d.pending_approvals || 0;
-    autoApproveEnabled = Boolean(d.auto_approve);
-    renderAutoExecBtn();
-    const badge = $('#approval-count');
-    if (badge) {
-      badge.textContent = pendingCount;
-      badge.classList.toggle('hidden', pendingCount === 0);
+    const vramLabel = PRO_HOSTED_ACTIVE
+      ? (reachable ? `Pro Hosted · ${PRO_DISPLAY_NAME || 'Online'}` : 'Pro Hosted · Reconnecting')
+      : (total > 0
+        ? `${(used / 1024).toFixed(1)} / ${(total / 1024).toFixed(1)} GiB`
+        : (reachable ? (b.telemetry === false ? 'Remote · no telemetry' : 'Online') : 'Offline'));
+    if (lastStatusUi.vramLabel !== vramLabel) {
+      lastStatusUi.vramLabel = vramLabel;
+      $('#vram-label').textContent = vramLabel;
     }
-    const sideAlert = $('#sidebar-approvals-alert');
-    const sideCount = $('#sidebar-approval-count');
-    if (sideAlert && sideCount) {
-      sideCount.textContent = pendingCount;
-      sideAlert.classList.toggle('hidden', pendingCount === 0);
+    const vramWidth = `${pct.toFixed(1)}%`;
+    if (lastStatusUi.vramWidth !== vramWidth) {
+      lastStatusUi.vramWidth = vramWidth;
+      $('#vram-fill').style.width = vramWidth;
+    }
+
+    const nextPending = d.pending_approvals || 0;
+    const nextAuto = Boolean(d.auto_approve);
+    pendingCount = nextPending;
+    autoApproveEnabled = nextAuto;
+    if (lastStatusUi.autoApprove !== nextAuto) {
+      lastStatusUi.autoApprove = nextAuto;
+      renderAutoExecBtn();
+    }
+    if (lastStatusUi.pendingCount !== nextPending) {
+      lastStatusUi.pendingCount = nextPending;
+      const badge = $('#approval-count');
+      if (badge) {
+        badge.textContent = pendingCount;
+        badge.classList.toggle('hidden', pendingCount === 0);
+      }
+      const sideAlert = $('#sidebar-approvals-alert');
+      const sideCount = $('#sidebar-approval-count');
+      if (sideAlert && sideCount) {
+        sideCount.textContent = pendingCount;
+        sideAlert.classList.toggle('hidden', pendingCount === 0);
+      }
     }
     const nextActive = Array.isArray(d.active_sessions) ? d.active_sessions : [];
     const nextSet = new Set(nextActive);
@@ -1004,32 +1145,65 @@ async function pollStatus(force = false) {
     updateSysState();
     return true;
   } catch {
-    $('#conn-dot')?.classList.remove('online');
-    $('#gpu-conn-dot')?.classList.remove('online');
-    $('#vram-label').textContent = 'Offline';
+    if (lastStatusUi.reachable !== false) {
+      lastStatusUi.reachable = false;
+      $('#conn-dot')?.classList.remove('online');
+      $('#gpu-conn-dot')?.classList.remove('online');
+    }
+    if (lastStatusUi.vramLabel !== 'Offline') {
+      lastStatusUi.vramLabel = 'Offline';
+      $('#vram-label').textContent = 'Offline';
+    }
     return false;
   } finally {
     pollStatusInFlight = false;
   }
 }
 
+const sessionMonthFmt = typeof Intl !== 'undefined'
+  ? new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' })
+  : null;
+let sessionBucketDayKey = '';
+let sessionBucketTodayMs = 0;
+const sessionBucketCache = new Map();
+
+function ensureSessionBucketDay() {
+  const now = new Date();
+  const key = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`;
+  if (key !== sessionBucketDayKey) {
+    sessionBucketDayKey = key;
+    sessionBucketTodayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    sessionBucketCache.clear();
+  }
+}
+
 function sessionDayBucket(isoTs) {
   if (!isoTs) return 'Older';
-  const d = new Date(isoTs);
-  if (Number.isNaN(d.getTime())) return 'Older';
-  const now = new Date();
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const startOfItem = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-  const diffDays = Math.round((startOfToday.getTime() - startOfItem.getTime()) / 86400000);
-  if (diffDays <= 0) return 'Today';
-  if (diffDays === 1) return 'Yesterday';
-  if (diffDays <= 7) return 'Previous 7 Days';
-  if (diffDays <= 30) return 'Previous 30 Days';
-  try {
-    return d.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
-  } catch {
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  ensureSessionBucketDay();
+  const cached = sessionBucketCache.get(isoTs);
+  if (cached !== undefined) return cached;
+  const ms = Date.parse(isoTs);
+  if (Number.isNaN(ms)) return 'Older';
+  const d = new Date(ms);
+  const startOfItem = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((sessionBucketTodayMs - startOfItem) / 86400000);
+  let bucket;
+  if (diffDays <= 0) bucket = 'Today';
+  else if (diffDays === 1) bucket = 'Yesterday';
+  else if (diffDays <= 7) bucket = 'Previous 7 Days';
+  else if (diffDays <= 30) bucket = 'Previous 30 Days';
+  else if (sessionMonthFmt) {
+    try {
+      bucket = sessionMonthFmt.format(d);
+    } catch {
+      bucket = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    }
+  } else {
+    bucket = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   }
+  if (sessionBucketCache.size > 1024) sessionBucketCache.clear();
+  sessionBucketCache.set(isoTs, bucket);
+  return bucket;
 }
 
 let lastSessionsSig = '';
@@ -1364,6 +1538,7 @@ async function selectSession(id, label) {
   let rendered = 0;
   let estChars = 0;
   const assistantRows = [];
+  const histFrag = document.createDocumentFragment();
   for (const m of msgs) {
     if (m.role === 'system' || m.role === 'tool') continue;
     const { text: rawText, images: imgs } = extractMessageTextAndImages(m);
@@ -1376,7 +1551,7 @@ async function selectSession(id, label) {
       name: `image-${idx + 1}`,
       dataUrl: resolveAssetSrc(url),
     }));
-    const row = addMessage(m.role === 'user' ? 'user' : 'assistant', rawText, false, atts, { deferLayout: true });
+    const row = addMessage(m.role === 'user' ? 'user' : 'assistant', rawText, false, atts, { deferLayout: true, detached: true });
     if (m.role === 'user' && body) {
       lastUserPrompt = body;
     }
@@ -1394,7 +1569,11 @@ async function selectSession(id, label) {
       }
       assistantRows.push(row);
     }
+    histFrag.appendChild(row);
     rendered++;
+  }
+  if (rendered > 0) {
+    chat.appendChild(histFrag);
   }
   liveStream = getSessionStream(id);
   if (liveStream) {
@@ -1479,6 +1658,9 @@ let chatPinnedToBottom = true;
 let lastChatScrollTop = 0;
 let lastProgrammaticScrollTop = -1;
 let programmaticScrollUntil = 0;
+let scrollPillRaf = 0;
+let scrollChatRaf = 0;
+let pendingScrollForce = false;
 
 function unpinChatScroll() {
   chatPinnedToBottom = false;
@@ -1486,9 +1668,20 @@ function unpinChatScroll() {
   lastProgrammaticScrollTop = -1;
 }
 
+let cachedChatScrollEl = null;
+let cachedScrollLatestPill = null;
+function getChatScrollEl() {
+  if (!cachedChatScrollEl || !cachedChatScrollEl.isConnected) cachedChatScrollEl = $('#chat-scroll');
+  return cachedChatScrollEl;
+}
+function getScrollLatestPill() {
+  if (!cachedScrollLatestPill || !cachedScrollLatestPill.isConnected) cachedScrollLatestPill = $('#scroll-latest-btn');
+  return cachedScrollLatestPill;
+}
+
 function updateScrollLatestPill() {
-  const sc = $('#chat-scroll');
-  const pill = $('#scroll-latest-btn');
+  const sc = getChatScrollEl();
+  const pill = getScrollLatestPill();
   if (!sc || !pill) return;
   const distFromBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
   const now = performance.now();
@@ -1502,22 +1695,57 @@ function updateScrollLatestPill() {
     chatPinnedToBottom = false;
   }
   lastChatScrollTop = sc.scrollTop;
-  pill.classList.toggle('hidden', chatPinnedToBottom || distFromBottom <= 48);
+  const shouldHide = chatPinnedToBottom || distFromBottom <= 48;
+  if (pill.classList.contains('hidden') !== shouldHide) {
+    pill.classList.toggle('hidden', shouldHide);
+  }
 }
 
-function scrollChat(force = false) {
-  const sc = $('#chat-scroll');
+function scheduleScrollLatestPill() {
+  if (scrollPillRaf) return;
+  scrollPillRaf = requestAnimationFrame(() => {
+    scrollPillRaf = 0;
+    updateScrollLatestPill();
+  });
+}
+
+function applyScrollChat(force, smooth = false) {
+  const sc = getChatScrollEl();
   if (!sc) return;
   if (force || chatPinnedToBottom) {
     chatPinnedToBottom = true;
-    sc.scrollTop = sc.scrollHeight;
-    lastChatScrollTop = sc.scrollTop;
-    lastProgrammaticScrollTop = sc.scrollTop;
-    programmaticScrollUntil = performance.now() + 80;
-    $('#scroll-latest-btn')?.classList.add('hidden');
+    const targetTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
+    if (smooth && Math.abs(targetTop - sc.scrollTop) > 12 && typeof sc.scrollTo === 'function') {
+      sc.scrollTo({ top: targetTop, behavior: 'smooth' });
+      programmaticScrollUntil = performance.now() + 420;
+    } else if (sc.scrollTop !== targetTop) {
+      sc.scrollTop = targetTop;
+      programmaticScrollUntil = performance.now() + 80;
+    }
+    lastChatScrollTop = targetTop;
+    lastProgrammaticScrollTop = targetTop;
+    const pill = getScrollLatestPill();
+    if (pill && !pill.classList.contains('hidden')) pill.classList.add('hidden');
   } else {
     updateScrollLatestPill();
   }
+}
+
+function scrollChat(force = false, smooth = false) {
+  if (smooth) {
+    if (scrollChatRaf) { cancelAnimationFrame(scrollChatRaf); scrollChatRaf = 0; }
+    pendingScrollForce = false;
+    applyScrollChat(force, true);
+    return;
+  }
+  if (force) pendingScrollForce = true;
+  if (scrollChatRaf) return;
+  scrollChatRaf = requestAnimationFrame(() => {
+    const f = pendingScrollForce;
+    scrollChatRaf = 0;
+    pendingScrollForce = false;
+    applyScrollChat(f, false);
+  });
 }
 
 /* ── Hairline, Ink Prism & Attachments (see modules/chat-widgets.js) ────── */
@@ -1528,7 +1756,7 @@ function attachRetryButton(foot, promptText) {
   retryBtn.type = 'button';
   retryBtn.className = 'fb-btn retry-btn';
   retryBtn.title = 'Regenerate response';
-  retryBtn.textContent = '↻ Retry';
+  retryBtn.innerHTML = '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.35-3.4M13 2.5v2.7h-2.7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Retry</span>';
   retryBtn.onclick = () => {
     if (busy) return;
     const ta = $('#msg');
@@ -1694,10 +1922,13 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
 
   const latestReasoningWhisper = () => {
     if (!rawReasoning) return '';
-    const lines = rawReasoning.split('\n');
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const s = lines[i].trim();
+    let end = rawReasoning.length;
+    while (end > 0) {
+      const nl = rawReasoning.lastIndexOf('\n', end - 1);
+      const s = rawReasoning.slice(nl + 1, end).trim();
       if (s) return s.length > 56 ? '…' + s.slice(-56) : s;
+      if (nl < 0) break;
+      end = nl;
     }
     return '';
   };
@@ -1711,12 +1942,17 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
   }, 150);
 
   let lastPaintTs = 0;
-  let lastRenderedLen = 0;
+  let displayedLen = 0;
   let finalizedMarkdown = false;
   let committedBlockTexts = [];
+  let frozenBlockCount = 0;
+  let frozenCharOffset = 0;
+  let fenceCount = 0;
+  let fenceScanPos = 0;
+  let hasHtmlOrSvgFence = false;
+  let needsHopBreak = false;
   let inkRaf = null;
-  let inkTimer = null;
-  const STREAM_FRAME_MS = 33; // ~30Hz calm incremental paint cadence
+  let cachedBub = null;
 
   const ensureStreamContainers = (bub) => {
     let stableWrap = bub.querySelector(':scope > .md-stable');
@@ -1733,31 +1969,34 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
     return { stableWrap, tailWrap };
   };
 
-  const paintMarkdownFrame = (isStreaming, cooling = false) => {
-    if (!rawMarkdown) return;
+  const paintMarkdownFrame = (sourceMd, isStreaming, cooling = false) => {
+    if (!sourceMd) return;
     if (!isStreaming) finalizedMarkdown = true;
-    const bub = row.querySelector('.bubble');
+    const bub = cachedBub || (cachedBub = row.querySelector('.bubble'));
+    if (!bub) return;
     bub.classList.remove('hidden');
 
     // Standalone raw HTML / raw inline SVG documents need full-doc handling on final paint
-    if (!isStreaming && !rawMarkdown.includes('```') &&
-        (/^\s*(?:<!doctype\s+html|<html[\s>])/i.test(rawMarkdown) || /<svg[\s\S]*?<\/svg>/i.test(rawMarkdown))) {
-      bub.innerHTML = renderMarkdown(rawMarkdown, false);
+    if (!isStreaming && !sourceMd.includes('```') &&
+        (/^\s*(?:<!doctype\s+html|<html[\s>])/i.test(sourceMd) || /<svg[\s\S]*?<\/svg>/i.test(sourceMd))) {
+      bub.innerHTML = renderMarkdown(sourceMd, false);
       decorateInkTip(bub, cooling);
       if (isVisibleSession()) scrollChat();
       return;
     }
 
     const { stableWrap, tailWrap } = ensureStreamContainers(bub);
-    const { stable, tail } = splitStableMarkdownBlocks(rawMarkdown);
+    const scanSlice = frozenCharOffset > 0 ? sourceMd.slice(frozenCharOffset) : sourceMd;
+    const { stable, blockNextStarts, tail } = splitStableMarkdownBlocksWithOffsets(scanSlice);
+    const totalStable = frozenBlockCount + stable.length;
 
     // Reconcile committed blocks monotonically from the first divergent index so a
     // mid-stream block merge (e.g. partial list marker) can never duplicate or drop content.
-    let divergeIdx = 0;
+    let divergeIdx = frozenBlockCount;
     while (
       divergeIdx < committedBlockTexts.length &&
-      divergeIdx < stable.length &&
-      committedBlockTexts[divergeIdx] === stable[divergeIdx]
+      divergeIdx < totalStable &&
+      committedBlockTexts[divergeIdx] === stable[divergeIdx - frozenBlockCount]
     ) {
       divergeIdx++;
     }
@@ -1765,13 +2004,19 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       stableWrap.removeChild(stableWrap.lastElementChild);
     }
     committedBlockTexts.length = divergeIdx;
-    for (let idx = divergeIdx; idx < stable.length; idx++) {
+    for (let idx = divergeIdx; idx < totalStable; idx++) {
+      const blkText = stable[idx - frozenBlockCount];
       const blockEl = document.createElement('div');
       blockEl.className = 'md-block';
       blockEl.dataset.mdIdx = String(idx);
-      blockEl.innerHTML = renderMarkdown(stable[idx], false);
+      blockEl.innerHTML = renderMarkdown(blkText, false);
       stableWrap.appendChild(blockEl);
-      committedBlockTexts.push(stable[idx]);
+      committedBlockTexts.push(blkText);
+    }
+    if (stable.length >= 2) {
+      const newlyFrozen = stable.length - 1;
+      frozenCharOffset += blockNextStarts[newlyFrozen - 1];
+      frozenBlockCount += newlyFrozen;
     }
 
     if (tail.trim()) {
@@ -1788,34 +2033,42 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
 
   const runPaintTick = (ts) => {
     inkRaf = null;
-    if (rawMarkdown.length === lastRenderedLen) return;
-    const elapsed = ts - lastPaintTs;
-    if (elapsed < STREAM_FRAME_MS) {
-      if (!inkTimer) {
-        inkTimer = setTimeout(() => {
-          inkTimer = null;
-          scheduleMarkdownRender();
-        }, Math.max(8, STREAM_FRAME_MS - elapsed));
-      }
+    if (finalizedMarkdown) return;
+    if (!isVisibleSession()) {
+      // Skip DOM churn while streaming in a background session; re-attach calls flushRender()
+      displayedLen = rawMarkdown.length;
+      lastPaintTs = 0;
       return;
     }
+    const backlog = rawMarkdown.length - displayedLen;
+    if (backlog <= 0) {
+      lastPaintTs = 0;
+      return;
+    }
+    const dt = lastPaintTs ? Math.min(48, Math.max(4, ts - lastPaintTs)) : 16;
     lastPaintTs = ts;
-    lastRenderedLen = rawMarkdown.length;
-    paintMarkdownFrame(true, false);
+    // Smooth display-synced reveal: steady gentle flow for trickles, proportional catch-up for bursts
+    const stride = Math.max(Math.ceil(dt * 0.16), Math.ceil(backlog * Math.min(1, dt / 60)));
+    displayedLen = safeSliceEnd(rawMarkdown, Math.min(rawMarkdown.length, displayedLen + stride));
+    paintMarkdownFrame(rawMarkdown.slice(0, displayedLen), true, false);
+    if (displayedLen < rawMarkdown.length) {
+      inkRaf = requestAnimationFrame(runPaintTick);
+    } else {
+      lastPaintTs = 0;
+    }
   };
 
   const scheduleMarkdownRender = () => {
-    if (!inkRaf && !inkTimer) {
-      inkRaf = requestAnimationFrame(runPaintTick);
-    }
+    if (finalizedMarkdown || inkRaf) return;
+    inkRaf = requestAnimationFrame(runPaintTick);
   };
 
   const flushMarkdown = (streaming) => {
     if (inkRaf) { cancelAnimationFrame(inkRaf); inkRaf = null; }
-    if (inkTimer) { clearTimeout(inkTimer); inkTimer = null; }
+    lastPaintTs = 0;
     if (!rawMarkdown) return;
-    lastRenderedLen = rawMarkdown.length;
-    paintMarkdownFrame(streaming, !streaming);
+    displayedLen = rawMarkdown.length;
+    paintMarkdownFrame(rawMarkdown, streaming, !streaming);
   };
   if (streamEntry) {
     streamEntry.flushRender = () => {
@@ -1857,13 +2110,18 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
     const activeSid = getStreamSessionId();
 
     if (kind === 'reasoning_delta') {
-      if (isVisibleSession()) document.body.dataset.workMode = 'thinking';
+      window.ThemeBgEngine?.pulseEnergy?.(0.18);
+      if (rawMarkdown.trim()) needsHopBreak = true;
+      if (isVisibleSession() && document.body.dataset.workMode !== 'thinking') {
+        document.body.dataset.workMode = 'thinking';
+      }
       const chunk = ev.text || '';
       if (chunk) {
         rawReasoning += chunk;
         reasoning.append(chunk);
       }
     } else if (kind === 'content_delta') {
+      window.ThemeBgEngine?.pulseEnergy?.(0.24);
       const chunk = ev.text || '';
       if (chunk) {
         if (!collapsedOnContent) {
@@ -1871,13 +2129,36 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
           const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
           reasoning.setComplete(null, hopCount, sec);
         }
-        rawMarkdown += chunk;
+        let normChunk = chunk.includes('\r') ? chunk.replace(/\r\n/g, '\n') : chunk;
+        if (needsHopBreak) {
+          if (!normChunk.trim()) return;
+          const sep = hopParagraphSeparator(rawMarkdown, normChunk, (fenceCount % 2) === 1);
+          if (sep) {
+            normChunk = sep + normChunk.replace(/^[ \t]+/, '');
+          }
+          needsHopBreak = false;
+        }
+        const prevLen = rawMarkdown.length;
+        rawMarkdown += normChunk;
+        let fIdx = rawMarkdown.indexOf('```', fenceScanPos);
+        while (fIdx !== -1) {
+          fenceCount++;
+          fenceScanPos = fIdx + 3;
+          fIdx = rawMarkdown.indexOf('```', fenceScanPos);
+        }
+        fenceScanPos = Math.max(fenceScanPos, rawMarkdown.length - 2);
+        if (!hasHtmlOrSvgFence) {
+          const probe = rawMarkdown.slice(Math.max(0, prevLen - 12));
+          if (/```(?:html?|svg)/i.test(probe)) hasHtmlOrSvgFence = true;
+        }
         if (isVisibleSession()) {
-          const inCodeFence = ((rawMarkdown.match(/```/g) || []).length % 2) === 1;
-          document.body.dataset.workMode = inCodeFence ? 'coding' : 'writing';
+          const nextMode = (fenceCount % 2) === 1 ? 'coding' : 'writing';
+          if (document.body.dataset.workMode !== nextMode) {
+            document.body.dataset.workMode = nextMode;
+          }
         }
         scheduleMarkdownRender();
-        if (!bwToolHtmlActive && isVisibleSession()) {
+        if (hasHtmlOrSvgFence && !bwToolHtmlActive && isVisibleSession()) {
           const nowMs = performance.now();
           if (nowMs - bwLastInlinePush >= 260) {
             const fence = extractStreamingHtmlFence(rawMarkdown);
@@ -1898,6 +2179,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         }
       }
     } else if (kind === 'tool_call_progress') {
+      if (rawMarkdown.trim()) needsHopBreak = true;
       if (isVisibleSession()) document.body.dataset.workMode = 'coding';
       const kb = (Number(ev.bytes || 0) / 1024).toFixed(1);
       reasoning.setLabel(`Drafting ${ev.tool || 'tool'} (${kb} KB)…`);
@@ -1914,6 +2196,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         });
       }
     } else if (kind === 'tir_hop') {
+      if (rawMarkdown.trim()) needsHopBreak = true;
       if (isVisibleSession()) document.body.dataset.workMode = 'coding';
       hopCount += 1;
       const ms = Number(ev.latency_ms || 0);
@@ -1991,6 +2274,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
           .catch(() => {});
       }
     } else if (kind === 'tool_executed' && ev.outcome) {
+      if (rawMarkdown.trim()) needsHopBreak = true;
       if (onToolExecuted) {
         onToolExecuted(ev.tool, ev.outcome);
       } else if (liveTirEnabled) {
@@ -2012,6 +2296,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         setTimeout(() => window.StudioModules?.BuildWatchPanel?.pollNow?.(), 800);
       }
     } else if (kind === 'tool_call_pending' && ev.approval) {
+      if (rawMarkdown.trim()) needsHopBreak = true;
       reasoning.setLabel(`Waiting for approval (${ev.approval.request?.kind || 'effect'})`);
       const targetBox = isVisibleSession() ? $('#chat') : (streamEntry?.extraHost || null);
       if (targetBox) {
@@ -2026,6 +2311,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         window.StudioModules?.HarnessErgonomics?.handleTodoUpdated?.(ev);
       }
     } else if (kind === 'ask_user') {
+      if (rawMarkdown.trim()) needsHopBreak = true;
       reasoning.setLabel('Waiting for your clarification…');
       const targetBox = isVisibleSession() ? $('#chat') : (streamEntry?.extraHost || null);
       if (targetBox) {
@@ -2035,6 +2321,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         }
       }
     } else if (kind === 'subagent_start') {
+      if (rawMarkdown.trim()) needsHopBreak = true;
       subagentCount += 1;
       stepList.push({
         index: stepList.length + 1,
@@ -2055,6 +2342,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         row
       );
     } else if (kind === 'subagent_done') {
+      if (rawMarkdown.trim()) needsHopBreak = true;
       if (subagentCount === 0) subagentCount = 1;
       const stepEntry = stepList.find((s) => s.kind === 'Subagent' && ev.id && s.id === ev.id);
       if (stepEntry) {
@@ -2169,16 +2457,23 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       const rsiLocked = Boolean(window.StudioModules?.ScopeFrame?.isRsiExportLocked?.());
       const lockReason = window.StudioModules?.ScopeFrame?.getLockReason?.()
         || 'RSI feedback is disabled in vaulted scopes.';
+      const THUMB_UP_SVG = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M5.5 7.2V13.5M5.5 7.2L8.4 2.8a1.1 1.1 0 0 1 2 .75L9.8 6.5h3.1a1.3 1.3 0 0 1 1.28 1.54l-.75 4.2a1.4 1.4 0 0 1-1.38 1.26H3.3A1.3 1.3 0 0 1 2 12.2V8.5a1.3 1.3 0 0 1 1.3-1.3h2.2z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+      const THUMB_DOWN_SVG = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M10.5 8.8V2.5M10.5 8.8L7.6 13.2a1.1 1.1 0 0 1-2-.75l.6-2.95H3.1a1.3 1.3 0 0 1-1.28-1.54l.75-4.2A1.4 1.4 0 0 1 3.95 2.5h8.75A1.3 1.3 0 0 1 14 3.8v3.7a1.3 1.3 0 0 1-1.3 1.3h-2.2z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+      const LOCK_SVG = '<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><rect x="3.5" y="7.5" width="9" height="6.2" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M5.5 7.5V5.5a2.5 2.5 0 0 1 5 0v2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
       const up = document.createElement('button');
-      up.className = 'fb-btn' + (rsiLocked ? ' btn-locked' : '');
+      up.type = 'button';
+      up.className = 'fb-btn' + (rsiLocked ? ' btn-locked' : ' fb-icon-btn');
       up.title = rsiLocked ? lockReason : 'Good response';
-      up.textContent = rsiLocked ? '🔒 👍' : '👍';
+      up.setAttribute('aria-label', rsiLocked ? lockReason : 'Good response');
+      up.innerHTML = rsiLocked ? LOCK_SVG + THUMB_UP_SVG : THUMB_UP_SVG;
       const down = document.createElement('button');
-      down.className = 'fb-btn' + (rsiLocked ? ' btn-locked' : '');
+      down.type = 'button';
+      down.className = 'fb-btn' + (rsiLocked ? ' btn-locked' : ' fb-icon-btn');
       down.title = rsiLocked ? lockReason : 'Needs improvement';
-      down.textContent = rsiLocked ? '🔒 👎' : '👎';
+      down.setAttribute('aria-label', rsiLocked ? lockReason : 'Needs improvement');
+      down.innerHTML = rsiLocked ? LOCK_SVG + THUMB_DOWN_SVG : THUMB_DOWN_SVG;
       const fbSessionId = resolvedSid || currentSession;
-      const sendFb = async (fb, btn) => {
+      const sendFb = async (fb, btn, otherBtn) => {
         if (window.StudioModules?.ScopeFrame?.isRsiExportLocked?.()) {
           showToast(window.StudioModules.ScopeFrame.getLockReason() || lockReason, 'info');
           return;
@@ -2193,14 +2488,15 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
             showToast(`Feedback failed (HTTP ${r.status}).`, 'warn');
             return;
           }
-          btn.style.borderColor = fb === 'good' ? 'var(--green)' : 'var(--red)';
+          btn.classList.add(fb === 'good' ? 'fb-active-good' : 'fb-active-bad');
+          otherBtn.classList.remove('fb-active-good', 'fb-active-bad');
           loadRsi();
         } catch (err) {
           showToast(`Feedback failed: ${err.message}`, 'warn');
         }
       };
-      up.onclick = () => sendFb('good', up);
-      down.onclick = () => sendFb('bad', down);
+      up.onclick = () => sendFb('good', up, down);
+      down.onclick = () => sendFb('bad', down, up);
       foot.appendChild(up);
       foot.appendChild(down);
 
@@ -2215,7 +2511,9 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       if (visibleAtDone && splitState.open && (splitState.tab === 'steps' || splitState.tab === 'inside')) {
         renderSplitCanvas();
       }
-      await Promise.all([refreshSessions(), loadRsi(), pollStatus(true)]);
+      const doneJobs = [refreshSessions(), pollStatus(true)];
+      if (document.body.dataset.activeView === 'rsi') doneJobs.push(loadRsi());
+      await Promise.all(doneJobs);
       // Pick up async model-generated thread title right after turn completion
       setTimeout(() => { refreshSessions(); }, 1500);
       if (isVisibleSession()) {
@@ -2280,9 +2578,8 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
   } finally {
     clearInterval(elapsedTimer);
     if (inkRaf) { cancelAnimationFrame(inkRaf); inkRaf = null; }
-    if (inkTimer) { clearTimeout(inkTimer); inkTimer = null; }
     if (!isCancelledStream()) {
-      if (rawMarkdown && (!finalizedMarkdown || lastRenderedLen < rawMarkdown.length)) {
+      if (rawMarkdown && (!finalizedMarkdown || displayedLen < rawMarkdown.length)) {
         flushMarkdown(false);
       }
       const totalSec = ((performance.now() - startedAt) / 1000).toFixed(1);
@@ -2631,6 +2928,21 @@ async function init() {
     getSessions: () => cachedSessions,
     refreshSessions,
     pollStatus: () => pollStatus(true),
+    applyProGateway: async ({ gatewayUrl, gatewayToken, displayName }) => {
+      if (!PRO_HOSTED_ACTIVE) LOCAL_API_DEFAULT = API;
+      API = String(gatewayUrl || API).replace(/\/+$/, '');
+      API_TOKEN = String(gatewayToken || '');
+      PRO_HOSTED_ACTIVE = true;
+      PRO_DISPLAY_NAME = String(displayName || 'Modesty Pro');
+      await pollStatus(true);
+    },
+    clearProGateway: async () => {
+      PRO_HOSTED_ACTIVE = false;
+      PRO_DISPLAY_NAME = '';
+      API = LOCAL_API_DEFAULT || 'http://127.0.0.1:8790';
+      API_TOKEN = '';
+      await pollStatus(true);
+    },
     isBackendSessionActive: (id) => Boolean(id && backendActiveSessions.has(id)),
     loadRsi,
     loadAudit,
@@ -2668,6 +2980,7 @@ async function init() {
   window.StudioModules?.SitesPanel?.init?.(studioHost);
   window.StudioModules?.SplitChat?.init?.(studioHost);
   window.StudioModules?.UpdatesPanel?.init?.(studioHost);
+  window.StudioModules?.SetupWizard?.init?.(studioHost);
   window.StudioModules?.VoiceSight?.init?.(studioHost);
 
   $$('.nav-item').forEach((b) => { b.onclick = () => switchView(b.dataset.view); });
@@ -2682,14 +2995,11 @@ async function init() {
   }
   const chatScrollEl = $('#chat-scroll');
   const chatColEl = $('#chat');
-  chatScrollEl?.addEventListener('scroll', updateScrollLatestPill, { passive: true });
+  chatScrollEl?.addEventListener('scroll', scheduleScrollLatestPill, { passive: true });
   chatScrollEl?.addEventListener('wheel', (e) => {
     if (e.deltaY < 0) {
       unpinChatScroll();
-      const dist = chatScrollEl.scrollHeight - chatScrollEl.scrollTop - chatScrollEl.clientHeight;
-      if (dist > 48) {
-        $('#scroll-latest-btn')?.classList.remove('hidden');
-      }
+      scheduleScrollLatestPill();
     }
   }, { passive: true });
   chatScrollEl?.addEventListener('pointerdown', (e) => {
@@ -2709,7 +3019,7 @@ async function init() {
       if (chatPinnedToBottom) scrollChat(false);
     }).observe(chatColEl);
   }
-  $('#scroll-latest-btn')?.addEventListener('click', () => scrollChat(true));
+  $('#scroll-latest-btn')?.addEventListener('click', () => scrollChat(true, true));
 
   const ta = $('#msg');
   $('#composer-card')?.addEventListener('mousedown', (e) => {
@@ -2718,9 +3028,28 @@ async function init() {
     e.preventDefault();
     ta?.focus();
   });
-  ta.addEventListener('input', () => {
+  let taResizeRaf = 0;
+  let lastTaHeight = '';
+  const syncTextareaHeight = () => {
+    taResizeRaf = 0;
+    const val = ta.value;
+    if (!val) {
+      if (lastTaHeight !== '') {
+        ta.style.height = '';
+        lastTaHeight = '';
+      }
+      return;
+    }
+    if (lastTaHeight === '' && val.length < 48 && !val.includes('\n')) {
+      return;
+    }
     ta.style.height = 'auto';
-    ta.style.height = Math.min(ta.scrollHeight, 180) + 'px';
+    const nextH = `${Math.min(ta.scrollHeight, 180)}px`;
+    ta.style.height = nextH;
+    lastTaHeight = nextH;
+  };
+  ta.addEventListener('input', () => {
+    if (!taResizeRaf) taResizeRaf = requestAnimationFrame(syncTextareaHeight);
     triggerHairlineRipple(ta);
   });
   ta.addEventListener('keydown', (e) => {
@@ -3161,7 +3490,12 @@ async function init() {
   $('#dc-stop').onclick = () => saveDiscord(false);
   $('#sms-save').onclick = saveSms;
 
-  await Promise.all([pollStatus(true), loadModels(true), refreshSessions(), loadGateways(), loadRsi()]);
+  await Promise.all([pollStatus(true), loadModels(true), refreshSessions()]);
+  // Defer non-chat settings/telemetry requests off the critical boot path so
+  // interactive chat and window.__modestyReady settle immediately.
+  setTimeout(() => {
+    if (!document.hidden) loadGateways();
+  }, 450);
 
   // Truncated exponential backoff with jitter when offline/failing; pause while hidden.
   let statusFailCount = 0;

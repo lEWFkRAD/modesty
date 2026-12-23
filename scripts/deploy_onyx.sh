@@ -45,6 +45,7 @@ fi
 
 cd "$REPO_DIR"
 TARGET_SHA="$(git rev-parse --short HEAD)"
+TARGET_FULL_SHA="$(git rev-parse HEAD)"
 echo "[deploy-modesty] Target commit: $TARGET_SHA ($(git log -1 --format=%s HEAD))"
 
 echo "[deploy-modesty] 1/5 Checking Desktop JS syntax..."
@@ -146,8 +147,8 @@ check_json_sha() {
   fi
   local got_sha
   got_sha="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("build_git_sha",""))' "$body" 2>/dev/null || true)"
-  if [[ "$got_sha" != "$TARGET_SHA" ]]; then
-    echo "[deploy-modesty] FAIL: $label build_git_sha='$got_sha' expected='$TARGET_SHA'" >&2
+  if [[ ${#got_sha} -lt 7 || "$TARGET_FULL_SHA" != "$got_sha"* ]]; then
+    echo "[deploy-modesty] FAIL: $label build_git_sha='$got_sha' expected prefix of '$TARGET_SHA'" >&2
     return 1
   fi
   echo "  [OK] $label ($url) -> build_git_sha=$got_sha"

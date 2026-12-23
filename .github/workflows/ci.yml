@@ -145,7 +145,7 @@ jobs:
       - name: Run all script regression tests
         working-directory: scripts
         run: |
-          python -m unittest test_scripts_hardening test_web_extract test_rsi_v2 test_team_wiki_http_mcp test_ci_local test_triage_loop test_modesty_sentinel test_dexter_pointer_mcp connectors.test_connectors -v
+          python -m unittest test_scripts_hardening test_web_extract test_rsi_v2 test_team_wiki_http_mcp test_ci_local test_triage_loop test_modesty_sentinel test_dexter_pointer_mcp test_store_post_install_checklist connectors.test_connectors -v
 
       - name: Run Linux-only offline script tests
         if: runner.os == 'Linux'

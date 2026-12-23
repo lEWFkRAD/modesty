@@ -6,7 +6,10 @@ use crate::config::ThinkingLevel;
 use crate::events::StreamEvent;
 use crate::llm::ToolCall;
 use crate::parallel_tools::{self, BatchCallDescriptor};
-use crate::runtime::{annotate_plugin_tool_read_only, resolve_plugin_call_target, ModestyRuntime};
+use crate::runtime::{
+    annotate_plugin_tool_read_only, resolve_plugin_call_target, unknown_external_tool_message,
+    ModestyRuntime,
+};
 use crate::scopes::{
     enforce_scope_for_effect, enforce_scope_path_for_def, extract_diff_target_paths,
     ScopeDefinition,
@@ -454,12 +457,16 @@ async fn dispatch_special_tool(
                 .await
         }
         _ => {
-            let mem = rt
-                .try_execute_memory_tool(sid, tc, env.scope_ref, env.tx_ref)
-                .await;
-            match mem {
-                Some(outcome) => outcome,
-                None => return None,
+            if let Some(err_msg) = unknown_external_tool_message(&tc.name) {
+                error_outcome("error", err_msg)
+            } else {
+                let mem = rt
+                    .try_execute_memory_tool(sid, tc, env.scope_ref, env.tx_ref)
+                    .await;
+                match mem {
+                    Some(outcome) => outcome,
+                    None => return None,
+                }
             }
         }
     };
@@ -521,7 +528,7 @@ async fn run_auto_effect(
             outcome.output.push_str(&scrubbed_fb);
         }
     }
-    let verify_state_update = compute_verify_state_update(&eff, &outcome);
+    let verify_state_update = compute_verify_state_update(&tc.name, &eff, &outcome);
     let verified_diff = matches!(
         eff,
         EffectRequest::ApplyVerifiedDiff {
@@ -570,9 +577,16 @@ async fn maybe_create_turn_checkpoint(env: &ToolCallEnv<'_>, eff: &EffectRequest
     env.cp_flag.store(true, Ordering::SeqCst);
 }
 fn compute_verify_state_update(
+    tool_name: &str,
     eff: &EffectRequest,
     outcome: &EffectOutcome,
 ) -> Option<VerifyStateUpdate> {
+    if matches!(
+        tool_name,
+        "sys_probe" | "read_file" | "search_files" | "list_dir"
+    ) {
+        return None;
+    }
     match eff {
         EffectRequest::WriteFile { path, .. } | EffectRequest::EditFile { path, .. } => {
             (outcome.ok && is_verifiable_code_path(path))
@@ -1212,6 +1226,45 @@ mod cua_gate_tests {
         );
         assert!(cua_output_visually_verified(
             &json!({"state_diff": {"changed": true}, "steps_failed": 0}).to_string()
+        ));
+    }
+
+    #[test]
+    fn compute_verify_state_update_ignores_benign_temp_shell_and_readonly_tools() {
+        let ok_out = EffectOutcome {
+            ok: true,
+            status: "ok".into(),
+            output: "ok".into(),
+            audit_id: "a1".into(),
+        };
+        let benign_exec = EffectRequest::ExecCommand {
+            command: "mkdir -p /tmp/scratch && ls -la > /tmp/scratch/list.txt 2>/dev/null && rm -rf /tmp/scratch".into(),
+            cwd: None,
+            timeout_secs: Some(10),
+        };
+        assert_eq!(
+            compute_verify_state_update("terminal", &benign_exec, &ok_out),
+            None
+        );
+
+        let sys_probe_exec = EffectRequest::ExecCommand {
+            command: "git -C '/tmp/repo' status -sb".into(),
+            cwd: None,
+            timeout_secs: Some(30),
+        };
+        assert_eq!(
+            compute_verify_state_update("sys_probe", &sys_probe_exec, &ok_out),
+            None
+        );
+
+        let real_mut = EffectRequest::ExecCommand {
+            command: "sed -i 's/old/new/' src/main.rs".into(),
+            cwd: None,
+            timeout_secs: Some(10),
+        };
+        assert!(matches!(
+            compute_verify_state_update("terminal", &real_mut, &ok_out),
+            Some(VerifyStateUpdate::Mutated(_))
         ));
     }
 }

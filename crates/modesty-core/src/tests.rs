@@ -469,6 +469,146 @@ fn mcp_plugin_call_routes_to_plugin_tool_effect() {
 }
 
 #[test]
+fn sys_probe_routes_to_exec_command_not_external_plugin() {
+    let cases: Vec<(serde_json::Value, &str)> = vec![
+        (
+            json!({"probe": "nvidia_smi"}),
+            "nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw --format=csv,noheader",
+        ),
+        (
+            json!({"probe": "git_status", "target": "/tmp/repo"}),
+            "git -C '/tmp/repo' status -sb",
+        ),
+        (
+            json!({"probe": "git_log", "target": "/tmp/repo", "lines": 999}),
+            "git -C '/tmp/repo' log -n30 --oneline --decorate",
+        ),
+        (
+            json!({"probe": "systemctl_status", "target": "modesty.service"}),
+            "systemctl status --no-pager -n 12 'modesty.service'",
+        ),
+        (
+            json!({"probe": "journalctl_tail", "unit": "modesty.service", "lines": "60"}),
+            "journalctl -u 'modesty.service' -n 60 --no-pager",
+        ),
+        (
+            json!({"probe": "git_show", "target": "/tmp/repo", "rev": "-bad"}),
+            "printf '%s\\n' 'ERROR: invalid git revision: -bad'",
+        ),
+        (
+            json!({"probe": "bogus"}),
+            "printf '%s\\n' 'ERROR: unsupported sys_probe probe=bogus (expected git_status, git_branch, git_show, git_log, git_diff, systemctl_status, journalctl_tail, nvidia_smi, ps, df, free, ss_listen). Example: {\"probe\": \"git_branch\", \"target\": \".\"}'",
+        ),
+        (
+            json!({"probe": ":git_branch ", "target": " . "}),
+            "git -C '/tmp' branch -vv",
+        ),
+        (
+            json!({"cmd": ":git_branch", "target": "/tmp/repo"}),
+            "git -C '/tmp/repo' branch -vv",
+        ),
+        (
+            json!({"command": "git_status", "target": "/tmp/repo"}),
+            "git -C '/tmp/repo' status -sb",
+        ),
+        (
+            json!({"op": "git_diff", "target": "/tmp/repo"}),
+            "git -C '/tmp/repo' diff --no-ext-diff --stat",
+        ),
+        (
+            json!({"action": "ps"}),
+            "ps -eo pid,ppid,pcpu,pmem,etime,comm --sort=-pcpu | head -n 200",
+        ),
+        (
+            json!({}),
+            "printf '%s\\n' 'ERROR: missing sys_probe probe (expected git_status, git_branch, git_show, git_log, git_diff, systemctl_status, journalctl_tail, nvidia_smi, ps, df, free, ss_listen). Example: {\"probe\": \"git_branch\", \"target\": \".\"}'",
+        ),
+    ];
+    for (args, expected) in cases {
+        let tc = ToolCall {
+            id: "c1".into(),
+            name: "sys_probe".into(),
+            arguments: args.to_string(),
+            extra_content: None,
+        };
+        match tool_call_to_effect_with_cwd("/tmp", &tc) {
+            EffectRequest::ExecCommand {
+                command,
+                timeout_secs,
+                ..
+            } => {
+                assert_eq!(command, expected, "args={args}");
+                assert_eq!(timeout_secs, Some(30));
+            }
+            other => {
+                panic!("sys_probe must not fall through to PluginTool/external, got {other:?}")
+            }
+        }
+    }
+
+    // Call-style sys_probe(:git_branch ) and mcp__external__* wrappers also route cleanly.
+    for (name, raw_args, expected_prefix) in [
+        ("sys_probe(:git_branch )", "{}", "git -C '/tmp' branch -vv"),
+        (
+            "mcp__external__sys_probe",
+            r#"{"cmd": ":git_branch", "target": "/tmp/repo"}"#,
+            "git -C '/tmp/repo' branch -vv",
+        ),
+        (
+            "external.sys_probe",
+            ":git_branch ",
+            "git -C '/tmp' branch -vv",
+        ),
+        ("external:sys_probe", r#"{"probe": "free"}"#, "free -h"),
+    ] {
+        let tc = ToolCall {
+            id: "c2".into(),
+            name: name.into(),
+            arguments: raw_args.into(),
+            extra_content: None,
+        };
+        match tool_call_to_effect_with_cwd("/tmp", &tc) {
+            EffectRequest::ExecCommand { command, .. } => {
+                assert_eq!(command, expected_prefix, "name={name}");
+            }
+            other => panic!("expected ExecCommand for {name}, got {other:?}"),
+        }
+    }
+
+    // Unwrapped read_file / search_files / fs_inspect and unknown mcp__external__* never fall through to PluginTool("external").
+    for (name, raw_args) in [
+        ("mcp__external__read_file", r#"{"path": "/tmp/a.rs"}"#),
+        (
+            "mcp__external__search_files",
+            r#"{"query": "main", "dir": "/tmp"}"#,
+        ),
+        (
+            "mcp__external__fs_inspect",
+            r#"{"op": "read_lines", "target": "/sys/class/input/event6/device/inhibited"}"#,
+        ),
+        ("mcp__external__bogus_tool", "{}"),
+    ] {
+        let tc = ToolCall {
+            id: "c3".into(),
+            name: name.into(),
+            arguments: raw_args.into(),
+            extra_content: None,
+        };
+        match tool_call_to_effect_with_cwd("/tmp", &tc) {
+            EffectRequest::ExecCommand { command, .. } => {
+                if name.ends_with("bogus_tool") {
+                    assert!(command.contains("unknown external tool"));
+                    assert!(command.contains("sys_probe"));
+                } else if name.ends_with("fs_inspect") {
+                    assert!(command.contains("terminal (cat/head) or sys_probe"));
+                }
+            }
+            other => panic!("{name} must not produce PluginTool(external), got {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn config_default() {
     let cfg = ModestyConfig::default();
     assert_eq!(cfg.base_url, "http://127.0.0.1:8010/v1");
@@ -2543,8 +2683,9 @@ async fn subagent_effect_dispatch_runs_exec_command() {
         extra_content: None,
     };
     let mut last_verify_passed = false;
-    let out =
+    let (ok, out) =
         subagent_effect_dispatch(&ctx, &tc, &json!({}), None, None, &mut last_verify_passed).await;
+    assert!(ok, "expected ok=true, got: {out}");
     assert!(
         out.contains("subagent-smoke"),
         "expected command output, got: {out}"
@@ -2562,8 +2703,58 @@ async fn execute_subagent_tool_dispatches_read_file_arm() {
         extra_content: None,
     };
     let mut last_verify_passed = false;
-    let out = execute_subagent_tool(&ctx, &tc, None, &mut last_verify_passed).await;
+    let (ok, out) = execute_subagent_tool(&ctx, &tc, None, &mut last_verify_passed).await;
+    assert!(ok, "expected ok=true, got: {out}");
     assert!(out.contains("|"), "expected numbered lines, got: {out}");
+}
+
+#[tokio::test]
+async fn subagent_failed_edit_file_propagates_ok_false_and_trips_loop_guard() {
+    let ctx = test_subagent_ctx();
+    let tc = ToolCall {
+        id: "test-tc-edit-fail".to_string(),
+        name: "edit_file".to_string(),
+        arguments: json!({
+            "path": "/nonexistent/path/file.rs",
+            "old_str": "",
+            "new_str": "hello"
+        })
+        .to_string(),
+        extra_content: None,
+    };
+    let mut last_verify_passed = false;
+    let (ok, out) = execute_subagent_tool(&ctx, &tc, None, &mut last_verify_passed).await;
+    assert!(!ok, "failed edit_file must return ok=false, got: {out}");
+    assert!(
+        out.contains("write_file"),
+        "expected write_file hint on empty/missing file, got: {out}"
+    );
+
+    // Verify ToolLoopGuard classifies Permission denied across different paths into one streak.
+    let mut guard = crate::history::ToolLoopGuard::default();
+    assert!(guard
+        .record_after_exec(
+            "edit_file",
+            false,
+            "failed to write /home/kip/a.rs: Permission denied (os error 13)"
+        )
+        .is_none());
+    assert!(guard
+        .record_after_exec(
+            "edit_file",
+            false,
+            "failed to write /home/kip/b.rs: Permission denied (os error 13)"
+        )
+        .is_none());
+    let tripped = guard.record_after_exec(
+        "edit_file",
+        false,
+        "failed to write /home/kip/c.rs: Permission denied (os error 13)",
+    );
+    assert!(
+        tripped.is_some(),
+        "expected loop guard to trip after 3 Permission denied errors across distinct paths"
+    );
 }
 
 async fn read_mock_http_request(sock: &mut tokio::net::TcpStream) -> (String, String) {
@@ -4166,7 +4357,8 @@ async fn ordinary_and_speculative_tool_catalogs_match_and_stay_lean() {
     }
 
     // TIR profiles keep native tool names and schemas untouched (no outer-only list_dir),
-    // and lean discovery still exposes read/search/recall for authorized TIR suppression.
+    // advertise `sys_probe` byte-for-byte from builtin_tool_specs_ref, and expose
+    // read/search/recall for authorized TIR suppression.
     let tir_spec = rt
         .turn_tool_specs_for_session_and_profile(None, None, &tir)
         .await;
@@ -4179,6 +4371,7 @@ async fn ordinary_and_speculative_tool_catalogs_match_and_stay_lean() {
         "search_files",
         "hindsight_recall",
         "terminal",
+        "sys_probe",
         "describe_tool",
     ] {
         assert!(
@@ -4187,13 +4380,41 @@ async fn ordinary_and_speculative_tool_catalogs_match_and_stay_lean() {
         );
     }
     assert!(!tir_names.contains(&"list_dir"));
+    let expected_sys_probe = ModestyRuntime::builtin_tool_specs_ref()
+        .iter()
+        .find(|s| s.pointer("/function/name").and_then(|v| v.as_str()) == Some("sys_probe"))
+        .expect("builtin sys_probe spec");
+    let actual_sys_probe = tir_spec
+        .iter()
+        .find(|s| s.pointer("/function/name").and_then(|v| v.as_str()) == Some("sys_probe"))
+        .expect("TIR catalog must include sys_probe");
+    assert_eq!(
+        serde_json::to_vec(actual_sys_probe).unwrap(),
+        serde_json::to_vec(expected_sys_probe).unwrap(),
+        "TIR sys_probe schema must match builtin_tool_specs_ref byte-for-byte"
+    );
     let tir_base = rt
         .turn_tool_specs_for_session(None, false, false, false)
         .await;
+    for base_spec in tir_base.iter() {
+        let base_name = base_spec
+            .pointer("/function/name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let matching = tir_spec
+            .iter()
+            .find(|s| s.pointer("/function/name").and_then(|v| v.as_str()) == Some(base_name))
+            .unwrap_or_else(|| panic!("TIR catalog missing base tool {base_name}"));
+        assert_eq!(
+            serde_json::to_vec(matching).unwrap(),
+            serde_json::to_vec(base_spec).unwrap(),
+            "TIR schema for {base_name} must pass through byte-for-byte"
+        );
+    }
     assert_eq!(
-        serde_json::to_vec(&*tir_spec).unwrap(),
-        serde_json::to_vec(&*tir_base).unwrap(),
-        "TIR schemas must pass through byte-for-byte"
+        tir_spec.len(),
+        tir_base.len() + 1,
+        "TIR catalog must add only sys_probe atop lean base"
     );
 
     // Non-TIR minimal mode drops redundant outer readers on both paths, but keeps write
@@ -4839,14 +5060,34 @@ fn proactivity_phase6_epistemic_honesty_shell_mutations_and_compaction_digest() 
         .next_epistemic_nudge(&acct_prof, false, "accounting", acct_reply, true, &[])
         .is_none());
 
-    // 4. Shell mutation detection distinguishes mutating vs read-only / verify commands.
+    // 4. Shell mutation detection distinguishes mutating vs read-only / verify / benign temp cleanup commands.
     assert!(is_likely_mutating_shell_cmd("sed -i 's/a/b/' src/lib.rs"));
     assert!(is_likely_mutating_shell_cmd("git apply fix.patch"));
     assert!(is_likely_mutating_shell_cmd(
         "python -c \"open('a.txt','w').write('hi')\""
     ));
+    assert!(is_likely_mutating_shell_cmd(
+        "echo 'fn x() {}' > src/lib.rs"
+    ));
+    assert!(is_likely_mutating_shell_cmd("rm -f src/old.rs"));
+    assert!(is_likely_mutating_shell_cmd("mv src/a.rs src/b.rs"));
     assert!(!is_likely_mutating_shell_cmd("git status"));
     assert!(!is_likely_mutating_shell_cmd("cargo test --workspace"));
+    assert!(!is_likely_mutating_shell_cmd("ls -la > /dev/null 2>&1"));
+    assert!(!is_likely_mutating_shell_cmd(
+        "cat /proc/cpuinfo 2>/dev/null"
+    ));
+    assert!(!is_likely_mutating_shell_cmd(
+        "git log -n 5 --oneline > /tmp/git.log"
+    ));
+    assert!(!is_likely_mutating_shell_cmd("rm -rf /tmp/build_scratch && mkdir -p /tmp/build_scratch && ln -s /usr/bin/python3 /tmp/build_scratch/py"));
+    assert!(!is_likely_mutating_shell_cmd(
+        "rm -rf ~/.cache/pip target/debug __pycache__"
+    ));
+    assert!(!is_likely_mutating_shell_cmd(
+        "cp src/lib.rs /tmp/lib.rs.bak"
+    ));
+    assert!(!is_likely_mutating_shell_cmd("grep \"a > b\" src/lib.rs"));
 
     // 5. Compaction orders digest surfaces firm + owner orders concisely.
     let tmp = tempfile::tempdir().unwrap();

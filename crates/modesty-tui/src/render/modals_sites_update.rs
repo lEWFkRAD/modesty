@@ -1,10 +1,10 @@
-use super::modals::{centered_modal_rect, pct_of_dim};
+use super::modals::{centered_modal_rect, pct_of_dim, prepare_glass_modal};
 use crate::*;
 use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
+    widgets::{Block, BorderType, Borders, Paragraph, Wrap},
     Frame,
 };
 
@@ -21,7 +21,7 @@ pub(crate) fn render_sites_modal(
     else {
         return;
     };
-    f.render_widget(Clear, rect);
+    prepare_glass_modal(f, area, rect, pal);
 
     let live_count = snapshot.sites.iter().filter(|s| s.serving).count();
     let host_label = snapshot
@@ -43,7 +43,8 @@ pub(crate) fn render_sites_modal(
             pal.accent
         } else {
             pal.muted
-        }));
+        }))
+        .style(Style::default().bg(pal.modal_bg()));
     let inner = block.inner(rect);
     f.render_widget(block, rect);
 
@@ -203,7 +204,7 @@ pub(crate) fn render_update_modal(
     else {
         return;
     };
-    f.render_widget(Clear, rect);
+    prepare_glass_modal(f, area, rect, pal);
 
     let border_col = match upd.phase {
         UpdatePhase::Completed => pal.ok,
@@ -215,7 +216,8 @@ pub(crate) fn render_update_modal(
         .title(title)
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(border_col));
+        .border_style(Style::default().fg(border_col))
+        .style(Style::default().bg(pal.modal_bg()));
     let inner = block.inner(rect);
     f.render_widget(block, rect);
 

@@ -74,7 +74,14 @@ pub(super) async fn handle_subagents_modal_key(
                                             } else {
                                                 state.session_id.as_deref()
                                             };
+                                            let prior = items.get(*selected).map(|a| a.id.clone());
                                             *items = runtime.list_subagents(filter).await;
+                                            if let Some(index) = items
+                                                .iter()
+                                                .position(|a| Some(&a.id) == prior.as_ref())
+                                            {
+                                                *selected = index;
+                                            }
                                             *detail = runtime
                                                 .inspect_subagent(&target.id, 120, true)
                                                 .await
@@ -109,7 +116,7 @@ pub(super) async fn handle_subagents_modal_key(
                                     prompt: trimmed,
                                     context: None,
                                     read_only: None,
-                                    max_steps: 8,
+                                    max_steps: 50,
                                     execution_timeout_secs: 300,
                                     model: None,
                                     thinking_level: None,
@@ -130,7 +137,13 @@ pub(super) async fn handle_subagents_modal_key(
                                         } else {
                                             state.session_id.as_deref()
                                         };
+                                        let prior = items.get(*selected).map(|a| a.id.clone());
                                         *items = runtime.list_subagents(filter).await;
+                                        if let Some(index) =
+                                            items.iter().position(|a| Some(&a.id) == prior.as_ref())
+                                        {
+                                            *selected = index;
+                                        }
                                         *selected =
                                             items.iter().position(|i| i.id == info.id).unwrap_or(0);
                                         *detail = runtime
@@ -252,7 +265,11 @@ pub(super) async fn handle_subagents_modal_key(
                     } else {
                         state.session_id.as_deref()
                     };
+                    let prior = items.get(*selected).map(|a| a.id.clone());
                     *items = runtime.list_subagents(filter).await;
+                    if let Some(index) = items.iter().position(|a| Some(&a.id) == prior.as_ref()) {
+                        *selected = index;
+                    }
                     *detail = runtime
                         .inspect_subagent(&target.id, 120, true)
                         .await
@@ -283,7 +300,11 @@ pub(super) async fn handle_subagents_modal_key(
                     } else {
                         state.session_id.as_deref()
                     };
+                    let prior = items.get(*selected).map(|a| a.id.clone());
                     *items = runtime.list_subagents(filter).await;
+                    if let Some(index) = items.iter().position(|a| Some(&a.id) == prior.as_ref()) {
+                        *selected = index;
+                    }
                     *detail = runtime
                         .inspect_subagent(&target.id, 120, true)
                         .await
@@ -312,7 +333,11 @@ pub(super) async fn handle_subagents_modal_key(
                     } else {
                         state.session_id.as_deref()
                     };
+                    let prior = items.get(*selected).map(|a| a.id.clone());
                     *items = runtime.list_subagents(filter).await;
+                    if let Some(index) = items.iter().position(|a| Some(&a.id) == prior.as_ref()) {
+                        *selected = index;
+                    }
                     if items.is_empty() {
                         *selected = 0;
                         *detail = None;
@@ -341,7 +366,12 @@ pub(super) async fn handle_subagents_modal_key(
                 } else {
                     state.session_id.as_deref()
                 };
+                let prior = items.get(*selected).map(|a| a.id.clone());
                 *items = runtime.list_subagents(filter).await;
+                if let Some(index) = items.iter().position(|a| Some(&a.id) == prior.as_ref()) {
+                    *selected = index;
+                }
+                *selected = 0;
                 *detail = if let Some(sel) = items.first() {
                     runtime
                         .inspect_subagent(&sel.id, 120, true)
@@ -358,7 +388,11 @@ pub(super) async fn handle_subagents_modal_key(
                 } else {
                     state.session_id.as_deref()
                 };
+                let prior = items.get(*selected).map(|a| a.id.clone());
                 *items = runtime.list_subagents(filter).await;
+                if let Some(index) = items.iter().position(|a| Some(&a.id) == prior.as_ref()) {
+                    *selected = index;
+                }
                 if items.is_empty() {
                     *selected = 0;
                     *detail = None;

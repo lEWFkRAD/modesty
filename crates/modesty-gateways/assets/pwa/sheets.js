@@ -567,7 +567,12 @@ async function loadSheetScopes() {
       btn.type = 'button';
       btn.className = 'seg-btn' + (name === activeScope ? ' active' : '');
       btn.dataset.scope = name;
-      btn.textContent = (sc.no_rsi_export ? '🔒 ' : '') + (sc.label || name);
+      if (sc.no_rsi_export) {
+        btn.innerHTML = '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3.5" y="7.5" width="9" height="6.2" rx="1.4"/><path d="M5.5 7.5V5.5a2.5 2.5 0 0 1 5 0v2" stroke-linecap="round"/></svg>';
+        btn.appendChild(document.createTextNode(sc.label || name));
+      } else {
+        btn.textContent = sc.label || name;
+      }
       btn.onclick = async () => {
         activeScope = name;
         $$('#sheet-scope .seg-btn').forEach(b => b.classList.toggle('active', b === btn));
@@ -657,7 +662,9 @@ if ($('#sheet-voice-preview')) {
   $('#sheet-voice-preview').onclick = () => {
     const sample = activeTtsVoice === 'gandalf'
       ? 'A wizard is never late, nor is he early. He arrives precisely when he means to.'
-      : activeTtsVoice === 'ocean'
+      : activeTtsVoice === 'arwen'
+        ? 'Look beyond the shadow. Everything is in place, and the road ahead is clear.'
+        : activeTtsVoice === 'ocean'
         ? 'Look, we have a simple plan and zero room for panic. Stay calm and follow the timing.'
         : activeTtsVoice === 'bob'
           ? 'Oh my god, please tell me nobody touched the fryer again. Everything is fine.'

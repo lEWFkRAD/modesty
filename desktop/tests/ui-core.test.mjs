@@ -13,6 +13,18 @@ function read(rel) {
   return fs.readFileSync(path.join(DESKTOP, rel), 'utf8');
 }
 
+// MOD-786 Wave 5: styles.css is now an @import entry point; expand it in
+// cascade order so assertions see the same CSS the WebView does.
+function readStyles() {
+  const entry = read('renderer/styles.css');
+  let out = '';
+  for (const line of entry.split('\n')) {
+    const m = line.match(/@import\s+"([^"]+)"/);
+    out += m ? read('renderer/' + m[1]) + '\n' : line + '\n';
+  }
+  return out;
+}
+
 function srgbToLin(c) {
   const v = Math.max(0, Math.min(1, c));
   return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
@@ -111,7 +123,7 @@ test('Document Reader placement, native theme framing, composer target, and shor
 
 test('UX audit invariants: utils.js, ModalManager, drop-veil guard, curated themes parity, typography, z-index', () => {
   const html = read('renderer/index.html');
-  const css = read('renderer/styles.css');
+  const css = readStyles();
   const app = read('renderer/app.js');
   const nu = read('renderer/modules/nocturne-upgrades.js');
   const mm = read('renderer/modules/modal-manager.js');
@@ -146,7 +158,7 @@ test('UX audit invariants: utils.js, ModalManager, drop-veil guard, curated them
 });
 
 test('Desktop styles.css WCAG 2.1 AA contrast (>= 4.5:1) across curated themes, balanced braces & focus', () => {
-  const css = read('renderer/styles.css');
+  const css = readStyles();
   const noComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
 
   let depth = 0;
@@ -288,7 +300,7 @@ test('Session origin (MOD-41): safe header/body propagation and muted panel sub-
   const app = read('renderer/app.js');
   const sc = read('renderer/modules/split-chat.js');
   const widget = read('widget/widget.js');
-  const css = read('renderer/styles.css');
+  const css = readStyles();
 
   assert.match(app, /isAsciiHeaderValue\(CLIENT_ORIGIN\)[\s\S]{0,80}X-Modesty-Client/, 'app.js must guard X-Modesty-Client to printable ASCII');
   assert.match(app, /JSON\.stringify\(\{\s*origin:\s*CLIENT_ORIGIN\s*\}\)/, 'app.js must send UTF-8 origin in POST /api/sessions body');
@@ -314,7 +326,7 @@ test('Spiral idle spinner removed from empty state and topbar', () => {
 
 
 test('Glass chat tints the pane without fading its text or composer', () => {
-  const css = read('renderer/styles.css');
+  const css = readStyles();
   // MOD-553: glass rules are unconditional (Linux WebKitGTK never matched the
   // old media wrapper); a reduced-transparency fallback must still exist.
   const start = css.indexOf('body.glass-window:is([data-active-view="chat"], [data-active-view="appearance"])');
@@ -331,7 +343,7 @@ test('Glass chat tints the pane without fading its text or composer', () => {
 test('Every selectable theme has a translucent chat tint', () => {
   const themes = [...read('renderer/index.html').matchAll(/class="theme-dot" data-pick-theme="([^"]+)"/g)].map(m => m[1]);
   assert.ok(themes.length > 0);
-  const css = read('renderer/styles.css');
+  const css = readStyles();
   for (const theme of themes) {
     const rule = css.split('body.glass-window[data-theme="' + theme + '"] {')[1]?.split('}')[0];
     assert.ok(rule && rule.includes('--glass-tint:'), theme);
@@ -341,4 +353,239 @@ test('Every selectable theme has a translucent chat tint', () => {
     const tunable = rule.includes('var(--glass-alpha');
     assert.ok(tunable || (literal > 0 && literal < 100), theme);
   }
+});
+
+test('SetupWizard preserves keyboard focus on pack card selection and contains zero em dashes', async () => {
+  const src = read('renderer/modules/setup-wizard.js');
+  assert.doesNotMatch(src, /\u2014/, 'setup-wizard.js must contain zero em dashes');
+  assert.match(src, /ModalManager/, 'setup-wizard.js must integrate with ModalManager');
+  assert.match(src, /aria-modal/, 'setup-wizard.js must set aria-modal');
+
+  const elements = new Map();
+  let focusedPack = null;
+
+  function makeButton(packId) {
+    const handlers = {};
+    const btn = {
+      dataset: { setupPack: packId },
+      closest(sel) { return sel === '[data-setup-pack]' ? btn : null; },
+      addEventListener(ev, fn) { handlers[ev] = fn; },
+      click() { handlers.click?.({ target: btn }); },
+      focus() { focusedPack = packId; ctx.document.activeElement = btn; },
+    };
+    return btn;
+  }
+
+  let bodyButtons = [];
+  const bodyEl = {
+    _html: '',
+    contains(node) { return bodyButtons.includes(node); },
+    set innerHTML(val) {
+      this._html = val;
+      const matches = [...val.matchAll(/data-setup-pack="([^"]+)"/g)].map((m) => m[1]);
+      bodyButtons = matches.map(makeButton);
+    },
+    get innerHTML() { return this._html; },
+    querySelectorAll(sel) {
+      if (sel === '[data-setup-pack]') return bodyButtons;
+      return [];
+    },
+  };
+  const footEl = { innerHTML: '' };
+  const subEl = { textContent: '' };
+  const backdropEl = {
+    id: 'setup-wizard-backdrop',
+    classList: {
+      classes: new Set(['nocturne-modal-backdrop', 'hidden']),
+      add(c) { this.classes.add(c); },
+      remove(c) { this.classes.delete(c); },
+      contains(c) { return this.classes.has(c); },
+    },
+    setAttribute() {},
+    addEventListener() {},
+  };
+  elements.set('setup-wizard-backdrop', backdropEl);
+  elements.set('setup-wizard-body', bodyEl);
+  elements.set('setup-wizard-foot', footEl);
+  elements.set('setup-wizard-sub', subEl);
+
+  const ctx = {
+    window: {
+      StudioModules: {
+        ModalManager: { open() {}, close() {} },
+      },
+      ModestyUtils: {
+        escHtml: (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
+      },
+    },
+    document: {
+      activeElement: null,
+      body: { appendChild() {} },
+      getElementById(id) { return elements.get(id) || null; },
+      createElement() { return backdropEl; },
+    },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    URL: { revokeObjectURL() {}, createObjectURL: () => '' },
+    setTimeout,
+    clearTimeout,
+  };
+  ctx.window.window = ctx.window;
+  vm.runInNewContext(src, ctx);
+
+  await ctx.window.StudioModules.SetupWizard.init({
+    apiFetch: async (path) => {
+      if (path === '/api/setup/status') {
+        return { ok: true, json: async () => ({ first_run_needed: false }) };
+      }
+      if (path.startsWith('/api/setup/recommendations')) {
+        return {
+          ok: true,
+          json: async () => ({
+            dataset_version: '2026.12.21.1',
+            hardware: { gpus: [], ram: { total_mib: 32768 }, cpu: { model: 'CPU', logical_cores: 8 }, disk: { free_bytes: 100e9 } },
+            packs: [
+              {
+                compatible: true,
+                recommended: true,
+                fit_reason: 'Fits',
+                tradeoffs: { speed: 'Fast', quality: 'High', size_gib: 17, note: 'Note 1' },
+                pack: { pack_id: 'pack-a', display_name: 'Pack A' },
+              },
+              {
+                compatible: true,
+                recommended: false,
+                fit_reason: 'Fits',
+                tradeoffs: { speed: 'Very Fast', quality: 'High', size_gib: 16, note: 'Note 2' },
+                pack: { pack_id: 'pack-b', display_name: 'Pack B' },
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: false, status: 404 };
+    },
+  });
+
+  await ctx.window.StudioModules.SetupWizard.open({ step: 'select' });
+  assert.equal(bodyButtons.length, 2);
+  // Simulate keyboard focus on Pack B, then activating click
+  ctx.document.activeElement = bodyButtons[1];
+  bodyButtons[1].click();
+
+  assert.equal(focusedPack, 'pack-b', 'Focus must be restored onto newly rendered Pack B button');
+  assert.equal(ctx.document.activeElement.dataset.setupPack, 'pack-b');
+});
+
+test('Incremental streaming markdown blocks and code highlighting match full pass', () => {
+  const utilsSrc = read('renderer/modules/utils.js');
+  const mdBlocksSrc = read('renderer/modules/markdown-blocks.js');
+  const appSrc = read('renderer/app.js');
+
+  const ctx = {
+    window: {},
+    document: { querySelector: () => null, querySelectorAll: () => [], documentElement: {} },
+    frameSeq: 0,
+    API: 'http://127.0.0.1:8790',
+    HOME_DIR: '/home/tester',
+  };
+  vm.runInNewContext(utilsSrc, ctx);
+  ctx.escHtml = ctx.window.ModestyUtils.escHtml;
+  ctx.escAttr = ctx.escHtml;
+  ctx.unescapeBasicEntities = (s) =>
+    String(s || '').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+  ctx.resolveAssetSrc = (s) => String(s || '');
+
+  const sSplit = appSrc.indexOf('function splitStableMarkdownBlocks(raw)');
+  const eSplit = appSrc.indexOf('\n/* ── Sandboxed HTML/SVG Preview', sSplit);
+  vm.runInNewContext(appSrc.slice(sSplit, eSplit), ctx);
+
+  const sInline = appSrc.indexOf('const INLINE_HTML_TAGS = new Set');
+  const eInline = appSrc.indexOf('\n/* ── Global Event Delegation', sInline);
+  vm.runInNewContext(appSrc.slice(sInline, eInline), ctx);
+  vm.runInNewContext(mdBlocksSrc, ctx);
+
+  const sampleDoc = [
+    '# Heading',
+    '',
+    'Intro paragraph with `code`.',
+    '',
+    '- item 1',
+    '- item 2',
+    '',
+    '```rust',
+    'pub fn demo(x: usize) -> usize { // comment',
+    '    let msg = "hello world";',
+    '    if x > 0 { x + 1 } else { 0 }',
+    '}',
+    '```',
+    '',
+    'Closing paragraph.',
+  ].join('\n');
+
+  let committed = [];
+  let frozenCount = 0;
+  let frozenOffset = 0;
+  for (let len = 1; len <= sampleDoc.length; len += 3) {
+    const slice = sampleDoc.slice(0, len);
+    const scanSlice = frozenOffset > 0 ? slice.slice(frozenOffset) : slice;
+    const { stable, blockNextStarts, tail } = ctx.splitStableMarkdownBlocksWithOffsets(scanSlice);
+    const totalStable = frozenCount + stable.length;
+    let d = frozenCount;
+    while (d < committed.length && d < totalStable && committed[d] === stable[d - frozenCount]) d++;
+    committed.length = d;
+    for (let i = d; i < totalStable; i++) {
+      committed.push(stable[i - frozenCount]);
+    }
+    if (stable.length >= 2) {
+      const newlyFrozen = stable.length - 1;
+      frozenOffset += blockNextStarts[newlyFrozen - 1];
+      frozenCount += newlyFrozen;
+    }
+    const ref = ctx.splitStableMarkdownBlocks(slice);
+    assert.deepEqual(committed, [...ref.stable], `stable mismatch at len=${len}`);
+    assert.equal(tail, ref.tail, `tail mismatch at len=${len}`);
+  }
+
+  const bigCode = Array.from({ length: 40 }, (_, i) => `const line_${i} = "val_${i}"; // num ${i}`).join('\n');
+  let streamedHtml = '';
+  for (let cut = 50; cut <= bigCode.length; cut += 77) {
+    streamedHtml = ctx.highlightCodeStreaming(bigCode.slice(0, cut), 'js');
+    assert.equal(streamedHtml, ctx.highlightCode(bigCode.slice(0, cut), 'js'), `highlight mismatch at cut=${cut}`);
+  }
+  assert.equal(ctx.highlightCodeStreaming(bigCode, 'js'), ctx.highlightCode(bigCode, 'js'));
+  const blockCommentCode = '/* multi\nline */\nconst a = 1;\n'.repeat(15);
+  assert.equal(ctx.highlightCodeStreaming(blockCommentCode, 'js'), ctx.highlightCode(blockCommentCode, 'js'));
+});
+
+test('Desktop GUI performance invariants: lazy Theme Studio, postfx layer culling, and gated m01 observers', () => {
+  const ts = read('renderer/modules/theme-studio.js');
+  const pfx = read('renderer/modules/postfx.js');
+  const pill = read('renderer/modules/m01-pill-theme.js');
+  const bg = read('renderer/modules/theme-bg-engine.js');
+
+  assert.match(ts, /function bootThemeStudio\(/, 'Theme Studio must lazy-boot without rendering hidden DOM on startup');
+  assert.match(pfx, /grainVisible/, 'postfx must cull near-invisible grain overlay to avoid full-screen mix-blend-mode cost');
+  assert.match(pill, /syncSubtreeObserver/, 'm01-pill-theme must gate subtree MutationObservers to when m01-pill is active');
+  assert.match(bg, /canvasSizeCache/, 'ThemeBgEngine must cache canvas CSS size instead of calling getBoundingClientRect every frame');
+});
+
+test('Multi-hop streaming inserts paragraph breaks between tool rounds instead of gluing sentences', () => {
+  const appSrc = read('renderer/app.js');
+  const start = appSrc.indexOf('function hopParagraphSeparator(');
+  const end = appSrc.indexOf('\nfunction createStreamMarkdownPainter(', start);
+  assert.ok(start > 0 && end > start, 'hopParagraphSeparator must exist in app.js');
+
+  const ctx = {};
+  vm.runInNewContext(appSrc.slice(start, end) + '\nthis.hopParagraphSeparator = hopParagraphSeparator;', ctx);
+
+  assert.equal(ctx.hopParagraphSeparator('Checking free space.', 'Pre-flight is clean.', false), '\n\n');
+  assert.equal(ctx.hopParagraphSeparator('Checking free space.\n', 'Pre-flight is clean.', false), '\n');
+  assert.equal(ctx.hopParagraphSeparator('Checking free space.\n\n', 'Pre-flight is clean.', false), '');
+  assert.equal(ctx.hopParagraphSeparator('Checking free space.', '\n\nPre-flight is clean.', false), '');
+  assert.equal(ctx.hopParagraphSeparator('let x = 1;', 'let y = 2;', true), '');
+
+  assert.match(appSrc, /markHopBoundary\(\)/, 'createStreamMarkdownPainter must expose markHopBoundary()');
+  assert.match(appSrc, /needsHopBreak\s*=\s*true/, 'consumeSseStream must mark hop boundaries');
+  assert.match(read('renderer/modules/split-chat.js'), /painter\.markHopBoundary\?\.\(\)/, 'split-chat must separate multi-hop paragraphs');
+  assert.match(read('widget/widget.js'), /needsHopBreak/, 'widget must separate multi-hop paragraphs');
 });

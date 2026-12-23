@@ -3,9 +3,23 @@
 
 let hairlineRippleTimer = null;
 let cachedMsgWidth = 680;
+let cachedHairlineEl = null;
+let activeHairlineAnim = null;
+let lastRippleAt = 0;
+function getHairlineEl() {
+  if (!cachedHairlineEl || !cachedHairlineEl.isConnected) {
+    cachedHairlineEl = $('#composer-hairline');
+  }
+  return cachedHairlineEl;
+}
 function triggerHairlineRipple(ta) {
-  const hl = $('#composer-hairline');
+  const activeView = document.body?.dataset?.activeView;
+  if (activeView && activeView !== 'chat') return;
+  const now = performance.now();
+  if (now - lastRippleAt < 45) return;
+  const hl = getHairlineEl();
   if (!hl) return;
+  lastRippleAt = now;
   const pos = ta?.selectionStart ?? 0;
   const lineStart = (ta?.value || '').lastIndexOf('\n', Math.max(0, pos - 1)) + 1;
   const col = Math.max(0, pos - lineStart);
@@ -13,7 +27,8 @@ function triggerHairlineRipple(ta) {
   const pct = Math.max(4, Math.min(96, (col / estCols) * 100));
   hl.style.setProperty('--ripple-x', `${pct.toFixed(1)}%`);
   if (typeof hl.animate === 'function') {
-    hl.animate([{ opacity: 1 }, { opacity: 0.35 }], { duration: 420, easing: 'ease-out' });
+    if (activeHairlineAnim) activeHairlineAnim.cancel();
+    activeHairlineAnim = hl.animate([{ opacity: 1 }, { opacity: 0.35 }], { duration: 420, easing: 'ease-out' });
   } else {
     hl.classList.add('ripple');
     clearTimeout(hairlineRippleTimer);
@@ -24,7 +39,7 @@ function triggerHairlineRipple(ta) {
 let hairlineSweepTimer = null;
 function triggerHairlineSweep() {
   const hl = $('#composer-hairline');
-  if (!hl) return;
+  if (!hl || hl.offsetParent === null) return;
   hl.classList.remove('done-breath', 'send-sweep');
   void hl.offsetWidth;
   hl.classList.add('send-sweep');
@@ -35,7 +50,7 @@ function triggerHairlineSweep() {
 let hairlineDoneTimer = null;
 function triggerHairlineDone() {
   const hl = $('#composer-hairline');
-  if (!hl) return;
+  if (!hl || hl.offsetParent === null) return;
   hl.classList.remove('send-sweep', 'done-breath');
   void hl.offsetWidth;
   hl.classList.add('done-breath');
@@ -45,22 +60,35 @@ function triggerHairlineDone() {
 
 function decorateInkTip(bub, cooling = false) {
   if (!bub) return;
-  const walker = document.createTreeWalker(bub, NodeFilter.SHOW_TEXT);
+  // Walk backwards from the trailing DOM edge so large streaming tails (code
+  // blocks, tables, long paragraphs) locate the tip in O(depth) instead of
+  // traversing every preceding text node.
   let lastInlineText = null;
   let lastAnyText = null;
-  let node;
-  while ((node = walker.nextNode())) {
-    if (!node.nodeValue || !node.nodeValue.trim()) continue;
-    lastAnyText = node;
-    const parent = node.parentElement;
-    if (parent && !parent.closest('pre, code, button, .html-card, .code-wrap, script, style')) {
-      lastInlineText = node;
+  const stack = [bub];
+  while (stack.length) {
+    const cur = stack.pop();
+    if (cur.nodeType === 3) {
+      if (cur.nodeValue && cur.nodeValue.trim()) {
+        lastAnyText = cur;
+        const parent = cur.parentElement;
+        if (parent && !parent.closest('pre, code, button, .html-card, .code-wrap, script, style')) {
+          lastInlineText = cur;
+        }
+        break;
+      }
+      continue;
+    }
+    if (cur.nodeType === 1) {
+      for (let child = cur.firstChild; child; child = child.nextSibling) {
+        stack.push(child);
+      }
     }
   }
 
   if (lastInlineText && lastInlineText === lastAnyText) {
     const val = lastInlineText.nodeValue;
-    const trailLen = Math.min(28, val.length);
+    const trailLen = Math.min(18, val.length);
     const splitAt = val.length - trailLen;
     const frag = document.createDocumentFragment();
     if (splitAt > 0) {

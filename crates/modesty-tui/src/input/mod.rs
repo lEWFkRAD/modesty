@@ -38,22 +38,24 @@ pub(crate) async fn handle_key(
         return;
     }
 
-    // 0. Always honor Ctrl+Q and Ctrl+C even when modals or approval dialogs are open.
+    let quit = key.modifiers.contains(KeyModifiers::CONTROL)
+        && matches!(key.code, KeyCode::Char('q' | 'Q'));
+    if !quit {
+        state.disarm_quit();
+    }
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         match key.code {
-            KeyCode::Char('q') | KeyCode::Char('Q') => {
-                if let Some(ActiveModal::AskUser { id, .. }) = state.modal.take() {
-                    let _ = runtime
-                        .resolve_ask_user(&id, String::new(), Vec::new())
-                        .await;
+            KeyCode::Char('q' | 'Q') => {
+                if key.kind != KeyEventKind::Press {
+                    return;
                 }
                 state.should_quit = true;
                 return;
             }
             KeyCode::Char('c') | KeyCode::Char('C') => {
-                if let Some(ActiveModal::AskUser { id, .. }) = state.modal.take() {
+                if let Some(ActiveModal::AskUser { id, .. }) = state.modal.as_ref() {
                     let _ = runtime
-                        .resolve_ask_user(&id, String::new(), Vec::new())
+                        .resolve_ask_user(id, String::new(), Vec::new())
                         .await;
                     state.cancel_active_turn(Some(runtime));
                     return;
@@ -162,6 +164,40 @@ pub(crate) async fn handle_key(
         return;
     }
 
+    if key.code == KeyCode::F(6) {
+        if state.mission.focused {
+            state.mission.focused = false;
+        } else if !state.mission.hits.borrow().is_empty() {
+            crate::state::mission::focus(state);
+        } else {
+            state.set_toast_status(
+                "Open /layout mission to inspect tasks",
+                Duration::from_secs(3),
+            );
+        }
+        return;
+    }
+    if key.modifiers.is_empty() && crate::state::mission::key(state, key.code, runtime).await {
+        return;
+    }
+    if state.mission.focused {
+        state.mission.focused = false;
+    }
+    if key.code == KeyCode::F(8) {
+        if key.kind == KeyEventKind::Press {
+            crate::dictate::toggle(state);
+        }
+        return;
+    }
+    if key.code == KeyCode::Esc && state.ease.take.take().is_some() {
+        state.set_toast_status("Dictation cancelled", Duration::from_secs(2));
+        return;
+    }
+    if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('z' | 'Z'))
+    {
+        crate::ease::restore(state);
+        return;
+    }
     // 3. Global Ctrl shortcuts.
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         match key.code {
@@ -181,6 +217,14 @@ pub(crate) async fn handle_key(
             }
             KeyCode::Char('q') => {
                 state.should_quit = true;
+                return;
+            }
+            KeyCode::Char('d' | 'D') => {
+                state.steer(runtime.scrub(state.expand_input().trim()));
+                return;
+            }
+            KeyCode::Char('k' | 'K') => {
+                state.recall_followup();
                 return;
             }
             KeyCode::Char('m') => {
@@ -262,10 +306,14 @@ pub(crate) async fn handle_key(
                 return;
             }
             KeyCode::Char('n') => {
+                if !crate::state::workspace::leave(state, runtime).await {
+                    return;
+                }
                 state.reset_turn_state_for_session_change();
                 let id = runtime.create_session().await;
                 state.session_id = Some(id.clone());
                 state.active_scope = runtime.resolve_scope(Some(&id)).await.unwrap_or_default();
+                crate::state::workspace::restore(state, runtime).await;
                 state.messages.clear();
                 state.scroll = 0;
                 state.push_system(format!("── New session {} ──", short_id(&id)));
@@ -286,7 +334,24 @@ pub(crate) async fn handle_key(
                 return;
             }
             KeyCode::Char('u') => {
-                state.scroll = state.scroll.saturating_add(10).min(state.max_scroll);
+                state.scroll_by_smooth(10);
+                return;
+            }
+            KeyCode::Left => {
+                state.move_word_left();
+                return;
+            }
+            KeyCode::Right => {
+                state.move_word_right();
+                return;
+            }
+            KeyCode::Home => {
+                state.scroll_to_smooth(state.max_scroll);
+                return;
+            }
+            KeyCode::End => {
+                state.scroll_to_smooth(0);
+                state.ease.unread = 0;
                 return;
             }
             KeyCode::Char('w') => {
@@ -306,9 +371,21 @@ pub(crate) async fn handle_key(
         }
     }
 
-    // 3b. Alt shortcuts for Split Pane navigation while keeping focus in composer.
+    // 3b. Alt shortcuts for word editing & Split Pane navigation while keeping focus in composer.
     if key.modifiers.contains(KeyModifiers::ALT) {
         match key.code {
+            KeyCode::Left | KeyCode::Char('b' | 'B') => {
+                state.move_word_left();
+                return;
+            }
+            KeyCode::Right | KeyCode::Char('f' | 'F') => {
+                state.move_word_right();
+                return;
+            }
+            KeyCode::Backspace => {
+                state.delete_word_back();
+                return;
+            }
             KeyCode::Char('1') if state.split_pane.visible => {
                 state.split_pane.tab = crate::render::split_pane::SplitTab::Preview;
                 state.split_pane.scroll_y = 0;
@@ -352,7 +429,7 @@ pub(crate) async fn handle_key(
             } else if state.selection.is_some() {
                 clear_selection(state);
             } else if !state.input.is_empty() {
-                state.clear_input();
+                crate::ease::clear(state);
             }
         }
         KeyCode::Enter
@@ -393,13 +470,18 @@ pub(crate) async fn handle_key(
             }
         }
         KeyCode::Tab => {
-            // 1. Slash command completion
+            // 1. Slash command completion (honors ↑/↓ popover selection)
             if state.input.starts_with('/') && !state.input.contains(' ') {
-                let prefix = state.input.to_ascii_lowercase();
-                if let Some((cmd, _)) = SLASH_COMMANDS.iter().find(|(c, _)| c.starts_with(&prefix))
-                {
-                    state.set_input((*cmd).to_string());
-                    return;
+                let matches = crate::render::input_bar::matching_slash_commands(&state.input);
+                if !matches.is_empty() {
+                    let sel = state
+                        .slash_hint_selected
+                        .min(matches.len().saturating_sub(1));
+                    if let Some((cmd, _)) = matches.get(sel) {
+                        state.set_input((*cmd).to_string());
+                        state.slash_hint_selected = 0;
+                        return;
+                    }
                 }
             }
             // 2. `@file` fuzzy completion
@@ -447,6 +529,37 @@ pub(crate) async fn handle_key(
             }
         }
         KeyCode::Up => {
+            if state.input.starts_with('/') && !state.input.contains(' ') {
+                let matches = crate::render::input_bar::matching_slash_commands(&state.input);
+                if !matches.is_empty() {
+                    let sel = state
+                        .slash_hint_selected
+                        .min(matches.len().saturating_sub(1));
+                    state.slash_hint_selected = if sel == 0 {
+                        matches.len().saturating_sub(1)
+                    } else {
+                        sel - 1
+                    };
+                    return;
+                }
+            }
+            let cur_byte = state.cursor_byte_idx();
+            if let Some((_, query)) =
+                crate::palette_search::active_at_mention(&state.input, cur_byte)
+            {
+                if let Some(files) = state.workspace_files.as_deref() {
+                    let matches = crate::palette_search::match_at_files(files, &query, 8);
+                    if !matches.is_empty() {
+                        let sel = state.at_hint_selected.min(matches.len().saturating_sub(1));
+                        state.at_hint_selected = if sel == 0 {
+                            matches.len().saturating_sub(1)
+                        } else {
+                            sel - 1
+                        };
+                        return;
+                    }
+                }
+            }
             if (state.input.is_empty() || state.history_idx.is_some())
                 && !state.history.is_empty()
                 && state.scroll == 0
@@ -459,10 +572,33 @@ pub(crate) async fn handle_key(
                 let prev = state.history[next_idx].clone();
                 state.set_input(prev);
             } else {
-                state.scroll = state.scroll.saturating_add(1).min(state.max_scroll);
+                state.scroll_by_smooth(1);
             }
         }
         KeyCode::Down => {
+            if state.input.starts_with('/') && !state.input.contains(' ') {
+                let matches = crate::render::input_bar::matching_slash_commands(&state.input);
+                if !matches.is_empty() {
+                    let sel = state
+                        .slash_hint_selected
+                        .min(matches.len().saturating_sub(1));
+                    state.slash_hint_selected = (sel + 1) % matches.len();
+                    return;
+                }
+            }
+            let cur_byte = state.cursor_byte_idx();
+            if let Some((_, query)) =
+                crate::palette_search::active_at_mention(&state.input, cur_byte)
+            {
+                if let Some(files) = state.workspace_files.as_deref() {
+                    let matches = crate::palette_search::match_at_files(files, &query, 8);
+                    if !matches.is_empty() {
+                        let sel = state.at_hint_selected.min(matches.len().saturating_sub(1));
+                        state.at_hint_selected = (sel + 1) % matches.len();
+                        return;
+                    }
+                }
+            }
             if let Some(i) = state.history_idx {
                 if i + 1 < state.history.len() {
                     state.history_idx = Some(i + 1);
@@ -472,27 +608,28 @@ pub(crate) async fn handle_key(
                     state.clear_input();
                 }
             } else {
-                state.scroll = state.scroll.saturating_sub(1);
+                state.scroll_by_smooth(-1);
             }
         }
         KeyCode::PageUp => {
-            state.scroll = state.scroll.saturating_add(10).min(state.max_scroll);
+            state.scroll_by_smooth(10);
         }
         KeyCode::PageDown => {
-            state.scroll = state.scroll.saturating_sub(10);
+            state.scroll_by_smooth(-10);
         }
         KeyCode::Home => {
             if !state.input.is_empty() {
                 state.cursor = 0;
             } else {
-                state.scroll = state.max_scroll;
+                state.scroll_to_smooth(state.max_scroll);
             }
         }
         KeyCode::End => {
             if !state.input.is_empty() {
                 state.cursor = state.grapheme_len();
             } else {
-                state.scroll = 0;
+                state.scroll_to_smooth(0);
+                state.ease.unread = 0;
             }
         }
         KeyCode::Char(c) => {

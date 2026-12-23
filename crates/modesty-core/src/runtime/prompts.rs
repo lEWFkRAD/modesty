@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use crate::checkpoints::MAX_COMPLETED_RECORDS;
+use crate::config::HarnessMode;
 use crate::events::GoalLogEntry;
 use crate::memory::{load_repo_rules, MemorySnapshot, SkillRegistry};
 use crate::orders::{
@@ -14,8 +15,41 @@ use crate::orders::{
 use crate::personas::persona_by_name;
 use crate::scopes::ScopeDefinition;
 use crate::tool_adapt::{self, ModelProfile};
+use crate::RsiPromptSpec;
 
 use super::{FrozenSessionPrompt, ModestyRuntime};
+
+pub(crate) const PINNED_GUARDRAILS_FILE: &str = "pinned_guardrails.json";
+const PINNED_GUARDRAILS_HEADER: &str = "## Pinned RSI Guardrails (auto-verified)";
+const PINNED_GUARDRAILS_MAX_BYTES: usize = 1200;
+const PINNED_GUARDRAILS_MAX_TOKENS: usize = 300;
+
+#[derive(serde::Deserialize)]
+struct PinnedGuardrailsDoc {
+    #[serde(default)]
+    rules: Vec<PinnedGuardrailRule>,
+}
+
+#[derive(serde::Deserialize)]
+struct PinnedGuardrailRule {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    promoted_at: String,
+    #[serde(default)]
+    last_eval_delta: f64,
+}
+
+fn estimate_pinned_tokens(text: &str) -> usize {
+    let words = text.split_whitespace().count();
+    let by_words = ((words as f64) * 1.35).ceil() as usize;
+    let by_chars = text.chars().count().div_ceil(4);
+    by_words.max(by_chars)
+}
 
 impl ModestyRuntime {
     pub(crate) fn read_memory_file(&self, filename: &str) -> String {
@@ -213,30 +247,122 @@ impl ModestyRuntime {
             .await
     }
 
+    pub(crate) fn load_pinned_guardrails_block(&self) -> Option<String> {
+        let path = self.data_dir_path().join(PINNED_GUARDRAILS_FILE);
+        let raw = std::fs::read_to_string(path).ok()?;
+        let doc: PinnedGuardrailsDoc = serde_json::from_str(&raw).ok()?;
+        let mut active: Vec<PinnedGuardrailRule> = doc
+            .rules
+            .into_iter()
+            .filter(|r| r.status.trim().eq_ignore_ascii_case("active") && !r.text.trim().is_empty())
+            .collect();
+        if active.is_empty() {
+            return None;
+        }
+        active.sort_by(|a, b| {
+            let da = if a.last_eval_delta.is_finite() {
+                a.last_eval_delta
+            } else {
+                0.0
+            };
+            let db = if b.last_eval_delta.is_finite() {
+                b.last_eval_delta
+            } else {
+                0.0
+            };
+            db.total_cmp(&da)
+                .then_with(|| b.promoted_at.cmp(&a.promoted_at))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let mut block = String::from(PINNED_GUARDRAILS_HEADER);
+        let mut included = 0usize;
+        for rule in active {
+            let line = rule.text.trim();
+            let candidate = format!("{block}\n{line}");
+            if candidate.len() <= PINNED_GUARDRAILS_MAX_BYTES
+                && estimate_pinned_tokens(&candidate) <= PINNED_GUARDRAILS_MAX_TOKENS
+            {
+                block = candidate;
+                included += 1;
+            }
+        }
+        (included > 0).then_some(block)
+    }
+
     pub async fn compose_system_prompt_for_scope_and_profile_with_base(
         &self,
         scope: Option<&ScopeDefinition>,
         profile: &ModelProfile,
         base_override: Option<&str>,
     ) -> String {
+        self.compose_system_prompt_with_options(scope, profile, base_override, None, true)
+            .await
+    }
+
+    pub async fn compose_system_prompt_with_options(
+        &self,
+        scope: Option<&ScopeDefinition>,
+        profile: &ModelProfile,
+        base_override: Option<&str>,
+        harness_override: Option<HarnessMode>,
+        include_pinned_guardrails: bool,
+    ) -> String {
         let raw_base = match base_override.map(str::trim).filter(|s| !s.is_empty()) {
             Some(ov) => ov.to_string(),
             None => self.live_system_prompt.read().await.clone(),
         };
-        let minimal_mode = self.is_minimal_harness_for(profile).await;
-        let lean_cold_start = self.is_lean_cold_start_for(profile).await;
+        let effective_mode = match harness_override {
+            Some(mode) => mode,
+            None => self.active_harness_mode().await,
+        };
+        let minimal_mode = effective_mode.is_minimal_for(profile);
+        let lean_cold_start = effective_mode.uses_lean_cold_start(profile);
+        // Derive message-0 callable tool names strictly from the static/session-stable
+        // surface (flags = false, false, false) so mutable `/plan` and `/goal` state never
+        // mutates message 0 or invalidates FrozenSessionPrompt KV pins.
+        let base_tools = self
+            .turn_tool_specs_for_session_with_gating(scope, false, false, false, lean_cold_start)
+            .await;
+        let round_tools = self
+            .select_turn_tool_catalog_with_mode(base_tools, profile, Some(effective_mode))
+            .await;
+        let callable_tool_names: Vec<String> = round_tools
+            .iter()
+            .filter_map(|s| {
+                s.pointer("/function/name")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+            })
+            .collect();
+        let callable_refs: Vec<&str> = callable_tool_names.iter().map(String::as_str).collect();
+        let has_callable = |name: &str| callable_refs.contains(&name);
+
         let base = if base_override.map(str::trim).unwrap_or("").is_empty() {
             if minimal_mode {
-                tool_adapt::minimal_frontier_system_lead(profile)
+                tool_adapt::minimal_frontier_system_lead_for_tools(profile, &callable_refs)
             } else if lean_cold_start {
-                lean_local_system_lead(profile)
+                lean_local_system_lead_for_tools(profile, &callable_refs)
             } else {
-                tool_adapt::adapt_system_prompt_for_profile(&raw_base, profile)
+                tool_adapt::adapt_system_prompt_for_profile_and_tools(
+                    &raw_base,
+                    profile,
+                    &callable_refs,
+                )
             }
         } else {
-            tool_adapt::adapt_system_prompt_for_profile(&raw_base, profile)
+            tool_adapt::adapt_system_prompt_for_profile_and_tools(
+                &raw_base,
+                profile,
+                &callable_refs,
+            )
         };
-        let mut sections = vec![base];
+        let mut sections = vec![base.clone()];
+        if !profile.is_cloud && include_pinned_guardrails {
+            if let Some(pinned) = self.load_pinned_guardrails_block() {
+                sections.push(pinned);
+            }
+        }
         let soul = self.read_memory_file("SOUL.md");
         let soul_trimmed = soul.trim();
         if !soul_trimmed.is_empty() {
@@ -250,13 +376,13 @@ impl ModestyRuntime {
                     cap_prompt_section(
                         &soul_raw,
                         800,
-                        "[... truncated; call read_file(\"~/.modesty/SOUL.md\") if needed ...]",
+                        "[... truncated; full text at ~/.modesty/SOUL.md ...]",
                     )
                 } else {
                     cap_prompt_section(
                         &soul_raw,
                         2_048,
-                        "[... truncated; read ~/.modesty/SOUL.md if needed ...]",
+                        "[... truncated; full text at ~/.modesty/SOUL.md ...]",
                     )
                 };
                 sections.push(format!(
@@ -271,13 +397,13 @@ impl ModestyRuntime {
                 cap_prompt_section(
                     user_trimmed,
                     512,
-                    "[... truncated; call read_file(\"~/.modesty/USER.md\") if needed ...]",
+                    "[... truncated; full text at ~/.modesty/USER.md ...]",
                 )
             } else {
                 cap_prompt_section(
                     user_trimmed,
                     2_048,
-                    "[... truncated; read ~/.modesty/USER.md if needed ...]",
+                    "[... truncated; full text at ~/.modesty/USER.md ...]",
                 )
             };
             sections.push(format!(
@@ -291,13 +417,13 @@ impl ModestyRuntime {
                 cap_prompt_section(
                     &firm_orders_md,
                     4_096,
-                    "[... truncated; call read_file(\"~/.modesty/orders.firm.md\") if needed ...]",
+                    "[... truncated; full text at ~/.modesty/orders.firm.md ...]",
                 )
             } else {
                 cap_prompt_section(
                     &firm_orders_md,
                     8_192,
-                    "[... truncated; read ~/.modesty/orders.firm.md if needed ...]",
+                    "[... truncated; full text at ~/.modesty/orders.firm.md ...]",
                 )
             };
             sections.push(format!(
@@ -308,7 +434,7 @@ impl ModestyRuntime {
         if !owner_orders_md.is_empty() {
             let orders_body = if lean_cold_start && owner_orders_md.len() > 512 {
                 format!(
-                    "General Orders active at ~/.modesty/ORDERS.md ({} bytes); read on demand if needed.",
+                    "General Orders active at ~/.modesty/ORDERS.md ({} bytes).",
                     owner_orders_md.len()
                 )
             } else if lean_cold_start {
@@ -317,7 +443,7 @@ impl ModestyRuntime {
                 cap_prompt_section(
                     &owner_orders_md,
                     2_048,
-                    "[... truncated; read ~/.modesty/ORDERS.md if needed ...]",
+                    "[... truncated; full text at ~/.modesty/ORDERS.md ...]",
                 )
             };
             sections.push(format!(
@@ -328,17 +454,28 @@ impl ModestyRuntime {
         let memory_clean = strip_generated_prompt_sections(memory.trim());
         if !memory_clean.is_empty() {
             let memory_body = if lean_cold_start && memory_clean.len() > 512 {
-                format!(
-                    "`~/.modesty/MEMORY.md` ({} bytes) available via `read_file` / `hindsight_recall`.",
-                    memory_clean.len()
-                )
+                match (has_callable("read_file"), has_callable("hindsight_recall")) {
+                    (true, true) => format!(
+                        "`~/.modesty/MEMORY.md` ({} bytes) available via `read_file` / `hindsight_recall`.",
+                        memory_clean.len()
+                    ),
+                    (false, true) => format!(
+                        "`~/.modesty/MEMORY.md` ({} bytes) available via `hindsight_recall`.",
+                        memory_clean.len()
+                    ),
+                    (true, false) => format!(
+                        "`~/.modesty/MEMORY.md` ({} bytes) available via `read_file`.",
+                        memory_clean.len()
+                    ),
+                    (false, false) => format!("`~/.modesty/MEMORY.md` ({} bytes).", memory_clean.len()),
+                }
             } else if lean_cold_start {
                 memory_clean
             } else {
                 cap_prompt_section(
                     &memory_clean,
                     3_072,
-                    "[... truncated; call read_file(\"~/.modesty/MEMORY.md\") or hindsight_recall ...]",
+                    "[... truncated; full text at ~/.modesty/MEMORY.md ...]",
                 )
             };
             sections.push(format!(
@@ -351,36 +488,35 @@ impl ModestyRuntime {
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "MODESTY.md".to_string());
-            let pointer = format!(
-                "[... truncated; call read_file(\"{}\") if needed ...]",
-                rule_path.display()
-            );
+            let pointer = format!("[... truncated; full text at {} ...]", rule_path.display());
             let rules_body = if lean_cold_start {
-                cap_prompt_section(&rules, 1_536, &pointer)
+                cap_prompt_section(&rules, 4_600, &pointer)
             } else {
-                cap_prompt_section(&rules, 4_096, &pointer)
+                cap_prompt_section(&rules, 6_144, &pointer)
             };
             sections.push(format!(
                 "## Repository Rules (`{rule_label}`)\n{rules_body}"
             ));
         }
         // Module 4: Deterministic sorted 1-line skill catalog (full body loaded on demand via load_skill)
-        let skill_reg = SkillRegistry::scan(&self.data_dir_path(), Path::new(&self.config.cwd));
-        if !skill_reg.is_empty() {
-            let raw_skills = skill_reg.render_catalog();
-            let skills_body = if lean_cold_start {
-                cap_prompt_section(
-                    &raw_skills,
-                    2_048,
-                    "[... truncated; call load_skill(name=\"...\") or inspect ~/.modesty/skills ...]",
-                )
-            } else {
-                raw_skills
-            };
-            sections.push(format!(
-                "## Available Skills (call `load_skill` to read full instructions)\n{}",
-                skills_body
-            ));
+        if has_callable("load_skill") {
+            let skill_reg = SkillRegistry::scan(&self.data_dir_path(), Path::new(&self.config.cwd));
+            if !skill_reg.is_empty() {
+                let raw_skills = skill_reg.render_catalog();
+                let skills_body = if lean_cold_start {
+                    cap_prompt_section(
+                        &raw_skills,
+                        2_048,
+                        "[... truncated; call load_skill(name=\"...\") or inspect ~/.modesty/skills ...]",
+                    )
+                } else {
+                    raw_skills
+                };
+                sections.push(format!(
+                    "## Available Skills (call `load_skill` to read full instructions)\n{}",
+                    skills_body
+                ));
+            }
         }
         // Deferred MCP plugin catalog (keeps base prompt lean while preserving KV cache determinism)
         let eager_list = self.effective_eager_plugins_for_scope(scope);
@@ -391,7 +527,7 @@ impl ModestyRuntime {
             let plugins = self.plugins.lock().await;
             plugins.deferred_plugin_catalog(allowed_plugins, &eager_list)
         };
-        if !deferred_catalog.is_empty() {
+        if !deferred_catalog.is_empty() && has_callable("mcp_plugin") {
             let catalog_body = if lean_cold_start {
                 cap_prompt_section(
                     &deferred_catalog,
@@ -433,32 +569,105 @@ impl ModestyRuntime {
             sections.push(scope_note);
         }
         if !lean_cold_start {
-            let proprio_enabled = self.senses.proprio_config().enabled;
-            // MOD-262: hide extended tools whose extension domain is disabled.
-            let ext_list: Vec<&str> = Self::EXTENDED_BUILTIN_TOOL_NAMES
-                .iter()
-                .copied()
-                .filter(|n| {
-                    (proprio_enabled || *n != "body_state")
-                        && self.extended_tool_enabled_for_controls(n)
-                })
-                .collect();
             let memory_line = if self.hindsight.base_url.is_empty() {
                 "- Hindsight long-term memory is not configured on this workstation (set `hindsight_url` to enable).".to_string()
             } else {
-                format!("- Hindsight long-term memory is active on `{}` (bank `{}`): use `hindsight_recall` to retrieve past facts and `memory_update` / `hindsight_retain` to save durable facts.", self.hindsight.base_url, hs_bank)
+                let mut actions: Vec<&str> = Vec::new();
+                if has_callable("hindsight_recall") {
+                    actions.push("`hindsight_recall` to retrieve past facts");
+                }
+                match (
+                    has_callable("memory_update"),
+                    has_callable("hindsight_retain"),
+                ) {
+                    (true, true) => {
+                        actions.push("`memory_update` / `hindsight_retain` to save durable facts")
+                    }
+                    (true, false) => actions.push("`memory_update` to save durable facts"),
+                    (false, true) => actions.push("`hindsight_retain` to save durable facts"),
+                    (false, false) => {}
+                }
+                if actions.is_empty() {
+                    format!(
+                        "- Hindsight long-term memory is active on `{}` (bank `{}`).",
+                        self.hindsight.base_url, hs_bank
+                    )
+                } else {
+                    format!(
+                        "- Hindsight long-term memory is active on `{}` (bank `{}`): use {}.",
+                        self.hindsight.base_url,
+                        hs_bank,
+                        actions.join(" and ")
+                    )
+                }
             };
+            let mut ext_lines = vec![memory_line];
+            if has_callable("describe_tool") && !base.contains("describe_tool") {
+                ext_lines.push(
+                    "- Call `describe_tool` for on-demand schemas of deferred built-in tools."
+                        .to_string(),
+                );
+            }
             sections.push(format!(
-                "## Extended Tools & Memory\n\
-                 {}\n\
-                 - Extended built-in tools (call `describe_tool` for exact parameters, or invoke directly): {}.\n\
-                 - Use `subagent` for parallel specialist subtasks, `bg_task`/`job` for long-running processes{}.",
-                memory_line,
-                ext_list.join(", "),
-                if self.config.extension_controls.sites_enabled { ", and `tailscale_site` (tailnet-only unless Funnel is requested) to host or proxy local web apps" } else { "" }
+                "## Extended Tools & Memory\n{}",
+                ext_lines.join("\n")
             ));
         }
         sections.join("\n\n")
+    }
+
+    /// Read-only snapshot of the exact frozen system prompt, pinned guardrails, and active
+    /// tool specs used by offline/live RSI eval gating without mutating runtime state.
+    pub async fn rsi_prompt_spec(
+        &self,
+        model_override: Option<&str>,
+        harness_override: Option<HarnessMode>,
+        include_pinned_guardrails: bool,
+    ) -> RsiPromptSpec {
+        let model = match model_override.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(m) => m.to_string(),
+            None => self.active_model().await,
+        };
+        let harness_mode = match harness_override {
+            Some(m) => m,
+            None => self.active_harness_mode().await,
+        };
+        let profile = self.basalt.model_profile(&model);
+        let pinned_guardrails_block = if !profile.is_cloud && include_pinned_guardrails {
+            self.load_pinned_guardrails_block()
+        } else {
+            None
+        };
+        let base_system_prompt = self
+            .compose_system_prompt_with_options(None, &profile, None, Some(harness_mode), false)
+            .await;
+        let system_prompt = if !profile.is_cloud && include_pinned_guardrails {
+            self.compose_system_prompt_with_options(None, &profile, None, Some(harness_mode), true)
+                .await
+        } else {
+            base_system_prompt.clone()
+        };
+        let tools = self
+            .turn_tool_specs_for_profile_with_mode(
+                None,
+                false,
+                false,
+                false,
+                &profile,
+                Some(harness_mode),
+            )
+            .await
+            .into_owned();
+        RsiPromptSpec {
+            model,
+            harness_mode,
+            is_cloud: profile.is_cloud,
+            is_tir: profile.is_tir,
+            base_system_prompt,
+            system_prompt,
+            pinned_guardrails_block,
+            tools,
+        }
     }
 
     /// Return a deterministic message-0 system prompt frozen for the lifetime of `session_id`
@@ -512,6 +721,27 @@ impl ModestyRuntime {
         let cur_mem = self.read_memory_file("MEMORY.md");
         let cur_user = self.read_memory_file("USER.md");
         let cur_soul = self.read_memory_file("SOUL.md");
+        // MOD-288: a frozen head is only valid for the exact scope definition and the
+        // orders/repo-rules bytes compose baked into it — not just the scope name.
+        let scope_fingerprint = scope
+            .map(|s| serde_json::to_string(s).unwrap_or_else(|_| s.name.clone()))
+            .unwrap_or_default();
+        let head_inputs_fingerprint = {
+            let dir = self.data_dir_path();
+            let pinned_raw =
+                std::fs::read_to_string(dir.join(PINNED_GUARDRAILS_FILE)).unwrap_or_default();
+            let mut fp = format!(
+                "{}\0{}\0{}",
+                read_orders_md_capped(&firm_orders_md_path(&dir)),
+                read_orders_md_capped(&orders_md_path(&dir)),
+                pinned_raw
+            );
+            if let Some((_, rules)) = load_repo_rules(Path::new(&self.config.cwd)) {
+                fp.push('\0');
+                fp.push_str(&rules);
+            }
+            fp
+        };
 
         let cached_outcome = {
             let mut map = self
@@ -521,6 +751,8 @@ impl ModestyRuntime {
             if let Some(entry) = map.get_mut(session_id) {
                 if !entry.system_prompt.is_empty()
                     && entry.scope_name == scope_name
+                    && entry.scope_fingerprint == scope_fingerprint
+                    && entry.head_inputs_fingerprint == head_inputs_fingerprint
                     && entry.base_prompt == base_prompt
                     && entry.model_mode_key == mode_key
                     && entry.user_md_snapshot.trim() == cur_user.trim()
@@ -572,6 +804,8 @@ impl ModestyRuntime {
                     user_md_snapshot: cur_user,
                     soul_md_snapshot: cur_soul,
                     scope_name,
+                    scope_fingerprint,
+                    head_inputs_fingerprint,
                     base_prompt,
                     model_mode_key: mode_key,
                     last_used_seq: seq,
@@ -630,6 +864,8 @@ impl ModestyRuntime {
                 user_md_snapshot: String::new(),
                 soul_md_snapshot: String::new(),
                 scope_name: None,
+                scope_fingerprint: String::new(),
+                head_inputs_fingerprint: String::new(),
                 base_prompt: String::new(),
                 model_mode_key: String::new(),
                 last_used_seq: seq,
@@ -979,13 +1215,26 @@ impl ModestyRuntime {
     }
 }
 
-/// Truncate `text` at a UTF-8 char boundary <= `max_bytes`, appending `pointer` if truncated.
+/// Truncate `text` at a UTF-8 char boundary <= `max_bytes`, preferring a clean
+/// newline or whitespace boundary near the limit so prompt sections never end mid-word,
+/// and appending `pointer` if truncated.
 pub(crate) fn cap_prompt_section(text: &str, max_bytes: usize, pointer: &str) -> String {
     if text.len() <= max_bytes {
         return text.to_string();
     }
-    let end = text.floor_char_boundary(max_bytes);
-    let head = text[..end].trim_end();
+    let hard_end = text.floor_char_boundary(max_bytes);
+    let slice = &text[..hard_end];
+    let min_keep = (hard_end * 3) / 4;
+    let soft_end = slice
+        .rfind('\n')
+        .filter(|&pos| pos >= min_keep)
+        .or_else(|| {
+            slice
+                .rfind(|c: char| c.is_whitespace())
+                .filter(|&pos| pos >= min_keep)
+        })
+        .unwrap_or(hard_end);
+    let head = text[..soft_end].trim_end();
     if pointer.is_empty() {
         head.to_string()
     } else if head.is_empty() {
@@ -995,22 +1244,103 @@ pub(crate) fn cap_prompt_section(text: &str, max_bytes: usize, pointer: &str) ->
     }
 }
 
-/// Terse system lead for `HarnessMode::Lean` that preserves `read_file`/`search_files`/TIR,
-/// `self_rebuild`, `file_attach`, `web_search`/`web_fetch`, and authority rules in ~450-520 bytes.
-pub(crate) fn lean_local_system_lead(profile: &ModelProfile) -> String {
+pub(crate) fn lean_local_system_lead_for_tools(
+    profile: &ModelProfile,
+    callable_tool_names: &[&str],
+) -> String {
+    let has = |name: &str| callable_tool_names.contains(&name);
+    let mut lines = vec!["You are Modesty, a self-modifiable Rust agent harness.".to_string()];
+
     if profile.is_tir {
-        "You are Modesty, a self-modifiable Rust agent harness.\n\
-         Prefer parallel read-only calls (`read_file`, `search_files`, `hindsight_recall`) and native TIR (`python_calc`, `sys_probe`, `sandbox_*`); use `edit_file`/`write_file` and `terminal` for edits/commands.\n\
-         Self-edits: `~/modesty` (`SELF_MAP.md`) -> `self_rebuild` (never weaken safety/redaction/audit). Share files via `file_attach`; use `web_search`/`web_fetch` for external facts.\n\
-         Authority: safety > turn/`/plan` > General Orders > `/goal`/loops. Verify with real tool output."
-            .to_string()
+        let mut reads: Vec<&str> = vec![
+            "`fs_inspect`",
+            "`python_calc`",
+            "`sandbox_shell`",
+            "`sandbox_test`",
+            "`sandbox_diff`",
+            "`kb_recall`",
+        ];
+        for (name, formatted) in [
+            ("read_file", "`read_file`"),
+            ("search_files", "`search_files`"),
+            ("hindsight_recall", "`hindsight_recall`"),
+            ("sys_probe", "`sys_probe`"),
+        ] {
+            if has(name) {
+                reads.push(formatted);
+            }
+        }
+        let mut writes: Vec<&str> = Vec::new();
+        if has("edit_file") {
+            writes.push("`edit_file`");
+        }
+        if has("write_file") {
+            writes.push("`write_file`");
+        }
+        let mut ops: Vec<String> = Vec::new();
+        if !writes.is_empty() {
+            ops.push(writes.join("/"));
+        }
+        if has("terminal") {
+            ops.push("`terminal`".to_string());
+        }
+        let ops_tail = if ops.is_empty() {
+            String::new()
+        } else {
+            format!("; use {} for edits/commands", ops.join(" and "))
+        };
+        lines.push(format!(
+            "Prefer parallel read-only/TIR calls ({}){ops_tail}.",
+            reads.join(", ")
+        ));
     } else {
-        "You are Modesty, a self-modifiable Rust agent harness.\n\
-         Use `read_file`, `search_files`, `edit_file`/`write_file`, `terminal`, and `hindsight_recall` for workspace and memory work.\n\
-         Self-edits: `~/modesty` (`SELF_MAP.md`) -> `self_rebuild` (never weaken safety/redaction/audit). Share files via `file_attach`; use `web_search`/`web_fetch` for external facts.\n\
-         Authority: safety > turn/`/plan` > General Orders > `/goal`/loops. Verify with real tool output."
-            .to_string()
+        let mut used: Vec<&str> = Vec::new();
+        for (name, formatted) in [
+            ("read_file", "`read_file`"),
+            ("search_files", "`search_files`"),
+            ("list_dir", "`list_dir`"),
+            ("edit_file", "`edit_file`"),
+            ("write_file", "`write_file`"),
+            ("terminal", "`terminal`"),
+            ("hindsight_recall", "`hindsight_recall`"),
+        ] {
+            if has(name) {
+                used.push(formatted);
+            }
+        }
+        if !used.is_empty() {
+            lines.push(format!(
+                "Use {} for workspace and memory work.",
+                used.join(", ")
+            ));
+        }
     }
+
+    let mut self_line = if has("self_rebuild") {
+        "Self-edits: `~/modesty` (`SELF_MAP.md`) -> `self_rebuild` (never weaken safety/redaction/audit).".to_string()
+    } else {
+        "Self-edits: `~/modesty` (`SELF_MAP.md`; never weaken safety/redaction/audit).".to_string()
+    };
+    if has("file_attach") {
+        self_line.push_str(" Share files via `file_attach`.");
+    }
+    match (has("web_search"), has("web_fetch")) {
+        (true, true) => self_line.push_str(" Use `web_search`/`web_fetch` for external facts."),
+        (true, false) => self_line.push_str(" Use `web_search` for external facts."),
+        (false, true) => self_line.push_str(" Use `web_fetch` for external facts."),
+        (false, false) => {}
+    }
+    lines.push(self_line);
+    lines.push(
+        "Authority: safety > turn > General Orders > goals. Verify with real tool output."
+            .to_string(),
+    );
+    if has("describe_tool") {
+        lines.push(
+            "Call `describe_tool` for on-demand schemas of deferred built-in tools.".to_string(),
+        );
+    }
+    lines.join("\n")
 }
 
 /// Strip local-TIR routing guardrails (e.g. `RSI Learned Routing & Tool Guardrails`) from
@@ -1300,6 +1630,16 @@ mod prompt_efficiency_tests {
         let utf8 = "a🦀b";
         // 'a' is 1 byte, '🦀' is 4 bytes (bytes 1..5). Capping at 3 bytes must back up to 1.
         assert_eq!(cap_prompt_section(utf8, 3, "[more]"), "a\n[more]");
+
+        // Prefer a clean whitespace/newline break near max_bytes instead of chopping mid-word.
+        let prose =
+            "First line stays intact.\nSecond sentence ends cleanly before cutoff_word_tail.";
+        let capped = cap_prompt_section(prose, 68, "[more]");
+        assert!(
+            !capped.contains("cutoff_w"),
+            "must not chop mid-word: {capped}"
+        );
+        assert!(capped.ends_with("before\n[more]"), "got: {capped}");
     }
 
     #[tokio::test]
@@ -1319,7 +1659,7 @@ mod prompt_efficiency_tests {
         let big_firm = format!("# Firm Orders\n{}", "F".repeat(5000));
         let big_orders = format!("# Orders\n1. Verify edits.\n{}", "O".repeat(3000));
         let big_memory = format!("# Memory\n- Fact 1\n{}", "M".repeat(4000));
-        let big_rules = format!("# Repo Rules\n{}", "R".repeat(5000));
+        let big_rules = format!("# Repo Rules\n{}", "R".repeat(6500));
 
         std::fs::write(data_dir.join("SOUL.md"), &big_soul).unwrap();
         std::fs::write(data_dir.join("USER.md"), &big_user).unwrap();
@@ -1341,11 +1681,18 @@ mod prompt_efficiency_tests {
             .compose_system_prompt_for_scope_and_profile(None, &tir)
             .await;
         assert!(std_prompt.contains("## Extended Tools & Memory"));
-        assert!(std_prompt.contains("[... truncated; read ~/.modesty/SOUL.md if needed ...]"));
-        assert!(std_prompt.contains("[... truncated; read ~/.modesty/USER.md if needed ...]"));
-        assert!(std_prompt.contains("[... truncated; read ~/.modesty/ORDERS.md if needed ...]"));
-        assert!(std_prompt.contains("call read_file(\"~/.modesty/MEMORY.md\") or hindsight_recall"));
-        assert!(std_prompt.contains("call read_file(") && std_prompt.contains("AGENTS.md"));
+        assert!(std_prompt.contains("[... truncated; full text at ~/.modesty/SOUL.md ...]"));
+        assert!(std_prompt.contains("[... truncated; full text at ~/.modesty/USER.md ...]"));
+        assert!(std_prompt.contains("[... truncated; full text at ~/.modesty/ORDERS.md ...]"));
+        assert!(std_prompt.contains("[... truncated; full text at ~/.modesty/MEMORY.md ...]"));
+        assert!(
+            std_prompt.contains("[... truncated; full text at ")
+                && std_prompt.contains("AGENTS.md")
+        );
+        assert!(!std_prompt.contains("call read_file"));
+        assert!(std_prompt.contains("`describe_tool`"));
+        assert!(!std_prompt.contains("`self_rebuild`"));
+        assert!(!std_prompt.contains("`subagent`"));
         // Firm orders cap at 8192 in Standard so 5KB fits cleanly.
         assert!(std_prompt.contains(&big_firm));
 
@@ -1357,7 +1704,8 @@ mod prompt_efficiency_tests {
         assert!(lean_prompt.len() < std_prompt.len());
         assert!(!lean_prompt.contains("## Extended Tools & Memory"));
         assert!(!lean_prompt.contains("RSI Learned Routing"));
-        assert!(lean_prompt.contains("`self_rebuild`"));
+        assert!(lean_prompt.contains("`describe_tool`"));
+        assert!(!lean_prompt.contains("`self_rebuild`"));
         assert!(lean_prompt.contains("`file_attach`"));
         assert!(lean_prompt.contains("General Orders active at ~/.modesty/ORDERS.md"));
         assert!(!lean_prompt.contains(&"O".repeat(200)));
@@ -1366,7 +1714,21 @@ mod prompt_efficiency_tests {
                 && lean_prompt.contains("hindsight_recall")
         );
         assert!(!lean_prompt.contains(&"M".repeat(200)));
-        assert!(lean_prompt.contains("read_file(\"~/.modesty/orders.firm.md\")"));
+        assert!(lean_prompt.contains("[... truncated; full text at ~/.modesty/orders.firm.md ...]"));
+        assert!(!lean_prompt.contains("call read_file"));
+
+        // 2b. AGENTS.md up to 4,600 bytes is preserved untruncated in lean_cold_start (Lean & Minimal).
+        let medium_rules = format!("# Repo Rules\n{}", "G".repeat(4200));
+        std::fs::write(repo_dir.join("AGENTS.md"), &medium_rules).unwrap();
+        let lean_medium_rules = rt
+            .compose_system_prompt_for_scope_and_profile(None, &tir)
+            .await;
+        assert!(lean_medium_rules.contains(&medium_rules));
+        assert!(!lean_medium_rules.contains(&format!(
+            "full text at {}",
+            repo_dir.join("AGENTS.md").display()
+        )));
+        std::fs::write(repo_dir.join("AGENTS.md"), &big_rules).unwrap();
 
         // 3. Mid-session mode switch (Standard -> Lean) updates FrozenSessionPrompt instead of
         //    returning a stale Standard prompt, and Lean MEMORY.md SafeAppend still works!
@@ -1528,5 +1890,368 @@ mod prompt_efficiency_tests {
         let p4 = rt.resolve_pinned_tail_notes(&sid, 9, 8, Some(goal_v2.to_string()));
         assert_eq!(p4.len(), 3);
         assert!(p4[2].1.contains("Ship harness fixes v2"));
+    }
+
+    #[tokio::test]
+    async fn pinned_guardrails_injection_respects_budget_local_only_and_prompt_spec() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            cwd: tmp.path().to_string_lossy().to_string(),
+            model: "glimmer-1.5-abliterated".to_string(),
+            harness_mode: HarnessMode::Minimal,
+            ..Default::default()
+        };
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+
+        // Missing file -> None
+        assert!(rt.load_pinned_guardrails_block().is_none());
+
+        // Malformed file -> None
+        std::fs::write(data_dir.join(PINNED_GUARDRAILS_FILE), "{not valid json").unwrap();
+        assert!(rt.load_pinned_guardrails_block().is_none());
+
+        // Active rules sorted by (last_eval_delta desc, promoted_at desc) & packed <= 300 tokens / 1200 bytes.
+        let huge_rule = format!("- **Oversized**: {}", "word ".repeat(350));
+        let doc = serde_json::json!({
+            "version": 1,
+            "max_tokens": 300,
+            "rules": [
+                {
+                    "id": "rule_low",
+                    "text": "- **Read Before Edit**: Always read_file before edit_file.",
+                    "status": "active",
+                    "promoted_at": "2026-12-21T10:00:00Z",
+                    "last_eval_delta": 0.05
+                },
+                {
+                    "id": "rule_rolled_back",
+                    "text": "- **Rolled Back Rule**: Should never appear.",
+                    "status": "rolled_back",
+                    "promoted_at": "2026-12-21T12:00:00Z",
+                    "last_eval_delta": 0.99
+                },
+                {
+                    "id": "rule_high",
+                    "text": "- **TIR Routing**: Prefer native fs_inspect and read_file over chained terminal.",
+                    "status": "active",
+                    "promoted_at": "2026-12-21T11:00:00Z",
+                    "last_eval_delta": 0.25
+                },
+                {
+                    "id": "rule_huge",
+                    "text": huge_rule,
+                    "status": "active",
+                    "promoted_at": "2026-12-21T12:00:00Z",
+                    "last_eval_delta": 0.50
+                }
+            ]
+        });
+        std::fs::write(
+            data_dir.join(PINNED_GUARDRAILS_FILE),
+            serde_json::to_string_pretty(&doc).unwrap(),
+        )
+        .unwrap();
+
+        let block = rt.load_pinned_guardrails_block().unwrap();
+        assert!(block.starts_with(PINNED_GUARDRAILS_HEADER));
+        assert!(block.len() <= PINNED_GUARDRAILS_MAX_BYTES);
+        assert!(estimate_pinned_tokens(&block) <= PINNED_GUARDRAILS_MAX_TOKENS);
+        assert!(!block.contains("Rolled Back Rule"));
+        assert!(!block.contains("Oversized"));
+        let hi_pos = block.find("TIR Routing").unwrap();
+        let lo_pos = block.find("Read Before Edit").unwrap();
+        assert!(hi_pos < lo_pos, "higher last_eval_delta must sort first");
+
+        // Local Glimmer in Minimal, Standard, Lean, Auto receives pinned guardrails.
+        let glimmer =
+            ModelProfile::from_model_and_tir_mode("glimmer-1.5-abliterated", "kernel_merge");
+        for mode in [
+            HarnessMode::Standard,
+            HarnessMode::Lean,
+            HarnessMode::Minimal,
+            HarnessMode::Auto,
+        ] {
+            let p = rt
+                .compose_system_prompt_with_options(None, &glimmer, None, Some(mode), true)
+                .await;
+            assert!(
+                p.contains(PINNED_GUARDRAILS_HEADER),
+                "local Glimmer must include pinned guardrails in {mode:?}"
+            );
+            let p_without = rt
+                .compose_system_prompt_with_options(None, &glimmer, None, Some(mode), false)
+                .await;
+            assert!(!p_without.contains(PINNED_GUARDRAILS_HEADER));
+        }
+
+        // Cloud models (both frontier & non-frontier) NEVER receive pinned guardrails.
+        for cloud_id in [
+            "nous/anthropic/claude-sonnet-4.6",
+            "openrouter/deepseek/deepseek-chat",
+        ] {
+            let cp = ModelProfile::from_model_and_tir_mode(cloud_id, "off");
+            let prompt = rt
+                .compose_system_prompt_with_options(
+                    None,
+                    &cp,
+                    None,
+                    Some(HarnessMode::Standard),
+                    true,
+                )
+                .await;
+            assert!(
+                !prompt.contains(PINNED_GUARDRAILS_HEADER),
+                "cloud model {cloud_id} must never receive pinned guardrails"
+            );
+        }
+
+        // Session head stays pinned across turns when unchanged, and rebuilds when pinned_guardrails.json changes.
+        let sid = rt.create_session().await;
+        let (h1, _) = rt
+            .session_system_prompt_and_memory_delta_for_profile(&sid, None, &glimmer)
+            .await;
+        assert!(h1.contains("TIR Routing"));
+        let (h2, _) = rt
+            .session_system_prompt_and_memory_delta_for_profile(&sid, None, &glimmer)
+            .await;
+        assert_eq!(h1, h2);
+
+        let updated_doc = serde_json::json!({
+            "version": 1,
+            "rules": [{
+                "id": "rule_v2",
+                "text": "- **Updated Rule**: Fresh verified rule.",
+                "status": "active",
+                "promoted_at": "2026-12-21T13:00:00Z",
+                "last_eval_delta": 0.40
+            }]
+        });
+        std::fs::write(
+            data_dir.join(PINNED_GUARDRAILS_FILE),
+            serde_json::to_string_pretty(&updated_doc).unwrap(),
+        )
+        .unwrap();
+        let (h3, _) = rt
+            .session_system_prompt_and_memory_delta_for_profile(&sid, None, &glimmer)
+            .await;
+        assert_ne!(h3, h1);
+        assert!(h3.contains("Updated Rule"));
+
+        // rsi_prompt_spec is strictly read-only (does not mutate live_model or live_harness_mode).
+        let spec = rt
+            .rsi_prompt_spec(Some("qwen4-35b-a3b"), Some(HarnessMode::Standard), false)
+            .await;
+        assert_eq!(spec.model, "qwen4-35b-a3b");
+        assert_eq!(spec.harness_mode, HarnessMode::Standard);
+        assert!(!spec.is_cloud);
+        assert!(spec.pinned_guardrails_block.is_none());
+        assert_eq!(spec.system_prompt, spec.base_system_prompt);
+        assert!(!spec.system_prompt.contains(PINNED_GUARDRAILS_HEADER));
+        assert!(!spec.tools.is_empty());
+        assert_eq!(rt.active_model().await, "glimmer-1.5-abliterated");
+        assert_eq!(rt.active_harness_mode().await, HarnessMode::Minimal);
+
+        let spec_with = rt.rsi_prompt_spec(None, None, true).await;
+        assert!(spec_with.pinned_guardrails_block.is_some());
+        assert!(spec_with.system_prompt.contains("Updated Rule"));
+        assert!(!spec_with.base_system_prompt.contains("Updated Rule"));
+    }
+
+    #[tokio::test]
+    async fn prompt_to_tool_alignment_across_modes_and_profiles() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(data_dir.join("MEMORY.md"), "M".repeat(1200)).unwrap();
+
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            cwd: tmp.path().to_string_lossy().to_string(),
+            hindsight_url: "http://127.0.0.1:8888".to_string(),
+            ..Default::default()
+        };
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let cfg_non_tir = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            cwd: tmp.path().to_string_lossy().to_string(),
+            hindsight_url: "http://127.0.0.1:8888".to_string(),
+            tir_mode: "off".to_string(),
+            ..Default::default()
+        };
+        let rt_non_tir = ModestyRuntime::init(cfg_non_tir, SecretVault::in_memory()).unwrap();
+
+        let tir = ModelProfile::from_model_and_tir_mode("glimmer-1.5-abliterated", "kernel_merge");
+        let non_tir_local = ModelProfile::from_model_and_tir_mode("glimmer-1.5-abliterated", "off");
+        let frontier =
+            ModelProfile::from_model_and_tir_mode("nous/anthropic/claude-sonnet-4.6", "off");
+
+        let deferred_tools = [
+            "subagent",
+            "bg_task",
+            "job",
+            "self_rebuild",
+            "tailscale_site",
+            "hindsight_retain",
+            "hindsight_reflect",
+            "session_stats",
+            "body_state",
+            "apply_verified_diff",
+        ];
+        let situational_tools = ["plan_set", "plan_step", "goal_update", "loop_track"];
+        let tir_tools = [
+            "fs_inspect",
+            "python_calc",
+            "sandbox_shell",
+            "sandbox_test",
+            "sandbox_diff",
+            "kb_recall",
+        ];
+
+        for (rt_ref, profile) in [(&rt, &tir), (&rt_non_tir, &non_tir_local), (&rt, &frontier)] {
+            for mode in [
+                HarnessMode::Standard,
+                HarnessMode::Lean,
+                HarnessMode::Minimal,
+            ] {
+                let spec = rt_ref
+                    .rsi_prompt_spec(Some(&profile.raw_model), Some(mode), false)
+                    .await;
+                let tool_names: Vec<&str> = spec
+                    .tools
+                    .iter()
+                    .filter_map(|s| s.pointer("/function/name").and_then(|v| v.as_str()))
+                    .collect();
+
+                for deferred in deferred_tools {
+                    if !tool_names.contains(&deferred) {
+                        assert!(
+                            !spec.system_prompt.contains(deferred),
+                            "mode={mode:?} model={} prompt names unadvertised deferred tool {deferred}:\n{}",
+                            profile.raw_model,
+                            spec.system_prompt
+                        );
+                    }
+                }
+                for sit in situational_tools {
+                    if !tool_names.contains(&sit) {
+                        assert!(
+                            !spec.system_prompt.contains(sit),
+                            "mode={mode:?} model={} prompt names unadvertised situational tool {sit}:\n{}",
+                            profile.raw_model,
+                            spec.system_prompt
+                        );
+                    }
+                }
+                if !tool_names.contains(&"mcp_plugin")
+                    && !tool_names.iter().any(|t| t.starts_with("mcp__"))
+                {
+                    assert!(
+                        !spec.system_prompt.contains("mcp_plugin"),
+                        "mode={mode:?} model={} prompt names mcp_plugin with no MCP tools",
+                        profile.raw_model
+                    );
+                }
+                if !tool_names.contains(&"read_file") {
+                    assert!(
+                        !spec.system_prompt.contains("read_file"),
+                        "mode={mode:?} model={} prompt names read_file when absent from tools",
+                        profile.raw_model
+                    );
+                }
+                if !profile.is_tir {
+                    for tir_tool in tir_tools {
+                        assert!(
+                            !spec.system_prompt.contains(tir_tool),
+                            "non-TIR mode={mode:?} model={} prompt names TIR tool {tir_tool}",
+                            profile.raw_model
+                        );
+                    }
+                } else {
+                    assert!(
+                        tool_names.contains(&"sys_probe"),
+                        "TIR mode={mode:?} must advertise sys_probe"
+                    );
+                }
+                assert!(!spec.system_prompt.contains("call read_file"));
+                assert_eq!(
+                    spec.system_prompt.matches("describe_tool").count(),
+                    1,
+                    "mode={mode:?} model={} should mention describe_tool exactly once",
+                    profile.raw_model
+                );
+            }
+        }
+
+        // KV-pin invariant: clear_session_tool_flags / latching situational flags must NOT change message 0.
+        let sid = rt.create_session().await;
+        rt.set_harness_mode(HarnessMode::Minimal).await;
+        let (head1, _) = rt
+            .session_system_prompt_and_memory_delta_for_profile(&sid, None, &frontier)
+            .await;
+        let _ = rt
+            .session_frozen_tool_flags(&sid, false, false, false)
+            .await;
+        rt.clear_session_tool_flags(&sid);
+        let _ = rt.session_frozen_tool_flags(&sid, true, true, true).await;
+        let (head2, _) = rt
+            .session_system_prompt_and_memory_delta_for_profile(&sid, None, &frontier)
+            .await;
+        assert_eq!(
+            head1, head2,
+            "message 0 must stay invariant across tool flag transitions"
+        );
+
+        // Regression 1: `--persona coder` in Standard non-TIR mode must NOT leak TIR tools.
+        let coder_prompt = persona_by_name("coder")
+            .expect("coder persona exists")
+            .system_prompt;
+        let composed_coder = rt
+            .compose_system_prompt_with_options(
+                None,
+                &frontier,
+                Some(coder_prompt),
+                Some(HarnessMode::Standard),
+                false,
+            )
+            .await;
+        assert!(composed_coder.contains("## Method"));
+        assert!(composed_coder.contains("## Reporting"));
+        for leaked in ["fs_inspect", "sandbox_shell", "sandbox_test", "in-GPU"] {
+            assert!(
+                !composed_coder.contains(leaked),
+                "Standard non-TIR coder prompt leaked {leaked}:\n{composed_coder}"
+            );
+        }
+
+        // Regression 2: custom config system_prompt mentioning uncallable mcp__* or self_rebuild
+        // must strip uncallable tool references in Standard mode (both TIR and non-TIR).
+        let custom_sys = "You are Modesty running on local Barbatos. Use `mcp__fleet__fleet_health` for fleet checks and `mcp__browser__browser_open` for web pages. SELF-MODIFICATION: Edit ~/modesty and run `self_rebuild`.";
+        for prof in [&tir, &frontier] {
+            let composed_custom = rt
+                .compose_system_prompt_with_options(
+                    None,
+                    prof,
+                    Some(custom_sys),
+                    Some(HarnessMode::Standard),
+                    false,
+                )
+                .await;
+            assert!(composed_custom.contains("SELF-MODIFICATION: Edit ~/modesty."));
+            for forbidden in [
+                "mcp__fleet__fleet_health",
+                "mcp__browser__browser_open",
+                "self_rebuild",
+            ] {
+                assert!(
+                    !composed_custom.contains(forbidden),
+                    "Standard custom prompt for {} leaked {forbidden}:\n{composed_custom}",
+                    prof.raw_model
+                );
+            }
+        }
     }
 }

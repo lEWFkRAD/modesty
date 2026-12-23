@@ -64,15 +64,27 @@ if (location.pathname === '/modesty') {
 
 <main id="main">
   <header id="statusbar">
-    <button id="menu-btn" title="Sessions" aria-label="Sessions">☰</button>
+    <button id="menu-btn" title="Sessions" aria-label="Sessions">
+      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4.2h11M2.5 8h11M2.5 11.8h11"/></svg>
+    </button>
     <button type="button" class="pill ok btn" id="basalt-pill" title="Open Controls"><span class="dot"></span><span class="pill-txt">Basalt: …</span></button>
     <span class="pill" id="think-pill" title="Thinking level">…</span>
     <span class="spacer"></span>
-    <button type="button" class="pill btn hbtn" id="goal-pill" title="Standing goal" style="display:none">🎯</button>
-    <button type="button" class="pill btn hbtn" id="plan-pill" title="Session plan" style="display:none">📋</button>
-    <button type="button" class="pill btn hbtn" id="docs-btn" title="Structured Docs (.sdoc)" aria-label="Structured Docs">📄</button>
-    <button type="button" class="pill btn hbtn" id="sites-btn" title="Tailscale Hosted Sites" aria-label="Tailscale Sites">🌐</button>
-    <button type="button" id="ctrl-btn" title="Controls &amp; Settings" aria-label="Controls">⚙</button>
+    <button type="button" class="pill btn hbtn" id="goal-pill" title="Standing goal" aria-label="Standing goal" style="display:none">
+      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2.2"/></svg>
+    </button>
+    <button type="button" class="pill btn hbtn" id="plan-pill" title="Session plan" aria-label="Session plan" style="display:none">
+      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="2.5" width="10" height="11" rx="1.6"/><path d="M5.5 6h5M5.5 8.8h5M5.5 11.4h3"/></svg>
+    </button>
+    <button type="button" class="pill btn hbtn" id="docs-btn" title="Structured Docs (.sdoc)" aria-label="Structured Docs">
+      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2.2h5.2l2.8 2.8v8.8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3.2a1 1 0 0 1 1-1z"/><path d="M9.2 2.2V5H12M5.5 8h5M5.5 10.6h3.5"/></svg>
+    </button>
+    <button type="button" class="pill btn hbtn" id="sites-btn" title="Tailscale Hosted Sites" aria-label="Tailscale Sites">
+      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="M2.6 8h10.8M8 2.4c1.6 1.5 2.4 3.4 2.4 5.6S9.6 12.1 8 13.6C6.4 12.1 5.6 10.2 5.6 8S6.4 3.9 8 2.4z"/></svg>
+    </button>
+    <button type="button" id="ctrl-btn" title="Controls &amp; Settings" aria-label="Controls">
+      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M12.2 3.8l-1.1 1.1M4.9 11.1l-1.1 1.1"/></svg>
+    </button>
   </header>
 
   <div id="todo-strip" aria-label="Task checklist">
@@ -89,7 +101,7 @@ if (location.pathname === '/modesty') {
       <div id="hairline" aria-hidden="true"></div>
       <input type="file" id="file-picker" multiple style="display:none"/>
       <button id="attach-btn" class="composer-ico-btn" type="button" title="Attach photos or files" aria-label="Attach photos or files">+</button>
-      <textarea id="msg" rows="1" placeholder="ask modesty anything…"></textarea>
+      <textarea id="msg" rows="1" placeholder="Ask Modesty…"></textarea>
       <button id="sight-btn" class="composer-ico-btn" type="button" title="Camera Eye/Hand Pointer (point at screen + say 'click that')" aria-label="Camera pointer">
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
       </button>
@@ -105,7 +117,7 @@ if (location.pathname === '/modesty') {
 <section id="gp-sheet" role="dialog" aria-modal="true" aria-label="Goal and Plan">
   <div class="sheet-handle"></div>
   <div class="sheet-head">
-    <span class="sheet-title">🎯 Goal &amp; 📋 Plan</span>
+    <span class="sheet-title">Goal &amp; Plan</span>
     <button type="button" class="sheet-close" id="gp-close" aria-label="Close">×</button>
   </div>
   <div class="sheet-group">
@@ -124,7 +136,7 @@ if (location.pathname === '/modesty') {
 <section id="docs-sheet" role="dialog" aria-modal="true" aria-label="Structured Docs">
   <div class="sheet-handle"></div>
   <div class="sheet-head">
-    <span class="sheet-title">📄 Structured Docs</span>
+    <span class="sheet-title">Structured Docs</span>
     <div style="display:flex;gap:6px;align-items:center">
       <button type="button" class="seg-btn" id="pwa-docs-back" style="display:none">← List</button>
       <button type="button" class="seg-btn" id="pwa-docs-mode" style="display:none">Source</button>
@@ -146,7 +158,7 @@ if (location.pathname === '/modesty') {
 <section id="sites-sheet" role="dialog" aria-modal="true" aria-label="Tailscale Hosted Sites">
   <div class="sheet-handle"></div>
   <div class="sheet-head">
-    <span class="sheet-title">🌐 Tailscale Sites</span>
+    <span class="sheet-title">Tailscale Sites</span>
     <div style="display:flex;gap:6px;align-items:center">
       <button type="button" class="seg-btn" id="pwa-sites-add-btn">+ Site</button>
       <button type="button" class="seg-btn" id="pwa-sites-refresh">↻</button>
@@ -185,7 +197,7 @@ if (location.pathname === '/modesty') {
 <section id="control-sheet" role="dialog" aria-modal="true" aria-label="Modesty Controls">
   <div class="sheet-handle"></div>
   <div class="sheet-head">
-    <span class="sheet-title">✦ Modesty Cockpit</span>
+    <span class="sheet-title">Modesty Cockpit</span>
     <button type="button" class="sheet-close" id="sheet-close" aria-label="Close">×</button>
   </div>
 

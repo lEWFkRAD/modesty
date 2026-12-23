@@ -17,7 +17,7 @@ Rules tighten as trust decreases. Every plugin falls into one of three tiers:
 
 | Tier | Description | Default Tool Policy | `readOnlyHint` Trust |
 | --- | --- | --- | --- |
-| **Tier 1: First-Party Catalog** | Audited connectors shipped in `crates/modesty-gateways/src/connectors.rs` (`mail`, `cloudflare`, `stripe`, `github`, `linear`, `slack`, `notion`, and future vetted catalog entries). | Read-only tools `Auto`; mutating tools `Confirm`. | Trusted (audited in repo). |
+| **Tier 1: First-Party Catalog** | Audited connectors shipped in `crates/modesty-gateways/src/connectors.rs` (`mail`, `cloudflare`, `stripe`, `github`, `gitlab`, `linear`, `slack`, `notion`, `expedia`, `figma`, `jira`, `sentry`, `airtable`, `hubspot`, `salesforce`, `shopify`, `google_calendar`, `google_drive`, `dropbox`, and future vetted catalog entries). | Read-only tools `Auto`; mutating tools `Confirm`. | Trusted (audited in repo). |
 | **Tier 2: Local Custom / Agent-Built** | User-installed or Modesty-agent-scaffolded stdio or local HTTP plugins in `~/.modesty/plugins/`. | All tools `Confirm` until the human approves explicit `read_only_tools`. | Do not auto-approve on server hint alone (target enforcement). |
 | **Tier 3: Third-Party / Remote** | Community plugins or remote Streamable HTTP MCP endpoints outside the first-party catalog. | All tools `Confirm` unless pinned in `read_only_tools` by the human; subject to firm policy locks. | Never auto-approve on server hint alone (target enforcement). |
 

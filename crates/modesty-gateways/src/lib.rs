@@ -19,10 +19,16 @@ mod doc_reader;
 mod oauth;
 pub mod peers;
 pub mod peers_worker;
+pub mod pro_billing;
+pub mod pro_connectors;
+pub mod pro_hosting;
 mod push;
 mod routes;
 mod sse_coalesce;
 mod telegram;
+pub mod tunnel;
+pub mod tunnel_cloudflare;
+pub mod tunnel_relay;
 mod voice_stream;
 mod web;
 
@@ -101,6 +107,11 @@ pub(crate) use routes::{
         api_set_scope_active, api_static_module, api_watch_status, api_watch_tick,
         api_webhook_sentinel, ScopeQuery,
     },
+    themes::{
+        api_themes_delete, api_themes_export_omarchy, api_themes_get, api_themes_list,
+        api_themes_push, api_themes_pushed, api_themes_qr_svg, api_themes_save,
+        api_themes_share_page,
+    },
     updates::{
         api_updates_check, api_updates_download, api_updates_manifest, api_updates_publish,
         api_updates_upload,
@@ -158,14 +169,29 @@ pub fn web_ui_html() -> String {
 pub struct AppState {
     pub runtime: Arc<ModestyRuntime>,
     pub peer_workers: Arc<peers_worker::PeerWorkerRegistry>,
+    pub setup: Arc<routes::setup::SetupManager>,
+    pub tunnel: Arc<tunnel::TunnelManager>,
+    pub hosted_connectors: Arc<pro_connectors::HostedConnectorSupervisor>,
+    pub pro_billing: Option<Arc<pro_billing::ProBillingManager>>,
 }
 
 impl AppState {
     pub fn new(runtime: Arc<ModestyRuntime>) -> Self {
+        let tunnel_cfg = runtime.config.resolved_tunnel();
+        let data_dir = runtime.data_dir_path();
         Self {
             runtime,
             peer_workers: Arc::new(peers_worker::PeerWorkerRegistry::new()),
+            setup: Arc::new(routes::setup::SetupManager::new()),
+            tunnel: Arc::new(tunnel::TunnelManager::from_config(tunnel_cfg, data_dir)),
+            hosted_connectors: Arc::new(pro_connectors::HostedConnectorSupervisor::new()),
+            pro_billing: None,
         }
+    }
+
+    pub fn with_pro_billing(mut self, billing: Arc<pro_billing::ProBillingManager>) -> Self {
+        self.pro_billing = Some(billing);
+        self
     }
 }
 
@@ -178,6 +204,18 @@ impl axum::extract::FromRef<AppState> for Arc<ModestyRuntime> {
 impl axum::extract::FromRef<AppState> for Arc<peers_worker::PeerWorkerRegistry> {
     fn from_ref(state: &AppState) -> Self {
         Arc::clone(&state.peer_workers)
+    }
+}
+
+impl axum::extract::FromRef<AppState> for Arc<routes::setup::SetupManager> {
+    fn from_ref(state: &AppState) -> Self {
+        Arc::clone(&state.setup)
+    }
+}
+
+impl axum::extract::FromRef<AppState> for Arc<tunnel::TunnelManager> {
+    fn from_ref(state: &AppState) -> Self {
+        Arc::clone(&state.tunnel)
     }
 }
 
@@ -214,6 +252,27 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/sw.js", get(api_sw_js))
         .route("/modules/{file}", get(api_static_module))
         .route("/api/health", get(api_health))
+        .route("/api/setup/status", get(routes::setup::api_setup_status))
+        .route(
+            "/api/setup/hardware",
+            get(routes::setup::api_setup_hardware),
+        )
+        .route(
+            "/api/setup/recommendations",
+            get(routes::setup::api_setup_recommendations),
+        )
+        .route(
+            "/api/setup/install",
+            json_limited(post(routes::setup::api_setup_install)),
+        )
+        .route(
+            "/api/setup/progress/{job_id}",
+            get(routes::setup::api_setup_progress),
+        )
+        .route(
+            "/api/setup/complete",
+            json_limited(post(routes::setup::api_setup_complete)),
+        )
         .route("/api/updates/manifest", get(api_updates_manifest))
         .route("/api/updates/check", get(api_updates_check))
         .route(
@@ -429,6 +488,22 @@ pub fn build_router_with_state(state: AppState) -> Router {
             json_limited(get(api_get_settings).post(api_save_settings)),
         )
         .route(
+            "/api/themes",
+            json_limited(get(api_themes_list).post(api_themes_save)),
+        )
+        .route("/api/themes/push", json_limited(post(api_themes_push)))
+        .route("/api/themes/pushed", get(api_themes_pushed))
+        .route(
+            "/api/themes/{id}",
+            get(api_themes_get).delete(api_themes_delete),
+        )
+        .route("/api/themes/{id}/share", get(api_themes_share_page))
+        .route("/api/themes/{id}/qr.svg", get(api_themes_qr_svg))
+        .route(
+            "/api/themes/{id}/omarchy",
+            json_limited(post(api_themes_export_omarchy)),
+        )
+        .route(
             "/api/memory",
             json_limited(get(api_get_memory).post(api_save_memory)),
         )
@@ -453,6 +528,30 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route(
             "/api/connectors/oauth/status/{state}",
             get(oauth::api_connectors_oauth_status),
+        )
+        .route(
+            "/api/pro/connectors/health",
+            get(pro_connectors::api_pro_connectors_health),
+        )
+        .route(
+            "/api/pro/connectors/{name}/refresh",
+            json_limited(post(pro_connectors::api_pro_connector_refresh)),
+        )
+        .route(
+            "/api/pro/activate",
+            json_limited(post(pro_billing::api_pro_activate)),
+        )
+        .route(
+            "/api/pro/billing/signup",
+            json_limited(post(pro_billing::api_pro_billing_signup)),
+        )
+        .route(
+            "/api/pro/billing/webhook",
+            json_limited(post(pro_billing::api_pro_billing_webhook)),
+        )
+        .route(
+            "/api/pro/billing/accounts/{customer_id}",
+            get(pro_billing::api_pro_billing_account),
         )
         .route(
             "/api/connectors/github/import-gh",
@@ -697,7 +796,22 @@ pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<
             }
         }
     });
-    let app = build_router_with_state(state);
+    let app = build_router_with_state(state.clone());
+    // When running in Modesty Pro hosted mode, start the connector powering/refresh supervisor.
+    state
+        .hosted_connectors
+        .clone()
+        .spawn_background_loop(runtime.clone());
+    // Start the configured zero-dependency gateway tunnel asynchronously in the background
+    // so server startup never blocks or fails when MODESTY_OFFLINE=1 or the relay is unreachable.
+    let tunnel_mgr = state.tunnel.clone();
+    let tunnel_router = app.clone();
+    let tunnel_data_dir = runtime.data_dir_path();
+    tokio::spawn(async move {
+        if let Err(err) = tunnel_mgr.start(tunnel_router, &tunnel_data_dir).await {
+            tracing::warn!("gateway tunnel startup deferred: {err:#}");
+        }
+    });
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await
         .with_context(|| format!("failed to bind {bind_addr}"))?;
@@ -706,9 +820,12 @@ pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<
         .with_graceful_shutdown(shutdown_signal())
         .await
         .context("web server error")?;
-    // The server has stopped: terminate supervised site processes so they do
-    // not outlive the gateway, keep holding their ports, or get duplicated by
-    // the next gateway start.
+    // The server has stopped: terminate tunnel workers, supervised site processes, and
+    // Barbatos engine subprocesses so they do not outlive the gateway.
+    if let Err(err) = state.tunnel.stop().await {
+        tracing::warn!("gateway tunnel shutdown error: {err:#}");
+    }
+    state.setup.engine.stop().await;
     runtime.sites.shutdown_all().await;
     Ok(())
 }

@@ -112,7 +112,7 @@ impl SubagentCall<'_> {
         let explicit_ro = arg_bool_opt(args, "read_only");
         let read_only = subagent_is_read_only(explicit_ro, &role, &persona);
         let should_wait = arg_bool(args, "wait", true);
-        let max_steps = arg_u64_or(args, "max_steps", 8) as usize;
+        let max_steps = arg_u64_or(args, "max_steps", 50) as usize;
         let timeout_secs = arg_u64_or(args, "timeout_secs", 300);
         let model_override = arg_clean_string(args, "model");
         let thinking_override =

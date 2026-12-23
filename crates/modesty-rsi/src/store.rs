@@ -6,8 +6,8 @@ use std::sync::Mutex;
 use crate::anomalies::{classify_anomalies, is_non_tir_model};
 use crate::train::{format_scorecard, run_train};
 use crate::types::{
-    ExportedMessage, FullTrajectoryRecord, RsiScorecard, RsiTrainConfig, RsiTrainResult,
-    TirHopRecord, TurnTrace,
+    EpisodicReflex, EpisodicReflexUpsert, ExportedMessage, FullTrajectoryRecord, RsiScorecard,
+    RsiTrainConfig, RsiTrainResult, TirHopRecord, TurnTrace,
 };
 
 pub struct RsiStore {
@@ -16,10 +16,7 @@ pub struct RsiStore {
 
 /// Scrub common PII patterns (SSNs, emails, `/home/<user>/` or `/Users/<user>/` paths)
 /// on top of `SecretRedactor`'s API-key / credential scrubbing.
-pub(crate) fn scrub_pii_and_secrets(
-    text: &str,
-    redactor: &modesty_secrets::SecretRedactor,
-) -> String {
+pub fn scrub_pii_and_secrets(text: &str, redactor: &modesty_secrets::SecretRedactor) -> String {
     let base = redactor.scrub(text);
     let mut out = String::with_capacity(base.len());
     let bytes = base.as_bytes();
@@ -267,6 +264,26 @@ impl RsiStore {
         ensure_column("turn_wall_ms", "INTEGER NOT NULL DEFAULT 0")?;
         ensure_column("context_tokens", "INTEGER NOT NULL DEFAULT 0")?;
         ensure_column("peak_prompt_tokens", "INTEGER NOT NULL DEFAULT 0")?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS episodic_reflexes (
+                id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL,
+                scope TEXT NOT NULL,
+                tool_name TEXT NOT NULL,
+                repo_key TEXT NOT NULL,
+                signal TEXT NOT NULL,
+                error_signature TEXT NOT NULL,
+                hint_text TEXT NOT NULL,
+                hit_count INTEGER NOT NULL DEFAULT 1,
+                success_after_hint INTEGER NOT NULL DEFAULT 0,
+                suppressed INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(scope, tool_name, repo_key, error_signature)
+            );
+            CREATE INDEX IF NOT EXISTS idx_episodic_reflexes_lookup
+                ON episodic_reflexes(scope, tool_name, repo_key, suppressed, last_seen_at DESC);",
+        )?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -1104,4 +1121,271 @@ impl RsiStore {
     pub fn run_train(cfg: &RsiTrainConfig, dry_run: bool) -> Result<RsiTrainResult> {
         run_train(cfg, dry_run)
     }
+
+    pub fn upsert_episodic_reflex(
+        &self,
+        input: &EpisodicReflexUpsert,
+        redactor: &modesty_secrets::SecretRedactor,
+    ) -> Result<EpisodicReflex> {
+        let scope = normalize_reflex_scope(&input.scope);
+        let tool_name = clip_reflex_field(
+            &scrub_pii_and_secrets(&input.tool_name, redactor).to_ascii_lowercase(),
+            64,
+        );
+        let repo_key = clip_reflex_field(&scrub_pii_and_secrets(&input.repo_key, redactor), 120);
+        let signal = clip_reflex_field(
+            &scrub_pii_and_secrets(&input.signal, redactor).to_ascii_lowercase(),
+            64,
+        );
+        let error_signature = clip_reflex_field(
+            &scrub_pii_and_secrets(&input.error_signature, redactor),
+            180,
+        );
+        let hint_text = clip_reflex_field(&scrub_pii_and_secrets(&input.hint_text, redactor), 280);
+        if hint_text.is_empty() {
+            anyhow::bail!("episodic reflex hint_text must not be empty");
+        }
+        let id = reflex_id(&scope, &tool_name, &repo_key, &error_signature);
+
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let now: String =
+            conn.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", [], |r| {
+                r.get(0)
+            })?;
+        conn.execute(
+            "INSERT INTO episodic_reflexes (
+                id, created_at, updated_at, last_seen_at,
+                scope, tool_name, repo_key, signal, error_signature, hint_text,
+                hit_count, success_after_hint, suppressed
+            )
+            VALUES (?1, ?2, ?2, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, 0, 0)
+            ON CONFLICT(scope, tool_name, repo_key, error_signature) DO UPDATE SET
+                updated_at = excluded.updated_at,
+                last_seen_at = excluded.last_seen_at,
+                signal = excluded.signal,
+                hint_text = excluded.hint_text,
+                hit_count = episodic_reflexes.hit_count + 1,
+                suppressed = CASE
+                    WHEN episodic_reflexes.suppressed = 1 THEN 1
+                    WHEN (episodic_reflexes.hit_count + 1) >= 5
+                         AND episodic_reflexes.success_after_hint = 0 THEN 1
+                    ELSE 0
+                END",
+            params![
+                id,
+                now,
+                scope,
+                tool_name,
+                repo_key,
+                signal,
+                error_signature,
+                hint_text
+            ],
+        )?;
+        let row = conn.query_row(
+            "SELECT id, created_at, updated_at, last_seen_at, scope, tool_name, repo_key,
+                    signal, error_signature, hint_text, hit_count, success_after_hint, suppressed
+             FROM episodic_reflexes
+             WHERE scope = ?1 AND tool_name = ?2 AND repo_key = ?3 AND error_signature = ?4",
+            params![scope, tool_name, repo_key, error_signature],
+            map_reflex_row,
+        )?;
+        Ok(row)
+    }
+
+    pub fn query_episodic_reflexes(
+        &self,
+        scope: &str,
+        no_rsi_export: bool,
+        tool_name: Option<&str>,
+        repo_key: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<EpisodicReflex>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let scope_norm = normalize_reflex_scope(scope);
+        let private = no_rsi_export || is_private_reflex_scope(&scope_norm);
+        let tn = tool_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase());
+        let rk = repo_key
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        if tn.is_none() && rk.is_none() {
+            return Ok(Vec::new());
+        }
+        let scope_clause = if private {
+            "scope = ?1"
+        } else if scope_norm == "default" {
+            "scope IN ('default', '')"
+        } else {
+            "(scope = ?1 OR scope = 'default')"
+        };
+        let rk_order = rk.clone().unwrap_or_default();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let out = match (tn, rk) {
+            (Some(t), Some(r)) => {
+                let sql = format!(
+                    "SELECT id, created_at, updated_at, last_seen_at, scope, tool_name, repo_key,
+                            signal, error_signature, hint_text, hit_count, success_after_hint, suppressed
+                     FROM episodic_reflexes
+                     WHERE suppressed = 0
+                       AND {scope_clause}
+                       AND tool_name = ?2
+                       AND (repo_key = ?3 OR repo_key = '')
+                     ORDER BY (CASE WHEN scope = ?1 THEN 1 ELSE 0 END) DESC,
+                              (CASE WHEN repo_key = ?4 THEN 1 ELSE 0 END) DESC,
+                              success_after_hint DESC,
+                              last_seen_at DESC,
+                              rowid DESC
+                     LIMIT ?5"
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let rows = stmt.query_map(
+                    params![scope_norm, t, r, rk_order, limit as i64],
+                    map_reflex_row,
+                )?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            }
+            (Some(t), None) => {
+                let sql = format!(
+                    "SELECT id, created_at, updated_at, last_seen_at, scope, tool_name, repo_key,
+                            signal, error_signature, hint_text, hit_count, success_after_hint, suppressed
+                     FROM episodic_reflexes
+                     WHERE suppressed = 0
+                       AND {scope_clause}
+                       AND tool_name = ?2
+                     ORDER BY (CASE WHEN scope = ?1 THEN 1 ELSE 0 END) DESC,
+                              success_after_hint DESC,
+                              last_seen_at DESC,
+                              rowid DESC
+                     LIMIT ?3"
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let rows = stmt.query_map(params![scope_norm, t, limit as i64], map_reflex_row)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            }
+            (None, Some(r)) => {
+                let sql = format!(
+                    "SELECT id, created_at, updated_at, last_seen_at, scope, tool_name, repo_key,
+                            signal, error_signature, hint_text, hit_count, success_after_hint, suppressed
+                     FROM episodic_reflexes
+                     WHERE suppressed = 0
+                       AND {scope_clause}
+                       AND repo_key = ?2
+                     ORDER BY (CASE WHEN scope = ?1 THEN 1 ELSE 0 END) DESC,
+                              success_after_hint DESC,
+                              last_seen_at DESC,
+                              rowid DESC
+                     LIMIT ?3"
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let rows = stmt.query_map(params![scope_norm, r, limit as i64], map_reflex_row)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            }
+            (None, None) => Vec::new(),
+        };
+        Ok(out)
+    }
+
+    pub fn record_reflex_outcome(
+        &self,
+        reflex_id: &str,
+        succeeded: bool,
+    ) -> Result<Option<EpisodicReflex>> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let now: String =
+            conn.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", [], |r| {
+                r.get(0)
+            })?;
+        let changed = if succeeded {
+            conn.execute(
+                "UPDATE episodic_reflexes
+                 SET updated_at = ?2,
+                     hit_count = hit_count + 1,
+                     success_after_hint = success_after_hint + 1,
+                     suppressed = 0
+                 WHERE id = ?1",
+                params![reflex_id, now],
+            )?
+        } else {
+            conn.execute(
+                "UPDATE episodic_reflexes
+                 SET updated_at = ?2,
+                     hit_count = hit_count + 1,
+                     suppressed = CASE
+                         WHEN (hit_count + 1) >= 5 AND success_after_hint = 0 THEN 1
+                         ELSE suppressed
+                     END
+                 WHERE id = ?1",
+                params![reflex_id, now],
+            )?
+        };
+        if changed == 0 {
+            return Ok(None);
+        }
+        conn.query_row(
+            "SELECT id, created_at, updated_at, last_seen_at, scope, tool_name, repo_key,
+                    signal, error_signature, hint_text, hit_count, success_after_hint, suppressed
+             FROM episodic_reflexes WHERE id = ?1",
+            params![reflex_id],
+            map_reflex_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+}
+
+fn normalize_reflex_scope(scope: &str) -> String {
+    let norm = scope.trim().to_ascii_lowercase();
+    if norm.is_empty() {
+        "default".to_string()
+    } else {
+        norm
+    }
+}
+
+fn is_private_reflex_scope(scope: &str) -> bool {
+    matches!(
+        scope.trim().to_ascii_lowercase().as_str(),
+        "accounting" | "personal"
+    )
+}
+
+fn clip_reflex_field(s: &str, max_chars: usize) -> String {
+    s.trim().chars().take(max_chars).collect()
+}
+
+fn reflex_id(scope: &str, tool_name: &str, repo_key: &str, error_signature: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for part in [scope, tool_name, repo_key, error_signature] {
+        for &b in part.as_bytes() {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("rfx_{hash:016x}")
+}
+
+fn map_reflex_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<EpisodicReflex> {
+    Ok(EpisodicReflex {
+        id: r.get(0)?,
+        created_at: r.get(1)?,
+        updated_at: r.get(2)?,
+        last_seen_at: r.get(3)?,
+        scope: r.get(4)?,
+        tool_name: r.get(5)?,
+        repo_key: r.get(6)?,
+        signal: r.get(7)?,
+        error_signature: r.get(8)?,
+        hint_text: r.get(9)?,
+        hit_count: r.get::<_, i64>(10)?.max(0) as u32,
+        success_after_hint: r.get::<_, i64>(11)?.max(0) as u32,
+        suppressed: r.get::<_, i64>(12)? != 0,
+    })
 }

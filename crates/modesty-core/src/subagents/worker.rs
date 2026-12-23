@@ -215,7 +215,7 @@ pub(crate) async fn run_subagent_worker(
         ..BasaltRequestOptions::default()
     };
 
-    let steps = max_steps.clamp(1, 40);
+    let steps = max_steps.clamp(1, 50);
     let total_steps_cap = step_offset.saturating_add(steps);
     let mut total_tir_hops = prior_tir_hops;
     let mut total_tool_calls = prior_tool_calls;
@@ -878,7 +878,7 @@ pub(crate) async fn run_subagent_worker(
         let sub_sem = Arc::new(tokio::sync::Semaphore::new(
             ctx.config.max_parallel_tool_calls.max(1),
         ));
-        let mut sub_outputs: Vec<Option<String>> = vec![None; prepped.len()];
+        let mut sub_outputs: Vec<Option<(bool, String)>> = vec![None; prepped.len()];
 
         for wave in sub_waves {
             match wave {
@@ -935,11 +935,14 @@ pub(crate) async fn run_subagent_worker(
                         },
                     );
                     let out = if let Some(ref block_msg) = item.loop_blocked_msg {
-                        block_msg.clone()
+                        (false, block_msg.clone())
                     } else if !item.allowed {
-                        format!(
-                            "DENIED: tool '{}' is not permitted in this subagent.",
-                            item.tc.name
+                        (
+                            false,
+                            format!(
+                                "DENIED: tool '{}' is not permitted in this subagent.",
+                                item.tc.name
+                            ),
                         )
                     } else {
                         match tokio::time::timeout_at(
@@ -954,9 +957,12 @@ pub(crate) async fn run_subagent_worker(
                         .await
                         {
                             Ok(out) => out,
-                            Err(_) => format!(
-                                "error: subagent tool '{}' timed out at step deadline",
-                                item.tc.name
+                            Err(_) => (
+                                false,
+                                format!(
+                                    "error: subagent tool '{}' timed out at step deadline",
+                                    item.tc.name
+                                ),
                             ),
                         }
                     };
@@ -992,11 +998,14 @@ pub(crate) async fn run_subagent_worker(
                         async move {
                             let _permit = sem_c.acquire_owned().await;
                             let out = if let Some(ref block_msg) = item.loop_blocked_msg {
-                                block_msg.clone()
+                                (false, block_msg.clone())
                             } else if !item.allowed {
-                                format!(
-                                    "DENIED: tool '{}' is not permitted in this subagent.",
-                                    item.tc.name
+                                (
+                                    false,
+                                    format!(
+                                        "DENIED: tool '{}' is not permitted in this subagent.",
+                                        item.tc.name
+                                    ),
                                 )
                             } else {
                                 let mut local_verify = wave_verify;
@@ -1012,9 +1021,12 @@ pub(crate) async fn run_subagent_worker(
                                 .await
                                 {
                                     Ok(out) => out,
-                                    Err(_) => format!(
-                                        "error: subagent tool '{}' timed out at step deadline",
-                                        item.tc.name
+                                    Err(_) => (
+                                        false,
+                                        format!(
+                                            "error: subagent tool '{}' timed out at step deadline",
+                                            item.tc.name
+                                        ),
                                     ),
                                 }
                             };
@@ -1029,15 +1041,8 @@ pub(crate) async fn run_subagent_worker(
         }
 
         for (item, maybe_out) in prepped.into_iter().zip(sub_outputs) {
-            let mut tool_out =
-                maybe_out.unwrap_or_else(|| "error: subagent tool produced no output".to_string());
-            let tool_ok = !tool_out.starts_with("DENIED:")
-                && !tool_out.starts_with("Blocked by")
-                && !tool_out.starts_with("[HARNESS LOOP GUARD:")
-                && !tool_out.starts_with("error:")
-                && !tool_out.starts_with("Error:")
-                && !tool_out.starts_with("[error")
-                && !tool_out.starts_with("command failed (");
+            let (tool_ok, mut tool_out) = maybe_out
+                .unwrap_or_else(|| (false, "error: subagent tool produced no output".to_string()));
             if !tool_out.starts_with("[HARNESS LOOP GUARD:") {
                 if let Some(err_warn) =
                     sub_loop_guard.record_after_exec(&item.tc.name, tool_ok, &tool_out)

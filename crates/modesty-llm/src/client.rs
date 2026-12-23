@@ -89,6 +89,26 @@ fn cloud_sse_stall_secs() -> u64 {
         .unwrap_or(90)
 }
 
+#[derive(Debug, Clone)]
+struct BasaltEndpoints {
+    base_url: String,
+    status_url: String,
+    models_url: String,
+    chat_url: String,
+}
+
+impl BasaltEndpoints {
+    fn from_base_url(raw: &str) -> Self {
+        let base = raw.trim().trim_end_matches('/').to_string();
+        Self {
+            status_url: format!("{base}/status"),
+            models_url: format!("{base}/models"),
+            chat_url: format!("{base}/chat/completions"),
+            base_url: base,
+        }
+    }
+}
+
 pub struct BasaltClient {
     pub(crate) config: LlmClientConfig,
     pub(crate) http: reqwest::Client,
@@ -100,9 +120,7 @@ pub struct BasaltClient {
     local_api_key: Arc<std::sync::RwLock<Option<String>>>,
     transport_override: Arc<std::sync::RwLock<Option<Arc<dyn LlmTransport>>>>,
     pub(crate) cloud_sse_stall_ms: Arc<AtomicU64>,
-    status_url: String,
-    models_url: String,
-    pub(crate) chat_url: String,
+    endpoints: Arc<std::sync::RwLock<BasaltEndpoints>>,
     status_cache: std::sync::Mutex<Option<(Instant, BasaltStatus)>>,
 }
 
@@ -119,9 +137,7 @@ impl Clone for BasaltClient {
             local_api_key: self.local_api_key.clone(),
             transport_override: self.transport_override.clone(),
             cloud_sse_stall_ms: self.cloud_sse_stall_ms.clone(),
-            status_url: self.status_url.clone(),
-            models_url: self.models_url.clone(),
-            chat_url: self.chat_url.clone(),
+            endpoints: self.endpoints.clone(),
             status_cache: std::sync::Mutex::new(None),
         }
     }
@@ -167,11 +183,11 @@ impl BasaltClient {
         let default_cwd_header = reqwest::header::HeaderValue::from_str(&config.cwd).ok();
         let http = build_pooled_http_client(Duration::from_secs(10));
         let external_http = build_pooled_http_client(Duration::from_secs(15));
-        let base = config.base_url.trim_end_matches('/');
+        let endpoints = Arc::new(std::sync::RwLock::new(BasaltEndpoints::from_base_url(
+            &config.base_url,
+        )));
         Self {
-            status_url: format!("{base}/status"),
-            models_url: format!("{base}/models"),
-            chat_url: format!("{base}/chat/completions"),
+            endpoints,
             config,
             http,
             external_http,
@@ -184,6 +200,57 @@ impl BasaltClient {
             cloud_sse_stall_ms: Arc::new(AtomicU64::new(cloud_sse_stall_secs() * 1000)),
             status_cache: std::sync::Mutex::new(None),
         }
+    }
+
+    /// Update the base URL (e.g. `http://127.0.0.1:8012/v1`) across all clones of this client
+    /// without restarting the process, and invalidate any cached status.
+    pub fn set_base_url(&self, base_url: &str) {
+        let next = BasaltEndpoints::from_base_url(base_url);
+        if next.base_url.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.endpoints.write() {
+            *guard = next;
+        }
+        self.invalidate_status_cache();
+    }
+
+    pub fn base_url(&self) -> String {
+        self.endpoints
+            .read()
+            .map(|g| g.base_url.clone())
+            .unwrap_or_else(|_| self.config.base_url.trim_end_matches('/').to_string())
+    }
+
+    pub(crate) fn status_url(&self) -> String {
+        self.endpoints
+            .read()
+            .map(|g| g.status_url.clone())
+            .unwrap_or_else(|_| format!("{}/status", self.config.base_url.trim_end_matches('/')))
+    }
+
+    pub(crate) fn models_url(&self) -> String {
+        self.endpoints
+            .read()
+            .map(|g| g.models_url.clone())
+            .unwrap_or_else(|_| format!("{}/models", self.config.base_url.trim_end_matches('/')))
+    }
+
+    pub(crate) fn chat_url(&self) -> String {
+        self.endpoints
+            .read()
+            .map(|g| g.chat_url.clone())
+            .unwrap_or_else(|_| {
+                format!(
+                    "{}/chat/completions",
+                    self.config.base_url.trim_end_matches('/')
+                )
+            })
+    }
+
+    pub fn invalidate_status_cache(&self) {
+        let mut guard = self.status_cache.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
     }
 
     /// Construct a `BasaltClient` backed by an injected [`LlmTransport`] (e.g. an in-memory double).
@@ -325,9 +392,7 @@ impl BasaltClient {
             local_api_key: Arc::clone(&self.local_api_key),
             transport_override: Arc::clone(&self.transport_override),
             cloud_sse_stall_ms: Arc::clone(&self.cloud_sse_stall_ms),
-            status_url: self.status_url.clone(),
-            models_url: self.models_url.clone(),
-            chat_url: self.chat_url.clone(),
+            endpoints: Arc::clone(&self.endpoints),
             status_cache: std::sync::Mutex::new(None),
         }
     }
@@ -344,7 +409,7 @@ impl BasaltClient {
         };
         let mut models = Vec::new();
         if let Ok(resp) = self
-            .apply_local_auth(self.http.get(&self.models_url))
+            .apply_local_auth(self.http.get(self.models_url()))
             .timeout(Duration::from_secs(3))
             .send()
             .await
@@ -639,7 +704,7 @@ impl BasaltClient {
         }
         let mut status = BasaltStatus::default();
         match self
-            .apply_local_auth(self.http.get(&self.status_url))
+            .apply_local_auth(self.http.get(self.status_url()))
             .timeout(Duration::from_secs(10))
             .send()
             .await
@@ -682,7 +747,7 @@ impl BasaltClient {
                 // short: this runs on every status poll after the `/status`
                 // request, so a hung `/models` must not double the stall.
                 let models_ok = matches!(
-                    self.apply_local_auth(self.http.get(&self.models_url))
+                    self.apply_local_auth(self.http.get(self.models_url()))
                         .timeout(Duration::from_secs(3))
                         .send()
                         .await,
@@ -1171,6 +1236,10 @@ mod llm_tests {
         assert_eq!(comp.content, "done ok");
         assert_eq!(comp.tir_hops.len(), 1);
         assert_eq!(comp.tir_hops[0].tool, "python_calc");
+        // Native counters are exposed independently; duplicate identical usage
+        // frames must not double-count, and kiln work stays 0 (absent, not depth).
+        assert_eq!(comp.barbatos_tir_hops, Some(1));
+        assert_eq!(comp.barbatos_loop_passes, Some(1));
         assert_eq!(comp.kiln_loop_passes, 0);
         assert_eq!((comp.prompt_tokens, comp.cached_prompt_tokens), (120, 64));
     }
@@ -1240,6 +1309,8 @@ mod llm_tests {
         assert_eq!(comp.tir_hops.len(), 1);
         assert_eq!(comp.tir_hops[0].tool, "python_calc");
         // Legacy kiln_loop_passes remains independent from barbatos_loop_passes (3).
+        assert_eq!(comp.barbatos_tir_hops, Some(5));
+        assert_eq!(comp.barbatos_loop_passes, Some(3));
         assert_eq!(comp.kiln_loop_passes, 270);
     }
 }
@@ -1264,5 +1335,63 @@ mod inline_stream_error_tests {
             .expect("finish_reason=error must be surfaced");
         assert!(!e2.is_retryable_transient());
         assert!(matches!(e2, LlmError::HttpStatus { status: 200, .. }));
+    }
+
+    #[tokio::test]
+    async fn set_base_url_redirects_cloned_handles_and_clears_status_cache() {
+        use super::BasaltClient;
+        use crate::types::LlmClientConfig;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let l1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let a1 = l1.local_addr().unwrap();
+        let l2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let a2 = l2.local_addr().unwrap();
+
+        let s1 = tokio::spawn(async move {
+            let (mut sock, _) = l1.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            let body = r#"{"loaded":true,"model":"old-model"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+        let s2 = tokio::spawn(async move {
+            let (mut sock, _) = l2.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            let body = r#"{"loaded":true,"model":"new-model"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let client = BasaltClient::new(LlmClientConfig {
+            base_url: format!("http://{a1}/v1"),
+            ..LlmClientConfig::default()
+        });
+        let cloned = client.clone_handle();
+
+        let st1 = client.fetch_status().await;
+        assert!(st1.reachable);
+        assert_eq!(st1.model, "old-model");
+
+        client.set_base_url(&format!("http://{a2}/v1/"));
+        assert_eq!(cloned.base_url(), format!("http://{a2}/v1"));
+
+        let st2 = client.fetch_status().await;
+        assert!(st2.reachable);
+        assert_eq!(st2.model, "new-model");
+
+        s1.await.unwrap();
+        s2.await.unwrap();
     }
 }

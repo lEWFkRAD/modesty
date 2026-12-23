@@ -1,0 +1,217 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://modesty.onyxisystems.com/schemas/model-recommendations.schema.v1.json",
+  "title": "Modesty Barbatos Model Recommendations Dataset v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "dataset_version",
+    "updated_at",
+    "hf_repo",
+    "packs",
+    "hardware_tiers"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "dataset_version": {
+      "type": "string",
+      "pattern": "^[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}(\\.[0-9]+)?$"
+    },
+    "updated_at": {
+      "type": "string",
+      "minLength": 1
+    },
+    "hf_repo": {
+      "type": "string",
+      "minLength": 3
+    },
+    "packs": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "pack_id",
+          "display_name",
+          "family",
+          "barbatos_arch",
+          "served_model_id",
+          "hf_subpath",
+          "filename",
+          "sha256",
+          "size_bytes",
+          "min_vram_gib",
+          "min_ram_gib",
+          "min_disk_gib",
+          "backends",
+          "speed_label",
+          "quality_label",
+          "plain_note",
+          "status"
+        ],
+        "properties": {
+          "pack_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "display_name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "family": {
+            "type": "string",
+            "enum": ["muse_glimmer", "qwen4", "bonsai", "compact"]
+          },
+          "barbatos_arch": {
+            "type": "string",
+            "minLength": 1
+          },
+          "served_model_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "hf_subpath": {
+            "type": "string",
+            "minLength": 1
+          },
+          "filename": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^(pending|[0-9a-fA-F]{64})$"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "min_vram_gib": {
+            "type": "number",
+            "minimum": 0
+          },
+          "min_ram_gib": {
+            "type": "number",
+            "minimum": 1
+          },
+          "min_disk_gib": {
+            "type": "number",
+            "minimum": 1
+          },
+          "backends": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "enum": ["cuda", "metal", "cpu"]
+            }
+          },
+          "dflash2_pack_id": {
+            "type": ["string", "null"]
+          },
+          "speed_label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "quality_label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "plain_note": {
+            "type": "string",
+            "minLength": 1
+          },
+          "status": {
+            "type": "string",
+            "enum": ["verified", "candidate", "deprecated"]
+          }
+        }
+      }
+    },
+    "hardware_tiers": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "tier_id",
+          "vendor",
+          "mem_class",
+          "arch_tags",
+          "gpu_patterns",
+          "vram_gib_min",
+          "vram_gib_max",
+          "mac_silicon_tiers",
+          "barbatos_profile_id",
+          "recommended_pack_ids",
+          "tier_note"
+        ],
+        "properties": {
+          "tier_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "vendor": {
+            "type": "string",
+            "enum": ["nvidia", "apple", "cpu", "any"]
+          },
+          "mem_class": {
+            "type": "string",
+            "enum": ["dedicated", "unified", "cpu"]
+          },
+          "arch_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "gpu_patterns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "vram_gib_min": {
+            "type": "number",
+            "minimum": 0
+          },
+          "vram_gib_max": {
+            "type": "number",
+            "minimum": 0
+          },
+          "mac_silicon_tiers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "moe_expert_budget_gib": {
+            "type": ["number", "null"],
+            "minimum": 0
+          },
+          "barbatos_profile_id": {
+            "type": ["string", "null"]
+          },
+          "recommended_pack_ids": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "tier_note": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}

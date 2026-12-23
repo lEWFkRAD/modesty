@@ -1,0 +1,30 @@
+[Unit]
+Description=Modesty Pro Hosted Customer Gateway (%i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=modestypro
+Group=modestypro
+UMask=0077
+WorkingDirectory=/srv/modesty/pro/customers/%i/data
+Environment=MODESTY_DATA_DIR=/srv/modesty/pro/customers/%i/data
+ExecStart=/usr/local/bin/modesty --config /srv/modesty/pro/customers/%i/config.toml --data-dir /srv/modesty/pro/customers/%i/data serve
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+
+# Hard per-customer filesystem and privilege isolation
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+LockPersonality=true
+ReadWritePaths=/srv/modesty/pro/customers/%i
+
+[Install]
+WantedBy=multi-user.target

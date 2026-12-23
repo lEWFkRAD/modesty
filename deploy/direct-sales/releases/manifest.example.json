@@ -1,0 +1,10 @@
+{
+  "product": "modesty-desktop",
+  "platform": "windows-x64",
+  "version": "1.0.0.0",
+  "filename": "Modesty-1.0.0.0.msix",
+  "r2_key": "releases/windows-x64/Modesty-1.0.0.0.msix",
+  "size_bytes": 0,
+  "sha256": "REPLACE_WITH_REAL_64_HEX_SHA256",
+  "published_at": "2026-12-21T00:00:00Z"
+}

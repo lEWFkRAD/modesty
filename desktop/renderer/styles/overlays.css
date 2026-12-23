@@ -1312,7 +1312,7 @@ body:not([data-postfx-state]) .m01-postfx-stack .pp-state-glow { display: none; 
 /* MOD-563: Appearance settings page — compact built-in preset tiles.
    Preview tiles use each theme's own palette/font values so a card looks
    the same in every active theme. */
-#view-appearance .theme-grid-appearance { display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); gap: 8px; }
+#view-appearance .theme-grid-appearance { display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); gap: 8px; align-items: start; }
 #view-appearance .theme-card { display: flex; flex-direction: column; gap: 5px; padding: 8px; }
 .theme-card-fonts { font-size: 10.5px; color: var(--text-dim); letter-spacing: 0.01em; }
 .theme-preview { border-radius: 7px; padding: 5px; background: #888; }
@@ -1392,23 +1392,16 @@ body[data-custom-theme][data-btn-style="keycap"] .btn-primary {
 body[data-anim-level="off"] * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 
 .ts2-studio-card { padding-top: 14px; }
-.ts2-builtin-disclosure { padding: 14px 18px; }
-.ts2-builtin-summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  cursor: pointer;
-  list-style: none;
-}
-.ts2-builtin-summary::-webkit-details-marker { display: none; }
-.ts2-builtin-summary h3 { margin: 0 0 2px; font-size: 14px; font-weight: 600; }
-.ts2-builtin-chev {
-  font-size: 13px;
-  color: var(--text-dim);
-  transition: transform 0.16s ease;
-}
-.ts2-builtin-disclosure[open] .ts2-builtin-chev { transform: rotate(180deg); }
+.appearance-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.theme-gallery-custom { display: contents; }
+.theme-card-wrap { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.theme-card-wrap .theme-card-name, .theme-card-wrap .tp-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.theme-card-acts { display: flex; gap: 2px; }
+.theme-card-acts .btn-ghost { flex: 1; min-width: 0; padding-inline: 4px; }
+.theme-card-acts .is-danger { color: var(--red); border-color: var(--red); }
+.glass-opacity-item { padding: 10px 0 2px; }
+.glass-opacity-item:has(input:disabled) .postfx-item-head { opacity: 0.55; }
+.glass-opacity-item input:disabled { cursor: not-allowed; opacity: 0.45; }
 
 /* Shared compact segmented controls (also used in Settings filter bars) */
 .ts-seg, .ts2-seg {
@@ -2470,29 +2463,6 @@ body[data-anim-level="off"] * { animation-duration: 0.01ms !important; transitio
 .ts2-emblem-ico { display: inline-grid; place-items: center; height: 20px; }
 
 /* My Themes Visual Gallery */
-.ts2-library-wrap { border-top: 1px solid var(--border); padding-top: 14px; display: flex; flex-direction: column; gap: 10px; }
-.ts2-library-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.ts2-library-title { font-size: 13px; font-weight: 600; color: var(--text); }
-.ts2-library-acts { display: flex; gap: 6px; }
-.ts2-library-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(295px, 1fr)); gap: 9px; }
-.ts2-lib-card {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: 9px;
-  border: 1px solid var(--border);
-  background: var(--bg-input);
-}
-.ts2-lib-card.is-active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--bg-input)); }
-.ts2-lib-canvas { width: 58px; height: 38px; border-radius: 6px; border: 1px solid var(--border); flex: none; display: block; }
-.ts2-lib-meta { flex: 1; min-width: 0; }
-.ts2-lib-name { font-size: 12.5px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
-.ts2-active-pill { font-size: 9.5px; font-weight: 600; padding: 1px 6px; border-radius: 99px; background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
-.ts2-lib-sub { font-size: 10.5px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ts2-lib-dots { display: inline-flex; gap: 4px; margin-top: 4px; }
-.ts2-lib-dots i { width: 9px; height: 9px; border-radius: 50%; border: 1px solid var(--border-strong); display: block; }
-.ts2-lib-btns { display: inline-flex; gap: 4px; flex: none; }
 
 /* Send to Phone Drawer */
 .ts2-phone-drawer {

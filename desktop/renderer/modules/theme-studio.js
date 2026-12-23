@@ -870,6 +870,13 @@
     syncActiveThemeCards();
   }
 
+  // Clearing a custom theme leaves its light/dark base behind; go back to the
+  // built-in the user last picked (html keeps it, applyTheme sets both).
+  function restoreBuiltinTheme() {
+    document.body.dataset.theme = document.documentElement.dataset.theme || 'rack';
+    syncActiveThemeCards();
+  }
+
   // applyTheme() in app.js restores the stored built-in on startup, which would
   // reset data-theme underneath an active custom theme. Put the custom one back.
   function reapplyActiveTheme() {
@@ -931,7 +938,8 @@
       }
     }
 
-    let previewMode = 'phone'; // 'phone' | 'desktop' | 'both'
+    let studioOpen = false;
+    let previewMode = 'desktop'; // 'phone' | 'desktop' | 'both'
     let canvasOnly = false;
     let compareMode = false;
     let comparePct = 50;
@@ -1447,8 +1455,8 @@
 
         <div class="ts2-section">
           <div class="ts2-sec-head">
-            <span class="ts2-sec-title">Phone Starter Templates</span>
-            <span class="ts2-sec-sub">10 native iOS &amp; Android presets</span>
+            <span class="ts2-sec-title">Start from a template</span>
+            <span class="ts2-sec-sub">Replaces the colours you are editing. Undo brings them back.</span>
           </div>
           <div class="ts2-preset-strip">${presetsHtml}</div>
         </div>
@@ -1807,50 +1815,197 @@
         </div>`;
     }
 
-    function renderLibrary() {
-      const cards = library.length ? library.map((t) => {
-        const isAct = activeId && t.id === activeId;
-        const c = t.colors;
-        const motifTag = t.background && t.background.type === 'pattern' && t.background.pattern
-          ? t.background.pattern
-          : (t.background && t.background.type) || 'solid';
-        return `
-          <div class="ts2-lib-card ${isAct ? 'is-active' : ''}">
-            <canvas class="ts2-lib-canvas" data-lib-thumb="${escapeHtml(t.id)}" width="116" height="76"></canvas>
-            <div class="ts2-lib-meta">
-              <div class="ts2-lib-name">${escapeHtml(t.name)} ${isAct ? '<span class="ts2-active-pill">Active</span>' : ''}</div>
-              <div class="ts2-lib-sub">${escapeHtml(motifTag)} · ${escapeHtml((t.typography && t.typography.bodyFont) || 'Chakra Petch')}</div>
-              <div class="ts2-lib-dots">
-                <i style="background:${toCssColor(c.background)}"></i>
-                <i style="background:${toCssColor(c.bubbleMine)}"></i>
-                <i style="background:${toCssColor(c.accent)}"></i>
-                <i style="background:${toCssColor(c.secondary)}"></i>
-              </div>
-            </div>
-            <div class="ts2-lib-btns">
-              <button type="button" class="btn-ghost btn-xs" data-ts-lib-apply="${escapeHtml(t.id)}">Apply</button>
-              <button type="button" class="btn-ghost btn-xs" data-ts-lib-edit="${escapeHtml(t.id)}">Edit</button>
-              <button type="button" class="btn-ghost btn-xs" data-ts-lib-phone="${escapeHtml(t.id)}" title="Send to Phone">Phone</button>
-              <button type="button" class="btn-ghost btn-xs" data-ts-lib-del="${escapeHtml(t.id)}" title="Delete">×</button>
-            </div>
-          </div>`;
-      }).join('') : `<div class="muted" style="font-size:12px;">No saved themes yet — drag the Vibe Pad or pick a live fractal, then hit <strong>Save</strong> or <strong>Apply Theme</strong>.</div>`;
+    // ── Gallery: built-ins (static markup) plus bundled extras and saved themes ─
+    const GALLERY_PRESETS = ['barbatos', 'tekkadan'];
+    const mainEl = document.getElementById('appearance-main');
+    const studioPanel = document.getElementById('theme-studio-panel');
+    const galleryEl = document.getElementById('theme-gallery-custom');
+    let pendingDeleteId = '';
 
-      return `
-        <div class="ts2-library-wrap">
-          <div class="ts2-library-head">
-            <div>
-              <span class="ts2-library-title">My Themes</span>
-              <span class="ts2-sec-sub" style="margin-left:8px;">Saved locally &amp; synced with gateway</span>
-            </div>
-            <div class="ts2-library-acts">
-              ${activeId ? `<button type="button" class="btn-ghost btn-xs" id="ts2-reset-builtin">Reset to Built-in</button>` : ''}
-              <button type="button" class="btn-ghost btn-xs" id="ts2-new-theme">+ New Theme</button>
-            </div>
-          </div>
-          <div class="ts2-library-grid">${cards}</div>
-        </div>`;
+    function renderGallery() {
+      if (!galleryEl) return;
+      const card = (doc, saved) => {
+        const c = doc.colors;
+        const id = escapeHtml(doc.id);
+        const name = escapeHtml(doc.name);
+        const font = escapeHtml((doc.typography && doc.typography.bodyFont) || 'Chakra Petch');
+        const vars = `background:${toCssColor(c.background)};--tp-panel:${toCssColor(c.surface)};--tp-text:${toCssColor(c.textPrimary)};--tp-accent:${toCssColor(c.accent)};--tp-display:${fontStackFor(doc.typography && doc.typography.headingFont).replace(/"/g, "'")};`;
+        const confirming = pendingDeleteId === doc.id;
+        return `
+          <div class="theme-card-wrap">
+            <button type="button" class="theme-card" data-pick-custom="${id}">
+              <div class="theme-preview" style="${vars}" aria-hidden="true">
+                <div class="tp-panel"><span class="tp-title">${name}</span><span class="tp-chip"></span></div>
+              </div>
+              <div class="theme-card-name">${name}</div>
+              <div class="theme-card-fonts">${saved ? 'Saved theme' : font}</div>
+            </button>
+            ${saved ? `<div class="theme-card-acts">
+              <button type="button" class="btn-ghost btn-xs" data-gal-edit="${id}" aria-label="Edit ${name}">Edit</button>
+              <button type="button" class="btn-ghost btn-xs" data-gal-phone="${id}" aria-label="Send ${name} to phone">Phone</button>
+              <button type="button" class="btn-ghost btn-xs ${confirming ? 'is-danger' : ''}" data-gal-del="${id}" aria-label="${confirming ? 'Confirm delete' : 'Delete'} ${name}">${confirming ? 'Confirm?' : 'Delete'}</button>
+            </div>` : ''}
+          </div>`;
+      };
+      galleryEl.innerHTML = GALLERY_PRESETS.map((k) => card(PHONE_PRESETS[k], false)).join('')
+        + library.map((d) => card(d, true)).join('');
+      document.getElementById('theme-resume')?.classList.toggle('hidden', !isDirty);
+      const status = document.getElementById('theme-gallery-status');
+      if (status) {
+        status.textContent = circadian.enabled
+          ? 'Day/night auto-morph is on. Click a theme to use it all day instead.'
+          : 'Click a theme to use it.';
+      }
+      syncActiveThemeCards();
     }
+
+    function stopCircadian() {
+      if (!circadian.enabled) return;
+      circadian.enabled = false;
+      try { localStorage.setItem('modesty_circadian_v1', JSON.stringify(circadian)); } catch {}
+      syncCircadianTimer();
+    }
+
+    function applyFromGallery(id) {
+      const found = findThemeDoc(library, id);
+      if (!found) return;
+      stopCircadian();
+      liveOnApp = false;
+      activeId = found.id;
+      applyCustomThemeToDesktop(found, true);
+      renderGallery();
+    }
+
+    // Start "Customize" from what is on screen: an applied custom theme, or the
+    // built-in's preset with the live colours read back over it.
+    const BUILTIN_TO_PRESET = {
+      rack: 'system', nocturne: 'dark', 'nocturne-paper': 'light', instrument: 'instrument', daylight: 'light',
+      rose: 'rose', sage: 'sage', 'classic-light': 'classicLight', oled: 'native',
+    };
+    function cssToAarrggbb(value) {
+      const v = String(value || '').trim();
+      const short = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(v);
+      if (short) return normalizeAarrggbb(short.slice(1).map((x) => x + x).join(''));
+      if (/^#[0-9a-f]{6}$/i.test(v)) return normalizeAarrggbb(v);
+      const m = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,/]+([\d.]+))?\s*\)$/i.exec(v);
+      return m ? toAarrggbb({ r: m[1] / 255, g: m[2] / 255, b: m[3] / 255, a: m[4] === undefined ? 1 : Number(m[4]) }) : null;
+    }
+    function docFromCurrentTheme() {
+      if (activeAppliedDoc) {
+        const doc = clone(activeAppliedDoc);
+        if (String(doc.id).startsWith('builtin-')) {
+          doc.id = `custom-${slugify(doc.name)}-${Date.now().toString(36).slice(-4)}`;
+          doc.name = `${doc.name} Custom`;
+        }
+        return doc;
+      }
+      const builtin = document.body.dataset.theme || 'rack';
+      const doc = clone(PHONE_PRESETS[BUILTIN_TO_PRESET[builtin]] || PHONE_PRESETS.dark);
+      const css = getComputedStyle(document.body);
+      const live = {
+        background: '--bg', surface: '--bg-elevated', surfaceMuted: '--bg-input', textPrimary: '--text',
+        accent: '--accent', onAccent: '--accent-fg', secondary: '--secondary', border: '--border', borderStrong: '--border-strong',
+      };
+      for (const [token, cssVar] of Object.entries(live)) {
+        const hex = cssToAarrggbb(css.getPropertyValue(cssVar));
+        if (hex) doc.colors[token] = hex;
+      }
+      doc.background = { type: 'solid', color: doc.colors.background };
+      const label = document.querySelector(`.theme-card[data-pick-theme="${builtin}"] .theme-card-name`);
+      doc.name = `${(label && label.textContent) || 'My Theme'} Custom`;
+      doc.id = `custom-${slugify(doc.name)}-${Date.now().toString(36).slice(-4)}`;
+      return doc;
+    }
+
+    function setStudioOpen(open) {
+      studioOpen = open;
+      mainEl?.classList.toggle('hidden', open);
+      studioPanel?.classList.toggle('hidden', !open);
+      const scroller = studioPanel?.closest('.page-scroll');
+      if (scroller) scroller.scrollTop = 0;
+    }
+
+    function openStudio(doc) {
+      if (doc) {
+        // Unsaved edits stay reachable through Undo.
+        if (isDirty) undoStack.push(clone(draft));
+        else undoStack = [];
+        redoStack = [];
+        draft = clone(doc);
+        isDirty = false;
+        quickPaintToken = null;
+        phoneDrawerOpen = false;
+        syncBgSubModeFromDraft();
+        // Start the vibe pad where this theme already is, so the first nudge
+        // does not jump a light theme to dark or change its accent.
+        const acc = parseHex(draft.colors.accent);
+        const bgc = parseHex(draft.colors.background);
+        xyHue = Math.round(rgbToHsl(acc.r, acc.g, acc.b).h);
+        xyX = bgc.r >= bgc.b ? 0.7 : 0.24;
+        xyY = relLum(bgc) > 0.4 ? 0.80 : relLum(bgc) < 0.002 ? 0.04 : 0.24;
+      }
+      setStudioOpen(true);
+      render();
+      document.getElementById('theme-studio-back')?.focus({ preventScroll: true });
+    }
+
+    function endLivePreview() {
+      if (!liveOnApp) return;
+      liveOnApp = false;
+      if (preLiveCustomDoc) applyCustomThemeToDesktop(preLiveCustomDoc, false);
+      else { clearCustomThemeFromDesktop(true); if (preLiveTheme) document.body.dataset.theme = preLiveTheme; syncActiveThemeCards(); }
+    }
+
+    function closeStudio() {
+      endLivePreview();
+      setStudioOpen(false);
+      rootEl.innerHTML = '';
+      renderGallery();
+      document.getElementById('theme-customize')?.focus({ preventScroll: true });
+    }
+
+    document.getElementById('theme-customize')?.addEventListener('click', () => openStudio(docFromCurrentTheme()));
+    document.getElementById('theme-resume')?.addEventListener('click', () => openStudio(null));
+    document.getElementById('theme-new')?.addEventListener('click', () => {
+      const doc = clone(PHONE_PRESETS.dark);
+      doc.id = `custom-${Date.now().toString(36)}`;
+      doc.name = 'Untitled Theme';
+      openStudio(doc);
+    });
+    document.getElementById('theme-studio-back')?.addEventListener('click', closeStudio);
+    galleryEl?.addEventListener('click', (e) => {
+      const del = e.target.closest('[data-gal-del]');
+      if (del) {
+        const id = del.dataset.galDel;
+        if (pendingDeleteId !== id) {
+          pendingDeleteId = id;
+          renderGallery();
+          galleryEl.querySelector(`[data-gal-del="${CSS.escape(id)}"]`)?.focus();
+          return;
+        }
+        pendingDeleteId = '';
+        library = library.filter((d) => d.id !== id);
+        saveLibrary(library);
+        if (activeId === id) { activeId = ''; clearCustomThemeFromDesktop(false); restoreBuiltinTheme(); }
+        gatewayFetch(`/api/themes/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
+        renderGallery();
+        return;
+      }
+      pendingDeleteId = '';
+      const pick = e.target.closest('[data-pick-custom]');
+      if (pick) {
+        applyFromGallery(pick.dataset.pickCustom);
+        galleryEl.querySelector(`[data-pick-custom="${CSS.escape(pick.dataset.pickCustom)}"]`)?.focus({ preventScroll: true });
+        return;
+      }
+      const edit = e.target.closest('[data-gal-edit]');
+      if (edit) { openStudio(findThemeDoc(library, edit.dataset.galEdit)); return; }
+      const phone = e.target.closest('[data-gal-phone]');
+      if (phone) {
+        const doc = findThemeDoc(library, phone.dataset.galPhone);
+        if (doc) { openStudio(doc); publishAndShowPhoneQr(doc); }
+      }
+    });
 
     function renderPhoneDrawer() {
       if (!phoneDrawerOpen) return '';
@@ -1952,11 +2107,6 @@
         }
       }
       if (motifCanvases.length) requestAnimationFrame(paintBatch);
-
-      rootEl.querySelectorAll('canvas[data-lib-thumb]').forEach((cv) => {
-        const t = library.find((item) => item.id === cv.dataset.libThumb);
-        if (t) renderBgFrame(cv, t, 1.2);
-      });
     }
 
     // render() replaces the studio DOM; carry keyboard focus and caret across it.
@@ -1981,6 +2131,8 @@
     }
 
     function renderDom() {
+      renderGallery();
+      if (!studioOpen) return;
       const tabContent = activeTab === 'vibe' ? renderVibeTab()
         : activeTab === 'backdrop' ? renderBackdropTab()
         : activeTab === 'craft' ? renderCraftTab()
@@ -2045,7 +2197,6 @@
           </div>
 
           ${renderPhoneDrawer()}
-          ${renderLibrary()}
         </div>
       `;
 
@@ -2064,7 +2215,8 @@
       else library.unshift(clone(safe));
       saveLibrary(library);
       isDirty = false;
-      if (applyNow) {
+      if (applyNow) stopCircadian();
+      if (applyNow || activeId === safe.id) {
         activeId = safe.id;
         liveOnApp = false;
         applyCustomThemeToDesktop(safe, true);
@@ -2224,8 +2376,8 @@
           preLiveCustomDoc = activeAppliedDoc ? clone(activeAppliedDoc) : null;
           applyCustomThemeToDesktop(draft, false);
         } else {
-          if (preLiveCustomDoc) applyCustomThemeToDesktop(preLiveCustomDoc, false);
-          else { clearCustomThemeFromDesktop(true); if (preLiveTheme) document.body.dataset.theme = preLiveTheme; syncActiveThemeCards(); }
+          liveOnApp = true;
+          endLivePreview();
         }
         render();
       });
@@ -3072,54 +3224,10 @@
         try { await navigator.clipboard.writeText(JSON.stringify(exportCleanDocument(safe), null, 2)); toast('Theme JSON copied'); }
         catch { toast('Clipboard copy blocked', true); }
       });
-
-      // Library
-      rootEl.querySelector('#ts2-new-theme')?.addEventListener('click', () => {
-        mutateDraft(() => {
-          draft = clone(PHONE_PRESETS.dark);
-          draft.id = `custom-${Date.now().toString(36)}`;
-          draft.name = 'Untitled Theme';
-          syncBgSubModeFromDraft();
-        });
-      });
-      rootEl.querySelector('#ts2-reset-builtin')?.addEventListener('click', () => {
-        activeId = ''; liveOnApp = false; clearCustomThemeFromDesktop(false); toast('Restored built-in theme'); render();
-      });
-      rootEl.querySelectorAll('[data-ts-lib-apply]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const found = library.find((t) => t.id === btn.dataset.tsLibApply);
-          if (!found) return;
-          draft = clone(found); syncBgSubModeFromDraft(); activeId = found.id; liveOnApp = false;
-          applyCustomThemeToDesktop(found, true); toast(`Applied “${found.name}”`); render();
-        });
-      });
-      rootEl.querySelectorAll('[data-ts-lib-edit]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const found = library.find((t) => t.id === btn.dataset.tsLibEdit);
-          if (!found) return;
-          pushUndo(); draft = clone(found); syncBgSubModeFromDraft(); render();
-        });
-      });
-      rootEl.querySelectorAll('[data-ts-lib-phone]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const found = library.find((t) => t.id === btn.dataset.tsLibPhone);
-          if (found) publishAndShowPhoneQr(found);
-        });
-      });
-      rootEl.querySelectorAll('[data-ts-lib-del]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const id = btn.dataset.tsLibDel;
-          library = library.filter((t) => t.id !== id);
-          saveLibrary(library);
-          if (activeId === id) { activeId = ''; clearCustomThemeFromDesktop(false); }
-          gatewayFetch(`/api/themes/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
-          render();
-        });
-      });
     }
 
     document.addEventListener('keydown', (e) => {
-      if (document.body.dataset.activeView !== 'appearance') return;
+      if (!studioOpen || document.body.dataset.activeView !== 'appearance') return;
       if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
@@ -3129,9 +3237,11 @@
 
     document.addEventListener('click', (e) => {
       if (e.target.closest('[data-pick-theme]')) {
-        if (activeId || liveOnApp) {
-          activeId = ''; liveOnApp = false; clearCustomThemeFromDesktop(false); render();
+        stopCircadian();
+        if (activeId || liveOnApp || activeAppliedDoc) {
+          activeId = ''; liveOnApp = false; clearCustomThemeFromDesktop(false);
         }
+        render();
       }
     }, true);
 

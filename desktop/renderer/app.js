@@ -3546,6 +3546,10 @@ async function init() {
   const cfgUiScale = Number(desktopCfg?.uiScale) || 1;
   if (window.modestyDesktop?.getConfig && desktopCfg) {
     if (desktopCfg.glassWindow) document.body.classList.add('glass-window');
+    // The slider only does something while this window is actually translucent.
+    const glassOpacity = $('[data-postfx-slider="glassOpacity"]');
+    if (glassOpacity) glassOpacity.disabled = !desktopCfg.glassWindow;
+    $('#glass-opacity-hint')?.classList.toggle('hidden', Boolean(desktopCfg.glassWindow));
     if (glassCheckbox) glassCheckbox.checked = Boolean(desktopCfg.glassWindowSaved ?? desktopCfg.glassWindow);
     if (glassRelaunchBtn) {
       glassRelaunchBtn.classList.toggle('hidden', Boolean(desktopCfg.glassWindowSaved) === Boolean(desktopCfg.glassWindow));

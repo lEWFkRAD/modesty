@@ -49,16 +49,22 @@ pub struct UpdateVerifyingKey<'a> {
 
 /// Pinned release verifying keys embedded in client and gateway binaries.
 ///
-/// The initial entry is a pending-production placeholder derived via try-and-increment
-/// hash-to-curve from `"modesty-pending-release-key-placeholder-2026-01:0"` (`0x02 || SHA-256(seed)`),
-/// so no private scalar is known or committed. Add active production release keys here and
-/// flip retired keys to `active: false` for key rotation.
-pub const PINNED_RELEASE_KEYS: &[PinnedUpdateKey] = &[PinnedUpdateKey {
-    key_id: "onyx-release-pending-2026-01",
-    compressed_pk_b64url: "AhXBgAhNGA70WjuwWbA8Y-3OKnF7kn_2ORHm6joTUaX6",
-    active: true,
-    note: "Pending production release key placeholder (hash-to-curve, no known scalar)",
-}];
+/// Active production release keys have `active: true`; retired or superseded keys
+/// remain listed with `active: false` for auditability and key rotation.
+pub const PINNED_RELEASE_KEYS: &[PinnedUpdateKey] = &[
+    PinnedUpdateKey {
+        key_id: "onyx-release-2026-12",
+        compressed_pk_b64url: "AjhJ9IpHySRcUzVZnuhuJ1wIacVnIsQr-r_hAC312pEN",
+        active: true,
+        note: "Onyx Intelligence Systems production P-256 release signing key (2026-12)",
+    },
+    PinnedUpdateKey {
+        key_id: "onyx-release-pending-2026-01",
+        compressed_pk_b64url: "AhXBgAhNGA70WjuwWbA8Y-3OKnF7kn_2ORHm6joTUaX6",
+        active: false,
+        note: "Retired initial placeholder (hash-to-curve, no known scalar)",
+    },
+];
 
 /// Verification policy for `UpdatesManifest` signature checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -684,15 +690,20 @@ mod tests {
             assert_eq!(encoded, k.compressed_pk_b64url);
         }
 
-        // Verify the placeholder matches the documented hash-to-curve seed.
+        assert!(
+            PINNED_RELEASE_KEYS.iter().any(|k| k.active),
+            "at least one active pinned release key must be configured"
+        );
+        let placeholder = PINNED_RELEASE_KEYS
+            .iter()
+            .find(|k| k.key_id == "onyx-release-pending-2026-01")
+            .expect("retired placeholder entry present");
+        assert!(!placeholder.active, "placeholder key must stay retired");
         let seed_hash = Sha256::digest(b"modesty-pending-release-key-placeholder-2026-01:0");
         let mut expected = [0u8; 33];
         expected[0] = 0x02;
         expected[1..].copy_from_slice(&seed_hash);
-        assert_eq!(
-            encode_b64url(&expected),
-            PINNED_RELEASE_KEYS[0].compressed_pk_b64url
-        );
+        assert_eq!(encode_b64url(&expected), placeholder.compressed_pk_b64url);
     }
 
     #[test]

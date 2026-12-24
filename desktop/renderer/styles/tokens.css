@@ -10,7 +10,7 @@
 :root {
   --font-sans: "Chakra Petch", "Inter", "Ubuntu Sans", "Lato", "Noto Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-  --font-typewriter: "Chakra Petch", "Inter", "Ubuntu Sans", "Lato", "Noto Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-typewriter: "Courier Prime", "Courier New", "Liberation Mono", ui-monospace, monospace;
   --chat-font-size: 15px;
   --ui-font-size: calc(var(--chat-font-size, 15px) - 1px);
   --radius-xs: 6px;
@@ -66,6 +66,21 @@
 @font-face {
   font-family: "Chakra Petch";
   src: url("../assets/fonts/ChakraPetch-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Courier Prime";
+  src: url("../assets/fonts/CourierPrime-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Courier Prime";
+  src: url("../assets/fonts/CourierPrime-Bold.woff2") format("woff2");
   font-weight: 700;
   font-style: normal;
   font-display: swap;
@@ -182,6 +197,9 @@ body[data-theme="daylight"], html[data-theme="daylight"] {
    assets/fonts/): Rose = Fraunces + Nunito, Sage = Lora + Karla,
    Classic Light = Atkinson Hyperlegible everywhere + x1.18 type scale
    (scale applied in app.js applyReadingPrefs via THEME_TYPE_SCALE). */
+/* Themes with their own reading font keep it in chat replies. Body only: html
+   keeps the last built-in theme, which would leak into custom themes. */
+body[data-theme="rose"], body[data-theme="sage"], body[data-theme="classic-light"] { --font-typewriter: var(--font-sans); }
 body[data-theme="rose"], html[data-theme="rose"] {
   color-scheme: light;
   --font-sans: "Nunito", "Chakra Petch", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;

@@ -913,8 +913,8 @@ impl ModestyRuntime {
     /// - Always exposes the 12 everyday core primitives (`CORE_TURN_TOOL_NAMES`).
     /// - When `lean_gating` is `true` (Lean/Minimal/Auto-frontier), gates situational tools
     ///   (`plan_set`/`plan_step`, `goal_update`, `loop_track`) on the latched session flags;
-    ///   when `false` (`Standard`), includes them unconditionally (honoring `extension_controls`),
-    ///   along with `subagent`.
+    ///   when `false` (`Standard`), includes them unconditionally (honoring `extension_controls`).
+    /// - Always exposes `subagent`, in every mode.
     /// - Adds `describe_tool` for on-demand inspection of extended built-in tools.
     /// - Honors `MODESTY_EAGER_BUILTIN_TOOLS=1` to restore sending all built-in schemas eagerly.
     pub(crate) async fn turn_tool_specs_for_session_with_gating(
@@ -967,6 +967,8 @@ impl ModestyRuntime {
             }
             let include = if lean_gating {
                 Self::CORE_TURN_TOOL_NAMES.contains(&name)
+                    // Offered up front in every mode. See the Standard arm below.
+                    || name == "subagent"
                     || (has_active_plan && matches!(name, "plan_set" | "plan_step"))
                     || (has_active_goal && name == "goal_update")
                     || (has_open_loops
@@ -1288,8 +1290,8 @@ mod tools_spec_tests {
         }
         assert!(gated_none.contains(&"read_file".to_string()));
         assert!(gated_none.contains(&"describe_tool".to_string()));
-        // Lean gating keeps `subagent` deferred behind `describe_tool`.
-        assert!(!gated_none.contains(&"subagent".to_string()));
+        // Lean gating offers `subagent` too: Lean and Minimal fan out like Standard.
+        assert!(gated_none.contains(&"subagent".to_string()));
 
         // Lean mode on TIR & local non-TIR gates situational tools by flag.
         rt.set_harness_mode(HarnessMode::Lean).await;

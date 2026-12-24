@@ -6117,8 +6117,15 @@ async fn self_rebuild_denied_when_disabled_and_firm_config_locks_rsi() {
         ..Default::default()
     };
     user.extension_controls.self_modify_enabled = true;
+    firm.policy.confirm_plugin_tools = vec!["mcp__mail__mail_send".to_string()];
+    user.policy.confirm_plugin_tools = vec!["mcp__personal-data__imessage_send".to_string()];
 
     let merged = ModestyConfig::merge_firm_and_local(firm, user);
+    assert_eq!(
+        merged.policy.confirm_plugin_tools,
+        ["mcp__mail__mail_send", "mcp__personal-data__imessage_send"],
+        "a desk can add always-ask tools but cannot drop the firm's"
+    );
     assert!(!merged.rsi_enabled, "firm config must lock rsi_enabled");
     assert!(
         !merged.extension_controls.self_modify_enabled,

@@ -228,6 +228,62 @@ fn confirm_always_asks_and_auto_approve_only_moves_the_visible_settings() {
 }
 
 #[test]
+fn listed_plugin_tools_always_ask_even_with_auto_approve_on() {
+    use EffectDecision::{Auto, Confirm, Deny};
+    let call = |plugin: &str, tool: &str, read_only| EffectRequest::PluginTool {
+        plugin: plugin.into(),
+        tool: tool.into(),
+        args: serde_json::json!({}),
+        read_only,
+    };
+    let mut p = EffectPolicy {
+        confirm_plugin_tools: vec!["mcp__personal-data__imessage_send".into()],
+        ..EffectPolicy::default()
+    };
+    p.set_auto_approve(true);
+    assert!(p.is_auto_approve());
+
+    // Auto-approve does not lift it, and neither does a read-only hint.
+    assert_eq!(
+        p.evaluate(&call("personal-data", "imessage_send", false)),
+        Confirm
+    );
+    assert_eq!(
+        p.evaluate(&call("personal-data", "imessage_send", true)),
+        Confirm
+    );
+    // Spelling the name another way reaches the same tool, so it asks too.
+    assert_eq!(
+        p.evaluate(&call("personal_data", "iMessage_Send", false)),
+        Confirm
+    );
+    // Other tools on the same plugin keep following the ordinary settings.
+    assert_eq!(
+        p.evaluate(&call("personal-data", "imessage_recent", true)),
+        Auto
+    );
+    assert_eq!(
+        p.evaluate(&call("personal-data", "file_fetch", false)),
+        Auto
+    );
+
+    // Turning auto-approve off and on again leaves the list alone.
+    p.set_auto_approve(false);
+    p.set_auto_approve(true);
+    assert_eq!(
+        p.evaluate(&call("personal-data", "imessage_send", false)),
+        Confirm
+    );
+
+    // A blocked plugin setting stays blocked rather than being loosened to asking.
+    p.plugin_tool = Deny;
+    assert_eq!(
+        p.evaluate(&call("personal-data", "imessage_send", false)),
+        Deny
+    );
+}
+
+#[test]
 fn an_untested_diff_follows_the_file_write_setting() {
     let diff = |verified_badge| EffectRequest::ApplyVerifiedDiff {
         repo_dir: "/tmp/ws".into(),

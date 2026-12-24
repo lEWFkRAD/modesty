@@ -230,6 +230,11 @@ pub struct EffectPolicy {
     pub plugin_tool_read: EffectDecision,
     pub send_message: EffectDecision,
     pub deny_command_patterns: Vec<String>,
+    /// Plugin tools that always ask first, written `mcp__<plugin>__<tool>`. Auto-approve
+    /// and a read-only hint never lift this: it is for tools that act on the outside
+    /// world on the operator's behalf, such as sending a text message.
+    #[serde(default)]
+    pub confirm_plugin_tools: Vec<String>,
 }
 
 impl Default for EffectPolicy {
@@ -250,8 +255,21 @@ impl Default for EffectPolicy {
                 "shutdown".to_string(),
                 "reboot".to_string(),
             ],
+            confirm_plugin_tools: vec![],
         }
     }
+}
+
+/// Fold a plugin tool name so `-`/`_` and letter case cannot be used to sidestep
+/// `confirm_plugin_tools`.
+fn fold_plugin_tool_name(name: &str) -> String {
+    name.trim()
+        .chars()
+        .map(|c| match c {
+            '-' => '_',
+            other => other.to_ascii_lowercase(),
+        })
+        .collect()
 }
 
 /// Lexically normalize `.` and `..` path components without requiring the path to exist on disk.
@@ -433,6 +451,17 @@ impl EffectPolicy {
         }
     }
 
+    /// True when `mcp__<plugin>__<tool>` is listed in `confirm_plugin_tools`.
+    pub fn plugin_tool_always_confirms(&self, plugin: &str, tool: &str) -> bool {
+        if self.confirm_plugin_tools.is_empty() {
+            return false;
+        }
+        let called = fold_plugin_tool_name(&format!("mcp__{plugin}__{tool}"));
+        self.confirm_plugin_tools
+            .iter()
+            .any(|listed| fold_plugin_tool_name(listed) == called)
+    }
+
     /// On when none of those three would ask first.
     pub fn is_auto_approve(&self) -> bool {
         let covered = [self.write_file, self.exec_command, self.plugin_tool];
@@ -487,6 +516,15 @@ impl EffectPolicy {
                     }
                 }
                 self.exec_command
+            }
+            EffectRequest::PluginTool { plugin, tool, .. }
+                if self.plugin_tool_always_confirms(plugin, tool) =>
+            {
+                if self.plugin_tool == EffectDecision::Deny {
+                    EffectDecision::Deny
+                } else {
+                    EffectDecision::Confirm
+                }
             }
             EffectRequest::PluginTool {
                 read_only: true, ..

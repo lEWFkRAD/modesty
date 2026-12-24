@@ -31,6 +31,86 @@ class ScriptsHardeningTests(unittest.TestCase):
         self.assertEqual(personal_data_mcp._sanitize_local_filename("../../evil name?.png"), "evil_name_.png")
         self.assertEqual(personal_data_mcp._escape_like("100%_a\\b"), "100\\%\\_a\\\\b")
 
+    def test_personal_data_send_is_off_by_default_and_never_claims_read_only(self) -> None:
+        names = [t["name"] for t in personal_data_mcp.TOOLS]
+        self.assertNotIn("imessage_send", names)
+        self.assertFalse(personal_data_mcp._tool_imessage_send({"to": "+15555550100", "text": "hi"})["ok"])
+        self.assertFalse(personal_data_mcp.SEND_TOOL.get("annotations", {}).get("readOnlyHint", False))
+        hints = {t["name"]: t["annotations"]["readOnlyHint"] for t in personal_data_mcp.TOOLS}
+        self.assertTrue(hints["calendar_events"] and hints["contacts_search"] and hints["reminders_list"])
+        self.assertFalse(hints["file_fetch"] or hints["photo_fetch"])
+
+    def test_personal_data_send_validates_before_touching_the_mini(self) -> None:
+        calls: list[dict] = []
+
+        class Done:
+            returncode = 0
+            stdout = json.dumps({"rc": 0, "err": ""}).encode()
+            stderr = b""
+
+        def fake_ssh(script, payload, **_kw):
+            calls.append(payload)
+            return Done()
+
+        saved = (personal_data_mcp.SEND_ENABLED, personal_data_mcp._ssh_python, personal_data_mcp._ssh_sql)
+        personal_data_mcp.SEND_ENABLED = True
+        personal_data_mcp._ssh_python = fake_ssh
+        personal_data_mcp._ssh_sql = lambda *_a, **_k: [{"is_sent": 1, "is_delivered": 1, "error": 0}]
+        real_sleep, personal_data_mcp.time.sleep = personal_data_mcp.time.sleep, lambda _s: None
+        try:
+            send = personal_data_mcp._tool_imessage_send
+            # More than one recipient, junk, empty or oversized text: refused, nothing sent.
+            for bad in (
+                {"to": "+15555550100, +15555550101", "text": "hi"},
+                {"to": "everyone", "text": "hi"},
+                {"to": "a@b.co; rm -rf", "text": "hi"},
+                {"to": "+15555550100", "text": "   "},
+                {"to": "+15555550100", "text": "x" * (personal_data_mcp.MAX_MESSAGE_CHARS + 1)},
+            ):
+                self.assertFalse(send(bad)["ok"], bad)
+            self.assertEqual(calls, [])
+            # A good one goes out once, with the text as an argument and not inside the script.
+            text = 'see you at 5" & do shell script "id'
+            out = send({"to": "(555) 555-0100", "text": text})
+            self.assertEqual((out["ok"], out["to"], out["status"]), (True, "+15555550100", "delivered"))
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0]["text"], text)
+            self.assertEqual(calls[0]["script"], personal_data_mcp._SEND_APPLESCRIPT)
+            self.assertNotIn("do shell script", calls[0]["script"])
+            # A macOS permission refusal comes back as plain instructions, not a success.
+            Done.stdout = json.dumps({"rc": 1, "err": "execution error: Not authorized to send Apple events (-1743)"}).encode()
+            refused = send({"to": "+15555550100", "text": "hi"})
+            self.assertEqual((refused["ok"], refused["sent"]), (False, False))
+            self.assertIn("Automation", refused["error"])
+        finally:
+            personal_data_mcp.SEND_ENABLED, personal_data_mcp._ssh_python, personal_data_mcp._ssh_sql = saved
+            personal_data_mcp.time.sleep = real_sleep
+
+    def test_personal_data_contact_names_match_however_the_number_is_written(self) -> None:
+        key = personal_data_mcp._handle_key
+        self.assertEqual(key("+1 (555) 555-0100"), key("5555550100"))
+        self.assertEqual(key("Jeff@Example.com "), "jeff@example.com")
+        self.assertEqual(key("555"), "")
+        saved = personal_data_mcp._ssh_sql_all
+        personal_data_mcp._contact_cache.update(at=0.0, index={})
+        personal_data_mcp._ssh_sql_all = lambda *_a, **_k: [
+            {"first": "Ada", "last": "Lovelace", "org": None, "handle": "(555) 555-0100"},
+            {"first": None, "last": None, "org": "Acme", "handle": "billing@acme.test"},
+        ]
+        try:
+            rows = [{"who": "+15555550100"}, {"who": "billing@acme.test"}, {"who": "+15555550199"}, {"who": ""}]
+            personal_data_mcp._add_names(rows, "who")
+            self.assertEqual([r.get("name") for r in rows], ["Ada Lovelace", "Acme", None, None])
+            # A contacts outage must not break reading messages.
+            personal_data_mcp._contact_cache.update(at=0.0, index={})
+            personal_data_mcp._ssh_sql_all = lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("down"))
+            rows = [{"who": "+15555550100"}]
+            personal_data_mcp._add_names(rows, "who")
+            self.assertEqual(rows, [{"who": "+15555550100"}])
+        finally:
+            personal_data_mcp._ssh_sql_all = saved
+            personal_data_mcp._contact_cache.update(at=0.0, index={})
+
     def test_web_extract_linear_code_blocks_and_sanitization(self) -> None:
         # Pathological unclosed [code] tokens must finish in linear time (no O(N^2) ReDoS)
         t0 = time.monotonic()

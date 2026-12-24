@@ -40,6 +40,39 @@ Named in conversation history, not yet catalog entries:
 - **iCloud Photos**: no connector yet. Needs a decision on iCloud Drive vs. Photos library access (no simple public API).
 - **Discord / Telegram / Twilio**: already wired as gateways (`crates/modesty-gateways/src/telegram/`, SMS webhook), not MCP connectors. Promote to catalog only if agent tool calls are wanted.
 
+## Personal data (Mac mini)
+
+`scripts/personal_data_mcp.py` is not a catalog connector: it is a local
+plugin (`~/.modesty/plugins/personal-data.toml`) that reads the operator's
+Apple data from their Mac over key-auth SSH. It needs no Apple password,
+only Full Disk Access for `sshd-keygen-wrapper` on the Mac.
+
+| Tool | Reads |
+|---|---|
+| `imessage_recent`, `imessage_search`, `imessage_chats` | Messages history, with contact names added |
+| `contacts_search` | Contacts (name, company, phone, email) |
+| `calendar_events` | Apple Calendar, repeating events expanded |
+| `reminders_list` | Apple Reminders |
+| `photos_recent`, `photo_fetch`, `files_search`, `file_fetch` | Photos and files |
+
+`imessage_send` sends one iMessage to one phone number or email. It is off
+unless both of these are done, in this order:
+
+1. List it in `config.toml` so every message is approved first, whatever
+   `auto_approve` says:
+   ```toml
+   [policy]
+   confirm_plugin_tools = ["mcp__personal-data__imessage_send"]
+   ```
+2. In the plugin manifest, add `imessage_send` to `tools_include` and set
+   `MODESTY_PERSONAL_ENABLE_SEND = "1"` under `[env]`.
+
+The harness must be a build that knows `confirm_plugin_tools`; an older build
+ignores the key, and step 2 would then send without asking. The first send
+also needs a one-time Automation approval on the Mac (the tool's error says
+where). The gate covers this tool, not a shell command that reaches the Mac
+some other way: `exec_command` has its own setting.
+
 ## Adding one
 
 1. Write `scripts/connectors/<id>_mcp.py` on `_mcp_common`

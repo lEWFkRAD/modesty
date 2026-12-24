@@ -154,16 +154,29 @@
     }
   }
 
+  // The voice server names its own default voice. Until it answers, the gateway chooses.
+  let serverVoice = '';
+  async function defaultVoice() {
+    if (serverVoice) return serverVoice;
+    try {
+      const r = await host.apiFetch('/api/voice/voices');
+      if (r.ok) serverVoice = String((await r.json())?.default || '');
+    } catch {}
+    return serverVoice;
+  }
+
   async function speakText(text) {
     if (!text || !text.trim() || !host) return;
     stopTts();
     const ac = new AbortController();
     ttsAbort = ac;
     try {
+      const voice = await defaultVoice();
+      if (ac.signal.aborted) return;
       const r = await host.apiFetch('/api/voice/tts/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, voice: 'ocean', speed: 1.0 }),
+        body: JSON.stringify({ text, voice: voice || undefined, speed: 1.0 }),
         signal: ac.signal,
       });
       if (!r.ok) return;

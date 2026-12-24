@@ -660,15 +660,7 @@ if ($('#sheet-voice')) {
 }
 if ($('#sheet-voice-preview')) {
   $('#sheet-voice-preview').onclick = () => {
-    const sample = activeTtsVoice === 'gandalf'
-      ? 'A wizard is never late, nor is he early. He arrives precisely when he means to.'
-      : activeTtsVoice === 'arwen'
-        ? 'Look beyond the shadow. Everything is in place, and the road ahead is clear.'
-        : activeTtsVoice === 'ocean'
-        ? 'Look, we have a simple plan and zero room for panic. Stay calm and follow the timing.'
-        : activeTtsVoice === 'bob'
-          ? 'Oh my god, please tell me nobody touched the fryer again. Everything is fine.'
-          : 'Hello! I am Modesty, ready whenever you are.';
+    const sample = 'Hello! I am Modesty, ready whenever you are.';
     speakText(sample, $('#sheet-voice-preview'));
   };
 }

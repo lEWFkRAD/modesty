@@ -473,14 +473,11 @@ pub(crate) fn is_kokoro_voice(voice: &str) -> bool {
     PREFIXES.iter().any(|p| lower.starts_with(p))
 }
 
+/// Listed only when the voice server does not say which voices it has. This ships to everyone,
+/// so it must not name real people or characters. A private voice server lists its own.
 fn fallback_qwen_voices() -> Vec<Value> {
     vec![
         json!({"id": "joi", "label": "Joi · Soft warm companion", "group": "Featured", "engine": "qwen3-tts", "description": "Warm, intimate female voice with a subtle Cuban Spanish lilt"}),
-        json!({"id": "gandalf", "label": "Gandalf · Ian McKellen", "group": "Characters", "engine": "qwen3-tts", "description": "Resonant, noble theatrical British baritone (Ian McKellen)"}),
-        json!({"id": "arwen", "label": "Arwen · Liv Tyler", "group": "Characters", "engine": "qwen3-tts", "description": "Soft, ethereal, warm elven cadence (Liv Tyler, Lord of the Rings)"}),
-        json!({"id": "ocean", "label": "Danny Ocean · George Clooney", "group": "Characters", "engine": "qwen3-tts", "description": "Smooth, effortlessly cool baritone charm (George Clooney)"}),
-        json!({"id": "bob", "label": "Bob Belcher · Bob's Burgers", "group": "Characters", "engine": "qwen3-tts", "description": "Dry, deadpan everyday baritone (H. Jon Benjamin)"}),
-        json!({"id": "coolidge", "label": "Coolidge · Jennifer Coolidge", "group": "Characters", "engine": "qwen3-tts", "description": "Expressive, breathy comedic delivery (Jennifer Coolidge)"}),
         json!({"id": "clara", "label": "Clara · Warm narrator (US F)", "group": "Studio", "engine": "qwen3-tts", "description": "Calm, steady American female audiobook narrator"}),
         json!({"id": "elena", "label": "Elena · Crisp broadcast (US F)", "group": "Studio", "engine": "qwen3-tts", "description": "Composed, articulate American female anchor"}),
         json!({"id": "sable", "label": "Sable · Velvety alto (US F)", "group": "Studio", "engine": "qwen3-tts", "description": "Low, smooth late-night radio alto"}),
@@ -575,7 +572,7 @@ pub(crate) async fn api_voice_tts(
     );
     // Route explicit Kokoro voices (af_*, am_*, bf_*, bm_*, ...) to the
     // Kokoro sidecar target first when configured, and route all Qwen3-TTS
-    // voices (joi, gandalf, ocean, bob, coolidge, clara, ...) directly to the
+    // voices (joi, clara, atlas, ...) directly to the
     // Qwen3-TTS primary target without rewriting them to "joi".
     if is_kokoro_voice(&requested_voice) && targets.len() > 1 {
         targets.sort_by_key(|(label, _)| if *label == "fallback-voice" { 0 } else { 1 });

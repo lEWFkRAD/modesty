@@ -1948,9 +1948,13 @@ body[data-theme="instrument"], body[data-theme="nocturne-paper"], body[data-them
   --ink-emboss-live: -0.45px -0.65px 0 rgba(255, 255, 255, 0.84), 0.6px 1px 0 rgba(18, 16, 14, 0.24);
   --ink-tip: var(--accent); /* white ink would vanish on light paper */
 }
-/* Light themes whose own messages sit on a dark bubble need the dark-paper variant there. */
-:is(body[data-theme="instrument"], body[data-theme="classic-light"]) .msg-row.user .bubble {
+/* Light themes whose own messages sit on a dark bubble need the dark-paper variant there.
+   Theme Studio marks custom themes with the brightness of their own bubble. */
+:is(body[data-theme="instrument"], body[data-theme="classic-light"], body[data-own-bubble="dark"]) .msg-row.user .bubble {
   --ink-emboss-body: -0.45px -0.65px 0 var(--ink-specular-dark), 0.65px 1.1px 0.8px var(--ink-drop-dark);
+}
+body[data-own-bubble="light"] .msg-row.user .bubble {
+  --ink-emboss-body: -0.45px -0.65px 0 rgba(255, 255, 255, 0.84), 0.6px 1px 0.75px rgba(18, 16, 14, 0.24);
 }
 /* Raised struck-ink typewriter lettering: a light edge at the top left, a soft shadow at the lower right.
    ui-core.test.mjs checks that these rules use the tokens, so a restyle cannot drop the look unnoticed. */

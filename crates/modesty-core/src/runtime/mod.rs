@@ -1013,6 +1013,7 @@ impl ModestyRuntime {
             {
                 rg.add_literal(k);
             }
+            rg.load_host_private_literals(&data_dir);
         }
         basalt.set_local_api_key(resolved_local_api_key);
         basalt.set_router_keys(router_keys);
@@ -2382,6 +2383,7 @@ impl ModestyRuntime {
             {
                 guard.add_literal(k);
             }
+            guard.load_host_private_literals(&self.data_dir_path());
         }
         self.effects.set_search_keys(search_keys);
         self.basalt.set_router_keys(router_keys);
@@ -2491,6 +2493,7 @@ impl ModestyRuntime {
             {
                 fresh_redactor.add_literal(k);
             }
+            fresh_redactor.load_host_private_literals(&dir);
             {
                 let mut guard = self.vault.write().await;
                 *guard = fresh;

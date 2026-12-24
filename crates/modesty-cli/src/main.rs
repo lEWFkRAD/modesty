@@ -1463,8 +1463,11 @@ fn cmd_rsi(cli: &Cli, action: RsiAction) -> Result<()> {
             limit,
             full,
         } => {
+            let mut redactor = modesty_secrets::SecretVault::open_or_create_auto(&dir, None)
+                .map(|v| v.redactor())
+                .unwrap_or_else(|_| modesty_secrets::SecretRedactor::default_patterns());
+            redactor.load_host_private_literals(&dir);
             if full {
-                let redactor = modesty_secrets::SecretRedactor::default_patterns();
                 let (total, full_n) = store.export_full_trajectories_jsonl(
                     dir.join("sessions.db"),
                     &out_path,
@@ -1476,7 +1479,7 @@ fn cmd_rsi(cli: &Cli, action: RsiAction) -> Result<()> {
                     out_path.display()
                 );
             } else {
-                let n = store.export_jsonl(&out_path, limit)?;
+                let n = store.export_jsonl(&out_path, limit, &redactor)?;
                 println!("exported {n} zero-PII traces -> {}", out_path.display());
             }
         }

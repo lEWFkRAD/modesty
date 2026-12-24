@@ -895,7 +895,14 @@ impl RsiStore {
 
     /// Export exportable traces to JSONL, computing priority in SQL BEFORE `LIMIT` so older
     /// negative-feedback, corrected, failed, and anomalous turns are never truncated away.
-    pub fn export_jsonl(&self, out_path: impl AsRef<Path>, limit: usize) -> Result<usize> {
+    /// Every trace is re-scrubbed through `redactor` at export time so legacy rows recorded
+    /// before a secret was registered can never leak into exported datasets.
+    pub fn export_jsonl(
+        &self,
+        out_path: impl AsRef<Path>,
+        limit: usize,
+        redactor: &modesty_secrets::SecretRedactor,
+    ) -> Result<usize> {
         let traces = self.load_exportable_traces(limit)?;
         use std::io::{BufWriter, Write};
         let out_ref = out_path.as_ref();
@@ -913,7 +920,10 @@ impl RsiStore {
         let file = std::fs::File::create(&tmp_path)?;
         let mut writer = BufWriter::new(file);
         for t in &traces {
-            serde_json::to_writer(&mut writer, t)?;
+            let scrubbed = scrub_trace(t, redactor);
+            let serialized = serde_json::to_string(&scrubbed)?;
+            let final_line = redactor.scrub_cow(&serialized);
+            writer.write_all(final_line.as_bytes())?;
             writer.write_all(b"\n")?;
         }
         writer.flush()?;

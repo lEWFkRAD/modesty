@@ -450,7 +450,7 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "subagent",
-                        "description": "Delegate subtasks to concurrent specialist subagents and inspect or steer them. Actions: spawn, wait, list, inspect, steer, pause, resume, stop, kill.",
+                        "description": "Delegate subtasks to concurrent specialist subagents and inspect or steer them. When a task splits into independent pieces, spawn one per piece with wait=false, then wait on them, instead of doing the pieces one by one. Actions: spawn, wait, list, inspect, steer, pause, resume, stop, kill.",
                         "parameters": {
                             "type": "object",
                             "properties": {
@@ -913,7 +913,8 @@ impl ModestyRuntime {
     /// - Always exposes the 12 everyday core primitives (`CORE_TURN_TOOL_NAMES`).
     /// - When `lean_gating` is `true` (Lean/Minimal/Auto-frontier), gates situational tools
     ///   (`plan_set`/`plan_step`, `goal_update`, `loop_track`) on the latched session flags;
-    ///   when `false` (`Standard`), includes them unconditionally (honoring `extension_controls`).
+    ///   when `false` (`Standard`), includes them unconditionally (honoring `extension_controls`),
+    ///   along with `subagent`.
     /// - Adds `describe_tool` for on-demand inspection of extended built-in tools.
     /// - Honors `MODESTY_EAGER_BUILTIN_TOOLS=1` to restore sending all built-in schemas eagerly.
     pub(crate) async fn turn_tool_specs_for_session_with_gating(
@@ -975,6 +976,10 @@ impl ModestyRuntime {
             } else {
                 Self::CORE_TURN_TOOL_NAMES.contains(&name)
                     || matches!(name, "plan_set" | "plan_step" | "goal_update")
+                    // Offered up front in Standard: left behind `describe_tool`, the model
+                    // works through independent subtasks one by one and the engine's spare
+                    // slots sit idle.
+                    || name == "subagent"
                     || (name == "loop_track" && self.extended_tool_enabled_for_controls(name))
                     || (has_deferred_plugins && name == "mcp_plugin")
             };
@@ -1271,6 +1276,7 @@ mod tools_spec_tests {
         for t in ["plan_set", "plan_step", "goal_update", "loop_track"] {
             assert!(std_idle.contains(&t.to_string()));
         }
+        assert!(std_idle.contains(&"subagent".to_string()));
 
         // Direct lean_gating = true vs false.
         let gated_none = tool_names(
@@ -1282,6 +1288,8 @@ mod tools_spec_tests {
         }
         assert!(gated_none.contains(&"read_file".to_string()));
         assert!(gated_none.contains(&"describe_tool".to_string()));
+        // Lean gating keeps `subagent` deferred behind `describe_tool`.
+        assert!(!gated_none.contains(&"subagent".to_string()));
 
         // Lean mode on TIR & local non-TIR gates situational tools by flag.
         rt.set_harness_mode(HarnessMode::Lean).await;

@@ -4594,7 +4594,7 @@ async fn lean_qwen4_harness_gates_tools_and_scales_context_and_budgets() {
         .collect();
     assert_eq!(
         lean_names.len(),
-        ModestyRuntime::CORE_TURN_TOOL_NAMES.len() + 5
+        ModestyRuntime::CORE_TURN_TOOL_NAMES.len() + 6
     );
     assert!(lean_names.contains(&"read_file"));
     assert!(lean_names.contains(&"edit_file"));
@@ -4606,7 +4606,8 @@ async fn lean_qwen4_harness_gates_tools_and_scales_context_and_budgets() {
     assert!(lean_names.contains(&"goal_update"));
     assert!(lean_names.contains(&"loop_track"));
     assert!(!lean_names.contains(&"tailscale_site"));
-    assert!(!lean_names.contains(&"subagent"));
+    // `subagent` is offered up front in Standard so independent subtasks get fanned out.
+    assert!(lean_names.contains(&"subagent"));
 
     let with_plan_goal = rt.turn_tool_specs_for_session(None, true, true, true).await;
     assert_eq!(
@@ -4678,8 +4679,10 @@ async fn ordinary_and_speculative_tool_catalogs_match_and_stay_lean() {
             profile.raw_model
         );
         let spec_bytes = serde_json::to_vec(&*speculative).unwrap().len();
+        // Under 60% of the full catalog: the lean surface carries `subagent` up front in
+        // Standard, which alone is about a tenth of the full catalog.
         assert!(
-            spec_bytes * 2 < full_bytes,
+            spec_bytes * 5 < full_bytes * 3,
             "speculative catalog for {} should use lean discovery ({spec_bytes} bytes) \
              instead of the full scoped catalog ({full_bytes} bytes)",
             profile.raw_model

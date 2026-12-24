@@ -703,7 +703,7 @@ fn rewrite_non_tir_tool_description(name: &str, spec: &mut Value) {
             "Apply a unified diff atomically to the workspace (with automatic backup and rollback on error).",
         ),
         "subagent" => Some(
-            "Delegate focused subtasks to concurrent specialist subagents and inspect or steer them live. Actions: spawn, wait, list, inspect, steer, pause, resume, stop, kill.",
+            "Delegate focused subtasks to concurrent specialist subagents and inspect or steer them live. When a task splits into independent pieces, spawn one per piece with wait=false, then wait on them, instead of doing the pieces one by one. Actions: spawn, wait, list, inspect, steer, pause, resume, stop, kill.",
         ),
         "job" => Some(
             "Create and manage durable jobs: multi-step work journaled in jobs.db that resumes after a crash, restart or reboot. Use one for work you expect to take more than about ten minutes or many steps, instead of one long turn. Typical use: create (goal + steps), then start, then status. Each step needs only an `action` such as {\"kind\":\"shell\",\"command\":\"...\"}, {\"kind\":\"write_file\",\"path\":\"...\",\"content\":\"...\"} or {\"kind\":\"agent_milestone\",\"prompt\":\"...\"}. Actions: create, start, resume, list, status, reports, narrative, narrate, amend, control. Approvals and verification need a person.",

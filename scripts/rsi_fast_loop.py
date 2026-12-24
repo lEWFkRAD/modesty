@@ -1181,14 +1181,25 @@ def compute_post_apply_recurrence(
     proposals_dir: Path,
     frontier_rows: list[dict[str, Any]],
     *,
+    rsi_db_path: Path | None = None,
     window_days: int = 7,
+    now_epoch: float | None = None,
 ) -> list[dict[str, Any]]:
-    """Measure whether previously applied proposals dropped failure recurrence over `window_days`."""
-    now_epoch = time.time()
+    """Measure whether previously applied proposals dropped failure recurrence over `window_days`.
+
+    Counts turns, not frontier rows: the frontier queue keeps one signal per turn and never
+    carries anomaly tags such as `unverified_mutation`, so on its own it reports zero
+    recurrence for exactly the signals most proposals are built from.
+    """
+    now = now_epoch if now_epoch is not None else time.time()
     window_sec = window_days * 86400.0
     results: list[dict[str, Any]] = []
     if not proposals_dir.is_dir():
         return results
+    have_db = rsi_db_path is not None and rsi_db_path.is_file()
+    # Frontier rows are built from the same turns, so reading both would count a turn twice.
+    events = _load_signal_events([] if have_db else frontier_rows, rsi_db_path=rsi_db_path)
+    measured_from = "rsi_db" if have_db else "frontier_only"
 
     for p_file in sorted(proposals_dir.glob("prop_*.json")):
         try:
@@ -1202,12 +1213,13 @@ def compute_post_apply_recurrence(
         if applied_ts is None:
             continue
         sigs = {str(s).strip().lower() for s in (prop.get("source_signals") or []) if s}
+        post_turns = 0
         post_count = 0
-        for row in frontier_rows:
-            row_ts = _parse_iso_ts(str(row.get("ts") or ""))
-            if row_ts is None or row_ts <= applied_ts or (now_epoch - row_ts) > window_sec:
+        for ev_ts, ev_sigs in events:
+            if ev_ts <= applied_ts or ev_ts > now or (now - ev_ts) > window_sec:
                 continue
-            if str(row.get("signal") or "").strip().lower() in sigs:
+            post_turns += 1
+            if sigs & ev_sigs:
                 post_count += 1
         results.append(
             {
@@ -1216,7 +1228,10 @@ def compute_post_apply_recurrence(
                 "applied_at": applied_at,
                 "pre_signal_count": int(prop.get("pre_signal_count") or prop.get("signal_count") or 0),
                 "post_apply_7d_recurrence": post_count,
-                "effective": post_count == 0,
+                "post_apply_7d_turns": post_turns,
+                "measured_from": measured_from,
+                # No turns since the rule was applied is "not measured yet", not "worked".
+                "effective": (post_count == 0) if post_turns > 0 else None,
             }
         )
     return results
@@ -1387,6 +1402,7 @@ def run_fast_loop(
     base_url: str | None = None,
     model: str | None = None,
     live_eval: bool = False,
+    tir_mode: str | None = None,
     auto_promote: bool = False,
     sync_skill: bool = False,
     use_llm: bool = False,
@@ -1443,6 +1459,14 @@ def run_fast_loop(
                     proposals.append(obj)
             except Exception:
                 continue
+    if str(tir_mode or "").strip().lower() in ("off", "false", "none", "disabled"):
+        # With TIR off, "the agent did not use TIR" is not a failure to write a rule for.
+        proposals = [
+            p
+            for p in proposals
+            if "tir_bypass_burst" not in {str(s).strip().lower() for s in (p.get("source_signals") or [])}
+            and not str(p.get("signature") or "").strip().lower().startswith("tir_bypass_burst")
+        ]
     proposals.sort(key=lambda p: (-int(p.get("signal_count") or 0), str(p.get("id") or "")))
 
     # 3. Synthesize Tier-A pinned guardrails + Tier-B structured specs
@@ -1681,7 +1705,11 @@ def run_fast_loop(
         atomic_write_text(b_path, json.dumps(bundle, indent=2) + "\n")
         candidate_bundle_path = str(b_path)
 
-    recurrence = compute_post_apply_recurrence(proposals_dir, frontier_rows)
+    recurrence = compute_post_apply_recurrence(
+        proposals_dir,
+        frontier_rows,
+        rsi_db_path=rsi_db_path if rsi_db_path.is_file() else None,
+    )
 
     report = {
         "timestamp": now_iso,
@@ -1718,6 +1746,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo-dir", type=Path, default=REPO_ROOT)
     ap.add_argument("--base-url", default=None)
     ap.add_argument("--model", default=None)
+    ap.add_argument("--tir-mode", default=None, help="config.toml tir_mode; when 'off', TIR-bypass proposals are skipped")
     ap.add_argument("--live-eval", action="store_true", help="Run live before/after A/B eval against Barbatos")
     ap.add_argument("--auto-promote", action="store_true", help="Promote pinned_guardrails.json when gates pass")
     ap.add_argument("--sync-skill", action="store_true", help="Mirror promoted guardrails to SKILL.md")
@@ -1744,6 +1773,7 @@ def main(argv: list[str] | None = None) -> int:
         base_url=args.base_url,
         model=args.model,
         live_eval=args.live_eval,
+        tir_mode=args.tir_mode,
         auto_promote=args.auto_promote,
         sync_skill=args.sync_skill,
         use_llm=args.use_llm,

@@ -1381,7 +1381,10 @@ impl<'a> TurnRunner<'a> {
                         }
                         ToolExecResult::Pending { approval } => approval.tool_name.as_deref(),
                     };
-                    if name.is_some_and(modesty_rsi::is_tir_bypass_candidate_tool) {
+                    // With TIR off there is nothing to bypass, so count nothing: otherwise
+                    // every tool-heavy turn is tagged `tir_bypass_burst`.
+                    if self.mp.is_tir && name.is_some_and(modesty_rsi::is_tir_bypass_candidate_tool)
+                    {
                         self.c.bypass_candidates += 1;
                     }
                     match res {

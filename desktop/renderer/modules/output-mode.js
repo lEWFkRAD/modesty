@@ -254,6 +254,7 @@
     hindsight_retain: { fallback: 'Saving a note', category: 'updated_notes', useBase: false },
     hindsight_recall: { fallback: 'Checking saved notes', category: 'checked_notes', useBase: false },
     hindsight_reflect: { fallback: 'Checking saved notes', category: 'checked_notes', useBase: false },
+    hindsight_thoughts: { fallback: 'Checking saved notes', category: 'checked_notes', useBase: false },
 
     // User interaction & background helpers
     ask_user: { fallback: 'Asking a question', category: 'asked_user', useBase: false },

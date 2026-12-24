@@ -77,7 +77,7 @@ fn active_rsi_tags_anomalies_and_prioritizes_export() {
     assert!((sc.kv_cache_hit_pct - 50.0).abs() < 1e-6);
 
     let out = dir.path().join("prio.jsonl");
-    store.export_jsonl(&out, 10).unwrap();
+    store.export_jsonl(&out, 10, &r).unwrap();
     let first_line = std::fs::read_to_string(&out)
         .unwrap()
         .lines()
@@ -211,7 +211,7 @@ fn export_jsonl_writes_lines() {
     let r = redactor();
     store.record_turn(&sample_trace("x", "s", 1), &r).unwrap();
     let out = dir.path().join("out.jsonl");
-    let n = store.export_jsonl(&out, 10).unwrap();
+    let n = store.export_jsonl(&out, 10, &r).unwrap();
     assert_eq!(n, 1);
     let content = std::fs::read_to_string(&out).unwrap();
     assert_eq!(content.lines().count(), 1);
@@ -402,7 +402,7 @@ fn scorecard_even_median_zero_filter_export_priority_and_pii_scrubbing() {
 
     // Export with limit=1 must pick older bad-feedback t1 over newer clean t2/t3, and skip priv_t
     let out = dir.path().join("top1.jsonl");
-    let n = store.export_jsonl(&out, 1).unwrap();
+    let n = store.export_jsonl(&out, 1, &r).unwrap();
     assert_eq!(n, 1);
     let exported: TurnTrace =
         serde_json::from_str(std::fs::read_to_string(&out).unwrap().trim()).unwrap();
@@ -808,4 +808,31 @@ fn episodic_reflexes_upsert_query_pii_scrub_scope_isolation_and_suppression() {
             .unwrap();
         assert!(!after.suppressed);
     }
+}
+
+#[test]
+fn export_jsonl_rescrubs_legacy_rows_with_export_redactor() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = RsiStore::in_memory().unwrap();
+    // Simulate a legacy row recorded BEFORE a password was known to the redactor.
+    let mut trace = sample_trace("legacy-pw", "sess-legacy", 1);
+    trace.prompt_preview = "sudo pw is LegacySecretPw!99".to_string();
+    trace.response_preview = "using LegacySecretPw!99 in script".to_string();
+    trace.tir_hops[0].output_preview = Some("LegacySecretPw!99".to_string());
+    store
+        .record_turn(&trace, &modesty_secrets::SecretRedactor::default_patterns())
+        .unwrap();
+
+    // Now export with a redactor that knows the password.
+    let mut export_redactor = modesty_secrets::SecretRedactor::default_patterns();
+    export_redactor.add_literal_with_variants("LegacySecretPw!99");
+    let out = dir.path().join("rescrubbed.jsonl");
+    let n = store.export_jsonl(&out, 10, &export_redactor).unwrap();
+    assert_eq!(n, 1);
+    let raw = std::fs::read_to_string(&out).unwrap();
+    assert!(
+        !raw.contains("LegacySecretPw!99"),
+        "export_jsonl leaked legacy secret: {raw}"
+    );
+    assert!(raw.contains("[REDACTED]"));
 }

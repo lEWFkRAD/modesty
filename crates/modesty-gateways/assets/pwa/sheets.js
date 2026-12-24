@@ -653,7 +653,7 @@ async function loadSheetVoices() {
 }
 if ($('#sheet-voice')) {
   $('#sheet-voice').onchange = e => {
-    activeTtsVoice = e.target.value || 'joi';
+    activeTtsVoice = e.target.value || 'af_heart';
     localStorage.setItem('modesty_mob_tts_voice', activeTtsVoice);
     haptic(8);
   };

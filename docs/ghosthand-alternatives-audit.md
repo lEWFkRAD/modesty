@@ -28,7 +28,7 @@ localdive/freefall's core trick: take the **big model off the per-action critica
 - freefall's `decide/local.py` RISKY-regex is also worth stealing as a **zero-network conservative fallback** when the decider times out.
 
 ### 2. Act-while-talking / early transcription
-freefall `audio/early.py` starts STT in the pause at the end of a request, before the recording ends; OpenSkydive does "preparation during speech." We have Joi STT/TTS lanes but no speculative early-STT or act-during-speech. Cuts perceived latency on the voice lane.
+freefall `audio/early.py` starts STT in the pause at the end of a request, before the recording ends; OpenSkydive does "preparation during speech." We have local STT/TTS lanes but no speculative early-STT or act-during-speech. Cuts perceived latency on the voice lane.
 
 ### 3. Downscale before the model call
 localdive caps `max_side` 1280; freefall `fit_size`/`max_edge`. We send full-res SHM→JPEG. Capping the long edge before the model call cuts tokens and latency on the vision path.

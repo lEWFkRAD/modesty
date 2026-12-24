@@ -67,7 +67,7 @@ DEFAULT_STT_URL = os.environ.get("MODESTY_STT_URL", "http://127.0.0.1:8120/stt/p
 DEFAULT_TTS_URL = os.environ.get("MODESTY_TTS_URL", "http://127.0.0.1:8122/tts")
 DEFAULT_TTS_STREAM_URL = os.environ.get("MODESTY_TTS_STREAM_URL", "")
 DEFAULT_TTS_FALLBACK_URL = os.environ.get("MODESTY_TTS_FALLBACK_URL", "http://127.0.0.1:8120/tts")
-DEFAULT_TTS_VOICE = os.environ.get("MODESTY_TTS_VOICE", "joi")
+DEFAULT_TTS_VOICE = os.environ.get("MODESTY_TTS_VOICE", "af_heart")
 DEFAULT_SIGHT_URL = os.environ.get("MODESTY_SIGHT_URL", "http://127.0.0.1:8769").rstrip("/")
 DEFAULT_GHOSTHAND_URL = os.environ.get("MODESTY_GHOSTHAND_URL", "http://127.0.0.1:8767").rstrip("/")
 VOICE_SESSION_FILE = Path.home() / ".modesty" / "hologram_voice_session.txt"
@@ -1664,7 +1664,7 @@ class AlwaysOnVoiceDaemon:
             req_payload["session_id"] = sid
         body = json.dumps(req_payload).encode("utf-8")
 
-        # Sentence-pipelined Qwen3-TTS Joi synthesis & playback (speaks sentence 1 while sentence 2 streams!)
+        # Sentence-pipelined TTS synthesis & playback (speaks sentence 1 while sentence 2 streams!)
         synth_q: queue.Queue[str | None] = queue.Queue()
         play_q: queue.Queue[tuple[int, bytes] | None] = queue.Queue()
         t_turn = time.perf_counter()

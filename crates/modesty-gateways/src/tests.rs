@@ -3775,3 +3775,12 @@ fn client_diagnostics_scrubs_secrets_sets_owner_mode_and_prunes_old_files() {
     assert!(count <= 2, "expected <= 2 files after pruning, got {count}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_default_voice_is_one_the_gateway_lists() {
+    use crate::web::{is_kokoro_voice, kokoro_voice_catalog, DEFAULT_VOICE};
+    assert!(is_kokoro_voice(DEFAULT_VOICE));
+    assert!(kokoro_voice_catalog()
+        .iter()
+        .any(|v| v["id"] == DEFAULT_VOICE));
+}

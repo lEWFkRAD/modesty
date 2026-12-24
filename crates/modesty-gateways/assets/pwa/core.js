@@ -9,7 +9,7 @@ let isBusy = false;
 let authPromptOpen = false;
 let autoSpeak = localStorage.getItem('modesty_mob_autospeak') === '1';
 let autoSendVoice = localStorage.getItem('modesty_mob_autosend_voice') !== '0';
-let activeTtsVoice = localStorage.getItem('modesty_mob_tts_voice') || 'joi';
+let activeTtsVoice = localStorage.getItem('modesty_mob_tts_voice') || 'af_heart';
 const API_PREFIX = location.pathname.startsWith('/modesty') ? '/modesty' : '';
 const IS_TOUCH = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
 const SILENT_WAV_URL = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';

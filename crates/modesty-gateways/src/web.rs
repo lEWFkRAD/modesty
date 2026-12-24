@@ -473,11 +473,13 @@ pub(crate) fn is_kokoro_voice(voice: &str) -> bool {
     PREFIXES.iter().any(|p| lower.starts_with(p))
 }
 
+/// Used when neither the caller nor the voice server picks a voice.
+pub(crate) const DEFAULT_VOICE: &str = "af_heart";
+
 /// Listed only when the voice server does not say which voices it has. This ships to everyone,
 /// so it must not name real people or characters. A private voice server lists its own.
 fn fallback_qwen_voices() -> Vec<Value> {
     vec![
-        json!({"id": "joi", "label": "Joi · Soft warm companion", "group": "Featured", "engine": "qwen3-tts", "description": "Warm, intimate female voice with a subtle Cuban Spanish lilt"}),
         json!({"id": "clara", "label": "Clara · Warm narrator (US F)", "group": "Studio", "engine": "qwen3-tts", "description": "Calm, steady American female audiobook narrator"}),
         json!({"id": "elena", "label": "Elena · Crisp broadcast (US F)", "group": "Studio", "engine": "qwen3-tts", "description": "Composed, articulate American female anchor"}),
         json!({"id": "sable", "label": "Sable · Velvety alto (US F)", "group": "Studio", "engine": "qwen3-tts", "description": "Low, smooth late-night radio alto"}),
@@ -487,7 +489,7 @@ fn fallback_qwen_voices() -> Vec<Value> {
     ]
 }
 
-fn kokoro_voice_catalog() -> Vec<Value> {
+pub(crate) fn kokoro_voice_catalog() -> Vec<Value> {
     vec![
         json!({"id": "af_heart", "label": "Heart · US female (Kokoro)", "group": "Kokoro (Fast)", "engine": "kokoro"}),
         json!({"id": "af_bella", "label": "Bella · US female (Kokoro)", "group": "Kokoro (Fast)", "engine": "kokoro"}),
@@ -509,7 +511,7 @@ pub(crate) async fn api_voice_voices() -> Json<Value> {
         "http://127.0.0.1:8880/tts",
         "/tts",
     );
-    let mut default_voice = "joi".to_string();
+    let mut default_voice = DEFAULT_VOICE.to_string();
     let mut qwen_voices: Option<Vec<Value>> = None;
 
     if let Some((_, primary_url)) = targets.first() {
@@ -561,7 +563,7 @@ pub(crate) async fn api_voice_tts(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("joi")
+        .unwrap_or(DEFAULT_VOICE)
         .to_ascii_lowercase();
     let speed = req.speed.unwrap_or(1.0).clamp(0.7, 1.4);
     let mut targets = resolve_voice_targets(
@@ -572,8 +574,7 @@ pub(crate) async fn api_voice_tts(
     );
     // Route explicit Kokoro voices (af_*, am_*, bf_*, bm_*, ...) to the
     // Kokoro sidecar target first when configured, and route all Qwen3-TTS
-    // voices (joi, clara, atlas, ...) directly to the
-    // Qwen3-TTS primary target without rewriting them to "joi".
+    // voices (clara, atlas, ...) directly to the Qwen3-TTS primary target.
     if is_kokoro_voice(&requested_voice) && targets.len() > 1 {
         targets.sort_by_key(|(label, _)| if *label == "fallback-voice" { 0 } else { 1 });
     }

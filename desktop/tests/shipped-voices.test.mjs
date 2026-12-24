@@ -5,6 +5,7 @@ import test from 'node:test';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const SHIPPED = ['desktop/renderer', 'crates/modesty-gateways/src', 'crates/modesty-gateways/assets'];
+const SHIPPED_FILES = ['scripts/ghosthand_voice.py'];
 
 function* sources(dir) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -15,13 +16,13 @@ function* sources(dir) {
 }
 
 test('shipped code names no voice made from a real person or character', () => {
-  const people = /mckellen|liv tyler|clooney|jennifer coolidge|bob belcher|jon benjamin/i;
-  const ids = /(['"])(gandalf|arwen|ocean|coolidge)\1/;
-  for (const dir of SHIPPED) {
-    for (const file of sources(path.join(ROOT, dir))) {
-      fs.readFileSync(file, 'utf8').split('\n').forEach((line, i) => {
-        assert.ok(!people.test(line) && !ids.test(line), `${path.relative(ROOT, file)}:${i + 1} names a celebrity voice`);
-      });
-    }
+  const people = /mckellen|liv tyler|clooney|jennifer coolidge|bob belcher|jon benjamin|ana de armas|cuban/i;
+  const ids = /(['"])(gandalf|arwen|ocean|coolidge|joi)\1/;
+  const files = SHIPPED.flatMap((dir) => [...sources(path.join(ROOT, dir))])
+    .concat(SHIPPED_FILES.map((file) => path.join(ROOT, file)));
+  for (const file of files) {
+    fs.readFileSync(file, 'utf8').split('\n').forEach((line, i) => {
+      assert.ok(!people.test(line) && !ids.test(line), `${path.relative(ROOT, file)}:${i + 1} names a celebrity voice`);
+    });
   }
 });

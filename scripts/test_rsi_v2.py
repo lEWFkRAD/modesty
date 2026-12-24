@@ -1458,5 +1458,73 @@ class TestRsiV2FastLoop(unittest.TestCase):
         )
 
 
+
+class TestRsiSignalQuality(unittest.TestCase):
+    def _applied_prop(self, proposals: Path, signal: str, applied: datetime) -> None:
+        proposals.mkdir(parents=True, exist_ok=True)
+        (proposals / "prop_aaaa.json").write_text(
+            json.dumps(
+                {
+                    "id": "prop_aaaa",
+                    "title": "t",
+                    "status": "applied",
+                    "applied_at": applied.isoformat(),
+                    "source_signals": [signal],
+                    "signal_count": 30,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def _turns_db(self, path: Path, rows: list[tuple[datetime, str]]) -> None:
+        conn = sqlite3.connect(str(path))
+        conn.execute(
+            "CREATE TABLE turns (id TEXT PRIMARY KEY, ts TEXT NOT NULL, "
+            "anomaly_tags TEXT NOT NULL DEFAULT '[]', outcome_status TEXT NOT NULL DEFAULT '')"
+        )
+        for i, (ts, tags) in enumerate(rows):
+            conn.execute("INSERT INTO turns VALUES (?, ?, ?, 'success')", (f"t{i}", ts.isoformat(), tags))
+        conn.commit()
+        conn.close()
+
+    def test_recurrence_counts_anomaly_tags_from_rsi_db(self) -> None:
+        now = datetime.now(timezone.utc)
+        applied = now - timedelta(days=3)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._applied_prop(root / "proposals", "unverified_mutation", applied)
+            self._turns_db(
+                root / "rsi.db",
+                [
+                    (applied - timedelta(hours=1), '["unverified_mutation"]'),  # before the fix
+                    (applied + timedelta(hours=1), '["unverified_mutation"]'),
+                    (applied + timedelta(hours=2), '["low_decode_tps","unverified_mutation"]'),
+                    (applied + timedelta(hours=3), "[]"),
+                ],
+            )
+            # A frontier row for one of the same turns must not be counted a second time.
+            frontier = [{"ts": (applied + timedelta(hours=1)).isoformat(), "signal": "turn_failed"}]
+            res = fast.compute_post_apply_recurrence(root / "proposals", frontier, rsi_db_path=root / "rsi.db")
+            self.assertEqual(len(res), 1)
+            self.assertEqual(res[0]["post_apply_7d_recurrence"], 2)
+            self.assertEqual(res[0]["post_apply_7d_turns"], 3)
+            self.assertIs(res[0]["effective"], False)
+
+    def test_recurrence_is_unmeasured_without_turns(self) -> None:
+        now = datetime.now(timezone.utc)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._applied_prop(root / "proposals", "unverified_mutation", now - timedelta(hours=1))
+            self._turns_db(root / "rsi.db", [])
+            res = fast.compute_post_apply_recurrence(root / "proposals", [], rsi_db_path=root / "rsi.db")
+            self.assertIsNone(res[0]["effective"])
+
+    def test_tir_mode_off_values(self) -> None:
+        for off in ("off", "OFF", " false ", "disabled"):
+            self.assertTrue(cr.tir_mode_is_off(off))
+        for on in (None, "", "kernel_merge", "true"):
+            self.assertFalse(cr.tir_mode_is_off(on))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1137,6 +1137,11 @@ def prune_stale_proposals(
     return moved
 
 
+def tir_mode_is_off(tir_mode: str | None) -> bool:
+    """True when config.toml turns TIR off (`tir_mode = "off"`, or a false boolean)."""
+    return str(tir_mode or "").strip().lower() in ("off", "false", "none", "disabled")
+
+
 def route_coevolution(
     *,
     input_jsonl: Path | None,
@@ -1150,8 +1155,10 @@ def route_coevolution(
     config_path: Path | None = None,
     base_url: str | None = None,
     model: str | None = None,
+    tir_mode: str | None = None,
 ) -> dict[str, Any]:
     policy = load_scope_policy(scopes_toml)
+    tir_off = tir_mode_is_off(tir_mode)
     endpoint_cfg = rsi_endpoints.load_modesty_config(config_path=config_path, data_dir=out_dir)
     resolved_base_url = rsi_endpoints.normalize_root_url(base_url) or endpoint_cfg["base_url"]
     resolved_model = (model or "").strip() or endpoint_cfg["model"]
@@ -1255,9 +1262,14 @@ def route_coevolution(
         is_cloud_or_non_tir = is_non_tir_or_cloud_model(model_name)
         model_tps_floor = low_decode_tps_threshold(model_name)
 
+        # Turns recorded before the harness stopped counting bypass candidates with TIR off
+        # still carry this tag; with TIR off it describes nothing that can be fixed.
+        if tir_off:
+            tags = [t for t in tags if t != "tir_bypass_burst"]
+
         # Recompute standard tags defensively if absent
         if not tags:
-            if not is_cloud_or_non_tir and not tir_hops and bypass_candidates >= 8:
+            if not tir_off and not is_cloud_or_non_tir and not tir_hops and bypass_candidates >= 8:
                 tags.append("tir_bypass_burst")
             if sum(1 for h in tir_hops if isinstance(h, dict) and not h.get("ok", True)) >= 2:
                 tags.append("tir_error_retry")
@@ -1769,6 +1781,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--config", type=Path, default=None, help="Optional config.toml path (default ~/.modesty/config.toml)")
     ap.add_argument("--base-url", default=None, help="Optional LLM endpoint override (defaults via rsi_endpoints)")
     ap.add_argument("--model", default=None, help="Optional model override (defaults via rsi_endpoints)")
+    ap.add_argument(
+        "--tir-mode",
+        default=None,
+        help="config.toml tir_mode; when 'off', tir_bypass_burst is not treated as a failure signal",
+    )
     ap.add_argument("--dry-run", action="store_true", help="Classify and report without writing queue files")
     ap.add_argument("--json", action="store_true", help="Print JSON summary to stdout")
     ap.add_argument(
@@ -1855,6 +1872,7 @@ def main(argv: list[str] | None = None) -> int:
         config_path=args.config,
         base_url=args.base_url or resolved_ep["base_url"],
         model=args.model or resolved_ep["model"],
+        tir_mode=args.tir_mode,
     )
 
     if args.json:

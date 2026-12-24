@@ -48,6 +48,13 @@
 
   const FRACTAL_IDS = new Set(FRACTAL_MOTIFS.map((m) => m.id));
 
+  // Burning Ship framing presets. Centers and heights match the engine shader.
+  const BURNING_SHIP_PRESETS = {
+    full: { label: 'Full Ship', center: [-0.85, -0.40], baseH: 1.9 },
+    hull: { label: 'Hull', center: [-0.70, -0.30], baseH: 1.05 },
+    flame: { label: 'Flame Tip', center: [0.08, 0.05], baseH: 0.60 },
+  };
+
   const SHADER_MOTIFS = [
     { id: 'aurora', label: 'Aurora Silk', fallback: 'waves' },
     { id: 'caustics', label: 'Liquid Caustics', fallback: 'waves' },
@@ -1593,10 +1600,16 @@
         const list = bgSubMode === 'shader' ? SHADER_MOTIFS : bgSubMode === 'fractal' ? FRACTAL_MOTIFS : CLASSIC_MOTIFS;
         const activeIdVal = bgSubMode === 'shader' ? bg.shader : bg.pattern;
         const canSculpt = bgSubMode === 'fractal' && SCULPTABLE_FRACTALS.has(bg.pattern);
+        const bshipPresets = bg.pattern === 'burningShip' ? `
+            <span class="ts2-sec-sub">View:</span>
+            ${Object.entries(BURNING_SHIP_PRESETS).map(([id, p]) => `
+              <button type="button" class="ts2-chip ${(bg.fractalPreset || (bg.fractalCenter ? '' : 'full')) === id ? 'active' : ''}" data-ts-bship-preset="${id}">${p.label}</button>
+            `).join('')}` : '';
         const sculptBar = canSculpt ? `
           <div class="ts2-sculpt-bar">
             <button type="button" class="ts2-chip ${sculptMode ? 'active' : ''}" id="ts2-sculpt-toggle">✦ ${sculptMode ? 'Sculpting On' : 'Sculpt on Preview'}</button>
             <span class="ts2-sec-sub">${bg.pattern === 'julia' ? 'Drag preview to morph Julia c(re,im) · Scroll to zoom' : 'Drag preview to pan · Scroll to deep-zoom'}</span>
+            ${bshipPresets}
             ${(bg.fractalCenter || bg.juliaC) ? `<button type="button" class="btn-ghost btn-xs" id="ts2-sculpt-reset">Reset View</button>` : ''}
           </div>` : '';
         body = `
@@ -2267,7 +2280,7 @@
       regionHtml[name] = html;
       el.innerHTML = html;
       el.querySelectorAll('details[data-ts-details]').forEach((d) => { if (open.has(d.dataset.tsDetails)) d.open = true; });
-      el.querySelectorAll('.ts2-seg-btn, [data-ts-gen-harmony], [data-ts-preset], [data-ts-motif], [data-ts-shader], .ts2-preview-toggles .ts2-chip, #ts2-live-toggle, #ts2-sculpt-toggle')
+      el.querySelectorAll('.ts2-seg-btn, [data-ts-gen-harmony], [data-ts-preset], [data-ts-motif], [data-ts-shader], [data-ts-bship-preset], .ts2-preview-toggles .ts2-chip, #ts2-live-toggle, #ts2-sculpt-toggle')
         .forEach((b) => b.setAttribute('aria-pressed', b.classList.contains('active') ? 'true' : 'false'));
       return el;
     }
@@ -2634,7 +2647,8 @@
             frame.setPointerCapture(e.pointerId);
             let lastX = e.clientX, lastY = e.clientY;
             const kind = draft.background.pattern;
-            const defaultCenter = kind === 'mandelbrot' ? [-0.743643887, 0.131825904] : kind === 'burningShip' ? [-1.762, -0.028] : kind === 'tricorn' ? [-0.18, 0] : [0, 0];
+            const bshipPreset = BURNING_SHIP_PRESETS[draft.background.fractalPreset] || BURNING_SHIP_PRESETS.full;
+            const defaultCenter = kind === 'mandelbrot' ? [-0.743643887, 0.131825904] : kind === 'burningShip' ? bshipPreset.center.slice() : kind === 'tricorn' ? [-0.18, 0] : [0, 0];
             if (kind === 'julia' && !draft.background.juliaC) draft.background.juliaC = [-0.742, 0.184];
             if (kind !== 'julia' && !draft.background.fractalCenter) draft.background.fractalCenter = defaultCenter.slice();
             const onMove = (ev) => {
@@ -2648,7 +2662,7 @@
                 draft.background.juliaC = [Number((-0.78 + nx * 0.45).toFixed(4)), Number((0.16 + ny * 0.45).toFixed(4))];
               } else {
                 const sc = Math.max(0.45, Number(draft.background.patternScale || 1));
-                const baseH = kind === 'mandelbrot' ? 0.22 : kind === 'burningShip' ? 0.20 : 2.65;
+                const baseH = kind === 'mandelbrot' ? 0.22 : kind === 'burningShip' ? bshipPreset.baseH : 2.65;
                 const span = baseH / (sc * sc);
                 draft.background.fractalCenter = [
                   Number((draft.background.fractalCenter[0] - dx * span).toFixed(6)),
@@ -3110,8 +3124,19 @@
         }
         render();
       });
+      fresh.querySelectorAll('[data-ts-bship-preset]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const preset = BURNING_SHIP_PRESETS[btn.dataset.tsBshipPreset];
+          if (!preset) return;
+          mutateDraft((d) => {
+            d.background.fractalPreset = btn.dataset.tsBshipPreset;
+            delete d.background.fractalCenter;
+            d.background.patternScale = 1.0;
+          });
+        });
+      });
       fresh.querySelector('#ts2-sculpt-reset')?.addEventListener('click', () => {
-        mutateDraft((d) => { delete d.background.fractalCenter; delete d.background.juliaC; d.background.patternScale = 1.0; });
+        mutateDraft((d) => { delete d.background.fractalCenter; delete d.background.juliaC; delete d.background.fractalPreset; d.background.patternScale = 1.0; });
       });
       fresh.querySelector('#ts2-motif-color')?.addEventListener('input', (e) => {
         draft.background.patternColor = setRgbPreserveAlpha(draft.background.patternColor || '#48FFFFFF', e.target.value);

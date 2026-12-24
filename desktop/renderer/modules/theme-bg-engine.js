@@ -142,6 +142,8 @@
     uniform float uUseCenter;
     uniform vec2 uJuliaC;
     uniform float uUseJuliaC;
+    uniform float uBurningPreset;
+    uniform float uBurningDrift;
     uniform vec3 uBase;
     uniform vec3 uMid;
     uniform vec3 uAccent;
@@ -361,8 +363,19 @@
         c = (uUseJuliaC > 0.5) ? (uJuliaC + vec2(0.012 * cos(a), 0.012 * sin(a * 0.9))) : autoC;
         maxIter = 132.0;
       } else if (uMode == 2) {
-        float viewH = 0.20 / (zScale * breath);
-        vec2 center = (uUseCenter > 0.5) ? uCenter : vec2(-1.762, -0.028);
+        // Burning Ship framing presets: 0 full ship, 1 hull, 2 flame tip.
+        // Centers and heights come from the set extent (x about -2 to 0.3,
+        // y about -1.2 to 0.45). An explicit sculpt center still wins.
+        vec2 baseCenter = vec2(-0.85, -0.40);
+        float baseH = 1.9;
+        if (uBurningPreset > 1.5) { baseCenter = vec2(0.08, 0.05); baseH = 0.60; }
+        else if (uBurningPreset > 0.5) { baseCenter = vec2(-0.70, -0.30); baseH = 1.05; }
+        vec2 center = (uUseCenter > 0.5) ? uCenter : baseCenter;
+        if (uBurningDrift > 0.5) {
+          // Slow idle drift, scaled to the frame so it never leaves the ship.
+          center += vec2(sin(tLive * 0.11), cos(tLive * 0.073)) * baseH * 0.035;
+        }
+        float viewH = baseH / (zScale * breath);
         c = center + vec2(p.x, -p.y) * viewH;
         z = vec2(0.0);
         maxIter = 148.0;
@@ -458,6 +471,8 @@
         uUseCenter: gl.getUniformLocation(prog, 'uUseCenter'),
         uJuliaC: gl.getUniformLocation(prog, 'uJuliaC'),
         uUseJuliaC: gl.getUniformLocation(prog, 'uUseJuliaC'),
+        uBurningPreset: gl.getUniformLocation(prog, 'uBurningPreset'),
+        uBurningDrift: gl.getUniformLocation(prog, 'uBurningDrift'),
         uBase: gl.getUniformLocation(prog, 'uBase'),
         uMid: gl.getUniformLocation(prog, 'uMid'),
         uAccent: gl.getUniformLocation(prog, 'uAccent'),
@@ -503,6 +518,10 @@
     gl.uniform1f(s.uUseCenter, hasCenter ? 1.0 : 0.0);
     gl.uniform2f(s.uJuliaC, hasJulia ? Number(bg.juliaC[0]) : -0.742, hasJulia ? Number(bg.juliaC[1]) : 0.184);
     gl.uniform1f(s.uUseJuliaC, hasJulia ? 1.0 : 0.0);
+    // Burning Ship presets: full (0), hull (1), flame tip (2). Drift on by default.
+    const burningPreset = kind === 'burningShip' ? (bg.fractalPreset === 'hull' ? 1 : bg.fractalPreset === 'flame' ? 2 : 0) : 0;
+    gl.uniform1f(s.uBurningPreset, burningPreset);
+    gl.uniform1f(s.uBurningDrift, kind === 'burningShip' && bg.fractalDrift !== false ? 1.0 : 0.0);
     gl.uniform3fv(s.uBase, pal.base);
     gl.uniform3fv(s.uMid, pal.mid);
     gl.uniform3fv(s.uAccent, pal.accent);

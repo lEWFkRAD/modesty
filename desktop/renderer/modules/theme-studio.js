@@ -686,7 +686,7 @@
     '--text', '--text-muted', '--text-dim', '--border', '--border-strong',
     '--accent', '--accent-fg', '--accent-soft', '--accent-border', '--secondary', '--link',
     '--code-bg', '--code-fg', '--code-text', '--green', '--amber', '--red',
-    '--font-display', '--font-sans', '--radius', '--radius-sm', '--radius-lg',
+    '--font-display', '--font-sans', '--font-typewriter', '--radius', '--radius-sm', '--radius-lg',
     '--theme-line-height', '--theme-density-gap', '--theme-font-scale',
     '--theme-glass-blur', '--theme-surface-glass', '--theme-card-shadow', '--glass-tint',
     '--bg-sidebar', '--bg-card', '--user-bubble', '--tool-bg', '--accent-dim', '--accent-ink',
@@ -839,6 +839,7 @@
     if (safe.typography) {
       root.setProperty('--font-display', fontStackFor(safe.typography.headingFont));
       root.setProperty('--font-sans', fontStackFor(safe.typography.bodyFont));
+      root.setProperty('--font-typewriter', fontStackFor(safe.typography.bodyFont)); // chat replies
       const lh = safe.typography.lineSpacing === 'compact' ? '1.42' : safe.typography.lineSpacing === 'relaxed' ? '1.8' : '1.6';
       root.setProperty('--theme-line-height', lh);
       const fs = safe.typography.sizeScale === 's' ? '0.92' : safe.typography.sizeScale === 'l' ? '1.08' : safe.typography.sizeScale === 'xl' ? '1.16' : '1';

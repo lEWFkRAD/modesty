@@ -2406,6 +2406,128 @@ async fn updates_upload_check_and_download_roundtrip() {
 }
 
 #[tokio::test]
+async fn updates_manifest_propagates_signature_fields_and_rejects_unsigned_upstream() {
+    use modesty_core::{
+        generate_and_write_signing_key_file, load_manifest, publish_release, sign_manifest_file,
+        verify_manifest_signature_with_verifying_keys, ManifestVerifyMode, PublishReleaseInput,
+        UpdateVerifyingKey, UpdatesManifest, MANIFEST_SIGNING_ALG,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let up_data = tmp.path().join("upstream_data");
+    let up_updates = up_data.join("updates");
+    let key_path = tmp.path().join("release.pem");
+
+    let (kid, pk_b64) = generate_and_write_signing_key_file(&key_path, Some("gw-test-k1")).unwrap();
+    publish_release(
+        &up_updates,
+        PublishReleaseInput {
+            platform: "server-linux-x86_64".to_string(),
+            channel: "stable".to_string(),
+            version: "0.9.0".to_string(),
+            version_code: None,
+            source_file: None,
+            raw_bytes: Some(("modesty".to_string(), b"signed-gw-bytes".to_vec())),
+            install_url: None,
+            release_notes: "Signed upstream".to_string(),
+            published_by: Some("test".to_string()),
+            mandatory: false,
+        },
+    )
+    .unwrap();
+    sign_manifest_file(
+        &up_updates.join("manifest.json"),
+        &key_path,
+        Some("gw-test-k1"),
+    )
+    .unwrap();
+
+    let up_cfg = ModestyConfig {
+        data_dir: up_data.to_string_lossy().to_string(),
+        cwd: tmp.path().to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let up_vault = modesty_secrets::SecretVault::open_or_create_auto(&up_data, None).unwrap();
+    let up_rt = ModestyRuntime::init(up_cfg, up_vault).unwrap();
+    let up_app = build_router(up_rt);
+    let up_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up_addr = up_listener.local_addr().unwrap();
+    let up_server = tokio::spawn(async move {
+        axum::serve(up_listener, up_app).await.unwrap();
+    });
+    let up_base = format!("http://{up_addr}");
+
+    let client = reqwest::Client::new();
+    let resp: Value = client
+        .get(format!("{up_base}/api/updates/manifest"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(resp["ok"], true);
+    assert_eq!(resp["signing_alg"], MANIFEST_SIGNING_ALG);
+    assert_eq!(resp["key_id"], "gw-test-k1");
+    assert!(resp["signature"].as_str().is_some_and(|s| !s.is_empty()));
+
+    let parsed: UpdatesManifest = serde_json::from_value(resp).unwrap();
+    let pins = [UpdateVerifyingKey {
+        key_id: &kid,
+        compressed_pk_b64url: &pk_b64,
+        active: true,
+    }];
+    verify_manifest_signature_with_verifying_keys(&parsed, &pins, ManifestVerifyMode::Strict)
+        .unwrap();
+
+    // Upstream helper accepts valid test key, rejects unpinned/wrong key
+    let fetched = crate::routes::updates::fetch_upstream_manifest_with_keys(&up_base, &pins).await;
+    assert!(fetched.is_some());
+    let empty_pins: [UpdateVerifyingKey<'_>; 0] = [];
+    let rejected =
+        crate::routes::updates::fetch_upstream_manifest_with_keys(&up_base, &empty_pins).await;
+    assert!(rejected.is_none());
+
+    // Downstream gateway configured with updates_feed_url pointing at unpinned upstream rejects it
+    let down_data = tmp.path().join("downstream_data");
+    let down_cfg = ModestyConfig {
+        data_dir: down_data.to_string_lossy().to_string(),
+        cwd: tmp.path().to_string_lossy().to_string(),
+        updates_feed_url: Some(up_base.clone()),
+        ..Default::default()
+    };
+    let down_vault = modesty_secrets::SecretVault::open_or_create_auto(&down_data, None).unwrap();
+    let down_rt = ModestyRuntime::init(down_cfg, down_vault).unwrap();
+    let down_app = build_router(down_rt);
+    let down_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let down_addr = down_listener.local_addr().unwrap();
+    let down_server = tokio::spawn(async move {
+        axum::serve(down_listener, down_app).await.unwrap();
+    });
+
+    let down_resp: Value = client
+        .get(format!("http://{down_addr}/api/updates/manifest"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(down_resp["releases"].as_array().unwrap().len(), 0);
+
+    // Tampered upstream manifest is rejected even with matching pin
+    let mut tampered = load_manifest(&up_updates).unwrap();
+    tampered.releases[0].bytes = Some(999_999);
+    modesty_core::save_manifest(&up_updates, &tampered).unwrap();
+    let tampered_rejected =
+        crate::routes::updates::fetch_upstream_manifest_with_keys(&up_base, &pins).await;
+    assert!(tampered_rejected.is_none());
+
+    down_server.abort();
+    up_server.abort();
+}
+
+#[tokio::test]
 async fn senses_endpoint_and_settings_live_update() {
     let tmp = std::env::temp_dir().join(format!("modesty-gw-senses-test-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&tmp).unwrap();

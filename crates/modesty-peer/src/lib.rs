@@ -43,6 +43,14 @@ pub use store::{
     can_auto_reply, can_auto_reply_at, InviteRow, LoopGuardBlock, MessageDirection, PeerContact,
     PeerMessageRow, PeerStatus, PeerStore, TrustTier, MAX_HOURLY_AUTO_TURNS, THREAD_COOLDOWN_SECS,
 };
+pub use updates::{
+    canonical_manifest_signing_bytes, derive_key_id, generate_and_write_signing_key_file,
+    generate_update_signing_key, sign_manifest_from_key_file, sign_manifest_with_pem,
+    verify_manifest_signature, verify_manifest_signature_with_keys,
+    verify_manifest_signature_with_verifying_keys, GeneratedUpdateSigningKey, ManifestVerifyMode,
+    PinnedUpdateKey, ReleaseArtifact, UpdateVerifyingKey, UpdatesManifest, MANIFEST_SIGNING_ALG,
+    MANIFEST_SIGNING_DOMAIN, PINNED_RELEASE_KEYS,
+};
 
 #[cfg(test)]
 mod tests {

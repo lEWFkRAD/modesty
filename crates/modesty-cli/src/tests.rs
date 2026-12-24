@@ -344,3 +344,78 @@ async fn rsi_prompt_spec_readonly_respects_flags_and_spawns_zero_plugins() {
         without_pinned.base_system_prompt
     );
 }
+
+#[test]
+fn cli_parses_update_signing_and_verify_flags() {
+    let keygen = Cli::try_parse_from([
+        "modesty",
+        "update",
+        "keygen",
+        "--out",
+        "/tmp/release.pem",
+        "--key-id",
+        "onyx-2026",
+        "--json",
+    ])
+    .unwrap();
+    assert!(matches!(
+        keygen.command,
+        Some(Command::Update {
+            action: Some(update::UpdateAction::Keygen {
+                ref out,
+                key_id: Some(ref kid),
+                json: true,
+            }),
+            ..
+        }) if out == std::path::Path::new("/tmp/release.pem") && kid == "onyx-2026"
+    ));
+
+    let sign = Cli::try_parse_from([
+        "modesty",
+        "update",
+        "sign-manifest",
+        "--key",
+        "/tmp/release.pem",
+        "--manifest",
+        "/tmp/manifest.json",
+    ])
+    .unwrap();
+    assert!(matches!(
+        sign.command,
+        Some(Command::Update {
+            action: Some(update::UpdateAction::SignManifest {
+                ref key,
+                manifest: Some(ref m),
+                ..
+            }),
+            ..
+        }) if key == std::path::Path::new("/tmp/release.pem")
+            && m == std::path::Path::new("/tmp/manifest.json")
+    ));
+
+    let check_dev =
+        Cli::try_parse_from(["modesty", "update", "check", "--allow-unsigned-dev"]).unwrap();
+    assert!(matches!(
+        check_dev.command,
+        Some(Command::Update {
+            action: Some(update::UpdateAction::Check {
+                allow_unsigned_dev: true,
+                ..
+            }),
+            ..
+        })
+    ));
+
+    let install_dev =
+        Cli::try_parse_from(["modesty", "update", "install", "--allow-unsigned-dev"]).unwrap();
+    assert!(matches!(
+        install_dev.command,
+        Some(Command::Update {
+            action: Some(update::UpdateAction::Install {
+                allow_unsigned_dev: true,
+                ..
+            }),
+            ..
+        })
+    ));
+}

@@ -72,6 +72,76 @@ pub fn detect_user_correction(prompt: &str) -> bool {
     CONTAINED_MARKERS.iter().any(|m| lower.contains(m))
 }
 
+/// True when a follow-up message opens by approving the previous reply ("thanks", "that
+/// worked", "perfect"). This is the positive counterpart of `detect_user_correction`, and it
+/// is how most approval arrives: people rarely click a rating, but they do say thanks.
+///
+/// A message that approves and then objects ("thanks, but it still fails") does not count.
+pub fn detect_user_approval(prompt: &str) -> bool {
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() || trimmed.len() > 300 || trimmed.starts_with('/') {
+        return false;
+    }
+    if detect_user_correction(trimmed) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const OBJECTIONS: &[&str] = &[
+        " but ",
+        ", but",
+        " however",
+        " except",
+        " although",
+        " not ",
+        "n't",
+        " still ",
+        "wrong",
+        "broke",
+        "fail",
+        "error",
+        " instead",
+    ];
+    if OBJECTIONS.iter().any(|o| lower.contains(o)) {
+        return false;
+    }
+    const LEADING_MARKERS: &[&str] = &[
+        "thanks",
+        "thank you",
+        "thx",
+        "ty ",
+        "perfect",
+        "great",
+        "awesome",
+        "excellent",
+        "nice",
+        "love it",
+        "beautiful",
+        "good job",
+        "nicely done",
+        "well done",
+        "that worked",
+        "that works",
+        "it worked",
+        "it works",
+        "works now",
+        "working now",
+        "looks good",
+        "looks great",
+        "lgtm",
+        "exactly what i",
+        "that's it",
+        "thats it",
+        "that fixed it",
+        "fixed, thanks",
+    ];
+    LEADING_MARKERS.iter().any(|m| {
+        lower.strip_prefix(m).is_some_and(|rest| {
+            // The marker must end at a word boundary: "nice" matches, "nicer" does not.
+            !rest.starts_with(|c: char| c.is_ascii_alphanumeric()) || m.ends_with(' ')
+        })
+    })
+}
+
 /// Minimum completion tokens required before `low_decode_tps` fires, preventing tiny
 /// tool-call or wrap-up replies from triggering false throughput alerts.
 pub const MIN_DECODE_TPS_COMPLETION_TOKENS: u64 = 100;

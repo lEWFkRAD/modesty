@@ -523,6 +523,70 @@ fn tir_hop_record_batch_fields_round_trip_and_backwards_compat() {
 }
 
 #[test]
+fn detect_user_approval_flags_thanks_without_false_positives() {
+    for yes in [
+        "thanks!",
+        "Thank you, that is what I needed",
+        "Perfect.",
+        "that worked",
+        "Looks good, ship it",
+        "lgtm",
+        "nice",
+        "great, now do the same for the other file",
+    ] {
+        assert!(detect_user_approval(yes), "should approve: {yes}");
+    }
+    for no in [
+        "",
+        "/good",
+        "thanks, but it still fails",
+        "great, except the tests are red",
+        "nicer formatting please",
+        "that didn't work",
+        "No, that's the wrong file",
+        "what does perfect forwarding mean?",
+        "it works on my machine but not in CI",
+        "greatly simplified version please",
+    ] {
+        assert!(!detect_user_approval(no), "should not approve: {no}");
+    }
+}
+
+#[test]
+fn implicit_feedback_never_replaces_an_explicit_rating() {
+    let store = RsiStore::in_memory().unwrap();
+    let r = redactor();
+    store
+        .record_turn(&sample_trace("t1", "sess", 1), &r)
+        .unwrap();
+    // Nothing rated yet: the inferred rating lands.
+    assert_eq!(
+        store.set_latest_feedback_if_unset("sess", "good").unwrap(),
+        Some("t1".to_string())
+    );
+    // A second inferred rating does not overwrite the first.
+    assert_eq!(
+        store.set_latest_feedback_if_unset("sess", "bad").unwrap(),
+        None
+    );
+    // An explicit rating still does.
+    assert_eq!(
+        store.set_latest_feedback("sess", "bad").unwrap(),
+        Some("t1".to_string())
+    );
+    assert_eq!(
+        store.set_latest_feedback_if_unset("sess", "good").unwrap(),
+        None
+    );
+    assert_eq!(store.scorecard(10).unwrap().feedback_bad, 1);
+    // A session with no turns has nothing to rate.
+    assert_eq!(
+        store.set_latest_feedback_if_unset("other", "good").unwrap(),
+        None
+    );
+}
+
+#[test]
 fn detect_user_correction_flags_real_corrections_without_false_positives() {
     assert!(detect_user_correction("No, that's the wrong file"));
     assert!(detect_user_correction("wrong path, check barbatos instead"));

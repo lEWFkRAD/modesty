@@ -464,8 +464,15 @@ impl<'a> TurnRunner<'a> {
             error_signature: "user_corrected_next".to_string(),
             hint_text: "Double-check target paths, requirements, and tool verification before replying in this repo.".to_string(),
         };
+        if modesty_rsi::detect_user_approval(self.prompt_label) {
+            // Thanks or "that worked" as the next message rates the previous turn good, unless
+            // the user already rated it.
+            let _ = self.rt.rsi.set_latest_feedback_if_unset(self.sid, "good");
+            return;
+        }
         if modesty_rsi::detect_user_correction(self.prompt_label) {
             let _ = self.rt.rsi.mark_previous_turn_corrected(self.sid);
+            let _ = self.rt.rsi.set_latest_feedback_if_unset(self.sid, "bad");
             let _ = self
                 .rt
                 .rsi

@@ -13,8 +13,8 @@ mod types;
 mod tests;
 
 pub use anomalies::{
-    classify_anomalies, detect_user_correction, is_non_tir_model, is_tir_bypass_candidate_tool,
-    low_decode_tps_threshold,
+    classify_anomalies, detect_user_approval, detect_user_correction, is_non_tir_model,
+    is_tir_bypass_candidate_tool, low_decode_tps_threshold,
 };
 pub use store::{scrub_pii_and_secrets, RsiStore};
 pub use train::{format_scorecard, run_train};

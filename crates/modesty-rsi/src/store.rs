@@ -629,6 +629,43 @@ impl RsiStore {
         }
     }
 
+    /// Record feedback inferred from the user's next message on the latest turn of a session.
+    ///
+    /// It never replaces feedback that is already there, so a rating the user gave by hand
+    /// always wins. Returns the turn id when a row was updated.
+    pub fn set_latest_feedback_if_unset(
+        &self,
+        session_id: &str,
+        feedback: &str,
+    ) -> Result<Option<String>> {
+        let fb = match feedback.trim() {
+            "good" => "good",
+            "bad" => "bad",
+            other => anyhow::bail!("invalid feedback value '{other}'; expected 'good' or 'bad'"),
+        };
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let row: Option<(String, Option<String>)> = tx
+            .query_row(
+                "SELECT id, feedback FROM turns WHERE session_id = ?1 ORDER BY ts DESC, rowid DESC LIMIT 1",
+                params![session_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let updated = match row {
+            Some((id, existing)) if existing.as_deref().unwrap_or("").trim().is_empty() => {
+                tx.execute(
+                    "UPDATE turns SET feedback = ?1 WHERE id = ?2",
+                    params![fb, id],
+                )?;
+                Some(id)
+            }
+            _ => None,
+        };
+        tx.commit()?;
+        Ok(updated)
+    }
+
     pub fn set_feedback(&self, trace_id: &str, feedback: &str) -> Result<bool> {
         let fb = match feedback.trim() {
             "good" => "good",

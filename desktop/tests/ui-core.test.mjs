@@ -204,6 +204,44 @@ test('Desktop styles.css WCAG 2.1 AA contrast (>= 4.5:1) across curated themes, 
   assert.ok(checkedThemes >= 5, `Expected >= 5 desktop themes checked, got ${checkedThemes}`);
 });
 
+// The value that wins for a selector: the last plain rule (outside @media) that names it and sets the property.
+function lastValue(css, selector, property) {
+  let plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  for (let at = plain.search(/@(media|supports|keyframes)/); at >= 0; at = plain.search(/@(media|supports|keyframes)/)) {
+    let end = plain.indexOf('{', at) + 1;
+    for (let depth = 1; depth > 0; end++) depth += plain[end] === '{' ? 1 : plain[end] === '}' ? -1 : 0;
+    plain = plain.slice(0, at) + plain.slice(end);
+  }
+  let value = null;
+  for (const [, selectors, body] of plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (!selectors.split(',').some((one) => one.trim() === selector)) continue;
+    const found = [...body.matchAll(new RegExp(`(?:^|;)\\s*${property}\\s*:\\s*([^;]+)`, 'g'))].pop();
+    if (found) value = found[1].trim();
+  }
+  return value;
+}
+
+test('Typewriter lettering and fresh ink are in use, not just defined', () => {
+  const css = readStyles();
+  for (const selector of ['.msg-row.assistant .bubble', '.msg-row.assistant .bubble p', '.msg-row.assistant .bubble li', '.msg-row.user .bubble', '#msg', '#composer-card textarea', '.m01-ek-label']) {
+    assert.equal(lastValue(css, selector, 'text-shadow'), 'var(--ink-emboss-body)', `${selector} lost its raised letters`);
+  }
+  for (const selector of ['.msg-row.assistant .bubble h1', '.msg-row.assistant .bubble h2', '.brand-name', '.empty-heading', '.page-intro h2']) {
+    assert.equal(lastValue(css, selector, 'text-shadow'), 'var(--ink-emboss-display)', `${selector} lost its raised letters`);
+  }
+  assert.equal(lastValue(css, '.msg-row .bubble code', 'text-shadow'), 'none', 'code must stay crisp');
+  assert.equal(lastValue(css, '.ink-wake', 'background-clip'), 'text', 'new letters must be typed in colour');
+  assert.match(lastValue(css, '.ink-wake.cooling', 'animation') || '', /inkPhosphorCool/, 'new letters must cool down');
+  for (const theme of ['instrument', 'daylight', 'rose', 'sage', 'classic-light']) {
+    const selector = `body[data-theme="${theme}"]`;
+    assert.equal(lastValue(css, selector, '--ink-tip'), 'var(--accent)', `white ink would vanish in ${theme}`);
+    assert.match(lastValue(css, selector, '--ink-emboss-body') || '', /rgba\(255, 255, 255, 0\.84\)/, `${theme} needs the light-paper lettering`);
+  }
+  assert.equal(lastValue(read('widget/widget.css'), '.msg-body', 'text-shadow'), 'var(--w-ink-emboss)', 'widget lost its raised letters');
+  const phone = fs.readFileSync(path.join(REPO, 'crates/modesty-gateways/assets/pwa/styles.css'), 'utf8');
+  assert.equal(lastValue(phone, '.msg.assistant .body', 'text-shadow'), 'var(--ink-emboss-body)', 'phone page lost its raised letters');
+});
+
 test('Widget widget.css WCAG 2.1 AA contrast, WOFF2 fonts, focus-visible, reduced-motion, and emboss', () => {
   const css = read('widget/widget.css');
   assert.match(css, /ChakraPetch-Regular\.woff2/, 'widget.css must load WOFF2 fonts');

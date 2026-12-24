@@ -10,7 +10,7 @@
 :root {
   --font-sans: "Chakra Petch", "Inter", "Ubuntu Sans", "Lato", "Noto Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-  --font-typewriter: "Chakra Petch", "Inter", "Ubuntu Sans", "Lato", "Noto Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-typewriter: "Courier Prime", "Courier New", "Liberation Mono", ui-monospace, monospace;
   --chat-font-size: 15px;
   --ui-font-size: calc(var(--chat-font-size, 15px) - 1px);
   --radius-xs: 6px;
@@ -66,6 +66,21 @@
 @font-face {
   font-family: "Chakra Petch";
   src: url("../assets/fonts/ChakraPetch-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Courier Prime";
+  src: url("../assets/fonts/CourierPrime-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Courier Prime";
+  src: url("../assets/fonts/CourierPrime-Bold.woff2") format("woff2");
   font-weight: 700;
   font-style: normal;
   font-display: swap;

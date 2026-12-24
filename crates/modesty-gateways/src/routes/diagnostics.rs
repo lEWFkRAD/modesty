@@ -18,14 +18,21 @@
 //! Malformed JSON is rejected with 400 and nothing is written; bodies over
 //! [`MAX_CLIENT_DIAGNOSTICS_BYTES`] are rejected with 413.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use axum::{body::Bytes, http::StatusCode, response::IntoResponse, Json};
+use axum::{body::Bytes, extract::State, http::StatusCode, response::IntoResponse, Json};
+use modesty_core::ModestyRuntime;
+use modesty_secrets::SecretRedactor;
 use serde_json::json;
 
 /// Crash/diagnostic JSON is small; anything past 5 MiB is not a client
 /// diagnostic payload and is rejected rather than stored.
 pub(crate) const MAX_CLIENT_DIAGNOSTICS_BYTES: usize = 5 * 1024 * 1024;
+/// Retention limits for stored diagnostic JSON files.
+pub(crate) const MAX_CLIENT_DIAGNOSTICS_FILES: usize = 50;
+pub(crate) const MAX_CLIENT_DIAGNOSTICS_TOTAL_BYTES: u64 = 25 * 1024 * 1024;
 
 /// Directory that receives stored diagnostic payloads:
 /// `$MODESTY_DIAGNOSTICS_DIR` when set, else `~/modesty-diagnostics`.
@@ -41,12 +48,49 @@ pub(crate) fn client_diagnostics_dir() -> PathBuf {
         .join("modesty-diagnostics")
 }
 
-/// Validate and store one diagnostic payload under `dir`, byte-identical.
-/// Returns the stored filename on success; on rejection nothing is written.
-pub(crate) fn store_client_diagnostics(
+fn prune_old_diagnostics(dir: &std::path::Path, max_files: usize, max_total_bytes: u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(String, PathBuf, u64)> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.to_string();
+            if !name.starts_with("client-diagnostics-") || !name.ends_with(".json") {
+                return None;
+            }
+            let meta = e.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            Some((name, e.path(), meta.len()))
+        })
+        .collect();
+    // Filenames begin with UTC timestamp `client-diagnostics-YYYYMMDDTHHMMSSmmmZ-...`,
+    // so lexicographical order sorts oldest first.
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut total_bytes: u64 = files.iter().map(|(_, _, sz)| *sz).sum();
+    let mut remaining = files.len();
+    for (_, path, sz) in files {
+        if remaining <= max_files && total_bytes <= max_total_bytes {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            remaining = remaining.saturating_sub(1);
+            total_bytes = total_bytes.saturating_sub(sz);
+        }
+    }
+}
+
+/// Validate, scrub any credentials with `redactor` (preserving exact bytes when clean),
+/// enforce owner-only permissions (`0600`/`0700`), and prune old files past retention caps.
+pub(crate) fn store_client_diagnostics_with_redactor(
     dir: &std::path::Path,
     body: &[u8],
-) -> Result<String, (StatusCode, String)> {
+    redactor: &SecretRedactor,
+    max_files: usize,
+    max_total_bytes: u64,
+) -> Result<(String, usize), (StatusCode, String)> {
     if body.len() > MAX_CLIENT_DIAGNOSTICS_BYTES {
         return Err((
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -56,44 +100,84 @@ pub(crate) fn store_client_diagnostics(
             ),
         ));
     }
-    // Reject malformed JSON without writing anything. The parsed value is
-    // discarded on purpose: the original bytes are what get stored.
     if serde_json::from_slice::<serde_json::Value>(body).is_err() {
         return Err((
             StatusCode::BAD_REQUEST,
             "request body is not valid JSON".to_string(),
         ));
     }
+    let to_write: Cow<'_, [u8]> = match std::str::from_utf8(body) {
+        Ok(text) => match redactor.scrub_cow(text) {
+            Cow::Borrowed(_) => Cow::Borrowed(body),
+            Cow::Owned(scrubbed) => Cow::Owned(scrubbed.into_bytes()),
+        },
+        Err(_) => Cow::Borrowed(body),
+    };
     std::fs::create_dir_all(dir).map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("failed to create diagnostics directory: {e}"),
         )
     })?;
+    modesty_secrets::restrict_path_to_owner(dir);
     let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%3fZ");
     let filename = format!(
         "client-diagnostics-{stamp}-{}.json",
         uuid::Uuid::new_v4().simple()
     );
-    std::fs::write(dir.join(&filename), body).map_err(|e| {
+    let out_path = dir.join(&filename);
+    std::fs::write(&out_path, &to_write).map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("failed to store diagnostic payload: {e}"),
         )
     })?;
-    Ok(filename)
+    modesty_secrets::restrict_path_to_owner(&out_path);
+    prune_old_diagnostics(dir, max_files, max_total_bytes);
+    Ok((filename, to_write.len()))
 }
 
-pub(crate) async fn api_client_diagnostics(body: Bytes) -> impl IntoResponse {
+/// Validate and store one diagnostic payload under `dir`, scrubbing built-in secret patterns.
+#[cfg(test)]
+pub(crate) fn store_client_diagnostics(
+    dir: &std::path::Path,
+    body: &[u8],
+) -> Result<String, (StatusCode, String)> {
+    let redactor = SecretRedactor::default_patterns();
+    store_client_diagnostics_with_redactor(
+        dir,
+        body,
+        &redactor,
+        MAX_CLIENT_DIAGNOSTICS_FILES,
+        MAX_CLIENT_DIAGNOSTICS_TOTAL_BYTES,
+    )
+    .map(|(name, _)| name)
+}
+
+pub(crate) async fn api_client_diagnostics(
+    State(rt): State<Arc<ModestyRuntime>>,
+    body: Bytes,
+) -> impl IntoResponse {
     let dir = client_diagnostics_dir();
-    match store_client_diagnostics(&dir, &body) {
-        Ok(filename) => (
+    let redactor = rt
+        .redactor
+        .read()
+        .map(|r| r.clone())
+        .unwrap_or_else(|_| SecretRedactor::default_patterns());
+    match store_client_diagnostics_with_redactor(
+        &dir,
+        &body,
+        &redactor,
+        MAX_CLIENT_DIAGNOSTICS_FILES,
+        MAX_CLIENT_DIAGNOSTICS_TOTAL_BYTES,
+    ) {
+        Ok((filename, bytes)) => (
             StatusCode::OK,
             Json(json!({
                 "ok": true,
                 "id": filename,
                 "filename": filename,
-                "bytes": body.len(),
+                "bytes": bytes,
             })),
         )
             .into_response(),

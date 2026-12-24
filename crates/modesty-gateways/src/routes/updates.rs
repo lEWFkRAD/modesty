@@ -19,8 +19,9 @@ use axum::{
 };
 use modesty_core::{
     evaluate_update_check, load_manifest, normalize_channel, normalize_platform, publish_release,
-    resolve_registered_artifact, validate_segment, ModestyRuntime, PublishReleaseInput,
-    UpdateCheckRequest, UpdatesManifest,
+    resolve_registered_artifact, validate_segment, verify_manifest_signature_with_verifying_keys,
+    ManifestVerifyMode, ModestyRuntime, PublishReleaseInput, UpdateCheckRequest,
+    UpdateVerifyingKey, UpdatesManifest, PINNED_RELEASE_KEYS,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -70,7 +71,10 @@ pub(crate) struct UploadReleaseQuery {
     pub mandatory: Option<bool>,
 }
 
-async fn fetch_upstream_manifest(base_url: &str) -> Option<UpdatesManifest> {
+pub(crate) async fn fetch_upstream_manifest_with_keys(
+    base_url: &str,
+    keys: &[UpdateVerifyingKey<'_>],
+) -> Option<UpdatesManifest> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(6))
         .build()
@@ -81,13 +85,37 @@ async fn fetch_upstream_manifest(base_url: &str) -> Option<UpdatesManifest> {
         let url = format!("{trimmed}{suffix}");
         if let Ok(resp) = client.get(&url).send().await {
             if resp.status().is_success() {
-                if let Ok(manifest) = resp.json::<UpdatesManifest>().await {
-                    return Some(manifest);
+                let Ok(manifest) = resp.json::<UpdatesManifest>().await else {
+                    tracing::warn!("rejecting upstream update manifest from {url}: invalid JSON");
+                    return None;
+                };
+                if let Err(err) = verify_manifest_signature_with_verifying_keys(
+                    &manifest,
+                    keys,
+                    ManifestVerifyMode::Strict,
+                ) {
+                    tracing::warn!(
+                        "rejecting upstream update manifest from {url} that failed signature verification: {err}"
+                    );
+                    return None;
                 }
+                return Some(manifest);
             }
         }
     }
     None
+}
+
+async fn fetch_upstream_manifest(base_url: &str) -> Option<UpdatesManifest> {
+    let pins: Vec<UpdateVerifyingKey<'_>> = PINNED_RELEASE_KEYS
+        .iter()
+        .map(|k| UpdateVerifyingKey {
+            key_id: k.key_id,
+            compressed_pk_b64url: k.compressed_pk_b64url,
+            active: k.active,
+        })
+        .collect();
+    fetch_upstream_manifest_with_keys(base_url, &pins).await
 }
 
 async fn effective_manifest_and_prefix(
@@ -122,6 +150,9 @@ pub(crate) async fn api_updates_manifest(
         "upstream_feed_url": upstream,
         "schema_version": manifest.schema_version,
         "updated_at": manifest.updated_at,
+        "signing_alg": manifest.signing_alg,
+        "key_id": manifest.key_id,
+        "signature": manifest.signature,
         "releases": manifest.releases,
     });
     (StatusCode::OK, Json(body))

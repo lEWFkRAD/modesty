@@ -319,7 +319,7 @@ impl TurnVerifyTracker {
             } else if !profile.required_verify_tools.is_empty() {
                 "run the relevant test, syntax, or build check (e.g. `sandbox_test`, `cargo check`/`cargo test`, `pytest`, `node --check`)"
             } else {
-                "verify your edits with concrete tool evidence"
+                "run the check that fits what you changed (a test, build, lint, or syntax check such as `cargo check`, `pytest`, `node --check`, or `bash -n`)"
             };
             return Some((
                 "verification_nudged",
@@ -342,6 +342,52 @@ impl TurnVerifyTracker {
             }
         }
         None
+    }
+    /// Notice the harness appends to a final reply that leaves code changes unverified.
+    ///
+    /// The nudges above ask the model to verify, and the model may ignore them. This is the
+    /// part it cannot skip: when changes still have no passing check after them and the reply
+    /// does not say so, the reader is told directly.
+    pub fn final_unverified_notice(
+        &self,
+        profile: &VerificationProfile,
+        route_fast_direct: bool,
+        reply_text: &str,
+    ) -> Option<String> {
+        if route_fast_direct || profile.mode != VerificationMode::EnforceAfterMutation {
+            return None;
+        }
+        if self.mutations_since_verify == 0 && !self.last_verify_failed {
+            return None;
+        }
+        if reply_discloses_unverified(&reply_text.to_ascii_lowercase()) {
+            return None;
+        }
+        let touched = if self.mutated_paths.is_empty() {
+            "files".to_string()
+        } else {
+            let shown: Vec<&str> = self
+                .mutated_paths
+                .iter()
+                .take(4)
+                .map(String::as_str)
+                .collect();
+            let more = self.mutated_paths.len().saturating_sub(shown.len());
+            if more > 0 {
+                format!("{} and {more} more", shown.join(", "))
+            } else {
+                shown.join(", ")
+            }
+        };
+        Some(if self.last_verify_failed {
+            format!(
+                "\n\n[Modesty: not verified. The last check run in this turn failed, so the changes to {touched} are not confirmed to work.]"
+            )
+        } else {
+            format!(
+                "\n\n[Modesty: not verified. This turn changed {touched} and no check passed afterward.]"
+            )
+        })
     }
     pub fn next_epistemic_nudge(
         &mut self,
@@ -394,6 +440,33 @@ impl TurnVerifyTracker {
         }
         None
     }
+}
+/// True when a reply already tells the reader that its changes were not verified.
+pub(crate) fn reply_discloses_unverified(lower: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "not verified",
+        "unverified",
+        "not been verified",
+        "did not run",
+        "didn't run",
+        "did not verify",
+        "didn't verify",
+        "could not verify",
+        "couldn't verify",
+        "unable to verify",
+        "not tested",
+        "untested",
+        "not been tested",
+        "without running",
+        "still fails",
+        "still failing",
+        "check failed",
+        "tests fail",
+        "test fails",
+        "build fails",
+        "build failed",
+    ];
+    MARKERS.iter().any(|m| lower.contains(m))
 }
 pub(crate) fn claims_unbacked_verification(lower: &str) -> bool {
     const HEDGES: &[&str] = &[
@@ -862,6 +935,73 @@ pub(crate) fn is_verification_command(cmd: &str) -> bool {
                 _ => false,
             }
         })
+}
+/// True when a shell command runs code against a file that was changed earlier in the turn.
+///
+/// The named checks in `is_verification_command` miss the most common real check: running
+/// the edited file, or a one-line script that imports it. A command counts here when one of
+/// its segments starts with an interpreter, compiler, or a direct `./` invocation, and the
+/// command text names a changed file.
+pub(crate) fn command_exercises_mutated_path(command: &str, mutated_paths: &[String]) -> bool {
+    const RUNNERS: &[&str] = &[
+        "python",
+        "python3",
+        "uv",
+        "node",
+        "deno",
+        "bun",
+        "tsx",
+        "ts-node",
+        "bash",
+        "sh",
+        "zsh",
+        "ruby",
+        "perl",
+        "php",
+        "go",
+        "java",
+        "javac",
+        "rustc",
+        "gcc",
+        "cc",
+        "clang",
+        "g++",
+        "shellcheck",
+        "luac",
+        "lua",
+        "swift",
+        "dotnet",
+    ];
+    let runs_code = command.split(['\n', ';', '|', '&']).any(|segment| {
+        let first = segment.split_whitespace().find(|w| {
+            !is_env_assignment(w)
+                && !matches!(*w, "env" | "timeout" | "nice" | "(")
+                && !w.starts_with(|c: char| c.is_ascii_digit())
+        });
+        first.is_some_and(|w| {
+            let base = w.rsplit('/').next().unwrap_or(w);
+            w.starts_with("./") || RUNNERS.contains(&base)
+        })
+    });
+    if !runs_code {
+        return false;
+    }
+    mutated_paths.iter().any(|p| {
+        let p = p.trim();
+        if p.is_empty() || p.starts_with("shell:") {
+            return false;
+        }
+        let name = p.rsplit(['/', '\\']).next().unwrap_or(p);
+        if command.contains(p) || (name.len() >= 3 && command.contains(name)) {
+            return true;
+        }
+        // A Python file is usually checked by importing it by module name.
+        name.strip_suffix(".py").is_some_and(|stem| {
+            !stem.is_empty()
+                && (command.contains(&format!("import {stem}"))
+                    || command.contains(&format!("from {stem} import")))
+        })
+    })
 }
 pub(crate) fn is_verifiable_code_path(path: &str) -> bool {
     let trimmed = path.trim();

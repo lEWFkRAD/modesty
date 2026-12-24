@@ -1,10 +1,10 @@
 use super::fast_paths::{extract_tool_result_images, fold_earlier_in_turn_images};
 use super::message::{assistant_message, tool_message, user_message};
 use super::policy::{
-    adaptive_reasoning_budget_cap, effective_compact_target, effective_compact_threshold,
-    format_turn_resource_meter, full_window_message_budget, overflow_compact_target,
-    should_emit_tir_bypass_nudge, tir_cap_reached, tir_read_advice, TurnVerifyTracker,
-    VerifyStateUpdate,
+    adaptive_reasoning_budget_cap, command_exercises_mutated_path, effective_compact_target,
+    effective_compact_threshold, format_turn_resource_meter, full_window_message_budget,
+    overflow_compact_target, should_emit_tir_bypass_nudge, tir_cap_reached, tir_read_advice,
+    TurnVerifyTracker, VerifyStateUpdate,
 };
 use super::tool_waves::{
     self, execute_wave_call, PendingApprovalPaths, ToolCallEnv, ToolExecResult,
@@ -444,7 +444,8 @@ impl<'a> TurnRunner<'a> {
         self.rt.config.decision_routing_enabled && self.rt.decision.is_enabled()
     }
     fn note_turn_correction(&self) {
-        if self.prompt_label == "[continued after approval]"
+        if !self.rt.config.rsi_enabled
+            || self.prompt_label == "[continued after approval]"
             || !should_record_rsi_for_scope(self.active_scope.as_ref())
         {
             return;
@@ -463,8 +464,15 @@ impl<'a> TurnRunner<'a> {
             error_signature: "user_corrected_next".to_string(),
             hint_text: "Double-check target paths, requirements, and tool verification before replying in this repo.".to_string(),
         };
+        if modesty_rsi::detect_user_approval(self.prompt_label) {
+            // Thanks or "that worked" as the next message rates the previous turn good, unless
+            // the user already rated it.
+            let _ = self.rt.rsi.set_latest_feedback_if_unset(self.sid, "good");
+            return;
+        }
         if modesty_rsi::detect_user_correction(self.prompt_label) {
             let _ = self.rt.rsi.mark_previous_turn_corrected(self.sid);
+            let _ = self.rt.rsi.set_latest_feedback_if_unset(self.sid, "bad");
             let _ = self
                 .rt
                 .rsi
@@ -1123,6 +1131,37 @@ impl<'a> TurnRunner<'a> {
                 return Ok(FinalTextAction::Continue);
             }
         }
+        let mut assistant = assistant;
+        if !self.c.cancelled && !self.c.final_content.trim().is_empty() {
+            if let Some(notice) = self.tracker.final_unverified_notice(
+                &self.profile,
+                self.fast_direct,
+                &self.c.final_content,
+            ) {
+                if !self.c.extra_tags.iter().any(|t| t == "unverified_notice") {
+                    self.c.extra_tags.push("unverified_notice".to_string());
+                }
+                let detail = format!(
+                    "mutated_paths={} mutations_since_verify={} last_verify_failed={}",
+                    self.tracker.mutated_paths.len(),
+                    self.tracker.mutations_since_verify,
+                    self.tracker.last_verify_failed
+                );
+                self.audit(
+                    "turn_verify_gate",
+                    &format!(
+                        "Final reply left changes unverified in scope '{}'; appended notice",
+                        self.scope_str
+                    ),
+                    "auto",
+                    false,
+                    &detail,
+                );
+                assistant.content.push_str(&notice);
+                self.c.final_content.push_str(&notice);
+                let _ = self.tx.send(StreamEvent::ContentDelta { text: notice });
+            }
+        }
         self.persist(&assistant).await?;
         self.msgs.push(assistant);
         Ok(FinalTextAction::Done)
@@ -1425,6 +1464,21 @@ impl<'a> TurnRunner<'a> {
         verify_state_update: Option<VerifyStateUpdate>,
         round_mutated: &mut bool,
     ) -> Result<()> {
+        let verify_state_update = verify_state_update.or_else(|| {
+            if !matches!(tc.name.as_str(), "terminal" | "exec_command") {
+                return None;
+            }
+            let args: serde_json::Value = serde_json::from_str(&tc.arguments).ok()?;
+            let command = args.get("command")?.as_str()?;
+            if !command_exercises_mutated_path(command, &self.tracker.mutated_paths) {
+                return None;
+            }
+            Some(if outcome.ok {
+                VerifyStateUpdate::VerifyPassed
+            } else {
+                VerifyStateUpdate::VerifyFailed
+            })
+        });
         if let Some(v) = verify_state_update {
             match v {
                 VerifyStateUpdate::Mutated(paths) => {
@@ -1489,7 +1543,8 @@ impl<'a> TurnRunner<'a> {
                 outcome.output.push('\n');
                 outcome.output.push_str(&hint);
             }
-            if should_record_rsi_for_scope(self.active_scope.as_ref())
+            if self.rt.config.rsi_enabled
+                && should_record_rsi_for_scope(self.active_scope.as_ref())
                 && !matches!(outcome.status.as_str(), "loop_blocked" | "deferred")
                 && matches!(
                     tc.name.as_str(),

@@ -367,9 +367,15 @@ pub(crate) async fn api_rsi_export(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let data_dir = ModestyConfig::expand_path(&rt.config.data_dir);
     let out_path = data_dir.join("rsi-export.jsonl");
+    let mut redactor = rt
+        .redactor
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    redactor.load_host_private_literals(&data_dir);
     let exported = rt
         .rsi
-        .export_jsonl(&out_path, 2000)
+        .export_jsonl(&out_path, 2000, &redactor)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let cfg = RsiTrainConfig::default();
     let cmd_preview = format!(

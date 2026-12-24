@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Modesty Desktop Download | Onyx Intelligence Systems</title>
-  <meta name="description" content="One-time fifteen-dollar purchase through Stripe for the signed Modesty Desktop installer and its published SHA-256 hash.">
+  <meta name="description" content="Free local-first Modesty Desktop installers for Windows, macOS, and Linux with published SHA-256 checksums, plus optional Modesty Pro hosted gateways.">
   <link rel="canonical" href="https://onyxisystems.com/modesty/download/">
   <link rel="icon" href="/favicon.svg">
   <link rel="preload" href="/images/nyc-loft.jpg" as="image">
@@ -34,10 +34,35 @@
       background: rgba(184, 40, 46, 0.07);
       color: #7d191d;
     }
-    .btn-ink:disabled {
+    .platform-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 28px;
+    }
+    .platform-tab {
+      min-height: 38px;
+      padding: 8px 16px;
+      border-radius: 999px;
+      border: 1px solid var(--rule);
+      background: var(--white);
+      color: var(--ink);
+      font: 12px/1 var(--font-mono);
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      cursor: pointer;
+    }
+    .platform-tab[aria-selected="true"] {
+      background: var(--ink);
+      border-color: var(--ink);
+      color: var(--white);
+    }
+    .btn-ink:disabled,
+    .btn-ink[aria-disabled="true"] {
       opacity: 0.55;
       cursor: not-allowed;
       transform: none;
+      pointer-events: none;
     }
     .verify-band {
       padding-block: clamp(64px, 8vw, 112px);
@@ -119,6 +144,28 @@
       text-transform: uppercase;
       flex-shrink: 0;
     }
+    .pro-card {
+      margin-top: 40px;
+      padding: 28px 32px;
+      border: 1px solid var(--rule);
+      border-radius: 6px;
+      background: var(--white);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+      flex-wrap: wrap;
+    }
+    .pro-card h3 {
+      margin: 0 0 8px;
+      font-size: 22px;
+    }
+    .pro-card p {
+      margin: 0;
+      max-width: 620px;
+      color: var(--muted);
+      line-height: 1.55;
+    }
     @media (max-width: 900px) {
       .spec-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
@@ -156,19 +203,26 @@
   <main id="main" tabindex="-1">
     <section class="gallery-hero">
       <div class="shell">
-        <span class="hero-eyebrow"><i aria-hidden="true"></i>Direct Download &middot; Windows x64</span>
+        <span class="hero-eyebrow"><i aria-hidden="true"></i>Free Direct Download &middot; Windows, macOS &amp; Linux</span>
         <h1 class="hero-headline">
           <span class="mask-line"><span>Modesty Desktop,</span></span>
-          <span class="mask-line"><span><em>direct from Onyx.</em></span></span>
+          <span class="mask-line"><span><em>free on local hardware.</em></span></span>
         </h1>
 
         <div class="hero-subrow">
-          <p class="hero-lede">One-time fifteen-dollar purchase through Stripe for the signed Windows installer and its published SHA-256 hash.</p>
+          <p class="hero-lede">Download the local-first desktop app and CLI at zero cost with published SHA-256 verification. No Onyx account required.</p>
           <div class="hero-actions">
-            <button id="buy-btn" class="btn-ink btn-lg" type="button">Buy via Stripe ($15) <span class="arrow-glide" aria-hidden="true">&rarr;</span></button>
-            <a id="direct-dl-btn" class="btn-outline btn-lg" href="#verify" style="display:none;">Download Signed Installer</a>
+            <a id="direct-dl-btn" class="btn-ink btn-lg" href="#verify" aria-disabled="true">Download Free Installer <span class="arrow-glide" aria-hidden="true">&rarr;</span></a>
             <a class="editorial-link subtle" href="#verify">Verify SHA-256 &darr;</a>
           </div>
+        </div>
+
+        <div id="platform-tabs" class="platform-tabs" role="tablist" aria-label="Operating system installers">
+          <button class="platform-tab" type="button" role="tab" data-platform="windows-x64" aria-selected="true">Windows (MSIX)</button>
+          <button class="platform-tab" type="button" role="tab" data-platform="windows-x64-zip" aria-selected="false">Windows (ZIP)</button>
+          <button class="platform-tab" type="button" role="tab" data-platform="macos-arm64" aria-selected="false">macOS (Apple Silicon)</button>
+          <button class="platform-tab" type="button" role="tab" data-platform="linux-x86_64" aria-selected="false">Linux (tar.gz)</button>
+          <button class="platform-tab" type="button" role="tab" data-platform="linux-deb" aria-selected="false">Linux (.deb)</button>
         </div>
 
         <div id="order-status" class="status-banner" role="status" aria-live="polite"></div>
@@ -177,7 +231,7 @@
           <img src="/images/nyc-loft.jpg" alt="Sunlit architectural loft windows casting geometric daylight across plaster walls and timber flooring" width="1376" height="768">
         </figure>
         <div class="cinema-caption">
-          <span>MODESTY DESKTOP &middot; SIGNED WINDOWS X64 MSIX</span>
+          <span>MODESTY DESKTOP &middot; FREE FOREVER LOCAL WORKSPACE</span>
           <span>LOCAL BARBATOS ENGINE &middot; FREE MOBILE COMPANION</span>
         </div>
       </div>
@@ -190,7 +244,7 @@
           <span>FIRST LAUNCH</span>
           <span>ZERO CLOUD COPY</span>
         </div>
-        <p class="manifesto-quote">Runs on hardware <em>the buyer owns.</em></p>
+        <p class="manifesto-quote">Runs on hardware <em>the user owns.</em></p>
 
         <div class="pillars-row">
           <div class="pillar-item">
@@ -201,13 +255,21 @@
           <div class="pillar-item">
             <span class="pillar-num">02</span>
             <h3>Verified weights</h3>
-            <p>The installer ships zero weights and pulls Muse Glimmer or Qwen4 directly from Hugging Face with SHA-256 checks.</p>
+            <p>Each installer ships zero weights and pulls Muse Glimmer or Qwen4 directly from Hugging Face with SHA-256 checks.</p>
           </div>
           <div class="pillar-item">
             <span class="pillar-num">03</span>
             <h3>Phone pairing</h3>
-            <p>The free Google Play companion pairs directly to the local desktop gateway with zero VPN and zero Onyx account.</p>
+            <p>The free mobile companion pairs directly to the local desktop gateway with zero VPN and zero Onyx account.</p>
           </div>
+        </div>
+
+        <div class="pro-card" id="pro">
+          <div>
+            <h3>Optional Modesty Pro ($5/month)</h3>
+            <p>The local desktop app is complete on its own at $0. Modesty Pro adds optional Onyx-hosted gateways, powered connectors, and AI-assisted hill climb. Cancel anytime.</p>
+          </div>
+          <button id="pro-btn" class="btn-outline btn-lg" type="button">Subscribe to Pro ($5/mo) <span class="arrow-glide" aria-hidden="true">&rarr;</span></button>
         </div>
       </div>
     </section>
@@ -216,8 +278,8 @@
       <div class="shell">
         <div class="hairline"></div>
         <div class="chapter-label">
-          <span>SIGNED INSTALLER INTEGRITY</span>
-          <span>WINDOWS X64 MSIX</span>
+          <span>INSTALLER INTEGRITY</span>
+          <span id="rel-platform-badge">WINDOWS X64 MSIX</span>
         </div>
 
         <div class="verify-top">
@@ -247,7 +309,7 @@
         <div class="sha-bar">
           <div>
             <div class="kv-label">SHA-256</div>
-            <div id="rel-sha" class="kv-val">Published when the signed installer is uploaded.</div>
+            <div id="rel-sha" class="kv-val">Published when the release artifact is uploaded.</div>
           </div>
           <button id="copy-sha-btn" class="btn-outline btn-copy" type="button">Copy SHA-256</button>
         </div>
@@ -308,11 +370,21 @@
 
   <script>
   (function () {
-    var buyBtn = document.getElementById("buy-btn");
     var dlBtn = document.getElementById("direct-dl-btn");
+    var proBtn = document.getElementById("pro-btn");
     var banner = document.getElementById("order-status");
     var copyShaBtn = document.getElementById("copy-sha-btn");
+    var tabs = Array.prototype.slice.call(document.querySelectorAll(".platform-tab"));
+    var manifestData = null;
+    var activePlatform = detectDefaultPlatform();
     var currentSha = "";
+
+    function detectDefaultPlatform() {
+      var ua = (navigator.userAgent || "").toLowerCase();
+      if (ua.indexOf("mac") !== -1) return "macos-arm64";
+      if (ua.indexOf("linux") !== -1 && ua.indexOf("android") === -1) return "linux-x86_64";
+      return "windows-x64";
+    }
 
     function showBanner(kind, text) {
       banner.className = "status-banner visible " + (kind || "");
@@ -325,89 +397,130 @@
       return mb.toFixed(1) + " MiB";
     }
 
-    function applyManifest(m) {
-      if (!m || typeof m !== "object") return;
-      document.getElementById("rel-version").textContent = m.version || "Pending";
-      document.getElementById("rel-filename").textContent = m.filename || "Modesty-1.0.0.0.msix";
-      document.getElementById("rel-size").textContent = formatBytes(m.size_bytes);
-      document.getElementById("rel-date").textContent = m.published_at || "Pending";
-      currentSha = m.sha256 || "";
-      document.getElementById("rel-sha").textContent = currentSha || "Pending signed build";
-      document.getElementById("rel-status").textContent = m.available ? "SIGNED RELEASE LIVE" : "PRE-RELEASE STAGING";
-      if (m.filename) {
-        document.getElementById("verify-cmd").textContent =
-          "Get-FileHash .\\" + m.filename + " -Algorithm SHA256";
+    function fallbackVerifyCmd(platform, filename) {
+      var fn = filename || "Modesty-1.0.0.0.msix";
+      if (platform.indexOf("windows") === 0) return "Get-FileHash .\\" + fn + " -Algorithm SHA256";
+      if (platform.indexOf("macos") === 0) return "shasum -a 256 ./" + fn;
+      return "sha256sum ./" + fn;
+    }
+
+    function selectPlatform(pid) {
+      activePlatform = pid;
+      tabs.forEach(function (btn) {
+        btn.setAttribute("aria-selected", btn.dataset.platform === pid ? "true" : "false");
+      });
+      var art = manifestData && manifestData.artifacts && manifestData.artifacts[pid];
+      var fallback = !art && manifestData && manifestData.platform === pid ? manifestData : null;
+      var item = art || fallback;
+
+      document.getElementById("rel-platform-badge").textContent = pid.toUpperCase().replace(/-/g, " ");
+      if (!item) {
+        document.getElementById("rel-version").textContent = (manifestData && manifestData.version) || "Pending";
+        document.getElementById("rel-filename").textContent = "Not published for " + pid;
+        document.getElementById("rel-size").textContent = "Pending";
+        document.getElementById("rel-date").textContent = (manifestData && manifestData.published_at) || "Pending";
+        currentSha = "";
+        document.getElementById("rel-sha").textContent = "Pending build for this platform";
+        document.getElementById("rel-status").textContent = "PRE-RELEASE STAGING";
+        document.getElementById("verify-cmd").textContent = fallbackVerifyCmd(pid, "Modesty-installer");
+        dlBtn.href = "#verify";
+        dlBtn.setAttribute("aria-disabled", "true");
+        dlBtn.textContent = "Installer Pending";
+        return;
+      }
+
+      document.getElementById("rel-version").textContent = item.version || manifestData.version || "Pending";
+      document.getElementById("rel-filename").textContent = item.filename || "Pending";
+      document.getElementById("rel-size").textContent = formatBytes(item.size_bytes);
+      document.getElementById("rel-date").textContent = item.published_at || manifestData.published_at || "Pending";
+      currentSha = item.sha256 || "";
+      document.getElementById("rel-sha").textContent = currentSha || "Pending release checksum";
+      document.getElementById("rel-status").textContent = item.available ? "FREE RELEASE LIVE" : "PRE-RELEASE STAGING";
+      document.getElementById("verify-cmd").textContent =
+        item.verify_cmd || fallbackVerifyCmd(pid, item.filename);
+
+      if (item.available && item.download_url) {
+        dlBtn.href = item.download_url;
+        dlBtn.removeAttribute("aria-disabled");
+        dlBtn.textContent = "Download Free (" + (item.label || pid) + ")";
+      } else {
+        dlBtn.href = "#verify";
+        dlBtn.setAttribute("aria-disabled", "true");
+        dlBtn.textContent = "Installer Pending";
       }
     }
+
+    tabs.forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        selectPlatform(btn.dataset.platform);
+      });
+    });
 
     fetch("/api/modesty/release", { headers: { Accept: "application/json" } })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (data) {
-        if (data) applyManifest(data);
-        else document.getElementById("rel-status").textContent = "LOCAL PREVIEW";
+        if (data) {
+          manifestData = data;
+          if (!data.artifacts || !data.artifacts[activePlatform]) {
+            activePlatform = data.platform || "windows-x64";
+          }
+          selectPlatform(activePlatform);
+        } else {
+          document.getElementById("rel-status").textContent = "LOCAL PREVIEW";
+        }
       })
       .catch(function () {
         document.getElementById("rel-status").textContent = "LOCAL PREVIEW";
       });
 
     var params = new URLSearchParams(window.location.search);
-    var sessionId = params.get("session_id");
+    var proSessionId = params.get("pro_session_id") || params.get("session_id");
     if (params.get("canceled") === "1") {
-      showBanner("warn", "Stripe checkout was canceled before payment. No charge was made.");
-    } else if (sessionId) {
-      showBanner("", "Verifying Stripe payment receipt...");
-      fetch("/api/modesty/order?session_id=" + encodeURIComponent(sessionId), {
+      showBanner("warn", "Modesty Pro checkout was canceled before billing. The local desktop download remains free.");
+    } else if (proSessionId) {
+      showBanner("", "Verifying Modesty Pro subscription receipt...");
+      fetch("/api/modesty/order?session_id=" + encodeURIComponent(proSessionId), {
         headers: { Accept: "application/json" }
       })
         .then(function (r) {
           return r.json().then(function (body) { return { ok: r.ok, body: body }; });
         })
         .then(function (res) {
-          if (!res.ok || !res.body || !res.body.download_url) {
-            var msg = (res.body && res.body.error) || "Payment verification failed.";
+          if (!res.ok || !res.body || !res.body.active) {
+            var msg = (res.body && res.body.error) || "Subscription verification failed.";
             showBanner("warn", msg);
             return;
           }
-          showBanner(
-            "ok",
-            "Payment verified for Modesty Desktop " + (res.body.version || "") +
-            ". Your signed download link is ready for 15 minutes."
-          );
-          dlBtn.href = res.body.download_url;
-          dlBtn.style.display = "inline-flex";
-          if (res.body.sha256) {
-            currentSha = res.body.sha256;
-            document.getElementById("rel-sha").textContent = currentSha;
-          }
+          showBanner("ok", "Modesty Pro ($5/month) is active. Sign in from Modesty Desktop Settings to connect the hosted gateway.");
         })
         .catch(function () {
-          showBanner("warn", "Unable to reach the order verification endpoint.");
+          showBanner("warn", "Unable to reach the subscription verification endpoint.");
         });
     }
 
-    buyBtn.addEventListener("click", function () {
-      buyBtn.disabled = true;
-      showBanner("", "Creating Stripe checkout session...");
+    proBtn.addEventListener("click", function () {
+      proBtn.disabled = true;
+      showBanner("", "Creating Modesty Pro ($5/month) checkout session...");
       fetch("/api/modesty/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({ product: "modesty-desktop" })
+        body: JSON.stringify({ product: "modesty-pro" })
       })
         .then(function (r) {
           return r.json().then(function (body) { return { ok: r.ok, body: body }; });
         })
         .then(function (res) {
           if (!res.ok || !res.body || !res.body.checkout_url) {
-            buyBtn.disabled = false;
-            var msg = (res.body && res.body.error) || "Direct Stripe checkout is not enabled yet.";
+            proBtn.disabled = false;
+            var msg = (res.body && res.body.error) || "Modesty Pro checkout is not enabled yet.";
             showBanner("warn", msg);
             return;
           }
           window.location.assign(res.body.checkout_url);
         })
         .catch(function () {
-          buyBtn.disabled = false;
-          showBanner("warn", "Could not reach the checkout endpoint.");
+          proBtn.disabled = false;
+          showBanner("warn", "Could not reach the Pro checkout endpoint.");
         });
     });
 

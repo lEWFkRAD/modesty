@@ -603,13 +603,20 @@ pub fn minimal_frontier_system_lead_for_tools(
     }
     match (has("web_search"), has("web_fetch")) {
         (true, true) => {
-            delivery_clauses.push("Use `web_search`/`web_fetch` for external facts.".to_string());
+            delivery_clauses.push(
+                "Use `web_search`/`web_fetch` for external facts when allowed by the active scope."
+                    .to_string(),
+            );
         }
         (true, false) => {
-            delivery_clauses.push("Use `web_search` for external facts.".to_string());
+            delivery_clauses.push(
+                "Use `web_search` for external facts when allowed by the active scope.".to_string(),
+            );
         }
         (false, true) => {
-            delivery_clauses.push("Use `web_fetch` for external facts.".to_string());
+            delivery_clauses.push(
+                "Use `web_fetch` for external facts when allowed by the active scope.".to_string(),
+            );
         }
         (false, false) => {}
     }
@@ -623,7 +630,7 @@ pub fn minimal_frontier_system_lead_for_tools(
         );
     } else {
         lines.push(
-            "- SELF-MODIFICATION: Harness source lives in `~/modesty` (`SELF_MAP.md`). Never weaken hard-deny safety patterns, secret redaction, or audit triggers.".to_string(),
+            "- Respect active scope confinement, hard-deny safety patterns, secret redaction, and approval boundaries. Flag high-stakes tax, legal, financial, or clinical deliverables for qualified human review.".to_string(),
         );
     }
 
@@ -696,10 +703,10 @@ fn rewrite_non_tir_tool_description(name: &str, spec: &mut Value) {
             "Apply a unified diff atomically to the workspace (with automatic backup and rollback on error).",
         ),
         "subagent" => Some(
-            "Delegate focused subtasks to concurrent specialist subagents and inspect or steer them live. Actions: spawn, wait, list, inspect, steer, pause, resume, stop, kill.",
+            "Delegate focused subtasks to concurrent specialist subagents and inspect or steer them live. When a task splits into independent pieces, spawn one per piece with wait=false, then wait on them, instead of doing the pieces one by one. Actions: spawn, wait, list, inspect, steer, pause, resume, stop, kill.",
         ),
         "job" => Some(
-            "Create and manage durable, crash-resumable multi-hour jobs backed by jobs.db (with git worktree checkpoints and verbatim narrative stream). Actions: create, start, resume, list, status, reports, narrative, narrate, amend, control. Note: human approvals and independent verification cannot be self-granted via this tool.",
+            "Create and manage durable jobs: multi-step work journaled in jobs.db that resumes after a crash, restart or reboot. Use one for work you expect to take more than about ten minutes or many steps, instead of one long turn. Typical use: create (goal + steps), then start, then status. Each step needs only an `action` such as {\"kind\":\"shell\",\"command\":\"...\"}, {\"kind\":\"write_file\",\"path\":\"...\",\"content\":\"...\"} or {\"kind\":\"agent_milestone\",\"prompt\":\"...\"}. Actions: create, start, resume, list, status, reports, narrative, narrate, amend, control. Approvals and verification need a person.",
         ),
         "session_stats" => Some(
             "Inspect verified telemetry from rsi.db for this session (default) or recent sessions: outer harness tool counts, KV cache hit rates, context occupancy (context_tokens / peak_prompt_tokens), and decode tok/s. Always call this when asked about tool usage counts, context usage, or speed telemetry instead of guessing from memory.",
@@ -1321,12 +1328,13 @@ pub fn adapt_system_prompt_for_profile_and_tools(
     };
 
     let non_tir_lead = format!(
-        "You are Modesty, a self-modifiable Rust agent harness currently running on `{model_label}` in standard outer tool-calling mode (NOT Basalt TIR). \
+        "You are Modesty, a local-first Rust agent harness currently running on `{model_label}` in standard outer tool-calling mode (NOT Basalt TIR). \
 {tools_clause}{edit_pref}{describe_line}"
     );
 
     let lower = base_prompt.to_ascii_lowercase();
     let mentions_tir = lower.contains("basalt tir")
+        || lower.contains("in-gpu tir")
         || lower.contains("barbatos")
         || lower.contains("inkling-2-mini")
         || lower.contains("kernel_merge")
@@ -1341,7 +1349,7 @@ pub fn adapt_system_prompt_for_profile_and_tools(
             return non_tir_lead;
         }
         return format!(
-            "[Active model: `{model_label}` — standard outer tool-calling mode; use your declared tools.]\n\n{body}"
+            "[Active model: `{model_label}` -- standard outer tool-calling mode; use your declared tools.]\n\n{body}"
         );
     }
 
@@ -1350,9 +1358,11 @@ pub fn adapt_system_prompt_for_profile_and_tools(
     const SECTION_MARKERS: &[&str] = &[
         "FLEET ACCESS:",
         "SELF-MODIFICATION:",
+        "ATTACHMENTS & SHARING:",
         "ATTACHMENTS:",
         "WEB:",
         "SHARING:",
+        "AUTHORITY & BOUNDARIES:",
         "GOALS AND PLANS:",
         "\n## ",
     ];

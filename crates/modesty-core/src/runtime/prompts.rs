@@ -1249,7 +1249,7 @@ pub(crate) fn lean_local_system_lead_for_tools(
     callable_tool_names: &[&str],
 ) -> String {
     let has = |name: &str| callable_tool_names.contains(&name);
-    let mut lines = vec!["You are Modesty, a self-modifiable Rust agent harness.".to_string()];
+    let mut lines = vec!["You are Modesty, a local-first Rust agent harness.".to_string()];
 
     if profile.is_tir {
         let mut reads: Vec<&str> = vec![
@@ -1316,21 +1316,31 @@ pub(crate) fn lean_local_system_lead_for_tools(
         }
     }
 
-    let mut self_line = if has("self_rebuild") {
-        "Self-edits: `~/modesty` (`SELF_MAP.md`) -> `self_rebuild` (never weaken safety/redaction/audit).".to_string()
-    } else {
-        "Self-edits: `~/modesty` (`SELF_MAP.md`; never weaken safety/redaction/audit).".to_string()
-    };
+    let mut action_parts: Vec<&str> = Vec::new();
+    if has("self_rebuild") {
+        action_parts.push(
+            "Self-edits: `~/modesty` (`SELF_MAP.md`) -> `self_rebuild` (never weaken safety/redaction/audit).",
+        );
+    }
     if has("file_attach") {
-        self_line.push_str(" Share files via `file_attach`.");
+        action_parts.push("Share files via `file_attach`.");
     }
     match (has("web_search"), has("web_fetch")) {
-        (true, true) => self_line.push_str(" Use `web_search`/`web_fetch` for external facts."),
-        (true, false) => self_line.push_str(" Use `web_search` for external facts."),
-        (false, true) => self_line.push_str(" Use `web_fetch` for external facts."),
+        (true, true) => {
+            action_parts
+                .push("Use `web_search`/`web_fetch` for external facts when allowed by scope.");
+        }
+        (true, false) => {
+            action_parts.push("Use `web_search` for external facts when allowed by scope.");
+        }
+        (false, true) => {
+            action_parts.push("Use `web_fetch` for external facts when allowed by scope.");
+        }
         (false, false) => {}
     }
-    lines.push(self_line);
+    if !action_parts.is_empty() {
+        lines.push(action_parts.join(" "));
+    }
     lines.push(
         "Authority: safety > turn > General Orders > goals. Verify with real tool output."
             .to_string(),
@@ -1706,6 +1716,9 @@ mod prompt_efficiency_tests {
         assert!(!lean_prompt.contains("RSI Learned Routing"));
         assert!(lean_prompt.contains("`describe_tool`"));
         assert!(!lean_prompt.contains("`self_rebuild`"));
+        assert!(
+            lean_local_system_lead_for_tools(&tir, &["self_rebuild"]).contains("`self_rebuild`")
+        );
         assert!(lean_prompt.contains("`file_attach`"));
         assert!(lean_prompt.contains("General Orders active at ~/.modesty/ORDERS.md"));
         assert!(!lean_prompt.contains(&"O".repeat(200)));

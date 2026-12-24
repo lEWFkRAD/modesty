@@ -10,10 +10,13 @@ use anyhow::{bail, Context, Result};
 use clap::Subcommand;
 use futures_util::StreamExt;
 use modesty_core::{
-    check_github_release, current_server_platform, evaluate_update_check, install_github_release,
-    install_staged_binary, load_manifest, normalize_channel, publish_release, resolve_github_token,
-    verify_sha256_file, GithubInstallOptions, ModestyConfig, PublishReleaseInput,
-    UpdateCheckRequest, UpdateCheckResponse,
+    check_github_release, current_server_platform, evaluate_update_check,
+    generate_and_write_signing_key_file, install_github_release, install_staged_binary,
+    load_manifest, load_manifest_verified, normalize_channel, publish_release,
+    resolve_github_token, sign_manifest_file, verify_manifest_signature_with_verifying_keys,
+    verify_required_sha256_file, GithubInstallOptions, ManifestVerifyMode, ModestyConfig,
+    PublishReleaseInput, UpdateCheckRequest, UpdateCheckResponse, UpdateVerifyingKey,
+    UpdatesManifest, MANIFEST_SIGNING_ALG, PINNED_RELEASE_KEYS,
 };
 use serde_json::json;
 
@@ -42,6 +45,9 @@ pub enum UpdateAction {
         /// Release channel: stable or canary
         #[arg(long)]
         channel: Option<String>,
+        /// Allow unsigned local/dev manifests (debug/test builds only; rejected in release builds)
+        #[arg(long)]
+        allow_unsigned_dev: bool,
         /// Emit machine-readable JSON
         #[arg(long)]
         json: bool,
@@ -75,6 +81,36 @@ pub enum UpdateAction {
         /// Skip updating the Desktop GUI (`modesty-desktop` + desktop UI assets) when using --github
         #[arg(long)]
         no_desktop: bool,
+        /// Allow unsigned local/dev manifests (debug/test builds only; rejected in release builds)
+        #[arg(long)]
+        allow_unsigned_dev: bool,
+    },
+    /// Generate an offline P-256 release signing keypair (writes 0600 PKCS#8 PEM private key)
+    Keygen {
+        /// Output path for the PKCS#8 PEM private signing key
+        #[arg(long)]
+        out: PathBuf,
+        /// Optional key identifier override (defaults to k1_<hash> derived from public key)
+        #[arg(long)]
+        key_id: Option<String>,
+        /// Emit machine-readable JSON (never includes the private key)
+        #[arg(long)]
+        json: bool,
+    },
+    /// Sign <updates_dir>/manifest.json with a P-256 PKCS#8 PEM release signing key
+    SignManifest {
+        /// Path to the PKCS#8 PEM private signing key
+        #[arg(long)]
+        key: PathBuf,
+        /// Optional key identifier override (must match pinned key_id)
+        #[arg(long)]
+        key_id: Option<String>,
+        /// Override local updates directory (defaults to config updates_dir / <data_dir>/updates)
+        #[arg(long)]
+        updates_dir: Option<PathBuf>,
+        /// Explicit path to manifest.json (overrides --updates-dir)
+        #[arg(long)]
+        manifest: Option<PathBuf>,
     },
     /// Stage a release artifact (binary, APK, desktop archive, or TestFlight URL) into the update feed
     Publish {
@@ -148,48 +184,157 @@ fn resolve_feed_base(cfg: &ModestyConfig, explicit: Option<&str>) -> Option<Stri
     None
 }
 
-async fn fetch_remote_check(
+#[derive(Debug, Clone)]
+struct RemoteManifestResponse {
+    server_version: Option<String>,
+    upstream_feed_url: Option<String>,
+    manifest: UpdatesManifest,
+}
+
+impl RemoteManifestResponse {
+    fn from_json_value(value: serde_json::Value) -> Result<Self> {
+        let server_version = value
+            .get("server_version")
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string);
+        let upstream_feed_url = value
+            .get("upstream_feed_url")
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string);
+        let manifest: UpdatesManifest = serde_json::from_value(value)?;
+        Ok(Self {
+            server_version,
+            upstream_feed_url,
+            manifest,
+        })
+    }
+}
+
+enum RemoteCheckError {
+    Unreachable(anyhow::Error),
+    Verification(anyhow::Error),
+}
+
+impl From<RemoteCheckError> for anyhow::Error {
+    fn from(value: RemoteCheckError) -> Self {
+        match value {
+            RemoteCheckError::Unreachable(e) | RemoteCheckError::Verification(e) => e,
+        }
+    }
+}
+
+pub(crate) fn resolve_verify_mode(allow_unsigned_dev: bool) -> Result<ManifestVerifyMode> {
+    #[cfg(debug_assertions)]
+    {
+        if allow_unsigned_dev {
+            return Ok(ManifestVerifyMode::AllowUnsignedDev);
+        }
+        Ok(ManifestVerifyMode::Strict)
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        if allow_unsigned_dev {
+            bail!("--allow-unsigned-dev is disabled in release builds");
+        }
+        Ok(ManifestVerifyMode::Strict)
+    }
+}
+
+fn pinned_verifying_keys() -> Vec<UpdateVerifyingKey<'static>> {
+    PINNED_RELEASE_KEYS
+        .iter()
+        .map(|k| UpdateVerifyingKey {
+            key_id: k.key_id,
+            compressed_pk_b64url: k.compressed_pk_b64url,
+            active: k.active,
+        })
+        .collect()
+}
+
+fn resolve_manifest_download_prefix(
+    endpoint_prefix: &str,
+    upstream_feed_url: Option<&str>,
+) -> String {
+    if let Some(feed) = upstream_feed_url.map(str::trim).filter(|s| !s.is_empty()) {
+        let clean = feed.trim_end_matches('/');
+        if clean.contains("relay.") {
+            return format!("{clean}/v1/updates/download");
+        }
+        return format!("{clean}/api/updates/download");
+    }
+    format!("{endpoint_prefix}/download")
+}
+
+async fn fetch_remote_check_with_keys(
     client: &reqwest::Client,
     base_url: &str,
     token: Option<&str>,
     req: &UpdateCheckRequest,
-) -> Result<(UpdateCheckResponse, String)> {
+    keys: &[UpdateVerifyingKey<'_>],
+    verify_mode: ManifestVerifyMode,
+) -> std::result::Result<(UpdateCheckResponse, String), RemoteCheckError> {
     let trimmed = base_url.trim_end_matches('/');
     let mut last_err = None;
-    for prefix in ["/api/updates/check", "/v1/updates/check"] {
-        let mut builder = client.get(format!("{trimmed}{prefix}")).query(&[
-            ("platform", req.platform.as_str()),
-            ("current_version", req.current_version.as_str()),
-        ]);
-        if let Some(code) = req.current_code {
-            builder = builder.query(&[("current_code", code.to_string())]);
-        }
-        if let Some(ch) = req.channel.as_deref() {
-            builder = builder.query(&[("channel", ch)]);
-        }
+    for prefix in ["/api/updates", "/v1/updates"] {
+        let manifest_url = format!("{trimmed}{prefix}/manifest");
+        let mut builder = client.get(&manifest_url);
         if let Some(tok) = token {
             builder = builder.bearer_auth(tok);
         }
         match builder.send().await {
             Ok(resp) if resp.status().is_success() => {
-                let parsed: UpdateCheckResponse = resp
-                    .json()
-                    .await
-                    .context("invalid JSON response from update feed")?;
-                return Ok((parsed, trimmed.to_string()));
+                let raw_json: serde_json::Value = resp.json().await.map_err(|e| {
+                    RemoteCheckError::Verification(anyhow::anyhow!(
+                        "invalid JSON manifest response from {manifest_url}: {e}"
+                    ))
+                })?;
+                let parsed = RemoteManifestResponse::from_json_value(raw_json).map_err(|e| {
+                    RemoteCheckError::Verification(anyhow::anyhow!(
+                        "invalid manifest payload from {manifest_url}: {e}"
+                    ))
+                })?;
+                verify_manifest_signature_with_verifying_keys(&parsed.manifest, keys, verify_mode)
+                    .map_err(|e| {
+                        RemoteCheckError::Verification(anyhow::anyhow!(
+                            "update manifest signature verification failed for {manifest_url}: {e}"
+                        ))
+                    })?;
+                let download_prefix =
+                    resolve_manifest_download_prefix(prefix, parsed.upstream_feed_url.as_deref());
+                let server_version = parsed
+                    .server_version
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(env!("CARGO_PKG_VERSION"));
+                let evaluated =
+                    evaluate_update_check(&parsed.manifest, req, &download_prefix, server_version);
+                return Ok((evaluated, trimmed.to_string()));
             }
             Ok(resp) => {
                 last_err = Some(anyhow::anyhow!(
-                    "update check at {trimmed}{prefix} returned HTTP {}",
+                    "update manifest at {manifest_url} returned HTTP {}",
                     resp.status()
                 ));
             }
             Err(e) => {
-                last_err = Some(anyhow::anyhow!("failed reaching {trimmed}{prefix}: {e}"));
+                last_err = Some(anyhow::anyhow!("failed reaching {manifest_url}: {e}"));
             }
         }
     }
-    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("update feed unreachable")))
+    Err(RemoteCheckError::Unreachable(last_err.unwrap_or_else(
+        || anyhow::anyhow!("update feed unreachable"),
+    )))
+}
+
+async fn fetch_remote_check(
+    client: &reqwest::Client,
+    base_url: &str,
+    token: Option<&str>,
+    req: &UpdateCheckRequest,
+    verify_mode: ManifestVerifyMode,
+) -> std::result::Result<(UpdateCheckResponse, String), RemoteCheckError> {
+    let keys = pinned_verifying_keys();
+    fetch_remote_check_with_keys(client, base_url, token, req, &keys, verify_mode).await
 }
 
 /// Options controlling a GitHub release update/install invocation.
@@ -434,8 +579,10 @@ pub async fn run_update_cmd(cfg: &ModestyConfig, action: UpdateAction) -> Result
             current_version,
             current_code,
             channel,
+            allow_unsigned_dev,
             json: as_json,
         } => {
+            let verify_mode = resolve_verify_mode(allow_unsigned_dev)?;
             if github || repo.is_some() {
                 return run_github_update_cli(
                     cfg,
@@ -464,13 +611,16 @@ pub async fn run_update_cmd(cfg: &ModestyConfig, action: UpdateAction) -> Result
             let token = load_gateway_token(cfg);
             let client = build_http_client()?;
             let resp = if let Some(base) = resolve_feed_base(cfg, url.as_deref()) {
-                match fetch_remote_check(&client, &base, token.as_deref(), &req).await {
+                match fetch_remote_check(&client, &base, token.as_deref(), &req, verify_mode).await
+                {
                     Ok((r, _)) => r,
-                    Err(remote_err) => {
+                    Err(RemoteCheckError::Verification(err)) => return Err(err),
+                    Err(RemoteCheckError::Unreachable(remote_err)) => {
                         if url.is_some() {
                             return Err(remote_err);
                         }
-                        let manifest = load_manifest(&cfg.resolved_updates_dir())?;
+                        let manifest =
+                            load_manifest_verified(&cfg.resolved_updates_dir(), verify_mode)?;
                         evaluate_update_check(
                             &manifest,
                             &req,
@@ -480,7 +630,7 @@ pub async fn run_update_cmd(cfg: &ModestyConfig, action: UpdateAction) -> Result
                     }
                 }
             } else {
-                let manifest = load_manifest(&cfg.resolved_updates_dir())?;
+                let manifest = load_manifest_verified(&cfg.resolved_updates_dir(), verify_mode)?;
                 evaluate_update_check(
                     &manifest,
                     &req,
@@ -531,7 +681,9 @@ pub async fn run_update_cmd(cfg: &ModestyConfig, action: UpdateAction) -> Result
             force,
             skip_smoke,
             no_desktop,
+            allow_unsigned_dev,
         } => {
+            let verify_mode = resolve_verify_mode(allow_unsigned_dev)?;
             if github || repo.is_some() {
                 return run_github_update_cli(
                     cfg,
@@ -564,7 +716,9 @@ pub async fn run_update_cmd(cfg: &ModestyConfig, action: UpdateAction) -> Result
             let client = build_http_client()?;
 
             let (resp, resolved_base) =
-                fetch_remote_check(&client, &base, token.as_deref(), &req).await?;
+                fetch_remote_check(&client, &base, token.as_deref(), &req, verify_mode)
+                    .await
+                    .map_err(anyhow::Error::from)?;
             let latest = resp
                 .latest
                 .ok_or_else(|| anyhow::anyhow!("no release published for {}", resp.platform))?;
@@ -579,6 +733,17 @@ pub async fn run_update_cmd(cfg: &ModestyConfig, action: UpdateAction) -> Result
             let dl_path = latest.download_path.as_deref().ok_or_else(|| {
                 anyhow::anyhow!("release v{} has no downloadable binary", latest.version)
             })?;
+            let expected_sha = latest
+                .sha256
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "release v{} is missing required sha256 digest for binary download",
+                        latest.version
+                    )
+                })?;
             let dl_url = if dl_path.starts_with("http://") || dl_path.starts_with("https://") {
                 dl_path.to_string()
             } else {
@@ -622,13 +787,11 @@ pub async fn run_update_cmd(cfg: &ModestyConfig, action: UpdateAction) -> Result
             out_file.sync_all()?;
             drop(out_file);
 
-            if let Some(expected_sha) = latest.sha256.as_deref() {
-                if !verify_sha256_file(&staged_path, expected_sha)? {
-                    let _ = fs::remove_file(&staged_path);
-                    bail!("SHA-256 mismatch for downloaded update (aborting before install)");
-                }
-                println!("Verified SHA-256 ({expected_sha})");
+            if let Err(err) = verify_required_sha256_file(&staged_path, Some(expected_sha)) {
+                let _ = fs::remove_file(&staged_path);
+                return Err(err);
             }
+            println!("Verified SHA-256 ({expected_sha})");
 
             #[cfg(unix)]
             {
@@ -657,6 +820,53 @@ pub async fn run_update_cmd(cfg: &ModestyConfig, action: UpdateAction) -> Result
                 dest_bin.display(),
                 latest.version,
                 backup_path.display()
+            );
+            Ok(())
+        }
+
+        UpdateAction::Keygen { out, key_id, json } => {
+            let (resolved_key_id, compressed_pk_b64url) =
+                generate_and_write_signing_key_file(&out, key_id.as_deref())
+                    .map_err(|e| anyhow::anyhow!("failed to generate update signing key: {e}"))?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "ok": true,
+                        "signing_alg": MANIFEST_SIGNING_ALG,
+                        "key_id": resolved_key_id,
+                        "compressed_pk_b64url": compressed_pk_b64url,
+                        "private_key_path": out,
+                    }))?
+                );
+            } else {
+                println!("Generated P-256 release signing key (0600 PKCS#8 PEM)");
+                println!("Key ID               : {resolved_key_id}");
+                println!("Compressed PK (b64u) : {compressed_pk_b64url}");
+                println!("Private key saved to : {}", out.display());
+            }
+            Ok(())
+        }
+
+        UpdateAction::SignManifest {
+            key,
+            key_id,
+            updates_dir,
+            manifest,
+        } => {
+            let manifest_path = manifest.unwrap_or_else(|| {
+                updates_dir
+                    .unwrap_or_else(|| cfg.resolved_updates_dir())
+                    .join("manifest.json")
+            });
+            let (resolved_key_id, compressed_pk_b64url) =
+                sign_manifest_file(&manifest_path, &key, key_id.as_deref())?;
+            println!(
+                "Signed {} ({}) with key_id={} (pk={})",
+                manifest_path.display(),
+                MANIFEST_SIGNING_ALG,
+                resolved_key_id,
+                compressed_pk_b64url
             );
             Ok(())
         }
@@ -789,5 +999,270 @@ mod tests {
         assert_eq!(fs::read(&dest).unwrap(), b"new-bin");
         assert_eq!(fs::read(&backup).unwrap(), b"old-bin");
         assert!(!staged.exists());
+    }
+
+    #[test]
+    fn resolve_verify_mode_respects_build_profile() {
+        assert_eq!(
+            resolve_verify_mode(false).unwrap(),
+            ManifestVerifyMode::Strict
+        );
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            resolve_verify_mode(true).unwrap(),
+            ManifestVerifyMode::AllowUnsignedDev
+        );
+        #[cfg(not(debug_assertions))]
+        assert!(resolve_verify_mode(true).is_err());
+    }
+
+    async fn spawn_mock_manifest_server(
+        expected_path: &'static str,
+        body: serde_json::Value,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload = body.to_string();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let body_str = payload.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let path = first_line.split_whitespace().nth(1).unwrap_or("");
+                    let resp = if path == expected_path {
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body_str.len(),
+                            body_str
+                        )
+                    } else {
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_string()
+                    };
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+        (addr, handle)
+    }
+
+    #[tokio::test]
+    async fn remote_manifest_response_and_upstream_prefix_verification() {
+        use modesty_core::{generate_update_signing_key, sign_manifest_with_pem, ReleaseArtifact};
+
+        let gen = generate_update_signing_key(Some("cli-test-k1")).unwrap();
+        let mut signed_manifest = UpdatesManifest {
+            schema_version: 1,
+            updated_at: "2026-12-23T01:00:00Z".to_string(),
+            signing_alg: None,
+            key_id: None,
+            signature: None,
+            releases: vec![ReleaseArtifact {
+                platform: "server-linux-x86_64".to_string(),
+                channel: "stable".to_string(),
+                version: "9.9.9".to_string(),
+                version_code: None,
+                filename: Some("modesty-linux".to_string()),
+                sha256: Some("a".repeat(64)),
+                bytes: Some(42),
+                install_url: None,
+                release_notes: "Signed release".to_string(),
+                published_at: "2026-12-23T01:00:00Z".to_string(),
+                published_by: Some("ci".to_string()),
+                mandatory: false,
+            }],
+        };
+        let (kid, pk_b64) =
+            sign_manifest_with_pem(&mut signed_manifest, &gen.pkcs8_pem, Some("cli-test-k1"))
+                .unwrap();
+
+        let gw_body = json!({
+            "ok": true,
+            "server_version": "0.2.0",
+            "channel": "stable",
+            "upstream_feed_url": "https://relay.onyxisystems.com/",
+            "schema_version": signed_manifest.schema_version,
+            "updated_at": signed_manifest.updated_at,
+            "signing_alg": signed_manifest.signing_alg,
+            "key_id": signed_manifest.key_id,
+            "signature": signed_manifest.signature,
+            "releases": signed_manifest.releases,
+        });
+        let relay_body = json!({
+            "ok": true,
+            "server_version": "0.3.0",
+            "schema_version": signed_manifest.schema_version,
+            "updated_at": signed_manifest.updated_at,
+            "signing_alg": signed_manifest.signing_alg,
+            "key_id": signed_manifest.key_id,
+            "signature": signed_manifest.signature,
+            "releases": signed_manifest.releases,
+        });
+        let mut tampered = signed_manifest.clone();
+        tampered.releases[0].sha256 = Some("b".repeat(64));
+        let tampered_body = json!({
+            "ok": true,
+            "server_version": "0.2.0",
+            "schema_version": tampered.schema_version,
+            "updated_at": tampered.updated_at,
+            "signing_alg": tampered.signing_alg,
+            "key_id": tampered.key_id,
+            "signature": tampered.signature,
+            "releases": tampered.releases,
+        });
+
+        let (gw_addr, gw_srv) = spawn_mock_manifest_server("/api/updates/manifest", gw_body).await;
+        let (relay_addr, relay_srv) =
+            spawn_mock_manifest_server("/v1/updates/manifest", relay_body).await;
+        let (bad_addr, bad_srv) =
+            spawn_mock_manifest_server("/api/updates/manifest", tampered_body).await;
+
+        let client = build_http_client().unwrap();
+        let req = UpdateCheckRequest {
+            platform: "server-linux-x86_64".to_string(),
+            current_version: "0.1.0".to_string(),
+            current_code: None,
+            channel: Some("stable".to_string()),
+        };
+        let keys = [UpdateVerifyingKey {
+            key_id: &kid,
+            compressed_pk_b64url: &pk_b64,
+            active: true,
+        }];
+
+        let (gw_resp, _) = fetch_remote_check_with_keys(
+            &client,
+            &format!("http://{gw_addr}"),
+            None,
+            &req,
+            &keys,
+            ManifestVerifyMode::Strict,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("gateway check failed: {}", anyhow::Error::from(e)));
+        assert!(gw_resp.update_available);
+        assert_eq!(
+            gw_resp.latest.unwrap().download_path.as_deref(),
+            Some("https://relay.onyxisystems.com/v1/updates/download/server-linux-x86_64/9.9.9/modesty-linux")
+        );
+
+        let (relay_resp, _) = fetch_remote_check_with_keys(
+            &client,
+            &format!("http://{relay_addr}"),
+            None,
+            &req,
+            &keys,
+            ManifestVerifyMode::Strict,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("relay check failed: {}", anyhow::Error::from(e)));
+        assert!(relay_resp.update_available);
+        assert_eq!(
+            relay_resp.latest.unwrap().download_path.as_deref(),
+            Some("/v1/updates/download/server-linux-x86_64/9.9.9/modesty-linux")
+        );
+
+        // Tampered signature must fail in Strict and (in debug builds) AllowUnsignedDev
+        let bad_strict = fetch_remote_check_with_keys(
+            &client,
+            &format!("http://{bad_addr}"),
+            None,
+            &req,
+            &keys,
+            ManifestVerifyMode::Strict,
+        )
+        .await;
+        assert!(matches!(bad_strict, Err(RemoteCheckError::Verification(_))));
+
+        #[cfg(debug_assertions)]
+        {
+            let bad_res = fetch_remote_check_with_keys(
+                &client,
+                &format!("http://{bad_addr}"),
+                None,
+                &req,
+                &keys,
+                ManifestVerifyMode::AllowUnsignedDev,
+            )
+            .await;
+            assert!(matches!(bad_res, Err(RemoteCheckError::Verification(_))));
+        }
+
+        gw_srv.abort();
+        relay_srv.abort();
+        bad_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn cli_keygen_and_sign_manifest_commands_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let updates_dir = data_dir.join("updates");
+        let key_path = dir.path().join("keys").join("release.pem");
+
+        let cfg = ModestyConfig {
+            data_dir: data_dir.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+
+        run_update_cmd(
+            &cfg,
+            UpdateAction::Keygen {
+                out: key_path.clone(),
+                key_id: Some("onyx-cli-k1".to_string()),
+                json: true,
+            },
+        )
+        .await
+        .unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&key_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        publish_release(
+            &updates_dir,
+            PublishReleaseInput {
+                platform: "server-linux-x86_64".to_string(),
+                channel: "stable".to_string(),
+                version: "0.8.0".to_string(),
+                version_code: None,
+                source_file: None,
+                raw_bytes: Some(("modesty".to_string(), b"cli-binary".to_vec())),
+                install_url: None,
+                release_notes: "CLI signed release".to_string(),
+                published_by: Some("test".to_string()),
+                mandatory: false,
+            },
+        )
+        .unwrap();
+
+        run_update_cmd(
+            &cfg,
+            UpdateAction::SignManifest {
+                key: key_path.clone(),
+                key_id: Some("onyx-cli-k1".to_string()),
+                updates_dir: Some(updates_dir.clone()),
+                manifest: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let signed = load_manifest(&updates_dir).unwrap();
+        assert_eq!(signed.signing_alg.as_deref(), Some(MANIFEST_SIGNING_ALG));
+        assert_eq!(signed.key_id.as_deref(), Some("onyx-cli-k1"));
+        assert!(signed.signature.is_some());
     }
 }

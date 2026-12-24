@@ -77,7 +77,7 @@ fn active_rsi_tags_anomalies_and_prioritizes_export() {
     assert!((sc.kv_cache_hit_pct - 50.0).abs() < 1e-6);
 
     let out = dir.path().join("prio.jsonl");
-    store.export_jsonl(&out, 10).unwrap();
+    store.export_jsonl(&out, 10, &r).unwrap();
     let first_line = std::fs::read_to_string(&out)
         .unwrap()
         .lines()
@@ -174,6 +174,55 @@ fn redaction_scrubs_previews() {
 }
 
 #[test]
+fn scrub_pii_and_secrets_redacts_ein_cards_phones_and_labeled_tins() {
+    let r = redactor();
+    // EIN, dashed SSN, labeled 9-digit SSN/ITIN/EIN, Luhn-valid Visa/Amex, US phones
+    let input = "Client EIN 12-3456789, SSN 123-45-6789, ssn: 987654321, itin=912345678, \
+                 card 4111-1111-1111-1111, amex 3782 822463 10005, phone (555) 234-5678, \
+                 alt +1-555-867-5309, date 2026-12-22, version 1.2.3, nonluhn 4111-1111-1111-1112";
+    let scrubbed = scrub_pii_and_secrets(input, &r);
+    assert!(!scrubbed.contains("12-3456789"), "EIN leaked: {scrubbed}");
+    assert!(scrubbed.contains("[PII-EIN]"), "{scrubbed}");
+    assert!(!scrubbed.contains("123-45-6789"), "SSN leaked: {scrubbed}");
+    assert!(
+        !scrubbed.contains("987654321"),
+        "labeled SSN leaked: {scrubbed}"
+    );
+    assert!(
+        !scrubbed.contains("912345678"),
+        "labeled ITIN leaked: {scrubbed}"
+    );
+    assert!(
+        !scrubbed.contains("4111-1111-1111-1111"),
+        "Visa leaked: {scrubbed}"
+    );
+    assert!(
+        !scrubbed.contains("3782 822463 10005"),
+        "Amex leaked: {scrubbed}"
+    );
+    assert!(scrubbed.contains("[PII-CARD]"), "{scrubbed}");
+    assert!(
+        !scrubbed.contains("(555) 234-5678"),
+        "Phone 1 leaked: {scrubbed}"
+    );
+    assert!(
+        !scrubbed.contains("555-867-5309"),
+        "Phone 2 leaked: {scrubbed}"
+    );
+    assert!(scrubbed.contains("[PII-PHONE]"), "{scrubbed}");
+    // Benign values stay intact
+    assert!(
+        scrubbed.contains("2026-12-22"),
+        "ISO date mangled: {scrubbed}"
+    );
+    assert!(scrubbed.contains("1.2.3"), "version mangled: {scrubbed}");
+    assert!(
+        scrubbed.contains("4111-1111-1111-1112"),
+        "non-Luhn number should not trigger card redaction: {scrubbed}"
+    );
+}
+
+#[test]
 fn scorecard_math() {
     let store = RsiStore::in_memory().unwrap();
     let r = redactor();
@@ -211,7 +260,7 @@ fn export_jsonl_writes_lines() {
     let r = redactor();
     store.record_turn(&sample_trace("x", "s", 1), &r).unwrap();
     let out = dir.path().join("out.jsonl");
-    let n = store.export_jsonl(&out, 10).unwrap();
+    let n = store.export_jsonl(&out, 10, &r).unwrap();
     assert_eq!(n, 1);
     let content = std::fs::read_to_string(&out).unwrap();
     assert_eq!(content.lines().count(), 1);
@@ -402,7 +451,7 @@ fn scorecard_even_median_zero_filter_export_priority_and_pii_scrubbing() {
 
     // Export with limit=1 must pick older bad-feedback t1 over newer clean t2/t3, and skip priv_t
     let out = dir.path().join("top1.jsonl");
-    let n = store.export_jsonl(&out, 1).unwrap();
+    let n = store.export_jsonl(&out, 1, &r).unwrap();
     assert_eq!(n, 1);
     let exported: TurnTrace =
         serde_json::from_str(std::fs::read_to_string(&out).unwrap().trim()).unwrap();
@@ -470,6 +519,70 @@ fn tir_hop_record_batch_fields_round_trip_and_backwards_compat() {
             .unwrap_or("")
             .contains("alice@example.com"),
         "output_preview must be PII-scrubbed in rsi.db"
+    );
+}
+
+#[test]
+fn detect_user_approval_flags_thanks_without_false_positives() {
+    for yes in [
+        "thanks!",
+        "Thank you, that is what I needed",
+        "Perfect.",
+        "that worked",
+        "Looks good, ship it",
+        "lgtm",
+        "nice",
+        "great, now do the same for the other file",
+    ] {
+        assert!(detect_user_approval(yes), "should approve: {yes}");
+    }
+    for no in [
+        "",
+        "/good",
+        "thanks, but it still fails",
+        "great, except the tests are red",
+        "nicer formatting please",
+        "that didn't work",
+        "No, that's the wrong file",
+        "what does perfect forwarding mean?",
+        "it works on my machine but not in CI",
+        "greatly simplified version please",
+    ] {
+        assert!(!detect_user_approval(no), "should not approve: {no}");
+    }
+}
+
+#[test]
+fn implicit_feedback_never_replaces_an_explicit_rating() {
+    let store = RsiStore::in_memory().unwrap();
+    let r = redactor();
+    store
+        .record_turn(&sample_trace("t1", "sess", 1), &r)
+        .unwrap();
+    // Nothing rated yet: the inferred rating lands.
+    assert_eq!(
+        store.set_latest_feedback_if_unset("sess", "good").unwrap(),
+        Some("t1".to_string())
+    );
+    // A second inferred rating does not overwrite the first.
+    assert_eq!(
+        store.set_latest_feedback_if_unset("sess", "bad").unwrap(),
+        None
+    );
+    // An explicit rating still does.
+    assert_eq!(
+        store.set_latest_feedback("sess", "bad").unwrap(),
+        Some("t1".to_string())
+    );
+    assert_eq!(
+        store.set_latest_feedback_if_unset("sess", "good").unwrap(),
+        None
+    );
+    assert_eq!(store.scorecard(10).unwrap().feedback_bad, 1);
+    // A session with no turns has nothing to rate.
+    assert_eq!(
+        store.set_latest_feedback_if_unset("other", "good").unwrap(),
+        None
     );
 }
 
@@ -808,4 +921,31 @@ fn episodic_reflexes_upsert_query_pii_scrub_scope_isolation_and_suppression() {
             .unwrap();
         assert!(!after.suppressed);
     }
+}
+
+#[test]
+fn export_jsonl_rescrubs_legacy_rows_with_export_redactor() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = RsiStore::in_memory().unwrap();
+    // Simulate a legacy row recorded BEFORE a password was known to the redactor.
+    let mut trace = sample_trace("legacy-pw", "sess-legacy", 1);
+    trace.prompt_preview = "sudo pw is LegacySecretPw!99".to_string();
+    trace.response_preview = "using LegacySecretPw!99 in script".to_string();
+    trace.tir_hops[0].output_preview = Some("LegacySecretPw!99".to_string());
+    store
+        .record_turn(&trace, &modesty_secrets::SecretRedactor::default_patterns())
+        .unwrap();
+
+    // Now export with a redactor that knows the password.
+    let mut export_redactor = modesty_secrets::SecretRedactor::default_patterns();
+    export_redactor.add_literal_with_variants("LegacySecretPw!99");
+    let out = dir.path().join("rescrubbed.jsonl");
+    let n = store.export_jsonl(&out, 10, &export_redactor).unwrap();
+    assert_eq!(n, 1);
+    let raw = std::fs::read_to_string(&out).unwrap();
+    assert!(
+        !raw.contains("LegacySecretPw!99"),
+        "export_jsonl leaked legacy secret: {raw}"
+    );
+    assert!(raw.contains("[REDACTED]"));
 }

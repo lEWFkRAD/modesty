@@ -56,8 +56,10 @@ def validate_artifacts(out_dir: pathlib.Path) -> list[str]:
 
     with tarfile.open(tar_path, "r:gz") as tf:
         names = tf.getnames()
-    if any(n.endswith(".basalt") for n in names):
-        errs.append("tar.gz contains bundled .basalt weights")
+    if any(n.lower().endswith((".basalt", ".gguf", ".onnx")) for n in names):
+        errs.append("tar.gz contains bundled model weights")
+    if any("/desktop/tests" in n or n.endswith("/desktop/check.mjs") for n in names):
+        errs.append("tar.gz leaked dev/test files from desktop/")
     for suffix in ("/bin/modesty", "/bin/modesty-desktop", "/share/modesty/desktop/renderer/index.html", "/install.sh", "/uninstall.sh"):
         if not any(n.endswith(suffix) for n in names):
             errs.append(f"tar.gz missing {suffix}")
@@ -115,8 +117,10 @@ def validate_artifacts(out_dir: pathlib.Path) -> list[str]:
         if contents.returncode != 0:
             errs.append(f"dpkg-deb --contents failed: {contents.stderr}")
         else:
-            if ".basalt" in contents.stdout:
-                errs.append(".deb contains bundled .basalt weights")
+            if any(ext in contents.stdout.lower() for ext in (".basalt", ".gguf", ".onnx")):
+                errs.append(".deb contains bundled model weights")
+            if "/desktop/tests" in contents.stdout:
+                errs.append(".deb leaked dev/test files from desktop/")
             for req in ("./usr/bin/modesty", "./usr/bin/modesty-desktop", "./usr/share/modesty/desktop/renderer/index.html", "./usr/share/applications/modesty.desktop"):
                 if req not in contents.stdout:
                     errs.append(f".deb missing {req}")

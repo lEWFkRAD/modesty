@@ -15,10 +15,12 @@
     { group: 'Assistant', id: 'appearance', idx: '03', label: 'Appearance', sub: 'Themes & fx', tone: 'amber', clickSel: '.subnav-tab[data-subview="appearance"]', parentView: 'settings' },
     { group: 'Assistant', id: 'memory', idx: '04', label: 'Memory', sub: 'Memory & notes', tone: 'sky', clickSel: '.subnav-tab[data-subview="memory"]', parentView: 'settings' },
     { group: 'Connections', id: 'gateways', idx: '05', label: 'Channels', sub: 'Telegram & bots', tone: 'teal', clickSel: '.subnav-tab[data-subview="gateways"]', parentView: 'settings' },
-    { group: 'Connections', id: 'plugins', idx: '06', label: 'Connectors', sub: 'Plugins & keys', tone: 'amber', clickSel: '.subnav-tab[data-subview="plugins"]', parentView: 'settings' },
-    { group: 'Safety and history', id: 'approvals', idx: '07', label: 'Permissions', sub: 'Approval rules', tone: 'coral', clickSel: '.subnav-tab[data-subview="approvals"]', parentView: 'settings' },
-    { group: 'Safety and history', id: 'audit', idx: '08', label: 'Activity Log', sub: 'Audit history', tone: 'violet', clickSel: '.subnav-tab[data-subview="audit"]', parentView: 'settings' },
-    { group: 'Safety and history', id: 'rsi', idx: '09', label: 'Telemetry', sub: 'Engine & metrics', tone: 'teal', clickSel: '.subnav-tab[data-subview="rsi"]', parentView: 'settings' },
+    { group: 'Connections', id: 'plugins', idx: '06', label: 'Connectors & Keys', sub: 'Services & keys', tone: 'amber', clickSel: '.subnav-tab[data-subview="plugins"]', parentView: 'settings' },
+    { group: 'Connections', id: 'devices', idx: '07', label: 'Devices', sub: 'Phone & companion', tone: 'sky', clickSel: '.subnav-tab[data-subview="devices"]', parentView: 'settings' },
+    { group: 'Safety', id: 'approvals', idx: '08', label: 'Permissions', sub: 'Approval rules', tone: 'coral', clickSel: '.subnav-tab[data-subview="approvals"]', parentView: 'settings' },
+    { group: 'Safety', id: 'audit', idx: '09', label: 'Activity Log', sub: 'Audit history', tone: 'violet', clickSel: '.subnav-tab[data-subview="audit"]', parentView: 'settings' },
+    { group: 'System', id: 'rsi', idx: '10', label: 'Usage', sub: 'Spend & speed', tone: 'teal', clickSel: '.subnav-tab[data-subview="rsi"]', parentView: 'settings' },
+    { group: 'System', id: 'about', idx: '11', label: 'Updates & About', sub: 'Versions & legal', tone: 'sky', clickSel: '.subnav-tab[data-subview="about"]', parentView: 'settings' },
   ];
 
   const SIDECAR_ITEMS = [

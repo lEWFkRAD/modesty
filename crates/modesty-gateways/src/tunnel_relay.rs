@@ -153,9 +153,7 @@ struct RpcRequestReassembler {
 }
 
 impl RpcRequestReassembler {
-    fn evict_stale(
-        map: &mut std::collections::HashMap<(String, String), PartialRpcRequest>,
-    ) {
+    fn evict_stale(map: &mut std::collections::HashMap<(String, String), PartialRpcRequest>) {
         let now = std::time::Instant::now();
         map.retain(|_, p| {
             now.duration_since(p.first_seen).as_secs() <= RPC_REQUEST_PARTIAL_TTL_SECS
@@ -231,8 +229,8 @@ impl RpcRequestReassembler {
                 return Err("reassembled request hash mismatch".to_string());
             }
         }
-        let wire: RpcRequestWire = serde_json::from_str(&body)
-            .map_err(|e| format!("bad reassembled RpcRequest: {e}"))?;
+        let wire: RpcRequestWire =
+            serde_json::from_str(&body).map_err(|e| format!("bad reassembled RpcRequest: {e}"))?;
         if wire.req_id != end.req_id {
             return Err("reassembled request id mismatch".to_string());
         }
@@ -678,8 +676,9 @@ fn process_tunnel_envelope_sync(
                 }
                 MessageKind::RpcRequestChunk => {
                     let val = extract_rpc_json_value(&payload).map_err(ProcessError::Permanent)?;
-                    let chunk: RpcRequestChunkWire = serde_json::from_value(val)
-                        .map_err(|e| ProcessError::Permanent(anyhow!("bad RpcRequestChunk: {e}")))?;
+                    let chunk: RpcRequestChunkWire = serde_json::from_value(val).map_err(|e| {
+                        ProcessError::Permanent(anyhow!("bad RpcRequestChunk: {e}"))
+                    })?;
                     match reassembler.add_chunk(&contact.peer_id, &chunk) {
                         Ok(()) => TunnelInboundAction::Ignore,
                         Err(msg) => {
@@ -1673,19 +1672,25 @@ mod tests {
     #[test]
     fn reassembler_rejects_bad_hash_missing_and_conflicts() {
         let r = RpcRequestReassembler::default();
-        r.add_chunk("peer-a", &chunk_wire("req-2", 0, "abc")).unwrap();
+        r.add_chunk("peer-a", &chunk_wire("req-2", 0, "abc"))
+            .unwrap();
         // Hash of a different payload.
         let bad = end_wire("req-2", 1, "xyz");
         assert!(r.finish("peer-a", &bad).is_err());
 
         // Missing chunk: end claims 2 chunks, only seq 1 arrived.
-        r.add_chunk("peer-a", &chunk_wire("req-3", 1, "def")).unwrap();
+        r.add_chunk("peer-a", &chunk_wire("req-3", 1, "def"))
+            .unwrap();
         let missing = end_wire("req-3", 2, "abcdef");
         assert!(r.finish("peer-a", &missing).is_err());
 
         // Conflicting duplicate chunk is rejected; identical duplicate is fine.
-        r.add_chunk("peer-a", &chunk_wire("req-4", 0, "abc")).unwrap();
-        r.add_chunk("peer-a", &chunk_wire("req-4", 0, "abc")).unwrap();
-        assert!(r.add_chunk("peer-a", &chunk_wire("req-4", 0, "abd")).is_err());
+        r.add_chunk("peer-a", &chunk_wire("req-4", 0, "abc"))
+            .unwrap();
+        r.add_chunk("peer-a", &chunk_wire("req-4", 0, "abc"))
+            .unwrap();
+        assert!(r
+            .add_chunk("peer-a", &chunk_wire("req-4", 0, "abd"))
+            .is_err());
     }
 }

@@ -141,11 +141,11 @@ test('UX audit invariants: utils.js, ModalManager, drop-veil guard, curated them
 
   assert.match(app, /hasActiveModalForDrop/, 'Global drag/drop must skip when a modal is open');
 
-  const expectedThemes = ['rack', 'nocturne', 'nocturne-paper', 'instrument', 'daylight', 'rose', 'sage', 'classic-light', 'oled', 'm01-pill'];
+  const expectedThemes = ['rack', 'nocturne', 'nocturne-paper', 'instrument', 'daylight', 'rose', 'sage', 'classic-light', 'oled'];
   const dots = [...html.matchAll(/class="theme-dot"[^>]*data-pick-theme="([^"]+)"/g)].map((m) => m[1]);
   const cards = [...html.matchAll(/class="theme-card"[^>]*data-pick-theme="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(dots, expectedThemes, 'Sidebar theme dots should expose the 6 curated themes');
-  assert.deepEqual(cards, expectedThemes, 'Settings theme cards should expose the 6 curated themes');
+  assert.deepEqual(dots, expectedThemes, 'Sidebar theme dots should expose the curated themes (m01-pill is an alias of nocturne)');
+  assert.deepEqual(cards, expectedThemes, 'Settings theme cards should expose the curated themes (m01-pill is an alias of nocturne)');
   assert.match(html, /<script src="modules\/m01-pill-theme\.js"><\/script>/, 'index.html must load m01-pill-theme.js');
 
   assert.doesNotMatch(css, /font-weight:\s*(550|620|650)\b/, 'Must not use phantom font-weights');
@@ -780,6 +780,45 @@ test('Incremental streaming markdown blocks and code highlighting match full pas
   assert.equal(ctx.highlightCodeStreaming(blockCommentCode, 'js'), ctx.highlightCode(blockCommentCode, 'js'));
 });
 
+test('Streaming does not rewrite unchanged status text or animate a full-window layer', () => {
+  const appJs = read('renderer/app.js');
+  const pick = (name) => {
+    const start = appJs.indexOf(`function ${name}(`);
+    assert.ok(start >= 0, `${name} must exist`);
+    return appJs.slice(start, appJs.indexOf('\n}\n', start) + 2);
+  };
+  const { setTextIfChanged, setDataIfChanged } = new Function(
+    `${pick('setTextIfChanged')}${pick('setDataIfChanged')}return { setTextIfChanged, setDataIfChanged };`
+  )();
+  let writes = 0;
+  let text = 'Writing';
+  const el = {
+    get textContent() { return text; },
+    set textContent(v) { writes += 1; text = v; },
+    dataset: new Proxy({ phase: 'writing' }, { set(t, k, v) { writes += 1; t[k] = v; return true; } }),
+  };
+  setTextIfChanged(el, 'Writing');
+  setDataIfChanged(el, 'phase', 'writing');
+  assert.equal(writes, 0, 'the same value must not touch the DOM');
+  setTextIfChanged(el, 'Ready');
+  setDataIfChanged(el, 'phase', 'ready');
+  assert.equal(writes, 2);
+  assert.equal(el.textContent, 'Ready');
+  assert.equal(el.dataset.phase, 'ready');
+  setTextIfChanged(null, 'x');
+  setDataIfChanged(null, 'phase', 'x');
+
+  // Both run on every streamed token.
+  for (const name of ['renderTurnLiveBar', 'updateSysState']) {
+    assert.doesNotMatch(pick(name), /\.textContent = |\.dataset\.\w+ = /, `${name} must write through the IfChanged helpers`);
+  }
+
+  const css = read('renderer/styles/overlays.css');
+  const glow = css.match(/\.pp-state-glow \{[^}]*\}/g) || [];
+  assert.ok(glow.every((rule) => !/animation:\s*m01StateBreath|will-change|box-shadow/.test(rule)), 'the state glow must stay in the thin edge strips');
+  assert.match(css, /\.pp-glow-edge \{[^}]*animation: m01StateBreath/);
+});
+
 test('Desktop GUI performance invariants: lazy Theme Studio, postfx layer culling, and gated m01 observers', () => {
   const ts = read('renderer/modules/theme-studio.js');
   const pfx = read('renderer/modules/postfx.js');
@@ -867,4 +906,36 @@ test('Turn liveness bar and output mode UI pass M-01 structure and WCAG AA contr
     }
   }
   assert.ok(checkedThemes >= 9, `Expected >= 9 desktop themes checked for --bg-input contrast, got ${checkedThemes}`);
+});
+
+test('Desktop renderer CSP blocks unsafe-inline scripts, external frames, and object/base injection', () => {
+  const html = read('renderer/index.html');
+  const m = html.match(/http-equiv="Content-Security-Policy"\s+content="([^"]+)"/);
+  assert.ok(m, 'index.html must declare a Content-Security-Policy meta tag');
+  const csp = m[1];
+  const scriptSrc = csp.match(/script-src\s+([^;]+)/)?.[1] || '';
+  const frameSrc = csp.match(/frame-src\s+([^;]+)/)?.[1] || '';
+  assert.ok(!scriptSrc.includes("'unsafe-inline'"), `script-src must not allow unsafe-inline: ${scriptSrc}`);
+  assert.ok(!frameSrc.includes('https:'), `frame-src must not allow arbitrary https framing: ${frameSrc}`);
+  assert.ok(csp.includes("object-src 'none'"), 'CSP must set object-src none');
+  assert.ok(csp.includes("base-uri 'none'"), 'CSP must set base-uri none');
+});
+
+test('Custom theme tokens are written on body, where the base themes declare theirs', () => {
+  const ts = read('renderer/modules/theme-studio.js');
+  const start = ts.indexOf('const themeVars = {');
+  const end = ts.indexOf('\n  };', start) + 5;
+  assert.ok(start > 0 && end > start);
+  const el = () => { const m = new Map(); return { m, style: { setProperty: (k, v) => m.set(k, v), removeProperty: (k) => m.delete(k) } }; };
+  const ctx = { document: { documentElement: el(), body: el() } };
+  vm.runInNewContext(ts.slice(start, end) + '\nthis.themeVars = themeVars;', ctx);
+  ctx.themeVars.setProperty('--bg', 'red');
+  assert.equal(ctx.document.body.m.get('--bg'), 'red');
+  assert.equal(ctx.document.documentElement.m.get('--bg'), 'red');
+  ctx.themeVars.removeProperty('--bg');
+  assert.equal(ctx.document.body.m.size + ctx.document.documentElement.m.size, 0);
+  // Every token the studio sets must also be cleared, or it leaks into built-ins.
+  const listed = new Set(ts.slice(ts.indexOf('const CUSTOM_CSS_VARS'), start).match(/--[a-z0-9-]+/g));
+  const fn = ts.slice(ts.indexOf('function applyCustomThemeToDesktop'), ts.indexOf('function reapplyActiveTheme'));
+  for (const [, v] of fn.matchAll(/root\.setProperty\('(--[a-z0-9-]+)'/g)) assert.ok(listed.has(v), `${v} is never cleared`);
 });

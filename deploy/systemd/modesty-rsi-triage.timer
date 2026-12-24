@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Modesty offline RSI triage & fast-loop cadence timer
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=5m
+Persistent=true
+Unit=modesty-rsi-triage.service
+
+[Install]
+WantedBy=timers.target

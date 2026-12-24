@@ -22,11 +22,12 @@
     stateGlow: 47,
   };
 
+  // Window opacity is a separate Display setting, so presets leave it alone.
   const PRESETS = {
-    default: { ...DEFAULT_FX },
-    clean: { glassOpacity: 100, bloom: 0, vignette: 0, scanlines: 0, grain: 0, fringe: 0, stateGlow: 0 },
-    crt: { glassOpacity: 76, bloom: 75, vignette: 68, scanlines: 65, grain: 45, fringe: 30, stateGlow: 60 },
-    overdrive: { glassOpacity: 72, bloom: 100, vignette: 60, scanlines: 40, grain: 35, fringe: 65, stateGlow: 95 },
+    default: { bloom: 16, vignette: 78, scanlines: 2, grain: 2, fringe: 12, stateGlow: 47 },
+    clean: { bloom: 0, vignette: 0, scanlines: 0, grain: 0, fringe: 0, stateGlow: 0 },
+    crt: { bloom: 75, vignette: 68, scanlines: 65, grain: 45, fringe: 30, stateGlow: 60 },
+    overdrive: { bloom: 100, vignette: 60, scanlines: 40, grain: 35, fringe: 65, stateGlow: 95 },
   };
 
   function loadConfig() {
@@ -138,8 +139,13 @@
       <div class="pp-layer pp-grain" id="m01-pp-grain"></div>
       <div class="pp-layer pp-scanlines"></div>
       <div class="pp-layer pp-vignette"></div>
-      <div class="pp-layer pp-state-glow"></div>
       <div class="pp-layer pp-fringe"></div>
+      <div class="pp-layer pp-state-glow">
+        <div class="pp-glow-edge pp-glow-top"></div>
+        <div class="pp-glow-edge pp-glow-bottom"></div>
+        <div class="pp-glow-edge pp-glow-left"></div>
+        <div class="pp-glow-edge pp-glow-right"></div>
+      </div>
     `;
     document.body.appendChild(stack);
   }
@@ -188,7 +194,7 @@
   }
 
   function syncSettingsUI(cfg) {
-    const card = document.getElementById('postfx-settings-card');
+    const card = document.getElementById('view-appearance');
     if (!card) return;
     Object.entries(cfg).forEach(([key, val]) => {
       const sl = card.querySelector(`[data-postfx-slider="${key}"]`);
@@ -199,8 +205,9 @@
     card.querySelectorAll('[data-postfx-preset]').forEach((btn) => {
       const p = PRESETS[btn.dataset.postfxPreset];
       if (!p) return;
-      const matches = Object.keys(DEFAULT_FX).every((k) => p[k] === cfg[k]);
+      const matches = Object.keys(p).every((k) => p[k] === cfg[k]);
       btn.classList.toggle('active', matches);
+      btn.setAttribute('aria-pressed', matches ? 'true' : 'false');
     });
   }
 
@@ -212,7 +219,7 @@
     syncSettingsUI(cfg);
 
     let statePreviewTimer = 0;
-    const card = document.getElementById('postfx-settings-card');
+    const card = document.getElementById('view-appearance');
     if (card) {
       card.addEventListener('input', (e) => {
         const sl = e.target.closest('[data-postfx-slider]');

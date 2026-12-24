@@ -846,7 +846,11 @@ async fn public_host_auth_case_insensitive_cookie_and_csrf_guard() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
     });
     let client = crate::build_http_client(None, None, true);
     let base = format!("http://{addr}");
@@ -2406,6 +2410,128 @@ async fn updates_upload_check_and_download_roundtrip() {
 }
 
 #[tokio::test]
+async fn updates_manifest_propagates_signature_fields_and_rejects_unsigned_upstream() {
+    use modesty_core::{
+        generate_and_write_signing_key_file, load_manifest, publish_release, sign_manifest_file,
+        verify_manifest_signature_with_verifying_keys, ManifestVerifyMode, PublishReleaseInput,
+        UpdateVerifyingKey, UpdatesManifest, MANIFEST_SIGNING_ALG,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let up_data = tmp.path().join("upstream_data");
+    let up_updates = up_data.join("updates");
+    let key_path = tmp.path().join("release.pem");
+
+    let (kid, pk_b64) = generate_and_write_signing_key_file(&key_path, Some("gw-test-k1")).unwrap();
+    publish_release(
+        &up_updates,
+        PublishReleaseInput {
+            platform: "server-linux-x86_64".to_string(),
+            channel: "stable".to_string(),
+            version: "0.9.0".to_string(),
+            version_code: None,
+            source_file: None,
+            raw_bytes: Some(("modesty".to_string(), b"signed-gw-bytes".to_vec())),
+            install_url: None,
+            release_notes: "Signed upstream".to_string(),
+            published_by: Some("test".to_string()),
+            mandatory: false,
+        },
+    )
+    .unwrap();
+    sign_manifest_file(
+        &up_updates.join("manifest.json"),
+        &key_path,
+        Some("gw-test-k1"),
+    )
+    .unwrap();
+
+    let up_cfg = ModestyConfig {
+        data_dir: up_data.to_string_lossy().to_string(),
+        cwd: tmp.path().to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let up_vault = modesty_secrets::SecretVault::open_or_create_auto(&up_data, None).unwrap();
+    let up_rt = ModestyRuntime::init(up_cfg, up_vault).unwrap();
+    let up_app = build_router(up_rt);
+    let up_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up_addr = up_listener.local_addr().unwrap();
+    let up_server = tokio::spawn(async move {
+        axum::serve(up_listener, up_app).await.unwrap();
+    });
+    let up_base = format!("http://{up_addr}");
+
+    let client = reqwest::Client::new();
+    let resp: Value = client
+        .get(format!("{up_base}/api/updates/manifest"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(resp["ok"], true);
+    assert_eq!(resp["signing_alg"], MANIFEST_SIGNING_ALG);
+    assert_eq!(resp["key_id"], "gw-test-k1");
+    assert!(resp["signature"].as_str().is_some_and(|s| !s.is_empty()));
+
+    let parsed: UpdatesManifest = serde_json::from_value(resp).unwrap();
+    let pins = [UpdateVerifyingKey {
+        key_id: &kid,
+        compressed_pk_b64url: &pk_b64,
+        active: true,
+    }];
+    verify_manifest_signature_with_verifying_keys(&parsed, &pins, ManifestVerifyMode::Strict)
+        .unwrap();
+
+    // Upstream helper accepts valid test key, rejects unpinned/wrong key
+    let fetched = crate::routes::updates::fetch_upstream_manifest_with_keys(&up_base, &pins).await;
+    assert!(fetched.is_some());
+    let empty_pins: [UpdateVerifyingKey<'_>; 0] = [];
+    let rejected =
+        crate::routes::updates::fetch_upstream_manifest_with_keys(&up_base, &empty_pins).await;
+    assert!(rejected.is_none());
+
+    // Downstream gateway configured with updates_feed_url pointing at unpinned upstream rejects it
+    let down_data = tmp.path().join("downstream_data");
+    let down_cfg = ModestyConfig {
+        data_dir: down_data.to_string_lossy().to_string(),
+        cwd: tmp.path().to_string_lossy().to_string(),
+        updates_feed_url: Some(up_base.clone()),
+        ..Default::default()
+    };
+    let down_vault = modesty_secrets::SecretVault::open_or_create_auto(&down_data, None).unwrap();
+    let down_rt = ModestyRuntime::init(down_cfg, down_vault).unwrap();
+    let down_app = build_router(down_rt);
+    let down_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let down_addr = down_listener.local_addr().unwrap();
+    let down_server = tokio::spawn(async move {
+        axum::serve(down_listener, down_app).await.unwrap();
+    });
+
+    let down_resp: Value = client
+        .get(format!("http://{down_addr}/api/updates/manifest"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(down_resp["releases"].as_array().unwrap().len(), 0);
+
+    // Tampered upstream manifest is rejected even with matching pin
+    let mut tampered = load_manifest(&up_updates).unwrap();
+    tampered.releases[0].bytes = Some(999_999);
+    modesty_core::save_manifest(&up_updates, &tampered).unwrap();
+    let tampered_rejected =
+        crate::routes::updates::fetch_upstream_manifest_with_keys(&up_base, &pins).await;
+    assert!(tampered_rejected.is_none());
+
+    down_server.abort();
+    up_server.abort();
+}
+
+#[tokio::test]
 async fn senses_endpoint_and_settings_live_update() {
     let tmp = std::env::temp_dir().join(format!("modesty-gw-senses-test-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&tmp).unwrap();
@@ -3544,4 +3670,108 @@ async fn api_chat_propagates_output_mode_per_turn_without_mutating_runtime() {
     server.abort();
     mock_server.abort();
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn lan_and_tailscale_hosts_require_token_auth_and_ignore_spoofed_forwarded_ip() {
+    use crate::auth::auth_client_key;
+    use crate::client_conn::ClientConn;
+
+    // 1. Spoofed X-Forwarded-For / CF-Connecting-IP from an untrusted peer IP is ignored.
+    let mut spoof = HeaderMap::new();
+    spoof.insert("cf-connecting-ip", HeaderValue::from_static("1.2.3.4"));
+    spoof.insert("x-forwarded-for", HeaderValue::from_static("5.6.7.8"));
+    let conn = ClientConn::from_account("198.51.100.99:44321", None);
+    assert_eq!(auth_client_key(&spoof, Some(&conn)), "198.51.100.99");
+
+    // 2. HTTP-level: with gateway_auth = On, LAN/Tailscale requests without token get 401; with valid token get 200.
+    let tmp = std::env::temp_dir().join(format!("modesty-lan-auth-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    std::fs::write(tmp.join("gateway_token"), "lan-secret-token\n").unwrap();
+    let cfg = ModestyConfig {
+        data_dir: tmp.to_string_lossy().to_string(),
+        gateway_auth: modesty_core::GatewayAuth::On,
+        ..Default::default()
+    };
+    let vault = modesty_secrets::SecretVault::open_or_create_auto(&tmp, None).unwrap();
+    let rt = ModestyRuntime::init(cfg, vault).unwrap();
+    let app = build_router(rt);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<ClientConn>(),
+        )
+        .await;
+    });
+    let client = reqwest::Client::new();
+    let url = format!("http://{addr}/api/sessions");
+
+    let unauth_lan = client
+        .get(&url)
+        .header("Host", "192.168.1.50:8790")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_lan.status(), StatusCode::UNAUTHORIZED);
+
+    let unauth_ts = client
+        .get(&url)
+        .header("Host", "100.64.0.24:8790")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_ts.status(), StatusCode::UNAUTHORIZED);
+
+    let auth_ts = client
+        .get(&url)
+        .header("Host", "100.64.0.24:8790")
+        .header("Authorization", "Bearer lan-secret-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(auth_ts.status(), StatusCode::OK);
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn client_diagnostics_scrubs_secrets_sets_owner_mode_and_prunes_old_files() {
+    use crate::routes::diagnostics::store_client_diagnostics_with_redactor;
+    let dir = std::env::temp_dir().join(format!("modesty-diag-sec-{}", uuid::Uuid::new_v4()));
+    let redactor = modesty_secrets::SecretRedactor::new(vec!["vault-secret-value-999".into()]);
+
+    let leaky = br#"{"err":"failed with sk-live1234567890abcdef and vault-secret-value-999"}"#;
+    let (fname, _) =
+        store_client_diagnostics_with_redactor(&dir, leaky, &redactor, 2, 1024 * 1024).unwrap();
+    let saved_path = dir.join(&fname);
+    let content = std::fs::read_to_string(&saved_path).unwrap();
+    assert!(!content.contains("sk-live1234567890abcdef"), "{content}");
+    assert!(!content.contains("vault-secret-value-999"), "{content}");
+    assert!(content.contains("[REDACTED]"), "{content}");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&saved_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "diagnostic file must be 0600");
+    }
+
+    // Storing 3 more files with max_files = 2 prunes down to at most 2 files.
+    for i in 0..3 {
+        let body = format!("{{\"seq\":{i}}}");
+        let _ = store_client_diagnostics_with_redactor(
+            &dir,
+            body.as_bytes(),
+            &redactor,
+            2,
+            1024 * 1024,
+        )
+        .unwrap();
+    }
+    let count = std::fs::read_dir(&dir).unwrap().count();
+    assert!(count <= 2, "expected <= 2 files after pruning, got {count}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

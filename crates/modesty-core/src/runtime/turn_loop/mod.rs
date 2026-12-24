@@ -24,12 +24,15 @@ pub(crate) use policy::{
     adaptive_reasoning_budget_cap, adaptive_reasoning_budget_cap_with, format_turn_resource_meter,
     is_likely_mutating_shell_cmd, should_emit_tir_bypass_nudge, tir_cap_reached, TurnVerifyTracker,
 };
+#[cfg(test)]
+pub(crate) use policy::{
+    command_exercises_mutated_path, is_verifiable_code_path, is_verification_command,
+    tir_read_advice,
+};
 pub(crate) use policy::{
     effective_compact_target, effective_compact_threshold, format_subagent_resource_meter,
     full_window_message_budget, overflow_compact_target,
 };
-#[cfg(test)]
-pub(crate) use policy::{is_verifiable_code_path, is_verification_command, tir_read_advice};
 use tokio::sync::mpsc::UnboundedSender;
 use turn_setup::{prepare_runner, TurnStartParams};
 use uuid::Uuid;

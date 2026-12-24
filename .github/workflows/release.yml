@@ -3,8 +3,9 @@ name: Release (draft only)
 # CD RULE: merging to main NEVER deploys anything.
 # A release happens only when Jeff pushes a version tag (v*) or runs this
 # workflow manually. The workflow builds, tests, and creates a DRAFT GitHub
-# Release with binaries for Linux, macOS, and Windows. Jeff reviews and
-# publishes the draft himself — publishing is the manual approval step.
+# Release with binaries and platform installers for Linux, macOS, and Windows,
+# plus SHA-256 checksums and release manifests. Jeff reviews and publishes the
+# draft himself — publishing is the manual approval step.
 # Onyx production is updated only by Jeff manually pulling on the box.
 # There is no deploy step in this workflow, by design.
 
@@ -14,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing version tag to build a draft release for (e.g. v0.2.0)"
+        description: "Existing version tag to build a draft release for (e.g. v1.0.0)"
         required: true
         type: string
 
@@ -26,7 +27,7 @@ env:
 
 jobs:
   test:
-    name: Workspace tests (release gate)
+    name: Workspace & installer tests (release gate)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -39,8 +40,18 @@ jobs:
       - name: Run workspace tests
         run: cargo test --workspace
 
+      - name: Validate cross-platform installer scaffolding & manifest tooling
+        run: |
+          python3 deploy/linux/validate_linux_bundle.py
+          python3 deploy/macos/validate_macos_bundle.py
+          python3 deploy/windows/store/validate_store.py
+          python3 deploy/windows/store/validate-msix.py
+          python3 deploy/windows/store/validate_msix_manifest.py
+          python3 -m unittest deploy/test_build_release_manifest.py
+          node --test deploy/direct-sales/tests/worker.test.mjs
+
   build:
-    name: Build (${{ matrix.os }})
+    name: Build & package (${{ matrix.os }})
     needs: test
     runs-on: ${{ matrix.os }}
     strategy:
@@ -61,6 +72,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev pkg-config
 
+      - name: Derive release version
+        shell: bash
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          BASE="${VER%%-*}"
+          IFS='.' read -r MAJ MIN PAT EXTRA <<< "$BASE"
+          MSIX_VER="${MAJ:-1}.${MIN:-0}.${PAT:-0}.${EXTRA:-0}"
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "RELEASE_VERSION=${VER}" >> "$GITHUB_ENV"
+          echo "MSIX_VERSION=${MSIX_VER}" >> "$GITHUB_ENV"
+
       - name: Build optimized release binaries (CLI/TUI + Desktop GUI)
         run: cargo build --release -p modesty-cli -p modesty-desktop
 
@@ -74,6 +97,76 @@ jobs:
             ./target/release/modesty --version
             ./target/release/modesty-desktop --version
           fi
+
+      - name: Package Linux installers (.tar.gz + .deb + SHA-256)
+        if: runner.os == 'Linux'
+        run: |
+          bash deploy/linux/build-linux.sh --version "$RELEASE_VERSION" --out-dir dist-installers
+          python3 deploy/linux/validate_linux_bundle.py --out-dir dist-installers
+
+      - name: Package macOS installer (.app + .dmg + SHA-256)
+        if: runner.os == 'macOS'
+        env:
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          MACOS_NOTARIZE_PROFILE: ${{ secrets.MACOS_NOTARIZE_PROFILE }}
+        run: |
+          SIGN_ARG="${MACOS_SIGN_IDENTITY:--}"
+          if [ -n "${MACOS_NOTARIZE_PROFILE}" ]; then
+            bash deploy/macos/build-dmg.sh --version "$RELEASE_VERSION" --out-dir dist-installers --sign-identity "$SIGN_ARG" --notarize-profile "$MACOS_NOTARIZE_PROFILE"
+          else
+            bash deploy/macos/build-dmg.sh --version "$RELEASE_VERSION" --out-dir dist-installers --sign-identity "$SIGN_ARG"
+          fi
+          python3 deploy/macos/validate_macos_bundle.py --out-dir dist-installers
+
+      - name: Package Windows installers (portable .zip + .msix + SHA-256)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_MSIX_IDENTITY: ${{ secrets.WINDOWS_MSIX_IDENTITY }}
+          WINDOWS_MSIX_PUBLISHER: ${{ secrets.WINDOWS_MSIX_PUBLISHER }}
+          WINDOWS_SIGN_CERT_B64: ${{ secrets.WINDOWS_SIGN_CERT_B64 }}
+          WINDOWS_SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-installers | Out-Null
+
+          # 1. Portable Windows x64 ZIP (both binaries + runtime desktop assets + recommendations)
+          $zipStage = "dist-installers/zip-stage/Modesty-$env:RELEASE_VERSION-windows-x64"
+          New-Item -ItemType Directory -Force -Path "$zipStage/desktop", "$zipStage/data" | Out-Null
+          Copy-Item -Force "target/release/modesty.exe" "$zipStage/modesty.exe"
+          Copy-Item -Force "target/release/modesty-desktop.exe" "$zipStage/modesty-desktop.exe"
+          Copy-Item -Recurse -Force "desktop/renderer" "$zipStage/desktop/renderer"
+          if (Test-Path "desktop/widget") { Copy-Item -Recurse -Force "desktop/widget" "$zipStage/desktop/widget" }
+          foreach ($icon in @("icon.png", "icon-light.png")) {
+            if (Test-Path "desktop/$icon") { Copy-Item -Force "desktop/$icon" "$zipStage/desktop/$icon" }
+          }
+          foreach ($df in @("model-recommendations.v1.json", "model-recommendations.schema.v1.json")) {
+            if (Test-Path "data/$df") { Copy-Item -Force "data/$df" "$zipStage/data/$df" }
+          }
+          $zipPath = "dist-installers/Modesty-$env:RELEASE_VERSION-windows-x64.zip"
+          Compress-Archive -Path $zipStage -DestinationPath $zipPath -Force
+          $zipSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath "$zipPath.sha256" -Value "$zipSha  $(Split-Path $zipPath -Leaf)" -Encoding ASCII
+
+          # 2. MSIX package (signed when WINDOWS_SIGN_CERT_B64 is provided)
+          $msixArgs = @{
+            Version = $env:MSIX_VERSION
+            ReleaseDir = (Resolve-Path "target/release").Path
+            OutDir = (Resolve-Path "dist-installers").Path
+          }
+          if ($env:WINDOWS_MSIX_IDENTITY) { $msixArgs["IdentityName"] = $env:WINDOWS_MSIX_IDENTITY }
+          if ($env:WINDOWS_MSIX_PUBLISHER) { $msixArgs["Publisher"] = $env:WINDOWS_MSIX_PUBLISHER }
+          $certFile = $null
+          try {
+            if ($env:WINDOWS_SIGN_CERT_B64) {
+              $certFile = Join-Path $env:RUNNER_TEMP "modesty-codesign.pfx"
+              [IO.File]::WriteAllBytes($certFile, [Convert]::FromBase64String($env:WINDOWS_SIGN_CERT_B64))
+              $msixArgs["CertPath"] = $certFile
+              if ($env:WINDOWS_SIGN_CERT_PASSWORD) { $msixArgs["CertPassword"] = $env:WINDOWS_SIGN_CERT_PASSWORD }
+            }
+            & .\deploy\windows\store\build-msix.ps1 @msixArgs
+          } finally {
+            if ($certFile -and (Test-Path $certFile)) { Remove-Item -Force $certFile }
+          }
 
       - name: Upload CLI/TUI binary artifact
         uses: actions/upload-artifact@v7
@@ -93,6 +186,19 @@ jobs:
             target/release/modesty-desktop.exe
           if-no-files-found: error
 
+      - name: Upload platform installer packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: installers-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            dist-installers/*.tar.gz
+            dist-installers/*.deb
+            dist-installers/*.dmg
+            dist-installers/*.zip
+            dist-installers/*.msix
+            dist-installers/*.sha256
+          if-no-files-found: error
+
   release:
     name: Create draft release
     needs: build
@@ -107,27 +213,77 @@ jobs:
         with:
           path: dist/
 
-      - name: Package Desktop GUI frontend assets
+      - name: Stage release assets, checksums, and manifests
+        env:
+          SIGNING_KEY_PEM: ${{ secrets.MODESTY_RELEASE_SIGNING_KEY_PEM }}
+          SIGNING_KEY_ID: ${{ secrets.MODESTY_RELEASE_SIGNING_KEY_ID }}
         run: |
-          tar -czf modesty-desktop-assets.tar.gz -C desktop renderer widget icon.png icon-light.png
+          set -euo pipefail
+          TAG="${{ inputs.tag || github.ref_name }}"
+          mkdir -p release-assets
 
-      - name: Rename binaries with platform suffix
-        run: |
-          cd dist
-          for dir in */; do
+          # Desktop frontend assets tarball (kept for backward compatibility with install.sh)
+          tar -czf release-assets/modesty-desktop-assets.tar.gz -C desktop renderer widget icon.png icon-light.png
+
+          # Raw binaries with platform suffixes
+          for dir in dist/modesty-*/; do
             name="${dir%/}"
+            name="${name#dist/}"
             if [ -f "${dir}modesty-desktop.exe" ]; then
-              cp "${dir}modesty-desktop.exe" "../${name}.exe"
+              cp "${dir}modesty-desktop.exe" "release-assets/${name}.exe"
             elif [ -f "${dir}modesty-desktop" ]; then
-              cp "${dir}modesty-desktop" "../${name}"
+              cp "${dir}modesty-desktop" "release-assets/${name}"
             elif [ -f "${dir}modesty.exe" ]; then
-              cp "${dir}modesty.exe" "../${name}.exe"
+              cp "${dir}modesty.exe" "release-assets/${name}.exe"
             elif [ -f "${dir}modesty" ]; then
-              cp "${dir}modesty" "../${name}"
+              cp "${dir}modesty" "release-assets/${name}"
             fi
           done
-          cd ..
-          ls -lh modesty-*
+
+          # Platform installer bundles and sidecar .sha256 files
+          for dir in dist/installers-*/; do
+            for f in "${dir}"*; do
+              [ -f "$f" ] && cp "$f" "release-assets/$(basename "$f")"
+            done
+          done
+
+          # Ensure every raw binary / asset tarball also has a .sha256 sidecar
+          (
+            cd release-assets
+            for f in modesty-*; do
+              [ -f "$f" ] || continue
+              case "$f" in *.sha256) continue ;; esac
+              sha256sum "$f" > "${f}.sha256"
+            done
+          )
+
+          BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          KEY_FILE=""
+          cleanup() { [ -n "$KEY_FILE" ] && rm -f "$KEY_FILE"; }
+          trap cleanup EXIT
+
+          SIGN_ARGS=()
+          if [ -n "${SIGNING_KEY_PEM}" ]; then
+            KEY_FILE="$(mktemp)"
+            chmod 600 "$KEY_FILE"
+            printf '%s\n' "${SIGNING_KEY_PEM}" > "$KEY_FILE"
+            chmod +x release-assets/modesty-Linux-X64
+            SIGN_ARGS=(--sign-key "$KEY_FILE" --modesty-bin release-assets/modesty-Linux-X64)
+            if [ -n "${SIGNING_KEY_ID}" ]; then
+              SIGN_ARGS+=(--key-id "$SIGNING_KEY_ID")
+            fi
+          fi
+
+          python3 deploy/build-release-manifest.py \
+            --dist-dir release-assets \
+            --out-dir release-assets \
+            --version "$TAG" \
+            --channel stable \
+            --download-base-url "$BASE_URL" \
+            --published-by "github-actions" \
+            "${SIGN_ARGS[@]}"
+
+          ls -lh release-assets/
 
       - name: Create or update DRAFT release
         env:
@@ -135,9 +291,9 @@ jobs:
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release for $TAG already exists; uploading binaries to it."
+            echo "Release for $TAG already exists; uploading assets to it."
           else
             gh release create "$TAG" --draft --title "Modesty $TAG" \
-              --notes "DRAFT — unpublished. Built from tag $TAG for Linux, macOS, and Windows (CLI/TUI + Desktop GUI + desktop UI assets). Jeff: review, edit notes, then publish. Publishing does NOT deploy to onyx; onyx is a manual pull."
+              --notes "DRAFT — unpublished. Built from tag $TAG for Linux (.tar.gz, .deb), macOS (.dmg), and Windows (.msix, .zip) plus raw CLI/TUI & Desktop binaries, SHA256SUMS.txt, and release manifests. Jeff: review, edit notes, then publish. Publishing does NOT deploy to onyx; onyx is a manual pull."
           fi
-          gh release upload "$TAG" modesty-* --clobber
+          gh release upload "$TAG" release-assets/* --clobber

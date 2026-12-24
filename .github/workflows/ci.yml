@@ -46,6 +46,9 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+      - name: Check third-party licenses and notices (offline)
+        run: python3 scripts/ci_local.py --gates licenses --offline
+
       - name: Run workspace unit & integration tests
         run: cargo test --workspace
 
@@ -145,7 +148,7 @@ jobs:
       - name: Run all script regression tests
         working-directory: scripts
         run: |
-          python -m unittest test_scripts_hardening test_web_extract test_rsi_v2 test_team_wiki_http_mcp test_ci_local test_triage_loop test_modesty_sentinel test_dexter_pointer_mcp test_store_post_install_checklist connectors.test_connectors -v
+          python -m unittest test_scripts_hardening test_web_extract test_rsi_v2 test_team_wiki_http_mcp test_ci_local test_licenses_gate test_triage_loop test_modesty_sentinel test_dexter_pointer_mcp test_store_post_install_checklist connectors.test_connectors -v
 
       - name: Run Linux-only offline script tests
         if: runner.os == 'Linux'

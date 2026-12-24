@@ -52,6 +52,9 @@ pub(crate) async fn get_updates_manifest(
                 "ok": true,
                 "schema_version": 1,
                 "updated_at": "",
+                "signing_alg": null,
+                "key_id": null,
+                "signature": null,
                 "releases": []
             })),
         );
@@ -64,6 +67,9 @@ pub(crate) async fn get_updates_manifest(
             "server_version": env!("CARGO_PKG_VERSION"),
             "schema_version": manifest.schema_version,
             "updated_at": manifest.updated_at,
+            "signing_alg": manifest.signing_alg,
+            "key_id": manifest.key_id,
+            "signature": manifest.signature,
             "releases": manifest.releases,
         })),
     )

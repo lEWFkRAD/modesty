@@ -48,12 +48,42 @@
 
   const FRACTAL_IDS = new Set(FRACTAL_MOTIFS.map((m) => m.id));
 
+  // Burning Ship framing presets. Centers and heights match the engine shader.
+  const BURNING_SHIP_PRESETS = {
+    full: { label: 'Full Ship', center: [-0.85, -0.40], baseH: 1.9 },
+    hull: { label: 'Hull', center: [-0.70, -0.30], baseH: 1.05 },
+    flame: { label: 'Flame Tip', center: [0.08, 0.05], baseH: 0.60 },
+  };
+
   const SHADER_MOTIFS = [
     { id: 'aurora', label: 'Aurora Silk', fallback: 'waves' },
     { id: 'caustics', label: 'Liquid Caustics', fallback: 'waves' },
     { id: 'metaballs', label: 'Orbital Mercury', fallback: 'rings' },
     { id: 'nebula', label: 'Starlight Nebula', fallback: 'stars' },
   ];
+  // The phone apps have no shaders and only animate fractals. Draw phone previews
+  // the way the phone will, so the preview never promises more than it can do.
+  function docForPhone(doc) {
+    const bg = doc.background;
+    if (!bg || bg.type !== 'pattern' || (!bg.shader && FRACTAL_IDS.has(bg.pattern))) return doc;
+    const { shader, ...rest } = bg;
+    return { ...doc, background: rest, effects: FRACTAL_IDS.has(bg.pattern) ? doc.effects : { ...doc.effects, animation: 'off' } };
+  }
+  function docForCanvas(cv, doc) {
+    return cv.closest('.ts2-device-frame.is-phone') ? docForPhone(doc) : doc;
+  }
+  function phoneSupportNote(mode, bg) {
+    if (mode === 'fractal') return 'Animated on phone too.';
+    if (mode === 'pattern') return 'Animated here, still on phone.';
+    if (mode === 'shader') {
+      const m = SHADER_MOTIFS.find((s) => s.id === (bg && bg.shader));
+      const fb = m && CLASSIC_MOTIFS.find((c) => c.id === ((bg && bg.pattern) || m.fallback));
+      return `Desktop only. The phone shows ${fb ? `a still ${fb.label} pattern` : 'a still pattern'} instead.`;
+    }
+    if (mode === 'image') return 'Photos stay on this computer and are not sent to the phone.';
+    return 'Looks the same on phone.';
+  }
+
   const SHADER_IDS = new Set(SHADER_MOTIFS.map((m) => m.id));
   const SCULPTABLE_FRACTALS = new Set(['julia', 'mandelbrot', 'burningShip', 'tricorn', 'newton']);
 
@@ -656,27 +686,50 @@
     '--text', '--text-muted', '--text-dim', '--border', '--border-strong',
     '--accent', '--accent-fg', '--accent-soft', '--accent-border', '--secondary', '--link',
     '--code-bg', '--code-fg', '--code-text', '--green', '--amber', '--red',
-    '--font-display', '--font-sans', '--radius', '--radius-sm', '--radius-lg',
+    '--font-display', '--font-sans', '--font-typewriter', '--radius', '--radius-sm', '--radius-lg',
     '--theme-line-height', '--theme-density-gap', '--theme-font-scale',
     '--theme-glass-blur', '--theme-surface-glass', '--theme-card-shadow', '--glass-tint',
-    '--bg-sidebar', '--tir', '--user-bubble', '--user-bubble-text', '--stop', '--stop-fg', '--backdrop-scrim',
+    '--bg-sidebar', '--bg-card', '--user-bubble', '--user-bubble-text', '--tool-bg',
+    '--accent-dim', '--accent-ink', '--stop', '--stop-fg', '--tir', '--backdrop-scrim',
+    '--green-dim', '--red-dim', '--scroll-thumb',
+    '--led-cyan', '--led-cyan-glow', '--led-coral', '--led-coral-glow',
   ];
 
-  // The built-in look underneath (body[data-theme]) defines the same variables on <body>, and a value set on
-  // <html> loses to that. Theme values therefore go on both: <body> for the app itself, <html> for the page
-  // background and for code that reads the root.
+  // Base themes declare their tokens on html[data-theme] AND body[data-theme], so
+  // a value set only on <html> is shadowed by the body rule. Write inline on both.
   const themeVars = {
-    setProperty(name, value) {
-      for (const el of [document.documentElement, document.body]) el.style.setProperty(name, value);
+    setProperty(k, v) {
+      document.documentElement.style.setProperty(k, v);
+      document.body.style.setProperty(k, v);
     },
-    removeProperty(name) {
-      for (const el of [document.documentElement, document.body]) el.style.removeProperty(name);
+    removeProperty(k) {
+      document.documentElement.style.removeProperty(k);
+      document.body.style.removeProperty(k);
     },
   };
 
   // Panels that mirror the app's colours (Build Watch) listen for this.
   function announceThemeChange() {
     if (typeof studioEmit === 'function') studioEmit('theme:changed', document.body.dataset.theme);
+  }
+
+  // Saved themes first, then the bundled presets (ids 'builtin-*').
+  function findThemeDoc(list, id) {
+    if (!id) return null;
+    return list.find((t) => t.id === id) || Object.values(PHONE_PRESETS).find((p) => p.id === id) || null;
+  }
+
+  // Exactly one theme is "active": the custom one when applied, else the built-in.
+  function syncActiveThemeCards() {
+    if (!document.body || typeof document.body.getAttribute !== 'function' || typeof document.querySelectorAll !== 'function') return;
+    const customId = document.body.getAttribute('data-custom-theme') || '';
+    const builtin = document.body.dataset.theme || '';
+    const mark = (el, on) => {
+      el.classList.toggle('active', on);
+      el.setAttribute('aria-pressed', on ? 'true' : 'false');
+    };
+    document.querySelectorAll('[data-pick-theme]').forEach((el) => mark(el, !customId && el.dataset.pickTheme === builtin));
+    document.querySelectorAll('[data-pick-custom]').forEach((el) => mark(el, Boolean(customId) && el.dataset.pickCustom === customId));
   }
 
   function fontStackFor(name) {
@@ -738,6 +791,7 @@
       try { localStorage.removeItem(STORAGE_ACTIVE_KEY); } catch {}
     }
     announceThemeChange();
+    syncActiveThemeCards();
   }
 
   function applyCustomThemeToDesktop(doc, persist) {
@@ -789,13 +843,25 @@
     root.setProperty('--green', toCssColor(c.success));
     root.setProperty('--amber', toCssColor(c.warning));
     root.setProperty('--red', toCssColor(c.error));
+    root.setProperty('--bg-card', toCssColor(c.surface));
+    root.setProperty('--tool-bg', toCssColor(c.surfaceMuted));
+    root.setProperty('--accent-dim', `color-mix(in srgb, ${toCssColor(c.accent)} 16%, transparent)`);
+    root.setProperty('--accent-ink', toCssColor(c.onAccent));
     root.setProperty('--stop', toCssColor(c.stopFill));
     root.setProperty('--stop-fg', toCssColor(c.stopGlyph));
     root.setProperty('--backdrop-scrim', toCssColor(c.scrim));
+    root.setProperty('--green-dim', `color-mix(in srgb, ${toCssColor(c.success)} 14%, transparent)`);
+    root.setProperty('--red-dim', `color-mix(in srgb, ${toCssColor(c.error)} 18%, transparent)`);
+    root.setProperty('--scroll-thumb', toCssColor(c.borderStrong));
+    root.setProperty('--led-cyan', toCssColor(c.secondary));
+    root.setProperty('--led-cyan-glow', `color-mix(in srgb, ${toCssColor(c.secondary)} 48%, transparent)`);
+    root.setProperty('--led-coral', toCssColor(c.accent));
+    root.setProperty('--led-coral-glow', `color-mix(in srgb, ${toCssColor(c.accent)} 52%, transparent)`);
 
     if (safe.typography) {
       root.setProperty('--font-display', fontStackFor(safe.typography.headingFont));
       root.setProperty('--font-sans', fontStackFor(safe.typography.bodyFont));
+      root.setProperty('--font-typewriter', fontStackFor(safe.typography.bodyFont)); // chat replies
       const lh = safe.typography.lineSpacing === 'compact' ? '1.42' : safe.typography.lineSpacing === 'relaxed' ? '1.8' : '1.6';
       root.setProperty('--theme-line-height', lh);
       const fs = safe.typography.sizeScale === 's' ? '0.92' : safe.typography.sizeScale === 'l' ? '1.08' : safe.typography.sizeScale === 'xl' ? '1.16' : '1';
@@ -855,6 +921,22 @@
       try { localStorage.setItem(STORAGE_ACTIVE_KEY, safe.id); } catch {}
     }
     announceThemeChange();
+    syncActiveThemeCards();
+  }
+
+  // Clearing a custom theme leaves its light/dark base behind; go back to the
+  // built-in the user last picked (html keeps it, applyTheme sets both).
+  function restoreBuiltinTheme() {
+    document.body.dataset.theme = document.documentElement.dataset.theme || 'rack';
+    announceThemeChange();
+    syncActiveThemeCards();
+  }
+
+  // applyTheme() in app.js restores the stored built-in on startup, which would
+  // reset data-theme underneath an active custom theme. Put the custom one back.
+  function reapplyActiveTheme() {
+    if (activeAppliedDoc) applyCustomThemeToDesktop(activeAppliedDoc, false);
+    else syncActiveThemeCards();
   }
 
   function loadLibrary() {
@@ -904,14 +986,15 @@
     };
 
     if (activeId) {
-      const found = library.find((t) => t.id === activeId);
+      const found = findThemeDoc(library, activeId);
       if (found) {
         draft = clone(found);
         applyCustomThemeToDesktop(draft, false);
       }
     }
 
-    let previewMode = 'phone'; // 'phone' | 'desktop' | 'both'
+    let studioOpen = false;
+    let previewMode = 'desktop'; // 'phone' | 'desktop' | 'both'
     let canvasOnly = false;
     let compareMode = false;
     let comparePct = 50;
@@ -979,16 +1062,20 @@
       return libHit ? clone(libHit) : clone(PHONE_PRESETS.dark);
     }
 
-    function applyCircadianHour(hourFloat, applyToDesktopAlso) {
-      if (!window.ThemeCartridge) return;
-      const dayDoc = resolveThemeById(circadian.dayId);
-      const nightDoc = resolveThemeById(circadian.nightId);
+    // Blends the day and night themes for an hour of the day. Never touches the
+    // studio draft, so the minute timer cannot overwrite what is being edited.
+    function applyCircadianHour(hourFloat) {
+      if (!window.ThemeCartridge || liveOnApp) return;
       const w = window.ThemeCartridge.computeCircadianFactor(hourFloat, 7, 19);
-      const morphed = window.ThemeCartridge.interpolateThemes(nightDoc, dayDoc, w);
-      morphed.id = draft.id || 'circadian-blend';
-      morphed.name = draft.name || 'Circadian Blend';
-      draft = morphed;
-      if (liveOnApp || applyToDesktopAlso) applyCustomThemeToDesktop(draft, false);
+      const morphed = window.ThemeCartridge.interpolateThemes(resolveThemeById(circadian.nightId), resolveThemeById(circadian.dayId), w);
+      morphed.id = 'circadian-blend';
+      morphed.name = 'Day and Night';
+      applyCustomThemeToDesktop(morphed, false);
+    }
+    function applyCircadianNow() {
+      const now = new Date();
+      circadian.hour = now.getHours() + now.getMinutes() / 60;
+      applyCircadianHour(circadian.hour);
     }
 
     // Live 60fps animator for the Hero Preview Stage canvases
@@ -1000,9 +1087,9 @@
           rootEl.querySelectorAll('canvas.ts2-preview-canvas').forEach((cv) => {
             if (cv.dataset.previewLayer === 'before') {
               const { doc: baseSafe } = validateAndRepairTheme(baselineDoc, true);
-              items.push({ canvas: cv, doc: baseSafe });
+              items.push({ canvas: cv, doc: docForCanvas(cv, baseSafe) });
             } else {
-              items.push({ canvas: cv, doc: safe });
+              items.push({ canvas: cv, doc: docForCanvas(cv, safe) });
             }
           });
           return items;
@@ -1055,6 +1142,10 @@
     function syncDirtyBadge() {
       const saveBtn = rootEl.querySelector('#ts2-save');
       if (saveBtn) saveBtn.textContent = isDirty ? 'Save •' : 'Save';
+      const undoBtn = rootEl.querySelector('#ts2-undo');
+      const redoBtn = rootEl.querySelector('#ts2-redo');
+      if (undoBtn) undoBtn.disabled = !undoStack.length;
+      if (redoBtn) redoBtn.disabled = !redoStack.length;
     }
 
     function emblemSvg(emblem, color) {
@@ -1186,7 +1277,7 @@
           <div class="ts2-qpaint-head">
             <span class="ts2-qpaint-title">Painting <strong>${escapeHtml(lbl)}</strong></span>
             <div class="ts2-qpaint-acts">
-              <button type="button" class="btn-ghost btn-xs" id="ts2-qp-jump">All 27 tokens →</button>
+              <button type="button" class="btn-ghost btn-xs" id="ts2-qp-jump">All colors →</button>
               <button type="button" class="ts2-mini-x" id="ts2-qp-close" title="Close">×</button>
             </div>
           </div>
@@ -1204,7 +1295,14 @@
       `;
     }
 
+    // For edits that patch the DOM directly: the cached markup no longer matches.
     function updateLivePreviewOnly() {
+      regionHtml.top = null;
+      regionHtml.tab = null;
+      paintPreview();
+    }
+
+    function paintPreview() {
       const { doc: safe, nudged, checks, passCount, total } = validateAndRepairTheme(draft, autoFixContrast);
       const mAfter = computeRenderMetrics(safe);
       const tNow = previewAnimator ? previewAnimator.currentTime() : 0;
@@ -1237,8 +1335,8 @@
             if (aIn) aIn.innerHTML = buildMockupInner(fm, safe, mAfter);
             const bCv = stage.querySelector('canvas[data-preview-layer="before"]');
             const aCv = stage.querySelector('canvas[data-preview-layer="after"]');
-            if (bCv) renderBgFrame(bCv, baseSafe, tNow);
-            if (aCv) renderBgFrame(aCv, safe, tNow);
+            if (bCv) renderBgFrame(bCv, docForCanvas(bCv, baseSafe), tNow);
+            if (aCv) renderBgFrame(aCv, docForCanvas(aCv, safe), tNow);
           } else {
             stage.dataset.tsLayoutKey = layoutKey;
             stage.innerHTML = `
@@ -1261,8 +1359,8 @@
             requestAnimationFrame(() => {
               const bCv = stage.querySelector('canvas[data-preview-layer="before"]');
               const aCv = stage.querySelector('canvas[data-preview-layer="after"]');
-              if (bCv) renderBgFrame(bCv, baseSafe, tNow);
-              if (aCv) renderBgFrame(aCv, safe, tNow);
+              if (bCv) renderBgFrame(bCv, docForCanvas(bCv, baseSafe), tNow);
+              if (aCv) renderBgFrame(aCv, docForCanvas(aCv, safe), tNow);
             });
           }
         } else if (canPatchInPlace) {
@@ -1272,7 +1370,7 @@
             const innerEl = frameEl.querySelector('.ts2-device-inner');
             if (innerEl) innerEl.innerHTML = buildMockupInner(fm, safe, mAfter);
             const cv = frameEl.querySelector('canvas.ts2-preview-canvas');
-            if (cv) renderBgFrame(cv, safe, tNow);
+            if (cv) renderBgFrame(cv, docForCanvas(cv, safe), tNow);
           });
         } else {
           stage.dataset.tsLayoutKey = layoutKey;
@@ -1284,7 +1382,7 @@
             </div>
           `).join('');
           requestAnimationFrame(() => {
-            stage.querySelectorAll('canvas.ts2-preview-canvas').forEach((cv) => renderBgFrame(cv, safe, tNow));
+            stage.querySelectorAll('canvas.ts2-preview-canvas').forEach((cv) => renderBgFrame(cv, docForCanvas(cv, safe), tNow));
           });
         }
 
@@ -1339,6 +1437,10 @@
     }
 
     // ── Tab 1: Vibe (XY Pad + 360° Spectrum + Photo Seeds + 10 Phone Presets)
+    function padValueText() {
+      return `Brightness ${Math.round(xyY * 100)}%, warmth ${Math.round(xyX * 100)}%`;
+    }
+
     function renderVibeTab() {
       const presetsHtml = Object.entries(PHONE_PRESETS).map(([key, p]) => {
         const c = p.colors;
@@ -1368,14 +1470,6 @@
       const puckTop = `${((1 - xyY) * 100).toFixed(1)}%`;
       const hueLeft = `${((xyHue / 360) * 100).toFixed(1)}%`;
 
-      const allThemeOpts = [
-        ...Object.entries(PHONE_PRESETS).map(([k, p]) => [k, p.name]),
-        ...library.map((t) => [t.id, t.name]),
-      ];
-      const cHr = Math.floor(circadian.hour);
-      const cMin = Math.round((circadian.hour - cHr) * 60) % 60;
-      const timeLabel = `${String(cHr).padStart(2, '0')}:${String(cMin).padStart(2, '0')} · ${cHr >= 6 && cHr < 9 ? 'Sunrise' : cHr >= 9 && cHr < 17 ? 'Daylight' : cHr >= 17 && cHr < 20 ? 'Dusk' : 'Midnight'}`;
-
       return `
         <div class="ts2-section ts2-vibe-prompt-card">
           <form class="ts2-vibe-prompt-row" id="ts2-vibe-form">
@@ -1392,17 +1486,16 @@
         <div class="ts2-section ts2-vibe-pad-card">
           <div class="ts2-sec-head">
             <div>
-              <span class="ts2-sec-title">Atmosphere &amp; Vibe Pad</span>
-              <span class="ts2-sec-sub" style="margin-left:6px;">Drag anywhere — all 27 tokens morph live</span>
+              <span class="ts2-sec-title">Vibe pad</span>
+              <span class="ts2-sec-sub" style="margin-left:6px;">Drag to shift every color at once</span>
             </div>
             <div class="ts2-vibe-acts">
-              <label class="btn-ghost btn-xs" style="cursor:pointer;" title="Extract a 4-color palette from any photo or screenshot">✦ From Photo<input type="file" id="ts2-photo-inspire" accept="image/*" hidden /></label>
               <button type="button" class="btn-ghost btn-xs" id="ts2-shuffle-btn">✦ Shuffle</button>
             </div>
           </div>
 
           <div class="ts2-xy-wrap">
-            <div class="ts2-xy-pad" id="ts2-xy-pad" role="slider" aria-label="Theme atmosphere XY pad" tabindex="0">
+            <div class="ts2-xy-pad" id="ts2-xy-pad" role="slider" aria-label="Vibe pad. Left and right change warmth, up and down change brightness." aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(xyY * 100)}" aria-valuetext="${padValueText()}" tabindex="0">
               <span class="ts2-xy-corner tl">Crisp Cool</span>
               <span class="ts2-xy-corner tr">Warm Paper</span>
               <span class="ts2-xy-corner bl">OLED Cool</span>
@@ -1416,39 +1509,36 @@
               <div class="ts2-vib-row">
                 <span>Vibrancy</span>
                 <input type="range" id="ts2-vib-slider" min="25" max="100" value="${Math.round(xyVib * 100)}" />
-                <div class="ts2-pill-row">
-                  ${HARMONIES.map((hm) => `<button type="button" class="ts2-chip ${genHarmony === hm.id ? 'active' : ''}" data-ts-gen-harmony="${hm.id}">${hm.label}</button>`).join('')}
-                </div>
               </div>
-              ${photoRowHtml}
             </div>
           </div>
         </div>
 
         <div class="ts2-section">
           <div class="ts2-sec-head">
-            <span class="ts2-sec-title">Phone Starter Templates</span>
-            <span class="ts2-sec-sub">10 native iOS &amp; Android presets</span>
+            <span class="ts2-sec-title">Start from a template</span>
+            <span class="ts2-sec-sub">Replaces the colors you are editing. Undo brings them back.</span>
           </div>
           <div class="ts2-preset-strip">${presetsHtml}</div>
         </div>
 
-        <details class="ts2-sub-disclosure" ${circadian.enabled ? 'open' : ''}>
-          <summary>Circadian Auto-Morph (Day ↔ Night) <span>${circadian.enabled ? 'Active ▾' : '▾'}</span></summary>
-          <div class="ts2-circ-body">
-            <div class="ts2-circ-row">
-              <label class="ts2-wcag-auto"><input type="checkbox" id="ts2-circ-enable" ${circadian.enabled ? 'checked' : ''} /><span>Auto-morph with sun</span></label>
-              <select class="ts2-mini-select" id="ts2-circ-day" aria-label="Day theme">
-                ${allThemeOpts.map(([id, nm]) => `<option value="${escapeHtml(id)}" ${circadian.dayId === id ? 'selected' : ''}>☀ ${escapeHtml(nm)}</option>`).join('')}
-              </select>
-              <select class="ts2-mini-select" id="ts2-circ-night" aria-label="Night theme">
-                ${allThemeOpts.map(([id, nm]) => `<option value="${escapeHtml(id)}" ${circadian.nightId === id ? 'selected' : ''}>☾ ${escapeHtml(nm)}</option>`).join('')}
-              </select>
+        <details class="ts2-sub-disclosure" data-ts-details="more">
+          <summary>More ways to pick colors <span>▾</span></summary>
+          <div class="ts2-more-body">
+            <div class="ts2-more-row">
+              <span class="ts2-field-lbl">Harmony</span>
+              <div class="ts2-pill-row">
+                ${HARMONIES.map((hm) => `<button type="button" class="ts2-chip ${genHarmony === hm.id ? 'active' : ''}" data-ts-gen-harmony="${hm.id}">${hm.label}</button>`).join('')}
+              </div>
             </div>
-            <div class="ts2-slider-head" style="margin-top:6px;"><span>Preview Time of Day</span><strong id="ts2-circ-time-lbl">${timeLabel}</strong></div>
-            <input type="range" id="ts2-circ-scrub" min="0" max="23.75" step="0.25" value="${circadian.hour.toFixed(2)}" />
+            <div class="ts2-more-row">
+              <span class="ts2-field-lbl">Photo</span>
+              <label class="btn-ghost btn-xs" style="cursor:pointer;" title="Extract a 4-color palette from any photo or screenshot">Colors from Photo<input type="file" id="ts2-photo-inspire" accept="image/*" hidden /></label>
+            </div>
+            ${photoRowHtml}
           </div>
         </details>
+
       `;
     }
 
@@ -1464,7 +1554,7 @@
 
       const modeSeg = `
         <div class="ts2-bg-header">
-          <div class="ts2-bg-modes" role="tablist">
+          <div class="ts2-bg-modes" role="group" aria-label="Background type">
             ${[
               ['solid', 'Solid'],
               ['gradient', 'Gradient'],
@@ -1535,10 +1625,16 @@
         const list = bgSubMode === 'shader' ? SHADER_MOTIFS : bgSubMode === 'fractal' ? FRACTAL_MOTIFS : CLASSIC_MOTIFS;
         const activeIdVal = bgSubMode === 'shader' ? bg.shader : bg.pattern;
         const canSculpt = bgSubMode === 'fractal' && SCULPTABLE_FRACTALS.has(bg.pattern);
+        const bshipPresets = bg.pattern === 'burningShip' ? `
+            <span class="ts2-sec-sub">View:</span>
+            ${Object.entries(BURNING_SHIP_PRESETS).map(([id, p]) => `
+              <button type="button" class="ts2-chip ${(bg.fractalPreset || (bg.fractalCenter ? '' : 'full')) === id ? 'active' : ''}" data-ts-bship-preset="${id}">${p.label}</button>
+            `).join('')}` : '';
         const sculptBar = canSculpt ? `
           <div class="ts2-sculpt-bar">
             <button type="button" class="ts2-chip ${sculptMode ? 'active' : ''}" id="ts2-sculpt-toggle">✦ ${sculptMode ? 'Sculpting On' : 'Sculpt on Preview'}</button>
             <span class="ts2-sec-sub">${bg.pattern === 'julia' ? 'Drag preview to morph Julia c(re,im) · Scroll to zoom' : 'Drag preview to pan · Scroll to deep-zoom'}</span>
+            ${bshipPresets}
             ${(bg.fractalCenter || bg.juliaC) ? `<button type="button" class="btn-ghost btn-xs" id="ts2-sculpt-reset">Reset View</button>` : ''}
           </div>` : '';
         body = `
@@ -1592,7 +1688,7 @@
               <input type="range" id="ts2-motif-scale" min="0.5" max="${bgSubMode === 'fractal' ? '6.0' : '2.0'}" step="0.05" value="${Math.min(bgSubMode === 'fractal' ? 6.0 : 2.0, pScale)}" />
             </div>
           </div>
-          <details class="ts2-sub-disclosure">
+          <details class="ts2-sub-disclosure" data-ts-details="underlay">
             <summary>Base Gradient Underlay <span>▾</span></summary>
             <div style="margin-top:8px;">${stopsEditor()}</div>
           </details>`;
@@ -1626,7 +1722,7 @@
           </div>`;
       }
 
-      return `<div class="ts2-ctrl-stack">${modeSeg}${body}</div>`;
+      return `<div class="ts2-ctrl-stack">${modeSeg}<p class="ts2-phone-note">${escapeHtml(phoneSupportNote(bgSubMode, bg))}</p>${body}</div>`;
     }
 
     // ── Tab 3: Craft (Unified Typography + Shape + Surface Physics) ──────────
@@ -1777,7 +1873,7 @@
       return `
         <div class="ts2-section">
           <div class="ts2-sec-head">
-            <span class="ts2-sec-title">All 27 Schema v1 Tokens</span>
+            <span class="ts2-sec-title">Every color in this theme</span>
             <div class="ts2-seg">
               <button type="button" class="ts2-seg-btn ${!draft.flags.isLight ? 'active' : ''}" data-ts-light="0">Dark Status</button>
               <button type="button" class="ts2-seg-btn ${draft.flags.isLight ? 'active' : ''}" data-ts-light="1">Light Status</button>
@@ -1787,54 +1883,291 @@
         </div>`;
     }
 
-    function renderLibrary() {
-      const cards = library.length ? library.map((t) => {
-        const isAct = activeId && t.id === activeId;
-        const c = t.colors;
-        const motifTag = t.background && t.background.type === 'pattern' && t.background.pattern
-          ? t.background.pattern
-          : (t.background && t.background.type) || 'solid';
-        return `
-          <div class="ts2-lib-card ${isAct ? 'is-active' : ''}">
-            <canvas class="ts2-lib-canvas" data-lib-thumb="${escapeHtml(t.id)}" width="116" height="76"></canvas>
-            <div class="ts2-lib-meta">
-              <div class="ts2-lib-name">${escapeHtml(t.name)} ${isAct ? '<span class="ts2-active-pill">Active</span>' : ''}</div>
-              <div class="ts2-lib-sub">${escapeHtml(motifTag)} · ${escapeHtml((t.typography && t.typography.bodyFont) || 'Chakra Petch')}</div>
-              <div class="ts2-lib-dots">
-                <i style="background:${toCssColor(c.background)}"></i>
-                <i style="background:${toCssColor(c.bubbleMine)}"></i>
-                <i style="background:${toCssColor(c.accent)}"></i>
-                <i style="background:${toCssColor(c.secondary)}"></i>
-              </div>
-            </div>
-            <div class="ts2-lib-btns">
-              <button type="button" class="btn-ghost btn-xs" data-ts-lib-apply="${escapeHtml(t.id)}">Apply</button>
-              <button type="button" class="btn-ghost btn-xs" data-ts-lib-edit="${escapeHtml(t.id)}">Edit</button>
-              <button type="button" class="btn-ghost btn-xs" data-ts-lib-phone="${escapeHtml(t.id)}" title="Send to Phone">Phone</button>
-              <button type="button" class="btn-ghost btn-xs" data-ts-lib-del="${escapeHtml(t.id)}" title="Delete">×</button>
-            </div>
-          </div>`;
-      }).join('') : `<div class="muted" style="font-size:12px;">No saved themes yet — drag the Vibe Pad or pick a live fractal, then hit <strong>Save</strong> or <strong>Apply Theme</strong>.</div>`;
+    // ── Gallery: built-ins (static markup) plus bundled extras and saved themes ─
+    const GALLERY_PRESETS = ['barbatos', 'tekkadan'];
+    const mainEl = document.getElementById('appearance-main');
+    const studioPanel = document.getElementById('theme-studio-panel');
+    const galleryEl = document.getElementById('theme-gallery-custom');
+    let pendingDeleteId = '';
 
-      return `
-        <div class="ts2-library-wrap">
-          <div class="ts2-library-head">
-            <div>
-              <span class="ts2-library-title">My Themes</span>
-              <span class="ts2-sec-sub" style="margin-left:8px;">Saved locally &amp; synced with gateway</span>
-            </div>
-            <div class="ts2-library-acts">
-              ${activeId ? `<button type="button" class="btn-ghost btn-xs" id="ts2-reset-builtin">Reset to Built-in</button>` : ''}
-              <button type="button" class="btn-ghost btn-xs" id="ts2-new-theme">+ New Theme</button>
-            </div>
-          </div>
-          <div class="ts2-library-grid">${cards}</div>
-        </div>`;
+    function renderGallery() {
+      if (!galleryEl) return;
+      const card = (doc, saved) => {
+        const c = doc.colors;
+        const id = escapeHtml(doc.id);
+        const name = escapeHtml(doc.name);
+        const font = escapeHtml((doc.typography && doc.typography.bodyFont) || 'Chakra Petch');
+        const vars = `background:${toCssColor(c.background)};--tp-panel:${toCssColor(c.surface)};--tp-text:${toCssColor(c.textPrimary)};--tp-accent:${toCssColor(c.accent)};--tp-display:${fontStackFor(doc.typography && doc.typography.headingFont).replace(/"/g, "'")};`;
+        const confirming = pendingDeleteId === doc.id;
+        return `
+          <div class="theme-card-wrap">
+            <button type="button" class="theme-card" data-pick-custom="${id}">
+              <div class="theme-preview" style="${vars}" aria-hidden="true">
+                <div class="tp-panel"><span class="tp-title">${name}</span><span class="tp-chip"></span></div>
+              </div>
+              <div class="theme-card-name">${name}</div>
+              <div class="theme-card-fonts">${saved ? 'Saved theme' : font}</div>
+            </button>
+            ${saved ? `<div class="theme-card-acts">
+              <button type="button" class="btn-ghost btn-xs" data-gal-edit="${id}" aria-label="Edit ${name}">Edit</button>
+              <button type="button" class="btn-ghost btn-xs" data-gal-phone="${id}" aria-label="Send ${name} to phone">Phone</button>
+              <button type="button" class="btn-ghost btn-xs ${confirming ? 'is-danger' : ''}" data-gal-del="${id}" aria-label="${confirming ? 'Confirm delete' : 'Delete'} ${name}">${confirming ? 'Confirm?' : 'Delete'}</button>
+            </div>` : ''}
+          </div>`;
+      };
+      galleryEl.innerHTML = GALLERY_PRESETS.map((k) => card(PHONE_PRESETS[k], false)).join('')
+        + library.map((d) => card(d, true)).join('');
+      document.getElementById('theme-resume')?.classList.toggle('hidden', !isDirty);
+      const status = document.getElementById('theme-gallery-status');
+      if (status) {
+        status.textContent = circadian.enabled
+          ? 'Following the time of day. Click a theme to use it all day instead.'
+          : 'Click a theme to use it.';
+      }
+      syncDayNight();
+      syncActiveThemeCards();
+    }
+
+    function stopCircadian() {
+      if (!circadian.enabled) return;
+      circadian.enabled = false;
+      saveCircadian();
+      syncCircadianTimer();
+    }
+
+    const dayNight = {
+      enable: document.getElementById('daynight-enable'),
+      fields: document.getElementById('daynight-fields'),
+      day: document.getElementById('daynight-day'),
+      night: document.getElementById('daynight-night'),
+      scrub: document.getElementById('daynight-scrub'),
+      time: document.getElementById('daynight-time'),
+    };
+    function saveCircadian() {
+      try { localStorage.setItem('modesty_circadian_v1', JSON.stringify(circadian)); } catch {}
+    }
+    function syncDayNight() {
+      if (!dayNight.enable) return;
+      dayNight.enable.checked = circadian.enabled;
+      dayNight.fields.classList.toggle('hidden', !circadian.enabled);
+      const opts = [...Object.entries(PHONE_PRESETS).map(([k, p]) => [k, p.name]), ...library.map((d) => [d.id, d.name])];
+      const fill = (sel, cur) => {
+        sel.innerHTML = opts.map(([id, nm]) => `<option value="${escapeHtml(id)}">${escapeHtml(nm)}</option>`).join('');
+        sel.value = cur;
+      };
+      fill(dayNight.day, circadian.dayId);
+      fill(dayNight.night, circadian.nightId);
+      if (document.activeElement !== dayNight.scrub) dayNight.scrub.value = String(circadian.hour);
+      showDayNightTime(Number(dayNight.scrub.value));
+    }
+    function showDayNightTime(h) {
+      const label = `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.round((h % 1) * 60) % 60).padStart(2, '0')}`;
+      dayNight.time.textContent = label;
+      dayNight.scrub.setAttribute('aria-valuetext', label);
+    }
+    dayNight.enable?.addEventListener('change', () => {
+      if (dayNight.enable.checked) {
+        circadian.enabled = true;
+        saveCircadian();
+        applyCircadianNow();
+        syncCircadianTimer();
+      } else {
+        stopCircadian();
+        const doc = findThemeDoc(library, activeId);
+        if (doc) applyCustomThemeToDesktop(doc, false);
+        else { clearCustomThemeFromDesktop(true); restoreBuiltinTheme(); }
+      }
+      renderGallery();
+    });
+    for (const [key, field] of [['day', 'dayId'], ['night', 'nightId']]) {
+      dayNight[key]?.addEventListener('change', () => {
+        circadian[field] = dayNight[key].value;
+        saveCircadian();
+        if (circadian.enabled) applyCircadianNow();
+      });
+    }
+    // Drag to preview another hour; letting go returns to the real time.
+    dayNight.scrub?.addEventListener('input', () => {
+      const h = Number(dayNight.scrub.value);
+      showDayNightTime(h);
+      applyCircadianHour(h);
+    });
+    dayNight.scrub?.addEventListener('change', () => {
+      applyCircadianNow();
+      dayNight.scrub.value = String(circadian.hour);
+      showDayNightTime(circadian.hour);
+    });
+
+    function applyFromGallery(id) {
+      const found = findThemeDoc(library, id);
+      if (!found) return;
+      stopCircadian();
+      liveOnApp = false;
+      activeId = found.id;
+      applyCustomThemeToDesktop(found, true);
+      renderGallery();
+    }
+
+    // Start "Customize" from what is on screen: an applied custom theme, or the
+    // built-in's preset with the live colours read back over it.
+    const BUILTIN_TO_PRESET = {
+      rack: 'system', nocturne: 'dark', 'nocturne-paper': 'light', instrument: 'instrument', daylight: 'light',
+      rose: 'rose', sage: 'sage', 'classic-light': 'classicLight', oled: 'native',
+    };
+    function cssToAarrggbb(value) {
+      const v = String(value || '').trim();
+      const short = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(v);
+      if (short) return normalizeAarrggbb(short.slice(1).map((x) => x + x).join(''));
+      if (/^#[0-9a-f]{6}$/i.test(v)) return normalizeAarrggbb(v);
+      const m = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,/]+([\d.]+))?\s*\)$/i.exec(v);
+      return m ? toAarrggbb({ r: m[1] / 255, g: m[2] / 255, b: m[3] / 255, a: m[4] === undefined ? 1 : Number(m[4]) }) : null;
+    }
+    function docFromCurrentTheme() {
+      if (activeAppliedDoc) {
+        const doc = clone(activeAppliedDoc);
+        if (String(doc.id).startsWith('builtin-') || doc.id === 'circadian-blend') {
+          doc.id = `custom-${slugify(doc.name)}-${Date.now().toString(36).slice(-4)}`;
+          doc.name = `${doc.name} Custom`;
+        }
+        return doc;
+      }
+      const builtin = document.body.dataset.theme || 'rack';
+      const doc = clone(PHONE_PRESETS[BUILTIN_TO_PRESET[builtin]] || PHONE_PRESETS.dark);
+      const css = getComputedStyle(document.body);
+      const live = {
+        background: '--bg', surface: '--bg-elevated', surfaceMuted: '--bg-input', textPrimary: '--text',
+        accent: '--accent', onAccent: '--accent-fg', secondary: '--secondary', border: '--border', borderStrong: '--border-strong',
+      };
+      for (const [token, cssVar] of Object.entries(live)) {
+        const hex = cssToAarrggbb(css.getPropertyValue(cssVar));
+        if (hex) doc.colors[token] = hex;
+      }
+      doc.background = { type: 'solid', color: doc.colors.background };
+      const label = document.querySelector(`.theme-card[data-pick-theme="${builtin}"] .theme-card-name`);
+      doc.name = `${(label && label.textContent) || 'My Theme'} Custom`;
+      doc.id = `custom-${slugify(doc.name)}-${Date.now().toString(36).slice(-4)}`;
+      return doc;
+    }
+
+    function setStudioOpen(open) {
+      studioOpen = open;
+      document.getElementById('theme-leave-bar')?.classList.add('hidden');
+      mainEl?.classList.toggle('hidden', open);
+      studioPanel?.classList.toggle('hidden', !open);
+      const scroller = studioPanel?.closest('.page-scroll');
+      if (scroller) scroller.scrollTop = 0;
+    }
+
+    function openStudio(doc) {
+      if (doc) {
+        // Unsaved edits stay reachable through Undo.
+        if (isDirty) undoStack.push(clone(draft));
+        else undoStack = [];
+        redoStack = [];
+        draft = clone(doc);
+        isDirty = false;
+        quickPaintToken = null;
+        phoneDrawerOpen = false;
+        syncBgSubModeFromDraft();
+        // Start the vibe pad where this theme already is, so the first nudge
+        // does not jump a light theme to dark or change its accent.
+        const acc = parseHex(draft.colors.accent);
+        const bgc = parseHex(draft.colors.background);
+        xyHue = Math.round(rgbToHsl(acc.r, acc.g, acc.b).h);
+        xyX = bgc.r >= bgc.b ? 0.7 : 0.24;
+        xyY = relLum(bgc) > 0.4 ? 0.80 : relLum(bgc) < 0.002 ? 0.04 : 0.24;
+      }
+      setStudioOpen(true);
+      render();
+      document.getElementById('theme-studio-back')?.focus({ preventScroll: true });
+    }
+
+    function endLivePreview() {
+      if (!liveOnApp) return;
+      liveOnApp = false;
+      if (preLiveCustomDoc) applyCustomThemeToDesktop(preLiveCustomDoc, false);
+      else { clearCustomThemeFromDesktop(true); if (preLiveTheme) document.body.dataset.theme = preLiveTheme; syncActiveThemeCards(); }
+    }
+
+    function closeStudio() {
+      endLivePreview();
+      setStudioOpen(false);
+      rootEl.innerHTML = '';
+      regionHtml = {};
+      renderGallery();
+      document.getElementById('theme-customize')?.focus({ preventScroll: true });
+    }
+
+    document.getElementById('theme-customize')?.addEventListener('click', () => openStudio(docFromCurrentTheme()));
+    document.getElementById('theme-resume')?.addEventListener('click', () => openStudio(null));
+    document.getElementById('theme-new')?.addEventListener('click', () => {
+      const doc = clone(PHONE_PRESETS.dark);
+      doc.id = `custom-${Date.now().toString(36)}`;
+      doc.name = 'Untitled Theme';
+      openStudio(doc);
+    });
+    const leaveBar = document.getElementById('theme-leave-bar');
+    document.getElementById('theme-studio-back')?.addEventListener('click', () => {
+      if (!isDirty) { closeStudio(); return; }
+      leaveBar?.classList.remove('hidden');
+      document.getElementById('theme-leave-save')?.focus();
+    });
+    document.getElementById('theme-leave-save')?.addEventListener('click', () => { saveDraftToLibrary(false); closeStudio(); });
+    document.getElementById('theme-leave-keep')?.addEventListener('click', closeStudio);
+    document.getElementById('theme-leave-discard')?.addEventListener('click', () => {
+      isDirty = false;
+      undoStack = [];
+      redoStack = [];
+      closeStudio();
+    });
+    leaveBar?.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      leaveBar.classList.add('hidden');
+      document.getElementById('theme-studio-back')?.focus();
+    });
+    galleryEl?.addEventListener('click', (e) => {
+      const del = e.target.closest('[data-gal-del]');
+      if (del) {
+        const id = del.dataset.galDel;
+        if (pendingDeleteId !== id) {
+          pendingDeleteId = id;
+          renderGallery();
+          galleryEl.querySelector(`[data-gal-del="${CSS.escape(id)}"]`)?.focus();
+          return;
+        }
+        pendingDeleteId = '';
+        library = library.filter((d) => d.id !== id);
+        saveLibrary(library);
+        if (activeId === id) { activeId = ''; clearCustomThemeFromDesktop(false); restoreBuiltinTheme(); }
+        gatewayFetch(`/api/themes/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
+        renderGallery();
+        return;
+      }
+      pendingDeleteId = '';
+      const pick = e.target.closest('[data-pick-custom]');
+      if (pick) {
+        applyFromGallery(pick.dataset.pickCustom);
+        galleryEl.querySelector(`[data-pick-custom="${CSS.escape(pick.dataset.pickCustom)}"]`)?.focus({ preventScroll: true });
+        return;
+      }
+      const edit = e.target.closest('[data-gal-edit]');
+      if (edit) { openStudio(findThemeDoc(library, edit.dataset.galEdit)); return; }
+      const phone = e.target.closest('[data-gal-phone]');
+      if (phone) {
+        const doc = findThemeDoc(library, phone.dataset.galPhone);
+        if (doc) { openStudio(doc); publishAndShowPhoneQr(doc); }
+      }
+    });
+
+    function gatewayHost(url) {
+      try { return new URL(url).hostname; } catch { return 'this gateway'; }
     }
 
     function renderPhoneDrawer() {
       if (!phoneDrawerOpen) return '';
       const clean = exportCleanDocument(draft);
+      const phoneNote = clean.background && clean.background.type !== 'solid' && clean.background.type !== 'gradient' ? phoneSupportNote(bgSubMode, clean.background) : '';
       const filename = `${slugify(clean.name)}.modesty-theme.json`;
       const sizeKb = (JSON.stringify(clean).length / 1024).toFixed(1);
       let qrHtml = '';
@@ -1849,7 +2182,7 @@
       const reachPill = phoneSyncState.status === 'ready'
         ? (phoneSyncState.isLoopback
           ? `<span class="ts2-reach-pill is-warn">⚠ Localhost only — configure Tailscale/remote gateway below for phone scan</span>`
-          : `<span class="ts2-reach-pill is-ok">✓ Phone-reachable HTTPS link (15m signed token)</span>`)
+          : `<span class="ts2-reach-pill is-ok">✓ Phone link ready · expires in 15 minutes</span>`)
         : '';
 
       const showGatewayDetails = Boolean(phoneGatewayOverride || phoneSyncState.isLoopback || phoneSyncState.status === 'error');
@@ -1868,26 +2201,29 @@
             <div class="ts2-phone-actions">
               <div class="ts2-push-row">
                 ${reachPill}
-                ${phoneSyncState.pushedAt ? `<span class="ts2-reach-pill is-ok">✓ Pushed to Paired Phone queue</span>` : ''}
+                ${phoneSyncState.pushedAt ? `<span class="ts2-reach-pill is-ok">Queued on ${escapeHtml(gatewayHost(phoneSyncState.url))}</span>` : ''}
               </div>
               <p class="card-sub" style="margin:0;">
                 ${phoneSyncState.status === 'ready'
-                  ? `Scan with your phone camera for a themed 1-tap install page, or click Push to queue it directly for your paired Modesty app.`
+                  ? (phoneSyncState.pushedAt
+                    ? `Your phone must be connected to this gateway to get it. Open Modesty on the phone, or tap Pull Pushed Theme from Desktop in its theme list. The QR code works on any gateway.`
+                    : `Scan the code with your phone's camera, then tap Open in Modesty App. This works whichever gateway the phone is using.`)
                   : `Transfer <code>${escapeHtml(filename)}</code>, export a collectible PNG Cartridge (drag-and-drop importable), or export directly to Omarchy Linux.`}
               </p>
+              ${phoneNote ? `<p class="ts2-phone-note">${escapeHtml(phoneNote)}</p>` : ''}
               ${phoneSyncState.url ? `
                 <div class="ts2-url-row">
                   <code class="ts2-sync-url">${escapeHtml(phoneSyncState.url)}</code>
                   <button type="button" class="btn-ghost btn-xs" id="ts2-copy-link">Copy Link</button>
                 </div>` : ''}
               <div class="btn-row" style="flex-wrap:wrap;">
-                <button type="button" class="btn-primary btn-xs" id="ts2-push-phone">Push to Paired Phone</button>
+                <button type="button" class="btn-ghost btn-xs" id="ts2-push-phone">Queue on This Gateway</button>
                 <button type="button" class="btn-ghost btn-xs" id="ts2-export-cartridge">✦ Export PNG Cartridge</button>
                 <button type="button" class="btn-ghost btn-xs" id="ts2-export-omarchy">Export to Omarchy</button>
                 <button type="button" class="btn-ghost btn-xs" id="ts2-download-json">Download JSON</button>
                 <button type="button" class="btn-ghost btn-xs" id="ts2-copy-json">Copy JSON</button>
               </div>
-              <details class="ts2-sub-disclosure" ${showGatewayDetails ? 'open' : ''}>
+              <details class="ts2-sub-disclosure" data-ts-details="gateway" ${showGatewayDetails ? 'open' : ''}>
                 <summary>Custom / Remote Gateway URL <span>${phoneGatewayOverride ? 'Custom ▾' : 'Optional ▾'}</span></summary>
                 <div class="ts2-gw-override" style="margin-top:6px;">
                   <input type="text" class="ts2-gw-input" id="ts2-phone-gw-url" value="${escapeHtml(phoneGatewayOverride)}" placeholder="Leave blank for this laptop's Tailnet gateway" />
@@ -1932,29 +2268,89 @@
         }
       }
       if (motifCanvases.length) requestAnimationFrame(paintBatch);
+    }
 
-      rootEl.querySelectorAll('canvas[data-lib-thumb]').forEach((cv) => {
-        const t = library.find((item) => item.id === cv.dataset.libThumb);
-        if (t) renderBgFrame(cv, t, 1.2);
-      });
+    // render() replaces the studio DOM; carry keyboard focus and caret across it.
+    function focusKeyOf(el) {
+      if (!el || el === rootEl || !rootEl.contains(el)) return '';
+      if (el.id) return `#${CSS.escape(el.id)}`;
+      const attr = Array.from(el.attributes).find((a) => a.name.startsWith('data-ts-'));
+      return attr ? `[${attr.name}="${CSS.escape(attr.value)}"]` : '';
     }
 
     function render() {
+      const focused = document.activeElement;
+      const focusKey = focusKeyOf(focused);
+      let caret = null;
+      try { if (focusKey && typeof focused.selectionStart === 'number') caret = [focused.selectionStart, focused.selectionEnd]; } catch {}
+      renderDom();
+      if (!focusKey || focused.isConnected) return;
+      const next = rootEl.querySelector(focusKey);
+      if (!next) return;
+      next.focus({ preventScroll: true });
+      try { if (caret) next.setSelectionRange(caret[0], caret[1]); } catch {}
+    }
+
+    // The studio is a fixed skeleton of regions. A region is repainted only when
+    // its markup changes, so clicks leave the preview canvases, scroll position
+    // and open sections alone.
+    let regionHtml = {};
+    const STUDIO_TABS = [['vibe', 'Colors'], ['backdrop', 'Background'], ['craft', 'Type & Shape'], ['tokens', 'All Colors']];
+
+    function paintRegion(name, html) {
+      if (regionHtml[name] === html) return null;
+      const el = rootEl.querySelector(`[data-ts-region="${name}"]`);
+      if (!el) return null;
+      const open = new Set(Array.from(el.querySelectorAll('details[data-ts-details][open]')).map((d) => d.dataset.tsDetails));
+      regionHtml[name] = html;
+      el.innerHTML = html;
+      el.querySelectorAll('details[data-ts-details]').forEach((d) => { if (open.has(d.dataset.tsDetails)) d.open = true; });
+      el.querySelectorAll('.ts2-seg-btn, [data-ts-gen-harmony], [data-ts-preset], [data-ts-motif], [data-ts-shader], [data-ts-bship-preset], .ts2-preview-toggles .ts2-chip, #ts2-live-toggle, #ts2-sculpt-toggle')
+        .forEach((b) => b.setAttribute('aria-pressed', b.classList.contains('active') ? 'true' : 'false'));
+      return el;
+    }
+
+    function renderDom() {
+      renderGallery();
+      if (!studioOpen) return;
       const tabContent = activeTab === 'vibe' ? renderVibeTab()
         : activeTab === 'backdrop' ? renderBackdropTab()
         : activeTab === 'craft' ? renderCraftTab()
         : renderTokensTab();
-
       const isAnimatedBg = draft.background && draft.background.type === 'pattern';
 
-      rootEl.innerHTML = `
-        <div class="ts2-shell" id="ts2-drop-zone">
-          <div class="ts2-top-bar">
+      const firstPaint = !rootEl.querySelector('#ts2-drop-zone');
+      if (firstPaint) {
+        regionHtml = {};
+        rootEl.innerHTML = `
+          <div class="ts2-shell" id="ts2-drop-zone">
+            <div class="ts2-top-bar" data-ts-region="top"></div>
+            <div data-ts-region="drawer"></div>
+            <div class="ts2-workspace" id="ts2-workspace">
+              <div class="ts2-preview-col">
+                <div class="ts2-preview-head" data-ts-region="previewHead"></div>
+                <div class="ts2-preview-stage" id="ts2-preview-stage"></div>
+                <div class="ts2-preview-hint" data-ts-region="hint"></div>
+                <div id="ts2-quick-paint-wrap"></div>
+                <div id="ts2-wcag-wrap"></div>
+              </div>
+              <div class="ts2-controls-col">
+                <div class="ts2-tabs" role="tablist" aria-label="Theme settings" data-ts-region="tabs"></div>
+                <div class="ts2-tab-body" id="ts2-tab-panel" role="tabpanel" data-ts-region="tab"></div>
+              </div>
+            </div>
+          </div>`;
+      }
+      rootEl.querySelector('#ts2-workspace').classList.toggle('is-wide-preview', previewMode === 'both');
+      rootEl.querySelector('#ts2-tab-panel').setAttribute('aria-labelledby', `ts2-tab-${activeTab}`);
+
+      const painted = [
+        paintRegion('top', `
             <div class="ts2-top-left">
               <input type="text" class="ts2-name-input" id="ts2-name" value="${escapeHtml(draft.name)}" placeholder="Theme name…" aria-label="Theme name" />
               <div class="ts2-undo-grp">
-                <button type="button" class="btn-ghost btn-xs" id="ts2-undo" ${undoStack.length ? '' : 'disabled'} title="Undo (Ctrl+Z)">↶</button>
-                <button type="button" class="btn-ghost btn-xs" id="ts2-redo" ${redoStack.length ? '' : 'disabled'} title="Redo (Ctrl+Shift+Z)">↷</button>
+                <button type="button" class="btn-ghost btn-xs" id="ts2-undo" title="Undo (Ctrl+Z)">↶</button>
+                <button type="button" class="btn-ghost btn-xs" id="ts2-redo" title="Redo (Ctrl+Shift+Z)">↷</button>
               </div>
               <button type="button" class="ts2-live-pill ${liveOnApp ? 'active' : ''}" id="ts2-live-toggle" title="Preview your edits live across the Modesty Desktop window">
                 <span class="ts2-live-dot"></span><span>Live on App</span>
@@ -1963,15 +2359,14 @@
             <div class="ts2-top-actions">
               <label class="btn-ghost btn-xs" style="cursor:pointer;" title="Import .modesty-theme.json, PNG Theme Cartridge, or photo for palette extraction (or drag-and-drop anywhere)">Import<input type="file" id="ts2-import-file" accept=".json,.modesty-theme.json,.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" hidden /></label>
               <button type="button" class="btn-ghost btn-xs" id="ts2-send-phone">Send to Phone</button>
-              <button type="button" class="btn-ghost btn-xs" id="ts2-save">Save${isDirty ? ' •' : ''}</button>
+              <button type="button" class="btn-ghost btn-xs" id="ts2-save">Save</button>
+              ${library.some((d) => d.id === draft.id) ? '<button type="button" class="btn-ghost btn-xs" id="ts2-save-copy">Save as Copy</button>' : ''}
               <button type="button" class="btn-primary btn-xs" id="ts2-apply">Apply Theme</button>
             </div>
-          </div>
-
-          <div class="ts2-workspace ${previewMode === 'both' ? 'is-wide-preview' : ''}">
-            <div class="ts2-preview-col">
-              <div class="ts2-preview-head">
-                <div class="ts2-seg" role="tablist" aria-label="Preview device">
+        `),
+        paintRegion('drawer', renderPhoneDrawer()),
+        paintRegion('previewHead', `
+                <div class="ts2-seg" role="group" aria-label="Preview device">
                   <button type="button" class="ts2-seg-btn ${previewMode === 'phone' ? 'active' : ''}" data-ts-preview="phone">Phone</button>
                   <button type="button" class="ts2-seg-btn ${previewMode === 'desktop' ? 'active' : ''}" data-ts-preview="desktop">Desktop</button>
                   <button type="button" class="ts2-seg-btn ${previewMode === 'both' ? 'active' : ''}" data-ts-preview="both">Both</button>
@@ -1981,36 +2376,29 @@
                   <button type="button" class="ts2-chip ${canvasOnly ? 'active' : ''}" id="ts2-canvas-only" title="Hide sample chat to inspect background">${canvasOnly ? 'Chat' : 'Canvas'}</button>
                   ${isAnimatedBg ? `<button type="button" class="ts2-chip ${!previewMotionPaused ? 'active' : ''}" id="ts2-motion-play" title="Toggle live 60fps backdrop animation">${previewMotionPaused ? '○ Paused' : '● Live'}</button>` : ''}
                 </div>
-              </div>
-              <div class="ts2-preview-stage is-${previewMode}" id="ts2-preview-stage"></div>
-              <div class="ts2-preview-hint">${compareMode ? 'Drag the ↔ handle across the screen to compare Before vs After' : sculptMode ? 'Drag preview to sculpt fractal · Scroll wheel to zoom · Click Sculpting On to exit' : 'Tap any element to paint it · Type in the phone composer to test live chat'}</div>
-              <div id="ts2-quick-paint-wrap"></div>
-              <div id="ts2-wcag-wrap"></div>
-            </div>
+        `),
+        paintRegion('hint', `${compareMode ? 'Drag the ↔ handle across the screen to compare Before vs After' : sculptMode ? 'Drag preview to sculpt fractal · Scroll wheel to zoom · Click Sculpting On to exit' : 'Tap any element to paint it · Type in the phone composer to test live chat'}`),
+        paintRegion('tabs', STUDIO_TABS.map(([id, lbl]) => `
+          <button type="button" class="ts2-tab ${activeTab === id ? 'active' : ''}" id="ts2-tab-${id}" role="tab" aria-controls="ts2-tab-panel" aria-selected="${activeTab === id}" tabindex="${activeTab === id ? 0 : -1}" data-ts-tab="${id}">${escapeHtml(lbl)}</button>
+        `).join('')),
+      ];
+      const tabPainted = paintRegion('tab', tabContent);
+      painted.push(tabPainted);
 
-            <div class="ts2-controls-col">
-              <div class="ts2-tabs" role="tablist">
-                ${[
-                  ['vibe', 'Vibe'],
-                  ['backdrop', 'Backdrop'],
-                  ['craft', 'Craft'],
-                  ['tokens', '27 Tokens'],
-                ].map(([id, lbl]) => `
-                  <button type="button" class="ts2-tab ${activeTab === id ? 'active' : ''}" data-ts-tab="${id}">${lbl}</button>
-                `).join('')}
-              </div>
-              <div class="ts2-tab-body">${tabContent}</div>
-            </div>
-          </div>
+      paintPreview();
+      if (tabPainted) paintThumbnailsAsync();
+      // Listeners go only on markup painted just now; the rest already has them.
+      const scopes = firstPaint ? [rootEl] : painted.filter(Boolean);
+      bindEvents({
+        querySelector: (s) => { for (const el of scopes) { const hit = el.querySelector(s); if (hit) return hit; } return null; },
+        querySelectorAll: (s) => scopes.flatMap((el) => Array.from(el.querySelectorAll(s))),
+      });
+    }
 
-          ${renderPhoneDrawer()}
-          ${renderLibrary()}
-        </div>
-      `;
-
-      updateLivePreviewOnly();
-      paintThumbnailsAsync();
-      bindEvents();
+    function saveDraftAsCopy() {
+      draft.id = `custom-${slugify(draft.name)}-${Date.now().toString(36).slice(-4)}`;
+      draft.name = `${draft.name} copy`;
+      saveDraftToLibrary(false);
     }
 
     function saveDraftToLibrary(applyNow) {
@@ -2023,7 +2411,8 @@
       else library.unshift(clone(safe));
       saveLibrary(library);
       isDirty = false;
-      if (applyNow) {
+      if (applyNow) stopCircadian();
+      if (applyNow || activeId === safe.id) {
         activeId = safe.id;
         liveOnApp = false;
         applyCustomThemeToDesktop(safe, true);
@@ -2065,7 +2454,7 @@
           pushedAt: data.pushed_at || '',
           error: qrSvg ? '' : 'Gateway did not return QR SVG.',
         };
-        if (isPushToPhone) toast(`Pushed “${safe.name}” to paired phone queue`);
+        if (isPushToPhone) toast(`Queued “${safe.name}” on ${gatewayHost(shareUrl)}`);
       } catch (err) {
         phoneSyncState = {
           status: 'error',
@@ -2166,36 +2555,36 @@
       }, 1800);
     }
 
-    function bindEvents() {
-      rootEl.querySelector('#ts2-name')?.addEventListener('input', (e) => {
+    function bindEvents(fresh) {
+      fresh.querySelector('#ts2-name')?.addEventListener('input', (e) => {
         draft.name = e.target.value;
         isDirty = true;
         updateLivePreviewOnly();
       });
 
-      rootEl.querySelector('#ts2-undo')?.addEventListener('click', performUndo);
-      rootEl.querySelector('#ts2-redo')?.addEventListener('click', performRedo);
+      fresh.querySelector('#ts2-undo')?.addEventListener('click', performUndo);
+      fresh.querySelector('#ts2-redo')?.addEventListener('click', performRedo);
 
-      rootEl.querySelector('#ts2-live-toggle')?.addEventListener('click', () => {
+      fresh.querySelector('#ts2-live-toggle')?.addEventListener('click', () => {
         liveOnApp = !liveOnApp;
         if (liveOnApp) {
           preLiveTheme = document.body.dataset.theme || 'nocturne';
           preLiveCustomDoc = activeAppliedDoc ? clone(activeAppliedDoc) : null;
           applyCustomThemeToDesktop(draft, false);
         } else {
-          if (preLiveCustomDoc) applyCustomThemeToDesktop(preLiveCustomDoc, false);
-          else { clearCustomThemeFromDesktop(true); if (preLiveTheme) document.body.dataset.theme = preLiveTheme; }
+          liveOnApp = true;
+          endLivePreview();
         }
         render();
       });
 
-      rootEl.querySelector('#ts2-import-file')?.addEventListener('change', (e) => {
+      fresh.querySelector('#ts2-import-file')?.addEventListener('change', (e) => {
         const file = e.target.files && e.target.files[0];
         if (file) handleUniversalFileImport(file);
         e.target.value = '';
       });
 
-      const dropZone = rootEl.querySelector('#ts2-drop-zone');
+      const dropZone = fresh.querySelector('#ts2-drop-zone');
       if (dropZone) {
         dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('is-drag-over'); });
         dropZone.addEventListener('dragleave', () => dropZone.classList.remove('is-drag-over'));
@@ -2207,33 +2596,34 @@
         });
       }
 
-      rootEl.querySelector('#ts2-save')?.addEventListener('click', () => saveDraftToLibrary(false));
-      rootEl.querySelector('#ts2-apply')?.addEventListener('click', () => saveDraftToLibrary(true));
-      rootEl.querySelector('#ts2-send-phone')?.addEventListener('click', () => publishAndShowPhoneQr());
+      fresh.querySelector('#ts2-save')?.addEventListener('click', () => saveDraftToLibrary(false));
+      fresh.querySelector('#ts2-save-copy')?.addEventListener('click', saveDraftAsCopy);
+      fresh.querySelector('#ts2-apply')?.addEventListener('click', () => saveDraftToLibrary(true));
+      fresh.querySelector('#ts2-send-phone')?.addEventListener('click', () => publishAndShowPhoneQr());
 
       // Hero Preview controls
-      rootEl.querySelectorAll('[data-ts-preview]').forEach((btn) => {
+      fresh.querySelectorAll('[data-ts-preview]').forEach((btn) => {
         btn.addEventListener('click', () => {
           previewMode = btn.dataset.tsPreview;
           if (previewMode === 'both') compareMode = false;
           render();
         });
       });
-      rootEl.querySelector('#ts2-compare-toggle')?.addEventListener('click', () => {
+      fresh.querySelector('#ts2-compare-toggle')?.addEventListener('click', () => {
         if (previewMode === 'both') previewMode = 'phone';
         compareMode = !compareMode;
         if (compareMode) baselineDoc = activeAppliedDoc ? clone(activeAppliedDoc) : clone(PHONE_PRESETS.dark);
         render();
       });
-      rootEl.querySelector('#ts2-canvas-only')?.addEventListener('click', () => { canvasOnly = !canvasOnly; render(); });
-      rootEl.querySelector('#ts2-motion-play')?.addEventListener('click', () => {
+      fresh.querySelector('#ts2-canvas-only')?.addEventListener('click', () => { canvasOnly = !canvasOnly; render(); });
+      fresh.querySelector('#ts2-motion-play')?.addEventListener('click', () => {
         previewMotionPaused = !previewMotionPaused;
         if (!previewMotionPaused && draft.effects.animation === 'off') draft.effects.animation = 'full';
         render();
       });
 
       // Preview stage: interactive mock chat, compare curtain drag, and tap-to-paint
-      const previewStage = rootEl.querySelector('#ts2-preview-stage');
+      const previewStage = fresh.querySelector('#ts2-preview-stage');
       if (previewStage) {
         previewStage.addEventListener('submit', (e) => {
           const form = e.target.closest('[data-ts-mock-form]');
@@ -2282,7 +2672,8 @@
             frame.setPointerCapture(e.pointerId);
             let lastX = e.clientX, lastY = e.clientY;
             const kind = draft.background.pattern;
-            const defaultCenter = kind === 'mandelbrot' ? [-0.743643887, 0.131825904] : kind === 'burningShip' ? [-1.762, -0.028] : kind === 'tricorn' ? [-0.18, 0] : [0, 0];
+            const bshipPreset = BURNING_SHIP_PRESETS[draft.background.fractalPreset] || BURNING_SHIP_PRESETS.full;
+            const defaultCenter = kind === 'mandelbrot' ? [-0.743643887, 0.131825904] : kind === 'burningShip' ? bshipPreset.center.slice() : kind === 'tricorn' ? [-0.18, 0] : [0, 0];
             if (kind === 'julia' && !draft.background.juliaC) draft.background.juliaC = [-0.742, 0.184];
             if (kind !== 'julia' && !draft.background.fractalCenter) draft.background.fractalCenter = defaultCenter.slice();
             const onMove = (ev) => {
@@ -2296,7 +2687,7 @@
                 draft.background.juliaC = [Number((-0.78 + nx * 0.45).toFixed(4)), Number((0.16 + ny * 0.45).toFixed(4))];
               } else {
                 const sc = Math.max(0.45, Number(draft.background.patternScale || 1));
-                const baseH = kind === 'mandelbrot' ? 0.22 : kind === 'burningShip' ? 0.20 : 2.65;
+                const baseH = kind === 'mandelbrot' ? 0.22 : kind === 'burningShip' ? bshipPreset.baseH : 2.65;
                 const span = baseH / (sc * sc);
                 draft.background.fractalCenter = [
                   Number((draft.background.fractalCenter[0] - dx * span).toFixed(6)),
@@ -2342,7 +2733,7 @@
       }
 
       // Quick-Paint bar
-      const qpWrap = rootEl.querySelector('#ts2-quick-paint-wrap');
+      const qpWrap = fresh.querySelector('#ts2-quick-paint-wrap');
       if (qpWrap) {
         qpWrap.addEventListener('click', (e) => {
           if (e.target.closest('#ts2-qp-close')) { quickPaintToken = null; renderQuickPaintBar(); return; }
@@ -2370,12 +2761,12 @@
       }
 
       // WCAG inspector
-      rootEl.querySelector('#ts2-wcag-wrap')?.addEventListener('click', (e) => {
+      fresh.querySelector('#ts2-wcag-wrap')?.addEventListener('click', (e) => {
         if (e.target.closest('#ts2-wcag-toggle')) { contrastDrawerOpen = !contrastDrawerOpen; updateLivePreviewOnly(); return; }
         const jump = e.target.closest('[data-ts-jump-token]');
         if (jump) jumpToToken(jump.dataset.tsJumpToken);
       });
-      rootEl.querySelector('#ts2-wcag-wrap')?.addEventListener('change', (e) => {
+      fresh.querySelector('#ts2-wcag-wrap')?.addEventListener('change', (e) => {
         if (e.target.id === 'ts2-autofix-chk') {
           autoFixContrast = e.target.checked;
           if (liveOnApp) applyCustomThemeToDesktop(draft, false);
@@ -2384,7 +2775,18 @@
       });
 
       // Tabs
-      rootEl.querySelectorAll('[data-ts-tab]').forEach((btn) => {
+      fresh.querySelectorAll('[data-ts-tab]').forEach((btn) => {
+        btn.addEventListener('keydown', (e) => {
+          const at = STUDIO_TABS.findIndex(([id]) => id === btn.dataset.tsTab);
+          const last = STUDIO_TABS.length - 1;
+          const to = e.key === 'ArrowRight' ? (at === last ? 0 : at + 1) : e.key === 'ArrowLeft' ? (at === 0 ? last : at - 1)
+            : e.key === 'Home' ? 0 : e.key === 'End' ? last : -1;
+          if (to < 0) return;
+          e.preventDefault();
+          const next = rootEl.querySelector(`[data-ts-tab="${STUDIO_TABS[to][0]}"]`);
+          next?.click();
+          rootEl.querySelector(`[data-ts-tab="${STUDIO_TABS[to][0]}"]`)?.focus();
+        });
         btn.addEventListener('click', () => { activeTab = btn.dataset.tsTab; render(); });
       });
 
@@ -2426,44 +2828,12 @@
         toast(`Applied vibe “${recipe.name}” (${recipe.source === 'local-ai' ? 'Local AI' : 'Instant'})`);
       };
 
-      rootEl.querySelector('#ts2-vibe-form')?.addEventListener('submit', (e) => {
+      fresh.querySelector('#ts2-vibe-form')?.addEventListener('submit', (e) => {
         e.preventDefault();
         runVibePrompt(rootEl.querySelector('#ts2-vibe-input')?.value);
       });
-      rootEl.querySelectorAll('[data-ts-vibe-example]').forEach((btn) => {
+      fresh.querySelectorAll('[data-ts-vibe-example]').forEach((btn) => {
         btn.addEventListener('click', () => runVibePrompt(btn.dataset.tsVibeExample));
-      });
-
-      rootEl.querySelector('#ts2-circ-enable')?.addEventListener('change', (e) => {
-        circadian.enabled = e.target.checked;
-        try { localStorage.setItem('modesty_circadian_v1', JSON.stringify(circadian)); } catch {}
-        syncCircadianTimer();
-        if (circadian.enabled) {
-          const now = new Date();
-          circadian.hour = now.getHours() + now.getMinutes() / 60;
-          applyCircadianHour(circadian.hour, true);
-        }
-        render();
-      });
-      rootEl.querySelector('#ts2-circ-day')?.addEventListener('change', (e) => {
-        circadian.dayId = e.target.value;
-        try { localStorage.setItem('modesty_circadian_v1', JSON.stringify(circadian)); } catch {}
-        applyCircadianHour(circadian.hour, false);
-        updateLivePreviewOnly();
-      });
-      rootEl.querySelector('#ts2-circ-night')?.addEventListener('change', (e) => {
-        circadian.nightId = e.target.value;
-        try { localStorage.setItem('modesty_circadian_v1', JSON.stringify(circadian)); } catch {}
-        applyCircadianHour(circadian.hour, false);
-        updateLivePreviewOnly();
-      });
-      rootEl.querySelector('#ts2-circ-scrub')?.addEventListener('input', (e) => {
-        circadian.hour = Number(e.target.value);
-        const hr = Math.floor(circadian.hour), mn = Math.round((circadian.hour - hr) * 60) % 60;
-        const lbl = rootEl.querySelector('#ts2-circ-time-lbl');
-        if (lbl) lbl.textContent = `${String(hr).padStart(2, '0')}:${String(mn).padStart(2, '0')} · ${hr >= 6 && hr < 9 ? 'Sunrise' : hr >= 9 && hr < 17 ? 'Daylight' : hr >= 17 && hr < 20 ? 'Dusk' : 'Midnight'}`;
-        applyCircadianHour(circadian.hour, false);
-        updateLivePreviewOnly();
       });
 
       // Vibe Tab — XY Pad + 360° Hue Ribbon + Vibrancy + Photo Seeds + Presets + Shuffle
@@ -2492,6 +2862,9 @@
             const thumb = rootEl.querySelector('#ts2-hue-thumb');
             const accRgb = toRgb6(draft.colors.accent);
             if (puck) { puck.style.left = `${(xyX * 100).toFixed(1)}%`; puck.style.top = `${((1 - xyY) * 100).toFixed(1)}%`; puck.style.setProperty('--puck-accent', accRgb); }
+            const pad = rootEl.querySelector('#ts2-xy-pad');
+            if (pad) { pad.setAttribute('aria-valuenow', String(Math.round(xyY * 100))); pad.setAttribute('aria-valuetext', padValueText()); }
+            rootEl.querySelector('#ts2-hue-ribbon')?.setAttribute('aria-valuenow', String(xyHue));
             if (thumb) { thumb.style.left = `${((xyHue / 360) * 100).toFixed(1)}%`; thumb.style.background = accRgb; }
             if (liveOnApp) applyCustomThemeToDesktop(draft, false);
             updateLivePreviewOnly();
@@ -2499,7 +2872,7 @@
         }
       };
 
-      const xyPad = rootEl.querySelector('#ts2-xy-pad');
+      const xyPad = fresh.querySelector('#ts2-xy-pad');
       if (xyPad) {
         const setFromPointer = (ev) => {
           const rect = xyPad.getBoundingClientRect();
@@ -2531,7 +2904,7 @@
         });
       }
 
-      const hueRibbon = rootEl.querySelector('#ts2-hue-ribbon');
+      const hueRibbon = fresh.querySelector('#ts2-hue-ribbon');
       if (hueRibbon) {
         const setHueFromPointer = (ev) => {
           const rect = hueRibbon.getBoundingClientRect();
@@ -2555,13 +2928,13 @@
         });
       }
 
-      rootEl.querySelector('#ts2-vib-slider')?.addEventListener('input', (e) => { xyVib = Number(e.target.value) / 100; applyXYRealtime(false); });
-      rootEl.querySelector('#ts2-vib-slider')?.addEventListener('change', () => { pushUndo(); render(); });
-      rootEl.querySelectorAll('[data-ts-gen-harmony]').forEach((btn) => {
+      fresh.querySelector('#ts2-vib-slider')?.addEventListener('input', (e) => { xyVib = Number(e.target.value) / 100; applyXYRealtime(false); });
+      fresh.querySelector('#ts2-vib-slider')?.addEventListener('change', () => { pushUndo(); render(); });
+      fresh.querySelectorAll('[data-ts-gen-harmony]').forEach((btn) => {
         btn.addEventListener('click', () => { genHarmony = btn.dataset.tsGenHarmony; applyXYRealtime(true); });
       });
 
-      rootEl.querySelector('#ts2-photo-inspire')?.addEventListener('change', (e) => {
+      fresh.querySelector('#ts2-photo-inspire')?.addEventListener('change', (e) => {
         const file = e.target.files && e.target.files[0];
         if (!file) return;
         const reader = new FileReader();
@@ -2581,7 +2954,7 @@
         };
         reader.readAsDataURL(file);
       });
-      rootEl.querySelectorAll('[data-ts-photo-gem]').forEach((btn) => {
+      fresh.querySelectorAll('[data-ts-photo-gem]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const c = parseHex(btn.dataset.tsPhotoGem);
           const hsl = rgbToHsl(c.r, c.g, c.b);
@@ -2590,7 +2963,7 @@
           applyXYRealtime(true);
         });
       });
-      rootEl.querySelector('#ts2-photo-use-bg')?.addEventListener('click', () => {
+      fresh.querySelector('#ts2-photo-use-bg')?.addEventListener('click', () => {
         if (!photoDataUrl) return;
         mutateDraft((d) => {
           d.background = { type: 'image', imageRef: photoFileName || 'wallpaper.jpg', imageFill: 'cover', imageDim: 0.35, _dataUrl: photoDataUrl };
@@ -2599,7 +2972,7 @@
         toast('Applied photo as background wallpaper');
       });
 
-      rootEl.querySelectorAll('[data-ts-preset]').forEach((btn) => {
+      fresh.querySelectorAll('[data-ts-preset]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const base = PHONE_PRESETS[btn.dataset.tsPreset];
           if (!base) return;
@@ -2615,7 +2988,7 @@
         });
       });
 
-      rootEl.querySelector('#ts2-shuffle-btn')?.addEventListener('click', () => {
+      fresh.querySelector('#ts2-shuffle-btn')?.addEventListener('click', () => {
         xyHue = Math.floor(Math.random() * 360);
         xyX = Number((0.1 + Math.random() * 0.8).toFixed(2));
         xyY = Math.random() > 0.32 ? Number((0.04 + Math.random() * 0.44).toFixed(2)) : Number((0.66 + Math.random() * 0.30).toFixed(2));
@@ -2641,7 +3014,7 @@
       });
 
       // Backdrop Tab
-      rootEl.querySelectorAll('[data-ts-bg-mode]').forEach((btn) => {
+      fresh.querySelectorAll('[data-ts-bg-mode]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const mode = btn.dataset.tsBgMode;
           bgSubMode = mode;
@@ -2686,7 +3059,7 @@
         });
       });
 
-      rootEl.querySelector('#ts2-bg-solid')?.addEventListener('input', (e) => {
+      fresh.querySelector('#ts2-bg-solid')?.addEventListener('input', (e) => {
         draft.background.color = setRgbPreserveAlpha('#FF000000', e.target.value);
         draft.colors.background = draft.background.color;
         const hexIn = rootEl.querySelector('#ts2-bg-solid-hex');
@@ -2694,15 +3067,15 @@
         if (liveOnApp) applyCustomThemeToDesktop(draft, false);
         updateLivePreviewOnly();
       });
-      rootEl.querySelector('#ts2-bg-solid-hex')?.addEventListener('change', (e) => {
+      fresh.querySelector('#ts2-bg-solid-hex')?.addEventListener('change', (e) => {
         const norm = normalizeAarrggbb(e.target.value, 'FF');
         if (norm) mutateDraft((d) => { d.background.color = norm; d.colors.background = norm; });
       });
-      rootEl.querySelector('#ts2-bg-sync-base')?.addEventListener('click', () => {
+      fresh.querySelector('#ts2-bg-sync-base')?.addEventListener('click', () => {
         mutateDraft((d) => { d.background.color = d.colors.background; });
       });
 
-      rootEl.querySelectorAll('[data-ts-grad]').forEach((inp) => {
+      fresh.querySelectorAll('[data-ts-grad]').forEach((inp) => {
         inp.addEventListener('input', () => {
           const idx = Number(inp.dataset.tsGrad);
           if (!Array.isArray(draft.background.colors)) draft.background.colors = [draft.colors.background, draft.colors.backgroundDeep];
@@ -2716,7 +3089,7 @@
         });
         inp.addEventListener('change', () => paintThumbnailsAsync());
       });
-      rootEl.querySelectorAll('[data-ts-grad-hex]').forEach((inp) => {
+      fresh.querySelectorAll('[data-ts-grad-hex]').forEach((inp) => {
         inp.addEventListener('change', () => {
           const idx = Number(inp.dataset.tsGradHex);
           const norm = normalizeAarrggbb(inp.value, 'FF');
@@ -2726,13 +3099,13 @@
           });
         });
       });
-      rootEl.querySelectorAll('[data-ts-grad-dir]').forEach((btn) => {
+      fresh.querySelectorAll('[data-ts-grad-dir]').forEach((btn) => {
         btn.addEventListener('click', () => mutateDraft((d) => { d.background.direction = btn.dataset.tsGradDir; }));
       });
-      rootEl.querySelector('#ts2-grad-swap')?.addEventListener('click', () => {
+      fresh.querySelector('#ts2-grad-swap')?.addEventListener('click', () => {
         mutateDraft((d) => { if (Array.isArray(d.background.colors) && d.background.colors.length >= 2) d.background.colors = d.background.colors.slice().reverse(); });
       });
-      rootEl.querySelector('#ts2-grad-add-mid')?.addEventListener('click', () => {
+      fresh.querySelector('#ts2-grad-add-mid')?.addEventListener('click', () => {
         mutateDraft((d) => {
           const s = d.background.colors || [d.colors.background, d.colors.backgroundDeep];
           const a = parseHex(s[0]), b = parseHex(s[s.length - 1]);
@@ -2740,11 +3113,11 @@
           d.background.colors = [s[0], mid, s[s.length - 1]];
         });
       });
-      rootEl.querySelector('#ts2-grad-rm-mid')?.addEventListener('click', () => {
+      fresh.querySelector('#ts2-grad-rm-mid')?.addEventListener('click', () => {
         mutateDraft((d) => { if (Array.isArray(d.background.colors) && d.background.colors.length > 2) d.background.colors = [d.background.colors[0], d.background.colors[d.background.colors.length - 1]]; });
       });
 
-      rootEl.querySelectorAll('[data-ts-motif]').forEach((btn) => {
+      fresh.querySelectorAll('[data-ts-motif]').forEach((btn) => {
         btn.addEventListener('click', () => mutateDraft((d) => {
           d.background.type = 'pattern';
           d.background.pattern = btn.dataset.tsMotif;
@@ -2753,7 +3126,7 @@
           delete d.background.juliaC;
         }));
       });
-      rootEl.querySelectorAll('[data-ts-shader]').forEach((btn) => {
+      fresh.querySelectorAll('[data-ts-shader]').forEach((btn) => {
         btn.addEventListener('click', () => mutateDraft((d) => {
           const spec = SHADER_MOTIFS.find((s) => s.id === btn.dataset.tsShader) || SHADER_MOTIFS[0];
           d.background.type = 'pattern';
@@ -2761,11 +3134,11 @@
           d.background.shader = spec.id;
         }));
       });
-      rootEl.querySelector('#ts2-pulse-test')?.addEventListener('click', () => {
+      fresh.querySelector('#ts2-pulse-test')?.addEventListener('click', () => {
         window.ThemeBgEngine?.pulseEnergy?.(0.95);
         toast('AI Heartbeat pulse sent to backdrop');
       });
-      rootEl.querySelector('#ts2-sculpt-toggle')?.addEventListener('click', () => {
+      fresh.querySelector('#ts2-sculpt-toggle')?.addEventListener('click', () => {
         if (!sculptMode) {
           canvasBeforeSculpt = canvasOnly;
           sculptMode = true;
@@ -2776,10 +3149,21 @@
         }
         render();
       });
-      rootEl.querySelector('#ts2-sculpt-reset')?.addEventListener('click', () => {
-        mutateDraft((d) => { delete d.background.fractalCenter; delete d.background.juliaC; d.background.patternScale = 1.0; });
+      fresh.querySelectorAll('[data-ts-bship-preset]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const preset = BURNING_SHIP_PRESETS[btn.dataset.tsBshipPreset];
+          if (!preset) return;
+          mutateDraft((d) => {
+            d.background.fractalPreset = btn.dataset.tsBshipPreset;
+            delete d.background.fractalCenter;
+            d.background.patternScale = 1.0;
+          });
+        });
       });
-      rootEl.querySelector('#ts2-motif-color')?.addEventListener('input', (e) => {
+      fresh.querySelector('#ts2-sculpt-reset')?.addEventListener('click', () => {
+        mutateDraft((d) => { delete d.background.fractalCenter; delete d.background.juliaC; delete d.background.fractalPreset; d.background.patternScale = 1.0; });
+      });
+      fresh.querySelector('#ts2-motif-color')?.addEventListener('input', (e) => {
         draft.background.patternColor = setRgbPreserveAlpha(draft.background.patternColor || '#48FFFFFF', e.target.value);
         const hexIn = rootEl.querySelector('#ts2-motif-hex');
         const dot = e.target.closest('.ts2-color-card')?.querySelector('.ts2-swatch-dot');
@@ -2788,17 +3172,17 @@
         if (liveOnApp) applyCustomThemeToDesktop(draft, false);
         updateLivePreviewOnly();
       });
-      rootEl.querySelector('#ts2-motif-color')?.addEventListener('change', () => paintThumbnailsAsync());
-      rootEl.querySelector('#ts2-motif-hex')?.addEventListener('change', (e) => {
+      fresh.querySelector('#ts2-motif-color')?.addEventListener('change', () => paintThumbnailsAsync());
+      fresh.querySelector('#ts2-motif-hex')?.addEventListener('change', (e) => {
         const norm = normalizeAarrggbb(e.target.value, (draft.background.patternColor || '#48FFFFFF').slice(1, 3));
         if (norm) mutateDraft((d) => { d.background.patternColor = norm; });
       });
-      rootEl.querySelectorAll('[data-ts-motif-quick]').forEach((btn) => {
+      fresh.querySelectorAll('[data-ts-motif-quick]').forEach((btn) => {
         btn.addEventListener('click', () => mutateDraft((d) => {
           d.background.patternColor = setRgbPreserveAlpha(d.background.patternColor || '#48FFFFFF', btn.dataset.tsMotifQuick);
         }));
       });
-      rootEl.querySelector('#ts2-motif-alpha')?.addEventListener('input', (e) => {
+      fresh.querySelector('#ts2-motif-alpha')?.addEventListener('input', (e) => {
         const pct = Number(e.target.value);
         draft.background.patternColor = setAlphaPreserveRgb(draft.background.patternColor || '#48FFFFFF', pct / 100);
         const val = rootEl.querySelector('#ts2-motif-alpha-val');
@@ -2808,14 +3192,14 @@
         if (liveOnApp) applyCustomThemeToDesktop(draft, false);
         updateLivePreviewOnly();
       });
-      rootEl.querySelector('#ts2-motif-scale')?.addEventListener('input', (e) => {
+      fresh.querySelector('#ts2-motif-scale')?.addEventListener('input', (e) => {
         draft.background.patternScale = Number(e.target.value);
         const val = rootEl.querySelector('#ts2-motif-scale-val');
         if (val) val.textContent = `${draft.background.patternScale.toFixed(2)}×`;
         if (liveOnApp) applyCustomThemeToDesktop(draft, false);
         updateLivePreviewOnly();
       });
-      rootEl.querySelectorAll('[data-ts-anim]').forEach((btn) => {
+      fresh.querySelectorAll('[data-ts-anim]').forEach((btn) => {
         btn.addEventListener('click', () => {
           previewMotionPaused = btn.dataset.tsAnim === 'off';
           mutateDraft((d) => { d.effects.animation = btn.dataset.tsAnim; });
@@ -2823,7 +3207,7 @@
       });
 
       // Photo background upload
-      rootEl.querySelector('#ts2-bg-img-file')?.addEventListener('change', (e) => {
+      fresh.querySelector('#ts2-bg-img-file')?.addEventListener('change', (e) => {
         const file = e.target.files && e.target.files[0];
         if (!file) return;
         const reader = new FileReader();
@@ -2832,7 +3216,7 @@
         });
         reader.readAsDataURL(file);
       });
-      rootEl.querySelector('#ts2-extract-palette-btn')?.addEventListener('click', () => {
+      fresh.querySelector('#ts2-extract-palette-btn')?.addEventListener('click', () => {
         const url = draft.background && draft.background._dataUrl;
         if (!url) return;
         extractPaletteFromImageDataUrl(url, (res) => {
@@ -2847,13 +3231,13 @@
           toast('Extracted WCAG-verified palette from image');
         });
       });
-      rootEl.querySelector('#ts2-bg-img-clear')?.addEventListener('click', () => {
+      fresh.querySelector('#ts2-bg-img-clear')?.addEventListener('click', () => {
         mutateDraft((d) => { d.background = { type: 'solid', color: d.colors.background }; bgSubMode = 'solid'; });
       });
-      rootEl.querySelectorAll('[data-ts-img-fill]').forEach((btn) => {
+      fresh.querySelectorAll('[data-ts-img-fill]').forEach((btn) => {
         btn.addEventListener('click', () => mutateDraft((d) => { d.background.imageFill = btn.dataset.tsImgFill; }));
       });
-      rootEl.querySelector('#ts2-img-dim')?.addEventListener('input', (e) => {
+      fresh.querySelector('#ts2-img-dim')?.addEventListener('input', (e) => {
         const pct = Number(e.target.value);
         draft.background.imageDim = pct / 100;
         const val = rootEl.querySelector('#ts2-img-dim-val');
@@ -2863,34 +3247,34 @@
       });
 
       // Craft Tab
-      rootEl.querySelectorAll('[data-ts-font-pair]').forEach((btn) => {
+      fresh.querySelectorAll('[data-ts-font-pair]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const pair = FONT_PAIRINGS.find((p) => p.id === btn.dataset.tsFontPair);
           if (pair) mutateDraft((d) => { d.typography.headingFont = pair.heading; d.typography.bodyFont = pair.body; });
         });
       });
-      rootEl.querySelectorAll('[data-ts-font-both]').forEach((btn) => {
+      fresh.querySelectorAll('[data-ts-font-both]').forEach((btn) => {
         btn.addEventListener('click', () => mutateDraft((d) => { d.typography.headingFont = btn.dataset.tsFontBoth; d.typography.bodyFont = btn.dataset.tsFontBoth; }));
       });
-      rootEl.querySelectorAll('[data-ts-scale]').forEach((btn) => {
+      fresh.querySelectorAll('[data-ts-scale]').forEach((btn) => {
         btn.addEventListener('click', () => mutateDraft((d) => { d.typography.sizeScale = btn.dataset.tsScale; }));
       });
-      rootEl.querySelectorAll('[data-ts-lh]').forEach((btn) => {
+      fresh.querySelectorAll('[data-ts-lh]').forEach((btn) => {
         btn.addEventListener('click', () => mutateDraft((d) => { d.typography.lineSpacing = btn.dataset.tsLh; }));
       });
-      rootEl.querySelectorAll('[data-ts-corner]').forEach((btn) => {
+      fresh.querySelectorAll('[data-ts-corner]').forEach((btn) => {
         btn.addEventListener('click', () => mutateDraft((d) => { d.shape.corner = btn.dataset.tsCorner; }));
       });
-      rootEl.querySelectorAll('[data-ts-btnstyle]').forEach((btn) => {
+      fresh.querySelectorAll('[data-ts-btnstyle]').forEach((btn) => {
         btn.addEventListener('click', () => mutateDraft((d) => { d.shape.buttonStyle = btn.dataset.tsBtnstyle; }));
       });
-      rootEl.querySelectorAll('[data-ts-emblem]').forEach((btn) => {
+      fresh.querySelectorAll('[data-ts-emblem]').forEach((btn) => {
         btn.addEventListener('click', () => mutateDraft((d) => { d.flags.emblem = btn.dataset.tsEmblem; }));
       });
-      rootEl.querySelectorAll('[data-ts-light]').forEach((btn) => {
+      fresh.querySelectorAll('[data-ts-light]').forEach((btn) => {
         btn.addEventListener('click', () => mutateDraft((d) => { d.flags.isLight = btn.dataset.tsLight === '1'; }));
       });
-      rootEl.querySelector('#ts2-glass')?.addEventListener('input', (e) => {
+      fresh.querySelector('#ts2-glass')?.addEventListener('input', (e) => {
         const pct = Number(e.target.value);
         draft.effects.glass = pct / 100;
         const val = rootEl.querySelector('#ts2-glass-val');
@@ -2898,18 +3282,18 @@
         if (liveOnApp) applyCustomThemeToDesktop(draft, false);
         updateLivePreviewOnly();
       });
-      rootEl.querySelectorAll('[data-ts-shadow]').forEach((btn) => {
+      fresh.querySelectorAll('[data-ts-shadow]').forEach((btn) => {
         btn.addEventListener('click', () => mutateDraft((d) => { d.effects.shadow = btn.dataset.tsShadow; }));
       });
-      rootEl.querySelectorAll('[data-ts-density]').forEach((btn) => {
+      fresh.querySelectorAll('[data-ts-density]').forEach((btn) => {
         btn.addEventListener('click', () => mutateDraft((d) => { d.effects.density = btn.dataset.tsDensity; }));
       });
 
       // Tokens Tab
-      rootEl.querySelectorAll('[data-ts-group]').forEach((btn) => {
+      fresh.querySelectorAll('[data-ts-group]').forEach((btn) => {
         btn.addEventListener('click', () => { openColorGroup = openColorGroup === btn.dataset.tsGroup ? '' : btn.dataset.tsGroup; render(); });
       });
-      rootEl.querySelectorAll('[data-ts-color]').forEach((inp) => {
+      fresh.querySelectorAll('[data-ts-color]').forEach((inp) => {
         inp.addEventListener('input', () => {
           const k = inp.dataset.tsColor;
           draft.colors[k] = setRgbPreserveAlpha(draft.colors[k], inp.value);
@@ -2927,7 +3311,7 @@
         });
         inp.addEventListener('change', () => pushUndo());
       });
-      rootEl.querySelectorAll('[data-ts-hex]').forEach((inp) => {
+      fresh.querySelectorAll('[data-ts-hex]').forEach((inp) => {
         inp.addEventListener('change', () => {
           const k = inp.dataset.tsHex;
           const prevAlpha = (draft.colors[k] || '#FF000000').slice(1, 3);
@@ -2936,7 +3320,7 @@
           mutateDraft((d) => { d.colors[k] = norm; if (k === 'background' && d.background.type === 'solid') d.background.color = norm; });
         });
       });
-      rootEl.querySelectorAll('[data-ts-alpha]').forEach((inp) => {
+      fresh.querySelectorAll('[data-ts-alpha]').forEach((inp) => {
         inp.addEventListener('input', () => {
           const k = inp.dataset.tsAlpha;
           const pct = Number(inp.value);
@@ -2957,17 +3341,17 @@
       });
 
       // Phone & Export Drawer
-      rootEl.querySelector('#ts2-close-phone')?.addEventListener('click', () => { phoneDrawerOpen = false; render(); });
-      rootEl.querySelector('#ts2-phone-gw-url')?.addEventListener('change', (e) => {
+      fresh.querySelector('#ts2-close-phone')?.addEventListener('click', () => { phoneDrawerOpen = false; render(); });
+      fresh.querySelector('#ts2-phone-gw-url')?.addEventListener('change', (e) => {
         phoneGatewayOverride = String(e.target.value || '').trim();
         try { localStorage.setItem('modesty_phone_gateway_url', phoneGatewayOverride); } catch {}
       });
-      rootEl.querySelector('#ts2-copy-link')?.addEventListener('click', async () => {
+      fresh.querySelector('#ts2-copy-link')?.addEventListener('click', async () => {
         if (!phoneSyncState.url) return;
         try { await navigator.clipboard.writeText(phoneSyncState.url); toast('Phone share link copied'); }
         catch { toast('Clipboard copy blocked', true); }
       });
-      rootEl.querySelector('#ts2-push-phone')?.addEventListener('click', () => {
+      fresh.querySelector('#ts2-push-phone')?.addEventListener('click', () => {
         const gwIn = rootEl.querySelector('#ts2-phone-gw-url');
         if (gwIn) {
           phoneGatewayOverride = gwIn.value.trim();
@@ -2975,7 +3359,7 @@
         }
         publishAndShowPhoneQr(null, true);
       });
-      rootEl.querySelector('#ts2-export-cartridge')?.addEventListener('click', async () => {
+      fresh.querySelector('#ts2-export-cartridge')?.addEventListener('click', async () => {
         if (!window.ThemeCartridge) return;
         const { doc: safe } = validateAndRepairTheme(draft, autoFixContrast);
         const clean = exportCleanDocument(safe);
@@ -2987,7 +3371,7 @@
         setTimeout(() => URL.revokeObjectURL(url), 1000);
         toast(`Exported PNG Cartridge: ${slugify(clean.name)}-cartridge.png`);
       });
-      rootEl.querySelector('#ts2-export-omarchy')?.addEventListener('click', async () => {
+      fresh.querySelector('#ts2-export-omarchy')?.addEventListener('click', async () => {
         if (!window.ThemeCartridge) return;
         const { doc: safe } = validateAndRepairTheme(draft, autoFixContrast);
         const tomlText = window.ThemeCartridge.buildOmarchyColorsToml(safe);
@@ -3015,7 +3399,7 @@
           render();
         }
       });
-      rootEl.querySelector('#ts2-download-json')?.addEventListener('click', () => {
+      fresh.querySelector('#ts2-download-json')?.addEventListener('click', () => {
         const { doc: safe } = validateAndRepairTheme(draft, autoFixContrast);
         const clean = exportCleanDocument(safe);
         const blob = new Blob([JSON.stringify(clean, null, 2)], { type: 'application/json' });
@@ -3026,59 +3410,15 @@
         setTimeout(() => URL.revokeObjectURL(url), 1000);
         toast(`Downloaded ${slugify(clean.name)}.modesty-theme.json`);
       });
-      rootEl.querySelector('#ts2-copy-json')?.addEventListener('click', async () => {
+      fresh.querySelector('#ts2-copy-json')?.addEventListener('click', async () => {
         const { doc: safe } = validateAndRepairTheme(draft, autoFixContrast);
         try { await navigator.clipboard.writeText(JSON.stringify(exportCleanDocument(safe), null, 2)); toast('Theme JSON copied'); }
         catch { toast('Clipboard copy blocked', true); }
       });
-
-      // Library
-      rootEl.querySelector('#ts2-new-theme')?.addEventListener('click', () => {
-        mutateDraft(() => {
-          draft = clone(PHONE_PRESETS.dark);
-          draft.id = `custom-${Date.now().toString(36)}`;
-          draft.name = 'Untitled Theme';
-          syncBgSubModeFromDraft();
-        });
-      });
-      rootEl.querySelector('#ts2-reset-builtin')?.addEventListener('click', () => {
-        activeId = ''; liveOnApp = false; clearCustomThemeFromDesktop(false); toast('Restored built-in theme'); render();
-      });
-      rootEl.querySelectorAll('[data-ts-lib-apply]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const found = library.find((t) => t.id === btn.dataset.tsLibApply);
-          if (!found) return;
-          draft = clone(found); syncBgSubModeFromDraft(); activeId = found.id; liveOnApp = false;
-          applyCustomThemeToDesktop(found, true); toast(`Applied “${found.name}”`); render();
-        });
-      });
-      rootEl.querySelectorAll('[data-ts-lib-edit]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const found = library.find((t) => t.id === btn.dataset.tsLibEdit);
-          if (!found) return;
-          pushUndo(); draft = clone(found); syncBgSubModeFromDraft(); render();
-        });
-      });
-      rootEl.querySelectorAll('[data-ts-lib-phone]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const found = library.find((t) => t.id === btn.dataset.tsLibPhone);
-          if (found) publishAndShowPhoneQr(found);
-        });
-      });
-      rootEl.querySelectorAll('[data-ts-lib-del]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const id = btn.dataset.tsLibDel;
-          library = library.filter((t) => t.id !== id);
-          saveLibrary(library);
-          if (activeId === id) { activeId = ''; clearCustomThemeFromDesktop(false); }
-          gatewayFetch(`/api/themes/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
-          render();
-        });
-      });
     }
 
     document.addEventListener('keydown', (e) => {
-      if (document.body.dataset.activeView !== 'appearance') return;
+      if (!studioOpen || document.body.dataset.activeView !== 'appearance') return;
       if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
@@ -3088,9 +3428,11 @@
 
     document.addEventListener('click', (e) => {
       if (e.target.closest('[data-pick-theme]')) {
-        if (activeId || liveOnApp) {
-          activeId = ''; liveOnApp = false; clearCustomThemeFromDesktop(false); render();
+        stopCircadian();
+        if (activeId || liveOnApp || activeAppliedDoc) {
+          activeId = ''; liveOnApp = false; clearCustomThemeFromDesktop(false);
         }
+        render();
       }
     }, true);
 
@@ -3111,9 +3453,7 @@
       if (circadian.enabled && !circadianTimer) {
         circadianTimer = setInterval(() => {
           if (!circadian.enabled || document.hidden) return;
-          const now = new Date();
-          circadian.hour = now.getHours() + now.getMinutes() / 60;
-          applyCircadianHour(circadian.hour, true);
+          applyCircadianNow();
         }, 60 * 1000);
       } else if (!circadian.enabled && circadianTimer) {
         clearInterval(circadianTimer);
@@ -3122,9 +3462,7 @@
     }
 
     if (circadian.enabled) {
-      const now = new Date();
-      circadian.hour = now.getHours() + now.getMinutes() / 60;
-      applyCircadianHour(circadian.hour, true);
+      applyCircadianNow();
       syncCircadianTimer();
     }
 
@@ -3173,7 +3511,7 @@
     } catch {}
     if (activeId) {
       const library = loadLibrary();
-      const found = library.find((t) => t.id === activeId);
+      const found = findThemeDoc(library, activeId);
       if (found) applyCustomThemeToDesktop(found, false);
     }
     if (circadianEnabled || document.body?.dataset?.activeView === 'appearance') {
@@ -3195,6 +3533,7 @@
     mount: mountThemeStudio,
     applyCustomTheme: applyCustomThemeToDesktop,
     clearCustomTheme: clearCustomThemeFromDesktop,
+    reapplyActive: reapplyActiveTheme,
     validateAndRepairTheme,
     renderThemeBackground: renderBgFrame,
     PHONE_PRESETS,

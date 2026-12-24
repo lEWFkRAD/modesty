@@ -12,6 +12,7 @@
 #   MODESTY_INSTALL_DIR    binary destination (default: ~/.local/bin)
 #   MODESTY_ASSETS_DIR     desktop UI assets destination (default: ~/.modesty/desktop)
 #   MODESTY_SKIP_DESKTOP=1 install only the CLI/TUI binary
+#   MODESTY_REQUIRE_SHA256=1 fail closed if release does not publish a .sha256 checksum
 #   MODESTY_FROM_SOURCE=1  build both binaries (CLI/TUI + desktop GUI) with cargo
 #                           in one pass instead of downloading release assets.
 #                           The source checkout to build is the current directory
@@ -154,16 +155,79 @@ if [[ -z "${tag}" ]]; then
   exit 1
 fi
 
+sha256_of_file() {
+  local file="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "${file}" | awk '{print tolower($1)}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "${file}" | awk '{print tolower($1)}'
+  else
+    return 1
+  fi
+}
+
+lookup_asset_url() {
+  local exact_name="$1"
+  printf '%s' "${RELEASE_JSON}" \
+    | grep -o '"browser_download_url": *"[^"]*"' \
+    | sed 's/.*"browser_download_url": *"\([^"]*\)".*/\1/' \
+    | awk -v target="/${exact_name}" 'substr($0, length($0) - length(target) + 1) == target { print; exit }'
+}
+
+verify_asset_checksum() {
+  local name="$1"
+  local file="$2"
+  local expected=""
+  local sha_url
+  sha_url="$(lookup_asset_url "${name}.sha256" || true)"
+  if [[ -n "${sha_url}" ]]; then
+    expected="$(curl -fsSL "${sha_url}" | awk '{print tolower($1)}' | head -1)"
+  elif [[ -n "${SHA256SUMS_CONTENT:-}" ]]; then
+    expected="$(printf '%s\n' "${SHA256SUMS_CONTENT}" | awk -v f="${name}" '$2 == f || $2 == ("*" f) { print tolower($1); exit }')"
+  fi
+
+  if [[ -z "${expected}" ]]; then
+    if [[ "${MODESTY_REQUIRE_SHA256:-0}" == "1" ]]; then
+      echo "Error: MODESTY_REQUIRE_SHA256=1 and no SHA-256 checksum published for ${name}." >&2
+      return 1
+    fi
+    return 0
+  fi
+
+  local actual
+  actual="$(sha256_of_file "${file}")" || {
+    echo "Error: cannot verify SHA-256 for ${name} (neither sha256sum nor shasum installed)." >&2
+    return 1
+  }
+  if [[ "${actual}" != "${expected}" ]]; then
+    echo "Error: SHA-256 mismatch for ${name}: expected ${expected}, got ${actual}." >&2
+    return 1
+  fi
+  echo "  verified sha256(${name}) = ${actual:0:16}..." >&2
+}
+
+SHA256SUMS_CONTENT=""
+if sums_url="$(lookup_asset_url "SHA256SUMS.txt" || true)" && [[ -n "${sums_url}" ]]; then
+  SHA256SUMS_CONTENT="$(curl -fsSL "${sums_url}" 2>/dev/null || true)"
+fi
+
 fetch_asset() {
   local name="$1"
   local url
-  url="$(printf '%s' "${RELEASE_JSON}" | grep -o "\"browser_download_url\": *\"[^\"]*${name}[^\"]*\"" | head -1 | sed 's/.*"browser_download_url": *"\([^"]*\)".*/\1/')"
+  url="$(lookup_asset_url "${name}" || true)"
+  if [[ -z "${url}" ]]; then
+    url="$(printf '%s' "${RELEASE_JSON}" | grep -o "\"browser_download_url\": *\"[^\"]*${name}[^\"]*\"" | head -1 | sed 's/.*"browser_download_url": *"\([^"]*\)".*/\1/')"
+  fi
   if [[ -z "${url}" ]]; then
     return 1
   fi
   local tmp
   tmp="$(mktemp "${TMPDIR:-/tmp}/modesty-asset.XXXXXX")"
   curl -fsSL "${url}" -o "${tmp}"
+  if ! verify_asset_checksum "${name}" "${tmp}"; then
+    rm -f "${tmp}"
+    return 1
+  fi
   printf '%s' "${tmp}"
 }
 

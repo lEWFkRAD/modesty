@@ -17,6 +17,10 @@ use wry::{NewWindowResponse, PermissionKind, PermissionResponse, WebView, WebVie
 
 const BRIDGE_JS: &str = include_str!("bridge.js");
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+mod embedded_assets {
+    include!(concat!(env!("OUT_DIR"), "/embedded_desktop_assets.rs"));
+}
 const MAX_HTML_PREVIEW_BYTES: u64 = 5 * 1024 * 1024;
 const WIDGET_FULL_W: f64 = 388.0;
 const WIDGET_FULL_H: f64 = 532.0;
@@ -35,6 +39,7 @@ enum UserEvent {
     Ipc { id: u64, cmd: String, args: Value },
     IpcReply { id: u64, ok: bool, payload: Value },
     OpenExternal(String),
+    PermissionDenied(&'static str),
     FocusWebView,
     RevealWindow,
 }
@@ -167,9 +172,54 @@ fn write_json_map(path: &Path, map: &serde_json::Map<String, Value>) {
     let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
     if let Ok(text) = serde_json::to_string_pretty(&Value::Object(map.clone())) {
         if fs::write(&tmp, format!("{text}\n")).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+            }
             let _ = fs::rename(&tmp, path);
         }
     }
+}
+
+fn permission_key(kind: PermissionKind) -> Option<&'static str> {
+    match kind {
+        PermissionKind::Microphone => Some("microphone"),
+        PermissionKind::Camera => Some("camera"),
+        PermissionKind::DisplayCapture => Some("displayCapture"),
+        _ => None,
+    }
+}
+
+fn permission_allowed_in_prefs(prefs: &serde_json::Map<String, Value>, key: &str) -> bool {
+    prefs
+        .get("permissions")
+        .and_then(|v| v.as_object())
+        .and_then(|m| m.get(key))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+fn load_media_permissions(prefs: &serde_json::Map<String, Value>) -> Value {
+    json!({
+        "microphone": permission_allowed_in_prefs(prefs, "microphone"),
+        "camera": permission_allowed_in_prefs(prefs, "camera"),
+        "displayCapture": permission_allowed_in_prefs(prefs, "displayCapture"),
+    })
+}
+
+fn is_media_permission_allowed(kind: PermissionKind) -> bool {
+    let Some(key) = permission_key(kind) else {
+        return false;
+    };
+    if std::env::var("MODESTY_ALLOW_MEDIA_PERMISSIONS")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE"))
+    {
+        return true;
+    }
+    let prefs = read_json_map(&desktop_prefs_path());
+    permission_allowed_in_prefs(&prefs, key)
 }
 
 fn patch_json_map(path: &Path, patch: &serde_json::Map<String, Value>) -> Value {
@@ -223,11 +273,14 @@ fn resolve_desktop_dir_from_exe(exe: &Path) -> Option<PathBuf> {
     None
 }
 
-fn resolve_desktop_dir() -> PathBuf {
+fn resolve_desktop_dir() -> Option<PathBuf> {
+    if std::env::var("MODESTY_USE_EMBEDDED_ASSETS").as_deref() == Ok("1") {
+        return None;
+    }
     if let Ok(env_dir) = std::env::var("MODESTY_DESKTOP_DIR") {
         let p = PathBuf::from(env_dir);
         if p.join("renderer/index.html").is_file() {
-            return p;
+            return Some(p);
         }
     }
     if let Ok(env_data) = std::env::var("MODESTY_DATA_DIR") {
@@ -235,31 +288,32 @@ fn resolve_desktop_dir() -> PathBuf {
         if !trimmed.is_empty() {
             let p = expand_tilde(trimmed).join("desktop");
             if p.join("renderer/index.html").is_file() {
-                return p;
+                return Some(p);
             }
         }
     }
     let installed_cand = modesty_dir().join("desktop");
     if installed_cand.join("renderer/index.html").is_file() {
-        return installed_cand;
+        return Some(installed_cand);
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(found) = resolve_desktop_dir_from_exe(&exe) {
-            return found;
+            return Some(found);
         }
     }
     let cwd_cand = PathBuf::from("desktop");
     if cwd_cand.join("renderer/index.html").is_file() {
-        return cwd_cand;
+        return Some(cwd_cand);
     }
     let home_cand = home_dir().join("modesty/desktop");
     if home_cand.join("renderer/index.html").is_file() {
-        return home_cand;
+        return Some(home_cand);
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../desktop")
-        .canonicalize()
-        .unwrap_or_else(|_| PathBuf::from("desktop"))
+    let compile_cand = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../desktop");
+    if compile_cand.join("renderer/index.html").is_file() {
+        return Some(compile_cand.canonicalize().unwrap_or(compile_cand));
+    }
+    None
 }
 
 fn find_sibling_binary(name: &str) -> Option<PathBuf> {
@@ -391,33 +445,42 @@ fn ensure_local_backend(api_base: &str, bind_addr: &str) -> Option<Child> {
     Some(child)
 }
 
-fn load_window_icon(desktop_dir: &Path) -> Option<Icon> {
-    let path = desktop_dir.join("icon.png");
-    let file = fs::File::open(path).ok()?;
-    let mut decoder = png::Decoder::new(file);
+fn decode_png_icon(bytes: &[u8]) -> Option<Icon> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
     let mut buf = vec![0; reader.output_buffer_size()];
     let info = reader.next_frame(&mut buf).ok()?;
-    let bytes = &buf[..info.buffer_size()];
+    let frame = &buf[..info.buffer_size()];
     let rgba = match info.color_type {
-        png::ColorType::Rgba => bytes.to_vec(),
-        png::ColorType::Rgb => bytes
+        png::ColorType::Rgba => frame.to_vec(),
+        png::ColorType::Rgb => frame
             .as_chunks::<3>()
             .0
             .iter()
             .flat_map(|c| [c[0], c[1], c[2], 255])
             .collect(),
-        png::ColorType::GrayscaleAlpha => bytes
+        png::ColorType::GrayscaleAlpha => frame
             .as_chunks::<2>()
             .0
             .iter()
             .flat_map(|c| [c[0], c[0], c[0], c[1]])
             .collect(),
-        png::ColorType::Grayscale => bytes.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        png::ColorType::Grayscale => frame.iter().flat_map(|&g| [g, g, g, 255]).collect(),
         _ => return None,
     };
     Icon::from_rgba(rgba, info.width, info.height).ok()
+}
+
+fn load_window_icon(desktop_dir: Option<&Path>) -> Option<Icon> {
+    if let Some(dir) = desktop_dir {
+        if let Ok(bytes) = fs::read(dir.join("icon.png")) {
+            if let Some(icon) = decode_png_icon(&bytes) {
+                return Some(icon);
+            }
+        }
+    }
+    embedded_assets::get_embedded_asset("icon.png").and_then(decode_png_icon)
 }
 
 fn mime_for_path(path: &Path) -> &'static str {
@@ -502,11 +565,7 @@ fn serve_wallpaper_response() -> Response<Vec<u8>> {
     )
 }
 
-fn serve_protocol_asset_cached(
-    canonical_root: &Path,
-    uri_path: &str,
-    cache: Option<&ProtocolAssetCache>,
-) -> Response<Vec<u8>> {
+fn normalize_protocol_rel_path(uri_path: &str) -> Result<PathBuf, Box<Response<Vec<u8>>>> {
     let raw = uri_path.trim_start_matches('/');
     let rel = if raw.is_empty() {
         "renderer/index.html"
@@ -519,10 +578,49 @@ fn serve_protocol_asset_cached(
             Component::Normal(seg) => clean.push(seg),
             Component::CurDir => {}
             _ => {
-                return build_response(StatusCode::FORBIDDEN, "text/plain", b"Forbidden".to_vec());
+                return Err(Box::new(build_response(
+                    StatusCode::FORBIDDEN,
+                    "text/plain",
+                    b"Forbidden".to_vec(),
+                )));
             }
         }
     }
+    Ok(clean)
+}
+
+fn serve_embedded_protocol_asset(uri_path: &str) -> Response<Vec<u8>> {
+    let clean = match normalize_protocol_rel_path(uri_path) {
+        Ok(p) => p,
+        Err(resp) => return *resp,
+    };
+    let key = clean
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/");
+    match embedded_assets::get_embedded_asset(&key) {
+        Some(bytes) => with_cache_control(
+            build_response(
+                StatusCode::OK,
+                mime_for_path(Path::new(&key)),
+                bytes.to_vec(),
+            ),
+            "private, max-age=3600",
+        ),
+        None => build_response(StatusCode::NOT_FOUND, "text/plain", b"Not found".to_vec()),
+    }
+}
+
+fn serve_protocol_asset_cached(
+    canonical_root: &Path,
+    uri_path: &str,
+    cache: Option<&ProtocolAssetCache>,
+) -> Response<Vec<u8>> {
+    let clean = match normalize_protocol_rel_path(uri_path) {
+        Ok(p) => p,
+        Err(resp) => return *resp,
+    };
     let full = canonical_root.join(&clean);
     match full.canonicalize() {
         Ok(target) if target.starts_with(canonical_root) && target.is_file() => {
@@ -543,6 +641,17 @@ fn serve_protocol_asset_cached(
             }
         }
         _ => build_response(StatusCode::NOT_FOUND, "text/plain", b"Not found".to_vec()),
+    }
+}
+
+fn serve_protocol_asset_or_embedded(
+    canonical_root: Option<&Path>,
+    uri_path: &str,
+    cache: Option<&ProtocolAssetCache>,
+) -> Response<Vec<u8>> {
+    match canonical_root {
+        Some(root) => serve_protocol_asset_cached(root, uri_path, cache),
+        None => serve_embedded_protocol_asset(uri_path),
     }
 }
 
@@ -809,6 +918,36 @@ fn handle_ipc(ctx: IpcCtx<'_>, id: u64, cmd: &str, args: Value) {
             patch.insert("uiScale".into(), json!(scale));
             patch_json_map(&desktop_prefs_path(), &patch);
             send_ipc_reply(webview, id, true, &json!({ "ok": true, "uiScale": scale }));
+        }
+        "desktop:get-permissions" => {
+            let prefs = read_json_map(&desktop_prefs_path());
+            send_ipc_reply(webview, id, true, &load_media_permissions(&prefs));
+        }
+        "desktop:set-permission" => {
+            let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            let granted = args
+                .get("granted")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if !matches!(kind, "microphone" | "camera" | "displayCapture") {
+                send_ipc_reply(
+                    webview,
+                    id,
+                    false,
+                    &Value::String(format!("unsupported permission kind: {kind}")),
+                );
+                return;
+            }
+            let mut cur = read_json_map(&desktop_prefs_path());
+            let mut perms = cur
+                .get("permissions")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
+            perms.insert(kind.to_string(), Value::Bool(granted));
+            cur.insert("permissions".into(), Value::Object(perms));
+            write_json_map(&desktop_prefs_path(), &cur);
+            send_ipc_reply(webview, id, true, &load_media_permissions(&cur));
         }
         "desktop:launch-hologram" => {
             let res = if let Some(bin) = find_sibling_binary("modesty-hologram") {
@@ -1117,6 +1256,42 @@ fn frost_chat_window(window: &Window) {
     }
 }
 
+/// Whether a child at `(x, y, width, height)` leaves no part of the window visible.
+#[cfg(target_os = "linux")]
+fn covers_window(child: (i32, i32, i32, i32), window: (i32, i32)) -> bool {
+    let (x, y, width, height) = child;
+    x <= 0 && y <= 0 && x + width >= window.0 && y + height >= window.1
+}
+
+/// Stop GTK from repainting the window background underneath the web view.
+///
+/// GTK fills the whole window in software on every frame, then the web view
+/// covers all of it. At 3840x2400 that fill took most of each frame. When the
+/// web view covers the window, draw only the web view. GTK still reports the
+/// window as opaque, so the compositor does not blend or blur behind it. A
+/// window with a client-side shadow has a margin around the web view, and GTK
+/// keeps drawing that one.
+#[cfg(target_os = "linux")]
+fn skip_covered_background(window: &Window) {
+    use gtk::prelude::*;
+    use tao::platform::unix::WindowExtUnix;
+
+    window.gtk_window().connect_draw(|win, cr| {
+        let Some(child) = win.child().filter(|c| c.is_visible()) else {
+            return gtk::glib::Propagation::Proceed;
+        };
+        let area = child.allocation();
+        if !covers_window(
+            (area.x(), area.y(), area.width(), area.height()),
+            (win.allocated_width(), win.allocated_height()),
+        ) {
+            return gtk::glib::Propagation::Proceed;
+        }
+        win.propagate_draw(&child, cr);
+        gtk::glib::Propagation::Stop
+    });
+}
+
 fn main() -> wry::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
@@ -1215,7 +1390,7 @@ fn main() -> wry::Result<()> {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
-    let mut wb = WindowBuilder::new().with_window_icon(load_window_icon(&desktop_dir));
+    let mut wb = WindowBuilder::new().with_window_icon(load_window_icon(desktop_dir.as_deref()));
     wb = if widget_mode {
         let wp = load_widget_prefs();
         let compact = wp.get("compact").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -1260,7 +1435,16 @@ fn main() -> wry::Result<()> {
     } else {
         wb
     };
+    // GDK already starts each frame from a cleared buffer, so tao does not need
+    // to clear a transparent window again.
+    #[cfg(target_os = "linux")]
+    let wb = {
+        use tao::platform::unix::WindowBuilderExtUnix;
+        wb.with_transparent_draw(false)
+    };
     let window = wb.build(&event_loop).expect("failed to create window");
+    #[cfg(target_os = "linux")]
+    skip_covered_background(&window);
 
     if widget_mode {
         let wp = load_widget_prefs();
@@ -1280,12 +1464,13 @@ fn main() -> wry::Result<()> {
     }
 
     let proto_root = desktop_dir
-        .canonicalize()
-        .unwrap_or_else(|_| desktop_dir.clone());
+        .as_ref()
+        .map(|d| d.canonicalize().unwrap_or_else(|_| d.clone()));
     let proto_cache = Arc::new(ProtocolAssetCache::new());
     let debug_protocol = std::env::var_os("MODESTY_DESKTOP_DEBUG").is_some();
     let ipc_proxy = proxy.clone();
     let ext_proxy = proxy.clone();
+    let perm_proxy = proxy.clone();
     let start_url = if widget_mode {
         "modesty://localhost/widget/widget.html"
     } else {
@@ -1294,14 +1479,17 @@ fn main() -> wry::Result<()> {
 
     let builder = WebViewBuilder::new()
         .with_user_agent(format!("ModestyDesktop/{APP_VERSION}"))
-        // WebKitGTK denies getUserMedia (mic/camera) unless the embedder
-        // grants it; without a handler every media request fails with
-        // "request is not allowed by the user agent".
-        .with_permission_handler(|kind| match kind {
-            PermissionKind::Microphone
-            | PermissionKind::Camera
-            | PermissionKind::DisplayCapture => PermissionResponse::Allow,
-            _ => PermissionResponse::Deny,
+        // Default-deny microphone, camera, and screen capture until the user
+        // explicitly grants the capability in desktop preferences.
+        .with_permission_handler(move |kind| {
+            if is_media_permission_allowed(kind) {
+                PermissionResponse::Allow
+            } else {
+                if let Some(key) = permission_key(kind) {
+                    let _ = perm_proxy.send_event(UserEvent::PermissionDenied(key));
+                }
+                PermissionResponse::Deny
+            }
         })
         .with_transparent(widget_mode || glass_window)
         .with_clipboard(true)
@@ -1315,7 +1503,7 @@ fn main() -> wry::Result<()> {
             let resp = if path.trim_start_matches('/') == "__wallpaper" {
                 serve_wallpaper_response()
             } else {
-                serve_protocol_asset_cached(&proto_root, path, Some(&proto_cache))
+                serve_protocol_asset_or_embedded(proto_root.as_deref(), path, Some(&proto_cache))
             };
             resp.map(Into::into)
         })
@@ -1405,6 +1593,13 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(UserEvent::RevealWindow) => {
                 window.set_visible(true);
             }
+            Event::UserEvent(UserEvent::PermissionDenied(kind)) => {
+                let payload = json!({ "kind": kind });
+                let js = format!(
+                    "window.__modestyIpcEmit && window.__modestyIpcEmit('modesty:permission-denied', {payload});"
+                );
+                let _ = webview.evaluate_script(&js);
+            }
             Event::UserEvent(UserEvent::FocusWebView) => {
                 window.set_focus();
                 let _ = webview.focus();
@@ -1444,6 +1639,37 @@ fn main() -> wry::Result<()> {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn media_permissions_default_deny_until_explicitly_granted() {
+        let empty = serde_json::Map::new();
+        assert!(!permission_allowed_in_prefs(&empty, "microphone"));
+        assert!(!permission_allowed_in_prefs(&empty, "camera"));
+        assert!(!permission_allowed_in_prefs(&empty, "displayCapture"));
+        assert_eq!(
+            load_media_permissions(&empty),
+            json!({ "microphone": false, "camera": false, "displayCapture": false })
+        );
+
+        let mut prefs = serde_json::Map::new();
+        prefs.insert(
+            "permissions".into(),
+            json!({ "microphone": true, "camera": false }),
+        );
+        assert!(permission_allowed_in_prefs(&prefs, "microphone"));
+        assert!(!permission_allowed_in_prefs(&prefs, "camera"));
+        assert!(!permission_allowed_in_prefs(&prefs, "displayCapture"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn background_is_skipped_only_when_the_web_view_covers_the_window() {
+        assert!(covers_window((0, 0, 1340, 860), (1340, 860)));
+        // A client-side shadow leaves a margin that GTK still has to draw.
+        assert!(!covers_window((26, 23, 1340, 860), (1392, 912)));
+        assert!(!covers_window((0, 0, 1340, 859), (1340, 860)));
+        assert!(!covers_window((0, 0, 1339, 860), (1340, 860)));
+    }
 
     #[test]
     fn accepts_webview2_startup_urls_only_on_windows() {
@@ -1765,6 +1991,66 @@ mod tests {
         fs::write(&app_path, b"version-2").expect("write v2");
         let r3 = serve_protocol_asset_cached(&root, "/renderer/app.js", Some(&cache));
         assert_eq!(r3.into_body(), b"version-2");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn embedded_assets_serve_standalone_ui_and_reject_traversal() {
+        const {
+            assert!(
+                embedded_assets::EMBEDDED_ASSET_COUNT >= 5,
+                "expected compiled-in renderer, widget, and icon assets"
+            );
+        }
+
+        let index = serve_protocol_asset_or_embedded(None, "/", None);
+        assert_eq!(index.status(), StatusCode::OK);
+        assert_eq!(
+            index
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("text/html; charset=utf-8")
+        );
+        assert!(!index.into_body().is_empty());
+
+        let widget = serve_protocol_asset_or_embedded(None, "/widget/widget.html", None);
+        assert_eq!(widget.status(), StatusCode::OK);
+        assert!(!widget.into_body().is_empty());
+
+        let icon_resp = serve_protocol_asset_or_embedded(None, "/icon.png", None);
+        assert_eq!(icon_resp.status(), StatusCode::OK);
+        assert_eq!(
+            icon_resp
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("image/png")
+        );
+        assert!(
+            load_window_icon(None).is_some(),
+            "embedded icon.png should decode"
+        );
+
+        let traversal = serve_protocol_asset_or_embedded(None, "/../Cargo.toml", None);
+        assert_eq!(traversal.status(), StatusCode::FORBIDDEN);
+
+        let missing = serve_protocol_asset_or_embedded(None, "/renderer/does-not-exist.js", None);
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn disk_desktop_dir_takes_precedence_over_embedded_assets() {
+        let dir = temp_dir("disk-override");
+        let renderer = dir.join("renderer");
+        fs::create_dir_all(&renderer).expect("create renderer dir");
+        fs::write(renderer.join("index.html"), b"<html>disk-override</html>").expect("write");
+        let root = dir.canonicalize().expect("canonicalize");
+
+        let resp = serve_protocol_asset_or_embedded(Some(&root), "/", None);
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.into_body(), b"<html>disk-override</html>");
 
         let _ = fs::remove_dir_all(&dir);
     }

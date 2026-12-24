@@ -14,8 +14,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub use modesty_peer::updates::{
-    is_newer_version, normalize_channel, platform_candidates, ReleaseArtifact, UpdatesManifest,
-    DEFAULT_UPDATE_CHANNEL, UPDATES_SCHEMA_VERSION,
+    canonical_manifest_signing_bytes, derive_key_id, generate_and_write_signing_key_file,
+    generate_update_signing_key, is_newer_version, normalize_channel, platform_candidates,
+    sign_manifest_from_key_file, sign_manifest_with_pem, verify_manifest_signature,
+    verify_manifest_signature_with_keys, verify_manifest_signature_with_verifying_keys,
+    GeneratedUpdateSigningKey, ManifestVerifyMode, PinnedUpdateKey, ReleaseArtifact,
+    UpdateVerifyingKey, UpdatesManifest, DEFAULT_UPDATE_CHANNEL, MANIFEST_SIGNING_ALG,
+    MANIFEST_SIGNING_DOMAIN, PINNED_RELEASE_KEYS, UPDATES_SCHEMA_VERSION,
 };
 
 /// Parameters supplied by a client checking for updates.
@@ -139,6 +144,31 @@ pub fn verify_sha256_file(path: &Path, expected_hex: &str) -> Result<bool> {
     Ok(actual.eq_ignore_ascii_case(expected_hex.trim()))
 }
 
+/// Require a non-empty 64-char SHA-256 hex digest and verify `path` matches it.
+pub fn verify_required_sha256_file(path: &Path, expected_hex: Option<&str>) -> Result<String> {
+    let expected = expected_hex
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("missing required sha256 digest for downloaded binary"))?;
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!("invalid expected sha256 digest format");
+    }
+    let (actual, _) = sha256_file(path)?;
+    if !actual.eq_ignore_ascii_case(expected) {
+        bail!("SHA-256 mismatch for downloaded update (expected {expected}, got {actual})");
+    }
+    Ok(actual)
+}
+
+/// Verify an `UpdatesManifest` against `PINNED_RELEASE_KEYS` under `mode`.
+pub fn verify_manifest_for_client(
+    manifest: &UpdatesManifest,
+    mode: ManifestVerifyMode,
+) -> Result<()> {
+    verify_manifest_signature(manifest, mode)
+        .map_err(|e| anyhow::anyhow!("update manifest signature verification failed: {e}"))
+}
+
 fn hex_lower(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {
@@ -161,18 +191,80 @@ pub fn load_manifest(updates_dir: &Path) -> Result<UpdatesManifest> {
     Ok(manifest)
 }
 
-/// Atomically write `<updates_dir>/manifest.json`.
-pub fn save_manifest(updates_dir: &Path, manifest: &UpdatesManifest) -> Result<()> {
-    fs::create_dir_all(updates_dir)?;
+/// Load `<updates_dir>/manifest.json` and enforce signature verification per `mode`.
+///
+/// Missing `manifest.json` fails closed under `ManifestVerifyMode::Strict` and returns an
+/// empty default manifest only under `AllowUnsignedDev` in debug builds.
+pub fn load_manifest_verified(
+    updates_dir: &Path,
+    mode: ManifestVerifyMode,
+) -> Result<UpdatesManifest> {
     let path = updates_dir.join("manifest.json");
-    let tmp = updates_dir.join(format!(
-        "manifest.json.tmp.{}",
-        uuid::Uuid::new_v4().simple()
-    ));
+    if !path.exists() {
+        if mode.allows_unsigned() {
+            return Ok(UpdatesManifest::default());
+        }
+        bail!("updates manifest not found: {}", path.display());
+    }
+    let raw = fs::read_to_string(&path)
+        .with_context(|| format!("failed to read updates manifest: {}", path.display()))?;
+    let manifest: UpdatesManifest = serde_json::from_str(&raw)
+        .with_context(|| format!("invalid JSON in updates manifest: {}", path.display()))?;
+    verify_manifest_for_client(&manifest, mode)?;
+    Ok(manifest)
+}
+
+fn write_manifest_atomic(path: &Path, manifest: &UpdatesManifest) -> Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("manifest.json");
+    let tmp = parent.join(format!("{file_name}.tmp.{}", uuid::Uuid::new_v4().simple()));
     let payload = serde_json::to_string_pretty(manifest)?;
     fs::write(&tmp, payload)?;
-    fs::rename(&tmp, &path)?;
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     Ok(())
+}
+
+/// Atomically write `<updates_dir>/manifest.json`.
+pub fn save_manifest(updates_dir: &Path, manifest: &UpdatesManifest) -> Result<()> {
+    write_manifest_atomic(&updates_dir.join("manifest.json"), manifest)
+}
+
+/// Sign `manifest_path` in place using a PKCS#8 PEM private key at `key_path`,
+/// self-verify, and write the signed manifest atomically. Returns `(key_id, compressed_pk_b64url)`.
+pub fn sign_manifest_file(
+    manifest_path: &Path,
+    key_path: &Path,
+    key_id_override: Option<&str>,
+) -> Result<(String, String)> {
+    if !manifest_path.is_file() {
+        bail!("updates manifest not found: {}", manifest_path.display());
+    }
+    let raw = fs::read_to_string(manifest_path).with_context(|| {
+        format!(
+            "failed to read updates manifest: {}",
+            manifest_path.display()
+        )
+    })?;
+    let mut manifest: UpdatesManifest = serde_json::from_str(&raw).with_context(|| {
+        format!(
+            "invalid JSON in updates manifest: {}",
+            manifest_path.display()
+        )
+    })?;
+    let (key_id, pk_b64) = sign_manifest_from_key_file(&mut manifest, key_path, key_id_override)
+        .map_err(|e| anyhow::anyhow!("failed to sign updates manifest: {e}"))?;
+    write_manifest_atomic(manifest_path, &manifest)?;
+    Ok((key_id, pk_b64))
 }
 
 /// Stage a release artifact (from file, raw bytes, or install URL) and update `manifest.json`.
@@ -248,6 +340,10 @@ pub fn publish_release(updates_dir: &Path, input: PublishReleaseInput) -> Result
     let mut manifest = load_manifest(updates_dir)?;
     manifest.schema_version = UPDATES_SCHEMA_VERSION;
     manifest.updated_at = Utc::now().to_rfc3339();
+    // Clear any stale signature metadata when mutating releases/updated_at until re-signed.
+    manifest.signing_alg = None;
+    manifest.key_id = None;
+    manifest.signature = None;
     manifest
         .releases
         .retain(|r| !(r.platform == platform && r.channel == channel));
@@ -534,5 +630,139 @@ mod tests {
         let found = find_matching_release(&manifest, "desktop-windows-x86_64", "stable");
         assert!(found.is_some());
         assert_eq!(found.unwrap().version, "0.2.0");
+    }
+
+    #[test]
+    fn publish_release_clears_stale_signature_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let updates_dir = dir.path().join("updates");
+        let key_path = dir.path().join("release.pem");
+
+        let (kid, pk_b64) =
+            generate_and_write_signing_key_file(&key_path, Some("release-k1")).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&key_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Refuses to overwrite existing key file
+        assert!(generate_and_write_signing_key_file(&key_path, None).is_err());
+
+        publish_release(
+            &updates_dir,
+            PublishReleaseInput {
+                platform: "ios".to_string(),
+                channel: "stable".to_string(),
+                version: "0.7.0".to_string(),
+                version_code: Some(10),
+                source_file: None,
+                raw_bytes: None,
+                install_url: Some("https://testflight.apple.com/join/modesty".to_string()),
+                release_notes: "Initial release".to_string(),
+                published_by: Some("ci".to_string()),
+                mandatory: false,
+            },
+        )
+        .unwrap();
+
+        let manifest_path = updates_dir.join("manifest.json");
+        let (signed_kid, signed_pk) =
+            sign_manifest_file(&manifest_path, &key_path, Some("release-k1")).unwrap();
+        assert_eq!(signed_kid, kid);
+        assert_eq!(signed_pk, pk_b64);
+
+        let signed = load_manifest(&updates_dir).unwrap();
+        assert_eq!(signed.signing_alg.as_deref(), Some(MANIFEST_SIGNING_ALG));
+        assert_eq!(signed.key_id.as_deref(), Some("release-k1"));
+        assert!(signed.signature.is_some());
+
+        let pins = [UpdateVerifyingKey {
+            key_id: &kid,
+            compressed_pk_b64url: &pk_b64,
+            active: true,
+        }];
+        verify_manifest_signature_with_verifying_keys(&signed, &pins, ManifestVerifyMode::Strict)
+            .unwrap();
+
+        // Subsequent publish_release must clear stale signature fields
+        publish_release(
+            &updates_dir,
+            PublishReleaseInput {
+                platform: "android".to_string(),
+                channel: "stable".to_string(),
+                version: "0.7.1".to_string(),
+                version_code: Some(11),
+                source_file: None,
+                raw_bytes: Some(("modesty.apk".to_string(), b"apk-bytes".to_vec())),
+                install_url: None,
+                release_notes: "Second release".to_string(),
+                published_by: Some("ci".to_string()),
+                mandatory: false,
+            },
+        )
+        .unwrap();
+
+        let after = load_manifest(&updates_dir).unwrap();
+        assert!(after.signing_alg.is_none());
+        assert!(after.key_id.is_none());
+        assert!(after.signature.is_none());
+    }
+
+    #[test]
+    fn load_manifest_verified_and_required_sha256_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let updates_dir = dir.path().join("updates");
+
+        // Missing manifest fails in Strict, succeeds in AllowUnsignedDev
+        assert!(load_manifest_verified(&updates_dir, ManifestVerifyMode::Strict).is_err());
+        #[cfg(debug_assertions)]
+        assert!(load_manifest_verified(&updates_dir, ManifestVerifyMode::AllowUnsignedDev).is_ok());
+
+        // Unsigned manifest on disk fails in Strict, succeeds in AllowUnsignedDev
+        publish_release(
+            &updates_dir,
+            PublishReleaseInput {
+                platform: "server-linux-x86_64".to_string(),
+                channel: "stable".to_string(),
+                version: "0.7.0".to_string(),
+                version_code: None,
+                source_file: None,
+                raw_bytes: Some(("modesty".to_string(), b"binary-bytes".to_vec())),
+                install_url: None,
+                release_notes: "Unsigned staging".to_string(),
+                published_by: None,
+                mandatory: false,
+            },
+        )
+        .unwrap();
+        assert!(load_manifest_verified(&updates_dir, ManifestVerifyMode::Strict).is_err());
+        #[cfg(debug_assertions)]
+        assert!(load_manifest_verified(&updates_dir, ManifestVerifyMode::AllowUnsignedDev).is_ok());
+
+        // Signed with an unpinned key fails even in AllowUnsignedDev
+        let key_path = dir.path().join("unpinned.pem");
+        generate_and_write_signing_key_file(&key_path, None).unwrap();
+        sign_manifest_file(&updates_dir.join("manifest.json"), &key_path, None).unwrap();
+        assert!(load_manifest_verified(&updates_dir, ManifestVerifyMode::Strict).is_err());
+        #[cfg(debug_assertions)]
+        assert!(
+            load_manifest_verified(&updates_dir, ManifestVerifyMode::AllowUnsignedDev).is_err()
+        );
+
+        // Required sha256 helper rejects None, empty, malformed, and mismatch
+        let bin_path = dir.path().join("bin.tmp");
+        fs::write(&bin_path, b"hello-binary").unwrap();
+        let digest = sha256_bytes(b"hello-binary");
+        assert!(verify_required_sha256_file(&bin_path, None).is_err());
+        assert!(verify_required_sha256_file(&bin_path, Some("")).is_err());
+        assert!(verify_required_sha256_file(&bin_path, Some("not-hex")).is_err());
+        assert!(verify_required_sha256_file(&bin_path, Some(&"0".repeat(64))).is_err());
+        assert_eq!(
+            verify_required_sha256_file(&bin_path, Some(&digest)).unwrap(),
+            digest
+        );
     }
 }

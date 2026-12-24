@@ -1,4 +1,4 @@
-// Memory, Gateways, Approvals, RSI, Audit, Vault, Nous Usage & Settings Views — loaded before app.js.
+// Memory, Gateways, Approvals, RSI, Audit, Vault, Nous Usage & Settings Views - loaded before app.js.
 /* ── Memory View ────────────────────────────────────────────────────────── */
 
 function updateMemoryKbMeter() {
@@ -16,9 +16,11 @@ async function loadMemory() {
     const r = await apiFetch('/api/memory');
     if (!r.ok) return;
     const m = await r.json();
-    $('#mem-soul').value = m.soul || '';
-    $('#mem-user').value = m.user || '';
-    $('#mem-memory').value = m.memory || '';
+    if (!window.SettingsShell?.isDirty('memory')) {
+      $('#mem-soul').value = m.soul || '';
+      $('#mem-user').value = m.user || '';
+      $('#mem-memory').value = m.memory || '';
+    }
     updateMemoryKbMeter();
     const hs = $('#hindsight-state');
     if (hs) {
@@ -44,7 +46,11 @@ async function saveMemory() {
         memory: $('#mem-memory').value,
       }),
     });
-    msg.textContent = r.ok ? 'Saved to ~/.modesty/!' : `⚠ Save failed (${r.status})`;
+    msg.textContent = r.ok ? 'Saved' : `⚠ Save failed (${r.status})`;
+    if (r.ok) {
+      window.SettingsShell?.markSaved('memory');
+      showToast('Memory saved', 'success');
+    }
   } catch (err) {
     msg.textContent = `⚠ ${err.message}`;
   }
@@ -104,7 +110,7 @@ async function loadGateways() {
       smsPill.className = 'state-pill live';
       active++;
     } else {
-      smsPill.textContent = 'Webhook Ready';
+      smsPill.textContent = 'Webhook ready';
       smsPill.className = 'state-pill';
     }
     if (g.sms?.from_number) $('#sms-from').value = g.sms.from_number;
@@ -226,7 +232,7 @@ async function loadApprovals() {
     }
     updateSysState();
     if (!Array.isArray(list) || !list.length) {
-      el.innerHTML = '<div class="panel-card muted">No pending approvals. Verified shadow diffs auto-apply with backup snapshots.</div>';
+      el.innerHTML = '<div class="panel-card muted">Nothing is waiting for your approval.</div>';
       return;
     }
     for (const ap of list) makeApprovalCard(ap, el);
@@ -257,15 +263,15 @@ async function loadRsi() {
 
     $('#rsi-body').innerHTML = `
       <div class="stat-grid">
-        <div class="stat-card"><div class="k">Total Turns</div><div class="v">${Number(sc.total_turns || 0)}</div><div class="s">${Number(sc.feedback_good || 0)} positive · ${Number(sc.feedback_bad || 0)} negative</div></div>
-        <div class="stat-card"><div class="k">Step Efficiency</div><div class="v">${Number(sc.tir_efficiency_pct || 0).toFixed(1)}%</div><div class="s">${Number(sc.total_tir_hops || 0)} steps (${Number(sc.tir_ok_hops || 0)} ok)</div></div>
-        <div class="stat-card"><div class="k">Memory Cache Hit</div><div class="v">${Number(sc.kv_cache_hit_pct || 0).toFixed(1)}%</div><div class="s">${Number(sc.total_kv_folds || 0)} folds · ${Number(sc.total_kv_rollbacks || 0)} rollbacks</div></div>
-        <div class="stat-card"><div class="k">Median Speed</div><div class="v">${Number(sc.median_decode_tok_s || 0).toFixed(0)} tok/s</div><div class="s">Verified diffs: ${Number(sc.verified_diffs_applied || 0)}</div></div>
-        <div class="stat-card"><div class="k">Tools / Turn</div><div class="v">${Number(sc.mean_client_tools_per_turn || 0).toFixed(2)}</div><div class="s">Baseline 9.9 · p90 ${Number(sc.p90_client_tools_per_turn || 0)}</div></div>
-        <div class="stat-card"><div class="k">Flagged Turns</div><div class="v">${Number(sc.anomalous_turns || 0)}</div><div class="s">Prioritized for review</div></div>
+        <div class="stat-card"><div class="k">Total turns</div><div class="v">${Number(sc.total_turns || 0)}</div><div class="s">${Number(sc.feedback_good || 0)} positive · ${Number(sc.feedback_bad || 0)} negative</div></div>
+        <div class="stat-card"><div class="k">Step efficiency</div><div class="v">${Number(sc.tir_efficiency_pct || 0).toFixed(1)}%</div><div class="s">${Number(sc.total_tir_hops || 0)} steps (${Number(sc.tir_ok_hops || 0)} ok)</div></div>
+        <div class="stat-card"><div class="k">Memory cache hit</div><div class="v">${Number(sc.kv_cache_hit_pct || 0).toFixed(1)}%</div><div class="s">${Number(sc.total_kv_folds || 0)} folds · ${Number(sc.total_kv_rollbacks || 0)} rollbacks</div></div>
+        <div class="stat-card"><div class="k">Median speed</div><div class="v">${Number(sc.median_decode_tok_s || 0).toFixed(0)} tok/s</div><div class="s">Verified diffs: ${Number(sc.verified_diffs_applied || 0)}</div></div>
+        <div class="stat-card"><div class="k">Tools per turn</div><div class="v">${Number(sc.mean_client_tools_per_turn || 0).toFixed(2)}</div><div class="s">Baseline 9.9 · p90 ${Number(sc.p90_client_tools_per_turn || 0)}</div></div>
+        <div class="stat-card"><div class="k">Flagged turns</div><div class="v">${Number(sc.anomalous_turns || 0)}</div><div class="s">Prioritized for review</div></div>
       </div>
       <div class="panel-card">
-        <div class="card-head"><div><h3>Most Used Tools</h3><div class="card-sub">Frequency across recorded turns.</div></div></div>
+        <div class="card-head"><div><h3>Most used tools</h3><div class="card-sub">Frequency across recorded turns.</div></div></div>
         <div class="rsi-tool-bars">${toolsHtml}</div>
       </div>
     `;
@@ -477,33 +483,36 @@ async function loadSettings() {
 
     $('#set-git-rev').textContent = `git ${d.git_rev || 'dev'}`;
     $('#set-cfg-path').textContent = `Config: ${d.config_path || '~/.modesty/config.toml'}`;
-    $('#set-base-url').value = cfg.base_url || '';
-    $('#set-model').value = cfg.model || '';
-    if ($('#set-thinking-level')) $('#set-thinking-level').value = cfg.thinking_level || 'high';
-    $('#set-tir-mode').value = cfg.tir_mode || 'kernel_merge';
-    $('#set-cwd').value = cfg.cwd || '';
-    $('#set-system-prompt').value = cfg.system_prompt || '';
+    if (!window.SettingsShell?.isDirty('settings')) {
+      $('#set-base-url').value = cfg.base_url || '';
+      $('#set-model').value = cfg.model || '';
+      if ($('#set-thinking-level')) $('#set-thinking-level').value = cfg.thinking_level || 'high';
+      $('#set-tir-mode').value = cfg.tir_mode || 'kernel_merge';
+      $('#set-cwd').value = cfg.cwd || '';
+      $('#set-system-prompt').value = cfg.system_prompt || '';
+    }
 
-    $('#set-auto-approve').checked = Boolean(cfg.auto_approve);
-    $('#set-auto-diff').checked = pol.auto_apply_verified_diff !== false;
-    $('#set-pol-write').value = pol.write_file || 'confirm';
-    $('#set-pol-exec').value = pol.exec_command || 'confirm';
-    if ($('#set-pol-plugin-read')) $('#set-pol-plugin-read').value = pol.plugin_tool_read || 'auto';
-    $('#set-pol-plugin').value = pol.plugin_tool || 'confirm';
-    $('#set-pol-msg').value = pol.send_message || 'confirm';
-    $('#set-workspaces').value = (pol.allowed_workspaces || []).join('\n');
-    $('#set-deny-patterns').value = (pol.deny_command_patterns || []).join('\n');
-    loadNousUsage();
+    if (!window.SettingsShell?.isDirty('approvals')) {
+      $('#set-auto-approve').checked = Boolean(cfg.auto_approve);
+      $('#set-auto-diff').checked = pol.auto_apply_verified_diff !== false;
+      $('#set-pol-write').value = pol.write_file || 'confirm';
+      $('#set-pol-exec').value = pol.exec_command || 'confirm';
+      if ($('#set-pol-plugin-read')) $('#set-pol-plugin-read').value = pol.plugin_tool_read || 'auto';
+      $('#set-pol-plugin').value = pol.plugin_tool || 'confirm';
+      $('#set-pol-msg').value = pol.send_message || 'confirm';
+      $('#set-workspaces').value = (pol.allowed_workspaces || []).join('\n');
+      $('#set-deny-patterns').value = (pol.deny_command_patterns || []).join('\n');
+    }
   } catch {}
 }
 
 
 /* ── Nous Portal usage (gateway snapshot collected on Omarchy) ─────────── */
 function nousUsd(v) {
-  return typeof v === 'number' && isFinite(v) ? `$${v.toFixed(2)}` : '—';
+  return typeof v === 'number' && isFinite(v) ? `$${v.toFixed(2)}` : '-';
 }
 function nousNum(v) {
-  return typeof v === 'number' && isFinite(v) ? v.toLocaleString('en-US') : '—';
+  return typeof v === 'number' && isFinite(v) ? v.toLocaleString('en-US') : '-';
 }
 async function loadNousUsage() {
   const body = $('#nous-body');
@@ -515,17 +524,17 @@ async function loadNousUsage() {
     const acct = d.account || {};
     if (d.available === false || acct.available === false) {
       $('#nous-fetched').textContent = 'unavailable';
-      body.innerHTML = '<p class="card-sub">Nous usage is unavailable right now — the collector snapshot has not arrived yet.</p>';
+      body.innerHTML = '<p class="card-sub">Nous usage is unavailable right now. The collector snapshot has not arrived yet.</p>';
       return;
     }
-    const when = d.fetched_at ? new Date(d.fetched_at * 1000).toLocaleString() : '—';
+    const when = d.fetched_at ? new Date(d.fetched_at * 1000).toLocaleString() : '-';
     $('#nous-fetched').textContent = (d.stale ? 'stale · ' : '') + when;
     const rows = [];
     rows.push(`<div class="form-grid two-col">
-      <label><span>Plan</span><div>${escHtml(acct.plan || '—')}${acct.monthly_charge_usd ? ` · ${nousUsd(acct.monthly_charge_usd)}/mo` : ''}</div></label>
+      <label><span>Plan</span><div>${escHtml(acct.plan || '-')}${acct.monthly_charge_usd ? ` · ${nousUsd(acct.monthly_charge_usd)}/mo` : ''}</div></label>
       <label><span>Usable credits</span><div>${nousUsd(acct.total_usable_credits_usd)}</div></label>
       <label><span>Member spend (period)</span><div>${nousUsd(acct.member_spend_usd)}</div></label>
-      <label><span>Renews</span><div>${acct.renews_at ? escHtml(String(acct.renews_at).slice(0, 10)) : '—'}</div></label>
+      <label><span>Renews</span><div>${acct.renews_at ? escHtml(String(acct.renews_at).slice(0, 10)) : '-'}</div></label>
     </div>`);
     for (const w of acct.windows || []) {
       const pct = Math.max(0, Math.min(100, Number(w.used_percent) || 0));
@@ -570,8 +579,10 @@ async function saveModelSettings() {
     }
     await loadModels(true);
     msg.textContent = d.restart_needed
-      ? 'Saved (restart modesty service to apply endpoint/TIR changes)'
-      : 'Saved & applied live!';
+      ? 'Saved. Restart the gateway to use the new endpoint or tool setting.'
+      : 'Saved';
+    window.SettingsShell?.markSaved('settings');
+    showToast(msg.textContent, 'success');
   } catch (err) {
     msg.textContent = `⚠ ${err.message}`;
   }
@@ -623,16 +634,99 @@ async function savePolicySettings() {
     renderAutoExecBtn();
     const setAuto = $('#set-auto-approve');
     if (setAuto) setAuto.checked = autoApproveEnabled;
-    msg.textContent = 'Safety policy applied live & saved!';
+    msg.textContent = 'Saved';
+    window.SettingsShell?.markSaved('approvals');
+    showToast('Permissions saved', 'success');
   } catch (err) {
     msg.textContent = `⚠ ${err.message}`;
   }
+}
+
+/* ── Legal & Licenses Card (Settings) ─────────────────────────────────── */
+
+function openLegalExternalUrl(url) {
+  if (!url) return;
+  if (window.modestyDesktop && typeof window.modestyDesktop.openPath === 'function') {
+    window.modestyDesktop.openPath(url).catch(() => {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    });
+  } else {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+}
+
+function mountLegalLicensesCard() {
+  if (document.getElementById('legal-licenses-card')) return;
+  const col = document.querySelector('#view-about .page-column');
+  if (!col) return;
+
+  const card = document.createElement('section');
+  card.className = 'set-section legal-licenses-card';
+  card.id = 'legal-licenses-card';
+  card.setAttribute('aria-labelledby', 'legal-licenses-title');
+  card.innerHTML = `
+    <div class="card-head"><div><h3 id="legal-licenses-title">Legal and licenses</h3><div class="card-sub">481 crates and 6 fonts.</div></div></div>
+    <div class="set-group">
+    <div class="legal-links-grid">
+      <a class="legal-link-key" href="https://onyxisystems.com/terms" target="_blank" rel="noopener noreferrer" data-legal-url="https://onyxisystems.com/terms">
+        <span class="legal-link-label">Terms of Service</span>
+        <span class="legal-link-url">onyxisystems.com/terms</span>
+      </a>
+      <a class="legal-link-key" href="https://onyxisystems.com/privacy" target="_blank" rel="noopener noreferrer" data-legal-url="https://onyxisystems.com/privacy">
+        <span class="legal-link-label">Privacy Policy</span>
+        <span class="legal-link-url">onyxisystems.com/privacy</span>
+      </a>
+      <a class="legal-link-key" href="https://onyxisystems.com/security" target="_blank" rel="noopener noreferrer" data-legal-url="https://onyxisystems.com/security">
+        <span class="legal-link-label">Security and vulnerability disclosure</span>
+        <span class="legal-link-url">onyxisystems.com/security (security@onyxisystems.com)</span>
+      </a>
+    </div>
+    <div class="legal-disclaimer">
+      <strong>AI Output Disclaimer:</strong> AI responses are generated probabilistically and may contain errors or omissions. Modesty outputs do not constitute licensed legal, tax, accounting, financial, or medical advice. Verify critical outputs independently.
+    </div>
+    <details class="legal-notices-disclosure" id="legal-notices-details">
+      <summary class="legal-notices-summary">
+        <span>Third-party notices and fonts</span>
+        <span class="disclosure-chev" aria-hidden="true">&#9662;</span>
+      </summary>
+      <div class="legal-notices-body">
+        <p><strong>Modesty Software:</strong> Copyright (c) 2026 Onyx Intelligence Systems LLC. All rights reserved. Versions released before 2026-12-15 remain governed by the MIT License.</p>
+        <p><strong>Rust Dependencies (481 external crates):</strong> Audited against <code>deny.toml</code> v2. Includes 5 unmodified <strong>MPL-2.0</strong> crates (<code>cssparser</code>, <code>cssparser-macros</code>, <code>dtoa-short</code>, <code>option-ext</code>, <code>selectors</code>) with source available per MPL-2.0 Section 3.2.</p>
+        <p><strong>Multi-License Elections:</strong> <code>r-efi</code> elects <code>MIT</code> or <code>Apache-2.0</code> (never <code>LGPL-2.1-or-later</code>); <code>ryu</code> elects <code>Apache-2.0</code> (never <code>BSL-1.0</code>). Additional permissive dependencies include <code>webpki-roots</code> (<code>CDLA-Permissive-2.0</code>), <code>target-lexicon</code> (<code>Apache-2.0 WITH LLVM-exception</code>), <code>foldhash</code> and <code>zlib-rs</code> (<code>Zlib</code>), and <code>Unicode-3.0</code> crates.</p>
+        <p><strong>Bundled Fonts (6 SIL OFL 1.1 fonts):</strong></p>
+        <ul class="legal-font-list">
+          <li><strong>Chakra Petch</strong> (<code>ChakraPetch</code>): Copyright 2018 The Chakra Petch Project Authors</li>
+          <li><strong>Fraunces</strong>: Copyright 2018 The Fraunces Project Authors</li>
+          <li><strong>Nunito</strong>: Copyright 2014 The Nunito Project Authors</li>
+          <li><strong>Lora</strong>: Copyright 2011 The Lora Project Authors (Reserved Font Name "Lora")</li>
+          <li><strong>Karla</strong>: Copyright 2019 The Karla Project Authors</li>
+          <li><strong>Atkinson Hyperlegible</strong> (<code>AtkinsonHyperlegible</code>): Copyright 2020 Braille Institute of America, Inc.</li>
+        </ul>
+      </div>
+    </details>
+    </div>
+  `;
+
+  card.addEventListener('click', (e) => {
+    const link = e.target.closest('a[data-legal-url]');
+    if (!link) return;
+    if (window.modestyDesktop && typeof window.modestyDesktop.openPath === 'function') {
+      e.preventDefault();
+      openLegalExternalUrl(link.dataset.legalUrl);
+    }
+  });
+
+  col.appendChild(card);
 }
 
 /* ── Settings Submenu Ergonomics (Memory KB meter, Audit filters, Plugin tabs) ── */
 document.addEventListener('DOMContentLoaded', () => {
   $('#set-auto-approve')?.addEventListener('change', (e) => showAutoApprove(e.target.checked));
   for (const id of AUTO_APPROVE_SELECTS) $(id)?.addEventListener('change', showAutoApproveSwitch);
+  mountLegalLicensesCard();
+  window.SettingsShell?.onDiscard('settings', loadSettings);
+  window.SettingsShell?.onDiscard('approvals', loadSettings);
+  window.SettingsShell?.onDiscard('memory', loadMemory);
   const memTa = $('#mem-memory');
   if (memTa) {
     memTa.addEventListener('input', updateMemoryKbMeter);

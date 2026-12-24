@@ -450,7 +450,7 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "subagent",
-                        "description": "Delegate subtasks to concurrent specialist subagents and inspect or steer them. Actions: spawn, wait, list, inspect, steer, pause, resume, stop, kill.",
+                        "description": "Delegate subtasks to concurrent specialist subagents and inspect or steer them. When a task splits into independent pieces, spawn one per piece with wait=false, then wait on them, instead of doing the pieces one by one. Actions: spawn, wait, list, inspect, steer, pause, resume, stop, kill.",
                         "parameters": {
                             "type": "object",
                             "properties": {
@@ -502,14 +502,53 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "job",
-                        "description": "Create and manage durable crash-resumable jobs in jobs.db (git worktree checkpoints, narrative stream). Actions: create, start, resume, list, status, reports, narrative, narrate, amend, control. Approvals/verification require a human.",
+                        "description": "Create and manage durable jobs: multi-step work that is journaled in jobs.db and resumes after a crash, restart or reboot. Use one for work you expect to take more than about ten minutes or many steps, instead of one long turn. Typical use: create (goal + steps), then start, then status. Actions: create, start, resume, list, status, reports, narrative, narrate, amend, control. Approvals and verification need a person.",
                         "parameters": {
                             "type": "object",
                             "properties": {
                                 "action": {"type": "string", "enum": ["create", "start", "resume", "list", "status", "reports", "narrative", "narrate", "amend", "control"]},
                                 "job_id": {"type": "string", "description": "Job UUID"},
                                 "goal": {"type": "string", "description": "High-level job goal (create)"},
-                                "steps": {"type": "array", "items": {"type": "object"}, "description": "JobPlan StepSpec array (create/amend)"},
+                                "steps": {
+                                    "type": "array",
+                                    "description": "Ordered steps (create/amend). Each step needs only `action`; `id`, `class` and `idempotency` are filled in. Example: [{\"id\":\"write\",\"action\":{\"kind\":\"write_file\",\"path\":\"out.txt\",\"content\":\"hi\"}},{\"id\":\"build\",\"action\":{\"kind\":\"agent_milestone\",\"prompt\":\"Implement the parser\",\"verify_cmd\":\"cargo test\"}},{\"id\":\"check\",\"action\":{\"kind\":\"noop\"},\"expect\":{\"command\":\"cargo test\"}}]",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "id": {"type": "string", "description": "Short unique step id"},
+                                            "title": {"type": "string"},
+                                            "action": {
+                                                "type": "object",
+                                                "description": "What the step does. write_file: path, content. shell: command. agent_milestone: prompt (a sub-task run by the agent), optional max_turns and verify_cmd. append_record: path, record. sleep_ms: ms. noop: nothing (use with expect).",
+                                                "properties": {
+                                                    "kind": {"type": "string", "enum": ["write_file", "shell", "agent_milestone", "append_record", "sleep_ms", "noop"]},
+                                                    "path": {"type": "string", "description": "File path relative to the job workdir"},
+                                                    "content": {"type": "string"},
+                                                    "command": {"type": "string"},
+                                                    "prompt": {"type": "string"},
+                                                    "max_turns": {"type": "integer"},
+                                                    "verify_cmd": {"type": "string"},
+                                                    "record": {"type": "string"},
+                                                    "ms": {"type": "integer"}
+                                                },
+                                                "required": ["kind"]
+                                            },
+                                            "class": {"type": "string", "enum": ["plain", "side_effecting", "confirm_first", "speculable", "verify", "agent_milestone"], "description": "Optional. confirm_first makes the step wait for a person to approve it."},
+                                            "expect": {
+                                                "type": "object",
+                                                "description": "Final step only: what an independent verifier checks. Give file (with exists, contains or equals) or command (must exit 0).",
+                                                "properties": {
+                                                    "file": {"type": "string"},
+                                                    "exists": {"type": "boolean"},
+                                                    "contains": {"type": "string"},
+                                                    "equals": {"type": "string"},
+                                                    "command": {"type": "string"}
+                                                }
+                                            }
+                                        },
+                                        "required": ["action"]
+                                    }
+                                },
                                 "workdir": {"type": "string", "description": "Working dir within scope (create)"},
                                 "git_repo": {"type": "string", "description": "Git repo root for worktree checkpoints (create)"},
                                 "git_base_ref": {"type": "string", "description": "Base git ref (default HEAD, create)"},
@@ -713,7 +752,7 @@ impl ModestyRuntime {
     }
 
     /// MOD-262: `true` when the named extended built-in tool belongs to an
-    /// enabled extension domain (sites/peers/proactivity) or to no domain at all.
+    /// enabled extension domain (sites/peers/proactivity/self-modify) or to no domain at all.
     /// Disabled-domain tools are hidden from every advertised catalog and from
     /// `describe_tool`, and their dispatch is hard-denied.
     pub(crate) fn extended_tool_enabled_for_controls(&self, name: &str) -> bool {
@@ -722,6 +761,7 @@ impl ModestyRuntime {
             "tailscale_site" => c.sites_enabled,
             "peer_list" | "peer_message" => c.peers_enabled,
             "loop_track" => c.proactivity_enabled,
+            "self_rebuild" => c.self_modify_enabled,
             _ => true,
         }
     }
@@ -742,6 +782,9 @@ impl ModestyRuntime {
         scope: Option<&ScopeDefinition>,
     ) -> Vec<String> {
         if let Some(sc) = scope {
+            if sc.restrict_plugins && sc.enabled_plugins.is_empty() {
+                return Vec::new();
+            }
             let has_explicit_allowlist = !sc.enabled_plugins.is_empty()
                 && !sc
                     .enabled_plugins
@@ -768,11 +811,16 @@ impl ModestyRuntime {
         let Some(sc) = scope else {
             return plugin_specs;
         };
-        if sc.enabled_plugins.is_empty()
-            || sc
-                .enabled_plugins
-                .iter()
-                .any(|p| p.trim() == "*" || p.trim().eq_ignore_ascii_case("all"))
+        if sc.enabled_plugins.is_empty() {
+            if sc.restrict_plugins {
+                return Vec::new();
+            }
+            return plugin_specs;
+        }
+        if sc
+            .enabled_plugins
+            .iter()
+            .any(|p| p.trim() == "*" || p.trim().eq_ignore_ascii_case("all"))
         {
             return plugin_specs;
         }
@@ -804,12 +852,15 @@ impl ModestyRuntime {
             plugins.openai_tool_specs_compact(Some(&eager))
         };
         let filtered = Self::filter_plugin_specs_for_scope(plugin_specs, scope);
+        let allow_web_egress = scope.is_none_or(|s| s.allow_web_egress);
         let proprio_enabled = self.senses.proprio_config().enabled;
         // MOD-262: disabled extension domains hide their tools from the full catalog too.
-        let controls_clean = proprio_enabled
+        let controls_clean = allow_web_egress
+            && proprio_enabled
             && self.extended_tool_enabled_for_controls("tailscale_site")
             && self.extended_tool_enabled_for_controls("peer_list")
-            && self.extended_tool_enabled_for_controls("loop_track");
+            && self.extended_tool_enabled_for_controls("loop_track")
+            && self.extended_tool_enabled_for_controls("self_rebuild");
         if filtered.is_empty() && controls_clean {
             Cow::Borrowed(Self::builtin_tool_specs_ref())
         } else {
@@ -821,6 +872,7 @@ impl ModestyRuntime {
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
                     (proprio_enabled || name != "body_state")
+                        && (allow_web_egress || !matches!(name, "web_search" | "web_fetch"))
                         && self.extended_tool_enabled_for_controls(name)
                 })
                 .cloned()
@@ -861,7 +913,8 @@ impl ModestyRuntime {
     /// - Always exposes the 12 everyday core primitives (`CORE_TURN_TOOL_NAMES`).
     /// - When `lean_gating` is `true` (Lean/Minimal/Auto-frontier), gates situational tools
     ///   (`plan_set`/`plan_step`, `goal_update`, `loop_track`) on the latched session flags;
-    ///   when `false` (`Standard`), includes them unconditionally (honoring `extension_controls`).
+    ///   when `false` (`Standard`), includes them unconditionally (honoring `extension_controls`),
+    ///   along with `subagent`.
     /// - Adds `describe_tool` for on-demand inspection of extended built-in tools.
     /// - Honors `MODESTY_EAGER_BUILTIN_TOOLS=1` to restore sending all built-in schemas eagerly.
     pub(crate) async fn turn_tool_specs_for_session_with_gating(
@@ -882,11 +935,16 @@ impl ModestyRuntime {
             return self.all_tool_specs_cow_for_scope(scope).await;
         }
 
+        let allow_web_egress = scope.is_none_or(|s| s.allow_web_egress);
+        let plugins_locked_empty =
+            scope.is_some_and(|s| s.restrict_plugins && s.enabled_plugins.is_empty());
         let eager = self.effective_eager_plugins_for_scope(scope);
         let allowed_plugins = scope
             .filter(|s| !s.enabled_plugins.is_empty())
             .map(|s| s.enabled_plugins.as_slice());
-        let (plugin_specs, has_deferred_plugins) = {
+        let (plugin_specs, has_deferred_plugins) = if plugins_locked_empty {
+            (Vec::new(), false)
+        } else {
             let plugins = self.plugins.lock().await;
             let specs = plugins.openai_tool_specs_compact(Some(&eager));
             let has_def = !plugins
@@ -904,6 +962,9 @@ impl ModestyRuntime {
                 .pointer("/function/name")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
+            if !allow_web_egress && matches!(name, "web_search" | "web_fetch") {
+                continue;
+            }
             let include = if lean_gating {
                 Self::CORE_TURN_TOOL_NAMES.contains(&name)
                     || (has_active_plan && matches!(name, "plan_set" | "plan_step"))
@@ -915,6 +976,10 @@ impl ModestyRuntime {
             } else {
                 Self::CORE_TURN_TOOL_NAMES.contains(&name)
                     || matches!(name, "plan_set" | "plan_step" | "goal_update")
+                    // Offered up front in Standard: left behind `describe_tool`, the model
+                    // works through independent subtasks one by one and the engine's spare
+                    // slots sit idle.
+                    || name == "subagent"
                     || (name == "loop_track" && self.extended_tool_enabled_for_controls(name))
                     || (has_deferred_plugins && name == "mcp_plugin")
             };
@@ -1211,6 +1276,7 @@ mod tools_spec_tests {
         for t in ["plan_set", "plan_step", "goal_update", "loop_track"] {
             assert!(std_idle.contains(&t.to_string()));
         }
+        assert!(std_idle.contains(&"subagent".to_string()));
 
         // Direct lean_gating = true vs false.
         let gated_none = tool_names(
@@ -1222,6 +1288,8 @@ mod tools_spec_tests {
         }
         assert!(gated_none.contains(&"read_file".to_string()));
         assert!(gated_none.contains(&"describe_tool".to_string()));
+        // Lean gating keeps `subagent` deferred behind `describe_tool`.
+        assert!(!gated_none.contains(&"subagent".to_string()));
 
         // Lean mode on TIR & local non-TIR gates situational tools by flag.
         rt.set_harness_mode(HarnessMode::Lean).await;

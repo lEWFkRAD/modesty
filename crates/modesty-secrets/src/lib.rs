@@ -713,6 +713,118 @@ impl SecretRedactor {
         }
     }
 
+    /// Register a secret literal along with its JSON-escaped and percent-encoded variants
+    /// so credentials appearing inside JSON payloads or URLs are also redacted.
+    pub fn add_literal_with_variants(&mut self, literal: &str) {
+        if literal.len() < 6 {
+            return;
+        }
+        self.add_literal(literal);
+        if let Ok(json_quoted) = serde_json::to_string(literal) {
+            if let Some(inner) = json_quoted
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+            {
+                if inner != literal {
+                    self.add_literal(inner);
+                }
+            }
+        }
+        let pct_upper = percent_encode_unreserved(literal, true);
+        if pct_upper != literal {
+            self.add_literal(&pct_upper);
+        }
+        let pct_lower = percent_encode_unreserved(literal, false);
+        if pct_lower != literal && pct_lower != pct_upper {
+            self.add_literal(&pct_lower);
+        }
+    }
+
+    /// Load sensitive values (such as `SUDO_PASSWORD` or long `PASSWORD`/`SECRET`/`TOKEN`/`KEY`
+    /// entries containing a digit) from an env file (e.g. `~/.hermes/.env`) into the redactor.
+    /// Returns the number of values loaded; silently returns 0 if the file is absent or unreadable.
+    pub fn load_private_env_file(&mut self, env_path: &Path) -> usize {
+        let Ok(content) = std::fs::read_to_string(env_path) else {
+            return 0;
+        };
+        let mut loaded = 0usize;
+        for raw_line in content.lines() {
+            let line = raw_line.trim_start();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let line = line
+                .strip_prefix("export")
+                .filter(|rest| rest.starts_with(|c: char| c.is_ascii_whitespace()))
+                .map(str::trim_start)
+                .unwrap_or(line);
+            let Some((raw_key, raw_val)) = line.split_once('=') else {
+                continue;
+            };
+            let key = raw_key.trim();
+            if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                continue;
+            }
+            let is_secret_key = ["PASSWORD", "PASSWD", "SECRET", "TOKEN", "KEY"]
+                .iter()
+                .any(|suffix| key.ends_with(suffix));
+            if !is_secret_key {
+                continue;
+            }
+            let val_trimmed = raw_val.trim_start();
+            let value = if let Some(rest) = val_trimmed.strip_prefix('"') {
+                rest.split('"').next().unwrap_or("")
+            } else if let Some(rest) = val_trimmed.strip_prefix('\'') {
+                rest.split('\'').next().unwrap_or("")
+            } else {
+                // Strip inline `#` comment preceded by whitespace.
+                let mut end = val_trimmed.len();
+                let bytes = val_trimmed.as_bytes();
+                for idx in 1..bytes.len() {
+                    if bytes[idx] == b'#' && bytes[idx - 1].is_ascii_whitespace() {
+                        end = idx;
+                        break;
+                    }
+                }
+                val_trimmed[..end].trim()
+            };
+            let accept = if key == "SUDO_PASSWORD" {
+                value.len() >= 6
+            } else {
+                value.len() >= 16 && value.bytes().any(|b| b.is_ascii_digit())
+            };
+            if accept {
+                self.add_literal_with_variants(value);
+                loaded += 1;
+            }
+        }
+        loaded
+    }
+
+    /// Load host-local sensitive literals that live outside `vault.enc`:
+    /// - `<data_dir>/gateway_token`
+    /// - `$MODESTY_PRIVATE_ENV_FILE` (or `~/.hermes/.env` if present)
+    pub fn load_host_private_literals(&mut self, data_dir: &Path) {
+        if let Ok(tok) = std::fs::read_to_string(data_dir.join("gateway_token")) {
+            let trimmed = tok.trim();
+            if trimmed.len() >= 6 {
+                self.add_literal_with_variants(trimmed);
+            }
+        }
+        let env_path = std::env::var_os("MODESTY_PRIVATE_ENV_FILE")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .or_else(|| std::env::var_os("USERPROFILE"))
+                    .filter(|v| !v.is_empty())
+                    .map(|h| PathBuf::from(h).join(".hermes").join(".env"))
+            });
+        if let Some(path) = env_path {
+            self.load_private_env_file(&path);
+        }
+    }
+
     pub fn scrub(&self, text: &str) -> String {
         self.scrub_cow(text).into_owned()
     }
@@ -735,6 +847,23 @@ impl SecretRedactor {
 /// Match `-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----` up to its matching `END` marker
 /// (or up to a bounded window if truncated mid-stream/log so partial private keys never leak).
 /// Bounded scan window prevents O(N^2) DoS on adversarial inputs.
+fn percent_encode_unreserved(input: &str, uppercase: bool) -> String {
+    const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
+    const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+    let hex = if uppercase { HEX_UPPER } else { HEX_LOWER };
+    let mut out = String::with_capacity(input.len());
+    for &b in input.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(hex[(b >> 4) as usize] as char);
+            out.push(hex[(b & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
 fn match_pem_private_key(s: &str, pos: usize) -> Option<usize> {
     const MAX_PEM_HEADER_LABEL: usize = 64;
     const MAX_PEM_SCAN_BYTES: usize = 16_384;
@@ -1355,5 +1484,43 @@ mod tests {
         val["kdf_params"]["t_cost"] = serde_json::json!(2);
         std::fs::write(&p, serde_json::to_string_pretty(&val).unwrap()).unwrap();
         assert!(SecretVault::open_or_create_with_passphrase(&p, "strong-passphrase").is_err());
+    }
+
+    #[test]
+    fn load_private_env_file_and_gateway_token_scrub_passwords_and_variants() {
+        let dir = tempfile::tempdir().unwrap();
+        let env_path = dir.path().join(".env");
+        std::fs::write(
+            &env_path,
+            concat!(
+                "# comment\n",
+                "SUDO_PASSWORD=\"p@ss!word#9\"\n",
+                "export MY_API_TOKEN='tok_long_secret_123456789' # inline comment\n",
+                "PLACEHOLDER_KEY=localonlynodigitsvalue\n",
+                "SHORT_TOKEN=abc12\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("gateway_token"), "gw-tok-9876543210\n").unwrap();
+
+        let mut r = SecretRedactor::default_patterns();
+        let n = r.load_private_env_file(&env_path);
+        assert_eq!(n, 2);
+        r.load_host_private_literals(dir.path());
+
+        assert_eq!(r.scrub("typed p@ss!word#9 here"), "typed [REDACTED] here");
+        assert_eq!(
+            r.scrub("url=https://x/p%40ss%21word%239/ok"),
+            "url=https://x/[REDACTED]/ok"
+        );
+        assert_eq!(
+            r.scrub("tok=tok_long_secret_123456789 gw=gw-tok-9876543210"),
+            "tok=[REDACTED] gw=[REDACTED]"
+        );
+        // Placeholder without digits must not be added
+        assert_eq!(
+            r.scrub("keep localonlynodigitsvalue"),
+            "keep localonlynodigitsvalue"
+        );
     }
 }

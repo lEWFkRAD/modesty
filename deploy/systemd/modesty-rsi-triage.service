@@ -1,0 +1,13 @@
+[Unit]
+Description=Modesty offline RSI triage & fast-loop cadence pass
+After=network.target
+
+# Bounded offline RSI cadence (coevolution_router -> rsi_fast_loop offline preflight -> triage_loop ingest & digest).
+# NOT installed or enabled by default. To install for your user session:
+#   cp deploy/systemd/modesty-rsi-triage.{service,timer} ~/.config/systemd/user/
+#   systemctl --user enable --now modesty-rsi-triage.timer
+# Never auto-mutates skills/, ORDERS.md, ~/modesty/, or restarts services.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/flock -n %t/modesty-rsi-triage.lock /usr/bin/python3 %h/modesty/scripts/rsi_cadence.py --data-dir %h/.modesty --json

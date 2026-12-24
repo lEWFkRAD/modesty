@@ -62,7 +62,7 @@ async fn end_to_end_secrets_redaction_and_rsi() {
     assert!(!recent[0].tir_hops[0].summary.contains(raw_secret));
 
     let out_jsonl = dir.path().join("traces.jsonl");
-    let count = rt.rsi.export_jsonl(&out_jsonl, 100).unwrap();
+    let count = rt.rsi.export_jsonl(&out_jsonl, 100, &redactor).unwrap();
     assert_eq!(count, 1);
     let dumped = fs::read_to_string(&out_jsonl).unwrap();
     assert!(!dumped.contains(raw_secret));

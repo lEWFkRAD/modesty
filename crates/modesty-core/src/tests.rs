@@ -1156,6 +1156,9 @@ async fn job_tool_create_narrate_amend_and_refuses_self_approval() {
         denied_subpaths: vec![],
         hindsight_bank: "hermes".to_string(),
         no_rsi_export: true,
+        local_only: false,
+        allow_web_egress: true,
+        restrict_plugins: false,
         locked_reason: None,
         accent_hint: String::new(),
         enabled_plugins: vec![],
@@ -3278,7 +3281,8 @@ async fn local_non_tir_model_disables_basalt_tir_header_and_refreshes_prompt_cac
     let (sys_tir, _) = rt
         .session_system_prompt_and_memory_delta_for_profile(&sid, None, &tir_profile)
         .await;
-    assert!(sys_tir.contains("local Barbatos"));
+    assert!(sys_tir.contains("in-GPU TIR"));
+    assert!(!sys_tir.contains("NOT Basalt TIR"));
 
     // Switch active model to local non-TIR llama3-70b: prompt cache MUST refresh!
     rt.set_model("llama3-70b").await;
@@ -3320,6 +3324,9 @@ async fn list_dir_enforces_scope_confinement() {
         denied_subpaths: vec![],
         hindsight_bank: "hermes".into(),
         no_rsi_export: true,
+        local_only: false,
+        allow_web_egress: true,
+        restrict_plugins: false,
         locked_reason: None,
         accent_hint: String::new(),
         enabled_plugins: vec![],
@@ -3760,7 +3767,7 @@ async fn reasoning_only_retry_counter_resets_after_productive_round() {
                         "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"call_reset_{step}\",\"type\":\"function\",\"function\":{{\"name\":\"read_file\",\"arguments\":\"{{\\\"path\\\":\\\"missing-{step}.txt\\\"}}\"}}}}]}}}}]}}\n\ndata: [DONE]\n\n"
                     )
             } else {
-                "data: {\"choices\":[{\"delta\":{\"content\":\"All 3 stalls recovered.\"}}]}\n\ndata: [DONE]\n\n".to_string()
+                "data: {\"choices\":[{\"delta\":{\"content\":\"All 3 stalls recovered; both files were not found.\"}}]}\n\ndata: [DONE]\n\n".to_string()
             };
             let resp_ok = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -3784,7 +3791,10 @@ async fn reasoning_only_retry_counter_resets_after_productive_round() {
     let trace = rt.run_turn(&sid, "Run multi-step task", tx).await.unwrap();
     server.await.unwrap();
 
-    assert_eq!(trace.response_preview, "All 3 stalls recovered.");
+    assert_eq!(
+        trace.response_preview,
+        "All 3 stalls recovered; both files were not found."
+    );
 }
 
 #[tokio::test]
@@ -4456,9 +4466,12 @@ async fn lean_qwen4_harness_gates_tools_and_scales_context_and_budgets() {
         "stale Twin-Reactor mention removed"
     );
     assert!(!sys.contains("tax_lookup"), "ghost tool tax_lookup removed");
-    assert!(sys.contains("SELF-MODIFICATION:"));
+    assert!(
+        !sys.contains("SELF-MODIFICATION:"),
+        "commercial default prompt omits self-modification instructions"
+    );
     assert!(sys.contains("ATTACHMENTS"));
-    assert!(sys.contains("AUTHORITY:"));
+    assert!(sys.contains("AUTHORITY & BOUNDARIES:"));
 
     // 2. Default context window matches 256K Barbatos, compaction scales to 70%.
     let cfg = ModestyConfig::default();
@@ -4581,7 +4594,7 @@ async fn lean_qwen4_harness_gates_tools_and_scales_context_and_budgets() {
         .collect();
     assert_eq!(
         lean_names.len(),
-        ModestyRuntime::CORE_TURN_TOOL_NAMES.len() + 5
+        ModestyRuntime::CORE_TURN_TOOL_NAMES.len() + 6
     );
     assert!(lean_names.contains(&"read_file"));
     assert!(lean_names.contains(&"edit_file"));
@@ -4593,7 +4606,8 @@ async fn lean_qwen4_harness_gates_tools_and_scales_context_and_budgets() {
     assert!(lean_names.contains(&"goal_update"));
     assert!(lean_names.contains(&"loop_track"));
     assert!(!lean_names.contains(&"tailscale_site"));
-    assert!(!lean_names.contains(&"subagent"));
+    // `subagent` is offered up front in Standard so independent subtasks get fanned out.
+    assert!(lean_names.contains(&"subagent"));
 
     let with_plan_goal = rt.turn_tool_specs_for_session(None, true, true, true).await;
     assert_eq!(
@@ -4665,8 +4679,10 @@ async fn ordinary_and_speculative_tool_catalogs_match_and_stay_lean() {
             profile.raw_model
         );
         let spec_bytes = serde_json::to_vec(&*speculative).unwrap().len();
+        // Under 60% of the full catalog: the lean surface carries `subagent` up front in
+        // Standard, which alone is about a tenth of the full catalog.
         assert!(
-            spec_bytes * 2 < full_bytes,
+            spec_bytes * 5 < full_bytes * 3,
             "speculative catalog for {} should use lean discovery ({spec_bytes} bytes) \
              instead of the full scoped catalog ({full_bytes} bytes)",
             profile.raw_model
@@ -5054,9 +5070,16 @@ fn proactivity_phase2_verification_profiles_and_bounded_gate() {
         .get("personal")
         .unwrap()
         .effective_verification_profile();
+    // Every scope shares the one standard profile.
+    assert_eq!(code_prof, VerificationProfile::standard());
+    assert_eq!(acct_prof, code_prof);
+    assert_eq!(pers_prof, code_prof);
     assert_eq!(code_prof.mode, VerificationMode::EnforceAfterMutation);
-    assert_eq!(acct_prof.mode, VerificationMode::EnforceAfterMutation);
-    assert_eq!(pers_prof.mode, VerificationMode::Off);
+    // An operator can still switch the gate off for a scope in scopes.toml.
+    let pers_prof = VerificationProfile {
+        mode: VerificationMode::Off,
+        ..VerificationProfile::standard()
+    };
 
     // 1. Unverified mutation triggers at most 1 nudge (never loops).
     let mut t1 = TurnVerifyTracker::default();
@@ -5107,6 +5130,85 @@ fn proactivity_phase2_verification_profiles_and_bounded_gate() {
     assert_eq!(attach.0, "deliverable_attach_nudged");
     t5.record_attach("report.html");
     assert!(t5.unattached_deliverables().is_empty());
+}
+
+#[test]
+fn unscoped_turns_enforce_verification_and_disclose_unverified_changes() {
+    use crate::runtime::turn_loop::TurnVerifyTracker;
+
+    // Turns with no active scope and every built-in scope get the same enforcing profile.
+    let unscoped = VerificationProfile::standard();
+    assert_eq!(unscoped.mode, VerificationMode::EnforceAfterMutation);
+    for def in ScopesFile::builtin_defaults().scopes.values() {
+        assert_eq!(def.effective_verification_profile(), unscoped);
+    }
+    let pers_prof = VerificationProfile {
+        mode: VerificationMode::Off,
+        ..VerificationProfile::standard()
+    };
+
+    // A code mutation with no check afterward is nudged once, then disclosed.
+    let mut t = TurnVerifyTracker::default();
+    t.record_mutation(&["src/lib.rs".to_string()], false);
+    let nudge = t.next_gate_nudge(&unscoped, false, "default").unwrap();
+    assert_eq!(nudge.0, "verification_nudged");
+    let notice = t
+        .final_unverified_notice(&unscoped, false, "Done, I updated the parser.")
+        .unwrap();
+    assert!(notice.contains("not verified"));
+    assert!(notice.contains("src/lib.rs"));
+
+    // No notice when the reply already says so, on the fast path, or when the scope is off.
+    assert!(t
+        .final_unverified_notice(&unscoped, false, "Edited it, but I did not run the tests.")
+        .is_none());
+    assert!(t
+        .final_unverified_notice(&unscoped, true, "Done.")
+        .is_none());
+    assert!(t
+        .final_unverified_notice(&pers_prof, false, "Done.")
+        .is_none());
+
+    // A passing check clears it.
+    t.record_verify_outcome(true);
+    assert!(t
+        .final_unverified_notice(&unscoped, false, "Done.")
+        .is_none());
+
+    // A failing last check is disclosed as a failure.
+    let mut f = TurnVerifyTracker::default();
+    f.record_mutation(&["a.py".to_string(), "b.py".to_string()], false);
+    f.record_verify_outcome(false);
+    let failed = f
+        .final_unverified_notice(&unscoped, false, "All set.")
+        .unwrap();
+    assert!(failed.contains("failed"));
+
+    // A turn that changed nothing gets no notice.
+    assert!(TurnVerifyTracker::default()
+        .final_unverified_notice(&unscoped, false, "Here is the answer.")
+        .is_none());
+}
+
+#[test]
+fn running_a_changed_file_counts_as_a_check() {
+    use crate::runtime::turn_loop::command_exercises_mutated_path as exercises;
+    let changed = vec!["/work/add.py".to_string(), "shell:sed -i x".to_string()];
+    assert!(exercises("python3 /work/add.py", &changed));
+    assert!(exercises(
+        "cd /work && python3 -c \"import add; assert add.add(2, 3) == 5\" # add.py",
+        &changed
+    ));
+    assert!(exercises("FOO=1 timeout 10 node add.py", &changed));
+    assert!(exercises(
+        "python3 -c \"import sys; sys.path.insert(0, '/work'); from add import add; print(add(1, 2))\"",
+        &changed
+    ));
+    // Reading or listing the file is not a check, and neither is running something else.
+    assert!(!exercises("cat /work/add.py", &changed));
+    assert!(!exercises("grep python /work/add.py", &changed));
+    assert!(!exercises("python3 other.py", &changed));
+    assert!(!exercises("python3 /work/add.py", &[]));
 }
 
 #[tokio::test]
@@ -5836,4 +5938,187 @@ async fn mcp_cross_server_calls_run_concurrently_while_one_server_stays_ordered(
     );
 
     reg.shutdown_all().await;
+}
+
+#[test]
+fn commercial_defaults_have_no_internal_paths_and_lock_accounting_scope() {
+    let cfg = ModestyConfig::default();
+    assert!(cfg.kernel_token_file.is_none());
+    assert!(!cfg.rsi_enabled, "RSI capture must be opt-in by default");
+    assert!(
+        !cfg.extension_controls.self_modify_enabled,
+        "self_rebuild must be disabled by default in commercial builds"
+    );
+
+    let defaults = ScopesFile::builtin_defaults();
+    for def in defaults.scopes.values() {
+        for r in def.allowed_roots.iter().chain(def.denied_subpaths.iter()) {
+            let lower = r.to_ascii_lowercase();
+            assert!(
+                !lower.contains("contoso") && !lower.contains("basalt-inkling"),
+                "internal identifier leaked in scope '{}': {r}",
+                def.name
+            );
+        }
+    }
+
+    let acct = defaults.get("accounting").unwrap();
+    assert!(acct.no_rsi_export);
+    assert!(acct.local_only);
+    assert!(!acct.allow_web_egress);
+    assert!(acct.restrict_plugins);
+
+    // Partial override in scopes.toml must preserve built-in accounting safety locks.
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("scopes.toml"),
+        "[scopes.accounting]\nallowed_roots = [\"~/client-books\"]\n",
+    )
+    .unwrap();
+    let loaded = ScopesFile::load_or_default(tmp.path());
+    let acct_ov = loaded.get("accounting").unwrap();
+    assert_eq!(acct_ov.allowed_roots, vec!["~/client-books".to_string()]);
+    assert!(acct_ov.no_rsi_export);
+    assert!(acct_ov.local_only);
+    assert!(!acct_ov.allow_web_egress);
+    assert!(acct_ov.restrict_plugins);
+}
+
+#[tokio::test]
+async fn accounting_scope_blocks_cloud_models_web_egress_and_unlisted_plugins() {
+    let defaults = ScopesFile::builtin_defaults();
+    let acct = defaults.get("accounting").unwrap();
+
+    // 1. local_only refuses cloud models and public endpoints, permits loopback/Tailscale.
+    let cloud_prof =
+        crate::tool_adapt::ModelProfile::from_model_and_tir_mode("gemini/gemini-2.5-pro", "off");
+    assert!(crate::scopes::enforce_scope_model_locality(
+        Some(acct),
+        "gemini/gemini-2.5-pro",
+        "http://127.0.0.1:8010/v1",
+        &cloud_prof,
+    )
+    .is_err());
+    let or_prof = crate::tool_adapt::ModelProfile::from_model_and_tir_mode(
+        "openrouter/openai/gpt-4.1",
+        "off",
+    );
+    assert!(crate::scopes::enforce_scope_model_locality(
+        Some(acct),
+        "openrouter/openai/gpt-4.1",
+        "http://127.0.0.1:8010/v1",
+        &or_prof,
+    )
+    .is_err());
+    let local_prof =
+        crate::tool_adapt::ModelProfile::from_model_and_tir_mode("qwen4-35b-a3b", "kernel_merge");
+    assert!(crate::scopes::enforce_scope_model_locality(
+        Some(acct),
+        "qwen4-35b-a3b",
+        "https://api.public-vendor.example/v1",
+        &local_prof,
+    )
+    .is_err());
+    assert!(crate::scopes::enforce_scope_model_locality(
+        Some(acct),
+        "qwen4-35b-a3b",
+        "http://127.0.0.1:8010/v1",
+        &local_prof,
+    )
+    .is_ok());
+    assert!(crate::scopes::enforce_scope_model_locality(
+        Some(acct),
+        "qwen4-35b-a3b",
+        "http://100.64.0.20:8019/v1",
+        &local_prof,
+    )
+    .is_ok());
+
+    // 2. allow_web_egress = false denies web_search, web_fetch, send_message.
+    for req in [
+        EffectRequest::WebSearch {
+            query: "client tax".to_string(),
+            count: 3,
+        },
+        EffectRequest::WebFetch {
+            url: "https://example.com".to_string(),
+        },
+        EffectRequest::SendMessage {
+            gateway: "telegram".to_string(),
+            target: "123".to_string(),
+            text: "hi".to_string(),
+        },
+    ] {
+        assert!(
+            crate::scopes::enforce_scope_for_effect(Some(acct), ".", &req).is_err(),
+            "accounting scope must deny {}",
+            req.kind_name()
+        );
+    }
+
+    // 3. restrict_plugins = true with empty enabled_plugins denies all MCP plugins.
+    assert!(crate::scopes::enforce_scope_plugin_for_def(Some(acct), "browser").is_err());
+
+    // 4. Turn tool catalog hides web_search, web_fetch, and self_rebuild in accounting scope.
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = ModestyConfig {
+        data_dir: tmp.path().to_string_lossy().to_string(),
+        cwd: tmp.path().to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+    let specs = rt
+        .turn_tool_specs_for_session(Some(acct), false, false, false)
+        .await;
+    let names: Vec<&str> = specs
+        .iter()
+        .filter_map(|v| v.pointer("/function/name").and_then(|n| n.as_str()))
+        .collect();
+    assert!(!names.contains(&"web_search"));
+    assert!(!names.contains(&"web_fetch"));
+    assert!(!names.contains(&"self_rebuild"));
+}
+
+#[tokio::test]
+async fn self_rebuild_denied_when_disabled_and_firm_config_locks_rsi() {
+    let mut firm = ModestyConfig {
+        rsi_enabled: false,
+        ..Default::default()
+    };
+    firm.extension_controls.self_modify_enabled = false;
+
+    let mut user = ModestyConfig {
+        rsi_enabled: true,
+        ..Default::default()
+    };
+    user.extension_controls.self_modify_enabled = true;
+
+    let merged = ModestyConfig::merge_firm_and_local(firm, user);
+    assert!(!merged.rsi_enabled, "firm config must lock rsi_enabled");
+    assert!(
+        !merged.extension_controls.self_modify_enabled,
+        "firm config must lock self_modify_enabled"
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = ModestyConfig {
+        data_dir: tmp.path().to_string_lossy().to_string(),
+        cwd: tmp.path().to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+    let req = EffectRequest::SelfRebuild {
+        commit_message: "test".to_string(),
+        restart: false,
+        ui_only: false,
+    };
+    let out = rt
+        .execute_effect_with_plugins("sess-1", &req, "auto", None, None)
+        .await;
+    assert!(!out.ok);
+    assert!(
+        out.output.contains("self_modify_enabled = false"),
+        "expected self_modify_enabled denial, got: {}",
+        out.output
+    );
 }

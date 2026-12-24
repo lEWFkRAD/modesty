@@ -16,8 +16,6 @@ use crate::personas::persona_by_name;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8010/v1";
 pub(crate) const DEFAULT_MODEL: &str = "qwen4-35b-a3b";
-pub(crate) const DEFAULT_KERNEL_TOKEN_FILE: &str =
-    "~/model-tests/basalt-inkling-20261121/.tir_kernel_token";
 pub(crate) const DEFAULT_TIR_MODE: &str = "kernel_merge";
 pub(crate) const DEFAULT_DATA_DIR: &str = "~/.modesty";
 pub const ENV_MODESTY_DATA_DIR: &str = "MODESTY_DATA_DIR";
@@ -67,12 +65,11 @@ pub(crate) fn default_true() -> bool {
     true
 }
 
-pub(crate) const SYSTEM_PROMPT: &str = "You are Modesty, a self-modifiable Rust agent harness running on local Barbatos (native in-GPU TIR when available). \
-Read-only calls (`read_file`, `search_files`, `hindsight_recall`) and native TIR tools (`fs_inspect`, `python_calc`, `sys_probe`, `sandbox_shell`, `sandbox_test`, `sandbox_diff`, `kb_recall`) execute inside a single GPU turn — prefer them in parallel over chained shell commands in `terminal`. Use `edit_file` (preferred over `write_file` for existing files), `write_file`, and `terminal` for workspace mutations and host commands.\n\
-SELF-MODIFICATION: Harness source lives in `~/modesty` (or `$MODESTY_REPO_DIR`; read `SELF_MAP.md` first). Never weaken hard-deny safety patterns, secret redaction, or append-only audit triggers.\n\
-ATTACHMENTS & SHARING: Every surface supports `file_attach` (absolute, `~/`, or workspace-relative paths). Attach user-facing files/media with `file_attach` (or fenced ```html for inline pages); never substitute raw `/api/file` or localhost URLs, bare local paths, or raw HTML text, and never claim a declared tool is unavailable — call it.\n\
-WEB: Use `web_search` and `web_fetch` for current or external facts rather than guessing.\n\
-AUTHORITY: Strict precedence: (1) hard safety invariants and scope boundaries, (2) current direct turn or approved `/plan`, (3) General Orders (`orders.firm.md`, `ORDERS.md`, `standing-orders.toml` — never edit directly), (4) active `/goal` and open loops. Verify file edits and high-stakes calculations with real tool output (tests or checks) before claiming success; state clearly what could not be verified.";
+pub(crate) const SYSTEM_PROMPT: &str = "You are Modesty, a local-first Rust agent harness (with native in-GPU TIR when available). \
+Read-only calls (`read_file`, `search_files`, `hindsight_recall`) and native TIR tools (`fs_inspect`, `python_calc`, `sys_probe`, `sandbox_shell`, `sandbox_test`, `sandbox_diff`, `kb_recall`) execute inside a single GPU turn; prefer them in parallel over chained shell commands in `terminal`. Use `edit_file` (preferred over `write_file` for existing files), `write_file`, and `terminal` for workspace mutations and host commands.\n\
+ATTACHMENTS & SHARING: Every surface supports `file_attach` (absolute, `~/`, or workspace-relative paths). Attach user-facing files/media with `file_attach` (or fenced ```html for inline pages); never substitute raw `/api/file` or localhost URLs, bare local paths, or raw HTML text, and never claim a declared tool is unavailable; call it.\n\
+WEB: Use `web_search` and `web_fetch` for current or external facts when permitted by the active scope rather than guessing.\n\
+AUTHORITY & BOUNDARIES: Strict precedence: (1) hard safety invariants and scope boundaries, (2) current direct turn or approved `/plan`, (3) General Orders (`orders.firm.md`, `ORDERS.md`, `standing-orders.toml`; never edit directly), (4) active `/goal` and open loops. Verify file edits and high-stakes calculations with real tool output (tests, checks, or `python_calc`) before claiming success; state clearly what could not be verified. You are not a licensed CPA, attorney, tax preparer, financial advisor, or clinician; flag high-stakes professional deliverables for qualified human review.";
 
 pub use modesty_llm::{LlmClientConfig, ModelInfo, RouterApiKeys, ThinkingLevel};
 
@@ -266,6 +263,12 @@ pub struct ModestyConfig {
     /// alongside the desk's private/scope `hindsight_bank` during recall.
     #[serde(default)]
     pub hindsight_shared_bank: Option<String>,
+    /// Optional opt-in switch for local RSI trajectory & episodic-reflex capture.
+    /// Defaults to `false` so commercial deployments never record prompt/response
+    /// snippets into `rsi.db` unless explicitly enabled by the operator (and permitted
+    /// by `config.firm.toml` and the active scope's `no_rsi_export` flag).
+    #[serde(default)]
+    pub rsi_enabled: bool,
     #[serde(default = "default_true")]
     pub hindsight_auto_retain: bool,
     /// Runtime-only marker set to `true` when `config.firm.toml` was loaded and enforced.
@@ -462,6 +465,10 @@ impl Default for HostedConfig {
 /// next CLI invocation. Disabling a domain does not delete its stored state
 /// (site definitions, peer contacts and drafts, orders/loops files); it only
 /// stops the domain from operating.
+fn default_self_modify_enabled() -> bool {
+    cfg!(feature = "dev-self-modify")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtensionControlsConfig {
     /// Tailscale site hosting/supervision domain (`tailscale_site` tool,
@@ -477,6 +484,11 @@ pub struct ExtensionControlsConfig {
     /// routes, `loop_track` tool, proactive alert dispatch).
     #[serde(default = "default_true")]
     pub proactivity_enabled: bool,
+    /// Host self-modification domain (`self_rebuild` tool and self-edit guidance).
+    /// Defaults to `false` in standard/commercial builds unless compiled with
+    /// `--features dev-self-modify` or explicitly enabled in config.
+    #[serde(default = "default_self_modify_enabled")]
+    pub self_modify_enabled: bool,
 }
 
 impl Default for ExtensionControlsConfig {
@@ -485,6 +497,7 @@ impl Default for ExtensionControlsConfig {
             sites_enabled: true,
             peers_enabled: true,
             proactivity_enabled: true,
+            self_modify_enabled: default_self_modify_enabled(),
         }
     }
 }
@@ -647,7 +660,7 @@ impl Default for ModestyConfig {
             model: DEFAULT_MODEL.to_string(),
             thinking_level: ThinkingLevel::default(),
             api_key: None,
-            kernel_token_file: Some(DEFAULT_KERNEL_TOKEN_FILE.to_string()),
+            kernel_token_file: None,
             tir_mode: DEFAULT_TIR_MODE.to_string(),
             cwd: std::env::current_dir()
                 .map(|p| p.to_string_lossy().to_string())
@@ -663,6 +676,7 @@ impl Default for ModestyConfig {
             hindsight_url: default_hindsight_url(),
             hindsight_bank: default_hindsight_bank(),
             hindsight_shared_bank: None,
+            rsi_enabled: false,
             hindsight_auto_retain: true,
             firm_config_active: false,
             max_tool_rounds: default_max_tool_rounds(),
@@ -898,6 +912,8 @@ impl ModestyConfig {
         merged.extension_controls.peers_enabled &= user.extension_controls.peers_enabled;
         merged.extension_controls.proactivity_enabled &=
             user.extension_controls.proactivity_enabled;
+        merged.extension_controls.self_modify_enabled &=
+            user.extension_controls.self_modify_enabled;
         if user.persona.is_some() {
             merged.persona = user.persona;
         }
@@ -929,6 +945,7 @@ impl ModestyConfig {
         // Hard firm security locks (cannot be weakened by local config.toml)
         merged.auto_approve = firm.auto_approve && user.auto_approve;
         merged.gateway_auth = firm.gateway_auth.max(user.gateway_auth);
+        merged.rsi_enabled = firm.rsi_enabled && user.rsi_enabled;
         merged.hindsight_auto_retain = firm.hindsight_auto_retain && user.hindsight_auto_retain;
         merged.hidden_models = Self::merge_dedup_ci(&firm.hidden_models, &user.hidden_models);
         merged.policy.auto_apply_verified_diff =

@@ -374,7 +374,21 @@ impl ModestyRuntime {
             .to_string()
     }
 
-    /// Handle /goal, /plan, and /orders. Returns Some(reply) when the command is fully
+    /// Rate the previous reply in this session (`/good` or `/bad`). It works from every
+    /// interface, including the TUI, the CLI and voice, which have no rating buttons.
+    fn feedback_command(&self, session_id: &str, rating: &str) -> String {
+        if !self.config.rsi_enabled {
+            return "Feedback is not being recorded because `rsi_enabled` is off in config.toml."
+                .to_string();
+        }
+        match self.rsi.set_latest_feedback(session_id, rating) {
+            Ok(Some(_)) => format!("Recorded: the previous reply was {rating}."),
+            Ok(None) => "There is no earlier reply in this session to rate.".to_string(),
+            Err(e) => format!("Could not record feedback: {e}"),
+        }
+    }
+
+    /// Handle /goal, /plan, /orders, /good and /bad. Returns Some(reply) when the command is fully
     /// handled and the turn should short-circuit; None for non-commands and for
     /// mode-setting commands (/plan <task>, /plan go) that continue as a
     /// normal model turn with the new state injected.
@@ -387,6 +401,7 @@ impl ModestyRuntime {
             "/goal" => Some(self.goal_command(&rest)),
             "/plan" => self.plan_command(session_id, &rest),
             "/orders" => Some(self.orders_command(&rest)),
+            "/good" | "/bad" => Some(self.feedback_command(session_id, &cmd[1..])),
             _ => None,
         }
     }

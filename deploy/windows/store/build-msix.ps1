@@ -84,7 +84,19 @@ New-Item -ItemType Directory -Force -Path $StageDir, $OutDir | Out-Null
 
 Copy-Item -Force (Join-Path $ReleaseDir "modesty.exe") (Join-Path $StageDir "modesty.exe")
 Copy-Item -Force (Join-Path $ReleaseDir "modesty-desktop.exe") (Join-Path $StageDir "modesty-desktop.exe")
-Copy-Item -Recurse -Force (Join-Path $RepoRoot "desktop") (Join-Path $StageDir "desktop")
+$StageDesktop = Join-Path $StageDir "desktop"
+New-Item -ItemType Directory -Force -Path $StageDesktop | Out-Null
+Copy-Item -Recurse -Force (Join-Path $RepoRoot "desktop\renderer") (Join-Path $StageDesktop "renderer")
+$WidgetSrc = Join-Path $RepoRoot "desktop\widget"
+if (Test-Path $WidgetSrc) {
+    Copy-Item -Recurse -Force $WidgetSrc (Join-Path $StageDesktop "widget")
+}
+foreach ($icon in @("icon.png", "icon-light.png")) {
+    $iconSrc = Join-Path (Join-Path $RepoRoot "desktop") $icon
+    if (Test-Path $iconSrc) {
+        Copy-Item -Force $iconSrc (Join-Path $StageDesktop $icon)
+    }
+}
 Copy-Item -Recurse -Force $AssetsDir (Join-Path $StageDir "Assets")
 
 $DataSrc = Join-Path $RepoRoot "data"
@@ -144,6 +156,9 @@ if ($CertPath) {
     if ($LASTEXITCODE -ne 0) { throw "signtool sign failed with exit code $LASTEXITCODE" }
 }
 
+$MsixSha = (Get-FileHash -LiteralPath $MsixPath -Algorithm SHA256).Hash.ToLowerInvariant()
+Set-Content -LiteralPath "$MsixPath.sha256" -Value "$MsixSha  $(Split-Path $MsixPath -Leaf)" -Encoding ASCII
+
 if ($Store) {
     # A .msixupload is a zip whose root contains the package(s) to submit.
     # PowerShell 5.1 Compress-Archive requires a .zip destination extension.
@@ -153,9 +168,11 @@ if ($Store) {
     if (Test-Path $MsixUploadZip) { Remove-Item -Force $MsixUploadZip }
     Compress-Archive -LiteralPath $MsixPath -DestinationPath $MsixUploadZip -Force
     Move-Item -Force $MsixUploadZip $MsixUploadPath
-    Write-Host "[msix] built $MsixPath"
+    $UploadSha = (Get-FileHash -LiteralPath $MsixUploadPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    Set-Content -LiteralPath "$MsixUploadPath.sha256" -Value "$UploadSha  $(Split-Path $MsixUploadPath -Leaf)" -Encoding ASCII
+    Write-Host "[msix] built $MsixPath (sha256: $MsixSha)"
     Write-Host "[msix] built Store upload $MsixUploadPath (contains $(Split-Path $MsixPath -Leaf))"
 } else {
-    Write-Host "[msix] built $MsixPath"
+    Write-Host "[msix] built $MsixPath (sha256: $MsixSha)"
 }
 Write-Host "[msix] staging retained at $StageDir"

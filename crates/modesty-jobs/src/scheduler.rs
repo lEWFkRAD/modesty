@@ -62,22 +62,14 @@ fn builtin_job_scopes() -> BTreeMap<String, JobScopeEntry> {
     scopes.insert(
         "code".to_string(),
         JobScopeEntry {
-            allowed_roots: vec![
-                "~/modesty".to_string(),
-                "~/basalt-tir-rsi".to_string(),
-                "~/model-tests/basalt-inkling-20261121".to_string(),
-                "~/recursive-self-improving-loopers".to_string(),
-            ],
-            denied_subpaths: vec!["contoso-ledger".to_string(), "contoso-portal".to_string()],
+            allowed_roots: vec![],
+            denied_subpaths: vec![],
         },
     );
     scopes.insert(
         "accounting".to_string(),
         JobScopeEntry {
-            allowed_roots: vec![
-                "~/contoso-ledger".to_string(),
-                "~/contoso-portal".to_string(),
-            ],
+            allowed_roots: vec![],
             denied_subpaths: vec![],
         },
     );
@@ -92,7 +84,7 @@ fn builtin_job_scopes() -> BTreeMap<String, JobScopeEntry> {
         "personal".to_string(),
         JobScopeEntry {
             allowed_roots: vec!["~/Documents".to_string(), "~/Notes".to_string()],
-            denied_subpaths: vec!["contoso-ledger".to_string(), "contoso-portal".to_string()],
+            denied_subpaths: vec![],
         },
     );
     scopes.insert("default".to_string(), JobScopeEntry::default());

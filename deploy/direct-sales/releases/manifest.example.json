@@ -1,10 +1,85 @@
 {
   "product": "modesty-desktop",
+  "tier": "free",
+  "price_usd": 0,
+  "pro_price_usd_monthly": 5,
+  "version": "1.0.0",
+  "published_at": "2026-12-23T00:00:00Z",
   "platform": "windows-x64",
-  "version": "1.0.0.0",
   "filename": "Modesty-1.0.0.0.msix",
   "r2_key": "releases/windows-x64/Modesty-1.0.0.0.msix",
   "size_bytes": 0,
   "sha256": "REPLACE_WITH_REAL_64_HEX_SHA256",
-  "published_at": "2026-12-21T00:00:00Z"
+  "artifacts": {
+    "windows-x64": {
+      "platform": "windows-x64",
+      "label": "Windows (MSIX Installer)",
+      "os": "windows",
+      "arch": "x64",
+      "format": "msix",
+      "version": "1.0.0",
+      "filename": "Modesty-1.0.0.0.msix",
+      "r2_key": "releases/windows-x64/Modesty-1.0.0.0.msix",
+      "size_bytes": 0,
+      "sha256": "REPLACE_WITH_REAL_64_HEX_SHA256",
+      "verify_cmd": "Get-FileHash .\\Modesty-1.0.0.0.msix -Algorithm SHA256",
+      "published_at": "2026-12-23T00:00:00Z"
+    },
+    "windows-x64-zip": {
+      "platform": "windows-x64-zip",
+      "label": "Windows (Portable ZIP)",
+      "os": "windows",
+      "arch": "x64",
+      "format": "zip",
+      "version": "1.0.0",
+      "filename": "Modesty-1.0.0-windows-x64.zip",
+      "r2_key": "releases/windows-x64-zip/Modesty-1.0.0-windows-x64.zip",
+      "size_bytes": 0,
+      "sha256": "REPLACE_WITH_REAL_64_HEX_SHA256",
+      "verify_cmd": "Get-FileHash .\\Modesty-1.0.0-windows-x64.zip -Algorithm SHA256",
+      "published_at": "2026-12-23T00:00:00Z"
+    },
+    "macos-arm64": {
+      "platform": "macos-arm64",
+      "label": "macOS (Apple Silicon DMG)",
+      "os": "macos",
+      "arch": "arm64",
+      "format": "dmg",
+      "version": "1.0.0",
+      "filename": "Modesty-1.0.0-macos-arm64.dmg",
+      "r2_key": "releases/macos-arm64/Modesty-1.0.0-macos-arm64.dmg",
+      "size_bytes": 0,
+      "sha256": "REPLACE_WITH_REAL_64_HEX_SHA256",
+      "verify_cmd": "shasum -a 256 ./Modesty-1.0.0-macos-arm64.dmg",
+      "published_at": "2026-12-23T00:00:00Z"
+    },
+    "linux-x86_64": {
+      "platform": "linux-x86_64",
+      "label": "Linux x86_64 (Portable tar.gz)",
+      "os": "linux",
+      "arch": "x86_64",
+      "format": "tar.gz",
+      "version": "1.0.0",
+      "filename": "Modesty-1.0.0-linux-x86_64.tar.gz",
+      "r2_key": "releases/linux-x86_64/Modesty-1.0.0-linux-x86_64.tar.gz",
+      "size_bytes": 0,
+      "sha256": "REPLACE_WITH_REAL_64_HEX_SHA256",
+      "verify_cmd": "sha256sum ./Modesty-1.0.0-linux-x86_64.tar.gz",
+      "published_at": "2026-12-23T00:00:00Z"
+    },
+    "linux-deb": {
+      "platform": "linux-deb",
+      "label": "Linux x86_64 (Debian/Ubuntu .deb)",
+      "os": "linux",
+      "arch": "x86_64",
+      "format": "deb",
+      "version": "1.0.0",
+      "filename": "Modesty-1.0.0-linux-x86_64.deb",
+      "r2_key": "releases/linux-deb/Modesty-1.0.0-linux-x86_64.deb",
+      "size_bytes": 0,
+      "sha256": "REPLACE_WITH_REAL_64_HEX_SHA256",
+      "verify_cmd": "sha256sum ./Modesty-1.0.0-linux-x86_64.deb",
+      "published_at": "2026-12-23T00:00:00Z"
+    }
+  }
 }

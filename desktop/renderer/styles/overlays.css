@@ -734,7 +734,7 @@ body[data-theme] .split-chat-pane .composer-card:focus-within {
   font-size: 14.5px;
   line-height: 1.45;
   padding: 3px 2px;
-  text-shadow: none;
+  text-shadow: var(--ink-emboss-body);
 }
 .split-chat-pane .composer-card textarea {
   grid-column: 1;
@@ -1108,13 +1108,13 @@ body[data-active-view="chat"] .m01-exp-key[data-m01-mode="chat"] { display: none
   font-weight: 500;
   letter-spacing: 0;
   color: var(--text);
-  text-shadow: none;
+  text-shadow: var(--ink-emboss-body);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .m01-exp-key.is-active .m01-ek-label { font-weight: 600; }
-.m01-ek-sub { font-family: var(--font-sans); font-size: 12px; color: var(--text-muted); text-shadow: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.m01-ek-sub { font-family: var(--font-sans); font-size: 12px; color: var(--text-muted); text-shadow: var(--ink-emboss-body); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Popover Focus & Reduced-Motion Polish */
 .m01-exp-trigger:focus-visible, .m01-exp-key:focus-visible, .m01-hw-mrow:focus-visible, .m01-effort-opt:focus-visible, .m01-sess-cta:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) {
@@ -1353,6 +1353,41 @@ body:not([data-postfx-state]) .m01-postfx-stack .pp-state-glow { display: none; 
 #chat-stage > :not(.custom-theme-bg-canvas):not(.split-drop-overlay) { position: relative; z-index: 1; }
 #chat-pane { position: relative; }
 #chat-pane > :not(.custom-theme-bg-canvas) { position: relative; z-index: 1; }
+/* A custom theme lies on top of a built-in look (data-theme) that still decides shapes and spacing.
+   Theme Studio sets the theme's own colours on <body>. Whatever else the look would colour follows
+   from those here, so the look's own colours do not show through. */
+body[data-custom-theme] {
+  --bg-card: var(--bg-elevated);
+  --tool-bg: var(--bg-input);
+  --scroll-thumb: color-mix(in srgb, var(--text) 26%, transparent);
+  --accent-dim: color-mix(in srgb, var(--accent) 12%, transparent);
+  --red-dim: color-mix(in srgb, var(--red) 12%, transparent);
+  --green-dim: color-mix(in srgb, var(--green) 12%, transparent);
+  --amber-dim: color-mix(in srgb, var(--amber) 12%, transparent);
+  --fleet-color: color-mix(in srgb, var(--tir) 65%, var(--text));
+  --fleet-dim: color-mix(in srgb, var(--tir) 12%, transparent);
+  --code-kw: var(--code-fg);
+  --code-str: color-mix(in srgb, var(--amber) 70%, var(--code-text));
+  --code-num: color-mix(in srgb, var(--tir) 70%, var(--code-text));
+  --m01-topbar-bg: var(--bg-elevated);
+  --m01-composer-bg: var(--bg-elevated);
+  --m01-composer-focus: var(--bg-elevated);
+  --m01-composer-border: var(--border-strong);
+  --m01-led-teal: var(--tir);
+  --m01-led-coral: var(--accent);
+  --m01-led-amber: var(--amber);
+}
+body[data-custom-theme] .workspace { background: var(--bg); }
+body[data-custom-theme] .topbar { background: var(--m01-topbar-bg); border-bottom-color: var(--border); }
+body[data-custom-theme] .composer-card { background: var(--m01-composer-bg); border-color: var(--m01-composer-border); }
+body[data-custom-theme] :is(input, textarea):not(.ts2-mock-input)::placeholder { color: var(--text-dim); }
+body[data-custom-theme] .msg-row.user .bubble { background: var(--user-bubble); color: var(--user-bubble-text); }
+body[data-custom-theme] .md a.md-link { color: var(--link); border-bottom-color: color-mix(in srgb, var(--link) 42%, transparent); }
+body[data-custom-theme] .md a.md-link:hover { border-bottom-color: var(--link); }
+body[data-custom-theme] .md code { background: var(--code-bg); color: var(--code-fg); }
+body[data-custom-theme] .code-wrap { --text-dim: var(--text-muted); }
+body[data-custom-theme] .code-wrap pre { background: var(--code-bg); color: var(--code-text); }
+body[data-custom-theme] .code-wrap pre code { background: none; color: inherit; }
 body[data-custom-theme] .msg-row .bubble {
   line-height: var(--theme-line-height, 1.62);
   font-size: calc(var(--msg-font-size, 14px) * var(--theme-font-scale, 1));

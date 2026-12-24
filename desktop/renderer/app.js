@@ -996,7 +996,9 @@ function applyTheme(name) {
   const t = VALID_THEMES.includes(normalized) ? normalized : 'rack';
   activeThemeTypeScale = THEME_TYPE_SCALE[t] || 1;
   document.documentElement.dataset.theme = t;
-  document.body.dataset.theme = t;
+  // A custom theme keeps its own light or dark base on <body>, and at start-up it is already on when this runs.
+  // Theme Studio brings back the look named on <html> when the custom theme goes off.
+  if (!document.body.hasAttribute('data-custom-theme')) document.body.dataset.theme = t;
   try {
     applyReadingPrefs(localStorage.getItem('modesty_font_size') || '15px', localStorage.getItem('modesty_col_width') || '820px', localStorage.getItem('modesty_live_tir') !== '0', localStorage.getItem('modesty_default_trace') !== '0');
   } catch {}

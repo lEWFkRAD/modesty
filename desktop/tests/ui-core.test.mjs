@@ -204,6 +204,152 @@ test('Desktop styles.css WCAG 2.1 AA contrast (>= 4.5:1) across curated themes, 
   assert.ok(checkedThemes >= 5, `Expected >= 5 desktop themes checked, got ${checkedThemes}`);
 });
 
+// Splits a selector list at its commas, but not at those inside :is(…).
+const selectorList = (selectors) => selectors.split(/,(?![^()]*\))/).map((one) => one.trim());
+
+// The value that wins for a selector: the last plain rule (outside @media) that names it and sets the property.
+function lastValue(css, selector, property) {
+  let plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  for (let at = plain.search(/@(media|supports|keyframes)/); at >= 0; at = plain.search(/@(media|supports|keyframes)/)) {
+    let end = plain.indexOf('{', at) + 1;
+    for (let depth = 1; depth > 0; end++) depth += plain[end] === '{' ? 1 : plain[end] === '}' ? -1 : 0;
+    plain = plain.slice(0, at) + plain.slice(end);
+  }
+  let value = null;
+  for (const [, selectors, body] of plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (!selectorList(selectors).includes(selector)) continue;
+    const found = [...body.matchAll(new RegExp(`(?:^|;)\\s*${property}\\s*:\\s*([^;]+)`, 'g'))].pop();
+    if (found) value = found[1].trim();
+  }
+  return value;
+}
+
+test('Typewriter lettering and fresh ink are in use, not just defined', () => {
+  const css = readStyles();
+  for (const selector of ['.msg-row.assistant .bubble', '.msg-row.assistant .bubble p', '.msg-row.assistant .bubble li', '.msg-row.user .bubble', '#msg', '#composer-card textarea', '.m01-ek-label']) {
+    assert.equal(lastValue(css, selector, 'text-shadow'), 'var(--ink-emboss-body)', `${selector} lost its raised letters`);
+  }
+  for (const selector of ['.msg-row.assistant .bubble h1', '.msg-row.assistant .bubble h2', '.brand-name', '.empty-heading', '.page-intro h2']) {
+    assert.equal(lastValue(css, selector, 'text-shadow'), 'var(--ink-emboss-display)', `${selector} lost its raised letters`);
+  }
+  assert.equal(lastValue(css, '.msg-row .bubble code', 'text-shadow'), 'none', 'code must stay crisp');
+  assert.equal(lastValue(css, '.ink-wake', 'background-clip'), 'text', 'new letters must be typed in colour');
+  assert.match(lastValue(css, '.ink-wake.cooling', 'animation') || '', /inkPhosphorCool/, 'new letters must cool down');
+  for (const [selector, property] of [['.ink-wake', 'background'], ['.ink-cursor', 'background'], ['.ink-cursor', 'box-shadow']]) {
+    // The text of .ink-wake is transparent, so one undefined colour would make the newest letters invisible.
+    assert.doesNotMatch(lastValue(css, selector, property) || '', /var\(--(?!text\)|accent\)|ink-tip\))[\w-]+\)/, `${selector} ${property} needs a fallback for colours a theme may leave out`);
+  }
+  for (const theme of ['instrument', 'daylight', 'rose', 'sage', 'classic-light']) {
+    const selector = `body[data-theme="${theme}"]`;
+    assert.equal(lastValue(css, selector, '--ink-tip'), 'var(--accent)', `white ink would vanish in ${theme}`);
+    assert.match(lastValue(css, selector, '--ink-emboss-body') || '', /rgba\(255, 255, 255, 0\.84\)/, `${theme} needs the light-paper lettering`);
+  }
+  assert.equal(lastValue(read('widget/widget.css'), '.msg-body', 'text-shadow'), 'var(--w-ink-emboss)', 'widget lost its raised letters');
+  const phone = fs.readFileSync(path.join(REPO, 'crates/modesty-gateways/assets/pwa/styles.css'), 'utf8');
+  assert.equal(lastValue(phone, '.msg.assistant .body', 'text-shadow'), 'var(--ink-emboss-body)', 'phone page lost its raised letters');
+});
+
+// A page with just <html> and <body>: enough for Theme Studio to put a theme on and take it off again.
+function themeStudioPage(look) {
+  const element = () => {
+    const vars = new Map();
+    const dataset = { theme: look };
+    const key = (name) => name.replace(/^data-/, '').replace(/-(\w)/g, (_, letter) => letter.toUpperCase());
+    return {
+      vars,
+      dataset,
+      style: { setProperty: (name, value) => vars.set(name, value), removeProperty: (name) => vars.delete(name) },
+      setAttribute: (name, value) => { dataset[key(name)] = value; },
+      removeAttribute: (name) => { delete dataset[key(name)]; },
+      hasAttribute: (name) => key(name) in dataset,
+    };
+  };
+  const html = element();
+  const body = element();
+  const events = [];
+  const page = vm.createContext({
+    document: { readyState: 'loading', documentElement: html, body, addEventListener() {}, getElementById: () => null },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    studioEmit: (name) => events.push(name),
+    VALID_THEMES: ['rack', 'nocturne', 'daylight', 'sage'],
+    applyReadingPrefs() {},
+    $$: () => [],
+  });
+  page.window = page;
+  vm.runInContext(read('renderer/modules/theme-studio.js'), page, { filename: 'theme-studio.js' });
+  const appSrc = read('renderer/app.js');
+  const start = appSrc.indexOf('const THEME_TYPE_SCALE');
+  const end = appSrc.indexOf('\nfunction applyReadingPrefs(', start);
+  assert.ok(start > 0 && end > start, 'applyTheme must exist in app.js');
+  vm.runInContext(appSrc.slice(start, end) + '\nthis.applyTheme = applyTheme;', page);
+  const preset = (name) => ({ ...JSON.parse(JSON.stringify(page.ThemeStudio.PHONE_PRESETS[name])), id: `custom-${name}`, background: { type: 'solid' } });
+  return { html, body, events, preset, studio: page.ThemeStudio, applyTheme: page.applyTheme };
+}
+
+test('A custom theme wins over the built-in look underneath and leaves nothing behind', () => {
+  const { html, body, events, preset, studio } = themeStudioPage('nocturne');
+  const theme = preset('instrument');
+  theme.colors.accent = '#FFB0320E';
+  studio.applyCustomTheme(theme, false);
+  // body[data-theme] sets the look's colours on <body>, so the theme's colours have to be there too.
+  for (const [where, el] of [['<body>', body], ['<html>', html]]) {
+    assert.equal(el.vars.get('--accent'), 'rgb(176, 50, 14)', `${where} must carry the theme's own accent`);
+    assert.equal(el.vars.get('--user-bubble'), 'rgb(46, 45, 42)', `${where} must carry the theme's own bubble`);
+  }
+  assert.equal(body.dataset.ownBubble, 'dark', 'a dark own bubble needs the dark-paper lettering');
+  assert.notEqual(body.vars.get('--bg-active'), body.vars.get('--user-bubble'), 'dark text on selected items would vanish on a dark own-bubble colour');
+
+  studio.clearCustomTheme(false);
+  assert.deepEqual([...html.vars.keys(), ...body.vars.keys()], [], 'taking the theme off must remove every colour it set');
+  assert.deepEqual({ ...body.dataset }, { theme: 'nocturne' }, 'the chosen built-in look must come back');
+  assert.deepEqual(events, ['theme:changed', 'theme:changed'], 'panels that mirror the colours must hear about both');
+});
+
+test('The saved built-in look does not displace a custom theme that is already on', () => {
+  // In the real app the settings arrive a moment after the page, so applyTheme runs after Theme Studio.
+  const { html, body, preset, studio, applyTheme } = themeStudioPage('rack');
+  studio.applyCustomTheme(preset('instrument'), false);
+  applyTheme('nocturne');
+  assert.equal(body.dataset.theme, 'daylight', 'a light custom theme needs a light look underneath');
+  assert.equal(html.dataset.theme, 'nocturne', 'the saved look must be remembered');
+  studio.clearCustomTheme(false);
+  assert.equal(body.dataset.theme, 'nocturne');
+  applyTheme('sage');
+  assert.equal(body.dataset.theme, 'sage', 'without a custom theme the picked look applies at once');
+});
+
+test('A theme that leaves colours out takes them from the preset it is based on', () => {
+  const { body, preset, studio } = themeStudioPage('nocturne');
+  const theme = preset('instrument');
+  delete theme.colors.scrim;
+  delete theme.colors.bubbleMineText;
+  studio.applyCustomTheme(theme, false);
+  assert.equal(body.vars.get('--backdrop-scrim'), 'rgba(0, 0, 0, 0.502)', 'the backdrop behind dialogs must stay see-through');
+  assert.equal(body.vars.get('--user-bubble-text'), 'rgb(244, 243, 238)');
+});
+
+test('Custom themes cover every colour of the built-in looks they lie on', () => {
+  const css = readStyles().replace(/\/\*[\s\S]*?\*\//g, '');
+  const used = new Set([...css.matchAll(/var\((--[\w-]+)/g)].map((found) => found[1]));
+  const derived = new Set([...css.matchAll(/(?:^|\})\s*body\[data-custom-theme\]\s*\{([^}]*)\}/g)].flatMap(([, rule]) => [...rule.matchAll(/(--[\w-]+)\s*:/g)].map((found) => found[1])));
+  // Shadows, highlights and textures are black, white or built from the colours above in every look.
+  // --accent-ink only stands in when --accent-fg is missing, and --led-cyan belongs to the Nocturne reader button.
+  const shared = /^--(shadow|m01-composer-shadow|m01-grain|ink-emboss-(body|display|live)|ink-tip|hw-well-(top|bot|inset)|accent-ink|led-cyan)$/;
+  for (const [look, base] of [['daylight', 'light'], ['nocturne', 'dark']]) {
+    const { body, preset, studio } = themeStudioPage('rack');
+    studio.applyCustomTheme(preset(base), false);
+    assert.equal(body.dataset.theme, look);
+    const missing = new Set();
+    for (const [, selectors, rule] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      if (!selectorList(selectors).includes(`body[data-theme="${look}"]`)) continue;
+      for (const [, name] of rule.matchAll(/(--[\w-]+)\s*:/g)) {
+        if (used.has(name) && !shared.test(name) && !body.vars.has(name) && !derived.has(name)) missing.add(name);
+      }
+    }
+    assert.deepEqual([...missing], [], `${look} would show through a custom theme here`);
+  }
+});
+
 test('Widget widget.css WCAG 2.1 AA contrast, WOFF2 fonts, focus-visible, reduced-motion, and emboss', () => {
   const css = read('widget/widget.css');
   assert.match(css, /ChakraPetch-Regular\.woff2/, 'widget.css must load WOFF2 fonts');

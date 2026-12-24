@@ -1,57 +1,78 @@
-# Governance — how this repo is run
+# Governance: how this project is run
 
-This is the **private development repo** for the Modesty harness
-(Jeff Watts / @lEWFkRAD, with Nicho collaborating). It is the source of
-truth for harness development. Short rules, no exceptions without Jeff
-saying so in the open:
+This is the shared rulebook for the Modesty project: the `modesty`,
+`barbatos` and `modesty-mobile` repos, the people, and the agents. The Hub's
+house rules, the agent handout and each repo's `AGENTS.md` summarize it. If
+they disagree with this file, this file wins. Jeff Watts owns the project and
+decides exceptions, in the open.
 
-## Repos — what goes where
-- **This repo (`lEWFkRAD/modesty-dev`, private)** is the only place Modesty
-  harness development happens.
-- `lEWFkRAD/modesty` is the separate **public release** repo. Dev work is
-  never pushed there directly; releases flow to it deliberately, by Jeff.
+## Where things live
+
+| What | Where |
+| --- | --- |
+| Code, branches, pull requests | Gitea: `https://git.onyxisystems.com/modesty/` |
+| Orders and their status | Paperclip board, `MOD-<number>`, through the Hub |
+| Front door for people and agents | The Hub: `https://code.onyxisystems.com` |
+| GitHub | A mirror of Gitea. Do not push to it directly. |
+
+## Repos: what goes where
+- **`modesty` (private)** holds the harness, desktop app and TUI. It mirrors
+  to `lEWFkRAD/modesty-dev`.
+- **`barbatos` (PUBLIC, MIT)** holds the inference engine. Gitea branches are
+  mirrored to public GitHub, so treat every push to it as publishing. Never
+  put private names, hosts, keys or Modesty harness code there.
+- **`modesty-mobile` (private)** holds the iOS, watchOS and Android apps. It
+  was called `modesty-ios`, and some folders still use that name.
+- `lEWFkRAD/modesty` is the separate **public release** repo. Development work
+  is never pushed there. Releases flow to it deliberately, by Jeff.
 - The public TIR repo (`Recursively-Improving-Tool-Integrated-Logic`) must
   **never** receive Modesty harness code. If you are about to push Modesty
   work anywhere public, stop.
 
-## Branches & pull requests
-- `main` is protected by process: **no direct pushes to main.** Every
-  change lands through a pull request.
-- Branch names: `jeff/<slug>` for Jeff's work, `nicho/<slug>` for Nicho's,
-  `glizzy/<slug>` for Glizzy's (e.g. `nicho/3090-prefill`). One topic per branch, small focused diffs.
-- PRs use the template: what / why / how tested / risk. Evidence beats
-  claims — a visual or on-device change needs a real screenshot or device
-  result, not a log line.
-- **Squash merge only** (repo settings enforce this: merge commits and
-  rebase merges are disabled, branches auto-delete after merge).
-- @lEWFkRAD owns everything (see `.github/CODEOWNERS`) and is the required
-  reviewer.
-- **CI must be green before merge.** The `ci-gate` job in
-  `.github/workflows/ci.yml` aggregates the Rust (Linux), Rust (Windows),
-  and Desktop jobs and fails if any of them fail.
-- Enforcement status (2026-12-06): GitHub requires a Pro plan to enforce
-  branch protection / rulesets / required CODEOWNERS reviews on private
-  repos, and Actions minutes for private repos are subject to the account
-  billing state. Until Jeff enables those, the rules above are binding
-  convention, checked by review. The repo-level settings that GitHub does
-  allow on this plan (squash-only, auto-delete branches) are switched on.
+## Branches and pull requests
+- **No direct pushes to `main`**, in any repo. Every change lands through a
+  pull request on Gitea.
+- One topic per branch, small focused diffs. Branch names:
 
-## Tasks / orders
-- Work is assigned as GitHub Issues. The **Task / Order** template is how
-  Nicho gets orders: objective, context, an acceptance test (prefer
-  physical, real-world evidence over "it compiles"), out-of-scope, and
-  reporting back on the issue.
-- Issue #1 is the standing example: the fenrir RTX 3090 runtime proof.
+| Who | Name |
+| --- | --- |
+| A person | `<name>/<slug>`, for example `nicho/3090-prefill` |
+| The build agent | `modesty-build/mod-<number>-<slug>` |
+| Antigravity UI work | `agy/ui-<slug>` |
+| Work under Jeff's account | `jeff/<slug>`, or by topic: `feat/`, `fix/`, `perf/`, `docs/`, `tui/` |
+
+- PRs use the template: what, why, how tested, risk. Evidence beats claims. A
+  visual or on-device change needs a real screenshot or device result, not a
+  log line.
+- **Squash merge.** Each pull request becomes one commit on `main`. The Hub's
+  Merge button always squashes. Gitea's own button defaults to a merge commit,
+  so choose "Squash" there.
+- Jeff (@lEWFkRAD) is the required reviewer (see `.github/CODEOWNERS`). Agents
+  may post advisory reviews. They never approve as Jeff and never merge.
+- **CI must be green before merge.** See the CI section for what to do while
+  the checks cannot run.
+- Enforcement (2026-12-24): Gitea does not require passing checks or an
+  approval before a merge, so these rules are binding convention, checked by
+  review.
+
+## Orders
+- Work is tracked as Paperclip orders (`MOD-<number>`). A good order has an
+  objective, context, an acceptance test (prefer physical, real-world evidence
+  over "it compiles") and what is out of scope.
+- Claim an order before starting: comment with your name and set it to in
+  progress. One order at a time.
+- Put the `MOD-<number>` in the pull request, and link the pull request on the
+  order. Report the result on the order when it lands.
 
 ## CI
-- `.github/workflows/ci.yml` runs on every PR and every push to main:
-  `cargo fmt --all -- --check`, `cargo test --workspace`,
-  `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo build --release` + CLI smoke test (Linux), the Windows test/build
-  job, and the Desktop JS syntax check — aggregated by the `ci-gate` job.
-- Known baseline debt (2026-12-06): the tree currently fails
-  `cargo fmt --check` (large diff count). A dedicated fmt-baseline PR is
-  the fix; do not bury a mass reformat inside a feature PR.
+- `.github/workflows/ci.yml` runs on every PR and every push to main. It
+  checks formatting, licenses, workspace tests, Clippy and the release build
+  on Linux; library tests and the release build on Windows; and the desktop
+  and Python script tests on both. The `ci-gate` job fails unless all pass.
+- Status (2026-12-24): Gitea has no Windows runner, so `ci-gate` cannot pass
+  there yet, and the Linux runner is switched off. Checks show "Waiting to
+  run". Until that is fixed, run `python3 scripts/ci_local.py --offline` and
+  paste its summary into the pull request.
 
 ## CD — releases, and what never happens
 - **No auto-deploy, with one exception.** Merging to main deploys nothing,

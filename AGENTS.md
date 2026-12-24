@@ -5,7 +5,7 @@
 - **Desktop GUI:** Native Rust shell in `crates/modesty-desktop` (`tao` + `wry` WebView) loading plain HTML/CSS/JS from `desktop/renderer/` (`index.html`, `styles.css`, `app.js`, and `modules/*.js`). There is no Electron and no `desktop/package.json`.
 - **Curated themes:** 6 themes (`rack`, `nocturne`, `nocturne-paper`, `instrument`, `daylight`, `oled`), all WCAG 2.1 AA checked by `desktop/tests/ui-core.test.mjs`.
 - **Built-in tools:** Every built-in tool's metadata, fast-path dispatch eligibility, mutability, minimal-mode visibility, and subagent support lives in `crates/modesty-llm/src/builtin_tools.rs` (`BuiltinTool`). Update that single registry instead of adding parallel string lists.
-- **Default local model:** `glimmer-1.5-abliterated` on Barbatos (`http://127.0.0.1:8010/v1`).
+- **Models:** Production runs `glimmer-1.5-abliterated` on Barbatos (`http://127.0.0.1:8010/v1`), set in config. The default compiled into `crates/modesty-core/src/config.rs` is still `qwen4-35b-a3b`.
 
 ## Mechanical Verification Gates
 Run these before claiming work is ready:
@@ -29,6 +29,8 @@ Run these before claiming work is ready:
 - Keep user-facing docs and comments in plain declarative English with no em dashes.
 
 ## Governance and Judgment Boundaries
+- **Shared rulebook:** `docs/GOVERNANCE.md` covers all three repos (branch names, merging, orders, what is public). It wins if this summary disagrees.
+- **Barbatos is public:** Gitea branches of `barbatos` are mirrored to public GitHub. Treat every push to it as publishing.
 - **Repository separation:** `lEWFkRAD/modesty-dev` is private development; `lEWFkRAD/modesty` is public release only. Never push Modesty harness code to any public TIR repository.
 - **Gitea remote (`winhost`):** Always push committed work on feature or working branches to Gitea (`winhost`, `https://git.onyxisystems.com/modesty/modesty.git`) immediately after committing or merging.
 - **No auto-deploy:** Never push directly to `main`, never auto-deploy, and never restart live inference engines or collab services without explicit approval from Jeff. The one approved exception is the desktop app on onyx-linux, which `scripts/auto_deploy_desktop.sh` updates from Gitea `main` on a timer. Check it with `modesty-desktop-autodeploy --status`.

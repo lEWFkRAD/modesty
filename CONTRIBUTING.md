@@ -7,7 +7,8 @@ coding agents.
 ## Guiding Principles
 
 1. **Keep It Lightweight:** Prefer clean standard-library Rust over heavy crates such as regex engines
-   or proc-macro-heavy frameworks. The default model is `qwen4-35b-a3b`.
+   or proc-macro-heavy frameworks. The compiled default model is `qwen4-35b-a3b`;
+   production sets `glimmer-1.5-abliterated` in config.
 2. **Protect the Hot Path:** SSE streaming, TIR event parsing, and output redaction run on every
    streamed token or tool output. Prefer zero-copy borrowed deserialization, `Cow`, and single-pass scans.
 3. **Zero Build Step for Desktop UI:** `desktop/renderer/` and `desktop/widget/` are pure HTML/CSS/JS
@@ -79,7 +80,7 @@ Modesty is a 13-crate Rust workspace. `Cargo.toml` is the authoritative crate in
 
 ## Pull Request Process
 
-1. **Branch:** Create a focused branch from `main` named for the owner: `jeff/<slug>`, `nicho/<slug>` or `glizzy/<slug>` (e.g. `nicho/3090-prefill`). No direct pushes to `main` — every change lands through a PR, squash-merged, with CI green. The full rules live in [docs/GOVERNANCE.md](docs/GOVERNANCE.md).
+1. **Branch:** Create a focused branch from `main` named for its owner, `<name>/<slug>` (e.g. `nicho/3090-prefill`). No direct pushes to `main` — every change lands through a PR, squash-merged, with CI green. The full rules live in [docs/GOVERNANCE.md](docs/GOVERNANCE.md).
 2. **Small, Focused Diffs:** Keep each PR scoped to one feature, bug fix, or optimization.
 3. **Add Tests:** New behavior and bug fixes must include unit or integration tests. If optimizing a
    hot path or binary size, include before and after measurements in the PR description.

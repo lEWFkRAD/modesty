@@ -46,6 +46,31 @@ fn default_true() -> bool {
     true
 }
 
+impl VerificationProfile {
+    /// The one verification profile, used by every scope and by turns with no scope.
+    ///
+    /// It enforces a check after a code mutation. Profiles used to differ by scope name, and
+    /// the enforcing gate only ran inside `code` and `accounting`, so the unscoped turns that
+    /// make up almost all real use left their edits unchecked.
+    pub fn standard() -> Self {
+        Self {
+            mode: VerificationMode::EnforceAfterMutation,
+            required_verify_tools: vec![
+                "sandbox_test".to_string(),
+                "cargo test".to_string(),
+                "cargo check".to_string(),
+                "pytest".to_string(),
+                "npm test".to_string(),
+                "node --check".to_string(),
+                "python_calc".to_string(),
+            ],
+            check_deliverable_attach: true,
+            run_critic_on_deep_loop: true,
+            max_repair_rounds: 1,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ScopeDefinition {
     #[serde(default)]
@@ -82,7 +107,8 @@ pub struct ScopeDefinition {
     /// unless `restrict_plugins = true`).
     #[serde(default)]
     pub enabled_plugins: Vec<String>,
-    /// Optional scope-specific verification profile (defaults by scope kind when omitted).
+    /// Optional operator override of the standard verification profile for this scope.
+    /// When omitted, every scope uses `VerificationProfile::standard()`.
     #[serde(default)]
     pub verification: Option<VerificationProfile>,
 }
@@ -108,50 +134,7 @@ impl ScopeDefinition {
         if let Some(ref v) = self.verification {
             return v.clone();
         }
-        match self.name.trim().to_ascii_lowercase().as_str() {
-            "code" => VerificationProfile {
-                mode: VerificationMode::EnforceAfterMutation,
-                required_verify_tools: vec![
-                    "sandbox_test".to_string(),
-                    "cargo test".to_string(),
-                    "cargo check".to_string(),
-                    "pytest".to_string(),
-                    "npm test".to_string(),
-                    "node --check".to_string(),
-                ],
-                check_deliverable_attach: true,
-                run_critic_on_deep_loop: true,
-                max_repair_rounds: 1,
-            },
-            "accounting" => VerificationProfile {
-                mode: VerificationMode::EnforceAfterMutation,
-                required_verify_tools: vec!["python_calc".to_string(), "sandbox_test".to_string()],
-                check_deliverable_attach: true,
-                run_critic_on_deep_loop: true,
-                max_repair_rounds: 1,
-            },
-            "fleet" => VerificationProfile {
-                mode: VerificationMode::Advisory,
-                required_verify_tools: vec!["sys_probe".to_string()],
-                check_deliverable_attach: false,
-                run_critic_on_deep_loop: false,
-                max_repair_rounds: 0,
-            },
-            "personal" => VerificationProfile {
-                mode: VerificationMode::Off,
-                required_verify_tools: vec![],
-                check_deliverable_attach: false,
-                run_critic_on_deep_loop: false,
-                max_repair_rounds: 0,
-            },
-            _ => VerificationProfile {
-                mode: VerificationMode::Advisory,
-                required_verify_tools: vec![],
-                check_deliverable_attach: true,
-                run_critic_on_deep_loop: false,
-                max_repair_rounds: 1,
-            },
-        }
+        VerificationProfile::standard()
     }
 }
 

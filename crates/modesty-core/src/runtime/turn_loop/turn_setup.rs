@@ -14,7 +14,7 @@ use crate::history::{
 };
 use crate::llm::BasaltRequestOptions;
 use crate::runtime::ModestyRuntime;
-use crate::scopes::{ScopeDefinition, VerificationMode, VerificationProfile};
+use crate::scopes::{ScopeDefinition, VerificationProfile};
 use crate::store::ChatMessage;
 use crate::tool_adapt::ModelProfile;
 use anyhow::Result;
@@ -238,13 +238,7 @@ pub(super) async fn prepare_runner<'a>(
     let verify_profile = active_scope
         .as_ref()
         .map(|s| s.effective_verification_profile())
-        .unwrap_or_else(|| VerificationProfile {
-            mode: VerificationMode::Advisory,
-            required_verify_tools: vec![],
-            check_deliverable_attach: true,
-            run_critic_on_deep_loop: false,
-            max_repair_rounds: 1,
-        });
+        .unwrap_or_else(VerificationProfile::standard);
     let scope_name_str = active_scope
         .as_ref()
         .map(|s| s.name.as_str())

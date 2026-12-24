@@ -907,7 +907,10 @@ mod turn_loop_transport_tests {
             });
             responses.push(ScriptedResponse::ok(c));
         }
-        responses.push(ScriptedResponse::ok(text_completion("All set.", "")));
+        responses.push(ScriptedResponse::ok(text_completion(
+            "Stopped. The repeated loop_track call was blocked.",
+            "",
+        )));
         let transport = Arc::new(InMemoryTransport::new(responses));
         rt.basalt.set_transport_override(Some(transport.clone()));
         let sid = rt.create_session().await;
@@ -1153,7 +1156,7 @@ mod turn_loop_transport_tests {
             let transport = Arc::new(InMemoryTransport::new(vec![
                 ScriptedResponse::ok(r0),
                 ScriptedResponse::ok(r1),
-                ScriptedResponse::ok(text_completion("Done.", "")),
+                ScriptedResponse::ok(text_completion("Both files were not found.", "")),
             ]));
             rt.basalt.set_transport_override(Some(transport.clone()));
             let sid = rt.create_session().await;
@@ -2820,7 +2823,10 @@ mod glimmer_routing_and_reflex_tests {
         // Turn 2: succeeds -> active repo_key retrieves reflex (NOT in message 0!) and records success_after_hint > 0.
         let transport = Arc::new(InMemoryTransport::new(vec![
             ScriptedResponse::ok(fail_edit),
-            ScriptedResponse::ok(text_completion("Fixed edit.", "")),
+            ScriptedResponse::ok(text_completion(
+                "The edit failed: old_str was not found.",
+                "",
+            )),
             ScriptedResponse::ok(text_completion("Turn 2 done.", "")),
         ]));
         rt.basalt.set_transport_override(Some(transport.clone()));

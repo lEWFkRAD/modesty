@@ -1124,6 +1124,37 @@ impl<'a> TurnRunner<'a> {
                 return Ok(FinalTextAction::Continue);
             }
         }
+        let mut assistant = assistant;
+        if !self.c.cancelled && !self.c.final_content.trim().is_empty() {
+            if let Some(notice) = self.tracker.final_unverified_notice(
+                &self.profile,
+                self.fast_direct,
+                &self.c.final_content,
+            ) {
+                if !self.c.extra_tags.iter().any(|t| t == "unverified_notice") {
+                    self.c.extra_tags.push("unverified_notice".to_string());
+                }
+                let detail = format!(
+                    "mutated_paths={} mutations_since_verify={} last_verify_failed={}",
+                    self.tracker.mutated_paths.len(),
+                    self.tracker.mutations_since_verify,
+                    self.tracker.last_verify_failed
+                );
+                self.audit(
+                    "turn_verify_gate",
+                    &format!(
+                        "Final reply left changes unverified in scope '{}'; appended notice",
+                        self.scope_str
+                    ),
+                    "auto",
+                    false,
+                    &detail,
+                );
+                assistant.content.push_str(&notice);
+                self.c.final_content.push_str(&notice);
+                let _ = self.tx.send(StreamEvent::ContentDelta { text: notice });
+            }
+        }
         self.persist(&assistant).await?;
         self.msgs.push(assistant);
         Ok(FinalTextAction::Done)

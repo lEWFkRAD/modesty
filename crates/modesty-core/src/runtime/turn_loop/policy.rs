@@ -319,7 +319,7 @@ impl TurnVerifyTracker {
             } else if !profile.required_verify_tools.is_empty() {
                 "run the relevant test, syntax, or build check (e.g. `sandbox_test`, `cargo check`/`cargo test`, `pytest`, `node --check`)"
             } else {
-                "verify your edits with concrete tool evidence"
+                "run the check that fits what you changed (a test, build, lint, or syntax check such as `cargo check`, `pytest`, `node --check`, or `bash -n`)"
             };
             return Some((
                 "verification_nudged",
@@ -342,6 +342,52 @@ impl TurnVerifyTracker {
             }
         }
         None
+    }
+    /// Notice the harness appends to a final reply that leaves code changes unverified.
+    ///
+    /// The nudges above ask the model to verify, and the model may ignore them. This is the
+    /// part it cannot skip: when changes still have no passing check after them and the reply
+    /// does not say so, the reader is told directly.
+    pub fn final_unverified_notice(
+        &self,
+        profile: &VerificationProfile,
+        route_fast_direct: bool,
+        reply_text: &str,
+    ) -> Option<String> {
+        if route_fast_direct || profile.mode != VerificationMode::EnforceAfterMutation {
+            return None;
+        }
+        if self.mutations_since_verify == 0 && !self.last_verify_failed {
+            return None;
+        }
+        if reply_discloses_unverified(&reply_text.to_ascii_lowercase()) {
+            return None;
+        }
+        let touched = if self.mutated_paths.is_empty() {
+            "files".to_string()
+        } else {
+            let shown: Vec<&str> = self
+                .mutated_paths
+                .iter()
+                .take(4)
+                .map(String::as_str)
+                .collect();
+            let more = self.mutated_paths.len().saturating_sub(shown.len());
+            if more > 0 {
+                format!("{} and {more} more", shown.join(", "))
+            } else {
+                shown.join(", ")
+            }
+        };
+        Some(if self.last_verify_failed {
+            format!(
+                "\n\n[Modesty: not verified. The last check run in this turn failed, so the changes to {touched} are not confirmed to work.]"
+            )
+        } else {
+            format!(
+                "\n\n[Modesty: not verified. This turn changed {touched} and no check passed afterward.]"
+            )
+        })
     }
     pub fn next_epistemic_nudge(
         &mut self,
@@ -394,6 +440,33 @@ impl TurnVerifyTracker {
         }
         None
     }
+}
+/// True when a reply already tells the reader that its changes were not verified.
+pub(crate) fn reply_discloses_unverified(lower: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "not verified",
+        "unverified",
+        "not been verified",
+        "did not run",
+        "didn't run",
+        "did not verify",
+        "didn't verify",
+        "could not verify",
+        "couldn't verify",
+        "unable to verify",
+        "not tested",
+        "untested",
+        "not been tested",
+        "without running",
+        "still fails",
+        "still failing",
+        "check failed",
+        "tests fail",
+        "test fails",
+        "build fails",
+        "build failed",
+    ];
+    MARKERS.iter().any(|m| lower.contains(m))
 }
 pub(crate) fn claims_unbacked_verification(lower: &str) -> bool {
     const HEDGES: &[&str] = &[

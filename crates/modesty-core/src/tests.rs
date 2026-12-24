@@ -3767,7 +3767,7 @@ async fn reasoning_only_retry_counter_resets_after_productive_round() {
                         "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"call_reset_{step}\",\"type\":\"function\",\"function\":{{\"name\":\"read_file\",\"arguments\":\"{{\\\"path\\\":\\\"missing-{step}.txt\\\"}}\"}}}}]}}}}]}}\n\ndata: [DONE]\n\n"
                     )
             } else {
-                "data: {\"choices\":[{\"delta\":{\"content\":\"All 3 stalls recovered.\"}}]}\n\ndata: [DONE]\n\n".to_string()
+                "data: {\"choices\":[{\"delta\":{\"content\":\"All 3 stalls recovered; both files were not found.\"}}]}\n\ndata: [DONE]\n\n".to_string()
             };
             let resp_ok = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -3791,7 +3791,10 @@ async fn reasoning_only_retry_counter_resets_after_productive_round() {
     let trace = rt.run_turn(&sid, "Run multi-step task", tx).await.unwrap();
     server.await.unwrap();
 
-    assert_eq!(trace.response_preview, "All 3 stalls recovered.");
+    assert_eq!(
+        trace.response_preview,
+        "All 3 stalls recovered; both files were not found."
+    );
 }
 
 #[tokio::test]
@@ -5064,9 +5067,16 @@ fn proactivity_phase2_verification_profiles_and_bounded_gate() {
         .get("personal")
         .unwrap()
         .effective_verification_profile();
+    // Every scope shares the one standard profile.
+    assert_eq!(code_prof, VerificationProfile::standard());
+    assert_eq!(acct_prof, code_prof);
+    assert_eq!(pers_prof, code_prof);
     assert_eq!(code_prof.mode, VerificationMode::EnforceAfterMutation);
-    assert_eq!(acct_prof.mode, VerificationMode::EnforceAfterMutation);
-    assert_eq!(pers_prof.mode, VerificationMode::Off);
+    // An operator can still switch the gate off for a scope in scopes.toml.
+    let pers_prof = VerificationProfile {
+        mode: VerificationMode::Off,
+        ..VerificationProfile::standard()
+    };
 
     // 1. Unverified mutation triggers at most 1 nudge (never loops).
     let mut t1 = TurnVerifyTracker::default();
@@ -5117,6 +5127,64 @@ fn proactivity_phase2_verification_profiles_and_bounded_gate() {
     assert_eq!(attach.0, "deliverable_attach_nudged");
     t5.record_attach("report.html");
     assert!(t5.unattached_deliverables().is_empty());
+}
+
+#[test]
+fn unscoped_turns_enforce_verification_and_disclose_unverified_changes() {
+    use crate::runtime::turn_loop::TurnVerifyTracker;
+
+    // Turns with no active scope and every built-in scope get the same enforcing profile.
+    let unscoped = VerificationProfile::standard();
+    assert_eq!(unscoped.mode, VerificationMode::EnforceAfterMutation);
+    for def in ScopesFile::builtin_defaults().scopes.values() {
+        assert_eq!(def.effective_verification_profile(), unscoped);
+    }
+    let pers_prof = VerificationProfile {
+        mode: VerificationMode::Off,
+        ..VerificationProfile::standard()
+    };
+
+    // A code mutation with no check afterward is nudged once, then disclosed.
+    let mut t = TurnVerifyTracker::default();
+    t.record_mutation(&["src/lib.rs".to_string()], false);
+    let nudge = t.next_gate_nudge(&unscoped, false, "default").unwrap();
+    assert_eq!(nudge.0, "verification_nudged");
+    let notice = t
+        .final_unverified_notice(&unscoped, false, "Done, I updated the parser.")
+        .unwrap();
+    assert!(notice.contains("not verified"));
+    assert!(notice.contains("src/lib.rs"));
+
+    // No notice when the reply already says so, on the fast path, or when the scope is off.
+    assert!(t
+        .final_unverified_notice(&unscoped, false, "Edited it, but I did not run the tests.")
+        .is_none());
+    assert!(t
+        .final_unverified_notice(&unscoped, true, "Done.")
+        .is_none());
+    assert!(t
+        .final_unverified_notice(&pers_prof, false, "Done.")
+        .is_none());
+
+    // A passing check clears it.
+    t.record_verify_outcome(true);
+    assert!(t
+        .final_unverified_notice(&unscoped, false, "Done.")
+        .is_none());
+
+    // A failing last check is disclosed as a failure.
+    let mut f = TurnVerifyTracker::default();
+    f.record_mutation(&["a.py".to_string(), "b.py".to_string()], false);
+    f.record_verify_outcome(false);
+    let failed = f
+        .final_unverified_notice(&unscoped, false, "All set.")
+        .unwrap();
+    assert!(failed.contains("failed"));
+
+    // A turn that changed nothing gets no notice.
+    assert!(TurnVerifyTracker::default()
+        .final_unverified_notice(&unscoped, false, "Here is the answer.")
+        .is_none());
 }
 
 #[tokio::test]

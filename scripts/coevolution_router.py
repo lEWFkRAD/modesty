@@ -630,7 +630,10 @@ def iter_rsi_db_traces(rsi_db: Path) -> Iterable[dict[str, Any]]:
         has_outcome = "outcome_status" in cols
         has_corrected = "user_corrected_next" in cols
         has_bypass = "tir_bypass_candidates" in cols
+        has_exportable = "exportable" in cols
         extra_cols = ""
+        if has_exportable:
+            extra_cols += ", exportable"
         if has_scope:
             extra_cols += ", scope"
         if has_outcome:
@@ -683,6 +686,8 @@ def iter_rsi_db_traces(rsi_db: Path) -> Iterable[dict[str, Any]]:
                 "scope": row["scope"] if has_scope else None,
                 "outcome_status": (row["outcome_status"] or "") if has_outcome else "",
                 "user_corrected_next": bool(row["user_corrected_next"]) if has_corrected else False,
+                # Rows the harness recorded as not exportable never leave rsi.db.
+                "_pii_blocked": has_exportable and not row["exportable"],
                 "_source": "rsi.db",
             }
     except sqlite3.Error:

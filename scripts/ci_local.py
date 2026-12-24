@@ -53,6 +53,7 @@ SCRIPT_TEST_MODULES = [
     "test_ci_local",
     "test_licenses_gate",
     "test_triage_loop",
+    "test_rsi_cadence",
     "test_modesty_sentinel",
     "test_sight_suite",
     "test_dexter_pointer_mcp",

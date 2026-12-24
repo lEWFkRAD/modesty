@@ -601,7 +601,11 @@ fn serve_embedded_protocol_asset(uri_path: &str) -> Response<Vec<u8>> {
         .join("/");
     match embedded_assets::get_embedded_asset(&key) {
         Some(bytes) => with_cache_control(
-            build_response(StatusCode::OK, mime_for_path(Path::new(&key)), bytes.to_vec()),
+            build_response(
+                StatusCode::OK,
+                mime_for_path(Path::new(&key)),
+                bytes.to_vec(),
+            ),
             "private, max-age=3600",
         ),
         None => build_response(StatusCode::NOT_FOUND, "text/plain", b"Not found".to_vec()),
@@ -1967,7 +1971,10 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("image/png")
         );
-        assert!(load_window_icon(None).is_some(), "embedded icon.png should decode");
+        assert!(
+            load_window_icon(None).is_some(),
+            "embedded icon.png should decode"
+        );
 
         let traversal = serve_protocol_asset_or_embedded(None, "/../Cargo.toml", None);
         assert_eq!(traversal.status(), StatusCode::FORBIDDEN);

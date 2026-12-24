@@ -355,10 +355,7 @@ impl HindsightClient {
             .and_then(|t| t.as_array())
             .cloned()
             .unwrap_or_default();
-        let checking = v
-            .get("checking")
-            .and_then(|c| c.as_bool())
-            .unwrap_or(false);
+        let checking = v.get("checking").and_then(|c| c.as_bool()).unwrap_or(false);
         let max_seq = thoughts
             .iter()
             .filter_map(|t| t.get("seq").and_then(|s| s.as_u64()))
@@ -393,7 +390,10 @@ impl HindsightClient {
             lines.push(format!("- Hindsight thought #{}: {}", label, text));
             if let Some(src) = t.get("source") {
                 let quote = src.get("quote").and_then(|q| q.as_str()).unwrap_or("");
-                let doc = src.get("document_id").and_then(|d| d.as_str()).unwrap_or("");
+                let doc = src
+                    .get("document_id")
+                    .and_then(|d| d.as_str())
+                    .unwrap_or("");
                 if !quote.is_empty() {
                     lines.push(format!("  Source ({}): \"{}\"", doc, quote));
                 }

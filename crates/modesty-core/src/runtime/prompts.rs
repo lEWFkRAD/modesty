@@ -1327,7 +1327,8 @@ pub(crate) fn lean_local_system_lead_for_tools(
     }
     match (has("web_search"), has("web_fetch")) {
         (true, true) => {
-            action_parts.push("Use `web_search`/`web_fetch` for external facts when allowed by scope.");
+            action_parts
+                .push("Use `web_search`/`web_fetch` for external facts when allowed by scope.");
         }
         (true, false) => {
             action_parts.push("Use `web_search` for external facts when allowed by scope.");
@@ -1715,7 +1716,9 @@ mod prompt_efficiency_tests {
         assert!(!lean_prompt.contains("RSI Learned Routing"));
         assert!(lean_prompt.contains("`describe_tool`"));
         assert!(!lean_prompt.contains("`self_rebuild`"));
-        assert!(lean_local_system_lead_for_tools(&tir, &["self_rebuild"]).contains("`self_rebuild`"));
+        assert!(
+            lean_local_system_lead_for_tools(&tir, &["self_rebuild"]).contains("`self_rebuild`")
+        );
         assert!(lean_prompt.contains("`file_attach`"));
         assert!(lean_prompt.contains("General Orders active at ~/.modesty/ORDERS.md"));
         assert!(!lean_prompt.contains(&"O".repeat(200)));

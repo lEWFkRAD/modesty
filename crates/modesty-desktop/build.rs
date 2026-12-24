@@ -93,7 +93,12 @@ fn main() {
     )
     .unwrap();
     writeln!(f, "#[allow(dead_code)]").unwrap();
-    writeln!(f, "pub const EMBEDDED_ASSET_COUNT: usize = {};", files.len()).unwrap();
+    writeln!(
+        f,
+        "pub const EMBEDDED_ASSET_COUNT: usize = {};",
+        files.len()
+    )
+    .unwrap();
     writeln!(
         f,
         "pub fn get_embedded_asset(rel_path: &str) -> Option<&'static [u8]> {{"

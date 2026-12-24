@@ -1950,12 +1950,14 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
   --ink-drop-dark: rgba(0, 0, 0, 0.95);
   --ink-drop-display-dark: rgba(0, 0, 0, 0.95);
   --ink-fall-dark: rgba(0, 0, 0, 0.6);
-  --ink-face: color-mix(in srgb, var(--text) 86%, #000);
   --ink-emboss-body: -0.6px -0.8px 0 var(--ink-specular-dark), 1px 1.5px 0 var(--ink-drop-dark), 1.5px 2.5px 3px var(--ink-fall-dark);
   --ink-emboss-display: -0.8px -1px 0 var(--ink-specular-display-dark), 1.2px 1.8px 0 var(--ink-drop-display-dark), 2px 3px 4px var(--ink-fall-dark);
   --ink-emboss-live: -0.6px -0.8px 0 var(--ink-specular-dark), 1px 1.5px 0 var(--ink-drop-dark);
   --ink-tip: #ffffff;
 }
+/* On body, not :root: custom themes write --text on body, and a value mixed on the root
+   element would keep the text colour of the built-in look underneath. */
+body { --ink-face: color-mix(in srgb, var(--text) 86%, #000); }
 body[data-theme="instrument"], body[data-theme="nocturne-paper"], body[data-theme="daylight"], body[data-theme="rose"], body[data-theme="sage"], body[data-theme="classic-light"] {
   --ink-emboss-body: -0.45px -0.65px 0 rgba(255, 255, 255, 0.84), 0.6px 1px 0.75px rgba(18, 16, 14, 0.24);
   --ink-emboss-display: -0.65px -0.95px 0 rgba(255, 255, 255, 0.92), 0.9px 1.35px 1.1px rgba(18, 16, 14, 0.30);

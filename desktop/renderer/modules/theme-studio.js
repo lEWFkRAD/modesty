@@ -659,7 +659,25 @@
     '--font-display', '--font-sans', '--radius', '--radius-sm', '--radius-lg',
     '--theme-line-height', '--theme-density-gap', '--theme-font-scale',
     '--theme-glass-blur', '--theme-surface-glass', '--theme-card-shadow', '--glass-tint',
+    '--bg-sidebar', '--tir', '--user-bubble', '--user-bubble-text', '--stop', '--stop-fg', '--backdrop-scrim',
   ];
+
+  // The built-in look underneath (body[data-theme]) defines the same variables on <body>, and a value set on
+  // <html> loses to that. Theme values therefore go on both: <body> for the app itself, <html> for the page
+  // background and for code that reads the root.
+  const themeVars = {
+    setProperty(name, value) {
+      for (const el of [document.documentElement, document.body]) el.style.setProperty(name, value);
+    },
+    removeProperty(name) {
+      for (const el of [document.documentElement, document.body]) el.style.removeProperty(name);
+    },
+  };
+
+  // Panels that mirror the app's colours (Build Watch) listen for this.
+  function announceThemeChange() {
+    if (typeof studioEmit === 'function') studioEmit('theme:changed', document.body.dataset.theme);
+  }
 
   function fontStackFor(name) {
     const hit = FONT_CHOICES.find((f) => f.id === name);
@@ -702,9 +720,12 @@
   function clearCustomThemeFromDesktop(keepStorage) {
     activeAppliedDoc = null;
     stopDesktopBgAnimator();
-    const root = document.documentElement.style;
-    for (const v of CUSTOM_CSS_VARS) root.removeProperty(v);
+    for (const v of CUSTOM_CSS_VARS) themeVars.removeProperty(v);
+    // <html> still names the built-in look that was chosen before the custom theme went on.
+    const builtIn = document.documentElement.dataset.theme;
+    if (builtIn) document.body.dataset.theme = builtIn;
     document.body.removeAttribute('data-custom-theme');
+    document.body.removeAttribute('data-own-bubble');
     document.body.removeAttribute('data-anim-level');
     document.body.removeAttribute('data-btn-style');
     document.body.removeAttribute('data-glass-active');
@@ -716,30 +737,43 @@
     if (!keepStorage) {
       try { localStorage.removeItem(STORAGE_ACTIVE_KEY); } catch {}
     }
+    announceThemeChange();
   }
 
   function applyCustomThemeToDesktop(doc, persist) {
     if (!doc || !doc.colors) return;
     const { doc: safe } = validateAndRepairTheme(doc, true);
     activeAppliedDoc = safe;
-    const c = safe.colors;
-    const root = document.documentElement.style;
+    // A theme synced from the phone can leave colours out. The preset it is based on fills the gaps.
+    const preset = PHONE_PRESETS[safe.baseTheme] || PHONE_PRESETS[safe.flags && safe.flags.isLight ? 'light' : 'dark'];
+    const c = { ...preset.colors, ...safe.colors };
+    const root = themeVars;
 
     document.body.dataset.theme = safe.flags && safe.flags.isLight ? 'daylight' : 'nocturne';
     document.body.setAttribute('data-custom-theme', safe.id || 'custom');
     document.body.setAttribute('data-anim-level', (safe.effects && safe.effects.animation) || 'full');
+    document.body.setAttribute('data-own-bubble', relLum(parseHex(c.bubbleMine)) < 0.179 ? 'dark' : 'light');
 
     root.setProperty('--bg', toCssColor(c.background));
     root.setProperty('--glass-tint', `color-mix(in srgb, ${toCssColor(c.background)} calc(var(--glass-alpha, 0.78) * 100%), transparent)`);
     root.setProperty('--bg-deep', toCssColor(c.backgroundDeep));
+    root.setProperty('--bg-sidebar', toCssColor(c.backgroundDeep));
     root.setProperty('--bg-elevated', toCssColor(c.surface));
     root.setProperty('--bg-panel', toCssColor(c.surface));
     root.setProperty('--bg-input', toCssColor(c.surfaceMuted));
     root.setProperty('--bg-hover', toCssColor(c.surfaceMuted));
-    root.setProperty('--bg-active', toCssColor(c.bubbleMine));
+    // Selected items keep the normal text colour, so they get a tint. The own-bubble colour can be as dark as the text.
+    root.setProperty('--bg-active', `color-mix(in srgb, ${toCssColor(c.accent)} 14%, transparent)`);
+    root.setProperty('--user-bubble', toCssColor(c.bubbleMine));
+    root.setProperty('--user-bubble-text', toCssColor(c.bubbleMineText));
     root.setProperty('--text', toCssColor(c.textPrimary));
-    root.setProperty('--text-muted', toCssColor(c.textSecondary));
-    root.setProperty('--text-dim', toCssColor(c.textTertiary));
+    // The theme check covers these two on the card surface. The app also puts them on the muted one (fields, tool cards).
+    const readableOnMuted = (hex) => {
+      const nudged = nudgeTowardContrast(hex, c.surfaceMuted, 4.5);
+      return toCssColor(contrastRatio(nudged, c.surface) >= 4.5 ? nudged : hex);
+    };
+    root.setProperty('--text-muted', readableOnMuted(c.textSecondary));
+    root.setProperty('--text-dim', readableOnMuted(c.textTertiary));
     root.setProperty('--border', toCssColor(c.border));
     root.setProperty('--border-strong', toCssColor(c.borderStrong));
     root.setProperty('--accent', toCssColor(c.accent));
@@ -747,6 +781,7 @@
     root.setProperty('--accent-soft', `color-mix(in srgb, ${toCssColor(c.accent)} 14%, transparent)`);
     root.setProperty('--accent-border', `color-mix(in srgb, ${toCssColor(c.accent)} 42%, transparent)`);
     root.setProperty('--secondary', toCssColor(c.secondary));
+    root.setProperty('--tir', toCssColor(c.tir));
     root.setProperty('--link', toCssColor(c.link));
     root.setProperty('--code-bg', toCssColor(c.codeBackground));
     root.setProperty('--code-fg', toCssColor(c.codeForeground));
@@ -754,6 +789,9 @@
     root.setProperty('--green', toCssColor(c.success));
     root.setProperty('--amber', toCssColor(c.warning));
     root.setProperty('--red', toCssColor(c.error));
+    root.setProperty('--stop', toCssColor(c.stopFill));
+    root.setProperty('--stop-fg', toCssColor(c.stopGlyph));
+    root.setProperty('--backdrop-scrim', toCssColor(c.scrim));
 
     if (safe.typography) {
       root.setProperty('--font-display', fontStackFor(safe.typography.headingFont));
@@ -816,6 +854,7 @@
     if (persist) {
       try { localStorage.setItem(STORAGE_ACTIVE_KEY, safe.id); } catch {}
     }
+    announceThemeChange();
   }
 
   function loadLibrary() {

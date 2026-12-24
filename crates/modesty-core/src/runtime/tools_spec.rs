@@ -713,7 +713,7 @@ impl ModestyRuntime {
     }
 
     /// MOD-262: `true` when the named extended built-in tool belongs to an
-    /// enabled extension domain (sites/peers/proactivity) or to no domain at all.
+    /// enabled extension domain (sites/peers/proactivity/self-modify) or to no domain at all.
     /// Disabled-domain tools are hidden from every advertised catalog and from
     /// `describe_tool`, and their dispatch is hard-denied.
     pub(crate) fn extended_tool_enabled_for_controls(&self, name: &str) -> bool {
@@ -722,6 +722,7 @@ impl ModestyRuntime {
             "tailscale_site" => c.sites_enabled,
             "peer_list" | "peer_message" => c.peers_enabled,
             "loop_track" => c.proactivity_enabled,
+            "self_rebuild" => c.self_modify_enabled,
             _ => true,
         }
     }
@@ -742,6 +743,9 @@ impl ModestyRuntime {
         scope: Option<&ScopeDefinition>,
     ) -> Vec<String> {
         if let Some(sc) = scope {
+            if sc.restrict_plugins && sc.enabled_plugins.is_empty() {
+                return Vec::new();
+            }
             let has_explicit_allowlist = !sc.enabled_plugins.is_empty()
                 && !sc
                     .enabled_plugins
@@ -768,11 +772,16 @@ impl ModestyRuntime {
         let Some(sc) = scope else {
             return plugin_specs;
         };
-        if sc.enabled_plugins.is_empty()
-            || sc
-                .enabled_plugins
-                .iter()
-                .any(|p| p.trim() == "*" || p.trim().eq_ignore_ascii_case("all"))
+        if sc.enabled_plugins.is_empty() {
+            if sc.restrict_plugins {
+                return Vec::new();
+            }
+            return plugin_specs;
+        }
+        if sc
+            .enabled_plugins
+            .iter()
+            .any(|p| p.trim() == "*" || p.trim().eq_ignore_ascii_case("all"))
         {
             return plugin_specs;
         }
@@ -804,12 +813,15 @@ impl ModestyRuntime {
             plugins.openai_tool_specs_compact(Some(&eager))
         };
         let filtered = Self::filter_plugin_specs_for_scope(plugin_specs, scope);
+        let allow_web_egress = scope.is_none_or(|s| s.allow_web_egress);
         let proprio_enabled = self.senses.proprio_config().enabled;
         // MOD-262: disabled extension domains hide their tools from the full catalog too.
-        let controls_clean = proprio_enabled
+        let controls_clean = allow_web_egress
+            && proprio_enabled
             && self.extended_tool_enabled_for_controls("tailscale_site")
             && self.extended_tool_enabled_for_controls("peer_list")
-            && self.extended_tool_enabled_for_controls("loop_track");
+            && self.extended_tool_enabled_for_controls("loop_track")
+            && self.extended_tool_enabled_for_controls("self_rebuild");
         if filtered.is_empty() && controls_clean {
             Cow::Borrowed(Self::builtin_tool_specs_ref())
         } else {
@@ -821,6 +833,7 @@ impl ModestyRuntime {
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
                     (proprio_enabled || name != "body_state")
+                        && (allow_web_egress || !matches!(name, "web_search" | "web_fetch"))
                         && self.extended_tool_enabled_for_controls(name)
                 })
                 .cloned()
@@ -882,11 +895,16 @@ impl ModestyRuntime {
             return self.all_tool_specs_cow_for_scope(scope).await;
         }
 
+        let allow_web_egress = scope.is_none_or(|s| s.allow_web_egress);
+        let plugins_locked_empty =
+            scope.is_some_and(|s| s.restrict_plugins && s.enabled_plugins.is_empty());
         let eager = self.effective_eager_plugins_for_scope(scope);
         let allowed_plugins = scope
             .filter(|s| !s.enabled_plugins.is_empty())
             .map(|s| s.enabled_plugins.as_slice());
-        let (plugin_specs, has_deferred_plugins) = {
+        let (plugin_specs, has_deferred_plugins) = if plugins_locked_empty {
+            (Vec::new(), false)
+        } else {
             let plugins = self.plugins.lock().await;
             let specs = plugins.openai_tool_specs_compact(Some(&eager));
             let has_def = !plugins
@@ -904,6 +922,9 @@ impl ModestyRuntime {
                 .pointer("/function/name")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
+            if !allow_web_egress && matches!(name, "web_search" | "web_fetch") {
+                continue;
+            }
             let include = if lean_gating {
                 Self::CORE_TURN_TOOL_NAMES.contains(&name)
                     || (has_active_plan && matches!(name, "plan_set" | "plan_step"))

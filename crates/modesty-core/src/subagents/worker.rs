@@ -476,6 +476,24 @@ pub(crate) async fn run_subagent_worker(
             None
         };
         let step_messages: &[ChatMessage] = stripped_buf.as_deref().unwrap_or(&messages);
+        let sub_profile = ctx.basalt.model_profile(&ctx.active_model);
+        if let Err(e) = crate::scopes::enforce_scope_model_locality(
+            ctx.active_scope.as_ref(),
+            &ctx.active_model,
+            &ctx.config.base_url,
+            &sub_profile,
+        ) {
+            drop(sub_tx);
+            let _ = fwd_handle.await;
+            let err_msg = scrub_with_rwlock(&ctx.redactor, &e.to_string());
+            return (
+                "error".to_string(),
+                total_tir_hops,
+                total_tool_calls,
+                err_msg,
+                messages,
+            );
+        }
         let stream_fut = ctx.basalt.stream_chat_with_options(
             &ctx.active_model,
             step_thinking,

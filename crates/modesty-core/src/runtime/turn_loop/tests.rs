@@ -2803,6 +2803,7 @@ mod glimmer_routing_and_reflex_tests {
 
         let mut cfg = test_config(&dir, "off");
         cfg.auto_approve = true;
+        cfg.rsi_enabled = true;
         cfg.hindsight_url = format!("http://127.0.0.1:{hs_port}");
         cfg.hindsight_auto_retain = false;
         let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();

@@ -185,6 +185,9 @@ impl<'a> TurnRunner<'a> {
         trace
     }
     fn record_rsi(&self, trace: &TurnTrace, redactor_snap: &SecretRedactor) -> Result<()> {
+        if !self.rt.config.rsi_enabled {
+            return Ok(());
+        }
         let scope_label = self
             .active_scope
             .as_ref()
@@ -198,7 +201,10 @@ impl<'a> TurnRunner<'a> {
         Ok(())
     }
     fn record_episodic_reflexes(&self, trace: &TurnTrace, redactor_snap: &SecretRedactor) {
-        if !self.c.cancelled && should_record_rsi_for_scope(self.active_scope.as_ref()) {
+        if self.rt.config.rsi_enabled
+            && !self.c.cancelled
+            && should_record_rsi_for_scope(self.active_scope.as_ref())
+        {
             if trace.anomaly_tags.iter().any(|t| t == "tir_error_retry") {
                 if let Some(bad_hop) = trace.tir_hops.iter().find(|h| !h.ok) {
                     let sig: String = bad_hop

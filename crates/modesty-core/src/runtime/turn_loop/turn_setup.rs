@@ -167,6 +167,12 @@ pub(super) async fn prepare_runner<'a>(
     }
     let model_profile = rt.basalt.model_profile(&active_model);
     let minimal_mode = rt.is_minimal_harness_for(&model_profile).await;
+    crate::scopes::enforce_scope_model_locality(
+        active_scope.as_ref(),
+        &active_model,
+        &rt.config.base_url,
+        &model_profile,
+    )?;
     let prompt_open_loops = if rt.config.extension_controls.proactivity_enabled {
         let _ = rt.sessions.expire_stale_open_loops().await;
         rt.sessions

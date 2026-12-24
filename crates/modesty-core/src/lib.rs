@@ -127,9 +127,10 @@ pub use runtime::{
 };
 pub(crate) use scopes::resolve_tool_path;
 pub use scopes::{
-    enforce_scope_path_for_def, enforce_scope_plugin_for_def, extract_diff_target_paths,
-    is_verification_command, resolve_path_for_scope, should_record_rsi_for_scope, ScopeDefinition,
-    ScopesFile, VerificationMode, VerificationProfile,
+    enforce_scope_model_locality, enforce_scope_path_for_def, enforce_scope_plugin_for_def,
+    extract_diff_target_paths, is_verification_command, resolve_path_for_scope,
+    should_record_rsi_for_scope, ScopeDefinition, ScopesFile, VerificationMode,
+    VerificationProfile,
 };
 pub use senses::{
     scrub_leaked_self_narration, BodySnapshot, ChronoceptionConfig, ChronoceptionEngine,

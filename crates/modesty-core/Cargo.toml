@@ -3,6 +3,11 @@ name = "modesty-core"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = []
+# Enable host self-modification (`self_rebuild` tool and prompt guidance) in dev builds only.
+dev-self-modify = []
+
 [dependencies]
 anyhow.workspace = true
 serde.workspace = true

@@ -140,6 +140,33 @@ class OfflineFlagTests(unittest.TestCase):
         self.assertEqual(commands, [["cargo", "test", "--workspace"]])
 
 
+class HygieneGateTests(unittest.TestCase):
+    def test_hygiene_gate_rejects_forbidden_internal_identifier_in_prod_crate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "crates" / "modesty-core" / "src"
+            src.mkdir(parents=True)
+            (src / "scopes.rs").write_text('let p = "~/contoso-ledger";\n', encoding="utf-8")
+            (src / "tests.rs").write_text('let p = "~/contoso-ledger";\n', encoding="utf-8")
+            log: list[str] = []
+            with mock.patch.object(ci_local, "ROOT", root):
+                ok = ci_local.gate_hygiene(log)
+            self.assertFalse(ok)
+            self.assertTrue(any("scopes.rs:1:" in line for line in log))
+            self.assertFalse(any("tests.rs" in line for line in log))
+
+    def test_hygiene_gate_passes_on_clean_crates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "crates" / "modesty-core" / "src"
+            src.mkdir(parents=True)
+            (src / "scopes.rs").write_text('let p = "~/Documents";\n', encoding="utf-8")
+            log: list[str] = []
+            with mock.patch.object(ci_local, "ROOT", root):
+                ok = ci_local.gate_hygiene(log)
+            self.assertTrue(ok)
+
+
 class UnknownGateTests(unittest.TestCase):
     def test_unknown_gate_exits_2(self) -> None:
         argv = ["ci_local.py", "--gates", "does-not-exist"]

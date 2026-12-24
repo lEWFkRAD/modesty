@@ -58,6 +58,15 @@ impl ModestyRuntime {
         scope: Option<&ScopeDefinition>,
         heartbeat_tx: Option<tokio::sync::mpsc::UnboundedSender<modesty_effects::EffectHeartbeat>>,
     ) -> EffectOutcome {
+        if matches!(req, EffectRequest::SelfRebuild { .. })
+            && !self.config.extension_controls.self_modify_enabled
+        {
+            return self.effects.record_denied(
+                session_id,
+                req,
+                "DENIED: self-modification is disabled (config [extension_controls].self_modify_enabled = false)",
+            );
+        }
         if let EffectRequest::PluginTool {
             plugin, tool, args, ..
         } = req

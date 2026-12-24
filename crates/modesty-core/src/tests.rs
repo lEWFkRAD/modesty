@@ -5187,6 +5187,23 @@ fn unscoped_turns_enforce_verification_and_disclose_unverified_changes() {
         .is_none());
 }
 
+#[test]
+fn running_a_changed_file_counts_as_a_check() {
+    use crate::runtime::turn_loop::command_exercises_mutated_path as exercises;
+    let changed = vec!["/work/add.py".to_string(), "shell:sed -i x".to_string()];
+    assert!(exercises("python3 /work/add.py", &changed));
+    assert!(exercises(
+        "cd /work && python3 -c \"import add; assert add.add(2, 3) == 5\" # add.py",
+        &changed
+    ));
+    assert!(exercises("FOO=1 timeout 10 node add.py", &changed));
+    // Reading or listing the file is not a check, and neither is running something else.
+    assert!(!exercises("cat /work/add.py", &changed));
+    assert!(!exercises("grep python /work/add.py", &changed));
+    assert!(!exercises("python3 other.py", &changed));
+    assert!(!exercises("python3 /work/add.py", &[]));
+}
+
 #[tokio::test]
 async fn proactivity_phase3_open_loops_scoping_expiry_and_hydration() {
     let tmp = tempfile::tempdir().unwrap();

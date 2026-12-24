@@ -936,6 +936,65 @@ pub(crate) fn is_verification_command(cmd: &str) -> bool {
             }
         })
 }
+/// True when a shell command runs code against a file that was changed earlier in the turn.
+///
+/// The named checks in `is_verification_command` miss the most common real check: running
+/// the edited file, or a one-line script that imports it. A command counts here when one of
+/// its segments starts with an interpreter, compiler, or a direct `./` invocation, and the
+/// command text names a changed file.
+pub(crate) fn command_exercises_mutated_path(command: &str, mutated_paths: &[String]) -> bool {
+    const RUNNERS: &[&str] = &[
+        "python",
+        "python3",
+        "uv",
+        "node",
+        "deno",
+        "bun",
+        "tsx",
+        "ts-node",
+        "bash",
+        "sh",
+        "zsh",
+        "ruby",
+        "perl",
+        "php",
+        "go",
+        "java",
+        "javac",
+        "rustc",
+        "gcc",
+        "cc",
+        "clang",
+        "g++",
+        "shellcheck",
+        "luac",
+        "lua",
+        "swift",
+        "dotnet",
+    ];
+    let runs_code = command.split(['\n', ';', '|', '&']).any(|segment| {
+        let first = segment.split_whitespace().find(|w| {
+            !is_env_assignment(w)
+                && !matches!(*w, "env" | "timeout" | "nice" | "(")
+                && !w.starts_with(|c: char| c.is_ascii_digit())
+        });
+        first.is_some_and(|w| {
+            let base = w.rsplit('/').next().unwrap_or(w);
+            w.starts_with("./") || RUNNERS.contains(&base)
+        })
+    });
+    if !runs_code {
+        return false;
+    }
+    mutated_paths.iter().any(|p| {
+        let p = p.trim();
+        if p.is_empty() || p.starts_with("shell:") {
+            return false;
+        }
+        let name = p.rsplit(['/', '\\']).next().unwrap_or(p);
+        command.contains(p) || (name.len() >= 3 && command.contains(name))
+    })
+}
 pub(crate) fn is_verifiable_code_path(path: &str) -> bool {
     let trimmed = path.trim();
     if trimmed.is_empty() {

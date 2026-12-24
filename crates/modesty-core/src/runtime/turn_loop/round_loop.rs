@@ -1,10 +1,10 @@
 use super::fast_paths::{extract_tool_result_images, fold_earlier_in_turn_images};
 use super::message::{assistant_message, tool_message, user_message};
 use super::policy::{
-    adaptive_reasoning_budget_cap, effective_compact_target, effective_compact_threshold,
-    format_turn_resource_meter, full_window_message_budget, overflow_compact_target,
-    should_emit_tir_bypass_nudge, tir_cap_reached, tir_read_advice, TurnVerifyTracker,
-    VerifyStateUpdate,
+    adaptive_reasoning_budget_cap, command_exercises_mutated_path, effective_compact_target,
+    effective_compact_threshold, format_turn_resource_meter, full_window_message_budget,
+    overflow_compact_target, should_emit_tir_bypass_nudge, tir_cap_reached, tir_read_advice,
+    TurnVerifyTracker, VerifyStateUpdate,
 };
 use super::tool_waves::{
     self, execute_wave_call, PendingApprovalPaths, ToolCallEnv, ToolExecResult,
@@ -1457,6 +1457,21 @@ impl<'a> TurnRunner<'a> {
         verify_state_update: Option<VerifyStateUpdate>,
         round_mutated: &mut bool,
     ) -> Result<()> {
+        let verify_state_update = verify_state_update.or_else(|| {
+            if !matches!(tc.name.as_str(), "terminal" | "exec_command") {
+                return None;
+            }
+            let args: serde_json::Value = serde_json::from_str(&tc.arguments).ok()?;
+            let command = args.get("command")?.as_str()?;
+            if !command_exercises_mutated_path(command, &self.tracker.mutated_paths) {
+                return None;
+            }
+            Some(if outcome.ok {
+                VerifyStateUpdate::VerifyPassed
+            } else {
+                VerifyStateUpdate::VerifyFailed
+            })
+        });
         if let Some(v) = verify_state_update {
             match v {
                 VerifyStateUpdate::Mutated(paths) => {

@@ -565,7 +565,7 @@ fn serve_wallpaper_response() -> Response<Vec<u8>> {
     )
 }
 
-fn normalize_protocol_rel_path(uri_path: &str) -> Result<PathBuf, Response<Vec<u8>>> {
+fn normalize_protocol_rel_path(uri_path: &str) -> Result<PathBuf, Box<Response<Vec<u8>>>> {
     let raw = uri_path.trim_start_matches('/');
     let rel = if raw.is_empty() {
         "renderer/index.html"
@@ -578,11 +578,11 @@ fn normalize_protocol_rel_path(uri_path: &str) -> Result<PathBuf, Response<Vec<u
             Component::Normal(seg) => clean.push(seg),
             Component::CurDir => {}
             _ => {
-                return Err(build_response(
+                return Err(Box::new(build_response(
                     StatusCode::FORBIDDEN,
                     "text/plain",
                     b"Forbidden".to_vec(),
-                ));
+                )));
             }
         }
     }
@@ -592,7 +592,7 @@ fn normalize_protocol_rel_path(uri_path: &str) -> Result<PathBuf, Response<Vec<u
 fn serve_embedded_protocol_asset(uri_path: &str) -> Response<Vec<u8>> {
     let clean = match normalize_protocol_rel_path(uri_path) {
         Ok(p) => p,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
     let key = clean
         .components()
@@ -619,7 +619,7 @@ fn serve_protocol_asset_cached(
 ) -> Response<Vec<u8>> {
     let clean = match normalize_protocol_rel_path(uri_path) {
         Ok(p) => p,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
     let full = canonical_root.join(&clean);
     match full.canonicalize() {
@@ -1997,10 +1997,12 @@ mod tests {
 
     #[test]
     fn embedded_assets_serve_standalone_ui_and_reject_traversal() {
-        assert!(
-            embedded_assets::EMBEDDED_ASSET_COUNT >= 5,
-            "expected compiled-in renderer, widget, and icon assets"
-        );
+        const {
+            assert!(
+                embedded_assets::EMBEDDED_ASSET_COUNT >= 5,
+                "expected compiled-in renderer, widget, and icon assets"
+            );
+        }
 
         let index = serve_protocol_asset_or_embedded(None, "/", None);
         assert_eq!(index.status(), StatusCode::OK);

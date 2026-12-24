@@ -1,4 +1,4 @@
-// Memory, Gateways, Approvals, RSI, Audit, Vault, Nous Usage & Settings Views — loaded before app.js.
+// Memory, Gateways, Approvals, RSI, Audit, Vault, Nous Usage & Settings Views - loaded before app.js.
 /* ── Memory View ────────────────────────────────────────────────────────── */
 
 function updateMemoryKbMeter() {
@@ -500,10 +500,10 @@ async function loadSettings() {
 
 /* ── Nous Portal usage (gateway snapshot collected on Omarchy) ─────────── */
 function nousUsd(v) {
-  return typeof v === 'number' && isFinite(v) ? `$${v.toFixed(2)}` : '—';
+  return typeof v === 'number' && isFinite(v) ? `$${v.toFixed(2)}` : '-';
 }
 function nousNum(v) {
-  return typeof v === 'number' && isFinite(v) ? v.toLocaleString('en-US') : '—';
+  return typeof v === 'number' && isFinite(v) ? v.toLocaleString('en-US') : '-';
 }
 async function loadNousUsage() {
   const body = $('#nous-body');
@@ -515,17 +515,17 @@ async function loadNousUsage() {
     const acct = d.account || {};
     if (d.available === false || acct.available === false) {
       $('#nous-fetched').textContent = 'unavailable';
-      body.innerHTML = '<p class="card-sub">Nous usage is unavailable right now — the collector snapshot has not arrived yet.</p>';
+      body.innerHTML = '<p class="card-sub">Nous usage is unavailable right now. The collector snapshot has not arrived yet.</p>';
       return;
     }
-    const when = d.fetched_at ? new Date(d.fetched_at * 1000).toLocaleString() : '—';
+    const when = d.fetched_at ? new Date(d.fetched_at * 1000).toLocaleString() : '-';
     $('#nous-fetched').textContent = (d.stale ? 'stale · ' : '') + when;
     const rows = [];
     rows.push(`<div class="form-grid two-col">
-      <label><span>Plan</span><div>${escHtml(acct.plan || '—')}${acct.monthly_charge_usd ? ` · ${nousUsd(acct.monthly_charge_usd)}/mo` : ''}</div></label>
+      <label><span>Plan</span><div>${escHtml(acct.plan || '-')}${acct.monthly_charge_usd ? ` · ${nousUsd(acct.monthly_charge_usd)}/mo` : ''}</div></label>
       <label><span>Usable credits</span><div>${nousUsd(acct.total_usable_credits_usd)}</div></label>
       <label><span>Member spend (period)</span><div>${nousUsd(acct.member_spend_usd)}</div></label>
-      <label><span>Renews</span><div>${acct.renews_at ? escHtml(String(acct.renews_at).slice(0, 10)) : '—'}</div></label>
+      <label><span>Renews</span><div>${acct.renews_at ? escHtml(String(acct.renews_at).slice(0, 10)) : '-'}</div></label>
     </div>`);
     for (const w of acct.windows || []) {
       const pct = Math.max(0, Math.min(100, Number(w.used_percent) || 0));
@@ -629,10 +629,95 @@ async function savePolicySettings() {
   }
 }
 
+/* ── Legal & Licenses Card (Settings) ─────────────────────────────────── */
+
+function openLegalExternalUrl(url) {
+  if (!url) return;
+  if (window.modestyDesktop && typeof window.modestyDesktop.openPath === 'function') {
+    window.modestyDesktop.openPath(url).catch(() => {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    });
+  } else {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+}
+
+function mountLegalLicensesCard() {
+  if (document.getElementById('legal-licenses-card')) return;
+  const col = document.querySelector('#view-settings .page-column');
+  if (!col) return;
+
+  const card = document.createElement('section');
+  card.className = 'panel-card legal-licenses-card';
+  card.id = 'legal-licenses-card';
+  card.setAttribute('aria-labelledby', 'legal-licenses-title');
+  card.innerHTML = `
+    <div class="legal-head">
+      <div class="legal-head-main">
+        <span class="legal-led" aria-hidden="true"></span>
+        <div>
+          <h3 id="legal-licenses-title">Legal &amp; Licenses</h3>
+          <div class="legal-sub">Terms of Service, Privacy Policy, AI output disclaimer, and open-source notices.</div>
+        </div>
+      </div>
+      <span class="legal-badge">481 crates + 6 fonts</span>
+    </div>
+    <div class="legal-links-grid">
+      <a class="legal-link-key" href="https://onyxisystems.com/terms" target="_blank" rel="noopener noreferrer" data-legal-url="https://onyxisystems.com/terms">
+        <span class="legal-link-label">Terms of Service</span>
+        <span class="legal-link-url">onyxisystems.com/terms</span>
+      </a>
+      <a class="legal-link-key" href="https://onyxisystems.com/privacy" target="_blank" rel="noopener noreferrer" data-legal-url="https://onyxisystems.com/privacy">
+        <span class="legal-link-label">Privacy Policy</span>
+        <span class="legal-link-url">onyxisystems.com/privacy</span>
+      </a>
+      <a class="legal-link-key" href="https://onyxisystems.com/security" target="_blank" rel="noopener noreferrer" data-legal-url="https://onyxisystems.com/security">
+        <span class="legal-link-label">Security &amp; Vulnerability Disclosure</span>
+        <span class="legal-link-url">onyxisystems.com/security (security@onyxisystems.com)</span>
+      </a>
+    </div>
+    <div class="legal-disclaimer">
+      <strong>AI Output Disclaimer:</strong> AI responses are generated probabilistically and may contain errors or omissions. Modesty outputs do not constitute licensed legal, tax, accounting, financial, or medical advice. Verify critical outputs independently.
+    </div>
+    <details class="legal-notices-disclosure" id="legal-notices-details">
+      <summary class="legal-notices-summary">
+        <span>Third-Party Notices &amp; Fonts</span>
+        <span class="disclosure-chev" aria-hidden="true">&#9662;</span>
+      </summary>
+      <div class="legal-notices-body">
+        <p><strong>Modesty Software:</strong> Copyright (c) 2026 Onyx Intelligence Systems LLC. All rights reserved. Versions released before 2026-12-15 remain governed by the MIT License.</p>
+        <p><strong>Rust Dependencies (481 external crates):</strong> Audited against <code>deny.toml</code> v2. Includes 5 unmodified <strong>MPL-2.0</strong> crates (<code>cssparser</code>, <code>cssparser-macros</code>, <code>dtoa-short</code>, <code>option-ext</code>, <code>selectors</code>) with source available per MPL-2.0 Section 3.2.</p>
+        <p><strong>Multi-License Elections:</strong> <code>r-efi</code> elects <code>MIT</code> or <code>Apache-2.0</code> (never <code>LGPL-2.1-or-later</code>); <code>ryu</code> elects <code>Apache-2.0</code> (never <code>BSL-1.0</code>). Additional permissive dependencies include <code>webpki-roots</code> (<code>CDLA-Permissive-2.0</code>), <code>target-lexicon</code> (<code>Apache-2.0 WITH LLVM-exception</code>), <code>foldhash</code> and <code>zlib-rs</code> (<code>Zlib</code>), and <code>Unicode-3.0</code> crates.</p>
+        <p><strong>Bundled Fonts (6 SIL OFL 1.1 fonts):</strong></p>
+        <ul class="legal-font-list">
+          <li><strong>Chakra Petch</strong> (<code>ChakraPetch</code>): Copyright 2018 The Chakra Petch Project Authors</li>
+          <li><strong>Fraunces</strong>: Copyright 2018 The Fraunces Project Authors</li>
+          <li><strong>Nunito</strong>: Copyright 2014 The Nunito Project Authors</li>
+          <li><strong>Lora</strong>: Copyright 2011 The Lora Project Authors (Reserved Font Name "Lora")</li>
+          <li><strong>Karla</strong>: Copyright 2019 The Karla Project Authors</li>
+          <li><strong>Atkinson Hyperlegible</strong> (<code>AtkinsonHyperlegible</code>): Copyright 2020 Braille Institute of America, Inc.</li>
+        </ul>
+      </div>
+    </details>
+  `;
+
+  card.addEventListener('click', (e) => {
+    const link = e.target.closest('a[data-legal-url]');
+    if (!link) return;
+    if (window.modestyDesktop && typeof window.modestyDesktop.openPath === 'function') {
+      e.preventDefault();
+      openLegalExternalUrl(link.dataset.legalUrl);
+    }
+  });
+
+  col.appendChild(card);
+}
+
 /* ── Settings Submenu Ergonomics (Memory KB meter, Audit filters, Plugin tabs) ── */
 document.addEventListener('DOMContentLoaded', () => {
   $('#set-auto-approve')?.addEventListener('change', (e) => showAutoApprove(e.target.checked));
   for (const id of AUTO_APPROVE_SELECTS) $(id)?.addEventListener('change', showAutoApproveSwitch);
+  mountLegalLicensesCard();
   const memTa = $('#mem-memory');
   if (memTa) {
     memTa.addEventListener('input', updateMemoryKbMeter);

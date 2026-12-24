@@ -5007,6 +5007,31 @@ async fn cloud_comment_only_sse_stall_triggers_timeout_and_automatic_retry() {
 }
 
 #[tokio::test]
+async fn a_memory_file_that_cannot_be_read_is_not_overwritten() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = ModestyConfig {
+        data_dir: tmp.path().to_string_lossy().to_string(),
+        cwd: tmp.path().to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+    let path = rt.data_dir_path().join("USER.md");
+
+    // A missing file is created, and a readable one is replaced.
+    let _ = std::fs::remove_file(&path);
+    rt.write_memory_file("USER.md", "first").unwrap();
+    rt.write_memory_file("USER.md", "second").unwrap();
+
+    // Not valid UTF-8: it reads as empty, so saving over it would lose it.
+    let damaged = b"- Name: Sam\n\xff\xfe";
+    std::fs::write(&path, damaged).unwrap();
+    assert_eq!(rt.memory_snapshot().await.user, "");
+    let err = rt.write_memory_file("USER.md", "new").unwrap_err();
+    assert!(err.to_string().contains("left unchanged"), "{err}");
+    assert_eq!(std::fs::read(&path).unwrap(), damaged);
+}
+
+#[tokio::test]
 async fn proactivity_phase1_orders_tamper_guard_prompt_freeze_and_goal_watch() {
     let tmp = tempfile::tempdir().unwrap();
     let cfg = ModestyConfig {

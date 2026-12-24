@@ -908,6 +908,30 @@ test('Turn liveness bar and output mode UI pass M-01 structure and WCAG AA contr
   assert.ok(checkedThemes >= 9, `Expected >= 9 desktop themes checked for --bg-input contrast, got ${checkedThemes}`);
 });
 
+test('WelcomeExperience and geometric Obsidian Mouse integrate cleanly with Instrument theme, index.html, Omnibox, and ModalManager', () => {
+  const html = read('renderer/index.html');
+  const css = readStyles();
+  const omniboxSrc = read('renderer/modules/omnibox.js');
+  const welcomeSrc = read('renderer/modules/welcome-experience.js');
+
+  const meshIdx = html.indexOf('<script src="modules/obsidian-mouse-mesh.js"></script>');
+  const mouseIdx = html.indexOf('<script src="modules/obsidian-mouse-stage.js"></script>');
+  const audioIdx = html.indexOf('<script src="modules/welcome-audio.js"></script>');
+  const welcomeIdx = html.indexOf('<script src="modules/welcome-experience.js"></script>');
+  const appIdx = html.indexOf('<script src="app.js"></script>');
+  assert.ok(meshIdx > 0 && mouseIdx > 0 && audioIdx > 0 && welcomeIdx > 0 && appIdx > 0, 'Commissioning modules must be included in index.html');
+  assert.ok(meshIdx < mouseIdx && mouseIdx < welcomeIdx && audioIdx < welcomeIdx && welcomeIdx < appIdx, 'Commissioning modules must load in order before app.js');
+
+  assert.doesNotMatch(html, /id="empty-mouse-stage"/, 'Normal empty chat must stay clean without a centered mouse');
+  assert.match(html, /id="set-open-welcome-tour"/, 'Settings must include #set-open-welcome-tour');
+  assert.match(omniboxSrc, /WelcomeExperience\?\.open/, 'Omnibox must include Commissioning action');
+  assert.match(welcomeSrc, /ModalManager\?\.open/, 'WelcomeExperience must integrate with ModalManager');
+  assert.match(welcomeSrc, /aria-modal/, 'WelcomeExperience dialog must set aria-modal');
+  assert.match(css, /\.comm-chassis\s*\{/, 'styles must define .comm-chassis');
+  assert.match(css, /body\[data-theme="instrument"\] \.comm-chassis/, 'styles must include native Instrument theme chassis overrides');
+  assert.match(css, /\.comm-choice-key\s*\{[\s\S]*?border-radius:\s*5px/, 'commissioning keys must follow M-01 5px radius');
+});
+
 test('Desktop renderer CSP blocks unsafe-inline scripts, external frames, and object/base injection', () => {
   const html = read('renderer/index.html');
   const m = html.match(/http-equiv="Content-Security-Policy"\s+content="([^"]+)"/);

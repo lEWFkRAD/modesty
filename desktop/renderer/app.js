@@ -736,6 +736,10 @@ document.addEventListener('keydown', (e) => {
       window.StudioModules.SetupWizard.close({ rememberDismiss: true });
       return;
     }
+    if (window.StudioModules?.WelcomeExperience?.isOpen?.()) {
+      window.StudioModules.WelcomeExperience.close({ markCompleted: true });
+      return;
+    }
     for (const mid of ['nocturne-model-modal', 'nocturne-slash-modal', 'nocturne-artifact-modal']) {
       const m = document.getElementById(mid);
       if (m && !m.classList.contains('hidden')) {
@@ -3323,6 +3327,16 @@ async function init() {
         }
       }
     },
+    applyTheme,
+    prefillComposer: (text) => {
+      switchView('chat');
+      const ta = $('#msg');
+      if (!ta) return;
+      ta.value = String(text || '');
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+    },
     on: studioOn,
     emit: studioEmit,
   };
@@ -3340,6 +3354,7 @@ async function init() {
   window.StudioModules?.SplitChat?.init?.(studioHost);
   window.StudioModules?.UpdatesPanel?.init?.(studioHost);
   window.StudioModules?.SetupWizard?.init?.(studioHost);
+  window.StudioModules?.WelcomeExperience?.init?.(studioHost);
   window.StudioModules?.VoiceSight?.init?.(studioHost);
 
   $$('.nav-item').forEach((b) => { b.onclick = () => switchView(b.dataset.view); });
@@ -3465,7 +3480,7 @@ async function init() {
   };
   const hasActiveModalForDrop = () => Boolean(
     window.StudioModules?.ModalManager?.hasOpenModal?.()
-    || document.querySelector('.nocturne-modal-backdrop:not(.hidden)')
+    || document.querySelector('.nocturne-modal-backdrop:not(.hidden), .welcome-stage-backdrop:not(.hidden)')
   );
   // A drag that starts inside the page (e.g. an <img>, which Chromium reports as
   // carrying 'Files') is not an external file drop and must not offer to attach.

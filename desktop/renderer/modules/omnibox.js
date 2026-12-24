@@ -192,6 +192,15 @@
         },
         {
           group: 'Actions',
+          icon: '◎',
+          title: 'Setup & Personalize (Commissioning)',
+          sub: 'Configure your profile, use cases, comfort boundaries, voice mode, and devices',
+          shortcut: '',
+          search: 'setup personalize commissioning onboarding profile boundaries devices mouse',
+          run: () => window.StudioModules.WelcomeExperience?.open?.({ plate: 'intro' }),
+        },
+        {
+          group: 'Actions',
           icon: '＋',
           title: 'New Chat',
           sub: 'Start a fresh conversation thread',

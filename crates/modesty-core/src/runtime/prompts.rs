@@ -79,6 +79,13 @@ impl ModestyRuntime {
         let dir = self.data_dir_path();
         std::fs::create_dir_all(&dir)?;
         let path = dir.join(filename);
+        // Reading a memory file never fails: one that cannot be read looks empty. Saving over
+        // it would then lose what is in it, so only replace a file that can be read.
+        if let Err(e) = std::fs::read_to_string(&path) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                anyhow::bail!("{filename} could not be read ({e}), so it was left unchanged");
+            }
+        }
         std::fs::write(&path, content)?;
         Ok(path)
     }

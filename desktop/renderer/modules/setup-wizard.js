@@ -435,7 +435,7 @@
       try { localStorage.removeItem(DISMISS_KEY); } catch {}
       await state.host?.pollStatus?.();
       close({ rememberDismiss: false });
-      el('msg')?.focus();
+      if (!window.StudioModules?.WelcomeExperience?.isOpen?.()) el('msg')?.focus();
     });
   }
 
@@ -478,7 +478,7 @@
     el('setup-deact-free-btn')?.addEventListener('click', () => switchToFreeLocalSetup());
   }
 
-  async function switchToFreeLocalSetup() {
+  async function disconnectPro() {
     writeSavedProState(null);
     state.proClient = null;
     state.proHealth = null;
@@ -486,6 +486,10 @@
     state.error = '';
     state.errorCode = '';
     await state.host?.clearProGateway?.();
+  }
+
+  async function switchToFreeLocalSetup() {
+    await disconnectPro();
     state.step = 'select';
     await loadRecommendations(false);
   }
@@ -714,7 +718,7 @@
       try { localStorage.removeItem(DISMISS_KEY); } catch {}
       await state.host?.pollStatus?.();
       close({ rememberDismiss: false });
-      el('msg')?.focus();
+      if (!window.StudioModules?.WelcomeExperience?.isOpen?.()) el('msg')?.focus();
     });
   }
 
@@ -882,6 +886,7 @@
   async function open(opts = {}) {
     const backdrop = ensureModal();
     state.open = true;
+    state.onClose = typeof opts.onClose === 'function' ? opts.onClose : null;
     state.error = '';
     state.errorCode = '';
     state.proClient = readSavedProState();
@@ -903,7 +908,11 @@
   }
 
   function close(opts = {}) {
-    if (opts.rememberDismiss && state.step !== 'ready') {
+    // onClose: another screen opened the wizard and carries on when it closes, so closing it
+    // is not the same as putting setup off.
+    const onClose = state.onClose;
+    state.onClose = null;
+    if (opts.rememberDismiss && state.step !== 'ready' && !onClose) {
       try { localStorage.setItem(DISMISS_KEY, '1'); } catch {}
     }
     state.open = false;
@@ -914,6 +923,7 @@
       backdrop.classList.add('hidden');
       window.StudioModules?.ModalManager?.close?.(backdrop);
     }
+    onClose?.();
   }
 
   async function init(host) {
@@ -928,6 +938,8 @@
     if (state.proClient?.active) {
       return;
     }
+    // When WelcomeExperience is active, it owns the first-run auto-launch so two modals never collide.
+    if (window.StudioModules?.WelcomeExperience) return;
 
     try {
       const dismissed = localStorage.getItem(DISMISS_KEY) === '1';
@@ -953,6 +965,7 @@
     close,
     openProDeactivated,
     switchToFreeLocalSetup,
+    disconnectPro,
     getProClientState: () => readSavedProState(),
     isOpen: () => state.open,
     getState: () => ({ ...state }),

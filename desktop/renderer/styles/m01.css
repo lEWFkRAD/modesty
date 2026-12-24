@@ -1944,12 +1944,21 @@ body[data-theme="instrument"], body[data-theme="nocturne-paper"], body[data-them
   --ink-emboss-body: -0.45px -0.65px 0 rgba(255, 255, 255, 0.84), 0.6px 1px 0.75px rgba(18, 16, 14, 0.24);
   --ink-emboss-display: -0.65px -0.95px 0 rgba(255, 255, 255, 0.92), 0.9px 1.35px 1.1px rgba(18, 16, 14, 0.30);
 }
-.msg-row.assistant .bubble, .msg-row.assistant .bubble p, .msg-row.assistant .bubble li, .msg-row.assistant .bubble blockquote, .msg-row.user .bubble, .composer-card textarea, .split-msg-input, #msg {
+.msg-row.assistant .bubble, .msg-row.assistant .bubble p, .msg-row.assistant .bubble li, .msg-row.assistant .bubble blockquote {
+  text-shadow: var(--ink-emboss-body);
+  letter-spacing: 0.005em;
+  font-variant-numeric: tabular-nums;
+}
+.msg-row.user .bubble, .composer-card textarea, .split-msg-input, #msg {
   text-shadow: none;
   letter-spacing: 0.005em;
   font-variant-numeric: tabular-nums;
 }
-.msg-row.assistant .bubble h1, .msg-row.assistant .bubble h2, .msg-row.assistant .bubble h3, .brand-name, .empty-heading, .topbar-title, .page-intro h2, .nocturne-modal-head h3, .conn-modal-head h3 {
+.msg-row.assistant .bubble h1, .msg-row.assistant .bubble h2, .msg-row.assistant .bubble h3 {
+  text-shadow: var(--ink-emboss-display);
+  letter-spacing: -0.01em;
+}
+.brand-name, .empty-heading, .topbar-title, .page-intro h2, .nocturne-modal-head h3, .conn-modal-head h3 {
   text-shadow: none;
   letter-spacing: -0.01em;
 }

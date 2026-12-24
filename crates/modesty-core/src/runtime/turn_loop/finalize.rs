@@ -182,6 +182,20 @@ impl<'a> TurnRunner<'a> {
         {
             trace.anomaly_tags.push("unverified_mutation".to_string());
         }
+        // Every failed turn carries the reason it was marked failed, so triage never sees a
+        // failure with no tag.
+        if trace.outcome_status == "failed" {
+            let cause = if c.final_content.trim().is_empty() {
+                "failed_empty_reply"
+            } else if verify_cmd_passed == Some(false) {
+                "failed_verify_check"
+            } else {
+                "failed_tool_unrecovered"
+            };
+            if !trace.anomaly_tags.iter().any(|t| t == cause) {
+                trace.anomaly_tags.push(cause.to_string());
+            }
+        }
         trace
     }
     fn record_rsi(&self, trace: &TurnTrace, redactor_snap: &SecretRedactor) -> Result<()> {

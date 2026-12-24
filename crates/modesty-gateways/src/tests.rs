@@ -846,7 +846,11 @@ async fn public_host_auth_case_insensitive_cookie_and_csrf_guard() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
     });
     let client = crate::build_http_client(None, None, true);
     let base = format!("http://{addr}");
@@ -3666,4 +3670,108 @@ async fn api_chat_propagates_output_mode_per_turn_without_mutating_runtime() {
     server.abort();
     mock_server.abort();
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn lan_and_tailscale_hosts_require_token_auth_and_ignore_spoofed_forwarded_ip() {
+    use crate::auth::auth_client_key;
+    use crate::client_conn::ClientConn;
+
+    // 1. Spoofed X-Forwarded-For / CF-Connecting-IP from an untrusted peer IP is ignored.
+    let mut spoof = HeaderMap::new();
+    spoof.insert("cf-connecting-ip", HeaderValue::from_static("1.2.3.4"));
+    spoof.insert("x-forwarded-for", HeaderValue::from_static("5.6.7.8"));
+    let conn = ClientConn::from_account("198.51.100.99:44321", None);
+    assert_eq!(auth_client_key(&spoof, Some(&conn)), "198.51.100.99");
+
+    // 2. HTTP-level: with gateway_auth = On, LAN/Tailscale requests without token get 401; with valid token get 200.
+    let tmp = std::env::temp_dir().join(format!("modesty-lan-auth-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    std::fs::write(tmp.join("gateway_token"), "lan-secret-token\n").unwrap();
+    let cfg = ModestyConfig {
+        data_dir: tmp.to_string_lossy().to_string(),
+        gateway_auth: modesty_core::GatewayAuth::On,
+        ..Default::default()
+    };
+    let vault = modesty_secrets::SecretVault::open_or_create_auto(&tmp, None).unwrap();
+    let rt = ModestyRuntime::init(cfg, vault).unwrap();
+    let app = build_router(rt);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<ClientConn>(),
+        )
+        .await;
+    });
+    let client = reqwest::Client::new();
+    let url = format!("http://{addr}/api/sessions");
+
+    let unauth_lan = client
+        .get(&url)
+        .header("Host", "192.168.1.50:8790")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_lan.status(), StatusCode::UNAUTHORIZED);
+
+    let unauth_ts = client
+        .get(&url)
+        .header("Host", "100.64.0.24:8790")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_ts.status(), StatusCode::UNAUTHORIZED);
+
+    let auth_ts = client
+        .get(&url)
+        .header("Host", "100.64.0.24:8790")
+        .header("Authorization", "Bearer lan-secret-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(auth_ts.status(), StatusCode::OK);
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn client_diagnostics_scrubs_secrets_sets_owner_mode_and_prunes_old_files() {
+    use crate::routes::diagnostics::store_client_diagnostics_with_redactor;
+    let dir = std::env::temp_dir().join(format!("modesty-diag-sec-{}", uuid::Uuid::new_v4()));
+    let redactor = modesty_secrets::SecretRedactor::new(vec!["vault-secret-value-999".into()]);
+
+    let leaky = br#"{"err":"failed with sk-live1234567890abcdef and vault-secret-value-999"}"#;
+    let (fname, _) =
+        store_client_diagnostics_with_redactor(&dir, leaky, &redactor, 2, 1024 * 1024).unwrap();
+    let saved_path = dir.join(&fname);
+    let content = std::fs::read_to_string(&saved_path).unwrap();
+    assert!(!content.contains("sk-live1234567890abcdef"), "{content}");
+    assert!(!content.contains("vault-secret-value-999"), "{content}");
+    assert!(content.contains("[REDACTED]"), "{content}");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&saved_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "diagnostic file must be 0600");
+    }
+
+    // Storing 3 more files with max_files = 2 prunes down to at most 2 files.
+    for i in 0..3 {
+        let body = format!("{{\"seq\":{i}}}");
+        let _ = store_client_diagnostics_with_redactor(
+            &dir,
+            body.as_bytes(),
+            &redactor,
+            2,
+            1024 * 1024,
+        )
+        .unwrap();
+    }
+    let count = std::fs::read_dir(&dir).unwrap().count();
+    assert!(count <= 2, "expected <= 2 files after pruning, got {count}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

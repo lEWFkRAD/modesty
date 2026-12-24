@@ -114,8 +114,8 @@ impl EffectRequest {
     pub fn risk_tier(&self) -> RiskTier {
         match self {
             EffectRequest::ApplyVerifiedDiff { .. } => RiskTier::Medium,
-            EffectRequest::WriteFile { .. } => RiskTier::Low,
-            EffectRequest::EditFile { .. } => RiskTier::Low,
+            EffectRequest::WriteFile { .. } => RiskTier::Medium,
+            EffectRequest::EditFile { .. } => RiskTier::Medium,
             EffectRequest::ExecCommand { .. } => RiskTier::Medium,
             EffectRequest::PluginTool {
                 read_only: true, ..
@@ -307,6 +307,93 @@ fn canonicalize_best_effort_path(path: &Path) -> PathBuf {
     }
 }
 
+/// Returns `true` when `path` targets credential stores, Modesty's own security/config
+/// files, shell startup files, or system `/etc` paths.
+pub fn is_sensitive_target_path(raw: &str) -> bool {
+    let expanded = crate::shell::expand_path(raw.trim());
+    let resolved = canonicalize_best_effort_path(&expanded);
+    if resolved.starts_with(Path::new("/etc")) {
+        return true;
+    }
+    if let Some(home) = dirs::home_dir() {
+        let home_canon = canonicalize_best_effort_path(&home);
+        if let Ok(rel) = resolved.strip_prefix(&home_canon) {
+            let mut comps = rel.components();
+            if let Some(std::path::Component::Normal(first)) = comps.next() {
+                let first_s = first.to_string_lossy();
+                if matches!(
+                    first_s.as_ref(),
+                    ".ssh"
+                        | ".gnupg"
+                        | ".aws"
+                        | ".kube"
+                        | ".netrc"
+                        | ".bashrc"
+                        | ".bash_profile"
+                        | ".zshrc"
+                        | ".zprofile"
+                        | ".profile"
+                ) {
+                    return true;
+                }
+                if first_s == ".modesty" {
+                    if let Some(std::path::Component::Normal(second)) = comps.next() {
+                        let sec_s = second.to_string_lossy();
+                        if matches!(
+                            sec_s.as_ref(),
+                            "master.key"
+                                | "vault.enc"
+                                | "gateway_token"
+                                | "keys"
+                                | "config.toml"
+                                | "config.firm.toml"
+                                | "scopes.toml"
+                                | "orders.firm.md"
+                        ) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` when `path` targets raw private key or vault material that must
+/// never be attached or exfiltrated via `FileAttach`.
+pub fn is_hard_denied_secret_path(raw: &str) -> bool {
+    let expanded = crate::shell::expand_path(raw.trim());
+    let resolved = canonicalize_best_effort_path(&expanded);
+    if let Some(home) = dirs::home_dir() {
+        let home_canon = canonicalize_best_effort_path(&home);
+        if let Ok(rel) = resolved.strip_prefix(&home_canon) {
+            let mut comps = rel.components();
+            if let Some(std::path::Component::Normal(first)) = comps.next() {
+                let first_s = first.to_string_lossy();
+                if matches!(
+                    first_s.as_ref(),
+                    ".ssh" | ".gnupg" | ".aws" | ".kube" | ".netrc"
+                ) {
+                    return true;
+                }
+                if first_s == ".modesty" {
+                    if let Some(std::path::Component::Normal(second)) = comps.next() {
+                        let sec_s = second.to_string_lossy();
+                        if matches!(
+                            sec_s.as_ref(),
+                            "master.key" | "vault.enc" | "gateway_token" | "keys"
+                        ) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 pub(crate) fn path_under_workspace(path: &str, workspaces: &[String]) -> bool {
     if workspaces.is_empty() {
         return true;
@@ -369,6 +456,9 @@ impl EffectPolicy {
                 }
             }
             EffectRequest::WriteFile { path, .. } | EffectRequest::EditFile { path, .. } => {
+                if is_sensitive_target_path(path) {
+                    return EffectDecision::Confirm;
+                }
                 if !self.allowed_workspaces.is_empty()
                     && !path_under_workspace(path, &self.allowed_workspaces)
                 {
@@ -413,6 +503,12 @@ impl EffectPolicy {
             EffectRequest::SendMessage { .. } => self.send_message,
             EffectRequest::SelfRebuild { .. } => EffectDecision::Confirm,
             EffectRequest::FileAttach { path, .. } => {
+                if is_hard_denied_secret_path(path) {
+                    return EffectDecision::Deny;
+                }
+                if is_sensitive_target_path(path) {
+                    return EffectDecision::Confirm;
+                }
                 if !self.allowed_workspaces.is_empty()
                     && !path_under_workspace(path, &self.allowed_workspaces)
                 {

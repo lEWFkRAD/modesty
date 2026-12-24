@@ -123,6 +123,12 @@ fn host_header(headers: &HeaderMap) -> Option<&str> {
     headers.get(header::HOST).and_then(|v| v.to_str().ok())
 }
 
+fn require_loopback_auth_env() -> bool {
+    std::env::var("MODESTY_REQUIRE_LOOPBACK_AUTH")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE"))
+}
+
 pub(crate) fn is_public_host(headers: &HeaderMap) -> bool {
     let normalized = normalize_host(host_header(headers).unwrap_or(""));
     if normalized.is_empty() {
@@ -560,11 +566,13 @@ pub(crate) async fn api_auth_check(
 
 /// Whether this caller has to present the gateway token.
 ///
-/// The public host and hosted gateways always ask for it. `gateway_auth` decides for the
+/// The public host and hosted gateways always ask for it. `MODESTY_REQUIRE_LOOPBACK_AUTH=1`
+/// enforces token auth even for own-account loopback callers. `gateway_auth` decides for the
 /// rest: loopback, the LAN and the tailnet.
 fn token_required(rt: &ModestyRuntime, headers: &HeaderMap, conn: Option<&ClientConn>) -> bool {
     is_public_host(headers)
         || rt.config.hosted.enabled
+        || require_loopback_auth_env()
         || (rt.config.effective_gateway_auth() == GatewayAuth::On && !is_own_program(headers, conn))
 }
 

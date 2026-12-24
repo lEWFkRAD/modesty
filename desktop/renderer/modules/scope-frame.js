@@ -173,7 +173,7 @@
         exportBtn.title = lockedRsi
           ? exportBtn.dataset.lockedReason
           : 'Export zero-PII traces for nightly RSI consolidation';
-        exportBtn.textContent = lockedRsi ? '🔒 Export Traces' : 'Export Traces';
+        exportBtn.textContent = lockedRsi ? '🔒 Export traces' : 'Export traces';
       }
 
       const compNotice = $('#scope-lock-banner');
@@ -545,7 +545,7 @@
       btn.dataset.busy = busy ? '1' : '';
       btn.disabled = busy;
       btn.setAttribute('aria-busy', busy ? 'true' : 'false');
-      btn.textContent = busy ? 'Verifying…' : (errorMsg || 'Verify Integrity');
+      btn.textContent = busy ? 'Verifying…' : (errorMsg || 'Verify integrity');
     }
 
     async function verifyAudit(openPopover) {

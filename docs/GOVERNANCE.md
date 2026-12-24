@@ -54,13 +54,19 @@ saying so in the open:
   the fix; do not bury a mass reformat inside a feature PR.
 
 ## CD — releases, and what never happens
-- **No auto-deploy. Ever.** Merging to main deploys nothing, anywhere.
+- **No auto-deploy, with one exception.** Merging to main deploys nothing,
+  except the desktop app on onyx-linux (approved by Jeff, 2026-12-24).
+  `scripts/auto_deploy_desktop.sh` runs there on a timer, builds Gitea `main`,
+  tests it, and updates the installed desktop app. It never installs or
+  restarts the gateway, relay, demo or any model engine. Anything that can
+  merge to main can therefore run code on onyx-linux, so review desktop and
+  build changes with that in mind.
 - A release starts only when Jeff pushes a version tag (`v*`) or runs the
   Release workflow manually. `.github/workflows/release.yml` builds, tests,
   and creates a **draft** GitHub Release with the binary attached.
 - **Jeff publishes the draft himself.** Publishing the draft is the manual
   approval step. There is no deploy step in any workflow.
-- **Onyx production is a manual pull by Jeff** on the box, after a release
+- **Onyx production services are a manual pull by Jeff** on the box, after a release
   is published. WINHOST is the collaboration/build box; it never pushes
   code to the onyx runtime.
 

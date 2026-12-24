@@ -69,21 +69,30 @@ function createTurnLiveBar(onStop, onCheck) {
   return bar;
 }
 
+// Status text is refreshed on every streamed token. Writing the same value again
+// still replaces the text node and repaints it, so write only real changes.
+function setTextIfChanged(el, text) {
+  if (el && el.textContent !== text) el.textContent = text;
+}
+function setDataIfChanged(el, key, value) {
+  if (el && el.dataset[key] !== value) el.dataset[key] = value;
+}
+
 function renderTurnLiveBar(bar, view) {
   if (!bar || !view) return;
   const om = window.ModestyOutputMode;
   const fmt = om?.formatLivePhase
     ? om.formatLivePhase(view, om.getOutputMode?.())
     : { text: view.pillText || 'Working', meta: '', showStop: false, showCheck: false };
-  bar.dataset.phase = view.phase || 'connecting';
-  bar.dataset.tone = view.ledTone || 'accent';
+  setDataIfChanged(bar, 'phase', view.phase || 'connecting');
+  setDataIfChanged(bar, 'tone', view.ledTone || 'accent');
   const textEl = bar.querySelector('.turn-live-text');
   const metaEl = bar.querySelector('.turn-live-meta');
   const stopBtn = bar.querySelector('.turn-live-stop');
   const checkBtn = bar.querySelector('.turn-live-check');
-  if (textEl) textEl.textContent = fmt.text || '';
+  setTextIfChanged(textEl, fmt.text || '');
   if (metaEl) {
-    metaEl.textContent = fmt.meta || '';
+    setTextIfChanged(metaEl, fmt.meta || '');
     metaEl.classList.toggle('hidden', !fmt.meta);
   }
   if (stopBtn) stopBtn.classList.toggle('hidden', !fmt.showStop);
@@ -260,12 +269,14 @@ const VIEW_TITLES = {
   chat: 'Chat',
   memory: 'Memory',
   gateways: 'Channels',
-  approvals: 'Approvals',
-  rsi: 'Telemetry',
+  approvals: 'Permissions',
+  rsi: 'Usage',
   audit: 'Activity Log',
   plugins: 'Connectors & Keys',
-  settings: 'Settings',
+  settings: 'General',
   appearance: 'Appearance',
+  devices: 'Devices',
+  about: 'Updates & About',
 };
 
 function isAsciiHeaderValue(val) {
@@ -1072,26 +1083,28 @@ function updateSysState() {
   const lvView = activeEntry?.liveness?.getView?.() || null;
   const backendRunning = Boolean(currentSession && backendActiveSessions.has(currentSession));
   const mode = pendingCount > 0 ? 'alert' : (busy || activeEntry || backendRunning) ? 'busy' : 'normal';
-  document.body.dataset.sysState = mode;
+  setDataIfChanged(document.body, 'sysState', mode);
   const cond = $('#condition-pill');
   if (!cond) return;
+  let text = 'Ready';
+  let live = '0';
+  let phase = 'ready';
   if (pendingCount > 0) {
-    cond.textContent = `Approval (${pendingCount})`;
-    cond.dataset.live = '1';
-    cond.dataset.phase = 'waiting_user';
+    text = `Approval (${pendingCount})`;
+    live = '1';
+    phase = 'waiting_user';
   } else if (lvView && !lvView.isTerminal) {
-    cond.textContent = lvView.pillText || 'Thinking';
-    cond.dataset.live = '1';
-    cond.dataset.phase = lvView.phase || 'connecting';
+    text = lvView.pillText || 'Thinking';
+    live = '1';
+    phase = lvView.phase || 'connecting';
   } else if (backendRunning) {
-    cond.textContent = 'Working…';
-    cond.dataset.live = '1';
-    cond.dataset.phase = 'thinking';
-  } else {
-    cond.textContent = 'Ready';
-    cond.dataset.live = '0';
-    cond.dataset.phase = 'ready';
+    text = 'Working…';
+    live = '1';
+    phase = 'thinking';
   }
+  setTextIfChanged(cond, text);
+  setDataIfChanged(cond, 'live', live);
+  setDataIfChanged(cond, 'phase', phase);
 }
 
 async function createNewChat() {
@@ -1133,7 +1146,7 @@ function resetChatView() {
   syncEmptyChatLayout();
 }
 
-const SETTINGS_SUBVIEWS = new Set(['settings', 'appearance', 'memory', 'rsi', 'gateways', 'plugins', 'audit', 'approvals']);
+const SETTINGS_SUBVIEWS = new Set(['settings', 'appearance', 'memory', 'rsi', 'gateways', 'plugins', 'audit', 'approvals', 'devices', 'about']);
 
 function switchView(name) {
   const inSettingsHub = SETTINGS_SUBVIEWS.has(name);
@@ -1145,6 +1158,7 @@ function switchView(name) {
   $$('.subnav-tab').forEach((t) => t.classList.toggle('active', t.dataset.subview === name));
   const subnav = $('#settings-subnav');
   if (subnav) subnav.classList.toggle('hidden', !inSettingsHub);
+  if (inSettingsHub) $('.subnav-tab.active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${name}`));
   if (name === 'chat') {
     $('#header-title').textContent = currentSession ? (currentSessionTitle || 'Chat') : 'Chat';
@@ -1154,10 +1168,10 @@ function switchView(name) {
   if (name === 'memory') loadMemory();
   if (name === 'gateways') loadGateways();
   if (name === 'approvals') { loadApprovals(); loadSettings(); }
-  if (name === 'rsi') loadRsi();
+  if (name === 'rsi') { loadRsi(); loadNousUsage(); }
   if (name === 'audit') loadAudit();
   if (name === 'plugins') loadPluginsAndVault();
-  if (name === 'settings' || name === 'appearance') loadSettings();
+  if (name === 'settings' || name === 'appearance' || name === 'about') loadSettings();
 }
 
 /* ── Status & Sessions ──────────────────────────────────────────────────── */
@@ -2139,10 +2153,12 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
     if (!view) return;
     if (liveBar) renderTurnLiveBar(liveBar, view);
     if (isVisibleSession()) {
-      if (view.phase === 'writing') document.body.dataset.workMode = 'writing';
-      else if (view.phase === 'drafting_tool' || view.phase === 'running_tool') document.body.dataset.workMode = 'coding';
-      else if (view.isTerminal) document.body.dataset.workMode = 'idle';
-      else document.body.dataset.workMode = 'thinking';
+      if (view.phase === 'writing') {
+        // content_delta switches between writing and coding at each code fence.
+        if (document.body.dataset.workMode !== 'coding') setDataIfChanged(document.body, 'workMode', 'writing');
+      } else if (view.phase === 'drafting_tool' || view.phase === 'running_tool') setDataIfChanged(document.body, 'workMode', 'coding');
+      else if (view.isTerminal) setDataIfChanged(document.body, 'workMode', 'idle');
+      else setDataIfChanged(document.body, 'workMode', 'thinking');
       updateSysState();
     }
   };
@@ -2197,7 +2213,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
     if (!isStreaming) finalizedMarkdown = true;
     const bub = cachedBub || (cachedBub = row.querySelector('.bubble'));
     if (!bub) return;
-    bub.classList.remove('hidden');
+    if (bub.classList.contains('hidden')) bub.classList.remove('hidden');
 
     // Standalone raw HTML / raw inline SVG documents need full-doc handling on final paint
     if (!isStreaming && !sourceMd.includes('```') &&
@@ -3877,7 +3893,9 @@ async function init() {
 
   $('#set-save-model').onclick = saveModelSettings;
   $('#set-reset-prompt').onclick = () => {
-    if (defaultSystemPrompt) $('#set-system-prompt').value = defaultSystemPrompt;
+    if (!defaultSystemPrompt) return;
+    $('#set-system-prompt').value = defaultSystemPrompt;
+    window.SettingsShell?.markDirty('settings');
   };
   $('#set-save-policy').onclick = savePolicySettings;
   $('#set-open-data').onclick = () => window.modestyDesktop?.openPath?.('~/.modesty');

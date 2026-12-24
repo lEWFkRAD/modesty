@@ -59,7 +59,7 @@ function parseColor(val) {
 test('settings-views.js mounts #legal-licenses-card on DOMContentLoaded with required legal links and notices', () => {
   const src = readDesktop('renderer/modules/settings-views.js');
   const html = readDesktop('renderer/index.html');
-  assert.match(html, /id="view-settings"[\s\S]*class="page-column"/, 'index.html must expose #view-settings .page-column');
+  assert.match(html, /id="view-about"[\s\S]*class="page-column/, 'index.html must expose #view-about .page-column');
 
   const appended = [];
   const listeners = new Map();
@@ -73,7 +73,7 @@ test('settings-views.js mounts #legal-licenses-card on DOMContentLoaded with req
       return appended.find((n) => n.id === id) || null;
     },
     querySelector(sel) {
-      return sel === '#view-settings .page-column' ? col : null;
+      return sel === '#view-about .page-column' ? col : null;
     },
     createElement(tag) {
       return {
@@ -150,7 +150,8 @@ test('styles.css #legal-licenses-card enforces M-01 5px geometry, 3px .legal-led
   assert.match(legalSection, /\.legal-led\s*\{[\s\S]*?width:\s*3px/, '.legal-led must be a 3px vertical tick');
 
   // Verify --accent is never used for text/link color in the Legal & Licenses rules
-  const colorDecls = [...legalSection.matchAll(/(?:^|[;\s{])color\s*:\s*([^;]+);/g)].map((m) => m[1].trim());
+  const legalRules = [...noComments.matchAll(/([^{}]*legal-[^{}]*)\{([^{}]*)\}/g)].map((m) => m[2]);
+  const colorDecls = legalRules.flatMap((body) => [...body.matchAll(/(?:^|[;\s])color\s*:\s*([^;]+)(?:;|$)/g)].map((m) => m[1].trim()));
   assert.ok(colorDecls.length >= 6, 'expected color declarations in Legal & Licenses CSS');
   for (const val of colorDecls) {
     assert.ok(!val.includes('--accent'), `Legal & Licenses text/links must never use var(--accent) (found ${val})`);

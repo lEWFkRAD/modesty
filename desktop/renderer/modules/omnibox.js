@@ -67,8 +67,8 @@
         {
           group: 'Actions',
           icon: '☼',
-          title: 'Open Telemetry',
-          sub: 'Performance metrics and trace exports',
+          title: 'Open Usage',
+          sub: 'Cloud spend, speed and trace exports',
           shortcut: '',
           search: 'open telemetry rsi metrics traces',
           run: () => host.switchView('rsi'),

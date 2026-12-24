@@ -31,7 +31,7 @@ Run these before claiming work is ready:
 ## Governance and Judgment Boundaries
 - **Repository separation:** `lEWFkRAD/modesty-dev` is private development; `lEWFkRAD/modesty` is public release only. Never push Modesty harness code to any public TIR repository.
 - **Gitea remote (`winhost`):** Always push committed work on feature or working branches to Gitea (`winhost`, `https://git.onyxisystems.com/modesty/modesty.git`) immediately after committing or merging.
-- **No auto-deploy:** Never push directly to `main`, never auto-deploy, and never restart live inference engines or collab services without explicit approval from Jeff.
+- **No auto-deploy:** Never push directly to `main`, never auto-deploy, and never restart live inference engines or collab services without explicit approval from Jeff. The one approved exception is the desktop app on onyx-linux, which `scripts/auto_deploy_desktop.sh` updates from Gitea `main` on a timer. Check it with `modesty-desktop-autodeploy --status`.
 - **Desktop GUI deploy parity:** When Jeff approves a full deploy, `deploy-modesty` (`scripts/deploy_onyx.sh`) only installs `modesty` and `modesty-relay`. Also install `target/release/modesty-desktop` to `~/.local/bin/modesty-desktop`, sync `desktop/{renderer,widget,icon*.png}` to `~/.modesty/desktop/`, and restart `modesty-desktop` via `desktop/launch.sh`.
 - **Hard safety invariants:** Never weaken `deny_command_patterns` or `is_blocked_ip` in `modesty-effects`, `SecretRedactor` or vault zeroization in `modesty-secrets`, or append-only triggers and SHA-256 hash chaining on `audit_log`.
 - **Scoped memory:** Project-memory input is operator-curated and must never be treated as model-generated authority.

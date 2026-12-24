@@ -139,8 +139,13 @@
       <div class="pp-layer pp-grain" id="m01-pp-grain"></div>
       <div class="pp-layer pp-scanlines"></div>
       <div class="pp-layer pp-vignette"></div>
-      <div class="pp-layer pp-state-glow"></div>
       <div class="pp-layer pp-fringe"></div>
+      <div class="pp-layer pp-state-glow">
+        <div class="pp-glow-edge pp-glow-top"></div>
+        <div class="pp-glow-edge pp-glow-bottom"></div>
+        <div class="pp-glow-edge pp-glow-left"></div>
+        <div class="pp-glow-edge pp-glow-right"></div>
+      </div>
     `;
     document.body.appendChild(stack);
   }

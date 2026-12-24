@@ -565,7 +565,7 @@ fn serve_wallpaper_response() -> Response<Vec<u8>> {
     )
 }
 
-fn normalize_protocol_rel_path(uri_path: &str) -> Result<PathBuf, Response<Vec<u8>>> {
+fn normalize_protocol_rel_path(uri_path: &str) -> Result<PathBuf, Box<Response<Vec<u8>>>> {
     let raw = uri_path.trim_start_matches('/');
     let rel = if raw.is_empty() {
         "renderer/index.html"
@@ -578,11 +578,11 @@ fn normalize_protocol_rel_path(uri_path: &str) -> Result<PathBuf, Response<Vec<u
             Component::Normal(seg) => clean.push(seg),
             Component::CurDir => {}
             _ => {
-                return Err(build_response(
+                return Err(Box::new(build_response(
                     StatusCode::FORBIDDEN,
                     "text/plain",
                     b"Forbidden".to_vec(),
-                ));
+                )));
             }
         }
     }
@@ -592,7 +592,7 @@ fn normalize_protocol_rel_path(uri_path: &str) -> Result<PathBuf, Response<Vec<u
 fn serve_embedded_protocol_asset(uri_path: &str) -> Response<Vec<u8>> {
     let clean = match normalize_protocol_rel_path(uri_path) {
         Ok(p) => p,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
     let key = clean
         .components()
@@ -619,7 +619,7 @@ fn serve_protocol_asset_cached(
 ) -> Response<Vec<u8>> {
     let clean = match normalize_protocol_rel_path(uri_path) {
         Ok(p) => p,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
     let full = canonical_root.join(&clean);
     match full.canonicalize() {
@@ -1256,6 +1256,42 @@ fn frost_chat_window(window: &Window) {
     }
 }
 
+/// Whether a child at `(x, y, width, height)` leaves no part of the window visible.
+#[cfg(target_os = "linux")]
+fn covers_window(child: (i32, i32, i32, i32), window: (i32, i32)) -> bool {
+    let (x, y, width, height) = child;
+    x <= 0 && y <= 0 && x + width >= window.0 && y + height >= window.1
+}
+
+/// Stop GTK from repainting the window background underneath the web view.
+///
+/// GTK fills the whole window in software on every frame, then the web view
+/// covers all of it. At 3840x2400 that fill took most of each frame. When the
+/// web view covers the window, draw only the web view. GTK still reports the
+/// window as opaque, so the compositor does not blend or blur behind it. A
+/// window with a client-side shadow has a margin around the web view, and GTK
+/// keeps drawing that one.
+#[cfg(target_os = "linux")]
+fn skip_covered_background(window: &Window) {
+    use gtk::prelude::*;
+    use tao::platform::unix::WindowExtUnix;
+
+    window.gtk_window().connect_draw(|win, cr| {
+        let Some(child) = win.child().filter(|c| c.is_visible()) else {
+            return gtk::glib::Propagation::Proceed;
+        };
+        let area = child.allocation();
+        if !covers_window(
+            (area.x(), area.y(), area.width(), area.height()),
+            (win.allocated_width(), win.allocated_height()),
+        ) {
+            return gtk::glib::Propagation::Proceed;
+        }
+        win.propagate_draw(&child, cr);
+        gtk::glib::Propagation::Stop
+    });
+}
+
 fn main() -> wry::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
@@ -1399,7 +1435,16 @@ fn main() -> wry::Result<()> {
     } else {
         wb
     };
+    // GDK already starts each frame from a cleared buffer, so tao does not need
+    // to clear a transparent window again.
+    #[cfg(target_os = "linux")]
+    let wb = {
+        use tao::platform::unix::WindowBuilderExtUnix;
+        wb.with_transparent_draw(false)
+    };
     let window = wb.build(&event_loop).expect("failed to create window");
+    #[cfg(target_os = "linux")]
+    skip_covered_background(&window);
 
     if widget_mode {
         let wp = load_widget_prefs();
@@ -1614,6 +1659,16 @@ mod tests {
         assert!(permission_allowed_in_prefs(&prefs, "microphone"));
         assert!(!permission_allowed_in_prefs(&prefs, "camera"));
         assert!(!permission_allowed_in_prefs(&prefs, "displayCapture"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn background_is_skipped_only_when_the_web_view_covers_the_window() {
+        assert!(covers_window((0, 0, 1340, 860), (1340, 860)));
+        // A client-side shadow leaves a margin that GTK still has to draw.
+        assert!(!covers_window((26, 23, 1340, 860), (1392, 912)));
+        assert!(!covers_window((0, 0, 1340, 859), (1340, 860)));
+        assert!(!covers_window((0, 0, 1339, 860), (1340, 860)));
     }
 
     #[test]
@@ -1942,10 +1997,12 @@ mod tests {
 
     #[test]
     fn embedded_assets_serve_standalone_ui_and_reject_traversal() {
-        assert!(
-            embedded_assets::EMBEDDED_ASSET_COUNT >= 5,
-            "expected compiled-in renderer, widget, and icon assets"
-        );
+        const {
+            assert!(
+                embedded_assets::EMBEDDED_ASSET_COUNT >= 5,
+                "expected compiled-in renderer, widget, and icon assets"
+            );
+        }
 
         let index = serve_protocol_asset_or_embedded(None, "/", None);
         assert_eq!(index.status(), StatusCode::OK);

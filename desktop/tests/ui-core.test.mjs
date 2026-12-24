@@ -780,6 +780,45 @@ test('Incremental streaming markdown blocks and code highlighting match full pas
   assert.equal(ctx.highlightCodeStreaming(blockCommentCode, 'js'), ctx.highlightCode(blockCommentCode, 'js'));
 });
 
+test('Streaming does not rewrite unchanged status text or animate a full-window layer', () => {
+  const appJs = read('renderer/app.js');
+  const pick = (name) => {
+    const start = appJs.indexOf(`function ${name}(`);
+    assert.ok(start >= 0, `${name} must exist`);
+    return appJs.slice(start, appJs.indexOf('\n}\n', start) + 2);
+  };
+  const { setTextIfChanged, setDataIfChanged } = new Function(
+    `${pick('setTextIfChanged')}${pick('setDataIfChanged')}return { setTextIfChanged, setDataIfChanged };`
+  )();
+  let writes = 0;
+  let text = 'Writing';
+  const el = {
+    get textContent() { return text; },
+    set textContent(v) { writes += 1; text = v; },
+    dataset: new Proxy({ phase: 'writing' }, { set(t, k, v) { writes += 1; t[k] = v; return true; } }),
+  };
+  setTextIfChanged(el, 'Writing');
+  setDataIfChanged(el, 'phase', 'writing');
+  assert.equal(writes, 0, 'the same value must not touch the DOM');
+  setTextIfChanged(el, 'Ready');
+  setDataIfChanged(el, 'phase', 'ready');
+  assert.equal(writes, 2);
+  assert.equal(el.textContent, 'Ready');
+  assert.equal(el.dataset.phase, 'ready');
+  setTextIfChanged(null, 'x');
+  setDataIfChanged(null, 'phase', 'x');
+
+  // Both run on every streamed token.
+  for (const name of ['renderTurnLiveBar', 'updateSysState']) {
+    assert.doesNotMatch(pick(name), /\.textContent = |\.dataset\.\w+ = /, `${name} must write through the IfChanged helpers`);
+  }
+
+  const css = read('renderer/styles/overlays.css');
+  const glow = css.match(/\.pp-state-glow \{[^}]*\}/g) || [];
+  assert.ok(glow.every((rule) => !/animation:\s*m01StateBreath|will-change|box-shadow/.test(rule)), 'the state glow must stay in the thin edge strips');
+  assert.match(css, /\.pp-glow-edge \{[^}]*animation: m01StateBreath/);
+});
+
 test('Desktop GUI performance invariants: lazy Theme Studio, postfx layer culling, and gated m01 observers', () => {
   const ts = read('renderer/modules/theme-studio.js');
   const pfx = read('renderer/modules/postfx.js');

@@ -992,7 +992,15 @@ pub(crate) fn command_exercises_mutated_path(command: &str, mutated_paths: &[Str
             return false;
         }
         let name = p.rsplit(['/', '\\']).next().unwrap_or(p);
-        command.contains(p) || (name.len() >= 3 && command.contains(name))
+        if command.contains(p) || (name.len() >= 3 && command.contains(name)) {
+            return true;
+        }
+        // A Python file is usually checked by importing it by module name.
+        name.strip_suffix(".py").is_some_and(|stem| {
+            !stem.is_empty()
+                && (command.contains(&format!("import {stem}"))
+                    || command.contains(&format!("from {stem} import")))
+        })
     })
 }
 pub(crate) fn is_verifiable_code_path(path: &str) -> bool {

@@ -5197,6 +5197,10 @@ fn running_a_changed_file_counts_as_a_check() {
         &changed
     ));
     assert!(exercises("FOO=1 timeout 10 node add.py", &changed));
+    assert!(exercises(
+        "python3 -c \"import sys; sys.path.insert(0, '/work'); from add import add; print(add(1, 2))\"",
+        &changed
+    ));
     // Reading or listing the file is not a check, and neither is running something else.
     assert!(!exercises("cat /work/add.py", &changed));
     assert!(!exercises("grep python /work/add.py", &changed));

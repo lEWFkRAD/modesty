@@ -237,10 +237,11 @@ impl ModestyRuntime {
         let Some(steps_val) = args.get("steps") else {
             return err_out("job create requires a 'steps' array.");
         };
-        let steps: Vec<jobs::StepSpec> = match serde_json::from_value(steps_val.clone()) {
-            Ok(s) => s,
-            Err(e) => return err_out(format!("invalid steps array: {e}")),
-        };
+        let steps: Vec<jobs::StepSpec> =
+            match serde_json::from_value(normalize_job_steps(steps_val.clone())) {
+                Ok(s) => s,
+                Err(e) => return err_out(format!("invalid steps array: {e}")),
+            };
         let active_model = self.active_model().await;
         let pin = self.live_job_pin(&active_model);
         let mut budget = jobs::Budget::default();
@@ -467,5 +468,115 @@ impl ModestyRuntime {
             Ok(()) => json_ok(&json!({ "ok": true, "control": ctrl.as_str() })),
             Err(e) => err_out(format!("control failed: {e:#}")),
         }
+    }
+}
+
+/// Fill in the step fields a caller can leave out, from the step's action.
+///
+/// A step only has to say what to do. Its class and idempotency follow from that, and a
+/// missing id is numbered. Without this, a plan that names only `id` and `action` was
+/// rejected for reasons the caller could only learn by reading the jobs crate.
+pub(crate) fn normalize_job_steps(mut steps: Value) -> Value {
+    let Some(list) = steps.as_array_mut() else {
+        return steps;
+    };
+    for (i, step) in list.iter_mut().enumerate() {
+        let Some(obj) = step.as_object_mut() else {
+            continue;
+        };
+        let has = |obj: &serde_json::Map<String, Value>, key: &str| {
+            obj.get(key)
+                .is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
+        };
+        if !has(obj, "id") {
+            obj.insert("id".to_string(), Value::String(format!("step-{}", i + 1)));
+        }
+        let kind = obj
+            .get("action")
+            .and_then(|a| a.get("kind"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if !has(obj, "class") {
+            let class = if has(obj, "expect") {
+                Some("verify")
+            } else {
+                match kind.as_str() {
+                    "write_file" | "append_record" | "append_raw" | "shell" => {
+                        Some("side_effecting")
+                    }
+                    "agent_milestone" => Some("agent_milestone"),
+                    _ => None,
+                }
+            };
+            if let Some(class) = class {
+                obj.insert("class".to_string(), Value::String(class.to_string()));
+            }
+        }
+        if !has(obj, "idempotency") {
+            // A shell step keeps the default: after a crash mid-step it waits for a person
+            // instead of running the command a second time.
+            let idempotency = match kind.as_str() {
+                "write_file" | "append_record" => Some("keyed"),
+                "append_raw" => Some("done_marker"),
+                _ => None,
+            };
+            if let Some(idempotency) = idempotency {
+                obj.insert(
+                    "idempotency".to_string(),
+                    Value::String(idempotency.to_string()),
+                );
+            }
+        }
+    }
+    steps
+}
+
+#[cfg(test)]
+mod normalize_job_steps_tests {
+    use super::normalize_job_steps;
+    use crate::jobs;
+    use serde_json::json;
+
+    #[test]
+    fn minimal_steps_become_a_valid_plan() {
+        let steps = normalize_job_steps(json!([
+            {"action": {"kind": "write_file", "path": "hello.txt", "content": "hi"}},
+            {"id": "show", "action": {"kind": "shell", "command": "cat hello.txt"}},
+            {"id": "build", "action": {"kind": "agent_milestone", "prompt": "Add the parser"}},
+            {"id": "check", "action": {"kind": "noop"}, "expect": {"file": "hello.txt", "exists": true}}
+        ]));
+        let parsed: Vec<jobs::StepSpec> = serde_json::from_value(steps).unwrap();
+        assert_eq!(parsed[0].id, "step-1");
+        assert_eq!(parsed[0].class, jobs::StepClass::SideEffecting);
+        assert_eq!(parsed[0].idempotency, jobs::Idempotency::Keyed);
+        assert_eq!(parsed[1].class, jobs::StepClass::SideEffecting);
+        assert_eq!(parsed[1].idempotency, jobs::Idempotency::Unsafe);
+        assert_eq!(parsed[2].class, jobs::StepClass::AgentMilestone);
+        assert_eq!(parsed[3].class, jobs::StepClass::Verify);
+        let plan = jobs::JobPlan {
+            schema: jobs::PLAN_SCHEMA_VERSION,
+            goal: "g".to_string(),
+            scope: "default".to_string(),
+            workdir: String::new(),
+            git_repo: None,
+            git_base_ref: None,
+            steps: parsed,
+            budget: jobs::Budget::default(),
+            pin: jobs::VersionPin::current("test", "test", "test", "test"),
+            est_minutes: 0,
+        };
+        plan.validate().unwrap();
+    }
+
+    #[test]
+    fn explicit_fields_are_kept() {
+        let steps = normalize_job_steps(json!([
+            {"id": "w", "class": "confirm_first", "idempotency": "done_marker",
+             "action": {"kind": "write_file", "path": "a", "content": "b"}}
+        ]));
+        assert_eq!(steps[0]["class"], "confirm_first");
+        assert_eq!(steps[0]["idempotency"], "done_marker");
+        assert_eq!(steps[0]["id"], "w");
     }
 }

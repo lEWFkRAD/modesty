@@ -706,7 +706,7 @@ fn rewrite_non_tir_tool_description(name: &str, spec: &mut Value) {
             "Delegate focused subtasks to concurrent specialist subagents and inspect or steer them live. Actions: spawn, wait, list, inspect, steer, pause, resume, stop, kill.",
         ),
         "job" => Some(
-            "Create and manage durable, crash-resumable multi-hour jobs backed by jobs.db (with git worktree checkpoints and verbatim narrative stream). Actions: create, start, resume, list, status, reports, narrative, narrate, amend, control. Note: human approvals and independent verification cannot be self-granted via this tool.",
+            "Create and manage durable jobs: multi-step work journaled in jobs.db that resumes after a crash, restart or reboot. Use one for work you expect to take more than about ten minutes or many steps, instead of one long turn. Typical use: create (goal + steps), then start, then status. Each step needs only an `action` such as {\"kind\":\"shell\",\"command\":\"...\"}, {\"kind\":\"write_file\",\"path\":\"...\",\"content\":\"...\"} or {\"kind\":\"agent_milestone\",\"prompt\":\"...\"}. Actions: create, start, resume, list, status, reports, narrative, narrate, amend, control. Approvals and verification need a person.",
         ),
         "session_stats" => Some(
             "Inspect verified telemetry from rsi.db for this session (default) or recent sessions: outer harness tool counts, KV cache hit rates, context occupancy (context_tokens / peak_prompt_tokens), and decode tok/s. Always call this when asked about tool usage counts, context usage, or speed telemetry instead of guessing from memory.",

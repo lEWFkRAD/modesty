@@ -502,14 +502,53 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "job",
-                        "description": "Create and manage durable crash-resumable jobs in jobs.db (git worktree checkpoints, narrative stream). Actions: create, start, resume, list, status, reports, narrative, narrate, amend, control. Approvals/verification require a human.",
+                        "description": "Create and manage durable jobs: multi-step work that is journaled in jobs.db and resumes after a crash, restart or reboot. Use one for work you expect to take more than about ten minutes or many steps, instead of one long turn. Typical use: create (goal + steps), then start, then status. Actions: create, start, resume, list, status, reports, narrative, narrate, amend, control. Approvals and verification need a person.",
                         "parameters": {
                             "type": "object",
                             "properties": {
                                 "action": {"type": "string", "enum": ["create", "start", "resume", "list", "status", "reports", "narrative", "narrate", "amend", "control"]},
                                 "job_id": {"type": "string", "description": "Job UUID"},
                                 "goal": {"type": "string", "description": "High-level job goal (create)"},
-                                "steps": {"type": "array", "items": {"type": "object"}, "description": "JobPlan StepSpec array (create/amend)"},
+                                "steps": {
+                                    "type": "array",
+                                    "description": "Ordered steps (create/amend). Each step needs only `action`; `id`, `class` and `idempotency` are filled in. Example: [{\"id\":\"write\",\"action\":{\"kind\":\"write_file\",\"path\":\"out.txt\",\"content\":\"hi\"}},{\"id\":\"build\",\"action\":{\"kind\":\"agent_milestone\",\"prompt\":\"Implement the parser\",\"verify_cmd\":\"cargo test\"}},{\"id\":\"check\",\"action\":{\"kind\":\"noop\"},\"expect\":{\"command\":\"cargo test\"}}]",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "id": {"type": "string", "description": "Short unique step id"},
+                                            "title": {"type": "string"},
+                                            "action": {
+                                                "type": "object",
+                                                "description": "What the step does. write_file: path, content. shell: command. agent_milestone: prompt (a sub-task run by the agent), optional max_turns and verify_cmd. append_record: path, record. sleep_ms: ms. noop: nothing (use with expect).",
+                                                "properties": {
+                                                    "kind": {"type": "string", "enum": ["write_file", "shell", "agent_milestone", "append_record", "sleep_ms", "noop"]},
+                                                    "path": {"type": "string", "description": "File path relative to the job workdir"},
+                                                    "content": {"type": "string"},
+                                                    "command": {"type": "string"},
+                                                    "prompt": {"type": "string"},
+                                                    "max_turns": {"type": "integer"},
+                                                    "verify_cmd": {"type": "string"},
+                                                    "record": {"type": "string"},
+                                                    "ms": {"type": "integer"}
+                                                },
+                                                "required": ["kind"]
+                                            },
+                                            "class": {"type": "string", "enum": ["plain", "side_effecting", "confirm_first", "speculable", "verify", "agent_milestone"], "description": "Optional. confirm_first makes the step wait for a person to approve it."},
+                                            "expect": {
+                                                "type": "object",
+                                                "description": "Final step only: what an independent verifier checks. Give file (with exists, contains or equals) or command (must exit 0).",
+                                                "properties": {
+                                                    "file": {"type": "string"},
+                                                    "exists": {"type": "boolean"},
+                                                    "contains": {"type": "string"},
+                                                    "equals": {"type": "string"},
+                                                    "command": {"type": "string"}
+                                                }
+                                            }
+                                        },
+                                        "required": ["action"]
+                                    }
+                                },
                                 "workdir": {"type": "string", "description": "Working dir within scope (create)"},
                                 "git_repo": {"type": "string", "description": "Git repo root for worktree checkpoints (create)"},
                                 "git_base_ref": {"type": "string", "description": "Base git ref (default HEAD, create)"},

@@ -286,7 +286,8 @@ body[data-sys-state="alert"] .condition-pill { background: var(--red-dim); color
   white-space: pre-wrap;
   word-break: break-word;
 }
-.msg-row.assistant .bubble { font-size: var(--chat-font-size); line-height: 1.7; color: var(--text); padding: 2px 2px; }
+.msg-row.assistant .bubble { font-family: var(--font-typewriter); font-size: var(--chat-font-size); line-height: 1.7; color: var(--text); padding: 2px 2px; }
+.md h1, .md h2, .md h3, .md h4 { font-family: var(--font-display); }
 /* ── Collapsible Grok-Style ReasoningPanel ────────────────────────────────── */
 .reasoning-panel { overflow: hidden; }
 .reasoning-head {

@@ -141,11 +141,11 @@ test('UX audit invariants: utils.js, ModalManager, drop-veil guard, curated them
 
   assert.match(app, /hasActiveModalForDrop/, 'Global drag/drop must skip when a modal is open');
 
-  const expectedThemes = ['rack', 'nocturne', 'nocturne-paper', 'instrument', 'daylight', 'rose', 'sage', 'classic-light', 'oled', 'm01-pill'];
+  const expectedThemes = ['rack', 'nocturne', 'nocturne-paper', 'instrument', 'daylight', 'rose', 'sage', 'classic-light', 'oled'];
   const dots = [...html.matchAll(/class="theme-dot"[^>]*data-pick-theme="([^"]+)"/g)].map((m) => m[1]);
   const cards = [...html.matchAll(/class="theme-card"[^>]*data-pick-theme="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(dots, expectedThemes, 'Sidebar theme dots should expose the 6 curated themes');
-  assert.deepEqual(cards, expectedThemes, 'Settings theme cards should expose the 6 curated themes');
+  assert.deepEqual(dots, expectedThemes, 'Sidebar theme dots should expose the curated themes (m01-pill is an alias of nocturne)');
+  assert.deepEqual(cards, expectedThemes, 'Settings theme cards should expose the curated themes (m01-pill is an alias of nocturne)');
   assert.match(html, /<script src="modules\/m01-pill-theme\.js"><\/script>/, 'index.html must load m01-pill-theme.js');
 
   assert.doesNotMatch(css, /font-weight:\s*(550|620|650)\b/, 'Must not use phantom font-weights');
@@ -880,4 +880,23 @@ test('Desktop renderer CSP blocks unsafe-inline scripts, external frames, and ob
   assert.ok(!frameSrc.includes('https:'), `frame-src must not allow arbitrary https framing: ${frameSrc}`);
   assert.ok(csp.includes("object-src 'none'"), 'CSP must set object-src none');
   assert.ok(csp.includes("base-uri 'none'"), 'CSP must set base-uri none');
+});
+
+test('Custom theme tokens are written on body, where the base themes declare theirs', () => {
+  const ts = read('renderer/modules/theme-studio.js');
+  const start = ts.indexOf('const themeVars = {');
+  const end = ts.indexOf('\n  };', start) + 5;
+  assert.ok(start > 0 && end > start);
+  const el = () => { const m = new Map(); return { m, style: { setProperty: (k, v) => m.set(k, v), removeProperty: (k) => m.delete(k) } }; };
+  const ctx = { document: { documentElement: el(), body: el() } };
+  vm.runInNewContext(ts.slice(start, end) + '\nthis.themeVars = themeVars;', ctx);
+  ctx.themeVars.setProperty('--bg', 'red');
+  assert.equal(ctx.document.body.m.get('--bg'), 'red');
+  assert.equal(ctx.document.documentElement.m.get('--bg'), 'red');
+  ctx.themeVars.removeProperty('--bg');
+  assert.equal(ctx.document.body.m.size + ctx.document.documentElement.m.size, 0);
+  // Every token the studio sets must also be cleared, or it leaks into built-ins.
+  const listed = new Set(ts.slice(ts.indexOf('const CUSTOM_CSS_VARS'), start).match(/--[a-z0-9-]+/g));
+  const fn = ts.slice(ts.indexOf('function applyCustomThemeToDesktop'), ts.indexOf('function reapplyActiveTheme'));
+  for (const [, v] of fn.matchAll(/root\.setProperty\('(--[a-z0-9-]+)'/g)) assert.ok(listed.has(v), `${v} is never cleared`);
 });

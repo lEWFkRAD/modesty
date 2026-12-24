@@ -436,19 +436,31 @@ SHIM_TEMPLATE = r"""
 """
 
 
-def build_injected_index(token: str, home_dir: str) -> bytes:
-    source = (DESKTOP_ROOT / "renderer" / "index.html").read_text(encoding="utf-8")
+# The renderer CSP is `script-src 'self' modesty:`, so an inline <script> is
+# blocked and the shim never runs. The page then falls back to the default
+# gateway URL (the live gateway on 127.0.0.1:8790). Serve the shim as a
+# same-origin script file instead, which the CSP allows.
+SHIM_PATH = "/renderer/__verify_shim.js"
+
+
+def build_shim_script(token: str, home_dir: str) -> bytes:
     shim = SHIM_TEMPLATE % {
         "token": json.dumps(token),
         "home": json.dumps(str(home_dir)),
     }
+    return shim.encode("utf-8")
+
+
+def build_injected_index() -> bytes:
+    source = (DESKTOP_ROOT / "renderer" / "index.html").read_text(encoding="utf-8")
     marker = '<script src="modules/utils.js"></script>'
-    injected = f"<script>{shim}</script>\n  {marker}"
-    if marker in source:
-        source = source.replace(marker, injected, 1)
-    else:
-        source = source.replace("</body>", f"<script>{shim}</script>\n</body>", 1)
-    return source.encode("utf-8")
+    if marker not in source:
+        raise RuntimeError(
+            "verify shim marker not found in renderer/index.html; "
+            "the shim must load before the first renderer script"
+        )
+    tag = f'<script src="{SHIM_PATH}"></script>'
+    return source.replace(marker, f"{tag}\n  {marker}", 1).encode("utf-8")
 
 
 class VerifyStaticServer(http.server.ThreadingHTTPServer):
@@ -461,7 +473,8 @@ class VerifyStaticServer(http.server.ThreadingHTTPServer):
         self.backend_host = "127.0.0.1"
         self.backend_port = backend_port
         self.home_dir = home_dir
-        self.injected_index = build_injected_index(token, home_dir)
+        self.injected_index = build_injected_index()
+        self.shim_script = build_shim_script(token, home_dir)
         self.request_log: list[dict] = []
         self.lock = threading.Lock()
 
@@ -582,6 +595,15 @@ class VerifyStaticHandler(http.server.BaseHTTPRequestHandler):
             conn.close()
 
     def _serve_static(self, path: str):
+        if path == SHIM_PATH:
+            self._send_bytes(
+                200,
+                "application/javascript; charset=utf-8",
+                self.server.shim_script,
+                "static",
+                path,
+            )
+            return
         if path in ("", "/"):
             rel = "renderer/index.html"
         else:

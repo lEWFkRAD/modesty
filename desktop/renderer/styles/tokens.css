@@ -182,6 +182,9 @@ body[data-theme="daylight"], html[data-theme="daylight"] {
    assets/fonts/): Rose = Fraunces + Nunito, Sage = Lora + Karla,
    Classic Light = Atkinson Hyperlegible everywhere + x1.18 type scale
    (scale applied in app.js applyReadingPrefs via THEME_TYPE_SCALE). */
+/* Themes with their own reading font keep it in chat replies. Body only: html
+   keeps the last built-in theme, which would leak into custom themes. */
+body[data-theme="rose"], body[data-theme="sage"], body[data-theme="classic-light"] { --font-typewriter: var(--font-sans); }
 body[data-theme="rose"], html[data-theme="rose"] {
   color-scheme: light;
   --font-sans: "Nunito", "Chakra Petch", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;

@@ -17,9 +17,9 @@ use crate::senses::proprioception::{
     DashboardSystem, HeartbeatMode, ProprioceptionConfig, ProprioceptionEngine, RuntimeBodyState,
 };
 use crate::senses::telemetry::{
-    hardware_pressure, parse_df_posix_k, parse_nvidia_smi_csv, parse_proc_loadavg,
-    parse_proc_meminfo, parse_tailscale_json, DiskReading, GpuReading, MemoryReading,
-    NativeHardwareSnapshot,
+    hardware_pressure, nvidia_gpus_all_suspended, parse_df_posix_k, parse_nvidia_smi_csv,
+    parse_proc_loadavg, parse_proc_meminfo, parse_tailscale_json, DiskReading, GpuReading,
+    MemoryReading, NativeHardwareSnapshot,
 };
 use modesty_secrets::SecretVault;
 
@@ -223,6 +223,100 @@ fn telemetry_parsers_handle_real_linux_outputs() {
     let net = parse_tailscale_json(ts_modern).expect("modern tailscale json");
     assert_eq!(net.tailscale_peers_online, 2);
     assert_eq!(net.total_peers, 3);
+}
+
+const PCI_NVIDIA: &str = "0x10de";
+const PCI_INTEL: &str = "0x8086";
+const PCI_VGA: &str = "0x030000";
+const PCI_3D: &str = "0x030200";
+const PCI_AUDIO: &str = "0x040300";
+
+/// Write one fake PCI device the way Linux sysfs lays it out.
+fn fake_pci(root: &std::path::Path, addr: &str, vendor: &str, class: &str, status: Option<&str>) {
+    let dev = root.join(addr);
+    std::fs::create_dir_all(dev.join("power")).expect("create fake pci device");
+    std::fs::write(dev.join("vendor"), format!("{vendor}\n")).expect("write vendor");
+    std::fs::write(dev.join("class"), format!("{class}\n")).expect("write class");
+    if let Some(status) = status {
+        std::fs::write(dev.join("power/runtime_status"), format!("{status}\n"))
+            .expect("write runtime_status");
+    }
+}
+
+#[test]
+fn gpu_probe_is_skipped_only_when_every_nvidia_adapter_is_suspended() {
+    let tmp = || tempfile::tempdir().expect("tempdir");
+
+    // No sysfs at all (macOS, Windows, some containers): probe as before.
+    assert!(!nvidia_gpus_all_suspended(&tmp().path().join("absent")));
+
+    // Hybrid laptop: Intel display awake, NVIDIA 3D controller asleep, its audio function awake.
+    let laptop = tmp();
+    fake_pci(laptop.path(), "00:02.0", PCI_INTEL, PCI_VGA, Some("active"));
+    fake_pci(
+        laptop.path(),
+        "01:00.0",
+        PCI_NVIDIA,
+        PCI_3D,
+        Some("suspended"),
+    );
+    fake_pci(
+        laptop.path(),
+        "01:00.1",
+        PCI_NVIDIA,
+        PCI_AUDIO,
+        Some("active"),
+    );
+    assert!(nvidia_gpus_all_suspended(laptop.path()));
+
+    // The same card once a game or a model wakes it, including the states in between.
+    for status in ["active", "resuming", "suspending"] {
+        fake_pci(laptop.path(), "01:00.0", PCI_NVIDIA, PCI_3D, Some(status));
+        assert!(!nvidia_gpus_all_suspended(laptop.path()), "{status}");
+    }
+
+    // Two cards: one asleep is not enough to skip the probe.
+    let server = tmp();
+    fake_pci(
+        server.path(),
+        "01:00.0",
+        PCI_NVIDIA,
+        PCI_VGA,
+        Some("suspended"),
+    );
+    fake_pci(
+        server.path(),
+        "02:00.0",
+        PCI_NVIDIA,
+        PCI_VGA,
+        Some("active"),
+    );
+    assert!(!nvidia_gpus_all_suspended(server.path()));
+
+    // Runtime power management unsupported or unreadable: probe as before.
+    let desktop = tmp();
+    fake_pci(
+        desktop.path(),
+        "01:00.0",
+        PCI_NVIDIA,
+        PCI_VGA,
+        Some("unsupported"),
+    );
+    assert!(!nvidia_gpus_all_suspended(desktop.path()));
+    let unreadable = tmp();
+    fake_pci(unreadable.path(), "01:00.0", PCI_NVIDIA, PCI_VGA, None);
+    assert!(!nvidia_gpus_all_suspended(unreadable.path()));
+
+    // No NVIDIA adapter: there is no card to leave asleep.
+    let intel_only = tmp();
+    fake_pci(
+        intel_only.path(),
+        "00:02.0",
+        PCI_INTEL,
+        PCI_VGA,
+        Some("suspended"),
+    );
+    assert!(!nvidia_gpus_all_suspended(intel_only.path()));
 }
 
 #[test]

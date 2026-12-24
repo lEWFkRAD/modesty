@@ -66,6 +66,12 @@ saying so in the open:
   and creates a **draft** GitHub Release with the binary attached.
 - **Jeff publishes the draft himself.** Publishing the draft is the manual
   approval step. There is no deploy step in any workflow.
+- **Releases without GitHub Actions.** `deploy/release/build-installers.sh`,
+  run on onyx-linux, builds the same installers on our own machines (Linux
+  on onyx-linux, macOS on the Mac mini, Windows on WINHOST) and checks them.
+  It publishes nothing unless it is run with `--publish`, which tags the
+  commit on Gitea and creates the Gitea release. Running it with `--publish`
+  is Jeff's call, the same as pushing a tag.
 - **Onyx production services are a manual pull by Jeff** on the box, after a release
   is published. WINHOST is the collaboration/build box; it never pushes
   code to the onyx runtime.

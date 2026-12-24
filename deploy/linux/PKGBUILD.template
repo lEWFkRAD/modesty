@@ -1,0 +1,28 @@
+# Maintainer: Onyx Intelligence Systems LLC <hello@onyxisystems.com>
+# Template PKGBUILD for Arch Linux / Omarchy (installs prebuilt Linux bundle tarball).
+pkgname=modesty-bin
+pkgver=__VERSION__
+pkgrel=1
+pkgdesc="Modesty Desktop local-first AI workspace and CLI/TUI"
+arch=('x86_64')
+url="https://onyxisystems.com/modesty/"
+license=('MIT')
+depends=('gtk3' 'webkit2gtk-4.1')
+optdepends=('libayatana-appindicator: system tray support')
+provides=('modesty' 'modesty-desktop')
+conflicts=('modesty' 'modesty-desktop')
+source=("Modesty-${pkgver}-linux-x86_64.tar.gz::https://github.com/lEWFkRAD/modesty/releases/download/v${pkgver}/Modesty-${pkgver}-linux-x86_64.tar.gz")
+sha256sums=('__SHA256__')
+
+package() {
+  cd "${srcdir}/Modesty-${pkgver}-linux-x86_64"
+  install -Dm755 bin/modesty "${pkgdir}/usr/bin/modesty"
+  install -Dm755 bin/modesty-desktop "${pkgdir}/usr/bin/modesty-desktop"
+  install -dm755 "${pkgdir}/usr/share/modesty"
+  cp -a share/modesty/desktop "${pkgdir}/usr/share/modesty/desktop"
+  if [[ -d share/modesty/data ]]; then
+    cp -a share/modesty/data "${pkgdir}/usr/share/modesty/data"
+  fi
+  install -Dm644 share/applications/modesty.desktop "${pkgdir}/usr/share/applications/modesty.desktop"
+  install -Dm644 share/icons/hicolor/256x256/apps/modesty.png "${pkgdir}/usr/share/icons/hicolor/256x256/apps/modesty.png"
+}

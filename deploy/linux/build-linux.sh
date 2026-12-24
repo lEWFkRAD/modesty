@@ -43,19 +43,33 @@ fi
 
 DEB_ARCH="amd64"
 case "$ARCH" in
-  x86_64|amd64) ARCH="x86_64"; if [[ ! "$VERSION" =~ ^[0-9][0-9A-Za-z.+-]*$ ]]; then
-  echo "Invalid --version: '$VERSION' (expected semver-like string)" >&2
-  exit 2
-fi
-if [[ -z "$OUT_DIR" || "$OUT_DIR" == "/" ]]; then
-  echo "Refusing unsafe --out-dir: '$OUT_DIR'" >&2
-  exit 2
-fi
-
-DEB_ARCH="amd64" ;;
+  x86_64|amd64) ARCH="x86_64"; DEB_ARCH="amd64" ;;
   aarch64|arm64) ARCH="arm64"; DEB_ARCH="arm64" ;;
   *) echo "Unsupported Linux arch: $ARCH" >&2; exit 2 ;;
 esac
+
+stage_desktop_assets() {
+  local dest="$1"
+  mkdir -p "$dest"
+  cp -a "$REPO_ROOT/desktop/renderer" "$dest/renderer"
+  if [[ -d "$REPO_ROOT/desktop/widget" ]]; then
+    cp -a "$REPO_ROOT/desktop/widget" "$dest/widget"
+  fi
+  for icon in icon.png icon-light.png; do
+    if [[ -f "$REPO_ROOT/desktop/$icon" ]]; then
+      install -m 0644 "$REPO_ROOT/desktop/$icon" "$dest/$icon"
+    fi
+  done
+}
+
+assert_no_model_weights() {
+  local stage_dir="$1"
+  local label="$2"
+  if find "$stage_dir" \( -type d -iname 'models' -o -type f \( -iname '*.basalt' -o -iname '*.gguf' -o -iname '*.onnx' \) \) | grep -q .; then
+    echo "Refusing to package ${label} containing model weights!" >&2
+    exit 1
+  fi
+}
 
 for req in \
   "$RELEASE_DIR/modesty" \
@@ -81,7 +95,7 @@ mkdir -p "$TAR_STAGE/bin" "$TAR_STAGE/share/modesty/data" "$TAR_STAGE/share/appl
 
 install -m 0755 "$RELEASE_DIR/modesty" "$TAR_STAGE/bin/modesty"
 install -m 0755 "$RELEASE_DIR/modesty-desktop" "$TAR_STAGE/bin/modesty-desktop"
-cp -a "$REPO_ROOT/desktop" "$TAR_STAGE/share/modesty/desktop"
+stage_desktop_assets "$TAR_STAGE/share/modesty/desktop"
 for df in model-recommendations.v1.json model-recommendations.schema.v1.json; do
   if [[ -f "$REPO_ROOT/data/$df" ]]; then
     cp -a "$REPO_ROOT/data/$df" "$TAR_STAGE/share/modesty/data/$df"
@@ -90,11 +104,8 @@ done
 install -m 0644 "$SCRIPT_DIR/modesty.desktop" "$TAR_STAGE/share/applications/modesty.desktop"
 install -m 0644 "$REPO_ROOT/desktop/icon.png" "$TAR_STAGE/share/icons/hicolor/256x256/apps/modesty.png"
 
-# Fail-closed guard: never bundle .basalt model weights in the installer.
-if find "$TAR_STAGE" -type f -name '*.basalt' | grep -q .; then
-  echo "Refusing to package Linux bundle containing .basalt model weights!" >&2
-  exit 1
-fi
+# Fail-closed guard: never bundle model weights in the installer.
+assert_no_model_weights "$TAR_STAGE" "Linux bundle"
 
 cat > "$TAR_STAGE/install.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -177,7 +188,7 @@ if [[ "$SKIP_DEB" -eq 0 ]] && command -v dpkg-deb >/dev/null 2>&1; then
 
   install -m 0755 "$RELEASE_DIR/modesty" "$DEB_STAGE/usr/bin/modesty"
   install -m 0755 "$RELEASE_DIR/modesty-desktop" "$DEB_STAGE/usr/bin/modesty-desktop"
-  cp -a "$REPO_ROOT/desktop" "$DEB_STAGE/usr/share/modesty/desktop"
+  stage_desktop_assets "$DEB_STAGE/usr/share/modesty/desktop"
   for df in model-recommendations.v1.json model-recommendations.schema.v1.json; do
     if [[ -f "$REPO_ROOT/data/$df" ]]; then
       cp -a "$REPO_ROOT/data/$df" "$DEB_STAGE/usr/share/modesty/data/$df"
@@ -186,10 +197,7 @@ if [[ "$SKIP_DEB" -eq 0 ]] && command -v dpkg-deb >/dev/null 2>&1; then
   install -m 0644 "$SCRIPT_DIR/modesty.desktop" "$DEB_STAGE/usr/share/applications/modesty.desktop"
   install -m 0644 "$REPO_ROOT/desktop/icon.png" "$DEB_STAGE/usr/share/icons/hicolor/256x256/apps/modesty.png"
 
-  if find "$DEB_STAGE" -type f -name '*.basalt' | grep -q .; then
-    echo "Refusing to package .deb containing .basalt model weights!" >&2
-    exit 1
-  fi
+  assert_no_model_weights "$DEB_STAGE" ".deb"
 
   INSTALLED_KB="$(du -sk "$DEB_STAGE/usr" | awk '{print $1}')"
   cat > "$DEB_STAGE/DEBIAN/control" <<EOF

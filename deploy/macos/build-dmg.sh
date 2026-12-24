@@ -59,11 +59,20 @@ APP_DIR="$DMG_STAGE/Modesty.app"
 rm -rf "$DMG_STAGE" "$OUT_DIR/Modesty.iconset"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources/data"
 
-# 1. Manifest + binaries + renderer resources
+# 1. Manifest + binaries + runtime renderer resources (skip dev tests/scripts)
 sed "s|__VERSION__|${VERSION}|g" "$SCRIPT_DIR/Info.plist" > "$APP_DIR/Contents/Info.plist"
 install -m 0755 "$RELEASE_DIR/modesty-desktop" "$APP_DIR/Contents/MacOS/modesty-desktop"
 install -m 0755 "$RELEASE_DIR/modesty" "$APP_DIR/Contents/MacOS/modesty"
-cp -R "$REPO_ROOT/desktop" "$APP_DIR/Contents/Resources/desktop"
+mkdir -p "$APP_DIR/Contents/Resources/desktop"
+cp -R "$REPO_ROOT/desktop/renderer" "$APP_DIR/Contents/Resources/desktop/renderer"
+if [[ -d "$REPO_ROOT/desktop/widget" ]]; then
+  cp -R "$REPO_ROOT/desktop/widget" "$APP_DIR/Contents/Resources/desktop/widget"
+fi
+for icon in icon.png icon-light.png; do
+  if [[ -f "$REPO_ROOT/desktop/$icon" ]]; then
+    install -m 0644 "$REPO_ROOT/desktop/$icon" "$APP_DIR/Contents/Resources/desktop/$icon"
+  fi
+done
 for df in model-recommendations.v1.json model-recommendations.schema.v1.json; do
   if [[ -f "$REPO_ROOT/data/$df" ]]; then
     cp "$REPO_ROOT/data/$df" "$APP_DIR/Contents/Resources/data/$df"
@@ -82,9 +91,9 @@ done
 iconutil -c icns "$ICONSET" -o "$APP_DIR/Contents/Resources/Modesty.icns"
 rm -rf "$ICONSET"
 
-# Fail-closed guard: never bundle .basalt weights inside the app bundle.
-if find "$APP_DIR" -type f -name '*.basalt' | grep -q .; then
-  echo "Refusing to package Modesty.app containing .basalt model weights!" >&2
+# Fail-closed guard: never bundle model weights inside the app bundle.
+if find "$APP_DIR" \( -type d -iname 'models' -o -type f \( -iname '*.basalt' -o -iname '*.gguf' -o -iname '*.onnx' \) \) | grep -q .; then
+  echo "Refusing to package Modesty.app containing model weights!" >&2
   exit 1
 fi
 

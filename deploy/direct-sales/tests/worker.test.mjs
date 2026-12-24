@@ -7,21 +7,72 @@ import crypto from "node:crypto";
 
 import worker, {
   signDownloadToken,
-  verifyDownloadToken,
   verifyStripeWebhookSignature,
 } from "../worker/src/index.mjs";
 
-const SAMPLE_INSTALLER = new TextEncoder().encode("FAKE-SIGNED-MSIX-BINARY-PAYLOAD-MOD870");
-const SAMPLE_SHA = crypto.createHash("sha256").update(SAMPLE_INSTALLER).digest("hex");
+const WIN_INSTALLER = new TextEncoder().encode("FAKE-SIGNED-MSIX-BINARY-PAYLOAD-MOD870");
+const WIN_SHA = crypto.createHash("sha256").update(WIN_INSTALLER).digest("hex");
+const LINUX_INSTALLER = new TextEncoder().encode("FAKE-LINUX-TARBALL-PAYLOAD-MOD870");
+const LINUX_SHA = crypto.createHash("sha256").update(LINUX_INSTALLER).digest("hex");
+const MAC_INSTALLER = new TextEncoder().encode("FAKE-MACOS-DMG-PAYLOAD-MOD870");
+const MAC_SHA = crypto.createHash("sha256").update(MAC_INSTALLER).digest("hex");
+
 const SAMPLE_MANIFEST = {
   product: "modesty-desktop",
+  tier: "free",
+  price_usd: 0,
+  pro_price_usd_monthly: 5,
+  version: "1.0.0",
+  published_at: "2026-12-23T18:00:00Z",
   platform: "windows-x64",
-  version: "1.0.0.0",
   filename: "Modesty-1.0.0.0.msix",
   r2_key: "releases/windows-x64/Modesty-1.0.0.0.msix",
-  size_bytes: SAMPLE_INSTALLER.length,
-  sha256: SAMPLE_SHA,
-  published_at: "2026-12-21T18:00:00Z",
+  size_bytes: WIN_INSTALLER.length,
+  sha256: WIN_SHA,
+  artifacts: {
+    "windows-x64": {
+      platform: "windows-x64",
+      label: "Windows (MSIX Installer)",
+      os: "windows",
+      arch: "x64",
+      format: "msix",
+      version: "1.0.0",
+      filename: "Modesty-1.0.0.0.msix",
+      r2_key: "releases/windows-x64/Modesty-1.0.0.0.msix",
+      size_bytes: WIN_INSTALLER.length,
+      sha256: WIN_SHA,
+      verify_cmd: "Get-FileHash .\\Modesty-1.0.0.0.msix -Algorithm SHA256",
+      published_at: "2026-12-23T18:00:00Z",
+    },
+    "macos-arm64": {
+      platform: "macos-arm64",
+      label: "macOS (Apple Silicon DMG)",
+      os: "macos",
+      arch: "arm64",
+      format: "dmg",
+      version: "1.0.0",
+      filename: "Modesty-1.0.0-macos-arm64.dmg",
+      r2_key: "releases/macos-arm64/Modesty-1.0.0-macos-arm64.dmg",
+      size_bytes: MAC_INSTALLER.length,
+      sha256: MAC_SHA,
+      verify_cmd: "shasum -a 256 ./Modesty-1.0.0-macos-arm64.dmg",
+      published_at: "2026-12-23T18:00:00Z",
+    },
+    "linux-x86_64": {
+      platform: "linux-x86_64",
+      label: "Linux x86_64 (Portable tar.gz)",
+      os: "linux",
+      arch: "x86_64",
+      format: "tar.gz",
+      version: "1.0.0",
+      filename: "Modesty-1.0.0-linux-x86_64.tar.gz",
+      r2_key: "releases/linux-x86_64/Modesty-1.0.0-linux-x86_64.tar.gz",
+      size_bytes: LINUX_INSTALLER.length,
+      sha256: LINUX_SHA,
+      verify_cmd: "sha256sum ./Modesty-1.0.0-linux-x86_64.tar.gz",
+      published_at: "2026-12-23T18:00:00Z",
+    },
+  },
 };
 
 function makeFakeR2(objects) {
@@ -45,7 +96,9 @@ function makeEnv(overrides = {}) {
     DOWNLOAD_SIGNING_SECRET: "0123456789abcdef0123456789abcdef",
     RELEASES: makeFakeR2({
       "releases/manifest.json": JSON.stringify(SAMPLE_MANIFEST),
-      [SAMPLE_MANIFEST.r2_key]: SAMPLE_INSTALLER,
+      "releases/windows-x64/Modesty-1.0.0.0.msix": WIN_INSTALLER,
+      "releases/macos-arm64/Modesty-1.0.0-macos-arm64.dmg": MAC_INSTALLER,
+      "releases/linux-x86_64/Modesty-1.0.0-linux-x86_64.tar.gz": LINUX_INSTALLER,
     }),
     ASSETS: {
       async fetch(req) {
@@ -57,14 +110,80 @@ function makeEnv(overrides = {}) {
   };
 }
 
-test("GET /api/modesty/release returns published manifest and SHA-256", async () => {
+test("GET /api/modesty/release returns Free ($0) multi-OS manifest and SHA-256 without leaking r2_key", async () => {
   const res = await worker.fetch(new Request("https://onyxisystems.com/api/modesty/release"), makeEnv());
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.equal(body.available, true);
-  assert.equal(body.price_usd, 15);
-  assert.equal(body.sha256, SAMPLE_SHA);
-  assert.equal(body.filename, "Modesty-1.0.0.0.msix");
+  assert.equal(body.tier, "free");
+  assert.equal(body.price_usd, 0);
+  assert.equal(body.pro_price_usd_monthly, 5);
+  assert.equal(body.sha256, WIN_SHA);
+  assert.equal(body.artifacts["linux-x86_64"].sha256, LINUX_SHA);
+  assert.equal(body.artifacts["linux-x86_64"].download_url, "/api/modesty/download?platform=linux-x86_64");
+  assert.equal("r2_key" in body.artifacts["linux-x86_64"], false);
+});
+
+test("GET /api/modesty/download streams Free installers directly by platform with X-Content-SHA256", async () => {
+  const env = makeEnv();
+
+  const winRes = await worker.fetch(
+    new Request("https://onyxisystems.com/api/modesty/download?platform=windows-x64"),
+    env
+  );
+  assert.equal(winRes.status, 200);
+  assert.equal(winRes.headers.get("X-Content-SHA256"), WIN_SHA);
+  assert.match(winRes.headers.get("Content-Disposition") || "", /Modesty-1\.0\.0\.0\.msix/);
+  assert.deepEqual(new Uint8Array(await winRes.arrayBuffer()), WIN_INSTALLER);
+
+  const linRes = await worker.fetch(
+    new Request("https://onyxisystems.com/api/modesty/download?platform=linux-x86_64"),
+    env
+  );
+  assert.equal(linRes.status, 200);
+  assert.equal(linRes.headers.get("X-Content-SHA256"), LINUX_SHA);
+  assert.deepEqual(new Uint8Array(await linRes.arrayBuffer()), LINUX_INSTALLER);
+
+  const missingPlat = await worker.fetch(
+    new Request("https://onyxisystems.com/api/modesty/download?platform=solaris-sparc"),
+    env
+  );
+  assert.equal(missingPlat.status, 404);
+
+  const badPlat = await worker.fetch(
+    new Request("https://onyxisystems.com/api/modesty/download?platform=../etc/passwd"),
+    env
+  );
+  assert.equal(badPlat.status, 400);
+});
+
+test("Legacy signed-token download path still validates HMAC signature and expiry", async () => {
+  const env = makeEnv();
+  const token = await signDownloadToken(env.DOWNLOAD_SIGNING_SECRET, {
+    r2_key: "releases/macos-arm64/Modesty-1.0.0-macos-arm64.dmg",
+    filename: "Modesty-1.0.0-macos-arm64.dmg",
+    sha256: MAC_SHA,
+    exp: 1_800_000_900,
+  });
+
+  const okRes = await worker.fetch(
+    new Request(`https://onyxisystems.com/api/modesty/download?token=${encodeURIComponent(token)}`),
+    env
+  );
+  assert.equal(okRes.status, 200);
+  assert.equal(okRes.headers.get("X-Content-SHA256"), MAC_SHA);
+
+  const tamperedRes = await worker.fetch(
+    new Request(`https://onyxisystems.com/api/modesty/download?token=${encodeURIComponent(token)}x`),
+    env
+  );
+  assert.equal(tamperedRes.status, 403);
+
+  const expiredRes = await worker.fetch(
+    new Request(`https://onyxisystems.com/api/modesty/download?token=${encodeURIComponent(token)}`),
+    makeEnv({ __nowSecs: 1_800_005_000 })
+  );
+  assert.equal(expiredRes.status, 403);
 });
 
 test("POST /api/modesty/checkout fails closed with 503 when Stripe key is missing", async () => {
@@ -76,7 +195,7 @@ test("POST /api/modesty/checkout fails closed with 503 when Stripe key is missin
   assert.equal(res.status, 503);
 });
 
-test("POST /api/modesty/checkout creates a $15.00 USD Stripe Checkout Session", async () => {
+test("POST /api/modesty/checkout creates an optional $5/month Modesty Pro Stripe subscription", async () => {
   let capturedUrl = "";
   let capturedBody = "";
   const env = makeEnv({
@@ -84,7 +203,7 @@ test("POST /api/modesty/checkout creates a $15.00 USD Stripe Checkout Session", 
       capturedUrl = url;
       capturedBody = init.body;
       return new Response(
-        JSON.stringify({ id: "cs_test_abc123", url: "https://checkout.stripe.com/c/pay/cs_test_abc123" }),
+        JSON.stringify({ id: "cs_test_pro123", url: "https://checkout.stripe.com/c/pay/cs_test_pro123" }),
         { status: 200, headers: { "Content-Type": "application/json" } }
       );
     },
@@ -95,12 +214,13 @@ test("POST /api/modesty/checkout creates a $15.00 USD Stripe Checkout Session", 
   );
   assert.equal(res.status, 200);
   const body = await res.json();
-  assert.equal(body.checkout_url, "https://checkout.stripe.com/c/pay/cs_test_abc123");
+  assert.equal(body.checkout_url, "https://checkout.stripe.com/c/pay/cs_test_pro123");
   assert.equal(capturedUrl, "https://api.stripe.com/v1/checkout/sessions");
   const params = new URLSearchParams(capturedBody);
-  assert.equal(params.get("mode"), "payment");
-  assert.equal(params.get("line_items[0][price_data][unit_amount]"), "1500");
-  assert.equal(params.get("line_items[0][price_data][currency]"), "usd");
+  assert.equal(params.get("mode"), "subscription");
+  assert.equal(params.get("line_items[0][price_data][unit_amount]"), "500");
+  assert.equal(params.get("line_items[0][price_data][recurring][interval]"), "month");
+  assert.equal(params.get("metadata[product]"), "modesty-pro");
 });
 
 test("POST /api/modesty/webhook verifies HMAC-SHA256 signature and rejects bad or replayed timestamps", async () => {
@@ -129,75 +249,48 @@ test("POST /api/modesty/webhook verifies HMAC-SHA256 signature and rejects bad o
   assert.equal(res.status, 200);
 });
 
-test("Paid order mints signed download token and streams R2 installer with X-Content-SHA256", async () => {
-  const env = makeEnv({
+test("GET /api/modesty/order verifies paid Modesty Pro subscription and rejects unpaid sessions", async () => {
+  const paidEnv = makeEnv({
     __fetch: async () =>
       new Response(
         JSON.stringify({
-          id: "cs_test_paid999",
+          id: "cs_test_pro999",
           payment_status: "paid",
-          amount_total: 1500,
-          metadata: { product: "modesty-desktop" },
+          amount_total: 500,
+          subscription: "sub_123",
+          metadata: { product: "modesty-pro" },
         }),
         { status: 200 }
       ),
   });
 
-  // Paid order -> 200 + download_url
-  const orderRes = await worker.fetch(
-    new Request("https://onyxisystems.com/api/modesty/order?session_id=cs_test_paid999"),
-    env
+  const okRes = await worker.fetch(
+    new Request("https://onyxisystems.com/api/modesty/order?session_id=cs_test_pro999"),
+    paidEnv
   );
-  assert.equal(orderRes.status, 200);
-  const order = await orderRes.json();
-  assert.equal(order.paid, true);
-  assert.equal(order.sha256, SAMPLE_SHA);
-  assert.ok(order.download_url.startsWith("/api/modesty/download?token="));
+  assert.equal(okRes.status, 200);
+  const body = await okRes.json();
+  assert.equal(body.active, true);
+  assert.equal(body.tier, "pro");
+  assert.equal(body.price_usd_monthly, 5);
 
-  // Download with minted token -> 200 + binary + SHA header
-  const dlRes = await worker.fetch(
-    new Request(`https://onyxisystems.com${order.download_url}`),
-    env
-  );
-  assert.equal(dlRes.status, 200);
-  assert.equal(dlRes.headers.get("X-Content-SHA256"), SAMPLE_SHA);
-  assert.match(dlRes.headers.get("Content-Disposition") || "", /Modesty-1\.0\.0\.0\.msix/);
-  const dlBytes = new Uint8Array(await dlRes.arrayBuffer());
-  assert.deepEqual(dlBytes, SAMPLE_INSTALLER);
-
-  // Tampered token -> 403
-  const tamperedRes = await worker.fetch(
-    new Request(`https://onyxisystems.com${order.download_url}tamper`),
-    env
-  );
-  assert.equal(tamperedRes.status, 403);
-
-  // Expired token -> 403
-  const expiredRes = await worker.fetch(
-    new Request(`https://onyxisystems.com${order.download_url}`),
-    makeEnv({ __nowSecs: 1_800_000_000 + 3600 })
-  );
-  assert.equal(expiredRes.status, 403);
-});
-
-test("Unpaid Stripe session is rejected with HTTP 402", async () => {
-  const env = makeEnv({
+  const unpaidEnv = makeEnv({
     __fetch: async () =>
       new Response(
         JSON.stringify({
           id: "cs_test_unpaid1",
           payment_status: "unpaid",
-          amount_total: 1500,
-          metadata: { product: "modesty-desktop" },
+          amount_total: 500,
+          metadata: { product: "modesty-pro" },
         }),
         { status: 200 }
       ),
   });
-  const res = await worker.fetch(
+  const badRes = await worker.fetch(
     new Request("https://onyxisystems.com/api/modesty/order?session_id=cs_test_unpaid1"),
-    env
+    unpaidEnv
   );
-  assert.equal(res.status, 402);
+  assert.equal(badRes.status, 402);
 });
 
 test("Non-API routes pass through cleanly to ASSETS binding", async () => {
@@ -206,7 +299,7 @@ test("Non-API routes pass through cleanly to ASSETS binding", async () => {
   assert.equal(await res.text(), "ASSET:/modesty/download/");
 });
 
-test("Download page HTML satisfies Jeff's copy rules and inline JS syntax", () => {
+test("Download page HTML reflects Free desktop + optional $5/mo Pro and satisfies copy & JS rules", () => {
   const htmlPath = path.resolve(
     path.dirname(new URL(import.meta.url).pathname),
     "../site/modesty/download/index.html"
@@ -214,6 +307,8 @@ test("Download page HTML satisfies Jeff's copy rules and inline JS syntax", () =
   const html = fs.readFileSync(htmlPath, "utf8");
   assert.equal(html.includes("\u2014"), false, "HTML must not contain em dashes");
   assert.equal(/\bwe\b|\bour\b/i.test(html.replace(/<script[\s\S]*?<\/script>/g, "")), false, "HTML copy must stay third-person");
+  assert.equal(html.includes("$15"), false, "HTML must not contain superseded $15 pricing");
+  assert.equal(html.includes("$5/month"), true, "HTML should document optional $5/month Modesty Pro");
   const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
   assert.ok(scripts.length >= 1);
   for (const s of scripts) {

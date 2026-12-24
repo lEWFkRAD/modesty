@@ -1,20 +1,20 @@
 /**
- * Onyx Intelligence Systems — Modesty Direct Sales & Verified Download Worker
+ * Onyx Intelligence Systems — Modesty Direct Download & Pro Checkout Worker
  *
  * Zero-dependency Cloudflare Worker (ES module, Web Crypto + fetch) that fronts
- * the existing `onyxisystems.com` static ASSETS binding and adds the MOD-870
- * Comment 2 direct sales endpoints:
- *   GET  /api/modesty/release            — published installer metadata + SHA-256
- *   POST /api/modesty/checkout           — creates a $15 one-time Stripe Checkout Session
- *   POST /api/modesty/webhook            — verifies Stripe HMAC-SHA256 webhook events
- *   GET  /api/modesty/order?session_id=  — verifies paid session & mints 15m download token
- *   GET  /api/modesty/download?token=    — verifies signed token & streams installer from R2
+ * the existing `onyxisystems.com` static ASSETS binding and provides:
+ *   GET  /api/modesty/release               — Free ($0) multi-OS installer metadata + SHA-256
+ *   GET  /api/modesty/download?platform=    — streams verified installer directly from R2 (Free $0)
+ *                                             (also accepts legacy signed ?token= links)
+ *   POST /api/modesty/checkout              — creates an optional $5/month Modesty Pro Stripe session
+ *   POST /api/modesty/webhook               — verifies Stripe HMAC-SHA256 webhook events
+ *   GET  /api/modesty/order?session_id=     — verifies a completed Modesty Pro checkout session
  */
 
-const PRICE_CENTS = 1500;
+const PRO_PRICE_CENTS_MONTHLY = 500;
 const CURRENCY = "usd";
-const PRODUCT_SLUG = "modesty-desktop";
-const DOWNLOAD_TOKEN_TTL_SECS = 15 * 60;
+const DESKTOP_PRODUCT_SLUG = "modesty-desktop";
+const PRO_PRODUCT_SLUG = "modesty-pro";
 const STRIPE_WEBHOOK_TOLERANCE_SECS = 300;
 const STRIPE_API_BASE = "https://api.stripe.com/v1";
 
@@ -27,10 +27,6 @@ function jsonResp(payload, status = 200, extraHeaders = {}) {
       ...extraHeaders,
     },
   });
-}
-
-function bytesToHex(bytes) {
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 function hexToBytes(hex) {
@@ -153,28 +149,119 @@ export async function verifyStripeWebhookSignature(
   return { ok: false, error: "Stripe webhook signature mismatch" };
 }
 
+function isRealSha256(sha) {
+  return typeof sha === "string" && /^[0-9a-fA-F]{64}$/.test(sha);
+}
+
+function defaultVerifyCmd(platform, filename) {
+  const safe = filename || "Modesty-installer";
+  if (String(platform).startsWith("windows")) {
+    return `Get-FileHash .\\${safe} -Algorithm SHA256`;
+  }
+  if (String(platform).startsWith("macos")) {
+    return `shasum -a 256 ./${safe}`;
+  }
+  return `sha256sum ./${safe}`;
+}
+
+function normalizeArtifact(pid, raw, fallbackVersion, fallbackPublishedAt) {
+  const filename = raw.filename || "";
+  const r2Key = raw.r2_key || "";
+  const sha256 = raw.sha256 || "";
+  const available = Boolean(r2Key && filename && isRealSha256(sha256));
+  return {
+    platform: pid,
+    label: raw.label || pid,
+    os: raw.os || pid.split("-")[0] || "unknown",
+    arch: raw.arch || "x64",
+    format: raw.format || "",
+    version: raw.version || fallbackVersion || "pending",
+    filename,
+    r2_key: r2Key,
+    size_bytes: typeof raw.size_bytes === "number" ? raw.size_bytes : 0,
+    sha256,
+    verify_cmd: raw.verify_cmd || defaultVerifyCmd(pid, filename),
+    published_at: raw.published_at || fallbackPublishedAt || "",
+    available,
+    download_url: available ? `/api/modesty/download?platform=${encodeURIComponent(pid)}` : "",
+  };
+}
+
+function normalizeManifest(parsed) {
+  const version = parsed.version || "pending";
+  const publishedAt = parsed.published_at || "";
+  const artifacts = {};
+
+  if (parsed.artifacts && typeof parsed.artifacts === "object") {
+    for (const [pid, raw] of Object.entries(parsed.artifacts)) {
+      if (raw && typeof raw === "object") {
+        artifacts[pid] = normalizeArtifact(pid, raw, version, publishedAt);
+      }
+    }
+  } else if (parsed.filename || parsed.r2_key) {
+    const pid = parsed.platform || "windows-x64";
+    artifacts[pid] = normalizeArtifact(pid, parsed, version, publishedAt);
+  }
+
+  const list = Object.values(artifacts);
+  const primary = list.find((a) => a.available) || list[0] || null;
+  const available = list.some((a) => a.available);
+
+  return {
+    available,
+    product: DESKTOP_PRODUCT_SLUG,
+    tier: "free",
+    price_usd: 0,
+    pro_price_usd_monthly: 5,
+    platform: primary ? primary.platform : parsed.platform || "windows-x64",
+    version,
+    filename: primary ? primary.filename : parsed.filename || "Modesty-1.0.0.0.msix",
+    size_bytes: primary ? primary.size_bytes : parsed.size_bytes || 0,
+    sha256: primary ? primary.sha256 : parsed.sha256 || "",
+    r2_key: primary ? primary.r2_key : parsed.r2_key || "",
+    download_url: primary ? primary.download_url : "",
+    published_at: publishedAt,
+    artifacts,
+  };
+}
+
 async function loadReleaseManifest(env) {
   if (env.RELEASES && typeof env.RELEASES.get === "function") {
     const obj = await env.RELEASES.get("releases/manifest.json");
     if (obj) {
-      const parsed = JSON.parse(await obj.text());
-      return { ...parsed, available: Boolean(parsed.r2_key && parsed.sha256) };
+      return normalizeManifest(JSON.parse(await obj.text()));
     }
   }
   if (env.MODESTY_RELEASE_MANIFEST_JSON) {
-    const parsed = JSON.parse(env.MODESTY_RELEASE_MANIFEST_JSON);
-    return { ...parsed, available: Boolean(parsed.r2_key && parsed.sha256) };
+    return normalizeManifest(JSON.parse(env.MODESTY_RELEASE_MANIFEST_JSON));
   }
-  return {
-    available: false,
-    product: PRODUCT_SLUG,
-    price_usd: 15,
+  return normalizeManifest({
+    product: DESKTOP_PRODUCT_SLUG,
+    platform: "windows-x64",
     version: "pending",
     filename: "Modesty-1.0.0.0.msix",
     size_bytes: 0,
     sha256: "",
     r2_key: "",
     published_at: "",
+  });
+}
+
+function publicArtifact(a) {
+  return {
+    available: a.available,
+    platform: a.platform,
+    label: a.label,
+    os: a.os,
+    arch: a.arch,
+    format: a.format,
+    version: a.version,
+    filename: a.filename,
+    size_bytes: a.size_bytes,
+    sha256: a.sha256,
+    verify_cmd: a.verify_cmd,
+    published_at: a.published_at,
+    download_url: a.download_url,
   };
 }
 
@@ -184,17 +271,25 @@ function getFetchImpl(env) {
 
 async function handleRelease(env) {
   const m = await loadReleaseManifest(env);
+  const publicArtifacts = {};
+  for (const [pid, a] of Object.entries(m.artifacts)) {
+    publicArtifacts[pid] = publicArtifact(a);
+  }
   return jsonResp(
     {
       available: m.available,
-      product: PRODUCT_SLUG,
-      price_usd: 15,
-      platform: m.platform || "windows-x64",
+      product: DESKTOP_PRODUCT_SLUG,
+      tier: "free",
+      price_usd: 0,
+      pro_price_usd_monthly: 5,
+      platform: m.platform,
       version: m.version,
       filename: m.filename,
       size_bytes: m.size_bytes,
       sha256: m.sha256,
+      download_url: m.download_url,
       published_at: m.published_at,
+      artifacts: publicArtifacts,
     },
     200,
     { "Cache-Control": "public, max-age=60" }
@@ -204,33 +299,34 @@ async function handleRelease(env) {
 async function handleCheckout(request, env) {
   if (!env.STRIPE_SECRET_KEY) {
     return jsonResp(
-      { error: "Stripe checkout is not configured yet (STRIPE_SECRET_KEY missing)." },
-      503
-    );
-  }
-  const manifest = await loadReleaseManifest(env);
-  if (!manifest.available) {
-    return jsonResp(
-      { error: "Signed desktop installer release manifest is not published yet." },
+      { error: "Modesty Pro Stripe checkout is not configured yet (STRIPE_SECRET_KEY missing)." },
       503
     );
   }
   const siteOrigin = (env.SITE_ORIGIN || new URL(request.url).origin).replace(/\/+$/, "");
   const form = new URLSearchParams();
-  form.set("mode", "payment");
+  form.set("mode", "subscription");
   form.set("line_items[0][quantity]", "1");
-  form.set("line_items[0][price_data][currency]", CURRENCY);
-  form.set("line_items[0][price_data][unit_amount]", String(PRICE_CENTS));
-  form.set("line_items[0][price_data][product_data][name]", "Modesty Desktop (Onyx Intelligence Systems LLC)");
-  form.set(
-    "line_items[0][price_data][product_data][description]",
-    `One-time desktop license for Modesty ${manifest.version} (signed installer + published SHA-256).`
-  );
-  form.set("metadata[product]", PRODUCT_SLUG);
-  form.set("metadata[version]", manifest.version);
+  if (env.STRIPE_PRO_PRICE_ID) {
+    form.set("line_items[0][price]", env.STRIPE_PRO_PRICE_ID);
+  } else {
+    form.set("line_items[0][price_data][currency]", CURRENCY);
+    form.set("line_items[0][price_data][unit_amount]", String(PRO_PRICE_CENTS_MONTHLY));
+    form.set("line_items[0][price_data][recurring][interval]", "month");
+    form.set(
+      "line_items[0][price_data][product_data][name]",
+      "Modesty Pro (Onyx Intelligence Systems LLC)"
+    );
+    form.set(
+      "line_items[0][price_data][product_data][description]",
+      "Optional hosted Onyx gateway, powered connectors, and AI-assisted hill climb. Cancel anytime."
+    );
+  }
+  form.set("metadata[product]", PRO_PRODUCT_SLUG);
+  form.set("metadata[tier]", "pro");
   form.set(
     "success_url",
-    `${siteOrigin}/modesty/download/?session_id={CHECKOUT_SESSION_ID}`
+    `${siteOrigin}/modesty/download/?pro_session_id={CHECKOUT_SESSION_ID}`
   );
   form.set("cancel_url", `${siteOrigin}/modesty/download/?canceled=1`);
 
@@ -276,8 +372,8 @@ async function handleWebhook(request, env) {
 }
 
 async function handleOrder(request, env) {
-  if (!env.STRIPE_SECRET_KEY || !env.DOWNLOAD_SIGNING_SECRET) {
-    return jsonResp({ error: "Order verification is not configured yet." }, 503);
+  if (!env.STRIPE_SECRET_KEY) {
+    return jsonResp({ error: "Modesty Pro order verification is not configured yet." }, 503);
   }
   const url = new URL(request.url);
   const sessionId = (url.searchParams.get("session_id") || "").trim();
@@ -300,60 +396,30 @@ async function handleOrder(request, env) {
       stripeRes.status === 404 ? 404 : 502
     );
   }
-  if (session.payment_status !== "paid" || session.amount_total !== PRICE_CENTS) {
-    return jsonResp({ error: "Checkout session is not paid for Modesty Desktop." }, 402);
+  if (session.payment_status !== "paid" || session.amount_total !== PRO_PRICE_CENTS_MONTHLY) {
+    return jsonResp({ error: "Checkout session is not paid for Modesty Pro." }, 402);
   }
-  if (session.metadata?.product && session.metadata.product !== PRODUCT_SLUG) {
-    return jsonResp({ error: "Checkout session does not match Modesty Desktop." }, 403);
+  if (session.metadata?.product && session.metadata.product !== PRO_PRODUCT_SLUG) {
+    return jsonResp({ error: "Checkout session does not match Modesty Pro." }, 403);
   }
-
-  const manifest = await loadReleaseManifest(env);
-  if (!manifest.available) {
-    return jsonResp({ error: "Release artifact manifest unavailable." }, 503);
-  }
-
-  const nowSecs = typeof env.__nowSecs === "number" ? env.__nowSecs : Math.floor(Date.now() / 1000);
-  const exp = nowSecs + DOWNLOAD_TOKEN_TTL_SECS;
-  const token = await signDownloadToken(env.DOWNLOAD_SIGNING_SECRET, {
-    sid: sessionId,
-    product: PRODUCT_SLUG,
-    version: manifest.version,
-    filename: manifest.filename,
-    r2_key: manifest.r2_key,
-    sha256: manifest.sha256,
-    iat: nowSecs,
-    exp,
-  });
 
   return jsonResp({
-    paid: true,
-    version: manifest.version,
-    filename: manifest.filename,
-    size_bytes: manifest.size_bytes,
-    sha256: manifest.sha256,
-    expires_at: new Date(exp * 1000).toISOString(),
-    download_url: `/api/modesty/download?token=${encodeURIComponent(token)}`,
+    active: true,
+    product: PRO_PRODUCT_SLUG,
+    tier: "pro",
+    price_usd_monthly: 5,
+    customer_email: session.customer_details?.email || null,
+    subscription_id: session.subscription || null,
   });
 }
 
-async function handleDownload(request, env) {
-  if (!env.DOWNLOAD_SIGNING_SECRET) {
-    return jsonResp({ error: "Download signing not configured." }, 503);
-  }
-  const url = new URL(request.url);
-  const token = url.searchParams.get("token") || "";
-  const nowSecs = typeof env.__nowSecs === "number" ? env.__nowSecs : Math.floor(Date.now() / 1000);
-  const verified = await verifyDownloadToken(env.DOWNLOAD_SIGNING_SECRET, token, nowSecs);
-  if (!verified.ok) {
-    return jsonResp({ error: verified.error }, 403);
-  }
-  const { r2_key, filename, sha256 } = verified.claims;
+async function streamR2Artifact(env, r2Key, filename, sha256, cacheControl) {
   if (!env.RELEASES || typeof env.RELEASES.get !== "function") {
     return jsonResp({ error: "Releases R2 bucket binding not configured." }, 503);
   }
-  const obj = await env.RELEASES.get(r2_key);
+  const obj = await env.RELEASES.get(r2Key);
   if (!obj) {
-    return jsonResp({ error: "Signed installer object not found in storage." }, 404);
+    return jsonResp({ error: "Installer artifact not found in storage." }, 404);
   }
   const safeName = String(filename).replace(/[^A-Za-z0-9._-]/g, "_");
   return new Response(obj.body, {
@@ -362,9 +428,61 @@ async function handleDownload(request, env) {
       "Content-Type": "application/octet-stream",
       "Content-Disposition": `attachment; filename="${safeName}"`,
       "X-Content-SHA256": sha256,
-      "Cache-Control": "private, no-store",
+      "Cache-Control": cacheControl,
     },
   });
+}
+
+async function handleDownload(request, env) {
+  const url = new URL(request.url);
+  const token = url.searchParams.get("token");
+
+  // Optional legacy signed-token download path (preserved for private/pre-release links)
+  if (token !== null && token !== "") {
+    if (!env.DOWNLOAD_SIGNING_SECRET) {
+      return jsonResp({ error: "Download signing not configured." }, 503);
+    }
+    const nowSecs =
+      typeof env.__nowSecs === "number" ? env.__nowSecs : Math.floor(Date.now() / 1000);
+    const verified = await verifyDownloadToken(env.DOWNLOAD_SIGNING_SECRET, token, nowSecs);
+    if (!verified.ok) {
+      return jsonResp({ error: verified.error }, 403);
+    }
+    const { r2_key, filename, sha256 } = verified.claims;
+    return streamR2Artifact(env, r2_key, filename, sha256, "private, no-store");
+  }
+
+  // Default public Free ($0) Modesty Desktop download by platform
+  const manifest = await loadReleaseManifest(env);
+  if (!manifest.available) {
+    return jsonResp({ error: "Desktop installer release manifest is not published yet." }, 503);
+  }
+
+  const requestedPlatform = (url.searchParams.get("platform") || manifest.platform || "").trim();
+  if (!requestedPlatform || !/^[a-z0-9._-]+$/i.test(requestedPlatform)) {
+    return jsonResp({ error: "Invalid platform parameter." }, 400);
+  }
+
+  const artifact = manifest.artifacts[requestedPlatform];
+  if (!artifact || !artifact.available) {
+    return jsonResp(
+      {
+        error: `No published installer for platform '${requestedPlatform}'.`,
+        available_platforms: Object.values(manifest.artifacts)
+          .filter((a) => a.available)
+          .map((a) => a.platform),
+      },
+      404
+    );
+  }
+
+  return streamR2Artifact(
+    env,
+    artifact.r2_key,
+    artifact.filename,
+    artifact.sha256,
+    "public, max-age=300"
+  );
 }
 
 const NOT_FOUND_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Page not found | Onyx Intelligence Systems</title><style>body{margin:0;background:#f7f6f2;color:#0a0a0b;font-family:-apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;display:grid;place-items:center;min-height:100vh;padding:24px}main{max-width:480px;background:#fff;border:1px solid #dcdad0;border-radius:8px;padding:36px}p{color:#494843;line-height:1.6}a{display:inline-block;margin-top:12px;padding:10px 18px;background:#0a0a0b;color:#fff;text-decoration:none;border-radius:999px;font-size:14px}</style></head><body><main><h1>Page not found</h1><p>The requested page is not available on onyxisystems.com.</p><a href="/">Return to Onyx Intelligence Systems</a></main></body></html>`;

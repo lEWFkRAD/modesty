@@ -112,6 +112,7 @@ if [[ "$DO_RESTART" == "true" ]]; then
 
   WATCHDOG_SCRIPT='
     set -u
+    rm -f "$0"
     exec >>"$RELOAD_LOG" 2>&1
     echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] self-reload watchdog started (bind=$MODESTY_BIND ui_only=$UI_ONLY)"
     sleep 1.5
@@ -166,12 +167,18 @@ if [[ "$DO_RESTART" == "true" ]]; then
     fi
   '
 
+  # The watchdog runs from a file. systemd-run replaces every ${name} in its arguments with
+  # the caller's environment, so as `bash -c "$WATCHDOG_SCRIPT"` the script lost ${probe_addr},
+  # probed http:///api/health, and rolled a healthy build back.
+  WATCHDOG_FILE="$(mktemp "${TMPDIR:-/tmp}/modesty-reload-watchdog.XXXXXX")"
+  printf '%s\n' "$WATCHDOG_SCRIPT" >"$WATCHDOG_FILE"
+
   if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope --quiet true 2>/dev/null; then
     BACKUP_BIN="$BACKUP_BIN" INSTALL_BIN="$INSTALL_BIN" MODESTY_BIND="$MODESTY_BIND" RELOAD_LOG="$RELOAD_LOG" UI_ONLY="$UI_ONLY" \
-      systemd-run --user --scope --quiet bash -c "$WATCHDOG_SCRIPT" >/dev/null 2>&1 </dev/null 9>&- &
+      systemd-run --user --scope --quiet bash "$WATCHDOG_FILE" >/dev/null 2>&1 </dev/null 9>&- &
   else
     BACKUP_BIN="$BACKUP_BIN" INSTALL_BIN="$INSTALL_BIN" MODESTY_BIND="$MODESTY_BIND" RELOAD_LOG="$RELOAD_LOG" UI_ONLY="$UI_ONLY" \
-      setsid bash -c "$WATCHDOG_SCRIPT" >/dev/null 2>&1 </dev/null 9>&- &
+      setsid bash "$WATCHDOG_FILE" >/dev/null 2>&1 </dev/null 9>&- &
   fi
   echo "[self_rebuild] Safe reload scheduled (auto-rollback armed; log: $RELOAD_LOG)."
 fi

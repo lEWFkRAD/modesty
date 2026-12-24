@@ -17,6 +17,10 @@ use wry::{NewWindowResponse, PermissionKind, PermissionResponse, WebView, WebVie
 
 const BRIDGE_JS: &str = include_str!("bridge.js");
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+mod embedded_assets {
+    include!(concat!(env!("OUT_DIR"), "/embedded_desktop_assets.rs"));
+}
 const MAX_HTML_PREVIEW_BYTES: u64 = 5 * 1024 * 1024;
 const WIDGET_FULL_W: f64 = 388.0;
 const WIDGET_FULL_H: f64 = 532.0;
@@ -223,11 +227,14 @@ fn resolve_desktop_dir_from_exe(exe: &Path) -> Option<PathBuf> {
     None
 }
 
-fn resolve_desktop_dir() -> PathBuf {
+fn resolve_desktop_dir() -> Option<PathBuf> {
+    if std::env::var("MODESTY_USE_EMBEDDED_ASSETS").as_deref() == Ok("1") {
+        return None;
+    }
     if let Ok(env_dir) = std::env::var("MODESTY_DESKTOP_DIR") {
         let p = PathBuf::from(env_dir);
         if p.join("renderer/index.html").is_file() {
-            return p;
+            return Some(p);
         }
     }
     if let Ok(env_data) = std::env::var("MODESTY_DATA_DIR") {
@@ -235,31 +242,32 @@ fn resolve_desktop_dir() -> PathBuf {
         if !trimmed.is_empty() {
             let p = expand_tilde(trimmed).join("desktop");
             if p.join("renderer/index.html").is_file() {
-                return p;
+                return Some(p);
             }
         }
     }
     let installed_cand = modesty_dir().join("desktop");
     if installed_cand.join("renderer/index.html").is_file() {
-        return installed_cand;
+        return Some(installed_cand);
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(found) = resolve_desktop_dir_from_exe(&exe) {
-            return found;
+            return Some(found);
         }
     }
     let cwd_cand = PathBuf::from("desktop");
     if cwd_cand.join("renderer/index.html").is_file() {
-        return cwd_cand;
+        return Some(cwd_cand);
     }
     let home_cand = home_dir().join("modesty/desktop");
     if home_cand.join("renderer/index.html").is_file() {
-        return home_cand;
+        return Some(home_cand);
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../desktop")
-        .canonicalize()
-        .unwrap_or_else(|_| PathBuf::from("desktop"))
+    let compile_cand = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../desktop");
+    if compile_cand.join("renderer/index.html").is_file() {
+        return Some(compile_cand.canonicalize().unwrap_or(compile_cand));
+    }
+    None
 }
 
 fn find_sibling_binary(name: &str) -> Option<PathBuf> {
@@ -391,33 +399,42 @@ fn ensure_local_backend(api_base: &str, bind_addr: &str) -> Option<Child> {
     Some(child)
 }
 
-fn load_window_icon(desktop_dir: &Path) -> Option<Icon> {
-    let path = desktop_dir.join("icon.png");
-    let file = fs::File::open(path).ok()?;
-    let mut decoder = png::Decoder::new(file);
+fn decode_png_icon(bytes: &[u8]) -> Option<Icon> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
     let mut buf = vec![0; reader.output_buffer_size()];
     let info = reader.next_frame(&mut buf).ok()?;
-    let bytes = &buf[..info.buffer_size()];
+    let frame = &buf[..info.buffer_size()];
     let rgba = match info.color_type {
-        png::ColorType::Rgba => bytes.to_vec(),
-        png::ColorType::Rgb => bytes
+        png::ColorType::Rgba => frame.to_vec(),
+        png::ColorType::Rgb => frame
             .as_chunks::<3>()
             .0
             .iter()
             .flat_map(|c| [c[0], c[1], c[2], 255])
             .collect(),
-        png::ColorType::GrayscaleAlpha => bytes
+        png::ColorType::GrayscaleAlpha => frame
             .as_chunks::<2>()
             .0
             .iter()
             .flat_map(|c| [c[0], c[0], c[0], c[1]])
             .collect(),
-        png::ColorType::Grayscale => bytes.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        png::ColorType::Grayscale => frame.iter().flat_map(|&g| [g, g, g, 255]).collect(),
         _ => return None,
     };
     Icon::from_rgba(rgba, info.width, info.height).ok()
+}
+
+fn load_window_icon(desktop_dir: Option<&Path>) -> Option<Icon> {
+    if let Some(dir) = desktop_dir {
+        if let Ok(bytes) = fs::read(dir.join("icon.png")) {
+            if let Some(icon) = decode_png_icon(&bytes) {
+                return Some(icon);
+            }
+        }
+    }
+    embedded_assets::get_embedded_asset("icon.png").and_then(decode_png_icon)
 }
 
 fn mime_for_path(path: &Path) -> &'static str {
@@ -502,11 +519,7 @@ fn serve_wallpaper_response() -> Response<Vec<u8>> {
     )
 }
 
-fn serve_protocol_asset_cached(
-    canonical_root: &Path,
-    uri_path: &str,
-    cache: Option<&ProtocolAssetCache>,
-) -> Response<Vec<u8>> {
+fn normalize_protocol_rel_path(uri_path: &str) -> Result<PathBuf, Response<Vec<u8>>> {
     let raw = uri_path.trim_start_matches('/');
     let rel = if raw.is_empty() {
         "renderer/index.html"
@@ -519,10 +532,45 @@ fn serve_protocol_asset_cached(
             Component::Normal(seg) => clean.push(seg),
             Component::CurDir => {}
             _ => {
-                return build_response(StatusCode::FORBIDDEN, "text/plain", b"Forbidden".to_vec());
+                return Err(build_response(
+                    StatusCode::FORBIDDEN,
+                    "text/plain",
+                    b"Forbidden".to_vec(),
+                ));
             }
         }
     }
+    Ok(clean)
+}
+
+fn serve_embedded_protocol_asset(uri_path: &str) -> Response<Vec<u8>> {
+    let clean = match normalize_protocol_rel_path(uri_path) {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+    let key = clean
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/");
+    match embedded_assets::get_embedded_asset(&key) {
+        Some(bytes) => with_cache_control(
+            build_response(StatusCode::OK, mime_for_path(Path::new(&key)), bytes.to_vec()),
+            "private, max-age=3600",
+        ),
+        None => build_response(StatusCode::NOT_FOUND, "text/plain", b"Not found".to_vec()),
+    }
+}
+
+fn serve_protocol_asset_cached(
+    canonical_root: &Path,
+    uri_path: &str,
+    cache: Option<&ProtocolAssetCache>,
+) -> Response<Vec<u8>> {
+    let clean = match normalize_protocol_rel_path(uri_path) {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
     let full = canonical_root.join(&clean);
     match full.canonicalize() {
         Ok(target) if target.starts_with(canonical_root) && target.is_file() => {
@@ -543,6 +591,17 @@ fn serve_protocol_asset_cached(
             }
         }
         _ => build_response(StatusCode::NOT_FOUND, "text/plain", b"Not found".to_vec()),
+    }
+}
+
+fn serve_protocol_asset_or_embedded(
+    canonical_root: Option<&Path>,
+    uri_path: &str,
+    cache: Option<&ProtocolAssetCache>,
+) -> Response<Vec<u8>> {
+    match canonical_root {
+        Some(root) => serve_protocol_asset_cached(root, uri_path, cache),
+        None => serve_embedded_protocol_asset(uri_path),
     }
 }
 
@@ -1215,7 +1274,7 @@ fn main() -> wry::Result<()> {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
-    let mut wb = WindowBuilder::new().with_window_icon(load_window_icon(&desktop_dir));
+    let mut wb = WindowBuilder::new().with_window_icon(load_window_icon(desktop_dir.as_deref()));
     wb = if widget_mode {
         let wp = load_widget_prefs();
         let compact = wp.get("compact").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -1280,8 +1339,8 @@ fn main() -> wry::Result<()> {
     }
 
     let proto_root = desktop_dir
-        .canonicalize()
-        .unwrap_or_else(|_| desktop_dir.clone());
+        .as_ref()
+        .map(|d| d.canonicalize().unwrap_or_else(|_| d.clone()));
     let proto_cache = Arc::new(ProtocolAssetCache::new());
     let debug_protocol = std::env::var_os("MODESTY_DESKTOP_DEBUG").is_some();
     let ipc_proxy = proxy.clone();
@@ -1315,7 +1374,7 @@ fn main() -> wry::Result<()> {
             let resp = if path.trim_start_matches('/') == "__wallpaper" {
                 serve_wallpaper_response()
             } else {
-                serve_protocol_asset_cached(&proto_root, path, Some(&proto_cache))
+                serve_protocol_asset_or_embedded(proto_root.as_deref(), path, Some(&proto_cache))
             };
             resp.map(Into::into)
         })
@@ -1765,6 +1824,61 @@ mod tests {
         fs::write(&app_path, b"version-2").expect("write v2");
         let r3 = serve_protocol_asset_cached(&root, "/renderer/app.js", Some(&cache));
         assert_eq!(r3.into_body(), b"version-2");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn embedded_assets_serve_standalone_ui_and_reject_traversal() {
+        assert!(
+            embedded_assets::EMBEDDED_ASSET_COUNT >= 5,
+            "expected compiled-in renderer, widget, and icon assets"
+        );
+
+        let index = serve_protocol_asset_or_embedded(None, "/", None);
+        assert_eq!(index.status(), StatusCode::OK);
+        assert_eq!(
+            index
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("text/html; charset=utf-8")
+        );
+        assert!(!index.into_body().is_empty());
+
+        let widget = serve_protocol_asset_or_embedded(None, "/widget/widget.html", None);
+        assert_eq!(widget.status(), StatusCode::OK);
+        assert!(!widget.into_body().is_empty());
+
+        let icon_resp = serve_protocol_asset_or_embedded(None, "/icon.png", None);
+        assert_eq!(icon_resp.status(), StatusCode::OK);
+        assert_eq!(
+            icon_resp
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("image/png")
+        );
+        assert!(load_window_icon(None).is_some(), "embedded icon.png should decode");
+
+        let traversal = serve_protocol_asset_or_embedded(None, "/../Cargo.toml", None);
+        assert_eq!(traversal.status(), StatusCode::FORBIDDEN);
+
+        let missing = serve_protocol_asset_or_embedded(None, "/renderer/does-not-exist.js", None);
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn disk_desktop_dir_takes_precedence_over_embedded_assets() {
+        let dir = temp_dir("disk-override");
+        let renderer = dir.join("renderer");
+        fs::create_dir_all(&renderer).expect("create renderer dir");
+        fs::write(renderer.join("index.html"), b"<html>disk-override</html>").expect("write");
+        let root = dir.canonicalize().expect("canonicalize");
+
+        let resp = serve_protocol_asset_or_embedded(Some(&root), "/", None);
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.into_body(), b"<html>disk-override</html>");
 
         let _ = fs::remove_dir_all(&dir);
     }

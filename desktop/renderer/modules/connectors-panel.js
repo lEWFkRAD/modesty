@@ -5,17 +5,6 @@
 (function () {
   'use strict';
 
-  const ICONS = {
-    mail: '✉',
-    cloudflare: '☁',
-    stripe: '◈',
-    github: '⌥',
-    linear: '◩',
-    slack: '#',
-    notion: '◫',
-    custom_http: '⇄',
-    custom_stdio: '⌘',
-  };
 
   let state = {
     catalog: [],
@@ -56,9 +45,9 @@
   }
 
   function formatPolicyLabel(v) {
-    if (v === 'auto') return 'Auto-allow';
-    if (v === 'deny') return 'Blocked';
-    return 'Ask first';
+    if (v === 'auto') return 'are allowed';
+    if (v === 'deny') return 'are blocked';
+    return 'ask first';
   }
 
   async function refresh() {
@@ -86,7 +75,7 @@
     if (!el) return;
     const rd = formatPolicyLabel(state.policy.plugin_tool_read || 'auto');
     const wr = formatPolicyLabel(state.policy.plugin_tool || 'confirm');
-    el.innerHTML = `<span class="conn-badge conn-badge-read">READ: ${esc(rd)}</span> <span class="conn-badge conn-badge-write">WRITE: ${esc(wr)}</span>`;
+    el.textContent = `Reads ${rd}, writes ${wr}. Change this in Permissions.`;
   }
 
   function renderCategories() {
@@ -97,18 +86,16 @@
       if (c.category && !cats.includes(c.category)) cats.push(c.category);
     }
     bar.innerHTML = '';
-    for (const cat of cats) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'conn-cat-btn' + (state.activeCategory === cat ? ' active' : '');
-      btn.textContent = cat;
-      btn.onclick = () => {
-        state.activeCategory = cat;
-        renderCategories();
-        renderCatalogGrid();
-      };
-      bar.appendChild(btn);
-    }
+    const pick = document.createElement('select');
+    pick.className = 'settings-select';
+    pick.setAttribute('aria-label', 'Show connectors in');
+    for (const cat of cats) pick.add(new Option(cat === 'All' ? 'All categories' : cat, cat));
+    pick.value = state.activeCategory;
+    pick.onchange = () => {
+      state.activeCategory = pick.value;
+      renderCatalogGrid();
+    };
+    bar.appendChild(pick);
   }
 
   function statusMeta(item) {
@@ -133,7 +120,7 @@
     grid.innerHTML = '';
     const list = state.catalog.filter(
       (c) => state.activeCategory === 'All' || c.category === state.activeCategory
-    );
+    ).sort((a, b) => Number(Boolean(b.installed)) - Number(Boolean(a.installed)));
     for (const item of list) {
       const st = statusMeta(item);
       const card = document.createElement('div');
@@ -149,7 +136,7 @@
         : '';
 
       card.innerHTML = `
-        <div class="conn-card-top"><div class="conn-ico">${esc(ICONS[item.id] || '⚡')}</div><div class="conn-card-title-wrap"><div class="conn-card-name">${esc(item.name)}</div><div class="conn-card-cat">${esc(item.category)}</div></div><span class="conn-status-pill ${st.cls}">${esc(st.text)}</span></div><div class="conn-card-tagline">${esc(item.tagline)}</div>
+        <div class="conn-card-top"><div class="conn-ico">${esc(item.name.charAt(0).toUpperCase())}</div><div class="conn-card-title-wrap"><div class="conn-card-name">${esc(item.name)}</div><div class="conn-card-cat">${esc(item.category)}</div></div><span class="conn-status-pill ${st.cls}">${esc(st.text)}</span></div><div class="conn-card-tagline">${esc(item.tagline)}</div>
         ${rwHtml}
         ${errHtml}
         <div class="conn-card-actions"></div>
@@ -160,13 +147,13 @@
       if (!item.installed && item.oauth_supported) {
         actions.appendChild(makeButton({
           className: 'btn-primary conn-sm',
-          text: `Sign in with ${item.name.split(' ')[0]}`,
+          text: 'Sign in',
           onClick: () => {
             openTemplateModal(item);
             document.getElementById('conn-oauth-hero-btn')?.click();
           },
         }));
-        actions.appendChild(makeButton({ text: 'API Key', onClick: () => openTemplateModal(item) }));
+        actions.appendChild(makeButton({ text: 'Use a key', onClick: () => openTemplateModal(item) }));
       } else {
         actions.appendChild(makeButton({
           className: item.installed ? 'btn-ghost conn-sm' : 'btn-primary conn-sm',
@@ -543,7 +530,7 @@
 
     if (state.modalMode === 'template' && state.modalTemplate) {
       const tpl = state.modalTemplate;
-      title.textContent = `${ICONS[tpl.id] || '⚡'} ${tpl.name}`;
+      title.textContent = tpl.name;
       if (sub) sub.textContent = tpl.description;
 
       // 1-Click Browser Sign-In Hero (for OAuth-capable connectors)

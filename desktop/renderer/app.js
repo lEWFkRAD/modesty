@@ -269,12 +269,14 @@ const VIEW_TITLES = {
   chat: 'Chat',
   memory: 'Memory',
   gateways: 'Channels',
-  approvals: 'Approvals',
-  rsi: 'Telemetry',
+  approvals: 'Permissions',
+  rsi: 'Usage',
   audit: 'Activity Log',
   plugins: 'Connectors & Keys',
-  settings: 'Settings',
+  settings: 'General',
   appearance: 'Appearance',
+  devices: 'Devices',
+  about: 'Updates & About',
 };
 
 function isAsciiHeaderValue(val) {
@@ -1144,7 +1146,7 @@ function resetChatView() {
   syncEmptyChatLayout();
 }
 
-const SETTINGS_SUBVIEWS = new Set(['settings', 'appearance', 'memory', 'rsi', 'gateways', 'plugins', 'audit', 'approvals']);
+const SETTINGS_SUBVIEWS = new Set(['settings', 'appearance', 'memory', 'rsi', 'gateways', 'plugins', 'audit', 'approvals', 'devices', 'about']);
 
 function switchView(name) {
   const inSettingsHub = SETTINGS_SUBVIEWS.has(name);
@@ -1156,6 +1158,7 @@ function switchView(name) {
   $$('.subnav-tab').forEach((t) => t.classList.toggle('active', t.dataset.subview === name));
   const subnav = $('#settings-subnav');
   if (subnav) subnav.classList.toggle('hidden', !inSettingsHub);
+  if (inSettingsHub) $('.subnav-tab.active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${name}`));
   if (name === 'chat') {
     $('#header-title').textContent = currentSession ? (currentSessionTitle || 'Chat') : 'Chat';
@@ -1165,10 +1168,10 @@ function switchView(name) {
   if (name === 'memory') loadMemory();
   if (name === 'gateways') loadGateways();
   if (name === 'approvals') { loadApprovals(); loadSettings(); }
-  if (name === 'rsi') loadRsi();
+  if (name === 'rsi') { loadRsi(); loadNousUsage(); }
   if (name === 'audit') loadAudit();
   if (name === 'plugins') loadPluginsAndVault();
-  if (name === 'settings' || name === 'appearance') loadSettings();
+  if (name === 'settings' || name === 'appearance' || name === 'about') loadSettings();
 }
 
 /* ── Status & Sessions ──────────────────────────────────────────────────── */
@@ -3890,7 +3893,9 @@ async function init() {
 
   $('#set-save-model').onclick = saveModelSettings;
   $('#set-reset-prompt').onclick = () => {
-    if (defaultSystemPrompt) $('#set-system-prompt').value = defaultSystemPrompt;
+    if (!defaultSystemPrompt) return;
+    $('#set-system-prompt').value = defaultSystemPrompt;
+    window.SettingsShell?.markDirty('settings');
   };
   $('#set-save-policy').onclick = savePolicySettings;
   $('#set-open-data').onclick = () => window.modestyDesktop?.openPath?.('~/.modesty');

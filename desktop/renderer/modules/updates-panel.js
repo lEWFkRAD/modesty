@@ -97,7 +97,7 @@
       : `v${state.serverVersion}`;
     if (checkBtn) {
       checkBtn.disabled = state.checking || state.installing;
-      checkBtn.textContent = state.checking ? 'Checking…' : 'Check for Updates';
+      checkBtn.textContent = state.checking ? 'Checking…' : 'Check for updates';
     }
 
     const items = activeUpdates();
@@ -151,9 +151,6 @@
             </div>
           `;
         }).join('');
-        detail.classList.remove('hidden');
-      } else if (state.lastCheckedAt) {
-        detail.innerHTML = `<div class="upd-ok-note">All Modesty components are up to date on the <strong>${esc(state.channel)}</strong> channel.</div>`;
         detail.classList.remove('hidden');
       } else {
         detail.classList.add('hidden');

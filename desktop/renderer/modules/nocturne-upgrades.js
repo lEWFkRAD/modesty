@@ -667,7 +667,7 @@
     card.innerHTML = `
       <div class="card-head">
         <div>
-          <h3>External Model Providers</h3>
+          <h3>Model providers</h3>
           <div class="card-sub">Add API keys for cloud models. Keys are stored encrypted locally.</div>
         </div>
       </div>

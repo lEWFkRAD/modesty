@@ -916,9 +916,11 @@ body[data-sys-state="alert"] .condition-pill { background: var(--red-dim); color
   to { opacity: 1; transform: translateY(0); }
 }
 .msg-row.user .bubble { position: relative; overflow: hidden; }
-/* Fresh ink: the newest letters are typed in glowing colour, then cool down to raised black ink. */
+/* Fresh ink: the newest letters are typed in glowing colour, then cool down to raised black ink.
+   Themes may leave out --tir and --secondary. Without the fallbacks the gradient would be dropped
+   there and the newest letters would be invisible. */
 .ink-wake {
-  background: linear-gradient(90deg, var(--text) 0%, var(--tir) 30%, var(--secondary) 64%, var(--accent) 88%, var(--ink-tip) 100%);
+  background: linear-gradient(90deg, var(--text) 0%, var(--tir, var(--accent)) 30%, var(--secondary, var(--accent)) 64%, var(--accent) 88%, var(--ink-tip) 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -941,8 +943,8 @@ body[data-sys-state="alert"] .condition-pill { background: var(--red-dim); color
   margin-left: 2px;
   vertical-align: -0.14em;
   border-radius: 2px;
-  background: linear-gradient(180deg, var(--ink-tip), var(--accent) 45%, var(--secondary));
-  box-shadow: 0 0 8px var(--accent), 0 0 14px color-mix(in srgb, var(--secondary) 65%, transparent);
+  background: linear-gradient(180deg, var(--ink-tip), var(--accent) 45%, var(--secondary, var(--accent)));
+  box-shadow: 0 0 8px var(--accent), 0 0 14px color-mix(in srgb, var(--secondary, var(--accent)) 65%, transparent);
   animation: inkCursorPulse 0.75s ease-in-out infinite;
 }
 @keyframes inkCursorPulse {

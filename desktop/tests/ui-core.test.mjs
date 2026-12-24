@@ -232,6 +232,10 @@ test('Typewriter lettering and fresh ink are in use, not just defined', () => {
   assert.equal(lastValue(css, '.msg-row .bubble code', 'text-shadow'), 'none', 'code must stay crisp');
   assert.equal(lastValue(css, '.ink-wake', 'background-clip'), 'text', 'new letters must be typed in colour');
   assert.match(lastValue(css, '.ink-wake.cooling', 'animation') || '', /inkPhosphorCool/, 'new letters must cool down');
+  for (const [selector, property] of [['.ink-wake', 'background'], ['.ink-cursor', 'background'], ['.ink-cursor', 'box-shadow']]) {
+    // The text of .ink-wake is transparent, so one undefined colour would make the newest letters invisible.
+    assert.doesNotMatch(lastValue(css, selector, property) || '', /var\(--(?!text\)|accent\)|ink-tip\))[\w-]+\)/, `${selector} ${property} needs a fallback for colours a theme may leave out`);
+  }
   for (const theme of ['instrument', 'daylight', 'rose', 'sage', 'classic-light']) {
     const selector = `body[data-theme="${theme}"]`;
     assert.equal(lastValue(css, selector, '--ink-tip'), 'var(--accent)', `white ink would vanish in ${theme}`);

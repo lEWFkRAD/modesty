@@ -334,7 +334,7 @@ test('Custom themes cover every colour of the built-in looks they lie on', () =>
   const derived = new Set([...css.matchAll(/(?:^|\})\s*body\[data-custom-theme\]\s*\{([^}]*)\}/g)].flatMap(([, rule]) => [...rule.matchAll(/(--[\w-]+)\s*:/g)].map((found) => found[1])));
   // Shadows, highlights and textures are black, white or built from the colours above in every look.
   // --accent-ink only stands in when --accent-fg is missing, and --led-cyan belongs to the Nocturne reader button.
-  const shared = /^--(shadow|m01-composer-shadow|m01-grain|ink-emboss-(body|display|live)|ink-tip|hw-well-(top|bot|inset)|accent-ink|led-cyan)$/;
+  const shared = /^--(shadow|m01-composer-shadow|m01-grain|ink-emboss-(body|display|live)|ink-tip|ink-face|hw-well-(top|bot|inset)|accent-ink|led-cyan)$/;
   for (const [look, base] of [['daylight', 'light'], ['nocturne', 'dark']]) {
     const { body, preset, studio } = themeStudioPage('rack');
     studio.applyCustomTheme(preset(base), false);

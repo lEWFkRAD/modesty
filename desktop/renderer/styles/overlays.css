@@ -1244,9 +1244,13 @@ body:not([data-active-view="chat"]):not([data-active-view="appearance"]) .m01-po
 .m01-postfx-stack .pp-layer { position: absolute; inset: 0; pointer-events: none; }
 .m01-postfx-stack .pp-layer.is-off { display: none; }
 .m01-postfx-stack .pp-vignette {
-  background: radial-gradient(ellipse at center, transparent 54%, rgba(0, 0, 0, calc(var(--fx-vignette) * 0.45)) 100%);
+  /* modules/wall-dither.js redraws this with dithering and sets --fx-vignette-dithered,
+     because the plain gradient shows as rings on dark surfaces. Keep the two in step. */
+  --fx-vignette-dither: 1;
+  background: var(--fx-vignette-dithered, radial-gradient(ellipse at center, transparent 54%, rgba(0, 0, 0, calc(var(--fx-vignette) * 0.45)) 100%)) 0 0 / 100% 100% no-repeat;
 }
 :is(body[data-theme="nocturne-paper"], body[data-theme="instrument"], body[data-theme="daylight"], body[data-theme="rose"], body[data-theme="sage"], body[data-theme="classic-light"]) .m01-postfx-stack .pp-vignette {
+  --fx-vignette-dither: 0;
   background: radial-gradient(ellipse at center, transparent 62%, rgba(20, 18, 15, calc(var(--fx-vignette) * 0.12)) 100%);
 }
 .m01-postfx-stack .pp-scanlines {

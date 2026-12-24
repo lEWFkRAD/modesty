@@ -899,6 +899,52 @@
     return cached;
   }
 
+  // A canvas gradient is rounded to 8 bits per channel with no dithering, so a subtle fade
+  // (the default backdrop moves about 9 levels over the whole window height) shows as wide
+  // flat stripes. Compute the fade in floating point and add one level of triangular noise
+  // before rounding, which trades the stripes for grain too fine to see. The noise is the
+  // same on all three channels so it never tints, and seeded so a redraw does not shimmer.
+  // A vertical fade is built as a narrow strip and tiled sideways; a diagonal one needs the
+  // full canvas. Results are cached because pattern backdrops refill the base every frame.
+  const DITHER_STRIP = 256;
+  const DITHER_CACHE_MAX = 3;
+  const ditherCache = new Map();
+  function ditheredGradient(stops, diagonal, w, h) {
+    const key = `${diagonal ? 'd' : 'v'}|${w}x${h}|${stops.join(',')}`;
+    const hit = ditherCache.get(key);
+    if (hit) return hit;
+    const tw = diagonal ? w : Math.min(w, DITHER_STRIP);
+    const cv = document.createElement('canvas');
+    cv.width = tw; cv.height = h;
+    const c2 = cv.getContext('2d');
+    if (!c2) return null;
+    const cols = stops.map(parseHex);
+    const last = cols.length - 1;
+    const img = c2.createImageData(tw, h);
+    const px = img.data;
+    const span = diagonal ? (w * w + h * h) : h;
+    let seed = 0x9E3779B9;
+    const rand = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) / 4294967296; };
+    let i = 0;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < tw; x++) {
+        const t = (diagonal ? ((x + 0.5) * w + (y + 0.5) * h) : (y + 0.5)) / span * last;
+        const seg = Math.min(last - 1, Math.floor(t));
+        const f = t - seg;
+        const c0 = cols[seg], c1 = cols[seg + 1];
+        const n = rand() + rand() - 1;
+        px[i++] = Math.round((c0.r + (c1.r - c0.r) * f) * 255 + n);
+        px[i++] = Math.round((c0.g + (c1.g - c0.g) * f) * 255 + n);
+        px[i++] = Math.round((c0.b + (c1.b - c0.b) * f) * 255 + n);
+        px[i++] = Math.round((c0.a + (c1.a - c0.a) * f) * 255);
+      }
+    }
+    c2.putImageData(img, 0, 0);
+    if (ditherCache.size >= DITHER_CACHE_MAX) ditherCache.delete(ditherCache.keys().next().value);
+    ditherCache.set(key, cv);
+    return cv;
+  }
+
   function renderFrame(canvas, doc, timeSec, energyOverride, renderOpts) {
     if (!canvas || !doc) return;
     const maxDpr = (renderOpts && renderOpts.maxDpr) || 2;
@@ -914,9 +960,17 @@
     const fillBase = () => {
       if (bg.type === 'gradient' || bg.type === 'pattern') {
         const stops = (bg.colors && bg.colors.length >= 2) ? bg.colors : [doc.colors.background, doc.colors.backgroundDeep];
-        const grad = bg.direction === 'diagonal' ? ctx.createLinearGradient(0, 0, w, h) : ctx.createLinearGradient(0, 0, 0, h);
-        stops.forEach((hex, idx) => grad.addColorStop(idx / Math.max(1, stops.length - 1), toCssColor(hex)));
-        ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h);
+        const diagonal = bg.direction === 'diagonal';
+        const dithered = ditheredGradient(stops, diagonal, w, h);
+        if (dithered && diagonal) {
+          ctx.drawImage(dithered, 0, 0);
+        } else if (dithered) {
+          ctx.fillStyle = ctx.createPattern(dithered, 'repeat-x'); ctx.fillRect(0, 0, w, h);
+        } else {
+          const grad = diagonal ? ctx.createLinearGradient(0, 0, w, h) : ctx.createLinearGradient(0, 0, 0, h);
+          stops.forEach((hex, idx) => grad.addColorStop(idx / Math.max(1, stops.length - 1), toCssColor(hex)));
+          ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h);
+        }
       } else {
         ctx.fillStyle = toCssColor(bg.color || doc.colors.background); ctx.fillRect(0, 0, w, h);
       }

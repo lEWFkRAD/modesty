@@ -10,7 +10,9 @@
 :root {
   --font-sans: "Chakra Petch", "Inter", "Ubuntu Sans", "Lato", "Noto Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-  --font-typewriter: "Courier Prime", "Courier New", "Liberation Mono", ui-monospace, monospace;
+  /* Chat replies. The struck-ink look comes from the emboss tokens in m01.css, set in the
+     Modesty face (Chakra Petch) and not in a typewriter face. */
+  --font-typewriter: var(--font-sans);
   --chat-font-size: 15px;
   --ui-font-size: calc(var(--chat-font-size, 15px) - 1px);
   --radius-xs: 6px;

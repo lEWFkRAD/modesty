@@ -1682,7 +1682,14 @@ body[data-theme="instrument"], body[data-theme="daylight"], body[data-theme="noc
   overflow: hidden;
   border: none;
   background-color: #161618;
-  background-image: radial-gradient(110% 70% at 22% 0%, rgba(255, 255, 255, 0.025) 0%, transparent 55%), linear-gradient(180deg, #1a1a1c 0%, #151517 55%, #121214 100%);
+  /* modules/wall-dither.js redraws these layers with dithering and sets --m01-wall-dithered,
+     because the fade is too quiet for 8-bit gradients and shows as stripes. Keep the two in step. */
+  --m01-wall-top: #1a1a1c;
+  --m01-wall-mid: #151517;
+  --m01-wall-bot: #121214;
+  background-image: var(--m01-wall-dithered, radial-gradient(110% 70% at 22% 0%, rgba(255, 255, 255, 0.025) 0%, transparent 55%), linear-gradient(180deg, var(--m01-wall-top) 0%, var(--m01-wall-mid) 55%, var(--m01-wall-bot) 100%));
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
   box-shadow: none;
 }
 body[data-theme="rack"]:not([data-active-view="chat"]) .workspace, body[data-theme="nocturne"]:not([data-active-view="chat"]) .workspace { margin-right: 0; }
@@ -1694,6 +1701,8 @@ body[data-theme="rack"]:not([data-active-view="chat"]) .workspace, body[data-the
   background-color: transparent;
   background-image: radial-gradient(90% 55% at 50% 0%, rgba(108, 242, 234, 0.018) 0%, transparent 65%);
 }
+/* The dithered wall already contains this glow. */
+:is(body[data-theme="rack"], body[data-theme="nocturne"], body[data-theme="m01-pill"])[data-wall-dither="1"] #chat-stage { background-image: none; }
 :is(body[data-theme="rack"], body[data-theme="nocturne"], body[data-theme="m01-pill"]) .topbar {
   position: relative;
   background-color: #18181a;
@@ -1933,13 +1942,18 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
   }
 }
 :root {
-  --ink-specular-dark: rgba(255, 251, 244, 0.24);
-  --ink-specular-display-dark: rgba(255, 252, 246, 0.34);
-  --ink-drop-dark: rgba(0, 0, 0, 0.72);
-  --ink-drop-display-dark: rgba(0, 0, 0, 0.84);
-  --ink-emboss-body: -0.45px -0.65px 0 var(--ink-specular-dark), 0.65px 1.1px 0.8px var(--ink-drop-dark);
-  --ink-emboss-display: -0.6px -0.9px 0 var(--ink-specular-display-dark), 0.9px 1.45px 1.15px var(--ink-drop-display-dark), 0 0 0.5px rgba(255, 252, 246, 0.14);
-  --ink-emboss-live: -0.45px -0.65px 0 var(--ink-specular-dark), 0.65px 1.1px 0 var(--ink-drop-dark);
+  /* On dark paper the relief only reads if the lit edge is clearly brighter than the letter
+     face and the shadow is a hard black step with a soft fall behind it. A faint edge on
+     near-white letters and a blurred shadow on a near-black wall are both invisible. */
+  --ink-specular-dark: rgba(255, 255, 255, 0.62);
+  --ink-specular-display-dark: rgba(255, 255, 255, 0.66);
+  --ink-drop-dark: rgba(0, 0, 0, 0.95);
+  --ink-drop-display-dark: rgba(0, 0, 0, 0.95);
+  --ink-fall-dark: rgba(0, 0, 0, 0.6);
+  --ink-face: color-mix(in srgb, var(--text) 86%, #000);
+  --ink-emboss-body: -0.6px -0.8px 0 var(--ink-specular-dark), 1px 1.5px 0 var(--ink-drop-dark), 1.5px 2.5px 3px var(--ink-fall-dark);
+  --ink-emboss-display: -0.8px -1px 0 var(--ink-specular-display-dark), 1.2px 1.8px 0 var(--ink-drop-display-dark), 2px 3px 4px var(--ink-fall-dark);
+  --ink-emboss-live: -0.6px -0.8px 0 var(--ink-specular-dark), 1px 1.5px 0 var(--ink-drop-dark);
   --ink-tip: #ffffff;
 }
 body[data-theme="instrument"], body[data-theme="nocturne-paper"], body[data-theme="daylight"], body[data-theme="rose"], body[data-theme="sage"], body[data-theme="classic-light"] {
@@ -1947,11 +1961,12 @@ body[data-theme="instrument"], body[data-theme="nocturne-paper"], body[data-them
   --ink-emboss-display: -0.65px -0.95px 0 rgba(255, 255, 255, 0.92), 0.9px 1.35px 1.1px rgba(18, 16, 14, 0.30);
   --ink-emboss-live: -0.45px -0.65px 0 rgba(255, 255, 255, 0.84), 0.6px 1px 0 rgba(18, 16, 14, 0.24);
   --ink-tip: var(--accent); /* white ink would vanish on light paper */
+  --ink-face: var(--text); /* dark ink on light paper already contrasts with its white edge */
 }
 /* Light themes whose own messages sit on a dark bubble need the dark-paper variant there.
    Theme Studio marks custom themes with the brightness of their own bubble. */
 :is(body[data-theme="instrument"], body[data-theme="classic-light"], body[data-own-bubble="dark"]) .msg-row.user .bubble {
-  --ink-emboss-body: -0.45px -0.65px 0 var(--ink-specular-dark), 0.65px 1.1px 0.8px var(--ink-drop-dark);
+  --ink-emboss-body: -0.6px -0.8px 0 var(--ink-specular-dark), 1px 1.5px 0 var(--ink-drop-dark), 1.5px 2.5px 3px var(--ink-fall-dark);
 }
 body[data-own-bubble="light"] .msg-row.user .bubble {
   --ink-emboss-body: -0.45px -0.65px 0 rgba(255, 255, 255, 0.84), 0.6px 1px 0.75px rgba(18, 16, 14, 0.24);

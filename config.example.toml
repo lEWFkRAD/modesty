@@ -2,6 +2,9 @@ base_url = "http://127.0.0.1:8010/v1"
 model = "qwen4-35b-a3b"
 kernel_token_file = "~/model-tests/basalt-inkling-20261121/.tir_kernel_token"
 tir_mode = "kernel_merge"
+# Only when the engine runs on another machine and was started with a
+# worker for this one. Needs that worker's own token in kernel_token_file.
+# tir_worker = "laptop"
 data_dir = "~/.modesty"
 bind_addr = "127.0.0.1:8790"
 telegram_allowed_chat_ids = []

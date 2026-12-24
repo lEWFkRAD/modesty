@@ -817,8 +817,44 @@ fn append_log_line(file_name: &str, src: &str, msg: &str, detail: &str) {
         .append(true)
         .open(dir.join(file_name))
     {
-        let _ = writeln!(f, "[{src}] {msg} {detail}");
+        let stamp = utc_stamp(SystemTime::now());
+        let _ = writeln!(f, "{stamp} [{src}] {msg} {detail}");
     }
+}
+
+/// Formats a time as `YYYY-MM-DDTHH:MM:SSZ` so log lines can be matched to events.
+fn utc_stamp(at: SystemTime) -> String {
+    let secs = at
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let (h, mi, sec) = ((secs / 3600) % 24, (secs / 60) % 60, secs % 60);
+    // Civil date from a day count, after Howard Hinnant's days_from_civil inverse.
+    let z = secs / 86_400 + 719_468;
+    let era = z / 146_097;
+    let doe = z % 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + u64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{sec:02}Z")
+}
+
+/// Wraps a script the shell injects so it cannot leak or fail silently.
+///
+/// An injected script runs at the top level of the page. A top-level `const`
+/// or `let` there stays declared, so the same script throws a SyntaxError on
+/// its second run, and the page only sees an opaque "Script error." The
+/// function scope keeps declarations local, and the catch reports any runtime
+/// failure to the log under `shell:<label>` with its real message.
+fn guarded_script(label: &str, body: &str) -> String {
+    let source =
+        serde_json::to_string(&format!("shell:{label}")).unwrap_or_else(|_| "\"shell\"".into());
+    format!(
+        "(() => {{ try {{ {body} }} catch (e) {{ try {{ window.modestyDesktop?.logError?.({source}, String((e && e.message) || e), String((e && e.stack) || '')); }} catch {{}} }} }})();"
+    )
 }
 
 fn snap_widget(window: &Window, corner: &str) -> Option<(i32, i32)> {
@@ -850,14 +886,20 @@ fn snap_widget(window: &Window, corner: &str) -> Option<(i32, i32)> {
 
 fn send_ipc_reply(webview: &WebView, id: u64, ok: bool, payload: &Value) {
     let json_payload = serde_json::to_string(payload).unwrap_or_else(|_| "null".into());
-    let js = format!("window.__modestyIpcResolve({id},{ok},{json_payload});");
+    let js = guarded_script(
+        "ipc-reply",
+        &format!("window.__modestyIpcResolve({id},{ok},{json_payload});"),
+    );
     let _ = webview.evaluate_script(&js);
 }
 
 fn send_ipc_emit(webview: &WebView, channel: &str, payload: &Value) {
     let json_ch = serde_json::to_string(channel).unwrap_or_else(|_| "\"\"".into());
     let json_payload = serde_json::to_string(payload).unwrap_or_else(|_| "null".into());
-    let js = format!("window.__modestyIpcEmit({json_ch},{json_payload});");
+    let js = guarded_script(
+        "ipc-emit",
+        &format!("window.__modestyIpcEmit({json_ch},{json_payload});"),
+    );
     let _ = webview.evaluate_script(&js);
 }
 
@@ -1776,26 +1818,31 @@ fn main() -> wry::Result<()> {
             }
             Event::UserEvent(UserEvent::PermissionDenied(kind)) => {
                 let payload = json!({ "kind": kind });
-                let js = format!(
-                    "window.__modestyIpcEmit && window.__modestyIpcEmit('modesty:permission-denied', {payload});"
+                let js = guarded_script(
+                    "permission-denied",
+                    &format!(
+                        "window.__modestyIpcEmit && window.__modestyIpcEmit('modesty:permission-denied', {payload});"
+                    ),
                 );
                 let _ = webview.evaluate_script(&js);
             }
             Event::UserEvent(UserEvent::FocusWebView) => {
                 window.set_focus();
                 let _ = webview.focus();
-                let _ = webview.evaluate_script(
+                let _ = webview.evaluate_script(&guarded_script(
+                    "focus-webview",
                     "if (document.body?.dataset?.activeView === 'chat') { const m = document.getElementById('msg'); if (m && document.activeElement !== m) m.focus(); }",
-                );
+                ));
             }
             Event::WindowEvent {
                 event: WindowEvent::Focused(true),
                 ..
             } => {
                 let _ = webview.focus();
-                let _ = webview.evaluate_script(
+                let _ = webview.evaluate_script(&guarded_script(
+                    "window-focused",
                     "const ae = document.activeElement; const isSightCtrl = ae && (ae.id === 'desktop-sight-btn' || ae.id === 'desktop-mic-btn' || ae.classList?.contains('vs-chip')); if ((!ae || ae === document.body || isSightCtrl) && document.body?.dataset?.activeView === 'chat') { document.getElementById('msg')?.focus(); }",
-                );
+                ));
             }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
@@ -1857,6 +1904,24 @@ mod tests {
         assert!(permission_allowed_in_prefs(&prefs, "microphone"));
         assert!(!permission_allowed_in_prefs(&prefs, "camera"));
         assert!(!permission_allowed_in_prefs(&prefs, "displayCapture"));
+    }
+
+    #[test]
+    fn utc_stamp_formats_known_times() {
+        let at = |secs| SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+        assert_eq!(utc_stamp(at(0)), "1970-01-01T00:00:00Z");
+        assert_eq!(utc_stamp(at(951_782_399)), "2000-02-28T23:59:59Z");
+        assert_eq!(utc_stamp(at(951_782_400)), "2000-02-29T00:00:00Z");
+        assert_eq!(utc_stamp(at(1_798_146_846)), "2026-12-24T21:14:06Z");
+    }
+
+    #[test]
+    fn guarded_script_keeps_declarations_out_of_the_page_scope() {
+        let js = guarded_script("window-focused", "const ae = 1;");
+        // Everything sits inside one function, so nothing is declared at top level.
+        assert!(js.starts_with("(() => { try { const ae = 1; } catch (e) {"));
+        assert!(js.ends_with("})();"));
+        assert!(js.contains("logError?.(\"shell:window-focused\","));
     }
 
     #[cfg(target_os = "linux")]

@@ -23,7 +23,7 @@ pub(crate) fn render_command_palette_modal(
 ) {
     let filtered = pm.filtered_indices();
     let desired_h = (pm.entries.len().min(14) as u16).saturating_add(5);
-    let Some(rect) = centered_modal_rect(area, 72, 48, 92, desired_h, 8, 20) else {
+    let Some(rect) = centered_modal_rect(area, 88, 48, 124, desired_h, 8, 20) else {
         return;
     };
     prepare_glass_modal(f, area, rect, pal);
@@ -104,6 +104,15 @@ pub(crate) fn render_command_palette_modal(
         .saturating_sub(max_vis.saturating_sub(1))
         .min(filtered.len().saturating_sub(max_vis));
     let avail_w = chunks[2].width as usize;
+    // The name column is as wide as the longest listed name, so descriptions
+    // get every column that names do not need.
+    let longest_title = filtered
+        .iter()
+        .filter_map(|&idx| pm.entries.get(idx))
+        .map(|e| crate::display_width(&e.title))
+        .max()
+        .unwrap_or(12);
+    let title_w = longest_title.clamp(12, (avail_w.saturating_sub(10) / 2).clamp(12, 34));
 
     let items: Vec<ListItem<'static>> = filtered
         .iter()
@@ -120,7 +129,6 @@ pub(crate) fn render_command_palette_modal(
                 "ART" => pal.ok,
                 _ => pal.muted,
             };
-            let title_w = (avail_w.saturating_sub(10) / 2).clamp(12, 30);
             let detail_w = avail_w.saturating_sub(title_w + 12);
             let mut title = truncate_to_width(&e.title, title_w);
             title.push_str(&" ".repeat(title_w.saturating_sub(crate::display_width(&title))));

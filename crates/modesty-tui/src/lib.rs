@@ -213,6 +213,7 @@ mod state;
 mod syntax;
 mod themes;
 mod wire;
+mod wrap;
 
 #[cfg(test)]
 mod tests;

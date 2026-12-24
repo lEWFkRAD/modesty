@@ -1,0 +1,21 @@
+# Install to ~/.config/systemd/user/ on a machine whose engine runs elsewhere.
+# Runs the TIR worker that lets the remote engine read and edit
+# files under this home folder. It listens on a local Unix socket only.
+[Unit]
+Description=Modesty TIR worker for a remote engine (local socket)
+
+[Service]
+# The worker imports its sibling modules from this folder.
+Environment=PYTHONPATH=%h/.local/share/modesty-tir-worker/kernel
+# systemd creates %t/modesty-tir (mode 0700) and removes it on stop.
+RuntimeDirectory=modesty-tir
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/python3 %h/.local/share/modesty-tir-worker/kernel/serve/tir_worker.py \
+  --socket %t/modesty-tir/worker.sock \
+  --root %h
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

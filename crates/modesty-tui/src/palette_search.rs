@@ -55,6 +55,57 @@ pub(crate) fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
     }
 }
 
+/// Rank a palette entry for `query`, best first. `None` hides the entry.
+///
+/// What the user typed is most often the start of a name, so literal matches
+/// outrank scattered-letter matches: a name that starts with the query, then
+/// a name that contains it, then a description that contains it, and only
+/// then a fuzzy match on the name or the description. Without the tiers,
+/// `cop` ranked "/sentinels  Open Sentinel Pulse" above `/copy`.
+pub(crate) fn palette_rank(query: &str, entry: &PaletteEntry) -> Option<i32> {
+    let q = query.trim().trim_start_matches('/').to_lowercase();
+    if q.is_empty() {
+        return Some(0);
+    }
+    let title = entry.title.to_lowercase();
+    // Skip the lead-in every entry of a kind shares.
+    let name = title.trim_start_matches('/').trim_start_matches("theme: ");
+    let detail = entry.detail.to_lowercase();
+    let shorter_first = -(name.chars().count().min(200) as i32);
+    let word_start = |hay: &str| {
+        hay.match_indices(q.as_str()).any(|(at, _)| {
+            at == 0
+                || hay[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| !c.is_alphanumeric())
+        })
+    };
+    if name.starts_with(&q) {
+        return Some(50_000 + shorter_first);
+    }
+    if word_start(name) {
+        return Some(40_000 + shorter_first);
+    }
+    if name.contains(&q) {
+        return Some(30_000 + shorter_first);
+    }
+    // The kind itself: `theme` or `the` lists every theme.
+    if title.contains(&q) || entry.category.to_lowercase().starts_with(&q) {
+        return Some(25_000 + shorter_first);
+    }
+    if word_start(&detail) {
+        return Some(20_000 + shorter_first);
+    }
+    if detail.contains(&q) {
+        return Some(15_000 + shorter_first);
+    }
+    if let Some(score) = fuzzy_score(&q, name) {
+        return Some(5_000 + score);
+    }
+    fuzzy_score(&q, &detail)
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum PaletteAction {
     RunCommand(String),
@@ -186,10 +237,7 @@ impl PaletteModalState {
             .entries
             .iter()
             .enumerate()
-            .filter_map(|(i, e)| {
-                let hay = format!("{} {} {}", e.category, e.title, e.detail);
-                fuzzy_score(&self.query, &hay).map(|s| (s, i))
-            })
+            .filter_map(|(i, e)| palette_rank(&self.query, e).map(|s| (s, i)))
             .collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         scored.into_iter().map(|(_, i)| i).collect()

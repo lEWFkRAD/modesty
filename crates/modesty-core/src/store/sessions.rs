@@ -41,6 +41,76 @@ fn preview_single_line(text: &str, max_chars: usize) -> String {
     out.trim().to_string()
 }
 
+/// Derive a short, readable fallback title from the first user prompt.
+///
+/// The old fallback was the prompt verbatim, cut at 44 chars mid-word
+/// ("modety GUI desktop move the top chats tab..."). This takes the first
+/// line, drops greeting/filler openers, caps at 6 words / 44 chars on a word
+/// boundary, and capitalizes the first letter. The model-generated title
+/// (see `maybe_spawn_session_title`) replaces this after the first turn.
+pub(crate) fn derive_session_title_from_prompt(prompt: &str) -> String {
+    let first_line = prompt.lines().next().unwrap_or("").trim();
+    if first_line.is_empty() {
+        return String::new();
+    }
+    let mut words: Vec<String> = first_line
+        .split_whitespace()
+        .map(|w| {
+            w.trim_matches(|c: char| {
+                matches!(
+                    c,
+                    '"' | '\'' | '`' | '*' | '_' | '#' | '(' | ')' | '[' | ']' | '<' | '>'
+                )
+            })
+            .trim_end_matches(['.', ',', ';', ':', '!', '?'])
+            .to_string()
+        })
+        .filter(|w| !w.is_empty())
+        .collect();
+    // Drop greeting / filler openers, but only when more words follow.
+    const OPENERS: &[&str] = &[
+        "hi", "hello", "hey", "please", "thanks", "thank", "can", "could", "would", "i", "we",
+        "so", "well", "ok", "okay",
+    ];
+    while words.len() > 1 {
+        let lower = words[0].to_lowercase();
+        if (lower == "can" || lower == "could")
+            && words.get(1).is_some_and(|w| w.to_lowercase() == "you")
+        {
+            words.drain(..2);
+            continue;
+        }
+        if OPENERS.contains(&lower.as_str()) {
+            words.remove(0);
+        } else {
+            break;
+        }
+    }
+    // Drop a leading article once the opener is gone.
+    if words.len() > 1 && matches!(words[0].to_lowercase().as_str(), "a" | "an" | "the") {
+        words.remove(0);
+    }
+    let mut out = String::new();
+    for word in words.iter().take(6) {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        if out.chars().count() + word.chars().count() > 44 {
+            break;
+        }
+        out.push_str(word);
+    }
+    let mut chars = out.chars();
+    match chars.next() {
+        Some(first) => {
+            let mut titled = first.to_uppercase().collect::<String>();
+            titled.push_str(chars.as_str());
+            titled
+        }
+        None => String::new(),
+    }
+}
+
 fn centered_snippet(text: &str, query: &str, max_bytes: usize) -> String {
     let trimmed = text.trim();
     if trimmed.len() <= max_bytes {
@@ -546,26 +616,9 @@ impl SessionStore {
                     tx.prepare_cached("UPDATE sessions SET updated_at = ?1 WHERE id = ?2")?;
                 upd.execute(params![now, session_id])?;
             }
-            // Auto-title session from the first user prompt (single bounded allocation)
+            // Auto-title session from the first user prompt (cleaned, capped)
             if msg.role == "user" {
-                let mut cleaned = String::with_capacity(48);
-                let mut chars_taken = 0usize;
-                for word in msg.content.split_whitespace() {
-                    if chars_taken >= 44 {
-                        break;
-                    }
-                    if !cleaned.is_empty() {
-                        cleaned.push(' ');
-                        chars_taken += 1;
-                    }
-                    for ch in word.chars() {
-                        if chars_taken >= 44 {
-                            break;
-                        }
-                        cleaned.push(ch);
-                        chars_taken += 1;
-                    }
-                }
+                let cleaned = derive_session_title_from_prompt(&msg.content);
                 if !cleaned.is_empty() {
                     let mut title_stmt = tx.prepare_cached(
                         "UPDATE sessions SET title = ?1 WHERE id = ?2 AND (title = '' OR title = 'New session')",

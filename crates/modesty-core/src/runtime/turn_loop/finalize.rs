@@ -6,6 +6,7 @@ use crate::history::clean_generated_session_title;
 use crate::llm::BasaltRequestOptions;
 use crate::runtime::wait_turn_cancelled;
 use crate::scopes::should_record_rsi_for_scope;
+use crate::store::derive_session_title_from_prompt;
 use crate::tool_adapt;
 use anyhow::Result;
 use chrono::Utc;
@@ -373,27 +374,7 @@ impl<'a> TurnRunner<'a> {
             .ok()
             .flatten()
             .unwrap_or_default();
-        let auto_prefix = {
-            let mut cleaned = String::with_capacity(48);
-            let mut taken = 0usize;
-            for word in self.prompt_label.split_whitespace() {
-                if taken >= 44 {
-                    break;
-                }
-                if !cleaned.is_empty() {
-                    cleaned.push(' ');
-                    taken += 1;
-                }
-                for ch in word.chars() {
-                    if taken >= 44 {
-                        break;
-                    }
-                    cleaned.push(ch);
-                    taken += 1;
-                }
-            }
-            cleaned
-        };
+        let auto_prefix = derive_session_title_from_prompt(self.prompt_label);
         if !(expected.is_empty() || expected == "New session" || expected == auto_prefix) {
             return;
         }
@@ -425,7 +406,7 @@ impl<'a> TurnRunner<'a> {
         let sid_cl = self.sid.to_string();
         tokio::spawn(async move {
             let title_msgs = vec![
-                system_message("Generate a concise, natural 3 to 6 word title for this conversation thread. Reply with ONLY the title text — no quotes, no prefixes, no markdown, and no trailing period.".to_string()),
+                system_message("Name this conversation thread in 3 to 5 words, Title Case, naming the actual task or topic. Do not copy the user's first words verbatim, do not use filler like \"New chat\" or \"Chat\", and do not add quotes, prefixes, or a trailing period. Reply with ONLY the title. Examples: \"Fix Topbar Layout and Naming\", \"Draft Q3 Tax Plan\", \"Debug GPU VRAM Leak\".".to_string()),
                 user_message(format!("User message:\n{clipped_user}\n\nAssistant reply:\n{clipped_asst}")),
             ];
             let title_opts = BasaltRequestOptions {

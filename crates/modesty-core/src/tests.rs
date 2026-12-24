@@ -4250,6 +4250,28 @@ fn clean_generated_session_title_strips_quotes_prefixes_and_bounds_length() {
         Some("Basalt & Kiln Recovery Paths".to_string())
     );
     assert_eq!(clean_generated_session_title("   \"\"  "), None);
+    // Word cap, generic rejection, and first-letter capitalization.
+    assert_eq!(
+        clean_generated_session_title("fix topbar layout and session naming please now"),
+        Some("Fix topbar layout and session naming".to_string())
+    );
+    assert_eq!(clean_generated_session_title("New chat"), None);
+}
+
+#[test]
+fn derive_session_title_from_prompt_drops_fillers_and_caps_words() {
+    use crate::store::derive_session_title_from_prompt;
+    assert_eq!(
+        derive_session_title_from_prompt(
+            "Please can you fix the topbar layout and session naming please?"
+        ),
+        "Fix the topbar layout and session"
+    );
+    assert_eq!(
+        derive_session_title_from_prompt("modety GUI desktop move the top chats tab to the far left and leave only the modesty logo in the middle"),
+        "Modety GUI desktop move the top"
+    );
+    assert_eq!(derive_session_title_from_prompt("  \n"), "");
 }
 
 #[tokio::test]

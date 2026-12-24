@@ -11,7 +11,10 @@
  * The fade colours come from --m01-wall-top, --m01-wall-mid and --m01-wall-bot on .workspace
  * in styles/m01.css. The highlight, glow and vignette shapes below mirror the gradients in
  * styles/m01.css and styles/overlays.css. The CSS versions remain as the fallback until the
- * first render and wherever these pictures do not apply (other themes, custom themes, glass). */
+ * first render and wherever these pictures do not apply (other themes, custom themes, glass).
+ *
+ * The pictures are handed over as uncompressed bitmaps. Noise does not compress, so encoding
+ * them as PNG took about two seconds for a full window and held the page still for all of it. */
 (function () {
   'use strict';
 
@@ -57,28 +60,49 @@
     if (s.url) { URL.revokeObjectURL(s.url); s.url = ''; }
   }
 
-  function publish(s, el, key, cv) {
+  // Wraps RGBA pixels, top row first, in a 32-bit bitmap file. The header names the channel
+  // order the pixels already have, so the pixel data goes in untouched and nothing is encoded.
+  function bitmapBlob(pic) {
+    const HEADER_BYTES = 14 + 108;
+    const head = new DataView(new ArrayBuffer(HEADER_BYTES));
+    head.setUint16(0, 0x4D42, true);                          // "BM"
+    head.setUint32(2, HEADER_BYTES + pic.px.byteLength, true); // file size
+    head.setUint32(10, HEADER_BYTES, true);                   // where the pixels start
+    head.setUint32(14, 108, true);                            // BITMAPV4HEADER
+    head.setInt32(18, pic.w, true);
+    head.setInt32(22, -pic.h, true);                          // negative height: top row first
+    head.setUint16(26, 1, true);                              // planes
+    head.setUint16(28, 32, true);                             // bits per pixel
+    head.setUint32(30, 3, true);                              // BI_BITFIELDS: the masks below apply
+    head.setUint32(34, pic.px.byteLength, true);
+    head.setInt32(38, 2835, true);                            // 72 dpi
+    head.setInt32(42, 2835, true);
+    head.setUint32(54, 0x000000FF, true);                     // red
+    head.setUint32(58, 0x0000FF00, true);                     // green
+    head.setUint32(62, 0x00FF0000, true);                     // blue
+    head.setUint32(66, 0xFF000000, true);                     // alpha
+    head.setUint32(70, 0x73524742, true);                     // sRGB
+    return new Blob([head.buffer, pic.px], { type: 'image/bmp' });
+  }
+
+  function publish(s, el, key, pic) {
     const mine = ++s.job;
     s.pending = key;
     const drop = () => { if (mine === s.job) s.pending = ''; };
-    cv.toBlob((blob) => {
-      if (mine !== s.job) return;
-      if (!blob) { drop(); return; }
-      const url = URL.createObjectURL(blob);
-      const probe = new Image();
-      // Swap only once the picture is decoded, so the surface never blinks to its fallback.
-      probe.onload = () => {
-        if (mine !== s.job) { URL.revokeObjectURL(url); return; }
-        const old = s.url;
-        if (s.el && s.el !== el) s.el.style.removeProperty(s.varName);
-        s.el = el; s.url = url; s.key = key; s.pending = '';
-        el.style.setProperty(s.varName, `url("${url}")`);
-        if (s.flag) document.body.setAttribute(s.flag, '1');
-        if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
-      };
-      probe.onerror = () => { URL.revokeObjectURL(url); drop(); };
-      probe.src = url;
-    }, 'image/png');
+    const url = URL.createObjectURL(bitmapBlob(pic));
+    const probe = new Image();
+    // Swap only once the picture is decoded, so the surface never blinks to its fallback.
+    probe.onload = () => {
+      if (mine !== s.job) { URL.revokeObjectURL(url); return; }
+      const old = s.url;
+      if (s.el && s.el !== el) s.el.style.removeProperty(s.varName);
+      s.el = el; s.url = url; s.key = key; s.pending = '';
+      el.style.setProperty(s.varName, `url("${url}")`);
+      if (s.flag) document.body.setAttribute(s.flag, '1');
+      if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
+    };
+    probe.onerror = () => { URL.revokeObjectURL(url); drop(); };
+    probe.src = url;
   }
 
   function sizeFor(box) {
@@ -95,12 +119,7 @@
   }
 
   function paintWall(w, h, stops, stage) {
-    const cv = document.createElement('canvas');
-    cv.width = w; cv.height = h;
-    const ctx = cv.getContext('2d');
-    if (!ctx) return null;
-    const img = ctx.createImageData(w, h);
-    const px = img.data;
+    const px = new Uint8ClampedArray(w * h * 4);
     const rand = makeRand();
     const [top, mid, bot] = stops;
     let i = 0;
@@ -128,19 +147,13 @@
         px[i++] = 255;
       }
     }
-    ctx.putImageData(img, 0, 0);
-    return cv;
+    return { w, h, px };
   }
 
   // Black with a dithered alpha. "ellipse at center" reaches the corners, so its radii are
   // the half size times the square root of two.
   function paintVignette(w, h, strength) {
-    const cv = document.createElement('canvas');
-    cv.width = w; cv.height = h;
-    const ctx = cv.getContext('2d');
-    if (!ctx) return null;
-    const img = ctx.createImageData(w, h);
-    const px = img.data;
+    const px = new Uint8ClampedArray(w * h * 4);
     const rand = makeRand();
     const rx = w / Math.SQRT2, ry = h / Math.SQRT2;
     const peak = strength * VIGNETTE.gain;
@@ -156,8 +169,7 @@
         px[i] = Math.round((a + n) * 255);
       }
     }
-    ctx.putImageData(img, 0, 0);
-    return cv;
+    return { w, h, px };
   }
 
   function renderWall() {
@@ -181,8 +193,7 @@
     const key = JSON.stringify([w, h, stops, stage]);
     // A render that is still being encoded counts, or frequent triggers would restart it forever.
     if (key === wall.key || key === wall.pending) return;
-    const cv = paintWall(w, h, stops, stage);
-    if (cv) publish(wall, ws, key, cv);
+    publish(wall, ws, key, paintWall(w, h, stops, stage));
   }
 
   function renderVignette() {
@@ -199,8 +210,7 @@
     const { w, h } = sizeFor(box);
     const key = JSON.stringify([w, h, strength]);
     if ((key === vignette.key && vignette.el === layer) || key === vignette.pending) return;
-    const cv = paintVignette(w, h, strength);
-    if (cv) publish(vignette, layer, key, cv);
+    publish(vignette, layer, key, paintVignette(w, h, strength));
   }
 
   function render() {

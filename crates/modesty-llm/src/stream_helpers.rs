@@ -88,16 +88,30 @@ pub fn clean_generated_session_title(raw: &str) -> Option<String> {
     }
     s = s.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '*' | '_'));
     s = s.trim_end_matches(['.', ':', ';', '!', ',']);
-    let collapsed = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut words: Vec<&str> = s.split_whitespace().collect();
+    if words.len() > 6 {
+        words.truncate(6);
+    }
+    let collapsed = words.join(" ");
     if collapsed.chars().count() < 2 {
         return None;
     }
-    const MAX_CHARS: usize = 56;
-    if collapsed.chars().count() <= MAX_CHARS {
-        return Some(collapsed);
+    // Reject the placeholders the model sometimes echoes back.
+    if matches!(
+        collapsed.to_lowercase().as_str(),
+        "new chat" | "new session" | "chat" | "conversation" | "untitled" | "untitled session"
+    ) {
+        return None;
+    }
+    const MAX_CHARS: usize = 48;
+    let mut chars = collapsed.chars();
+    let mut titled = chars.next()?.to_uppercase().collect::<String>();
+    titled.push_str(chars.as_str());
+    if titled.chars().count() <= MAX_CHARS {
+        return Some(titled);
     }
     let mut clipped = String::with_capacity(MAX_CHARS);
-    for word in collapsed.split_whitespace() {
+    for word in titled.split_whitespace() {
         let add = if clipped.is_empty() {
             word.chars().count()
         } else {
@@ -112,7 +126,7 @@ pub fn clean_generated_session_title(raw: &str) -> Option<String> {
         clipped.push_str(word);
     }
     if clipped.chars().count() < 2 {
-        Some(collapsed.chars().take(MAX_CHARS).collect())
+        Some(titled.chars().take(MAX_CHARS).collect())
     } else {
         Some(clipped)
     }

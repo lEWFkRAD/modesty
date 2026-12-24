@@ -751,6 +751,8 @@ pub(crate) async fn handle_command(
                 text.push_str(&format!("\n• {:<11} {}", c, desc));
             }
             state.push_system(text);
+            // The list is taller than most panes; open it at its first line.
+            state.show_last_note_from_top = true;
         }
         _ => state.push_system(format!("Unknown command: {head} (try /help)")),
     }

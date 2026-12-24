@@ -568,11 +568,33 @@ fn collapse_ws_preserve_edges(s: &str) -> String {
 }
 
 /// Render a table `(is_header, cells)` using clean Unicode box-drawing borders.
+/// Cells are plain text. Long cells wrap inside their column.
 pub(crate) fn render_unicode_table(
     rows: &[(bool, Vec<String>)],
     max_width: usize,
     pal: Palette,
     out: &mut Vec<Line<'static>>,
+) {
+    render_table(rows, max_width, pal, out, false);
+}
+
+/// Same as `render_unicode_table`, with inline Markdown (code, bold, links)
+/// rendered inside each cell.
+pub(crate) fn render_markdown_table(
+    rows: &[(bool, Vec<String>)],
+    max_width: usize,
+    pal: Palette,
+    out: &mut Vec<Line<'static>>,
+) {
+    render_table(rows, max_width, pal, out, true);
+}
+
+fn render_table(
+    rows: &[(bool, Vec<String>)],
+    max_width: usize,
+    pal: Palette,
+    out: &mut Vec<Line<'static>>,
+    inline_markdown: bool,
 ) {
     if rows.is_empty() {
         return;
@@ -581,23 +603,64 @@ pub(crate) fn render_unicode_table(
     if cols == 0 {
         return;
     }
+    // Style every cell first so column widths are measured on what is shown.
+    let styled: Vec<Vec<Vec<Span<'static>>>> = rows
+        .iter()
+        .map(|(is_hdr, cells)| {
+            (0..cols)
+                .map(|c| {
+                    let clean = sanitize_single_line(cells.get(c).map_or("", String::as_str));
+                    let spans = if inline_markdown {
+                        crate::markdown::render_inline_md(&clean, pal)
+                    } else {
+                        vec![Span::styled(clean, Style::default().fg(pal.text))]
+                    };
+                    if !*is_hdr {
+                        return spans;
+                    }
+                    spans
+                        .into_iter()
+                        .map(|sp| {
+                            let st = if sp.style.bg.is_some() {
+                                sp.style
+                            } else {
+                                Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)
+                            };
+                            Span::styled(sp.content, st)
+                        })
+                        .collect()
+                })
+                .collect()
+        })
+        .collect();
+    let cell_width = |spans: &[Span<'static>]| {
+        spans
+            .iter()
+            .map(|s| display_width(&s.content))
+            .sum::<usize>()
+    };
     let mut widths = vec![3usize; cols];
-    for (_, row) in rows {
+    for row in &styled {
         for (c, cell) in row.iter().enumerate() {
-            widths[c] = widths[c].max(display_width(cell).min(36));
+            widths[c] = widths[c].max(cell_width(cell));
         }
     }
-    // Scale down proportionally if total table width exceeds max_width.
-    let chrome = cols * 3 + 1;
-    let total: usize = widths.iter().sum::<usize>() + chrome;
-    if total > max_width && max_width > chrome + cols * 3 {
-        let budget = max_width - chrome;
-        let cur_sum: usize = widths.iter().sum::<usize>().max(1);
-        for w in &mut widths {
-            *w = ((*w * budget) / cur_sum).max(4);
+    // Too wide for the pane: narrow the widest column one step at a time, so
+    // short columns stay whole and only long cells wrap.
+    // One leading blank, a seam per column plus one, and a blank each side of a cell.
+    let chrome = cols * 3 + 2;
+    let floor = 4usize;
+    while widths.iter().sum::<usize>() + chrome > max_width {
+        let Some((widest, &w)) = widths.iter().enumerate().max_by_key(|(_, &w)| w) else {
+            break;
+        };
+        if w <= floor {
+            break;
         }
+        widths[widest] = w - 1;
     }
 
+    let seam = Style::default().fg(pal.border);
     let make_border = |left: &str, mid: &str, right: &str| -> Line<'static> {
         let mut s = String::from(" ");
         s.push_str(left);
@@ -605,28 +668,35 @@ pub(crate) fn render_unicode_table(
             s.push_str(&"─".repeat(w + 2));
             s.push_str(if i + 1 == widths.len() { right } else { mid });
         }
-        Line::from(Span::styled(s, Style::default().fg(pal.border)))
+        Line::from(Span::styled(s, seam))
     };
 
     out.push(make_border("┌", "┬", "┐"));
-    for (row_idx, (is_hdr, cells)) in rows.iter().enumerate() {
-        let mut spans: Vec<Span<'static>> = vec![
-            Span::raw(" "),
-            Span::styled("│", Style::default().fg(pal.border)),
-        ];
-        for (c, &w) in widths.iter().enumerate() {
-            let raw = cells.get(c).map(String::as_str).unwrap_or("");
-            let text = pad_or_clip(raw, w);
-            let style = if *is_hdr {
-                Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(pal.text)
-            };
-            spans.push(Span::styled(format!(" {text} "), style));
-            spans.push(Span::styled("│", Style::default().fg(pal.border)));
+    for (row_idx, row) in styled.into_iter().enumerate() {
+        let is_hdr = rows[row_idx].0;
+        let wrapped: Vec<Vec<Line<'static>>> = row
+            .into_iter()
+            .zip(&widths)
+            .map(|(cell, &w)| crate::wrap::hanging_rows(&Line::from(cell), w))
+            .collect();
+        let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
+        for r in 0..height {
+            let mut spans: Vec<Span<'static>> = vec![Span::raw(" "), Span::styled("│", seam)];
+            for (cell_rows, &w) in wrapped.iter().zip(&widths) {
+                spans.push(Span::raw(" "));
+                let mut used = 0usize;
+                if let Some(line) = cell_rows.get(r) {
+                    for sp in &line.spans {
+                        used += display_width(&sp.content);
+                        spans.push(sp.clone());
+                    }
+                }
+                spans.push(Span::raw(" ".repeat(w.saturating_sub(used) + 1)));
+                spans.push(Span::styled("│", seam));
+            }
+            out.push(Line::from(spans));
         }
-        out.push(Line::from(spans));
-        if *is_hdr && row_idx + 1 < rows.len() {
+        if is_hdr && row_idx + 1 < rows.len() {
             out.push(make_border("├", "┼", "┤"));
         }
     }

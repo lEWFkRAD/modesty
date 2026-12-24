@@ -157,7 +157,7 @@ pub(crate) fn selected_text(state: &AppState, width: usize) -> Option<String> {
     let mut abs_row = 0usize;
     let mut picked: Vec<String> = Vec::new();
     'outer: for line in &lines {
-        for vr in visual_rows_of_line(line, width) {
+        for vr in crate::wrap::hanging_row_texts(line, width) {
             if abs_row > end.row {
                 break 'outer;
             }
@@ -238,7 +238,7 @@ pub fn paint_selection_highlight(
         if abs_row > end.row {
             break;
         }
-        for _vr in visual_rows_of_line(line, width) {
+        for _ in 0..crate::wrap::hanging_row_count(line, width) {
             if abs_row >= start.row && abs_row <= end.row {
                 let cs = if abs_row == start.row { start.col } else { 0 };
                 let ce = if abs_row == end.row {

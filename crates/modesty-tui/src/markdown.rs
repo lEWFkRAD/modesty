@@ -482,7 +482,7 @@ pub(crate) fn push_markdown_lines(
                 .map(|c| c.pane_width.saturating_sub(display_width(cont_indent) + 2))
                 .unwrap_or(76);
             let mut tbl_lines: Vec<Line<'static>> = Vec::new();
-            crate::artifacts::render_html::render_unicode_table(
+            crate::artifacts::render_html::render_markdown_table(
                 &table_rows,
                 max_w,
                 pal,

@@ -116,6 +116,7 @@ pub struct BasaltClient {
     kernel_token_header: Option<reqwest::header::HeaderValue>,
     default_tir_header: Option<reqwest::header::HeaderValue>,
     default_cwd_header: Option<reqwest::header::HeaderValue>,
+    tir_worker_header: Option<reqwest::header::HeaderValue>,
     pub(crate) router_keys: Arc<std::sync::RwLock<RouterApiKeys>>,
     local_api_key: Arc<std::sync::RwLock<Option<String>>>,
     transport_override: Arc<std::sync::RwLock<Option<Arc<dyn LlmTransport>>>>,
@@ -133,6 +134,7 @@ impl Clone for BasaltClient {
             kernel_token_header: self.kernel_token_header.clone(),
             default_tir_header: self.default_tir_header.clone(),
             default_cwd_header: self.default_cwd_header.clone(),
+            tir_worker_header: self.tir_worker_header.clone(),
             router_keys: self.router_keys.clone(),
             local_api_key: self.local_api_key.clone(),
             transport_override: self.transport_override.clone(),
@@ -181,6 +183,19 @@ impl BasaltClient {
             .map(ToString::to_string);
         let default_tir_header = reqwest::header::HeaderValue::from_str(&config.tir_mode).ok();
         let default_cwd_header = reqwest::header::HeaderValue::from_str(&config.cwd).ok();
+        if config
+            .tir_worker
+            .as_deref()
+            .is_some_and(|w| !w.trim().is_empty())
+            && config.tir_worker_name().is_none()
+        {
+            tracing::warn!(
+                "ignoring tir_worker: the name must be 1-32 characters of a-z, 0-9, - or _"
+            );
+        }
+        let tir_worker_header = config
+            .tir_worker_name()
+            .and_then(|name| reqwest::header::HeaderValue::from_str(&name).ok());
         let http = build_pooled_http_client(Duration::from_secs(10));
         let external_http = build_pooled_http_client(Duration::from_secs(15));
         let endpoints = Arc::new(std::sync::RwLock::new(BasaltEndpoints::from_base_url(
@@ -194,6 +209,7 @@ impl BasaltClient {
             kernel_token_header,
             default_tir_header,
             default_cwd_header,
+            tir_worker_header,
             router_keys: Arc::new(std::sync::RwLock::new(RouterApiKeys::default())),
             local_api_key: Arc::new(std::sync::RwLock::new(initial_local_key)),
             transport_override: Arc::new(std::sync::RwLock::new(None)),
@@ -297,6 +313,10 @@ impl BasaltClient {
         if let Some(ref cwd) = self.default_cwd_header {
             req = req.header("X-Basalt-Cwd", cwd.clone());
         }
+        // Only alongside the kernel token: the engine judges a named worker by that token.
+        if let (Some(worker), Some(_)) = (&self.tir_worker_header, &self.kernel_token_header) {
+            req = req.header("X-Barbatos-Tir-Worker", worker.clone());
+        }
         let token = self.local_api_key.read().ok().and_then(|g| g.clone());
         if let Some(tok) = token {
             req.header(reqwest::header::AUTHORIZATION, bearer_auth_header(&tok))
@@ -305,8 +325,8 @@ impl BasaltClient {
         }
     }
 
-    /// Attach only Bearer auth + `X-Basalt-TIR: off`, omitting `X-Basalt-Kernel-Token`
-    /// and `X-Basalt-Cwd` so TIR-disabled/guest requests never carry Tier-1 kernel auth.
+    /// Attach only Bearer auth + `X-Basalt-TIR: off`, omitting `X-Basalt-Kernel-Token`,
+    /// `X-Basalt-Cwd` and `X-Barbatos-Tir-Worker` so TIR-disabled/guest requests never carry Tier-1 kernel auth.
     pub(crate) fn apply_local_auth_no_tir(
         &self,
         mut req: reqwest::RequestBuilder,
@@ -388,6 +408,7 @@ impl BasaltClient {
             kernel_token_header: self.kernel_token_header.clone(),
             default_tir_header: self.default_tir_header.clone(),
             default_cwd_header: self.default_cwd_header.clone(),
+            tir_worker_header: self.tir_worker_header.clone(),
             router_keys: Arc::clone(&self.router_keys),
             local_api_key: Arc::clone(&self.local_api_key),
             transport_override: Arc::clone(&self.transport_override),
@@ -1393,5 +1414,69 @@ mod inline_stream_error_tests {
 
         s1.await.unwrap();
         s2.await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tir_worker_header_tests {
+    use super::*;
+
+    fn worker_header_client(
+        tir_worker: Option<&str>,
+        with_token: bool,
+    ) -> (BasaltClient, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let token_file = dir.path().join("kernel_token");
+        std::fs::write(&token_file, "worker-token-for-tests\n").unwrap();
+        let cfg = LlmClientConfig {
+            kernel_token_file: with_token.then(|| token_file.to_string_lossy().to_string()),
+            tir_worker: tir_worker.map(str::to_string),
+            ..LlmClientConfig::default()
+        };
+        (BasaltClient::new(cfg), dir)
+    }
+
+    fn worker_header_of(req: reqwest::RequestBuilder) -> Option<String> {
+        let built = req.build().unwrap();
+        built
+            .headers()
+            .get("X-Barbatos-Tir-Worker")
+            .map(|v| v.to_str().unwrap().to_string())
+    }
+
+    #[test]
+    fn tir_worker_header_is_sent_with_the_kernel_token() {
+        let (client, _dir) = worker_header_client(Some(" Laptop "), true);
+        let req = client.apply_local_auth(client.http.get("http://127.0.0.1:9/v1/models"));
+        assert_eq!(worker_header_of(req).as_deref(), Some("laptop"));
+    }
+
+    #[test]
+    fn tir_worker_header_is_left_out_without_a_token_or_a_usable_name() {
+        let (client, _dir) = worker_header_client(Some("laptop"), false);
+        let req = client.apply_local_auth(client.http.get("http://127.0.0.1:9/v1/models"));
+        assert_eq!(worker_header_of(req), None);
+
+        for bad in ["lap top", "", "a/b", "x".repeat(33).as_str()] {
+            let (client, _dir) = worker_header_client(Some(bad), true);
+            let req = client.apply_local_auth(client.http.get("http://127.0.0.1:9/v1/models"));
+            assert_eq!(worker_header_of(req), None, "name {bad:?} must not be sent");
+        }
+
+        let (client, _dir) = worker_header_client(None, true);
+        let req = client.apply_local_auth(client.http.get("http://127.0.0.1:9/v1/models"));
+        assert_eq!(worker_header_of(req), None);
+    }
+
+    #[test]
+    fn tir_off_requests_carry_neither_token_nor_worker() {
+        let (client, _dir) = worker_header_client(Some("laptop"), true);
+        let built = client
+            .apply_local_auth_no_tir(client.http.get("http://127.0.0.1:9/v1/models"))
+            .build()
+            .unwrap();
+        assert!(built.headers().get("X-Barbatos-Tir-Worker").is_none());
+        assert!(built.headers().get("X-Basalt-Kernel-Token").is_none());
+        assert_eq!(built.headers().get("X-Basalt-TIR").unwrap(), "off");
     }
 }

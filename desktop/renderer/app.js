@@ -221,11 +221,12 @@ function reportRendererError(source, errOrMsg, detail) {
 }
 
 window.addEventListener('error', (event) => {
-  reportRendererError(
-    'window.error',
-    event.error || event.message || 'Uncaught renderer error',
-    event.filename ? `${event.filename}:${event.lineno}:${event.colno}` : ''
-  );
+  // The web view hides the message and location of an error thrown by a script
+  // that did not come from a page file. Say so, so the log line points somewhere.
+  const where = event.filename
+    ? `${event.filename}:${event.lineno}:${event.colno}`
+    : '(no source given: a script injected by the desktop shell, or one from another origin)';
+  reportRendererError('window.error', event.error || event.message || 'Uncaught renderer error', where);
 });
 
 window.addEventListener('unhandledrejection', (event) => {

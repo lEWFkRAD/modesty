@@ -1,0 +1,659 @@
+<!doctype html>
+<html lang="en" data-scheme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build Watch</title>
+<style>
+:root {
+  --bg: #1b1b1f; --bg-card: #232327; --bg-hover: rgba(255,255,255,.055); --code-bg: #151518;
+  --border: rgba(255,255,255,.09); --border-strong: rgba(255,255,255,.18);
+  --text: #e9e6dd; --muted: #b5b0a6; --dim: #8b867d;
+  --accent: #ff6556; --accent-dim: rgba(255,101,86,.14); --accent-border: rgba(255,101,86,.42);
+  --green: #3fbdb6; --green-dim: rgba(63,189,182,.14); --amber: #eab367;
+  --red: #ff6556; --red-dim: rgba(255,101,86,.14); --scroll-thumb: rgba(255,255,255,.18);
+  --font-sans: system-ui, sans-serif; --font-display: var(--font-sans);
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+html[data-scheme="light"] {
+  --bg: #fdfcfa; --bg-card: #f4f2ee; --bg-hover: rgba(24,22,19,.055); --code-bg: #f3f1ec;
+  --border: rgba(24,22,19,.10); --border-strong: rgba(24,22,19,.18);
+  --text: #1b1917; --muted: #55504a; --dim: #7a746c;
+  --accent: #0f766e; --accent-dim: rgba(15,118,110,.12); --accent-border: rgba(15,118,110,.4);
+  --green: #15803d; --green-dim: rgba(21,128,61,.12); --amber: #b45309;
+  --red: #dc2626; --red-dim: rgba(220,38,38,.1); --scroll-thumb: rgba(24,22,19,.2);
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.45 var(--font-sans);
+  display: flex; flex-direction: column; overflow: hidden; }
+[hidden] { display: none !important; }
+button { font: inherit; color: inherit; }
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 5px; }
+::-webkit-scrollbar-corner { background: transparent; }
+
+/* Keys follow the M-01 hardware look: rectangular, 5px corners. */
+.key { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px;
+  border: 1px solid var(--border); border-radius: 5px; background: transparent;
+  color: var(--muted); font-size: 11.5px; cursor: pointer; white-space: nowrap; }
+.key:hover { color: var(--text); border-color: var(--border-strong); background: var(--bg-hover); }
+.key.on { color: var(--accent); border-color: var(--accent-border); background: var(--accent-dim); }
+.key:focus-visible, .file:focus-visible, .ev:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* Thin vertical LED tick, used wherever something is live. */
+.tick { width: 3px; height: 12px; border-radius: 1px; background: var(--dim); flex-shrink: 0; }
+.tick.live { background: var(--accent); animation: tick 1.1s ease-in-out infinite; }
+.tick.ok { background: var(--green); }
+@keyframes tick { 50% { opacity: .3; } }
+
+/* Standalone header: hidden when Modesty embeds the page and supplies its own toolbar. */
+#chrome { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
+#chrome b { font-family: var(--font-display); font-size: 13px; margin-right: 4px; }
+#chrome .sp { flex: 1; }
+body.embed #chrome { display: none; }
+
+#body { flex: 1; min-height: 0; display: flex; }
+#files { width: 210px; flex-shrink: 0; border-right: 1px solid var(--border); overflow: auto; padding: 6px; }
+#files h4, #timeline h4, #errors h4 { margin: 2px 4px 6px; font: 600 10.5px/1 var(--font-mono); letter-spacing: .08em;
+  text-transform: uppercase; color: var(--dim); display: flex; align-items: center; gap: 8px; }
+#timeline h4 .sp, #errors h4 .sp { flex: 1; }
+.file { display: grid; grid-template-columns: 3px 1fr auto; align-items: center; column-gap: 8px; width: 100%;
+  padding: 6px 7px; border: 1px solid transparent; border-radius: 5px; background: none; text-align: left; cursor: pointer; }
+.file:hover { background: var(--bg-hover); }
+.file.sel { border-color: var(--accent-border); background: var(--accent-dim); }
+.file .nm { min-width: 0; }
+.file .nm b { display: block; font-weight: 500; font-family: var(--font-mono); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file .nm span { display: block; font-size: 10.5px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file .sz { font: 10.5px var(--font-mono); color: var(--dim); }
+
+#stage { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#main { flex: 1; min-height: 0; position: relative; }
+.view { position: absolute; inset: 0; }
+
+/* Preview */
+#preview { overflow: hidden; background: var(--bg); }
+#preview.framed { background: var(--code-bg); }
+#device { position: absolute; top: 0; left: 0; transform-origin: 0 0; background: #fff; }
+#preview.framed #device { top: 10px; box-shadow: 0 0 0 1px var(--border-strong), 0 10px 30px rgba(0,0,0,.28); border-radius: 5px; overflow: hidden; }
+#device iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
+#device iframe.pending { visibility: hidden; }
+#vp-note { position: absolute; right: 8px; bottom: 6px; font: 10.5px var(--font-mono); color: var(--dim);
+  background: var(--bg); border: 1px solid var(--border); border-radius: 5px; padding: 2px 6px; pointer-events: none; }
+#writing { position: absolute; left: 0; right: 0; top: 0; height: 2px; overflow: hidden; pointer-events: none; z-index: 2; }
+#writing::after { content: ""; position: absolute; top: 0; bottom: 0; width: 30%; background: var(--accent); animation: sweep 1.3s linear infinite; }
+@keyframes sweep { from { left: -30%; } to { left: 100%; } }
+
+/* Code and diff */
+#code, #diff { display: flex; flex-direction: column; background: var(--code-bg); }
+.bar { display: flex; align-items: center; gap: 8px; padding: 5px 10px; border-bottom: 1px solid var(--border);
+  background: var(--bg); font: 11px var(--font-mono); color: var(--dim); flex-shrink: 0; }
+.bar .sp { flex: 1; }
+.bar .add { color: var(--green); } .bar .del { color: var(--red); }
+.scroll { flex: 1; min-height: 0; overflow: auto; }
+.src { display: flex; min-width: max-content; font: 12px/1.55 var(--font-mono); }
+.src pre { margin: 0; font: inherit; }
+.src .ln { position: sticky; left: 0; padding: 8px 10px 16px 12px; text-align: right; color: var(--dim);
+  background: var(--code-bg); border-right: 1px solid var(--border); user-select: none; }
+.src .tx { padding: 8px 16px 16px 12px; color: var(--text); tab-size: 2; }
+.t-tag { color: var(--accent); } .t-attr { color: var(--amber); } .t-str { color: var(--green); }
+.t-com { color: var(--dim); font-style: italic; } .t-kw { color: var(--accent); } .t-num { color: var(--amber); }
+.dl { display: grid; grid-template-columns: 46px 46px 18px 1fr; min-width: max-content; font: 12px/1.55 var(--font-mono); }
+.dl > span { padding: 0 6px; white-space: pre; }
+.dl .n { text-align: right; color: var(--dim); user-select: none; }
+.dl.a { background: var(--green-dim); } .dl.a .s { color: var(--green); }
+.dl.d { background: var(--red-dim); } .dl.d .s { color: var(--red); }
+.dgap { padding: 3px 12px; font: 11px var(--font-mono); color: var(--dim); background: var(--bg);
+  border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+
+/* Empty state */
+#empty { display: grid; place-items: center; padding: 24px; text-align: center; }
+#empty .card { max-width: 340px; display: grid; gap: 8px; justify-items: center; color: var(--muted); }
+#empty b { font: 700 15px var(--font-display); color: var(--text); }
+#empty p { margin: 0; }
+
+/* Drawers under the stage */
+#errors, #timeline { flex-shrink: 0; max-height: 34%; overflow: auto; border-top: 1px solid var(--border); padding: 8px 8px 6px; background: var(--bg); }
+.err { display: grid; grid-template-columns: 3px 1fr auto; gap: 8px; align-items: start; padding: 4px 6px; font: 11.5px/1.45 var(--font-mono); }
+.err i { width: 3px; height: 14px; border-radius: 1px; background: var(--red); margin-top: 1px; }
+.err span { white-space: pre-wrap; word-break: break-word; }
+.err em { font-style: normal; color: var(--dim); }
+.ev { display: grid; grid-template-columns: 62px 3px 74px 1fr auto; gap: 8px; align-items: center; width: 100%;
+  padding: 3px 6px; border: 0; border-radius: 5px; background: none; text-align: left; cursor: pointer; font: 11.5px var(--font-mono); }
+.ev:hover { background: var(--bg-hover); }
+.ev .tm, .ev .sz { color: var(--dim); } .ev .kd { color: var(--muted); }
+.ev .pt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.none { padding: 4px 6px; color: var(--dim); font-size: 11.5px; }
+
+@media (max-width: 520px) { #files { position: absolute; z-index: 5; top: 0; bottom: 0; left: 0; background: var(--bg); box-shadow: 8px 0 24px rgba(0,0,0,.3); } #body { position: relative; } }
+@media (prefers-reduced-motion: reduce) { .tick.live, #writing::after { animation: none; } }
+</style>
+</head>
+<body>
+<div id="chrome">
+  <b>Build Watch</b>
+  <button class="key" data-tab="preview">Preview</button>
+  <button class="key" data-tab="code">Code</button>
+  <button class="key" data-tab="diff">Diff</button>
+  <span class="sp"></span>
+  <button class="key" data-vp="full">Full</button>
+  <button class="key" data-vp="tablet">Tablet</button>
+  <button class="key" data-vp="mobile">Mobile</button>
+  <button class="key" data-act="files">Files</button>
+  <button class="key" data-act="timeline">Timeline</button>
+  <button class="key" data-act="errors" id="chrome-errs" hidden></button>
+</div>
+<div id="body">
+  <aside id="files" hidden aria-label="Files in this build"></aside>
+  <section id="stage">
+    <div id="main">
+      <div class="view" id="preview" hidden><div id="writing" hidden></div><div id="device"></div><div id="vp-note" hidden></div></div>
+      <div class="view" id="code" hidden>
+        <div class="bar"><span id="code-meta"></span><span class="sp"></span><button class="key" id="copy">Copy</button></div>
+        <div class="scroll" id="code-scroll"><div class="src"><pre class="ln" id="code-ln"></pre><pre class="tx" id="code-tx"></pre></div></div>
+      </div>
+      <div class="view" id="diff" hidden>
+        <div class="bar"><span id="diff-meta"></span></div>
+        <div class="scroll" id="diff-body"></div>
+      </div>
+      <div class="view" id="empty"><div class="card"><b id="empty-title"></b><p id="empty-text"></p><button class="key" id="empty-btn" hidden>Show the latest build</button></div></div>
+    </div>
+    <div id="errors" hidden></div>
+    <div id="timeline" hidden></div>
+  </section>
+</div>
+<script>
+(function () {
+'use strict';
+const $ = (id) => document.getElementById(id);
+const hash = new URLSearchParams(location.hash.slice(1));
+const TOKEN = new URLSearchParams(location.search).get('token') || '';
+const EMBED = hash.get('embed') === '1';
+const VP = { tablet: 768, mobile: 390 };
+
+const S = {
+  session: hash.get('session') || 'auto',   // what the host asked for
+  shown: '',                                // session the server resolved it to
+  tab: 'preview',
+  viewport: 'full',
+  showFiles: hash.get('files') === '1',
+  showTimeline: hash.get('tl') === '1',
+  showErrors: false,
+  files: [], events: [], other: null,       // from /api/state
+  cache: new Map(),                         // path -> {rev, html, prev}
+  live: null,                               // draft pushed straight from the chat stream
+  sel: '', lastWriting: '',
+  errors: [],
+  loaded: false,
+};
+
+document.documentElement.dataset.scheme = hash.get('scheme') === 'light' ? 'light' : 'dark';
+document.body.classList.toggle('embed', EMBED);
+
+/* ---------- helpers ---------- */
+const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+const baseName = (p) => String(p || '').split('/').pop() || '';
+const dirName = (p) => { const i = String(p || '').lastIndexOf('/'); return i > 0 ? p.slice(0, i) : ''; };
+function fmtBytes(n) { n = Number(n) || 0; return n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB'; }
+function fmtTime(t) { return new Date(t * 1000).toLocaleTimeString([], { hour12: false }); }
+function api(path, params) {
+  const q = new URLSearchParams(params || {});
+  if (TOKEN) q.set('token', TOKEN);
+  const qs = q.toString();
+  return fetch(path + (qs ? '?' + qs : ''), { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+}
+function post(msg) { if (window.parent !== window) { try { window.parent.postMessage(msg, '*'); } catch (e) {} } }
+
+/* ---------- which file is on screen ---------- */
+function liveApplies() {
+  return S.live && (!S.live.session || S.session === 'auto' || S.live.session === S.session);
+}
+function fileList() {
+  const list = S.files.map((f) => ({ ...f }));
+  if (liveApplies()) {
+    const hit = list.find((f) => f.path === S.live.path);
+    if (hit) { hit.streaming = S.live.streaming; hit.bytes = S.live.bytes; }
+    else list.unshift({ path: S.live.path, bytes: S.live.bytes, tool: S.live.tool, streaming: S.live.streaming, updated: Date.now() / 1000, local: true });
+  }
+  return list;
+}
+function pickSelection(list) {
+  // Jump to a file when a write to it starts. After that the reader can
+  // click away to another file and stay there until the next write starts.
+  const writing = list.find((f) => f.streaming);
+  const started = writing && writing.path !== S.lastWriting;
+  S.lastWriting = writing ? writing.path : '';
+  if (started) return writing.path;
+  if (S.sel && list.some((f) => f.path === S.sel)) return S.sel;
+  return writing ? writing.path : list.length ? list[0].path : '';
+}
+function current(list) {
+  const meta = list.find((f) => f.path === S.sel);
+  if (!meta) return null;
+  const c = S.cache.get(meta.path);
+  if (liveApplies() && S.live.path === meta.path) {
+    return { path: meta.path, html: S.live.html, prev: S.live.prev != null ? S.live.prev : c ? c.prev : null,
+             streaming: S.live.streaming, bytes: S.live.bytes, ready: true };
+  }
+  return { path: meta.path, html: c ? c.html : '', prev: c ? c.prev : null, streaming: !!meta.streaming, bytes: meta.bytes, ready: !!c };
+}
+
+/* ---------- preview ---------- */
+let frameSeq = 0, shownKey = '', lastPaint = 0, paintTimer = 0, liveFrameId = 0, scrollY = 0, scrollPath = '';
+const HOOK = (id, y) => '<script>(function(){var P=parent,I=' + id + ',Y=' + (y | 0) + ',T=0;function s(k,m){try{P.postMessage({__bw:k,id:I,msg:String(m).slice(0,1500)},"*")}catch(e){}}' +
+  'addEventListener("error",function(e){var t=e.target;if(t&&t!==window&&(t.src||t.href)){s("err","Could not load "+(t.src||t.href))}else{s("err",(e.message||"Script error")+(e.lineno?" (line "+e.lineno+")":""))}},true);' +
+  'addEventListener("unhandledrejection",function(e){var r=e.reason;s("err","Unhandled promise rejection: "+(r&&r.message||r))});' +
+  'document.addEventListener("securitypolicyviolation",function(e){if(e.blockedURI&&/^https?:/.test(e.blockedURI))s("err","Blocked by the preview sandbox (no network access): "+e.blockedURI)});' +
+  'var ce=console.error;console.error=function(){s("err",[].map.call(arguments,String).join(" "));return ce.apply(console,arguments)};' +
+  'if(Y){var g=function(){scrollTo(0,Y)};document.addEventListener("DOMContentLoaded",g);addEventListener("load",g)}' +
+  'addEventListener("scroll",function(){clearTimeout(T);T=setTimeout(function(){try{P.postMessage({__bw:"scroll",id:I,y:scrollY},"*")}catch(e){}},120)},{passive:true});' +
+  '})();<\/script>';
+function instrument(html, path, id, y) {
+  const hook = HOOK(id, y);
+  if (/\.svg$/i.test(path) && !/<html[\s>]/i.test(html)) {
+    return '<!doctype html><html><head>' + hook + '</head><body style="margin:0;min-height:100vh;display:grid;place-items:center">' + html + '</body></html>';
+  }
+  // The hook goes on the same line as <head> so error line numbers still match the file.
+  const head = html.slice(0, 4000);
+  const m = /<head[^>]*>/i.exec(head) || /<html[^>]*>/i.exec(head) || /<!doctype[^>]*>/i.exec(head);
+  if (m) { const at = m.index + m[0].length; return html.slice(0, at) + hook + html.slice(at); }
+  return hook + html;
+}
+function paintPreview(cur) {
+  const key = cur.path + '\u0000' + cur.streaming + '\u0000' + cur.html;
+  if (key === shownKey) return;
+  // While a file is being written, repaint at most every 700 ms so the frame is not reloaded per chunk.
+  const wait = cur.streaming ? 700 - (performance.now() - lastPaint) : 0;
+  clearTimeout(paintTimer);
+  if (wait > 0) { paintTimer = setTimeout(update, wait); return; }
+  shownKey = key; lastPaint = performance.now();
+  if (scrollPath !== cur.path) { scrollPath = cur.path; scrollY = 0; }
+  const id = ++frameSeq;
+  if (!cur.streaming) { liveFrameId = id; setErrors([]); } else { liveFrameId = 0; }
+  const device = $('device');
+  device.querySelectorAll('iframe.pending').forEach((f) => f.remove());
+  const f = document.createElement('iframe');
+  f.className = 'pending';
+  f.title = 'Preview of ' + baseName(cur.path);
+  f.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals');
+  f.dataset.id = String(id);
+  // The new frame loads hidden behind the old one and swaps in when ready, so there is no white flash.
+  let done = false;
+  const swap = () => {
+    if (done || !f.isConnected) return; done = true;
+    f.classList.remove('pending');
+    device.querySelectorAll('iframe').forEach((o) => { if (o !== f) o.remove(); });
+  };
+  f.addEventListener('load', swap);
+  setTimeout(swap, 1500);
+  f.srcdoc = instrument(cur.html, cur.path, id, scrollY);
+  device.appendChild(f);
+}
+function layoutDevice() {
+  const box = $('preview'), device = $('device'), note = $('vp-note');
+  const W = box.clientWidth, H = box.clientHeight, target = VP[S.viewport];
+  if (!W || !H) return;
+  if (!target) {
+    box.classList.remove('framed'); note.hidden = true;
+    device.style.cssText = 'width:' + W + 'px;height:' + H + 'px;left:0;transform:none';
+    return;
+  }
+  box.classList.add('framed');
+  const pad = 10, scale = Math.min(1, (W - pad * 2) / target);
+  device.style.cssText = 'width:' + target + 'px;height:' + Math.floor((H - pad * 2) / scale) + 'px;left:' +
+    Math.max(pad, Math.round((W - target * scale) / 2)) + 'px;transform:scale(' + scale + ')';
+  note.hidden = false;
+  note.textContent = target + ' px' + (scale < 1 ? ' at ' + Math.round(scale * 100) + '%' : '');
+}
+new ResizeObserver(layoutDevice).observe($('preview'));
+
+/* ---------- code ---------- */
+function hlCode(src) {
+  const re = /(\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*)|("(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|`(?:\\.|[^`\\])*`?)|(\b(?:const|let|var|function|return|if|else|for|while|class|new|async|await|import|export|from|try|catch|throw|switch|case|break|continue|typeof|this|null|true|false|undefined)\b)|(\b\d+(?:\.\d+)?(?:px|em|rem|%|s|ms|vh|vw|deg)?\b)/g;
+  let out = '', i = 0, m;
+  while ((m = re.exec(src))) {
+    out += esc(src.slice(i, m.index));
+    const cls = m[1] ? 't-com' : m[2] ? 't-str' : m[3] ? 't-kw' : 't-num';
+    out += '<span class="' + cls + '">' + esc(m[0]) + '</span>';
+    i = m.index + m[0].length;
+    if (!m[0].length) re.lastIndex++;
+  }
+  return out + esc(src.slice(i));
+}
+function hlTag(tag) {
+  const m = /^(<\/?[\w:-]+)([\s\S]*?)(\/?>?)$/.exec(tag);
+  if (!m) return esc(tag);
+  const attrs = m[2].replace(/([\w:@.-]+)(\s*=\s*)("[^"]*"?|'[^']*'?|[^\s"'>]+)?|[\s\S]/g, (all, name, eq, val) =>
+    name ? '<span class="t-attr">' + esc(name) + '</span>' + esc(eq) + (val ? '<span class="t-str">' + esc(val) + '</span>' : '') : esc(all));
+  return '<span class="t-tag">' + esc(m[1]) + '</span>' + attrs + '<span class="t-tag">' + esc(m[3]) + '</span>';
+}
+function highlight(src) {
+  if (src.length > 400000) return esc(src);
+  const re = /<!--[\s\S]*?(?:-->|$)|<(script|style)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)|<\/?[a-zA-Z][^<>]*>?/gi;
+  let out = '', i = 0, m;
+  while ((m = re.exec(src))) {
+    out += esc(src.slice(i, m.index));
+    const t = m[0];
+    if (t.startsWith('<!--')) out += '<span class="t-com">' + esc(t) + '</span>';
+    else if (m[1]) {
+      const open = /^<[^>]*>?/.exec(t)[0];
+      const closeM = new RegExp('<\\/' + m[1] + '\\s*>$', 'i').exec(t);
+      const close = closeM ? closeM[0] : '';
+      out += hlTag(open) + hlCode(t.slice(open.length, t.length - close.length)) + (close ? hlTag(close) : '');
+    } else out += hlTag(t);
+    i = m.index + t.length;
+  }
+  return out + esc(src.slice(i));
+}
+let codeKey = '', codeTimer = 0, codeAt = 0;
+function paintCode(cur) {
+  const key = cur.path + '\u0000' + cur.html.length + '\u0000' + cur.streaming;
+  if (key === codeKey) return;
+  const wait = cur.streaming ? 250 - (performance.now() - codeAt) : 0;
+  clearTimeout(codeTimer);
+  if (wait > 0) { codeTimer = setTimeout(update, wait); return; }
+  const samePath = codeKey.split('\u0000')[0] === cur.path;
+  codeKey = key; codeAt = performance.now();
+  const sc = $('code-scroll');
+  const atEnd = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60;
+  const lines = cur.html.split('\n').length;
+  let ln = '';
+  for (let i = 1; i <= lines; i++) ln += i + '\n';
+  $('code-ln').textContent = ln;
+  $('code-tx').innerHTML = highlight(cur.html);
+  $('code-meta').textContent = lines + ' lines · ' + fmtBytes(cur.bytes) + (cur.streaming ? ' · writing' : '');
+  if (!samePath) sc.scrollTop = cur.streaming ? sc.scrollHeight : 0;
+  else if (cur.streaming && atEnd) sc.scrollTop = sc.scrollHeight;   // follow the tail unless the reader scrolled up
+}
+$('copy').addEventListener('click', async () => {
+  const cur = current(fileList());
+  if (!cur) return;
+  let ok = false;
+  try { await navigator.clipboard.writeText(cur.html); ok = true; } catch (e) {
+    const ta = document.createElement('textarea'); ta.value = cur.html; document.body.appendChild(ta); ta.select();
+    try { ok = document.execCommand('copy'); } catch (e2) {} ta.remove();
+  }
+  $('copy').textContent = ok ? 'Copied' : 'Copy failed';
+  setTimeout(() => { $('copy').textContent = 'Copy'; }, 1400);
+});
+
+/* ---------- diff ---------- */
+function diffLines(a, b) {
+  let s = 0; const n = a.length, m = b.length;
+  while (s < n && s < m && a[s] === b[s]) s++;
+  let e = 0;
+  while (e < n - s && e < m - s && a[n - 1 - e] === b[m - 1 - e]) e++;
+  const A = a.slice(s, n - e), B = b.slice(s, m - e), ops = [];
+  for (let i = 0; i < s; i++) ops.push([' ', a[i]]);
+  if (A.length * B.length > 6e6) {            // too large for an exact diff: show the changed block whole
+    A.forEach((l) => ops.push(['-', l])); B.forEach((l) => ops.push(['+', l]));
+  } else {
+    const w = B.length + 1, L = new Uint32Array((A.length + 1) * w);
+    for (let i = A.length - 1; i >= 0; i--) for (let j = B.length - 1; j >= 0; j--)
+      L[i * w + j] = A[i] === B[j] ? L[(i + 1) * w + j + 1] + 1 : Math.max(L[(i + 1) * w + j], L[i * w + j + 1]);
+    let i = 0, j = 0;
+    while (i < A.length && j < B.length) {
+      if (A[i] === B[j]) { ops.push([' ', A[i]]); i++; j++; }
+      else if (L[(i + 1) * w + j] >= L[i * w + j + 1]) ops.push(['-', A[i++]]);
+      else ops.push(['+', B[j++]]);
+    }
+    while (i < A.length) ops.push(['-', A[i++]]);
+    while (j < B.length) ops.push(['+', B[j++]]);
+  }
+  for (let i = n - e; i < n; i++) ops.push([' ', a[i]]);
+  return ops;
+}
+let diffKey = '';
+function paintDiff(cur) {
+  const key = cur.path + '\u0000' + cur.streaming + '\u0000' + cur.html.length + '\u0000' + (cur.prev == null ? -1 : cur.prev.length);
+  if (key === diffKey) return;
+  diffKey = key;
+  const body = $('diff-body'), meta = $('diff-meta');
+  const say = (t, d) => { meta.textContent = t; body.innerHTML = '<div class="none" style="padding:14px">' + esc(d) + '</div>'; };
+  if (cur.streaming) return say('Writing…', 'The diff appears when this write finishes.');
+  if (cur.prev == null) return say('New file', 'This is the first version of ' + baseName(cur.path) + ' in this chat, so there is nothing to compare it with yet.');
+  if (cur.prev === cur.html) return say('No changes', 'The last write left this file unchanged.');
+  const ops = diffLines(cur.prev.split('\n'), cur.html.split('\n'));
+  let add = 0, del = 0;
+  ops.forEach((o) => { if (o[0] === '+') add++; else if (o[0] === '-') del++; });
+  meta.innerHTML = '<span class="add">+' + add + '</span> <span class="del">−' + del + '</span> <span>since the previous write</span>';
+  const keep = new Uint8Array(ops.length);
+  ops.forEach((o, i) => { if (o[0] !== ' ') for (let k = Math.max(0, i - 3); k <= Math.min(ops.length - 1, i + 3); k++) keep[k] = 1; });
+  let html = '', la = 0, lb = 0, skipped = 0;
+  const flush = () => { if (skipped) { html += '<div class="dgap">' + skipped + ' unchanged line' + (skipped === 1 ? '' : 's') + '</div>'; skipped = 0; } };
+  ops.forEach((o, i) => {
+    if (o[0] !== '+') la++;
+    if (o[0] !== '-') lb++;
+    if (!keep[i]) { skipped++; return; }
+    flush();
+    const c = o[0] === '+' ? 'a' : o[0] === '-' ? 'd' : '';
+    html += '<div class="dl ' + c + '"><span class="n">' + (o[0] === '+' ? '' : la) + '</span><span class="n">' + (o[0] === '-' ? '' : lb) +
+      '</span><span class="s">' + (o[0] === ' ' ? '' : o[0] === '-' ? '−' : '+') + '</span><span>' + esc(o[1]) + '</span></div>';
+  });
+  flush();
+  body.innerHTML = html;
+  body.scrollTop = 0;
+}
+
+/* ---------- drawers ---------- */
+function setErrors(list) { S.errors = list; paintErrors(); }
+function paintErrors() {
+  const el = $('errors');
+  el.hidden = !(S.showErrors && S.tab === 'preview');
+  if (el.hidden) return;
+  el.innerHTML = '<h4>Page errors<span class="sp"></span><button class="key" data-act="errors">Hide</button></h4>' +
+    (S.errors.length ? S.errors.map((e) => '<div class="err"><i></i><span>' + esc(e.msg) + '</span><em>' + (e.n > 1 ? '×' + e.n : '') + '</em></div>').join('')
+      : '<div class="none">No errors from this page.</div>');
+}
+function paintFiles(list) {
+  const el = $('files');
+  el.hidden = !S.showFiles;
+  if (el.hidden) return;
+  el.innerHTML = '<h4>Files</h4>' + (list.length ? list.map((f) =>
+    '<button class="file' + (f.path === S.sel ? ' sel' : '') + '" data-path="' + esc(f.path).replace(/"/g, '&quot;') + '" title="' + esc(f.path).replace(/"/g, '&quot;') + '">' +
+    '<i class="tick ' + (f.streaming ? 'live' : 'ok') + '"></i><span class="nm"><b>' + esc(baseName(f.path)) + '</b><span>' + esc(dirName(f.path) || (f.local ? 'drafted in chat' : '')) + '</span></span>' +
+    '<span class="sz">' + fmtBytes(f.bytes) + '</span></button>').join('') : '<div class="none">No files yet.</div>');
+}
+const KIND = { start: 'Writing', done: 'Finished', write: 'Wrote' };
+function paintTimeline() {
+  const el = $('timeline');
+  el.hidden = !S.showTimeline;
+  if (el.hidden) return;
+  const rows = S.events.slice().reverse();
+  el.innerHTML = '<h4>Timeline<span class="sp"></span><button class="key" data-act="timeline">Hide</button></h4>' + (rows.length ? rows.map((e) =>
+    '<button class="ev" data-path="' + esc(e.path).replace(/"/g, '&quot;') + '"><span class="tm">' + fmtTime(e.t) + '</span><i class="tick ' + (e.kind === 'start' ? 'live' : 'ok') +
+    '" style="animation:none"></i><span class="kd">' + (KIND[e.kind] || e.kind) + '</span><span class="pt">' + esc(baseName(e.path)) + '</span><span class="sz">' + fmtBytes(e.bytes) + '</span></button>').join('')
+    : '<div class="none">Nothing has been written in this chat yet.</div>');
+}
+
+/* ---------- main update ---------- */
+let lastStatus = '';
+function update() {
+  const list = fileList();
+  const sel = pickSelection(list);
+  S.sel = sel;
+  const cur = current(list);
+  if (cur && !cur.ready) fetchFile(cur.path);
+  const has = !!(cur && cur.ready && cur.html);
+
+  $('empty').hidden = has;
+  ['preview', 'code', 'diff'].forEach((t) => { $(t).hidden = !has || S.tab !== t; });
+  if (!has) {
+    const loading = !S.loaded || (cur && !cur.ready);
+    $('empty-title').textContent = loading ? 'Loading…' : S.other ? 'Nothing built in this chat yet' : 'Waiting for a build';
+    $('empty-text').textContent = loading ? '' : S.other
+      ? 'This pane follows the chat you have open. Another chat has a build you can look at.'
+      : 'When Modesty writes an HTML file, or drafts HTML in a reply, it appears here while it is being written.';
+    $('empty-btn').hidden = loading || !S.other;
+  } else if (S.tab === 'preview') { layoutDevice(); paintPreview(cur); }
+  else if (S.tab === 'code') paintCode(cur);
+  else paintDiff(cur);
+  $('writing').hidden = !(has && cur.streaming);
+
+  paintFiles(list); paintTimeline(); paintErrors();
+  document.querySelectorAll('#chrome [data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === S.tab));
+  document.querySelectorAll('#chrome [data-vp]').forEach((b) => b.classList.toggle('on', b.dataset.vp === S.viewport));
+  document.querySelector('#chrome [data-act="files"]').classList.toggle('on', S.showFiles);
+  document.querySelector('#chrome [data-act="timeline"]').classList.toggle('on', S.showTimeline);
+  const ce = $('chrome-errs'); ce.hidden = !S.errors.length; ce.textContent = S.errors.length + ' error' + (S.errors.length === 1 ? '' : 's');
+
+  const status = {
+    type: 'bw:status', file: cur ? cur.path : '', fileName: cur ? baseName(cur.path) : '', fileCount: list.length,
+    tab: S.tab, errors: S.errors.length, popUrl: '', streaming: !!(cur && cur.streaming),
+    streamingLabel: cur && cur.streaming ? 'Writing ' + fmtBytes(cur.bytes) + '…' : '', hasFile: !!cur, canPreview: has,
+  };
+  const sig = JSON.stringify(status);
+  if (sig !== lastStatus) { lastStatus = sig; post(status); }
+}
+
+/* ---------- server sync ---------- */
+const fetching = new Map();
+function fetchFile(path) {
+  const meta = S.files.find((f) => f.path === path);
+  if (!meta) return Promise.resolve(false);
+  const have = S.cache.get(path);
+  if (have && have.rev === meta.rev) return Promise.resolve(true);
+  if (fetching.has(path)) return fetching.get(path);
+  const session = S.shown;
+  const job = api('api/file', { session, path }).then((d) => {
+    fetching.delete(path);
+    if (!d || d.error || session !== S.shown) return false;
+    S.cache.set(path, { rev: d.rev, html: d.html || '', prev: d.prev });
+    update();
+    return true;
+  });
+  fetching.set(path, job);
+  return job;
+}
+let polling = false, pollAgain = false;
+async function poll() {
+  if (polling) { pollAgain = true; return; }
+  polling = true;
+  const asked = S.session;
+  const d = await api('api/state', { session: asked });
+  polling = false;
+  if (d && asked === S.session) {
+    if (d.session !== S.shown) { S.shown = d.session; S.cache.clear(); }
+    S.files = d.files || []; S.events = d.events || []; S.other = d.otherSession || null; S.loaded = true;
+    // Fetch the selected file, and any file whose content changed, so Diff has both versions on hand.
+    const list = fileList();
+    const sel = S.sel || (list.length ? list[0].path : '');
+    S.files.forEach((f) => { const c = S.cache.get(f.path); if ((f.path === sel && (!c || c.rev !== f.rev)) || (c && c.rev !== f.rev)) fetchFile(f.path); });
+    // A write that just ended stays on screen from the pushed copy until the saved copy has arrived,
+    // so the pane never blanks between the two.
+    if (S.live && S.live.ending) {
+      const ending = S.live;
+      if (S.files.some((f) => f.path === ending.path && !f.streaming)) {
+        fetchFile(ending.path).then((ok) => { if (ok && S.live === ending) { S.live = null; update(); } });
+      }
+    }
+    update();
+  } else if (!d) { S.loaded = true; update(); }
+  if (pollAgain) { pollAgain = false; poll(); }
+}
+function setSession(sid) {
+  sid = sid || 'auto';
+  if (sid === S.session) return false;
+  S.session = sid; S.sel = ''; S.lastWriting = ''; S.files = []; S.events = []; S.other = null; S.loaded = false;
+  S.cache.clear(); S.shown = ''; shownKey = ''; codeKey = ''; diffKey = '';
+  $('device').innerHTML = ''; setErrors([]);
+  return true;
+}
+function setTab(tab) { if (['preview', 'code', 'diff'].includes(tab)) { S.tab = tab; update(); } }
+function toggle(which, value) {
+  const key = which === 'files' ? 'showFiles' : which === 'timeline' ? 'showTimeline' : 'showErrors';
+  S[key] = typeof value === 'boolean' ? value : !S[key];
+  update();
+  if (which === 'files') post({ type: 'bw:files-toggled', show: S.showFiles });
+  if (which === 'timeline') post({ type: 'bw:timeline-toggled', show: S.showTimeline });
+}
+
+/* ---------- messages ---------- */
+const THEME_MAP = { bg: '--bg', bgCard: '--bg-card', bgHover: '--bg-hover', codeBg: '--code-bg', border: '--border', borderStrong: '--border-strong',
+  text: '--text', textMuted: '--muted', textDim: '--dim', accent: '--accent', accentDim: '--accent-dim', accentBorder: '--accent-border',
+  green: '--green', greenDim: '--green-dim', amber: '--amber', red: '--red', redDim: '--red-dim', scrollThumb: '--scroll-thumb',
+  fontSans: '--font-sans', fontDisplay: '--font-display', fontMono: '--font-mono' };
+window.addEventListener('message', (ev) => {
+  const m = ev.data;
+  if (!m || typeof m !== 'object') return;
+  if (m.__bw) {                               // from a preview frame
+    const f = [...$('device').querySelectorAll('iframe')].find((x) => x.contentWindow === ev.source);
+    if (!f) return;
+    if (m.__bw === 'scroll') { if (!f.classList.contains('pending')) scrollY = Number(m.y) || 0; }
+    else if (m.__bw === 'err' && Number(f.dataset.id) === liveFrameId) {
+      const msg = String(m.msg || '').trim();
+      if (!msg) return;
+      // A script the sandbox blocked reports twice. Keep the line that says why.
+      const BLOCK = 'Blocked by the preview sandbox (no network access): ', LOAD = 'Could not load ';
+      if (msg.startsWith(BLOCK)) S.errors = S.errors.filter((e) => e.msg !== LOAD + msg.slice(BLOCK.length));
+      else if (msg.startsWith(LOAD) && S.errors.some((e) => e.msg === BLOCK + msg.slice(LOAD.length))) return;
+      const hit = S.errors.find((e) => e.msg === msg);
+      if (hit) hit.n++; else if (S.errors.length < 50) S.errors.push({ msg, n: 1 });
+      update();
+    }
+    return;
+  }
+  if (ev.source !== window.parent || window.parent === window) return;
+  switch (m.type) {
+    case 'bw:theme': {
+      if (m.scheme) document.documentElement.dataset.scheme = m.scheme === 'light' ? 'light' : 'dark';
+      const t = m.tokens || {};
+      for (const k in THEME_MAP) if (typeof t[k] === 'string' && t[k]) document.documentElement.style.setProperty(THEME_MAP[k], t[k]);
+      break;
+    }
+    case 'bw:sync': {
+      const changed = 'session' in m ? setSession(m.session) : false;
+      if (typeof m.files === 'boolean') S.showFiles = m.files;
+      if (typeof m.timeline === 'boolean') S.showTimeline = m.timeline;
+      update();
+      if (changed || !S.loaded) poll();
+      break;
+    }
+    case 'bw:tab': setTab(m.tab); break;
+    case 'bw:viewport': {
+      const v = m.mode || m.viewport;
+      S.viewport = VP[v] ? v : 'full'; update(); break;
+    }
+    case 'bw:live-html': {
+      if (m.clear || (!m.streaming && !m.keepAfterDone)) {
+        // The write is over. The server copy is now the source, so fetch it.
+        if (S.live && (!m.session || !S.live.session || S.live.session === m.session)) {
+          if (!m.clear) { S.live.streaming = false; S.live.ending = true; }
+          else if (!S.live.ending) S.live = null;
+        }
+        update(); poll(); break;
+      }
+      if (typeof m.html !== 'string' || !m.html) break;
+      const path = m.path || 'live-preview.html', old = S.live && S.live.path === path ? S.live : null;
+      // A draft that restarts after it had finished is a new version. Keep the old one for Diff.
+      const prev = old ? (!old.streaming && old.html !== m.html ? old.html : old.prev) : null;
+      S.live = { session: m.session || '', path, html: m.html, prev,
+                 bytes: Number(m.bytes) || m.html.length, tool: m.tool || '', streaming: !!m.streaming };
+      update(); break;
+    }
+    case 'bw:poll-now': poll(); break;
+    case 'bw:reload': shownKey = ''; codeKey = ''; diffKey = ''; S.cache.clear(); $('device').innerHTML = ''; update(); poll(); break;
+    case 'bw:toggle-errors': toggle('errors'); break;
+  }
+});
+
+/* ---------- clicks ---------- */
+document.addEventListener('click', (e) => {
+  const t = e.target.closest('[data-tab],[data-vp],[data-act],[data-path],#empty-btn');
+  if (!t) return;
+  if (t.id === 'empty-btn') { setSession('auto'); update(); poll(); }
+  else if (t.dataset.tab) setTab(t.dataset.tab);
+  else if (t.dataset.vp) { S.viewport = t.dataset.vp; update(); }
+  else if (t.dataset.act) toggle(t.dataset.act);
+  else if (t.dataset.path) { S.sel = t.dataset.path; update(); }
+});
+
+update();
+post({ type: 'bw:ready' });
+poll();
+// Light polling keeps the pane right when a write happened in another window. It stops while hidden.
+setInterval(() => { if (!document.hidden) poll(); }, 3000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+})();
+</script>
+</body>
+</html>

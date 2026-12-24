@@ -3,7 +3,7 @@ use ratatui::{
     layout::{Alignment, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Paragraph, Wrap},
+    widgets::Paragraph,
     Frame,
 };
 
@@ -215,7 +215,7 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
     let inner_height = msg_area.height.max(1) as usize;
     let row_counts: Vec<usize> = lines
         .iter()
-        .map(|l| wrapped_line_rows(l, inner_width))
+        .map(|l| crate::wrap::hanging_row_count(l, inner_width))
         .collect();
     if state.search.active && !state.search.query.trim().is_empty() {
         let q = state.search.query.clone();
@@ -276,6 +276,21 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
         state.ease.unread = 0;
     }
     state.max_scroll = max_scroll;
+    if std::mem::take(&mut state.show_last_note_from_top) {
+        // A note is one transcript line per line of its text, at the very end.
+        let note_lines = state
+            .messages
+            .last()
+            .filter(|m| m.role == Some(Role::System))
+            .map_or(0, |m| m.text.split('\n').count());
+        let first = lines.len().saturating_sub(note_lines);
+        let note_rows: usize = row_counts[first..].iter().sum();
+        if note_rows > inner_height {
+            let top_row: usize = row_counts[..first].iter().sum();
+            state.scroll = max_scroll.saturating_sub(top_row);
+            state.scroll_target = None;
+        }
+    }
     if state.scroll > max_scroll {
         state.scroll = max_scroll;
     }
@@ -314,9 +329,13 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
         Vec::new()
     };
 
-    let para = Paragraph::new(visible_lines.clone())
-        .wrap(Wrap { trim: false })
-        .scroll((sub_offset.min(u16::MAX as usize) as u16, 0));
+    // Lines are wrapped here, not by the Paragraph, so continuation rows keep
+    // a hanging indent. Each painted row already fits the pane.
+    let visible_rows: Vec<Line<'static>> = visible_lines
+        .iter()
+        .flat_map(|l| crate::wrap::hanging_rows(l, inner_width))
+        .collect();
+    let para = Paragraph::new(visible_rows).scroll((sub_offset.min(u16::MAX as usize) as u16, 0));
     f.render_widget(para, msg_area);
 
     // Whisper-thin glassy proportional right-edge scrollbar (lives in the right margin
@@ -393,7 +412,7 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
     if !suppress_overlays {
         let mut abs_r: usize = row_counts[..first_idx].iter().sum();
         for line in &visible_lines {
-            for vr in crate::selection::visual_rows_of_line(line, inner_width) {
+            for vr in crate::wrap::hanging_row_texts(line, inner_width) {
                 if abs_r >= vp_top && abs_r < vp_bot {
                     let y = msg_area.y.saturating_add((abs_r - vp_top) as u16);
                     for (col_off, url) in extract_urls_in_row(&vr) {

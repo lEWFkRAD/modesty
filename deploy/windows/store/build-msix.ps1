@@ -8,13 +8,17 @@ param(
     [string]$MakeAppx = "",
     [string]$SignTool = "",
     [string]$CertPath = "",
-    [string]$CertPassword = "",
     [switch]$SkipTimestamp,
     [switch]$RegenerateIcons,
     # Build a .msixupload (zip containing the .msix) for Microsoft Store
     # certification instead of only a local .msix. Requires a real
     # Partner Center identity/publisher (see MOD-812); placeholders fail.
-    [switch]$Store
+    [switch]$Store,
+    # Optional path to Microsoft.WebView2.FixedVersionRuntime / Evergreen
+    # bootstrapper (MicrosoftEdgeWebView2Setup.exe). When supplied it is
+    # staged as WebView2Bootstrapper.exe next to the app so cold installs
+    # without the Evergreen runtime can install it on first launch.
+    [string]$WebView2Bootstrapper = ""
 )
 
 Set-StrictMode -Version Latest
@@ -123,6 +127,16 @@ foreach ($exe in @("modesty.exe", "modesty-desktop.exe")) {
     if (-not (Test-Path (Join-Path $StageDir $exe))) {
         throw "Staged package is missing $exe"
     }
+}
+
+# Stage the WebView2 Evergreen bootstrapper fallback, if supplied.
+if ($WebView2Bootstrapper) {
+    if (-not (Test-Path $WebView2Bootstrapper)) {
+        throw "WebView2 bootstrapper not found: $WebView2Bootstrapper"
+    }
+    Copy-Item -Force $WebView2Bootstrapper (Join-Path $StageDir "WebView2Bootstrapper.exe")
+} else {
+    Write-Warning "No -WebView2Bootstrapper supplied: package relies on the preinstalled Evergreen runtime."
 }
 # Substitute identity tokens into the manifest.
 $ManifestTemplate = Get-Content -Raw -LiteralPath (Join-Path $StoreDir "AppxManifest.xml")

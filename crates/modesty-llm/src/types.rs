@@ -169,6 +169,10 @@ pub struct LlmClientConfig {
     pub api_key: Option<String>,
     pub kernel_token_file: Option<String>,
     pub tir_mode: String,
+    /// Name of a remote tool worker the engine should use for this client's in-loop
+    /// tool calls (sent as `X-Barbatos-Tir-Worker`). `None` uses the engine host's worker.
+    #[serde(default)]
+    pub tir_worker: Option<String>,
     pub cwd: String,
     pub max_tokens: u32,
     pub reasoning_budget_tokens: u32,
@@ -184,6 +188,7 @@ impl Default for LlmClientConfig {
             api_key: None,
             kernel_token_file: None,
             tir_mode: "kernel_merge".to_string(),
+            tir_worker: None,
             cwd: ".".to_string(),
             max_tokens: 16384,
             reasoning_budget_tokens: DEFAULT_REASONING_BUDGET_TOKENS,
@@ -204,6 +209,18 @@ pub fn load_token_file(raw: Option<&str>) -> Option<String> {
 impl LlmClientConfig {
     pub fn load_kernel_token(&self) -> Option<String> {
         load_token_file(self.kernel_token_file.as_deref())
+    }
+
+    /// The configured remote worker name, if it is one the engine can accept
+    /// (1-32 characters of `a-z`, `0-9`, `-` or `_`). Anything else is not sent.
+    pub fn tir_worker_name(&self) -> Option<String> {
+        let name = self.tir_worker.as_deref()?.trim().to_ascii_lowercase();
+        let ok = !name.is_empty()
+            && name.len() <= 32
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
+        ok.then_some(name)
     }
 }
 

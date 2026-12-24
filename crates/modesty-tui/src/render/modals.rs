@@ -365,35 +365,17 @@ pub(crate) fn render_picker_modal(
             let start = selected
                 .saturating_sub(max_visible.saturating_sub(1))
                 .min(sessions.len().saturating_sub(max_visible));
+            let row_w = centered_modal_rect(area, 72, 42, 96, 3, 3, 3)
+                .map_or(40, |r| r.width.saturating_sub(2) as usize);
+            let now = chrono::Utc::now();
             let list = sessions
                 .iter()
                 .enumerate()
                 .skip(start)
                 .take(max_visible)
                 .map(|(i, s)| {
-                    let is_sel = i == *selected;
-                    let style = if is_sel {
-                        Style::default()
-                            .fg(pal.accent_fg)
-                            .bg(pal.accent)
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().fg(pal.text)
-                    };
-                    let title = if s.title.trim().is_empty() {
-                        "New session".to_string()
-                    } else {
-                        sanitize_single_line(s.title.trim())
-                    };
-                    ListItem::from(Line::from(Span::styled(
-                        format!(
-                            "  {} · {} ({} msgs)",
-                            short_id(&s.id),
-                            title,
-                            s.message_count
-                        ),
-                        style,
-                    )))
+                    let is_current = state.session_id.as_deref() == Some(s.id.as_str());
+                    session_row(s, i == *selected, is_current, row_w, now, pal)
                 })
                 .collect();
             (session_title.as_str(), list)
@@ -402,7 +384,12 @@ pub(crate) fn render_picker_modal(
     };
 
     let desired_h = (items.len().min(u16::MAX as usize - 2) as u16).saturating_add(2);
-    let Some(rect) = centered_modal_rect(area, 60, 42, 72, desired_h, 4, 18) else {
+    let (pct_w, max_w) = if matches!(modal, ActiveModal::SessionPicker { .. }) {
+        (72, 96)
+    } else {
+        (60, 72)
+    };
+    let Some(rect) = centered_modal_rect(area, pct_w, 42, max_w, desired_h, 4, 18) else {
         return;
     };
     prepare_glass_modal(f, area, rect, pal);
@@ -939,4 +926,89 @@ pub(crate) fn render_ask_user_modal(
     )));
 
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+/// How long ago an RFC 3339 timestamp was, in the shortest readable unit.
+/// Returns an empty string when the timestamp does not parse.
+pub(crate) fn relative_age(stamp: &str, now: chrono::DateTime<chrono::Utc>) -> String {
+    let Ok(then) = chrono::DateTime::parse_from_rfc3339(stamp) else {
+        return String::new();
+    };
+    let secs = (now - then.with_timezone(&chrono::Utc))
+        .num_seconds()
+        .max(0);
+    match secs {
+        0..=59 => "now".to_string(),
+        60..=3_599 => format!("{}m ago", secs / 60),
+        3_600..=86_399 => format!("{}h ago", secs / 3_600),
+        86_400..=2_591_999 => format!("{}d ago", secs / 86_400),
+        _ => then.format("%Y-%m-%d").to_string(),
+    }
+}
+
+/// One session picker row: marker, title, then age, size and id on the right.
+/// The title is cut to fit so the right-hand facts always stay visible.
+fn session_row(
+    s: &modesty_core::SessionSummary,
+    is_selected: bool,
+    is_current: bool,
+    width: usize,
+    now: chrono::DateTime<chrono::Utc>,
+    pal: Palette,
+) -> ListItem<'static> {
+    let title = if s.title.trim().is_empty() {
+        "New session".to_string()
+    } else {
+        sanitize_single_line(s.title.trim())
+    };
+    let age = relative_age(&s.updated_at, now);
+    let count = match s.message_count {
+        1 => "1 msg".to_string(),
+        n => format!("{n} msgs"),
+    };
+    let mut facts = String::new();
+    for part in [age.as_str(), count.as_str(), &short_id(&s.id)] {
+        if part.is_empty() {
+            continue;
+        }
+        if !facts.is_empty() {
+            facts.push_str(" · ");
+        }
+        facts.push_str(part);
+    }
+    let marker = if is_current { " ● " } else { "   " };
+    let facts_w = display_width(&facts);
+    // Narrow modal: the title matters more than the facts.
+    let show_facts = width >= facts_w + 20;
+    let title_room = if show_facts {
+        width.saturating_sub(facts_w + 6)
+    } else {
+        width.saturating_sub(4)
+    };
+    let title = truncate_to_width(&title, title_room);
+    let gap = if show_facts {
+        width.saturating_sub(3 + display_width(&title) + facts_w + 1)
+    } else {
+        0
+    };
+    let (row, title_st, facts_st, marker_st) = if is_selected {
+        let st = Style::default().fg(pal.accent_fg).bg(pal.accent);
+        (st, st.add_modifier(Modifier::BOLD), st, st)
+    } else {
+        (
+            Style::default(),
+            Style::default().fg(pal.text),
+            Style::default().fg(pal.dim),
+            Style::default().fg(pal.ok),
+        )
+    };
+    let mut spans = vec![
+        Span::styled(marker, marker_st),
+        Span::styled(title, title_st),
+    ];
+    if show_facts {
+        spans.push(Span::styled(" ".repeat(gap), row));
+        spans.push(Span::styled(format!("{facts} "), facts_st));
+    }
+    ListItem::from(Line::from(spans)).style(row)
 }

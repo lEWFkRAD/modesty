@@ -36,7 +36,7 @@ python3 scripts/verify_desktop.py --mode headless --scenarios all \
 python3 scripts/verify_desktop.py --mode webkit \
   --out-dir /home/modesty-owner/.hermes/cache/scratch/verify-desktop-proof \
   --modesty-bin /home/modesty-owner/modesty/target/release/modesty \
-  [--desktop-bin /path/to/modesty-desktop] [--idle-cpu-max 5.0]
+  [--desktop-bin /path/to/modesty-desktop] [--idle-cpu-max 5.0] [--settle-timeout 20]
 ```
 
 How the headless harness works: it starts a canned OpenAI/Barbatos SSE mock on `127.0.0.1:0`, starts `modesty serve --bind 127.0.0.1:<ephemeral>` with a temp `MODESTY_DATA_DIR` and temp `config.toml`, serves `desktop/renderer/` through a same-origin static proxy that injects a small `window.modestyDesktop` shim (mirroring `crates/modesty-desktop/src/bridge.js`), drives real headless Chrome over CDP, and writes `report.json` plus PNG screenshots. Mock scenarios are selected by prompt keyword: default `stream-normal`, `SLOW_STREAM` (spaced chunks for mid-stream switching), and `EOF_NO_DONE` (partial content then connection close with no terminal `DONE`). Cleanup kills Chrome, `modesty serve`, the mock, the static proxy, and the temp directory in a `finally` block.
@@ -63,5 +63,5 @@ How the headless harness works: it starts a canned OpenAI/Barbatos SSE mock on `
 | Headless GUI and SSE | `scripts/verify_desktop.py --mode headless` | `report.json` has `overall: PASS`, every requested scenario `status: PASS`, zero `console_errors`, zero `page_errors`, zero `api_failures`; exit code 0 |
 | Screenshots | same headless run | Non-empty PNGs in `--out-dir`: `boot.png`, six `theme-*.png` files, `m01-menu.png`, `m01-panels.png`, `m01-sessions.png`, `chat-stream.png`, `session-switch.png` (plus `eof-reconcile.png` for `all`) |
 | SSE lifecycle and reconciliation | mock Barbatos + `chat-stream`, `session-switch`, `eof-reconcile` | `report.json` records mock round trip, slow request mode, session transcript intact and server persisted, EOF partial reply reconciled without connection error |
-| WebKit GPU and idle CPU | `scripts/verify_desktop.py --mode webkit` | `webkit-metrics.json` has `status: pass`, `has_egl_or_gpu_libs: true`, EGL or GPU driver paths in `maps.gpu_hits`, `software_rasterizer_loaded: false` preferred, `idle_cpu_pct <= idle_cpu_max` over the 3 second sample; on a headless host `status: skipped` with exit 0 and a clear reason |
+| WebKit GPU and idle CPU | `scripts/verify_desktop.py --mode webkit` | `webkit-metrics.json` has `status: pass`, `has_egl_or_gpu_libs: true`, EGL or GPU driver paths in `maps.gpu_hits`, `software_rasterizer_loaded: false` preferred, `idle_cpu_pct <= idle_cpu_max` over the 3 second sample, which starts once startup work has stopped (`settled: true`, `settle_ms`) or after `--settle-timeout` seconds; on a headless host `status: skipped` with exit 0 and a clear reason |
 | Harness compliance | `python3 -m py_compile scripts/verify_desktop.py` | clean exit 0; stdlib imports only; loopback ephemeral ports; `finally` cleanup verified by no leftover Chrome, `modesty serve`, or `modesty-desktop` processes |

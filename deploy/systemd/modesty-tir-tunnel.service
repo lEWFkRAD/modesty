@@ -1,0 +1,33 @@
+# Install to ~/.config/systemd/user/ next to modesty-tir-worker.service.
+# Makes the local TIR worker's socket reachable on the engine host, over
+# SSH only. Set the two values below in a drop-in
+# (systemctl --user edit modesty-tir-tunnel), not in this file.
+#
+# Keep this separate from any tunnel that carries chat traffic, so a TIR
+# problem cannot take that tunnel down.
+[Unit]
+Description=SSH reverse forward of the local TIR worker socket to the engine host
+After=network-online.target modesty-tir-worker.service
+Wants=network-online.target modesty-tir-worker.service
+
+[Service]
+Environment=TIR_ENGINE_HOST=user@engine-host
+# Must match the socket given to the engine's --tir-remote-worker option.
+# Do not put it in a folder the engine's own unit manages (its
+# RuntimeDirectory), because systemd deletes that on every engine stop.
+Environment=TIR_REMOTE_DIR=/run/user/1000/barbatos-remote
+Environment=TIR_REMOTE_NAME=laptop
+# Create the folder (a runtime folder is gone after a reboot) and remove
+# any socket left behind by a dropped connection.
+ExecStartPre=/usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=10 ${TIR_ENGINE_HOST} \
+  "mkdir -p -m 700 ${TIR_REMOTE_DIR} && rm -f ${TIR_REMOTE_DIR}/${TIR_REMOTE_NAME}.sock"
+ExecStart=/usr/bin/ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes \
+  -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
+  -o StreamLocalBindMask=0177 \
+  -R ${TIR_REMOTE_DIR}/${TIR_REMOTE_NAME}.sock:%t/modesty-tir/worker.sock \
+  ${TIR_ENGINE_HOST}
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

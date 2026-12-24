@@ -3677,3 +3677,227 @@ fn after_dark_reactive_hairline_animates_keystroke_ripple() {
         "AfterDark hairline must render smooth true-color light gradient, got {colors:?}"
     );
 }
+
+fn row_texts(line: &Line<'_>, width: usize) -> Vec<String> {
+    crate::wrap::hanging_row_texts(line, width)
+}
+
+#[test]
+fn transcript_wrap_keeps_a_hanging_indent_under_the_text() {
+    // Reply prose continues under the reply text, not at the pane edge.
+    let prose = Line::from(vec![
+        ratatui::text::Span::raw("✦ "),
+        ratatui::text::Span::raw("alpha beta gamma delta epsilon"),
+    ]);
+    assert_eq!(
+        row_texts(&prose, 14),
+        vec!["✦ alpha beta", "  gamma delta", "  epsilon"]
+    );
+
+    // A list item continues under the item text, past the bullet and number.
+    let bullet = Line::from("  - one two three four five");
+    assert_eq!(
+        row_texts(&bullet, 14),
+        vec!["  - one two", "    three four", "    five"]
+    );
+    let numbered = Line::from("  12. one two three four");
+    assert_eq!(
+        row_texts(&numbered, 15),
+        vec!["  12. one two", "      three", "      four"]
+    );
+
+    // A code row keeps its rail and its own indentation on every row.
+    let code = Line::from("  │     let total = first + second;");
+    assert_eq!(
+        row_texts(&code, 22),
+        vec!["  │     let total =", "  │     first +", "  │     second;"]
+    );
+
+    // A user message has its bar on the first row only.
+    let user = Line::from("▎ one two three four");
+    assert_eq!(row_texts(&user, 11), vec!["▎ one two", "  three", "  four"]);
+}
+
+#[test]
+fn transcript_wrap_leaves_fitting_lines_alone_and_keeps_styles() {
+    let line = Line::from(vec![
+        ratatui::text::Span::styled("- ", ratatui::style::Style::default().fg(Color::Red)),
+        ratatui::text::Span::styled(
+            "bold words here",
+            ratatui::style::Style::default().fg(Color::Green),
+        ),
+    ]);
+    // Fits: one row, same spans.
+    let same = crate::wrap::hanging_rows(&line, 40);
+    assert_eq!(same.len(), 1);
+    assert_eq!(same[0].spans.len(), 2);
+    assert_eq!(crate::wrap::hanging_row_count(&line, 40), 1);
+
+    // Wrapped: every row fits, and body text keeps its color.
+    let rows = crate::wrap::hanging_rows(&line, 12);
+    assert_eq!(rows.len(), crate::wrap::hanging_row_count(&line, 12));
+    for row in &rows {
+        let w: usize = row.spans.iter().map(|s| display_width(&s.content)).sum();
+        assert!(w <= 12, "row wider than the pane: {row:?}");
+    }
+    let last = rows.last().unwrap();
+    assert_eq!(last.spans.last().unwrap().style.fg, Some(Color::Green));
+
+    // A word longer than the pane breaks inside the word and loses nothing.
+    let long = Line::from("  - abcdefghijklmnopqrstuvwxyz");
+    let joined: String = row_texts(&long, 10)
+        .iter()
+        .map(|r| r.trim().trim_start_matches("- ").to_string())
+        .collect();
+    assert_eq!(joined, "abcdefghijklmnopqrstuvwxyz");
+
+    // A lead-in wider than half the pane wraps flat instead of squeezing text.
+    let deep = Line::from("            - one two three");
+    assert!(row_texts(&deep, 16).iter().all(|r| display_width(r) <= 16));
+}
+
+#[test]
+fn markdown_table_wraps_long_cells_and_renders_inline_code() {
+    let rows = vec![
+        (true, vec!["Color".to_string(), "Notes".to_string()]),
+        (
+            false,
+            vec![
+                "`#1C1C1E`".to_string(),
+                "background, with a much longer note than the others".to_string(),
+            ],
+        ),
+    ];
+    let mut out: Vec<Line<'static>> = Vec::new();
+    crate::artifacts::render_html::render_markdown_table(
+        &rows,
+        40,
+        AppState::default().palette(),
+        &mut out,
+    );
+    let text: Vec<String> = out.iter().map(|l| l.to_string()).collect();
+    let flat = text.join("\n");
+    assert!(!flat.contains('`'), "backticks must not show: {flat}");
+    assert!(!flat.contains('…'), "cells wrap, they are not cut: {flat}");
+    assert!(flat.contains("#1C1C1E") && flat.contains("others"));
+    for row in &text {
+        assert!(display_width(row) <= 40, "row too wide: {row}");
+    }
+    // Every row of the box has the same width.
+    let w0 = display_width(&text[0]);
+    assert!(text.iter().all(|r| display_width(r) == w0), "{flat}");
+}
+
+#[test]
+fn stream_error_shows_the_provider_message_without_json() {
+    let raw = r#"local-openai returned HTTP 503: {"error": {"message": "glimmer upstream unavailable: [Errno 111] Connection refused", "type": "upstream_error"}}"#;
+    let shown = crate::state::readable_stream_error(raw);
+    assert!(shown.starts_with(
+        "local-openai answered HTTP 503: glimmer upstream unavailable: [Errno 111] Connection refused"
+    ));
+    assert!(shown.contains("not answering"));
+    assert!(!shown.contains('{'));
+
+    // No hint for a client error, and other shapes pass through unchanged.
+    let bad = r#"local-openai returned HTTP 400: {"error": {"message": "bad request"}}"#;
+    assert_eq!(
+        crate::state::readable_stream_error(bad),
+        "local-openai answered HTTP 400: bad request"
+    );
+    for plain in [
+        "local-openai returned HTTP 500: upstream exploded",
+        "local-openai returned HTTP 500",
+        "local-openai request failed: connection reset",
+    ] {
+        assert_eq!(crate::state::readable_stream_error(plain), plain);
+    }
+}
+
+#[test]
+fn palette_ranks_literal_name_matches_first() {
+    let mut pm = crate::palette_search::PaletteModalState::build(
+        &AppState::default(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let top = |pm: &crate::palette_search::PaletteModalState, n: usize| -> Vec<String> {
+        pm.filtered_indices()
+            .into_iter()
+            .take(n)
+            .map(|i| pm.entries[i].title.clone())
+            .collect()
+    };
+
+    // The start of a command name wins over letters scattered in a description.
+    pm.query = "cop".into();
+    let got = top(&pm, 3);
+    assert_eq!(got, vec!["/copy", "/copy-code", "/copy-answer"], "{got:?}");
+
+    // A leading slash in the query is fine.
+    pm.query = "/mod".into();
+    assert_eq!(top(&pm, 1), vec!["/model"]);
+
+    // The kind lists its entries, and a description word still finds a command.
+    pm.query = "the".into();
+    assert!(top(&pm, 20).iter().any(|t| t == "Theme: brand"));
+    pm.query = "checkpoint".into();
+    assert_eq!(top(&pm, 1), vec!["/undo"]);
+
+    // Scattered letters still match when nothing literal does.
+    pm.query = "cpycd".into();
+    assert_eq!(top(&pm, 1), vec!["/copy-code"]);
+}
+
+#[test]
+fn session_age_reads_in_the_shortest_unit() {
+    use chrono::TimeZone;
+    let now = chrono::Utc
+        .with_ymd_and_hms(2026, 12, 24, 12, 0, 0)
+        .unwrap();
+    let age = |s: &str| crate::render::modals::relative_age(s, now);
+    assert_eq!(age("2026-12-24T11:59:30+00:00"), "now");
+    assert_eq!(age("2026-12-24T11:15:00+00:00"), "45m ago");
+    assert_eq!(age("2026-12-24T07:00:00-02:00"), "3h ago");
+    assert_eq!(age("2026-12-21T10:45:54.992534625+00:00"), "3d ago");
+    assert_eq!(age("2026-09-01T00:00:00+00:00"), "2026-09-01");
+    // A clock that runs behind never shows a negative age.
+    assert_eq!(age("2026-12-24T12:05:00+00:00"), "now");
+    assert_eq!(age("not a date"), "");
+}
+
+#[test]
+fn long_note_opens_at_its_first_line() {
+    use ratatui::backend::TestBackend;
+
+    let mut s = AppState::default();
+    s.push_user("earlier question");
+    let note: Vec<String> = (0..40).map(|i| format!("help row {i:02}")).collect();
+    s.push_system(note.join("\n"));
+    s.show_last_note_from_top = true;
+
+    let mut term = Terminal::new(TestBackend::new(50, 9)).unwrap();
+    term.draw(|f| crate::render::conversation::render_conversation(f, f.area(), &mut s))
+        .unwrap();
+    term.draw(|f| crate::render::conversation::render_conversation(f, f.area(), &mut s))
+        .unwrap();
+    let screen: String = term
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(screen.contains("help row 00"), "note must open at its top");
+    assert!(!screen.contains("help row 39"));
+    assert!(!screen.contains("earlier question"));
+    assert!(!s.show_last_note_from_top, "the request is used once");
+
+    // A note that fits the pane leaves the view at the latest line.
+    let mut short = AppState::default();
+    short.push_user("earlier question");
+    short.push_system("one line");
+    short.show_last_note_from_top = true;
+    term.draw(|f| crate::render::conversation::render_conversation(f, f.area(), &mut short))
+        .unwrap();
+    assert_eq!(short.scroll, 0);
+}

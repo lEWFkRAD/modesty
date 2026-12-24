@@ -32,7 +32,9 @@
       MinVersion="10.0.19041.0"
       MaxVersionTested="10.0.26100.0" />
     <!-- WebView2 Evergreen is a Win32 system runtime (preinstalled on Windows 11),
-         not an MSIX Framework PackageDependency. -->
+         not an MSIX Framework PackageDependency. Cold installs without it
+         are covered by the Evergreen bootstrapper fallback staged next to
+         the app by build-msix.ps1 (-WebView2Bootstrapper). -->
   </Dependencies>
   <Resources>
     <Resource Language="en-US" />
@@ -67,6 +69,9 @@
         Description="Modesty command-line interface"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png"
+        Square71x71Logo="Assets\Square71x71Logo.png"
+        Square310x310Logo="Assets\Square310x310Logo.png"
+        Wide310x150Logo="Assets\Wide310x150Logo.png"
         BackgroundColor="#101418" />
     </Application>
   </Applications>

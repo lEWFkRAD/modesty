@@ -353,6 +353,9 @@ pub(crate) struct AppState {
     pub(crate) max_scroll: usize,
     /// Target scroll offset for kinetic spring easing when `motion_enabled` is true.
     pub(crate) scroll_target: Option<usize>,
+    /// Set when a long note (such as `/help`) was just added: the next frame
+    /// scrolls so the note's first line is at the top of the pane.
+    pub(crate) show_last_note_from_top: bool,
     /// Sub-row floating-point scroll position during smooth scroll easing.
     pub(crate) scroll_pos: f32,
     /// Timestamp of the last scroll interaction (drives subtle scrollbar glow fade).
@@ -471,6 +474,7 @@ impl Default for AppState {
             scroll: 0,
             max_scroll: 0,
             scroll_target: None,
+            show_last_note_from_top: false,
             scroll_pos: 0.0,
             last_scroll_at: None,
             scrollbar_area: None,
@@ -1611,7 +1615,10 @@ impl AppState {
                 self.live_status_expires = None;
                 self.turn_started = None;
                 // Keep the join handle until the producer actually exits.
-                self.push_system(format!("⚠ Error: {}", sanitize_terminal_text(message)));
+                self.push_system(format!(
+                    "⚠ Error: {}",
+                    readable_stream_error(&sanitize_terminal_text(message))
+                ));
             }
         }
     }
@@ -2190,4 +2197,54 @@ pub(crate) async fn persist_model_thinking(runtime: &Arc<ModestyRuntime>) {
         let _ = cfg.save_to(&cfg_path);
     })
     .await;
+}
+
+/// Turn a model transport error into one readable sentence.
+///
+/// Providers answer failures with a JSON body, so the raw error reads as
+/// `local-openai returned HTTP 503: {"error": {"message": "..."}}`. This keeps
+/// the provider, the status and the provider's own message, drops the JSON
+/// wrapping, and adds a next step when the server is simply not answering.
+/// Anything that is not in that shape is returned unchanged.
+pub(crate) fn readable_stream_error(raw: &str) -> String {
+    const MARK: &str = " returned HTTP ";
+    let Some(at) = raw.find(MARK) else {
+        return raw.to_string();
+    };
+    let provider = &raw[..at];
+    let rest = &raw[at + MARK.len()..];
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    let Ok(status) = rest[..digits].parse::<u16>() else {
+        return raw.to_string();
+    };
+    let Some((_, body)) = rest.split_once(": ") else {
+        return raw.to_string();
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(body.trim()) else {
+        return raw.to_string();
+    };
+    let detail = [
+        json.pointer("/error/message"),
+        json.pointer("/error"),
+        json.pointer("/message"),
+        json.pointer("/detail"),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|v| v.as_str())
+    .map(str::trim)
+    .filter(|d| !d.is_empty());
+    let Some(detail) = detail else {
+        return raw.to_string();
+    };
+    let overflow = if rest[digits..].starts_with(" (context overflow)") {
+        ", context overflow"
+    } else {
+        ""
+    };
+    let mut out = format!("{provider} answered HTTP {status}{overflow}: {detail}");
+    if matches!(status, 502..=504) {
+        out.push_str("\nThe model server is not answering. Send again once it is back.");
+    }
+    out
 }

@@ -7,8 +7,8 @@ Two modes:
     a small window.modestyDesktop shim, drives real headless Chrome over CDP and
     writes PNG screenshots plus report.json.
   webkit: launches the real modesty-desktop binary on the current display, checks
-    the child WebKitWebProcess mappings for EGL/GPU libraries and measures idle
-    CPU percent over three seconds.
+    the child WebKitWebProcess mappings for EGL/GPU libraries, waits for startup
+    work to finish and then measures idle CPU percent over three seconds.
 
 Zero third-party Python dependencies. The only external tools are python3,
 google-chrome (headless mode) and the built modesty / modesty-desktop binaries.
@@ -2201,7 +2201,7 @@ def run_webkit(args, modesty_bin: str, out_dir: Path) -> int:
         process_list = [{"pid": p, "comm": proc_comm(p)} for p in descendants]
         log(f"found WebKitWebProcess pid {webkit_pid} ({webkit_name})")
 
-        # Let the first paint settle before sampling idle CPU.
+        # Let the first paint happen before reading the process mappings.
         time.sleep(1.5)
         maps = inspect_maps(webkit_pid)
         has_egl_or_gpu = bool(maps["gpu_hits"])
@@ -2212,6 +2212,29 @@ def run_webkit(args, modesty_bin: str, out_dir: Path) -> int:
         webkit_pids = [p for p in proc_descendants(desktop.pid) if is_webkit_web_process(p)]
         if webkit_pid not in webkit_pids:
             webkit_pids.append(webkit_pid)
+
+        # Startup is not idle: the page loads its scripts, lays out and draws its
+        # backdrop in the first seconds. Wait until one whole second is at or under
+        # the limit before taking the sample. An app that never gets quiet runs into
+        # the timeout and is then sampled anyway, so it still fails below.
+        settle_started = time.monotonic()
+        settle_deadline = settle_started + float(args.settle_timeout)
+        settled = False
+        while time.monotonic() < settle_deadline:
+            before = sum(proc_cpu_ticks(p) for p in webkit_pids)
+            w0 = time.monotonic()
+            time.sleep(1.0)
+            used = sum(proc_cpu_ticks(p) for p in webkit_pids) - before
+            if (used / hz / (time.monotonic() - w0)) * 100.0 <= float(args.idle_cpu_max):
+                settled = True
+                break
+        settle_ms = round((time.monotonic() - settle_started) * 1000)
+        log(
+            f"startup settled after {settle_ms} ms"
+            if settled
+            else f"startup did not settle within {args.settle_timeout} s; sampling anyway"
+        )
+
         all_pids = proc_descendants(desktop.pid)
         cpu_start = {p: proc_cpu_ticks(p) for p in set(webkit_pids + all_pids)}
         t0 = time.monotonic()
@@ -2244,6 +2267,9 @@ def run_webkit(args, modesty_bin: str, out_dir: Path) -> int:
                 "tree_cpu_pct": tree_cpu_pct,
                 "idle_cpu_max": float(args.idle_cpu_max),
                 "cpu_ok": cpu_ok,
+                "settled": settled,
+                "settle_ms": settle_ms,
+                "settle_timeout_s": float(args.settle_timeout),
                 "duration_ms": round((time.time() - started) * 1000),
             }
         )
@@ -2251,12 +2277,13 @@ def run_webkit(args, modesty_bin: str, out_dir: Path) -> int:
             exit_code = 0
             log(
                 f"PASS webkit: gpu_libs={len(maps['gpu_hits'])} "
-                f"software_hits={len(maps['software_hits'])} idle_cpu={idle_cpu_pct}%"
+                f"software_hits={len(maps['software_hits'])} idle_cpu={idle_cpu_pct}% "
+                f"settle_ms={settle_ms}"
             )
         else:
             exit_code = 2
             log(
-                f"FAIL webkit: gpu_ok={gpu_ok} cpu_ok={cpu_ok} "
+                f"FAIL webkit: gpu_ok={gpu_ok} cpu_ok={cpu_ok} settled={settled} "
                 f"idle_cpu={idle_cpu_pct}% (max {args.idle_cpu_max}%)"
             )
     except Exception as exc:  # noqa: BLE001
@@ -2316,6 +2343,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         type=float,
         default=5.0,
         help="Maximum idle WebKitWebProcess CPU percent over 3 seconds (webkit mode).",
+    )
+    parser.add_argument(
+        "--settle-timeout",
+        type=float,
+        default=20.0,
+        help="Longest wait in seconds for startup work to finish before the idle sample (webkit mode).",
     )
     parser.add_argument("--keep-temp", action="store_true", help="Keep the temp workspace.")
     return parser.parse_args(argv)

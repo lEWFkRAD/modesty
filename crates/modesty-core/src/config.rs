@@ -241,6 +241,10 @@ pub struct ModestyConfig {
     pub api_key: Option<String>,
     pub kernel_token_file: Option<String>,
     pub tir_mode: String,
+    /// Name of a remote tool worker on the engine (for example `laptop`) that runs this
+    /// machine's in-loop tool calls. Unset uses the engine host's own worker.
+    #[serde(default)]
+    pub tir_worker: Option<String>,
     pub cwd: String,
     #[serde(default = "default_modesty_data_dir_string")]
     pub data_dir: String,
@@ -506,7 +510,10 @@ fn default_update_channel() -> String {
     crate::updates::DEFAULT_UPDATE_CHANNEL.to_string()
 }
 
-/// Transport provider backing zero-dependency phone-to-gateway connectivity.
+/// Transport provider backing zero-dependency phone-to-gateway connectivity (MOD-873).
+///
+/// Every variant uses only the Modesty app and the customer's Modesty pairing,
+/// with no second dependency app (no VPN/tailnet client) and no third-party account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum TunnelKind {
@@ -532,6 +539,16 @@ impl TunnelKind {
             "cloudflare_platform" | "cloudflare" => Some(TunnelKind::CloudflarePlatform),
             _ => None,
         }
+    }
+
+    /// MOD-873 invariant: no variant may require a second dependency app.
+    pub fn requires_second_app(self) -> bool {
+        false
+    }
+
+    /// MOD-873 invariant: no variant may require a third-party account.
+    pub fn requires_third_party_account(self) -> bool {
+        false
     }
 }
 
@@ -662,6 +679,7 @@ impl Default for ModestyConfig {
             api_key: None,
             kernel_token_file: None,
             tir_mode: DEFAULT_TIR_MODE.to_string(),
+            tir_worker: None,
             cwd: std::env::current_dir()
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_else(|_| ".".to_string()),
@@ -828,6 +846,10 @@ impl ModestyConfig {
         default_barbatos_packs_dir()
     }
 
+    /// Effective MOD-873 tunnel config: `MODESTY_TUNNEL_PROVIDER` /
+    /// `MODESTY_RELAY_URL` override the file, unknown providers are ignored
+    /// (fail-safe to the configured value), and an empty relay URL falls
+    /// back to the default relay.
     pub fn resolved_tunnel(&self) -> TunnelConfig {
         let mut cfg = self.tunnel.clone();
         if let Ok(env_provider) = std::env::var("MODESTY_TUNNEL_PROVIDER") {
@@ -835,15 +857,16 @@ impl ModestyConfig {
                 cfg.provider = kind;
             }
         }
-        if let Ok(env_relay) = std::env::var("MODESTY_RELAY_URL") {
-            let trimmed = env_relay.trim();
-            if !trimmed.is_empty() {
-                cfg.relay_url = trimmed.trim_end_matches('/').to_string();
+        match std::env::var("MODESTY_RELAY_URL") {
+            Ok(v) if !v.trim().is_empty() => {
+                cfg.relay_url = v.trim().trim_end_matches('/').to_string();
             }
-        } else if cfg.relay_url.trim().is_empty() {
-            cfg.relay_url = DEFAULT_RELAY_URL.to_string();
-        } else {
-            cfg.relay_url = cfg.relay_url.trim().trim_end_matches('/').to_string();
+            _ if cfg.relay_url.trim().is_empty() => {
+                cfg.relay_url = DEFAULT_RELAY_URL.to_string();
+            }
+            _ => {
+                cfg.relay_url = cfg.relay_url.trim().trim_end_matches('/').to_string();
+            }
         }
         cfg
     }
@@ -1282,6 +1305,7 @@ impl From<&ModestyConfig> for LlmClientConfig {
             api_key: cfg.api_key.clone(),
             kernel_token_file: cfg.kernel_token_file.clone(),
             tir_mode: cfg.tir_mode.clone(),
+            tir_worker: cfg.tir_worker.clone(),
             cwd: cfg.cwd.clone(),
             max_tokens: cfg.max_tokens,
             reasoning_budget_tokens: cfg.reasoning_budget_tokens,
@@ -1345,6 +1369,37 @@ mod config_tests {
         assert_eq!(names, 2, "no temporary file left behind");
     }
 
+    #[test]
+    fn tunnel_kind_round_trips_and_defaults_to_relay() {
+        assert_eq!(TunnelKind::default(), TunnelKind::SelfHostedRelay);
+        assert_eq!(
+            TunnelKind::parse_str("cloudflare"),
+            Some(TunnelKind::CloudflarePlatform)
+        );
+        assert_eq!(
+            TunnelKind::parse_str(" relay "),
+            Some(TunnelKind::SelfHostedRelay)
+        );
+        assert_eq!(TunnelKind::parse_str("tailscale"), None);
+        let cfg = TunnelConfig::default();
+        assert_eq!(cfg.relay_url, DEFAULT_RELAY_URL);
+        assert!(!cfg.provider.requires_second_app());
+        assert!(!cfg.provider.requires_third_party_account());
+    }
+
+    #[test]
+    fn legacy_config_without_tunnel_table_deserializes() {
+        // Existing config.toml files predate [tunnel]; serde default must apply.
+        let serialized = toml::to_string(&ModestyConfig::default()).unwrap();
+        let without_tunnel: String = serialized
+            .lines()
+            .filter(|l| !l.starts_with("provider") && !l.starts_with("relay_url"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let cfg: ModestyConfig = toml::from_str(&without_tunnel).unwrap();
+        assert_eq!(cfg.tunnel.provider, TunnelKind::SelfHostedRelay);
+        assert_eq!(cfg.tunnel.relay_url, DEFAULT_RELAY_URL);
+    }
     #[test]
     fn resolve_secret_handle_parses_and_resolves_vault_entries() {
         let mut vault = SecretVault::in_memory();
@@ -1634,6 +1689,75 @@ mod config_tests {
         assert_eq!(
             OutputMode::strip_turn_suffix_overlay(&user_header_with_real_overlay),
             user_header_only
+        );
+    }
+
+    #[test]
+    fn windows_local_app_data_paths_pin_identically_in_sandbox_and_host() {
+        let home = Path::new("/home/should/not/be/used");
+        for _sandbox in [true, false] {
+            assert_eq!(
+                resolve_platform_data_dir(
+                    true,
+                    Some(r"C:\Users\Jeff\AppData\Local"),
+                    Some("/xdg"),
+                    Some(home),
+                    &["Modesty"],
+                    &["modesty"],
+                    &[".modesty"],
+                ),
+                PathBuf::from(r"C:\Users\Jeff\AppData\Local").join("Modesty"),
+            );
+            assert_eq!(
+                resolve_platform_data_dir(
+                    true,
+                    Some(r"C:\Users\Jeff\AppData\Local"),
+                    None,
+                    Some(home),
+                    &["Barbatos", "packs"],
+                    &["barbatos", "packs"],
+                    &[".local", "share", "barbatos", "packs"],
+                ),
+                PathBuf::from(r"C:\Users\Jeff\AppData\Local")
+                    .join("Barbatos")
+                    .join("packs"),
+            );
+        }
+        // Blank LOCALAPPDATA with no home falls back to an absolute temp dir.
+        let win_blank = resolve_platform_data_dir(
+            true,
+            Some("  "),
+            None,
+            None,
+            &["Modesty"],
+            &["modesty"],
+            &[".modesty"],
+        );
+        assert!(win_blank.is_absolute());
+        assert!(win_blank.ends_with("Modesty"));
+        assert_eq!(
+            resolve_platform_data_dir(
+                false,
+                None,
+                Some("/data"),
+                Some(home),
+                &["Modesty"],
+                &["modesty"],
+                &[".modesty"]
+            ),
+            PathBuf::from("/data").join("modesty"),
+        );
+        assert_eq!(
+            resolve_platform_data_dir(
+                false,
+                None,
+                None,
+                Some(home),
+                &["Modesty"],
+                &["modesty"],
+                &[".modesty"]
+            ),
+            home.join(".modesty"),
         );
     }
 }

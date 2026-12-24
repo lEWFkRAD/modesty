@@ -1939,19 +1939,36 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
   --ink-drop-display-dark: rgba(0, 0, 0, 0.84);
   --ink-emboss-body: -0.45px -0.65px 0 var(--ink-specular-dark), 0.65px 1.1px 0.8px var(--ink-drop-dark);
   --ink-emboss-display: -0.6px -0.9px 0 var(--ink-specular-display-dark), 0.9px 1.45px 1.15px var(--ink-drop-display-dark), 0 0 0.5px rgba(255, 252, 246, 0.14);
+  --ink-emboss-live: -0.45px -0.65px 0 var(--ink-specular-dark), 0.65px 1.1px 0 var(--ink-drop-dark);
+  --ink-tip: #ffffff;
 }
 body[data-theme="instrument"], body[data-theme="nocturne-paper"], body[data-theme="daylight"], body[data-theme="rose"], body[data-theme="sage"], body[data-theme="classic-light"] {
   --ink-emboss-body: -0.45px -0.65px 0 rgba(255, 255, 255, 0.84), 0.6px 1px 0.75px rgba(18, 16, 14, 0.24);
   --ink-emboss-display: -0.65px -0.95px 0 rgba(255, 255, 255, 0.92), 0.9px 1.35px 1.1px rgba(18, 16, 14, 0.30);
+  --ink-emboss-live: -0.45px -0.65px 0 rgba(255, 255, 255, 0.84), 0.6px 1px 0 rgba(18, 16, 14, 0.24);
+  --ink-tip: var(--accent); /* white ink would vanish on light paper */
 }
+/* Light themes whose own messages sit on a dark bubble need the dark-paper variant there. */
+:is(body[data-theme="instrument"], body[data-theme="classic-light"]) .msg-row.user .bubble {
+  --ink-emboss-body: -0.45px -0.65px 0 var(--ink-specular-dark), 0.65px 1.1px 0.8px var(--ink-drop-dark);
+}
+/* Raised struck-ink typewriter lettering: a light edge at the top left, a soft shadow at the lower right.
+   ui-core.test.mjs checks that these rules use the tokens, so a restyle cannot drop the look unnoticed. */
 .msg-row.assistant .bubble, .msg-row.assistant .bubble p, .msg-row.assistant .bubble li, .msg-row.assistant .bubble blockquote, .msg-row.user .bubble, .composer-card textarea, .split-msg-input, #msg {
-  text-shadow: none;
-  letter-spacing: 0.005em;
+  text-shadow: var(--ink-emboss-body);
+  letter-spacing: 0.012em;
   font-variant-numeric: tabular-nums;
 }
 .msg-row.assistant .bubble h1, .msg-row.assistant .bubble h2, .msg-row.assistant .bubble h3, .brand-name, .empty-heading, .topbar-title, .page-intro h2, .nocturne-modal-head h3, .conn-modal-head h3 {
-  text-shadow: none;
-  letter-spacing: -0.01em;
+  text-shadow: var(--ink-emboss-display);
+  letter-spacing: 0.02em;
+}
+/* The block being typed is redrawn on every frame, and blur is the costly part of the look.
+   It keeps the same raised edges without blur until it is finished. */
+.md-tail:has(.ink-cursor) {
+  --ink-emboss-body: var(--ink-emboss-live);
+  --ink-emboss-display: var(--ink-emboss-live);
+  text-shadow: var(--ink-emboss-live);
 }
 .msg-row .bubble pre, .msg-row .bubble pre *, .msg-row .bubble code, .msg-row .bubble kbd { text-shadow: none; letter-spacing: normal; }
 @media (prefers-reduced-transparency: reduce) {

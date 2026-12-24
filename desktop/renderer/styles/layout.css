@@ -916,28 +916,40 @@ body[data-sys-state="alert"] .condition-pill { background: var(--red-dim); color
   to { opacity: 1; transform: translateY(0); }
 }
 .msg-row.user .bubble { position: relative; overflow: hidden; }
+/* Fresh ink: the newest letters are typed in glowing colour, then cool down to raised black ink.
+   Themes may leave out --tir and --secondary. Without the fallbacks the gradient would be dropped
+   there and the newest letters would be invisible. */
 .ink-wake {
-  color: color-mix(in srgb, var(--text) 84%, var(--accent) 16%);
-  transition: color 0.32s ease-out;
+  background: linear-gradient(90deg, var(--text) 0%, var(--tir, var(--accent)) 30%, var(--secondary, var(--accent)) 64%, var(--accent) 88%, var(--ink-tip) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  text-shadow: none;
+  filter: drop-shadow(0 0 7px color-mix(in srgb, var(--accent) 42%, transparent));
 }
-.ink-wake.cooling { animation: inkPhosphorCool 0.38s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+.ink-wake.cooling {
+  color: inherit;
+  text-shadow: inherit;
+  filter: none;
+  animation: inkPhosphorCool 0.85s cubic-bezier(0.22, 1, 0.36, 1);
+}
 @keyframes inkPhosphorCool {
-  from { color: color-mix(in srgb, var(--text) 82%, var(--accent) 18%); }
-  to { color: var(--text); }
+  from { color: transparent; text-shadow: none; filter: drop-shadow(0 0 7px color-mix(in srgb, var(--accent) 42%, transparent)); }
 }
 .ink-cursor {
   display: inline-block;
-  width: 2px;
-  height: 1.02em;
+  width: 2.5px;
+  height: 1.05em;
   margin-left: 2px;
   vertical-align: -0.14em;
-  border-radius: 99px;
-  background: var(--accent);
-  animation: inkCursorPulse 0.85s ease-in-out infinite;
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--ink-tip), var(--accent) 45%, var(--secondary, var(--accent)));
+  box-shadow: 0 0 8px var(--accent), 0 0 14px color-mix(in srgb, var(--secondary, var(--accent)) 65%, transparent);
+  animation: inkCursorPulse 0.75s ease-in-out infinite;
 }
 @keyframes inkCursorPulse {
-  0%, 100% { opacity: 0.92; }
-  50% { opacity: 0.22; }
+  0%, 100% { opacity: 1; transform: scaleY(1); }
+  50% { opacity: 0.42; transform: scaleY(0.82); }
 }
 .reasoning-panel { transition: border-color 0.2s ease; }
 .reasoning-panel.thinking { border-color: var(--border-strong); }
@@ -948,6 +960,7 @@ body[data-sys-state="alert"] .condition-pill { background: var(--red-dim); color
 .composer-hairline { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .view.active, .split-inspector:not(.hidden), .omnibox-modal, .conn-modal, .nocturne-modal, .reasoning-panel.open .reasoning-body, .tir-activity.expanded .tir-chips-tray, .empty-heading, .ink-wake.cooling, .ink-cursor, .msg-row.user.entering { animation: none !important; transition: none !important; }
+  .ink-wake { background: none; color: inherit; text-shadow: inherit; filter: none; }
 }
 .attach-tray { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 2px 4px; }
 .attach-btn { width: 28px; height: 28px; color: var(--text-muted); display: inline-grid; place-items: center; cursor: pointer; user-select: none; }

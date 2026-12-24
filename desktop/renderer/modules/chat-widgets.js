@@ -98,6 +98,15 @@ function decorateInkTip(bub, cooling = false) {
     wake.className = cooling ? 'ink-wake cooling' : 'ink-wake';
     wake.textContent = val.slice(splitAt);
     frag.appendChild(wake);
+    if (cooling) {
+      // Once dry, the letters are ordinary text again; the colour behind them would show at their edges.
+      wake.addEventListener('animationend', () => {
+        const parent = wake.parentNode;
+        if (!parent) return;
+        wake.replaceWith(wake.textContent);
+        parent.normalize();
+      }, { once: true });
+    }
     if (!cooling) {
       const cur = document.createElement('span');
       cur.className = 'ink-cursor';

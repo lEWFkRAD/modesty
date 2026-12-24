@@ -734,7 +734,7 @@ body[data-theme] .split-chat-pane .composer-card:focus-within {
   font-size: 14.5px;
   line-height: 1.45;
   padding: 3px 2px;
-  text-shadow: none;
+  text-shadow: var(--ink-emboss-body);
 }
 .split-chat-pane .composer-card textarea {
   grid-column: 1;
@@ -1108,13 +1108,13 @@ body[data-active-view="chat"] .m01-exp-key[data-m01-mode="chat"] { display: none
   font-weight: 500;
   letter-spacing: 0;
   color: var(--text);
-  text-shadow: none;
+  text-shadow: var(--ink-emboss-body);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .m01-exp-key.is-active .m01-ek-label { font-weight: 600; }
-.m01-ek-sub { font-family: var(--font-sans); font-size: 12px; color: var(--text-muted); text-shadow: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.m01-ek-sub { font-family: var(--font-sans); font-size: 12px; color: var(--text-muted); text-shadow: var(--ink-emboss-body); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Popover Focus & Reduced-Motion Polish */
 .m01-exp-trigger:focus-visible, .m01-exp-key:focus-visible, .m01-hw-mrow:focus-visible, .m01-effort-opt:focus-visible, .m01-sess-cta:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) {

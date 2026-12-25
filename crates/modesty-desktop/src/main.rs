@@ -35,15 +35,6 @@ const ALLOWED_OPEN_EXTS: &[&str] = &[
     "go", "sql", "xlsx", "docx", "pptx",
 ];
 
-const ALLOWED_VOICE_CLIPS: &[&str] = &[
-    "intro",
-    "purpose",
-    "boundaries",
-    "voice_devices",
-    "engine",
-    "commission",
-];
-
 #[derive(Debug)]
 enum UserEvent {
     Ipc { id: u64, cmd: String, args: Value },
@@ -64,8 +55,6 @@ struct AppConfig {
     client_origin: String,
     glass_window: bool,
     backend_child: Arc<Mutex<Option<Child>>>,
-    voice_child: Arc<Mutex<Option<Child>>>,
-    voice_gen: Arc<AtomicU64>,
 }
 
 const MAX_CACHED_ASSET_BYTES: u64 = 2 * 1024 * 1024;
@@ -903,78 +892,6 @@ fn send_ipc_emit(webview: &WebView, channel: &str, payload: &Value) {
     let _ = webview.evaluate_script(&js);
 }
 
-fn resolve_voice_clip_path(desktop_dir: &Path, clip: &str) -> Option<PathBuf> {
-    let trimmed = clip.trim();
-    if !ALLOWED_VOICE_CLIPS.contains(&trimmed) {
-        return None;
-    }
-    let candidate = desktop_dir
-        .join("renderer")
-        .join("assets")
-        .join("voice")
-        .join(format!("{trimmed}.mp3"));
-    if candidate.is_file() {
-        Some(candidate)
-    } else {
-        None
-    }
-}
-
-fn stop_native_voice_clip(voice_child: &Arc<Mutex<Option<Child>>>, voice_gen: &Arc<AtomicU64>) {
-    voice_gen.fetch_add(1, Ordering::SeqCst);
-    if let Ok(mut guard) = voice_child.lock() {
-        if let Some(mut child) = guard.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
-fn spawn_native_voice_player(path: &Path) -> Option<(&'static str, Child)> {
-    #[cfg(target_os = "linux")]
-    {
-        let candidates: &[(&str, &[&str])] = &[
-            (
-                "mpv",
-                &["--no-video", "--really-quiet", "--audio-display=no"],
-            ),
-            ("mpg123", &["-q"]),
-            ("ffplay", &["-nodisp", "-autoexit", "-loglevel", "quiet"]),
-            ("pw-play", &[]),
-        ];
-        for (bin, flags) in candidates {
-            let mut cmd = Command::new(bin);
-            for f in *flags {
-                cmd.arg(f);
-            }
-            cmd.arg(path)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            if let Ok(child) = cmd.spawn() {
-                return Some((bin, child));
-            }
-        }
-        None
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let child = Command::new("afplay")
-            .arg(path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
-        Some(("afplay", child))
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = path;
-        None
-    }
-}
-
 struct IpcCtx<'a> {
     cfg: &'a AppConfig,
     window: &'a Window,
@@ -1109,85 +1026,6 @@ fn handle_ipc(ctx: IpcCtx<'_>, id: u64, cmd: &str, args: Value) {
                 .and_then(|exe| Command::new(exe).arg("--widget").spawn().ok())
                 .is_some();
             send_ipc_reply(webview, id, true, &json!({ "ok": ok }));
-        }
-        "desktop:play-voice-clip" => {
-            let clip = args
-                .get("clip")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            stop_native_voice_clip(&cfg.voice_child, &cfg.voice_gen);
-            // Without a desktop folder on disk the page plays the clip itself.
-            let Some(path) = cfg
-                .desktop_dir
-                .as_deref()
-                .and_then(|dir| resolve_voice_clip_path(dir, &clip))
-            else {
-                send_ipc_reply(
-                    webview,
-                    id,
-                    true,
-                    &json!({ "ok": false, "error": "clip not found" }),
-                );
-                return;
-            };
-            let Some((player, child)) = spawn_native_voice_player(&path) else {
-                send_ipc_reply(
-                    webview,
-                    id,
-                    true,
-                    &json!({ "ok": false, "error": "no native audio player available" }),
-                );
-                return;
-            };
-            let my_gen = cfg.voice_gen.load(Ordering::SeqCst);
-            if let Ok(mut guard) = cfg.voice_child.lock() {
-                *guard = Some(child);
-            }
-            let voice_child_bg = cfg.voice_child.clone();
-            let voice_gen_bg = cfg.voice_gen.clone();
-            let proxy_bg = proxy.clone();
-            let clip_bg = clip.clone();
-            std::thread::spawn(move || loop {
-                std::thread::sleep(Duration::from_millis(80));
-                if voice_gen_bg.load(Ordering::SeqCst) != my_gen {
-                    break;
-                }
-                let finished = if let Ok(mut guard) = voice_child_bg.lock() {
-                    match guard.as_mut() {
-                        Some(child) => match child.try_wait() {
-                            Ok(Some(_)) | Err(_) => {
-                                *guard = None;
-                                true
-                            }
-                            Ok(None) => false,
-                        },
-                        None => true,
-                    }
-                } else {
-                    true
-                };
-                if finished {
-                    if voice_gen_bg.load(Ordering::SeqCst) == my_gen {
-                        let _ = proxy_bg.send_event(UserEvent::IpcEmit {
-                            channel: "modesty:voice-ended".to_string(),
-                            payload: json!({ "clip": clip_bg, "gen": my_gen }),
-                        });
-                    }
-                    break;
-                }
-            });
-            send_ipc_reply(
-                webview,
-                id,
-                true,
-                &json!({ "ok": true, "player": player, "gen": my_gen }),
-            );
-        }
-        "desktop:stop-voice-clip" => {
-            stop_native_voice_clip(&cfg.voice_child, &cfg.voice_gen);
-            send_ipc_reply(webview, id, true, &json!({ "ok": true }));
         }
         "desktop:relaunch" => {
             if let Ok(exe) = std::env::current_exe() {
@@ -1603,8 +1441,6 @@ fn main() -> wry::Result<()> {
         client_origin: hostname_str(),
         glass_window,
         backend_child: backend_child.clone(),
-        voice_child: Arc::new(Mutex::new(None)),
-        voice_gen: Arc::new(AtomicU64::new(0)),
     };
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
@@ -1851,7 +1687,6 @@ fn main() -> wry::Result<()> {
                 *control_flow = ControlFlow::Exit;
             }
             Event::LoopDestroyed => {
-                stop_native_voice_clip(&cfg.voice_child, &cfg.voice_gen);
                 if let Ok(mut guard) = cfg.backend_child.lock() {
                     if let Some(mut child) = guard.take() {
                         let _ = child.kill();
@@ -1867,23 +1702,6 @@ fn main() -> wry::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn resolve_voice_clip_path_enforces_strict_allowlist() {
-        let dir = temp_dir("voice-clips");
-        let voice_dir = dir.join("renderer/assets/voice");
-        fs::create_dir_all(&voice_dir).unwrap();
-        fs::write(voice_dir.join("intro.mp3"), b"fake-mp3").unwrap();
-        fs::write(voice_dir.join("secret.mp3"), b"secret").unwrap();
-
-        assert!(resolve_voice_clip_path(&dir, "intro").is_some());
-        assert!(resolve_voice_clip_path(&dir, "purpose").is_none());
-        assert!(resolve_voice_clip_path(&dir, "secret").is_none());
-        assert!(resolve_voice_clip_path(&dir, "../intro").is_none());
-        assert!(resolve_voice_clip_path(&dir, "intro.mp3").is_none());
-
-        let _ = fs::remove_dir_all(&dir);
-    }
 
     #[test]
     fn media_permissions_default_deny_until_explicitly_granted() {

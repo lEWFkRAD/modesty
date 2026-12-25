@@ -63,9 +63,6 @@
     relaunch: () => invoke('desktop:relaunch'),
     installUpdate: (opts) => invoke('desktop:install-update', opts || {}),
     onUpdateProgress: (cb) => on('modesty:update-progress', cb),
-    playVoiceClip: (clip) => invoke('desktop:play-voice-clip', { clip: String(clip || '') }),
-    stopVoiceClip: () => invoke('desktop:stop-voice-clip'),
-    onVoiceEnded: (cb) => on('modesty:voice-ended', cb),
     logError: (source, message, detail) =>
       invoke('desktop:log-error', { source: String(source || ''), message: String(message || ''), detail: String(detail || '') }),
     minimize: () => invoke('window:minimize'),

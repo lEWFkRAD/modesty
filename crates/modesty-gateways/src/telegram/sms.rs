@@ -8,7 +8,7 @@ use axum::{
 };
 use modesty_core::{ModestyRuntime, StreamEvent};
 
-use super::{gw_state, parse_str_csv, xml_escape};
+use super::{gw_state, parse_str_csv, sms_sender_allowed, xml_escape};
 use crate::{compute_twilio_signature, constant_time_eq, is_public_host};
 
 /// Twilio SMS webhook (`POST /api/sms/twilio`) returning TwiML XML.
@@ -149,7 +149,8 @@ pub(crate) async fn api_sms_twilio(
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
 
-    if !allowed.is_empty() && !allowed.iter().any(|p| p == &from) {
+    // SMS turns run with the owner's tools, so a blank list lets nobody in.
+    if !sms_sender_allowed(&allowed, &from) {
         let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response></Response>".to_string();
         return ([(header::CONTENT_TYPE, "application/xml")], xml).into_response();
     }

@@ -354,11 +354,14 @@ pub(crate) async fn api_configure_discord(
         old.abort();
     }
     let mut started = false;
+    let mut error = None;
     if req.enable {
         let channels = parse_str_csv(&req.channel_ids);
-        if let Some(tok) = token {
+        let allowed_users = parse_str_csv(&req.allowed_user_ids);
+        if allowed_users.is_empty() {
+            error = Some(DISCORD_NEEDS_ALLOWED_USERS);
+        } else if let Some(tok) = token {
             if !channels.is_empty() {
-                let allowed_users = parse_str_csv(&req.allowed_user_ids);
                 let rt_clone = rt.clone();
                 g.discord = Some(tokio::spawn(async move {
                     if let Err(e) =
@@ -371,7 +374,9 @@ pub(crate) async fn api_configure_discord(
             }
         }
     }
-    Ok(Json(json!({"ok": true, "running": started})))
+    Ok(Json(
+        json!({"ok": true, "running": started, "error": error}),
+    ))
 }
 
 pub(crate) async fn api_configure_sms(
@@ -400,7 +405,12 @@ pub(crate) async fn api_configure_sms(
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     }
     rt.sync_redactor().await;
-    Ok(Json(json!({"ok": true, "webhook_path": "/api/sms/twilio"})))
+    let warning = parse_str_csv(&req.allowed_from)
+        .is_empty()
+        .then_some(SMS_NEEDS_ALLOWED_SENDERS);
+    Ok(Json(
+        json!({"ok": true, "webhook_path": "/api/sms/twilio", "warning": warning}),
+    ))
 }
 
 mod bot;
@@ -439,6 +449,24 @@ pub(crate) fn merge_allowed_chat_ids(
 /// Telegram chat allowlist decision. Fails closed: an empty allowlist denies every chat.
 pub(crate) fn telegram_chat_allowed(allowed: &[i64], chat_id: i64) -> bool {
     !allowed.is_empty() && allowed.contains(&chat_id)
+}
+
+/// Shown when Discord is turned on without an allowed-user list.
+pub(crate) const DISCORD_NEEDS_ALLOWED_USERS: &str =
+    "Add at least one allowed Discord user ID. Discord stays off while the list is blank.";
+
+/// Discord author allowlist decision. Fails closed: an empty allowlist denies every author.
+pub(crate) fn discord_user_allowed(allowed: &[String], author_id: &str) -> bool {
+    !author_id.is_empty() && allowed.iter().any(|id| id == author_id)
+}
+
+/// Shown when SMS settings are saved without an allowed-sender list.
+pub(crate) const SMS_NEEDS_ALLOWED_SENDERS: &str =
+    "Add at least one allowed sender number. Texts are ignored while the list is blank.";
+
+/// SMS sender allowlist decision. Fails closed: an empty allowlist denies every number.
+pub(crate) fn sms_sender_allowed(allowed: &[String], from: &str) -> bool {
+    !from.is_empty() && allowed.iter().any(|n| n == from)
 }
 
 pub async fn autostart_configured_gateways_with_state(state: AppState) {
@@ -492,4 +520,189 @@ pub async fn autostart_configured_gateways_with_state(state: AppState) {
     }
     drop(g);
     state.peer_workers.ensure_peer_worker_started(runtime).await;
+}
+
+#[cfg(test)]
+mod discord_allowlist_tests {
+    use super::*;
+    use modesty_core::ModestyConfig;
+
+    #[test]
+    fn discord_allowlist_fails_closed_when_empty() {
+        assert!(!discord_user_allowed(&[], "111"));
+        assert!(!discord_user_allowed(&[], ""));
+    }
+
+    #[test]
+    fn discord_allowlist_allows_only_listed_users() {
+        let allowed = parse_str_csv("111, 222");
+        assert!(discord_user_allowed(&allowed, "111"));
+        assert!(discord_user_allowed(&allowed, "222"));
+        assert!(!discord_user_allowed(&allowed, "333"));
+        assert!(!discord_user_allowed(&allowed, ""));
+    }
+
+    fn test_runtime(tag: &str) -> (std::path::PathBuf, Arc<ModestyRuntime>) {
+        let dir = std::env::temp_dir().join(format!("modesty-{tag}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = ModestyConfig {
+            data_dir: dir.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let vault = modesty_secrets::SecretVault::open_or_create_auto(&dir, None).unwrap();
+        let rt = ModestyRuntime::init(cfg, vault).unwrap();
+        (dir, rt)
+    }
+
+    /// The gateway returns before any network call when nobody is allowed.
+    #[tokio::test]
+    async fn discord_gateway_refuses_to_run_without_allowed_users() {
+        let (dir, rt) = test_runtime("discord-run");
+        let err = run_discord_gateway(rt, "unused".into(), vec!["1".into()], Vec::new())
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), DISCORD_NEEDS_ALLOWED_USERS);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Saving Discord settings with a blank list keeps the bridge off and says why.
+    #[tokio::test]
+    async fn configure_discord_with_blank_allowlist_stays_off() {
+        let (dir, rt) = test_runtime("discord-cfg");
+        for blank in ["", "  ", " , ,"] {
+            let req: DiscordConfigReq = serde_json::from_value(json!({
+                "bot_token": "test-token",
+                "channel_ids": "1",
+                "allowed_user_ids": blank,
+                "enable": true,
+            }))
+            .unwrap();
+            let Json(body) = api_configure_discord(State(rt.clone()), Json(req))
+                .await
+                .unwrap();
+            assert_eq!(body["running"], false);
+            assert_eq!(body["error"], DISCORD_NEEDS_ALLOWED_USERS);
+        }
+        assert!(gw_state().lock().await.discord.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod sms_allowlist_tests {
+    use super::*;
+    use axum::extract::Form;
+    use axum::http::{HeaderMap, HeaderValue};
+    use axum::response::IntoResponse;
+    use modesty_core::ModestyConfig;
+    use std::collections::BTreeMap;
+
+    const EMPTY_TWIML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response></Response>";
+    const WEBHOOK_URL: &str = "https://sms.example.test/api/sms/twilio";
+
+    #[test]
+    fn sms_allowlist_fails_closed_when_empty() {
+        assert!(!sms_sender_allowed(&[], "+15550001111"));
+        assert!(!sms_sender_allowed(&[], ""));
+    }
+
+    #[test]
+    fn sms_allowlist_allows_only_listed_numbers() {
+        let allowed = parse_str_csv("+15550001111, +15550002222");
+        assert!(sms_sender_allowed(&allowed, "+15550001111"));
+        assert!(sms_sender_allowed(&allowed, "+15550002222"));
+        assert!(!sms_sender_allowed(&allowed, "+15550003333"));
+        assert!(!sms_sender_allowed(&allowed, ""));
+    }
+
+    fn test_runtime(tag: &str) -> (std::path::PathBuf, Arc<ModestyRuntime>) {
+        let dir = std::env::temp_dir().join(format!("modesty-{tag}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = ModestyConfig {
+            data_dir: dir.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let vault = modesty_secrets::SecretVault::open_or_create_auto(&dir, None).unwrap();
+        let rt = ModestyRuntime::init(cfg, vault).unwrap();
+        (dir, rt)
+    }
+
+    async fn save_sms(rt: &Arc<ModestyRuntime>, allowed_from: &str) -> Value {
+        let req: SmsConfigReq = serde_json::from_value(json!({
+            "account_sid": "ACtest",
+            "auth_token": "test-auth-token",
+            "from_number": "+15550009999",
+            "allowed_from": allowed_from,
+        }))
+        .unwrap();
+        let Json(body) = api_configure_sms(State(rt.clone()), Json(req))
+            .await
+            .unwrap();
+        body
+    }
+
+    /// A correctly signed text, as Twilio would deliver it.
+    async fn signed_text(rt: &Arc<ModestyRuntime>, from: &str, text: &str) -> String {
+        let mut params = BTreeMap::new();
+        params.insert("From".to_string(), from.to_string());
+        params.insert("Body".to_string(), text.to_string());
+        params.insert(
+            "MessageSid".to_string(),
+            format!("SM{}", uuid::Uuid::new_v4().simple()),
+        );
+        let sig = crate::compute_twilio_signature("test-auth-token", WEBHOOK_URL, &params);
+        let mut headers = HeaderMap::new();
+        headers.insert("x-twilio-signature", HeaderValue::from_str(&sig).unwrap());
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        headers.insert("host", HeaderValue::from_static("sms.example.test"));
+        let resp = api_sms_twilio(
+            State(rt.clone()),
+            headers,
+            "/api/sms/twilio".parse().unwrap(),
+            Form(params),
+        )
+        .await
+        .into_response();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    /// Saving SMS settings with a blank list says texts will be ignored.
+    #[tokio::test]
+    async fn configure_sms_with_blank_allowlist_warns() {
+        let (dir, rt) = test_runtime("sms-cfg");
+        for blank in ["", "  ", " , ,"] {
+            let body = save_sms(&rt, blank).await;
+            assert_eq!(body["ok"], true);
+            assert_eq!(body["warning"], SMS_NEEDS_ALLOWED_SENDERS);
+        }
+        let body = save_sms(&rt, "+15550001111").await;
+        assert!(body["warning"].is_null());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// With a blank list, a signed text gets an empty reply and runs nothing.
+    #[tokio::test]
+    async fn signed_text_is_ignored_while_allowlist_is_blank() {
+        let (dir, rt) = test_runtime("sms-blank");
+        save_sms(&rt, "").await;
+        for text in ["/rsi", "/new", "approve abc"] {
+            assert_eq!(signed_text(&rt, "+15550001111", text).await, EMPTY_TWIML);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Only a listed number is answered.
+    #[tokio::test]
+    async fn signed_text_is_answered_only_for_listed_numbers() {
+        let (dir, rt) = test_runtime("sms-listed");
+        save_sms(&rt, "+15550001111").await;
+        assert_eq!(signed_text(&rt, "+15550003333", "/rsi").await, EMPTY_TWIML);
+        let reply = signed_text(&rt, "+15550001111", "/rsi").await;
+        assert!(reply.contains("<Message>Modesty RSI:"), "{reply}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

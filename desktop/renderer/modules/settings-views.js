@@ -170,7 +170,9 @@ async function saveDiscord(enable) {
     if (!r.ok) {
       msg.textContent = `⚠ ${d.error || `HTTP ${r.status}`}`;
     } else {
-      msg.textContent = d.running ? 'Connected!' : (enable ? 'Saved' : 'Disconnected');
+      msg.textContent = d.running
+        ? 'Connected!'
+        : (!enable ? 'Disconnected' : (d.error ? `⚠ ${d.error}` : 'Saved'));
     }
   } catch (err) {
     msg.textContent = `⚠ ${err.message}`;
@@ -198,7 +200,7 @@ async function saveSms() {
       return;
     }
     $('#sms-token').value = '';
-    msg.textContent = 'Saved in encrypted vault!';
+    msg.textContent = d.warning ? `⚠ Saved. ${d.warning}` : 'Saved in encrypted vault!';
     loadGateways();
   } catch (err) {
     msg.textContent = `⚠ ${err.message}`;

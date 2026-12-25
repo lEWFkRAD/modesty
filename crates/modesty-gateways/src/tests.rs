@@ -997,6 +997,8 @@ async fn twilio_hmac_validation() {
     vault
         .set("sms", "auth_token", "twilio-secret-token")
         .unwrap();
+    // A blank list lets nobody in, so list the number this test texts from.
+    vault.set("sms", "allowed_from", "+15551234567").unwrap();
     let rt = ModestyRuntime::init(cfg, vault).unwrap();
     let app = build_router(rt);
 

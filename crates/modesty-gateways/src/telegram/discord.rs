@@ -7,6 +7,8 @@ use modesty_core::{ModestyRuntime, StreamEvent};
 use serde_json::{json, Value};
 use tracing::info;
 
+use super::{discord_user_allowed, DISCORD_NEEDS_ALLOWED_USERS};
+
 /// Discord Bot REST channel poller (zero extra WS crates, supports `!approve`, `!deny`, `!good`, `!bad`, `!rsi`, `!new`).
 pub async fn run_discord_gateway(
     runtime: Arc<ModestyRuntime>,
@@ -14,6 +16,10 @@ pub async fn run_discord_gateway(
     channel_ids: Vec<String>,
     allowed_user_ids: Vec<String>,
 ) -> Result<()> {
+    // Discord turns run with the owner's tools, so never start open to a whole channel.
+    if allowed_user_ids.is_empty() {
+        anyhow::bail!(DISCORD_NEEDS_ALLOWED_USERS);
+    }
     let client = crate::build_http_client(
         Some(Duration::from_secs(10)),
         Some(Duration::from_secs(30)),
@@ -127,8 +133,7 @@ pub async fn run_discord_gateway(
                 if is_bot || (!bot_user_id.is_empty() && author_id == bot_user_id) {
                     continue;
                 }
-                if !allowed_user_ids.is_empty() && !allowed_user_ids.iter().any(|u| u == author_id)
-                {
+                if !discord_user_allowed(&allowed_user_ids, author_id) {
                     continue;
                 }
                 let content = m["content"].as_str().unwrap_or("").trim().to_string();

@@ -522,9 +522,6 @@
     el('set-open-onboarding-guide')?.addEventListener('click', () => {
       open({ track: 'first-timer', section: 'overview' });
     });
-    el('empty-open-guide-btn')?.addEventListener('click', () => {
-      open({ track: 'first-timer', section: 'overview' });
-    });
   }
 
   window.StudioModules.OnboardingGuide = {

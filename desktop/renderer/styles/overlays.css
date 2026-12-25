@@ -3389,29 +3389,6 @@ body[data-output-mode="plain"] .tir-chip-kv {
 }
 
 /* ── Personal Commissioning & Geometric Obsidian Mouse (Instrument / M-01) ─ */
-.empty-welcome-link {
-  margin-top: 10px;
-  padding: 5px 12px;
-  border-radius: 5px;
-  border: 1px solid var(--border);
-  background: var(--bg-input);
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  cursor: pointer;
-  transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease, transform 0.08s ease;
-}
-.empty-welcome-link:hover {
-  color: var(--text);
-  border-color: var(--border-strong);
-  background: var(--bg-hover);
-}
-.empty-welcome-link:active {
-  transform: translateY(1px);
-}
 .welcome-stage-backdrop {
   position: fixed;
   inset: 0;
@@ -4040,8 +4017,7 @@ body[data-theme="instrument"] .comm-key-sm.is-active {
 body[data-theme="instrument"] .comm-choice-key,
 body[data-theme="instrument"] .comm-key-sm,
 body[data-theme="instrument"] .comm-key-ghost,
-body[data-theme="instrument"] .comm-starter-chip,
-body[data-theme="instrument"] .empty-welcome-link {
+body[data-theme="instrument"] .comm-starter-chip {
   background: var(--al-key-face);
   border-color: var(--al-edge);
   box-shadow: 0 1.5px 0 rgba(20, 20, 18, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.88), inset 0 -1px 0 rgba(20, 20, 18, 0.06);
@@ -4369,12 +4345,6 @@ body[data-theme="instrument"] .comm-key-primary {
 }
 .guide-compare-local {
   color: var(--text);
-}
-.empty-links {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px;
 }
 @media (max-width: 760px) {
   .setup-step-bar,

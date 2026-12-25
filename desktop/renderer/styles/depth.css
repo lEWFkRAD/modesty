@@ -1,0 +1,305 @@
+/* Depth: every surface is lit by one light above the window.
+   Raised things (cards, bubbles, buttons, menus) get a lit top edge and a
+   shadow under them. Sunk things (text fields, code, switch tracks) get a
+   shade under their top edge. Three heights only: 1 sits on the page,
+   2 floats just over it, 3 is a menu or dialog above everything.
+
+   Loaded last, so it only adds light and shadow to the looks defined in the
+   files before it. Every rule starts with html body[data-theme], because the
+   looks style their parts as body[data-theme="…"] .part and would win otherwise. Shadows on things that scroll (bubbles, code, tables,
+   chips) stay small, because large blurs are slow to repaint in the WebView. */
+
+:root {
+  --depth-edge: rgba(255, 255, 255, 0.095);
+  --depth-edge-strong: rgba(255, 255, 255, 0.16);
+  --depth-contact: rgba(0, 0, 0, 0.5);
+  --depth-ambient: rgba(0, 0, 0, 0.78);
+  --depth-rim: rgba(0, 0, 0, 0.28);
+  --depth-well: rgba(0, 0, 0, 0.36);
+  --depth-well-lip: rgba(255, 255, 255, 0.045);
+  --depth-room: rgba(255, 255, 255, 0.055);
+  --depth-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+body[data-theme="nocturne-paper"],
+body[data-theme="instrument"],
+body[data-theme="daylight"],
+body[data-theme="rose"],
+body[data-theme="sage"],
+body[data-theme="classic-light"] {
+  --depth-edge: rgba(255, 255, 255, 0.85);
+  --depth-edge-strong: rgba(255, 255, 255, 1);
+  --depth-contact: rgba(52, 40, 24, 0.1);
+  --depth-ambient: rgba(52, 40, 24, 0.2);
+  --depth-rim: rgba(52, 40, 24, 0.05);
+  --depth-well: rgba(52, 40, 24, 0.1);
+  --depth-well-lip: rgba(255, 255, 255, 0.9);
+  --depth-room: rgba(255, 255, 255, 0.5);
+}
+body[data-theme="oled"] {
+  --depth-edge: rgba(255, 255, 255, 0.09);
+  --depth-edge-strong: rgba(255, 255, 255, 0.15);
+  --depth-room: rgba(255, 255, 255, 0.02);
+}
+/* Built on body, so each look's own values above flow into them. */
+body {
+  /* The soft light on the upper part of a raised surface. It is an inner shadow, not a
+     background picture, because some looks (Instrument) fill their surfaces with one. */
+  --depth-raise-1: inset 0 1px 0 var(--depth-edge), 0 1px 2px var(--depth-contact);
+  --depth-raise-2: inset 0 1px 0 var(--depth-edge), 0 1px 2px var(--depth-contact), 0 14px 28px -14px var(--depth-ambient);
+  --depth-raise-3: inset 0 1px 0 var(--depth-edge-strong), 0 0 0 1px var(--depth-rim), 0 3px 8px var(--depth-contact), 0 26px 60px -22px var(--depth-ambient);
+  --depth-sink: inset 0 1px 2px var(--depth-well), 0 1px 0 var(--depth-well-lip);
+  --depth-glow: color-mix(in srgb, var(--accent) 36%, transparent);
+  --depth-ring: color-mix(in srgb, var(--accent) 16%, transparent);
+  --depth-gloss: linear-gradient(180deg, color-mix(in srgb, var(--accent) 84%, white), var(--accent) 52%, color-mix(in srgb, var(--accent) 88%, black));
+  --depth-gloss-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34), inset 0 -1px 0 rgba(0, 0, 0, 0.2), 0 1px 2px var(--depth-contact), 0 6px 14px -6px var(--depth-glow);
+}
+
+/* ── The room ─────────────────────────────────────────────────────────── */
+html body[data-theme] .view::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 46vh;
+  pointer-events: none;
+  z-index: 0;
+  background: radial-gradient(70% 100% at 50% 0%, var(--depth-room), transparent 72%);
+}
+html body[data-theme] .topbar { box-shadow: inset 0 1px 0 var(--depth-edge), 0 1px 0 var(--depth-rim), 0 10px 20px -16px var(--depth-ambient); }
+
+/* ── Start screen ─────────────────────────────────────────────────────── */
+html body[data-theme] .empty-heading { font-size: 34px; letter-spacing: -0.015em; }
+html body[data-theme] #chat-stage.split-chat-open .empty-heading { font-size: 24px; }
+
+/* ── Composer ─────────────────────────────────────────────────────────── */
+html body[data-theme] #composer-card.composer-card,
+html body[data-theme] .split-chat-pane .composer-card {
+  box-shadow: var(--depth-raise-3);
+  transition: border-color 0.18s var(--depth-ease), box-shadow 0.22s var(--depth-ease), background-color 0.2s ease;
+}
+/* On the start screen the composer is the only object, so it throws a little of the accent upward, behind the heading.
+   The glow starts at the card's top edge and never overlaps the card: the face stays one colour. */
+html body[data-theme] .chat-pane.is-empty .composer-card::before {
+  content: "";
+  position: absolute;
+  left: 6%;
+  right: 6%;
+  bottom: 100%;
+  height: 230px;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(50% 100% at 50% 100%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 72%);
+}
+html body[data-theme] #composer-card.composer-card:focus-within,
+html body[data-theme] .split-chat-pane .composer-card:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 46%, var(--border-strong));
+  box-shadow: var(--depth-raise-3), 0 0 0 3px var(--depth-ring);
+}
+html body[data-theme] #send.send-btn,
+html body[data-theme] .split-send-btn,
+html body[data-theme] .btn-primary,
+html body[data-theme] .btn-approve,
+html body[data-theme] .m01-sess-cta,
+html body[data-theme] .view .set-page .set-savebar .btn-primary {
+  background-image: var(--depth-gloss);
+  box-shadow: var(--depth-gloss-shadow), 0 0 calc(var(--fx-bloom, 0) * 12px) color-mix(in srgb, var(--accent) 45%, transparent);
+  transition: transform 0.14s var(--depth-ease), box-shadow 0.16s var(--depth-ease), filter 0.16s ease;
+}
+html body[data-theme] #send.send-btn:hover:not(:disabled),
+html body[data-theme] .split-send-btn:hover:not(:disabled),
+html body[data-theme] .btn-primary:hover:not(:disabled),
+html body[data-theme] .btn-approve:hover:not(:disabled),
+html body[data-theme] .m01-sess-cta:hover:not(:disabled),
+html body[data-theme] .view .set-page .set-savebar .btn-primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), inset 0 -1px 0 rgba(0, 0, 0, 0.2), 0 2px 4px var(--depth-contact), 0 10px 20px -6px var(--depth-glow), 0 0 calc(var(--fx-bloom, 0) * 12px) color-mix(in srgb, var(--accent) 45%, transparent);
+}
+html body[data-theme] #send.send-btn:active:not(:disabled),
+html body[data-theme] .split-send-btn:active:not(:disabled),
+html body[data-theme] .btn-primary:active:not(:disabled),
+html body[data-theme] .btn-approve:active:not(:disabled),
+html body[data-theme] .m01-sess-cta:active:not(:disabled),
+html body[data-theme] .view .set-page .set-savebar .btn-primary:active:not(:disabled) {
+  transform: translateY(1px);
+  filter: brightness(0.96);
+  box-shadow: inset 0 2px 3px rgba(0, 0, 0, 0.3);
+}
+/* While a reply is streaming the button means Stop, in the stop colour. */
+html body[data-theme] #send.send-btn.streaming { background-image: linear-gradient(180deg, color-mix(in srgb, var(--stop) 84%, white), var(--stop) 52%, color-mix(in srgb, var(--stop) 88%, black)); }
+/* A stopped or disabled send button is flat: nothing to press. */
+html body[data-theme] #send.send-btn:disabled { background-image: none; box-shadow: none; }
+
+/* ── Quiet buttons and chips: height 1 ────────────────────────────────── */
+html body[data-theme] .btn-ghost:not(.set-icon-btn),
+html body[data-theme] .view .set-page .btn-primary,
+html body[data-theme] .btn-deny,
+html body[data-theme] .scroll-latest-btn,
+html body[data-theme] .copy-btn,
+html body[data-theme] .composer-model-wrap,
+html body[data-theme] .omnibox-hint-btn,
+html body[data-theme] .turn-live-btn,
+html body[data-theme] .tir-chip,
+html body[data-theme] .tir-summary-pill {
+  box-shadow: var(--depth-raise-1);
+}
+html body[data-theme] .btn-ghost:not(.set-icon-btn):active,
+html body[data-theme] .view .set-page .btn-primary:active,
+html body[data-theme] .btn-deny:active,
+html body[data-theme] .copy-btn:active,
+html body[data-theme] .turn-live-btn:active,
+html body[data-theme] .fb-btn:active {
+  box-shadow: inset 0 1px 2px var(--depth-well);
+  transform: translateY(1px);
+}
+/* Jump to latest floats over the chat, so it needs a solid face of its own. */
+html body[data-theme] .scroll-latest-btn { background-color: var(--bg-elevated); border-radius: 999px; box-shadow: var(--depth-raise-2); }
+html body[data-theme] .scroll-latest-btn:hover { background-color: var(--bg-hover); transform: translateX(-50%) translateY(-1px); }
+html body[data-theme] .scroll-latest-btn:active { box-shadow: inset 0 1px 2px var(--depth-well); transform: translateX(-50%) translateY(1px); }
+/* One loud button per card. Approve is the answer; "Approve & Auto" is the
+   bigger promise, so it is the quiet one and has to be chosen on purpose. */
+html body[data-theme] .approval-card .btn-primary,
+html body[data-theme] .approval-card .btn-primary:hover:not(:disabled) {
+  background: var(--bg-hover); color: var(--text); border: 1px solid var(--border);
+  box-shadow: var(--depth-raise-1); text-shadow: none; filter: none; transform: none;
+}
+html body[data-theme] .approval-card .btn-primary:hover:not(:disabled) { border-color: var(--accent-border); }
+html body[data-theme] .approval-card .btn-primary:active:not(:disabled) { box-shadow: inset 0 1px 2px var(--depth-well); transform: translateY(1px); filter: none; }
+
+/* ── Chat ─────────────────────────────────────────────────────────────── */
+html body[data-theme] .msg-row.user .bubble {
+  box-shadow: var(--depth-raise-2);
+}
+html body[data-theme] .md .code-wrap {
+  overflow: hidden;
+  border-radius: 10px;
+  box-shadow: var(--depth-raise-1);
+}
+html body[data-theme] .md .code-wrap .code-head { border-radius: 0; box-shadow: inset 0 1px 0 var(--depth-edge), 0 1px 0 var(--depth-rim); }
+html body[data-theme] .md .code-wrap pre { border-radius: 0; box-shadow: inset 0 2px 4px -1px var(--depth-well); }
+html body[data-theme] .md .table-wrap { box-shadow: var(--depth-raise-1); }
+html body[data-theme] .md blockquote { box-shadow: var(--depth-raise-1); }
+html body[data-theme] .md blockquote > :last-child { margin-bottom: 0; }
+html body[data-theme] .md blockquote > :first-child { margin-top: 0; }
+html body[data-theme] .md :not(pre) > code { box-shadow: inset 0 1px 0 var(--depth-edge); }
+html body[data-theme] .reasoning-panel,
+html body[data-theme] .turn-live-bar,
+html body[data-theme] .approval-card,
+html body[data-theme] .ask-user-card {
+  box-shadow: var(--depth-raise-1);
+}
+html body[data-theme] .reasoning-panel.open .reasoning-body { box-shadow: inset 0 2px 4px -1px var(--depth-well); }
+
+/* ── Settings ─────────────────────────────────────────────────────────── */
+html body[data-theme] .view .set-page :is(.set-group, .conn-grid, .router-grid, [id="plugins-list"], .stat-grid, .theme-grid-appearance, [id="nous-body"], .rsi-tool-bars) {
+  box-shadow: var(--depth-raise-2);
+}
+html body[data-theme] .view .set-page :is(input[type="text"], input[type="password"], input[type="number"], input[type="url"], input[type="search"], select, textarea),
+html body[data-theme] .m01-sess-search-input {
+  box-shadow: var(--depth-sink);
+}
+html body[data-theme] .view .set-page :is(input[type="text"], input[type="password"], input[type="number"], input[type="url"], input[type="search"], select, textarea):focus-visible,
+html body[data-theme] .m01-sess-search-input:focus-visible {
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--border-strong));
+  box-shadow: var(--depth-sink), 0 0 0 3px var(--depth-ring);
+}
+html body[data-theme] .toggle-row input[type="checkbox"] { box-shadow: var(--depth-sink); }
+html body[data-theme] .toggle-row input[type="checkbox"]:checked { box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28), 0 1px 0 var(--depth-well-lip), 0 0 10px -2px var(--depth-glow); }
+html body[data-theme] .toggle-row input[type="checkbox"]::after {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 1px 2px rgba(0, 0, 0, 0.45);
+  transition: transform 0.2s var(--depth-ease), background 0.16s ease;
+}
+html body[data-theme] .subnav-tab.active { box-shadow: var(--depth-raise-1); }
+html body[data-theme] .theme-card { box-shadow: var(--depth-raise-1); transition: transform 0.16s var(--depth-ease), box-shadow 0.16s var(--depth-ease), border-color 0.14s ease; }
+html body[data-theme] .theme-card:hover { transform: translateY(-2px); box-shadow: var(--depth-raise-2); }
+html body[data-theme] .theme-card.active { box-shadow: var(--depth-raise-1), 0 0 0 2px var(--accent-dim), 0 8px 20px -10px var(--depth-glow); }
+
+/* ── Height 3: menus, palette, dialogs, notices ───────────────────────── */
+html body[data-theme] .m01-exp-pill .m01-exp-deck,
+html body[data-theme] .omnibox-modal,
+html body[data-theme] .nocturne-modal,
+html body[data-theme] .studio-popover,
+html body[data-theme] .studio-toast,
+html body[data-theme] .composer-effort-popover,
+html body[data-theme] .slash-tray {
+  box-shadow: var(--depth-raise-3);
+}
+html body[data-theme] .nocturne-modal-head { box-shadow: 0 1px 0 var(--depth-rim); }
+html body[data-theme] .omnibox-item.active { box-shadow: var(--depth-raise-1); }
+
+/* ── Rows you can pick: menus, chat list, palette ─────────────────────── */
+html body[data-theme] .m01-exp-key,
+html body[data-theme] .omnibox-item,
+html body[data-theme] .fb-btn { transition: background-color 0.12s ease, box-shadow 0.14s var(--depth-ease), transform 0.1s var(--depth-ease), color 0.12s ease, border-color 0.12s ease; }
+html body[data-theme] .m01-exp-key:hover,
+html body[data-theme] .omnibox-item:hover,
+html body[data-theme] .fb-btn:hover { box-shadow: var(--depth-raise-1); }
+html body[data-theme] .m01-exp-key:active,
+html body[data-theme] .omnibox-item:active { box-shadow: inset 0 1px 2px var(--depth-well); transform: translateY(1px); }
+html body[data-theme] .m01-exp-key.is-active { box-shadow: var(--depth-raise-1); }
+/* An open menu's button is held down. */
+html body[data-theme] .m01-exp-pill.is-expanded .m01-exp-trigger { box-shadow: inset 0 1px 2px var(--depth-well), 0 1px 0 var(--depth-well-lip); }
+/* A choice of three sits in a groove; the chosen one stands up out of it. */
+html body[data-theme] .m01-effort-seg { box-shadow: var(--depth-sink); }
+html body[data-theme] .m01-effort-seg :is(button.is-active, button.active, button[aria-checked="true"], button[aria-pressed="true"]) { box-shadow: var(--depth-raise-1); }
+
+/* ── Inspector: a panel standing beside the chat, not a different room ── */
+html body[data-theme] .split-inspector {
+  background-color: var(--m01-topbar-bg, var(--bg-sidebar));
+  box-shadow: inset 1px 0 0 var(--depth-edge), -16px 0 30px -22px var(--depth-ambient);
+}
+html body[data-theme] .split-inspector .split-head { box-shadow: 0 1px 0 var(--depth-rim); }
+html body[data-theme] .split-inspector .split-tabs { background: transparent; }
+
+/* ── Lettering: the struck-ink relief, a little softer ──────────────────
+   Same tokens and the same light, with a shorter, lighter drop so small
+   text no longer reads as doubled. */
+html:root {
+  --ink-specular-dark: rgba(255, 255, 255, 0.5);
+  --ink-specular-display-dark: rgba(255, 255, 255, 0.56);
+  --ink-drop-dark: rgba(0, 0, 0, 0.72);
+  --ink-drop-display-dark: rgba(0, 0, 0, 0.8);
+  --ink-fall-dark: rgba(0, 0, 0, 0.42);
+  --ink-emboss-body: -0.5px -0.7px 0 var(--ink-specular-dark), 0.8px 1.2px 0 var(--ink-drop-dark), 1.2px 2px 3px var(--ink-fall-dark);
+  --ink-emboss-display: -0.7px -0.9px 0 var(--ink-specular-display-dark), 1px 1.5px 0 var(--ink-drop-display-dark), 1.6px 2.6px 4px var(--ink-fall-dark);
+  --ink-emboss-live: -0.5px -0.7px 0 var(--ink-specular-dark), 0.8px 1.2px 0 var(--ink-drop-dark);
+}
+html body:is([data-theme="instrument"], [data-theme="nocturne-paper"], [data-theme="daylight"], [data-theme="rose"], [data-theme="sage"], [data-theme="classic-light"]) {
+  --ink-emboss-body: -0.4px -0.6px 0 rgba(255, 255, 255, 0.72), 0.5px 0.9px 0.75px rgba(18, 16, 14, 0.19);
+  --ink-emboss-display: -0.6px -0.85px 0 rgba(255, 255, 255, 0.8), 0.8px 1.2px 1.1px rgba(18, 16, 14, 0.24);
+  --ink-emboss-live: -0.4px -0.6px 0 rgba(255, 255, 255, 0.72), 0.5px 0.9px 0 rgba(18, 16, 14, 0.19);
+}
+
+/* ── Reading ──────────────────────────────────────────────────────────── */
+/* Headings get more air above than below, so each one belongs to what follows. */
+html body[data-theme] .md :is(h1, h2, h3):not(:first-child) { margin-top: 26px; }
+html body[data-theme] .md :is(h1, h2, h3, h4) { text-wrap: balance; }
+html body[data-theme] .md :is(p, li) { text-wrap: pretty; }
+html body[data-theme] .md > :first-child { margin-top: 0; }
+html body[data-theme] .md > :last-child { margin-bottom: 0; }
+html body[data-theme] .md li::marker { color: var(--text-dim, var(--text-muted)); font-variant-numeric: tabular-nums; }
+html body[data-theme] .md li > :is(ul, ol) { margin: 4px 0 6px; }
+/* A rule is a groove cut into the page: dark line, lit lower lip. */
+html body[data-theme] .md hr { border-top-color: var(--depth-well); box-shadow: 0 1px 0 var(--depth-well-lip); margin: 22px 0; }
+html body[data-theme] .md a.md-link { border-bottom: 0; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); transition: text-decoration-color .15s var(--depth-ease); }
+html body[data-theme] .md a.md-link:hover { text-decoration-color: currentColor; }
+html body[data-theme] .md td { font-variant-numeric: tabular-nums; }
+html body[data-theme] ::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+
+/* While the thinking panel is open it already shows the timer and the
+   thought, so the status bar under it would say the same thing twice. */
+html body[data-theme] .msg-row:has(.reasoning-panel.open) .turn-live-bar[data-phase="thinking"] { display: none; }
+
+/* ── Motion: things arrive from where the light is, once, and settle ───── */
+@keyframes depthArrive {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+html body[data-theme] .msg-row.assistant.entering { animation: depthArrive .26s var(--depth-ease) both; }
+html body[data-theme] :is(.approval-card, .ask-user-card) { animation: depthArrive .24s var(--depth-ease) both; }
+
+@media (prefers-reduced-motion: reduce) {
+  html body[data-theme] :is(.msg-row.assistant.entering, .approval-card, .ask-user-card) { animation: none; }
+  html body[data-theme] :is(#send.send-btn, .split-send-btn, .btn-primary, .btn-approve, .m01-sess-cta, .theme-card, .composer-card, .m01-exp-key, .omnibox-item, .fb-btn),
+  html body[data-theme] .toggle-row input[type="checkbox"]::after { transition: none; }
+  html body[data-theme] :is(#send.send-btn, .split-send-btn, .btn-primary, .btn-approve, .m01-sess-cta, .theme-card, .m01-exp-key, .omnibox-item):is(:hover, :active) { transform: none; }
+}

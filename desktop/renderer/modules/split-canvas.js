@@ -157,8 +157,8 @@ function renderSplitCanvas() {
     } else {
       body.innerHTML = `
         <div class="split-empty">
-          <div class="split-empty-title">Inspector Stage</div>
-          <p>Inspect any code diff, <code>/preview</code> artifact, or Sentinel Case here side-by-side with chat.</p>
+          <div class="split-empty-title">Nothing open yet</div>
+          <p>Code changes, <code>/preview</code> pages and tool steps open here, beside the chat.</p>
         </div>
       `;
     }

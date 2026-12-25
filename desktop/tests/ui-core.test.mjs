@@ -328,13 +328,28 @@ test('A theme that leaves colours out takes them from the preset it is based on'
   assert.equal(body.vars.get('--user-bubble-text'), 'rgb(244, 243, 238)');
 });
 
+test('Depth lighting loads last, covers every light look and keeps scrolling shadows small', () => {
+  const entry = read('renderer/styles.css');
+  const imports = [...entry.matchAll(/@import\s+"([^"]+)"/g)].map((found) => found[1]);
+  assert.equal(imports.at(-1), 'styles/depth.css', 'depth.css must be the last import, so it only adds light and shadow');
+  const css = read('renderer/styles/depth.css').replace(/\/\*[\s\S]*?\*\//g, '');
+  const lightLooks = [...read('renderer/styles/tokens.css').matchAll(/body\[data-theme="([^"]+)"\][^{]*\{\s*color-scheme:\s*light/g)].map((found) => found[1]);
+  assert.ok(lightLooks.length >= 4, 'expected the light looks in tokens.css');
+  for (const look of lightLooks) {
+    assert.match(css, new RegExp(`body\\[data-theme="${look}"\\]`), `${look} needs the light depth values, or its shadows turn black`);
+  }
+  assert.match(css, /prefers-reduced-motion/, 'depth.css must respect prefers-reduced-motion');
+  assert.doesNotMatch(css, /backdrop-filter/, 'depth.css must not blur what is behind a surface: it is slow in the WebView');
+  assert.doesNotMatch(css, /infinite/, 'depth.css must not add animations that never stop');
+});
+
 test('Custom themes cover every colour of the built-in looks they lie on', () => {
   const css = readStyles().replace(/\/\*[\s\S]*?\*\//g, '');
   const used = new Set([...css.matchAll(/var\((--[\w-]+)/g)].map((found) => found[1]));
   const derived = new Set([...css.matchAll(/(?:^|\})\s*body\[data-custom-theme\]\s*\{([^}]*)\}/g)].flatMap(([, rule]) => [...rule.matchAll(/(--[\w-]+)\s*:/g)].map((found) => found[1])));
   // Shadows, highlights and textures are black, white or built from the colours above in every look.
   // --accent-ink only stands in when --accent-fg is missing, and --led-cyan belongs to the Nocturne reader button.
-  const shared = /^--(shadow|m01-composer-shadow|m01-grain|ink-emboss-(body|display|live)|ink-tip|ink-face|hw-well-(top|bot|inset)|accent-ink|led-cyan)$/;
+  const shared = /^--(shadow|depth-[\w-]+|m01-composer-shadow|m01-grain|ink-emboss-(body|display|live)|ink-tip|ink-face|hw-well-(top|bot|inset)|accent-ink|led-cyan)$/;
   for (const [look, base] of [['daylight', 'light'], ['nocturne', 'dark']]) {
     const { body, preset, studio } = themeStudioPage('rack');
     studio.applyCustomTheme(preset(base), false);
@@ -844,10 +859,12 @@ test('Build Watch syncs the preview again after it finishes loading', () => {
   );
 });
 
-test('The empty screen offers the Guide, and setup stays in Settings and the command menu', () => {
+test('The empty screen has no extra buttons; the Guide and setup stay in Settings and the command menu', () => {
   const html = read('renderer/index.html');
   const empty = html.slice(html.indexOf('id="empty-state"'), html.indexOf('FLOATING COMPOSER'));
-  assert.match(empty, /id="empty-open-guide-btn"/);
+  assert.doesNotMatch(empty, /<button/, 'the start screen is the heading and the composer only');
+  assert.match(html, /id="set-open-onboarding-guide"/);
+  assert.match(read('renderer/modules/omnibox.js'), /title: 'Open Modesty Guide/);
   assert.doesNotMatch(empty, /Setup &amp; Personalize/);
   assert.match(html, /id="set-open-welcome-tour"/);
   assert.match(read('renderer/modules/omnibox.js'), /title: 'Setup & Personalize/);

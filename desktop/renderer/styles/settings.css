@@ -133,6 +133,10 @@ body .view .set-page .stat-card { padding: 14px 16px; border: none; border-radiu
 .set-page .stat-card .k { font-size: 12px; text-transform: none; letter-spacing: 0; color: var(--text-muted); }
 .set-page .stat-card .s { font-size: 12px; }
 body .view .set-page .rsi-tool-bars { padding: 14px 16px; gap: 8px; }
+/* A lone status line inside a framed list needs the same inset as a row. */
+.set-page :is(.conn-grid, #nous-body) > :is(.muted, .card-sub):only-child { margin: 0; padding: 14px 16px; font-size: 13px; color: var(--text-muted); }
+.set-page #plugins-list:empty { display: none; }
+.set-page #audit-verify-out > .seal-state-chip { align-self: flex-start; }
 .set-page #nous-body .form-grid > label { min-height: 40px; }
 .set-page #nous-body .form-grid > label > div { justify-self: end; font-variant-numeric: tabular-nums; }
 .set-page .nous-win-row { justify-content: center; }

@@ -415,6 +415,9 @@ body[data-theme="classic-light"], html[data-theme="classic-light"] {
   --user-bubble: #e7e0d2;
   --tool-bg: #f1ede4;
   --code-bg: #efeae0;
+  --code-kw: #9a3412;
+  --code-str: #2f6b33;
+  --code-num: #24508f;
   --border: rgba(28, 26, 23, 0.10);
   --border-strong: rgba(28, 26, 23, 0.18);
   --text: #1c1a17;
@@ -448,6 +451,9 @@ body[data-theme="instrument"], html[data-theme="instrument"] {
   --user-bubble: #191918;
   --tool-bg: #d5d4ce;
   --code-bg: #d2d1cb;
+  --code-kw: #8a3a12;
+  --code-str: #2f5d2a;
+  --code-num: #1f4f8f;
   --border: rgba(20, 20, 18, 0.18);
   --border-strong: rgba(20, 20, 18, 0.36);
   --text: #161614;

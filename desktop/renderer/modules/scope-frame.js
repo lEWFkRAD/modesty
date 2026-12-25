@@ -579,7 +579,7 @@
       } catch (err) {
         lastAuditReport = null;
         renderAuditSeal(null, 'offline');
-        renderAuditVerifyOut('offline', null, `HTTP ${(err && err.message) || 'request failed'}. Check that the Modesty gateway is running.`);
+        renderAuditVerifyOut('offline', null, `Verify failed (${(err && err.message) || 'no reply'}). Check that the Modesty gateway is running.`);
         if (openPopover) {
           host.showToast?.('Audit verification failed. Gateway may be unreachable.', 'warn');
         }

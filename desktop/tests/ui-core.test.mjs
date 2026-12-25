@@ -819,6 +819,21 @@ test('Streaming does not rewrite unchanged status text or animate a full-window 
   assert.match(css, /\.pp-glow-edge \{[^}]*animation: m01StateBreath/);
 });
 
+test('A new split pane shows one wordmark, matched to the theme', () => {
+  const css = read('renderer/styles/overlays.css');
+  const pane = read('renderer/modules/split-chat.js');
+  assert.match(pane, /class="empty-wordmark wm-dark-bg" src="assets\/wordmark-light-on-transparent\.png"/);
+  assert.match(pane, /class="empty-wordmark wm-light-bg" src="assets\/wordmark-dark-on-transparent\.png"/);
+  assert.match(css, /^\.empty-wordmark\.wm-light-bg \{ display: none; \}$/m, 'dark themes hide the light-surface art');
+  const hidden = css.match(/^:is\(([^)]*)\) \.empty-wordmark\.wm-dark-bg \{ display: none; \}$/m);
+  const shown = css.match(/^:is\(([^)]*)\) \.empty-wordmark\.wm-light-bg \{ display: block; \}$/m);
+  assert.ok(hidden && shown, 'light themes swap the art');
+  assert.equal(hidden[1], shown[1], 'both rules must cover the same themes');
+  for (const theme of ['daylight', 'nocturne-paper', 'instrument']) {
+    assert.ok(shown[1].includes(`body[data-theme="${theme}"]`), `${theme} uses the light-surface art`);
+  }
+});
+
 test('Desktop GUI performance invariants: lazy Theme Studio, postfx layer culling, and gated m01 observers', () => {
   const ts = read('renderer/modules/theme-studio.js');
   const pfx = read('renderer/modules/postfx.js');

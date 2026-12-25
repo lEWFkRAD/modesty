@@ -22,25 +22,43 @@ tokens in `:root`. The desktop ships 6 curated themes: `rack`, `nocturne`,
 
 ## Icons
 
-Hyper-realistic CNC hardware emblem icons (red tactile button, amber LED,
-and sapphire cyan side meter, 3 Torx screws) ship in paired Light and Dark
-editions:
+The mark is a faceted mouse looking up: flat, straight-edged shapes with an
+orange ear and a thin blade under the chin that points forward. Keep the blade
+in any new version. Jeff chose this version on 2026-12-24. It has every piece
+of the previous icon, with the hairline gaps between the pieces closed.
 
-- **Light Mode:** Raw Aerospace Titanium (`desktop/icon-light.png`,
-  `renderer/assets/app-icon-light-256.png`).
-- **Dark Mode:** Stealth Obsidian DLC (`desktop/icon.png`,
-  `renderer/assets/app-icon-dark-256.png`).
-- The native desktop shell (`crates/modesty-desktop/src/main.rs`) loads
-  `desktop/icon.png` as the window icon, and the renderer and floating
-  widget swap sidebar brand icons by the active light or dark theme.
+Vector masters are in `docs/assets/brand/`. Export the PNGs from them:
+
+| File | Master | Used for |
+|---|---|---|
+| `desktop/icon.png` (512) | `modesty-mark-dark.svg` | Window icon, installers, phone page |
+| `desktop/icon-light.png` (512) | `modesty-mark-light.svg` | Phone page on light |
+| `renderer/assets/app-icon-dark-256.png` | `modesty-mark-small-dark.svg` | Topbar, sidebar and widget on dark |
+| `renderer/assets/app-icon-light-256.png` | `modesty-mark-small-light.svg` | Topbar, sidebar and widget on light |
+
+- `dark` means "for dark surfaces" (cream body). `light` has a charcoal body.
+- The `small` masters have a wider blade and a tighter crop, because the
+  topbar, sidebar and widget show the icon at 22 to 24 px. Use them at 48 px
+  and below.
+- To export: `rsvg-convert -w 512 -h 512 <master>.svg -o <file>.png`
+- The Windows Store images come from `desktop/icon.png`. After changing it, run
+  `python3 deploy/windows/store/make-icons.py`.
 
 ## Wordmark
 
-`renderer/assets/wordmark-light-on-transparent.png` (dark surfaces) and
-`renderer/assets/wordmark-dark-on-transparent.png` (light surfaces) are not
-shown in the app: the exported art crops the final "y". Re-export both before
-using them. The topbar carries the brand instead. The sidebar header uses the V6 icon
-art (`renderer/assets/app-icon-dark-256.png` and
+The name beside the mark, on a 600x200 canvas:
+
+| File | Master | Used for |
+|---|---|---|
+| `renderer/assets/wordmark-light-on-transparent.png` | `modesty-wordmark-dark.svg` | Dark surfaces |
+| `renderer/assets/wordmark-dark-on-transparent.png` | `modesty-wordmark-light.svg` | Light surfaces |
+
+A new split chat pane shows it above the heading. The main empty screen does
+not, because the topbar carries the brand there. The letters are Chakra Petch
+Bold, saved as outlines. Keep the mark's size and position on the canvas: the
+fallback titlebar brand in `m01-pill-theme.js` crops this picture to show only
+the mark. The sidebar header uses the icon art
+(`renderer/assets/app-icon-dark-256.png` and
 `renderer/assets/app-icon-light-256.png`) next to the "Modesty" name.
 
 ## Font: stand-in

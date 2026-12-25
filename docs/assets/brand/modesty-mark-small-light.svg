@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="40 39 432 432" role="img" aria-label="Modesty">
+  <polygon id="blade" fill="#6E6A61" points="310,240 272,345 240,345 252,307.5"/>
+  <polygon id="far-ear" fill="#999488" points="244,67 284,52 316,67 335,115 260,130 230,84"/>
+  <polygon id="crest" fill="#26252A" points="164,56 219,70 262,126 240,140 200,126"/>
+  <polygon id="body" fill="#26252A" points="200,126 260,126 426,100 394,176 232,270 272,345 244,458 136,278 194,232 148,232 180,200"/>
+  <polygon id="inner-ear" fill="#EFE9DF" points="214,99.2 258,131 232,204 200,150"/>
+  <polygon id="ear" fill="#FD5114" points="164,56 108,90 86,147 104,200 148,232 232,204 230,113"/>
+  <polygon id="eye" fill="#EFE9DF" points="338,130 360,130 345,148 318,154"/>
+  <polygon id="nose" fill="#EFE9DF" points="398,108 422,104 416,122"/>
+</svg>

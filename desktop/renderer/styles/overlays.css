@@ -760,6 +760,11 @@ body[data-theme] .split-chat-pane .composer-card:focus-within {
 #send:active, .split-send-btn:active { transform: scale(0.95); }
 #chat-stage.split-chat-open .empty-heading { font-size: 24px; }
 .split-empty-state .empty-sub { font-size: 12.5px; }
+/* A new split pane shows the name and mark once, in the version that suits the theme. */
+.empty-wordmark { display: block; width: 210px; height: 70px; }
+.empty-wordmark.wm-light-bg { display: none; }
+:is(body[data-theme="daylight"], body[data-theme="nocturne-paper"], body[data-theme="instrument"], body[data-theme="rose"], body[data-theme="sage"], body[data-theme="classic-light"]) .empty-wordmark.wm-dark-bg { display: none; }
+:is(body[data-theme="daylight"], body[data-theme="nocturne-paper"], body[data-theme="instrument"], body[data-theme="rose"], body[data-theme="sage"], body[data-theme="classic-light"]) .empty-wordmark.wm-light-bg { display: block; }
 .composer-foot { margin-top: 8px; font-family: var(--font-sans); font-size: 12px; color: var(--text-muted); }
 /* Clean Ghost Triggers (Topbar, Inspector, Composer Model Selector) */
 .m01-exp-pill { position: relative; display: inline-flex; align-items: center; z-index: 140; }

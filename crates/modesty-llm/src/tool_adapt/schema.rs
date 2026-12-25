@@ -642,7 +642,6 @@ pub fn minimal_frontier_system_lead_for_tools(
         "ask_user",
         "subagent",
         "job",
-        "tailscale_site",
         "hindsight_retain",
         "hindsight_reflect",
         "hindsight_thoughts",
@@ -959,7 +958,6 @@ const BUILTIN_TOOL_NAMES_FOR_SCRUB: &[&str] = &[
     "mcp_plugin",
     "peer_list",
     "peer_message",
-    "tailscale_site",
     "apply_verified_diff",
     "describe_tool",
 ];

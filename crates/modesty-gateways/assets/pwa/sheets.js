@@ -152,47 +152,7 @@ function toggleSheet(force) {
 $('#basalt-pill').onclick = () => toggleSheet(true);
 $('#ctrl-btn').onclick = () => toggleSheet(true);
 $('#sheet-close').onclick = () => toggleSheet(false);
-$('#sheet-scrim').onclick = () => { toggleSheet(false); toggleGpSheet(false); toggleSitesSheet(false); toggleDocsSheet(false); };
-
-/* Tailscale Hosted Sites Sheet */
-let pwaSitesCache = [];
-function toggleSitesSheet(force) {
-  const sheet = $('#sites-sheet'), scrim = $('#sheet-scrim');
-  if (!sheet) return;
-  const open = force !== undefined ? force : !sheet.classList.contains('open');
-  if (open) { toggleSheet(false); toggleGpSheet(false); toggleDocsSheet(false); }
-  sheet.classList.toggle('open', open);
-  scrim.classList.toggle('show', open);
-  if (open) loadPwaSites();
-}
-async function loadPwaSites() {
-  const hostEl = $('#pwa-sites-host'), listEl = $('#pwa-sites-list');
-  try {
-    const r = await apiFetch('/api/sites');
-    const d = await r.json();
-    const ts = d.tailscale || {};
-    hostEl.textContent = ts.online
-      ? `● ${ts.dns_name || ts.hostname || 'Tailscale online'} · Next port :${d.next_port || 8500}`
-      : (ts.error || 'Tailscale offline on host');
-    pwaSitesCache = Array.isArray(d.sites) ? d.sites : [];
-    if (!pwaSitesCache.length) {
-      listEl.innerHTML = '<div style="font-size:.82rem;color:var(--muted);padding:12px 0">No Tailscale sites yet. Tap + Site or ask Modesty to host one.</div>';
-      return;
-    }
-    listEl.innerHTML = pwaSitesCache.map((s) => {
-      const badge = s.exposure === 'funnel' ? '<span class="site-badge funnel">Funnel</span>' : (s.serving ? '<span class="site-badge live">Live</span>' : '<span class="site-badge">Stopped</span>');
-      const ctrl = s.source === 'managed'
-        ? (s.serving
-            ? `<button type="button" class="seg-btn" data-sa="stop" data-sid="${escAttr(s.id)}">Stop</button><button type="button" class="seg-btn" data-sa="restart" data-sid="${escAttr(s.id)}">Restart</button>`
-            : `<button type="button" class="seg-btn" data-sa="start" data-sid="${escAttr(s.id)}">Start</button>`)
-        : '';
-      return `<div class="site-card"><div class="site-top"><span class="site-name">${esc(s.name || s.id)}</span><div>${badge} <span class="site-badge">${esc(s.source)}</span></div></div><a class="site-url" href="${escAttr(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.url)}</a><div class="site-actions"><button type="button" class="seg-btn" data-sa="preview" data-sid="${escAttr(s.id)}">Preview</button><a class="seg-btn" href="${escAttr(s.url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none">Open ↗</a>${ctrl}</div></div>`;
-    }).join('');
-  } catch (e) {
-    hostEl.textContent = 'Failed to load Tailscale sites.';
-  }
-}
-$('#sites-btn').onclick = () => toggleSitesSheet(true);
+$('#sheet-scrim').onclick = () => { toggleSheet(false); toggleGpSheet(false); toggleDocsSheet(false); };
 
 /* Structured Docs (.sdoc) Sheet */
 let pwaDocsCache = [];
@@ -202,7 +162,7 @@ function toggleDocsSheet(force) {
   const sheet = $('#docs-sheet'), scrim = $('#sheet-scrim');
   if (!sheet) return;
   const open = force !== undefined ? force : !sheet.classList.contains('open');
-  if (open) { toggleSheet(false); toggleGpSheet(false); toggleSitesSheet(false); }
+  if (open) { toggleSheet(false); toggleGpSheet(false); }
   sheet.classList.toggle('open', open);
   scrim.classList.toggle('show', open);
   if (open) { showPwaDocsList(); loadPwaDocs(); }
@@ -289,58 +249,6 @@ $('#pwa-docs-list').onclick = (ev) => {
   if (!card) return;
   const doc = pwaDocsCache.find(d => d.id === card.dataset.docId);
   if (doc) openPwaDoc(doc);
-};
-
-$('#sites-close').onclick = () => toggleSitesSheet(false);
-$('#pwa-sites-refresh').onclick = () => loadPwaSites();
-$('#pwa-sites-add-btn').onclick = () => {
-  const f = $('#pwa-sites-form');
-  f.style.display = f.style.display === 'none' ? 'block' : 'none';
-};
-$('#pwa-site-cancel').onclick = () => { $('#pwa-sites-form').style.display = 'none'; };
-$('#pwa-site-kind').onchange = () => {
-  $('#pwa-site-cmd').style.display = $('#pwa-site-kind').value === 'proxy' ? 'block' : 'none';
-};
-$('#pwa-preview-close').onclick = () => {
-  $('#pwa-sites-preview').style.display = 'none';
-  $('#pwa-preview-frame').src = 'about:blank';
-};
-$('#pwa-sites-list').onclick = async (ev) => {
-  const btn = ev.target.closest('[data-sa]');
-  if (!btn) return;
-  const act = btn.dataset.sa, id = btn.dataset.sid;
-  const s = pwaSitesCache.find((x) => x.id === id);
-  if (!s) return;
-  if (act === 'preview') {
-    $('#pwa-preview-title').textContent = s.name || s.id;
-    $('#pwa-preview-open').href = s.url;
-    $('#pwa-preview-frame').src = s.url;
-    $('#pwa-sites-preview').style.display = 'block';
-  } else if (act === 'start' || act === 'stop' || act === 'restart') {
-    await apiFetch(`/api/sites/${encodeURIComponent(id)}/${act}`, { method: 'POST', body: '{}' });
-    loadPwaSites();
-  }
-};
-$('#pwa-site-submit').onclick = async () => {
-  const kind = $('#pwa-site-kind').value;
-  const slug = $('#pwa-site-slug').value.trim();
-  const name = $('#pwa-site-name').value.trim();
-  const target = $('#pwa-site-target').value.trim();
-  const cmd = $('#pwa-site-cmd').value.trim();
-  if (!slug) { alert('Enter a slug (e.g. my-site)'); return; }
-  const payload = { slug, name: name || undefined, kind };
-  if (kind === 'external') { payload.external_url = target; payload.pinned = true; }
-  else if (kind === 'proxy') {
-    if (/^\d+$/.test(target)) payload.local_port = Number(target);
-    else payload.upstream_url = target;
-    if (cmd) { payload.command = cmd; payload.auto_start = true; }
-  } else if (target) { payload.source_dir = target; }
-  const r = await apiFetch('/api/sites', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok || d.ok === false) { alert(d.error || 'Failed to host site'); return; }
-  $('#pwa-sites-form').style.display = 'none';
-  $('#pwa-site-slug').value = ''; $('#pwa-site-name').value = ''; $('#pwa-site-target').value = ''; $('#pwa-site-cmd').value = '';
-  loadPwaSites();
 };
 
 /* Goal & Plan pills + drawer */

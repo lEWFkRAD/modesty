@@ -855,9 +855,6 @@ fn winhost_hub_config_scopes_and_firm_orders_parse_and_validate() {
 fn builtin_tools_minimal() {
     let tools = ModestyRuntime::builtin_tool_specs();
     assert!(!tools.is_empty());
-    assert!(tools
-        .iter()
-        .any(|t| t["function"]["name"] == "tailscale_site"));
     assert!(tools.iter().any(|t| t["function"]["name"] == "loop_track"));
     assert!(tools
         .iter()
@@ -4605,7 +4602,7 @@ async fn lean_qwen4_harness_gates_tools_and_scales_context_and_budgets() {
     assert!(lean_names.contains(&"plan_step"));
     assert!(lean_names.contains(&"goal_update"));
     assert!(lean_names.contains(&"loop_track"));
-    assert!(!lean_names.contains(&"tailscale_site"));
+    assert!(!lean_names.contains(&"session_stats"));
     // `subagent` is offered up front in Standard so independent subtasks get fanned out.
     assert!(lean_names.contains(&"subagent"));
 
@@ -4629,7 +4626,7 @@ async fn lean_qwen4_harness_gates_tools_and_scales_context_and_budgets() {
     let tc = ToolCall {
         id: "call_desc".to_string(),
         name: "describe_tool".to_string(),
-        arguments: r#"{"names":["tailscale_site","subagent"]}"#.to_string(),
+        arguments: r#"{"names":["session_stats","subagent"]}"#.to_string(),
         extra_content: None,
     };
     let desc = rt
@@ -4637,7 +4634,7 @@ async fn lean_qwen4_harness_gates_tools_and_scales_context_and_budgets() {
         .await
         .expect("describe_tool must be handled read-only");
     assert!(desc.ok);
-    assert!(desc.output.contains("tailscale_site"));
+    assert!(desc.output.contains("session_stats"));
     assert!(desc.output.contains("subagent"));
     assert!(desc.output.contains("parameters"));
 

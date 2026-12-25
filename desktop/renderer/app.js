@@ -728,10 +728,6 @@ document.addEventListener('keydown', (e) => {
       window.StudioModules.PeersPanel.close();
       return;
     }
-    if (window.StudioModules?.SitesPanel?.isOpen?.()) {
-      window.StudioModules.SitesPanel.close();
-      return;
-    }
     if (window.StudioModules?.SetupWizard?.isOpen?.()) {
       window.StudioModules.SetupWizard.close({ rememberDismiss: true });
       return;
@@ -3350,7 +3346,6 @@ async function init() {
   initSplitInspectorResizer();
   window.StudioModules?.JobsPanel?.init?.(studioHost);
   window.StudioModules?.PeersPanel?.init?.(studioHost);
-  window.StudioModules?.SitesPanel?.init?.(studioHost);
   window.StudioModules?.SplitChat?.init?.(studioHost);
   window.StudioModules?.UpdatesPanel?.init?.(studioHost);
   window.StudioModules?.SetupWizard?.init?.(studioHost);

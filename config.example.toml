@@ -49,6 +49,5 @@ firewall_enabled = true
 
 # Restart the gateway to apply. A firm-level false wins over local settings.
 [extension_controls]
-sites_enabled = true
 peers_enabled = true
 proactivity_enabled = true

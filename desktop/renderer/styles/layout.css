@@ -830,7 +830,7 @@ body[data-sys-state="alert"] .condition-pill { background: var(--red-dim); color
   transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
 }
 .form-grid input, .form-grid select, .settings-select, #set-ui-scale { height: 36px; }
-.form-grid select, .settings-select, #set-ui-scale, .sites-field select, .peers-form select, .peers-send-form select {
+.form-grid select, .settings-select, #set-ui-scale, .peers-form select, .peers-send-form select {
   appearance: none;
   -webkit-appearance: none;
   padding-right: 30px;

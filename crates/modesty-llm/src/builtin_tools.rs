@@ -296,12 +296,6 @@ define_builtin_tools! {
         subagent_read_only: false, subagent_read_write: false,
         base_mutability: BuiltinBaseMutability::GlobalSideEffect,
     }
-    TailscaleSite => "tailscale_site" {
-        in_builtin_catalog: true, fast_memory_dispatch: false, core_turn: false,
-        extended_builtin: true, minimal_mode_allowed: false,
-        subagent_read_only: false, subagent_read_write: false,
-        base_mutability: BuiltinBaseMutability::ActionDependent,
-    }
     ListDir => "list_dir" {
         in_builtin_catalog: false, fast_memory_dispatch: true, core_turn: false,
         extended_builtin: false, minimal_mode_allowed: false,

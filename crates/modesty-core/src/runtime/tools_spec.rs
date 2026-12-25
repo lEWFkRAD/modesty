@@ -644,49 +644,6 @@ impl ModestyRuntime {
                         }
                     }
                 }),
-                json!({
-                    "type": "function",
-                    "function": {
-                        "name": "tailscale_site",
-                        "description": "Manage Tailscale-hosted HTTPS sites on this host (tailnet-only by default on :8500+; Funnel requires confirm_funnel=true on 443/8443/10000).",
-                        "parameters": {
-                            "type": "object",
-                            "properties": {
-                                "action": {
-                                    "type": "string",
-                                    "enum": ["status", "list", "get", "create", "deploy", "update", "pin", "adopt", "start", "stop", "restart", "logs", "remove"],
-                                    "description": "Operation"
-                                },
-                                "slug": {
-                                    "type": "string",
-                                    "description": "Kebab-case site identifier"
-                                },
-                                "name": { "type": "string", "description": "Display name" },
-                                "description": { "type": "string", "description": "Short summary" },
-                                "icon": { "type": "string", "description": "Icon hint (globe, layout, terminal, server, folder, chart, book, spark)" },
-                                "kind": { "type": "string", "enum": ["static", "proxy", "external"], "description": "Site type" },
-                                "route_mode": { "type": "string", "enum": ["port", "path"], "description": "Dedicated HTTPS port (default) or subpath" },
-                                "https_port": { "type": "integer", "description": "HTTPS port (auto 8500-8599 if omitted)" },
-                                "mount_path": { "type": "string", "description": "URL path prefix (default '/')" },
-                                "exposure": { "type": "string", "enum": ["tailnet", "funnel"], "description": "tailnet (private) or funnel (public)" },
-                                "confirm_funnel": { "type": "boolean", "description": "Must be true for exposure='funnel'" },
-                                "source_dir": { "type": "string", "description": "Static dir (default ~/.modesty/sites/<slug>)" },
-                                "html": { "type": "string", "description": "Inline index.html for static sites" },
-                                "files": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Map of relative paths to file contents" },
-                                "local_port": { "type": "integer", "description": "Loopback port (proxy)" },
-                                "upstream_url": { "type": "string", "description": "Loopback upstream URL (proxy)" },
-                                "command": { "type": "string", "description": "Supervised shell command (proxy)" },
-                                "cwd": { "type": "string", "description": "Working dir for command" },
-                                "auto_start": { "type": "boolean", "description": "Auto-start command on serve boot" },
-                                "external_url": { "type": "string", "description": "External Tailscale URL (pin/external)" },
-                                "pinned": { "type": "boolean", "description": "Pin site" },
-                                "lines": { "type": "integer", "description": "Log lines (logs, default 80)" },
-                                "delete_files": { "type": "boolean", "description": "Delete ~/.modesty/sites/<slug> on remove (default false)" }
-                            },
-                            "required": ["action"]
-                        }
-                    }
-                }),
             ]
         })
     }
@@ -732,7 +689,6 @@ impl ModestyRuntime {
         "subagent",
         "bg_task",
         "job",
-        "tailscale_site",
         "self_rebuild",
         "search_session",
         "read_session",
@@ -752,13 +708,12 @@ impl ModestyRuntime {
     }
 
     /// MOD-262: `true` when the named extended built-in tool belongs to an
-    /// enabled extension domain (sites/peers/proactivity/self-modify) or to no domain at all.
+    /// enabled extension domain (peers/proactivity/self-modify) or to no domain at all.
     /// Disabled-domain tools are hidden from every advertised catalog and from
     /// `describe_tool`, and their dispatch is hard-denied.
     pub(crate) fn extended_tool_enabled_for_controls(&self, name: &str) -> bool {
         let c = &self.config.extension_controls;
         match name {
-            "tailscale_site" => c.sites_enabled,
             "peer_list" | "peer_message" => c.peers_enabled,
             "loop_track" => c.proactivity_enabled,
             "self_rebuild" => c.self_modify_enabled,
@@ -857,7 +812,6 @@ impl ModestyRuntime {
         // MOD-262: disabled extension domains hide their tools from the full catalog too.
         let controls_clean = allow_web_egress
             && proprio_enabled
-            && self.extended_tool_enabled_for_controls("tailscale_site")
             && self.extended_tool_enabled_for_controls("peer_list")
             && self.extended_tool_enabled_for_controls("loop_track")
             && self.extended_tool_enabled_for_controls("self_rebuild");
@@ -887,10 +841,10 @@ impl ModestyRuntime {
     /// - Includes situational tools (`plan_set`/`plan_step`, `goal_update`, `loop_track`) only
     ///   when active in this session/scope, and `mcp_plugin` only when deferred plugins exist.
     /// - Adds `describe_tool` so any extended built-in tool (`subagent`, `bg_task`, `job`,
-    ///   `tailscale_site`, `self_rebuild`, `search_session`, `read_session`, `hindsight_retain`,
+    ///   `self_rebuild`, `search_session`, `read_session`, `hindsight_retain`,
     ///   `hindsight_reflect`, `session_stats`, `body_state`, `apply_verified_diff`, `peer_*`)
     ///   can be inspected in 1 read-only call (or invoked directly) without mutating message 0.
-    /// - Honors `MODESTY_EAGER_BUILTIN_TOOLS=1` to restore sending all 31 built-in schemas eagerly.
+    /// - Honors `MODESTY_EAGER_BUILTIN_TOOLS=1` to restore sending every built-in schema eagerly.
     #[cfg(test)]
     pub(crate) async fn turn_tool_specs_for_session(
         &self,
@@ -1241,13 +1195,6 @@ mod tools_spec_tests {
         assert_eq!(
             by_name("body_state")["function"]["parameters"]["properties"]["detail"]["enum"],
             json!(["summary", "full"])
-        );
-        assert_eq!(
-            by_name("tailscale_site")["function"]["parameters"]["properties"]["action"]["enum"],
-            json!([
-                "status", "list", "get", "create", "deploy", "update", "pin", "adopt", "start",
-                "stop", "restart", "logs", "remove"
-            ])
         );
         assert_eq!(
             by_name("subagent")["function"]["parameters"]["properties"]["thinking_level"]["enum"],

@@ -101,6 +101,21 @@ pub fn signal_process_group(pid: u32, sig: i32) {
     }
 }
 
+/// True while the process group `pid` has a member. Always false on Windows, which has no
+/// process groups and cannot find a process tree once its root has exited.
+pub(crate) fn process_group_exists(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: signal 0 only checks that the group exists; nothing is delivered.
+        pid > 0 && pid <= i32::MAX as u32 && unsafe { libc::kill(-(pid as i32), 0) } == 0
+    }
+    #[cfg(windows)]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 /// Request graceful termination (`SIGTERM`) of a process group on Unix.
 pub fn terminate_process_group(pid: u32) {
     if pid == 0 {

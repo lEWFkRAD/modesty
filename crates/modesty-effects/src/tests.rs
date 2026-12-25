@@ -1916,3 +1916,190 @@ async fn shell_command_scrubs_secret_env_vars_and_policy_guards_sensitive_paths(
     let out = cmd.output().await.unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "CLEAN");
 }
+
+#[cfg(unix)]
+async fn run_shell(eng: &EffectEngine, command: &str, timeout_secs: u64) -> EffectOutcome {
+    let req = EffectRequest::ExecCommand {
+        command: command.to_string(),
+        cwd: None,
+        timeout_secs: Some(timeout_secs),
+    };
+    eng.execute("sess", &req, "auto", None).await
+}
+
+/// The process group named in the note about a process left running.
+#[cfg(unix)]
+fn noted_group(output: &str) -> u32 {
+    let (_, rest) = output
+        .split_once("process group ")
+        .unwrap_or_else(|| panic!("no process group in: {output}"));
+    rest.split(|c: char| !c.is_ascii_digit())
+        .next()
+        .and_then(|digits| digits.parse().ok())
+        .unwrap_or_else(|| panic!("no process group number in: {output}"))
+}
+
+#[cfg(unix)]
+async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    for _ in 0..1000 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("timed out waiting: {what}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn background_process_does_not_hold_the_command_until_its_timeout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, _) = engine(tmp.path());
+    let out = run_shell(&eng, "sleep 300 & echo started; echo oops >&2", 60).await;
+    assert!(out.ok, "{}", out.output);
+    assert!(out.output.starts_with(STILL_RUNNING_NOTE), "{}", out.output);
+    assert!(
+        out.output.ends_with("started\n\n[stderr] oops\n"),
+        "{}",
+        out.output
+    );
+    let group = noted_group(&out.output);
+    assert!(
+        crate::shell::process_group_exists(group),
+        "the process must survive the call"
+    );
+    // The command the note gives must work as written.
+    let stop = run_shell(&eng, &format!("kill -- -{group}"), 10).await;
+    assert!(stop.ok, "{}", stop.output);
+    wait_until("the group to stop", || {
+        !crate::shell::process_group_exists(group)
+    })
+    .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn background_process_keeps_writing_after_the_command_returned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, _) = engine(tmp.path());
+    let done = tmp.path().join("done");
+    // Far more than a pipe holds; `&&` fails if a write fails or SIGPIPE hits.
+    let cmd = format!(
+        "(sleep 3; head -c 5000000 /dev/zero && echo ok > '{}') & echo started",
+        done.display()
+    );
+    let out = run_shell(&eng, &cmd, 60).await;
+    assert!(out.output.starts_with(STILL_RUNNING_NOTE), "{}", out.output);
+    assert!(!done.exists());
+    wait_until("the background writer to finish", || done.exists()).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn output_written_just_after_the_shell_exits_is_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, _) = engine(tmp.path());
+    let out = run_shell(&eng, "(sleep 0.3; echo late) & echo first", 60).await;
+    assert!(out.ok);
+    assert_eq!(out.output, "first\nlate\n");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn waited_children_and_pipelines_return_plain_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, _) = engine(tmp.path());
+    for (cmd, want) in [
+        ("(sleep 2.5; echo slow) & echo now; wait", "now\nslow\n"),
+        ("(echo a; sleep 2.5; echo b) | cat", "a\nb\n"),
+        ("cat <<'X'\none\ntwo\nX", "one\ntwo\n"),
+        ("exec >&-; sleep 0.2", ""),
+        ("sleep 300 >/dev/null 2>&1 & kill $!; echo x", "x\n"),
+    ] {
+        let out = run_shell(&eng, cmd, 60).await;
+        assert!(out.ok, "{cmd}: {}", out.output);
+        assert_eq!(out.output, want, "{cmd}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn timeout_kills_the_group_and_returns_the_output_so_far() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, audit) = engine(tmp.path());
+    let pid_file = tmp.path().join("pid");
+    let secret = format!("sk-{}", "a1B2c3D4".repeat(5));
+    let cmd = format!(
+        "echo $$ > '{}'; echo step one; echo {secret}; echo warn >&2; sleep 300 & wait",
+        pid_file.display()
+    );
+    let out = run_shell(&eng, &cmd, 1).await;
+    assert!(!out.ok);
+    assert!(
+        out.output.starts_with("command timed out after 1s"),
+        "{}",
+        out.output
+    );
+    assert!(
+        out.output
+            .contains("[output before the timeout]\nstep one\n"),
+        "{}",
+        out.output
+    );
+    assert!(out.output.contains("[stderr] warn"), "{}", out.output);
+    assert!(!out.output.contains(&secret), "partial output is redacted");
+    assert!(audit.verify_chain().unwrap().ok);
+    let group: u32 = fs::read_to_string(pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    wait_until("the group to die", || {
+        !crate::shell::process_group_exists(group)
+    })
+    .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelling_the_call_while_it_waits_for_the_pipes_kills_the_group() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, _) = engine(tmp.path());
+    let pid_file = tmp.path().join("pid");
+    let cmd = format!("sleep 300 & echo $$ > '{}'", pid_file.display());
+    let cancelled =
+        tokio::time::timeout(Duration::from_millis(1000), run_shell(&eng, &cmd, 60)).await;
+    assert!(cancelled.is_err());
+    let group: u32 = fs::read_to_string(pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    wait_until("the group to die", || {
+        !crate::shell::process_group_exists(group)
+    })
+    .await;
+}
+
+#[cfg(unix)]
+#[test]
+fn runtime_shutdown_kills_a_process_left_running() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, _) = engine(tmp.path());
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let out = rt.block_on(run_shell(&eng, "sleep 300 & echo started", 60));
+    let group = noted_group(&out.output);
+    assert!(crate::shell::process_group_exists(group));
+    drop(rt);
+    for _ in 0..1000 {
+        if !crate::shell::process_group_exists(group) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("group {group} outlived the runtime");
+}

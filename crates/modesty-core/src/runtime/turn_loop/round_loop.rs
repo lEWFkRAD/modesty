@@ -1522,6 +1522,11 @@ impl<'a> TurnRunner<'a> {
                 VerifyStateUpdate::VerifyFailed
             })
         });
+        // `cargo test &` exits 0 before the tests do, so it has proved nothing yet.
+        let verify_state_update = verify_state_update.filter(|v| {
+            !matches!(v, VerifyStateUpdate::VerifyPassed)
+                || !outcome.output.contains(modesty_effects::STILL_RUNNING_NOTE)
+        });
         if let Some(v) = verify_state_update {
             match v {
                 VerifyStateUpdate::Mutated(paths) => {

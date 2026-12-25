@@ -1246,6 +1246,19 @@ body[data-postfx-state="approval"] { --postfx-state-color: var(--m01-led-coral);
 }
 .m01-postfx-stack.is-all-off,
 body:not([data-active-view="chat"]):not([data-active-view="appearance"]) .m01-postfx-stack { display: none; }
+/* A piece on the stage is its own surface: cut the layer away over it (postfx-hole.js sets the box). */
+.m01-postfx-stack.has-hole {
+  -webkit-mask-image: linear-gradient(#000, #000), linear-gradient(#000, #000);
+  mask-image: linear-gradient(#000, #000), linear-gradient(#000, #000);
+  -webkit-mask-size: 100% 100%, var(--pp-hole-w, 0) var(--pp-hole-h, 0);
+  mask-size: 100% 100%, var(--pp-hole-w, 0) var(--pp-hole-h, 0);
+  -webkit-mask-position: 0 0, var(--pp-hole-x, 0) var(--pp-hole-y, 0);
+  mask-position: 0 0, var(--pp-hole-x, 0) var(--pp-hole-y, 0);
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
 .m01-postfx-stack .pp-layer { position: absolute; inset: 0; pointer-events: none; }
 .m01-postfx-stack .pp-layer.is-off { display: none; }
 .m01-postfx-stack .pp-vignette {

@@ -1398,6 +1398,12 @@ fn allow_navigation(url: &str) -> bool {
         // WebView2 maps the custom protocol to this local origin.
         || (cfg!(windows) && url.starts_with("http://modesty.localhost/"))
         || url == "about:blank"
+        // WebKitGTK asks about frames inside the page too. A piece on the stage
+        // or the wall is a sandboxed frame filled from `srcdoc`; refusing it
+        // leaves a blank white page. Only a frame can ever hold this address.
+        // The `#` form is a link to a heading inside the same piece.
+        || url == "about:srcdoc"
+        || url.starts_with("about:srcdoc#")
 }
 
 #[cfg(windows)]
@@ -1890,6 +1896,20 @@ mod tests {
             );
         }
         assert!(allow_navigation("about:blank"));
+    }
+
+    #[test]
+    fn accepts_the_inline_frames_pieces_are_shown_in() {
+        assert!(allow_navigation("about:srcdoc"));
+        assert!(allow_navigation("about:srcdoc#totals"));
+        for url in [
+            "about:config",
+            "about:srcdocs",
+            "about:srcdoc/x",
+            "data:text/html,x",
+        ] {
+            assert!(!allow_navigation(url), "{url}");
+        }
     }
 
     #[test]

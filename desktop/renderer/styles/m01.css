@@ -569,7 +569,7 @@ body[data-theme="instrument"] .omnibox-item.active, body[data-theme="instrument"
 body[data-theme="instrument"] .state-pill { font-family: var(--font-mono); font-size: 10.5px; border: 1px solid rgba(20, 20, 18, 0.16); }
 body[data-theme="instrument"] .subagents-modal-list, body[data-theme="instrument"] .sa-switcher-bar { background: linear-gradient(180deg, #d7d6d0 0%, #cfcec8 100%); }
 
-body[data-theme="oled"] .msg-row.user .bubble { color: #ffffff; }
+body[data-theme="oled"] .msg-row.user .bubble { color: var(--accent-fg, #ffffff); }
 /* ── Incremental Markdown Blocks & Floating Jump-to-Latest Pill ─────────── */
 .md-stable > .md-block:first-child > :first-child { margin-top: 0; }
 .md-tail:empty { display: none; }

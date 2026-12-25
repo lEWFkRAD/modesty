@@ -64,6 +64,11 @@ html body[data-theme] .view::before {
   z-index: 0;
   background: radial-gradient(70% 100% at 50% 0%, var(--depth-room), transparent 72%);
 }
+/* Dark looks: no plain gradients over the wall. modules/wall-dither.js dithers the wall so its quiet
+   fade shows no stripes; an undithered light or glow laid on top brings the stripes straight back. */
+html body[data-theme]:is([data-theme="rack"], [data-theme="nocturne"], [data-theme="m01-pill"], [data-theme="oled"]) .view::before {
+  content: none;
+}
 html body[data-theme] .topbar { box-shadow: inset 0 1px 0 var(--depth-edge), 0 1px 0 var(--depth-rim), 0 10px 20px -16px var(--depth-ambient); }
 
 /* ── Start screen ─────────────────────────────────────────────────────── */
@@ -76,24 +81,8 @@ html body[data-theme] .split-chat-pane .composer-card {
   box-shadow: var(--depth-raise-3);
   transition: border-color 0.18s var(--depth-ease), box-shadow 0.22s var(--depth-ease), background-color 0.2s ease;
 }
-/* On the start screen the composer is the only object, so it throws a little of the accent upward, behind the heading.
-   The glow starts at the card's top edge and never overlaps the card: the face stays one colour. */
-html body[data-theme] .chat-pane.is-empty .composer-card::before {
-  content: "";
-  position: absolute;
-  left: 6%;
-  right: 6%;
-  bottom: 100%;
-  height: 230px;
-  z-index: -1;
-  pointer-events: none;
-  background: radial-gradient(50% 100% at 50% 100%, color-mix(in srgb, var(--accent) var(--depth-glow-mix, 14%), transparent), transparent 72%);
-}
-/* On light paper the same tint reads far stronger, and beside the Inspector the pane is narrow: keep it a hint. */
-html body:is([data-theme="instrument"], [data-theme="nocturne-paper"], [data-theme="daylight"], [data-theme="rose"], [data-theme="sage"], [data-theme="classic-light"]) { --depth-glow-mix: 8%; }
 /* On paper the Settings group labels need their full ink to stay readable. */
 html body:is([data-theme="instrument"], [data-theme="nocturne-paper"], [data-theme="daylight"], [data-theme="rose"], [data-theme="sage"], [data-theme="classic-light"]) .subnav-group { opacity: 1; }
-html body[data-theme] #chat-stage.split-chat-open .chat-pane.is-empty .composer-card::before { height: 140px; opacity: 0.6; }
 html body[data-theme] #composer-card.composer-card:focus-within,
 html body[data-theme] .split-chat-pane .composer-card:focus-within {
   border-color: color-mix(in srgb, var(--accent) 46%, var(--border-strong));
@@ -315,6 +304,14 @@ html body[data-theme] .setup-badge.ok {
 }
 html body[data-theme] :is(.guide-card-num, .slash-cmd-code, .ts2-desk-badge) {
   color: color-mix(in srgb, var(--accent) 66%, var(--text));
+}
+html body[data-theme="instrument"] .nocturne-chip.active {
+  background: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 70%, black);
+  box-shadow: none;
+}
+html body[data-theme] .ts2-wcag-bar.is-ok :is(.ts2-wcag-toggle, .ts2-wcag-toggle span) {
+  color: color-mix(in srgb, var(--green) 45%, var(--text));
 }
 html body[data-theme] .dr-drop-hint {
   color: var(--text-muted);

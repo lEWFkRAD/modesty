@@ -143,7 +143,7 @@
       title: 'Power-User Workflows & Shortcuts',
       body: 'Modesty ships native orchestration tools in the same single Rust binary and desktop shell.',
       bullets: [
-        'Subagent Fleet (Ctrl+Shift+A, or Ctrl+F in TUI): spawn parallel session-scoped specialists, watch live reasoning in the split inspector, and steer, pause, resume, or stop them mid-flight.',
+        'Subagent Fleet (Ctrl+Shift+U, or Ctrl+F in TUI): spawn parallel session-scoped specialists, watch live reasoning in the split inspector, and steer, pause, resume, or stop them mid-flight.',
         'Preview pane (Ctrl+Shift+W): see drafts and build activity beside the chat, synced to the active session.',
         'Tailscale Hosted Sites (Ctrl+Shift+S): publish tailnet-private HTML dashboards or supervised local dev servers over HTTPS.',
         'MCP Plugins & Peers: drop TOML manifests in ~/.modesty/plugins/ using secret://scope/name handles, message peers over end-to-end encrypted relay, run modesty tui in any terminal, or stamp a USB drive with modesty portable.',

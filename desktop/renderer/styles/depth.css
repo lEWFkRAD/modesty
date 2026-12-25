@@ -91,6 +91,8 @@ html body[data-theme] .chat-pane.is-empty .composer-card::before {
 }
 /* On light paper the same tint reads far stronger, and beside the Inspector the pane is narrow: keep it a hint. */
 html body:is([data-theme="instrument"], [data-theme="nocturne-paper"], [data-theme="daylight"], [data-theme="rose"], [data-theme="sage"], [data-theme="classic-light"]) { --depth-glow-mix: 8%; }
+/* On paper the Settings group labels need their full ink to stay readable. */
+html body:is([data-theme="instrument"], [data-theme="nocturne-paper"], [data-theme="daylight"], [data-theme="rose"], [data-theme="sage"], [data-theme="classic-light"]) .subnav-group { opacity: 1; }
 html body[data-theme] #chat-stage.split-chat-open .chat-pane.is-empty .composer-card::before { height: 140px; opacity: 0.6; }
 html body[data-theme] #composer-card.composer-card:focus-within,
 html body[data-theme] .split-chat-pane .composer-card:focus-within {
@@ -132,6 +134,9 @@ html body[data-theme] #send.send-btn.streaming { background-image: linear-gradie
 /* Settings -> Appearance -> Button style: Flat. One accent colour; the lit edge and glow stay. */
 html body[data-button-style="flat"] { --depth-gloss: none; }
 html body[data-theme][data-button-style="flat"] #send.send-btn.streaming { background-image: none; }
+/* Instrument paints these buttons with a gradient only, so Flat needs a solid fill to stand in for it. */
+html body[data-theme="instrument"][data-button-style="flat"] :is(.btn-primary, .send-btn) { background-color: var(--accent); }
+html body[data-theme="instrument"][data-button-style="flat"] .send-btn.streaming { background-color: var(--stop); }
 /* A stopped or disabled send button is flat: nothing to press. */
 html body[data-theme] #send.send-btn:disabled { background-image: none; box-shadow: none; }
 
@@ -290,6 +295,63 @@ html body[data-theme] .md a.md-link { border-bottom: 0; text-decoration: underli
 html body[data-theme] .md a.md-link:hover { text-decoration-color: currentColor; }
 html body[data-theme] .md td { font-variant-numeric: tabular-nums; }
 html body[data-theme] ::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+/* Native ticks, sliders and progress bars take the look's accent, not the system blue. */
+html body[data-theme] :is(input[type="checkbox"], input[type="radio"], input[type="range"], progress) { accent-color: var(--accent); }
+/* Buttons and fields take the main typeface of the look unless their own rule
+   names one. :where() keeps this at zero priority, so every such rule wins. */
+:where(button, input, select, textarea, optgroup) { font-family: var(--font-sans); }
+
+/* ── The welcome flow (first run, and Setup & Personalize) ────────────── */
+/* Dark looks carry dark text on the bright accent (--accent-fg in tokens.css). Switch knobs stay light. */
+html body:is([data-theme="rack"], [data-theme="nocturne"], [data-theme="oled"]) .toggle-row input[type="checkbox"]:checked::after {
+  background: #fff9f7;
+}
+/* Small coloured text: the status colour is mixed toward the text colour so it reads on its own tint. */
+html body[data-theme] :is(.btn-deny, .dr-backend-pill.offline, .peers-banner.error) {
+  color: color-mix(in srgb, var(--red) 58%, var(--text));
+}
+html body[data-theme] .setup-badge.ok {
+  color: color-mix(in srgb, var(--green) 45%, var(--text));
+}
+html body[data-theme] :is(.guide-card-num, .slash-cmd-code, .ts2-desk-badge) {
+  color: color-mix(in srgb, var(--accent) 66%, var(--text));
+}
+html body[data-theme] .dr-drop-hint {
+  color: var(--text-muted);
+}
+/* Welcome screen: small coloured labels stay readable on their own backgrounds. */
+html body[data-theme] .comm-choice-key.selected .comm-key-tag {
+  color: color-mix(in srgb, var(--accent) 45%, var(--text));
+}
+html body:is([data-theme="instrument"], [data-theme="nocturne-paper"], [data-theme="daylight"], [data-theme="rose"], [data-theme="sage"], [data-theme="classic-light"]) .comm-rail-step.done .comm-rail-num {
+  color: color-mix(in srgb, var(--green) 55%, var(--text));
+}
+html body[data-theme] .comm-chassis { box-shadow: var(--depth-raise-3); }
+html body[data-theme] .comm-header { box-shadow: 0 1px 0 var(--depth-rim); }
+html body[data-theme] :is(.comm-key-sm, .comm-key-ghost, .comm-choice-key, .comm-starter-chip) {
+  box-shadow: var(--depth-raise-1);
+  transition: transform 0.14s var(--depth-ease), box-shadow 0.16s var(--depth-ease), border-color 0.12s ease, background-color 0.12s ease;
+}
+html body[data-theme] :is(.comm-key-sm, .comm-key-ghost, .comm-choice-key, .comm-starter-chip):active { box-shadow: inset 0 2px 3px rgba(0, 0, 0, 0.3); }
+html body[data-theme] .comm-key-primary {
+  /* The fill is set here too: Instrument paints this button with a gradient only, which the Flat setting removes. */
+  background-color: var(--accent);
+  background-image: var(--depth-gloss);
+  box-shadow: var(--depth-gloss-shadow);
+  transition: transform 0.14s var(--depth-ease), box-shadow 0.16s var(--depth-ease), filter 0.16s ease;
+}
+html body[data-theme] .comm-key-primary:hover:not(:disabled) { transform: translateY(-1px); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), inset 0 -1px 0 rgba(0, 0, 0, 0.2), 0 2px 4px var(--depth-contact), 0 10px 20px -6px var(--depth-glow); }
+html body[data-theme] .comm-key-primary:active:not(:disabled) { transform: translateY(1px); filter: brightness(0.96); box-shadow: inset 0 2px 3px rgba(0, 0, 0, 0.3); }
+/* Fields, the rules list and the summary sheet are wells cut into the card. */
+html body[data-theme] :is(.comm-field :is(input, textarea), .comm-guard-list, .comm-manifest) { box-shadow: var(--depth-sink); }
+html body[data-theme] .comm-field :is(input, textarea):focus-visible {
+  outline: none;
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--border-strong));
+  box-shadow: var(--depth-sink), 0 0 0 3px var(--depth-ring);
+}
+@media (prefers-reduced-motion: reduce) {
+  html body[data-theme] :is(.comm-key-sm, .comm-key-ghost, .comm-choice-key, .comm-starter-chip, .comm-key-primary) { transition: none; }
+}
 
 /* While the thinking panel is open it already shows the timer and the
    thought, so the status bar under it would say the same thing twice. */

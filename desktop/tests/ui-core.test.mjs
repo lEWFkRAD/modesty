@@ -96,6 +96,12 @@ test('Renderer HTML CSP, Build Watch sandbox, and Split-Chat scope', () => {
   assert.match(nuSrc, /buildSandboxedSrcdoc/, 'Artifact Library HTML preview must apply CSP via buildSandboxedSrcdoc');
 });
 
+test('The guide names the Subagent Fleet shortcut that the panel binds', () => {
+  const guide = read('renderer/modules/onboarding-guide.js');
+  assert.match(guide, /Subagent Fleet \(Ctrl\+Shift\+U/, 'guide says Ctrl+Shift+U');
+  assert.doesNotMatch(guide, /Subagent Fleet \(Ctrl\+Shift\+A/, 'Ctrl+Shift+A opens the Artifact Library');
+});
+
 test('No Ctrl+Shift+A collision between Subagents and Artifacts', () => {
   const sa = read('renderer/modules/subagents-panel.js');
   const nu = read('renderer/modules/nocturne-upgrades.js');
@@ -326,6 +332,39 @@ test('A theme that leaves colours out takes them from the preset it is based on'
   studio.applyCustomTheme(theme, false);
   assert.equal(body.vars.get('--backdrop-scrim'), 'rgba(0, 0, 0, 0.502)', 'the backdrop behind dialogs must stay see-through');
   assert.equal(body.vars.get('--user-bubble-text'), 'rgb(244, 243, 238)');
+});
+
+test('Native ticks, sliders and progress bars use the accent of the look', () => {
+  const depth = read('renderer/styles/depth.css');
+  assert.match(depth, /html body\[data-theme\] :is\(input\[type="checkbox"\], input\[type="radio"\], input\[type="range"\], progress\) \{ accent-color: var\(--accent\); \}/);
+});
+
+test('Buttons and fields take the main typeface of the look at zero priority', () => {
+  const depth = read('renderer/styles/depth.css');
+  assert.match(depth, /^:where\(button, input, select, textarea, optgroup\) \{ font-family: var\(--font-sans\); \}/m);
+});
+
+test('A panel request that fails with an empty JSON body shows the status, not "{}"', async () => {
+  const page = vm.createContext({ window: {}, document: { addEventListener() {} }, setTimeout, clearTimeout, console });
+  vm.runInContext(read('renderer/modules/panel-shell.js'), page, { filename: 'panel-shell.js' });
+  const shown = [];
+  const reply = (status, body) => async () => ({ ok: status < 400, status, text: async () => body });
+  const call = (status, body) => page.window.PanelShell.createApiJson({ apiFetch: reply(status, body), showError: (m) => shown.push(m) })('/api/x').catch(() => {});
+  await call(404, '{}');
+  await call(500, '{"error":"disk full"}');
+  await call(502, 'Bad gateway');
+  await call(503, '');
+  assert.deepEqual(shown, ['The gateway refused this request (HTTP 404).', 'disk full', 'Bad gateway', 'The gateway refused this request (HTTP 503).']);
+});
+
+test('Muted text, the Instrument amber and Settings group labels stay readable on paper', () => {
+  const tokens = read('renderer/styles/tokens.css');
+  const depth = read('renderer/styles/depth.css');
+  const block = (name) => tokens.slice(tokens.indexOf(`body[data-theme="${name}"]`));
+  assert.match(block('nocturne-paper').slice(0, 2400), /--text-muted: #625b50;/, 'Paper muted text reaches 4.5:1 on raised surfaces');
+  assert.match(block('instrument').slice(0, 2400), /--amber: #96500a;/, 'Instrument amber text reaches 4.5:1');
+  assert.doesNotMatch(tokens, /--text-dim: rgba\(236, 232, 224, 0\.56\)/, 'dark dim text is not below 0.6');
+  assert.match(depth, /\[data-theme="classic-light"\]\) \.subnav-group \{ opacity: 1; \}/);
 });
 
 test('Depth lighting loads last, covers every light look and keeps scrolling shadows small', () => {
@@ -959,20 +998,18 @@ test('Turn liveness bar and output mode UI pass M-01 structure and WCAG AA contr
   assert.ok(checkedThemes >= 9, `Expected >= 9 desktop themes checked for --bg-input contrast, got ${checkedThemes}`);
 });
 
-test('WelcomeExperience and geometric Obsidian Mouse integrate cleanly with Instrument theme, index.html, Omnibox, and ModalManager', () => {
+test('WelcomeExperience integrates cleanly with Instrument theme, index.html, Omnibox, and ModalManager', () => {
   const html = read('renderer/index.html');
   const css = readStyles();
   const omniboxSrc = read('renderer/modules/omnibox.js');
   const welcomeSrc = read('renderer/modules/welcome-experience.js');
 
-  const meshIdx = html.indexOf('<script src="modules/obsidian-mouse-mesh.js"></script>');
-  const mouseIdx = html.indexOf('<script src="modules/obsidian-mouse-stage.js"></script>');
-  const audioIdx = html.indexOf('<script src="modules/welcome-audio.js"></script>');
   const welcomeIdx = html.indexOf('<script src="modules/welcome-experience.js"></script>');
   const appIdx = html.indexOf('<script src="app.js"></script>');
-  assert.ok(meshIdx > 0 && mouseIdx > 0 && audioIdx > 0 && welcomeIdx > 0 && appIdx > 0, 'Commissioning modules must be included in index.html');
-  assert.ok(meshIdx < mouseIdx && mouseIdx < welcomeIdx && audioIdx < welcomeIdx && welcomeIdx < appIdx, 'Commissioning modules must load in order before app.js');
+  assert.ok(welcomeIdx > 0 && appIdx > 0, 'Commissioning modules must be included in index.html');
+  assert.ok(welcomeIdx < appIdx, 'Commissioning modules must load in order before app.js');
 
+  assert.doesNotMatch(html, /obsidian-mouse/, 'The 3D figure is gone from the welcome screen and must not be loaded');
   assert.doesNotMatch(html, /id="empty-mouse-stage"/, 'Normal empty chat must stay clean without a centered mouse');
   assert.match(html, /id="set-open-welcome-tour"/, 'Settings must include #set-open-welcome-tour');
   assert.match(omniboxSrc, /WelcomeExperience\?\.open/, 'Omnibox must include Commissioning action');
@@ -1176,11 +1213,21 @@ test("A live reply row arrives with the entering marker, so its arrival motion p
   assert.match(read("renderer/styles/depth.css"), /\.msg-row\.assistant\.entering \{ animation: depthArrive/);
 });
 
-test("Button style is a choice in Appearance: gloss by default, flat removes the gradient", () => {
+test("Button style is a choice in Appearance: flat by default, gloss is opt-in", () => {
   const html = read("renderer/index.html");
-  assert.match(html, /<select id="set-button-style">\s*<option value="gloss">Gloss<\/option>\s*<option value="flat">Flat<\/option>/);
+  assert.match(html, /<select id="set-button-style">\s*<option value="flat">Flat<\/option>\s*<option value="gloss">Gloss<\/option>/);
   const app = read("renderer/app.js");
-  assert.match(app, /document\.body\.dataset\.buttonStyle = style === 'flat' \? 'flat' : 'gloss'/);
+  assert.match(app, /document\.body\.dataset\.buttonStyle = style === 'gloss' \? 'gloss' : 'flat'/);
   assert.match(app, /localStorage\.setItem\('modesty_button_style'/);
   assert.match(read("renderer/styles/depth.css"), /body\[data-button-style="flat"\] \{ --depth-gloss: none; \}/);
+});
+
+test('Dark looks put dark text on the bright accent, and switch knobs stay light', () => {
+  const tokens = read('renderer/styles/tokens.css');
+  for (const look of ['rack', 'nocturne', 'oled']) {
+    const block = tokens.match(new RegExp(`body\\[data-theme="${look}"\\][^{]*\\{([^}]*)\\}`));
+    assert.ok(block, `tokens for ${look}`);
+    assert.match(block[1], /--accent-fg:\s*#1c0b07;/, `${look} must use dark text on accent`);
+  }
+  assert.match(read('renderer/styles/depth.css'), /\[data-theme="oled"\]\) \.toggle-row input\[type="checkbox"\]:checked::after \{\s*background: #fff9f7;/);
 });

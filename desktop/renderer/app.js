@@ -1027,9 +1027,9 @@ function applyTheme(name) {
   studioEmit('theme:changed', t);
 }
 
-// The loud buttons (Send, Approve, Save) are glossy or one flat colour: Settings -> Appearance -> Button style.
+// The loud buttons (Send, Approve, Save) are one flat colour unless Gloss is chosen: Settings -> Appearance -> Button style.
 function applyButtonStyle(style) {
-  document.body.dataset.buttonStyle = style === 'flat' ? 'flat' : 'gloss';
+  document.body.dataset.buttonStyle = style === 'gloss' ? 'gloss' : 'flat';
 }
 
 function applyReadingPrefs(fontSize, colWidth, liveTir, defaultTrace) {
@@ -3722,7 +3722,7 @@ async function init() {
   }
   const buttonStyleSelect = $('#set-button-style');
   if (buttonStyleSelect) {
-    buttonStyleSelect.value = localStorage.getItem('modesty_button_style') === 'flat' ? 'flat' : 'gloss';
+    buttonStyleSelect.value = localStorage.getItem('modesty_button_style') === 'gloss' ? 'gloss' : 'flat';
     buttonStyleSelect.onchange = () => {
       localStorage.setItem('modesty_button_style', buttonStyleSelect.value);
       applyButtonStyle(buttonStyleSelect.value);

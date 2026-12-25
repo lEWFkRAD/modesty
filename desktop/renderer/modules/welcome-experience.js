@@ -1,7 +1,6 @@
-/* Modesty Desktop - Personal Commissioning (Center-Stage Host + British Gentleman Voice)
+/* Modesty Desktop - Personal Commissioning (plain form)
  * - 6 quiet calibration plates: intro -> purpose -> boundaries -> voice_devices -> engine -> commission
- * - Canonical geometric faceted Obsidian Mouse floats center-stage (no side box) as the spoken host
- * - Real local British gentleman voice (Kokoro bm_george clips + live RMS crystal reactivity + en-GB fallback)
+ * - A plain form: each step shows a short heading and one line of text. No figure, voice or sounds.
  * - Persists real preferences on Save & Enter Workspace:
  *   - USER.md profile & personal boundaries via POST /api/memory (idempotent section merge)
  *   - Action policy (confirm / read_only / hands_on) via POST /api/settings
@@ -26,13 +25,14 @@
     commission: { idx: '06', code: 'COMMISSION', short: 'Summary' },
   };
 
-  const DEFAULT_HOST_LINES = {
-    intro: "Oh, hello there. Do come in and make yourself comfortable. I'm Modesty. Before we set anything to work, I'd love to get this desk fitted properly to you. First things first: what should I call you?",
-    purpose: "Lovely. Now, tell me where an extra pair of hands would actually make your week a bit easier. Pick whatever feels right, and we'll arrange the place around it.",
-    boundaries: "Right then. Every good workshop has a few house rules, and you're the one who sets them. Tell me how much freedom you're comfortable with, and if there's anything I shouldn't touch, just say the word.",
-    voice_devices: 'Now, how would you like me to write to you: plain and straightforward, or with all the technical nuts and bolts? And is it just this computer today, or your phone and other machines as well?',
-    engine: 'Bear with me a tick while I have a quiet look under the bonnet. Everything here stays right on your own machine, mind you. Not a single word leaves this room.',
-    commission: "There we are. Have a quick look over everything we've set out. Nothing gets saved until you give the nod, and whenever you're ready, we'll step right inside.",
+  // What each step shows on screen: a short heading and one line under it.
+  const PLATE_HEADINGS = {
+    intro: { title: 'What should I call you?', lead: "I'm Modesty. A few quick questions and this desk is fitted to you." },
+    purpose: { title: 'Where would help make your week easier?', lead: 'Pick whatever fits. The workspace is arranged around it.' },
+    boundaries: { title: 'Set the house rules', lead: 'Choose how much freedom I get, and name anything I should not touch.' },
+    voice_devices: { title: 'How should I write to you, and where?', lead: 'Plain wording or the technical detail. This computer only, or your phone and other machines too.' },
+    engine: { title: 'Checking this machine', lead: 'Everything here stays on your own machine. Nothing leaves it.' },
+    commission: { title: 'Review and finish', lead: 'Nothing is saved until you confirm.' },
   };
 
   const USE_CASES = [
@@ -197,10 +197,8 @@
     return `${Math.round(n / 1024)} KB`;
   }
 
-  function getHostLine(plateId) {
-    return window.ModestyWelcomeAudio?.getScript?.(plateId)
-      || DEFAULT_HOST_LINES[plateId]
-      || DEFAULT_HOST_LINES.intro;
+  function getPlateHeading(plateId) {
+    return PLATE_HEADINGS[plateId] || PLATE_HEADINGS.intro;
   }
 
   function describeHardwarePlainly(hardware) {
@@ -391,17 +389,10 @@
     saveError: '',
     pollTimer: null,
     sseAbort: null,
-    stageCtrl: null,
-    unsubLevel: null,
-    unsubVoiceState: null,
   };
 
   function el(id) {
     return document.getElementById(id);
-  }
-
-  function clickSound(kind) {
-    window.ModestyWelcomeAudio?.play?.(kind || 'detent');
   }
 
   function stopTracking() {
@@ -414,44 +405,6 @@
       try { URL.revokeObjectURL(state.pairingSvgUrl); } catch {}
       state.pairingSvgUrl = '';
     }
-  }
-
-  function syncVoiceButton(voiceState) {
-    const btn = el('comm-voice-btn');
-    const replayBtn = el('comm-replay-btn');
-    const speechRow = el('comm-host-speech');
-    const voiceOn = window.ModestyWelcomeAudio?.isVoiceEnabled?.() ?? true;
-    const isSpeaking = voiceState === 'speaking' || Boolean(window.ModestyWelcomeAudio?.isSpeaking?.());
-    const isBlocked = voiceState === 'blocked' || Boolean(window.ModestyWelcomeAudio?.isAudioBlocked?.());
-
-    if (btn) {
-      btn.textContent = voiceOn ? 'VOICE: ON' : 'VOICE: OFF';
-      btn.setAttribute('aria-pressed', voiceOn ? 'true' : 'false');
-      btn.classList.toggle('is-active', voiceOn);
-    }
-    if (speechRow) {
-      speechRow.classList.toggle('is-speaking', isSpeaking);
-    }
-    if (replayBtn) {
-      if (!voiceOn) {
-        replayBtn.textContent = 'LISTEN';
-        replayBtn.title = 'Turn host voice on and speak this line';
-      } else if (isBlocked) {
-        replayBtn.textContent = 'LISTEN';
-        replayBtn.title = 'Click to hear Modesty speak';
-      } else if (isSpeaking) {
-        replayBtn.textContent = 'SPEAKING';
-        replayBtn.title = 'Replay host line';
-      } else {
-        replayBtn.textContent = 'REPLAY';
-        replayBtn.title = 'Hear this line again';
-      }
-    }
-  }
-
-  function speakCurrentPlate(force) {
-    if (!state.open) return;
-    window.ModestyWelcomeAudio?.speakPlate?.(state.plate, { force: Boolean(force) });
   }
 
   function ensureBackdrop() {
@@ -473,19 +426,14 @@
           </div>
           <nav class="comm-step-rail" id="comm-step-rail" aria-label="Commissioning steps"></nav>
           <div class="comm-header-acts">
-            <button type="button" class="comm-key-sm" id="comm-voice-btn" aria-pressed="true" title="Toggle Modesty spoken host voice">VOICE: ON</button>
             <button type="button" class="comm-key-sm" id="comm-close-btn" title="Close (Esc)">CLOSE</button>
           </div>
         </header>
 
         <div class="comm-stage-scroll" id="comm-stage-scroll">
           <div class="comm-host-hero">
-            <div class="comm-mouse-stage" id="comm-mouse-stage" role="button" tabindex="0" aria-label="Modesty geometric host. Click to replay spoken line."></div>
-            <div class="comm-host-speech" id="comm-host-speech">
-              <span class="comm-voice-led" aria-hidden="true"></span>
-              <h1 class="comm-host-line" id="comm-plate-heading"></h1>
-              <button type="button" class="comm-key-sm comm-replay-btn" id="comm-replay-btn" title="Hear this line again">REPLAY</button>
-            </div>
+            <h1 class="comm-host-line" id="comm-plate-heading"></h1>
+            <p class="comm-host-lead" id="comm-plate-lead"></p>
           </div>
 
           <section class="comm-plate-col" id="comm-plate-col"></section>
@@ -497,52 +445,6 @@
     document.body.appendChild(backdrop);
 
     el('comm-close-btn')?.addEventListener('click', () => close({ markCompleted: false }));
-    el('comm-voice-btn')?.addEventListener('click', () => {
-      const on = window.ModestyWelcomeAudio?.toggleVoiceEnabled?.();
-      syncVoiceButton(on ? 'idle' : 'idle');
-      if (on) speakCurrentPlate(true);
-    });
-    el('comm-replay-btn')?.addEventListener('click', () => {
-      if (!window.ModestyWelcomeAudio?.isVoiceEnabled?.()) {
-        window.ModestyWelcomeAudio?.setVoiceEnabled?.(true);
-        syncVoiceButton('idle');
-      }
-      state.stageCtrl?.triggerPulse?.('crown');
-      speakCurrentPlate(true);
-    });
-
-    const chassis = el('comm-chassis');
-    const stageHost = el('comm-mouse-stage');
-    if (chassis && stageHost) {
-      chassis.addEventListener('pointerdown', () => {
-        window.ModestyWelcomeAudio?.unlockPending?.();
-      });
-      chassis.addEventListener('pointermove', (e) => {
-        if (!state.stageCtrl) return;
-        const r = stageHost.getBoundingClientRect();
-        if (!r.width || !r.height) return;
-        const nx = (e.clientX - (r.left + r.width / 2)) / (r.width * 1.15);
-        const ny = -(e.clientY - (r.top + r.height / 2)) / (r.height * 1.15);
-        state.stageCtrl.setPointer(nx, ny);
-      });
-      stageHost.addEventListener('click', () => {
-        state.stageCtrl?.handleClick?.();
-        if (window.ModestyWelcomeAudio?.isVoiceEnabled?.()) {
-          speakCurrentPlate(true);
-        } else {
-          clickSound('detent');
-        }
-      });
-      stageHost.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          state.stageCtrl?.handleClick?.();
-          if (window.ModestyWelcomeAudio?.isVoiceEnabled?.()) {
-            speakCurrentPlate(true);
-          }
-        }
-      });
-    }
     return backdrop;
   }
 
@@ -562,7 +464,6 @@
     }).join('');
     rail.querySelectorAll('[data-jump-plate]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        clickSound('detent');
         goToPlate(btn.dataset.jumpPlate);
       });
     });
@@ -667,7 +568,6 @@
     } catch {}
     await state.host?.pollStatus?.();
     state.engineAlreadyReady = true;
-    clickSound('confirm');
     goToPlate('commission');
   }
 
@@ -777,8 +677,6 @@
         window.ModestyOutputMode?.setPlainReplyStyle?.(true);
       }
       saveLocalProfile(profile);
-
-      clickSound('confirm');
       state.saving = false;
       close({ markCompleted: true });
       applyPersonalizedEmptyState(profile);
@@ -820,10 +718,11 @@
     if (!col) return;
     renderStepRail();
     renderInstallDock();
-    syncVoiceButton();
-
     if (hostLineEl) {
-      hostLineEl.textContent = getHostLine(state.plate);
+      const heading = getPlateHeading(state.plate);
+      hostLineEl.textContent = heading.title;
+      const leadEl = el('comm-plate-lead');
+      if (leadEl) leadEl.textContent = heading.lead;
     }
 
     if (state.plate === 'intro') {
@@ -852,13 +751,12 @@
       const onEnter = (e) => {
         if (e.key === 'Enter') {
           e.preventDefault();
-          clickSound('detent');
           goToPlate('purpose');
         }
       };
       nameInput?.addEventListener('keydown', onEnter);
       roleInput?.addEventListener('keydown', onEnter);
-      el('comm-next-btn')?.addEventListener('click', () => { clickSound('detent'); goToPlate('purpose'); });
+      el('comm-next-btn')?.addEventListener('click', () => { goToPlate('purpose'); });
       return;
     }
 
@@ -896,14 +794,12 @@
           if (chosen.has(id)) chosen.delete(id);
           else chosen.add(id);
           state.useCases = Array.from(chosen);
-          state.stageCtrl?.triggerPulse('select');
-          clickSound('select');
           renderPlate();
         });
       });
       el('comm-today-input')?.addEventListener('input', (e) => { state.todayGoal = e.target.value; });
-      el('comm-back-btn')?.addEventListener('click', () => { clickSound('detent'); goToPlate('intro'); });
-      el('comm-next-btn')?.addEventListener('click', () => { clickSound('detent'); goToPlate('boundaries'); });
+      el('comm-back-btn')?.addEventListener('click', () => { goToPlate('intro'); });
+      el('comm-next-btn')?.addEventListener('click', () => { goToPlate('boundaries'); });
       return;
     }
 
@@ -952,8 +848,6 @@
       col.querySelectorAll('[data-comfort]').forEach((btn) => {
         btn.addEventListener('click', () => {
           state.comfortTier = btn.dataset.comfort || 'confirm';
-          state.stageCtrl?.triggerPulse('select');
-          clickSound('select');
           renderPlate();
         });
       });
@@ -963,12 +857,11 @@
           if (inp.checked) activeGuards.add(id);
           else activeGuards.delete(id);
           state.guardrails = Array.from(activeGuards);
-          clickSound('detent');
         });
       });
       el('comm-offlimits-input')?.addEventListener('input', (e) => { state.offLimits = e.target.value; });
-      el('comm-back-btn')?.addEventListener('click', () => { clickSound('detent'); goToPlate('purpose'); });
-      el('comm-next-btn')?.addEventListener('click', () => { clickSound('detent'); goToPlate('voice_devices'); });
+      el('comm-back-btn')?.addEventListener('click', () => { goToPlate('purpose'); });
+      el('comm-next-btn')?.addEventListener('click', () => { goToPlate('voice_devices'); });
       return;
     }
 
@@ -1029,8 +922,6 @@
       col.querySelectorAll('[data-run-mode]').forEach((btn) => {
         btn.addEventListener('click', () => {
           state.runMode = btn.dataset.runMode === 'pro_hosted' ? 'pro_hosted' : 'free_local';
-          state.stageCtrl?.triggerPulse('select');
-          clickSound('select');
           renderPlate();
         });
       });
@@ -1038,21 +929,17 @@
         btn.addEventListener('click', () => {
           state.outputMode = btn.dataset.voice || 'plain';
           window.ModestyOutputMode?.setOutputMode?.(state.outputMode);
-          state.stageCtrl?.triggerPulse('select');
-          clickSound('select');
           renderPlate();
         });
       });
       col.querySelectorAll('[data-device]').forEach((btn) => {
         btn.addEventListener('click', () => {
           state.deviceMode = btn.dataset.device || 'single_pc';
-          state.stageCtrl?.triggerPulse('select');
-          clickSound('select');
           renderPlate();
         });
       });
-      el('comm-back-btn')?.addEventListener('click', () => { clickSound('detent'); goToPlate('boundaries'); });
-      el('comm-next-btn')?.addEventListener('click', () => { clickSound('detent'); continueFromRunMode(); });
+      el('comm-back-btn')?.addEventListener('click', () => { goToPlate('boundaries'); });
+      el('comm-next-btn')?.addEventListener('click', () => { continueFromRunMode(); });
       return;
     }
 
@@ -1121,13 +1008,12 @@
       col.querySelectorAll('[data-pack]').forEach((btn) => {
         btn.addEventListener('click', () => {
           state.selectedPackId = btn.dataset.pack || '';
-          clickSound('select');
           renderPlate();
         });
       });
-      el('comm-install-btn')?.addEventListener('click', () => { clickSound('select'); startInstall(); });
-      el('comm-back-btn')?.addEventListener('click', () => { clickSound('detent'); goToPlate('voice_devices'); });
-      el('comm-next-btn')?.addEventListener('click', () => { clickSound('detent'); goToPlate('commission'); });
+      el('comm-install-btn')?.addEventListener('click', () => { startInstall(); });
+      el('comm-back-btn')?.addEventListener('click', () => { goToPlate('voice_devices'); });
+      el('comm-next-btn')?.addEventListener('click', () => { goToPlate('commission'); });
       return;
     }
 
@@ -1186,7 +1072,7 @@
       </div>
     `;
 
-    el('comm-back-btn')?.addEventListener('click', () => { clickSound('detent'); goToPlate(state.runMode === 'pro_hosted' ? 'voice_devices' : 'engine'); });
+    el('comm-back-btn')?.addEventListener('click', () => { goToPlate(state.runMode === 'pro_hosted' ? 'voice_devices' : 'engine'); });
     el('comm-save-btn')?.addEventListener('click', () => commitCommissioning());
     col.querySelectorAll('[data-start-prompt]').forEach((btn) => {
       btn.addEventListener('click', async () => {
@@ -1229,21 +1115,11 @@
     }
     state.plate = plate;
     if (plate === 'engine') {
-      state.stageCtrl?.setMode('calibrating');
       loadEngineData();
     } else if (plate === 'commission') {
-      state.stageCtrl?.setMode('ready');
-      state.stageCtrl?.triggerPulse('ready');
       loadPhonePairingPreview();
-    } else if (plate === 'purpose' || plate === 'boundaries') {
-      state.stageCtrl?.setMode('active');
-    } else {
-      state.stageCtrl?.setMode('idle');
     }
     renderPlate();
-    if (!opts.silent && state.open) {
-      speakCurrentPlate(false);
-    }
   }
 
   function open(opts = {}) {
@@ -1264,24 +1140,6 @@
     state.open = true;
     state.saveError = '';
     backdrop.classList.remove('hidden');
-    syncVoiceButton();
-
-    const stageHost = el('comm-mouse-stage');
-    if (stageHost && window.ModestyObsidianMouse?.createStage) {
-      state.stageCtrl?.dispose?.();
-      state.stageCtrl = window.ModestyObsidianMouse.createStage(stageHost, { mode: 'idle', hero: true });
-      state.stageCtrl?.start?.();
-    }
-
-    state.unsubLevel?.();
-    state.unsubVoiceState?.();
-    state.unsubLevel = window.ModestyWelcomeAudio?.onLevel?.((lvl) => {
-      state.stageCtrl?.setSpeechLevel?.(lvl);
-    }) || null;
-    state.unsubVoiceState = window.ModestyWelcomeAudio?.onStateChange?.((st) => {
-      syncVoiceButton(st);
-    }) || null;
-
     window.StudioModules?.ModalManager?.open?.(backdrop, () => close({ markCompleted: false }), {
       label: 'Modesty Personal Commissioning',
       initialFocus: '#comm-name-input',
@@ -1296,13 +1154,6 @@
     state.open = false;
     stopTracking();
     revokePairingSvg();
-    window.ModestyWelcomeAudio?.stopVoice?.();
-    state.unsubLevel?.();
-    state.unsubLevel = null;
-    state.unsubVoiceState?.();
-    state.unsubVoiceState = null;
-    state.stageCtrl?.dispose?.();
-    state.stageCtrl = null;
     const backdrop = el('welcome-stage-backdrop');
     if (backdrop) {
       backdrop.classList.add('hidden');
@@ -1342,8 +1193,8 @@
     VOICE_MODES,
     DEVICE_MODES,
     RUN_MODES,
-    DEFAULT_HOST_LINES,
-    getHostLine,
+    PLATE_HEADINGS,
+    getPlateHeading,
     describeHardwarePlainly,
     buildPolicyPatch,
     pickRecommendedScope,
@@ -1356,7 +1207,7 @@
     continueFromRunMode,
     commitCommissioning,
     isOpen: () => state.open,
-    getState: () => ({ ...state, stageCtrl: null }),
+    getState: () => ({ ...state }),
   };
 
   if (typeof window !== 'undefined') {

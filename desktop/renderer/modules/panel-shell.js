@@ -106,7 +106,9 @@
             if (data[key]) { msg = data[key]; break; }
           }
         }
-        if (!msg) msg = text && text.length < 240 ? text : `HTTP ${resp.status}`;
+        // A JSON body with no message in it ("{}") says nothing to a person:
+        // show plain text bodies, otherwise name the status.
+        if (!msg) msg = !data && text && text.length < 240 ? text : `The gateway refused this request (HTTP ${resp.status}).`;
         if (!silent) showError(msg);
         throw new Error(msg);
       }

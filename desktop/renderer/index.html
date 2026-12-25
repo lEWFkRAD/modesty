@@ -731,7 +731,6 @@
             <section class="set-section" data-save>
               <div class="card-head">
                 <div><h3>Model</h3></div>
-                <div class="btn-row"><button type="button" class="btn-ghost" id="set-open-setup-wizard">Setup wizard</button><button type="button" class="btn-ghost" id="set-open-onboarding-guide">Guide</button><button type="button" class="btn-ghost" id="set-open-welcome-tour">Setup &amp; Personalize</button></div>
               </div>
               <div class="set-group form-grid">
                 <label>
@@ -794,6 +793,23 @@
                 <button type="button" class="btn-ghost" id="set-reset-prompt">Reset to default</button>
               </div>
               <textarea id="set-system-prompt" rows="6" class="settings-textarea" aria-label="System instructions"></textarea>
+            </section>
+            <section class="set-section" id="set-setup-help">
+              <div class="card-head"><div><h3>Setup and help</h3></div></div>
+              <div class="set-group">
+                <div class="set-row">
+                  <div><div class="toggle-title">Model setup</div><div class="toggle-sub">Connect a model or change which one Modesty uses, step by step.</div></div>
+                  <button type="button" class="btn-ghost" id="set-open-setup-wizard">Open wizard</button>
+                </div>
+                <div class="set-row">
+                  <div><div class="toggle-title">Setup &amp; Personalize</div><div class="toggle-sub">Run the welcome again: your name, what you use Modesty for, safety limits, voice and devices.</div></div>
+                  <button type="button" class="btn-ghost" id="set-open-welcome-tour">Start</button>
+                </div>
+                <div class="set-row">
+                  <div><div class="toggle-title">Guide</div><div class="toggle-sub">Short tutorials on what Modesty can do.</div></div>
+                  <button type="button" class="btn-ghost" id="set-open-onboarding-guide">Open guide</button>
+                </div>
+              </div>
             </section>
             <div class="set-savebar hidden" data-savebar role="status">
               <span class="inline-msg" id="set-model-msg">Unsaved changes</span>

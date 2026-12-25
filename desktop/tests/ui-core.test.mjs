@@ -96,6 +96,12 @@ test('Renderer HTML CSP, Build Watch sandbox, and Split-Chat scope', () => {
   assert.match(nuSrc, /buildSandboxedSrcdoc/, 'Artifact Library HTML preview must apply CSP via buildSandboxedSrcdoc');
 });
 
+test('The guide names the Subagent Fleet shortcut that the panel binds', () => {
+  const guide = read('renderer/modules/onboarding-guide.js');
+  assert.match(guide, /Subagent Fleet \(Ctrl\+Shift\+U/, 'guide says Ctrl+Shift+U');
+  assert.doesNotMatch(guide, /Subagent Fleet \(Ctrl\+Shift\+A/, 'Ctrl+Shift+A opens the Artifact Library');
+});
+
 test('No Ctrl+Shift+A collision between Subagents and Artifacts', () => {
   const sa = read('renderer/modules/subagents-panel.js');
   const nu = read('renderer/modules/nocturne-upgrades.js');

@@ -5,8 +5,8 @@ use super::message::{assistant_message, tool_message, user_message};
 use super::policy::{
     adaptive_reasoning_budget_cap, command_exercises_mutated_path, effective_compact_target,
     effective_compact_threshold, format_turn_resource_meter, full_window_message_budget,
-    overflow_compact_target, should_emit_tir_bypass_nudge, tir_cap_reached, tir_read_advice,
-    TurnVerifyTracker, VerifyStateUpdate,
+    overflow_compact_target, reasoning_drop_target, should_emit_tir_bypass_nudge, tir_cap_reached,
+    tir_read_advice, TurnVerifyTracker, VerifyStateUpdate,
 };
 use super::tool_waves::{
     self, execute_wave_call, PendingApprovalPaths, ToolCallEnv, ToolExecResult,
@@ -15,8 +15,9 @@ use crate::config::{ModestyConfig, ThinkingLevel};
 use crate::events::StreamEvent;
 use crate::history::{
     compact_intra_turn_messages, compact_messages_on_overflow_with_tracked,
-    estimate_messages_tokens, planned_calls, EmptyRetryDirective, EmptyRetryTracker, ToolLoopGuard,
-    MAX_CONSECUTIVE_EMPTY_RETRIES, MAX_TOTAL_EMPTY_RETRIES_PER_TURN,
+    drop_completed_turns_reasoning, estimate_messages_tokens, planned_calls, EmptyRetryDirective,
+    EmptyRetryTracker, ToolLoopGuard, MAX_CONSECUTIVE_EMPTY_RETRIES,
+    MAX_TOTAL_EMPTY_RETRIES_PER_TURN,
 };
 use crate::llm::{
     is_context_overflow_error, is_retryable_transient_error, BasaltRequestOptions, ToolCall,
@@ -192,7 +193,21 @@ impl<'a> TurnRunner<'a> {
         self.persisted_max_msg_id = Some(id);
         Ok(())
     }
+    /// End of the finished turns whose reasoning is still in `msgs`. Zero for models that never
+    /// get old reasoning (see `ModelProfile::renders_past_reasoning`).
+    fn kept_reasoning_end(&self) -> usize {
+        if self.mp.renders_past_reasoning() {
+            self.active_user_msg_idx.unwrap_or(0)
+        } else {
+            0
+        }
+    }
     fn compact_messages_with_tracked(&mut self, budget_tokens: usize) -> usize {
+        let finished_end = self.kept_reasoning_end();
+        let dropped = drop_completed_turns_reasoning(&mut self.msgs, finished_end);
+        if dropped > 0 && estimate_messages_tokens(&self.msgs) <= budget_tokens {
+            return dropped;
+        }
         let mut tracked = Vec::with_capacity(1 + self.unpersisted_draft_indices.len());
         tracked.push(self.active_user_msg_idx);
         tracked.extend_from_slice(&self.unpersisted_draft_indices);
@@ -204,7 +219,7 @@ impl<'a> TurnRunner<'a> {
         );
         self.active_user_msg_idx = tracked[0];
         self.unpersisted_draft_indices = tracked[1..].to_vec();
-        saved
+        saved.saturating_add(dropped)
     }
     async fn persist_compaction_snapshot(&self, prefix_end: usize) {
         let Some(through_id) = self.persisted_max_msg_id else {
@@ -532,11 +547,21 @@ impl<'a> TurnRunner<'a> {
         if estimated <= self.compact_threshold {
             return;
         }
-        let msg_target = effective_compact_target(self.compact_threshold, self.tool_schema_tokens);
-        let keep_tail = if self.msgs.len() > 8 { 4 } else { 6 };
-        let mut saved = compact_intra_turn_messages(&mut self.msgs, keep_tail);
-        if estimate_messages_tokens(&self.msgs) > msg_target {
-            saved = saved.saturating_add(self.compact_messages_with_tracked(msg_target));
+        // Old reasoning goes first, all of it at once: the engine then re-reads the chat once,
+        // and no message text is lost. Only when that leaves too little room to last for a
+        // while is the text itself compacted.
+        let finished_end = self.kept_reasoning_end();
+        let mut saved = drop_completed_turns_reasoning(&mut self.msgs, finished_end);
+        let remaining =
+            estimate_messages_tokens(&self.msgs).saturating_add(self.tool_schema_tokens);
+        if saved == 0 || remaining > reasoning_drop_target(self.compact_threshold) {
+            let msg_target =
+                effective_compact_target(self.compact_threshold, self.tool_schema_tokens);
+            let keep_tail = if self.msgs.len() > 8 { 4 } else { 6 };
+            saved = saved.saturating_add(compact_intra_turn_messages(&mut self.msgs, keep_tail));
+            if estimate_messages_tokens(&self.msgs) > msg_target {
+                saved = saved.saturating_add(self.compact_messages_with_tracked(msg_target));
+            }
         }
         if saved == 0 {
             return;
@@ -628,7 +653,9 @@ impl<'a> TurnRunner<'a> {
         loop {
             let stripped: Option<Vec<ChatMessage>> = strip.then(|| {
                 let mut cloned = self.msgs.clone();
-                for m in cloned.iter_mut() {
+                // Only this turn's reasoning can have caused the empty reply. Finished turns stay
+                // as they were sent, so the engine can still reuse them.
+                for m in cloned.iter_mut().skip(self.kept_reasoning_end()) {
                     m.reasoning_content = None;
                 }
                 cloned

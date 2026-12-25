@@ -405,7 +405,8 @@ async fn assemble_turn_messages(
             "[Direct visual inspection — the image is already attached to your native vision input. Describe or answer directly from what you see without calling terminal, python, or external vision tools.]",
         ));
     }
-    let outer_kv_tokens_saved = strip_completed_turns_ephemera(&mut history);
+    let outer_kv_tokens_saved =
+        strip_completed_turns_ephemera(&mut history, model_profile.renders_past_reasoning());
     let insert_idx =
         if !history.is_empty() && history.last().map(|m| m.role.as_str()) == Some("user") {
             history.len() - 1

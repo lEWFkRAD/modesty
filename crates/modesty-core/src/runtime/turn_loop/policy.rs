@@ -25,6 +25,12 @@ pub(crate) fn effective_compact_target(
         .saturating_sub(tool_schema_tokens)
         .max(8_000)
 }
+/// How far the prompt must shrink for dropping old reasoning to be enough on its own (95% of the
+/// threshold). Without this gap a chat close to the threshold would drop a little reasoning, and
+/// make the engine re-read everything, on almost every turn.
+pub(crate) fn reasoning_drop_target(compact_threshold: usize) -> usize {
+    compact_threshold.saturating_mul(95).saturating_div(100)
+}
 /// Message token target when a provider actually reports a context overflow error. Always
 /// forces the target below the current message estimate (60%) as well as the low watermark,
 /// so drop recovery still frees history even when the token estimator under-counts.

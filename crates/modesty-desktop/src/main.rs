@@ -5,7 +5,6 @@ use std::io::Write;
 use std::net::TcpStream;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 use tao::dpi::{LogicalPosition, LogicalSize};
@@ -39,7 +38,6 @@ const ALLOWED_OPEN_EXTS: &[&str] = &[
 enum UserEvent {
     Ipc { id: u64, cmd: String, args: Value },
     IpcReply { id: u64, ok: bool, payload: Value },
-    IpcEmit { channel: String, payload: Value },
     OpenExternal(String),
     PermissionDenied(&'static str),
     FocusWebView,
@@ -48,7 +46,6 @@ enum UserEvent {
 
 struct AppConfig {
     widget_mode: bool,
-    desktop_dir: Option<PathBuf>,
     api_base: String,
     api_token: String,
     bind_addr: String,
@@ -882,16 +879,6 @@ fn send_ipc_reply(webview: &WebView, id: u64, ok: bool, payload: &Value) {
     let _ = webview.evaluate_script(&js);
 }
 
-fn send_ipc_emit(webview: &WebView, channel: &str, payload: &Value) {
-    let json_ch = serde_json::to_string(channel).unwrap_or_else(|_| "\"\"".into());
-    let json_payload = serde_json::to_string(payload).unwrap_or_else(|_| "null".into());
-    let js = guarded_script(
-        "ipc-emit",
-        &format!("window.__modestyIpcEmit({json_ch},{json_payload});"),
-    );
-    let _ = webview.evaluate_script(&js);
-}
-
 struct IpcCtx<'a> {
     cfg: &'a AppConfig,
     window: &'a Window,
@@ -1434,7 +1421,6 @@ fn main() -> wry::Result<()> {
 
     let cfg = AppConfig {
         widget_mode,
-        desktop_dir: desktop_dir.clone(),
         api_base,
         api_token,
         bind_addr,
@@ -1643,9 +1629,6 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(UserEvent::IpcReply { id, ok, payload }) => {
                 send_ipc_reply(&webview, id, ok, &payload);
             }
-            Event::UserEvent(UserEvent::IpcEmit { channel, payload }) => {
-                send_ipc_emit(&webview, &channel, &payload);
-            }
             Event::UserEvent(UserEvent::OpenExternal(url)) => {
                 let _ = handle_open_path(&url);
             }
@@ -1702,6 +1685,7 @@ fn main() -> wry::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     #[test]
     fn media_permissions_default_deny_until_explicitly_granted() {

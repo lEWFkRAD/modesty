@@ -265,8 +265,8 @@ A responsive, keyboard-first terminal cockpit compiled directly into the single 
 
 ### Native iOS / iPadOS / watchOS Companion & Embedded PWA
 
-- **Native iOS App ([`modesty-mobile`](https://git.onyxisystems.com/modesty/modesty-mobile)):** Native SwiftUI + shared Rust UniFFI (`client-core`) companion with Variation 6 branding, iPad side-by-side Subagent Live Watcher, embedded Build Watch sheet, Dual Split Chat, Durable Jobs, Voice Calls, Live Activities / Dynamic Island, Apple Watch & CarPlay support, **Peers** peer messaging over the live relay, and APNs turn-completion push notifications. Build 197 (Peers + Watch Brain Dump) is in TestFlight.
-- **Android App (port in progress, same `modesty-mobile` repo):** A true port of the iOS app is under way on the `jeff/android-full-parity` branch (PR #3). It is not merged and is not yet at full parity with iOS. The Google Play listing is ready to send for review and has not been sent; the app remains a draft with the internal test release live.
+- **Native iOS App ([`modesty-mobile`](https://git.onyxisystems.com/modesty/modesty-mobile)):** Native SwiftUI + shared Rust UniFFI (`client-core`) companion with Variation 6 branding, iPad side-by-side Subagent Live Watcher, embedded Build Watch sheet, Dual Split Chat, Durable Jobs, Voice Calls, Live Activities / Dynamic Island, Apple Watch & CarPlay support, **Peers** peer messaging over the live relay, and APNs turn-completion push notifications. Test builds go out through TestFlight.
+- **Android App (same `modesty-mobile` repo):** A native port of the iOS app, in `android/` on `main`. Testers get it from Google Play's internal testing track. It is not on the public store yet.
 - **Embedded iPhone PWA (`GET /` on `:8790`):** Served directly from `modesty-gateways` with `/manifest.json`, `/sw.js`, `HttpOnly; Secure; SameSite=Lax` cookie auth, voice STT/TTS, image/file attachments, and mobile SSE streaming.
 
 ---

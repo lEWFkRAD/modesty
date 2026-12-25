@@ -1753,6 +1753,14 @@ impl SubagentManager {
     }
 
     pub async fn summary_counts(&self, session_id: Option<&str>) -> SubagentSummaryCounts {
+        self.list_with_summary(session_id).await.1
+    }
+
+    /// The list and the counts that go with it, from a single read.
+    pub async fn list_with_summary(
+        &self,
+        session_id: Option<&str>,
+    ) -> (Vec<SubagentInfo>, SubagentSummaryCounts) {
         let items = self.list_filtered(session_id).await;
         let mut counts = SubagentSummaryCounts {
             total: items.len(),
@@ -1767,7 +1775,7 @@ impl SubagentManager {
                 _ => counts.error += 1,
             }
         }
-        counts
+        (items, counts)
     }
 
     pub async fn detail(

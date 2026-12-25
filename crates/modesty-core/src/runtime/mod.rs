@@ -1157,6 +1157,13 @@ impl ModestyRuntime {
         self.subagents.list_filtered(session_id).await
     }
 
+    pub async fn list_subagents_with_summary(
+        &self,
+        session_id: Option<&str>,
+    ) -> (Vec<SubagentInfo>, SubagentSummaryCounts) {
+        self.subagents.list_with_summary(session_id).await
+    }
+
     pub async fn subagent_summary(&self, session_id: Option<&str>) -> SubagentSummaryCounts {
         self.subagents.summary_counts(session_id).await
     }

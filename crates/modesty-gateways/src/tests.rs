@@ -1279,7 +1279,7 @@ async fn subagents_api_endpoints_work_end_to_end() {
         elapsed_ms: 800,
     };
     rt.sessions
-        .save_subagent_run(&seeded, &[ev], &[])
+        .save_subagent_run(&seeded, std::slice::from_ref(&ev), &[])
         .await
         .unwrap();
 
@@ -1310,6 +1310,32 @@ async fn subagents_api_endpoints_work_end_to_end() {
     assert_eq!(list["subagents"].as_array().unwrap().len(), 1);
     assert_eq!(list["subagents"][0]["id"], "sub-seed0001");
     assert_eq!(list["summary"]["done"], 1);
+    assert!(list.get("delta").is_none());
+
+    // 1b. A caller that names the rows it holds gets only what changed.
+    let poll = |known: String| {
+        let url = format!("{base}/api/subagents?session_id=sess-xyz&known={known}");
+        let request = client.get(url);
+        async move { request.send().await.unwrap().json::<Value>().await.unwrap() }
+    };
+    let first = poll(String::new()).await;
+    assert_eq!(first["delta"]["rows"][0]["info"], list["subagents"][0]);
+    let version = first["delta"]["rows"][0]["v"].as_str().unwrap().to_string();
+    let unchanged = poll(version.clone()).await;
+    assert_eq!(unchanged["delta"], json!({ "elapsed": {} }));
+    assert_eq!(unchanged["summary"], list["summary"]);
+    let mut finished = seeded.clone();
+    finished.last_activity = "second pass".to_string();
+    finished.updated_at = "2026-12-04T00:00:03Z".to_string();
+    rt.sessions
+        .save_subagent_run(&finished, &[ev], &[])
+        .await
+        .unwrap();
+    let changed = poll(version).await;
+    assert_eq!(
+        changed["delta"]["rows"][0]["info"]["last_activity"],
+        "second pass"
+    );
 
     // 2. GET /api/subagents/sub-seed0001
     let detail: Value = client

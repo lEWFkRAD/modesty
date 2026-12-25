@@ -4,10 +4,11 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use modesty_core::ModestyRuntime;
+use modesty_core::{ModestyRuntime, SubagentInfo};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
@@ -96,6 +97,10 @@ pub(crate) struct SubagentsListQuery {
     session_id: Option<String>,
     #[serde(default)]
     status: Option<String>,
+    /// Comma-separated versions of the rows the caller already holds, in its
+    /// order (empty on the first call). Present: reply with changes only.
+    #[serde(default)]
+    known: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -147,29 +152,92 @@ pub(crate) struct SubagentControlBody {
     control: String,
 }
 
+/// Fingerprint of everything a client can see in a row, so no change can be
+/// missed. The clock of an active run always moves, so it is left out here and
+/// sent on its own.
+fn subagent_row_version(info: &mut SubagentInfo) -> serde_json::Result<String> {
+    let elapsed_ms = info.elapsed_ms;
+    if subagent_is_active(info) {
+        info.elapsed_ms = 0;
+    }
+    let bytes = serde_json::to_vec(info);
+    info.elapsed_ms = elapsed_ms;
+    let mut hasher = DefaultHasher::new();
+    bytes?.hash(&mut hasher);
+    Ok(format!("{:012x}", hasher.finish() & 0xffff_ffff_ffff))
+}
+
+fn subagent_is_active(info: &SubagentInfo) -> bool {
+    info.status == "running" || info.status == "paused"
+}
+
+/// The list as changes against the rows the caller holds. `rows` is the whole
+/// list in order: a number points at a row of the caller, an object is a new or
+/// changed row. It is left out when the caller's list is still exact.
+/// `elapsed` has the current clock of each active row that is not resent.
+fn subagents_delta(mut items: Vec<SubagentInfo>, known: &str) -> serde_json::Result<Value> {
+    let known: Vec<&str> = known.split(',').filter(|v| !v.is_empty()).collect();
+    let index: HashMap<&str, usize> = known.iter().enumerate().map(|(i, v)| (*v, i)).collect();
+    let mut same = known.len() == items.len();
+    let mut rows = Vec::with_capacity(items.len());
+    let mut elapsed = serde_json::Map::new();
+    for (pos, info) in items.iter_mut().enumerate() {
+        let version = subagent_row_version(info)?;
+        if let Some(&at) = index.get(version.as_str()) {
+            same &= at == pos;
+            rows.push(json!(at));
+            if subagent_is_active(info) {
+                elapsed.insert(info.id.clone(), json!(info.elapsed_ms));
+            }
+        } else {
+            same = false;
+            rows.push(json!({ "v": version, "info": info }));
+        }
+    }
+    let mut delta = json!({ "elapsed": elapsed });
+    if !same {
+        delta["rows"] = Value::Array(rows);
+    }
+    Ok(delta)
+}
+
 pub(crate) async fn api_subagents_list(
     State(rt): State<Arc<ModestyRuntime>>,
     Query(q): Query<SubagentsListQuery>,
-) -> Json<Value> {
+) -> impl IntoResponse {
     let sid = q
         .session_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let mut items = rt.list_subagents(sid).await;
-    let summary = rt.subagent_summary(sid).await;
+    let (mut items, summary) = rt.list_subagents_with_summary(sid).await;
     if let Some(st_filter) = q.status.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         if st_filter.eq_ignore_ascii_case("active") {
-            items.retain(|s| s.status == "running" || s.status == "paused");
+            items.retain(subagent_is_active);
         } else {
             items.retain(|s| s.status.eq_ignore_ascii_case(st_filter));
         }
+    }
+    if let Some(known) = q.known.as_deref() {
+        return match subagents_delta(items, known) {
+            Ok(delta) => (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "delta": delta, "summary": summary })),
+            )
+                .into_response(),
+            Err(e) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": e.to_string() })),
+            )
+                .into_response(),
+        };
     }
     Json(json!({
         "ok": true,
         "subagents": items,
         "summary": summary,
     }))
+    .into_response()
 }
 
 pub(crate) async fn api_subagents_spawn(
@@ -296,5 +364,75 @@ pub(crate) async fn api_subagent_control(
             };
             (code, Json(json!({ "ok": false, "error": msg }))).into_response()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(id: &str, status: &str) -> SubagentInfo {
+        serde_json::from_value(json!({
+            "id": id, "parent_session_id": "s", "scope": "home", "role": "coder",
+            "persona": "coder", "model": "m", "thinking_level": "high", "read_only": false,
+            "status": status, "step": 1, "max_steps": 8, "elapsed_ms": 1000, "tir_hops": 2,
+            "tool_calls": 3, "last_activity": "reading", "prompt": "full prompt",
+            "prompt_preview": "full", "summary": "text", "steering_count": 0,
+            "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:01Z",
+        }))
+        .unwrap()
+    }
+
+    fn known(delta: &Value) -> String {
+        let rows = delta["rows"].as_array().unwrap();
+        let versions: Vec<&str> = rows.iter().map(|r| r["v"].as_str().unwrap()).collect();
+        versions.join(",")
+    }
+
+    #[test]
+    fn every_field_change_resends_the_row() {
+        for status in ["running", "paused", "done"] {
+            let before = run("sub-1", status);
+            let have = known(&subagents_delta(vec![before.clone()], "").unwrap());
+            let fields = serde_json::to_value(&before).unwrap();
+            for (key, old) in fields.as_object().unwrap() {
+                let mut changed = fields.clone();
+                changed[key] = match old {
+                    Value::String(s) => json!(format!("{s}x")),
+                    Value::Bool(b) => json!(!b),
+                    Value::Number(n) => json!(n.as_u64().unwrap() + 1),
+                    other => panic!("add a mutation for {key}: {other}"),
+                };
+                let after: SubagentInfo = serde_json::from_value(changed.clone()).unwrap();
+                let delta = subagents_delta(vec![after], &have).unwrap();
+                if key == "elapsed_ms" && status != "done" {
+                    assert!(delta.get("rows").is_none(), "{status} {key}: {delta}");
+                    assert_eq!(delta["elapsed"]["sub-1"], 1001);
+                } else {
+                    assert_eq!(delta["rows"][0]["info"], changed, "{status} {key}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn order_new_rows_and_removed_rows_reach_the_caller() {
+        let (a, b, c) = (run("a", "done"), run("b", "running"), run("c", "done"));
+        let have = known(&subagents_delta(vec![a.clone(), b.clone()], "").unwrap());
+
+        let same = subagents_delta(vec![a.clone(), b.clone()], &have).unwrap();
+        assert_eq!(same, json!({ "elapsed": { "b": 1000 } }));
+
+        let swapped = subagents_delta(vec![b.clone(), a.clone()], &have).unwrap();
+        assert_eq!(swapped["rows"], json!([1, 0]));
+
+        let added = subagents_delta(vec![c.clone(), a, b.clone()], &have).unwrap();
+        assert_eq!(added["rows"][0]["info"]["id"], "c");
+        assert_eq!(added["rows"][1], 0);
+        assert_eq!(added["rows"][2], 1);
+
+        let removed = subagents_delta(vec![b], &have).unwrap();
+        assert_eq!(removed["rows"], json!([1]));
+        assert_eq!(subagents_delta(vec![], &have).unwrap()["rows"], json!([]));
     }
 }

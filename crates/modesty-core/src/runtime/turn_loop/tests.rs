@@ -43,6 +43,7 @@ mod turn_loop_transport_tests {
         pub(super) thinking: ThinkingLevel,
         pub(super) temperature: Option<f32>,
         pub(super) reasoning_budget_override: Option<u32>,
+        pub(super) skip_thinking: bool,
     }
     pub(super) enum ScriptedResponse {
         Ok(Box<TurnCompletion>),
@@ -95,6 +96,7 @@ mod turn_loop_transport_tests {
                 thinking: thinking_level,
                 temperature: opts.temperature,
                 reasoning_budget_override: opts.reasoning_budget_tokens_override,
+                skip_thinking: opts.skip_thinking,
             });
             let next = self
                 .responses
@@ -960,7 +962,8 @@ mod turn_loop_transport_tests {
     #[tokio::test]
     async fn phatic_fast_path_uses_512_budget_and_retry_clears_override_on_tier_change() {
         let dir = tempfile::tempdir().unwrap();
-        let cfg = test_config(&dir, "off");
+        let mut cfg = test_config(&dir, "off");
+        cfg.thinking_level = ThinkingLevel::Medium;
         let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
         let transport = Arc::new(InMemoryTransport::new(vec![
             ScriptedResponse::ok(text_completion("", "short think")),
@@ -977,22 +980,198 @@ mod turn_loop_transport_tests {
             3,
             "expected phatic reply + 2 empty retry passes"
         );
-        assert_eq!(calls[0].thinking, ThinkingLevel::Low);
+        assert_eq!(calls[0].thinking, ThinkingLevel::Medium);
         assert_eq!(
             calls[0].reasoning_budget_override,
             Some(512),
             "phatic fast path budget raised from 96 to 512"
         );
-        assert_eq!(calls[1].thinking, ThinkingLevel::Low);
-        assert_eq!(calls[1].reasoning_budget_override, Some(512));
         assert_eq!(
-            calls[2].thinking,
-            ThinkingLevel::Off,
-            "pass 2 must step Low -> Off"
+            calls[1].thinking,
+            ThinkingLevel::Low,
+            "pass 1 must step Medium -> Low after a reasoning-only reply"
         );
         assert_eq!(
-            calls[2].reasoning_budget_override, None,
+            calls[1].reasoning_budget_override, None,
             "tier-changing retry must clear the stale 512-token override"
+        );
+        assert_eq!(calls[2].thinking, ThinkingLevel::Off);
+        assert_eq!(calls[2].reasoning_budget_override, None);
+    }
+    #[tokio::test]
+    async fn greeting_in_a_glimmer_chat_keeps_the_effort_and_skips_thinking() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = test_config(&dir, "off");
+        cfg.model = "glimmer-1.5-abliterated".to_string();
+        cfg.thinking_level = ThinkingLevel::High;
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let transport = Arc::new(InMemoryTransport::new(vec![
+            ScriptedResponse::ok(text_completion("The plan has three parts.", "")),
+            ScriptedResponse::ok(text_completion("", "")),
+            ScriptedResponse::ok(text_completion("", "")),
+            ScriptedResponse::ok(text_completion("You're welcome!", "")),
+        ]));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+        let sid = rt.create_session().await;
+        for prompt in ["Outline the plan for the release", "thanks!"] {
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            rt.run_turn(&sid, prompt, tx).await.unwrap();
+        }
+        let calls = transport.recorded.lock().unwrap();
+        assert_eq!(calls.len(), 4);
+        assert!(!calls[0].skip_thinking);
+        assert_eq!(
+            calls[1].thinking, calls[0].thinking,
+            "Glimmer writes the effort into the system message, so it must not change"
+        );
+        assert!(calls[1].skip_thinking);
+        assert!(
+            !calls[3].skip_thinking,
+            "a retry at another effort must be allowed to think"
+        );
+    }
+    /// Run one turn on a freshly started runtime, as after a gateway restart.
+    async fn turn_after_restart(cfg: &ModestyConfig, sid: &str, prompt: &str) -> ScriptedCall {
+        let rt = ModestyRuntime::init(cfg.clone(), SecretVault::in_memory()).unwrap();
+        turn_on(&rt, sid, prompt).await
+    }
+    async fn turn_on(rt: &ModestyRuntime, sid: &str, prompt: &str) -> ScriptedCall {
+        let transport = Arc::new(InMemoryTransport::new(vec![ScriptedResponse::ok(
+            text_completion(&format!("Reply to: {prompt}"), ""),
+        )]));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn(sid, prompt, tx).await.unwrap();
+        let mut calls = transport.recorded.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        calls.remove(0)
+    }
+    /// Every byte of `before` must come first in `after`, with the same tools and effort.
+    fn assert_extends(before: &ScriptedCall, after: &ScriptedCall) {
+        let bytes = |m: &[ChatMessage]| -> Vec<String> {
+            m.iter()
+                .map(|m| serde_json::to_string(m).unwrap())
+                .collect()
+        };
+        let (old, new) = (bytes(&before.messages), bytes(&after.messages));
+        assert!(new.len() > old.len());
+        for (i, (a, b)) in old.iter().zip(&new).enumerate() {
+            assert_eq!(a, b, "message {i} changed");
+        }
+        assert_eq!(before.tools, after.tools);
+        assert_eq!(before.thinking, after.thinking);
+    }
+    #[tokio::test]
+    async fn restart_sends_earlier_messages_byte_for_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = test_config(&dir, "off");
+        cfg.harness_mode = crate::config::HarnessMode::Standard;
+        let memory = dir.path().join("MEMORY.md");
+        std::fs::write(&memory, "- likes tea\n").unwrap();
+        let rt = ModestyRuntime::init(cfg.clone(), SecretVault::in_memory()).unwrap();
+        let sid = rt.create_session().await;
+        let first = turn_on(&rt, &sid, "Outline the plan for the release").await;
+        assert!(
+            first
+                .messages
+                .iter()
+                .any(|m| m.content.contains("<turn-clock>")),
+            "the test needs a clock stamp to be meaningful"
+        );
+        // Three hours pass, so the next stamp reports a gap that cannot be computed again.
+        rt.sessions
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE messages SET created_at = '2026-01-01T00:00:00+00:00'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        // A fact saved mid-chat goes out as a tail note; the system message stays frozen.
+        std::fs::write(&memory, "- likes tea\n- likes rust\n").unwrap();
+        let second = turn_after_restart(&cfg, &sid, "Now the second part of the plan").await;
+        assert_extends(&first, &second);
+        let joined = |c: &ScriptedCall| {
+            c.messages
+                .iter()
+                .map(|m| m.content.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert!(joined(&second).contains("You were idle that long"));
+        assert_eq!(joined(&second).matches("likes rust").count(), 1);
+
+        let third = turn_after_restart(&cfg, &sid, "Now the third part of the plan").await;
+        assert_extends(&second, &third);
+        assert_eq!(joined(&third).matches("likes rust").count(), 1);
+
+        // Without a restart in between the result is the same.
+        let rt = ModestyRuntime::init(cfg.clone(), SecretVault::in_memory()).unwrap();
+        let fourth = turn_on(&rt, &sid, "Now the fourth part of the plan").await;
+        assert_extends(&third, &fourth);
+        let fifth = turn_on(&rt, &sid, "Now the fifth part of the plan").await;
+        assert_extends(&fourth, &fifth);
+    }
+    #[tokio::test]
+    async fn restart_drops_pins_when_the_system_message_has_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = test_config(&dir, "off");
+        cfg.harness_mode = crate::config::HarnessMode::Standard;
+        let memory = dir.path().join("MEMORY.md");
+        std::fs::write(&memory, "- likes tea\n").unwrap();
+        let rt = ModestyRuntime::init(cfg.clone(), SecretVault::in_memory()).unwrap();
+        let sid = rt.create_session().await;
+        turn_on(&rt, &sid, "Outline the plan for the release").await;
+        std::fs::write(&memory, "- likes tea\n- likes rust\n").unwrap();
+        turn_on(&rt, &sid, "Now the second part of the plan").await;
+
+        // The appended fact is withdrawn while the gateway is down. It must not come back.
+        std::fs::write(&memory, "- likes tea\n").unwrap();
+        let third = turn_after_restart(&cfg, &sid, "Now the third part of the plan").await;
+        assert!(!third
+            .messages
+            .iter()
+            .any(|m| m.content.contains("likes rust")));
+
+        // A new system prompt (for example after an upgrade) is used at once.
+        cfg.system_prompt = "You are a different assistant.".to_string();
+        let fourth = turn_after_restart(&cfg, &sid, "Now the fourth part of the plan").await;
+        assert_ne!(third.messages[0].content, fourth.messages[0].content);
+    }
+    #[tokio::test]
+    async fn restart_keeps_tool_flags_unless_a_goal_came_or_went() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = test_config(&dir, "off");
+        cfg.harness_mode = crate::config::HarnessMode::Lean;
+        let rt = ModestyRuntime::init(cfg.clone(), SecretVault::in_memory()).unwrap();
+        let sid = rt.create_session().await;
+        let first = turn_on(&rt, &sid, "Outline the plan for the release").await;
+        rt.sessions
+            .upsert_open_loop(crate::store::NewOpenLoop {
+                title: "Send the report".to_string(),
+                ..crate::store::NewOpenLoop::default()
+            })
+            .await
+            .unwrap();
+        let second = turn_after_restart(&cfg, &sid, "Now the second part of the plan").await;
+        assert_extends(&first, &second);
+
+        let rt = ModestyRuntime::init(cfg.clone(), SecretVault::in_memory()).unwrap();
+        rt.save_goal(&GoalState {
+            text: "Ship the release".to_string(),
+            status: "active".to_string(),
+            created_at: String::new(),
+            updated_at: String::new(),
+            log: vec![],
+            watch_enabled: false,
+        })
+        .unwrap();
+        let third = turn_on(&rt, &sid, "Now the third part of the plan").await;
+        assert_ne!(
+            second.tools, third.tools,
+            "a goal set after the restart must bring its tools"
         );
     }
     #[tokio::test]

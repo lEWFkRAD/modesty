@@ -721,7 +721,7 @@ impl Drop for PassphraseBox {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct FrozenSessionPrompt {
     pub(crate) system_prompt: String,
     pub(crate) last_seen_memory_md: String,
@@ -756,6 +756,31 @@ pub(crate) struct FrozenSessionPrompt {
     /// `open_loops`) so transient alerts (e.g. `MEMORY.md` delta or fast-path notes)
     /// never cause unchanged persistent sections to be duplicated on subsequent turns.
     pub(crate) last_tail_sections: HashMap<String, String>,
+    /// Length of the trimmed `MEMORY.md` text baked into `system_prompt`. Later appends go
+    /// out as tail notes, so `last_seen_memory_md` can be longer than this.
+    pub(crate) head_memory_len: usize,
+    /// Live `(has_plan, has_goal)` state at the latest turn, saved beside the frozen flags.
+    pub(crate) live_plan_goal: (bool, bool),
+    /// Pins saved before a restart, waiting for this turn to confirm the head is unchanged.
+    pub(crate) saved_pins: Option<SavedPromptPins>,
+}
+
+/// What a restarted gateway needs to send earlier messages of a chat byte for byte as before.
+///
+/// The head and `MEMORY.md` are kept as digests only. If either no longer matches, the engine
+/// must read the chat again anyway, so the pins are dropped and the session starts clean.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SavedPromptPins {
+    pub(crate) head_sha256: String,
+    pub(crate) memory_seen_sha256: String,
+    pub(crate) memory_seen_len: usize,
+    pub(crate) memory_head_len: usize,
+    pub(crate) tail_notes: Vec<(usize, String)>,
+    pub(crate) user_stamps: Vec<(usize, String)>,
+    pub(crate) suppressed_tail_note: Option<String>,
+    pub(crate) tail_sections: HashMap<String, String>,
+    pub(crate) tool_flags: Option<(bool, bool, bool)>,
+    pub(crate) live_plan_goal: (bool, bool),
 }
 
 pub(crate) struct PendingAskEntry {

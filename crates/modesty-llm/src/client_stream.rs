@@ -838,6 +838,7 @@ impl BasaltClient {
                         .reasoning_budget_tokens_override
                         .filter(|&v| v > 0 && thinking_level != ThinkingLevel::Off)
                         .or_else(|| thinking_level.budget_tokens(eff_budget_cap)),
+                    enable_thinking: opts.skip_thinking.then_some(false),
                 };
                 let base_req = if opts.disable_tir {
                     self.apply_local_auth_no_tir(self.http.post(self.chat_url()))

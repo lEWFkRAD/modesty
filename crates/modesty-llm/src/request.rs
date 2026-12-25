@@ -210,6 +210,9 @@ pub(crate) fn build_openai_body(
             if let Some(bt) = eff_budget {
                 body["reasoning_budget_tokens"] = json!(bt);
             }
+            if opts.skip_thinking {
+                body["enable_thinking"] = json!(false);
+            }
         }
     }
 
@@ -927,6 +930,24 @@ mod tests {
             &BasaltRequestOptions::default(),
         );
         assert_eq!(low_body["reasoning_budget_tokens"], 1024);
+
+        // Skipping thinking leaves the effort alone, because Glimmer writes the effort into
+        // the system message at the front of the prompt.
+        assert!(med_body.get("enable_thinking").is_none());
+        let skip_body = build_openai_body(
+            &cfg,
+            "glimmer-1.5-abliterated",
+            &glimmer,
+            ThinkingLevel::Medium,
+            &msgs,
+            &[],
+            &BasaltRequestOptions {
+                skip_thinking: true,
+                ..BasaltRequestOptions::default()
+            },
+        );
+        assert_eq!(skip_body["reasoning_effort"], "medium");
+        assert_eq!(skip_body["enable_thinking"], false);
 
         // Adaptive override takes precedence when > 0 and thinking != Off.
         let override_opts = BasaltRequestOptions {

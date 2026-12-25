@@ -3,6 +3,7 @@
 //! - [`sentinel`]: ambient sentinel cases, deduplication, and dismissal suppression
 //! - [`loops`]: scoped open loops, commitments, and automatic staleness decay
 //! - [`todos`]: per-session todo checklist persistence
+//! - [`prompt_pins`]: notes pinned into earlier messages, kept across restarts
 //! - [`assets`]: the pieces of work Modesty makes, with versions and stored copies
 //! - [`subagents`]: durable subagent run trace & restart reconciliation
 //!
@@ -12,6 +13,7 @@
 
 mod assets;
 mod loops;
+mod prompt_pins;
 mod sentinel;
 mod sessions;
 mod subagents;
@@ -366,6 +368,7 @@ impl SessionStore {
             );",
         )?;
         conn.execute_batch(assets::ASSETS_SCHEMA)?;
+        conn.execute_batch(prompt_pins::PROMPT_PINS_SCHEMA)?;
         migrate_add_column(conn, "messages", "reasoning_content", "TEXT")?;
         migrate_add_column(conn, "messages", "images", "TEXT")?;
         migrate_add_column(conn, "sessions", "scope", "TEXT")?;

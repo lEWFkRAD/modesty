@@ -377,6 +377,7 @@
     loadingHw: false,
     hwError: '',
     hardware: null,
+    noFitMessage: '',
     packs: [],
     selectedPackId: '',
     engineAlreadyReady: false,
@@ -619,6 +620,7 @@
         const rec = await recRes.json().catch(() => null);
         if (rec) {
           state.hardware = rec.hardware || null;
+          state.noFitMessage = rec.no_fit_message || '';
           state.packs = Array.isArray(rec.recommendations) ? rec.recommendations : [];
           const pick = state.packs.find((p) => p.compatible && p.recommended) || state.packs.find((p) => p.compatible);
           state.selectedPackId = pick ? pick.pack.pack_id : '';
@@ -1093,7 +1095,7 @@
                 }).join('')}
               </div>
             `
-            : `<div class="comm-empty-box">${esc(hwDesc.summary)} You can configure or change local models anytime in Settings -> General.</div>`);
+            : `<div class="comm-empty-box">${esc(state.noFitMessage || `${hwDesc.summary} You can configure or change local models anytime in Settings -> General.`)}</div>`);
 
       col.innerHTML = `
         ${state.hardware ? `

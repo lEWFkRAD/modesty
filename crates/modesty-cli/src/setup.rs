@@ -10,7 +10,7 @@ use modesty_core::{
     evaluate_hardware_recommendations, launch_spec_for_pack, maybe_refresh_recommendations,
     save_first_run_state, update_config_toml_for_pack, write_active_barbatos_profile, BasaltClient,
     ChatMessage, EngineSupervisor, FirstRunState, InstallStage, LlmClientConfig, ModestyConfig,
-    PackRecommendation, ThinkingLevel, MIN_DISK_HEADROOM_BYTES,
+    PackRecommendation, RecommendationReport, ThinkingLevel, MIN_DISK_HEADROOM_BYTES,
 };
 use serde_json::json;
 
@@ -42,10 +42,13 @@ pub struct SetupArgs {
     pub json: bool,
 }
 
+const NO_COMPATIBLE_PACK: &str = "no compatible model packs found for the detected hardware";
+
 fn select_pack_non_interactive<'a>(
-    packs: &'a [PackRecommendation],
+    report: &'a RecommendationReport,
     requested: Option<&str>,
 ) -> Result<&'a PackRecommendation> {
+    let packs = &report.packs;
     if let Some(pack_id) = requested.map(str::trim).filter(|s| !s.is_empty()) {
         let Some(rec) = packs
             .iter()
@@ -68,13 +71,19 @@ fn select_pack_non_interactive<'a>(
         .iter()
         .find(|r| r.compatible && r.recommended)
         .or_else(|| packs.iter().find(|r| r.compatible))
-        .ok_or_else(|| anyhow::anyhow!("no compatible model packs found for the detected hardware"))
+        .ok_or_else(|| no_compatible_pack_error(report))
 }
 
-fn select_pack_interactive(packs: &[PackRecommendation]) -> Result<&PackRecommendation> {
-    let compatible: Vec<&PackRecommendation> = packs.iter().filter(|r| r.compatible).collect();
+fn no_compatible_pack_error(report: &RecommendationReport) -> anyhow::Error {
+    let reason = report.no_fit_message.as_deref();
+    anyhow::anyhow!("{}", reason.unwrap_or(NO_COMPATIBLE_PACK))
+}
+
+fn select_pack_interactive(report: &RecommendationReport) -> Result<&PackRecommendation> {
+    let compatible: Vec<&PackRecommendation> =
+        report.packs.iter().filter(|r| r.compatible).collect();
     if compatible.is_empty() {
-        bail!("no compatible model packs found for the detected hardware");
+        return Err(no_compatible_pack_error(report));
     }
     eprintln!();
     eprint!(
@@ -94,13 +103,13 @@ fn select_pack_interactive(packs: &[PackRecommendation]) -> Result<&PackRecommen
         }
         bail!("selection {idx} is out of range (1-{})", compatible.len());
     }
-    select_pack_non_interactive(packs, Some(trimmed))
+    select_pack_non_interactive(report, Some(trimmed))
 }
 
 fn print_human_summary(
     probe: &modesty_core::HardwareProfileProbe,
     outcome: &modesty_core::LoadOutcome,
-    report: &modesty_core::RecommendationReport,
+    report: &RecommendationReport,
 ) {
     println!("Modesty First-Run Setup");
     println!(
@@ -115,7 +124,7 @@ fn print_human_summary(
         probe.disk.target_path.display()
     );
     if probe.gpus.is_empty() {
-        println!("  GPU:      None detected (CPU fallback mode)");
+        println!("  GPU:      No supported GPU detected");
     } else {
         for gpu in &probe.gpus {
             println!(
@@ -142,6 +151,9 @@ fn print_human_summary(
     );
 
     println!("\nCompatible Model Packs:");
+    if !report.packs.iter().any(|r| r.compatible) {
+        println!("  None");
+    }
     let mut compat_idx = 0usize;
     for rec in &report.packs {
         if rec.compatible {
@@ -203,17 +215,20 @@ pub async fn run_setup_cmd(cfg: &ModestyConfig, args: SetupArgs) -> Result<()> {
                     "offline_fallback": outcome.offline_fallback,
                     "matched_tier": report.matched_tier,
                     "packs": report.packs,
+                    "no_fit_message": report.no_fit_message,
                 }))?
             );
+        } else if let Some(ref message) = report.no_fit_message {
+            println!("\n{message}");
         }
         return Ok(());
     }
 
     let interactive = !args.non_interactive && args.pack.is_none() && io::stdin().is_terminal();
     let selected = if interactive {
-        select_pack_interactive(&report.packs)?
+        select_pack_interactive(&report)?
     } else {
-        select_pack_non_interactive(&report.packs, args.pack.as_deref())?
+        select_pack_non_interactive(&report, args.pack.as_deref())?
     };
 
     if !args.json {
@@ -405,14 +420,27 @@ mod tests {
             },
         };
         let report = evaluate_hardware_recommendations(&rtx_3060, &ds);
-        let auto_pick = select_pack_non_interactive(&report.packs, None).unwrap();
+        let auto_pick = select_pack_non_interactive(&report, None).unwrap();
         assert!(auto_pick.compatible);
 
-        let err = select_pack_non_interactive(&report.packs, Some("muse-glimmer-1.5-30b-nvfp4"))
-            .unwrap_err();
+        let err =
+            select_pack_non_interactive(&report, Some("muse-glimmer-1.5-30b-nvfp4")).unwrap_err();
         assert!(err.to_string().contains("not compatible"));
 
-        let explicit = select_pack_non_interactive(&report.packs, Some("bonsai-27b-q1_0")).unwrap();
-        assert_eq!(explicit.pack.pack_id, "bonsai-27b-q1_0");
+        let explicit =
+            select_pack_non_interactive(&report, Some("qwen4-35b-a3b-nvfp4-q8coda")).unwrap();
+        assert_eq!(explicit.pack.pack_id, "qwen4-35b-a3b-nvfp4-q8coda");
+
+        let retired = select_pack_non_interactive(&report, Some("bonsai-27b-q1_0")).unwrap_err();
+        assert!(retired.to_string().contains("unknown pack"));
+
+        // With no compatible pack, setup stops with the message instead of picking one.
+        let mut no_gpu = rtx_3060;
+        no_gpu.gpus.clear();
+        let report = evaluate_hardware_recommendations(&no_gpu, &ds);
+        let err = select_pack_non_interactive(&report, None).unwrap_err();
+        assert_eq!(Some(err.to_string()), report.no_fit_message);
+        assert!(err.to_string().contains("OpenAI-compatible server"));
+        assert!(err.to_string().contains("Modesty Pro"));
     }
 }

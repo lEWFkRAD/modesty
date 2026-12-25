@@ -18,7 +18,7 @@ use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use crate::config::DEFAULT_RECOMMENDATIONS_URL;
-use crate::hardware::HardwareProfileProbe;
+use crate::hardware::{GpuProbe, HardwareProfileProbe};
 
 pub const BUNDLED_RECOMMENDATIONS_JSON: &str =
     include_str!("../../../data/model-recommendations.v1.json");
@@ -42,6 +42,10 @@ pub struct RecommendationPack {
     pub sha256: String,
     pub size_bytes: u64,
     pub min_vram_gib: f64,
+    /// Minimum memory on machines where the CPU and GPU share one pool. Falls
+    /// back to `min_vram_gib` and `min_ram_gib` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_unified_gib: Option<f64>,
     pub min_ram_gib: f64,
     pub min_disk_gib: f64,
     pub backends: Vec<String>,
@@ -135,6 +139,9 @@ pub struct RecommendationReport {
     #[serde(default)]
     pub matched_tier: Option<HardwareTier>,
     pub packs: Vec<PackRecommendation>,
+    /// What to tell the user when no pack in `packs` is compatible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_fit_message: Option<String>,
 }
 
 /// Parse the bundled recommendation dataset shipped with the binary.
@@ -430,6 +437,24 @@ fn resolve_recommendations_url(configured_url: Option<&str>) -> String {
     DEFAULT_RECOMMENDATIONS_URL.to_string()
 }
 
+/// Record a completed check that did not replace the current dataset.
+fn keep_baseline_after_check(
+    data_dir: &Path,
+    mut baseline: LoadOutcome,
+    now_unix: u64,
+    source_url: String,
+) -> LoadOutcome {
+    let updated_meta = RecommendationMeta {
+        last_checked_unix: now_unix,
+        dataset_version: baseline.dataset.dataset_version.clone(),
+        etag: baseline.meta.as_ref().and_then(|m| m.etag.clone()),
+        source_url,
+    };
+    let _ = atomic_write_json(&data_dir.join(RECOMMENDATIONS_META_FILE), &updated_meta);
+    baseline.meta = Some(updated_meta);
+    baseline
+}
+
 /// Perform a weekly unmetered Wi-Fi check against the public recommendations dataset URL.
 /// Requires no account, token, or subscription, and falls back cleanly on offline launches.
 pub async fn maybe_refresh_recommendations(
@@ -492,15 +517,7 @@ pub async fn maybe_refresh_recommendations(
     };
 
     if resp.status() == StatusCode::NOT_MODIFIED {
-        let updated_meta = RecommendationMeta {
-            last_checked_unix: now_unix,
-            dataset_version: baseline.dataset.dataset_version.clone(),
-            etag: baseline.meta.as_ref().and_then(|m| m.etag.clone()),
-            source_url: url,
-        };
-        let _ = atomic_write_json(&data_dir.join(RECOMMENDATIONS_META_FILE), &updated_meta);
-        baseline.meta = Some(updated_meta);
-        return Ok(baseline);
+        return Ok(keep_baseline_after_check(data_dir, baseline, now_unix, url));
     }
 
     if !resp.status().is_success() {
@@ -540,6 +557,14 @@ pub async fn maybe_refresh_recommendations(
         return Ok(baseline);
     }
 
+    // The published copy can lag behind the one compiled into this build. Never let
+    // it bring back packs that a newer dataset has retired.
+    if compare_dataset_versions(&fetched.dataset_version, &baseline.dataset.dataset_version)
+        == Ordering::Less
+    {
+        return Ok(keep_baseline_after_check(data_dir, baseline, now_unix, url));
+    }
+
     let new_meta = RecommendationMeta {
         last_checked_unix: now_unix,
         dataset_version: fetched.dataset_version.clone(),
@@ -561,17 +586,57 @@ pub async fn maybe_refresh_recommendations(
     })
 }
 
+fn is_unified_memory(gpu: &GpuProbe) -> bool {
+    let name = gpu.name.to_ascii_lowercase();
+    gpu.vendor.eq_ignore_ascii_case("apple")
+        || gpu.arch_tag.as_deref() == Some("sm_121")
+        || name.contains("gb10")
+        || name.contains("dgx spark")
+}
+
+/// Explain what the smallest pack needs and what else the user can connect.
+fn describe_no_fit(dataset: &RecommendationDataset) -> Option<String> {
+    let smallest = dataset
+        .packs
+        .iter()
+        .min_by(|a, b| a.min_vram_gib.total_cmp(&b.min_vram_gib))?;
+    let supports = |backend: &str| {
+        smallest
+            .backends
+            .iter()
+            .any(|b| b.eq_ignore_ascii_case(backend))
+    };
+    let nvidia = format!(
+        "an NVIDIA card with at least {:.0} GB of memory plus {:.0} GB of system memory",
+        smallest.min_vram_gib, smallest.min_ram_gib
+    );
+    let apple = format!(
+        "an Apple Silicon Mac with at least {:.0} GB",
+        smallest
+            .min_unified_gib
+            .unwrap_or_else(|| smallest.min_vram_gib.max(smallest.min_ram_gib))
+    );
+    let needs = match (supports("cuda"), supports("metal")) {
+        (true, true) => format!("either {nvidia}, or {apple}"),
+        (true, false) => nvidia,
+        (false, true) => apple,
+        (false, false) => format!("{:.0} GB of system memory", smallest.min_ram_gib),
+    };
+    Some(format!(
+        "No downloadable model pack fits this machine. The smallest pack needs {:.0} GB of free \
+         disk space and {needs}. You can still use Modesty: connect it to another \
+         OpenAI-compatible server in Settings, or connect Modesty Pro.",
+        smallest.min_disk_gib
+    ))
+}
+
 fn match_hardware_tier<'a>(
     probe: &HardwareProfileProbe,
     dataset: &'a RecommendationDataset,
 ) -> Option<&'a HardwareTier> {
     if let Some(gpu) = probe.primary_gpu() {
         let gpu_name_lower = gpu.name.to_ascii_lowercase();
-        let mem_class = if gpu.vendor.eq_ignore_ascii_case("apple")
-            || gpu.arch_tag.as_deref() == Some("sm_121")
-            || gpu_name_lower.contains("gb10")
-            || gpu_name_lower.contains("dgx spark")
-        {
+        let mem_class = if is_unified_memory(gpu) {
             "unified"
         } else {
             "dedicated"
@@ -680,7 +745,14 @@ pub fn evaluate_hardware_recommendations(
             }
 
             let vram_gib = gpu.vram_total_mib as f64 / 1024.0;
-            if vram_gib + 0.5 < pack.min_vram_gib {
+            let min_unified_gib = pack.min_unified_gib.filter(|_| is_unified_memory(gpu));
+            if let Some(min_unified_gib) = min_unified_gib {
+                if vram_gib + 0.5 < min_unified_gib {
+                    issues.push(format!(
+                        "Requires {min_unified_gib:.1} GiB unified memory; detected {vram_gib:.1} GiB."
+                    ));
+                }
+            } else if vram_gib + 0.5 < pack.min_vram_gib {
                 let allows_partial_moe = pack.family == "qwen4"
                     && tier_moe_budget.is_some()
                     && tier_rec_ids.contains(&pack.pack_id.as_str())
@@ -768,11 +840,18 @@ pub fn evaluate_hardware_recommendations(
             .then_with(|| a.pack.pack_id.cmp(&b.pack.pack_id))
     });
 
+    let no_fit_message = if evaluated.iter().any(|rec| rec.compatible) {
+        None
+    } else {
+        describe_no_fit(dataset)
+    };
+
     RecommendationReport {
         dataset_version: dataset.dataset_version.clone(),
         hf_repo: dataset.hf_repo.clone(),
         matched_tier,
         packs: evaluated,
+        no_fit_message,
     }
 }
 
@@ -830,7 +909,10 @@ mod tests {
         assert_eq!(ds.hf_repo, "lEWFkRAD/Barbatos-Packs");
         assert!(ds.packs.iter().any(|p| p.family == "muse_glimmer"));
         assert!(ds.packs.iter().any(|p| p.family == "qwen4"));
-        assert!(ds.packs.iter().any(|p| p.family == "bonsai"));
+        // Bonsai is retired. Nothing in the shipped dataset may offer or mention it.
+        assert!(!BUNDLED_RECOMMENDATIONS_JSON
+            .to_ascii_lowercase()
+            .contains("bonsai"));
         for p in &ds.packs {
             assert!(!p.plain_note.contains('\u{2014}'));
         }
@@ -890,7 +972,7 @@ mod tests {
             .iter()
             .any(|r| r.pack.family == "qwen4" && r.compatible && r.recommended));
 
-        // 2. RTX 3060 12 GB -> Muse Glimmer incompatible with clear VRAM reason; Qwen4/Bonsai compatible
+        // 2. RTX 3060 12 GB -> Muse Glimmer incompatible with clear VRAM reason; Qwen4 compatible
         let rtx_3060 = HardwareProfileProbe {
             os: "linux".to_string(),
             arch: "x86_64".to_string(),
@@ -987,7 +1069,9 @@ mod tests {
         assert!(!glimmer_m4.compatible);
         assert!(glimmer_m4.fit_reason.contains("cuda"));
 
-        // 4. CPU-only -> Bonsai compact fallback compatible
+        assert!(report_m4.no_fit_message.is_none());
+
+        // 4. CPU-only -> no pack fits, so the report says what else to connect
         let cpu_only = HardwareProfileProbe {
             os: "linux".to_string(),
             arch: "x86_64".to_string(),
@@ -1012,10 +1096,146 @@ mod tests {
             report_cpu.matched_tier.as_ref().map(|t| t.tier_id.as_str()),
             Some("cpu-low-vram-fallback")
         );
-        assert!(report_cpu
-            .packs
-            .iter()
-            .any(|r| r.pack.pack_id == "bonsai-27b-q1_0" && r.compatible && r.recommended));
+        assert!(report_cpu.packs.iter().all(|r| !r.compatible));
+        assert_eq!(
+            report_cpu.no_fit_message.as_deref(),
+            Some(EXPECTED_NO_FIT_MESSAGE)
+        );
+    }
+
+    const EXPECTED_NO_FIT_MESSAGE: &str = "No downloadable model pack fits this machine. The \
+        smallest pack needs 20 GB of free disk space and either an NVIDIA card with at least 10 GB \
+        of memory plus 16 GB of system memory, or an Apple Silicon Mac with at least 24 GB. You \
+        can still use Modesty: connect it to another OpenAI-compatible server in Settings, or \
+        connect Modesty Pro.";
+
+    fn probe_with_gpu(
+        name: &str,
+        arch_tag: &str,
+        mac_tier: Option<&str>,
+        gpu_gib: u64,
+        ram_gib: u64,
+        free_disk_gib: u64,
+    ) -> HardwareProfileProbe {
+        let is_mac = mac_tier.is_some();
+        HardwareProfileProbe {
+            os: if is_mac { "macos" } else { "linux" }.to_string(),
+            arch: if is_mac { "aarch64" } else { "x86_64" }.to_string(),
+            cpu: CpuProbe {
+                model: "Test CPU".to_string(),
+                physical_cores: 8,
+                logical_cores: 16,
+            },
+            ram: RamProbe {
+                total_mib: ram_gib * 1024,
+                available_mib: ram_gib * 768,
+            },
+            gpus: vec![GpuProbe {
+                name: name.to_string(),
+                vendor: if is_mac { "apple" } else { "nvidia" }.to_string(),
+                backend: if is_mac { "metal" } else { "cuda" }.to_string(),
+                arch_tag: Some(arch_tag.to_string()),
+                mac_silicon_tier: mac_tier.map(str::to_string),
+                vram_total_mib: gpu_gib * 1024,
+                vram_free_mib: gpu_gib * 1024,
+                compute_cap: None,
+                driver_version: None,
+            }],
+            disk: DiskProbe {
+                target_path: PathBuf::from("/tmp"),
+                total_bytes: 1_000_000_000_000,
+                free_bytes: free_disk_gib * 1024 * 1024 * 1024,
+            },
+        }
+    }
+
+    #[test]
+    fn small_machines_get_a_message_instead_of_a_pack() {
+        let ds = load_bundled_dataset().unwrap();
+        let too_small = [
+            probe_with_gpu(
+                "NVIDIA GeForce RTX 4070 Laptop GPU",
+                "sm_89",
+                None,
+                8,
+                32,
+                500,
+            ),
+            probe_with_gpu("NVIDIA GeForce RTX 3070", "sm_86", None, 8, 32, 500),
+            // Enough graphics memory, but too little system memory or disk space.
+            probe_with_gpu("NVIDIA GeForce RTX 3080", "sm_86", None, 10, 8, 500),
+            probe_with_gpu("NVIDIA GeForce RTX 4090", "sm_89", None, 24, 64, 10),
+            // Macs share one memory pool, so 16 and 18 GB models stay below the 24 GB minimum.
+            probe_with_gpu("Apple M1", "apple_m1", Some("m1"), 16, 16, 500),
+            probe_with_gpu("Apple M4", "apple_m4", Some("m4"), 16, 16, 500),
+            probe_with_gpu("Apple M3 Pro", "apple_m3", Some("m3_pro"), 18, 18, 500),
+        ];
+        for probe in &too_small {
+            let report = evaluate_hardware_recommendations(probe, &ds);
+            let name = &probe.gpus[0].name;
+            assert!(report.packs.iter().all(|r| !r.compatible), "{name}");
+            assert_eq!(
+                report.no_fit_message.as_deref(),
+                Some(EXPECTED_NO_FIT_MESSAGE),
+                "{name}"
+            );
+        }
+
+        let big_enough = [
+            probe_with_gpu("NVIDIA GeForce RTX 3080", "sm_86", None, 10, 32, 500),
+            probe_with_gpu("NVIDIA GeForce RTX 4070", "sm_89", None, 12, 32, 500),
+            probe_with_gpu("Apple M2", "apple_m2", Some("m2"), 24, 24, 500),
+            probe_with_gpu("Apple M4", "apple_m4", Some("m4"), 24, 24, 500),
+        ];
+        for probe in &big_enough {
+            let report = evaluate_hardware_recommendations(probe, &ds);
+            let name = &probe.gpus[0].name;
+            assert!(
+                report.packs.iter().any(|r| r.compatible && r.recommended),
+                "{name}"
+            );
+            assert!(report.no_fit_message.is_none(), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn older_published_dataset_does_not_replace_a_newer_bundled_one() {
+        let _guard = env_lock().lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let data_dir = temp_dir.path();
+        let bundled = load_bundled_dataset().unwrap();
+
+        // The dataset published before Bonsai was retired.
+        let mut old_ds = bundled.clone();
+        old_ds.dataset_version = "2026.12.21.1".to_string();
+        old_ds.packs[0].pack_id = "bonsai-27b-q1_0".to_string();
+        for tier in &mut old_ds.hardware_tiers {
+            tier.recommended_pack_ids = vec!["bonsai-27b-q1_0".to_string()];
+        }
+        validate_dataset(&old_ds).unwrap();
+        let body = serde_json::to_string_pretty(&old_ds).unwrap();
+        let (url, server_handle) = spawn_mock_dataset_server(body, "\"v2026-12-21-1\"").await;
+
+        std::env::remove_var(ENV_OFFLINE);
+        std::env::set_var(ENV_NETWORK_METERED, "0");
+        std::env::set_var(ENV_RECOMMENDATIONS_URL, &url);
+
+        let outcome = maybe_refresh_recommendations(data_dir, None, true)
+            .await
+            .unwrap();
+
+        std::env::remove_var(ENV_NETWORK_METERED);
+        std::env::remove_var(ENV_RECOMMENDATIONS_URL);
+        server_handle.abort();
+
+        assert!(!outcome.refreshed);
+        assert!(!outcome.offline_fallback);
+        assert_eq!(outcome.dataset, bundled);
+        assert!(!data_dir.join(RECOMMENDATIONS_FILE).exists());
+        // The check still counts, so the next one waits a week.
+        let meta = load_meta(data_dir).unwrap();
+        assert_eq!(meta.dataset_version, bundled.dataset_version);
+        assert!(current_unix_secs().saturating_sub(meta.last_checked_unix) < 60);
     }
 
     #[tokio::test]

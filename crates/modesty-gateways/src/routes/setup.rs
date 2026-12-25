@@ -226,6 +226,7 @@ pub(crate) async fn api_setup_recommendations(
         "offline_fallback": outcome.offline_fallback,
         "matched_tier": report.matched_tier,
         "packs": report.packs,
+        "no_fit_message": report.no_fit_message,
         "installed_packs": installed_packs,
         "hardware": hardware,
     })))
@@ -621,7 +622,7 @@ mod tests {
         std::fs::create_dir_all(&data_dir).unwrap();
         std::fs::create_dir_all(&packs_dir).unwrap();
 
-        let payload = b"BASALTMF-MOCK-BONSAI".to_vec();
+        let payload = b"BASALTMF-MOCK-QWEN4C".to_vec();
         let valid_sha = modesty_core::sha256_bytes(&payload);
 
         let hf_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -647,13 +648,13 @@ mod tests {
 
         let mut ds = modesty_core::load_bundled_dataset().unwrap();
         ds.dataset_version = "2099.12.21.1".to_string();
-        let bonsai = ds
+        let compact = ds
             .packs
             .iter_mut()
-            .find(|p| p.pack_id == "bonsai-27b-q1_0")
+            .find(|p| p.pack_id == "qwen4-35b-a3b-compact-nvfp4")
             .unwrap();
-        bonsai.sha256 = valid_sha;
-        bonsai.size_bytes = 20;
+        compact.sha256 = valid_sha;
+        compact.size_bytes = 20;
         std::fs::write(
             data_dir.join("model-recommendations.json"),
             serde_json::to_string_pretty(&ds).unwrap(),
@@ -715,7 +716,11 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert!(rec_json["packs"].as_array().unwrap().len() >= 2);
+        let packs = rec_json["packs"].as_array().unwrap();
+        assert!(packs.len() >= 2);
+        // The message appears exactly when this machine fits no pack.
+        let any_fit = packs.iter().any(|p| p["compatible"] == true);
+        assert_eq!(rec_json["no_fit_message"].is_string(), !any_fit);
 
         // 4. Unknown pack returns 400.
         let bad_resp = http
@@ -726,11 +731,11 @@ mod tests {
             .unwrap();
         assert_eq!(bad_resp.status(), reqwest::StatusCode::BAD_REQUEST);
 
-        // 5. Install Bonsai pack against mock HF (with launch_engine=false) and poll progress.
+        // 5. Install the compact pack against mock HF (with launch_engine=false) and poll progress.
         let inst_json: Value = http
             .post(format!("{base}/api/setup/install"))
             .json(&serde_json::json!({
-                "pack_id": "bonsai-27b-q1_0",
+                "pack_id": "qwen4-35b-a3b-compact-nvfp4",
                 "launch_engine": false
             }))
             .send()
@@ -758,7 +763,9 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         assert_eq!(final_job["stage"], "ready", "job={final_job}");
-        assert!(packs_dir.join("Bonsai-27B-Q1_0.basalt").is_file());
+        assert!(packs_dir
+            .join("Qwen4-35B-A3B-Compact-NVFP4.basalt")
+            .is_file());
         assert!(barbatos_cfg.join("active-profile.json").is_file());
 
         // 6. Status now reports first_run_needed = false and Complete endpoint succeeds.
@@ -774,7 +781,7 @@ mod tests {
 
         let comp_json: Value = http
             .post(format!("{base}/api/setup/complete"))
-            .json(&serde_json::json!({ "pack_id": "bonsai-27b-q1_0" }))
+            .json(&serde_json::json!({ "pack_id": "qwen4-35b-a3b-compact-nvfp4" }))
             .send()
             .await
             .unwrap()

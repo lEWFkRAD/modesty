@@ -65,7 +65,7 @@
           },
           "family": {
             "type": "string",
-            "enum": ["muse_glimmer", "qwen4", "bonsai", "compact"]
+            "enum": ["muse_glimmer", "qwen4", "compact"]
           },
           "barbatos_arch": {
             "type": "string",
@@ -92,6 +92,10 @@
             "minimum": 1
           },
           "min_vram_gib": {
+            "type": "number",
+            "minimum": 0
+          },
+          "min_unified_gib": {
             "type": "number",
             "minimum": 0
           },

@@ -147,6 +147,41 @@ test('MOD-1150: first-run defaults to Free Local and leaves local path intact', 
   assert.equal(loadedRecs, true);
 });
 
+test('A machine that fits no pack sees what else to connect, and cannot start a download', async () => {
+  const dom = createMockDom();
+  const wizard = loadWizard(dom);
+  let noFitMessage = 'No downloadable model pack fits this machine. Connect <another> server.';
+  await wizard.init({
+    apiFetch: async (url) => {
+      if (url.startsWith('/api/setup/recommendations')) {
+        return {
+          ok: true,
+          json: async () => ({
+            hardware: { gpus: [], ram: { total_mib: 16384 }, disk: { free_bytes: 50e9 }, cpu: { model: 'CPU', logical_cores: 8 } },
+            packs: [{ compatible: false, recommended: false, fit_reason: 'Requires a GPU.', pack: { pack_id: 'pack-a', display_name: 'Pack A' } }],
+            matched_tier: { tier_id: 'fallback', tier_note: 'Tier note text.' },
+            no_fit_message: noFitMessage,
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ first_run_needed: false }) };
+    },
+  });
+
+  await wizard.open({ step: 'select' });
+  let html = dom.byId.get('setup-wizard-body').innerHTML;
+  assert.match(html, /No downloadable model pack fits this machine\. Connect &lt;another&gt; server\./);
+  assert.doesNotMatch(html, /CPU fallback/);
+  assert.doesNotMatch(html, /Tier note text/, 'the message replaces the tier note');
+  assert.doesNotMatch(dom.byId.get('setup-wizard-foot').innerHTML, /setup-install-btn/);
+
+  // A gateway that sends no message still gets a plain sentence.
+  noFitMessage = undefined;
+  await wizard.open({ step: 'select' });
+  html = dom.byId.get('setup-wizard-body').innerHTML;
+  assert.match(html, /No compatible model packs were found for this machine\./);
+});
+
 test('MOD-1150: Pro activation exchanges key, hides raw gateway token, and handles revocation with free fallback', async () => {
   const dom = createMockDom();
   const wizard = loadWizard(dom);

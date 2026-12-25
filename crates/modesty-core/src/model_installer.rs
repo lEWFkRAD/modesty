@@ -1120,6 +1120,7 @@ mod tests {
             sha256: sha256.to_string(),
             size_bytes,
             min_vram_gib: 10.0,
+            min_unified_gib: None,
             min_ram_gib: 16.0,
             min_disk_gib: 1.0,
             backends: vec!["cuda".to_string()],
@@ -1418,7 +1419,7 @@ mod tests {
         let cpu_pack = ds
             .packs
             .iter()
-            .find(|p| p.pack_id == "bonsai-27b-q1_0")
+            .find(|p| p.pack_id == "qwen4-35b-a3b-compact-nvfp4")
             .unwrap();
         let cpu_profile_path =
             write_active_barbatos_profile(&cfg_dir, &cpu_only_probe, None, cpu_pack, &sha).unwrap();

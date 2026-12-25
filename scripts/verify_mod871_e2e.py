@@ -256,8 +256,6 @@ for i, a in enumerate(args):
         mp = args[i + 1]
         if "Glimmer" in mp:
             served_model = "glimmer-1.5-abliterated"
-        elif "Bonsai" in mp:
-            served_model = "bonsai-27b-q1_0"
 
 host, port_s = bind.rsplit(":", 1)
 

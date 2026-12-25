@@ -36,6 +36,7 @@
     datasetVersion: '',
     offlineFallback: false,
     packs: [],
+    noFitMessage: '',
     selectedPackId: '',
     jobId: '',
     job: null,
@@ -169,11 +170,11 @@
     }
     const gpus = Array.isArray(hw.gpus) && hw.gpus.length > 0
       ? hw.gpus.map((g) => `${g.name} (${formatGib(g.vram_total_mib)} VRAM, ${g.backend})`).join(', ')
-      : 'No dedicated GPU detected (CPU fallback)';
+      : 'No supported GPU detected';
     const ram = formatGib(hw.ram?.total_mib || 0);
     const freeDisk = formatBytes(hw.disk?.free_bytes || 0);
     const cpu = hw.cpu?.model ? `${hw.cpu.model} (${hw.cpu.logical_cores || 0} threads)` : 'Detected CPU';
-    const tierNote = state.matchedTier?.tier_note
+    const tierNote = state.matchedTier?.tier_note && !state.noFitMessage
       ? `<div class="setup-tier-note">${esc(state.matchedTier.tier_note)}</div>`
       : '';
     const offlinePill = state.offlineFallback
@@ -611,7 +612,7 @@
         <div class="setup-incompat-list">
           <div class="setup-incompat-row">
             <strong>Small installer, verified local weights</strong>
-            <span>The Modesty installer stays compact and ships zero weights. On first run, it downloads your chosen model pack directly from Hugging Face, checks its SHA-256 digest, and runs everything on your own GPU or CPU with zero cloud uploads.</span>
+            <span>The Modesty installer stays compact and ships zero weights. On first run, it downloads your chosen model pack directly from Hugging Face, checks its SHA-256 digest, and runs everything on your own computer with zero cloud uploads.</span>
           </div>
           <div class="setup-incompat-row">
             <strong>Choosing between Speed and Quality</strong>
@@ -630,7 +631,7 @@
         <button type="button" class="btn-ghost nocturne-sm" id="setup-refresh-btn">Check for Catalog Updates</button>
       </div>
       <div class="setup-pack-grid">
-        ${compatCards || '<div class="setup-empty">No compatible model packs were found for this machine.</div>'}
+        ${compatCards || `<div class="setup-empty">${esc(state.noFitMessage || 'No compatible model packs were found for this machine.')}</div>`}
       </div>
       ${explainerHtml}
       ${incompatHtml}
@@ -644,7 +645,7 @@
       <button type="button" class="btn-ghost" id="setup-back-plan-btn">Back to Plan Choice</button>
       ${guideBtnHtml}
       <button type="button" class="btn-ghost" id="setup-skip-btn">Later</button>
-      <button type="button" class="btn-primary" id="setup-install-btn" ${hasSelection ? '' : 'disabled'}>Download, Verify &amp; Start</button>
+      ${compat.length > 0 ? `<button type="button" class="btn-primary" id="setup-install-btn" ${hasSelection ? '' : 'disabled'}>Download, Verify &amp; Start</button>` : ''}
     `;
 
     body.querySelectorAll('[data-setup-pack]').forEach((btn) => {
@@ -893,6 +894,7 @@
       state.datasetVersion = data.dataset_version || '';
       state.offlineFallback = Boolean(data.offline_fallback);
       state.packs = Array.isArray(data.packs) ? data.packs : [];
+      state.noFitMessage = data.no_fit_message || '';
 
       const firstCompat = state.packs.find((r) => r.compatible && r.recommended)
         || state.packs.find((r) => r.compatible);

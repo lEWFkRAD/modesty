@@ -313,6 +313,20 @@ test('first run offers Free and Pro as separate choices, with Free as the defaul
   assert.equal(pro, null, 'choosing Free disconnects a connected Pro gateway');
 });
 
+test('first run keeps the message for a machine that fits no model pack', async () => {
+  const message = 'No downloadable model pack fits this machine.';
+  const { welcome, host } = loadWelcome({
+    responses: {
+      'GET /api/setup/recommendations?refresh=0': [200, { hardware: { gpus: [] }, packs: [], no_fit_message: message }],
+    },
+  });
+  await welcome.init(host);
+  await welcome.continueFromRunMode();
+  for (let i = 0; i < 20 && !welcome.getState().hardware; i += 1) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(welcome.getState().noFitMessage, message);
+  assert.match(read('renderer/modules/welcome-experience.js'), /comm-empty-box">\$\{esc\(state\.noFitMessage \|\|/);
+});
+
 test('the boundaries step calls its promises instructions, not locks', () => {
   const js = read('renderer/modules/welcome-experience.js');
   assert.doesNotMatch(js, /Strict offline boundary|Private records isolation|Standing Guardrails/);

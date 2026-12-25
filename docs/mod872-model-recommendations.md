@@ -18,6 +18,16 @@ binary (`include_str!` in `crates/modesty-core/src/recommendations.rs`) as
 the offline baseline, so a fresh install always has recommendations even
 before any network contact.
 
+`min_unified_gib` is optional. It sets the minimum memory on machines where
+the CPU and GPU share one pool, such as Apple Silicon Macs, and replaces the
+`min_vram_gib` check there.
+
+When no pack fits, `evaluate_hardware_recommendations` returns
+`no_fit_message`. It states what the smallest pack in the dataset needs and
+points to another OpenAI-compatible server or Modesty Pro. The setup wizard
+and `modesty setup` show it. The numbers come from the dataset, so they
+follow a data change.
+
 ## Refresh mechanism
 
 - **Weekly, Wi-Fi only.** `maybe_refresh_recommendations` runs at most
@@ -33,6 +43,9 @@ before any network contact.
   `validate_dataset` (unique pack ids, safe filenames/subpaths, sane
   versions) before it replaces the cache. Writes go through temp-file +
   rename, so a crash mid-fetch never leaves a half-written cache.
+- **Never older.** A fetched dataset whose `dataset_version` is older than
+  the one in use is ignored, so a public copy that lags behind the app
+  cannot bring back a retired pack.
 - **Offline-first.** With no network, `MODESTY_OFFLINE=1`, or an
   unreachable host, the last fetched copy (or the bundled baseline) is
   used with no error surfaced. The app works fully offline.
@@ -50,6 +63,10 @@ dataset version, source URL).
    `load_recommendations` prefers a cached copy whose version is not
    older than the bundled one, so a newer fetched dataset wins over an
    older bundled baseline.
+   Keep at least one pack in every tier's `recommended_pack_ids`: apps
+   already installed reject the whole dataset if a tier is empty. To retire
+   a tier's only pack, remove the tier or list the smallest pack that
+   remains. A pack that does not fit is never recommended.
 3. Open a PR; CI validates the dataset and the refresh/offline tests.
 4. Merge to `main`. Shipped builds pick the change up on their next
    weekly (or forced) refresh — no app update.
@@ -64,6 +81,10 @@ Covered by unit tests in `crates/modesty-core/src/recommendations.rs`:
 - `offline_launch_uses_last_fetched_copy_without_errors` — with
   `MODESTY_OFFLINE=1` or an unreachable host, the last fetched copy is
   used cleanly.
+- `older_published_dataset_does_not_replace_a_newer_bundled_one`: an older
+  dataset served from a mock server is ignored.
+- `small_machines_get_a_message_instead_of_a_pack`: machines below every
+  pack's minimum get `no_fit_message` and no compatible pack.
 - `corrupted_cache_ignores_stale_etag_and_refetches` — a corrupt cache
   does not poison the ETag check.
 

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "dataset_version": "2026.12.21.1",
-  "updated_at": "2026-12-21T00:00:00Z",
+  "dataset_version": "2026.12.24.1",
+  "updated_at": "2026-12-24T00:00:00Z",
   "hf_repo": "lEWFkRAD/Barbatos-Packs",
   "packs": [
     {
@@ -55,6 +55,7 @@
       "sha256": "pending",
       "size_bytes": 17179869184,
       "min_vram_gib": 10.0,
+      "min_unified_gib": 24.0,
       "min_ram_gib": 16.0,
       "min_disk_gib": 20.0,
       "backends": ["cuda", "metal"],
@@ -63,26 +64,6 @@
       "quality_label": "High",
       "plain_note": "Memory-trimmed Qwen4 MoE pack built for 10 to 16 GB NVIDIA GPUs and 24 GB Apple Silicon unified memory.",
       "status": "candidate"
-    },
-    {
-      "pack_id": "bonsai-27b-q1_0",
-      "display_name": "Bonsai 27B (Compact Q1_0)",
-      "family": "bonsai",
-      "barbatos_arch": "turbofit",
-      "served_model_id": "bonsai-27b-q1_0",
-      "hf_subpath": "Bonsai-27B-Q1_0.basalt",
-      "filename": "Bonsai-27B-Q1_0.basalt",
-      "sha256": "17ef842e47450caeb8eaa3ebfbbab5d2f2278b62b79be107985fb69a2f819aa0",
-      "size_bytes": 5153960755,
-      "min_vram_gib": 0.0,
-      "min_ram_gib": 12.0,
-      "min_disk_gib": 7.0,
-      "backends": ["cuda", "metal", "cpu"],
-      "dflash2_pack_id": null,
-      "speed_label": "Steady",
-      "quality_label": "Compact Everyday",
-      "plain_note": "Compact 4.8 GiB footprint for 6 to 8 GB GPUs, 16 GB Apple Silicon Macs, and CPU-only machines. Slower than flagship packs on CPU.",
-      "status": "verified"
     }
   ],
   "hardware_tiers": [
@@ -133,10 +114,9 @@
       "barbatos_profile_id": "sm120-rtx5080-16g-turbofit-ladder-v1",
       "recommended_pack_ids": [
         "qwen4-35b-a3b-compact-nvfp4",
-        "qwen4-35b-a3b-nvfp4-q8coda",
-        "bonsai-27b-q1_0"
+        "qwen4-35b-a3b-nvfp4-q8coda"
       ],
-      "tier_note": "16 GB Blackwell GPUs run Qwen4 via partial expert residency or the compact Bonsai pack for fast responses."
+      "tier_note": "16 GB Blackwell GPUs run Qwen4 with part of its experts held in VRAM."
     },
     {
       "tier_id": "nvidia-dgx-spark-128g",
@@ -185,10 +165,9 @@
       "barbatos_profile_id": null,
       "recommended_pack_ids": [
         "qwen4-35b-a3b-compact-nvfp4",
-        "qwen4-35b-a3b-nvfp4-q8coda",
-        "bonsai-27b-q1_0"
+        "qwen4-35b-a3b-nvfp4-q8coda"
       ],
-      "tier_note": "RTX 4080 16 GB runs sparse Qwen4 MoE or compact Bonsai cleanly within its 16 GB VRAM budget."
+      "tier_note": "RTX 4080 16 GB runs sparse Qwen4 MoE within its 16 GB VRAM budget."
     },
     {
       "tier_id": "nvidia-ampere-24g",
@@ -220,10 +199,9 @@
       "barbatos_profile_id": "sm86-rtx3060-12g-qwen4-v1",
       "recommended_pack_ids": [
         "qwen4-35b-a3b-compact-nvfp4",
-        "qwen4-35b-a3b-nvfp4-q8coda",
-        "bonsai-27b-q1_0"
+        "qwen4-35b-a3b-nvfp4-q8coda"
       ],
-      "tier_note": "RTX 3060 12 GB runs Qwen4 via partial MoE expert caching in VRAM or compact Bonsai for lower memory pressure."
+      "tier_note": "RTX 3060 12 GB runs Qwen4 via partial MoE expert caching in VRAM."
     },
     {
       "tier_id": "nvidia-ampere-10g",
@@ -238,26 +216,9 @@
       "barbatos_profile_id": "sm86-rtx3080-10g-qwen4-v1",
       "recommended_pack_ids": [
         "qwen4-35b-a3b-nvfp4-q8coda",
-        "qwen4-35b-a3b-compact-nvfp4",
-        "bonsai-27b-q1_0"
+        "qwen4-35b-a3b-compact-nvfp4"
       ],
-      "tier_note": "RTX 3080 10 GB uses a 6.5 GiB partial expert budget for Qwen4 or runs compact Bonsai entirely in VRAM."
-    },
-    {
-      "tier_id": "nvidia-ampere-6g-8g",
-      "vendor": "nvidia",
-      "mem_class": "dedicated",
-      "arch_tags": ["sm_86"],
-      "gpu_patterns": ["RTX 3050", "RTX 3060 Ti", "RTX 3070"],
-      "vram_gib_min": 5.5,
-      "vram_gib_max": 9.0,
-      "mac_silicon_tiers": [],
-      "moe_expert_budget_gib": null,
-      "barbatos_profile_id": "sm86-rtx3050-6g-bonsai-v1",
-      "recommended_pack_ids": [
-        "bonsai-27b-q1_0"
-      ],
-      "tier_note": "6 to 8 GB GPUs fit Bonsai 27B Q1_0 comfortably in VRAM without heavy host offloading."
+      "tier_note": "RTX 3080 10 GB uses a 6.5 GiB partial expert budget for Qwen4."
     },
     {
       "tier_id": "apple-m4-max",
@@ -271,8 +232,7 @@
       "moe_expert_budget_gib": 42.0,
       "barbatos_profile_id": "apple-m4max-64g-unified-fallback-v1",
       "recommended_pack_ids": [
-        "qwen4-35b-a3b-nvfp4-q8coda",
-        "bonsai-27b-q1_0"
+        "qwen4-35b-a3b-nvfp4-q8coda"
       ],
       "tier_note": "Apple M4 Max with 64 GB or more unified memory runs Qwen4 natively on Barbatos Metal."
     },
@@ -289,10 +249,9 @@
       "barbatos_profile_id": "apple-m4pro-24g-barbatos-metal-v1",
       "recommended_pack_ids": [
         "qwen4-35b-a3b-nvfp4-q8coda",
-        "qwen4-35b-a3b-compact-nvfp4",
-        "bonsai-27b-q1_0"
+        "qwen4-35b-a3b-compact-nvfp4"
       ],
-      "tier_note": "Apple M4 Pro 24 to 48 GB runs Qwen4 via sparse mmap Metal residency or compact Bonsai for lower memory overhead."
+      "tier_note": "Apple M4 Pro 24 to 48 GB runs Qwen4 via sparse mmap Metal residency."
     },
     {
       "tier_id": "apple-m4-base",
@@ -306,10 +265,9 @@
       "moe_expert_budget_gib": 11.0,
       "barbatos_profile_id": null,
       "recommended_pack_ids": [
-        "qwen4-35b-a3b-compact-nvfp4",
-        "bonsai-27b-q1_0"
+        "qwen4-35b-a3b-compact-nvfp4"
       ],
-      "tier_note": "Apple M4 16 GB works best with compact Bonsai or memory-trimmed Qwen4 packs."
+      "tier_note": "Apple M4 Macs need 24 GB or more of unified memory for the compact Qwen4 pack."
     },
     {
       "tier_id": "apple-m3-pro-max",
@@ -324,10 +282,9 @@
       "barbatos_profile_id": null,
       "recommended_pack_ids": [
         "qwen4-35b-a3b-compact-nvfp4",
-        "qwen4-35b-a3b-nvfp4-q8coda",
-        "bonsai-27b-q1_0"
+        "qwen4-35b-a3b-nvfp4-q8coda"
       ],
-      "tier_note": "Apple M3 Pro and M3 Max unified memory supports Metal-accelerated Qwen4 or compact Bonsai."
+      "tier_note": "Apple M3 Pro and M3 Max run Metal-accelerated Qwen4 with 24 GB or more of unified memory."
     },
     {
       "tier_id": "apple-m1-m2-fallback",
@@ -341,10 +298,9 @@
       "moe_expert_budget_gib": null,
       "barbatos_profile_id": null,
       "recommended_pack_ids": [
-        "bonsai-27b-q1_0",
         "qwen4-35b-a3b-compact-nvfp4"
       ],
-      "tier_note": "Earlier Apple Silicon Macs run compact Bonsai reliably and can use compact Qwen4 on 24 GB or larger models."
+      "tier_note": "Earlier Apple Silicon Macs can use the compact Qwen4 pack with 24 GB or more of unified memory."
     },
     {
       "tier_id": "cpu-low-vram-fallback",
@@ -353,14 +309,14 @@
       "arch_tags": [],
       "gpu_patterns": [],
       "vram_gib_min": 0.0,
-      "vram_gib_max": 6.0,
+      "vram_gib_max": 9.0,
       "mac_silicon_tiers": [],
       "moe_expert_budget_gib": null,
       "barbatos_profile_id": null,
       "recommended_pack_ids": [
-        "bonsai-27b-q1_0"
+        "qwen4-35b-a3b-compact-nvfp4"
       ],
-      "tier_note": "CPU-only and under-6 GB systems run the compact Bonsai pack reliably, though token generation will be slower than GPU."
+      "tier_note": "This hardware has no tuned profile yet. The compact Qwen4 pack is offered where it fits. Otherwise, connect another OpenAI-compatible server or Modesty Pro."
     }
   ]
 }

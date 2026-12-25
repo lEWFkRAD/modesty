@@ -198,8 +198,6 @@ for i, a in enumerate(args):
         model_path = args[i + 1]
         if "Glimmer" in model_path:
             served_model = "glimmer-1.5-abliterated"
-        elif "Bonsai" in model_path:
-            served_model = "bonsai-27b-q1_0"
 
 host, port_s = bind.rsplit(":", 1)
 

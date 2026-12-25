@@ -445,15 +445,56 @@ async fn apns_jwt(cfg: &ApnsConfig) -> Option<String> {
 /// Send a "turn finished" alert to every registered APNs device with bounded
 /// concurrency. Prunes HTTP 410 Unregistered tokens automatically. Best effort:
 /// any failure is logged and swallowed so a push problem can never disturb a turn.
-pub async fn notify_turn_done(data_dir: PathBuf, session_id: String) {
-    let payload = serde_json::json!({
+pub async fn notify_turn_done(data_dir: PathBuf, session_id: String, piece: Option<PieceNote>) {
+    send_apns_alert_payload(data_dir, turn_done_payload(&session_id, piece.as_ref())).await;
+}
+
+/// A piece of work a finished turn produced, named in its notification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PieceNote {
+    pub asset_id: String,
+    pub title: String,
+    pub kind: String,
+    pub group: String,
+    /// How many pieces the turn produced in all.
+    pub count: usize,
+}
+
+/// The APNs payload for a finished turn. With a piece, the alert names it and carries its
+/// asset id; `mutable-content` lets the app fetch the picture itself, with its own sign-in,
+/// before the notification is shown. Nothing of the piece's content is in the payload.
+pub fn turn_done_payload(session_id: &str, piece: Option<&PieceNote>) -> serde_json::Value {
+    let Some(piece) = piece else {
+        return serde_json::json!({
+            "aps": {
+                "alert": {"title": "Modesty", "body": "Your turn finished."},
+                "sound": "default"
+            },
+            "session_id": session_id
+        });
+    };
+    let title: String = piece.title.chars().take(80).collect();
+    let body = match piece.count {
+        0 | 1 => format!("{title} is ready."),
+        2 => format!("{title} and 1 more piece are ready."),
+        n => format!("{title} and {} more pieces are ready.", n - 1),
+    };
+    serde_json::json!({
         "aps": {
-            "alert": {"title": "Modesty", "body": "Your turn finished."},
-            "sound": "default"
+            "alert": {"title": "Modesty finished a piece", "body": body},
+            "sound": "default",
+            "mutable-content": 1,
+            "category": "MODESTY_PIECE"
         },
-        "session_id": session_id
-    });
-    send_apns_alert_payload(data_dir, payload).await;
+        "session_id": session_id,
+        "kind": "piece_ready",
+        "asset": {
+            "id": piece.asset_id,
+            "kind": piece.kind,
+            "group": piece.group,
+            "title": title
+        }
+    })
 }
 
 /// Send an urgent Watchstander / Sentinel alert to registered APNs devices (best effort,

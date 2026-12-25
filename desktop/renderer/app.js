@@ -268,6 +268,7 @@ const VALID_THEMES = ['rack', 'nocturne', 'nocturne-paper', 'instrument', 'dayli
 
 const VIEW_TITLES = {
   chat: 'Chat',
+  work: 'Work',
   memory: 'Memory',
   gateways: 'Channels',
   approvals: 'Permissions',
@@ -745,7 +746,7 @@ document.addEventListener('keydown', (e) => {
       window.StudioModules.WelcomeExperience.close({ markCompleted: true });
       return;
     }
-    for (const mid of ['nocturne-model-modal', 'nocturne-slash-modal', 'nocturne-artifact-modal']) {
+    for (const mid of ['nocturne-model-modal', 'nocturne-slash-modal']) {
       const m = document.getElementById(mid);
       if (m && !m.classList.contains('hidden')) {
         m._cancelPendingSearch?.();
@@ -854,18 +855,24 @@ document.addEventListener('click', async (ev) => {
     return;
   }
 
-  const splitHtmlBtn = ev.target.closest('[data-split-html]');
-  if (splitHtmlBtn) {
-    const id = splitHtmlBtn.dataset.splitHtml;
-    const codeEl = document.getElementById('src_' + id);
+  const stageOpenBtn = ev.target.closest('[data-stage-open]');
+  if (stageOpenBtn) {
+    const codeEl = document.getElementById('src_' + stageOpenBtn.dataset.stageOpen);
     if (codeEl) {
-      openSplitCanvas({
-        tab: 'screen',
-        title: 'HTML Preview',
-        subtitle: 'Interactive artifact in Inspector',
-        kind: 'html',
-        html: codeEl.textContent || '',
+      window.StudioModules?.AssetStage?.openInline?.({
+        kind: stageOpenBtn.dataset.stageKind || 'html',
+        content: codeEl.textContent || '',
       });
+    }
+    return;
+  }
+
+  const stageSourceBtn = ev.target.closest('[data-stage-source]');
+  if (stageSourceBtn) {
+    const wrap = document.getElementById('srcwrap_' + stageSourceBtn.dataset.stageSource);
+    if (wrap) {
+      const nowHidden = wrap.classList.toggle('hidden');
+      stageSourceBtn.setAttribute('aria-expanded', nowHidden ? 'false' : 'true');
     }
     return;
   }
@@ -1180,6 +1187,7 @@ function switchView(name) {
   } else {
     $('#header-title').textContent = VIEW_TITLES[name] || 'Modesty';
   }
+  window.StudioModules?.WorkWall?.onViewChange?.(name);
   if (name === 'memory') loadMemory();
   if (name === 'gateways') loadGateways();
   if (name === 'approvals') { loadApprovals(); loadSettings(); }
@@ -2433,6 +2441,9 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
             if (fence) {
               bwLastInlinePush = nowMs;
               bwInlineHtmlActive = true;
+              if (!fence.closed) {
+                window.StudioModules?.AssetStage?.building?.({ turn: startedAt, lang: fence.lang, html: fence.html });
+              }
               window.StudioModules?.BuildWatchPanel?.pushLiveHtml?.({
                 session: activeSid || currentSession,
                 path: fence.lang === 'svg' ? 'chat-preview.svg' : 'chat-preview.html',
@@ -2512,6 +2523,9 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
     } else if (kind === 'file_attached') {
       const bar = ensureFileAttachBar(row);
       const filePath = String(ev.path || '');
+      if (isVisibleSession()) {
+        window.StudioModules?.AssetStage?.fileAttached?.({ turn: startedAt, path: filePath });
+      }
       const chip = document.createElement('a');
       chip.className = 'tir-chip ok';
       chip.href = `${API}/api/file?path=${encodeURIComponent(filePath)}`;
@@ -2680,6 +2694,15 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
             });
           }
         }
+      }
+      if (visibleAtDone) {
+        // The finished page or picture, or a file attached this turn, goes on the stage.
+        const doneFence = rawMarkdown ? extractStreamingHtmlFence(rawMarkdown) : null;
+        window.StudioModules?.AssetStage?.turnDone?.({
+          turn: startedAt,
+          session: resolvedSid || currentSession,
+          fence: doneFence && doneFence.closed ? doneFence : null,
+        });
       }
       if (bwToolHtmlActive) {
         bwToolHtmlActive = false;

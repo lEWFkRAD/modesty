@@ -419,3 +419,87 @@ fn cli_parses_update_signing_and_verify_flags() {
         })
     ));
 }
+
+#[test]
+fn work_list_reads_the_local_record_and_gives_stored_paths() {
+    let c = Cli::try_parse_from(["modesty", "work", "list", "--pinned", "--limit", "6"]).unwrap();
+    assert!(matches!(
+        c.command,
+        Some(Command::Work {
+            action: WorkAction::List {
+                pinned: true,
+                group: None,
+                limit: 6
+            }
+        })
+    ));
+    let list = |pinned: bool| WorkAction::List {
+        pinned,
+        group: None,
+        limit: 24,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    // No record yet: an empty list, and no database is created by asking.
+    assert!(work_rows(&data, list(false)).unwrap().is_empty());
+    assert!(!data.join("sessions.db").exists());
+
+    let picture = dir.path().join("ridge.png");
+    std::fs::write(&picture, b"png-bytes").unwrap();
+    let say = |role: &str, content: &str| modesty_core::ChatMessage {
+        role: role.into(),
+        content: content.into(),
+        reasoning_content: None,
+        tool_call_id: None,
+        name: None,
+        tool_calls: None,
+        images: None,
+        tir_hops: None,
+    };
+    let rt = current_thread_rt().unwrap();
+    rt.block_on(async {
+        let store = modesty_core::SessionStore::open(&data.join("sessions.db")).unwrap();
+        let sid = store.create_session("Lisbon trip").await.unwrap();
+        store.append_message(&sid, &say("user", "Build a budget page")).await.unwrap();
+        store
+            .append_message(
+                &sid,
+                &say("assistant", "```html\n<html><head><title>Budget</title></head><body>1</body></html>\n```"),
+            )
+            .await
+            .unwrap();
+        let mut call = say("assistant", "");
+        call.tool_calls = Some(serde_json::json!([{ "id": "c1", "type": "function", "function": {
+            "name": "file_attach",
+            "arguments": serde_json::json!({ "path": picture.to_string_lossy(), "label": "Dusk ridge" }).to_string()
+        }}]));
+        let mut done = say("tool", "attached ridge.png");
+        done.name = Some("file_attach".into());
+        done.tool_call_id = Some("c1".into());
+        store.append_message(&sid, &call).await.unwrap();
+        store.append_message(&sid, &done).await.unwrap();
+        let (assets, _) = store
+            .list_assets(modesty_core::AssetQuery { limit: 10, ..Default::default() })
+            .await
+            .unwrap();
+        let ridge = assets.iter().find(|a| a.title == "Dusk ridge").unwrap();
+        store.set_asset_pinned(&ridge.id, true).await.unwrap();
+    });
+    drop(rt);
+
+    let all = work_rows(&data, list(false)).unwrap();
+    assert_eq!(all.len(), 2);
+    let pinned = work_rows(&data, list(true)).unwrap();
+    assert_eq!(pinned.len(), 1);
+    let row = &pinned[0];
+    assert_eq!(row["title"], "Dusk ridge");
+    assert_eq!(row["group"], "picture");
+    assert_eq!(row["chat"], "Lisbon trip");
+    let stored = std::path::PathBuf::from(row["path"].as_str().unwrap());
+    assert_eq!(std::fs::read(&stored).unwrap(), b"png-bytes");
+    assert!(stored.starts_with(&data));
+    // A page written in the chat has no file of its own.
+    let page = all.iter().find(|r| r["title"] == "Budget").unwrap();
+    assert!(page["path"].is_null());
+}

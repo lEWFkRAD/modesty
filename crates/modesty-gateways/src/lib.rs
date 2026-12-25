@@ -398,6 +398,33 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/senses", get(api_senses))
         .route("/api/nous/usage", get(api_nous_usage))
         .route("/api/artifacts", get(api_artifacts))
+        .route("/api/assets", get(routes::assets::api_assets_list))
+        .route(
+            "/api/assets/lookup",
+            // An inline piece may be 2 MiB before JSON escaping.
+            post(routes::assets::api_asset_lookup)
+                .layer(axum::extract::DefaultBodyLimit::max(6 * 1024 * 1024)),
+        )
+        .route(
+            "/api/assets/{id}",
+            json_limited(
+                get(routes::assets::api_asset_get)
+                    .patch(routes::assets::api_asset_patch)
+                    .delete(routes::assets::api_asset_delete),
+            ),
+        )
+        .route(
+            "/api/assets/{id}/content",
+            get(routes::assets::api_asset_content),
+        )
+        .route(
+            "/api/assets/{id}/craft",
+            get(routes::assets::api_asset_craft),
+        )
+        .route(
+            "/api/assets/{id}/restore",
+            json_limited(post(routes::assets::api_asset_restore)),
+        )
         .route("/api/sdoc", get(routes::sdoc::api_sdoc_list))
         .route(
             "/api/sdoc/render",

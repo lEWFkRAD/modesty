@@ -145,8 +145,10 @@ pub use sites::{
     SitesSnapshot, TailscaleHostStatus, TailscaleSitesManager, UpdateSiteRequest,
 };
 pub use store::{
-    normalize_session_origin, ChatMessage, NewOpenLoop, OpenLoop, SentinelSuppressionRule,
-    SessionStore, SessionSummary,
+    asset_group_for_kind, legacy_artifact_id, normalize_session_origin, Asset, AssetBody,
+    AssetContent, AssetCraft, AssetQuery, AssetVersion, ChatMessage, CraftSource, CraftStep,
+    CraftUse, NewOpenLoop, OpenLoop, SentinelSuppressionRule, SessionStore, SessionSummary,
+    MAX_ASSET_BLOB_BYTES,
 };
 pub use subagents::{
     filter_tools_for_subagent, filter_tools_for_subagent_with_allowlist,

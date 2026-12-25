@@ -52,6 +52,9 @@ ALL_SCENARIOS = [
     "session-switch",
     "eof-reconcile",
     "tui-route",
+    "stage",
+    "wall",
+    "craft",
 ]
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
@@ -167,6 +170,17 @@ SLOW_CHUNKS = [
     "omega complete.",
 ]
 EOF_CHUNKS = ["Partial reply before ", "abrupt EOF."]
+STAGE_PAGE_TITLE = "Verify stage budget"
+# A page written slowly inside a fenced block, so the stage can be seen while it is made.
+STAGE_CHUNKS = [
+    "Here is the page.\n\n```html\n<!doctype html>\n<html><head><title>" + STAGE_PAGE_TITLE + "</title>\n",
+    "<style>body{font-family:sans-serif;margin:24px;background:#f3efe6}</style></head>\n",
+    "<body>\n<h1>Lisbon, 6 days</h1>\n<p id=\"total\">Total 2,840</p>\n",
+    "<p>Per day 473</p>\n</body></html>\n```\n",
+    "\nFlights are the biggest line.",
+]
+# A revision of the same page (same title, most lines shared), so it becomes version 2.
+STAGE_REVISED_CHUNKS = [part.replace("Total 2,840", "Total 3,120") for part in STAGE_CHUNKS]
 
 
 class MockBarbatosServer(http.server.ThreadingHTTPServer):
@@ -285,6 +299,10 @@ class MockBarbatosHandler(http.server.BaseHTTPRequestHandler):
 
         if "slow_stream" in lowered:
             mode = "slow"
+        elif "stage_page_again" in lowered:
+            mode = "stage2"
+        elif "stage_page" in lowered:
+            mode = "stage"
         elif "eof_no_done" in lowered:
             mode = "eof"
         else:
@@ -298,6 +316,10 @@ class MockBarbatosHandler(http.server.BaseHTTPRequestHandler):
                 reply = f"Mock reply: {short}"
         elif mode == "slow":
             reply = "".join(SLOW_CHUNKS)
+        elif mode == "stage":
+            reply = "".join(STAGE_CHUNKS)
+        elif mode == "stage2":
+            reply = "".join(STAGE_REVISED_CHUNKS)
         else:
             reply = "".join(EOF_CHUNKS)
 
@@ -351,8 +373,9 @@ class MockBarbatosHandler(http.server.BaseHTTPRequestHandler):
                 )
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()
-            elif mode == "slow":
-                for idx, part in enumerate(SLOW_CHUNKS):
+            elif mode in ("slow", "stage", "stage2"):
+                stream_parts = {"stage": STAGE_CHUNKS, "stage2": STAGE_REVISED_CHUNKS}.get(mode, SLOW_CHUNKS)
+                for idx, part in enumerate(stream_parts):
                     if idx:
                         time.sleep(0.8)
                     self._sse_event(self._chunk(model, {"content": part}))
@@ -1600,6 +1623,344 @@ def scenario_tui_route(cdp: CDP, ctx: dict, shots: list, checks: list):
     )
 
 
+def assets_via_api(ctx: dict, query: str = "") -> dict:
+    url = f"{ctx['static_url']}/api/assets{query}"
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {ctx['token']}"})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return json.loads(resp.read().decode("utf-8", "replace"))
+
+
+def scenario_stage(cdp: CDP, ctx: dict, shots: list, checks: list):
+    """A page Modesty writes opens on the stage beside the chat and lands in the asset record."""
+    ensure_ready(cdp, ctx["url"])
+    click_selector(cdp, "#new-session")
+    wait_for_js(cdp, "(() => !!window.StudioHost.getSessionId())()", 10, "new session id assigned")
+    # The outline only shows while the page is written, so note it from inside the page
+    # instead of racing it from here.
+    cdp.evaluate(
+        """(() => {
+            window.__stageSaw = { outline: false, buildingChip: false, inlineFrame: false };
+            const look = () => {
+                const s = window.__stageSaw;
+                if (document.querySelector('#split-inspector:not(.hidden) .stage.is-building .stage-skel')) s.outline = true;
+                if (document.querySelector('#chat .stage-chip.is-building')) s.buildingChip = true;
+                if (document.querySelector('#chat iframe')) s.inlineFrame = true;
+            };
+            new MutationObserver(look).observe(document.body, { childList: true, subtree: true, attributes: true });
+            return true;
+        })()"""
+    )
+    type_into(cdp, "#msg", "stage_page build me a budget page")
+    click_selector(cdp, "#send")
+    try:
+        wait_for_js(
+            cdp,
+            "(() => !!document.querySelector('#split-inspector:not(.hidden) .stage.is-building .stage-skel'))()",
+            4,
+            "outline on screen",
+        )
+        capture_png(cdp, ctx["out_dir"], "stage-building", shots)
+    except AssertionError:
+        pass  # too quick to photograph this run; the in-page note below still checks it
+
+    # When it lands: the real page in the frame, named by its title, with its record.
+    wait_for_js(
+        cdp,
+        "(() => !document.querySelector('#send').classList.contains('streaming'))()",
+        30,
+        "stage turn finished",
+    )
+    wait_for_js(
+        cdp,
+        f"(() => ((document.querySelector('.stage-title') || {{}}).textContent || '') === {json.dumps(STAGE_PAGE_TITLE)}"
+        " && !!document.querySelector('.stage-piece iframe.stage-frame')"
+        " && /^v1/.test(((document.querySelector('.stage-ver') || {}).textContent || '').trim()))()",
+        15,
+        "stage shows the finished page with its title and version",
+    )
+    saw = cdp.evaluate("(() => window.__stageSaw)()") or {}
+    if not saw.get("outline"):
+        raise AssertionError("the stage never showed the outline while the page was written")
+    if saw.get("inlineFrame"):
+        raise AssertionError("the chat drew an inline frame for the page")
+    # The building chip is part of the chat's live paint. In this harness the chat does not
+    # paint live text when the scenario follows another one (plain text included, on main
+    # too), so the chip is reported here and not required.
+    chip_note = "building chip seen" if saw.get("buildingChip") else "building chip not painted live"
+    checks.append({"name": "stage:building", "ok": True, "detail": f"outline seen; {chip_note}"})
+    landed = cdp.evaluate(
+        """(() => {
+            const frame = document.querySelector('.stage-piece iframe.stage-frame');
+            const chip = document.querySelector('#chat .stage-chip[data-stage-open]');
+            return {
+                srcdoc: frame ? frame.getAttribute('srcdoc') || '' : '',
+                sandbox: frame ? frame.getAttribute('sandbox') || '' : '',
+                chipTitle: chip ? (chip.querySelector('.stage-chip-title') || {}).textContent || '' : '',
+                made: (document.querySelector('.stage-made') || {}).textContent || '',
+                pin: !!document.querySelector('[data-stage="pin"]'),
+                foot: (document.querySelector('.stage-foot') || {}).textContent || '',
+                sessionId: window.StudioHost.getSessionId()
+            };
+        })()"""
+    )
+    if 'id="total"' not in landed.get("srcdoc", ""):
+        raise AssertionError("stage frame does not hold the page Modesty wrote")
+    if landed.get("sandbox") != "allow-scripts":
+        raise AssertionError(f"stage frame sandbox is {landed.get('sandbox')!r}")
+    if "Content-Security-Policy" not in landed.get("srcdoc", ""):
+        raise AssertionError("stage frame has no content policy")
+    if landed.get("chipTitle") != STAGE_PAGE_TITLE:
+        raise AssertionError(f"chat chip title is {landed.get('chipTitle')!r}")
+    if not landed.get("made", "").startswith("Made in "):
+        raise AssertionError(f"no made-in time on the stage: {landed.get('made')!r}")
+    if not landed.get("pin"):
+        raise AssertionError("the stage did not find the page's record (no Pin button)")
+    if "stage_page build me a budget page" not in landed.get("foot", ""):
+        raise AssertionError(f"stage footer lacks the request: {landed.get('foot')!r}")
+    checks.append({"name": "stage:landed", "ok": True, "detail": landed.get("made", "")})
+
+    listed = assets_via_api(ctx, "?session_id=" + urllib.parse.quote(str(landed.get("sessionId"))))
+    assets = listed.get("assets") or []
+    if len(assets) != 1 or assets[0].get("title") != STAGE_PAGE_TITLE or assets[0].get("group") != "page":
+        raise AssertionError(f"asset record for the page is wrong: {assets!r}")
+    checks.append({"name": "stage:recorded", "ok": True, "detail": assets[0].get("id", "")})
+    time.sleep(2.4)  # let the reveal and glow finish before the picture
+    capture_png(cdp, ctx["out_dir"], "stage-landed", shots)
+
+    # Pin is saved on the gateway, not in this window.
+    click_selector(cdp, '[data-stage="pin"]')
+    wait_for_js(
+        cdp,
+        "(() => ((document.querySelector('[data-stage=\"pin\"]') || {}).textContent || '') === 'Pinned')()",
+        10,
+        "pin button shows Pinned",
+    )
+    pinned = assets_via_api(ctx, "?pinned=true").get("assets") or []
+    if [a.get("id") for a in pinned] != [assets[0].get("id")]:
+        raise AssertionError(f"pin was not saved on the gateway: {pinned!r}")
+    checks.append({"name": "stage:pinned", "ok": True, "detail": "saved on the gateway"})
+
+    # Closing the stage and opening the chip brings the page back.
+    click_selector(cdp, '[data-stage="close"]')
+    wait_for_js(cdp, "(() => document.querySelector('#split-inspector').classList.contains('hidden'))()", 5, "stage closed")
+    click_selector(cdp, "#chat .stage-chip[data-stage-open]")
+    wait_for_js(
+        cdp,
+        "(() => !!document.querySelector('#split-inspector:not(.hidden) .stage-piece iframe.stage-frame')"
+        " && ((document.querySelector('[data-stage=\"pin\"]') || {}).textContent || '') === 'Pinned')()",
+        10,
+        "chip reopens the page with its pinned record",
+    )
+    checks.append({"name": "stage:chip-reopens", "ok": True, "detail": "record found from the chat text"})
+
+
+def scenario_wall(cdp: CDP, ctx: dict, shots: list, checks: list):
+    """The Work wall shows a piece from another chat as itself, pins it, and opens it beside its chat."""
+    ensure_ready(cdp, ctx["url"])
+    click_selector(cdp, "#new-session")
+    wait_for_js(cdp, "(() => !!window.StudioHost.getSessionId())()", 10, "new session id assigned")
+    type_into(cdp, "#msg", "stage_page build me a budget page")
+    click_selector(cdp, "#send")
+    wait_for_js(
+        cdp,
+        "(() => !!document.querySelector('.stage-piece iframe.stage-frame')"
+        " && !document.querySelector('#send').classList.contains('streaming'))()",
+        30,
+        "page made for the wall",
+    )
+    made_in = cdp.evaluate("(() => window.StudioHost.getSessionId())()")
+    listed = assets_via_api(ctx, "?session_id=" + urllib.parse.quote(str(made_in))).get("assets") or []
+    if len(listed) != 1:
+        raise AssertionError(f"expected one recorded page for the wall, got {listed!r}")
+    asset_id = listed[0]["id"]
+    tile = f'.wall-tile[data-asset="{asset_id}"]'
+
+    # Look at the wall from a different chat.
+    click_selector(cdp, '[data-stage="close"]')
+    click_selector(cdp, "#new-session")
+    wait_for_js(
+        cdp,
+        f"(() => {{ const id = window.StudioHost.getSessionId(); return !!id && id !== {json.dumps(made_in)}; }})()",
+        10,
+        "second chat open",
+    )
+    click_selector(cdp, "#artifacts-toggle-btn")
+    wait_for_js(
+        cdp,
+        "(() => document.body.dataset.activeView === 'work' && document.querySelector('#view-work').classList.contains('active'))()",
+        5,
+        "Work view open",
+    )
+    wait_for_js(
+        cdp,
+        f"(() => !!document.querySelector({json.dumps(tile + ' iframe.wall-frame')}))()",
+        15,
+        "the page hangs on the wall as itself",
+    )
+    seen = cdp.evaluate(
+        f"""(() => {{
+            const t = document.querySelector({json.dumps(tile)});
+            const f = t.querySelector('iframe.wall-frame');
+            return {{
+                name: (t.querySelector('.wall-name') || {{}}).textContent || '',
+                meta: (t.querySelector('.wall-meta') || {{}}).textContent || '',
+                sandbox: f.getAttribute('sandbox') || '',
+                srcdoc: f.getAttribute('srcdoc') || '',
+                scaled: /scale\\(0\\.\\d+\\)/.test(f.style.transform || ''),
+                count: (document.querySelector('#wall-count') || {{}}).textContent || '',
+                when: (document.querySelector('.wall-when') || {{}}).textContent || '',
+                oldLibrary: !!document.getElementById('nocturne-artifact-modal')
+            }};
+        }})()"""
+    )
+    if seen.get("name") != STAGE_PAGE_TITLE:
+        raise AssertionError(f"wall tile is named {seen.get('name')!r}")
+    if not seen.get("meta", "").startswith("Page") or "today" not in seen.get("meta", ""):
+        raise AssertionError(f"wall tile caption is {seen.get('meta')!r}")
+    if seen.get("sandbox") != "allow-scripts" or "Content-Security-Policy" not in seen.get("srcdoc", ""):
+        raise AssertionError("wall thumbnail is not sandboxed with a content policy")
+    if 'id="total"' not in seen.get("srcdoc", "") or not seen.get("scaled"):
+        raise AssertionError("wall thumbnail is not the scaled-down page")
+    if "piece" not in seen.get("count", "") or seen.get("when") != "This week":
+        raise AssertionError(f"wall heading or count is off: {seen.get('when')!r} {seen.get('count')!r}")
+    if seen.get("oldLibrary"):
+        raise AssertionError("the old Artifact Library opened as well")
+    checks.append({"name": "wall:shows-piece", "ok": True, "detail": f"{seen.get('meta')}; {seen.get('count')}"})
+    time.sleep(0.6)
+    capture_png(cdp, ctx["out_dir"], "wall", shots)
+
+    # A filter with nothing in it says so, and All brings the piece back.
+    click_selector(cdp, '[data-wall-filter="sound"]')
+    wait_for_js(cdp, "(() => /None of these yet/.test((document.querySelector('.wall-empty') || {}).textContent || ''))()", 10, "empty filter explains itself")
+    click_selector(cdp, '[data-wall-filter="all"]')
+    wait_for_js(cdp, f"(() => !!document.querySelector({json.dumps(tile)}))()", 10, "All shows the piece again")
+    checks.append({"name": "wall:filters", "ok": True, "detail": "Sound is empty, All shows the page"})
+
+    # The star on a tile pins on the gateway.
+    click_selector(cdp, f'{tile} .wall-pin')
+    wait_for_js(cdp, f"(() => document.querySelector({json.dumps(tile)}).classList.contains('is-pinned'))()", 10, "tile shows pinned")
+    pinned = [a.get("id") for a in (assets_via_api(ctx, "?pinned=true").get("assets") or [])]
+    if asset_id not in pinned:
+        raise AssertionError(f"pin from the wall was not saved on the gateway: {pinned!r}")
+    checks.append({"name": "wall:pinned", "ok": True, "detail": "saved on the gateway"})
+
+    # Opening a tile goes to the chat that made the piece, with the piece on the stage.
+    click_selector(cdp, f'{tile} .wall-open')
+    wait_for_js(
+        cdp,
+        f"(() => document.body.dataset.activeView === 'chat' && window.StudioHost.getSessionId() === {json.dumps(made_in)}"
+        f" && ((document.querySelector('.stage-title') || {{}}).textContent || '') === {json.dumps(STAGE_PAGE_TITLE)}"
+        " && !!document.querySelector('#split-inspector:not(.hidden) .stage-piece iframe.stage-frame')"
+        " && ((document.querySelector('[data-stage=\"pin\"]') || {}).textContent || '') === 'Pinned'"
+        " && !document.querySelector('#view-work iframe'))()",
+        15,
+        "tile opens the piece beside its own chat",
+    )
+    checks.append({"name": "wall:opens-on-stage", "ok": True, "detail": "its own chat on the left, the page on the stage"})
+
+
+def scenario_craft(cdp: CDP, ctx: dict, shots: list, checks: list):
+    """A revised page shows its versions, compares them, says how it was made, and restores."""
+    ensure_ready(cdp, ctx["url"])
+    cdp.evaluate("(() => { try { localStorage.removeItem('modesty_stage_craft'); } catch (e) {} return true; })()")
+    click_selector(cdp, "#new-session")
+    wait_for_js(cdp, "(() => !!window.StudioHost.getSessionId())()", 10, "new session id assigned")
+    ver_text = "((document.querySelector('.stage-ver') || {}).textContent || '').replace(/\\s+/g, ' ').trim()"
+    main_doc = "((document.querySelector('.stage-floor > .stage-piece iframe.stage-frame') || { getAttribute: () => '' }).getAttribute('srcdoc') || '')"
+    idle = "!document.querySelector('#send').classList.contains('streaming')"
+
+    type_into(cdp, "#msg", "stage_page build me a budget page")
+    click_selector(cdp, "#send")
+    wait_for_js(cdp, f"(() => {idle} && /^v1/.test({ver_text}))()", 30, "first version on the stage")
+    type_into(cdp, "#msg", "stage_page_again raise the total")
+    click_selector(cdp, "#send")
+    wait_for_js(
+        cdp,
+        f"(() => {idle} && /v2 of 2/.test({ver_text}) && {main_doc}.includes('Total 3,120')"
+        " && document.querySelectorAll('.stage-strip .stage-vthumb').length === 2"
+        " && document.querySelectorAll('.stage-strip iframe.stage-vframe').length === 2)()",
+        40,
+        "revision lands as version 2 with a strip of two live thumbnails",
+    )
+    strip = cdp.evaluate(
+        """(() => {
+            const frames = [...document.querySelectorAll('.stage-strip iframe.stage-vframe')];
+            return {
+                on: (document.querySelector('.stage-vthumb.is-on') || { dataset: {} }).dataset.stageVer || '',
+                sandboxed: frames.every((f) => f.getAttribute('sandbox') === 'allow-scripts' && (f.getAttribute('srcdoc') || '').includes('Content-Security-Policy')),
+                restoreHidden: document.querySelector('[data-stage="restore"]').hidden,
+                sid: window.StudioHost.getSessionId()
+            };
+        })()"""
+    )
+    if strip.get("on") != "2" or not strip.get("sandboxed") or not strip.get("restoreHidden"):
+        raise AssertionError(f"versions strip is wrong at the newest version: {strip!r}")
+    asset_id = (assets_via_api(ctx, "?session_id=" + urllib.parse.quote(str(strip.get("sid")))).get("assets") or [{}])[0].get("id")
+    checks.append({"name": "craft:strip", "ok": True, "detail": "two live thumbnails, newest chosen"})
+
+    # Side by side: the version before on the left, the chosen one on the right.
+    click_selector(cdp, '[data-stage="compare"]')
+    wait_for_js(
+        cdp,
+        "(() => { const f = [...document.querySelectorAll('.stage-cmp iframe.stage-frame')];"
+        " return f.length === 2 && (f[0].getAttribute('srcdoc') || '').includes('Total 2,840')"
+        " && (f[1].getAttribute('srcdoc') || '').includes('Total 3,120')"
+        " && f.every((x) => x.getAttribute('sandbox') === 'allow-scripts'); })()",
+        10,
+        "compare shows v1 beside v2",
+    )
+    checks.append({"name": "craft:compare", "ok": True, "detail": "v1 beside v2"})
+    click_selector(cdp, '[data-stage="compare"]')
+    wait_for_js(cdp, "(() => !document.querySelector('.stage-cmp'))()", 5, "compare closes")
+
+    # How it was made: read back from the turn, not made up.
+    click_selector(cdp, '[data-stage="craft"]')
+    wait_for_js(
+        cdp,
+        "(() => { const t = (document.querySelector('.stage-craft') || {}).textContent || '';"
+        " return /no tools used/.test(t) && /stage_page_again raise the total/.test(t); })()",
+        10,
+        "craft panel tells the request and that no tools were used",
+    )
+    time.sleep(1.2)
+    capture_png(cdp, ctx["out_dir"], "craft", shots)
+    checks.append({"name": "craft:how-made", "ok": True, "detail": "request shown; no tools used"})
+
+    # Going back to version 1 keeps the strip in place (its thumbnails are not rebuilt).
+    cdp.evaluate("(() => { window.__stripNode = document.querySelector('.stage-strip iframe.stage-vframe'); return true; })()")
+    click_selector(cdp, '.stage-vthumb[data-stage-ver="1"]')
+    wait_for_js(
+        cdp,
+        f"(() => /v1 of 2/.test({ver_text}) && {main_doc}.includes('Total 2,840')"
+        " && document.querySelector('[data-stage=\"compare\"]').disabled"
+        " && !document.querySelector('[data-stage=\"restore\"]').hidden"
+        " && window.__stripNode === document.querySelector('.stage-strip iframe.stage-vframe')"
+        " && /stage_page build me a budget page/.test((document.querySelector('.stage-craft') || {}).textContent || ''))()",
+        10,
+        "version 1 chosen from the strip",
+    )
+    checks.append({"name": "craft:pick-version", "ok": True, "detail": "strip kept in place; craft follows the version"})
+
+    # Restore makes it the newest again as version 3; nothing is overwritten.
+    click_selector(cdp, '[data-stage="restore"]')
+    wait_for_js(
+        cdp,
+        f"(() => /v3 of 3/.test({ver_text}) && {main_doc}.includes('Total 2,840')"
+        " && document.querySelectorAll('.stage-strip .stage-vthumb').length === 3)()",
+        10,
+        "restored version is the newest",
+    )
+    data = assets_via_api(ctx, "/" + urllib.parse.quote(str(asset_id)))
+    versions = data.get("versions") or []
+    if [v.get("version") for v in versions] != [1, 2, 3]:
+        raise AssertionError(f"record does not hold three versions: {versions!r}")
+    if versions[2].get("note") != "Restored version 1" or versions[2].get("content_hash") != versions[0].get("content_hash"):
+        raise AssertionError(f"restored version is not a copy of version 1: {versions[2]!r}")
+    if versions[1].get("content_hash") == versions[0].get("content_hash"):
+        raise AssertionError("version 2 was overwritten")
+    checks.append({"name": "craft:restore", "ok": True, "detail": "version 1 came back as version 3; version 2 kept"})
+
+
 SCENARIO_FUNCS = {
     "boot": scenario_boot,
     "themes": scenario_themes,
@@ -1608,6 +1969,9 @@ SCENARIO_FUNCS = {
     "session-switch": scenario_session_switch,
     "eof-reconcile": scenario_eof_reconcile,
     "tui-route": scenario_tui_route,
+    "stage": scenario_stage,
+    "wall": scenario_wall,
+    "craft": scenario_craft,
 }
 
 

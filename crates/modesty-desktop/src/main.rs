@@ -759,6 +759,145 @@ fn handle_read_html_file(raw_path: &str) -> Value {
     }
 }
 
+/// Largest picture accepted as a wallpaper (48 MiB).
+const WALLPAPER_MAX_BYTES: usize = 48 * 1024 * 1024;
+
+/// The file extension for bytes that are a picture a wallpaper setter accepts.
+fn picture_ext(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpg")
+    } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("webp")
+    } else {
+        None
+    }
+}
+
+/// A file name stem made from a piece's title: letters, digits, `-` and `_` only.
+fn safe_file_stem(title: &str) -> String {
+    let mut out = String::new();
+    for c in title.trim().chars() {
+        if c.is_alphanumeric() || c == '-' || c == '_' {
+            out.push(c);
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+        if out.chars().count() >= 60 {
+            break;
+        }
+    }
+    let out = out.trim_matches('-').to_string();
+    if out.is_empty() {
+        "piece".to_string()
+    } else {
+        out
+    }
+}
+
+/// Write a picture into `dir` under its title. An existing file with the same bytes is
+/// reused; a different file with that name is never overwritten (`-2`, `-3`, ... is added).
+fn save_picture(dir: &Path, title: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let ext = picture_ext(bytes).ok_or("Only PNG, JPEG and WebP pictures can be saved here.")?;
+    fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+    let stem = safe_file_stem(title);
+    for n in 1..=99u32 {
+        let name = if n == 1 {
+            format!("{stem}.{ext}")
+        } else {
+            format!("{stem}-{n}.{ext}")
+        };
+        let path = dir.join(name);
+        match fs::read(&path) {
+            Ok(existing) if existing == bytes => return Ok(path),
+            Ok(_) => continue,
+            Err(_) => {
+                fs::write(&path, bytes)
+                    .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+                return Ok(path);
+            }
+        }
+    }
+    Err("Too many pictures already use that name.".to_string())
+}
+
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths)
+        .map(|dir| dir.join(name))
+        .find(|p| p.is_file())
+}
+
+fn run_quiet(program: &Path, args: &[&str]) -> Result<(), String> {
+    let status = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| format!("Could not run {}: {e}", program.display()))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{} did not accept the picture.", program.display()))
+    }
+}
+
+/// Make `path` the desktop background with whatever this desktop offers.
+fn apply_wallpaper(path: &Path) -> Result<(), String> {
+    let target = path.to_string_lossy();
+    if let Some(omarchy) = find_on_path("omarchy") {
+        return run_quiet(&omarchy, &["theme", "bg", "set", &target]);
+    }
+    if let Some(gsettings) = find_on_path("gsettings") {
+        let uri = url::Url::from_file_path(path)
+            .map(|u| u.to_string())
+            .map_err(|()| "The picture path is not absolute.".to_string())?;
+        for key in ["picture-uri", "picture-uri-dark"] {
+            run_quiet(
+                &gsettings,
+                &["set", "org.gnome.desktop.background", key, &uri],
+            )?;
+        }
+        return Ok(());
+    }
+    Err("This desktop has no known way to set a wallpaper.".to_string())
+}
+
+/// Save a picture (base64) under `dir` and make it the wallpaper with `apply`.
+fn set_wallpaper_with(
+    dir: &Path,
+    title: &str,
+    data_b64: &str,
+    apply: &dyn Fn(&Path) -> Result<(), String>,
+) -> Value {
+    use base64::Engine;
+    if data_b64.len() > WALLPAPER_MAX_BYTES / 3 * 4 + 8 {
+        return json!({ "ok": false, "error": "That picture is too large to be a wallpaper." });
+    }
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data_b64.trim()) else {
+        return json!({ "ok": false, "error": "The picture did not arrive whole." });
+    };
+    let path = match save_picture(dir, title, &bytes) {
+        Ok(p) => p,
+        Err(error) => return json!({ "ok": false, "error": error }),
+    };
+    match apply(&path) {
+        Ok(()) => json!({ "ok": true, "path": path.to_string_lossy() }),
+        Err(error) => {
+            json!({ "ok": false, "saved": true, "path": path.to_string_lossy(), "error": error })
+        }
+    }
+}
+
+fn handle_set_wallpaper(title: &str, data_b64: &str) -> Value {
+    let dir = dirs::picture_dir()
+        .unwrap_or_else(|| home_dir().join("Pictures"))
+        .join("Modesty");
+    set_wallpaper_with(&dir, title, data_b64, &apply_wallpaper)
+}
+
 fn handle_open_path(raw: &str) -> bool {
     let s = raw.trim();
     if s.is_empty() {
@@ -932,6 +1071,11 @@ fn handle_ipc(ctx: IpcCtx<'_>, id: u64, cmd: &str, args: Value) {
         "desktop:open-path" => {
             let p = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
             send_ipc_reply(webview, id, true, &Value::Bool(handle_open_path(p)));
+        }
+        "desktop:set-wallpaper" => {
+            let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let data = args.get("data").and_then(|v| v.as_str()).unwrap_or("");
+            send_ipc_reply(webview, id, true, &handle_set_wallpaper(title, data));
         }
         "desktop:set-glass-window" => {
             let enabled = args
@@ -2120,6 +2264,66 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(resp.into_body(), b"<html>disk-override</html>");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wallpaper_pictures_are_checked_named_and_never_overwritten() {
+        use base64::Engine;
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let png =
+            |tail: &[u8]| [&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A][..], tail].concat();
+        assert_eq!(picture_ext(&png(b"x")), Some("png"));
+        assert_eq!(picture_ext(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("jpg"));
+        assert_eq!(picture_ext(b"RIFF\0\0\0\0WEBPVP8 "), Some("webp"));
+        assert_eq!(picture_ext(b"<svg onload=alert(1)>"), None);
+        assert_eq!(
+            safe_file_stem("  Dusk ridge / v2: ../../etc  "),
+            "Dusk-ridge-v2-etc"
+        );
+        assert_eq!(safe_file_stem("../.."), "piece");
+
+        let dir = temp_dir("wallpaper");
+        let applied = std::cell::RefCell::new(Vec::<PathBuf>::new());
+        let apply = |p: &Path| -> Result<(), String> {
+            applied.borrow_mut().push(p.to_path_buf());
+            Ok(())
+        };
+        // Not a picture: nothing is written and nothing is applied.
+        let no = set_wallpaper_with(&dir, "Notes", &b64(b"#!/bin/sh\nrm -rf ~"), &apply);
+        assert_eq!(no["ok"], false);
+        assert!(applied.borrow().is_empty());
+        assert!(fs::read_dir(&dir).map(|d| d.count() == 0).unwrap_or(true));
+
+        let first = set_wallpaper_with(&dir, "Dusk ridge", &b64(&png(b"one")), &apply);
+        assert_eq!(first["ok"], true);
+        assert_eq!(
+            first["path"],
+            dir.join("Dusk-ridge.png").to_string_lossy().as_ref()
+        );
+        // The same picture again reuses the file; a different one gets its own name.
+        let again = set_wallpaper_with(&dir, "Dusk ridge", &b64(&png(b"one")), &apply);
+        assert_eq!(again["path"], first["path"]);
+        let second = set_wallpaper_with(&dir, "Dusk ridge", &b64(&png(b"two")), &apply);
+        assert_eq!(
+            second["path"],
+            dir.join("Dusk-ridge-2.png").to_string_lossy().as_ref()
+        );
+        assert_eq!(fs::read(dir.join("Dusk-ridge.png")).unwrap(), png(b"one"));
+        assert_eq!(applied.borrow().len(), 3);
+
+        // A desktop that refuses still leaves the saved picture and says so.
+        let refuse = |_: &Path| -> Result<(), String> { Err("no setter".into()) };
+        let kept = set_wallpaper_with(&dir, "Poster", &b64(&png(b"p")), &refuse);
+        assert_eq!(
+            (kept["ok"].clone(), kept["saved"].clone()),
+            (json!(false), json!(true))
+        );
+        assert!(dir.join("Poster.png").is_file());
+        assert_eq!(
+            set_wallpaper_with(&dir, "x", "not base64!!", &apply)["ok"],
+            false
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

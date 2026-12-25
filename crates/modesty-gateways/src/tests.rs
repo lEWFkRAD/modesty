@@ -3786,3 +3786,199 @@ fn the_default_voice_is_one_the_gateway_lists() {
         .iter()
         .any(|v| v["id"] == DEFAULT_VOICE));
 }
+
+#[tokio::test]
+async fn asset_routes_list_serve_pin_and_delete() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let cfg = ModestyConfig {
+        data_dir: data_dir.to_string_lossy().to_string(),
+        cwd: tmp.path().to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
+    let rt = ModestyRuntime::init(cfg, vault).unwrap();
+    let sid = rt.create_session().await;
+    let say = |role: &str, content: &str| ChatMessage {
+        role: role.into(),
+        content: content.into(),
+        reasoning_content: None,
+        tool_call_id: None,
+        name: None,
+        tool_calls: None,
+        images: None,
+        tir_hops: None,
+    };
+    rt.sessions
+        .append_message(&sid, &say("user", "Build a budget page"))
+        .await
+        .unwrap();
+    rt.sessions
+        .append_message(
+            &sid,
+            &say(
+                "assistant",
+                "```html\n<html><head><title>Trip budget</title></head><body><script>1</script></body></html>\n```",
+            ),
+        )
+        .await
+        .unwrap();
+
+    let app = build_router(rt.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = crate::build_http_client(
+        Some(Duration::from_secs(10)),
+        Some(Duration::from_secs(30)),
+        false,
+    );
+    let base = format!("http://{addr}");
+
+    let list: Value = client
+        .get(format!("{base}/api/assets?group=page"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list["total"], 1);
+    let asset = &list["assets"][0];
+    assert_eq!(asset["title"], "Trip budget");
+    assert_eq!(asset["group"], "page");
+    assert_eq!(asset["current"]["note"], "Build a budget page");
+    let id = asset["id"].as_str().unwrap().to_string();
+
+    // The page is served sandboxed, so its scripts can never act as the gateway.
+    let content = client
+        .get(format!("{base}/api/assets/{id}/content?version=1"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(content.status(), 200);
+    let csp = content.headers()["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(csp.starts_with("sandbox allow-scripts;"), "{csp}");
+    assert!(content.headers().get("x-frame-options").is_none());
+    assert!(content
+        .text()
+        .await
+        .unwrap()
+        .contains("<title>Trip budget</title>"));
+
+    let looked_up: Value = client
+        .post(format!("{base}/api/assets/lookup"))
+        .json(&json!({
+            "kind": "html",
+            "content": "<html><head><title>Trip budget</title></head><body><script>1</script></body></html>"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(looked_up["found"], true);
+    assert_eq!(looked_up["asset"]["id"], id.as_str());
+    assert_eq!(looked_up["version"], 1);
+
+    let craft: Value = client
+        .get(format!("{base}/api/assets/{id}/craft"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(craft["craft"]["version"], 1);
+    assert_eq!(craft["craft"]["request"], "Build a budget page");
+    assert_eq!(craft["craft"]["steps"], json!([]));
+    // The newest version cannot be restored over itself.
+    let no_restore = client
+        .post(format!("{base}/api/assets/{id}/restore"))
+        .json(&json!({ "version": 1 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_restore.status(), 404);
+
+    let patched: Value = client
+        .patch(format!("{base}/api/assets/{id}"))
+        .json(&json!({ "pinned": true, "title": "Lisbon budget" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(patched["asset"]["pinned"], true);
+    assert_eq!(patched["asset"]["title"], "Lisbon budget");
+
+    let one: Value = client
+        .get(format!("{base}/api/assets/{id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(one["versions"].as_array().unwrap().len(), 1);
+
+    let gone = client
+        .delete(format!("{base}/api/assets/{id}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(gone.status(), 200);
+    let missing = client
+        .get(format!("{base}/api/assets/{id}/content"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), 404);
+    server.abort();
+}
+
+#[test]
+fn a_finished_turn_notification_names_the_piece_without_its_content() {
+    let plain = crate::push::turn_done_payload("s1", None);
+    assert_eq!(plain["aps"]["alert"]["body"], "Your turn finished.");
+    assert!(plain.get("asset").is_none());
+    assert!(plain["aps"].get("mutable-content").is_none());
+
+    let note = |count: usize| crate::push::PieceNote {
+        asset_id: "ast_0123456789abcdef".into(),
+        title: "Lisbon trip budget".into(),
+        kind: "html".into(),
+        group: "page".into(),
+        count,
+    };
+    let one = crate::push::turn_done_payload("s1", Some(&note(1)));
+    assert_eq!(one["aps"]["alert"]["title"], "Modesty finished a piece");
+    assert_eq!(one["aps"]["alert"]["body"], "Lisbon trip budget is ready.");
+    assert_eq!(one["aps"]["mutable-content"], 1);
+    assert_eq!(one["kind"], "piece_ready");
+    assert_eq!(one["session_id"], "s1");
+    assert_eq!(one["asset"]["id"], "ast_0123456789abcdef");
+    assert_eq!(one["asset"]["group"], "page");
+    assert_eq!(
+        crate::push::turn_done_payload("s1", Some(&note(2)))["aps"]["alert"]["body"],
+        "Lisbon trip budget and 1 more piece are ready."
+    );
+    assert_eq!(
+        crate::push::turn_done_payload("s1", Some(&note(4)))["aps"]["alert"]["body"],
+        "Lisbon trip budget and 3 more pieces are ready."
+    );
+    // Small enough for APNs (4 KiB) even with the longest title kept.
+    let mut long = note(1);
+    long.title = "é".repeat(500);
+    let big = crate::push::turn_done_payload("s1", Some(&long));
+    assert!(big.to_string().len() < 1024);
+    assert_eq!(big["asset"]["title"].as_str().unwrap().chars().count(), 80);
+}

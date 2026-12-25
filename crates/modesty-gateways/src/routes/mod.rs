@@ -1,4 +1,5 @@
 pub(crate) mod artifacts;
+pub(crate) mod assets;
 pub(crate) mod core_api;
 pub(crate) mod diagnostics;
 pub(crate) mod harness;

@@ -32,14 +32,15 @@
   ];
 
   const PANEL_ACTIONS = [
-    { group: 'Workspace', id: 'inspector', idx: '01', label: 'Inspector', sub: 'Diffs & trace', tone: 'teal', targetSel: '#split-toggle-btn' },
-    { group: 'Workspace', id: 'preview', idx: '02', label: 'Preview', sub: 'Live preview', tone: 'sky', targetSel: '#build-watch-toggle-btn' },
-    { group: 'Workspace', id: 'subagents', idx: '03', label: 'Agents', sub: 'Subagents', tone: 'violet', targetSel: '#subagents-pill-btn' },
-    { group: 'Workspace', id: 'jobs', idx: '04', label: 'Tasks', sub: 'Background jobs', tone: 'coral', targetSel: '#jobs-pill-btn' },
-    { group: 'Hands-free', id: 'voice', idx: '05', label: 'Voice', sub: 'Ctrl+Shift+V', tone: 'teal', targetSel: '#desktop-mic-btn' },
-    { group: 'Hands-free', id: 'sight', idx: '06', label: 'Eye / Hand', sub: 'Ctrl+Shift+E', tone: 'sky', targetSel: '#desktop-sight-btn' },
-    { group: 'Safety', id: 'autoexec', idx: '07', label: 'Auto-approve', sub: 'Ask / Auto', tone: 'amber', targetSel: '#auto-exec-btn' },
-    { group: 'Safety', id: 'auditseal', idx: '08', label: 'Verify log', sub: 'SHA-256 seal', tone: 'teal', targetSel: '#audit-seal-pill' },
+    { group: 'Workspace', id: 'work', idx: '01', label: 'Work', sub: 'Everything made', tone: 'coral', targetSel: '#artifacts-toggle-btn' },
+    { group: 'Workspace', id: 'inspector', idx: '02', label: 'Inspector', sub: 'Diffs & trace', tone: 'teal', targetSel: '#split-toggle-btn' },
+    { group: 'Workspace', id: 'preview', idx: '03', label: 'Preview', sub: 'Live preview', tone: 'sky', targetSel: '#build-watch-toggle-btn' },
+    { group: 'Workspace', id: 'subagents', idx: '04', label: 'Agents', sub: 'Subagents', tone: 'violet', targetSel: '#subagents-pill-btn' },
+    { group: 'Workspace', id: 'jobs', idx: '05', label: 'Tasks', sub: 'Background jobs', tone: 'coral', targetSel: '#jobs-pill-btn' },
+    { group: 'Hands-free', id: 'voice', idx: '06', label: 'Voice', sub: 'Ctrl+Shift+V', tone: 'teal', targetSel: '#desktop-mic-btn' },
+    { group: 'Hands-free', id: 'sight', idx: '07', label: 'Eye / Hand', sub: 'Ctrl+Shift+E', tone: 'sky', targetSel: '#desktop-sight-btn' },
+    { group: 'Safety', id: 'autoexec', idx: '08', label: 'Auto-approve', sub: 'Ask / Auto', tone: 'amber', targetSel: '#auto-exec-btn' },
+    { group: 'Safety', id: 'auditseal', idx: '09', label: 'Verify log', sub: 'SHA-256 seal', tone: 'teal', targetSel: '#audit-seal-pill' },
   ];
 
   const SETTINGS_ICON_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M12.2 3.8l-1.1 1.1M4.9 11.1l-1.1 1.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';

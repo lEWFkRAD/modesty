@@ -98,29 +98,14 @@
 .nocturne-chip:hover { border-color: var(--border-strong); color: var(--text); }
 .nocturne-chip.active { background: var(--accent); color: var(--accent-fg, var(--accent-ink, #ffffff)); border-color: transparent; font-weight: 600; }
 .nocturne-modal-body { padding: 16px 18px; overflow-y: auto; flex: 1; }
-.nocturne-cmd-grid, .nocturne-art-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.nocturne-cmd-card, .nocturne-art-card { padding: 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); display: flex; flex-direction: column; gap: 5px; transition: border-color 0.14s ease, background-color 0.14s ease; }
+.nocturne-cmd-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.nocturne-cmd-card { padding: 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); display: flex; flex-direction: column; gap: 5px; transition: border-color 0.14s ease, background-color 0.14s ease; }
 .nocturne-cmd-card { cursor: pointer; }
-.nocturne-cmd-card:hover, .nocturne-art-card:hover { border-color: var(--border-strong); background: var(--bg-hover); }
-.nocturne-cmd-top, .nocturne-art-top { display: flex; align-items: center; gap: 8px; }
-.nocturne-cmd-cat, .nocturne-art-badge { font-size: 10px; font-family: var(--font-mono); padding: 2px 6px; background: var(--accent-soft, rgba(229,180,84,0.14)); color: var(--accent); }
-.nocturne-art-sub { font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); }
-.nocturne-save-btn { margin-left: auto; border: none; background: transparent; color: var(--text-muted); font-size: 16px; cursor: pointer; }
-.nocturne-save-btn.saved { color: var(--accent); }
-.nocturne-art-title, .nocturne-cmd-name { font-weight: 600; font-size: 13.5px; color: var(--text); }
+.nocturne-cmd-card:hover { border-color: var(--border-strong); background: var(--bg-hover); }
+.nocturne-cmd-top { display: flex; align-items: center; gap: 8px; }
+.nocturne-cmd-cat { font-size: 10px; font-family: var(--font-mono); padding: 2px 6px; background: var(--accent-soft, rgba(229,180,84,0.14)); color: var(--accent); }
+.nocturne-cmd-name { font-weight: 600; font-size: 13.5px; color: var(--text); }
 .nocturne-cmd-desc { font-size: 12px; color: var(--text-muted); }
-.nocturne-art-snippet {
-  margin: 4px 0;
-  padding: 8px;
-  border-radius: 8px;
-  background: var(--code-bg, var(--bg-elevated));
-  font-size: 11px;
-  color: var(--text-muted);
-  max-height: 76px;
-  overflow: hidden;
-  white-space: pre-wrap;
-}
-.nocturne-art-actions { display: flex; gap: 6px; margin-top: 4px; }
 .nocturne-sm { padding: 5px 11px !important; font-size: 12px !important; }
 .nocturne-del-btn { margin-left: auto; border: none; background: transparent; color: var(--text-muted); cursor: pointer; }
 .nocturne-custom-box { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
@@ -545,13 +530,13 @@ body[data-theme="instrument"] .theme-card {
 }
 body[data-theme="instrument"] .theme-card.active { border-color: #f05428; box-shadow: 0 0 0 2px rgba(240, 84, 40, 0.18), 0 1px 0 rgba(20, 20, 18, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.88); }
 body[data-theme="instrument"] .theme-swatch span { border-radius: 3px; }
-body[data-theme="instrument"] .stat-card, body[data-theme="instrument"] .nocturne-cmd-card, body[data-theme="instrument"] .nocturne-art-card {
+body[data-theme="instrument"] .stat-card, body[data-theme="instrument"] .nocturne-cmd-card {
   background: linear-gradient(180deg, #ecebe5 0%, #dfded8 100%);
   border: 1px solid var(--al-edge-soft);
   border-radius: 8px;
   box-shadow: 0 1.5px 0 rgba(20, 20, 18, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.80);
 }
-body[data-theme="instrument"] .nocturne-cmd-card:hover, body[data-theme="instrument"] .nocturne-art-card:hover {
+body[data-theme="instrument"] .nocturne-cmd-card:hover {
   border-color: rgba(240, 84, 40, 0.55);
   background: linear-gradient(180deg, #f3f2ed 0%, #e6e5df 100%);
 }

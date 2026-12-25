@@ -230,6 +230,11 @@ enum Command {
         #[command(subcommand)]
         action: OrdersAction,
     },
+    /// The work Modesty has made: pages, pictures, documents, sound and other pieces
+    Work {
+        #[command(subcommand)]
+        action: WorkAction,
+    },
     /// Run or inspect the bounded ambient Watchstander heartbeat
     Watch {
         #[command(subcommand)]
@@ -297,6 +302,21 @@ enum Command {
         /// (e.g. a Windows .exe built on another machine)
         #[arg(long)]
         binary: Option<PathBuf>,
+    },
+}
+
+#[derive(Clone, Subcommand)]
+enum WorkAction {
+    /// List recorded pieces as JSON, newest first (reads the local record; no network)
+    List {
+        /// Only pinned pieces
+        #[arg(long)]
+        pinned: bool,
+        /// Only one group: page, picture, document, sound, video, model, diagram, data, file
+        #[arg(long)]
+        group: Option<String>,
+        #[arg(long, default_value_t = 24)]
+        limit: usize,
     },
 }
 
@@ -1635,6 +1655,65 @@ fn cmd_audit(cli: &Cli, limit: usize, action: Option<AuditAction>) -> Result<()>
     Ok(())
 }
 
+/// One row of `modesty work list`. `path` is the stored copy of an attached file, when
+/// one was kept; pieces written inline in a chat (pages, drawings) have none.
+fn work_rows(data_dir: &std::path::Path, action: WorkAction) -> Result<Vec<serde_json::Value>> {
+    let WorkAction::List {
+        pinned,
+        group,
+        limit,
+    } = action;
+    let db = data_dir.join("sessions.db");
+    if !db.is_file() {
+        return Ok(Vec::new());
+    }
+    let store = modesty_core::SessionStore::open(&db)?;
+    current_thread_rt()?.block_on(async {
+        let (assets, _) = store
+            .list_assets(modesty_core::AssetQuery {
+                group,
+                pinned: pinned.then_some(true),
+                limit: limit.clamp(1, 200),
+                ..Default::default()
+            })
+            .await?;
+        let mut rows = Vec::with_capacity(assets.len());
+        for a in assets {
+            let path = if a.current.source == "file" && a.current.stored {
+                match store.asset_content(&a.id, None).await? {
+                    Some(modesty_core::AssetContent {
+                        body: modesty_core::AssetBody::File(p),
+                        ..
+                    }) => Some(p.to_string_lossy().to_string()),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            rows.push(serde_json::json!({
+                "id": a.id,
+                "kind": a.kind,
+                "group": a.group,
+                "title": a.title,
+                "pinned": a.pinned,
+                "version": a.version_count,
+                "chat": a.session_title,
+                "updated_at": a.updated_at,
+                "mime": a.current.mime,
+                "path": path,
+            }));
+        }
+        Ok(rows)
+    })
+}
+
+fn cmd_work(cli: &Cli, action: WorkAction) -> Result<()> {
+    let cfg = load_config(cli)?;
+    let rows = work_rows(&ModestyConfig::expand_path(&cfg.data_dir), action)?;
+    println!("{}", serde_json::to_string(&rows)?);
+    Ok(())
+}
+
 fn cmd_orders(cli: &Cli, action: OrdersAction) -> Result<()> {
     let cfg = load_config(cli)?;
     anyhow::ensure!(
@@ -2233,6 +2312,7 @@ fn main() -> Result<()> {
         Some(Command::Checkpoint { action }) => return cmd_checkpoint(&cli, action),
         Some(Command::Jobs { action }) => return cmd_jobs(&cli, action),
         Some(Command::Orders { action }) => return cmd_orders(&cli, action),
+        Some(Command::Work { action }) => return cmd_work(&cli, action),
         Some(Command::Ui { args }) => return cmd_ui(&args),
         Some(Command::Update {
             force,
@@ -2345,6 +2425,7 @@ fn main() -> Result<()> {
             | Command::Checkpoint { .. }
             | Command::Jobs { .. }
             | Command::Orders { .. }
+            | Command::Work { .. }
             | Command::Ui { .. }
             | Command::Update { .. }
             | Command::Sites { .. }

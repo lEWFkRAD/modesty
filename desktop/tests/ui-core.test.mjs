@@ -92,8 +92,8 @@ test('Renderer HTML CSP, Build Watch sandbox, and Split-Chat scope', () => {
   assert.match(app, /e\.deltaY\s*!==\s*0\s*\?\s*e\.deltaY\s*:\s*e\.deltaX/, 'Shift+scroll must support both deltaY and Shift-remapped deltaX');
   assert.match(app, /commitUiScale\(activeUiScale/, 'Shift+scroll must live-scale UI');
   assert.match(app, /hasHorizontalScrollAncestor/, 'Shift+scroll must not hijack horizontal scrolling over wide code/tables');
-  const nuSrc = read('renderer/modules/nocturne-upgrades.js');
-  assert.match(nuSrc, /buildSandboxedSrcdoc/, 'Artifact Library HTML preview must apply CSP via buildSandboxedSrcdoc');
+  const wallSrc = read('renderer/modules/work-wall.js');
+  assert.match(wallSrc, /stageSrcdoc\(data, false\)/, 'Work wall page thumbnails must apply the no-network CSP via stageSrcdoc');
 });
 
 test('The guide names the Subagent Fleet shortcut that the panel binds', () => {
@@ -141,9 +141,7 @@ test('UX audit invariants: utils.js, ModalManager, drop-veil guard, curated them
   assert.match(mm, /e\.key === 'Escape'/, 'ModalManager must close top modal on Escape');
 
   assert.match(nu, /nocturne-slash-modal[\s\S]{0,240}aria-modal/, 'Slash modal must set aria-modal');
-  assert.match(nu, /nocturne-artifact-modal[\s\S]{0,240}aria-modal/, 'Artifact modal must set aria-modal');
   assert.match(nu, /nocturne-model-modal[\s\S]{0,240}aria-modal/, 'Model modal must set aria-modal');
-  assert.doesNotMatch(nu, /background:#0d0d11/, 'Artifact preview iframe must not hardcode dark #0d0d11 background');
 
   assert.match(app, /hasActiveModalForDrop/, 'Global drag/drop must skip when a modal is open');
 

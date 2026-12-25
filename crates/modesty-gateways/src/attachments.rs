@@ -647,8 +647,20 @@ pub(crate) async fn api_chat(
             Ok(_) => {
                 let data_dir = rt_clone.data_dir_path();
                 let done_sid = sid.clone();
+                let sessions = rt_clone.sessions.clone();
                 tokio::spawn(async move {
-                    push::notify_turn_done(data_dir, done_sid).await;
+                    let made = sessions
+                        .assets_from_latest_turn(&done_sid)
+                        .await
+                        .unwrap_or_default();
+                    let piece = made.first().map(|a| push::PieceNote {
+                        asset_id: a.id.clone(),
+                        title: a.title.clone(),
+                        kind: a.kind.clone(),
+                        group: a.group.clone(),
+                        count: made.len(),
+                    });
+                    push::notify_turn_done(data_dir, done_sid, piece).await;
                 });
             }
             Err(e) => {

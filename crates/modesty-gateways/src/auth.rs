@@ -431,6 +431,7 @@ pub(crate) fn is_https_request(headers: &HeaderMap) -> bool {
 pub(crate) fn is_media_path(path: &str) -> bool {
     path == "/api/file"
         || path.starts_with("/api/raw/")
+        || crate::routes::assets::is_asset_content_path(path)
         || path == "/api/build-watch"
         || path.starts_with("/api/build-watch/")
         // Remote TUI: the WebView page load and its WebSocket upgrade cannot
@@ -1007,7 +1008,8 @@ pub(crate) async fn security_headers_middleware(
     let is_embed_preview = path == "/api/build-watch"
         || path.starts_with("/api/build-watch/")
         || path == "/api/file"
-        || path.starts_with("/api/raw/");
+        || path.starts_with("/api/raw/")
+        || crate::routes::assets::is_asset_content_path(&path);
     let desktop_cors = desktop_cors_origin(req.headers());
     let mut resp = if desktop_cors.is_some() && *req.method() == Method::OPTIONS {
         StatusCode::NO_CONTENT.into_response()

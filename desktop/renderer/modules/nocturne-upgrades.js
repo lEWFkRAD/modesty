@@ -1,19 +1,18 @@
 /* Modesty Nocturne Upgrades:
  * - 30+ / Slash Commands live autocomplete + Custom Command modal
- * - Artifact Library (HTML/SVG live runner, Code, Saved Replies, file export)
+ * - Topbar button, shortcut and /library command for the Work wall (modules/work-wall.js)
  * - 1-click Inference Router key setup (Nous API, OpenRouter, Google Gemini)
  */
 (function () {
   'use strict';
 
   const CUSTOM_CMD_KEY = 'modesty_custom_slash_commands_v1';
-  const SAVED_ART_KEY = 'modesty_saved_artifacts_v1';
 
   const BUILTIN_COMMANDS = [
     // Model & System
     { trigger: 'model', title: 'Switch Model & Favorites (Ctrl+M)', cat: 'System', summary: 'Open searchable model picker, or type /model <name> [effort]', special: 'models' },
     { trigger: 'effort', title: 'Set Thinking Effort', cat: 'System', summary: 'Switch reasoning effort: /effort off|low|medium|high|max', template: '/effort ' },
-    { trigger: 'library', title: 'Open Artifact Library', cat: 'System', summary: 'Browse HTML apps, SVGs, and code blocks', special: 'artifacts' },
+    { trigger: 'library', title: 'Open Work', cat: 'System', summary: 'Everything Modesty has made, from every chat', special: 'artifacts' },
     // Create & Visuals
     { trigger: 'html', title: 'Interactive HTML App', cat: 'Create', summary: 'Self-contained HTML/CSS/JS app rendered inline', template: 'Build a clean, self-contained interactive HTML/CSS/JS mini-app in a single ```html code block (dark theme, zero external CDN dependencies) for: ' },
     { trigger: 'svg', title: 'SVG Diagram / Visual', cat: 'Create', summary: 'Crisp inline SVG diagram, architecture chart, or graphic', template: 'Create a crisp, clean vector graphic in a single ```svg code block with clear labels and generous padding for: ' },
@@ -58,22 +57,6 @@
     return [...loadCustomCommands(), ...BUILTIN_COMMANDS];
   }
 
-  function loadSavedArtifacts() {
-    try { return JSON.parse(localStorage.getItem(SAVED_ART_KEY) || '[]'); } catch { return []; }
-  }
-  function saveSavedArtifacts(arr) {
-    try { localStorage.setItem(SAVED_ART_KEY, JSON.stringify(arr)); } catch {}
-  }
-  function hashId(kind, content) {
-    let h = 2166136261;
-    const s = kind + '|' + content;
-    for (let i = 0; i < s.length; i++) {
-      h ^= s.charCodeAt(i);
-      h = Math.imul(h, 16777619);
-    }
-    return kind + '-' + (h >>> 0).toString(16);
-  }
-
   // ── 1. Slash Commands Autocomplete + Modal ────────────────────────────────
   let activeSlashIndex = 0;
 
@@ -83,7 +66,7 @@
     if (tray) tray.classList.add('hidden');
     if (cmd.special === 'artifacts') {
       if (msg) msg.value = '';
-      openArtifactModal();
+      openWork();
       return;
     }
     if (cmd.special === 'models') {
@@ -365,261 +348,9 @@
     window.StudioModules?.ModalManager?.open?.(modal, closeSlashModal, { initialFocus: '#slash-modal-search' });
   }
 
-  // ── 3. Artifact Library Modal (HTML/SVG live runner + Code) ───────────────
-  function extractArtifactsFromChatDOM() {
-    const items = [];
-    const seen = new Set();
-    const chat = document.getElementById('chat');
-    if (!chat) return items;
-
-    const pushArtifact = (raw, langHint, forceKind) => {
-      const text = String(raw || '');
-      if (text.trim().length < 20) return;
-      const lang = String(langHint || '').trim().toLowerCase();
-      const lower = text.trim().toLowerCase();
-      let kind = forceKind || 'code';
-      if (!forceKind) {
-        if (lang === 'html' || lang === 'htm' || lower.startsWith('<!doctype html') || lower.includes('<html')) {
-          kind = 'html';
-        } else if (lang === 'svg' || (lower.startsWith('<svg') && lower.includes('</svg>'))) {
-          kind = 'svg';
-        }
-      }
-      const id = hashId(kind, text);
-      if (seen.has(id)) return;
-      seen.add(id);
-      const titleMatch = text.match(/<title[^>]*>([^<]+)<\/title>/i);
-      const firstLine = text.split('\n').find((l) => l.trim()) || 'Artifact';
-      const title = titleMatch ? titleMatch[1].trim() : (kind === 'html' ? 'Interactive HTML' : kind === 'svg' ? 'SVG Graphic' : firstLine.trim().slice(0, 48));
-      items.push({
-        id,
-        kind,
-        title,
-        subtitle: `${lang || kind} · ${text.split('\n').length} lines`,
-        content: text,
-        lang: lang || kind,
-      });
-    };
-
-    chat.querySelectorAll('.html-card, .seamless-artifact').forEach((card) => {
-      const codeEl = card.querySelector('pre code');
-      const iframe = card.querySelector('iframe.html-frame');
-      const raw = codeEl ? (codeEl.textContent || '') : (iframe?.getAttribute('srcdoc') || '');
-      const pill = (card.querySelector('.html-pill')?.textContent || '').trim().toLowerCase();
-      const cls = codeEl?.className || '';
-      const langMatch = cls.match(/language-([a-zA-Z0-9_+-]+)/);
-      const lang = (langMatch ? langMatch[1] : pill || (/^\s*<svg/i.test(raw) ? 'svg' : 'html')).toLowerCase();
-      const kind = lang === 'svg' ? 'svg' : 'html';
-      pushArtifact(raw, lang, kind);
-    });
-
-    chat.querySelectorAll('pre code').forEach((codeEl) => {
-      if (codeEl.closest('.html-card, .seamless-artifact')) return;
-      const raw = codeEl.textContent || '';
-      const cls = codeEl.className || '';
-      const langMatch = cls.match(/language-([a-zA-Z0-9_+-]+)/);
-      const headLang = codeEl.closest('.code-wrap')?.querySelector('.code-head > span')?.textContent || '';
-      const lang = (langMatch ? langMatch[1] : headLang).trim().toLowerCase();
-      pushArtifact(raw, lang, null);
-    });
-
-    return items.reverse();
-  }
-
-  function downloadArtifact(item) {
-    const extMap = {
-      rust: 'rs', rs: 'rs',
-      python: 'py', py: 'py',
-      javascript: 'js', js: 'js', jsx: 'jsx',
-      typescript: 'ts', ts: 'ts', tsx: 'tsx',
-      bash: 'sh', sh: 'sh', shell: 'sh', zsh: 'sh',
-      markdown: 'md', md: 'md',
-      yaml: 'yml', yml: 'yml',
-      sql: 'sql', json: 'json', toml: 'toml', css: 'css',
-      html: 'html', htm: 'html', svg: 'svg',
-      text: 'txt', plain: 'txt', code: 'txt',
-    };
-    const rawLang = String(item.lang || '').toLowerCase();
-    const ext = item.kind === 'html' ? 'html' : item.kind === 'svg' ? 'svg' : (extMap[rawLang] || rawLang || 'txt');
-    const blob = new Blob([item.content], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${(item.title || 'artifact').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 36)}.${ext}`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-
-  function openArtifactModal() {
-    let modal = document.getElementById('nocturne-artifact-modal');
-    if (!modal) {
-      modal = document.createElement('div');
-      modal.id = 'nocturne-artifact-modal';
-      modal.className = 'nocturne-modal-backdrop';
-      modal.setAttribute('role', 'dialog');
-      modal.setAttribute('aria-modal', 'true');
-      modal.setAttribute('aria-label', 'Artifact Library');
-      document.body.appendChild(modal);
-    }
-
-    const closeArtifactModal = () => {
-      modal.classList.add('hidden');
-      window.StudioModules?.ModalManager?.close?.(modal);
-    };
-
-    let filter = 'all';
-    let q = '';
-    let previewItem = null;
-
-    function render() {
-      const saved = loadSavedArtifacts();
-      const savedIds = new Set(saved.map((s) => s.id));
-      const discovered = extractArtifactsFromChatDOM();
-      const merged = [...saved];
-      for (const d of discovered) {
-        if (!savedIds.has(d.id)) merged.push(d);
-      }
-
-      const list = merged.filter((item) => {
-        if (filter === 'saved' && !savedIds.has(item.id)) return false;
-        if (filter !== 'all' && filter !== 'saved' && item.kind !== filter) return false;
-        if (!q) return true;
-        const lq = q.toLowerCase();
-        return (item.title || '').toLowerCase().includes(lq) || (item.content || '').toLowerCase().includes(lq);
-      });
-
-      if (previewItem) {
-        const isHtml = previewItem.kind === 'html' || previewItem.kind === 'svg';
-        modal.innerHTML = `
-          <div class="nocturne-modal wide">
-            <div class="nocturne-modal-head">
-              <div style="display:flex;align-items:center;gap:10px;">
-                <button type="button" class="nocturne-mini-btn" id="art-back">← Back</button>
-                <h3>${escapeHtml(previewItem.title)}</h3>
-              </div>
-              <div style="display:flex;gap:8px;align-items:center;">
-                <button type="button" class="nocturne-mini-btn" id="art-copy">Copy</button>
-                <button type="button" class="nocturne-mini-btn" id="art-dl">Download</button>
-                <button type="button" class="icon-btn" id="art-close" aria-label="Close" title="Close (Esc)">×</button>
-              </div>
-            </div>
-            <div class="nocturne-modal-body" style="padding:0;height:72vh;">
-              ${isHtml
-                ? `<iframe id="art-iframe" sandbox="allow-scripts" style="width:100%;height:100%;border:none;background:var(--bg);"></iframe>`
-                : `<pre style="margin:0;padding:18px;overflow:auto;height:100%;font-size:12.5px;white-space:pre-wrap;"><code></code></pre>`}
-            </div>
-          </div>
-        `;
-        if (isHtml) {
-          const iframe = modal.querySelector('#art-iframe');
-          if (iframe) {
-            const safeDoc = typeof host?.buildSandboxedSrcdoc === 'function'
-              ? host.buildSandboxedSrcdoc(previewItem.content, 'art_preview')
-              : '<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; font-src data:;"></head><body>' + String(previewItem.content || '') + '</body></html>';
-            iframe.srcdoc = safeDoc;
-          }
-        } else {
-          const code = modal.querySelector('pre code');
-          if (code) code.textContent = previewItem.content;
-        }
-        modal.querySelector('#art-back')?.addEventListener('click', () => { previewItem = null; render(); });
-        modal.querySelector('#art-copy')?.addEventListener('click', () => navigator.clipboard?.writeText(previewItem.content));
-        modal.querySelector('#art-dl')?.addEventListener('click', () => downloadArtifact(previewItem));
-        modal.querySelector('#art-close')?.addEventListener('click', closeArtifactModal);
-        modal.onclick = (e) => { if (e.target === modal) closeArtifactModal(); };
-        return;
-      }
-
-      const selStart = document.activeElement?.id === 'art-search' ? document.activeElement.selectionStart : null;
-      modal.innerHTML = `
-        <div class="nocturne-modal wide">
-          <div class="nocturne-modal-head">
-            <div>
-              <h3>Artifact Library</h3>
-              <div class="nocturne-modal-sub">Interactive HTML apps, SVGs, and code blocks across your workspace.</div>
-            </div>
-            <button type="button" class="icon-btn" id="art-close" aria-label="Close" title="Close (Esc)">×</button>
-          </div>
-          <div class="nocturne-modal-toolbar">
-            <input type="text" id="art-search" class="nocturne-search" placeholder="Search artifacts…" value="${escapeHtml(q)}" />
-            <div class="nocturne-chip-row">
-              ${[['all','All'],['saved','Saved'],['html','HTML'],['svg','SVG'],['code','Code']].map(([k,lbl]) =>
-                `<button type="button" class="nocturne-chip ${filter === k ? 'active' : ''}" data-f="${escapeHtml(k)}">${escapeHtml(lbl)}</button>`
-              ).join('')}
-            </div>
-          </div>
-          <div class="nocturne-modal-body">
-            ${list.length ? `
-              <div class="nocturne-art-grid">
-                ${list.map((it) => {
-                  const isSaved = savedIds.has(it.id);
-                  const safeId = escapeHtml(it.id);
-                  return `
-                    <div class="nocturne-art-card">
-                      <div class="nocturne-art-top">
-                        <span class="nocturne-art-badge">${escapeHtml(String(it.kind || '').toUpperCase())}</span>
-                        <span class="nocturne-art-sub">${escapeHtml(it.subtitle || '')}</span>
-                        <button type="button" class="nocturne-save-btn ${isSaved ? 'saved' : ''}" data-save="${safeId}" title="${isSaved ? 'Remove bookmark' : 'Save permanently'}">${isSaved ? '★' : '☆'}</button>
-                      </div>
-                      <div class="nocturne-art-title">${escapeHtml(it.title)}</div>
-                      <pre class="nocturne-art-snippet"></pre>
-                      <div class="nocturne-art-actions">
-                        <button type="button" class="btn-primary nocturne-sm" data-open="${safeId}">${(it.kind === 'html' || it.kind === 'svg') ? '▶ Run Preview' : 'Open'}</button>
-                        <button type="button" class="nocturne-mini-btn" data-dl="${safeId}">Export</button>
-                        <button type="button" class="nocturne-mini-btn" data-copy="${safeId}">Copy</button>
-                      </div>
-                    </div>
-                  `;
-                }).join('')}
-              </div>
-            ` : `<div class="nocturne-empty">No artifacts in this view yet. Try <code>/html</code> or <code>/svg</code> in chat to generate an interactive artifact.</div>`}
-          </div>
-        </div>
-      `;
-
-      // Populate code snippets safely via textContent
-      const snippets = modal.querySelectorAll('.nocturne-art-snippet');
-      list.forEach((it, idx) => {
-        if (snippets[idx]) snippets[idx].textContent = (it.content || '').trim().slice(0, 220);
-      });
-
-      modal.querySelector('#art-close')?.addEventListener('click', closeArtifactModal);
-      modal.onclick = (e) => { if (e.target === modal) closeArtifactModal(); };
-      const artSearchEl = modal.querySelector('#art-search');
-      if (artSearchEl && typeof selStart === 'number') {
-        artSearchEl.focus();
-        artSearchEl.setSelectionRange(selStart, selStart);
-      }
-      artSearchEl?.addEventListener('input', (e) => { q = e.target.value; render(); });
-      modal.querySelectorAll('.nocturne-chip').forEach((b) => b.addEventListener('click', () => { filter = b.dataset.f; render(); }));
-      modal.querySelectorAll('[data-open]').forEach((b) => b.addEventListener('click', () => {
-        previewItem = list.find((x) => x.id === b.dataset.open) || null;
-        render();
-      }));
-      modal.querySelectorAll('[data-dl]').forEach((b) => b.addEventListener('click', () => {
-        const it = list.find((x) => x.id === b.dataset.dl);
-        if (it) downloadArtifact(it);
-      }));
-      modal.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('click', () => {
-        const it = list.find((x) => x.id === b.dataset.copy);
-        if (it) navigator.clipboard?.writeText(it.content);
-      }));
-      modal.querySelectorAll('[data-save]').forEach((b) => b.addEventListener('click', () => {
-        const it = list.find((x) => x.id === b.dataset.save);
-        if (!it) return;
-        const cur = loadSavedArtifacts();
-        if (cur.some((x) => x.id === it.id)) {
-          saveSavedArtifacts(cur.filter((x) => x.id !== it.id));
-        } else {
-          saveSavedArtifacts([it, ...cur]);
-        }
-        render();
-      }));
-    }
-
-    modal.classList.remove('hidden');
-    render();
-    window.StudioModules?.ModalManager?.open?.(modal, closeArtifactModal, { initialFocus: '#art-search' });
+  // ── 3. Work wall (modules/work-wall.js) ────────────────────────────────────
+  function openWork() {
+    window.StudioModules?.WorkWall?.toggle?.();
   }
 
   // ── 4. Topbar Artifacts Button + Inference Routers Quick-Setup Card ───────
@@ -631,10 +362,10 @@
     btn.type = 'button';
     btn.id = 'artifacts-toggle-btn';
     btn.className = 'icon-btn';
-    btn.title = 'Artifact Library (Ctrl+Shift+A)';
-    btn.setAttribute('aria-label', 'Artifact Library');
+    btn.title = 'Work (Ctrl+Shift+A)';
+    btn.setAttribute('aria-label', 'Work');
     btn.innerHTML = `<svg viewBox="0 0 16 16" width="15" height="15"><rect x="2" y="2.5" width="12" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M2 9.5h3.5l1 1.5h3l1-1.5H14" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>`;
-    btn.addEventListener('click', () => openArtifactModal());
+    btn.addEventListener('click', () => openWork());
     if (splitBtn) splitBtn.insertAdjacentElement('beforebegin', btn);
     else right.prepend(btn);
 
@@ -642,13 +373,7 @@
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
         e.preventDefault();
         e.stopImmediatePropagation();
-        const m = document.getElementById('nocturne-artifact-modal');
-        if (m && !m.classList.contains('hidden')) {
-          m.classList.add('hidden');
-          window.StudioModules?.ModalManager?.close?.(m);
-        } else {
-          openArtifactModal();
-        }
+        openWork();
       }
     });
   }
@@ -1262,5 +987,5 @@
     init();
   }
 
-  window.ModestyNocturne = { openArtifactModal, openSlashModal, openModelModal };
+  window.ModestyNocturne = { openWork, openSlashModal, openModelModal };
 })();

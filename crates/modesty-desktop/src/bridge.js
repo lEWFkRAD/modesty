@@ -51,6 +51,7 @@
     getConfig: () => invoke('desktop:get-config'),
     readHtmlFile: (p) => invoke('desktop:read-html-file', { path: String(p || '') }),
     openPath: (p) => invoke('desktop:open-path', { path: String(p || '') }),
+    setWallpaper: (title, data) => invoke('desktop:set-wallpaper', { title: String(title || ''), data: String(data || '') }),
     setGlassWindow: (enabled) => invoke('desktop:set-glass-window', { enabled: Boolean(enabled) }),
     focusWebview: () => invoke('focus_webview'),
     setUiScale: (scale) => invoke('desktop:set-ui-scale', { scale: Number(scale) }),

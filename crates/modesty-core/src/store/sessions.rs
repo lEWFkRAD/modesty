@@ -586,7 +586,10 @@ impl SessionStore {
             .filter(|h| !h.is_empty())
             .and_then(|hops| serde_json::to_string(hops).ok());
         let data_dir = self.data_dir.clone();
-        self.with_conn(move |conn| {
+        let asset_msg = super::assets::message_may_hold_assets(&msg).then(|| msg.clone());
+        let asset_session = session_id.clone();
+        let asset_at = now.clone();
+        let inserted_id = self.with_conn(move |conn| {
             // Offload base64 image payloads to `<data_dir>/attachments/...` on the blocking
             // pool so `messages.images` only stores lightweight `file://` references.
             let images_str =
@@ -629,7 +632,17 @@ impl SessionStore {
             tx.commit()?;
             Ok(inserted_id)
         })
-        .await
+        .await?;
+        // A piece of work in this message becomes an asset record. Never fail the save over it.
+        if let Some(asset_msg) = asset_msg {
+            if let Err(e) = self
+                .record_message_assets(&asset_session, &asset_msg, inserted_id, &asset_at)
+                .await
+            {
+                tracing::warn!("asset record failed for message {inserted_id}: {e:#}");
+            }
+        }
+        Ok(inserted_id)
     }
 
     pub async fn latest_message_id(&self, session_id: &str) -> Result<Option<i64>> {
@@ -1347,11 +1360,17 @@ impl SessionStore {
                 "DELETE FROM messages WHERE session_id = ?1",
                 params![session_id],
             )?;
+            // Unpinned assets go with the chat; pinned ones stay and keep its title.
+            let released = super::assets::release_session_assets(&tx, &session_id)?;
             let n = tx.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
             tx.commit()?;
-            Ok(n > 0)
+            Ok((n > 0, released))
         })
         .await
+        .map(|(deleted, released)| {
+            self.remove_asset_copies(&released);
+            deleted
+        })
     }
 }
 

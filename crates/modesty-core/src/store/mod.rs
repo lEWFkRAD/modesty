@@ -3,18 +3,24 @@
 //! - [`sentinel`]: ambient sentinel cases, deduplication, and dismissal suppression
 //! - [`loops`]: scoped open loops, commitments, and automatic staleness decay
 //! - [`todos`]: per-session todo checklist persistence
+//! - [`assets`]: the pieces of work Modesty makes, with versions and stored copies
 //! - [`subagents`]: durable subagent run trace & restart reconciliation
 //!
 //! All synchronous `rusqlite` calls run on Tokio's blocking thread pool via
 //! [`SessionStore::with_conn`] so async worker threads are never blocked by WAL
 //! checkpoints or `busy_timeout`.
 
+mod assets;
 mod loops;
 mod sentinel;
 mod sessions;
 mod subagents;
 mod todos;
 
+pub use assets::{
+    asset_group_for_kind, legacy_artifact_id, Asset, AssetBody, AssetContent, AssetCraft,
+    AssetQuery, AssetVersion, CraftSource, CraftStep, CraftUse, MAX_ASSET_BLOB_BYTES,
+};
 pub use loops::{NewOpenLoop, OpenLoop};
 pub use sentinel::SentinelSuppressionRule;
 pub(crate) use sessions::derive_session_title_from_prompt;
@@ -359,6 +365,7 @@ impl SessionStore {
                 updated_at TEXT NOT NULL
             );",
         )?;
+        conn.execute_batch(assets::ASSETS_SCHEMA)?;
         migrate_add_column(conn, "messages", "reasoning_content", "TEXT")?;
         migrate_add_column(conn, "messages", "images", "TEXT")?;
         migrate_add_column(conn, "sessions", "scope", "TEXT")?;

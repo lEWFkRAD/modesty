@@ -6,7 +6,7 @@ const splitState = {
   tab: 'screen', // screen | steps | inside | provenance
   title: 'Inspector',
   subtitle: 'Diffs, previews, steps, and provenance',
-  kind: 'empty', // empty | diff | compare | html | image | markdown | terminal
+  kind: 'empty', // empty | diff | compare | html | image | markdown | terminal | subagent | asset
   diff: '',
   html: '',
   image: '',
@@ -62,8 +62,10 @@ function renderSplitCanvas() {
   const body = $('#split-inspector-body');
   if (!body) return;
 
-  body.classList.toggle('split-body--flush', splitState.tab === 'build-watch');
+  const onStage = splitState.tab === 'screen' && splitState.kind === 'asset';
+  body.classList.toggle('split-body--flush', splitState.tab === 'build-watch' || onStage);
   pane.classList.toggle('split-mode-preview', splitState.tab === 'build-watch');
+  pane.classList.toggle('split-mode-stage', onStage);
 
   if (splitState.tab === 'screen') {
     if (splitState.kind === 'diff' && splitState.diff) {
@@ -150,6 +152,8 @@ function renderSplitCanvas() {
       if (splitState.onRefreshTerminal && $('#split-refresh-term')) {
         $('#split-refresh-term').onclick = () => splitState.onRefreshTerminal();
       }
+    } else if (splitState.kind === 'asset') {
+      window.StudioModules?.AssetStage?.renderInto?.(body);
     } else if (splitState.kind === 'subagent') {
       window.StudioModules?.SubagentsPanel?.renderSideWatcher?.(body);
     } else if (splitState.kind === 'markdown' && splitState.markdown) {
@@ -276,6 +280,9 @@ function openSplitCanvas(opts) {
 }
 
 function closeSplitCanvas() {
+  if (splitState.open && splitState.kind === 'asset') {
+    window.StudioModules?.AssetStage?.onSplitClosed?.();
+  }
   splitState.open = false;
   renderSplitCanvas();
   studioEmit('split:closed', null);

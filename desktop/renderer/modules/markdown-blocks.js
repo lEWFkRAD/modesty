@@ -73,26 +73,31 @@ function buildSandboxedSrcdoc(htmlCode, frameId, isSvg) {
   return `<!doctype html><html><head><meta charset="utf-8">${innerCsp}<style>html,body{margin:0;padding:2px 0;background:transparent;color:${fg};font-family:Inter,-apple-system,Segoe UI,sans-serif;line-height:1.55;overflow:hidden;height:auto!important;}a{color:${accent};}table{border-collapse:collapse;width:100%;}th,td{border:1px solid ${border};padding:6px 10px;text-align:left;}img,svg,canvas{max-width:100%;height:auto;}</style></head><body>${trimmed}${resizeScript}</body></html>`;
 }
 
+// A page or picture in the chat is a chip that opens it on the stage beside the chat.
+// The source stays in the card (hidden) for Copy, Source and the library.
 function renderHtmlCard(lang, code, streaming) {
   const id = 'html_' + (++frameSeq) + '_' + Math.random().toString(36).slice(2, 6);
   const isSvg = lang.toLowerCase() === 'svg';
-  const label = isSvg ? 'SVG' : 'HTML';
+  const kind = isSvg ? 'svg' : 'html';
+  const label = isSvg ? 'Picture' : 'Page';
   if (streaming) {
-    return `<div class="html-card seamless-artifact is-streaming"><div class="artifact-streaming-bar"><span class="html-pill">${label}</span><span class="muted">Rendering live…</span></div><pre class="html-source-pre"><code class="language-${isSvg ? 'svg' : 'html'}">${escHtml(code)}</code></pre></div>`;
+    const lines = String(code || '').split('\n').length;
+    return `<div class="html-card seamless-artifact stage-ref is-streaming">
+      <div class="stage-chip is-building"><span class="stage-led is-busy" aria-hidden="true"></span><span class="stage-chip-title">${isSvg ? 'Drawing…' : 'Building…'}</span><span class="stage-chip-kind">${label} · ${lines} lines</span></div>
+      <pre class="html-source-pre hidden"><code class="language-${kind}">${escHtml(code)}</code></pre>
+    </div>`;
   }
-  const srcdoc = buildSandboxedSrcdoc(code, id, isSvg);
-  return `<div class="html-card seamless-artifact" data-html-card="${id}">
-    <div class="artifact-float-tools" role="toolbar" aria-label="${label} artifact actions">
-      <button type="button" class="html-tab active" data-mode="preview" data-target="${id}">View</button>
-      <button type="button" class="html-tab" data-mode="source" data-target="${id}">Source</button>
-      <button type="button" class="html-action" data-split-html="${id}" title="Open in Inspector">Inspector</button>
-      <button type="button" class="copy-btn" data-copy="src_${id}">Copy</button>
-    </div>
-    <div class="html-preview-pane" id="prev_${id}">
-      <iframe class="html-frame" id="frame_${id}" sandbox="allow-scripts" scrolling="no" srcdoc="${escAttr(srcdoc)}"></iframe>
+  const title = window.StudioModules?.AssetStage?.titleFromMarkup?.(code) || label;
+  return `<div class="html-card seamless-artifact stage-ref" data-html-card="${id}">
+    <div class="stage-chip-row">
+      <button type="button" class="stage-chip" data-stage-open="${id}" data-stage-kind="${kind}" title="Open beside the chat">
+        <span class="stage-led" aria-hidden="true"></span><span class="stage-chip-title">${escHtml(title)}</span><span class="stage-chip-kind">${label}</span><span class="stage-chip-go">Open</span>
+      </button>
+      <button type="button" class="stage-chip-tool" data-stage-source="${id}" aria-expanded="false">Source</button>
+      <button type="button" class="stage-chip-tool copy-btn" data-copy="src_${id}">Copy</button>
     </div>
     <div class="html-source-pane hidden" id="srcwrap_${id}">
-      <pre><code id="src_${id}" class="language-${isSvg ? 'svg' : 'html'}">${escHtml(code)}</code></pre>
+      <pre><code id="src_${id}" class="language-${kind}">${escHtml(code)}</code></pre>
     </div>
   </div>`;
 }

@@ -1,0 +1,684 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Modesty Onboarding Guide, TIR &amp; RSI | Onyx Intelligence Systems</title>
+  <meta name="description" content="First-timer tutorials, local-versus-cloud architecture notes, Tool-Integrated Reasoning (TIR), Recursive Self-Improvement (RSI), and daily power features for Modesty Desktop.">
+  <link rel="canonical" href="https://onyxisystems.com/modesty/guide/">
+  <link rel="icon" href="/favicon.svg">
+  <link rel="preload" href="/onyx-mark-on-light.svg" as="image">
+  <link rel="stylesheet" href="/_next/static/css/index.DmL1YVIZ.css">
+  <style>
+    .guide-jump-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 28px;
+      padding-top: 20px;
+      border-top: 1px solid var(--rule);
+    }
+    .guide-jump-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 8px 14px;
+      border: 1px solid var(--rule);
+      border-radius: 4px;
+      background: var(--white);
+      color: var(--ink);
+      font: 12px/1.2 var(--font-mono);
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      text-decoration: none;
+      transition: border-color 0.15s ease, background-color 0.15s ease;
+    }
+    .guide-jump-pill:hover {
+      border-color: var(--ink);
+    }
+    .guide-band {
+      padding-block: clamp(56px, 7.5vw, 104px);
+    }
+    .guide-lede {
+      max-width: 720px;
+      margin-top: 18px;
+      font-size: 16px;
+      line-height: 1.62;
+      color: var(--ink-secondary, #47474b);
+    }
+    .band-noir .guide-lede {
+      color: var(--noir-secondary);
+    }
+    .band-noir .manifesto-quote {
+      color: var(--white);
+    }
+    .guide-grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 24px;
+      margin-top: 36px;
+    }
+    .guide-grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 22px;
+      margin-top: 32px;
+    }
+    .guide-panel {
+      border: 1px solid var(--rule);
+      border-radius: 4px;
+      background: var(--white);
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .band-noir .guide-panel {
+      border-color: var(--noir-rule);
+      background: var(--noir-elevated);
+    }
+    .guide-num {
+      font: 11px/1.2 var(--font-mono);
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--ink-muted, #6b6b70);
+    }
+    .band-noir .guide-num {
+      color: var(--noir-muted);
+    }
+    .guide-panel h3 {
+      margin: 0;
+      font-size: 20px;
+      line-height: 1.25;
+      color: var(--ink);
+    }
+    .band-noir .guide-panel h3 {
+      color: var(--white);
+    }
+    .guide-panel p {
+      margin: 0;
+      font-size: 14.5px;
+      line-height: 1.6;
+      color: var(--ink-secondary, #47474b);
+    }
+    .band-noir .guide-panel p {
+      color: var(--noir-secondary);
+    }
+    .guide-list {
+      margin: 4px 0 0;
+      padding-left: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 14px;
+      line-height: 1.55;
+      color: var(--ink);
+    }
+    .band-noir .guide-list {
+      color: var(--noir-ink);
+    }
+    .prompt-card {
+      border: 1px solid var(--rule);
+      border-radius: 4px;
+      background: var(--white);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .prompt-tag {
+      display: inline-block;
+      font: 10.5px/1 var(--font-mono);
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      padding: 5px 9px;
+      border-radius: 3px;
+      border: 1px solid rgba(20, 108, 67, 0.35);
+      background: rgba(20, 108, 67, 0.08);
+      color: #0e4f31;
+      align-self: flex-start;
+    }
+    .prompt-code {
+      margin: 0;
+      padding: 12px 14px;
+      border-radius: 4px;
+      border: 1px solid var(--rule);
+      background: #f7f6f2;
+      font: 12.5px/1.55 var(--font-mono);
+      color: var(--ink);
+      white-space: pre-wrap;
+    }
+    .btn-copy-prompt {
+      align-self: flex-start;
+      min-height: 34px;
+      padding: 6px 14px;
+      font: 11px/1 var(--font-mono);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+    .guide-table {
+      margin-top: 32px;
+      border-top: 1px solid var(--rule);
+      border-bottom: 1px solid var(--rule);
+    }
+    .band-noir .guide-table {
+      border-color: var(--noir-rule);
+    }
+    .guide-row {
+      display: grid;
+      grid-template-columns: 180px minmax(0, 1fr) minmax(0, 1.15fr);
+      gap: 24px;
+      padding: 16px 0;
+      border-top: 1px solid var(--rule);
+      font-size: 14.5px;
+      line-height: 1.55;
+    }
+    .band-noir .guide-row {
+      border-top-color: var(--noir-rule);
+      color: var(--noir-ink);
+    }
+    .guide-row:first-child {
+      border-top: none;
+    }
+    .guide-row-head {
+      font: 11px/1.4 var(--font-mono);
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--ink-muted, #6b6b70);
+      padding-block: 12px;
+    }
+    .band-noir .guide-row-head {
+      color: var(--noir-muted);
+    }
+    .guide-col-key {
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .band-noir .guide-col-key {
+      color: var(--white);
+      font-family: var(--font-mono);
+      font-size: 13px;
+    }
+    .guide-col-muted {
+      color: var(--ink-muted, #6b6b70);
+    }
+    .band-noir .guide-col-muted {
+      color: var(--noir-secondary);
+    }
+    .tir-diagram-wrap {
+      margin-top: 32px;
+      padding: 24px;
+      border: 1px solid var(--noir-rule);
+      border-radius: 4px;
+      background: var(--noir-elevated);
+      overflow-x: auto;
+    }
+    .tir-diagram-wrap svg {
+      display: block;
+      width: 100%;
+      min-width: 640px;
+      height: auto;
+    }
+    .cmd-strip {
+      margin-top: 24px;
+      padding: 16px 20px;
+      border-radius: 4px;
+      border: 1px solid var(--rule);
+      background: #f7f6f2;
+      font: 12.5px/1.65 var(--font-mono);
+      color: var(--ink);
+      overflow-x: auto;
+    }
+    .guide-cta-bar {
+      margin-top: 36px;
+      padding-top: 28px;
+      border-top: 1px solid var(--noir-rule);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 18px;
+    }
+    .guide-cta-bar p {
+      margin: 0;
+      font-size: 15px;
+      color: var(--noir-secondary);
+      max-width: 560px;
+    }
+    @media (max-width: 960px) {
+      .guide-grid-2,
+      .guide-grid-3,
+      .guide-row {
+        grid-template-columns: 1fr;
+        gap: 12px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+
+  <div class="site-header-wrap">
+    <header class="site-header shell" id="top">
+      <a class="brand-lockup" href="/" aria-label="Onyx Intelligence Systems home">
+        <img src="/onyx-mark-on-light.svg" width="26" height="26" alt="">
+        <span class="brand-wordmark">
+          <strong>ONYX</strong>
+          <small>Intelligence Systems</small>
+        </span>
+      </a>
+      <nav class="primary-nav" aria-label="Primary navigation">
+        <a href="/modesty/">Modesty</a>
+        <a href="/modesty/download/">Download</a>
+        <a href="/modesty/guide/" aria-current="page">Guide</a>
+        <a href="/barbatos/">Barbatos</a>
+        <a href="/case-study/">Firm</a>
+        <a href="/about/">About</a>
+      </nav>
+      <div class="header-actions">
+        <a class="nav-ghost" href="/modesty/download/#verify">SHA-256</a>
+        <a class="btn-ink" href="/modesty/download/">Get Modesty</a>
+      </div>
+    </header>
+  </div>
+
+  <main id="main" tabindex="-1">
+    <section class="gallery-hero">
+      <div class="shell">
+        <span class="hero-eyebrow"><i aria-hidden="true"></i>Modesty Desktop &middot; Onboarding &amp; Technical Handbook</span>
+        <h1 class="hero-headline">
+          <span class="mask-line"><span>From first launch</span></span>
+          <span class="mask-line"><span><em>to full local control.</em></span></span>
+        </h1>
+
+        <div class="hero-subrow">
+          <p class="hero-lede">A practical manual for first-time local AI users and experienced operators migrating from cloud providers. Covers safe first prompts, approvals, Tool-Integrated Reasoning (TIR), Recursive Self-Improvement (RSI), and daily power workflows.</p>
+          <div class="hero-actions">
+            <a class="btn-ink btn-lg" href="#first-timers">Start First-Timer Tutorial &darr;</a>
+            <a class="btn-outline btn-lg" href="#tir">Jump to TIR &amp; RSI &darr;</a>
+          </div>
+        </div>
+
+        <nav class="guide-jump-bar" aria-label="Guide sections">
+          <a class="guide-jump-pill" href="#first-timers">01 First-Timer Tutorial</a>
+          <a class="guide-jump-pill" href="#local-vs-cloud">02 Local vs Cloud</a>
+          <a class="guide-jump-pill" href="#tir">03 TIR Architecture</a>
+          <a class="guide-jump-pill" href="#rsi">04 RSI Telemetry</a>
+          <a class="guide-jump-pill" href="#features">05 Daily Features</a>
+        </nav>
+      </div>
+    </section>
+
+    <section class="band band-white guide-band" id="first-timers">
+      <div class="shell">
+        <div class="hairline"></div>
+        <div class="chapter-label">
+          <span>SECTION 01 &middot; FIRST-TIME OPERATORS</span>
+          <span>STEP-BY-STEP ORIENTATION</span>
+        </div>
+        <p class="manifesto-quote">Safe, predictable steps <em>from minute one.</em></p>
+        <p class="guide-lede">The free desktop installer ships without model weights, so each download can be verified and matched to the hardware on the machine. With a local model, everything runs on that machine once setup completes.</p>
+
+        <div class="guide-grid-2">
+          <article class="guide-panel">
+            <span class="guide-num">Step 01</span>
+            <h3>Install &amp; verify the package</h3>
+            <p>Download the installer for Windows, macOS, or Linux from the direct download page and compare its SHA-256 digest against the published manifest before opening it.</p>
+            <ul class="guide-list">
+              <li>Run Get-FileHash in PowerShell, or shasum -a 256 on macOS and Linux, and confirm an exact match.</li>
+              <li>Launch Modesty. On first launch it asks a few setup questions, then helps install a local model.</li>
+            </ul>
+          </article>
+
+          <article class="guide-panel">
+            <span class="guide-num">Step 02</span>
+            <h3>Pick a hardware-matched model pack</h3>
+            <p>The setup wizard inspects GPU VRAM, system RAM, CPU threads, and free disk space, then filters compatible Barbatos packs such as Muse Glimmer 1.5 or Qwen4-35B-A3B.</p>
+            <ul class="guide-list">
+              <li>Packs marked Recommended fit cleanly in local memory for responsive turns.</li>
+              <li>Weights download publicly from Hugging Face, pass SHA-256 verification, and start locally in Barbatos. While the pack downloads, the setup wizard shows a short orientation briefing.</li>
+            </ul>
+          </article>
+
+          <article class="guide-panel">
+            <span class="guide-num">Step 03</span>
+            <h3>Understand approvals, backups, and scopes</h3>
+            <p>By default, Modesty asks before it changes files or runs commands. The rules can be changed under Settings, Permissions.</p>
+            <ul class="guide-list">
+              <li>Three policy tiers govern every tool call: Auto for safe reads, Confirm for file edits or terminal commands, and Deny for hard-blocked destructive patterns.</li>
+              <li>Before an edit lands on disk, Modesty snapshots the original file into ~/.modesty/backups/ and records the event in the SHA-256 hash-chained audit log.</li>
+              <li>Workspace scopes (personal, code, accounting, ops) confine allowed folders and keep the accounting and personal scopes out of telemetry exports.</li>
+            </ul>
+          </article>
+
+          <article class="guide-panel">
+            <span class="guide-num">Step 04</span>
+            <h3>Tune thinking depth, secrets, and phone pairing</h3>
+            <p>Everyday controls live in the composer bar and Settings without needing configuration files.</p>
+            <ul class="guide-list">
+              <li>Adjust Thinking Depth (off, low, medium, high, max) to trade quick responses for deeper multi-step reasoning.</li>
+              <li>Store API keys under Settings &rarr; Connectors &amp; Keys (~/.modesty/vault.enc) so the redactor keeps credentials out of prompts and history.</li>
+              <li>Scan the QR code under Settings &rarr; Devices to pair the free mobile companion with the local gateway. Treat that code like a password.</li>
+            </ul>
+          </article>
+        </div>
+
+        <div class="guide-grid-3" aria-label="Safe first-timer starter prompts">
+          <article class="prompt-card">
+            <div>
+              <span class="prompt-tag">Starter 01 &middot; Read-Only</span>
+              <h3 style="margin-top:12px;font-size:18px;">Inspect your active scope</h3>
+              <p style="margin-top:6px;font-size:14px;">Confirms which folder and tools are active before running real work.</p>
+            </div>
+            <pre class="prompt-code" data-prompt-text="Explain what workspace scope I am in, which tools are available here, and what actions require my approval.">Explain what workspace scope I am in, which tools are available here, and what actions require my approval.</pre>
+            <button type="button" class="btn-outline btn-copy-prompt" data-copy-prompt>Copy Prompt</button>
+          </article>
+
+          <article class="prompt-card">
+            <div>
+              <span class="prompt-tag">Starter 02 &middot; Read-Only</span>
+              <h3 style="margin-top:12px;font-size:18px;">Summarize a local folder</h3>
+              <p style="margin-top:6px;font-size:14px;">Exercises local file reading while keeping every file untouched.</p>
+            </div>
+            <pre class="prompt-code" data-prompt-text="Inspect the files in my current folder and give me a short summary without editing anything.">Inspect the files in my current folder and give me a short summary without editing anything.</pre>
+            <button type="button" class="btn-outline btn-copy-prompt" data-copy-prompt>Copy Prompt</button>
+          </article>
+
+          <article class="prompt-card">
+            <div>
+              <span class="prompt-tag">Starter 03 &middot; Review First</span>
+              <h3 style="margin-top:12px;font-size:18px;">Plan before writing files</h3>
+              <p style="margin-top:6px;font-size:14px;">Demonstrates the review-before-write approval flow on a real task.</p>
+            </div>
+            <pre class="prompt-code" data-prompt-text="Help me outline a clear checklist for my next task and wait for my approval before writing any files.">Help me outline a clear checklist for my next task and wait for my approval before writing any files.</pre>
+            <button type="button" class="btn-outline btn-copy-prompt" data-copy-prompt>Copy Prompt</button>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="band band-white guide-band" id="local-vs-cloud">
+      <div class="shell">
+        <div class="hairline"></div>
+        <div class="chapter-label">
+          <span>SECTION 02 &middot; MIGRATING FROM CLOUD PROVIDERS</span>
+          <span>LOCAL ARCHITECTURE DIFFERENCES</span>
+        </div>
+        <p class="manifesto-quote">Ownership changes <em>how the workspace behaves.</em></p>
+        <p class="guide-lede">Operators arriving from hosted chat apps or coding agents get the best experience once four local-first mechanics are clear: KV prefix reuse, explicit policy gates, sealed secrets, and local hardware budgeting.</p>
+
+        <div class="guide-table" role="table" aria-label="Detailed comparison of cloud AI providers versus local Modesty">
+          <div class="guide-row guide-row-head" role="row">
+            <div role="columnheader">Area</div>
+            <div role="columnheader">Cloud Chat &amp; Agent Providers</div>
+            <div role="columnheader">Local Modesty + Barbatos</div>
+          </div>
+          <div class="guide-row" role="row">
+            <div class="guide-col-key" role="cell">Data residency</div>
+            <div class="guide-col-muted" role="cell">Prompts and attachments are sent to the provider and kept under its policy.</div>
+            <div role="cell">All sessions live in local SQLite WAL storage with FTS5 full-text search. Prompts go to a remote server only when one is configured, such as Modesty Pro.</div>
+          </div>
+          <div class="guide-row" role="row">
+            <div class="guide-col-key" role="cell">Secret hygiene</div>
+            <div class="guide-col-muted" role="cell">Keys pasted into a prompt are sent with it.</div>
+            <div role="cell">Secrets seal inside ~/.modesty/vault.enc (XChaCha20-Poly1305 with volatile memory zeroization), resolve via scoped secret:// handles, and pass through a zero-regex SecretRedactor.</div>
+          </div>
+          <div class="guide-row" role="row">
+            <div class="guide-col-key" role="cell">KV prefix caching</div>
+            <div class="guide-col-muted" role="cell">The provider manages the cache, and long system prompts can add to per-token cost.</div>
+            <div role="cell">Modesty freezes SOUL.md, USER.md, and MEMORY.md once per turn and applies Outer KV-Fold to strip old reasoning and collapse oversized stale tool output. Keeping MEMORY.md compact preserves hot KV prefix reuse.</div>
+          </div>
+          <div class="guide-row" role="row">
+            <div class="guide-col-key" role="cell">Execution control</div>
+            <div class="guide-col-muted" role="cell">Depends on the product: often a remote sandbox, or a local agent with its own permission rules.</div>
+            <div role="cell">Modesty enforces hard-deny destructive patterns even in auto-approve mode, validates canonical paths against symlink escapes, blocks SSRF private IP fetches, and chains every audit row with SHA-256 hashes.</div>
+          </div>
+          <div class="guide-row" role="row">
+            <div class="guide-col-key" role="cell">Cost &amp; availability</div>
+            <div class="guide-col-muted" role="cell">Usually a subscription or a price per token, with usage limits. The provider decides when a model retires.</div>
+            <div role="cell">The desktop app is free and runs verified open weights on local hardware. Any OpenAI-compatible endpoint also works, and Modesty Pro ($5/month) is optional.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="band band-noir guide-band" id="tir">
+      <div class="shell">
+        <div class="hairline"></div>
+        <div class="chapter-label">
+          <span>SECTION 03 &middot; EXPERIENCED OPERATORS</span>
+          <span>TOOL-INTEGRATED REASONING (TIR)</span>
+        </div>
+        <p class="manifesto-quote">Reasoning inside the engine. <em>Side effects in Rust.</em></p>
+        <p class="guide-lede">Many agent harnesses run every file read, grep, math check, and unit test as a separate outer HTTP request. Each hop adds latency and interrupts the decode stream. Modesty and Barbatos split read-only reasoning from persistent side effects.</p>
+
+        <div class="tir-diagram-wrap">
+          <svg viewBox="0 0 920 230" role="img" aria-label="Diagram showing Modesty Rust outer membrane paired with Barbatos GPU inner-loop TIR">
+            <title>Modesty Outer Membrane and Barbatos Inner-Loop TIR Architecture</title>
+            <rect x="12" y="16" width="420" height="198" rx="4" fill="#17171a" stroke="#3c3c44" stroke-width="1.5"/>
+            <text x="32" y="46" fill="#9d9da6" font-family="monospace" font-size="11" letter-spacing="1.4">OUTER MEMBRANE · MODESTY (RUST)</text>
+            <text x="32" y="72" fill="#ffffff" font-family="sans-serif" font-size="16" font-weight="600">Persistent State, Secrets &amp; Approvals</text>
+            <rect x="32" y="92" width="180" height="46" rx="4" fill="#222227" stroke="#3c3c44"/>
+            <text x="44" y="112" fill="#ffffff" font-family="monospace" font-size="11.5">modesty-effects</text>
+            <text x="44" y="128" fill="#a7a7b0" font-family="sans-serif" font-size="11">Atomic diffs, approvals, audit</text>
+            <rect x="228" y="92" width="184" height="46" rx="4" fill="#222227" stroke="#3c3c44"/>
+            <text x="240" y="112" fill="#ffffff" font-family="monospace" font-size="11.5">modesty-secrets</text>
+            <text x="240" y="128" fill="#a7a7b0" font-family="sans-serif" font-size="11">Vault + zero-regex redactor</text>
+            <rect x="32" y="150" width="380" height="46" rx="4" fill="#222227" stroke="#3c3c44"/>
+            <text x="44" y="170" fill="#ffffff" font-family="monospace" font-size="11.5">modesty-core + modesty-rsi</text>
+            <text x="44" y="186" fill="#a7a7b0" font-family="sans-serif" font-size="11">Frozen prefix, Outer KV-Fold, Scopes, Subagents, Zero-PII RSI</text>
+
+            <line x1="432" y1="115" x2="488" y2="115" stroke="#3fbdb6" stroke-width="2"/>
+            <polygon points="488,115 478,109 478,121" fill="#3fbdb6"/>
+            <polygon points="432,115 442,109 442,121" fill="#3fbdb6"/>
+            <text x="460" y="98" text-anchor="middle" fill="#3fbdb6" font-family="monospace" font-size="10.5">SSE / TIR</text>
+
+            <rect x="488" y="16" width="420" height="198" rx="4" fill="#17171a" stroke="#3fbdb6" stroke-width="1.5"/>
+            <text x="508" y="46" fill="#3fbdb6" font-family="monospace" font-size="11" letter-spacing="1.4">INNER LOOP · BARBATOS DECODE LOOP (KERNEL_MERGE)</text>
+            <text x="508" y="72" fill="#ffffff" font-family="sans-serif" font-size="16" font-weight="600">In-Loop Tool Hops</text>
+            <rect x="508" y="92" width="180" height="46" rx="4" fill="#222227" stroke="#3c3c44"/>
+            <text x="520" y="112" fill="#ffffff" font-family="monospace" font-size="11.5">Read &amp; Recall</text>
+            <text x="520" y="128" fill="#a7a7b0" font-family="sans-serif" font-size="11">fs_inspect, kb_recall, sys_probe</text>
+            <rect x="704" y="92" width="184" height="46" rx="4" fill="#222227" stroke="#3c3c44"/>
+            <text x="716" y="112" fill="#ffffff" font-family="monospace" font-size="11.5">Compute &amp; Verify</text>
+            <text x="716" y="128" fill="#a7a7b0" font-family="sans-serif" font-size="11">python_calc, sandbox_test</text>
+            <rect x="508" y="150" width="380" height="46" rx="4" fill="#222227" stroke="#3c3c44"/>
+            <text x="520" y="170" fill="#ffffff" font-family="monospace" font-size="11.5">Single Continuous Decode Stream</text>
+            <text x="520" y="186" fill="#a7a7b0" font-family="sans-serif" font-size="11">Zero outer HTTP tool loops for reads; KV cache stays resident on GPU</text>
+          </svg>
+        </div>
+
+        <div class="guide-table" role="table" aria-label="TIR configuration modes">
+          <div class="guide-row guide-row-head" role="row">
+            <div role="columnheader">tir_mode Setting</div>
+            <div role="columnheader">When To Use It</div>
+            <div role="columnheader">Runtime Behavior</div>
+          </div>
+          <div class="guide-row" role="row">
+            <div class="guide-col-key" role="cell">kernel_merge</div>
+            <div class="guide-col-muted" role="cell">Default mode for Barbatos local packs supporting native TIR.</div>
+            <div role="cell">Barbatos executes read-only inspection, Python calculation, and shadow sandbox tests inside the decode loop while streaming live TIR hop badges into the ReasoningPanel.</div>
+          </div>
+          <div class="guide-row" role="row">
+            <div class="guide-col-key" role="cell">intercept</div>
+            <div class="guide-col-muted" role="cell">Debugging or proxy inspection of TIR tool boundaries.</div>
+            <div role="cell">Modesty intercepts tool requests at the harness boundary while preserving TIR event telemetry and policy checks.</div>
+          </div>
+          <div class="guide-row" role="row">
+            <div class="guide-col-key" role="cell">off</div>
+            <div class="guide-col-muted" role="cell">Standard OpenAI-compatible servers (vLLM, llama.cpp, SGLang, or remote APIs) and non-TIR packs.</div>
+            <div role="cell">Modesty runs its built-in Rust outer tools cleanly over standard chat completions with full policy, secret redaction, and audit guarantees.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="band band-white guide-band" id="rsi">
+      <div class="shell">
+        <div class="hairline"></div>
+        <div class="chapter-label">
+          <span>SECTION 04 &middot; EXPERIENCED OPERATORS</span>
+          <span>RECURSIVE SELF-IMPROVEMENT (RSI)</span>
+        </div>
+        <p class="manifesto-quote">Measurable telemetry. <em>Operator-approved updates.</em></p>
+        <p class="guide-lede">Modesty records zero-PII execution traces locally in ~/.modesty/rsi.db so operators can inspect how well a model uses TIR, spot latency or retry regressions, and export prioritized training data offline without leaking client records.</p>
+
+        <div class="guide-grid-2">
+          <article class="guide-panel">
+            <span class="guide-num">Telemetry &amp; Privacy</span>
+            <h3>Zero-PII traces with hard scope walls</h3>
+            <p>Every eligible turn records objective performance signals: decode throughput (tok/s), TIR hop counts and latencies, KV cache hit percentage, KV rollbacks and folds, tool error recoveries, and implicit user corrections.</p>
+            <ul class="guide-list">
+              <li>SecretRedactor scrubs credentials and tokens before traces touch rsi.db.</li>
+              <li>Scopes configured with no_rsi_export = true (accounting and personal by default) bypass RSI export completely.</li>
+            </ul>
+          </article>
+
+          <article class="guide-panel">
+            <span class="guide-num">Anomalies &amp; Feedback</span>
+            <h3>Automatic anomaly tags and operator ratings</h3>
+            <p>Modesty automatically tags inefficient turns so high-value failure cases surface first when diagnosing prompts or curating offline fine-tuning sets.</p>
+            <ul class="guide-list">
+              <li>Built-in anomaly tags include tir_bypass_burst, tir_error_retry, low_decode_tps, and kv_rollback_spike.</li>
+              <li>Marking a turn with /good or /bad feeds directly into the scorecard and prioritizes negative or anomalous trajectories during export.</li>
+              <li>Automatic weight promotion and silent host file edits remain disabled; offline LoRA or RLVR training and promotion always require explicit operator review.</li>
+            </ul>
+          </article>
+        </div>
+
+        <pre class="cmd-strip">modesty rsi status                 # Scorecard: TIR efficiency, KV hit %, decode tok/s, anomalies
+modesty rsi export ./traces.jsonl  # Export zero-PII prioritized JSONL (bad feedback and anomalies first)
+modesty rsi train                  # Dry-run offline trainer preview</pre>
+      </div>
+    </section>
+
+    <section class="band band-noir guide-band" id="features">
+      <div class="shell">
+        <div class="hairline"></div>
+        <div class="chapter-label">
+          <span>SECTION 05 &middot; EVERYDAY CAPABILITIES</span>
+          <span>TOOLS BUILT INTO THE HARNESS</span>
+        </div>
+        <p class="manifesto-quote">One compact binary across <em>desktop, terminal, and mobile.</em></p>
+
+        <div class="guide-grid-3">
+          <article class="guide-panel">
+            <span class="guide-num">Ctrl+Shift+A &middot; Ctrl+F (TUI)</span>
+            <h3>Subagent Fleet</h3>
+            <p>Spawn parallel specialists scoped strictly to the active thread. Watch live reasoning and tool calls side by side in the split inspector, and steer, pause, resume, or stop subagents mid-flight.</p>
+          </article>
+
+          <article class="guide-panel">
+            <span class="guide-num">Ctrl+Shift+W</span>
+            <h3>Preview Pane</h3>
+            <p>See drafts, web previews, and build activity in a panel beside the chat that stays synced to the active conversation.</p>
+          </article>
+
+          <article class="guide-panel">
+            <span class="guide-num">~/.modesty/plugins/*.toml</span>
+            <h3>MCP Plugins &amp; OAuth Connectors</h3>
+            <p>Connect stdio or Streamable HTTP MCP tools with parallel startup, OAuth 2.1 + PKCE flows, and scoped secret:// environment injection that never exposes raw tokens to the model.</p>
+          </article>
+
+          <article class="guide-panel">
+            <span class="guide-num">Ctrl+Shift+S</span>
+            <h3>Tailscale Hosted Sites</h3>
+            <p>Publish static dashboards, HTML reports, or supervised local dev servers onto a private tailnet over HTTPS and preview them directly inside Desktop, TUI, and mobile clients.</p>
+          </article>
+
+          <article class="guide-panel">
+            <span class="guide-num">modesty-peer &middot; modesty-relay</span>
+            <h3>Encrypted Peer Messaging</h3>
+            <p>Exchange end-to-end encrypted P-256 envelopes between Modesty instances over a zero-knowledge mailbox relay without exposing plaintext payloads to relay infrastructure.</p>
+          </article>
+
+          <article class="guide-panel">
+            <span class="guide-num">modesty tui &middot; modesty portable</span>
+            <h3>Native TUI &amp; Portable USB</h3>
+            <p>Switch seamlessly between the native Rust desktop shell and the Ratatui terminal cockpit, or stamp a self-contained USB drive carrying the binary and encrypted local data directory.</p>
+          </article>
+        </div>
+
+        <div class="guide-cta-bar">
+          <p>Inside Modesty Desktop, this guide remains available anytime from Settings, the empty chat screen, or the Ctrl+K Omnibox.</p>
+          <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;">
+            <a class="btn-outline" href="/modesty/download/">Download Modesty Desktop</a>
+            <a class="editorial-link" href="/modesty/download/#verify">Verify SHA-256 &rarr;</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="site-footer-wrap">
+    <footer class="shell">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand-lockup" href="/" aria-label="Onyx Intelligence Systems home">
+            <img src="/onyx-mark.svg" width="26" height="26" alt="">
+            <span class="brand-wordmark">
+              <strong>ONYX</strong>
+              <small>Intelligence Systems</small>
+            </span>
+          </a>
+          <p>Private AI infrastructure, built and operated from Dalton, Georgia.</p>
+        </div>
+        <div class="footer-col">
+          <h4>Software &amp; Docs</h4>
+          <ul>
+            <li><a href="/modesty/">Modesty</a></li>
+            <li><a href="/modesty/download/">Direct Download</a></li>
+            <li><a href="/modesty/guide/">Onboarding Guide</a></li>
+            <li><a href="/barbatos/">Barbatos</a></li>
+            <li><a href="https://github.com/lEWFkRAD/modesty" target="_blank" rel="noopener noreferrer">Modesty Docs &#8599;</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h4>Deployments</h4>
+          <ul>
+            <li><a href="/case-study/">Case study</a></li>
+            <li><a href="/private-llm-deployment/">Private deployments</a></li>
+            <li><a href="/security/">Security</a></li>
+            <li><a href="/investment/">Investment</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h4>Company</h4>
+          <ul>
+            <li><a href="/about/">About</a></li>
+            <li><a href="/faq/">Questions</a></li>
+            <li><a href="/contact/">Contact</a></li>
+            <li><a href="/privacy/">Privacy</a></li>
+            <li><a href="/terms/">Terms</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>&copy; 2026 ONYX INTELLIGENCE SYSTEMS LLC &middot; DALTON, GEORGIA</span>
+        <a href="mailto:hello@onyxisystems.com">HELLO@ONYXISYSTEMS.COM</a>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+  (function () {
+    var buttons = document.querySelectorAll("[data-copy-prompt]");
+    for (var i = 0; i < buttons.length; i++) {
+      (function (btn) {
+        btn.addEventListener("click", function () {
+          var card = btn.closest(".prompt-card");
+          var pre = card ? card.querySelector("[data-prompt-text]") : null;
+          var text = pre ? pre.getAttribute("data-prompt-text") : "";
+          if (!text || !navigator.clipboard) return;
+          navigator.clipboard.writeText(text).then(function () {
+            var orig = btn.textContent;
+            btn.textContent = "Copied";
+            setTimeout(function () { btn.textContent = orig; }, 1400);
+          });
+        });
+      })(buttons[i]);
+    }
+  })();
+  </script>
+</body>
+</html>

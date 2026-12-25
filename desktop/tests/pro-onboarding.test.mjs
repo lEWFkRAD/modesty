@@ -88,10 +88,10 @@ function createMockDom() {
   return { document, localStorage, byId };
 }
 
-function loadWizard(dom) {
+function loadWizard(dom, modules = {}) {
   const code = fs.readFileSync(WIZARD_PATH, 'utf8');
   const sandbox = {
-    window: { StudioModules: {} },
+    window: { StudioModules: { ...modules } },
     document: dom.document,
     localStorage: dom.localStorage,
     URL: { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} },
@@ -237,4 +237,43 @@ test('MOD-1150: Pro activation exchanges key, hides raw gateway token, and handl
   assert.equal(wizard.getState().step, 'pro_activate');
   assert.equal(wizard.getState().errorCode, 'key_revoked');
   assert.match(dom.byId.get('setup-wizard-body').innerHTML, /Switch to Free Local Setup/);
+});
+
+test('Setup wizard previews the guide, but not when the welcome screen opened it', async () => {
+  const dom = createMockDom();
+  const wizard = loadWizard(dom, {
+    WelcomeExperience: { isOpen: () => false },
+    OnboardingGuide: {
+      renderWalkthroughStep: (track) => `<p>tour for ${track}</p>`,
+      bindWalkthroughStep() {},
+    },
+  });
+  await wizard.init({
+    apiFetch: async () => ({
+      ok: true,
+      json: async () => ({
+        hardware: { gpus: [], ram: { total_mib: 16384 }, disk: { free_bytes: 50e9 }, cpu: { model: 'CPU', logical_cores: 8 } },
+        packs: [],
+      }),
+    }),
+  });
+  assert.equal(wizard.isOpen(), false, 'the welcome screen owns the first launch');
+
+  await wizard.open();
+  await dom.byId.get('setup-plan-continue-btn').click();
+  assert.match(dom.byId.get('setup-wizard-foot').innerHTML, /setup-preview-guide-btn/);
+  dom.byId.get('setup-preview-guide-btn').click();
+  assert.equal(wizard.getState().step, 'tour');
+  const tourHtml = dom.byId.get('setup-wizard-body').innerHTML;
+  assert.match(tourHtml, /tour for first-timer/);
+  assert.doesNotMatch(tourHtml, /setup-step-item done/, 'a preview must not mark setup steps as done');
+  wizard.close({ rememberDismiss: false });
+
+  let closed = 0;
+  await wizard.open({ onClose: () => { closed += 1; } });
+  await dom.byId.get('setup-plan-continue-btn').click();
+  assert.equal(wizard.getState().step, 'select');
+  assert.doesNotMatch(dom.byId.get('setup-wizard-foot').innerHTML, /setup-preview-guide-btn/);
+  wizard.close({ rememberDismiss: true });
+  assert.equal(closed, 1);
 });

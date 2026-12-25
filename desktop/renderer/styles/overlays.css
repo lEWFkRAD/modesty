@@ -4063,3 +4063,320 @@ body[data-theme="instrument"] .comm-key-primary {
 @media (prefers-reduced-motion: reduce) {
   .comm-dock-fill, .comm-choice-key, .comm-key-primary, .comm-key-ghost { transition: none !important; }
 }
+
+/* Onboarding Guide, Wizard Steps, While-You-Wait Briefing & Empty-Chat Strip */
+.setup-step-bar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.setup-step-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+.setup-step-item.active {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+  color: var(--text);
+  font-weight: 600;
+}
+.setup-step-item.done {
+  border-color: var(--green);
+  color: var(--text);
+}
+.setup-step-num {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  flex-shrink: 0;
+}
+.setup-step-item.active .setup-step-num {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.setup-step-item.done .setup-step-num {
+  border-color: var(--green);
+  color: var(--green);
+  background: var(--green-dim);
+}
+.setup-wait-briefing {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.setup-wait-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.setup-wait-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--text);
+}
+.setup-wait-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.setup-wait-item {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.setup-wait-item strong {
+  font-size: 12px;
+  color: var(--text);
+}
+.setup-wait-item p {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+.guide-modal-toolbar,
+.guide-track-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.guide-modal-toolbar {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.guide-track-tabs,
+.guide-section-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.guide-track-tab,
+.guide-section-pill {
+  border: 1px solid var(--border-strong, var(--border));
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 10px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+.guide-track-tab:hover,
+.guide-section-pill:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.guide-track-tab.active,
+.guide-section-pill.active {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+  color: var(--text);
+}
+#setup-tour-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.guide-track-lead {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+.guide-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.guide-card {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.guide-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.guide-card-head h4 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+.guide-card-num {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.guide-card-body {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.48;
+  color: var(--text-muted);
+}
+.guide-card-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11.8px;
+  line-height: 1.45;
+  color: var(--text);
+}
+.guide-starters-block,
+.guide-compare-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.guide-starter-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.guide-starter-card {
+  text-align: left;
+  border: 1px solid var(--border-strong, var(--border));
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: inherit;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+.guide-starter-card:hover {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
+.guide-starter-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.guide-starter-top strong {
+  font-size: 12.2px;
+  color: var(--text);
+}
+.guide-starter-desc {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+.guide-starter-preview {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--code-bg, var(--bg-elevated));
+  border: 1px solid var(--border);
+  color: var(--text);
+  white-space: normal;
+}
+.guide-compare-table {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  overflow: hidden;
+  background: var(--bg);
+}
+.guide-compare-row {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: 12px;
+  padding: 9px 12px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.guide-compare-row.guide-compare-head {
+  border-top: none;
+  background: var(--bg-elevated);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+.guide-compare-area {
+  font-weight: 600;
+  color: var(--text);
+}
+.guide-compare-cloud {
+  color: var(--text-muted);
+}
+.guide-compare-local {
+  color: var(--text);
+}
+.empty-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+@media (max-width: 760px) {
+  .setup-step-bar,
+  .setup-wait-grid,
+  .guide-cards-grid,
+  .guide-starter-grid,
+  .guide-compare-row {
+    grid-template-columns: 1fr;
+  }
+}

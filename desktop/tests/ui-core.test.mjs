@@ -963,3 +963,152 @@ test('Custom theme tokens are written on body, where the base themes declare the
   const fn = ts.slice(ts.indexOf('function applyCustomThemeToDesktop'), ts.indexOf('function reapplyActiveTheme'));
   for (const [, v] of fn.matchAll(/root\.setProperty\('(--[a-z0-9-]+)'/g)) assert.ok(listed.has(v), `${v} is never cleared`);
 });
+
+test('OnboardingGuide covers First-Timer, TIR, RSI, Local vs Cloud, prefills composer safely, and has zero em dashes', () => {
+  const guideSrc = read('renderer/modules/onboarding-guide.js');
+  const wizardSrc = read('renderer/modules/setup-wizard.js');
+  assert.doesNotMatch(guideSrc, /\u2014/, 'onboarding-guide.js must contain zero em dashes');
+  assert.doesNotMatch(guideSrc, /\bbonsai\b/i, 'onboarding-guide.js must not reference retired Bonsai');
+  assert.doesNotMatch(wizardSrc, /\bbonsai\b/i, 'setup-wizard.js must not reference retired Bonsai');
+  assert.match(guideSrc, /ModalManager/, 'onboarding-guide.js must integrate with ModalManager');
+  assert.match(guideSrc, /aria-modal/, 'onboarding-guide.js must set aria-modal');
+
+  const elements = new Map();
+  let focusedMsg = false;
+  let inputDispatched = false;
+  let switchedView = '';
+
+  const msgEl = {
+    value: '',
+    focus() { focusedMsg = true; },
+    dispatchEvent(ev) { if (ev?.type === 'input') inputDispatched = true; },
+    setSelectionRange() {},
+  };
+
+  function makeContainer() {
+    let html = '';
+    const listeners = new Map();
+    return {
+      set innerHTML(v) {
+        html = v;
+        listeners.clear();
+      },
+      get innerHTML() { return html; },
+      querySelectorAll(sel) {
+        if (sel === '[data-starter-prompt]') {
+          return [...html.matchAll(/data-starter-prompt="([^"]+)"/g)].map((m) => ({
+            dataset: { starterPrompt: m[1] },
+            addEventListener(ev, fn) { listeners.set(`starter:${m[1]}:${ev}`, fn); },
+          }));
+        }
+        if (sel === '[data-guide-track]') {
+          return [...html.matchAll(/data-guide-track="([^"]+)"/g)].map((m) => ({
+            dataset: { guideTrack: m[1] },
+            addEventListener(ev, fn) { listeners.set(`track:${m[1]}:${ev}`, fn); },
+          }));
+        }
+        if (sel === '[data-guide-section]') {
+          return [...html.matchAll(/data-guide-section="([^"]+)"/g)].map((m) => ({
+            dataset: { guideSection: m[1] },
+            addEventListener(ev, fn) { listeners.set(`sec:${m[1]}:${ev}`, fn); },
+          }));
+        }
+        if (sel === '[data-tour-track]') {
+          return [...html.matchAll(/data-tour-track="([^"]+)"/g)].map((m) => ({
+            dataset: { tourTrack: m[1] },
+            addEventListener(ev, fn) { listeners.set(`tour:${m[1]}:${ev}`, fn); },
+          }));
+        }
+        return [];
+      },
+      _trigger(key) { listeners.get(key)?.(); },
+    };
+  }
+
+  const guideBody = makeContainer();
+  const guideFoot = { innerHTML: '' };
+  const guideSub = { textContent: '' };
+  const guideBackdrop = {
+    id: 'onboarding-guide-backdrop',
+    classList: {
+      classes: new Set(['nocturne-modal-backdrop', 'hidden']),
+      add(c) { this.classes.add(c); },
+      remove(c) { this.classes.delete(c); },
+      contains(c) { return this.classes.has(c); },
+    },
+    setAttribute() {},
+    addEventListener() {},
+  };
+  elements.set('onboarding-guide-backdrop', guideBackdrop);
+  elements.set('onboarding-guide-body', guideBody);
+  elements.set('onboarding-guide-foot', guideFoot);
+  elements.set('onboarding-guide-sub', guideSub);
+  elements.set('msg', msgEl);
+
+  const ctx = {
+    window: {
+      StudioModules: {
+        ModalManager: { open() {}, close() {} },
+      },
+      ModestyUtils: {
+        escHtml: (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
+      },
+    },
+    document: {
+      activeElement: null,
+      body: { appendChild() {} },
+      getElementById(id) { return elements.get(id) || null; },
+      createElement() { return guideBackdrop; },
+    },
+    Event: class { constructor(type) { this.type = type; } },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  };
+  ctx.window.window = ctx.window;
+  vm.runInNewContext(guideSrc, ctx);
+
+  const OG = ctx.window.StudioModules.OnboardingGuide;
+  OG.init({ switchView(v) { switchedView = v; } });
+
+  // Open on experienced track and confirm TIR & RSI coverage
+  OG.open({ track: 'experienced', section: 'overview' });
+  assert.equal(OG.isOpen(), true);
+  assert.match(guideBody.innerHTML, /Tool-Integrated Reasoning \(TIR\)/);
+  assert.match(guideBody.innerHTML, /Recursive Self-Improvement \(RSI\)/);
+  assert.match(guideBody.innerHTML, /kernel_merge/);
+  assert.match(guideBody.innerHTML, /no_rsi_export/);
+
+  // Switch to Local vs Cloud comparison
+  guideBody._trigger('sec:compare:click');
+  assert.match(guideBody.innerHTML, /How Local Modesty Differs From Cloud AI Providers/);
+  assert.match(guideBody.innerHTML, /XChaCha20-Poly1305/);
+
+  // Switch to Starter Prompts and click one -> prefills #msg, focuses, closes guide
+  guideBody._trigger('sec:starters:click');
+  assert.match(guideBody.innerHTML, /Inspect Your Current Scope/);
+  guideBody._trigger('starter:explore-scope:click');
+  assert.equal(OG.isOpen(), false);
+  assert.equal(switchedView, 'chat');
+  assert.equal(focusedMsg, true);
+  assert.equal(inputDispatched, true);
+  assert.match(msgEl.value, /workspace scope/);
+
+  // A message the user has already started is kept above the prompt
+  msgEl.value = 'half typed';
+  OG.open({ track: 'first-timer', section: 'starters' });
+  guideBody._trigger('starter:explore-scope:click');
+  assert.match(msgEl.value, /^half typed\n\n[\s\S]*workspace scope/);
+
+  // app.js starts these modules, so their scripts must load before it
+  const indexHtml = read('renderer/index.html');
+  const appAt = indexHtml.indexOf('<script src="app.js">');
+  for (const name of ['onboarding-guide', 'setup-wizard']) {
+    const at = indexHtml.indexOf(`<script src="modules/${name}.js">`);
+    assert.ok(at > 0 && at < appAt, `${name}.js must load before app.js`);
+  }
+
+  // Wait briefing renders both tracks cleanly
+  const waitFirst = OG.renderWaitBriefing('first-timer');
+  const waitExp = OG.renderWaitBriefing('experienced');
+  assert.match(waitFirst, /Private by default/);
+  assert.match(waitExp, /In-loop TIR/);
+});

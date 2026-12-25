@@ -262,6 +262,42 @@
           search: 'open settings theme basalt model policy',
           run: () => host.switchView('settings'),
         },
+        {
+          group: 'Guides',
+          icon: '📘',
+          title: 'Open Modesty Guide (First-Timer Tutorial)',
+          sub: 'Safe starter prompts, approvals, scopes, vault, and phone pairing',
+          shortcut: '',
+          search: 'guide tutorial onboarding first timer help learn start prompts',
+          run: () => window.StudioModules?.OnboardingGuide?.open?.({ track: 'first-timer', section: 'overview' }),
+        },
+        {
+          group: 'Guides',
+          icon: '⚡',
+          title: 'Guide: TIR & RSI Architecture Deep-Dive',
+          sub: 'In-loop Barbatos TIR, zero-PII RSI telemetry, and KV prefix caching',
+          shortcut: '',
+          search: 'tir rsi tool integrated reasoning self improvement telemetry kv cache barbatos experienced',
+          run: () => window.StudioModules?.OnboardingGuide?.open?.({ track: 'experienced', section: 'overview' }),
+        },
+        {
+          group: 'Guides',
+          icon: '⇄',
+          title: 'Guide: Local Modesty vs Cloud Providers',
+          sub: 'Compare privacy, tools, caching, audit log, and cost',
+          shortcut: '',
+          search: 'local cloud compare difference privacy audit vault chatgpt claude',
+          run: () => window.StudioModules?.OnboardingGuide?.open?.({ track: 'experienced', section: 'compare' }),
+        },
+        {
+          group: 'Guides',
+          icon: '⬇',
+          title: 'Run Model Setup Wizard',
+          sub: 'Scan hardware, verify Barbatos model packs, and pair mobile app',
+          shortcut: '',
+          search: 'setup wizard install model pack download barbatos hardware qr pairing',
+          run: () => window.StudioModules?.SetupWizard?.open?.(),
+        },
       ];
 
       return [...scopeItems, ...actionItems];

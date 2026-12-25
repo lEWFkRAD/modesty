@@ -3,7 +3,8 @@
  * - Displays compatible model packs from dataset (never hardcoded) with plain-language tradeoffs
  * - Downloads from public Hugging Face, verifies SHA-256, launches Barbatos via POST /api/setup/install
  * - Streams progress via GET /api/setup/progress/{job_id} (SSE with JSON polling fallback)
- * - Integrates with window.StudioModules.ModalManager and hasActiveModalForDrop
+ * - Embeds dual-track 'While You Wait' briefing during download and Step 4 interactive walkthrough
+ * - Integrates with window.StudioModules.ModalManager, OnboardingGuide, and hasActiveModalForDrop
  */
 (() => {
   'use strict';
@@ -14,11 +15,19 @@
   const PRO_STATE_KEY = 'modesty_pro_client_state';
   const DEFAULT_PRO_ACTIVATE_ORIGIN = 'https://modesty.onyxisystems.com';
 
+  const STEPS = [
+    { id: 'select', num: '1', label: 'Model Pack' },
+    { id: 'progress', num: '2', label: 'Install & Verify' },
+    { id: 'ready', num: '3', label: 'Ready & Pair' },
+    { id: 'tour', num: '4', label: 'Quick Tour' },
+  ];
+
   const state = {
     host: null,
     open: false,
-    step: 'plan', // 'plan' | 'pro_activate' | 'pro_ready' | 'pro_deactivated' | 'select' | 'progress' | 'ready'
+    step: 'plan', // 'plan' | 'pro_activate' | 'pro_ready' | 'pro_deactivated' | 'select' | 'progress' | 'ready' | 'tour'
     planChoice: 'free_local', // 'free_local' (default) | 'pro_hosted'
+    guideTrack: 'first-timer', // 'first-timer' | 'experienced'
     loading: false,
     error: '',
     errorCode: '',
@@ -102,6 +111,23 @@
       try { URL.revokeObjectURL(state.pairingSvgUrl); } catch {}
       state.pairingSvgUrl = '';
     }
+  }
+
+  function renderStepBar(activeStepId) {
+    const activeIdx = Math.max(0, STEPS.findIndex((s) => s.id === activeStepId));
+    return `
+      <ol class="setup-step-bar" aria-label="Setup steps">
+        ${STEPS.map((s, idx) => {
+          const cls = idx < activeIdx ? 'done' : (idx === activeIdx ? 'active' : '');
+          return `
+            <li class="setup-step-item ${cls}" ${idx === activeIdx ? 'aria-current="step"' : ''}>
+              <span class="setup-step-num">${esc(s.num)}</span>
+              <span class="setup-step-label">${esc(s.label)}</span>
+            </li>
+          `;
+        }).join('')}
+      </ol>
+    `;
   }
 
   function ensureModal() {
@@ -527,7 +553,7 @@
     }
 
     if (state.loading) {
-      body.innerHTML = `${renderHardwareSummary()}<div class="setup-loading-box">Checking hardware and model recommendations...</div>`;
+      body.innerHTML = `${renderStepBar('select')}${renderHardwareSummary()}<div class="setup-loading-box">Checking hardware and model recommendations...</div>`;
       foot.innerHTML = '<button type="button" class="btn-ghost" id="setup-skip-btn">Skip for now</button>';
       el('setup-skip-btn')?.addEventListener('click', () => close({ rememberDismiss: true }));
       return;
@@ -579,7 +605,24 @@
       `
       : '';
 
+    const explainerHtml = `
+      <details class="setup-incompat-details setup-explainer-details">
+        <summary>New to local AI? Why model weights download separately</summary>
+        <div class="setup-incompat-list">
+          <div class="setup-incompat-row">
+            <strong>Small installer, verified local weights</strong>
+            <span>The Modesty installer stays compact and ships zero weights. On first run, it downloads your chosen model pack directly from Hugging Face, checks its SHA-256 digest, and runs everything on your own GPU or CPU with zero cloud uploads.</span>
+          </div>
+          <div class="setup-incompat-row">
+            <strong>Choosing between Speed and Quality</strong>
+            <span>Packs marked Recommended fit cleanly in your detected VRAM and RAM for fast responses. Larger packs trade extra disk and memory for stronger multi-step reasoning, and you can switch packs or point Modesty at an external server later in Settings.</span>
+          </div>
+        </div>
+      </details>
+    `;
+
     body.innerHTML = `
+      ${renderStepBar('select')}
       ${errHtml}
       ${renderHardwareSummary()}
       <div class="setup-section-head">
@@ -589,12 +632,17 @@
       <div class="setup-pack-grid">
         ${compatCards || '<div class="setup-empty">No compatible model packs were found for this machine.</div>'}
       </div>
+      ${explainerHtml}
       ${incompatHtml}
     `;
 
     const hasSelection = Boolean(compat.find((r) => r.pack.pack_id === state.selectedPackId));
+    const guideBtnHtml = window.StudioModules?.OnboardingGuide && !state.onClose
+      ? '<button type="button" class="btn-ghost" id="setup-preview-guide-btn">Preview Guide</button>'
+      : '';
     foot.innerHTML = `
       <button type="button" class="btn-ghost" id="setup-back-plan-btn">Back to Plan Choice</button>
+      ${guideBtnHtml}
       <button type="button" class="btn-ghost" id="setup-skip-btn">Later</button>
       <button type="button" class="btn-primary" id="setup-install-btn" ${hasSelection ? '' : 'disabled'}>Download, Verify &amp; Start</button>
     `;
@@ -618,11 +666,26 @@
       renderPlanStep();
     });
     el('setup-refresh-btn')?.addEventListener('click', () => loadRecommendations(true));
+    el('setup-preview-guide-btn')?.addEventListener('click', () => {
+      state.step = 'tour';
+      renderTourStep();
+    });
     el('setup-skip-btn')?.addEventListener('click', () => close({ rememberDismiss: true }));
     el('setup-install-btn')?.addEventListener('click', () => startInstall());
   }
 
-  function renderProgressStep() {
+  function renderWaitBriefingSlot() {
+    const slot = el('setup-wait-briefing-slot');
+    const guide = window.StudioModules?.OnboardingGuide;
+    if (!slot || !guide?.renderWaitBriefing) return;
+    slot.innerHTML = guide.renderWaitBriefing(state.guideTrack);
+    guide.bindWaitBriefing?.(slot, (nextTrack) => {
+      state.guideTrack = nextTrack;
+      renderWaitBriefingSlot();
+    });
+  }
+
+  function renderProgressStep(opts = {}) {
     const body = el('setup-wizard-body');
     const foot = el('setup-wizard-foot');
     const sub = el('setup-wizard-sub');
@@ -646,20 +709,47 @@
     const bytesLine = job.total_bytes > 0
       ? `${formatBytes(job.received_bytes)} / ${formatBytes(job.total_bytes)} (${pct}%)`
       : `${pct}%`;
+    const stageText = String(job.stage || 'queued').replace(/_/g, ' ').toUpperCase();
 
-    body.innerHTML = `
-      <div class="setup-progress-card">
-        <div class="setup-progress-head">
-          <strong>${esc(job.stage.replace(/_/g, ' ').toUpperCase())}</strong>
-          <span>${esc(bytesLine)}</span>
+    // Update progress nodes in-place when already mounted so the 'While You Wait'
+    // briefing never flickers or drops reading position during SSE/poll ticks.
+    const existingStage = !opts.forceRebuild && el('setup-progress-stage');
+    if (existingStage) {
+      existingStage.textContent = stageText;
+      const bytesEl = el('setup-progress-bytes');
+      if (bytesEl) bytesEl.textContent = bytesLine;
+      const fillEl = el('setup-progress-fill');
+      if (fillEl) {
+        fillEl.style.width = `${pct}%`;
+        fillEl.classList?.toggle?.('is-error', isError);
+      }
+      const msgEl = el('setup-progress-msg');
+      if (msgEl) msgEl.textContent = job.message || '';
+      const errSlot = el('setup-progress-error-slot');
+      if (errSlot) {
+        errSlot.innerHTML = isError
+          ? `<div class="setup-error-banner" role="alert">${esc(job.error || job.message)}</div>`
+          : '';
+      }
+    } else {
+      const hasGuide = Boolean(window.StudioModules?.OnboardingGuide?.renderWaitBriefing);
+      body.innerHTML = `
+        ${renderStepBar('progress')}
+        <div class="setup-progress-card">
+          <div class="setup-progress-head">
+            <strong id="setup-progress-stage">${esc(stageText)}</strong>
+            <span id="setup-progress-bytes">${esc(bytesLine)}</span>
+          </div>
+          <div class="setup-progress-bar">
+            <div class="setup-progress-fill ${isError ? 'is-error' : ''}" id="setup-progress-fill" style="width: ${pct}%"></div>
+          </div>
+          <div class="setup-progress-msg" id="setup-progress-msg">${esc(job.message || '')}</div>
+          <div id="setup-progress-error-slot">${isError ? `<div class="setup-error-banner" role="alert">${esc(job.error || job.message)}</div>` : ''}</div>
         </div>
-        <div class="setup-progress-bar">
-          <div class="setup-progress-fill ${isError ? 'is-error' : ''}" style="width: ${pct}%"></div>
-        </div>
-        <div class="setup-progress-msg">${esc(job.message || '')}</div>
-        ${isError ? `<div class="setup-error-banner" role="alert">${esc(job.error || job.message)}</div>` : ''}
-      </div>
-    `;
+        ${hasGuide ? '<div id="setup-wait-briefing-slot"></div>' : ''}
+      `;
+      if (hasGuide) renderWaitBriefingSlot();
+    }
 
     foot.innerHTML = isError
       ? '<button type="button" class="btn-ghost" id="setup-back-btn">Choose Another Pack</button>'
@@ -671,6 +761,13 @@
       renderSelectStep();
     });
     el('setup-hide-btn')?.addEventListener('click', () => close({ rememberDismiss: false }));
+  }
+
+  async function finishAndFocusChat() {
+    try { localStorage.removeItem(DISMISS_KEY); } catch {}
+    await state.host?.pollStatus?.();
+    close({ rememberDismiss: false });
+    if (!window.StudioModules?.WelcomeExperience?.isOpen?.()) el('msg')?.focus();
   }
 
   function renderReadyStep() {
@@ -697,6 +794,7 @@
       : '';
 
     body.innerHTML = `
+      ${renderStepBar('ready')}
       <div class="setup-ready-card">
         <div class="setup-hw-head">
           <strong>Model Ready</strong>
@@ -711,15 +809,73 @@
       ${pairingBlock}
     `;
 
+    // Personal Commissioning carries on when the wizard closes, so it skips the tour.
+    const hasGuide = Boolean(window.StudioModules?.OnboardingGuide?.renderWalkthroughStep) && !state.onClose;
+    if (hasGuide) {
+      foot.innerHTML = `
+        <button type="button" class="btn-ghost" id="setup-finish-btn">Skip to Chat</button>
+        <button type="button" class="btn-primary" id="setup-tour-btn">Start 2-Minute Walkthrough</button>
+      `;
+      el('setup-tour-btn')?.addEventListener('click', () => {
+        state.step = 'tour';
+        renderTourStep();
+      });
+    } else {
+      foot.innerHTML = `
+        <button type="button" class="btn-primary" id="setup-finish-btn">Start Chatting</button>
+      `;
+    }
+    el('setup-finish-btn')?.addEventListener('click', () => finishAndFocusChat());
+  }
+
+  function renderTourStep() {
+    const body = el('setup-wizard-body');
+    const foot = el('setup-wizard-foot');
+    const sub = el('setup-wizard-sub');
+    const guide = window.StudioModules?.OnboardingGuide;
+    if (!body || !foot) return;
+
+    if (sub) {
+      sub.textContent = 'Pick your track: first-timer orientation with safe starter prompts, or a technical guide to TIR, RSI, and local architecture.';
+    }
+
+    const tourHtml = guide?.renderWalkthroughStep
+      ? guide.renderWalkthroughStep(state.guideTrack)
+      : '<div class="setup-empty">Onboarding guide content is unavailable.</div>';
+
+    body.innerHTML = `
+      ${renderStepBar(state.job?.result ? 'tour' : 'select')}
+      <div id="setup-tour-slot">${tourHtml}</div>
+    `;
+
+    const backLabel = state.job?.result ? 'Back to Model Summary' : 'Back to Model Picker';
     foot.innerHTML = `
+      <button type="button" class="btn-ghost" id="setup-tour-back-btn">${esc(backLabel)}</button>
       <button type="button" class="btn-primary" id="setup-finish-btn">Start Chatting</button>
     `;
-    el('setup-finish-btn')?.addEventListener('click', async () => {
-      try { localStorage.removeItem(DISMISS_KEY); } catch {}
-      await state.host?.pollStatus?.();
-      close({ rememberDismiss: false });
-      if (!window.StudioModules?.WelcomeExperience?.isOpen?.()) el('msg')?.focus();
+
+    const slot = el('setup-tour-slot');
+    guide?.bindWalkthroughStep?.(slot, {
+      onTrackChange: (nextTrack) => {
+        state.guideTrack = nextTrack;
+        renderTourStep();
+      },
+      onPickPrompt: (promptText) => {
+        try { localStorage.removeItem(DISMISS_KEY); } catch {}
+        guide.prefillStarterPrompt(promptText);
+      },
     });
+
+    el('setup-tour-back-btn')?.addEventListener('click', () => {
+      if (state.job?.result) {
+        state.step = 'ready';
+        renderReadyStep();
+      } else {
+        state.step = 'select';
+        renderSelectStep();
+      }
+    });
+    el('setup-finish-btn')?.addEventListener('click', () => finishAndFocusChat());
   }
 
   async function loadRecommendations(forceRefresh = false) {
@@ -763,7 +919,7 @@
       total_bytes: 0,
       message: 'Starting download...',
     };
-    renderProgressStep();
+    renderProgressStep({ forceRebuild: true });
 
     try {
       const res = await state.host.apiFetch('/api/setup/install', {
@@ -786,7 +942,7 @@
         message: err?.message || 'Failed to start pack installation.',
         error: err?.message || 'Failed to start pack installation.',
       };
-      renderProgressStep();
+      renderProgressStep({ forceRebuild: true });
     }
   }
 
@@ -912,7 +1068,7 @@
     // is not the same as putting setup off.
     const onClose = state.onClose;
     state.onClose = null;
-    if (opts.rememberDismiss && state.step !== 'ready' && !onClose) {
+    if (opts.rememberDismiss && state.step !== 'ready' && state.step !== 'tour' && !onClose) {
       try { localStorage.setItem(DISMISS_KEY, '1'); } catch {}
     }
     state.open = false;

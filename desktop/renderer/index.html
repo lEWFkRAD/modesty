@@ -185,7 +185,10 @@
               <div class="chat-column" id="chat">
                 <div class="empty-state" id="empty-state">
                   <h1 class="empty-heading">What shall we build?</h1>
-                  <button type="button" class="empty-welcome-link" id="empty-replay-welcome-btn">Setup &amp; Personalize</button>
+                  <div class="empty-links">
+                    <button type="button" class="empty-welcome-link" id="empty-replay-welcome-btn">Setup &amp; Personalize</button>
+                    <button type="button" class="empty-welcome-link" id="empty-open-guide-btn">Guide</button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -729,7 +732,7 @@
             <section class="set-section" data-save>
               <div class="card-head">
                 <div><h3>Model</h3></div>
-                <div class="btn-row"><button type="button" class="btn-ghost" id="set-open-setup-wizard">Setup wizard</button><button type="button" class="btn-ghost" id="set-open-welcome-tour">Setup &amp; Personalize</button></div>
+                <div class="btn-row"><button type="button" class="btn-ghost" id="set-open-setup-wizard">Setup wizard</button><button type="button" class="btn-ghost" id="set-open-onboarding-guide">Guide</button><button type="button" class="btn-ghost" id="set-open-welcome-tour">Setup &amp; Personalize</button></div>
               </div>
               <div class="set-group form-grid">
                 <label>
@@ -1201,6 +1204,8 @@
   <script src="modules/obsidian-mouse-mesh.js"></script>
   <script src="modules/obsidian-mouse-stage.js"></script>
   <script src="modules/welcome-audio.js"></script>
+  <script src="modules/onboarding-guide.js"></script>
+  <script src="modules/setup-wizard.js"></script>
   <script src="modules/welcome-experience.js"></script>
   <script src="modules/model-deck.js"></script>
   <script src="app.js"></script>
@@ -1208,7 +1213,6 @@
   <script src="modules/document-reader.js"></script>
   <script src="modules/word-peek.js"></script>
   <script src="modules/updates-panel.js"></script>
-  <script src="modules/setup-wizard.js"></script>
   <script src="modules/voice-sight.js"></script>
   <script src="modules/m01-pill-theme.js"></script>
   <script src="modules/theme-bg-engine.js"></script>

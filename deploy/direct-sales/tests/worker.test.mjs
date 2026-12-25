@@ -315,3 +315,36 @@ test("Download page HTML reflects Free desktop + optional $5/mo Pro and satisfie
     new vm.Script(s);
   }
 });
+
+
+test("Guide route passes through cleanly to ASSETS binding", async () => {
+  const res = await worker.fetch(new Request("https://onyxisystems.com/modesty/guide/"), makeEnv());
+  assert.equal(res.status, 200);
+  assert.equal(await res.text(), "ASSET:/modesty/guide/");
+});
+
+test("Guide page HTML satisfies Jeff's copy rules, covers TIR/RSI/tutorials, and validates inline JS", () => {
+  const baseDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../site/modesty");
+  const dlHtml = fs.readFileSync(path.join(baseDir, "download/index.html"), "utf8");
+  const guideHtml = fs.readFileSync(path.join(baseDir, "guide/index.html"), "utf8");
+
+  assert.match(dlHtml, /href="\/modesty\/guide\/"/, "Download page must link to /modesty/guide/");
+  assert.equal(guideHtml.includes("\u2014"), false, "Guide HTML must not contain em dashes");
+  assert.equal(
+    /\bwe\b|\bour\b/i.test(guideHtml.replace(/<script[\s\S]*?<\/script>/g, "")),
+    false,
+    "Guide HTML copy must stay third-person"
+  );
+  assert.equal(/\bbonsai\b/i.test(guideHtml), false, "Guide HTML must not reference retired Bonsai");
+  assert.match(guideHtml, /Tool-Integrated Reasoning \(TIR\)/);
+  assert.match(guideHtml, /Recursive Self-Improvement \(RSI\)/);
+  assert.match(guideHtml, /id="first-timers"/);
+  assert.match(guideHtml, /id="local-vs-cloud"/);
+  assert.match(guideHtml, /href="\/modesty\/download\/"/);
+
+  const scripts = [...guideHtml.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  assert.ok(scripts.length >= 1);
+  for (const s of scripts) {
+    new vm.Script(s);
+  }
+});

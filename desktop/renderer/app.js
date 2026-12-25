@@ -733,6 +733,10 @@ document.addEventListener('keydown', (e) => {
       window.StudioModules.SitesPanel.close();
       return;
     }
+    if (window.StudioModules?.OnboardingGuide?.isOpen?.()) {
+      window.StudioModules.OnboardingGuide.close();
+      return;
+    }
     if (window.StudioModules?.SetupWizard?.isOpen?.()) {
       window.StudioModules.SetupWizard.close({ rememberDismiss: true });
       return;
@@ -3354,6 +3358,7 @@ async function init() {
   window.StudioModules?.SitesPanel?.init?.(studioHost);
   window.StudioModules?.SplitChat?.init?.(studioHost);
   window.StudioModules?.UpdatesPanel?.init?.(studioHost);
+  window.StudioModules?.OnboardingGuide?.init?.(studioHost);
   window.StudioModules?.SetupWizard?.init?.(studioHost);
   window.StudioModules?.WelcomeExperience?.init?.(studioHost);
   window.StudioModules?.VoiceSight?.init?.(studioHost);

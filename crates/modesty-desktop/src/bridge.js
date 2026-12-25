@@ -53,6 +53,8 @@
   window.modestyDesktop = {
     getConfig: () => invoke('desktop:get-config'),
     readHtmlFile: (p) => invoke('desktop:read-html-file', { path: String(p || '') }),
+    // Keeps a page in the shell and gives back the path to load it from, so its own script can run.
+    stagePiece: (html) => invoke('desktop:stage-piece', { html: String(html || '') }),
     openPath: (p) => invoke('desktop:open-path', { path: String(p || '') }),
     setWallpaper: (title, data) => invoke('desktop:set-wallpaper', { title: String(title || ''), data: String(data || '') }),
     setGlassWindow: (enabled) => invoke('desktop:set-glass-window', { enabled: Boolean(enabled) }),

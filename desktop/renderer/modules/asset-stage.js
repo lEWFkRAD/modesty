@@ -54,6 +54,11 @@
     return `<!doctype html><html><head><meta charset="utf-8">${INNER_CSP}<style>${center}</style></head><body>${src}</body></html>`;
   }
 
+  /** True when a piece has script of its own, so it needs a frame where script may run. */
+  function hasOwnScript(doc) {
+    return /<script\b/i.test(String(doc || ''));
+  }
+
   /** A safe file name for a download. */
   function downloadName(title, kind, filePath) {
     const fromPath = String(filePath || '').split(/[\\/]/).pop();
@@ -131,7 +136,7 @@
     return out;
   }
 
-  const pure = { groupLabel, kindToGroup, formatElapsed, titleFromMarkup, stageSrcdoc, downloadName, mayAutoOpen, matchAttached, durationWords, craftSummary, stripVersions, canBeWallpaper, wallpaperSize };
+  const pure = { hasOwnScript, groupLabel, kindToGroup, formatElapsed, titleFromMarkup, stageSrcdoc, downloadName, mayAutoOpen, matchAttached, durationWords, craftSummary, stripVersions, canBeWallpaper, wallpaperSize };
   if (typeof module !== 'undefined' && module.exports) module.exports = pure;
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
 
@@ -531,8 +536,36 @@
     });
   }
 
+  // A frame filled from `srcdoc` takes on the app's own rules, which forbid inline
+  // script, so a page with buttons or a chart would sit still. The desktop shell
+  // can serve the same page from its own address with rules of its own. The still
+  // page shows first; the live one replaces it when the shell has it.
+  async function wakeFrames(root) {
+    const stagePiece = window.modestyDesktop?.stagePiece;
+    if (typeof stagePiece !== 'function' || !root) return;
+    for (const frame of root.querySelectorAll('iframe.stage-frame[srcdoc]:not([data-live])')) {
+      const doc = frame.getAttribute('srcdoc');
+      if (!hasOwnScript(doc)) continue;
+      frame.setAttribute('data-live', 'asked');
+      try {
+        const path = await stagePiece(doc);
+        if (!frame.isConnected || typeof path !== 'string' || !path.startsWith('/__piece/')) continue;
+        frame.removeAttribute('srcdoc');
+        frame.src = new URL(path, window.location.href).href;
+        frame.setAttribute('data-live', 'on');
+      } catch (_) {
+        frame.setAttribute('data-live', 'off'); // the still page stays
+      }
+    }
+  }
+
   function renderInto(body) {
     if (!body) return;
+    renderParts(body);
+    wakeFrames(body);
+  }
+
+  function renderParts(body) {
     const building = st.phase === 'building';
     const reveal = st.reveal && st.phase === 'ready' && !comparing();
     const key = stripKey();

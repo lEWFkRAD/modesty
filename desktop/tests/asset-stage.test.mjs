@@ -136,3 +136,11 @@ test('only pictures can become the wallpaper, and drawings keep their shape', ()
   assert.deepEqual(stage.wallpaperSize(160, 100), { width: 2560, height: 1600 });
   assert.deepEqual(stage.wallpaperSize(0, 0), { width: 2560, height: 1440 });
 });
+
+test('only a piece with script of its own asks for a live frame', () => {
+  assert.equal(stage.hasOwnScript('<h1>Budget</h1><p>Total 2,840</p>'), false);
+  assert.equal(stage.hasOwnScript('<button id="b">+</button><SCRIPT>b.onclick = () => {}</SCRIPT>'), true);
+  assert.equal(stage.hasOwnScript('<script type="module">1</script>'), true);
+  assert.equal(stage.hasOwnScript('<p>a description of scripts</p>'), false);
+  assert.equal(stage.hasOwnScript(null), false);
+});

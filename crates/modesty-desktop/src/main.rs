@@ -1,5 +1,5 @@
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::net::TcpStream;
@@ -11,7 +11,9 @@ use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Icon, ResizeDirection, Window, WindowBuilder};
-use wry::http::header::{HeaderValue, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE};
+use wry::http::header::{
+    HeaderValue, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_SECURITY_POLICY, CONTENT_TYPE,
+};
 use wry::http::{Response, StatusCode};
 use wry::{NewWindowResponse, PermissionKind, PermissionResponse, WebView, WebViewBuilder};
 
@@ -557,6 +559,69 @@ fn serve_linux_wallpaper() -> Option<Response<Vec<u8>>> {
     Some(build_response(StatusCode::OK, mime, bytes))
 }
 
+/// What a piece on the stage may do when it is served from its own address: run
+/// its own inline script and styles, show embedded pictures, and nothing else.
+/// No network, no access to the app around it.
+const PIECE_CSP: &str =
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; \
+img-src data: blob:; media-src data: blob:; font-src data:; sandbox allow-scripts";
+const PIECE_PATH_PREFIX: &str = "/__piece/";
+const PIECE_STORE_LIMIT: usize = 24;
+const PIECE_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+/// Pages the app has asked to show with their scripts running. A frame filled
+/// from `srcdoc` inherits the app's own script rules, which forbid inline
+/// script; a page served from here carries `PIECE_CSP` instead. Held in memory
+/// only, newest last, oldest dropped.
+#[derive(Default)]
+struct PieceStore {
+    pieces: Mutex<VecDeque<(String, Arc<Vec<u8>>)>>,
+}
+
+impl PieceStore {
+    /// Keeps the page and returns the path to load it from.
+    fn put(&self, html: &str) -> Result<String, &'static str> {
+        if html.is_empty() {
+            return Err("Nothing to show");
+        }
+        if html.len() > PIECE_MAX_BYTES {
+            return Err("This page is too large to run on the stage");
+        }
+        let id: String = new_bridge_key().chars().take(32).collect();
+        let mut pieces = self.pieces.lock().map_err(|_| "Piece store unavailable")?;
+        while pieces.len() >= PIECE_STORE_LIMIT {
+            pieces.pop_front();
+        }
+        pieces.push_back((id.clone(), Arc::new(html.as_bytes().to_vec())));
+        Ok(format!("{PIECE_PATH_PREFIX}{id}"))
+    }
+
+    fn get(&self, uri_path: &str) -> Option<Arc<Vec<u8>>> {
+        let id = uri_path.strip_prefix(PIECE_PATH_PREFIX)?;
+        let pieces = self.pieces.lock().ok()?;
+        pieces
+            .iter()
+            .find(|(known, _)| known == id)
+            .map(|(_, body)| Arc::clone(body))
+    }
+}
+
+fn serve_piece_response(store: &PieceStore, uri_path: &str) -> Response<Vec<u8>> {
+    let mut response = match store.get(uri_path) {
+        Some(body) => build_response(
+            StatusCode::OK,
+            "text/html; charset=utf-8",
+            body.as_ref().clone(),
+        ),
+        None => build_response(StatusCode::NOT_FOUND, "text/plain", b"Not found".to_vec()),
+    };
+    // Set on the miss too, so nothing served under this path can ever run as the app.
+    response
+        .headers_mut()
+        .insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(PIECE_CSP));
+    with_cache_control(response, "no-store")
+}
+
 fn serve_wallpaper_response() -> Response<Vec<u8>> {
     #[cfg(target_os = "linux")]
     if let Some(resp) = serve_linux_wallpaper() {
@@ -1024,6 +1089,7 @@ struct IpcCtx<'a> {
     webview: &'a WebView,
     proxy: &'a EventLoopProxy<UserEvent>,
     control_flow: &'a mut ControlFlow,
+    pieces: &'a PieceStore,
 }
 
 fn handle_ipc(ctx: IpcCtx<'_>, id: u64, cmd: &str, args: Value) {
@@ -1033,6 +1099,7 @@ fn handle_ipc(ctx: IpcCtx<'_>, id: u64, cmd: &str, args: Value) {
         webview,
         proxy,
         control_flow,
+        pieces,
     } = ctx;
     match cmd {
         "desktop:get-config" => {
@@ -1063,6 +1130,13 @@ fn handle_ipc(ctx: IpcCtx<'_>, id: u64, cmd: &str, args: Value) {
                     "serverPlatform": server_plat,
                 }),
             );
+        }
+        "desktop:stage-piece" => {
+            let html = args.get("html").and_then(|v| v.as_str()).unwrap_or("");
+            match pieces.put(html) {
+                Ok(path) => send_ipc_reply(webview, id, true, &Value::String(path)),
+                Err(why) => send_ipc_reply(webview, id, false, &Value::String(why.into())),
+            }
         }
         "desktop:read-html-file" => {
             let p = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
@@ -1687,6 +1761,8 @@ fn main() -> wry::Result<()> {
         .as_ref()
         .map(|d| d.canonicalize().unwrap_or_else(|_| d.clone()));
     let proto_cache = Arc::new(ProtocolAssetCache::new());
+    let pieces = Arc::new(PieceStore::default());
+    let proto_pieces = Arc::clone(&pieces);
     let debug_protocol = std::env::var_os("MODESTY_DESKTOP_DEBUG").is_some();
     let ipc_proxy = proxy.clone();
     let ext_proxy = proxy.clone();
@@ -1723,6 +1799,8 @@ fn main() -> wry::Result<()> {
             }
             let resp = if path.trim_start_matches('/') == "__wallpaper" {
                 serve_wallpaper_response()
+            } else if path.starts_with(PIECE_PATH_PREFIX) {
+                serve_piece_response(&proto_pieces, path)
             } else {
                 serve_protocol_asset_or_embedded(proto_root.as_deref(), path, Some(&proto_cache))
             };
@@ -1802,6 +1880,7 @@ fn main() -> wry::Result<()> {
                         webview: &webview,
                         proxy: &proxy,
                         control_flow,
+                        pieces: &pieces,
                     },
                     id,
                     &cmd,
@@ -1928,6 +2007,59 @@ mod tests {
             );
         }
         assert!(allow_navigation("about:blank"));
+    }
+
+    #[test]
+    fn a_staged_piece_is_served_with_its_own_rules() {
+        let store = PieceStore::default();
+        let path = store.put("<h1>hi</h1><script>1</script>").expect("stored");
+        assert!(path.starts_with(PIECE_PATH_PREFIX));
+        assert_eq!(path.len(), PIECE_PATH_PREFIX.len() + 32);
+
+        let response = serve_piece_response(&store, &path);
+        assert_eq!(response.status(), StatusCode::OK);
+        let header = |name| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|v: &HeaderValue| v.to_str().ok())
+                .unwrap_or("")
+                .to_string()
+        };
+        assert_eq!(header(CONTENT_TYPE), "text/html; charset=utf-8");
+        assert_eq!(header(CACHE_CONTROL), "no-store");
+        let csp = header(CONTENT_SECURITY_POLICY);
+        assert!(csp.contains("default-src 'none'"), "{csp}");
+        assert!(csp.contains("sandbox allow-scripts"), "{csp}");
+        assert!(!csp.contains("allow-same-origin"), "{csp}");
+        assert!(!csp.contains("http"), "{csp}");
+        assert_eq!(response.into_body(), b"<h1>hi</h1><script>1</script>");
+
+        for miss in [
+            "/__piece/",
+            "/__piece/nope",
+            "/__piece/../renderer/index.html",
+        ] {
+            let response = serve_piece_response(&store, miss);
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{miss}");
+            assert!(response.headers().contains_key(CONTENT_SECURITY_POLICY));
+        }
+    }
+
+    #[test]
+    fn the_piece_store_refuses_bad_input_and_drops_the_oldest() {
+        let store = PieceStore::default();
+        assert!(store.put("").is_err());
+        assert!(store.put(&"x".repeat(PIECE_MAX_BYTES + 1)).is_err());
+
+        let first = store.put("first").expect("stored");
+        let mut last = String::new();
+        for n in 0..PIECE_STORE_LIMIT {
+            last = store.put(&format!("piece {n}")).expect("stored");
+        }
+        assert!(store.get(&first).is_none());
+        assert!(store.get(&last).is_some());
+        assert_eq!(store.pieces.lock().unwrap().len(), PIECE_STORE_LIMIT);
     }
 
     #[test]

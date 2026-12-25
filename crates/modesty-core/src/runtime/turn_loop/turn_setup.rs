@@ -95,6 +95,7 @@ pub(super) async fn prepare_runner<'a>(
         .iter()
         .take(prior_history_len)
         .any(|m| m.role == "tool" || m.tool_calls.is_some());
+    let mut ask_router = false;
     let mut route_fast_direct = false;
     let mut phatic_fast_path = false;
     let mut vision_fast_path = false;
@@ -136,33 +137,68 @@ pub(super) async fn prepare_runner<'a>(
             && rt.decision.is_enabled()
             && !prior_has_tool_activity
         {
-            if let Some((TurnRouteVerdict::FastDirect, decision_id)) = rt
-                .decision
-                .route_turn(&clean, has_images, prior_history_len, session_id)
-                .await
-            {
-                if is_qwen4_primary {
-                    tracing::info!(
-                        session_id,
-                        decision_id = %decision_id,
-                        has_images,
-                        prior_history_len,
-                        "decision router selected fast_direct -> qwen4-35b-a3b-fast (thinking=none)"
-                    );
-                    active_model = "qwen4-35b-a3b-fast".to_string();
-                } else {
-                    tracing::info!(
-                        session_id,
-                        decision_id = %decision_id,
-                        model = %active_model,
-                        has_images,
-                        prior_history_len,
-                        "decision router selected fast_direct -> keeping glimmer model (thinking=none)"
-                    );
-                }
-                active_thinking = ThinkingLevel::Off;
-                route_fast_direct = true;
+            ask_router = true;
+        }
+    }
+    let scope_name_str = active_scope
+        .as_ref()
+        .map(|s| s.name.as_str())
+        .unwrap_or("default")
+        .to_string();
+    let repo_key = derive_repo_key(&rt.config.cwd);
+    let no_rsi_export = active_scope.as_ref().is_some_and(|s| s.no_rsi_export)
+        || matches!(
+            scope_name_str.to_ascii_lowercase().as_str(),
+            "accounting" | "personal"
+        );
+    // The recall does not depend on the router's answer, so it runs while the router and
+    // the prompt assembly do. Dropping the set stops it when its result is not needed.
+    let mut local_reflexes = Vec::new();
+    let mut hindsight_recall = tokio::task::JoinSet::new();
+    if !phatic_fast_path
+        && !vision_fast_path
+        && prompt_label != "[continued after approval]"
+        && !repo_key.is_empty()
+    {
+        local_reflexes = rt
+            .rsi
+            .query_episodic_reflexes(&scope_name_str, no_rsi_export, None, Some(&repo_key), 2)
+            .unwrap_or_default();
+        if local_reflexes.is_empty() && !no_rsi_export && !rt.hindsight.base_url.is_empty() {
+            let hs = rt.hindsight_for_scope(active_scope.as_ref());
+            let query = format!("reflex {repo_key}");
+            hindsight_recall.spawn(async move { hs.recall_for_turn(query).await });
+        }
+    }
+    if ask_router {
+        let clean = strip_attached_image_markers(prompt_label);
+        let has_images = images.as_ref().is_some_and(|v| !v.is_empty());
+        if let Some((TurnRouteVerdict::FastDirect, decision_id)) = rt
+            .decision
+            .route_turn(&clean, has_images, prior_history_len, session_id)
+            .await
+        {
+            if is_qwen4_primary {
+                tracing::info!(
+                    session_id,
+                    decision_id = %decision_id,
+                    has_images,
+                    prior_history_len,
+                    "decision router selected fast_direct -> qwen4-35b-a3b-fast (thinking=none)"
+                );
+                active_model = "qwen4-35b-a3b-fast".to_string();
+            } else {
+                tracing::info!(
+                    session_id,
+                    decision_id = %decision_id,
+                    model = %active_model,
+                    has_images,
+                    prior_history_len,
+                    "decision router selected fast_direct -> keeping glimmer model (thinking=none)"
+                );
             }
+            active_thinking = ThinkingLevel::Off;
+            route_fast_direct = true;
         }
     }
     let model_profile = rt.basalt.model_profile(&active_model);
@@ -239,28 +275,8 @@ pub(super) async fn prepare_runner<'a>(
         .as_ref()
         .map(|s| s.effective_verification_profile())
         .unwrap_or_else(VerificationProfile::standard);
-    let scope_name_str = active_scope
-        .as_ref()
-        .map(|s| s.name.as_str())
-        .unwrap_or("default")
-        .to_string();
-    let repo_key = derive_repo_key(&rt.config.cwd);
-    let no_rsi_export = active_scope.as_ref().is_some_and(|s| s.no_rsi_export)
-        || matches!(
-            scope_name_str.to_ascii_lowercase().as_str(),
-            "accounting" | "personal"
-        );
     let mut initial_counters = TurnCounters::default();
-    if !phatic_fast_path
-        && !vision_fast_path
-        && !route_fast_direct
-        && prompt_label != "[continued after approval]"
-        && !repo_key.is_empty()
-    {
-        let local_reflexes = rt
-            .rsi
-            .query_episodic_reflexes(&scope_name_str, no_rsi_export, None, Some(&repo_key), 2)
-            .unwrap_or_default();
+    if !route_fast_direct {
         if !local_reflexes.is_empty() {
             if let Some(hint) = format_reflex_hint_block(&local_reflexes) {
                 for r in &local_reflexes {
@@ -268,29 +284,20 @@ pub(super) async fn prepare_runner<'a>(
                 }
                 initial_counters.pending_reflex_hint = Some(hint);
             }
-        } else if !no_rsi_export && !rt.hindsight.base_url.is_empty() {
-            let hs = rt.hindsight_for_scope(active_scope.as_ref());
-            let query = format!("reflex {repo_key}");
-            if let Ok(Ok(raw)) = tokio::time::timeout(
-                std::time::Duration::from_millis(400),
-                hs.recall(&query, "low", 256),
-            )
-            .await
-            {
-                let lines: Vec<String> = raw
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| l.contains("[reflex:"))
-                    .take(2)
-                    .map(|l| l.chars().take(130).collect::<String>())
-                    .collect();
-                if !lines.is_empty() {
-                    let mut msg = format!("[Episodic Reflex]\n{}", lines.join("\n"));
-                    if msg.chars().count() > 300 {
-                        msg = msg.chars().take(300).collect();
-                    }
-                    initial_counters.pending_reflex_hint = Some(msg);
+        } else if let Some(Ok(Some(raw))) = hindsight_recall.join_next().await {
+            let lines: Vec<String> = raw
+                .lines()
+                .map(str::trim)
+                .filter(|l| l.contains("[reflex:"))
+                .take(2)
+                .map(|l| l.chars().take(130).collect::<String>())
+                .collect();
+            if !lines.is_empty() {
+                let mut msg = format!("[Episodic Reflex]\n{}", lines.join("\n"));
+                if msg.chars().count() > 300 {
+                    msg = msg.chars().take(300).collect();
                 }
+                initial_counters.pending_reflex_hint = Some(msg);
             }
         }
     }

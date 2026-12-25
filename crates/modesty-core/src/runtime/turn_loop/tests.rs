@@ -2907,6 +2907,137 @@ mod glimmer_routing_and_reflex_tests {
         handle.abort();
     }
 
+    #[derive(Clone, Copy)]
+    enum SideReply {
+        /// The router picks this answer, but only once the recall request has arrived.
+        RouteAfterRecall(&'static str),
+        DropConnection,
+    }
+
+    #[derive(Default)]
+    struct SideRequests {
+        route: std::sync::atomic::AtomicUsize,
+        recall: std::sync::atomic::AtomicUsize,
+        recall_arrived: tokio::sync::Notify,
+    }
+
+    /// One loopback server that plays both Hindsight and the decision router.
+    async fn spawn_side_services(
+        reply: SideReply,
+    ) -> (String, Arc<SideRequests>, tokio::task::JoinHandle<()>) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(SideRequests::default());
+        let seen_in_server = Arc::clone(&seen);
+        let handle = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let seen = Arc::clone(&seen_in_server);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 8192];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let is_recall = String::from_utf8_lossy(&buf[..n]).contains("/memories/recall");
+                    if is_recall {
+                        seen.recall.fetch_add(1, SeqCst);
+                        seen.recall_arrived.notify_one();
+                    } else {
+                        seen.route.fetch_add(1, SeqCst);
+                    }
+                    let body = match reply {
+                        SideReply::DropConnection => return,
+                        SideReply::RouteAfterRecall(_) if is_recall => {
+                            r#"{"results":[{"type":"memory","text":"[reflex:edit_file:x] Read first."}]}"#
+                                .to_string()
+                        }
+                        SideReply::RouteAfterRecall(winner) => {
+                            seen.recall_arrived.notified().await;
+                            format!(
+                                r#"{{"decision_id":"d1","outcome":{{"status":"decision","winner_id":"{winner}"}}}}"#
+                            )
+                        }
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        (url, seen, handle)
+    }
+
+    /// Run tool-free turns in one session. Returns, per turn, whether the request carried
+    /// a reflex hint, and the thinking level.
+    async fn run_turns_with_side_services(url: &str, turns: usize) -> Vec<(bool, ThinkingLevel)> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = test_config(&dir, "off");
+        cfg.model = "glimmer-1.5-abliterated".to_string();
+        cfg.thinking_level = ThinkingLevel::High;
+        cfg.rsi_enabled = false;
+        cfg.hindsight_url = url.to_string();
+        cfg.hindsight_auto_retain = false;
+        cfg.decision_adapter_url = Some(url.to_string());
+        cfg.decision_routing_enabled = true;
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let replies = (0..turns)
+            .map(|_| ScriptedResponse::ok(text_completion("Done.", "")))
+            .collect();
+        let transport = Arc::new(InMemoryTransport::new(replies));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+        let sid = rt.create_session().await;
+        for _ in 0..turns {
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            rt.run_turn(&sid, "Explain how the parser module is laid out.", tx)
+                .await
+                .unwrap();
+        }
+        let calls = transport.recorded.lock().unwrap();
+        calls
+            .iter()
+            .map(|call| {
+                let hinted = call
+                    .messages
+                    .iter()
+                    .any(|m| m.content.contains("[Episodic Reflex]"));
+                (hinted, call.thinking)
+            })
+            .collect()
+    }
+
+    /// The router's answer only counts when it comes within its time limit, so a recall
+    /// that waited for the router would leave the turn at the normal thinking level.
+    #[tokio::test]
+    async fn fast_direct_answer_arrives_while_the_recall_is_running() {
+        let (url, _seen, server) = spawn_side_services(SideReply::RouteAfterRecall("A")).await;
+        let turns = run_turns_with_side_services(&url, 1).await;
+        assert_eq!(
+            turns,
+            [(false, ThinkingLevel::Off)],
+            "a fast direct turn takes the router's answer and no reflex hint"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn normal_route_still_gets_the_hindsight_hint() {
+        let (url, _seen, server) = spawn_side_services(SideReply::RouteAfterRecall("B")).await;
+        let turns = run_turns_with_side_services(&url, 1).await;
+        assert_eq!(turns, [(true, ThinkingLevel::High)]);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn turns_skip_side_services_that_just_failed() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (url, seen, server) = spawn_side_services(SideReply::DropConnection).await;
+        let turns = run_turns_with_side_services(&url, 3).await;
+        assert_eq!(turns, [(false, ThinkingLevel::High); 3]);
+        assert_eq!(seen.route.load(SeqCst), 1);
+        assert_eq!(seen.recall.load(SeqCst), 1);
+        server.abort();
+    }
+
     #[tokio::test]
     async fn online_episodic_reflexes_create_inject_scoped_and_sync_hindsight() {
         let dir = tempfile::tempdir().unwrap();

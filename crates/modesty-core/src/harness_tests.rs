@@ -105,6 +105,66 @@ fn loop_guard_duplicate_output_detection_normalizes_case_and_whitespace() {
 }
 
 #[test]
+fn loop_guard_tells_a_repeated_step_from_a_repeated_answer() {
+    let step = "Checking how the menu handles clicks right now.";
+    let ls = vec![("terminal".to_string(), json!({"command": "ls"}))];
+    let run = |g: &mut ToolLoopGuard| g.check_before_exec("terminal", &json!({"command": "ls"}));
+
+    // Same words with the call that just ran, or with no call at all: a stall.
+    let mut g = ToolLoopGuard::default();
+    assert!(!g.repeats_a_step(step, &ls));
+    assert!(run(&mut g).is_none());
+    assert!(g.repeats_a_step(step, &ls));
+    assert!(g.repeats_a_step(step, &[]));
+
+    // Same words with a new call is progress.
+    let pwd = vec![("terminal".to_string(), json!({"command": "pwd"}))];
+    assert!(!g.repeats_a_step(step, &pwd));
+
+    // A plain reply given again after a harness check is a finished answer.
+    let mut g = ToolLoopGuard::default();
+    let answer = "Fixed the click handler and the tests pass.";
+    assert!(!g.repeats_a_step(answer, &[]));
+    assert!(!g.repeats_a_step(answer, &[]));
+
+    // Running the same check again after an edit is progress.
+    let mut g = ToolLoopGuard::default();
+    assert!(!g.repeats_a_step(step, &ls));
+    assert!(run(&mut g).is_none());
+    g.record_after_exec("edit_file", true, "edited");
+    assert!(!g.repeats_a_step(step, &ls));
+
+    // Polling is meant to repeat.
+    let mut g = ToolLoopGuard::default();
+    let wait = json!({"action": "wait", "ids": ["sub-123"]});
+    let poll = vec![("subagent".to_string(), wait.clone())];
+    assert!(!g.repeats_a_step(step, &poll));
+    assert!(g.check_before_exec("subagent", &wait).is_none());
+    assert!(!g.repeats_a_step(step, &poll));
+}
+
+#[test]
+fn loop_guard_repeat_nudges_are_bounded_and_reset_on_progress() {
+    let step = "Checking how the menu handles clicks right now.";
+    let ls = vec![("terminal".to_string(), json!({"command": "ls"}))];
+    let mut g = ToolLoopGuard::default();
+    assert!(!g.repeats_a_step(step, &ls));
+    for _ in 0..3 {
+        for _ in 0..2 {
+            assert!(g.repeats_a_step(step, &[]));
+            assert!(g.next_repeat_nudge(false).is_some());
+        }
+        assert!(g.repeats_a_step(step, &[]));
+        assert!(g.next_repeat_nudge(false).is_none());
+        assert!(!g.repeats_a_step("Found it, now reading the handler.", &[]));
+        assert!(!g.repeats_a_step("OK", &ls));
+    }
+    // The per-turn total is spent, even after progress.
+    assert!(g.repeats_a_step(step, &[]));
+    assert!(g.next_repeat_nudge(false).is_none());
+}
+
+#[test]
 fn loop_guard_allows_normal_polling_tools_past_3_calls() {
     let mut g = ToolLoopGuard::default();
     let args = json!({"action": "wait", "ids": ["sub-123"]});

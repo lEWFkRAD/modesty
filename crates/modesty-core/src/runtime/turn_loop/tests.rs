@@ -259,6 +259,143 @@ mod turn_loop_transport_tests {
             "duplicate tool calls must not be persisted as orphan tool_calls"
         );
     }
+    const REPEATED_STEP: &str =
+        "Checking how Burning Ship is drawn right now before I suggest changes.";
+    fn step_completion(id: &str) -> TurnCompletion {
+        let mut step = text_completion(REPEATED_STEP, "");
+        step.tool_calls.push(ToolCall {
+            id: id.into(),
+            name: "loop_track".into(),
+            arguments: json!({"action": "list"}).to_string(),
+            extra_content: None,
+        });
+        step
+    }
+    /// Run one turn on scripted replies. Returns the transport, the history and the trace.
+    async fn run_scripted_turn(
+        replies: Vec<TurnCompletion>,
+    ) -> (
+        Arc<InMemoryTransport>,
+        Vec<ChatMessage>,
+        modesty_rsi::TurnTrace,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = test_config(&dir, "off");
+        cfg.rsi_enabled = true;
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let transport = Arc::new(InMemoryTransport::new(
+            replies.into_iter().map(ScriptedResponse::ok).collect(),
+        ));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+        let sid = rt.create_session().await;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn(&sid, "how can we improve the burning ship fractal", tx)
+            .await
+            .unwrap();
+        let history = rt.sessions.get_messages(&sid).await.unwrap();
+        let trace = rt.rsi.recent(1).unwrap().remove(0);
+        (transport, history, trace)
+    }
+    #[tokio::test]
+    async fn repeated_step_is_sent_on_instead_of_ending_the_turn() {
+        // 26 real turns from 2026-12-20 to 2026-12-24 ended on "Checking X now" because the
+        // model said it twice. Half were recorded as successes.
+        for repeat in [
+            step_completion("call_2"),
+            text_completion(REPEATED_STEP, ""),
+        ] {
+            let had_call = !repeat.tool_calls.is_empty();
+            let (transport, history, trace) = run_scripted_turn(vec![
+                step_completion("call_1"),
+                repeat,
+                text_completion(
+                    "Three changes would help: smooth colouring comes first.",
+                    "",
+                ),
+            ])
+            .await;
+            let calls = transport.recorded.lock().unwrap();
+            assert_eq!(calls.len(), 3, "had_call={had_call}");
+            let note = &calls[2].messages.last().unwrap().content;
+            assert!(note.contains("Do not repeat the same message"), "{note}");
+            assert_eq!(note.contains("no tool call"), !had_call, "{note}");
+            assert!(history
+                .last()
+                .unwrap()
+                .content
+                .starts_with("Three changes would help"));
+            let repeats = history.iter().filter(|m| m.content == REPEATED_STEP);
+            assert_eq!(repeats.count(), 1);
+            assert_eq!(history.iter().filter(|m| m.role == "tool").count(), 1);
+            assert_eq!(trace.outcome_status, "success");
+            assert!(trace
+                .anomaly_tags
+                .iter()
+                .any(|t| t == "repeated_step_nudged"));
+        }
+    }
+    #[tokio::test]
+    async fn model_that_keeps_repeating_a_step_wraps_up_and_is_not_scored_a_success() {
+        let (transport, history, trace) = run_scripted_turn(vec![
+            step_completion("call_1"),
+            text_completion(REPEATED_STEP, ""),
+            text_completion(REPEATED_STEP, ""),
+            text_completion(REPEATED_STEP, ""),
+            text_completion("**Blocker**: I could not find the drawing code.", ""),
+        ])
+        .await;
+        let calls = transport.recorded.lock().unwrap();
+        assert_eq!(calls.len(), 5);
+        let wrap = &calls[4].messages.last().unwrap().content;
+        assert!(wrap.contains("escalation packet"), "{wrap}");
+        assert!(history.last().unwrap().content.starts_with("**Blocker**"));
+        assert_eq!(trace.outcome_status, "failed");
+        assert!(trace
+            .anomaly_tags
+            .iter()
+            .any(|t| t == "failed_stuck_in_loop"));
+    }
+    #[tokio::test]
+    async fn subagent_never_returns_a_step_description_as_its_result() {
+        let step = || {
+            let mut s = text_completion(REPEATED_STEP, "");
+            s.tool_calls.push(ToolCall {
+                id: "call_again".into(),
+                name: "read_file".into(),
+                arguments: json!({ "path": "notes0.txt" }).to_string(),
+                extra_content: None,
+            });
+            ScriptedResponse::ok(s)
+        };
+        let text = |t: &str| ScriptedResponse::ok(text_completion(t, ""));
+        // Sent on after one repeat.
+        let (_, detail) = run_subagent_after_reads(
+            1,
+            vec![step(), text(REPEATED_STEP), text("All notes agree.")],
+        )
+        .await;
+        assert_eq!(detail.info.summary.as_str(), "All notes agree.");
+        // Will not move on: asked for a summary of what it has.
+        let stuck = || {
+            vec![
+                step(),
+                text(REPEATED_STEP),
+                text(REPEATED_STEP),
+                text(REPEATED_STEP),
+            ]
+        };
+        let mut replies = stuck();
+        replies.push(text("Read three notes; the comparison is not done."));
+        let (_, detail) = run_subagent_after_reads(1, replies).await;
+        assert_eq!(
+            detail.info.summary.as_str(),
+            "Read three notes; the comparison is not done."
+        );
+        // Summary fails too: say plainly that there is no result.
+        let (_, detail) = run_subagent_after_reads(1, stuck()).await;
+        let summary = detail.info.summary;
+        assert!(summary.contains("stopped before finishing"), "{summary}");
+    }
     #[tokio::test]
     async fn loop_track_with_different_args_still_completes_multi_step_turn() {
         // Control: same tool, DIFFERENT arguments across rounds is legitimate

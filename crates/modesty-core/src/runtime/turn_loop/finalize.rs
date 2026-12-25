@@ -125,6 +125,7 @@ impl<'a> TurnRunner<'a> {
         let outcome_status = if c.cancelled {
             "cancelled"
         } else if c.final_content.trim().is_empty()
+            || c.hit_loop_guard
             || verify_cmd_passed == Some(false)
             || (tool_error_count > 0 && tool_recovery_count == 0 && !c.failed_tool_names.is_empty())
         {
@@ -188,6 +189,8 @@ impl<'a> TurnRunner<'a> {
         if trace.outcome_status == "failed" {
             let cause = if c.final_content.trim().is_empty() {
                 "failed_empty_reply"
+            } else if c.hit_loop_guard {
+                "failed_stuck_in_loop"
             } else if verify_cmd_passed == Some(false) {
                 "failed_verify_check"
             } else {

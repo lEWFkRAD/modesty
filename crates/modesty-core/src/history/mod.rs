@@ -1172,6 +1172,19 @@ pub(crate) fn normalize_assistant_output(content: &str) -> String {
         .to_lowercase()
 }
 
+/// Tool calls as `(name, arguments)` in the normalized form the loop guard compares.
+pub(crate) fn planned_calls(calls: &[crate::llm::ToolCall]) -> Vec<(String, Value)> {
+    calls
+        .iter()
+        .map(|raw| {
+            let call = crate::tool_adapt::normalize_tool_call(raw);
+            let args = serde_json::from_str(call.arguments.trim())
+                .unwrap_or_else(|_| Value::Object(Default::default()));
+            (call.name, args)
+        })
+        .collect()
+}
+
 /// Canonicalize a JSON value with recursively sorted object keys so identical tool
 /// arguments hash to the exact same string regardless of key order or whitespace.
 pub(crate) fn canonical_json_string(val: &Value) -> String {
@@ -1302,6 +1315,10 @@ pub(crate) struct ToolLoopGuard {
     per_tool_error_streaks: HashMap<String, (String, usize)>,
     recent_preambles: std::collections::VecDeque<String>,
     seen_outputs: Vec<String>,
+    /// Normalized replies that came with tool calls: descriptions of a step, not answers.
+    step_outputs: std::collections::HashSet<String>,
+    consecutive_repeat_nudges: usize,
+    total_repeat_nudges: usize,
     tool_trip_counts: HashMap<String, usize>,
     pub(crate) suppressed_tools: std::collections::HashSet<String>,
     total_trips: usize,
@@ -1322,6 +1339,8 @@ impl ToolLoopGuard {
     const CONSECUTIVE_ERROR_LIMIT: usize = 3;
     const MAX_TOTAL_TRIPS: usize = 4;
     const RECENT_SIG_WINDOW: usize = 20;
+    const MAX_CONSECUTIVE_REPEAT_NUDGES: usize = 2;
+    const MAX_TOTAL_REPEAT_NUDGES: usize = 6;
 
     pub(crate) fn is_mutating_sig(sig: &str) -> bool {
         sig.starts_with("edit_file::")
@@ -1468,6 +1487,7 @@ impl ToolLoopGuard {
 
     /// True when this exact (tool, canonical args) call already ran earlier in
     /// this turn. Read-only peek: does not mutate guard state.
+    #[cfg(test)]
     pub(crate) fn is_duplicate_call(&self, tool_name: &str, args: &Value) -> bool {
         let sig = format!("{tool_name}::{}", canonical_json_string(args));
         self.total_call_counts.get(&sig).copied().unwrap_or(0) >= 1
@@ -1493,6 +1513,58 @@ impl ToolLoopGuard {
     pub(crate) fn has_seen_assistant_output(&self, content: &str) -> bool {
         let norm = normalize_assistant_output(content);
         norm.chars().count() >= 16 && self.seen_outputs.iter().any(|s| s == &norm)
+    }
+
+    /// Record a generation and report whether it only repeats a step from earlier in this
+    /// turn: the same words, with either no tool call or exactly the calls that just ran.
+    ///
+    /// Repeating a plain reply is not a repeated step. That is a finished answer given again
+    /// after a harness check, and it should end the turn normally. Polling and stateful
+    /// desktop calls are meant to repeat, so `check_before_exec` alone limits those.
+    pub(crate) fn repeats_a_step(&mut self, content: &str, calls: &[(String, Value)]) -> bool {
+        let norm = normalize_assistant_output(content);
+        let was_step = self.step_outputs.contains(&norm);
+        let seen = self.note_assistant_output(content);
+        if !calls.is_empty() {
+            self.step_outputs.insert(norm);
+        }
+        let repeated = seen && was_step && (calls.is_empty() || self.calls_just_ran(calls));
+        if !repeated {
+            self.consecutive_repeat_nudges = 0;
+        }
+        repeated
+    }
+
+    /// True when `calls` are, in order, the last calls this turn made.
+    fn calls_just_ran(&self, calls: &[(String, Value)]) -> bool {
+        if calls.len() > self.recent_sigs.len()
+            || calls
+                .iter()
+                .any(|(n, a)| is_polling_tool_call(n, a) || is_stateful_cua_tool_call(n, a))
+        {
+            return false;
+        }
+        let start = self.recent_sigs.len() - calls.len();
+        calls
+            .iter()
+            .zip(self.recent_sigs.iter().skip(start))
+            .all(|((name, args), sig)| *sig == format!("{name}::{}", canonical_json_string(args)))
+    }
+
+    /// The note that sends a model past a repeated step, or `None` once it has had its chances.
+    pub(crate) fn next_repeat_nudge(&mut self, had_calls: bool) -> Option<String> {
+        if self.consecutive_repeat_nudges >= Self::MAX_CONSECUTIVE_REPEAT_NUDGES
+            || self.total_repeat_nudges >= Self::MAX_TOTAL_REPEAT_NUDGES
+        {
+            return None;
+        }
+        self.consecutive_repeat_nudges += 1;
+        self.total_repeat_nudges += 1;
+        Some(if had_calls {
+            "[Harness note: your last message and tool call were identical to the step before, so the call was not run again. Its result is already above. Use that result and take the next, different step, or give the final answer if the work is finished. Do not repeat the same message.]"
+        } else {
+            "[Harness note: your last message repeated an earlier one and made no tool call, so nothing was done. If work remains, make the tool call for the next step now. If the work is finished, give the final answer from the results above. Do not repeat the same message.]"
+        }.to_string())
     }
 
     /// Detect when the model repeats the exact same assistant preamble text across

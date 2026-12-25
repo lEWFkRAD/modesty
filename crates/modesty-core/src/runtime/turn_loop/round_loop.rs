@@ -1,4 +1,6 @@
-use super::fast_paths::{extract_tool_result_images, fold_earlier_in_turn_images};
+use super::fast_paths::{
+    extract_tool_result_images, fold_earlier_in_turn_images, is_trivial_greeting_or_phatic,
+};
 use super::message::{assistant_message, tool_message, user_message};
 use super::policy::{
     adaptive_reasoning_budget_cap, command_exercises_mutated_path, effective_compact_target,
@@ -13,7 +15,7 @@ use crate::config::{ModestyConfig, ThinkingLevel};
 use crate::events::StreamEvent;
 use crate::history::{
     compact_intra_turn_messages, compact_messages_on_overflow_with_tracked,
-    estimate_messages_tokens, EmptyRetryDirective, EmptyRetryTracker, ToolLoopGuard,
+    estimate_messages_tokens, planned_calls, EmptyRetryDirective, EmptyRetryTracker, ToolLoopGuard,
     MAX_CONSECUTIVE_EMPTY_RETRIES, MAX_TOTAL_EMPTY_RETRIES_PER_TURN,
 };
 use crate::llm::{
@@ -176,6 +178,11 @@ impl<'a> TurnRunner<'a> {
     fn reason(&self, text: String) {
         let _ = self.tx.send(StreamEvent::ReasoningDelta { text });
     }
+    fn tag(&mut self, tag: &str) {
+        if !self.c.extra_tags.iter().any(|t| t == tag) {
+            self.c.extra_tags.push(tag.to_string());
+        }
+    }
     async fn persist(&mut self, msg: &ChatMessage) -> Result<()> {
         let id = self
             .rt
@@ -336,38 +343,19 @@ impl<'a> TurnRunner<'a> {
             }
             self.c.empty_retries.reset_consecutive();
             self.c.full_window_compacted = false;
-            // Duplicate-output guard: a generation that repeats (after
-            // whitespace/case normalization) an assistant message already
-            // produced in this same turn is a loop, not progress. End the turn
-            // without persisting or executing it when it is a final text, or
-            // when every tool call it carries is itself a duplicate of a call
-            // already made this turn. A repeated preamble alongside NEW tool
-            // calls is legitimate multi-step work and is left alone.
-            if self.c.loop_guard.note_assistant_output(&resp.content) {
-                let all_calls_duplicate = !resp.tool_calls.is_empty()
-                    && resp.tool_calls.iter().all(|tc| {
-                        let norm = tool_adapt::normalize_tool_call(tc);
-                        let trimmed = norm.arguments.trim();
-                        let args = if trimmed.is_empty() {
-                            json!({})
-                        } else {
-                            serde_json::from_str::<Value>(trimmed).unwrap_or(json!({}))
-                        };
-                        self.c.loop_guard.is_duplicate_call(&norm.name, &args)
-                    });
-                if resp.tool_calls.is_empty() || all_calls_duplicate {
+            // Repeated-step guard. A model that says "Checking X now" a second time, with no
+            // call or the same call, has stalled, not finished. Tell it to move on, a bounded
+            // number of times. If it still will not, stop with an honest wrap-up rather than
+            // leave "Checking X now" as the reply. A repeated greeting has nothing left to do,
+            // so that turn just ends.
+            let planned = planned_calls(&resp.tool_calls);
+            if self.c.loop_guard.repeats_a_step(&resp.content, &planned) {
+                if is_trivial_greeting_or_phatic(self.prompt_label) {
                     self.reason(
                         "\n[Harness: duplicate assistant reply detected — ending turn]\n"
                             .to_string(),
                     );
-                    if !self
-                        .c
-                        .extra_tags
-                        .iter()
-                        .any(|t| t == "duplicate_output_guard")
-                    {
-                        self.c.extra_tags.push("duplicate_output_guard".to_string());
-                    }
+                    self.tag("duplicate_output_guard");
                     // Persist the streamed reply before ending so the session history never
                     // drops an assistant message that the client already saw live. Drop the
                     // duplicate tool calls (intentionally not executed) to avoid orphan
@@ -382,6 +370,30 @@ impl<'a> TurnRunner<'a> {
                     self.msgs.push(dup_msg);
                     break;
                 }
+                let nudge = if round + 1 < self.max_rounds {
+                    self.c.loop_guard.next_repeat_nudge(!planned.is_empty())
+                } else {
+                    None
+                };
+                if let Some(nudge) = nudge {
+                    self.reason(
+                        "\n[Harness: repeated the previous step, asking for the next one]\n"
+                            .to_string(),
+                    );
+                    self.tag("repeated_step_nudged");
+                    self.c.tir_nudge = Some(nudge);
+                    continue;
+                }
+                if planned.is_empty() {
+                    self.reason(
+                        "\n[Harness: still repeating the same step, wrapping up]\n".to_string(),
+                    );
+                    self.tag("duplicate_output_guard");
+                    self.c.hit_loop_guard = true;
+                    break;
+                }
+                // Out of nudges with a call attached: `check_before_exec` blocks the call and
+                // counts it toward the forced wrap-up.
             }
             let calls = (!resp.tool_calls.is_empty())
                 .then(|| tool_adapt::tool_calls_to_openai_value(&resp.tool_calls));

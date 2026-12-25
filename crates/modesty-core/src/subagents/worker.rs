@@ -13,7 +13,8 @@ use modesty_secrets::SecretRedactor;
 use crate::events::StreamEvent;
 use crate::history::{
     compact_intra_turn_messages, compact_messages_on_overflow, estimate_messages_tokens,
-    estimate_tool_schema_tokens_for_profile, EmptyRetryDirective, EmptyRetryTracker, ToolLoopGuard,
+    estimate_tool_schema_tokens_for_profile, planned_calls, EmptyRetryDirective, EmptyRetryTracker,
+    ToolLoopGuard,
 };
 use crate::llm::{
     is_context_overflow_error, is_retryable_transient_error, BasaltRequestOptions, ThinkingLevel,
@@ -230,6 +231,10 @@ pub(crate) async fn run_subagent_worker(
     const SUBAGENT_MAX_TRANSIENT_RETRIES: u32 = 2;
     let mut checkpoint_taken = false;
     let mut sub_loop_guard = ToolLoopGuard::default();
+    let mut pending_repeat_note: Option<String> = None;
+    // True once the subagent gives a reply with no tool call. Until then `final_content` only
+    // holds the description of its latest step.
+    let mut answered = false;
     let step_timeout_secs = execution_timeout_secs.clamp(15, 1800);
     let hard_wall_secs = step_timeout_secs.saturating_mul(3).clamp(900, 3600);
     let worker_started_at = tokio::time::Instant::now();
@@ -358,6 +363,18 @@ pub(crate) async fn run_subagent_worker(
             messages.push(ChatMessage {
                 role: "user".to_string(),
                 content: retry.nudge.clone(),
+                reasoning_content: None,
+                tool_call_id: None,
+                name: None,
+                tool_calls: None,
+                images: None,
+                tir_hops: None,
+            });
+        }
+        if let Some(note) = pending_repeat_note.take() {
+            messages.push(ChatMessage {
+                role: "user".to_string(),
+                content: note,
                 reasoning_content: None,
                 tool_call_id: None,
                 name: None,
@@ -725,24 +742,20 @@ pub(crate) async fn run_subagent_worker(
             empty_retries.reset_consecutive();
             full_window_compacted = false;
         }
-        if sub_loop_guard.note_assistant_output(&comp.content) {
-            let all_calls_duplicate = !comp.tool_calls.is_empty()
-                && comp.tool_calls.iter().all(|raw_tc| {
-                    let norm = tool_adapt::normalize_tool_call(raw_tc);
-                    let trimmed = norm.arguments.trim();
-                    let args = if trimmed.is_empty() {
-                        json!({})
-                    } else {
-                        serde_json::from_str::<Value>(trimmed).unwrap_or(json!({}))
-                    };
-                    sub_loop_guard.is_duplicate_call(&norm.name, &args)
-                });
-            if comp.tool_calls.is_empty() || all_calls_duplicate {
-                if final_content.trim().is_empty() {
-                    final_content =
-                        "Subagent stopped by loop guard after repeating an identical assistant output."
-                            .to_string();
-                }
+        // Same rule as the main turn loop: a repeated step is a stall, not a result.
+        let planned = planned_calls(&comp.tool_calls);
+        if sub_loop_guard.repeats_a_step(&comp.content, &planned) {
+            let nudge = if step_idx + 1 < steps {
+                sub_loop_guard.next_repeat_nudge(!planned.is_empty())
+            } else {
+                None
+            };
+            if nudge.is_some() {
+                pending_repeat_note = nudge;
+                step_idx += 1;
+                continue;
+            }
+            if planned.is_empty() {
                 break;
             }
         }
@@ -807,6 +820,7 @@ pub(crate) async fn run_subagent_worker(
                 step_idx += 1;
                 continue;
             }
+            answered = !comp.content.trim().is_empty();
             break;
         }
 
@@ -1116,23 +1130,18 @@ pub(crate) async fn run_subagent_worker(
 
         SubagentManager::sync_messages(&entries, &sessions, id, &messages, None);
         if sub_loop_guard.should_force_wrap_up() {
-            if final_content.trim().is_empty() {
-                final_content =
-                    "Subagent stopped by loop guard after repeated identical tool calls."
-                        .to_string();
-            }
             break;
         }
         step_idx += 1;
     }
 
-    // Guaranteed text-only wrap-up if the subagent exhausted `max_steps` mid-tool-loop
-    // without producing a final text summary (instead of silently returning empty).
-    if final_content.trim().is_empty() && tokio::time::Instant::now() < hard_wall_deadline {
+    // Guaranteed text-only wrap-up if the subagent ran out of steps or got stuck before giving
+    // an answer, instead of returning nothing or "Checking X now" as its result.
+    if !answered && tokio::time::Instant::now() < hard_wall_deadline {
         messages.push(ChatMessage {
             role: "user".to_string(),
             content: format!(
-                "[Harness note: reached {total_steps_cap}-step limit for this subagent. Do not call more tools; immediately output your complete structured findings/summary based on everything you gathered so far.]"
+                "[Harness note: this subagent was stopped before it finished ({total_steps_cap}-step limit, or stuck repeating a step). Do not call more tools; immediately output your complete structured findings/summary based on everything you gathered so far, and say what is not done.]"
             ),
             reasoning_content: None,
             tool_call_id: None,
@@ -1170,6 +1179,7 @@ pub(crate) async fn run_subagent_worker(
         .await
         {
             if !wrap.content.trim().is_empty() {
+                answered = true;
                 final_content = wrap.content.clone();
                 messages.push(ChatMessage {
                     role: "assistant".to_string(),
@@ -1192,8 +1202,13 @@ pub(crate) async fn run_subagent_worker(
 
     let summary = if final_content.trim().is_empty() {
         "Subagent finished without a text summary.".to_string()
-    } else {
+    } else if answered {
         scrub_with_rwlock(&ctx.redactor, &final_content)
+    } else {
+        format!(
+            "Subagent stopped before finishing and gave no result. Its last step was: {}",
+            scrub_with_rwlock(&ctx.redactor, &final_content)
+        )
     };
     (
         "done".to_string(),

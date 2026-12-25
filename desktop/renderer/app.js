@@ -140,7 +140,7 @@ function initStreamEntryTurnUi(streamEntry, detached) {
     streamEntry.liveness = window.ModestyTurnLiveness.createTurnLiveness();
   }
   if (!streamEntry.row) {
-    streamEntry.row = addMessage('assistant', '', false, [], { detached: Boolean(detached) });
+    streamEntry.row = addMessage('assistant', '', !detached, [], { detached: Boolean(detached) });
   }
   if (!streamEntry.liveBar) {
     const onStop = () => stopSessionStream(streamEntry.sessionId || streamEntry.key, true);
@@ -1019,11 +1019,17 @@ function applyTheme(name) {
   // A custom theme keeps its own light or dark base on <body>, and at start-up it is already on when this runs.
   // Theme Studio brings back the look named on <html> when the custom theme goes off.
   if (!document.body.hasAttribute('data-custom-theme')) document.body.dataset.theme = t;
+  try { applyButtonStyle(localStorage.getItem('modesty_button_style')); } catch {}
   try {
     applyReadingPrefs(localStorage.getItem('modesty_font_size') || '15px', localStorage.getItem('modesty_col_width') || '820px', localStorage.getItem('modesty_live_tir') !== '0', localStorage.getItem('modesty_default_trace') !== '0');
   } catch {}
   $$('[data-pick-theme]').forEach((el) => el.classList.toggle('active', el.dataset.pickTheme === t));
   studioEmit('theme:changed', t);
+}
+
+// The loud buttons (Send, Approve, Save) are glossy or one flat colour: Settings -> Appearance -> Button style.
+function applyButtonStyle(style) {
+  document.body.dataset.buttonStyle = style === 'flat' ? 'flat' : 'gloss';
 }
 
 function applyReadingPrefs(fontSize, colWidth, liveTir, defaultTrace) {
@@ -2112,7 +2118,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
   if (streamEntry) {
     initStreamEntryTurnUi(streamEntry, !isVisibleSession());
   }
-  const row = streamEntry?.row || addMessage('assistant', '', false, [], { detached: !isVisibleSession() });
+  const row = streamEntry?.row || addMessage('assistant', '', isVisibleSession(), [], { detached: !isVisibleSession() });
   const liveness = streamEntry?.liveness || window.ModestyTurnLiveness?.createTurnLiveness?.() || null;
   let liveBar = streamEntry?.liveBar || row.querySelector('.turn-live-bar');
   if (!liveBar) {
@@ -2141,6 +2147,8 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
   let turnCheckpoint = null;
   let turnFooter = null;
   let collapsedOnContent = false;
+  // Seconds until the answer started. The finished turn keeps this, not the whole turn time.
+  let thoughtSec = null;
   let sawDone = false;
   let sawError = false;
   const startedAt = performance.now();
@@ -2386,6 +2394,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
         if (!collapsedOnContent) {
           collapsedOnContent = true;
           const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
+          thoughtSec = sec;
           reasoning.setComplete(null, hopCount, sec);
         }
         let normChunk = chunk.includes('\r') ? chunk.replace(/\r\n/g, '\n') : chunk;
@@ -2653,7 +2662,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       if (!rawReasoning.trim() && hopCount === 0 && subagentCount === 0) {
         reasoning.el.remove();
       } else {
-        reasoning.setComplete(null, hopCount, totalSec);
+        reasoning.setComplete(null, hopCount, thoughtSec ?? totalSec);
       }
       if (rawMarkdown) {
         flushMarkdown(false);
@@ -3709,6 +3718,14 @@ async function init() {
     colWidthSelect.onchange = () => {
       localStorage.setItem('modesty_col_width', colWidthSelect.value);
       applyReadingPrefs(`${activeFontPx}px`, colWidthSelect.value, liveTirCheck?.checked, defTraceCheck?.checked);
+    };
+  }
+  const buttonStyleSelect = $('#set-button-style');
+  if (buttonStyleSelect) {
+    buttonStyleSelect.value = localStorage.getItem('modesty_button_style') === 'flat' ? 'flat' : 'gloss';
+    buttonStyleSelect.onchange = () => {
+      localStorage.setItem('modesty_button_style', buttonStyleSelect.value);
+      applyButtonStyle(buttonStyleSelect.value);
     };
   }
 

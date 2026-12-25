@@ -1163,3 +1163,24 @@ test('OnboardingGuide covers First-Timer, TIR, RSI, Local vs Cloud, prefills com
   assert.match(waitFirst, /Private by default/);
   assert.match(waitExp, /In-loop TIR/);
 });
+
+test("A finished turn keeps the time until the answer started as its thinking time", () => {
+  const app = read("renderer/app.js");
+  assert.match(app, /thoughtSec = sec;/);
+  assert.match(app, /reasoning\.setComplete\(null, hopCount, thoughtSec \?\? totalSec\)/);
+});
+
+test("A live reply row arrives with the entering marker, so its arrival motion plays", () => {
+  const app = read("renderer/app.js");
+  assert.match(app, /streamEntry\.row = addMessage\('assistant', '', !detached,/);
+  assert.match(read("renderer/styles/depth.css"), /\.msg-row\.assistant\.entering \{ animation: depthArrive/);
+});
+
+test("Button style is a choice in Appearance: gloss by default, flat removes the gradient", () => {
+  const html = read("renderer/index.html");
+  assert.match(html, /<select id="set-button-style">\s*<option value="gloss">Gloss<\/option>\s*<option value="flat">Flat<\/option>/);
+  const app = read("renderer/app.js");
+  assert.match(app, /document\.body\.dataset\.buttonStyle = style === 'flat' \? 'flat' : 'gloss'/);
+  assert.match(app, /localStorage\.setItem\('modesty_button_style'/);
+  assert.match(read("renderer/styles/depth.css"), /body\[data-button-style="flat"\] \{ --depth-gloss: none; \}/);
+});

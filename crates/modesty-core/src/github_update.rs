@@ -796,7 +796,18 @@ async fn smoke_test_binary(staged_path: &Path, label: &str) -> Result<String> {
     }
     let staged_smoke = staged_path.to_path_buf();
     let smoke_res = tokio::task::spawn_blocking(move || {
-        StdCommand::new(&staged_smoke).arg("--version").output()
+        // A process started elsewhere in Modesty can briefly hold the just-written file open,
+        // and Linux won't run a file that is open for writing. It clears within milliseconds.
+        let mut tries = 0;
+        loop {
+            match StdCommand::new(&staged_smoke).arg("--version").output() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 20 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                result => return result,
+            }
+        }
     })
     .await
     .context("smoke test task failed")?;

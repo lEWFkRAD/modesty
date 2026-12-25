@@ -595,13 +595,28 @@ impl JobStore {
         payload: Value,
         fence: Option<&Fence>,
     ) -> Result<i64> {
-        if let Some(allowed) = kind_allowed_roles(kind) {
-            if !allowed.contains(&actor.role) {
-                anyhow::bail!(
-                    "actor role {} may not append '{kind}' events (allowed: {:?})",
-                    actor.role.as_str(),
-                    allowed.iter().map(|r| r.as_str()).collect::<Vec<_>>()
-                );
+        self.append_events(job_id, actor, &[(kind, payload)], fence)
+    }
+
+    /// Append several events in one transaction: all of them are saved, or
+    /// none. Use it for events that belong together, so a crash cannot leave
+    /// the first without the rest. Returns the last event's sequence number.
+    pub fn append_events(
+        &self,
+        job_id: &str,
+        actor: &Actor,
+        events: &[(&str, Value)],
+        fence: Option<&Fence>,
+    ) -> Result<i64> {
+        for (kind, _) in events {
+            if let Some(allowed) = kind_allowed_roles(kind) {
+                if !allowed.contains(&actor.role) {
+                    anyhow::bail!(
+                        "actor role {} may not append '{kind}' events (allowed: {:?})",
+                        actor.role.as_str(),
+                        allowed.iter().map(|r| r.as_str()).collect::<Vec<_>>()
+                    );
+                }
             }
         }
         let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
@@ -628,18 +643,20 @@ impl JobStore {
                 None => anyhow::bail!("fencing: no lease row for job {job_id}"),
             }
         }
-        tx.execute(
-            "INSERT INTO events(job_id, ts_ms, actor_id, role, kind, payload)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                job_id,
-                now_ms(),
-                actor.id,
-                actor.role.as_str(),
-                kind,
-                payload.to_string()
-            ],
-        )?;
+        for (kind, payload) in events {
+            tx.execute(
+                "INSERT INTO events(job_id, ts_ms, actor_id, role, kind, payload)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    job_id,
+                    now_ms(),
+                    actor.id,
+                    actor.role.as_str(),
+                    kind,
+                    payload.to_string()
+                ],
+            )?;
+        }
         let seq = tx.last_insert_rowid();
         tx.commit()?;
         Ok(seq)

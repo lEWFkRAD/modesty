@@ -126,7 +126,21 @@ class FakeDexterServer:
                 await ws.send(msgpack.packb({"type": "session_ended", "session_id": msg["session_id"]}))
 
 
+def _fake_cua(tool: str, _args: dict | None = None, timeout: float = 8.0) -> dict:
+    """Stands in for cua-driver, so no test reads or clicks a real desktop."""
+    return {
+        "get_screen_size": {"width": 1000, "height": 800},
+        "list_windows": {"windows": []},
+        "get_cursor_position": {"x": 10, "y": 10},
+    }.get(tool, {})
+
+
 class DexterPointerMcpTests(unittest.TestCase):
+    def setUp(self) -> None:
+        patcher = mock.patch.object(dpm.CuaScreenCapture, "_call_cua", mock.Mock(side_effect=_fake_cua))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_rect_clamp_and_coord_roundtrip(self) -> None:
         display = dpm.Rect(0, 0, 4096, 1152)
         clamped = dpm.Rect(-50, 100, 5000, 2000).clamp_inside(display)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import sys
 import tempfile
@@ -15,6 +16,15 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import browser_mcp  # type: ignore
+
+
+def _use_temp_home(test: unittest.TestCase) -> None:
+    """Uploads from /root are blocked, so these tests can't rely on the real home when run as root."""
+    home = tempfile.TemporaryDirectory()
+    test.addCleanup(home.cleanup)
+    patcher = mock.patch.dict(os.environ, {"HOME": home.name})
+    patcher.start()
+    test.addCleanup(patcher.stop)
 
 
 class ToolSurfaceTests(unittest.TestCase):
@@ -64,6 +74,7 @@ class UploadPathPolicyTests(unittest.TestCase):
             browser_mcp._validate_upload_paths([f"/tmp/{i}" for i in range(11)])
 
     def test_expands_tilde(self):
+        _use_temp_home(self)
         p = Path.home() / ".modesty-browser-test-upload.txt"
         p.write_text("x")
         try:
@@ -187,6 +198,7 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(self.sent[-1]["sub_action"], "list")
 
     def test_upload_dispatches_resolved_paths(self):
+        _use_temp_home(self)
         p = Path.home() / ".modesty-browser-dispatch-test.txt"
         p.write_text("x")
         try:

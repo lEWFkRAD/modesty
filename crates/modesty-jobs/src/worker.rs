@@ -131,6 +131,38 @@ pub(crate) fn marker_path(workdir: &Path, rel: &str, key: &str) -> Result<PathBu
     Ok(file.with_extension("markers").join(format!("{safe}.done")))
 }
 
+/// Create or replace a small file and wait until it is on disk.
+fn write_synced(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut f = std::fs::File::create(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    Ok(())
+}
+
+/// True if a raw append landed but the crash came before its done-marker. The
+/// start file holds the sink's length before the append, so only text after
+/// that point counts; an equal line from an earlier step does not.
+fn raw_append_landed(file: &Path, start_file: &Path, record: &str) -> bool {
+    let Some(start) = std::fs::read_to_string(start_file)
+        .ok()
+        .and_then(|s| s.strip_suffix('\n')?.parse::<usize>().ok())
+    else {
+        return false;
+    };
+    let Ok(bytes) = std::fs::read(file) else {
+        return false;
+    };
+    let Some(added) = bytes.get(start..) else {
+        return false;
+    };
+    let added = String::from_utf8_lossy(added);
+    let line = format!("{record}\n");
+    added.starts_with(&line) || added.contains(&format!("\n{line}"))
+}
+
 fn kill_pgid(pgid: i32) {
     if pgid <= 0 {
         return;
@@ -204,25 +236,21 @@ impl Effector for FsEffector {
                 if let Some(parent) = file.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
+                let marker = marker_path(&ctx.workdir, path, &ctx.idem_key)?;
+                let start_file = marker.with_extension("start");
                 let mut f = std::fs::OpenOptions::new()
                     .create(true)
                     .append(true)
                     .open(&file)?;
-                writeln!(f, "{}", record)?;
+                // Note where the append starts before making it, so recovery
+                // can find the line if the crash comes before the done-marker.
+                write_synced(&start_file, format!("{}\n", f.metadata()?.len()).as_bytes())?;
+                f.write_all(format!("{record}\n").as_bytes())?;
                 f.sync_all()?;
                 // Done-marker: fsynced sibling marker so recovery can prove
                 // the append landed.
-                let marker = marker_path(&ctx.workdir, path, &ctx.idem_key)?;
-                if let Some(parent) = marker.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                let mut mf = std::fs::OpenOptions::new()
-                    .create(true)
-                    .write(true)
-                    .truncate(true)
-                    .open(&marker)?;
-                mf.write_all(ctx.idem_key.as_bytes())?;
-                mf.sync_all()?;
+                write_synced(&marker, ctx.idem_key.as_bytes())?;
+                let _ = std::fs::remove_file(&start_file);
                 Ok(())
             }
             StepAction::WriteFile { path, content } => {
@@ -337,9 +365,15 @@ impl Effector for FsEffector {
                     Err(_) => false,
                 }
             }
-            StepAction::AppendRaw { path, .. } => marker_path(&ctx.workdir, path, &ctx.idem_key)
-                .map(|m| m.exists())
-                .unwrap_or(false),
+            StepAction::AppendRaw { path, record } => {
+                let (Ok(file), Ok(marker)) = (
+                    resolve_confined(&ctx.workdir, path),
+                    marker_path(&ctx.workdir, path, &ctx.idem_key),
+                ) else {
+                    return false;
+                };
+                marker.exists() || raw_append_landed(&file, &marker.with_extension("start"), record)
+            }
             StepAction::WriteFile { path, content } => {
                 let Ok(file) = resolve_confined(&ctx.workdir, path) else {
                     return false;
@@ -562,7 +596,18 @@ fn fenced_append(
     payload: Value,
     fence: &Fence,
 ) -> Result<i64> {
-    match store.append_event(job_id, actor, kind, payload, Some(fence)) {
+    fenced_append_all(store, job_id, actor, &[(kind, payload)], fence)
+}
+
+/// Save events that belong together: all of them, or none.
+fn fenced_append_all(
+    store: &JobStore,
+    job_id: &str,
+    actor: &Actor,
+    events: &[(&str, Value)],
+    fence: &Fence,
+) -> Result<i64> {
+    match store.append_events(job_id, actor, events, Some(fence)) {
         Ok(seq) => Ok(seq),
         Err(e) if e.to_string().contains("fencing") => {
             anyhow::bail!("FENCED: {e}")
@@ -644,14 +689,12 @@ fn run_loop(ctx: &WorkerLoopCtx<'_>) -> Result<RunOutcome> {
                     .events(job_id)?
                     .iter()
                     .any(|e| e.kind == "job_completed");
+                let mut closing = Vec::new();
                 if !has_completed {
-                    fenced_append(store, job_id, worker, "job_completed", json!({}), fence)?;
+                    closing.push(("job_completed", json!({})));
                 }
                 if !state.has_completion_report {
-                    fenced_append(
-                        store,
-                        job_id,
-                        worker,
+                    closing.push((
                         "completion_report",
                         json!({
                             "goal": plan.goal,
@@ -659,8 +702,10 @@ fn run_loop(ctx: &WorkerLoopCtx<'_>) -> Result<RunOutcome> {
                             "loop_passes_used": state.loop_passes_used,
                             "verification_passes": state.verification_passes,
                         }),
-                        fence,
-                    )?;
+                    ));
+                }
+                if !closing.is_empty() {
+                    fenced_append_all(store, job_id, worker, &closing, fence)?;
                 }
                 return Ok(RunOutcome::Completed);
             }
@@ -785,24 +830,24 @@ fn run_loop(ctx: &WorkerLoopCtx<'_>) -> Result<RunOutcome> {
             match step.idempotency {
                 Idempotency::Keyed | Idempotency::DoneMarker => {
                     if effector.effect_present(step, &ctx) {
-                        fenced_append(
+                        fenced_append_all(
                             store,
                             job_id,
                             worker,
-                            "step_completed",
-                            json!({
-                                "step": step.id,
-                                "loop_passes": step.loop_passes,
-                                "recovered": true,
-                            }),
-                            fence,
-                        )?;
-                        fenced_append(
-                            store,
-                            job_id,
-                            worker,
-                            "step_summary",
-                            json!({ "step": step.id, "recovered": true }),
+                            &[
+                                (
+                                    "step_completed",
+                                    json!({
+                                        "step": step.id,
+                                        "loop_passes": step.loop_passes,
+                                        "recovered": true,
+                                    }),
+                                ),
+                                (
+                                    "step_summary",
+                                    json!({ "step": step.id, "recovered": true }),
+                                ),
+                            ],
                             fence,
                         )?;
                         continue;
@@ -901,31 +946,33 @@ fn run_loop(ctx: &WorkerLoopCtx<'_>) -> Result<RunOutcome> {
             std::process::abort();
         }
         let charged_passes = exec_meta.loop_passes;
-        fenced_append(
+        // Saved together: a crash between the two would lose the summary for
+        // good, because a resumed worker skips steps that are already done.
+        fenced_append_all(
             store,
             job_id,
             worker,
-            "step_completed",
-            json!({
-                "step": step.id,
-                "loop_passes": charged_passes,
-                "git_sha": exec_meta.git_sha,
-            }),
-            fence,
-        )?;
-        fenced_append(
-            store,
-            job_id,
-            worker,
-            "step_summary",
-            json!({
-                "step": step.id,
-                "title": step.title,
-                "loop_passes": charged_passes,
-                "speculative": step.class == StepClass::Speculable,
-                "summary": exec_meta.summary,
-                "git_sha": exec_meta.git_sha,
-            }),
+            &[
+                (
+                    "step_completed",
+                    json!({
+                        "step": step.id,
+                        "loop_passes": charged_passes,
+                        "git_sha": exec_meta.git_sha,
+                    }),
+                ),
+                (
+                    "step_summary",
+                    json!({
+                        "step": step.id,
+                        "title": step.title,
+                        "loop_passes": charged_passes,
+                        "speculative": step.class == StepClass::Speculable,
+                        "summary": exec_meta.summary,
+                        "git_sha": exec_meta.git_sha,
+                    }),
+                ),
+            ],
             fence,
         )?;
         // Checkpoint hint at every step boundary.
@@ -1112,6 +1159,44 @@ mod tests {
         assert!(matches!(outcome2, RunOutcome::Completed));
         let reports2 = collect_reports(&store, &job).unwrap();
         assert_eq!(reports2.step_summaries.len(), 3);
+    }
+
+    /// A worker that dies while saving a finished step, or the finished job,
+    /// must not leave it marked done with its report missing.
+    #[test]
+    fn a_crash_while_saving_never_loses_a_report() {
+        for blocked in ["step_summary", "completion_report"] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("jobs.db");
+            let store = JobStore::open(&db).unwrap();
+            let p = plan(vec![step(
+                "s1",
+                StepClass::Plain,
+                Idempotency::Unsafe,
+                StepAction::Noop,
+            )]);
+            let job = store.create_job(&p, &sys()).unwrap();
+            let eff = CountingEffector::default();
+
+            // Refuse the second write of the pair, as a crash there would.
+            let raw = rusqlite::Connection::open(&db).unwrap();
+            raw.execute_batch(&format!(
+                "CREATE TRIGGER crash BEFORE INSERT ON events WHEN NEW.kind = '{blocked}'
+                 BEGIN SELECT RAISE(ABORT, 'simulated crash'); END;"
+            ))
+            .unwrap();
+            let err = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap_err();
+            assert!(err.to_string().contains("simulated crash"), "{err}");
+            let state = store.get_state(&job).unwrap();
+            assert_ne!(state.status, JobStatus::Completed, "{blocked}");
+
+            raw.execute_batch("DROP TRIGGER crash;").unwrap();
+            let outcome = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
+            assert!(matches!(outcome, RunOutcome::Completed), "{outcome:?}");
+            let reports = collect_reports(&store, &job).unwrap();
+            assert_eq!(reports.step_summaries.len(), 1, "{blocked}");
+            assert!(reports.completion_report.is_some(), "{blocked}");
+        }
     }
 
     #[test]
@@ -1385,6 +1470,40 @@ mod tests {
             1,
             "non-deduping sink must not gain a second line"
         );
+    }
+
+    /// The worker can die after the line is on disk but before the done-marker
+    /// is. The resumed worker must neither add the line twice nor skip it.
+    #[test]
+    fn raw_append_without_its_marker_is_added_exactly_once() {
+        // An earlier step wrote the same text, so the line alone proves nothing.
+        let before = "raw-1\n";
+        for (sink_at_crash, runs) in [("raw-1\nraw-1\n", 0), ("raw-1\n", 1)] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = JobStore::in_memory().unwrap();
+            let p = plan(vec![step(
+                "raw",
+                StepClass::SideEffecting,
+                Idempotency::DoneMarker,
+                StepAction::AppendRaw {
+                    path: "raw.txt".into(),
+                    record: "raw-1".into(),
+                },
+            )]);
+            let job = store.create_job(&p, &sys()).unwrap();
+            let sink = dir.path().join("raw.txt");
+            std::fs::write(&sink, sink_at_crash).unwrap();
+            let marker = marker_path(dir.path(), "raw.txt", &idem_key(&job, "raw")).unwrap();
+            let start = format!("{}\n", before.len());
+            write_synced(&marker.with_extension("start"), start.as_bytes()).unwrap();
+            journal_crashed_step(&store, &job, "raw");
+
+            let eff = CountingEffector::default();
+            let outcome = run_job(&store, &job, &eff, &run_opts(dir.path())).unwrap();
+            assert!(matches!(outcome, RunOutcome::Completed), "{outcome:?}");
+            assert_eq!(eff.count("raw"), runs);
+            assert_eq!(std::fs::read_to_string(&sink).unwrap(), "raw-1\nraw-1\n");
+        }
     }
 
     #[test]

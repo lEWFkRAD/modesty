@@ -96,27 +96,6 @@ impl std::fmt::Display for ThinkingLevel {
     }
 }
 
-#[cfg(test)]
-mod thinking_budget_tests {
-    use super::*;
-
-    #[test]
-    fn max_sends_explicit_budget_not_smaller_than_high() {
-        assert_eq!(ThinkingLevel::High.budget_tokens(12288), Some(12288));
-        assert_eq!(
-            ThinkingLevel::Max.budget_tokens(12288),
-            Some(12288),
-            "max must not omit reasoning_budget_tokens and fall back to a smaller server cap"
-        );
-        assert_eq!(
-            ThinkingLevel::Max.budget_tokens(0),
-            Some(DEFAULT_REASONING_BUDGET_TOKENS)
-        );
-        assert_eq!(ThinkingLevel::Max.budget_tokens(16384), Some(16384));
-        assert_eq!(ThinkingLevel::Off.budget_tokens(12288), None);
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelInfo {
     pub id: String,
@@ -352,4 +331,25 @@ pub struct BasaltRequestOptions {
     pub max_tokens_override: Option<u32>,
     /// Explicitly disable Basalt native TIR for this request (`X-Basalt-Tir: off`).
     pub disable_tir: bool,
+}
+
+#[cfg(test)]
+mod thinking_budget_tests {
+    use super::*;
+
+    #[test]
+    fn max_sends_explicit_budget_not_smaller_than_high() {
+        assert_eq!(ThinkingLevel::High.budget_tokens(12288), Some(12288));
+        assert_eq!(
+            ThinkingLevel::Max.budget_tokens(12288),
+            Some(12288),
+            "max must not omit reasoning_budget_tokens and fall back to a smaller server cap"
+        );
+        assert_eq!(
+            ThinkingLevel::Max.budget_tokens(0),
+            Some(DEFAULT_REASONING_BUDGET_TOKENS)
+        );
+        assert_eq!(ThinkingLevel::Max.budget_tokens(16384), Some(16384));
+        assert_eq!(ThinkingLevel::Off.budget_tokens(12288), None);
+    }
 }

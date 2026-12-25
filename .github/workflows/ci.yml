@@ -46,6 +46,10 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+      # The license check below runs offline, so the crates have to be here first.
+      - name: Download crates
+        run: cargo fetch --locked
+
       - name: Check third-party licenses and notices (offline)
         run: python3 scripts/ci_local.py --gates licenses --offline
 
@@ -143,7 +147,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install script dependencies
-        run: pip install beautifulsoup4 html2text pymupdf numpy msgpack pillow websockets
+        run: pip install beautifulsoup4 html2text pymupdf numpy msgpack pillow websockets opencv-python-headless requests
 
       - name: Run all script regression tests
         working-directory: scripts

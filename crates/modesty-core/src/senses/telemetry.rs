@@ -148,12 +148,10 @@ pub fn parse_df_posix_k(raw: &str) -> Option<DiskReading> {
     let use_pct = cols[cap_idx]
         .trim_end_matches('%')
         .parse::<f64>()
-        .unwrap_or_else(|_| {
-            if total_kib > 0.0 {
-                (used_kib / total_kib) * 100.0
-            } else {
-                0.0
-            }
+        .unwrap_or(if total_kib > 0.0 {
+            (used_kib / total_kib) * 100.0
+        } else {
+            0.0
         });
     let mount = cols[mount_idx..].join(" ");
     const KIB_PER_GB: f64 = 1024.0 * 1024.0;

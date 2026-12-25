@@ -1374,6 +1374,57 @@ impl SessionStore {
     }
 }
 
+/// Lossless storage DTO for `session_compactions.messages_json`.
+/// `ChatMessage` has a custom `Serialize` for OpenAI wire format (turning `images` into a
+/// `content` parts array) that does not round-trip with `ChatMessage`'s derived `Deserialize`.
+#[derive(Serialize, Deserialize)]
+struct StoredCompactionMessage {
+    role: String,
+    content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reasoning_content: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool_calls: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    images: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tir_hops: Option<Vec<TirHopRecord>>,
+}
+
+impl From<&ChatMessage> for StoredCompactionMessage {
+    fn from(m: &ChatMessage) -> Self {
+        Self {
+            role: m.role.clone(),
+            content: m.content.clone(),
+            reasoning_content: m.reasoning_content.clone(),
+            tool_call_id: m.tool_call_id.clone(),
+            name: m.name.clone(),
+            tool_calls: m.tool_calls.clone(),
+            images: m.images.clone(),
+            tir_hops: m.tir_hops.clone(),
+        }
+    }
+}
+
+impl From<StoredCompactionMessage> for ChatMessage {
+    fn from(m: StoredCompactionMessage) -> Self {
+        Self {
+            role: m.role,
+            content: m.content,
+            reasoning_content: m.reasoning_content,
+            tool_call_id: m.tool_call_id,
+            name: m.name,
+            tool_calls: m.tool_calls,
+            images: m.images,
+            tir_hops: m.tir_hops,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1786,56 +1837,5 @@ mod tests {
         assert_eq!(loaded[0].images.as_ref().unwrap(), &vec![active_img]);
         assert_eq!(loaded[2].role, "tool");
         assert_eq!(loaded[2].content, "file contents");
-    }
-}
-
-/// Lossless storage DTO for `session_compactions.messages_json`.
-/// `ChatMessage` has a custom `Serialize` for OpenAI wire format (turning `images` into a
-/// `content` parts array) that does not round-trip with `ChatMessage`'s derived `Deserialize`.
-#[derive(Serialize, Deserialize)]
-struct StoredCompactionMessage {
-    role: String,
-    content: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    reasoning_content: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    tool_call_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    tool_calls: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    images: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    tir_hops: Option<Vec<TirHopRecord>>,
-}
-
-impl From<&ChatMessage> for StoredCompactionMessage {
-    fn from(m: &ChatMessage) -> Self {
-        Self {
-            role: m.role.clone(),
-            content: m.content.clone(),
-            reasoning_content: m.reasoning_content.clone(),
-            tool_call_id: m.tool_call_id.clone(),
-            name: m.name.clone(),
-            tool_calls: m.tool_calls.clone(),
-            images: m.images.clone(),
-            tir_hops: m.tir_hops.clone(),
-        }
-    }
-}
-
-impl From<StoredCompactionMessage> for ChatMessage {
-    fn from(m: StoredCompactionMessage) -> Self {
-        Self {
-            role: m.role,
-            content: m.content,
-            reasoning_content: m.reasoning_content,
-            tool_call_id: m.tool_call_id,
-            name: m.name,
-            tool_calls: m.tool_calls,
-            images: m.images,
-            tir_hops: m.tir_hops,
-        }
     }
 }

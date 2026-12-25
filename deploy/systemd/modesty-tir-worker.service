@@ -10,9 +10,25 @@ Environment=PYTHONPATH=%h/.local/share/modesty-tir-worker/kernel
 # systemd creates %t/modesty-tir (mode 0700) and removes it on stop.
 RuntimeDirectory=modesty-tir
 RuntimeDirectoryMode=0700
+# Memory for the engine's in-loop kb_recall. Set these in a drop-in
+# (systemctl --user edit modesty-tir-worker) to the same values as
+# hindsight_url and hindsight_bank in ~/.modesty/config.toml. With the URL
+# left empty, kb_recall answers from skills, memories and sessions and says
+# Hindsight is unavailable when asked for it by name.
+# Recall is limited to that one bank, whatever bank name a request sends.
+# --modesty-dir adds Modesty's own past sessions (unscoped ones only) to
+# the sessions source. Both options need a worker that has them; an older
+# worker refuses to start on an option it does not know.
+Environment=TIR_HINDSIGHT_URL=
+Environment=TIR_HINDSIGHT_BANK=hermes
 ExecStart=/usr/bin/python3 %h/.local/share/modesty-tir-worker/kernel/serve/tir_worker.py \
   --socket %t/modesty-tir/worker.sock \
-  --root %h
+  --root %h \
+  --hermes-dir %h/.hermes \
+  --hindsight-url "${TIR_HINDSIGHT_URL}" \
+  --hindsight-bank "${TIR_HINDSIGHT_BANK}" \
+  --hindsight-allowed-bank "${TIR_HINDSIGHT_BANK}" \
+  --modesty-dir %h/.modesty
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=yes

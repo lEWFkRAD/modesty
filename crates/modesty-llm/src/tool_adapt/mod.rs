@@ -36,7 +36,7 @@ pub use schema::{
     adapt_tools_for_profile_minimal, is_minimal_mode_allowed_tool, list_dir_tool_spec,
     minimal_frontier_system_lead, minimal_frontier_system_lead_for_tools,
     normalize_arguments_string, normalize_tool_calls_array, sanitize_tool_spec_schema,
-    tool_calls_to_openai_value,
+    tool_calls_to_openai_value, TIR_RECALL_FIRST_RULE_LEAN,
 };
 pub use text_calls::{extract_text_tool_calls, merge_extracted_text_tool_calls};
 

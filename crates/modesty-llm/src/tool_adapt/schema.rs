@@ -479,6 +479,12 @@ pub fn minimal_frontier_system_lead(profile: &ModelProfile) -> String {
     minimal_frontier_system_lead_for_tools(profile, default_minimal_tools_for_profile(profile))
 }
 
+/// One-line recall-first rule for TIR profiles, used by the short system leads (lean and
+/// minimal). `kb_recall` runs inside the engine's streaming turn, so asking for it up front
+/// costs one in-loop hop instead of an outer tool round after a first thinking pass.
+pub const TIR_RECALL_FIRST_RULE_LEAN: &str =
+    "If the user refers to earlier work, call `kb_recall` (`source=\"all\"`) first; otherwise skip it.";
+
 /// Callable-tool-aware variant of [`minimal_frontier_system_lead`]. Only names tools that are
 /// present in `callable_tool_names` (or in-GPU TIR tools when `profile.is_tir == true`), plus
 /// at most one crisp line mentioning `describe_tool` when `"describe_tool"` is callable.
@@ -546,6 +552,7 @@ pub fn minimal_frontier_system_lead_for_tools(
             "- Prefer native in-GPU TIR or structured read tools ({}) for file reads, code search, math, and read-only checks instead of shelling out{tail}.",
             read_tools.join(", ")
         ));
+        lines.push(format!("- {TIR_RECALL_FIRST_RULE_LEAN}"));
     } else {
         let mut clauses: Vec<String> = Vec::new();
         if has("terminal") {

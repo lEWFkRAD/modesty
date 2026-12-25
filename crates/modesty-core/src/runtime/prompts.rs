@@ -609,6 +609,11 @@ impl ModestyRuntime {
                 }
             };
             let mut ext_lines = vec![memory_line];
+            // Unscoped sessions only: in-loop recall answers from unscoped material (the default
+            // bank, unscoped sessions), which is the wrong place to send a scoped session first.
+            if profile.is_tir && scope.is_none() {
+                ext_lines.push(TIR_RECALL_FIRST_RULE.to_string());
+            }
             if has_callable("describe_tool") && !base.contains("describe_tool") {
                 ext_lines.push(
                     "- Call `describe_tool` for on-demand schemas of deferred built-in tools."
@@ -1251,6 +1256,11 @@ pub(crate) fn cap_prompt_section(text: &str, max_bytes: usize, pointer: &str) ->
     }
 }
 
+/// Recall-first rule for TIR profiles: `kb_recall` runs inside the engine's streaming turn, so
+/// asking for it up front costs one in-loop hop instead of an outer tool round after a first
+/// thinking pass. Static text, so message 0 stays byte-stable for a given profile.
+pub(crate) const TIR_RECALL_FIRST_RULE: &str = "- When the user refers to earlier work, a past decision, or something done together, make `kb_recall` (`source=\"all\"`, query from their words) your first call, in parallel with any other first reads. Skip it for greetings and self-contained requests; treat hits as possibly stale.";
+
 pub(crate) fn lean_local_system_lead_for_tools(
     profile: &ModelProfile,
     callable_tool_names: &[&str],
@@ -1300,6 +1310,7 @@ pub(crate) fn lean_local_system_lead_for_tools(
             "Prefer parallel read-only/TIR calls ({}){ops_tail}.",
             reads.join(", ")
         ));
+        lines.push(tool_adapt::TIR_RECALL_FIRST_RULE_LEAN.to_string());
     } else {
         let mut used: Vec<&str> = Vec::new();
         for (name, formatted) in [
@@ -2183,6 +2194,11 @@ mod prompt_efficiency_tests {
                     );
                 }
                 if !profile.is_tir {
+                    assert!(
+                        !spec.system_prompt.contains("earlier work"),
+                        "non-TIR mode={mode:?} model={} carries the TIR recall-first rule",
+                        profile.raw_model
+                    );
                     for tir_tool in tir_tools {
                         assert!(
                             !spec.system_prompt.contains(tir_tool),
@@ -2195,6 +2211,30 @@ mod prompt_efficiency_tests {
                         tool_names.contains(&"sys_probe"),
                         "TIR mode={mode:?} must advertise sys_probe"
                     );
+                    // Recall-first rule: exactly one form of it per TIR prompt, never both.
+                    let full = spec.system_prompt.matches(TIR_RECALL_FIRST_RULE).count();
+                    let lean = spec
+                        .system_prompt
+                        .matches(tool_adapt::TIR_RECALL_FIRST_RULE_LEAN)
+                        .count();
+                    match mode {
+                        HarnessMode::Standard => assert_eq!(
+                            (full, lean),
+                            (1, 0),
+                            "TIR standard prompt must carry the full recall-first rule once"
+                        ),
+                        HarnessMode::Lean => assert_eq!(
+                            (full, lean),
+                            (0, 1),
+                            "TIR lean prompt must carry the one-line recall-first rule once"
+                        ),
+                        // Minimal uses the short frontier lead, which carries the one-line rule.
+                        _ => assert_eq!(
+                            (full, lean),
+                            (0, 1),
+                            "TIR mode={mode:?} must carry the one-line recall-first rule once"
+                        ),
+                    }
                 }
                 assert!(!spec.system_prompt.contains("call read_file"));
                 assert_eq!(

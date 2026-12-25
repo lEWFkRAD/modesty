@@ -834,6 +834,25 @@ test('A new split pane shows one wordmark, matched to the theme', () => {
   }
 });
 
+test('Build Watch syncs the preview again after it finishes loading', () => {
+  const src = read('renderer/modules/build-watch-panel.js');
+  const onLoad = src.match(/frame\.addEventListener\('load', \(\) => \{([\s\S]*?)\n        \}\);/)?.[1] || '';
+  assert.match(
+    onLoad,
+    /setTimeout\(\(\) => \{ if \(state\.iframeEl === frame\) syncIframe\(\); \}, 600\);/,
+    'the late sync must be timed from load, and only reach the frame that loaded',
+  );
+});
+
+test('The empty screen offers the Guide, and setup stays in Settings and the command menu', () => {
+  const html = read('renderer/index.html');
+  const empty = html.slice(html.indexOf('id="empty-state"'), html.indexOf('FLOATING COMPOSER'));
+  assert.match(empty, /id="empty-open-guide-btn"/);
+  assert.doesNotMatch(empty, /Setup &amp; Personalize/);
+  assert.match(html, /id="set-open-welcome-tour"/);
+  assert.match(read('renderer/modules/omnibox.js'), /title: 'Setup & Personalize/);
+});
+
 test('Desktop GUI performance invariants: lazy Theme Studio, postfx layer culling, and gated m01 observers', () => {
   const ts = read('renderer/modules/theme-studio.js');
   const pfx = read('renderer/modules/postfx.js');

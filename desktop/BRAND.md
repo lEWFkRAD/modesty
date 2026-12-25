@@ -33,14 +33,15 @@ Vector masters are in `docs/assets/brand/`. Export the PNGs from them:
 |---|---|---|
 | `desktop/icon.png` (512) | `modesty-mark-dark.svg` | Window icon, installers, phone page |
 | `desktop/icon-light.png` (512) | `modesty-mark-light.svg` | Phone page on light |
-| `renderer/assets/app-icon-dark-256.png` | `modesty-mark-small-dark.svg` | Topbar, sidebar and widget on dark |
-| `renderer/assets/app-icon-light-256.png` | `modesty-mark-small-light.svg` | Topbar, sidebar and widget on light |
+| `renderer/assets/app-icon-dark-256.png` (256) | `modesty-mark-small-dark.svg` | Topbar, sidebar and widget on dark |
+| `renderer/assets/app-icon-light-256.png` (256) | `modesty-mark-small-light.svg` | Topbar, sidebar and widget on light |
 
 - `dark` means "for dark surfaces" (cream body). `light` has a charcoal body.
 - The `small` masters have a wider blade and a tighter crop, because the
   topbar, sidebar and widget show the icon at 22 to 24 px. Use them at 48 px
   and below.
-- To export: `rsvg-convert -w 512 -h 512 <master>.svg -o <file>.png`
+- To export, use the size in the table:
+  `rsvg-convert -w <size> -h <size> <master>.svg -o <file>.png`
 - The Windows Store images come from `desktop/icon.png`. After changing it, run
   `python3 deploy/windows/store/make-icons.py`.
 
@@ -52,6 +53,8 @@ The name beside the mark, on a 600x200 canvas:
 |---|---|---|
 | `renderer/assets/wordmark-light-on-transparent.png` | `modesty-wordmark-dark.svg` | Dark surfaces |
 | `renderer/assets/wordmark-dark-on-transparent.png` | `modesty-wordmark-light.svg` | Light surfaces |
+
+To export: `rsvg-convert -w 600 -h 200 <master>.svg -o <file>.png`
 
 A new split chat pane shows it above the heading. The main empty screen does
 not, because the topbar carries the brand there. The letters are Chakra Petch

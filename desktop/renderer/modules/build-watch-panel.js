@@ -434,10 +434,15 @@
         wireContainer(container);
         wrap = container.querySelector('.bw-panel-wrap[data-bw-live="1"]');
         state.iframeEl = wrap.querySelector('#bw-preview-iframe');
-        state.iframeEl.addEventListener('load', () => {
+        const frame = state.iframeEl;
+        frame.addEventListener('load', () => {
           pushThemeToIframe();
           syncIframe();
           setTimeout(pushThemeToIframe, 180);
+          // WebKitGTK can fire load before the page script is listening. Sync once
+          // more so the pane does not sit on the empty state. Time it from load, not
+          // from the start of loading, so a slow page still gets it.
+          setTimeout(() => { if (state.iframeEl === frame) syncIframe(); }, 600);
         });
         const url = buildFrameUrl(state.activeView);
         state.loadedUrl = url;

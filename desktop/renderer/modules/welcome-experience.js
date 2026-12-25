@@ -1311,7 +1311,6 @@
   async function init(host) {
     state.host = host || {};
     el('set-open-welcome-tour')?.addEventListener('click', () => open({ plate: 'intro' }));
-    el('empty-replay-welcome-btn')?.addEventListener('click', () => open({ plate: 'intro' }));
 
     applyPersonalizedEmptyState();
 

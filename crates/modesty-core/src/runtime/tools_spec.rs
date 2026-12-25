@@ -101,7 +101,7 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "terminal",
-                        "description": "Run a shell command in the workspace (read-only probes may execute via Basalt TIR; mutations and tests run on host).",
+                        "description": "Run a shell command in the workspace (read-only probes may execute via Basalt TIR; mutations and tests run on host). To wait for something, poll it so the call returns when it is ready (`timeout 120 bash -c 'until <check>; do sleep 1; done'`) instead of a fixed `sleep`. For recursive text search use `rg` on named folders, not `grep -r` over the home folder.",
                         "parameters": {
                             "type": "object",
                             "properties": {

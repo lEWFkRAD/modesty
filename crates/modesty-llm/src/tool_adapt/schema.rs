@@ -704,7 +704,7 @@ fn rewrite_non_tir_tool_description(name: &str, spec: &mut Value) {
             "Search workspace files by regex pattern (`target='content'`) or filename glob (`target='files'`).",
         ),
         "terminal" => Some(
-            "Run a shell command in the workspace (git, tests, builds, scripts, inspection). Batch related read-only checks into one command where sensible.",
+            "Run a shell command in the workspace (git, tests, builds, scripts, inspection). Batch related read-only checks into one command where sensible. To wait for something, poll it so the call returns when it is ready (`timeout 120 bash -c 'until <check>; do sleep 1; done'`) instead of a fixed `sleep`. For recursive text search use `rg` on named folders, not `grep -r` over the home folder.",
         ),
         "apply_verified_diff" => Some(
             "Apply a unified diff atomically to the workspace (with automatic backup and rollback on error).",

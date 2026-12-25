@@ -195,6 +195,7 @@ pub(crate) fn truncate_to_width(s: &str, max_width: usize) -> String {
 }
 
 mod artifacts;
+mod audit_check;
 mod clipboard_img;
 mod dark;
 mod dictate;
@@ -218,6 +219,7 @@ mod wrap;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use audit_check::Reply;
 pub(crate) use input::{handle_key, handle_paste, short_id, spawn_github_install_task};
 #[cfg(test)]
 pub(crate) use markdown::build_conversation_lines;
@@ -228,9 +230,9 @@ pub(crate) use selection::{
     selection_style, Selection,
 };
 pub(crate) use state::{
-    audit_verify_async, cycle_thinking, load_session_into_state, persist_model_thinking,
-    scrub_sentinel_case, scrub_stream_event, ActiveModal, AppState, EffectEntry, LatestCheckpoint,
-    Message, PastedChunk, Role, SubagentChip, SubagentModalInput, UpdateModalState, UpdatePhase,
+    cycle_thinking, load_session_into_state, persist_model_thinking, scrub_sentinel_case,
+    scrub_stream_event, ActiveModal, AppState, EffectEntry, LatestCheckpoint, Message, PastedChunk,
+    Role, SubagentChip, SubagentModalInput, UpdateModalState, UpdatePhase,
 };
 pub(crate) use themes::{
     brighten_rgb, lerp_rgb, modesty_header_lines, render_geometric_mouse_lines, rgb_of,
@@ -302,7 +304,6 @@ pub async fn run_tui(
     let mut terminal = Terminal::new(backend)?;
 
     let active_scope = runtime.resolve_scope(Some(&sid)).await.unwrap_or_default();
-    let audit_report = audit_verify_async(&runtime).await;
     let open_sentinels: Vec<SentinelCase> = runtime
         .list_sentinel_cases(Some("open"))
         .await
@@ -313,12 +314,10 @@ pub async fn run_tui(
 
     let mut state = AppState {
         session_id: Some(sid.clone()),
-        basalt: Some(runtime.basalt.fetch_status().await),
         auto_approve: runtime.effects.is_auto_approve(),
         active_model: runtime.active_model().await,
         thinking_level: runtime.active_thinking_level().await,
         active_scope,
-        audit_report,
         open_sentinels,
         theme: TuiTheme::AfterDark,
         smooth_reveal: true,
@@ -327,6 +326,8 @@ pub async fn run_tui(
         cell_metrics,
         ..Default::default()
     };
+    // Runs while the first frame is drawn; the header says "checking" until it ends.
+    state.audit_check.request(&runtime.effects, Reply::Seal);
     ease::load(&mut state, &runtime.data_dir_path());
     if std::env::var_os("SSH_CONNECTION").is_some()
         || std::env::var_os("MODESTY_REDUCED_MOTION").is_some()
@@ -400,7 +401,7 @@ pub async fn run_tui(
     let mut basalt_tick = tokio::time::interval(Duration::from_secs(4));
     basalt_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-    // Run full SHA-256 audit chain verification every 30s (off the UI thread) rather than every 4s.
+    // Run full SHA-256 audit chain verification every 30s, on its own thread.
     let mut audit_tick = tokio::time::interval(Duration::from_secs(30));
     audit_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -416,7 +417,8 @@ pub async fn run_tui(
 
     let mut last_attention = "";
     let mut last_title_sid: Option<String> = state.session_id.clone();
-    // Background non-blocking Basalt status poll channel so slow/offline Basalt never freezes TUI input.
+    // Background non-blocking Basalt status poll channel so slow/offline Basalt never
+    // freezes TUI input or holds back the first frame.
     let (basalt_tx, mut basalt_rx) = tokio::sync::mpsc::channel::<BasaltStatus>(2);
     let basalt_poll_in_flight = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
 
@@ -741,7 +743,10 @@ pub async fn run_tui(
                     .collect();
             }
             _ = audit_tick.tick() => {
-                state.audit_report = audit_verify_async(&runtime).await;
+                state.audit_check.request(&runtime.effects, Reply::Seal);
+            }
+            outcome = state.audit_check.wait(), if state.audit_check.in_flight() => {
+                audit_check::finish(&mut state, &runtime.effects, outcome);
             }
         }
     };

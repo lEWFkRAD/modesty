@@ -1,12 +1,13 @@
 //! Append-only SHA-256 hash-chained SQLite audit log.
 
 use anyhow::{Context, Result};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditRecord {
@@ -96,6 +97,8 @@ pub fn compute_audit_hash(prev_hash: &str, rec: &AuditRecord) -> String {
 
 pub struct AuditLog {
     pub(crate) conn: Mutex<Connection>,
+    /// The database file, or `None` for an in-memory log.
+    file: Option<PathBuf>,
 }
 
 impl AuditLog {
@@ -158,8 +161,10 @@ impl AuditLog {
         ensure_audit_column("prev_hash", "TEXT NOT NULL DEFAULT ''")?;
         ensure_audit_column("entry_hash", "TEXT NOT NULL DEFAULT ''")?;
         ensure_audit_column("hash_version", "INTEGER NOT NULL DEFAULT 1")?;
+        let file = conn.path().filter(|p| !p.is_empty()).map(PathBuf::from);
         Ok(Self {
             conn: Mutex::new(conn),
+            file,
         })
     }
 
@@ -246,8 +251,23 @@ impl AuditLog {
     /// Walk every row ordered by `rowid ASC` and strictly verify the SHA-256 hash chain.
     /// Pre-chain legacy rows (both `prev_hash` and `entry_hash` empty before chaining began)
     /// are counted honestly in `legacy_unhashed`; every chained row is verified strictly.
+    ///
+    /// The walk reads every row, so on a file it uses its own read-only connection. Holding the
+    /// shared one would make each audited action wait until the whole log has been hashed.
     pub fn verify_chain(&self) -> Result<AuditVerifyReport> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(file) = &self.file else {
+            return Self::verify_rows(&self.conn.lock().unwrap_or_else(|e| e.into_inner()));
+        };
+        let reader = Connection::open_with_flags(
+            file,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .context("opening audit log for verification")?;
+        reader.busy_timeout(Duration::from_secs(5))?;
+        Self::verify_rows(&reader)
+    }
+
+    fn verify_rows(conn: &Connection) -> Result<AuditVerifyReport> {
         let mut stmt = conn.prepare(
             "SELECT rowid, id, ts, session_id, kind, summary, decision, ok, output_preview, prev_hash, entry_hash, hash_version
              FROM audit_log ORDER BY rowid ASC",

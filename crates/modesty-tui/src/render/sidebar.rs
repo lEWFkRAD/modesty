@@ -90,6 +90,7 @@ pub(crate) fn render_sidebar(f: &mut Frame, area: Rect, state: &AppState) {
         }
         Some(b) if b.reachable && b.telemetry => (0, "no GPU".to_string()),
         Some(b) if b.reachable => (0, "remote".to_string()),
+        None => (0, "connecting".to_string()),
         _ => (0, "offline".to_string()),
     };
 

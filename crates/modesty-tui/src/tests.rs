@@ -1024,6 +1024,14 @@ fn gpu_status_labels_distinguish_offline_remote_and_telemetry() {
         buffer_text(&term)
     };
 
+    // No answer yet: the backend is not known to be offline.
+    let waiting = render_with(None);
+    assert!(
+        waiting.matches("connecting").count() >= 2,
+        "got:\n{waiting}"
+    );
+    assert!(!waiting.contains("offline"), "got:\n{waiting}");
+
     // Backend unreachable: both places say offline.
     let down = render_with(Some(modesty_core::BasaltStatus::default()));
     assert!(down.contains("offline"), "got:\n{down}");

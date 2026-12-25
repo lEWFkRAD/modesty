@@ -101,6 +101,19 @@ def validate(store_dir: pathlib.Path) -> list[str]:
                     if dt.attrib.get(attr) != expected_ref:
                         errors.append(f"DefaultTile@{attr} expected {expected_ref!r}, got {dt.attrib.get(attr)!r}")
 
+    # Tile logos belong on <uap:DefaultTile>. MakeAppx rejects the whole package
+    # when one sits on <uap:VisualElements> itself.
+    for each_app in root.findall("appx:Applications/appx:Application", NS):
+        each_ve = each_app.find("uap:VisualElements", NS)
+        if each_ve is None:
+            continue
+        for attr in ("Wide310x150Logo", "Square310x310Logo", "Square71x71Logo"):
+            if attr in each_ve.attrib:
+                errors.append(
+                    f"Application {each_app.attrib.get('Id')!r}: {attr} must be on <uap:DefaultTile>, "
+                    "not on <uap:VisualElements>"
+                )
+
     caps = root.find("appx:Capabilities", NS)
     if caps is None:
         errors.append("missing <Capabilities>")

@@ -34,6 +34,9 @@ def main():
     ok &= check(".gguf" in build and "Model pack must not be bundled" in build,
                 "build-msix.ps1 rejects a bundled model pack (first-run download)")
 
+    # The release builders sign with a password-protected certificate.
+    ok &= check("[string]$CertPassword" in build, "build-msix.ps1 accepts -CertPassword")
+
     test = (STORE / "test-msix.ps1").read_text(encoding="utf-8")
     for needle in ("Add-AppxPackage", "Remove-AppxPackage", "Assert-PackageAbsent", "--version", "FreshProfile"):
         ok &= check(needle in test, f"test-msix.ps1 covers {needle}")

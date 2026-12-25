@@ -8,6 +8,7 @@ param(
     [string]$MakeAppx = "",
     [string]$SignTool = "",
     [string]$CertPath = "",
+    [string]$CertPassword = "",
     [switch]$SkipTimestamp,
     [switch]$RegenerateIcons,
     # Build a .msixupload (zip containing the .msix) for Microsoft Store

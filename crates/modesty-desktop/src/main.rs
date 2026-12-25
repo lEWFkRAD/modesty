@@ -1393,6 +1393,34 @@ fn handle_ipc(ctx: IpcCtx<'_>, id: u64, cmd: &str, args: Value) {
     }
 }
 
+const BRIDGE_KEY_SLOT: &str = "__MODESTY_BRIDGE_KEY__";
+
+/// A fresh secret for this run. The bridge script carries it and the shell
+/// refuses any command without it. WebKitGTK lets a frame inside the page post
+/// to the same message handler as the page, and the message does not say which
+/// frame sent it, so this is what keeps a piece on the stage from giving the
+/// shell commands.
+fn new_bridge_key() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    (0..4u64)
+        .map(|i| {
+            // Each `RandomState` is keyed from the operating system's random source.
+            let mut hasher = RandomState::new().build_hasher();
+            hasher.write_u64(i);
+            format!("{:016x}", hasher.finish())
+        })
+        .collect()
+}
+
+fn bridge_script(key: &str) -> String {
+    BRIDGE_JS.replace(BRIDGE_KEY_SLOT, key)
+}
+
+fn ipc_key_matches(message: &Value, key: &str) -> bool {
+    !key.is_empty() && message.get("key").and_then(|k| k.as_str()) == Some(key)
+}
+
 fn allow_navigation(url: &str) -> bool {
     url.starts_with("modesty://localhost/")
         // WebView2 maps the custom protocol to this local origin.
@@ -1669,6 +1697,7 @@ fn main() -> wry::Result<()> {
         "modesty://localhost/renderer/index.html"
     };
 
+    let bridge_key = new_bridge_key();
     let builder = WebViewBuilder::new()
         .with_user_agent(format!("ModestyDesktop/{APP_VERSION}"))
         // Default-deny microphone, camera, and screen capture until the user
@@ -1686,7 +1715,7 @@ fn main() -> wry::Result<()> {
         .with_transparent(widget_mode || glass_window)
         .with_clipboard(true)
         .with_focused(true)
-        .with_initialization_script(BRIDGE_JS)
+        .with_initialization_script(bridge_script(&bridge_key))
         .with_custom_protocol("modesty".into(), move |_id, req| {
             let path = req.uri().path();
             if debug_protocol {
@@ -1701,6 +1730,9 @@ fn main() -> wry::Result<()> {
         })
         .with_ipc_handler(move |req| {
             if let Ok(v) = serde_json::from_str::<Value>(req.body()) {
+                if !ipc_key_matches(&v, &bridge_key) {
+                    return;
+                }
                 if let (Some(id), Some(cmd)) = (
                     v.get("id").and_then(|x| x.as_u64()),
                     v.get("cmd").and_then(|x| x.as_str()),
@@ -1896,6 +1928,31 @@ mod tests {
             );
         }
         assert!(allow_navigation("about:blank"));
+    }
+
+    #[test]
+    fn bridge_commands_need_this_runs_key() {
+        let key = new_bridge_key();
+        assert_eq!(key.len(), 64);
+        assert!(key.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(key, new_bridge_key());
+
+        let script = bridge_script(&key);
+        assert!(script.contains(&key));
+        assert!(!script.contains(BRIDGE_KEY_SLOT));
+        assert_eq!(BRIDGE_JS.matches(BRIDGE_KEY_SLOT).count(), 1);
+
+        let signed = serde_json::json!({ "id": 1, "cmd": "window:close", "key": key });
+        assert!(ipc_key_matches(&signed, &key));
+        for bad in [
+            serde_json::json!({ "id": 1, "cmd": "window:close" }),
+            serde_json::json!({ "id": 1, "cmd": "window:close", "key": "" }),
+            serde_json::json!({ "id": 1, "cmd": "window:close", "key": BRIDGE_KEY_SLOT }),
+            serde_json::json!({ "id": 1, "cmd": "window:close", "key": 7 }),
+        ] {
+            assert!(!ipc_key_matches(&bad, &key), "{bad}");
+        }
+        assert!(!ipc_key_matches(&serde_json::json!({ "key": "" }), ""));
     }
 
     #[test]

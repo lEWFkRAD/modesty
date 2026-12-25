@@ -3,6 +3,9 @@
   if (window.__modestyBridgeInstalled) return;
   window.__modestyBridgeInstalled = true;
 
+  // Set by the shell at startup. Only this script, which runs in the window's own
+  // page and never in a frame inside it, can sign a command.
+  const KEY = '__MODESTY_BRIDGE_KEY__';
   let seq = 0;
   const pending = new Map();
   const listeners = new Map();
@@ -28,7 +31,7 @@
     return new Promise((resolve, reject) => {
       pending.set(id, { resolve, reject });
       try {
-        window.ipc.postMessage(JSON.stringify({ id, cmd, args }));
+        window.ipc.postMessage(JSON.stringify({ id, cmd, args, key: KEY }));
       } catch (err) {
         pending.delete(id);
         reject(err);

@@ -53,6 +53,9 @@ test('MOD-39 cross-device sync never clobbers local state', () => {
 
   // Re-render only when the freshness signature actually changed.
   assert.match(body, /sig === renderedSessionSig\) return;/, 'no-op when nothing changed');
+
+  // A chat that is still loading is not downloaded a second time beside it.
+  assert.match(body, /if \(loadingSession === currentSession\) return;/, 'must wait for a load that is under way');
 });
 
 test('MOD-39 freshness baseline stays aligned after local turns', () => {

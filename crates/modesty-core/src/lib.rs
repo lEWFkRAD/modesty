@@ -148,8 +148,8 @@ pub use sites::{
 pub use store::{
     asset_group_for_kind, legacy_artifact_id, normalize_session_origin, Asset, AssetBody,
     AssetContent, AssetCraft, AssetQuery, AssetVersion, ChatAttachment, ChatImage, ChatMessage,
-    ChatPage, ChatPageRequest, ChatRow, CraftSource, CraftStep, CraftUse, MessageImage,
-    NewOpenLoop, OpenLoop, SentinelSuppressionRule, SessionStore, SessionSummary,
+    ChatPage, ChatPageRequest, ChatRow, ChatSummary, CraftSource, CraftStep, CraftUse,
+    MessageImage, NewOpenLoop, OpenLoop, SentinelSuppressionRule, SessionStore, SessionSummary,
     MAX_ASSET_BLOB_BYTES,
 };
 pub use subagents::{

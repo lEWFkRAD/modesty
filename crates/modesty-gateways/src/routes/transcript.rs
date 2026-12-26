@@ -22,6 +22,8 @@ pub(crate) struct MessagesQuery {
     limit: Option<usize>,
     before: Option<i64>,
     after: Option<String>,
+    /// `1` adds `chars` and `last_prompt` to a page that comes with `reset`.
+    summary: Option<u8>,
 }
 
 impl MessagesQuery {
@@ -30,6 +32,7 @@ impl MessagesQuery {
             limit: self.limit.map(|n| n.clamp(1, MAX_PAGE_ROWS)),
             before: self.before,
             after: self.after,
+            summary: self.summary == Some(1),
         }
     }
 }
@@ -75,13 +78,18 @@ pub(crate) fn chat_page_json(session_id: &str, page: ChatPage) -> Value {
             Value::Object(row)
         })
         .collect();
-    json!({
+    let mut reply = json!({
         "messages": messages,
         "cursor": page.cursor,
         "total": page.total,
         "older": page.older,
         "reset": page.reset,
-    })
+    });
+    if let Some(summary) = page.summary {
+        reply["chars"] = json!(summary.chars);
+        reply["last_prompt"] = json!(summary.last_prompt);
+    }
+    reply
 }
 
 #[derive(Deserialize)]
@@ -273,6 +281,12 @@ mod tests {
         let above = gw.chat(&format!("&limit=1&before={older}")).await;
         assert_eq!(above["messages"][0], page["messages"][0]);
         assert_eq!(above["older"], Value::Null);
+
+        // The question is on the page above, so the summary carries it.
+        let summed = gw.chat("&limit=1&summary=1").await;
+        assert_eq!(summed["chars"], "look".len() + "a cat".len());
+        assert_eq!(summed["last_prompt"], "look");
+        assert!(tail.get("chars").is_none());
 
         for (path, status) in [
             (format!("/api/sessions/{}/messages?view=x", gw.sid), 400),

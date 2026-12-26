@@ -307,10 +307,7 @@
       return divider;
     }
 
-    function appendPaneMessage(pane, role, content, reasoningText) {
-      const col = pane.el.querySelector('.split-chat-messages');
-      if (!col) return null;
-
+    function buildPaneMessage(pane, role, content, reasoningText) {
       const row = document.createElement('div');
       row.className = `msg-row ${role}`;
 
@@ -370,16 +367,48 @@
         row.appendChild(actions);
       }
 
+      return row;
+    }
+
+    function appendPaneMessage(pane, role, content, reasoningText) {
+      const col = pane.el.querySelector('.split-chat-messages');
+      if (!col) return null;
+      const row = buildPaneMessage(pane, role, content, reasoningText);
       col.appendChild(row);
       syncPaneEmptyLayout(pane);
       scrollPaneBottom(pane, role === 'user');
       return row;
     }
 
+    function openPaneTranscript(pane, sid) {
+      return window.ModestyTranscript.open({
+        sid,
+        column: pane.el.querySelector('.split-chat-messages'),
+        scroller: pane.el.querySelector('.split-chat-scroll'),
+        apiFetch: (path) => host.apiFetch(path),
+        drawRow: (m) => {
+          const text = typeof m.content === 'string'
+            ? m.content
+            : (Array.isArray(m.content) ? m.content : []).map((p) => (typeof p === 'string' ? p : (p?.text || ''))).filter(Boolean).join('\n');
+          const reasoning = (m.reasoning_content || '').trim();
+          const isUser = m.role === 'user';
+          if (m.role === 'assistant' && !text.trim() && !reasoning) return null;
+          return {
+            el: buildPaneMessage(pane, isUser ? 'user' : 'assistant', text, reasoning),
+            chars: text.length + reasoning.length,
+            prompt: isUser ? text.trim() : '',
+          };
+        },
+        isPinned: () => pane.pinnedToBottom,
+      });
+    }
+
     function resetPaneView(pane) {
       const col = pane.el.querySelector('.split-chat-messages');
       const empty = pane.el.querySelector('.split-empty-state');
       if (!col) return;
+      pane.transcript?.close();
+      pane.transcript = null;
       col.innerHTML = '';
       if (empty) {
         empty.classList.remove('hidden');
@@ -457,46 +486,41 @@
       const col = pane.el.querySelector('.split-chat-messages');
       const empty = pane.el.querySelector('.split-empty-state');
       if (!col) return;
-      col.innerHTML = '';
-      if (empty) {
-        empty.classList.add('hidden');
-        col.appendChild(empty);
+      const known = pane.transcript?.sid === id ? pane.transcript : null;
+      const tx = known || openPaneTranscript(pane, id);
+      if (!known) {
+        pane.transcript?.close();
+        pane.transcript = tx;
+        col.innerHTML = '';
+        if (empty) {
+          empty.classList.add('hidden');
+          col.appendChild(empty);
+        }
       }
 
-      const fetchPaneMessages = async () => {
-        try {
-          const r = await host.apiFetch(`/api/sessions/${encodeURIComponent(id)}/messages`);
-          if (r.ok) {
-            const parsed = await r.json().catch(() => []);
-            if (Array.isArray(parsed)) return parsed;
-          }
-        } catch {}
-        return [];
-      };
-      let msgs = await fetchPaneMessages();
-      if (pane.sessionId !== id) return;
+      let page = await tx.fetchNew();
+      if (pane.sessionId !== id || pane.transcript !== tx) return;
       let liveEntry = activePaneStreams.get(id) || null;
       if (hadLiveStreamBeforeFetch && !liveEntry) {
-        msgs = await fetchPaneMessages();
-        if (pane.sessionId !== id) return;
+        page = (await tx.fetchNew()) || page;
+        if (pane.sessionId !== id || pane.transcript !== tx) return;
         liveEntry = activePaneStreams.get(id) || null;
       }
-
-      let count = 0;
-      pane.lastUserPrompt = '';
-      for (const m of msgs) {
-        if (m.role === 'system' || m.role === 'tool') continue;
-        let text = '';
-        if (typeof m.content === 'string') text = m.content;
-        else if (Array.isArray(m.content)) {
-          text = m.content.map((p) => (typeof p === 'string' ? p : (p?.text || ''))).filter(Boolean).join('\n');
+      // Without an answer, or without news, what is on screen stays.
+      const place = known ? tx.place() : null;
+      if (known && (!page || !tx.apply(page))) return;
+      if (!known && page) tx.apply(page);
+      pane.lastUserPrompt = tx.lastPrompt();
+      let count = tx.size();
+      const settle = () => {
+        if (place) {
+          tx.restore(place);
+        } else {
+          scrollPaneBottom(pane, true);
+          requestAnimationFrame(() => scrollPaneBottom(pane, true));
         }
-        const reasoning = (m.reasoning_content || '').trim();
-        if (m.role === 'assistant' && !text.trim() && !reasoning) continue;
-        if (m.role === 'user' && text.trim()) pane.lastUserPrompt = text.trim();
-        appendPaneMessage(pane, m.role === 'user' ? 'user' : 'assistant', text, reasoning);
-        count++;
-      }
+        tx.checkTop();
+      };
       liveEntry = activePaneStreams.get(id) || null;
       if (liveEntry) {
         liveEntry.pane = pane;
@@ -513,15 +537,13 @@
           }
         }
         syncPaneEmptyLayout(pane);
-        scrollPaneBottom(pane, true);
-        requestAnimationFrame(() => scrollPaneBottom(pane, true));
+        settle();
         syncPaneStreamUi(pane);
       } else if (count === 0) {
         resetPaneView(pane);
       } else {
         syncPaneEmptyLayout(pane);
-        scrollPaneBottom(pane, true);
-        requestAnimationFrame(() => scrollPaneBottom(pane, true));
+        settle();
       }
     }
 
@@ -1066,6 +1088,7 @@
         const keepId = firstExtra.sessionId;
         const keepTitle = firstExtra.title || 'Chat';
         detachPaneStream(firstExtra);
+        firstExtra.transcript?.close();
         firstExtra.resizeObserver?.disconnect();
         firstExtra.resizeObserver = null;
         firstExtra.dividerEl?.remove();
@@ -1085,6 +1108,7 @@
       if (idx === -1) return;
       const [removed] = panes.splice(idx, 1);
       detachPaneStream(removed);
+      removed.transcript?.close();
       removed.resizeObserver?.disconnect();
       removed.resizeObserver = null;
       removed.dividerEl?.remove();
@@ -1485,6 +1509,7 @@
       while (panes.length) {
         const p = panes.pop();
         detachPaneStream(p);
+        p.transcript?.close();
         p.resizeObserver?.disconnect();
         p.resizeObserver = null;
         p.dividerEl?.remove();

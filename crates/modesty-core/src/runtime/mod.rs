@@ -1012,11 +1012,11 @@ impl ModestyRuntime {
                 .unwrap_or_else(|_| jobs::JobStore::in_memory().expect("jobs in-memory")),
         );
         let sessions = Arc::new(store);
-        let subagents = Arc::new(SubagentManager::with_sessions(
+        let subagents = SubagentManager::with_sessions(
             SUBAGENT_MAX_CONCURRENT,
             SUBAGENT_MAX_DEPTH,
             Arc::clone(&sessions),
-        ));
+        );
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             let s_reconcile = Arc::clone(&sessions);
             rt.spawn(async move {
@@ -1508,6 +1508,22 @@ impl ModestyRuntime {
         };
         let turn_cancelled = ctrl.map(|c| c.signal_cancel()).unwrap_or(false);
         asks_cancelled || turn_cancelled
+    }
+
+    /// Delete a chat and end what still works for it: its running turn and its subagents.
+    pub async fn delete_session(&self, session_id: &str) -> Result<bool> {
+        let turn_lock = Arc::clone(&self.session_turn_control(session_id).turn_lock);
+        self.cancel_active_turn(session_id);
+        // While this lock is held, no turn of the chat can start another subagent.
+        let turn_ended = tokio::time::timeout(Duration::from_secs(3), turn_lock.lock_owned()).await;
+        if turn_ended.is_err() {
+            tracing::warn!("the turn of the deleted chat {session_id} has not ended yet");
+        }
+        let killed = self.subagents.kill_all_for_session(session_id, None).await;
+        for error in killed.into_iter().filter_map(Result::err) {
+            tracing::warn!("a subagent of the deleted chat {session_id} may still run: {error}");
+        }
+        self.sessions.delete_session(session_id).await
     }
 
     /// Return the list of session IDs that currently have an active turn running in memory.

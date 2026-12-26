@@ -446,7 +446,6 @@ pub(crate) async fn api_delete_session(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let deleted = rt
-        .sessions
         .delete_session(&id)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -517,5 +516,72 @@ pub(crate) async fn api_messages(
             );
             Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn deleting_a_chat_stops_its_turn_and_its_subagents_only() {
+        let dir = tempfile::tempdir().unwrap();
+        // The model accepts a connection and never answers, so turns and subagents keep running.
+        let model = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = modesty_core::ModestyConfig {
+            data_dir: dir.path().to_string_lossy().to_string(),
+            cwd: dir.path().to_string_lossy().to_string(),
+            base_url: format!("http://{}/v1", model.local_addr().unwrap()),
+            // Nothing may reach the memory service of the machine that runs the tests.
+            hindsight_url: "http://127.0.0.1:9".to_string(),
+            hindsight_auto_retain: false,
+            ..Default::default()
+        };
+        tokio::spawn(async move {
+            let mut open = Vec::new();
+            while let Ok((stream, _)) = model.accept().await {
+                open.push(stream);
+            }
+        });
+        let vault = modesty_secrets::SecretVault::in_memory();
+        let rt = ModestyRuntime::init(config, vault).unwrap();
+        let mut chats = Vec::new();
+        for title in ["deleted", "kept"] {
+            let chat = rt.sessions.create_session(title).await.unwrap();
+            let req = modesty_core::SubagentSpawnRequest {
+                parent_session_id: chat.clone(),
+                role: "research".to_string(),
+                persona: String::new(),
+                prompt: "look around".to_string(),
+                context: None,
+                read_only: None,
+                max_steps: 5,
+                execution_timeout_secs: 120,
+                model: None,
+                thinking_level: None,
+                allowed_tools: None,
+                cwd: None,
+            };
+            let id = rt.spawn_subagent_direct(req, None).await.unwrap().id;
+            let (turn, chat_id) = (Arc::clone(&rt), chat.clone());
+            let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+            tokio::spawn(async move { turn.run_turn(&chat_id, "hello", tx).await });
+            chats.push((chat, id));
+        }
+        while rt.active_session_ids().len() < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+
+        let (deleted, kept) = (&chats[0], &chats[1]);
+        let reply = api_delete_session(State(Arc::clone(&rt)), Path(deleted.0.clone()))
+            .await
+            .unwrap();
+        assert_eq!(reply.0["deleted"], true);
+        let list = rt.subagents.list().await;
+        let status = |id: &str| list.iter().find(|i| i.id == id).unwrap().status.clone();
+        assert_eq!(status(&deleted.1), "killed");
+        assert_eq!(status(&kept.1), "running");
+        assert_eq!(rt.active_session_ids(), std::slice::from_ref(&kept.0));
+        assert!(!rt.sessions.session_exists(&deleted.0).await.unwrap());
     }
 }

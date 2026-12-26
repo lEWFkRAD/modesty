@@ -117,6 +117,11 @@ impl SessionStore {
                 "UPDATE subagent_runs SET info_json = ?1, updated_at = ?2, owner_id = ?3 WHERE id = ?4",
                 params![serde_json::to_string(&claimed)?, claimed_at, me, id],
             )?;
+            // A request to an earlier run must not reach this one.
+            tx.execute(
+                "DELETE FROM subagent_requests WHERE subagent_id = ?1",
+                params![id],
+            )?;
             tx.commit()?;
             Ok(Some(SubagentClaim {
                 info,
@@ -293,6 +298,7 @@ impl SessionStore {
                     params![serde_json::to_string(&info)?, now, id, raw, owner_id],
                 )?;
             }
+            super::subagent_requests::sweep_requests(conn, &owners)?;
             owners.sweep()?;
             Ok(count)
         })
@@ -307,6 +313,7 @@ mod tests {
     use rusqlite::Connection;
 
     use super::*;
+    use crate::subagents::requests::tests::process;
 
     // Locks belong to an open file, not to a process, so two stores on one data directory behave
     // like two processes, and dropping a store behaves like the end of its process.
@@ -445,25 +452,6 @@ mod tests {
 
     fn refusal<T>(result: Result<T>) -> String {
         result.err().expect("must be refused").to_string()
-    }
-
-    /// A Modesty process on `dir`. Its model accepts a connection and never answers, so a subagent
-    /// that starts keeps running.
-    async fn process(dir: &Path) -> Arc<crate::ModestyRuntime> {
-        let model = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let config = crate::ModestyConfig {
-            data_dir: dir.to_string_lossy().to_string(),
-            cwd: dir.to_string_lossy().to_string(),
-            base_url: format!("http://{}/v1", model.local_addr().unwrap()),
-            ..Default::default()
-        };
-        tokio::spawn(async move {
-            let mut open = Vec::new();
-            while let Ok((stream, _)) = model.accept().await {
-                open.push(stream);
-            }
-        });
-        crate::ModestyRuntime::init(config, modesty_secrets::SecretVault::in_memory()).unwrap()
     }
 
     async fn steer(rt: &crate::ModestyRuntime, id: &str) -> Result<(bool, SubagentInfo)> {

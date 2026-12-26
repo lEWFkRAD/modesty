@@ -42,6 +42,7 @@ flate2 = "1.1"
 [dev-dependencies]
 modesty-relay = { path = "../modesty-relay" }
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

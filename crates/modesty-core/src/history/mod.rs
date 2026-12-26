@@ -1268,6 +1268,12 @@ pub(crate) fn is_polling_tool_call(tool_name: &str, args: &Value) -> bool {
             "wait" | "inspect" | "poll" | "logs" | "status" | "list"
         );
     }
+    if tool_name == "terminal" {
+        return args
+            .get("command")
+            .and_then(|v| v.as_str())
+            .is_some_and(crate::runtime::turn_loop::is_waiting_shell_cmd);
+    }
     false
 }
 
@@ -1313,17 +1319,84 @@ pub(crate) fn is_stateful_cua_tool_call(tool_name: &str, args: &Value) -> bool {
     false
 }
 
+/// How often one exact call may run again in a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RepeatClass {
+    /// Waiting on something else to finish.
+    Poll,
+    /// Desktop actions where the same click twice is two steps.
+    StatefulCua,
+    /// Reads that are normally asked again, such as a snapshot or a status.
+    Repeatable,
+    /// Any other call that changes nothing. Judged by whether its result still changes.
+    Read,
+    /// Everything that writes, sends or is unknown. Its result says nothing about whether
+    /// doing it again is wanted, so it stays on a fixed count.
+    Act,
+}
+
+impl RepeatClass {
+    fn of(tool_name: &str, args: &Value, plugin_read_only: Option<bool>) -> Self {
+        if is_polling_tool_call(tool_name, args) {
+            return Self::Poll;
+        }
+        if is_stateful_cua_tool_call(tool_name, args) {
+            return Self::StatefulCua;
+        }
+        if is_read_only_repeatable_tool(tool_name) || plugin_read_only == Some(true) {
+            return Self::Repeatable;
+        }
+        let reads = if tool_name == "terminal" {
+            args.get("command")
+                .and_then(|v| v.as_str())
+                .is_some_and(crate::runtime::turn_loop::is_read_only_shell_cmd)
+        } else {
+            crate::parallel_tools::classify_tool_mutability(tool_name, args, plugin_read_only)
+                == crate::parallel_tools::ToolMutability::ReadOnly
+        };
+        if reads {
+            Self::Read
+        } else {
+            Self::Act
+        }
+    }
+
+    fn changes_nothing(self) -> bool {
+        matches!(self, Self::Poll | Self::Repeatable | Self::Read)
+    }
+}
+
+/// What one exact `(tool, arguments)` call has done so far in this turn.
+#[derive(Debug)]
+struct CallRecord {
+    class: RepeatClass,
+    /// Times it was let through.
+    runs: usize,
+    /// Runs in a row that returned the same result. A run with no recorded result counts as
+    /// the same, so a missing result can never keep a loop going.
+    same_result_runs: usize,
+    last_result: Option<u64>,
+}
+
+fn is_file_edit_tool(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "edit_file" | "write_file" | "apply_verified_diff"
+    )
+}
+
 /// Per-turn tool-call doom-loop circuit breaker.
 ///
-/// Catches identical `(tool, canonical_args)` repetition streaks and identical
-/// consecutive tool-error streaks, short-circuits redundant executions, suppresses
-/// repeatedly-stuck tools from the schema sent on subsequent rounds, and forces a
-/// clean wrap-up reply if a model refuses to break out of a loop.
+/// Blocks an exact call that repeats without getting anywhere: the same read with the same
+/// result and no change in between, or the same action again and again. It blocks that call
+/// only; the tool stays usable. A tool is switched off for the turn only when it keeps
+/// failing with the same error or sends broken arguments. A turn that does nothing but
+/// repeat is forced into a wrap-up reply, while new work takes back earlier strikes.
 #[derive(Debug, Default)]
 pub(crate) struct ToolLoopGuard {
     last_call_sig: Option<String>,
     consecutive_same_call: usize,
-    total_call_counts: HashMap<String, usize>,
+    calls: HashMap<String, CallRecord>,
     recent_sigs: std::collections::VecDeque<String>,
     per_tool_error_streaks: HashMap<String, (String, usize)>,
     recent_preambles: std::collections::VecDeque<String>,
@@ -1338,17 +1411,18 @@ pub(crate) struct ToolLoopGuard {
 }
 
 impl ToolLoopGuard {
-    // A second CONSECUTIVE call with identical (tool, canonical args) in the same
-    // turn is a duplicate: nothing ran in between that could change its result, so
-    // it is blocked on first repeat instead of executing again. Non-consecutive
-    // repeats still use TOTAL_SAME_CALL_LIMIT, and polling / stateful tools keep
-    // their higher limits.
+    // A second CONSECUTIVE call with identical (tool, canonical args) in the same turn is a
+    // duplicate: nothing ran in between that could change its result, so the first repeat is
+    // blocked. Other repeats use TOTAL_SAME_CALL_LIMIT, which for reads counts only runs that
+    // returned the same result. Polling, stateful and repeatable tools have higher limits.
     const CONSECUTIVE_CALL_LIMIT: usize = 2;
     const TOTAL_SAME_CALL_LIMIT: usize = 3;
     const POLLING_CONSECUTIVE_LIMIT: usize = 12;
     const CUA_STATEFUL_CONSECUTIVE_LIMIT: usize = 8;
     const READONLY_REPEATABLE_CONSECUTIVE_LIMIT: usize = 8;
     const READONLY_REPEATABLE_TOTAL_LIMIT: usize = 16;
+    /// Ceiling for a read whose result is new every time, such as one that prints the time.
+    const CHANGING_READ_TOTAL_LIMIT: usize = 17;
     const CONSECUTIVE_ERROR_LIMIT: usize = 3;
     const MAX_TOTAL_TRIPS: usize = 4;
     const RECENT_SIG_WINDOW: usize = 20;
@@ -1362,35 +1436,40 @@ impl ToolLoopGuard {
     }
 
     /// Detect repeating multi-tool cycles of period 2..=4 (e.g. `A,B,C,A,B,C`) in `recent_sigs`.
+    /// A cycle in which a read came back with something new is progress, not a loop.
     pub(crate) fn detect_recent_cycle(&self) -> Option<usize> {
         let n = self.recent_sigs.len();
-        for p in 2..=4 {
-            if n < 2 * p {
-                continue;
-            }
-            let mut matched = true;
-            for i in 0..p {
-                if self.recent_sigs[n - p + i] != self.recent_sigs[n - 2 * p + i] {
-                    matched = false;
-                    break;
-                }
-            }
-            if matched {
-                return Some(p);
-            }
-        }
-        None
+        (2..=4).find(|&p| {
+            n >= 2 * p
+                && (0..p).all(|i| {
+                    let sig = &self.recent_sigs[n - p + i];
+                    // The newest call has not run yet, so it has one run fewer to show.
+                    let needed = if i + 1 == p { 1 } else { 2 };
+                    *sig == self.recent_sigs[n - 2 * p + i]
+                        && self.calls.get(sig).is_none_or(|c| {
+                            c.class != RepeatClass::Read || c.same_result_runs >= needed
+                        })
+                })
+        })
+    }
+
+    /// [`Self::check_call`] for a call that is not a plugin tool.
+    #[cfg(test)]
+    pub(crate) fn check_before_exec(&mut self, tool_name: &str, args: &Value) -> Option<String> {
+        self.check_call(tool_name, args, None)
     }
 
     /// Check whether this tool call should be short-circuited BEFORE execution.
-    /// Returns `Some(synthetic_message)` when blocked.
-    pub(crate) fn check_before_exec(&mut self, tool_name: &str, args: &Value) -> Option<String> {
-        let canon_args = canonical_json_string(args);
-        let sig = format!("{tool_name}::{canon_args}");
-        let polling = is_polling_tool_call(tool_name, args);
-        let cua_stateful = !polling && is_stateful_cua_tool_call(tool_name, args);
-        let read_only_repeatable =
-            !polling && !cua_stateful && is_read_only_repeatable_tool(tool_name);
+    /// Returns `Some(synthetic_message)` when blocked. `plugin_read_only` is the registry's
+    /// flag for a plugin tool, and `None` for anything else.
+    pub(crate) fn check_call(
+        &mut self,
+        tool_name: &str,
+        args: &Value,
+        plugin_read_only: Option<bool>,
+    ) -> Option<String> {
+        let sig = format!("{tool_name}::{}", canonical_json_string(args));
+        let class = RepeatClass::of(tool_name, args, plugin_read_only);
 
         if self.last_call_sig.as_deref() == Some(sig.as_str()) {
             self.consecutive_same_call += 1;
@@ -1403,82 +1482,130 @@ impl ToolLoopGuard {
         }
         self.recent_sigs.push_back(sig.clone());
 
-        let total = self.total_call_counts.entry(sig).or_insert(0);
-        *total += 1;
-        let total_hits = *total;
-
-        let already_suppressed = self.suppressed_tools.contains(tool_name);
-        let consec_limit = if polling {
-            Self::POLLING_CONSECUTIVE_LIMIT
-        } else if cua_stateful {
-            Self::CUA_STATEFUL_CONSECUTIVE_LIMIT
-        } else if read_only_repeatable {
-            Self::READONLY_REPEATABLE_CONSECUTIVE_LIMIT
-        } else {
-            Self::CONSECUTIVE_CALL_LIMIT
-        };
-        let total_limit = if polling {
-            Self::POLLING_CONSECUTIVE_LIMIT + 4
-        } else if cua_stateful {
-            Self::CUA_STATEFUL_CONSECUTIVE_LIMIT + 4
-        } else if read_only_repeatable {
-            Self::READONLY_REPEATABLE_TOTAL_LIMIT
-        } else {
-            Self::TOTAL_SAME_CALL_LIMIT
-        };
-        let cycle_period = if polling || cua_stateful || read_only_repeatable {
-            None
-        } else {
-            self.detect_recent_cycle()
-        };
-
-        let tripped = already_suppressed
-            || self.consecutive_same_call >= consec_limit
-            || total_hits >= total_limit
-            || cycle_period.is_some();
-
-        if !tripped {
-            return None;
+        if self.suppressed_tools.contains(tool_name) {
+            self.total_trips += 1;
+            return Some(format!(
+                "[HARNESS LOOP GUARD: `{tool_name}` is switched off for the rest of this turn because it kept failing the same way, so this call was not run. \
+                 Use a different tool, or tell the user what you have and what is blocked.]"
+            ));
         }
+
+        let (consecutive_limit, total_limit) = match class {
+            RepeatClass::Poll => (
+                Self::POLLING_CONSECUTIVE_LIMIT,
+                Self::POLLING_CONSECUTIVE_LIMIT + 4,
+            ),
+            RepeatClass::StatefulCua => (
+                Self::CUA_STATEFUL_CONSECUTIVE_LIMIT,
+                Self::CUA_STATEFUL_CONSECUTIVE_LIMIT + 4,
+            ),
+            RepeatClass::Repeatable => (
+                Self::READONLY_REPEATABLE_CONSECUTIVE_LIMIT,
+                Self::READONLY_REPEATABLE_TOTAL_LIMIT,
+            ),
+            RepeatClass::Read => (
+                Self::CONSECUTIVE_CALL_LIMIT,
+                Self::CHANGING_READ_TOTAL_LIMIT,
+            ),
+            RepeatClass::Act => (Self::CONSECUTIVE_CALL_LIMIT, Self::TOTAL_SAME_CALL_LIMIT),
+        };
+        let cycle_period = matches!(class, RepeatClass::Read | RepeatClass::Act)
+            .then(|| self.detect_recent_cycle())
+            .flatten();
+        let record = self.calls.entry(sig).or_insert(CallRecord {
+            class,
+            runs: 0,
+            same_result_runs: 0,
+            last_result: None,
+        });
+
+        let reason = if let Some(p) = cycle_period {
+            format!(
+                "Blocked repeating {p}-step tool call cycle involving `{tool_name}`. \
+                 The same steps ran before with the same results, and going round again will not change them."
+            )
+        } else if self.consecutive_same_call >= consecutive_limit {
+            if consecutive_limit == Self::CONSECUTIVE_CALL_LIMIT {
+                let wait = if tool_name == "terminal" && class == RepeatClass::Read {
+                    " If you are waiting for something else to change it, wait first: `sleep 20; <the same command>`."
+                } else {
+                    ""
+                };
+                format!(
+                    "Blocked duplicate call to `{tool_name}` with identical arguments. \
+                     This exact call was already made earlier in this turn and nothing has run since, so its result is above.{wait}"
+                )
+            } else {
+                format!(
+                    "Blocked repeated call to `{tool_name}`: the same call {} times in a row.",
+                    self.consecutive_same_call
+                )
+            }
+        } else if class == RepeatClass::Read
+            && record.same_result_runs + 1 >= Self::TOTAL_SAME_CALL_LIMIT
+        {
+            format!(
+                "Blocked repeated call to `{tool_name}` with identical arguments. \
+                 It ran {} times with the same result, and nothing has been changed since.",
+                record.same_result_runs
+            )
+        } else if record.runs + 1 >= total_limit {
+            let why = if class == RepeatClass::Act {
+                ", and it may change things"
+            } else {
+                ""
+            };
+            format!(
+                "Blocked repeated call to `{tool_name}` with identical arguments. \
+                 This exact call already ran {} times in this turn{why}.",
+                record.runs
+            )
+        } else {
+            record.runs += 1;
+            record.same_result_runs += 1;
+            return None;
+        };
 
         self.total_trips += 1;
-        let trips_for_tool = self
-            .tool_trip_counts
-            .entry(tool_name.to_string())
-            .or_insert(0);
-        *trips_for_tool += 1;
-        if *trips_for_tool >= 2 {
-            self.suppressed_tools.insert(tool_name.to_string());
-        }
-
-        if cycle_period.is_none()
-            && !already_suppressed
-            && total_hits < total_limit
-            && self.consecutive_same_call >= consec_limit
-        {
-            return Some(format!(
-                "[HARNESS LOOP GUARD: Blocked duplicate call to `{tool_name}` with identical arguments. \
-                 This exact call was already made earlier in this turn and its result is above — \
-                 re-running it will not produce new information. \
-                 Either switch to a different tool or different arguments to make progress, \
-                 or answer the user directly with what you have.]"
-            ));
-        }
-
-        if let Some(p) = cycle_period {
-            return Some(format!(
-                "[HARNESS LOOP GUARD: Blocked repeating {p}-step tool call cycle involving `{tool_name}`. \
-                 STOP repeating the same command sequence — it will not produce new information. \
-                 Switch to a different approach or answer the user directly with what you have.]"
-            ));
-        }
-
         Some(format!(
-            "[HARNESS LOOP GUARD: Blocked repeated call #{total_hits} to `{tool_name}` with identical arguments. \
-             STOP calling `{tool_name}` — it will not produce new information. \
-             Either switch to a different tool (`read_file`, `search_files`, `list_dir`, `terminal`, etc.) to make progress, \
-             or answer the user directly with what you have.]"
+            "[HARNESS LOOP GUARD: {reason} \
+             Use the result you have, make a different call (`{tool_name}` with other arguments still works), \
+             or answer the user directly.]"
         ))
+    }
+
+    /// Record what a call returned, so a repeat can be judged by its result and not only
+    /// counted. Pass the output as the tool gave it, before any harness text is added.
+    pub(crate) fn note_result(&mut self, tool_name: &str, args: &Value, ok: bool, output: &str) {
+        use std::hash::{Hash, Hasher};
+        let sig = format!("{tool_name}::{}", canonical_json_string(args));
+        let Some(record) = self.calls.get_mut(&sig) else {
+            return;
+        };
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (ok, output).hash(&mut hasher);
+        let result = hasher.finish();
+        if record.last_result.is_some_and(|prev| prev != result) {
+            record.same_result_runs = 1;
+        }
+        record.last_result = Some(result);
+        if !ok {
+            return;
+        }
+        if record.runs == 1 {
+            // A new call that worked is progress, so it takes back one strike.
+            self.total_trips = self.total_trips.saturating_sub(1);
+        }
+        if !record.class.changes_nothing() && !is_file_edit_tool(tool_name) {
+            // Something changed, so what was read before may read differently now.
+            // `record_after_exec` does the same, more broadly, for file edits.
+            let changes_nothing = |calls: &HashMap<String, CallRecord>, sig: &str| {
+                calls.get(sig).is_some_and(|c| c.class.changes_nothing())
+            };
+            self.recent_sigs
+                .retain(|sig| !changes_nothing(&self.calls, sig));
+            self.calls.retain(|_, c| !c.class.changes_nothing());
+        }
     }
 
     /// Record a malformed or truncated tool-call JSON argument error so repeated broken
@@ -1503,7 +1630,7 @@ impl ToolLoopGuard {
     #[cfg(test)]
     pub(crate) fn is_duplicate_call(&self, tool_name: &str, args: &Value) -> bool {
         let sig = format!("{tool_name}::{}", canonical_json_string(args));
-        self.total_call_counts.get(&sig).copied().unwrap_or(0) >= 1
+        self.calls.contains_key(&sig)
     }
 
     /// Record an assistant generation for this turn and report whether it
@@ -1533,7 +1660,7 @@ impl ToolLoopGuard {
     ///
     /// Repeating a plain reply is not a repeated step. That is a finished answer given again
     /// after a harness check, and it should end the turn normally. Polling and stateful
-    /// desktop calls are meant to repeat, so `check_before_exec` alone limits those.
+    /// desktop calls are meant to repeat, so `check_call` alone limits those.
     pub(crate) fn repeats_a_step(&mut self, content: &str, calls: &[(String, Value)]) -> bool {
         let norm = normalize_assistant_output(content);
         let was_step = self.step_outputs.contains(&norm);
@@ -1620,8 +1747,7 @@ impl ToolLoopGuard {
                 tool_name,
                 "edit_file" | "write_file" | "apply_verified_diff"
             ) {
-                self.total_call_counts
-                    .retain(|sig, _| Self::is_mutating_sig(sig));
+                self.calls.retain(|sig, _| Self::is_mutating_sig(sig));
                 self.recent_sigs.retain(|sig| Self::is_mutating_sig(sig));
                 // Re-enable previously suppressed non-mutating verification tools (e.g. `terminal`
                 // after 3 failed `cargo test` runs) once a real file edit has changed workspace state.
@@ -1641,6 +1767,11 @@ impl ToolLoopGuard {
                 self.last_call_sig = None;
             }
             self.per_tool_error_streaks.remove(tool_name);
+            return None;
+        }
+        if tool_name == "terminal" && is_bare_exit_status(output) {
+            // `grep` finding nothing and `test` being false look the same here. Different
+            // commands that fail without a word share no cause.
             return None;
         }
         let err_sig = format!("{tool_name}::{}", classify_tool_error_signature(output));
@@ -1695,6 +1826,15 @@ impl ToolLoopGuard {
                 .collect(),
         )
     }
+}
+
+/// True when a failed command said nothing beyond its exit status.
+fn is_bare_exit_status(output: &str) -> bool {
+    output
+        .trim()
+        .strip_prefix("command failed (")
+        .and_then(|rest| rest.split_once("):"))
+        .is_some_and(|(_, detail)| detail.trim().is_empty())
 }
 
 /// Normalize recurring tool error classes so consecutive failures of the same root cause

@@ -571,7 +571,7 @@ pub(crate) fn is_likely_mutating_shell_cmd(command: &str) -> bool {
     false
 }
 
-fn split_shell_segments(command: &str) -> Vec<String> {
+pub(super) fn split_shell_segments(command: &str) -> Vec<String> {
     let mut segments = Vec::new();
     let mut cur = String::new();
     let mut in_single = false;
@@ -636,12 +636,12 @@ fn split_shell_segments(command: &str) -> Vec<String> {
 }
 
 #[derive(Debug, Default)]
-struct ParsedSegment {
-    words: Vec<String>,
-    redirect_targets: Vec<String>,
+pub(super) struct ParsedSegment {
+    pub(super) words: Vec<String>,
+    pub(super) redirect_targets: Vec<String>,
 }
 
-fn parse_shell_segment(seg: &str) -> ParsedSegment {
+pub(super) fn parse_shell_segment(seg: &str) -> ParsedSegment {
     let mut out = ParsedSegment::default();
     let mut words: Vec<(String, bool)> = Vec::new();
     let mut cur = String::new();
@@ -786,7 +786,7 @@ fn is_mutating_target_path(target: &str) -> bool {
     !is_benign_shell_target(target) && is_verifiable_code_path(target)
 }
 
-fn is_env_assignment(tok: &str) -> bool {
+pub(super) fn is_env_assignment(tok: &str) -> bool {
     let Some((k, _)) = tok.split_once('=') else {
         return false;
     };

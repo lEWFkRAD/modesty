@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 #[test]
-fn loop_guard_breaks_identical_calls_and_suppresses_stuck_tool() {
+fn loop_guard_breaks_identical_calls_and_ends_a_turn_that_only_repeats() {
     let mut g = ToolLoopGuard::default();
     let a1 = json!({"tab_id": "default", "depth": 1});
     let a2 = json!({"depth": 1, "tab_id": "default"}); // different key order, same canonical args
@@ -26,18 +26,10 @@ fn loop_guard_breaks_identical_calls_and_suppresses_stuck_tool() {
     assert!(g
         .filter_tools(&[json!({"function": {"name": "mcp__browser__browser_click"}})])
         .is_none());
-    // 3rd identical call suppresses the stuck tool from future schemas
     let block2 = g.check_before_exec("mcp__browser__browser_click", &a1);
     assert!(block2.is_some());
-    let tools = vec![
-        json!({"function": {"name": "mcp__browser__browser_click"}}),
-        json!({"function": {"name": "read_file"}}),
-    ];
-    let filtered = g
-        .filter_tools(&tools)
-        .expect("stuck tool should be suppressed");
-    assert_eq!(filtered.len(), 1);
-    assert_eq!(filtered[0]["function"]["name"], "read_file");
+    // Only the repeated call is blocked: the tool itself stays available.
+    assert!(g.suppressed_tools.is_empty());
     // Additional trips force wrap-up
     assert!(g
         .check_before_exec("mcp__browser__browser_click", &a1)
@@ -675,4 +667,173 @@ fn sanitize_tool_call_history_canonicalizes_out_of_order_tool_results() {
     assert_eq!(ids, vec!["c1", "c2", "c3"]);
     assert_eq!(hist[2].content, "res-2");
     assert_eq!(hist[3].content, "res-3");
+}
+
+/// Run one terminal command through the guard the way the turn loop does.
+fn guard_run(g: &mut ToolLoopGuard, command: &str, output: &str) -> Option<String> {
+    let args = json!({ "command": command });
+    let blocked = g.check_before_exec("terminal", &args);
+    if blocked.is_none() {
+        g.note_result("terminal", &args, true, output);
+        g.record_after_exec("terminal", true, output);
+    }
+    blocked
+}
+
+#[test]
+fn loop_guard_lets_a_check_run_again_after_a_change_made_in_the_terminal() {
+    // Fix, check, fix, check: the changes go through the shell, not `edit_file`.
+    let mut g = ToolLoopGuard::default();
+    for i in 0..6 {
+        let fix = format!("sed -i 's/{i}/x/' app.conf");
+        assert!(guard_run(&mut g, &fix, "").is_none(), "fix {i}");
+        assert!(
+            guard_run(&mut g, "grep -c ready app.log", "0").is_none(),
+            "check {i} follows a change, so it must run even if its result is the same"
+        );
+    }
+    assert!(!g.should_force_wrap_up());
+}
+
+#[test]
+fn loop_guard_goes_by_results_when_a_read_is_repeated() {
+    // The result keeps changing: this is watching progress, not a loop.
+    let mut g = ToolLoopGuard::default();
+    for i in 0..5 {
+        assert!(guard_run(&mut g, "cat progress.txt", &format!("{i} of 9")).is_none());
+        assert!(guard_run(&mut g, &format!("ls part-{i}"), "ok").is_none());
+    }
+
+    // The result never changes and nothing was changed: the third run is a loop.
+    let mut g = ToolLoopGuard::default();
+    for i in 0..2 {
+        assert!(guard_run(&mut g, "cat progress.txt", "stuck").is_none());
+        assert!(guard_run(&mut g, &format!("ls part-{i}"), "ok").is_none());
+    }
+    let blocked = guard_run(&mut g, "cat progress.txt", "stuck").expect("third run is a loop");
+    assert!(blocked.contains("same result"), "{blocked}");
+
+    // A result that is new every time (a clock) still meets a ceiling.
+    let mut g = ToolLoopGuard::default();
+    let ran = (0..40)
+        .filter(|i| {
+            guard_run(&mut g, &format!("ls part-{i}"), "ok");
+            guard_run(&mut g, "date", &format!("tick {i}")).is_none()
+        })
+        .count();
+    assert_eq!(ran, 16);
+}
+
+#[test]
+fn loop_guard_blocks_the_repeat_and_never_the_whole_tool() {
+    let mut g = ToolLoopGuard::default();
+    for command in ["uname -r", "whoami", "id -u"] {
+        assert!(guard_run(&mut g, command, "same").is_none());
+        assert!(guard_run(&mut g, command, "same").is_some());
+    }
+    assert!(
+        guard_run(&mut g, "hostname", "onyx").is_none(),
+        "a new command must run after unrelated repeats were blocked"
+    );
+}
+
+#[test]
+fn loop_guard_new_work_takes_back_earlier_strikes() {
+    // Six repeats spread over a long productive turn are not a stuck turn.
+    let mut g = ToolLoopGuard::default();
+    for i in 0..6 {
+        let step = format!("ls part-{i}");
+        assert!(guard_run(&mut g, &step, "ok").is_none());
+        assert!(guard_run(&mut g, &step, "ok").is_some());
+        assert!(!g.should_force_wrap_up(), "ended the turn at repeat {i}");
+    }
+    // Nothing but repeats is.
+    for _ in 0..4 {
+        assert!(guard_run(&mut g, "ls part-5", "ok").is_some());
+    }
+    assert!(g.should_force_wrap_up());
+}
+
+#[test]
+fn loop_guard_lets_a_waiting_command_poll() {
+    let mut g = ToolLoopGuard::default();
+    let poll = "sleep 30; tail -n 3 build.log";
+    let ran = (0..20)
+        .filter(|_| guard_run(&mut g, poll, "building").is_none())
+        .count();
+    assert_eq!(ran, 11, "waiting is allowed, but not for ever");
+    assert!(g.should_force_wrap_up());
+
+    // A plain read asked twice in a row is told how to wait.
+    let mut g = ToolLoopGuard::default();
+    assert!(guard_run(&mut g, "tail -n 3 build.log", "building").is_none());
+    let blocked = guard_run(&mut g, "tail -n 3 build.log", "building").unwrap();
+    assert!(blocked.contains("sleep 20;"), "{blocked}");
+
+    // A command that changes something is not a poll because it also sleeps.
+    let mut g = ToolLoopGuard::default();
+    assert!(guard_run(&mut g, "git push origin main; sleep 5", "ok").is_none());
+    assert!(guard_run(&mut g, "git push origin main; sleep 5", "ok").is_some());
+}
+
+#[test]
+fn loop_guard_keeps_repeated_actions_strict_whatever_they_return() {
+    // Sending returns a new id every time. That is not a reason to send it again.
+    let mut g = ToolLoopGuard::default();
+    let send =
+        json!({"action": "call", "plugin": "mail", "tool": "send", "arguments": {"to": "a"}});
+    for i in 0..2 {
+        assert!(g.check_call("mcp_plugin", &send, Some(false)).is_none());
+        g.note_result("mcp_plugin", &send, true, &format!("sent id {i}"));
+        assert!(guard_run(&mut g, &format!("ls part-{i}"), "ok").is_none());
+    }
+    let blocked = g
+        .check_call("mcp_plugin", &send, Some(false))
+        .expect("the third identical send must not run");
+    assert!(blocked.contains("may change things"), "{blocked}");
+
+    // A plugin tool marked read-only may be asked again, like a snapshot.
+    let mut g = ToolLoopGuard::default();
+    let status = json!({"action": "call", "plugin": "mac", "tool": "job_result", "arguments": {}});
+    for i in 1..=7 {
+        assert!(
+            g.check_call("mcp_plugin", &status, Some(true)).is_none(),
+            "read-only poll {i}"
+        );
+        g.note_result("mcp_plugin", &status, true, "running");
+    }
+    assert!(g.check_call("mcp_plugin", &status, Some(true)).is_some());
+}
+
+#[test]
+fn loop_guard_does_not_switch_off_the_terminal_for_empty_failures() {
+    // Three different searches that find nothing exit 1 with no output. They share no cause.
+    let mut g = ToolLoopGuard::default();
+    for _ in 0..4 {
+        assert!(g
+            .record_after_exec("terminal", false, "command failed (exit status: 1): ")
+            .is_none());
+    }
+    // The same real error three times still does.
+    for _ in 0..2 {
+        assert!(g
+            .record_after_exec(
+                "terminal",
+                false,
+                "command failed (exit status: 1): disk full"
+            )
+            .is_none());
+    }
+    assert!(g
+        .record_after_exec(
+            "terminal",
+            false,
+            "command failed (exit status: 1): disk full"
+        )
+        .is_some());
+    let blocked = g
+        .check_before_exec("terminal", &json!({"command": "hostname"}))
+        .expect("switched off after a repeated error");
+    assert!(blocked.contains("switched off"), "{blocked}");
+    assert!(!blocked.contains("identical arguments"), "{blocked}");
 }

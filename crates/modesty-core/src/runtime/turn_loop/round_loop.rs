@@ -408,7 +408,7 @@ impl<'a> TurnRunner<'a> {
                     self.c.hit_loop_guard = true;
                     break;
                 }
-                // Out of nudges with a call attached: `check_before_exec` blocks the call and
+                // Out of nudges with a call attached: `check_call` blocks the call and
                 // counts it toward the forced wrap-up.
             }
             let calls = (!resp.tool_calls.is_empty())
@@ -1256,7 +1256,7 @@ impl<'a> TurnRunner<'a> {
         );
         Ok(true)
     }
-    fn prepare_guarded_calls(
+    async fn prepare_guarded_calls(
         &mut self,
         resp: &TurnCompletion,
     ) -> Vec<(ToolCall, String, Option<String>)> {
@@ -1268,7 +1268,8 @@ impl<'a> TurnRunner<'a> {
         }
         let fr = resp.finish_reason.clone();
         let mut guarded = Vec::with_capacity(resp.tool_calls.len());
-        let mut tripped = self.c.loop_guard.note_assistant_preamble(&resp.content);
+        let same_words = self.c.loop_guard.note_assistant_preamble(&resp.content);
+        let mut blocked_repeat = false;
         for raw in &resp.tool_calls {
             let wire_name = raw.name.clone();
             let norm = tool_adapt::normalize_tool_call(raw);
@@ -1280,13 +1281,20 @@ impl<'a> TurnRunner<'a> {
             };
             let block = match parsed {
                 Ok(args) if args.is_object() => {
-                    let bm = self.c.loop_guard.check_before_exec(&norm.name, &args);
-                    tripped |= bm.is_some();
+                    let plugin_read_only = {
+                        let reg = self.rt.plugins.lock().await;
+                        crate::runtime::resolve_plugin_call_target(&reg, &norm.name, &args)
+                            .map(|t| t.read_only)
+                    };
+                    let bm = self
+                        .c
+                        .loop_guard
+                        .check_call(&norm.name, &args, plugin_read_only);
+                    blocked_repeat |= bm.is_some();
                     bm
                 }
                 _ => {
                     self.c.loop_guard.record_malformed_call(&norm.name);
-                    tripped = true;
                     let fr = fr.as_deref().unwrap_or("unknown");
                     Some(format!(
                         "Error: malformed or truncated JSON arguments for tool '{}' (finish_reason={fr}). Retry with valid JSON or split large edits into smaller calls.",
@@ -1296,10 +1304,14 @@ impl<'a> TurnRunner<'a> {
             };
             guarded.push((raw.clone(), wire_name, block));
         }
-        if tripped {
-            self.reason("\n[Harness: loop guard blocked a repeated stuck tool call]\n".to_string());
+        if blocked_repeat {
+            self.reason("\n[Harness: loop guard blocked a repeated call]\n".to_string());
             self.c.tir_nudge = Some(
-                "[Harness note: loop guard intercepted a repeated stuck tool call. Do NOT call that tool again; use a different tool (e.g. read_file, search_files, terminal) or give your final reply directly.]".to_string(),
+                "[Harness note: a repeated call was not run; its message says why. Do not make that exact call again. Any different call is fine, also with the same tool. If the work is finished, give your final reply.]".to_string(),
+            );
+        } else if same_words {
+            self.c.tir_nudge = Some(
+                "[Harness note: your last messages all opened with the same words. Keep working, without repeating them.]".to_string(),
             );
         }
         guarded
@@ -1395,7 +1407,7 @@ impl<'a> TurnRunner<'a> {
         round: usize,
     ) -> Result<ToolRoundResult> {
         let round_verify_passed = self.c.last_verify_passed;
-        let guarded = self.prepare_guarded_calls(resp);
+        let guarded = self.prepare_guarded_calls(resp).await;
         let descriptors = tool_waves::describe_guarded_calls(self.rt, &guarded).await;
         let report = self
             .execute_waves(guarded, descriptors, round_verify_passed)
@@ -1507,6 +1519,13 @@ impl<'a> TurnRunner<'a> {
         verify_state_update: Option<VerifyStateUpdate>,
         round_mutated: &mut bool,
     ) -> Result<()> {
+        if !matches!(outcome.status.as_str(), "loop_blocked" | "deferred") {
+            // Before any hint is added below, so that only the tool's own words count.
+            let args = serde_json::from_str(tc.arguments.trim()).unwrap_or_else(|_| json!({}));
+            self.c
+                .loop_guard
+                .note_result(&tc.name, &args, outcome.ok, &outcome.output);
+        }
         let verify_state_update = verify_state_update.or_else(|| {
             if !matches!(tc.name.as_str(), "terminal" | "exec_command") {
                 return None;

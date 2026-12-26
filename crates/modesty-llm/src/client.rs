@@ -1,6 +1,7 @@
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -10,6 +11,7 @@ use modesty_rsi::TirHopRecord;
 
 use crate::error::LlmError;
 use crate::events::{BasaltStatus, StreamEvent};
+use crate::probe::SharedProbe;
 use crate::tool_adapt::{self, ModelProfile};
 use crate::transport::{BoxFuture, LlmTransport};
 use crate::types::{
@@ -109,6 +111,11 @@ impl BasaltEndpoints {
     }
 }
 
+/// How long the engine may take to answer a status or model list request.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a status answer is reused without asking the engine again.
+const STATUS_FRESH_FOR: Duration = Duration::from_millis(1500);
+
 pub struct BasaltClient {
     pub(crate) config: LlmClientConfig,
     pub(crate) http: reqwest::Client,
@@ -122,7 +129,9 @@ pub struct BasaltClient {
     transport_override: Arc<std::sync::RwLock<Option<Arc<dyn LlmTransport>>>>,
     pub(crate) cloud_sse_stall_ms: Arc<AtomicU64>,
     endpoints: Arc<std::sync::RwLock<BasaltEndpoints>>,
-    status_cache: std::sync::Mutex<Option<(Instant, BasaltStatus)>>,
+    status_probe: SharedProbe<BasaltStatus>,
+    /// The engine's own model list, asked for on every call but shared by callers that overlap.
+    models_probe: SharedProbe<Vec<ModelInfo>>,
 }
 
 impl Clone for BasaltClient {
@@ -140,7 +149,8 @@ impl Clone for BasaltClient {
             transport_override: self.transport_override.clone(),
             cloud_sse_stall_ms: self.cloud_sse_stall_ms.clone(),
             endpoints: self.endpoints.clone(),
-            status_cache: std::sync::Mutex::new(None),
+            status_probe: SharedProbe::new(STATUS_FRESH_FOR),
+            models_probe: SharedProbe::new(Duration::ZERO),
         }
     }
 }
@@ -214,7 +224,8 @@ impl BasaltClient {
             local_api_key: Arc::new(std::sync::RwLock::new(initial_local_key)),
             transport_override: Arc::new(std::sync::RwLock::new(None)),
             cloud_sse_stall_ms: Arc::new(AtomicU64::new(cloud_sse_stall_secs() * 1000)),
-            status_cache: std::sync::Mutex::new(None),
+            status_probe: SharedProbe::new(STATUS_FRESH_FOR),
+            models_probe: SharedProbe::new(Duration::ZERO),
         }
     }
 
@@ -265,8 +276,8 @@ impl BasaltClient {
     }
 
     pub fn invalidate_status_cache(&self) {
-        let mut guard = self.status_cache.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = None;
+        self.status_probe.invalidate();
+        self.models_probe.invalidate();
     }
 
     /// Construct a `BasaltClient` backed by an injected [`LlmTransport`] (e.g. an in-memory double).
@@ -414,7 +425,8 @@ impl BasaltClient {
             transport_override: Arc::clone(&self.transport_override),
             cloud_sse_stall_ms: Arc::clone(&self.cloud_sse_stall_ms),
             endpoints: Arc::clone(&self.endpoints),
-            status_cache: std::sync::Mutex::new(None),
+            status_probe: SharedProbe::new(STATUS_FRESH_FOR),
+            models_probe: SharedProbe::new(Duration::ZERO),
         }
     }
 
@@ -422,60 +434,99 @@ impl BasaltClient {
         if let Some(transport) = self.active_transport_override() {
             return transport.fetch_models(fallback_model).await;
         }
-        let status = self.fetch_status().await;
+        let (status, listed) = tokio::join!(
+            self.fetch_status(),
+            self.models_probe.fresh(|| self.probe_local_models()),
+        );
+        self.assemble_models(status, listed.unwrap_or_default(), fallback_model)
+            .await
+    }
+
+    /// Like [`Self::fetch_models`], but never waits long for an engine that does not answer.
+    /// See [`Self::latest_status`].
+    pub async fn latest_models(&self, fallback_model: &str) -> Vec<ModelInfo> {
+        if let Some(transport) = self.active_transport_override() {
+            return transport.fetch_models(fallback_model).await;
+        }
+        let (status, listed) = tokio::join!(
+            self.latest_status(),
+            self.models_probe.latest(|| self.probe_local_models()),
+        );
+        self.assemble_models(status, listed.unwrap_or_default(), fallback_model)
+            .await
+    }
+
+    /// One request for the engine's own model list. Empty when it does not answer.
+    fn probe_local_models(&self) -> impl Future<Output = Vec<ModelInfo>> + Send + 'static {
+        let request = self
+            .apply_local_auth(self.http.get(self.models_url()))
+            .timeout(PROBE_TIMEOUT);
+        let tir_mode = self.config.tir_mode.clone();
+        async move {
+            let mut models = Vec::new();
+            let Ok(resp) = request.send().await else {
+                return models;
+            };
+            if !resp.status().is_success() {
+                return models;
+            }
+            let Ok(v) = resp.json::<Value>().await else {
+                return models;
+            };
+            let Some(arr) = v.get("data").and_then(|x| x.as_array()) else {
+                return models;
+            };
+            for item in arr {
+                let Some(id) = item.get("id").and_then(|x| x.as_str()) else {
+                    continue;
+                };
+                let id = id.trim();
+                if id.is_empty() {
+                    continue;
+                }
+                let owned_by = item
+                    .get("owned_by")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("basalt")
+                    .to_string();
+                let max_model_len = item
+                    .get("max_model_len")
+                    .or_else(|| item.pointer("/meta/n_ctx"))
+                    .and_then(|x| x.as_u64());
+                let local_profile =
+                    tool_adapt::ModelProfile::from_model_and_tir_mode(id, &tir_mode);
+                let note = if local_profile.is_tir {
+                    "Local GPU · Basalt TIR v4"
+                } else {
+                    "Local GPU · OpenAI-compatible"
+                };
+                models.push(ModelInfo {
+                    id: id.to_string(),
+                    owned_by,
+                    max_model_len,
+                    // Filled in from the status by `assemble_models`.
+                    loaded: false,
+                    provider: Some("local".to_string()),
+                    note: Some(note.to_string()),
+                });
+            }
+            models
+        }
+    }
+
+    async fn assemble_models(
+        &self,
+        status: BasaltStatus,
+        mut models: Vec<ModelInfo>,
+        fallback_model: &str,
+    ) -> Vec<ModelInfo> {
         let loaded_id = if status.loaded {
             Some(status.model.as_str())
         } else {
             None
         };
-        let mut models = Vec::new();
-        if let Ok(resp) = self
-            .apply_local_auth(self.http.get(self.models_url()))
-            .timeout(Duration::from_secs(3))
-            .send()
-            .await
-        {
-            if resp.status().is_success() {
-                if let Ok(v) = resp.json::<Value>().await {
-                    if let Some(arr) = v.get("data").and_then(|x| x.as_array()) {
-                        for item in arr {
-                            let Some(id) = item.get("id").and_then(|x| x.as_str()) else {
-                                continue;
-                            };
-                            let id = id.trim();
-                            if id.is_empty() {
-                                continue;
-                            }
-                            let owned_by = item
-                                .get("owned_by")
-                                .and_then(|x| x.as_str())
-                                .unwrap_or("basalt")
-                                .to_string();
-                            let max_model_len = item
-                                .get("max_model_len")
-                                .or_else(|| item.pointer("/meta/n_ctx"))
-                                .and_then(|x| x.as_u64());
-                            let local_profile = tool_adapt::ModelProfile::from_model_and_tir_mode(
-                                id,
-                                &self.config.tir_mode,
-                            );
-                            let note = if local_profile.is_tir {
-                                "Local GPU · Basalt TIR v4"
-                            } else {
-                                "Local GPU · OpenAI-compatible"
-                            };
-                            models.push(ModelInfo {
-                                id: id.to_string(),
-                                owned_by,
-                                max_model_len,
-                                loaded: loaded_id == Some(id),
-                                provider: Some("local".to_string()),
-                                note: Some(note.to_string()),
-                            });
-                        }
-                    }
-                }
-            }
+        for model in &mut models {
+            model.loaded = loaded_id == Some(model.id.as_str());
         }
         if models.is_empty() && !fallback_model.trim().is_empty() {
             models.push(ModelInfo {
@@ -706,89 +757,100 @@ impl BasaltClient {
     /// Return the most recently cached [`BasaltStatus`] and its age without triggering any
     /// network I/O. Used by proprioception turn prologues so status awareness never blocks a turn.
     pub fn cached_status(&self) -> Option<(Duration, BasaltStatus)> {
-        let guard = self.status_cache.lock().unwrap_or_else(|e| e.into_inner());
-        guard.as_ref().map(|(ts, st)| (ts.elapsed(), st.clone()))
+        self.status_probe.cached()
     }
 
+    /// A live engine status: waits for the engine's answer, up to 10 s. For decisions that
+    /// need a real check. Polling clients use [`Self::latest_status`].
     pub async fn fetch_status(&self) -> BasaltStatus {
         if let Some(transport) = self.active_transport_override() {
             return transport.fetch_status().await;
         }
-        const STATUS_TTL: Duration = Duration::from_millis(1500);
-        {
-            let guard = self.status_cache.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((ts, ref cached)) = *guard {
-                if ts.elapsed() < STATUS_TTL {
-                    return cached.clone();
-                }
-            }
-        }
-        let mut status = BasaltStatus::default();
-        match self
-            .apply_local_auth(self.http.get(self.status_url()))
-            .timeout(Duration::from_secs(10))
-            .send()
+        self.status_probe
+            .fresh(|| self.probe_status())
             .await
-        {
-            Ok(resp) if resp.status().is_success() => {
-                status.reachable = true;
-                status.telemetry = true;
-                if let Ok(v) = resp.json::<Value>().await {
-                    status.loaded = v.get("loaded").and_then(|x| x.as_bool()).unwrap_or(false);
-                    status.model = v
-                        .get("model")
-                        .and_then(|x| x.as_str())
-                        .unwrap_or(&self.config.model)
-                        .to_string();
-                    status.ctx = v
-                        .get("cache_max_tokens")
-                        .or_else(|| v.get("ctx"))
-                        .and_then(|x| x.as_u64())
-                        .unwrap_or(0);
-                    status.vram_used_mib = v
-                        .pointer("/machine/gpu/used_mib")
-                        .or_else(|| v.get("vram_used_mib"))
-                        .and_then(|x| x.as_f64())
-                        .unwrap_or(0.0);
-                    status.vram_total_mib = v
-                        .pointer("/machine/gpu/total_mib")
-                        .or_else(|| v.get("vram_total_mib"))
-                        .and_then(|x| x.as_f64())
-                        .unwrap_or(0.0);
-                    status.temp_c = v
-                        .pointer("/machine/gpu/temp_c")
-                        .or_else(|| v.get("temp_c"))
-                        .and_then(|x| x.as_f64())
-                        .unwrap_or(0.0);
+            .unwrap_or_default()
+    }
+
+    /// The engine status for clients that poll. The request is shared by all callers and goes
+    /// on in the background, so an engine that does not answer cannot hold them up. A healthy
+    /// engine's answer is live. One that stops answering is reported from its last answer for
+    /// at most 10 s, and as unreachable after that.
+    pub async fn latest_status(&self) -> BasaltStatus {
+        if let Some(transport) = self.active_transport_override() {
+            return transport.fetch_status().await;
+        }
+        self.status_probe
+            .latest(|| self.probe_status())
+            .await
+            .unwrap_or_default()
+    }
+
+    /// One status request to the engine. The default status when it does not answer.
+    fn probe_status(&self) -> impl Future<Output = BasaltStatus> + Send + 'static {
+        let request = self
+            .apply_local_auth(self.http.get(self.status_url()))
+            .timeout(PROBE_TIMEOUT);
+        let models_request = self
+            .apply_local_auth(self.http.get(self.models_url()))
+            .timeout(Duration::from_secs(3));
+        let configured_model = self.config.model.clone();
+        async move {
+            let mut status = BasaltStatus::default();
+            match request.send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    status.reachable = true;
+                    status.telemetry = true;
+                    if let Ok(v) = resp.json::<Value>().await {
+                        status.loaded = v.get("loaded").and_then(|x| x.as_bool()).unwrap_or(false);
+                        status.model = v
+                            .get("model")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or(&configured_model)
+                            .to_string();
+                        status.ctx = v
+                            .get("cache_max_tokens")
+                            .or_else(|| v.get("ctx"))
+                            .and_then(|x| x.as_u64())
+                            .unwrap_or(0);
+                        status.vram_used_mib = v
+                            .pointer("/machine/gpu/used_mib")
+                            .or_else(|| v.get("vram_used_mib"))
+                            .and_then(|x| x.as_f64())
+                            .unwrap_or(0.0);
+                        status.vram_total_mib = v
+                            .pointer("/machine/gpu/total_mib")
+                            .or_else(|| v.get("vram_total_mib"))
+                            .and_then(|x| x.as_f64())
+                            .unwrap_or(0.0);
+                        status.temp_c = v
+                            .pointer("/machine/gpu/temp_c")
+                            .or_else(|| v.get("temp_c"))
+                            .and_then(|x| x.as_f64())
+                            .unwrap_or(0.0);
+                    }
+                }
+                Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {
+                    // No `/status` route (remote front end). Fall back to the models
+                    // route so a healthy backend is not reported as offline. Kept
+                    // short: this runs on every status poll after the `/status`
+                    // request, so a hung `/models` must not double the stall.
+                    let models_ok = matches!(
+                        models_request.send().await,
+                        Ok(r) if r.status().is_success()
+                    );
+                    status.reachable = models_ok;
+                    status.loaded = models_ok;
+                    if models_ok {
+                        status.model = configured_model;
+                    }
+                }
+                _ => {
+                    status.reachable = false;
                 }
             }
-            Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {
-                // No `/status` route (remote front end). Fall back to the models
-                // route so a healthy backend is not reported as offline. Kept
-                // short: this runs on every status poll after the `/status`
-                // request, so a hung `/models` must not double the stall.
-                let models_ok = matches!(
-                    self.apply_local_auth(self.http.get(self.models_url()))
-                        .timeout(Duration::from_secs(3))
-                        .send()
-                        .await,
-                    Ok(r) if r.status().is_success()
-                );
-                status.reachable = models_ok;
-                status.loaded = models_ok;
-                if models_ok {
-                    status.model = self.config.model.clone();
-                }
-            }
-            _ => {
-                status.reachable = false;
-            }
+            status
         }
-        {
-            let mut guard = self.status_cache.lock().unwrap_or_else(|e| e.into_inner());
-            *guard = Some((Instant::now(), status.clone()));
-        }
-        status
     }
 
     /// Fetch the full searchable model catalog (Local GPU + all non-batch/non-embed
@@ -798,7 +860,7 @@ impl BasaltClient {
         fallback_model: &str,
         query: Option<&str>,
     ) -> Vec<ModelInfo> {
-        let mut models = self.fetch_models(fallback_model).await;
+        let mut models = self.latest_models(fallback_model).await;
         let keys = self
             .router_keys
             .read()
@@ -1107,7 +1169,7 @@ mod llm_tests {
         let _ = client.fetch_status().await;
 
         // Second request: resolved key set via set_local_api_key IS sent.
-        // Force cache expiry by cloning a fresh handle (which resets status_cache).
+        // Force cache expiry by cloning a fresh handle (which starts with no known status).
         client.set_local_api_key(Some("resolved-bearer-token-123".to_string()));
         let fresh = client.clone_handle();
         let _ = fresh.fetch_status().await;

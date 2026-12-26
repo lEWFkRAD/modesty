@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -9,6 +10,8 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
+
+use modesty_llm::probe::SharedProbe;
 
 use crate::config::ModestyConfig;
 use crate::side_service::{NoAnswer, SideServiceGate};
@@ -53,6 +56,9 @@ pub struct HindsightClient {
     pub auto_retain: bool,
     /// Used by [`Self::recall_for_turn`] only. An explicit recall always asks.
     turn_gate: SideServiceGate,
+    /// Whether the service is healthy, and the name of its database.
+    health_probe: SharedProbe<(bool, String)>,
+
 }
 
 impl HindsightClient {
@@ -76,6 +82,8 @@ impl HindsightClient {
             shared_bank,
             auto_retain: config.hindsight_auto_retain,
             turn_gate: SideServiceGate::new("hindsight"),
+            health_probe: SharedProbe::new(Duration::from_millis(1500)),
+
         }
     }
 
@@ -88,37 +96,52 @@ impl HindsightClient {
         cloned
     }
 
+    /// A live check of the memory service: waits for its answer, up to 2 s.
     pub async fn status(&self) -> HindsightStatus {
-        let mut st = HindsightStatus {
+        if self.base_url.is_empty() {
+            return self.status_with(None);
+        }
+        self.status_with(self.health_probe.fresh(|| self.probe_health()).await)
+    }
+
+    /// The memory service status for clients that poll. A service that stopped answering
+    /// cannot hold them up. See `BasaltClient::latest_status`.
+    pub async fn latest_status(&self) -> HindsightStatus {
+        if self.base_url.is_empty() {
+            return self.status_with(None);
+        }
+        self.status_with(self.health_probe.latest(|| self.probe_health()).await)
+    }
+
+    fn status_with(&self, health: Option<(bool, String)>) -> HindsightStatus {
+        let (healthy, database) = health.unwrap_or_default();
+        HindsightStatus {
             url: self.base_url.clone(),
             bank: self.bank.clone(),
             shared_bank: self.shared_bank.clone(),
             auto_retain: self.auto_retain,
-            healthy: false,
+            healthy,
             configured: !self.base_url.is_empty(),
-            database: String::new(),
-        };
-        if self.base_url.is_empty() {
-            return st;
+            database,
         }
-        let url = format!("{}/health", self.base_url);
-        if let Ok(resp) = self
+    }
+
+    fn probe_health(&self) -> impl Future<Output = (bool, String)> + Send + 'static {
+        let request = self
             .http
-            .get(&url)
-            .timeout(std::time::Duration::from_secs(2))
-            .send()
-            .await
-        {
-            if let Ok(v) = resp.json::<Value>().await {
-                st.healthy = v.get("status").and_then(|x| x.as_str()) == Some("healthy");
-                st.database = v
-                    .get("database")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .to_string();
-            }
+            .get(format!("{}/health", self.base_url))
+            .timeout(Duration::from_secs(2));
+        async move {
+            let Ok(resp) = request.send().await else {
+                return (false, String::new());
+            };
+            let Ok(v) = resp.json::<Value>().await else {
+                return (false, String::new());
+            };
+            let healthy = v.get("status").and_then(|x| x.as_str()) == Some("healthy");
+            let database = v.get("database").and_then(|x| x.as_str()).unwrap_or("");
+            (healthy, database.to_string())
         }
-        st
     }
 
     async fn recall_single_bank(

@@ -2319,7 +2319,19 @@ impl ModestyRuntime {
 
     pub async fn list_models(&self) -> Vec<ModelInfo> {
         let cur = self.active_model().await;
-        let mut models = self.basalt.fetch_models(&cur).await;
+        let models = self.basalt.fetch_models(&cur).await;
+        self.curate_models(models)
+    }
+
+    /// [`Self::list_models`] for clients that poll: never waits long for an engine that does
+    /// not answer.
+    pub async fn latest_models(&self) -> Vec<ModelInfo> {
+        let cur = self.active_model().await;
+        let models = self.basalt.latest_models(&cur).await;
+        self.curate_models(models)
+    }
+
+    fn curate_models(&self, mut models: Vec<ModelInfo>) -> Vec<ModelInfo> {
         models.retain(|m| !self.config.is_model_hidden(&m.id));
         // Ensure any starred favorite model is always present in the list
         for fav in self.favorite_models() {

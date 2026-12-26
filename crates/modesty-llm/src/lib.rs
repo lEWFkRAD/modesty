@@ -5,6 +5,7 @@ pub mod client;
 mod client_stream;
 pub mod error;
 pub mod events;
+pub mod probe;
 pub(crate) mod request;
 pub mod sse;
 pub mod stream_helpers;

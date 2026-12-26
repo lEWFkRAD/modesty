@@ -507,7 +507,7 @@
     if (state.plate === 'engine') renderPlate();
     try {
       const [statusRes, recRes] = await Promise.all([
-        state.host?.apiFetch?.('/api/status').catch(() => null),
+        state.host?.apiFetch?.('/api/status?live=1').catch(() => null),
         state.host?.apiFetch?.('/api/setup/recommendations?refresh=0').catch(() => null),
       ]);
       if (statusRes && statusRes.ok) {
@@ -1171,7 +1171,7 @@
       const done = localStorage.getItem(COMPLETED_KEY) === '1';
       const setupDismissed = localStorage.getItem('modesty_setup_dismissed') === '1';
       if (done || setupDismissed || proClient() || !host?.apiFetch) return;
-      const healthRes = await host.apiFetch('/api/status').catch(() => null);
+      const healthRes = await host.apiFetch('/api/status?live=1').catch(() => null);
       const health = healthRes && healthRes.ok ? await healthRes.json().catch(() => null) : null;
       if (health?.basalt?.reachable && health?.basalt?.loaded) return;
       const res = await host.apiFetch('/api/setup/status');

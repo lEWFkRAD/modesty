@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use chrono::Utc;
-use rusqlite::params;
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -16,6 +16,116 @@ use super::{
     normalize_session_origin, ChatMessage, SessionMessageEntry, SessionReadResult,
     SessionSearchHit, SessionStore, SessionSummary, SessionTurnEntry, SessionTurnTocEntry,
 };
+
+/// Most sessions one search returns.
+const SEARCH_SESSION_LIMIT: usize = 200;
+
+/// How many `(session_id, id)` index entries can be read in the time of one lookup in the messages
+/// table. Measured on a history of 54,000 messages: 35 to 45 with everything in memory, about
+/// 70 with nothing cached.
+const INDEX_ENTRIES_PER_LOOKUP: usize = 40;
+
+fn session_summary_from_row(
+    r: &rusqlite::Row<'_>,
+    message_count: usize,
+) -> rusqlite::Result<SessionSummary> {
+    let origin = r
+        .get::<_, Option<String>>("origin")?
+        .and_then(|v| normalize_session_origin(Some(&v)));
+    Ok(SessionSummary {
+        id: r.get("id")?,
+        title: r.get("title")?,
+        updated_at: r.get("updated_at")?,
+        message_count,
+        scope: r.get("scope")?,
+        origin,
+    })
+}
+
+/// The full-text index knows which messages match but not their sessions. Asking the messages table
+/// costs one read of a large row per hit, so a common word reads most of the history. For those,
+/// walk the sessions over the small `(session_id, id)` index instead. Both ways give the same rows in
+/// the same order.
+fn search_sessions(conn: &mut Connection, query: &str) -> Result<Vec<SessionSummary>> {
+    // One read transaction, so a turn that is being saved cannot change the data between statements.
+    let tx = conn.transaction()?;
+    let hits = tx
+        .prepare_cached(
+            "SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?1 ORDER BY rowid",
+        )?
+        .query_map(params![query], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    if walk_beats_lookups(&tx, hits.len())? {
+        return walk_sessions_for_hits(&tx, &hits);
+    }
+    let mut stmt = tx.prepare_cached(
+        "SELECT s.id, s.title, s.updated_at, s.scope, s.origin, COUNT(m.id) AS hit_count
+         FROM sessions s
+         JOIN messages m ON m.session_id = s.id
+         JOIN messages_fts f ON f.rowid = m.id
+         WHERE messages_fts MATCH ?1
+         GROUP BY s.id
+         ORDER BY s.updated_at DESC, s.id DESC
+         LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![query, SEARCH_SESSION_LIMIT as i64], |r| {
+        session_summary_from_row(r, r.get::<_, i64>("hit_count")? as usize)
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Whether walking every session costs less than looking up every hit. The walk often stops early,
+/// so this is its worst case. The highest message id stands in for the number of messages: it is
+/// free to read, and deleted messages only make the choice more careful.
+fn walk_beats_lookups(conn: &Connection, hits: usize) -> Result<bool> {
+    let messages: i64 = conn
+        .prepare_cached("SELECT COALESCE(MAX(id), 0) FROM messages")?
+        .query_row([], |r| r.get(0))?;
+    let hits = i64::try_from(hits.saturating_mul(INDEX_ENTRIES_PER_LOOKUP)).unwrap_or(i64::MAX);
+    Ok(hits > messages)
+}
+
+/// Finds the sessions that own `hits` (ascending message ids) by walking sessions newest first,
+/// until the result is full or every hit has its session.
+fn walk_sessions_for_hits(conn: &Connection, hits: &[i64]) -> Result<Vec<SessionSummary>> {
+    let mut unplaced = hits.len();
+    let mut found = Vec::new();
+    let mut sessions = conn.prepare_cached(
+        "SELECT id, title, updated_at, scope, origin FROM sessions
+         ORDER BY updated_at DESC, id DESC",
+    )?;
+    let mut message_ids =
+        conn.prepare_cached("SELECT id FROM messages WHERE session_id = ?1 ORDER BY id")?;
+    let mut session_rows = sessions.query([])?;
+    while unplaced > 0 && found.len() < SEARCH_SESSION_LIMIT {
+        let Some(session) = session_rows.next()? else {
+            break;
+        };
+        let mut matched = 0usize;
+        let mut later_hits = hits;
+        let mut ids = message_ids.query(params![session.get::<_, String>("id")?])?;
+        while let Some(row) = ids.next()? {
+            let id: i64 = row.get(0)?;
+            // Both lists ascend. The search is skipped while the next hit is still ahead.
+            if later_hits.first().is_some_and(|&hit| hit < id) {
+                later_hits = &later_hits[later_hits.partition_point(|&hit| hit < id)..];
+            }
+            match later_hits.first() {
+                Some(&hit) if hit == id => {
+                    matched += 1;
+                    later_hits = &later_hits[1..];
+                }
+                Some(_) => {}
+                None => break,
+            }
+        }
+        if matched > 0 {
+            unplaced -= matched;
+            found.push(session_summary_from_row(session, matched)?);
+        }
+    }
+    Ok(found)
+}
 
 fn preview_single_line(text: &str, max_chars: usize) -> String {
     let mut out = String::with_capacity(max_chars.min(text.len()));
@@ -1118,39 +1228,13 @@ impl SessionStore {
         .await
     }
 
+    /// Sessions with at least one message matching an FTS5 query, newest first (the higher session
+    /// id first on equal times), at most [`SEARCH_SESSION_LIMIT`]. `message_count` is the number of
+    /// matching messages.
     pub async fn search(&self, query: &str) -> Result<Vec<SessionSummary>> {
         let query = query.to_string();
-        self.with_reader(move |conn| {
-            let mut stmt = conn.prepare_cached(
-                "SELECT DISTINCT s.id, s.title, s.updated_at, COUNT(m.id), s.scope, s.origin
-                 FROM sessions s
-                 JOIN messages m ON m.session_id = s.id
-                 JOIN messages_fts f ON f.rowid = m.id
-                 WHERE messages_fts MATCH ?1
-                 GROUP BY s.id
-                 ORDER BY s.updated_at DESC
-                 LIMIT 200",
-            )?;
-            let rows = stmt.query_map(params![query], |r| {
-                let origin = r
-                    .get::<_, Option<String>>(5)?
-                    .and_then(|v| normalize_session_origin(Some(&v)));
-                Ok(SessionSummary {
-                    id: r.get(0)?,
-                    title: r.get(1)?,
-                    updated_at: r.get(2)?,
-                    message_count: r.get::<_, i64>(3)? as usize,
-                    scope: r.get(4)?,
-                    origin,
-                })
-            })?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row?);
-            }
-            Ok(out)
-        })
-        .await
+        self.with_reader(move |conn| search_sessions(conn, &query))
+            .await
     }
 
     pub async fn set_session_scope(&self, session_id: &str, scope: Option<&str>) -> Result<bool> {
@@ -1837,5 +1921,296 @@ mod tests {
         assert_eq!(loaded[0].images.as_ref().unwrap(), &vec![active_img]);
         assert_eq!(loaded[2].role, "tool");
         assert_eq!(loaded[2].content, "file contents");
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    /// The query `search` used before it learned to walk sessions, with the tie order spelled out.
+    /// `search` must return exactly these rows.
+    fn search_by_lookup(conn: &Connection, query: &str) -> rusqlite::Result<Vec<String>> {
+        conn.prepare(
+            "SELECT DISTINCT s.id, s.title, s.updated_at, COUNT(m.id), s.scope, s.origin
+             FROM sessions s
+             JOIN messages m ON m.session_id = s.id
+             JOIN messages_fts f ON f.rowid = m.id
+             WHERE messages_fts MATCH ?1
+             GROUP BY s.id
+             ORDER BY s.updated_at DESC, s.id DESC
+             LIMIT 200",
+        )?
+        .query_map([query], |r| {
+            Ok(describe(&SessionSummary {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                updated_at: r.get(2)?,
+                message_count: r.get::<_, i64>(3)? as usize,
+                scope: r.get(4)?,
+                origin: r
+                    .get::<_, Option<String>>(5)?
+                    .and_then(|v| normalize_session_origin(Some(&v))),
+            }))
+        })?
+        .collect()
+    }
+
+    fn describe(s: &SessionSummary) -> String {
+        format!("{s:?}")
+    }
+
+    fn hits(conn: &Connection, query: &str) -> Vec<i64> {
+        conn.prepare("SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?1 ORDER BY rowid")
+            .unwrap()
+            .query_map([query], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    fn add_session(conn: &Connection, id: &str, updated_at: &str) {
+        conn.execute(
+            "INSERT INTO sessions(id, title, created_at, updated_at, scope, origin)
+             VALUES (?1, 'title ' || ?1, ?2, ?2, 'work', 'desktop')",
+            params![id, updated_at],
+        )
+        .unwrap();
+    }
+
+    fn add_message(conn: &Connection, session_id: &str, content: &str) {
+        conn.execute(
+            "INSERT INTO messages(session_id, role, content, created_at)
+             VALUES (?1, 'user', ?2, '2026-01-01T00:00:00Z')",
+            params![session_id, content],
+        )
+        .unwrap();
+    }
+
+    /// Small repeatable generator, so a failing round can be run again from its seed.
+    struct Lcg(u64);
+    impl Lcg {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (self.0 >> 33) % n
+        }
+    }
+
+    #[tokio::test]
+    async fn search_matches_the_lookup_query_on_random_histories() {
+        const WORDS: [&str; 9] = [
+            "the",
+            "then",
+            "theta",
+            "to",
+            "naïve",
+            "日本語",
+            "rare",
+            "x-ray",
+            "it's",
+        ];
+        const QUERIES: [&str; 26] = [
+            "t",
+            "th",
+            "the",
+            "t*",
+            "th*",
+            "the*",
+            "the to",
+            "the rare",
+            "the OR rare",
+            "the NOT to",
+            "NEAR(the to, 2)",
+            "\"the to\"",
+            "\"the",
+            "the AND",
+            "x-ray",
+            "\"x-ray\"",
+            "it's",
+            "naïve",
+            "naive",
+            "日本語",
+            "content:the",
+            "nothing",
+            "rare",
+            "giant",
+            "every",
+            "*",
+        ];
+        let (mut walked, mut looked_up, mut rejected, mut full) = (0, 0, 0, 0);
+        for seed in 0..24u64 {
+            let mut rng = Lcg(seed);
+            let store = SessionStore::in_memory().unwrap();
+            let sessions = [3, 40, 260][(seed % 3) as usize];
+            {
+                let mut conn = store.conn.lock().unwrap();
+                let tx = conn.transaction().unwrap();
+                for i in 0..sessions {
+                    // Few distinct times, so many sessions tie. Ids do not follow insertion order.
+                    let id = format!("s{:03}", (i * 97) % 1009);
+                    add_session(&tx, &id, &format!("2026-01-0{}", 1 + rng.below(5)));
+                    add_message(&tx, &id, "every");
+                }
+                for _ in 0..rng.below(1500) {
+                    let len = rng.below(5);
+                    let mut text = String::new();
+                    for _ in 0..len {
+                        // Squaring the draw makes the later words rarer.
+                        let r = rng.below(81);
+                        text.push_str(WORDS[(r * r / 730) as usize % WORDS.len()]);
+                        text.push(' ');
+                    }
+                    let id = format!("s{:03}", (rng.below(sessions) * 97) % 1009);
+                    add_message(&tx, &id, &text);
+                }
+                for _ in 0..300 {
+                    add_message(&tx, "s000", "giant");
+                }
+                tx.execute(
+                    "DELETE FROM messages WHERE id % 11 = ?1",
+                    [rng.below(11) as i64],
+                )
+                .unwrap();
+                tx.commit().unwrap();
+            }
+            for query in QUERIES {
+                let expected = search_by_lookup(&store.conn.lock().unwrap(), query);
+                match (expected, store.search(query).await) {
+                    (Ok(expected), Ok(found)) => {
+                        let found: Vec<String> = found.iter().map(describe).collect();
+                        assert_eq!(found, expected, "seed {seed}, query {query}");
+                        full += usize::from(found.len() == SEARCH_SESSION_LIMIT);
+                        let conn = store.conn.lock().unwrap();
+                        match walk_beats_lookups(&conn, hits(&conn, query).len()).unwrap() {
+                            true => walked += 1,
+                            false => looked_up += 1,
+                        }
+                    }
+                    (Err(_), Err(_)) => rejected += 1,
+                    (expected, found) => {
+                        panic!("seed {seed}, query {query}: {expected:?} but {found:?}")
+                    }
+                }
+            }
+        }
+        // The rounds are only worth something if they reached every way through the search.
+        assert!(walked > 50 && looked_up > 50 && rejected > 50 && full > 5);
+    }
+
+    #[test]
+    fn common_word_is_answered_from_the_index_and_rare_word_by_lookup() {
+        let store = SessionStore::in_memory().unwrap();
+        let conn = store.conn.lock().unwrap();
+        for i in 0..400 {
+            let id = format!("s{i:03}");
+            add_session(&conn, &id, &format!("2026-01-01T00:{i:03}"));
+            for _ in 0..5 {
+                add_message(&conn, &id, "common");
+            }
+        }
+        add_message(&conn, "s000", "rare");
+
+        let common = hits(&conn, "common");
+        assert!(walk_beats_lookups(&conn, common.len()).unwrap());
+        assert!(!walk_beats_lookups(&conn, hits(&conn, "rare").len()).unwrap());
+        assert!(!walk_beats_lookups(&conn, 0).unwrap());
+        let found = walk_sessions_for_hits(&conn, &common).unwrap();
+        assert_eq!(found.len(), SEARCH_SESSION_LIMIT);
+        assert_eq!((found[0].id.as_str(), found[0].message_count), ("s399", 5));
+
+        let plan: String = conn
+            .query_row(
+                "EXPLAIN QUERY PLAN SELECT id FROM messages WHERE session_id = 's' ORDER BY id",
+                [],
+                |r| r.get(3),
+            )
+            .unwrap();
+        assert!(plan.contains("COVERING INDEX"), "{plan}");
+    }
+
+    #[tokio::test]
+    async fn search_works_on_a_database_from_before_scope_and_origin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("sessions.db");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL,
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                 CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL,
+                    reasoning_content TEXT, tool_call_id TEXT, name TEXT, tool_calls TEXT,
+                    created_at TEXT NOT NULL, FOREIGN KEY(session_id) REFERENCES sessions(id));
+                 CREATE VIRTUAL TABLE messages_fts USING fts5(content, content='messages',
+                    content_rowid='id');
+                 INSERT INTO sessions VALUES ('b', 'B', '2026', '2026'), ('a', 'A', '2026', '2026');
+                 INSERT INTO messages(session_id, role, content, created_at)
+                    VALUES ('b', 'user', 'old words', '2026'), ('a', 'user', 'old', '2026');
+                 INSERT INTO messages_fts(messages_fts) VALUES ('rebuild');",
+            )
+            .unwrap();
+        let store = SessionStore::open(&path).unwrap();
+        for (query, ids) in [("old", vec!["b", "a"]), ("words", vec!["b"])] {
+            let found = store.search(query).await.unwrap();
+            assert_eq!(found.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ids);
+            assert!(found
+                .iter()
+                .all(|s| s.scope.is_none() && s.origin.is_none()));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn search_sees_one_moment_while_messages_are_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(&tmp.path().join("sessions.db")).unwrap();
+        {
+            let conn = store.conn.lock().unwrap();
+            for i in 0..60 {
+                add_session(&conn, &format!("s{i:02}"), "2026-01-01T00:00:00.000000");
+                add_message(&conn, &format!("s{i:02}"), "needle");
+            }
+        }
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = {
+            let (conn, stop) = (std::sync::Arc::clone(&store.conn), stop.clone());
+            std::thread::spawn(move || {
+                let mut n = 0u32;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    // One commit per saved turn: a new matching message, and the session moves to
+                    // the top. The time carries the turn number.
+                    let mut conn = conn.lock().unwrap();
+                    let tx = conn.transaction().unwrap();
+                    let id = format!("s{:02}", (n * 7) % 60);
+                    add_message(&tx, &id, "needle");
+                    tx.execute(
+                        "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+                        params![format!("2026-01-02T00:00:00.{:06}", n + 1), id],
+                    )
+                    .unwrap();
+                    tx.commit().unwrap();
+                    n += 1;
+                }
+                n
+            })
+        };
+        for _ in 0..300 {
+            let found = store.search("needle").await.unwrap();
+            let mut ids: Vec<&str> = found.iter().map(|s| s.id.as_str()).collect();
+            ids.sort_unstable();
+            ids.dedup();
+            assert_eq!(ids.len(), 60, "every session once");
+            // The newest time says how many turns were saved. The counts must agree with it.
+            let turns: usize = found[0]
+                .updated_at
+                .strip_prefix("2026-01-02T00:00:00.")
+                .map_or(0, |n| n.parse().unwrap());
+            let messages: usize = found.iter().map(|s| s.message_count).sum();
+            assert_eq!(messages, 60 + turns);
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(writer.join().unwrap() > 0);
     }
 }

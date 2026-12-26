@@ -836,3 +836,52 @@ fn format_tool_call_result_scrubs_data_on_is_error_fallback() {
     assert!(!msg.contains(bad_data), "raw data leaked: {msg}");
     assert!(msg.contains("image data omitted"), "got: {msg}");
 }
+
+#[tokio::test]
+async fn starting_plugins_are_listed_and_waited_for() {
+    let manifest = |name: &str, enabled: bool| PluginManifest {
+        enabled,
+        ..toml::from_str(&format!(
+            "name = \"{name}\"\ndescription = \"About {name}\""
+        ))
+        .unwrap()
+    };
+    let mut reg = PluginRegistry::new();
+    reg.register_manifest(manifest("late", true));
+    reg.register_manifest(manifest("broken", true));
+    reg.register_manifest(manifest("off", false));
+    reg.mark_enabled_starting();
+
+    let eager = vec!["late".to_string()];
+    let catalog = reg.deferred_plugin_catalog(None, &eager);
+    assert!(catalog.contains("`late` was still starting"), "{catalog}");
+    assert!(catalog.contains("About late"));
+    assert!(!catalog.contains("`off`"));
+    // Scopes hide starting plugins just like started ones.
+    assert!(reg.deferred_plugin_catalog(Some(&[]), &[]).is_empty());
+    assert!(!reg
+        .deferred_plugin_catalog(Some(&eager), &[])
+        .contains("broken"));
+
+    let reg = Arc::new(AsyncMutex::new(reg));
+    let short = std::time::Duration::from_millis(20);
+    let long = std::time::Duration::from_secs(60);
+    let left = PluginRegistry::wait_while_starting(&reg, Some("LATE"), short).await;
+    assert_eq!(left, ["broken", "late"]);
+    // Plugins that are not starting are never waited for.
+    PluginRegistry::wait_while_starting(&reg, Some("off"), long).await;
+
+    let waiter = tokio::spawn({
+        let reg = reg.clone();
+        async move { PluginRegistry::wait_while_starting(&reg, None, long).await }
+    });
+    tokio::task::yield_now().await;
+    reg.lock().await.record_error("broken", "no such file");
+    reg.lock().await.disconnect_plugin("late");
+    assert!(waiter.await.unwrap().is_empty());
+
+    let reg = reg.lock().await;
+    assert!(reg.deferred_plugin_catalog(None, &eager).is_empty());
+    let err = reg.describe_plugin("broken", None).unwrap_err().to_string();
+    assert!(err.contains("failed to start: no such file"), "{err}");
+}

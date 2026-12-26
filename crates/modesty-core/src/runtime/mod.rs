@@ -609,6 +609,8 @@ pub(crate) fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> 
 /// Annotate `EffectRequest::PluginTool { read_only }` from trusted server/manifest metadata
 /// (MCP `annotations.readOnlyHint` or manifest `read_only_tools`), never from LLM arguments.
 /// Fails closed (`read_only = false`) for unknown plugins or tools.
+/// Waits for a plugin that is still starting, so a late plugin is judged by its real metadata and
+/// is connected when the call runs.
 pub async fn annotate_plugin_tool_read_only(
     plugins: &tokio::sync::Mutex<PluginRegistry>,
     eff: &mut EffectRequest,
@@ -625,10 +627,19 @@ pub async fn annotate_plugin_tool_read_only(
             return;
         }
         let qualified = format!("mcp__{plugin}__{tool}");
+        let resolve = |reg: &PluginRegistry| {
+            reg.resolve_qualified(&qualified)
+                .unwrap_or_else(|_| (plugin.clone(), tool.clone()))
+        };
+        let (starting_plugin, _) = resolve(&*plugins.lock().await);
+        PluginRegistry::wait_while_starting(
+            plugins,
+            Some(&starting_plugin),
+            modesty_plugins::MCP_STDIO_RPC_TIMEOUT,
+        )
+        .await;
         let reg = plugins.lock().await;
-        let (res_plugin, res_tool) = reg
-            .resolve_qualified(&qualified)
-            .unwrap_or_else(|_| (plugin.clone(), tool.clone()));
+        let (res_plugin, res_tool) = resolve(&reg);
         *read_only = reg.is_tool_read_only(&res_plugin, &res_tool);
     }
 }

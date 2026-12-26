@@ -233,18 +233,6 @@ pub(super) async fn prepare_runner<'a>(
     let (tool_plan, tool_goal, tool_loops) = rt
         .session_frozen_tool_flags(session_id, live_plan, live_goal, live_loops)
         .await;
-    let tools = if vision_fast_path {
-        Cow::Owned(Vec::new())
-    } else {
-        rt.turn_tool_specs_for_profile(
-            active_scope.as_ref(),
-            tool_plan,
-            tool_goal,
-            tool_loops,
-            &model_profile,
-        )
-        .await
-    };
     let basalt_opts = BasaltRequestOptions {
         scope: scope_name.clone(),
         session_header: Some(session_id.to_string()),
@@ -277,6 +265,20 @@ pub(super) async fn prepare_runner<'a>(
             history,
         )
         .await?;
+    // After the prompt, not before it: a plugin that connects in between is then in the tool list,
+    // and never missing from both.
+    let tools = if vision_fast_path {
+        Cow::Owned(Vec::new())
+    } else {
+        rt.turn_tool_specs_for_profile(
+            active_scope.as_ref(),
+            tool_plan,
+            tool_goal,
+            tool_loops,
+            &model_profile,
+        )
+        .await
+    };
     let verify_profile = active_scope
         .as_ref()
         .map(|s| s.effective_verification_profile())

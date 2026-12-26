@@ -22,7 +22,9 @@ pub use types::{
     PluginManifest, PluginOAuthConfig, PluginStatusInfo, PluginToolDef, PluginTransport,
 };
 
-pub(crate) const MCP_STDIO_RPC_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long one request to a plugin may take. A call to a plugin that is still starting waits
+/// for it at most this long.
+pub const MCP_STDIO_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const MCP_HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const MCP_HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 pub(crate) const MAX_MCP_MESSAGE_BYTES: usize = 4 * 1024 * 1024;

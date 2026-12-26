@@ -560,10 +560,61 @@ fn load_config(cli: &Cli) -> Result<ModestyConfig> {
     Ok(cfg)
 }
 
+/// How long `ask` holds its first model request for plugins that are still starting.
+/// Local plugin servers measured on a busy machine answer within 0.15 s, the slowest cold one
+/// within 0.8 s. Later ones stay usable in the same turn: a call to one waits for it.
+const PLUGIN_START_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
+#[derive(Clone, Copy, PartialEq)]
+enum PluginLoad {
+    Skip,
+    /// Return when every plugin has connected or failed.
+    WaitForAll,
+    /// Return when every plugin has connected or failed, or after `PLUGIN_START_GRACE`.
+    WaitBriefly,
+    /// Return at once.
+    Background,
+}
+
+/// Connect every enabled plugin at the same time, registering each one as soon as it answers.
+async fn connect_enabled_plugins(runtime: &ModestyRuntime) {
+    // Snapshot manifests + secrets under short locks, then drop BOTH locks before running
+    // 30-45s MCP handshakes so turns and vault writes never stall.
+    let (ready, early) = {
+        let reg = runtime.plugins.lock().await;
+        let vault_guard = runtime.vault.read().await;
+        reg.prepare_enabled_connections(&vault_guard)
+    };
+    for (name, res) in early {
+        if let Err(err) = res {
+            if err != "disabled" {
+                tracing::warn!("plugin '{}' failed to prepare: {}", name, err);
+                runtime.plugins.lock().await.record_error(name, err);
+            }
+        }
+    }
+    let mut join_set = tokio::task::JoinSet::new();
+    for (m, resolved) in ready {
+        join_set.spawn(PluginRegistry::connect_prepared(m, resolved));
+    }
+    while let Some(joined) = join_set.join_next().await {
+        match joined {
+            Ok((name, Ok((client, tools)))) => {
+                let mut reg = runtime.plugins.lock().await;
+                reg.register_connected(name, client, tools);
+            }
+            Ok((name, Err(err))) => {
+                tracing::warn!("plugin '{}' failed to start: {}", name, err);
+                runtime.plugins.lock().await.record_error(name, err);
+            }
+            Err(err) => tracing::warn!("a plugin start task failed: {}", err),
+        }
+    }
+}
+
 async fn build_runtime(
     cli: &Cli,
-    load_plugins: bool,
-    plugins_in_background: bool,
+    plugin_load: PluginLoad,
 ) -> Result<(Arc<ModestyRuntime>, PathBuf)> {
     let cfg = load_config(cli)?;
     let data_dir = ModestyConfig::expand_path(&cfg.data_dir);
@@ -576,7 +627,7 @@ async fn build_runtime(
         .context("failed to initialize runtime")?;
 
     // Auto-load plugins from <data_dir>/plugins
-    if load_plugins {
+    if plugin_load != PluginLoad::Skip {
         let plugins_dir = data_dir.join("plugins");
         if plugins_dir.exists() {
             let manifests = PluginRegistry::load_manifests_from_dir(&plugins_dir)
@@ -587,65 +638,49 @@ async fn build_runtime(
                     for m in manifests {
                         reg.register_manifest(m);
                     }
+                    reg.mark_enabled_starting();
                 }
-                if plugins_in_background {
-                    let rt_bg = runtime.clone();
-                    tokio::spawn(async move {
-                        // Refresh expired/expiring OAuth connectors before connecting so
-                        // restarts do not fail with HTTP 401 on stale access tokens.
+                match plugin_load {
+                    PluginLoad::Skip => {}
+                    PluginLoad::WaitForAll => {
+                        // The errors are already logged; a stale token fails the connect below.
                         let _ =
-                            modesty_gateways::refresh_expiring_oauth_plugins(&rt_bg, false).await;
-                        // Snapshot manifests + secrets under short locks, then drop BOTH locks
-                        // before running 30-45s MCP handshakes so turns and vault writes never stall.
-                        let (ready, early) = {
-                            let reg = rt_bg.plugins.lock().await;
-                            let vault_guard = rt_bg.vault.read().await;
-                            reg.prepare_enabled_connections(&vault_guard)
-                        };
-                        for (name, res) in early {
-                            if let Err(err) = res {
-                                if err != "disabled" {
-                                    tracing::warn!("plugin '{}' failed to prepare: {}", name, err);
-                                    let mut reg = rt_bg.plugins.lock().await;
-                                    reg.record_error(name, err);
-                                }
-                            }
+                            modesty_gateways::refresh_expiring_oauth_plugins(&runtime, false).await;
+                        connect_enabled_plugins(&runtime).await;
+                    }
+                    PluginLoad::WaitBriefly => {
+                        // Not in the background: if this command ended during a token refresh, the
+                        // new token would be lost and the connector would need a new sign-in.
+                        let _ =
+                            modesty_gateways::refresh_expiring_oauth_plugins(&runtime, false).await;
+                        let rt_bg = runtime.clone();
+                        tokio::spawn(async move { connect_enabled_plugins(&rt_bg).await });
+                        let late = PluginRegistry::wait_while_starting(
+                            &runtime.plugins,
+                            None,
+                            PLUGIN_START_GRACE,
+                        )
+                        .await;
+                        if !late.is_empty() {
+                            let names = sanitize_terminal_text(&late.join(", "));
+                            eprintln!(
+                                "{} {}",
+                                te_ansi::ochre("▪ PLUGINS NOT READY"),
+                                te_ansi::dim(&format!(
+                                    "{names} · starting without them, a call to one waits for it"
+                                ))
+                            );
                         }
-                        let mut join_set = tokio::task::JoinSet::new();
-                        for (m, resolved) in ready {
-                            join_set.spawn(modesty_plugins::PluginRegistry::connect_prepared(
-                                m, resolved,
-                            ));
-                        }
-                        while let Some(joined) = join_set.join_next().await {
-                            if let Ok((name, res)) = joined {
-                                match res {
-                                    Ok((client, tools)) => {
-                                        let mut reg = rt_bg.plugins.lock().await;
-                                        reg.register_connected(name, client, tools);
-                                    }
-                                    Err(err) => {
-                                        tracing::warn!(
-                                            "plugin '{}' failed to start: {}",
-                                            name,
-                                            err
-                                        );
-                                        let mut reg = rt_bg.plugins.lock().await;
-                                        reg.record_error(name, err);
-                                    }
-                                }
-                            }
-                        }
-                    });
-                } else {
-                    let _ = modesty_gateways::refresh_expiring_oauth_plugins(&runtime, false).await;
-                    let mut reg = runtime.plugins.lock().await;
-                    let vault_guard = runtime.vault.read().await;
-                    let results = reg.start_all(&vault_guard).await;
-                    for (name, res) in results {
-                        if let Err(err) = res {
-                            tracing::warn!("plugin '{}' failed to start: {}", name, err);
-                        }
+                    }
+                    PluginLoad::Background => {
+                        let rt_bg = runtime.clone();
+                        tokio::spawn(async move {
+                            // Refresh expired/expiring OAuth connectors before connecting so
+                            // restarts do not fail with HTTP 401 on stale access tokens.
+                            let _ = modesty_gateways::refresh_expiring_oauth_plugins(&rt_bg, false)
+                                .await;
+                            connect_enabled_plugins(&rt_bg).await;
+                        });
                     }
                 }
             }
@@ -858,7 +893,12 @@ async fn cmd_ask(
     show_thinking: bool,
     no_plugins: bool,
 ) -> Result<()> {
-    let (runtime, _dir) = build_runtime(cli, !no_plugins, false).await?;
+    let plugin_load = if no_plugins {
+        PluginLoad::Skip
+    } else {
+        PluginLoad::WaitBriefly
+    };
+    let (runtime, _dir) = build_runtime(cli, plugin_load).await?;
     let sid = match session {
         Some(id) if !id.is_empty() => id,
         _ => runtime.create_session().await,
@@ -1431,8 +1471,8 @@ async fn build_rsi_prompt_spec_readonly(
         })?),
         None => None,
     };
-    // Read-only initialization: load_plugins=false, plugins_in_background=false -> zero MCP subprocesses.
-    let (runtime, _dir) = build_runtime(cli, false, false).await?;
+    // Read-only initialization: no plugins -> zero MCP subprocesses.
+    let (runtime, _dir) = build_runtime(cli, PluginLoad::Skip).await?;
     Ok(runtime
         .rsi_prompt_spec(model, harness_override, !without_pinned_guardrails)
         .await)
@@ -1811,7 +1851,7 @@ async fn cmd_watch(cli: &Cli, action: WatchAction) -> Result<()> {
         load_config(cli)?.extension_controls.proactivity_enabled,
         "proactivity disabled"
     );
-    let (runtime, _dir) = build_runtime(cli, false, false).await?;
+    let (runtime, _dir) = build_runtime(cli, PluginLoad::Skip).await?;
     match action {
         WatchAction::Status { json } => {
             let snap = runtime.watch_telemetry_snapshot();
@@ -2363,11 +2403,11 @@ fn main() -> Result<()> {
 
     match cli.command.clone() {
         None => tui_rt()?.block_on(async {
-            let (runtime, _dir) = build_runtime(&cli, true, true).await?;
+            let (runtime, _dir) = build_runtime(&cli, PluginLoad::Background).await?;
             run_tui(runtime, None).await
         }),
         Some(Command::Tui { session }) => tui_rt()?.block_on(async {
-            let (runtime, _dir) = build_runtime(&cli, true, true).await?;
+            let (runtime, _dir) = build_runtime(&cli, PluginLoad::Background).await?;
             run_tui(runtime, session).await
         }),
         Some(Command::Ask {
@@ -2387,7 +2427,7 @@ fn main() -> Result<()> {
                 .context("failed to build server runtime")?;
             rt.block_on(async {
                 // Start MCP plugins in background so HTTP binds and passes health check immediately
-                let (runtime, _dir) = build_runtime(&cli, true, true).await?;
+                let (runtime, _dir) = build_runtime(&cli, PluginLoad::Background).await?;
                 let bind_addr = bind.unwrap_or_else(|| runtime.config.bind_addr.clone());
                 if telegram {
                     // Telegram is started by serve_web's autostart (single gateway loop).
@@ -2412,7 +2452,7 @@ fn main() -> Result<()> {
             setup::run_setup_cmd(&cfg, args).await
         }),
         Some(Command::Plugins) => current_thread_rt()?.block_on(async {
-            let (runtime, _dir) = build_runtime(&cli, true, false).await?;
+            let (runtime, _dir) = build_runtime(&cli, PluginLoad::WaitForAll).await?;
             cmd_plugins(&runtime).await
         }),
         Some(Command::Watch { action }) => current_thread_rt()?.block_on(cmd_watch(&cli, action)),

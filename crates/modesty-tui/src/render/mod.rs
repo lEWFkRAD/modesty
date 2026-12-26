@@ -350,6 +350,8 @@ pub(crate) fn render_top_bar(f: &mut Frame, area: Rect, state: &AppState) {
         // Reachable but the backend serves no /status (remote front end): the
         // numbers are unknown, not zero.
         Some(b) if b.reachable => "remote".to_string(),
+        // The first status request has not come back yet.
+        None => "connecting".to_string(),
         _ => "offline".to_string(),
     };
     let sid = state
@@ -487,7 +489,11 @@ pub(crate) fn render_top_bar(f: &mut Frame, area: Rect, state: &AppState) {
             add("model offline", pal.err);
         }
         if state.audit_report.is_none() {
-            add("unchecked", pal.warn);
+            if state.audit_check.in_flight() {
+                add("checking", pal.dim);
+            } else {
+                add("unchecked", pal.warn);
+            }
         } else if state.audit_report.as_ref().is_some_and(|r| r.ok) {
             add("✓ Checked", pal.ok);
         }
@@ -568,6 +574,9 @@ pub(crate) fn render_top_bar(f: &mut Frame, area: Rect, state: &AppState) {
                 "⚠ Seal Broken",
                 Style::default().fg(pal.err).add_modifier(Modifier::BOLD),
             ));
+        }
+        None if state.audit_check.in_flight() => {
+            left_spans.push(Span::styled("○ Checking", Style::default().fg(pal.dim)));
         }
         None => {
             left_spans.push(Span::styled("○ Unchecked", Style::default().fg(pal.dim)));

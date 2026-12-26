@@ -393,6 +393,55 @@ fn audit_hash_chain_validates_and_detects_tamper() {
 }
 
 #[test]
+fn audit_file_is_verified_without_holding_the_writer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("audit.db");
+    let audit = Arc::new(AuditLog::open(&path).unwrap());
+    let rec = |id: &str| AuditRecord {
+        id: id.to_string(),
+        ts: "2026-12-01T00:00:00Z".to_string(),
+        session_id: "s".to_string(),
+        kind: "k".to_string(),
+        summary: "row".to_string(),
+        decision: "auto".to_string(),
+        ok: true,
+        output_preview: "ok".to_string(),
+        prev_hash: String::new(),
+        entry_hash: String::new(),
+    };
+    for id in ["r1", "r2", "r3"] {
+        audit.record(&rec(id)).unwrap();
+    }
+
+    // Hold the connection every audited action writes through. A check that needs it hangs here.
+    let writer = audit.conn.lock().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let checker = audit.clone();
+    std::thread::spawn(move || tx.send(checker.verify_chain()));
+    let report = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the check must not wait for the writer")
+        .unwrap();
+    drop(writer);
+    assert!(report.ok, "{report:?}");
+    assert_eq!((report.total, report.verified), (3, 3));
+
+    // The separate reader sees rows committed after it last ran, and tampering from outside.
+    audit.record(&rec("r4")).unwrap();
+    assert_eq!(audit.verify_chain().unwrap().verified, 4);
+    let outsider = rusqlite::Connection::open(&path).unwrap();
+    outsider
+        .execute_batch(
+            "DROP TRIGGER audit_log_no_update;
+             UPDATE audit_log SET summary = 'TAMPERED' WHERE id = 'r2';",
+        )
+        .unwrap();
+    let tampered = audit.verify_chain().unwrap();
+    assert!(!tampered.ok);
+    assert_eq!(tampered.broken_id.as_deref(), Some("r2"));
+}
+
+#[test]
 fn audit_legacy_rows_and_chained_rows_verify_honestly() {
     let audit = AuditLog::in_memory().unwrap();
     {

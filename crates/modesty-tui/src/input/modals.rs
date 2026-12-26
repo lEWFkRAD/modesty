@@ -84,7 +84,7 @@ pub(super) async fn handle_modal_key(
                                 runtime,
                                 updated.clone(),
                             ));
-                            state.audit_report = audit_verify_async(runtime).await;
+                            state.audit_check.request(&runtime.effects, Reply::Seal);
                             let note = updated
                                 .resolution_note
                                 .unwrap_or_else(|| "approved".to_string());
@@ -123,7 +123,7 @@ pub(super) async fn handle_modal_key(
                     match runtime.resolve_sentinel_case(&target.id, "dismissed").await {
                         Ok(updated) => {
                             state.upsert_sentinel_case(scrub_sentinel_case(runtime, updated));
-                            state.audit_report = audit_verify_async(runtime).await;
+                            state.audit_check.request(&runtime.effects, Reply::Seal);
                             state.push_system(format!("· Sentinel dismissed '{}'", target.title));
                         }
                         Err(e) => {
@@ -435,7 +435,7 @@ pub(super) async fn handle_modal_key(
                                 info.label,
                                 info.status
                             ));
-                            state.audit_report = audit_verify_async(runtime).await;
+                            state.audit_check.request(&runtime.effects, Reply::Seal);
                             if output_preview.as_ref().is_some_and(|o| o.id == target.id) {
                                 *output_preview =
                                     runtime.read_bg_task_output(&target.id, 40).await.ok().map(

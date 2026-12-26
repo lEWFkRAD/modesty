@@ -1,8 +1,8 @@
 use super::{
-    apply_scope_selection, format_audit_verify_report, launch_chat_turn, open_artifacts_modal,
-    open_bg_tasks_modal, open_command_palette, open_model_picker, open_scope_picker,
-    open_sentinel_drawer, open_session_picker, open_sites_modal, open_subagents_modal,
-    open_theme_picker, open_update_modal, short_id,
+    apply_scope_selection, launch_chat_turn, open_artifacts_modal, open_bg_tasks_modal,
+    open_command_palette, open_model_picker, open_scope_picker, open_sentinel_drawer,
+    open_session_picker, open_sites_modal, open_subagents_modal, open_theme_picker,
+    open_update_modal, short_id,
 };
 use crate::*;
 use modesty_core::{ModestyRuntime, StreamEvent, SubagentSpawnRequest, ThinkingLevel};
@@ -103,7 +103,7 @@ pub(crate) async fn handle_undo_command(
                 tree_hash: res.tree_hash,
                 label: "restored".to_string(),
             });
-            state.audit_report = audit_verify_async(runtime).await;
+            state.audit_check.request(&runtime.effects, Reply::Seal);
             state.push_system(msg);
         }
         Ok(Err(e)) => {
@@ -450,18 +450,7 @@ pub(crate) async fn handle_command(
             }
         }
         "/sentinels" | "/sentinel" => open_sentinel_drawer(state, runtime).await,
-        "/verify" => {
-            let rt = runtime.clone();
-            match tokio::task::spawn_blocking(move || rt.effects.audit_verify()).await {
-                Ok(Ok(report)) => {
-                    let msg = format_audit_verify_report(&report);
-                    state.audit_report = Some(report);
-                    state.push_system(msg);
-                }
-                Ok(Err(e)) => state.push_system(format!("⚠ /verify error: {e}")),
-                Err(e) => state.push_system(format!("⚠ /verify task error: {e}")),
-            }
-        }
+        "/verify" => state.audit_check.request(&runtime.effects, Reply::Verdict),
         "/model" => {
             if let Some(arg) = parts.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) {
                 runtime.set_model(arg).await;
@@ -549,48 +538,15 @@ pub(crate) async fn handle_command(
             }
         }
         "/audit" => {
-            let show_recent = parts
+            let verdict_only = parts
                 .get(1)
-                .is_none_or(|a| !a.trim().eq_ignore_ascii_case("verify"));
-            let rt = runtime.clone();
-            let (verify_res, recent_res) = tokio::task::spawn_blocking(move || {
-                let v = rt.effects.audit_verify();
-                let r = if show_recent {
-                    Some(rt.effects.audit_recent(10))
-                } else {
-                    None
-                };
-                (v, r)
-            })
-            .await
-            .unwrap_or_else(|e| (Err(anyhow::anyhow!(e)), None));
-            let mut text = match verify_res {
-                Ok(report) => {
-                    let s = format_audit_verify_report(&report);
-                    state.audit_report = Some(report);
-                    s
-                }
-                Err(e) => format!("⚠ Audit verify error: {e}"),
+                .is_some_and(|a| a.trim().eq_ignore_ascii_case("verify"));
+            let reply = if verdict_only {
+                Reply::Verdict
+            } else {
+                Reply::Recent
             };
-            if let Some(rec) = recent_res {
-                match rec {
-                    Ok(records) if !records.is_empty() => {
-                        text.push_str("\n── Audit (last 10) ──");
-                        for r in records {
-                            text.push_str(&format!(
-                                "\n• [{}] {} ({}) {}",
-                                r.decision,
-                                r.kind,
-                                if r.ok { "ok" } else { "err" },
-                                sanitize_single_line(&r.summary)
-                            ));
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(e) => text.push_str(&format!("\n/audit recent error: {e}")),
-                }
-            }
-            state.push_system(text);
+            state.audit_check.request(&runtime.effects, reply);
         }
         "/plugins" => {
             let tools = runtime.plugins.lock().await.list_tools();

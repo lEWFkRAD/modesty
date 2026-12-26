@@ -387,7 +387,9 @@ pub(crate) struct AppState {
     pub(crate) active_model: String,
     pub(crate) thinking_level: ThinkingLevel,
     pub(crate) active_scope: Option<ScopeDefinition>,
+    /// Result of the last finished check; `None` before the first one and after a failed one.
     pub(crate) audit_report: Option<AuditVerifyReport>,
+    pub(crate) audit_check: crate::audit_check::AuditCheck,
     pub(crate) open_sentinels: Vec<SentinelCase>,
     pub(crate) active_todos: Vec<TodoItem>,
     pub(crate) mission: mission::Mission,
@@ -494,6 +496,7 @@ impl Default for AppState {
             thinking_level: ThinkingLevel::High,
             active_scope: None,
             audit_report: None,
+            audit_check: Default::default(),
             open_sentinels: Vec::new(),
             active_todos: Vec::new(),
             mission: Default::default(),
@@ -2036,14 +2039,6 @@ pub(crate) fn scrub_stream_event(runtime: &ModestyRuntime, ev: StreamEvent) -> S
         },
         other => other,
     }
-}
-
-pub(crate) async fn audit_verify_async(runtime: &Arc<ModestyRuntime>) -> Option<AuditVerifyReport> {
-    let rt = runtime.clone();
-    tokio::task::spawn_blocking(move || rt.effects.audit_verify().ok())
-        .await
-        .ok()
-        .flatten()
 }
 
 pub(crate) async fn load_session_into_state(

@@ -23,6 +23,7 @@ modesty-effects = { path = "../modesty-effects" }
 modesty-rsi = { path = "../modesty-rsi" }
 
 [dev-dependencies]
+rusqlite.workspace = true
 modesty-secrets = { path = "../modesty-secrets" }
 
 [lints]

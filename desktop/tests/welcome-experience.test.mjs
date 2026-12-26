@@ -262,3 +262,15 @@ test('the boundaries step calls its promises instructions, not locks', () => {
   assert.match(js, /They are not technical locks/);
   for (const g of welcomeApi.GUARDRAILS) assert.match(g.sub, /^Tells Modesty to /);
 });
+
+test('every phone pairing code is shown large enough to scan', () => {
+  // A relay pairing code is 81 squares wide with its border, so 320px gives each about 4px.
+  const shown = {
+    welcome: read('renderer/styles/overlays.css').match(/\.comm-qr-img \{\s*width: (\d+)px/),
+    'setup wizard': read('renderer/modules/setup-wizard.js').match(/class="setup-pairing-qr"[^>]* width="(\d+)"/),
+    settings: read('renderer/index.html').match(/id="pairing-qr"[^>]* width="(\d+)"/),
+  };
+  for (const [place, found] of Object.entries(shown)) {
+    assert.ok(found && Number(found[1]) >= 320, `${place}: ${found?.[1]}px`);
+  }
+});

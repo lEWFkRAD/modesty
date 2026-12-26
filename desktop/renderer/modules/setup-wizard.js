@@ -789,7 +789,7 @@
             <strong>Optional: Pair the Modesty Mobile App</strong>
             <div class="setup-pack-note">Scan this QR code in Modesty on iOS to connect directly without a third-party VPN or account.</div>
           </div>
-          ${state.pairingSvgUrl ? `<img class="setup-pairing-qr" src="${esc(state.pairingSvgUrl)}" alt="Phone pairing QR code" width="160" height="160" />` : ''}
+          ${state.pairingSvgUrl ? `<img class="setup-pairing-qr" src="${esc(state.pairingSvgUrl)}" alt="Phone pairing QR code" width="320" height="320" />` : ''}
         </div>
       `
       : '';

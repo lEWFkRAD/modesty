@@ -23,8 +23,8 @@ use crate::llm::{
 use crate::memory::{load_repo_rules, offload_large_tool_output, SkillRegistry};
 use crate::parallel_tools::{self, BatchCallDescriptor, ToolBatchWave};
 use crate::runtime::turn_loop::{
-    effective_compact_target, effective_compact_threshold, full_window_message_budget,
-    overflow_compact_target,
+    attach_viewed_picture, effective_compact_target, effective_compact_threshold,
+    fold_earlier_in_turn_images, full_window_message_budget, overflow_compact_target,
 };
 use crate::scopes::enforce_scope_path_for_def;
 use crate::store::{ChatMessage, SessionStore};
@@ -78,6 +78,19 @@ pub(crate) struct SubagentRunSpec {
     pub entries: Arc<std::sync::Mutex<HashMap<String, SubagentHandle>>>,
     pub sessions: Option<Arc<SessionStore>>,
     pub parent_tx: Option<UnboundedSender<StreamEvent>>,
+}
+
+/// A subagent may call what it was offered. `view_image` is never offered (see its entry in the
+/// tool registry) and goes with `read_file`, whose rules for paths it shares.
+pub(crate) fn subagent_may_call(offered: &[Value], name: &str) -> bool {
+    let name = if name == "view_image" {
+        "read_file"
+    } else {
+        name
+    };
+    offered
+        .iter()
+        .any(|s| s.pointer("/function/name").and_then(|v| v.as_str()) == Some(name))
 }
 
 pub(crate) async fn run_subagent_worker(
@@ -843,9 +856,7 @@ pub(crate) async fn run_subagent_worker(
             let orig_id = raw_tc.id.clone();
             let orig_name = raw_tc.name.clone();
             let tc = tool_adapt::normalize_tool_call(&raw_tc);
-            let allowed = sub_tools.iter().any(|s| {
-                s.pointer("/function/name").and_then(|v| v.as_str()) == Some(tc.name.as_str())
-            });
+            let allowed = subagent_may_call(&sub_tools, &tc.name);
             let trimmed_args = tc.arguments.trim();
             let parsed_result = if trimmed_args.is_empty() {
                 Ok(json!({}))
@@ -1093,12 +1104,17 @@ pub(crate) async fn run_subagent_worker(
                 }
             }
             let scrubbed = scrub_with_rwlock(&ctx.redactor, &tool_out);
-            let compact = offload_large_tool_output(
+            let mut compact = offload_large_tool_output(
                 &ctx.data_dir,
                 &ctx.parent_session_id,
                 &item.tc.name,
                 &scrubbed,
             );
+            let images = if tool_ok && item.tc.name == "view_image" {
+                attach_viewed_picture(&mut compact).await
+            } else {
+                None
+            };
             SubagentManager::record_progress(
                 &entries,
                 parent_tx.as_ref(),
@@ -1121,10 +1137,11 @@ pub(crate) async fn run_subagent_worker(
                 tool_call_id: Some(item.orig_id),
                 name: Some(item.orig_name),
                 tool_calls: None,
-                images: None,
+                images,
                 tir_hops: None,
             });
         }
+        fold_earlier_in_turn_images(&mut messages);
 
         if ctx.config.resource_meter_enabled && messages.last().is_some_and(|m| m.role == "tool") {
             let est_ctx = estimate_messages_tokens(&messages);

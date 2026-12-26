@@ -181,10 +181,16 @@ impl BuiltinToolExecutor {
             .and_then(|v| v.as_u64())
             .unwrap_or(200)
             .clamp(1, 500) as usize;
-        let read_res =
-            tokio::task::spawn_blocking(move || read_file_lines_bounded(&full_path, offset, limit))
-                .await
-                .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+        let read_res = tokio::task::spawn_blocking(move || {
+            if let Ok((Some(kind), _)) = crate::vision::picture_file(&full_path) {
+                return Err(std::io::Error::other(format!(
+                    "this is a {kind} picture, not text; use view_image with the same path to see it"
+                )));
+            }
+            read_file_lines_bounded(&full_path, offset, limit)
+        })
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e)));
         match read_res {
             Ok(out_buf) => EffectOutcome {
                 ok: true,
@@ -205,6 +211,50 @@ impl BuiltinToolExecutor {
                     audit_id: Uuid::new_v4().to_string(),
                 }
             }
+        }
+    }
+
+    /// Check that a picture may be opened and can be shown. Its last line names the file, which
+    /// `attach_viewed_picture` then puts into the message.
+    pub async fn execute_view_image(ctx: &ToolExecutionContext<'_>, args: &Value) -> EffectOutcome {
+        let done =
+            |ok: bool, status: &str, output: String, audit_id: Option<String>| EffectOutcome {
+                ok,
+                status: status.to_string(),
+                output: ctx.scrub(&output),
+                audit_id: audit_id.unwrap_or_else(|| Uuid::new_v4().to_string()),
+            };
+        let arg = |key: &str| args.get(key).and_then(|v| v.as_str()).unwrap_or("").trim();
+        let raw_path = arg("path");
+        // A line break would let a file name add a line of its own to the output.
+        if raw_path.is_empty() || raw_path.chars().any(char::is_control) {
+            let msg = "ERROR: view_image requires the 'path' of a picture (e.g. {\"path\": \"/tmp/shot.png\"}).";
+            return done(false, "error", msg.to_string(), None);
+        }
+        let base = resolve_tool_path(ctx.cwd, arg("cwd"));
+        let full_path = resolve_tool_path(&base.to_string_lossy(), raw_path);
+        if let Err(e) = enforce_scope_read_path_for_def(ctx.scope, &ctx.data_dir, &full_path) {
+            let msg = e.to_string();
+            let audit_id = ctx.effects.record_custom_audit(
+                ctx.session_id,
+                "view_image",
+                &format!("view_image {}", full_path.display()),
+                "scope_denied",
+                false,
+                &msg,
+            );
+            return done(false, "denied", format!("DENIED: {msg}"), Some(audit_id));
+        }
+        let shown = full_path.display().to_string();
+        let checked = tokio::task::spawn_blocking(move || crate::vision::check_picture(&full_path))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        match checked {
+            Ok((kind, len)) => {
+                let out = format!("Picture ({kind}, {len} bytes):\n[tool_image_path: {shown}]");
+                done(true, "ok", out, None)
+            }
+            Err(e) => done(false, "error", format!("view_image error: {e}"), None),
         }
     }
 

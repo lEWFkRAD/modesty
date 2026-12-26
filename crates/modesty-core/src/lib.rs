@@ -37,6 +37,7 @@ pub mod store;
 pub mod subagents;
 pub use modesty_llm::tool_adapt;
 pub mod tools_builtin;
+pub mod vision;
 pub mod watchstander;
 
 #[cfg(test)]

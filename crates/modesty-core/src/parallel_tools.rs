@@ -225,7 +225,10 @@ pub fn describe_batch_call(
     loop_blocked: bool,
 ) -> BatchCallDescriptor {
     let mutability = classify_tool_mutability(tool_name, args, plugin_target.map(|t| t.read_only));
-    let is_file_read = matches!(tool_name, "read_file" | "search_files" | "list_dir");
+    let is_file_read = matches!(
+        tool_name,
+        "read_file" | "view_image" | "search_files" | "list_dir"
+    );
     let target_path = if is_file_read || mutability == ToolMutability::FileWrite {
         extract_file_target_path(default_cwd, tool_name, args)
     } else {

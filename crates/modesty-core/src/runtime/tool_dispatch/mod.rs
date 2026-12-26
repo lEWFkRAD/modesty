@@ -200,7 +200,7 @@ pub(crate) fn batch_has_conflicting_mutations_with_cwd(
                     return true;
                 }
             }
-            "read_file" | "search_files" | "list_dir" => {
+            "read_file" | "view_image" | "search_files" | "list_dir" => {
                 has_any_file_read = true;
                 let effective_raw = match raw_path_opt {
                     Some(r) => r,

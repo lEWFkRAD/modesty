@@ -188,10 +188,11 @@
     return '';
   }
 
-  // Deterministic mapping for all 44 BuiltinTool variants plus aliases.
+  // Deterministic mapping for all BuiltinTool variants plus aliases.
   var TOOL_PLAIN_SPEC = Object.freeze({
     // Read / inspect files & sessions
     read_file: { verb: 'Reading', fallback: 'Reading file', category: 'checked_files', useBase: true },
+    view_image: { verb: 'Viewing', fallback: 'Viewing picture', category: 'checked_files', useBase: true },
     fs_inspect: { verb: 'Reading', fallback: 'Reading file', category: 'checked_files', useBase: true },
     read_session: { verb: 'Reading', fallback: 'Reading session', category: 'checked_files', useBase: true },
     list_dir: { verb: 'Listing', fallback: 'Listing folder', category: 'checked_files', useBase: true },

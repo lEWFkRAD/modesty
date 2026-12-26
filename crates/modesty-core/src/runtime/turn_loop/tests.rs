@@ -1246,14 +1246,17 @@ mod turn_loop_transport_tests {
         }
     }
     /// Four rounds that each look at a value that keeps changing and do one new thing, the way
-    /// a model watches something make progress. `/proc/uptime` reads differently every time.
+    /// a model watches something make progress. `/proc/sys/kernel/random/uuid` reads differently every time.
     #[cfg(target_os = "linux")]
     fn watching_rounds() -> Vec<ScriptedResponse> {
         (0..4)
             .map(|i| {
                 let mut c = text_completion("", "");
                 for (id, command) in [
-                    (format!("look_{i}"), "cat /proc/uptime".to_string()),
+                    (
+                        format!("look_{i}"),
+                        "cat /proc/sys/kernel/random/uuid".to_string(),
+                    ),
                     (format!("step_{i}"), format!("echo step {i}")),
                 ] {
                     c.tool_calls.push(ToolCall {
@@ -1466,6 +1469,87 @@ mod turn_loop_transport_tests {
         ] {
             assert_eq!(shell_changed_after_check(command), want, "{command}");
         }
+    }
+    /// The engine shows pictures by itself, except when the same reply also calls one of our
+    /// tools. Then every call of that reply comes here.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pictures_asked_for_next_to_a_terminal_command_are_shown() {
+        // Not in the temp folder, which was already allowed for pictures in tool results.
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let png = |tail: &[u8]| [b"\x89PNG\r\n\x1a\n", tail].concat();
+        std::fs::write(dir.path().join("one.png"), png(b"one")).unwrap();
+        std::fs::write(dir.path().join("two.png"), png(b"two")).unwrap();
+        let mut cfg = test_config(&dir, "off");
+        cfg.auto_approve = true;
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let path = |name: &str| dir.path().join(name).to_string_lossy().to_string();
+        let mut reply = text_completion("", "");
+        for (id, name, args) in [
+            ("c1", "view_image", json!({ "path": path("one.png") })),
+            (
+                "c2",
+                "terminal",
+                json!({ "command": "cp one.png three.png" }),
+            ),
+            (
+                "c3",
+                "mcp__external__view_image",
+                json!({ "path": path("two.png") }),
+            ),
+            (
+                "c4",
+                "view_image",
+                json!({ "path": "three.png", "cwd": dir.path() }),
+            ),
+            ("c5", "view_image", json!({ "path": path("gone.png") })),
+            ("c6", "read_file", json!({ "path": path("one.png") })),
+        ] {
+            reply.tool_calls.push(ToolCall {
+                id: id.into(),
+                name: name.into(),
+                arguments: args.to_string(),
+                extra_content: None,
+            });
+        }
+        let transport = Arc::new(InMemoryTransport::new(vec![
+            ScriptedResponse::ok(reply),
+            ScriptedResponse::ok(text_completion("I looked at them.", "")),
+            ScriptedResponse::ok(text_completion("I looked at them, not tested.", "")),
+            ScriptedResponse::ok(text_completion("That is all.", "")),
+        ]));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+        let sid = rt.create_session().await;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn(&sid, "Compare the pictures", tx).await.unwrap();
+
+        let recorded = transport.recorded.lock().unwrap();
+        let seen = |id: &str| {
+            let m = recorded[1]
+                .messages
+                .iter()
+                .find(|m| m.tool_call_id.as_deref() == Some(id))
+                .unwrap_or_else(|| panic!("no result for {id}"));
+            (m.images.clone().unwrap_or_default(), m.content.clone())
+        };
+        use base64::Engine as _;
+        for (id, tail) in [("c1", &b"one"[..]), ("c3", b"two"), ("c4", b"one")] {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(png(tail));
+            let (images, text) = seen(id);
+            assert_eq!(images, [format!("data:image/png;base64,{b64}")], "{text}");
+        }
+        let (images, text) = seen("c5");
+        assert!(images.is_empty() && text.contains("cannot open"), "{text}");
+        let (images, text) = seen("c6");
+        assert!(
+            images.is_empty() && text.contains("use view_image"),
+            "{text}"
+        );
+        // Offering the tool would make the engine stop showing pictures by itself.
+        assert!(!recorded[0]
+            .tools
+            .iter()
+            .any(|t| t["function"]["name"] == "view_image"));
     }
     #[test]
     fn vision_inspect_prompt_detection() {
@@ -3450,6 +3534,36 @@ mod image_fold_tests {
         assert!(!msgs[2].content.contains("folded"));
         // Idempotent: second pass finds nothing left to fold.
         assert_eq!(fold_earlier_in_turn_images(&mut msgs), 0);
+    }
+
+    #[test]
+    fn keeps_every_picture_of_the_newest_reply() {
+        let pic = |s: &str| Some(vec![format!("data:image/png;base64,{s}")]);
+        let mut msgs = vec![
+            msg("tool", "an older reply", pic("AAA")),
+            msg("assistant", "", None),
+            msg("tool", "first", pic("BBB")),
+            msg("tool", "command output", None),
+            msg("tool", "second", pic("CCC")),
+        ];
+        assert_eq!(fold_earlier_in_turn_images(&mut msgs), 1);
+        assert!(msgs[0].images.is_none());
+        assert_eq!(
+            (msgs[2].images.clone(), msgs[4].images.clone()),
+            (pic("BBB"), pic("CCC"))
+        );
+        // Unchanged on the next round, so the engine can reuse what it has read.
+        assert_eq!(fold_earlier_in_turn_images(&mut msgs), 0);
+    }
+
+    #[tokio::test]
+    async fn a_picture_that_is_gone_becomes_an_error() {
+        use crate::runtime::turn_loop::attach_viewed_picture;
+        for text in ["[tool_image_path: /nonexistent/a.png]", "Picture (png)"] {
+            let mut output = text.to_string();
+            assert!(attach_viewed_picture(&mut output).await.is_none());
+            assert!(output.contains("could not be shown"), "{output}");
+        }
     }
 
     #[test]

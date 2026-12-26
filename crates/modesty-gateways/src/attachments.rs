@@ -156,74 +156,10 @@ pub(crate) fn optimize_vision_image_for_inference(
     if orig_bytes_len <= MAX_INLINE_IMAGE_BYTES {
         return fallback_data_url.to_string();
     }
-    let py_script = r#"
-import base64, io, sys
-from PIL import Image, ImageOps
-Image.MAX_IMAGE_PIXELS = 40_000_000
-p = sys.argv[1]
-with Image.open(p) as im:
-    im = ImageOps.exif_transpose(im)
-    if im.mode not in ("RGB", "L"):
-        im = im.convert("RGB")
-    im.thumbnail((1568, 1568), Image.Resampling.LANCZOS)
-    buf = io.BytesIO()
-    im.save(buf, format="JPEG", quality=82, optimize=True)
-    sys.stdout.write("data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii"))
-"#;
-    let Ok(mut child) = std::process::Command::new(resolve_python_binary())
-        .arg("-I")
-        .arg("-c")
-        .arg(py_script)
-        .arg(saved_path)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    else {
-        return fallback_data_url.to_string();
-    };
-    let stdout = child.stdout.take();
-    let reader = std::thread::spawn(move || -> Vec<u8> {
-        use std::io::Read;
-        let mut buf = Vec::new();
-        if let Some(s) = stdout {
-            let _ = s.take(10 * 1024 * 1024).read_to_end(&mut buf);
-        }
-        buf
-    });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    let mut succeeded = false;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                succeeded = status.success();
-                break;
-            }
-            Ok(None) => {
-                if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(25));
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break;
-            }
-        }
+    match modesty_core::vision::shrink_picture(saved_path) {
+        Some(smaller) if smaller.len() < fallback_data_url.len() => smaller,
+        _ => fallback_data_url.to_string(),
     }
-    let out_bytes = reader.join().unwrap_or_default();
-    if succeeded {
-        if let Ok(s) = String::from_utf8(out_bytes) {
-            let trimmed = s.trim();
-            if trimmed.starts_with("data:image/") && trimmed.len() < fallback_data_url.len() {
-                return trimmed.to_string();
-            }
-        }
-    }
-    fallback_data_url.to_string()
 }
 
 /// Persist uploaded images/files safely into `<data_dir>/uploads/` and return

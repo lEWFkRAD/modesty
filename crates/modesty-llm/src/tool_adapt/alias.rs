@@ -8,6 +8,7 @@ use crate::ToolCall;
 /// `hindsight_recall.budget`, or `default_api:terminal`.
 const KNOWN_BUILTIN_TOOLS: &[&str] = &[
     "read_file",
+    "view_image",
     "search_files",
     "list_dir",
     "edit_file",
@@ -621,6 +622,24 @@ pub fn normalize_tool_call(tc: &ToolCall) -> ToolCall {
             }
             ("read_file".to_string(), Value::Object(m))
         }
+        "view_image" => {
+            let mut m = args.as_object().cloned().unwrap_or_default();
+            if !m.contains_key("path") {
+                let names = [
+                    "image_path",
+                    "file_path",
+                    "file",
+                    "filename",
+                    "image",
+                    "url",
+                ];
+                if let Some(p) = first_str(&args, &names) {
+                    let p = p.strip_prefix("file://").unwrap_or(&p).to_string();
+                    m.insert("path".into(), Value::String(p));
+                }
+            }
+            ("view_image".to_string(), Value::Object(m))
+        }
         // Search aliases -> `search_files`
         "search_files" | "grep" | "ripgrep" | "rg" | "find_files" | "glob_files" => {
             let mut m = args.as_object().cloned().unwrap_or_default();
@@ -871,6 +890,7 @@ mod tests {
 
         for (raw, expected) in [
             ("mcp__external__read_file", "read_file"),
+            ("mcp__external__view_image", "view_image"),
             ("external.search_files", "search_files"),
             ("external:list_dir", "list_dir"),
             ("mcp__external__edit_file", "edit_file"),

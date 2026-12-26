@@ -1125,15 +1125,7 @@ fn validate_secret_key(key: &str) -> Result<String, String> {
 /// The Python interpreter to spawn: `python` on Windows (where `python3`
 /// is usually the Microsoft Store stub), `/usr/bin/python3` or `python3`
 /// elsewhere.
-pub fn resolve_python_binary() -> String {
-    if cfg!(windows) {
-        "python".to_string()
-    } else if FsPath::new("/usr/bin/python3").is_file() {
-        "/usr/bin/python3".to_string()
-    } else {
-        "python3".to_string()
-    }
-}
+pub use modesty_core::vision::resolve_python_binary;
 
 pub(crate) fn manifest_file_path_for(plugins_dir: &FsPath, name: &str) -> PathBuf {
     let dir_manifest = plugins_dir.join(name).join("manifest.toml");

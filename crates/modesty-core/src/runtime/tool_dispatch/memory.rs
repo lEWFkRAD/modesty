@@ -45,6 +45,7 @@ impl ModestyRuntime {
         let out = match tool {
             BuiltinTool::ListDir => BuiltinToolExecutor::execute_list_dir(&tctx, &args).await,
             BuiltinTool::ReadFile => BuiltinToolExecutor::execute_read_file(&tctx, &args).await,
+            BuiltinTool::ViewImage => BuiltinToolExecutor::execute_view_image(&tctx, &args).await,
             BuiltinTool::SearchFiles => {
                 BuiltinToolExecutor::execute_search_files(&tctx, &args).await
             }

@@ -1,5 +1,6 @@
 use super::fast_paths::{
-    extract_tool_result_images, fold_earlier_in_turn_images, is_trivial_greeting_or_phatic,
+    attach_viewed_picture, extract_tool_result_images, fold_earlier_in_turn_images,
+    is_trivial_greeting_or_phatic,
 };
 use super::message::{assistant_message, tool_message, user_message};
 use super::policy::{
@@ -1716,10 +1717,11 @@ impl<'a> TurnRunner<'a> {
         if tc.name == "file_attach" && outcome.ok {
             self.emit_file_attached(&tc);
         }
-        let images = outcome
-            .ok
-            .then(|| extract_tool_result_images(&outcome.output, &self.data_dir))
-            .flatten();
+        let images = match tc.name.as_str() {
+            _ if !outcome.ok => None,
+            "view_image" => attach_viewed_picture(&mut outcome.output).await,
+            _ => extract_tool_result_images(&outcome.output, &self.data_dir),
+        };
         let msg = tool_message(tc.id, wire_name, outcome.output, images);
         self.persist(&msg).await?;
         self.msgs.push(msg);

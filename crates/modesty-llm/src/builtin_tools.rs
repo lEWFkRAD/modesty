@@ -128,6 +128,15 @@ define_builtin_tools! {
         subagent_read_only: true, subagent_read_write: true,
         base_mutability: BuiltinBaseMutability::ReadOnly,
     }
+    // Not advertised on purpose. An engine that shows pictures by itself offers this name to the
+    // model, and leaves it to us as soon as we offer it too. But it hands over every reply that
+    // also calls one of our tools (`view_image` + `terminal`), and those calls land here.
+    ViewImage => "view_image" {
+        in_builtin_catalog: false, fast_memory_dispatch: true, core_turn: false,
+        extended_builtin: false, minimal_mode_allowed: true,
+        subagent_read_only: true, subagent_read_write: true,
+        base_mutability: BuiltinBaseMutability::ReadOnly,
+    }
     SearchFiles => "search_files" {
         in_builtin_catalog: true, fast_memory_dispatch: true, core_turn: true,
         extended_builtin: false, minimal_mode_allowed: false,

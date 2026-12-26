@@ -31,6 +31,7 @@ pub mod runtime;
 pub mod scopes;
 pub mod senses;
 pub mod sentinel;
+mod side_service;
 pub mod sites;
 pub mod store;
 pub mod subagents;

@@ -11,6 +11,10 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::config::ModestyConfig;
+use crate::side_service::{NoAnswer, SideServiceGate};
+
+/// Longest time a turn waits for a Hindsight reflex before its first model request.
+const TURN_RECALL_TIMEOUT: Duration = Duration::from_millis(400);
 
 // ---------------------------------------------------------------------------
 // Hindsight Memory Client & SOUL/MEMORY/USER Files
@@ -47,6 +51,8 @@ pub struct HindsightClient {
     pub bank: String,
     pub shared_bank: Option<String>,
     pub auto_retain: bool,
+    /// Used by [`Self::recall_for_turn`] only. An explicit recall always asks.
+    turn_gate: SideServiceGate,
 }
 
 impl HindsightClient {
@@ -69,6 +75,7 @@ impl HindsightClient {
             bank: config.hindsight_bank.clone(),
             shared_bank,
             auto_retain: config.hindsight_auto_retain,
+            turn_gate: SideServiceGate::new("hindsight"),
         }
     }
 
@@ -214,6 +221,31 @@ impl HindsightClient {
         } else {
             Ok(lines.join("\n"))
         }
+    }
+
+    /// Recall for turn setup. Gives up after [`TURN_RECALL_TIMEOUT`], and turns skip the
+    /// service after a failure until a background check gets an answer.
+    pub(crate) async fn recall_for_turn(&self, query: String) -> Option<String> {
+        let client = self.clone();
+        self.turn_gate
+            .ask(move || {
+                let (client, query) = (client.clone(), query.clone());
+                async move {
+                    let recall = client.recall(&query, "low", 256);
+                    match tokio::time::timeout(TURN_RECALL_TIMEOUT, recall).await {
+                        Ok(Ok(text)) => Ok(Some(text)),
+                        Ok(Err(e))
+                            if e.downcast_ref::<reqwest::Error>()
+                                .is_some_and(NoAnswer::caused) =>
+                        {
+                            Err(NoAnswer)
+                        }
+                        Ok(Err(_)) => Ok(None),
+                        Err(_) => Err(NoAnswer),
+                    }
+                }
+            })
+            .await?
     }
 
     pub async fn retain(

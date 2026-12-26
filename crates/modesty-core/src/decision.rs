@@ -11,8 +11,9 @@
 //!   mutating CUA action. Only an exact structured tool/action allowlist
 //!   ([`cua_action_is_explicitly_low_risk`]) may skip the adapter; free-text
 //!   substring matching is never used.
-//! - Interactive routing calls use a tight timeout (`2.5s`) and never block turns
-//!   if the adapter is unavailable; background triage / RSI calls pass
+//! - Interactive routing calls use a tight timeout (`2.5s`). After one timeout or
+//!   connection failure, turns skip the router until a background check gets an
+//!   answer. The CUA safety gates never skip. Background triage / RSI calls pass
 //!   `priority: "background"` so Barbatos enforces GPU thermal guard and never
 //!   preempts interactive chats.
 
@@ -23,6 +24,7 @@ use serde_json::{json, Value};
 
 use crate::config::ModestyConfig;
 use crate::sentinel::NewSentinelCase;
+use crate::side_service::{NoAnswer, SideServiceGate};
 use crate::truncate_with_ellipsis as trunc;
 
 const INTERACTIVE_TIMEOUT: Duration = Duration::from_millis(2500);
@@ -233,6 +235,8 @@ pub enum TurnRouteVerdict {
 pub struct DecisionClient {
     base_url: Option<String>,
     http: reqwest::Client,
+    /// Used by [`Self::route_turn`] only. The CUA safety gates always ask.
+    route_gate: SideServiceGate,
 }
 
 /// Request payload for a bounded scalar score decision.
@@ -245,6 +249,27 @@ pub struct ScoreDecisionRequest<'a> {
     pub tolerance: Option<f64>,
     pub evidence_refs: &'a [String],
     pub priority: DecisionPriority,
+}
+
+fn choice_payload(
+    decision_type: &str,
+    prompt: &str,
+    candidates: &[(&str, &str)],
+    evidence_refs: &[String],
+    priority: DecisionPriority,
+) -> Value {
+    let candidates: Vec<Value> = candidates
+        .iter()
+        .map(|(id, label)| json!({ "id": id, "label": label }))
+        .collect();
+    json!({
+        "decision_type": decision_type,
+        "kind": "choice",
+        "priority": priority.as_str(),
+        "prompt": prompt,
+        "candidates": candidates,
+        "evidence_refs": evidence_refs,
+    })
 }
 
 impl DecisionClient {
@@ -276,6 +301,7 @@ impl DecisionClient {
         Self {
             base_url: normalized,
             http,
+            route_gate: SideServiceGate::new("decision router"),
         }
     }
 
@@ -292,21 +318,36 @@ impl DecisionClient {
         payload: serde_json::Value,
         priority: DecisionPriority,
     ) -> Option<DecisionRecord> {
-        let base = self.base_url.as_deref()?;
+        self.try_post_decide(&payload, priority).await.ok()?
+    }
+
+    /// Like [`Self::post_decide`], but tells a missing answer apart from an unusable one.
+    async fn try_post_decide(
+        &self,
+        payload: &serde_json::Value,
+        priority: DecisionPriority,
+    ) -> Result<Option<DecisionRecord>, NoAnswer> {
+        let Some(base) = self.base_url.as_deref() else {
+            return Ok(None);
+        };
         let url = format!("{base}/v1/decide");
         let resp = self
             .http
             .post(&url)
             .header("X-Barbatos-Priority", priority.as_str())
             .timeout(priority.timeout())
-            .json(&payload)
+            .json(payload)
             .send()
             .await
-            .ok()?;
+            .map_err(|_| NoAnswer)?;
         if !resp.status().is_success() {
-            return None;
+            return Ok(None);
         }
-        resp.json::<DecisionRecord>().await.ok()
+        match resp.json::<DecisionRecord>().await {
+            Ok(record) => Ok(Some(record)),
+            Err(e) if NoAnswer::caused(&e) => Err(NoAnswer),
+            Err(_) => Ok(None),
+        }
     }
 
     pub async fn decide_choice(
@@ -320,18 +361,7 @@ impl DecisionClient {
         if !self.is_enabled() || candidates.len() < 2 {
             return None;
         }
-        let cands: Vec<serde_json::Value> = candidates
-            .iter()
-            .map(|(id, label)| json!({ "id": id, "label": label }))
-            .collect();
-        let payload = json!({
-            "decision_type": decision_type,
-            "kind": "choice",
-            "priority": priority.as_str(),
-            "prompt": prompt,
-            "candidates": cands,
-            "evidence_refs": evidence_refs,
-        });
+        let payload = choice_payload(decision_type, prompt, candidates, evidence_refs, priority);
         self.post_decide(payload, priority).await
     }
 
@@ -547,19 +577,26 @@ impl DecisionClient {
             if trimmed.is_empty() { "[image only]".to_string() } else { trunc(trimmed, 800) },
         );
         let refs = vec![format!("modesty:route:session:{session_id}")];
+        let priority = DecisionPriority::Interactive;
+        let payload = choice_payload(
+            "modesty:turn-route",
+            &prompt,
+            &[
+                ("A", "fast_direct"),
+                ("B", "normal_tir"),
+                ("C", "deep_loop"),
+            ],
+            &refs,
+            priority,
+        );
+        let client = self.clone();
         let rec = self
-            .decide_choice(
-                "modesty:turn-route",
-                &prompt,
-                &[
-                    ("A", "fast_direct"),
-                    ("B", "normal_tir"),
-                    ("C", "deep_loop"),
-                ],
-                &refs,
-                DecisionPriority::Interactive,
-            )
-            .await?;
+            .route_gate
+            .ask(move || {
+                let (client, payload) = (client.clone(), payload.clone());
+                async move { client.try_post_decide(&payload, priority).await }
+            })
+            .await??;
         let verdict = match rec.decided_winner_id()? {
             "A" => TurnRouteVerdict::FastDirect,
             "B" => TurnRouteVerdict::NormalTir,
@@ -894,6 +931,57 @@ mod tests {
                 .detect_semantic_user_correction("I updated foo.rs", "actually check bar.rs", "s1")
                 .await
         );
+    }
+
+    /// Counts requests. Answers each with `reply`, or drops the connection without one.
+    async fn spawn_counting_adapter(
+        reply: Option<&'static str>,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_in_server = std::sync::Arc::clone(&hits);
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let _ = sock.read(&mut [0u8; 8192]).await;
+                hits_in_server.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if let Some(reply) = reply {
+                    let _ = sock.write_all(reply.as_bytes()).await;
+                }
+            }
+        });
+        (url, hits)
+    }
+
+    #[tokio::test]
+    async fn router_is_still_asked_after_an_error_status() {
+        let (url, hits) = spawn_counting_adapter(Some(
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ))
+        .await;
+        let client = DecisionClient::from_base_url(Some(url));
+        for _ in 0..3 {
+            assert!(client.route_turn("hello", false, 0, "s1").await.is_none());
+        }
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn cua_risk_gate_still_asks_after_the_router_failed() {
+        let (url, hits) = spawn_counting_adapter(None).await;
+        let client = DecisionClient::from_base_url(Some(url));
+        for _ in 0..2 {
+            assert!(client.route_turn("hello", false, 0, "s1").await.is_none());
+        }
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        for asked in 2..=3 {
+            assert!(client
+                .is_cua_action_risky("click Delete", "a dialog", &[], "s1")
+                .await
+                .is_none());
+            assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), asked);
+        }
     }
 
     #[tokio::test]

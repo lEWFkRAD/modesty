@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 
-use crate::store::{RunOwner, SessionStore};
+use crate::store::{RunOwner, SessionStore, SubagentMessage};
 
 use super::{subagent_is_active_status, SubagentInfo, SubagentManager};
 
@@ -78,6 +78,68 @@ impl SubagentManager {
         }
     }
 
+    /// Send a message to a subagent that another process runs. `None` when no other process runs
+    /// it, also when it ended before the message reached it, and then the caller may resume it.
+    pub(super) async fn steer_elsewhere(
+        &self,
+        id: &str,
+        session_filter: Option<&str>,
+        sender: &str,
+        text: &str,
+        interrupt: bool,
+    ) -> Result<Option<SubagentInfo>> {
+        let Some(ref store) = self.sessions else {
+            return Ok(None);
+        };
+        let running_elsewhere = || async {
+            let run = store.subagent_run_owner(id).await?;
+            anyhow::Ok(run.and_then(|(info, owner)| match owner {
+                RunOwner::Elsewhere(owner) if subagent_is_active_status(&info.status) => {
+                    Some((info, owner))
+                }
+                _ => None,
+            }))
+        };
+        let Some((info, owner)) = running_elsewhere().await? else {
+            return Ok(None);
+        };
+        if session_filter
+            .is_some_and(|sf| !info.parent_session_id.is_empty() && info.parent_session_id != sf)
+        {
+            anyhow::bail!("subagent not found in this session: {id}");
+        }
+        let message = SubagentMessage {
+            subagent_id: id.to_string(),
+            sender: sender.to_string(),
+            text: text.to_string(),
+            interrupt,
+        };
+        let seq = store.post_subagent_message(&owner, message).await?;
+        let deadline = tokio::time::Instant::now() + ANSWER_TIMEOUT;
+        let delivered = loop {
+            tokio::time::sleep(POLL / 4).await;
+            if !store.subagent_message_is_open(seq).await? {
+                break true;
+            }
+            let runs = running_elsewhere().await?.is_some_and(|(_, o)| o == owner);
+            if !runs || tokio::time::Instant::now() >= deadline {
+                break !store.withdraw_subagent_message(seq).await?;
+            }
+        };
+        if delivered {
+            // The record is gone when the chat was deleted in the meantime.
+            let run = store.subagent_run_owner(id).await?;
+            let (info, _) = run.ok_or_else(|| anyhow::anyhow!("subagent not found: {id}"))?;
+            return Ok(Some(info));
+        }
+        if running_elsewhere().await?.is_some() {
+            anyhow::bail!(
+                "subagent {id} belongs to another Modesty process that did not answer, so the message was not delivered and nothing was started. Send it from the window or app that started the subagent, or send it again after the subagent has finished."
+            );
+        }
+        Ok(None)
+    }
+
     fn runs_here(&self, id: &str) -> bool {
         let g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         g.get(id)
@@ -106,6 +168,7 @@ impl SubagentManager {
                     return;
                 };
                 manager.carry_out_requests().await;
+                manager.deliver_messages().await;
                 if manager.active_count().await > 0 {
                     continue;
                 }
@@ -136,6 +199,19 @@ impl SubagentManager {
             if let Err(e) = store.close_subagent_request(&id, &action).await {
                 tracing::warn!("cannot answer a request to subagent {id}: {e}");
             }
+        }
+    }
+
+    async fn deliver_messages(&self) {
+        let (Some(store), Some(me)) = (&self.sessions, self.me.upgrade()) else {
+            return;
+        };
+        let deliver = move |m: &SubagentMessage| {
+            me.steer_here(&m.subagent_id, &m.sender, &m.text, m.interrupt, None)?;
+            me.snapshot(&m.subagent_id)
+        };
+        if let Err(e) = store.deliver_subagent_messages(deliver).await {
+            tracing::warn!("cannot deliver messages to subagents: {e}");
         }
     }
 }
@@ -405,26 +481,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn deleting_a_chat_ends_its_subagents_in_every_process() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (gateway, tui) = (process(tmp.path()).await, process(tmp.path()).await);
-        let chat = gateway.sessions.create_session("chat").await.unwrap();
-        let other = gateway.sessions.create_session("other").await.unwrap();
-        let here = spawn(&gateway, &chat).await;
-        let there = [spawn(&tui, &chat).await, spawn(&tui, &chat).await];
-        let kept = spawn(&tui, &other).await;
-
-        assert!(gateway.delete_session(&chat).await.unwrap());
-        assert_eq!(gateway.subagents.active_count().await, 0);
-        assert_eq!(tui.subagents.active_count().await, 1);
-        for id in there.iter().chain([&here]) {
-            assert_eq!(status(&gateway, id).await, "killed");
-        }
-        assert_eq!(status(&gateway, &kept).await, "running");
-        assert!(!gateway.delete_session(&chat).await.unwrap());
-    }
-
-    #[tokio::test]
     async fn the_listener_ends_with_the_last_subagent_and_comes_back() {
         let tmp = tempfile::tempdir().unwrap();
         let (gateway, tui) = (process(tmp.path()).await, process(tmp.path()).await);
@@ -435,5 +491,184 @@ pub(crate) mod tests {
             tui.control_subagent(&id, "kill", None).await.unwrap();
             until(|| async { !listening().await }).await;
         }
+    }
+
+    async fn say(
+        rt: &ModestyRuntime,
+        id: &str,
+        text: &str,
+        interrupt: bool,
+    ) -> Result<(bool, SubagentInfo)> {
+        rt.steer_subagent(id, "human", text, interrupt, None, None)
+            .await
+    }
+
+    /// What the subagent was told, from the events of the process that runs it.
+    async fn heard(rt: &ModestyRuntime, id: &str) -> Vec<String> {
+        let detail = rt.subagents.detail(id, None, 200, false).await.unwrap();
+        // The worker adds an event without a text when a message interrupts it.
+        let steers = detail.events.into_iter().filter(|e| e.kind == "steer");
+        steers.map(|e| e.detail).filter(|d| !d.is_empty()).collect()
+    }
+
+    #[tokio::test]
+    async fn messages_from_another_window_all_arrive_in_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (gateway, tui) = (process(tmp.path()).await, process(tmp.path()).await);
+        let id = spawn(&gateway, "chat").await;
+        let (resumed, info) = say(&tui, &id, "first", false).await.unwrap();
+        assert!(!resumed);
+        assert_eq!((info.status.as_str(), info.steering_count), ("running", 1));
+
+        // A message also wakes a paused subagent, as it does in its own window.
+        tui.control_subagent(&id, "pause", None).await.unwrap();
+        let (a, b) = tokio::join!(say(&tui, &id, "a", false), say(&tui, &id, "b", true));
+        assert!(!a.unwrap().0 && !b.unwrap().0);
+        assert_eq!(status(&gateway, &id).await, "running");
+        let mut last = heard(&gateway, &id).await.split_off(1);
+        last.sort();
+        assert_eq!(last, ["a", "b"]);
+        assert_eq!(heard(&gateway, &id).await[0], "first");
+        assert_eq!(gateway.subagents.active_count().await, 1);
+        assert_eq!(tui.subagents.active_count().await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_deleted_chat_leaves_no_subagent_records_behind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (gateway, tui) = (process(tmp.path()).await, process(tmp.path()).await);
+        let chat = gateway.sessions.create_session("chat").await.unwrap();
+        let other = gateway.sessions.create_session("other").await.unwrap();
+        let gone = [spawn(&gateway, &chat).await, spawn(&tui, &chat).await];
+        let done = spawn(&tui, &chat).await;
+        tui.control_subagent(&done, "kill", None).await.unwrap();
+        let kept = spawn(&tui, &other).await;
+
+        assert!(gateway.delete_session(&chat).await.unwrap());
+        assert_eq!(gateway.subagents.active_count().await, 0);
+        assert_eq!(tui.subagents.active_count().await, 1);
+        // The last writes of the stopped subagents must not bring a record back.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        for id in gone.iter().chain([&done]) {
+            for rt in [&gateway, &tui] {
+                assert_eq!(stored(rt, id).await, "");
+                assert!(rt.subagents.list().await.iter().all(|i| i.id != *id));
+                let error = rt.control_subagent(id, "kill", None).await;
+                assert!(error.unwrap_err().to_string().contains("not found"));
+            }
+        }
+        assert_eq!(status(&gateway, &kept).await, "running");
+        assert!(!gateway.delete_session(&chat).await.unwrap());
+        // Nothing is left that could name the chat, not even a record without a chat.
+        assert_eq!(gateway.subagents.list().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn late_writes_of_a_deleted_chat_are_dropped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(&tmp.path().join("sessions.db")).unwrap();
+        let chat = store.create_session("chat").await.unwrap();
+        let mut info = run("sub-1", "running");
+        info.parent_session_id = chat.clone();
+        store.save_subagent_run(&info, &[], &[]).await.unwrap();
+        assert!(store.delete_session(&chat).await.unwrap());
+        store.save_subagent_run(&info, &[], &[]).await.unwrap();
+        assert!(store.load_subagent_run("sub-1").await.unwrap().is_none());
+        // Other chats, and subagents without a chat, are stored as before.
+        for parent in ["", "never-stored"] {
+            info.parent_session_id = parent.to_string();
+            store.save_subagent_run(&info, &[], &[]).await.unwrap();
+            assert!(store.load_subagent_run("sub-1").await.unwrap().is_some());
+        }
+
+        // The mark goes away in the end, and it does not count for a chat that exists.
+        assert_eq!(store.deleted_sessions().await.unwrap().len(), 1);
+        let id = chat.clone();
+        let again = store.with_conn(move |conn| {
+            conn.execute_batch(&format!(
+                "INSERT INTO sessions(id, title, created_at, updated_at) VALUES ('{id}', '', '', '')"
+            ))?;
+            Ok(())
+        });
+        again.await.unwrap();
+        assert!(store.deleted_sessions().await.unwrap().is_empty());
+        let old = store.with_conn(|conn| {
+            conn.execute_batch(
+                "DELETE FROM sessions; UPDATE deleted_sessions SET deleted_at = '2020-01-01'",
+            )?;
+            Ok(())
+        });
+        old.await.unwrap();
+        store.reconcile_interrupted_subagents().await.unwrap();
+        assert!(store.deleted_sessions().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_subagent_that_was_forgotten_stores_no_blank_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rt = process(tmp.path()).await;
+        let id = spawn(&rt, "chat").await;
+        let handle = rt.subagents.entries.lock().unwrap().remove(&id).unwrap();
+        handle.abort_handle.unwrap().abort();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let run = rt.sessions.load_subagent_run(&id).await.unwrap().unwrap();
+        assert_eq!(run.info.parent_session_id, "chat");
+    }
+
+    #[tokio::test]
+    async fn a_message_that_crosses_with_the_end_resumes_the_subagent() {
+        let tmp = tempfile::tempdir().unwrap();
+        // This store owns the subagent and never takes a message.
+        let owner = SessionStore::open(&tmp.path().join("sessions.db")).unwrap();
+        let tui = process(tmp.path()).await;
+        owner
+            .save_subagent_run(&run("sub-1", "running"), &[], &[])
+            .await
+            .unwrap();
+        let ends = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let mut done = run("sub-1", "done");
+            done.updated_at = chrono::Utc::now().to_rfc3339();
+            owner.save_subagent_run(&done, &[], &[]).await.unwrap();
+        };
+        let (sent, ()) = tokio::join!(say(&tui, "sub-1", "go on", false), ends);
+        assert!(sent.unwrap().0);
+        assert_eq!(status(&tui, "sub-1").await, "running");
+        assert_eq!(messages(&tui).await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_message_is_stored_without_secrets_and_withdrawn_without_an_answer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let owner = SessionStore::open(&tmp.path().join("sessions.db")).unwrap();
+        let tui = process(tmp.path()).await;
+        owner
+            .save_subagent_run(&run("sub-1", "running"), &[], &[])
+            .await
+            .unwrap();
+        tui.redactor.write().unwrap().add_literal("open-sesame-42");
+        let seen = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let text = owner.with_conn(|conn| {
+                Ok(
+                    conn.query_row("SELECT text FROM subagent_messages", [], |r| {
+                        r.get::<_, String>(0)
+                    })?,
+                )
+            });
+            text.await.unwrap()
+        };
+        let (sent, text) = tokio::join!(say(&tui, "sub-1", "use open-sesame-42", false), seen);
+        assert_eq!(text, "use [REDACTED]");
+        let error = sent.unwrap_err().to_string();
+        assert!(error.contains("not delivered"), "got: {error}");
+        assert_eq!(messages(&tui).await, 0);
+    }
+
+    async fn messages(rt: &ModestyRuntime) -> i64 {
+        let count = rt.sessions.with_conn(|conn| {
+            Ok(conn.query_row("SELECT count(*) FROM subagent_messages", [], |r| r.get(0))?)
+        });
+        count.await.unwrap()
     }
 }

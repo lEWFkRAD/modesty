@@ -27,7 +27,7 @@ use crate::llm::BasaltClient;
 use crate::memory::HindsightClient;
 use crate::personas::persona_by_name;
 use crate::scopes::ScopeDefinition;
-use crate::store::{ChatMessage, SessionStore};
+use crate::store::{ChatMessage, SessionStore, SubagentSnapshot};
 use worker::{scrub_with_rwlock, SubagentRunSpec};
 
 pub(crate) use worker::run_subagent_worker;
@@ -512,6 +512,8 @@ impl SubagentSlotGuard {
             (info, evs, msnap, notify, wtx, ltx)
         };
 
+        // A subagent that is no longer listed was stored when it ended, or its chat was deleted.
+        let listed = watch_tx.is_some();
         if let Some(wtx) = watch_tx {
             let _ = wtx.send(Some(final_info.clone()));
         }
@@ -532,7 +534,7 @@ impl SubagentSlotGuard {
                 });
             }
         }
-        if let Some(ref store) = self.sessions {
+        if let (Some(store), true) = (&self.sessions, listed) {
             let store = Arc::clone(store);
             let info_persist = final_info;
             tokio::spawn(async move {
@@ -633,6 +635,8 @@ impl Drop for SubagentSlotGuard {
             SubagentManager::evict_completed_locked(&mut g);
             (info, evs, msnap, notify, wtx, ltx)
         };
+        // A subagent that is no longer listed was stored when it ended, or its chat was deleted.
+        let listed = watch_tx.is_some();
         if let Some(wtx) = watch_tx {
             let _ = wtx.send(Some(final_info.clone()));
         }
@@ -653,7 +657,7 @@ impl Drop for SubagentSlotGuard {
                 });
             }
         }
-        if let Some(ref store) = self.sessions {
+        if let (Some(store), true) = (&self.sessions, listed) {
             if let Ok(rt) = tokio::runtime::Handle::try_current() {
                 let store = Arc::clone(store);
                 rt.spawn(async move {
@@ -1194,6 +1198,77 @@ impl SubagentManager {
         )
     }
 
+    /// Queue a message for a subagent that runs here. `None` when it does not.
+    fn steer_here(
+        &self,
+        id: &str,
+        sender: &str,
+        message: &str,
+        interrupt: bool,
+        parent_tx: Option<&UnboundedSender<StreamEvent>>,
+    ) -> Option<(SubagentInfo, watch::Receiver<Option<SubagentInfo>>)> {
+        let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let h = g
+            .get_mut(id)
+            .filter(|h| subagent_is_active_status(&h.info.status))?;
+        let steering = SubagentSteeringMsg {
+            sender: sender.to_string(),
+            text: message.to_string(),
+            interrupt,
+        };
+        // It fails when the worker has just returned.
+        h.steer_tx.as_ref()?.send(steering).ok()?;
+        if interrupt {
+            if let Some(ref itx) = h.interrupt_tx {
+                let next = *itx.borrow() + 1;
+                let _ = itx.send(next);
+            }
+        }
+        // Auto-resume if paused when steered
+        if h.info.status == "paused" {
+            if let Some(ref ctrl) = h.control_tx {
+                let _ = ctrl.send(SubagentControl::Run);
+            }
+            h.info.status = "running".to_string();
+        }
+        h.info.steering_count += 1;
+        let elapsed_ms = h.started.elapsed().as_millis() as u64;
+        h.info.elapsed_ms = elapsed_ms;
+        h.info.updated_at = Utc::now().to_rfc3339();
+        let preview: String = message.chars().take(120).collect();
+        h.info.last_activity = format!("steered ({sender}): {preview}");
+        let ev = Self::push_event_locked(
+            h,
+            "steer",
+            format!(
+                "Steered by {sender}{}",
+                if interrupt { " [interrupt]" } else { "" }
+            ),
+            message.to_string(),
+            Some(true),
+            elapsed_ms,
+        );
+        let _ = h.live_tx.send(SubagentLiveEvent::Trace {
+            trace: ev,
+            info: h.info.clone(),
+        });
+        if let Some(tx) = parent_tx {
+            let _ = tx.send(StreamEvent::SubagentProgress {
+                id: h.info.id.clone(),
+                role: h.info.role.clone(),
+                status: h.info.status.clone(),
+                step: h.info.step,
+                max_steps: h.info.max_steps,
+                tir_hops: h.info.tir_hops,
+                tool_calls: h.info.tool_calls,
+                elapsed_ms,
+                activity: h.info.last_activity.clone(),
+                kind: Some("steer".to_string()),
+            });
+        }
+        Some((h.info.clone(), h.watch_rx.clone()))
+    }
+
     /// Steer a running/paused subagent OR resume a completed subagent with a follow-up message.
     /// Returns `(resumed, updated_info, optional_watch_rx)`.
     pub(crate) async fn steer_or_resume(
@@ -1214,367 +1289,302 @@ impl SubagentManager {
             resume_ctx,
             parent_tx,
         } = req;
-        let msg_clean = message.trim();
-        if msg_clean.is_empty() {
+        if message.trim().is_empty() {
             anyhow::bail!("steering message must not be empty");
         }
+        let message = match resume_ctx {
+            Some(ref ctx) => scrub_with_rwlock(&ctx.redactor, message.trim()),
+            None => message.trim().to_string(),
+        };
+        let in_other_session = |info: &SubagentInfo| {
+            session_filter.is_some_and(|sf| {
+                !info.parent_session_id.is_empty() && info.parent_session_id != sf
+            })
+        };
 
-        // First check live in-memory map for an active subagent.
-        enum Action {
-            SteeredActive(SubagentInfo, watch::Receiver<Option<SubagentInfo>>),
-            ResumeFrom(SubagentInfo, Vec<ChatMessage>),
+        let known = {
+            let g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            g.get(id).map(|h| (h.info.clone(), h.messages.clone()))
+        };
+        if known
+            .as_ref()
+            .is_some_and(|(info, _)| in_other_session(info))
+        {
+            anyhow::bail!("subagent not found in this session: {id}");
+        }
+        if let Some((info, watch_rx)) =
+            self.steer_here(id, sender, &message, interrupt, parent_tx.as_ref())
+        {
+            return Ok((false, info, Some(watch_rx)));
+        }
+        // Without a context the message cannot be cleaned of secrets, and it is stored on its way.
+        if resume_ctx.is_some() {
+            let sent = self.steer_elsewhere(id, session_filter, sender, &message, interrupt);
+            if let Some(info) = sent.await? {
+                return Ok((false, info, None));
+            }
         }
 
-        let mem_action: Option<Action> = {
+        let (mut prev_info, mut prev_messages) = match (known, &self.sessions) {
+            (Some(known), _) => known,
+            (None, Some(store)) => match store.load_subagent_run(id).await {
+                Ok(Some(run)) if in_other_session(&run.info) => {
+                    anyhow::bail!("subagent not found in this session: {id}")
+                }
+                Ok(Some(run)) => (run.info, run.messages),
+                _ => anyhow::bail!("subagent not found: {id}"),
+            },
+            (None, None) => anyhow::bail!("subagent not found: {id}"),
+        };
+
+        let mut ctx = resume_ctx.ok_or_else(|| {
+            anyhow::anyhow!(
+                "subagent {id} has finished ({}) and no runtime context was provided to resume it",
+                prev_info.status
+            )
+        })?;
+        // Another process may run this subagent, or may have run it since this one did.
+        let claim = match self.sessions {
+            Some(ref store) => match store.claim_subagent_run(id).await {
+                Ok(claim) => claim,
+                // Another process was faster, so the message goes there.
+                Err(e) => {
+                    let sent =
+                        self.steer_elsewhere(id, session_filter, sender, &message, interrupt);
+                    return match sent.await? {
+                        Some(info) => Ok((false, info, None)),
+                        None => Err(e),
+                    };
+                }
+            },
+            None => None,
+        };
+        if let Some(ref stored) = claim {
+            if stored.info.updated_at > prev_info.updated_at {
+                prev_info = stored.info.clone();
+                prev_messages = stored.messages.clone();
+            }
+        }
+        // Preserve the original subagent's model and thinking level on resume
+        // rather than silently switching to the caller's defaults.
+        if !prev_info.model.trim().is_empty() {
+            ctx.active_model = prev_info.model.clone();
+        }
+        if let Some(prev_thinking) =
+            crate::config::ThinkingLevel::parse_str(&prev_info.thinking_level)
+        {
+            ctx.active_thinking = prev_thinking;
+        }
+        let add_steps = extra_steps.unwrap_or(50).clamp(1, 50);
+        let (watch_tx, watch_rx) = watch::channel::<Option<SubagentInfo>>(None);
+        let (steer_tx, steer_rx) = tokio::sync::mpsc::unbounded_channel::<SubagentSteeringMsg>();
+        let (interrupt_tx, interrupt_rx) = watch::channel::<u64>(0);
+        let (control_tx, control_rx) = watch::channel::<SubagentControl>(SubagentControl::Run);
+        let started = Instant::now();
+        let now = Utc::now().to_rfc3339();
+
+        let resume_tuple = {
             let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(h) = g.get_mut(id) {
-                if let Some(sf) = session_filter {
-                    if !h.info.parent_session_id.is_empty() && h.info.parent_session_id != sf {
-                        anyhow::bail!("subagent not found in this session: {id}");
-                    }
+            // Guard against TOCTOU double-resume if another caller resumed this subagent
+            // while we were loading persisted state from SQLite.
+            if let Some(existing) = g.get(id) {
+                if subagent_is_active_status(&existing.info.status) {
+                    anyhow::bail!("subagent {id} is already active ({})", existing.info.status);
                 }
-                if subagent_is_active_status(&h.info.status) {
-                    if let Some(ref stx) = h.steer_tx {
-                        let _ = stx.send(SubagentSteeringMsg {
-                            sender: sender.to_string(),
-                            text: msg_clean.to_string(),
-                            interrupt,
-                        });
-                        if interrupt {
-                            if let Some(ref itx) = h.interrupt_tx {
-                                let next = *itx.borrow() + 1;
-                                let _ = itx.send(next);
-                            }
-                        }
-                        // Auto-resume if paused when steered
-                        if h.info.status == "paused" {
-                            if let Some(ref ctrl) = h.control_tx {
-                                let _ = ctrl.send(SubagentControl::Run);
-                            }
-                            h.info.status = "running".to_string();
-                        }
-                        h.info.steering_count += 1;
-                        let elapsed_ms = h.started.elapsed().as_millis() as u64;
-                        h.info.elapsed_ms = elapsed_ms;
-                        h.info.updated_at = Utc::now().to_rfc3339();
-                        let preview: String = msg_clean.chars().take(120).collect();
-                        h.info.last_activity = format!("steered ({sender}): {preview}");
-                        let ev = Self::push_event_locked(
-                            h,
-                            "steer",
-                            format!(
-                                "Steered by {sender}{}",
-                                if interrupt { " [interrupt]" } else { "" }
-                            ),
-                            msg_clean.to_string(),
-                            Some(true),
-                            elapsed_ms,
-                        );
-                        let _ = h.live_tx.send(SubagentLiveEvent::Trace {
-                            trace: ev,
-                            info: h.info.clone(),
-                        });
-                        if let Some(ref tx) = parent_tx {
-                            let _ = tx.send(StreamEvent::SubagentProgress {
-                                id: h.info.id.clone(),
-                                role: h.info.role.clone(),
-                                status: h.info.status.clone(),
-                                step: h.info.step,
-                                max_steps: h.info.max_steps,
-                                tir_hops: h.info.tir_hops,
-                                tool_calls: h.info.tool_calls,
-                                elapsed_ms,
-                                activity: h.info.last_activity.clone(),
-                                kind: Some("steer".to_string()),
-                            });
-                        }
-                        Some(Action::SteeredActive(h.info.clone(), h.watch_rx.clone()))
-                    } else {
-                        Some(Action::ResumeFrom(h.info.clone(), h.messages.clone()))
-                    }
-                } else {
-                    Some(Action::ResumeFrom(h.info.clone(), h.messages.clone()))
+            }
+            let running = g
+                .values()
+                .filter(|h| subagent_is_active_status(&h.info.status))
+                .count();
+            if running >= self.max_concurrent {
+                anyhow::bail!(
+                    "subagent concurrency limit ({}) reached; wait for or kill an active subagent first",
+                    self.max_concurrent
+                );
+            }
+            let h = g.entry(id.to_string()).or_insert_with(|| {
+                let (ltx, _) = broadcast::channel(128);
+                SubagentHandle {
+                    info: prev_info.clone(),
+                    started,
+                    finished_seq: None,
+                    notified: false,
+                    watch_tx: watch_tx.clone(),
+                    watch_rx: watch_rx.clone(),
+                    abort_handle: None,
+                    steer_tx: None,
+                    interrupt_tx: None,
+                    control_tx: None,
+                    live_tx: ltx,
+                    events: VecDeque::new(),
+                    event_seq: 0,
+                    messages: prev_messages.clone(),
+                    live_reasoning: String::new(),
+                    live_content: String::new(),
+                    saved_allowed_tools: ctx.allowed_tools.clone(),
+                    saved_cwd: Some(ctx.config.cwd.clone()),
                 }
+            });
+            if prev_info.updated_at > h.info.updated_at {
+                h.info = prev_info;
+                h.messages = prev_messages.clone();
             } else {
-                None
+                prev_messages = h.messages.clone();
             }
+            if let Some(ref orig_tools) = h.saved_allowed_tools {
+                ctx.allowed_tools = Some(orig_tools.clone());
+            }
+            if let Some(ref orig_cwd) = h.saved_cwd {
+                ctx.config.cwd = orig_cwd.clone();
+            }
+            h.started = started;
+            h.finished_seq = None;
+            h.notified = false;
+            h.live_reasoning.clear();
+            h.live_content.clear();
+            h.watch_tx = watch_tx;
+            h.watch_rx = watch_rx.clone();
+            h.steer_tx = Some(steer_tx);
+            h.interrupt_tx = Some(interrupt_tx);
+            h.control_tx = Some(control_tx);
+            h.info.status = "running".to_string();
+            let prior_steps = h.info.step;
+            let prior_tir_hops = h.info.tir_hops;
+            let prior_tool_calls = h.info.tool_calls;
+            let new_max_steps = prior_steps.saturating_add(add_steps);
+            h.info.max_steps = new_max_steps;
+            h.info.steering_count += 1;
+            h.info.updated_at = now;
+            let preview: String = message.chars().take(120).collect();
+            h.info.last_activity = format!("resumed ({sender}): {preview}");
+            let ev = Self::push_event_locked(
+                h,
+                "steer",
+                format!("Resumed with follow-up from {sender}"),
+                message.clone(),
+                Some(true),
+                0,
+            );
+            let _ = h.live_tx.send(SubagentLiveEvent::Trace {
+                trace: ev,
+                info: h.info.clone(),
+            });
+            (
+                h.info.clone(),
+                h.live_tx.clone(),
+                prior_steps,
+                prior_tir_hops,
+                prior_tool_calls,
+            )
         };
 
-        let action = match mem_action {
-            Some(a) => a,
-            None => {
-                if let Some(ref store) = self.sessions {
-                    if let Ok(Some(persisted)) = store.load_subagent_run(id).await {
-                        if let Some(sf) = session_filter {
-                            if !persisted.info.parent_session_id.is_empty()
-                                && persisted.info.parent_session_id != sf
-                            {
-                                anyhow::bail!("subagent not found in this session: {id}");
-                            }
-                        }
-                        Action::ResumeFrom(persisted.info, persisted.messages)
-                    } else {
-                        anyhow::bail!("subagent not found: {id}");
-                    }
-                } else {
-                    anyhow::bail!("subagent not found: {id}");
-                }
-            }
+        let (updated_info, live_tx_for_event, prior_steps, prior_tir_hops, prior_tool_calls) =
+            resume_tuple;
+
+        let _ = live_tx_for_event.send(SubagentLiveEvent::Status {
+            info: updated_info.clone(),
+        });
+        if let Some(ref tx) = parent_tx {
+            let _ = tx.send(StreamEvent::SubagentProgress {
+                id: updated_info.id.clone(),
+                role: updated_info.role.clone(),
+                status: "running".to_string(),
+                step: prior_steps,
+                max_steps: updated_info.max_steps,
+                tir_hops: prior_tir_hops,
+                tool_calls: prior_tool_calls,
+                elapsed_ms: 0,
+                activity: updated_info.last_activity.clone(),
+                kind: Some("resume".to_string()),
+            });
+        }
+
+        // Prepare preserved transcript with follow-up directive appended.
+        // Sanitize first so an interrupted mid-tool subagent never resumes with
+        // dangling assistant.tool_calls (which causes HTTP 400).
+        let mut seed_msgs = prev_messages;
+        if !seed_msgs.is_empty() {
+            sanitize_tool_call_history(&mut seed_msgs);
+            seed_msgs.push(ChatMessage {
+                role: "user".to_string(),
+                content: format!("[Follow-up from {sender}]: {message}"),
+                reasoning_content: None,
+                tool_call_id: None,
+                name: None,
+                tool_calls: None,
+                images: None,
+                tir_hops: None,
+            });
+        }
+
+        let slot_guard = SubagentSlotGuard {
+            id: id.to_string(),
+            started,
+            entries: Arc::clone(&self.entries),
+            seq: Arc::clone(&self.seq),
+            sessions: self.sessions.clone(),
+            parent_tx: parent_tx.clone(),
+            completed: false,
         };
+        let id_task = id.to_string();
+        let role_task = updated_info.role.clone();
+        let persona_task = updated_info.persona.clone();
+        let prompt_task = if seed_msgs.is_empty() {
+            format!(
+                "{}\n\n[Previous summary]:\n{}\n\n[Follow-up from {}]: {}",
+                updated_info.prompt, updated_info.summary, sender, message
+            )
+        } else {
+            updated_info.prompt.clone()
+        };
+        let read_only = updated_info.read_only;
+        let entries = Arc::clone(&self.entries);
+        let sessions = self.sessions.clone();
 
-        match action {
-            Action::SteeredActive(info, wrx) => Ok((false, info, Some(wrx))),
-            Action::ResumeFrom(mut prev_info, mut prev_messages) => {
-                let mut ctx = resume_ctx.ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "subagent {id} has finished ({}) and no runtime context was provided to resume it",
-                        prev_info.status
-                    )
-                })?;
-                // Another process may run this subagent, or may have run it since this one did.
-                let claim = match self.sessions {
-                    Some(ref store) => store.claim_subagent_run(id).await?,
-                    None => None,
-                };
-                if let Some(ref stored) = claim {
-                    if stored.info.updated_at > prev_info.updated_at {
-                        prev_info = stored.info.clone();
-                        prev_messages = stored.messages.clone();
-                    }
-                }
-                // Preserve the original subagent's model and thinking level on resume
-                // rather than silently switching to the caller's defaults.
-                if !prev_info.model.trim().is_empty() {
-                    ctx.active_model = prev_info.model.clone();
-                }
-                if let Some(prev_thinking) =
-                    crate::config::ThinkingLevel::parse_str(&prev_info.thinking_level)
-                {
-                    ctx.active_thinking = prev_thinking;
-                }
-                let scrubbed_msg = scrub_with_rwlock(&ctx.redactor, msg_clean);
-                let add_steps = extra_steps.unwrap_or(50).clamp(1, 50);
-                let (watch_tx, watch_rx) = watch::channel::<Option<SubagentInfo>>(None);
-                let (steer_tx, steer_rx) =
-                    tokio::sync::mpsc::unbounded_channel::<SubagentSteeringMsg>();
-                let (interrupt_tx, interrupt_rx) = watch::channel::<u64>(0);
-                let (control_tx, control_rx) =
-                    watch::channel::<SubagentControl>(SubagentControl::Run);
-                let started = Instant::now();
-                let now = Utc::now().to_rfc3339();
-
-                let resume_tuple = {
-                    let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-                    // Guard against TOCTOU double-resume if another caller resumed this subagent
-                    // while we were loading persisted state from SQLite.
-                    if let Some(existing) = g.get(id) {
-                        if subagent_is_active_status(&existing.info.status) {
-                            anyhow::bail!(
-                                "subagent {id} is already active ({})",
-                                existing.info.status
-                            );
-                        }
-                    }
-                    let running = g
-                        .values()
-                        .filter(|h| subagent_is_active_status(&h.info.status))
-                        .count();
-                    if running >= self.max_concurrent {
-                        anyhow::bail!(
-                            "subagent concurrency limit ({}) reached; wait for or kill an active subagent first",
-                            self.max_concurrent
-                        );
-                    }
-                    let h = g.entry(id.to_string()).or_insert_with(|| {
-                        let (ltx, _) = broadcast::channel(128);
-                        SubagentHandle {
-                            info: prev_info.clone(),
-                            started,
-                            finished_seq: None,
-                            notified: false,
-                            watch_tx: watch_tx.clone(),
-                            watch_rx: watch_rx.clone(),
-                            abort_handle: None,
-                            steer_tx: None,
-                            interrupt_tx: None,
-                            control_tx: None,
-                            live_tx: ltx,
-                            events: VecDeque::new(),
-                            event_seq: 0,
-                            messages: prev_messages.clone(),
-                            live_reasoning: String::new(),
-                            live_content: String::new(),
-                            saved_allowed_tools: ctx.allowed_tools.clone(),
-                            saved_cwd: Some(ctx.config.cwd.clone()),
-                        }
-                    });
-                    if prev_info.updated_at > h.info.updated_at {
-                        h.info = prev_info;
-                        h.messages = prev_messages.clone();
+        let join = tokio::spawn(async move {
+            let slot_guard = slot_guard;
+            let (status, tir_hops, tool_calls, summary, messages) = run_subagent_worker(
+                SubagentRunSpec {
+                    id: id_task,
+                    role: role_task,
+                    persona: persona_task,
+                    prompt: prompt_task,
+                    initial_messages: if seed_msgs.is_empty() {
+                        None
                     } else {
-                        prev_messages = h.messages.clone();
-                    }
-                    if let Some(ref orig_tools) = h.saved_allowed_tools {
-                        ctx.allowed_tools = Some(orig_tools.clone());
-                    }
-                    if let Some(ref orig_cwd) = h.saved_cwd {
-                        ctx.config.cwd = orig_cwd.clone();
-                    }
-                    h.started = started;
-                    h.finished_seq = None;
-                    h.notified = false;
-                    h.live_reasoning.clear();
-                    h.live_content.clear();
-                    h.watch_tx = watch_tx;
-                    h.watch_rx = watch_rx.clone();
-                    h.steer_tx = Some(steer_tx);
-                    h.interrupt_tx = Some(interrupt_tx);
-                    h.control_tx = Some(control_tx);
-                    h.info.status = "running".to_string();
-                    let prior_steps = h.info.step;
-                    let prior_tir_hops = h.info.tir_hops;
-                    let prior_tool_calls = h.info.tool_calls;
-                    let new_max_steps = prior_steps.saturating_add(add_steps);
-                    h.info.max_steps = new_max_steps;
-                    h.info.steering_count += 1;
-                    h.info.updated_at = now;
-                    let preview: String = scrubbed_msg.chars().take(120).collect();
-                    h.info.last_activity = format!("resumed ({sender}): {preview}");
-                    let ev = Self::push_event_locked(
-                        h,
-                        "steer",
-                        format!("Resumed with follow-up from {sender}"),
-                        scrubbed_msg.clone(),
-                        Some(true),
-                        0,
-                    );
-                    let _ = h.live_tx.send(SubagentLiveEvent::Trace {
-                        trace: ev,
-                        info: h.info.clone(),
-                    });
-                    (
-                        h.info.clone(),
-                        h.live_tx.clone(),
-                        prior_steps,
-                        prior_tir_hops,
-                        prior_tool_calls,
-                    )
-                };
-
-                let (
-                    updated_info,
-                    live_tx_for_event,
-                    prior_steps,
+                        Some(seed_msgs)
+                    },
+                    read_only,
+                    max_steps: add_steps,
+                    step_offset: prior_steps,
                     prior_tir_hops,
                     prior_tool_calls,
-                ) = resume_tuple;
+                    execution_timeout_secs: SUBAGENT_DEFAULT_EXEC_TIMEOUT_SECS,
+                    ctx,
+                    entries,
+                    sessions,
+                    parent_tx,
+                },
+                steer_rx,
+                interrupt_rx,
+                control_rx,
+            )
+            .await;
+            slot_guard.finish(status, tir_hops, tool_calls, summary, messages);
+        });
+        if let Some(claim) = claim {
+            claim.keep();
+        }
 
-                let _ = live_tx_for_event.send(SubagentLiveEvent::Status {
-                    info: updated_info.clone(),
-                });
-                if let Some(ref tx) = parent_tx {
-                    let _ = tx.send(StreamEvent::SubagentProgress {
-                        id: updated_info.id.clone(),
-                        role: updated_info.role.clone(),
-                        status: "running".to_string(),
-                        step: prior_steps,
-                        max_steps: updated_info.max_steps,
-                        tir_hops: prior_tir_hops,
-                        tool_calls: prior_tool_calls,
-                        elapsed_ms: 0,
-                        activity: updated_info.last_activity.clone(),
-                        kind: Some("resume".to_string()),
-                    });
-                }
-
-                // Prepare preserved transcript with follow-up directive appended.
-                // Sanitize first so an interrupted mid-tool subagent never resumes with
-                // dangling assistant.tool_calls (which causes HTTP 400).
-                let mut seed_msgs = prev_messages;
-                if !seed_msgs.is_empty() {
-                    sanitize_tool_call_history(&mut seed_msgs);
-                    seed_msgs.push(ChatMessage {
-                        role: "user".to_string(),
-                        content: format!("[Follow-up from {sender}]: {scrubbed_msg}"),
-                        reasoning_content: None,
-                        tool_call_id: None,
-                        name: None,
-                        tool_calls: None,
-                        images: None,
-                        tir_hops: None,
-                    });
-                }
-
-                let slot_guard = SubagentSlotGuard {
-                    id: id.to_string(),
-                    started,
-                    entries: Arc::clone(&self.entries),
-                    seq: Arc::clone(&self.seq),
-                    sessions: self.sessions.clone(),
-                    parent_tx: parent_tx.clone(),
-                    completed: false,
-                };
-                let id_task = id.to_string();
-                let role_task = updated_info.role.clone();
-                let persona_task = updated_info.persona.clone();
-                let prompt_task = if seed_msgs.is_empty() {
-                    format!(
-                        "{}\n\n[Previous summary]:\n{}\n\n[Follow-up from {}]: {}",
-                        updated_info.prompt, updated_info.summary, sender, scrubbed_msg
-                    )
-                } else {
-                    updated_info.prompt.clone()
-                };
-                let read_only = updated_info.read_only;
-                let entries = Arc::clone(&self.entries);
-                let sessions = self.sessions.clone();
-
-                let join = tokio::spawn(async move {
-                    let slot_guard = slot_guard;
-                    let (status, tir_hops, tool_calls, summary, messages) = run_subagent_worker(
-                        SubagentRunSpec {
-                            id: id_task,
-                            role: role_task,
-                            persona: persona_task,
-                            prompt: prompt_task,
-                            initial_messages: if seed_msgs.is_empty() {
-                                None
-                            } else {
-                                Some(seed_msgs)
-                            },
-                            read_only,
-                            max_steps: add_steps,
-                            step_offset: prior_steps,
-                            prior_tir_hops,
-                            prior_tool_calls,
-                            execution_timeout_secs: SUBAGENT_DEFAULT_EXEC_TIMEOUT_SECS,
-                            ctx,
-                            entries,
-                            sessions,
-                            parent_tx,
-                        },
-                        steer_rx,
-                        interrupt_rx,
-                        control_rx,
-                    )
-                    .await;
-                    slot_guard.finish(status, tir_hops, tool_calls, summary, messages);
-                });
-                if let Some(claim) = claim {
-                    claim.keep();
-                }
-
-                {
-                    let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(h) = g.get_mut(id) {
-                        h.abort_handle = Some(join.abort_handle());
-                    }
-                }
-                self.listen_for_requests();
-
-                Ok((true, updated_info, Some(watch_rx)))
+        {
+            let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(h) = g.get_mut(id) {
+                h.abort_handle = Some(join.abort_handle());
             }
         }
+        self.listen_for_requests();
+
+        Ok((true, updated_info, Some(watch_rx)))
     }
 
     /// Control a running or paused subagent: `"pause"`, `"resume"`, `"stop"` (graceful), `"kill"` (abort).
@@ -1769,17 +1779,37 @@ impl SubagentManager {
         let Some(ref store) = self.sessions else {
             return;
         };
-        let snapshot = {
-            let g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-            g.get(id).map(|h| {
-                let events: Vec<SubagentTraceEvent> = h.events.iter().cloned().collect();
-                (h.info.clone(), events, h.messages.clone())
-            })
-        };
-        if let Some((info, events, messages)) = snapshot {
-            if let Err(e) = store.save_subagent_run(&info, &events, &messages).await {
+        if let Some(run) = self.snapshot(id) {
+            if let Err(e) = store.save_subagent_snapshot(run).await {
                 tracing::warn!("cannot store the state of subagent {id}: {e}");
             }
+        }
+    }
+
+    fn snapshot(&self, id: &str) -> Option<SubagentSnapshot> {
+        let g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        g.get(id).map(|h| SubagentSnapshot {
+            info: h.info.clone(),
+            events: h.events.iter().cloned().collect(),
+            messages: h.messages.clone(),
+        })
+    }
+
+    /// Drop the finished subagents of chats that were deleted, also by another process.
+    pub(crate) async fn forget_deleted_chats(&self) {
+        let Some(ref store) = self.sessions else {
+            return;
+        };
+        match store.deleted_sessions().await {
+            Ok(gone) => self
+                .entries
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|_, h| {
+                    subagent_is_active_status(&h.info.status)
+                        || !gone.contains(&h.info.parent_session_id)
+                }),
+            Err(e) => tracing::warn!("cannot read which chats were deleted: {e}"),
         }
     }
 
@@ -1788,6 +1818,7 @@ impl SubagentManager {
     }
 
     pub async fn list_filtered(&self, session_id: Option<&str>) -> Vec<SubagentInfo> {
+        self.forget_deleted_chats().await;
         let mut by_id: HashMap<String, SubagentInfo> = HashMap::new();
         {
             let g = self.entries.lock().unwrap_or_else(|e| e.into_inner());

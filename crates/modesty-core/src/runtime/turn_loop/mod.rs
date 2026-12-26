@@ -17,6 +17,7 @@ use anyhow::Result;
 use chrono::Utc;
 #[cfg(test)]
 pub(crate) use fast_paths::is_trivial_greeting_or_phatic;
+pub(crate) use fast_paths::{attach_viewed_picture, fold_earlier_in_turn_images};
 #[cfg(test)]
 pub(super) use fast_paths::{is_direct_vision_inspect_prompt, strip_attached_image_markers};
 use modesty_rsi::TurnTrace;

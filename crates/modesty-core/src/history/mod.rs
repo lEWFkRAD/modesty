@@ -1242,6 +1242,7 @@ pub(crate) fn is_read_only_repeatable_tool(tool_name: &str) -> bool {
         "browser_snapshot"
             | "mcp__browser__browser_snapshot"
             | "read_file"
+            | "view_image"
             | "search_files"
             | "sys_probe"
             | "fs_inspect"

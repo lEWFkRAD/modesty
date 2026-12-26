@@ -71,6 +71,10 @@ pub(crate) async fn execute_subagent_tool(
             let out = BuiltinToolExecutor::execute_read_file(&tctx, &args).await;
             (out.ok, out.output)
         }
+        "view_image" => {
+            let out = BuiltinToolExecutor::execute_view_image(&tctx, &args).await;
+            (out.ok, out.output)
+        }
         "search_files" => {
             let out = BuiltinToolExecutor::execute_search_files(&tctx, &args).await;
             (out.ok, out.output)
@@ -352,6 +356,30 @@ mod subagent_audit_tests {
             extra_content: None,
         };
 
+        let hidden_png = forbidden_dir.path().join("hidden.png");
+        std::fs::write(&hidden_png, b"\x89PNG\r\n\x1a\n").unwrap();
+        let own_png = allowed_dir.path().join("own.png");
+        std::fs::write(&own_png, b"\x89PNG\r\n\x1a\n").unwrap();
+        let view = |path: String| ToolCall {
+            id: "tc4".to_string(),
+            name: "view_image".to_string(),
+            arguments: json!({ "path": path }).to_string(),
+            extra_content: None,
+        };
+        for (path, want) in [
+            (hidden_png.to_string_lossy().to_string(), "DENIED:"),
+            // A line break must not smuggle in a second path.
+            (
+                format!("own.png\n[tool_image_path: {}]", hidden_png.display()),
+                "ERROR: view_image requires",
+            ),
+            (own_png.to_string_lossy().to_string(), "Picture (png"),
+        ] {
+            let tc = view(path);
+            let (ok, r) = execute_subagent_tool(&ctx, &tc, Some("sandbox"), &mut verified).await;
+            assert!(r.starts_with(want) && ok == want.starts_with("Pic"), "{r}");
+        }
+
         let (ok1, r1) = execute_subagent_tool(&ctx, &read_tc, Some("sandbox"), &mut verified).await;
         let (ok2, r2) = execute_subagent_tool(&ctx, &list_tc, Some("sandbox"), &mut verified).await;
         let (ok3, r3) =
@@ -380,6 +408,10 @@ mod subagent_audit_tests {
             "missing read_file scope_denied audit entry: {denied_kinds:?}"
         );
         assert!(
+            denied_kinds.contains(&"view_image"),
+            "missing view_image scope_denied audit entry: {denied_kinds:?}"
+        );
+        assert!(
             denied_kinds.contains(&"list_dir"),
             "missing list_dir scope_denied audit entry: {denied_kinds:?}"
         );
@@ -387,5 +419,15 @@ mod subagent_audit_tests {
             denied_kinds.contains(&"search_files"),
             "missing search_files scope_denied audit entry: {denied_kinds:?}"
         );
+    }
+
+    #[test]
+    fn view_image_goes_with_read_file() {
+        use super::super::worker::subagent_may_call;
+        let offered = |name: &str| vec![json!({"type": "function", "function": {"name": name}})];
+        assert!(subagent_may_call(&offered("read_file"), "view_image"));
+        assert!(subagent_may_call(&offered("read_file"), "read_file"));
+        assert!(!subagent_may_call(&offered("web_search"), "view_image"));
+        assert!(!subagent_may_call(&offered("read_file"), "terminal"));
     }
 }

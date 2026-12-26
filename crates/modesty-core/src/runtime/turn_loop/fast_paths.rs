@@ -157,7 +157,7 @@ pub(crate) fn is_direct_vision_inspect_prompt(clean_prompt: &str) -> bool {
     INSPECT_PHRASES.iter().any(|p| norm.contains(p))
 }
 /// Fold earlier in-turn image attachments down to a brief text digest so only the newest
-/// frame remains a real image. Barbatos never snapshots image tokens, so leaving an early
+/// frame, or all pictures that the newest reply asked for, remain real images. Barbatos never snapshots image tokens, so leaving an early
 /// screenshot in the prompt pins the KV cache at the first image token and forces a full
 /// re-prefill every subsequent round of the turn. Mirrors the `6def350b` reflex-loop fix.
 ///
@@ -170,9 +170,14 @@ pub(crate) fn fold_earlier_in_turn_images(msgs: &mut [ChatMessage]) -> usize {
     else {
         return 0;
     };
+    // The results of one reply follow each other. The model has seen none of them yet.
+    let mut first_kept = newest_idx;
+    while msgs[newest_idx].role == "tool" && first_kept > 0 && msgs[first_kept - 1].role == "tool" {
+        first_kept -= 1;
+    }
     let mut folded = 0usize;
     for (idx, msg) in msgs.iter_mut().enumerate() {
-        if idx == newest_idx {
+        if (first_kept..=newest_idx).contains(&idx) {
             continue;
         }
         let Some(imgs) = msg.images.take() else {
@@ -194,6 +199,30 @@ pub(crate) fn fold_earlier_in_turn_images(msgs: &mut [ChatMessage]) -> usize {
         folded += 1;
     }
     folded
+}
+
+/// The picture that a successful `view_image` call names, ready for the message. The path was
+/// checked by the tool, so unlike in [`extract_tool_result_images`] any folder is fine.
+/// `output` becomes an error if there is no picture to go with it.
+pub(crate) async fn attach_viewed_picture(output: &mut String) -> Option<Vec<String>> {
+    let path = output
+        .lines()
+        .last()
+        .and_then(|l| l.strip_prefix("[tool_image_path: ")?.strip_suffix(']'))
+        .map(std::path::PathBuf::from);
+    let loaded = match path {
+        Some(path) => tokio::task::spawn_blocking(move || crate::vision::load_picture(&path))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string())),
+        None => Err("no picture in the result".to_string()),
+    };
+    match loaded {
+        Ok(picture) => Some(vec![picture]),
+        Err(e) => {
+            *output = format!("view_image error: the picture could not be shown: {e}");
+            None
+        }
+    }
 }
 
 pub(crate) fn extract_tool_result_images(

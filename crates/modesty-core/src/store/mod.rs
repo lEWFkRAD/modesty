@@ -18,6 +18,7 @@ mod prompt_pins;
 mod sentinel;
 mod sessions;
 mod subagent_owner;
+mod subagent_requests;
 mod subagents;
 mod todos;
 mod transcript;
@@ -29,6 +30,7 @@ pub use assets::{
 pub use loops::{NewOpenLoop, OpenLoop};
 pub use sentinel::SentinelSuppressionRule;
 pub(crate) use sessions::derive_session_title_from_prompt;
+pub(crate) use subagent_requests::RunOwner;
 pub use transcript::{
     ChatAttachment, ChatImage, ChatPage, ChatPageRequest, ChatRow, ChatSummary, MessageImage,
 };
@@ -381,6 +383,7 @@ impl SessionStore {
         )?;
         conn.execute_batch(assets::ASSETS_SCHEMA)?;
         conn.execute_batch(prompt_pins::PROMPT_PINS_SCHEMA)?;
+        conn.execute_batch(subagent_requests::SUBAGENT_REQUESTS_SCHEMA)?;
         migrate_add_column(conn, "messages", "reasoning_content", "TEXT")?;
         migrate_add_column(conn, "messages", "images", "TEXT")?;
         migrate_add_column(conn, "sessions", "scope", "TEXT")?;

@@ -1,9 +1,11 @@
+pub(crate) mod requests;
 pub(crate) mod tools;
 pub(crate) mod worker;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -670,6 +672,9 @@ pub struct SubagentManager {
     entries: Arc<std::sync::Mutex<HashMap<String, SubagentHandle>>>,
     seq: Arc<std::sync::atomic::AtomicU64>,
     sessions: Option<Arc<SessionStore>>,
+    /// For the task that listens for requests, which must not keep the manager alive.
+    me: Weak<Self>,
+    listening: AtomicBool,
 }
 
 impl Drop for SubagentManager {
@@ -698,6 +703,8 @@ impl SubagentManager {
             entries: Arc::new(std::sync::Mutex::new(HashMap::new())),
             seq: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             sessions: None,
+            me: Weak::new(),
+            listening: AtomicBool::new(false),
         }
     }
 
@@ -705,14 +712,16 @@ impl SubagentManager {
         max_concurrent: usize,
         max_depth: u8,
         sessions: Arc<SessionStore>,
-    ) -> Self {
-        Self {
+    ) -> Arc<Self> {
+        Arc::new_cyclic(|me| Self {
             max_concurrent: max_concurrent.max(1),
             max_depth,
             entries: Arc::new(std::sync::Mutex::new(HashMap::new())),
             seq: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             sessions: Some(sessions),
-        }
+            me: me.clone(),
+            listening: AtomicBool::new(false),
+        })
     }
 
     pub(crate) fn push_event_locked(
@@ -1081,6 +1090,7 @@ impl SubagentManager {
         guard.insert(id.clone(), handle);
         Self::evict_completed_locked(&mut guard);
         drop(guard);
+        self.listen_for_requests();
 
         // Emit SubagentStart AFTER handle is inserted so immediate clicks on the UI
         // never race with GET /api/subagents/:id/stream.
@@ -1560,6 +1570,7 @@ impl SubagentManager {
                         h.abort_handle = Some(join.abort_handle());
                     }
                 }
+                self.listen_for_requests();
 
                 Ok((true, updated_info, Some(watch_rx)))
             }
@@ -1567,6 +1578,7 @@ impl SubagentManager {
     }
 
     /// Control a running or paused subagent: `"pause"`, `"resume"`, `"stop"` (graceful), `"kill"` (abort).
+    /// When another process runs it, that process is asked to do it.
     pub async fn control(
         &self,
         id: &str,
@@ -1574,8 +1586,28 @@ impl SubagentManager {
         action: &str,
         parent_tx: Option<&UnboundedSender<StreamEvent>>,
     ) -> Result<SubagentInfo> {
-        match action.trim().to_ascii_lowercase().as_str() {
-            "kill" => self.kill_scoped(id, session_filter, parent_tx).await,
+        let action = action.trim().to_ascii_lowercase();
+        if matches!(
+            action.as_str(),
+            "pause" | "resume" | "run" | "stop" | "kill"
+        ) {
+            if let Some(info) = self.control_elsewhere(id, session_filter, &action).await? {
+                return Ok(info);
+            }
+        }
+        self.control_here(id, session_filter, &action, parent_tx)
+            .await
+    }
+
+    async fn control_here(
+        &self,
+        id: &str,
+        session_filter: Option<&str>,
+        action: &str,
+        parent_tx: Option<&UnboundedSender<StreamEvent>>,
+    ) -> Result<SubagentInfo> {
+        match action {
+            "kill" => self.kill_here(id, session_filter, parent_tx).await,
             "pause" => {
                 let (info, live_tx) = {
                     let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
@@ -1627,6 +1659,7 @@ impl SubagentManager {
                         kind: Some("pause".to_string()),
                     });
                 }
+                self.save(id).await;
                 Ok(info)
             }
             "resume" | "run" => {
@@ -1683,6 +1716,7 @@ impl SubagentManager {
                         kind: Some("resume".to_string()),
                     });
                 }
+                self.save(id).await;
                 Ok(info)
             }
             "stop" => {
@@ -1721,11 +1755,31 @@ impl SubagentManager {
                     (h.info.clone(), h.live_tx.clone())
                 };
                 let _ = live_tx.send(SubagentLiveEvent::Status { info: info.clone() });
+                self.save(id).await;
                 Ok(info)
             }
             other => anyhow::bail!(
                 "unknown subagent control action '{other}' (expected pause, resume, stop, kill)"
             ),
+        }
+    }
+
+    /// Store the current state of a subagent, so that other processes see it.
+    async fn save(&self, id: &str) {
+        let Some(ref store) = self.sessions else {
+            return;
+        };
+        let snapshot = {
+            let g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            g.get(id).map(|h| {
+                let events: Vec<SubagentTraceEvent> = h.events.iter().cloned().collect();
+                (h.info.clone(), events, h.messages.clone())
+            })
+        };
+        if let Some((info, events, messages)) = snapshot {
+            if let Err(e) = store.save_subagent_run(&info, &events, &messages).await {
+                tracing::warn!("cannot store the state of subagent {id}: {e}");
+            }
         }
     }
 
@@ -1756,7 +1810,14 @@ impl SubagentManager {
         if let Some(ref store) = self.sessions {
             if let Ok(persisted) = store.list_subagent_runs(session_id, 64).await {
                 for info in persisted {
-                    by_id.entry(info.id.clone()).or_insert(info);
+                    // Another process may have run a subagent that finished here.
+                    let newer = by_id.get(&info.id).is_none_or(|known| {
+                        !subagent_is_active_status(&known.status)
+                            && info.updated_at > known.updated_at
+                    });
+                    if newer {
+                        by_id.insert(info.id.clone(), info);
+                    }
                 }
             }
         }
@@ -1982,6 +2043,15 @@ impl SubagentManager {
         session_filter: Option<&str>,
         parent_tx: Option<&UnboundedSender<StreamEvent>>,
     ) -> Result<SubagentInfo> {
+        self.control(id, session_filter, "kill", parent_tx).await
+    }
+
+    async fn kill_here(
+        &self,
+        id: &str,
+        session_filter: Option<&str>,
+        parent_tx: Option<&UnboundedSender<StreamEvent>>,
+    ) -> Result<SubagentInfo> {
         let seq_n = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let now = Utc::now().to_rfc3339();
         let (info, events_snap, msgs_snap, should_notify, watch_tx, live_tx) = {
@@ -2018,12 +2088,8 @@ impl SubagentManager {
                     h.info.elapsed_ms,
                 );
             }
-            let notify = if !h.notified {
-                h.notified = true;
-                true
-            } else {
-                false
-            };
+            // Without a stream of the caller, the end of the task tells the stream that started it.
+            let notify = parent_tx.is_some() && !std::mem::replace(&mut h.notified, true);
             let info = h.info.clone();
             let evs: Vec<SubagentTraceEvent> = h.events.iter().cloned().collect();
             let msgs = h.messages.clone();
@@ -2047,23 +2113,24 @@ impl SubagentManager {
             }
         }
         if let Some(ref store) = self.sessions {
-            let store = Arc::clone(store);
-            let info_persist = info.clone();
-            tokio::spawn(async move {
-                let _ = store
-                    .save_subagent_run(&info_persist, &events_snap, &msgs_snap)
-                    .await;
-            });
+            if let Err(e) = store
+                .save_subagent_run(&info, &events_snap, &msgs_snap)
+                .await
+            {
+                tracing::warn!("cannot store the end of subagent {id}: {e}");
+            }
         }
         Ok(info)
     }
 
+    /// Kill the subagents of a chat, also those that another process runs. An error stands for
+    /// subagents that may still run.
     pub async fn kill_all_for_session(
         &self,
         session_id: &str,
         parent_tx: Option<&UnboundedSender<StreamEvent>>,
-    ) -> Vec<SubagentInfo> {
-        let active_ids: Vec<String> = {
+    ) -> Vec<Result<SubagentInfo>> {
+        let mut active_ids: Vec<String> = {
             let g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             g.values()
                 .filter(|h| {
@@ -2073,12 +2140,24 @@ impl SubagentManager {
                 .map(|h| h.info.id.clone())
                 .collect()
         };
-        let mut killed = Vec::new();
-        for id in active_ids {
-            if let Ok(info) = self.kill_scoped(&id, None, parent_tx).await {
-                killed.push(info);
+        let mut results = Vec::new();
+        if let (Some(store), false) = (&self.sessions, session_id.is_empty()) {
+            match store.active_subagent_runs(session_id).await {
+                Ok(stored) => active_ids.extend(
+                    stored
+                        .into_iter()
+                        .filter(|info| !self.knows_best(info))
+                        .map(|info| info.id),
+                ),
+                Err(e) => results.push(Err(e)),
             }
         }
-        killed
+        let kills = active_ids
+            .iter()
+            .map(|id| self.kill_scoped(id, None, parent_tx));
+        results.extend(futures_util::future::join_all(kills).await);
+        // The rest ended before the kill reached them.
+        results.retain(|r| !matches!(r, Ok(info) if info.status != "killed"));
+        results
     }
 }

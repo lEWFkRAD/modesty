@@ -387,12 +387,15 @@ impl SubagentCall<'_> {
     async fn kill(&self, args: &Value) -> EffectOutcome {
         let kill_all = arg_bool(args, "all", false);
         if kill_all {
-            let killed = self
+            let (killed, failed): (Vec<_>, Vec<_>) = self
                 .rt
                 .subagents
                 .kill_all_for_session(self.session_id, Some(self.tx))
-                .await;
-            return ok_out(if killed.is_empty() {
+                .await
+                .into_iter()
+                .partition(Result::is_ok);
+            let killed: Vec<_> = killed.into_iter().flatten().collect();
+            let mut text = if killed.is_empty() && failed.is_empty() {
                 "No active subagents to kill in this session.".to_string()
             } else {
                 format!(
@@ -404,7 +407,11 @@ impl SubagentCall<'_> {
                         .collect::<Vec<_>>()
                         .join(", ")
                 )
-            });
+            };
+            for error in failed.into_iter().filter_map(Result::err) {
+                text.push_str(&format!("\nNot killed: {error}"));
+            }
+            return ok_out(text);
         }
         let id = arg_trimmed(args, "id");
         let result = self

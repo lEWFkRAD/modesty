@@ -2,11 +2,14 @@
 //!
 //! Probes local hardware directly with tight per-probe timeouts so a slow or missing
 //! sensor never stalls a turn prologue:
-//! - GPU: `nvidia-smi` (temperature, VRAM used/total MiB, utilization, model name)
+//! - GPU: `nvidia-smi` (temperature, VRAM used/total MiB, utilization, model name).
+//!   Skipped while every NVIDIA adapter is runtime-suspended, so polling never wakes a
+//!   sleeping laptop GPU.
 //! - Disk: `df -P -k <path>` (POSIX portable KiB columns -> exact GB & Use%)
 //! - Memory & Load: `/proc/meminfo` & `/proc/loadavg` on Linux (zero subprocess cost)
 //! - Network mesh: `tailscale status --json` (online / total peers)
 
+use std::path::Path;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -228,6 +231,49 @@ pub fn parse_tailscale_json(raw: &str) -> Option<NetworkReading> {
     None
 }
 
+/// Linux sysfs directory that lists every PCI device.
+const PCI_DEVICES_DIR: &str = "/sys/bus/pci/devices";
+/// PCI vendor id of NVIDIA.
+const NVIDIA_PCI_VENDOR: &str = "0x10de";
+/// Reported in place of a GPU reading when the probe is skipped to leave the card asleep.
+pub const GPU_ASLEEP_NOTE: &str = "asleep (left asleep, not probed)";
+
+/// True when this host has at least one NVIDIA display adapter and every one of them is
+/// runtime-suspended.
+///
+/// `nvidia-smi` wakes a suspended laptop GPU, which then draws several watts until it
+/// suspends again. Measured on an RTX 4070 laptop, a probe every 30 seconds kept the card
+/// awake 21 of 45 seconds. A suspended card has no load, VRAM use or heat worth reporting,
+/// so the caller skips the probe. Hosts without runtime power management (desktops,
+/// servers, non-Linux) never report `suspended` and are probed as before.
+pub fn nvidia_gpus_all_suspended(pci_devices_dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(pci_devices_dir) else {
+        return false;
+    };
+    let mut found = false;
+    for entry in entries.flatten() {
+        let dev = entry.path();
+        let attr = |name: &str| {
+            std::fs::read_to_string(dev.join(name))
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_default()
+        };
+        if attr("vendor") != NVIDIA_PCI_VENDOR {
+            continue;
+        }
+        // PCI base class 0x03 is a display controller (VGA 0x0300, 3D 0x0302). This skips
+        // the card's audio and USB functions, which keep their own power state.
+        if !attr("class").starts_with("0x03") {
+            continue;
+        }
+        found = true;
+        if attr("power/runtime_status") != "suspended" {
+            return false;
+        }
+    }
+    found
+}
+
 /// Collect native hardware readings concurrently with tight per-probe timeouts.
 /// Never fails; unavailable sensors populate their `*_error` field instead.
 pub async fn collect_native_hardware(cwd: &str, timeout: Duration) -> NativeHardwareSnapshot {
@@ -238,15 +284,24 @@ pub async fn collect_native_hardware(cwd: &str, timeout: Duration) -> NativeHard
     };
 
     let df_args = ["-P", "-k", disk_target];
-    let (gpu_res, disk_res, net_res) = tokio::join!(
+    // Reading sysfs does not wake the card, so this check is safe on every poll.
+    let gpu_asleep = nvidia_gpus_all_suspended(Path::new(PCI_DEVICES_DIR));
+    let gpu_probe = async {
+        if gpu_asleep {
+            return Err(GPU_ASLEEP_NOTE.to_string());
+        }
         run_cmd_with_timeout(
             "nvidia-smi",
             &[
                 "--query-gpu=temperature.gpu,memory.used,memory.total,utilization.gpu,name",
-                "--format=csv,noheader"
+                "--format=csv,noheader",
             ],
-            timeout
-        ),
+            timeout,
+        )
+        .await
+    };
+    let (gpu_res, disk_res, net_res) = tokio::join!(
+        gpu_probe,
         run_cmd_with_timeout("df", &df_args, timeout),
         run_cmd_with_timeout("tailscale", &["status", "--json"], timeout),
     );

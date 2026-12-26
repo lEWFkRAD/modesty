@@ -1605,6 +1605,7 @@ mod turn_loop_transport_tests {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = test_config(&dir, "off");
         cfg.model = "glimmer-1.5-abliterated".to_string();
+        cfg.extension_controls.sites_enabled = false;
         cfg.proprioception.context_window = 65_536; // compacts at 45,875 estimated tokens
         let replies = (0..3)
             .map(|i| text_completion(&format!("Reply {i}."), "fresh thought"))

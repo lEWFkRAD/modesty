@@ -2287,6 +2287,7 @@ mod prompt_efficiency_tests {
             "bg_task",
             "job",
             "self_rebuild",
+            "tailscale_site",
             "hindsight_retain",
             "hindsight_reflect",
             "session_stats",

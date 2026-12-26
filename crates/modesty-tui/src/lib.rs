@@ -781,6 +781,13 @@ pub(crate) fn handle_modal_mouse_wheel(
                 ..
             },
             MouseEventKind::ScrollUp,
+        )
+        | (
+            ActiveModal::Sites {
+                logs_scroll: scroll,
+                ..
+            },
+            MouseEventKind::ScrollUp,
         ) => {
             *scroll = scroll.saturating_sub(3);
         }
@@ -794,6 +801,13 @@ pub(crate) fn handle_modal_mouse_wheel(
         | (
             ActiveModal::BackgroundTasks {
                 output_scroll: scroll,
+                ..
+            },
+            MouseEventKind::ScrollDown,
+        )
+        | (
+            ActiveModal::Sites {
+                logs_scroll: scroll,
                 ..
             },
             MouseEventKind::ScrollDown,

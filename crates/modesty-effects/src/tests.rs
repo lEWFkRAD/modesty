@@ -2103,3 +2103,26 @@ fn runtime_shutdown_kills_a_process_left_running() {
     }
     panic!("group {group} outlived the runtime");
 }
+
+/// A killed process that nobody reaps, as in a container whose PID 1 does not, still
+/// accepts signals. It must not count as running.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_group_of_unreaped_processes_does_not_count_as_running() {
+    use std::os::unix::process::CommandExt;
+    let mut child = std::process::Command::new("sleep")
+        .arg("300")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let group = child.id();
+    assert!(crate::shell::process_group_exists(group));
+    child.kill().unwrap();
+    let gone = (0..1000).any(|_| {
+        std::thread::sleep(Duration::from_millis(20));
+        !crate::shell::process_group_exists(group)
+    });
+    // Reap only now: until here the process was a zombie.
+    child.wait().unwrap();
+    assert!(gone, "a zombie counted as a running process");
+}

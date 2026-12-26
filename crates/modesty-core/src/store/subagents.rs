@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use chrono::Utc;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
 use crate::subagents::{
     subagent_is_active_status, SubagentDetail, SubagentInfo, SubagentTraceEvent,
@@ -12,7 +12,127 @@ use crate::subagents::{
 
 use super::{ChatMessage, SessionStore};
 
+/// A subagent this process has taken over to run it. Dropping the claim before [`Self::keep`] gives
+/// the row back, also when the caller goes away while the claim is being written.
+pub(crate) struct SubagentClaim {
+    /// The stored run as it was before the claim.
+    pub(crate) info: SubagentInfo,
+    pub(crate) messages: Vec<ChatMessage>,
+    undo: Option<ClaimUndo>,
+}
+
+struct ClaimUndo {
+    store: SessionStore,
+    info_json: String,
+    updated_at: String,
+    owner_id: Option<String>,
+    claimed_at: String,
+}
+
+impl SubagentClaim {
+    /// The subagent has started, so the row stays with this process.
+    pub(crate) fn keep(mut self) {
+        self.undo = None;
+    }
+}
+
+impl Drop for SubagentClaim {
+    fn drop(&mut self) {
+        let Some(undo) = self.undo.take() else {
+            return;
+        };
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let id = self.info.id.clone();
+        rt.spawn(async move {
+            let store = undo.store.clone();
+            let released = store.with_conn(move |conn| {
+                // A newer write means that the subagent runs after all.
+                conn.execute(
+                    "UPDATE subagent_runs SET info_json = ?1, updated_at = ?2, owner_id = ?3
+                     WHERE id = ?4 AND updated_at = ?5",
+                    params![
+                        undo.info_json,
+                        undo.updated_at,
+                        undo.owner_id,
+                        id,
+                        undo.claimed_at
+                    ],
+                )?;
+                Ok(())
+            });
+            if let Err(e) = released.await {
+                tracing::warn!("could not give a subagent back after a failed resume: {e}");
+            }
+        });
+    }
+}
+
 impl SessionStore {
+    /// Take over a stored subagent so that this process may run it. Fails while another live
+    /// process runs it. The check and the change are one write transaction, so only one of several
+    /// processes that resume the same subagent at the same moment gets it. `None` when the
+    /// subagent is not stored.
+    pub(crate) async fn claim_subagent_run(&self, id: &str) -> Result<Option<SubagentClaim>> {
+        let id = id.to_string();
+        let store = self.clone();
+        self.with_conn(move |conn| {
+            let owners = Arc::clone(&store.subagent_owners);
+            let me = owners.claim();
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let row = tx
+                .query_row(
+                    "SELECT info_json, messages_json, updated_at, owner_id FROM subagent_runs WHERE id = ?1",
+                    params![id],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some((info_json, messages_json, updated_at, owner_id)) = row else {
+                return Ok(None);
+            };
+            let info = serde_json::from_str::<SubagentInfo>(&info_json)?;
+            if subagent_is_active_status(&info.status)
+                && owner_id.as_deref() != me
+                && !owners.has_ended(owner_id.as_deref())
+            {
+                anyhow::bail!(
+                    "subagent {id} belongs to another Modesty process that is still open (status={}), so the message was not delivered and nothing was started. Send it from the window or app that started the subagent, or send it again after the subagent has finished.",
+                    info.status
+                );
+            }
+            let claimed_at = Utc::now().to_rfc3339();
+            let mut claimed = info.clone();
+            claimed.status = "running".to_string();
+            claimed.last_activity = "resuming".to_string();
+            claimed.updated_at = claimed_at.clone();
+            tx.execute(
+                "UPDATE subagent_runs SET info_json = ?1, updated_at = ?2, owner_id = ?3 WHERE id = ?4",
+                params![serde_json::to_string(&claimed)?, claimed_at, me, id],
+            )?;
+            tx.commit()?;
+            Ok(Some(SubagentClaim {
+                info,
+                messages: serde_json::from_str(&messages_json).unwrap_or_default(),
+                undo: Some(ClaimUndo {
+                    store,
+                    info_json,
+                    updated_at,
+                    owner_id,
+                    claimed_at,
+                }),
+            }))
+        })
+        .await
+    }
+
     pub async fn save_subagent_run(
         &self,
         info: &SubagentInfo,
@@ -317,5 +437,156 @@ mod tests {
         assert_eq!(store.reconcile_interrupted_subagents().await.unwrap(), 2);
         assert_eq!(status(&store, "sub-before-upgrade").await, "interrupted");
         assert_eq!(status(&store, "sub-after-upgrade").await, "interrupted");
+    }
+
+    async fn claim(store: &SessionStore, id: &str) -> Result<Option<SubagentClaim>> {
+        store.claim_subagent_run(id).await
+    }
+
+    fn refusal<T>(result: Result<T>) -> String {
+        result.err().expect("must be refused").to_string()
+    }
+
+    /// A Modesty process on `dir`. Its model accepts a connection and never answers, so a subagent
+    /// that starts keeps running.
+    async fn process(dir: &Path) -> Arc<crate::ModestyRuntime> {
+        let model = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = crate::ModestyConfig {
+            data_dir: dir.to_string_lossy().to_string(),
+            cwd: dir.to_string_lossy().to_string(),
+            base_url: format!("http://{}/v1", model.local_addr().unwrap()),
+            ..Default::default()
+        };
+        tokio::spawn(async move {
+            let mut open = Vec::new();
+            while let Ok((stream, _)) = model.accept().await {
+                open.push(stream);
+            }
+        });
+        crate::ModestyRuntime::init(config, modesty_secrets::SecretVault::in_memory()).unwrap()
+    }
+
+    async fn steer(rt: &crate::ModestyRuntime, id: &str) -> Result<(bool, SubagentInfo)> {
+        rt.steer_subagent(id, "human", "one more thing", false, None, None)
+            .await
+    }
+
+    #[tokio::test]
+    async fn steering_from_another_process_never_starts_a_second_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gateway = open(tmp.path());
+        save(&gateway, "sub-run", "running").await;
+        save(&gateway, "sub-pause", "paused").await;
+        let tui = process(tmp.path()).await;
+
+        for (id, state) in [("sub-run", "running"), ("sub-pause", "paused")] {
+            let error = refusal(steer(&tui, id).await);
+            assert!(error.contains("another Modesty process"), "got: {error}");
+            assert!(error.contains("not delivered"), "got: {error}");
+            assert_eq!(status(&gateway, id).await, state);
+        }
+        assert_eq!(tui.subagents.active_count().await, 0);
+
+        // The owner finishes one subagent and ends without finishing the other.
+        save(&gateway, "sub-run", "done").await;
+        drop(gateway);
+        for id in ["sub-run", "sub-pause"] {
+            let (resumed, info) = steer(&tui, id).await.unwrap();
+            assert!(resumed);
+            assert_eq!(info.steering_count, 1);
+        }
+        assert_eq!(tui.subagents.active_count().await, 2);
+
+        // The process that runs it steers it as before.
+        let (resumed, info) = steer(&tui, "sub-run").await.unwrap();
+        assert!(!resumed);
+        assert_eq!(info.steering_count, 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn two_processes_that_resume_together_yield_one_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b) = (process(tmp.path()).await, process(tmp.path()).await);
+        for round in 0..6 {
+            let id = format!("sub-{round}");
+            save(&a.sessions, &id, "done").await;
+            let (x, y) = tokio::join!(steer(&a, &id), steer(&b, &id));
+            assert_ne!(x.is_ok(), y.is_ok(), "{x:?} {y:?}");
+            let error = refusal(if x.is_ok() { y } else { x });
+            assert!(error.contains("another Modesty process"), "got: {error}");
+        }
+        let active = a.subagents.active_count().await + b.subagents.active_count().await;
+        assert_eq!(active, 6);
+    }
+
+    #[tokio::test]
+    async fn a_process_that_ran_a_subagent_before_does_not_trust_its_old_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = process(tmp.path()).await;
+        save(&first.sessions, "sub-1", "done").await;
+        steer(&first, "sub-1").await.unwrap();
+        first.subagents.kill("sub-1", None).await.unwrap();
+        while status(&first.sessions, "sub-1").await != "killed" {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+
+        let second = open(tmp.path());
+        claim(&second, "sub-1").await.unwrap().unwrap().keep();
+        let error = refusal(steer(&first, "sub-1").await);
+        assert!(error.contains("another Modesty process"), "got: {error}");
+
+        // The second process did more work, and the first one continues from there.
+        let mut newer = info("sub-1", "done");
+        newer.updated_at = Utc::now().to_rfc3339();
+        newer.step = 7;
+        newer.steering_count = 4;
+        second.save_subagent_run(&newer, &[], &[]).await.unwrap();
+        let (resumed, info) = steer(&first, "sub-1").await.unwrap();
+        assert!(resumed);
+        assert_eq!((info.step, info.steering_count), (7, 5));
+    }
+
+    #[tokio::test]
+    async fn a_claim_that_starts_nothing_is_given_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b) = (open(tmp.path()), open(tmp.path()));
+        save(&a, "sub-1", "done").await;
+        let claimed = claim(&a, "sub-1").await.unwrap().unwrap();
+        assert_eq!(status(&b, "sub-1").await, "running");
+        refusal(claim(&b, "sub-1").await);
+
+        drop(claimed);
+        while status(&b, "sub-1").await != "done" {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(claim(&b, "sub-1").await.unwrap().is_some());
+        assert!(claim(&b, "sub-missing").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn subagents_of_a_crashed_process_or_an_older_build_can_be_resumed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = open(tmp.path());
+        // A crash leaves the file behind without a lock. An older build writes no owner.
+        let crashed = uuid::Uuid::new_v4().to_string();
+        std::fs::create_dir_all(tmp.path().join("subagent-owners")).unwrap();
+        let file = tmp.path().join(format!("subagent-owners/{crashed}.lock"));
+        std::fs::write(file, b"").unwrap();
+        for (id, owner) in [("sub-crash", Some(crashed)), ("sub-old", None)] {
+            save(&store, id, "running").await;
+            store
+                .with_conn(move |conn| {
+                    conn.execute(
+                        "UPDATE subagent_runs SET owner_id = ?1 WHERE id = ?2",
+                        params![owner, id],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            let next = open(tmp.path());
+            claim(&next, id).await.unwrap().unwrap().keep();
+            refusal(claim(&store, id).await);
+        }
     }
 }

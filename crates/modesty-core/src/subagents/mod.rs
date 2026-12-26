@@ -1314,13 +1314,24 @@ impl SubagentManager {
 
         match action {
             Action::SteeredActive(info, wrx) => Ok((false, info, Some(wrx))),
-            Action::ResumeFrom(prev_info, prev_messages) => {
+            Action::ResumeFrom(mut prev_info, mut prev_messages) => {
                 let mut ctx = resume_ctx.ok_or_else(|| {
                     anyhow::anyhow!(
                         "subagent {id} has finished ({}) and no runtime context was provided to resume it",
                         prev_info.status
                     )
                 })?;
+                // Another process may run this subagent, or may have run it since this one did.
+                let claim = match self.sessions {
+                    Some(ref store) => store.claim_subagent_run(id).await?,
+                    None => None,
+                };
+                if let Some(ref stored) = claim {
+                    if stored.info.updated_at > prev_info.updated_at {
+                        prev_info = stored.info.clone();
+                        prev_messages = stored.messages.clone();
+                    }
+                }
                 // Preserve the original subagent's model and thinking level on resume
                 // rather than silently switching to the caller's defaults.
                 if !prev_info.model.trim().is_empty() {
@@ -1387,6 +1398,12 @@ impl SubagentManager {
                             saved_cwd: Some(ctx.config.cwd.clone()),
                         }
                     });
+                    if prev_info.updated_at > h.info.updated_at {
+                        h.info = prev_info;
+                        h.messages = prev_messages.clone();
+                    } else {
+                        prev_messages = h.messages.clone();
+                    }
                     if let Some(ref orig_tools) = h.saved_allowed_tools {
                         ctx.allowed_tools = Some(orig_tools.clone());
                     }
@@ -1533,6 +1550,9 @@ impl SubagentManager {
                     .await;
                     slot_guard.finish(status, tir_hops, tool_calls, summary, messages);
                 });
+                if let Some(claim) = claim {
+                    claim.keep();
+                }
 
                 {
                     let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());

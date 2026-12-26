@@ -1500,7 +1500,6 @@ impl<'a> TurnRunner<'a> {
                 self.started_at.elapsed(),
                 self.c.last_ctx_tokens,
                 est,
-                self.compact_threshold,
             );
             // Do NOT mutate the tool message content: it is already persisted
             // and appended verbatim to future prompts. Queue the meter for the

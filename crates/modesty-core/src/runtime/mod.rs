@@ -42,7 +42,6 @@ use crate::scopes::{
 };
 use crate::senses::{BodySnapshot, RuntimeBodyState, SenseHub};
 use crate::sentinel::{NewSentinelCase, SentinelCase};
-use crate::sites::TailscaleSitesManager;
 use crate::store::{ChatMessage, SessionStore};
 use crate::subagents::{
     subagent_is_read_only, SteerOrResumeReq, SubagentDetail, SubagentInfo, SubagentLiveEvent,
@@ -422,21 +421,6 @@ pub(crate) fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> 
                 read_only: false,
             }
         }
-        "tailscale_site" => {
-            let action = args
-                .get("action")
-                .and_then(|v| v.as_str())
-                .unwrap_or("list")
-                .trim()
-                .to_ascii_lowercase();
-            let read_only = matches!(action.as_str(), "status" | "list" | "get" | "logs");
-            EffectRequest::PluginTool {
-                plugin: "tailscale_site".to_string(),
-                tool: action,
-                args,
-                read_only,
-            }
-        }
         "self_rebuild" => EffectRequest::SelfRebuild {
             commit_message: args
                 .get("commit_message")
@@ -622,10 +606,6 @@ pub async fn annotate_plugin_tool_read_only(
         ..
     } = eff
     {
-        if plugin == "tailscale_site" {
-            *read_only = matches!(tool.as_str(), "status" | "list" | "get" | "logs");
-            return;
-        }
         let qualified = format!("mcp__{plugin}__{tool}");
         let resolve = |reg: &PluginRegistry| {
             reg.resolve_qualified(&qualified)
@@ -657,7 +637,7 @@ pub fn apply_firm_plugin_read_only_clamp(
         plugin, read_only, ..
     } = eff
     {
-        if plugin != "tailscale_site" && !policy.is_explicitly_allowed(plugin) {
+        if !policy.is_explicitly_allowed(plugin) {
             *read_only = false;
         }
     }
@@ -931,7 +911,6 @@ pub struct ModestyRuntime {
     pub redactor: Arc<std::sync::RwLock<SecretRedactor>>,
     pub plugins: Arc<Mutex<PluginRegistry>>,
     pub bg_tasks: Arc<BackgroundTaskManager>,
-    pub sites: Arc<TailscaleSitesManager>,
     pub jobs: Arc<jobs::JobStore>,
     pub subagents: Arc<SubagentManager>,
     pub senses: Arc<SenseHub>,
@@ -1003,10 +982,6 @@ impl ModestyRuntime {
             .ok()
             .and_then(|m| m.modified().ok());
         let bg_tasks = Arc::new(BackgroundTaskManager::new(data_dir.join("tasks")));
-        let sites = Arc::new(TailscaleSitesManager::new(
-            data_dir.clone(),
-            redactor.clone(),
-        ));
         let jobs = Arc::new(
             jobs::JobStore::open(&data_dir.join("jobs.db"))
                 .unwrap_or_else(|_| jobs::JobStore::in_memory().expect("jobs in-memory")),
@@ -1071,7 +1046,6 @@ impl ModestyRuntime {
             redactor,
             plugins: Arc::new(Mutex::new(plugins)),
             bg_tasks,
-            sites,
             jobs,
             subagents,
             senses,

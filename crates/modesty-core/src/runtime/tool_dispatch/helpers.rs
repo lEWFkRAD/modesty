@@ -3,7 +3,7 @@
 
 use anyhow::Result;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 use uuid::Uuid;
 
 use modesty_effects::EffectOutcome;
@@ -55,11 +55,6 @@ pub(super) fn json_ok(v: &Value) -> EffectOutcome {
 /// Serialize any value to a JSON value, falling back to `null` on failure.
 pub(super) fn to_value_null<T: Serialize>(v: &T) -> Value {
     serde_json::to_value(v).unwrap_or(Value::Null)
-}
-
-/// Serialize any value to a JSON value, falling back to `{}` on failure.
-pub(super) fn to_value_object<T: Serialize>(v: &T) -> Value {
-    serde_json::to_value(v).unwrap_or_else(|_| json!({}))
 }
 
 /// Convert a store lookup result into a pretty JSON tool outcome, naming the

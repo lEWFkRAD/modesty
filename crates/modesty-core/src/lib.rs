@@ -32,7 +32,6 @@ pub mod scopes;
 pub mod senses;
 pub mod sentinel;
 mod side_service;
-pub mod sites;
 pub mod store;
 pub mod subagents;
 pub use modesty_llm::tool_adapt;
@@ -140,11 +139,6 @@ pub use senses::{
     RuntimeBodyState, SenseHub, TurnSensePrologue,
 };
 pub use sentinel::{extract_unified_diff, NewSentinelCase, SentinelCase};
-pub use sites::{
-    AdoptSiteRequest, CreateSiteRequest, LiveServeRoute, RouteMode, SiteExposure, SiteKind,
-    SiteLogsResult, SiteProcessState, SiteProcessStatus, SiteRecord, SiteSource, SiteView,
-    SitesSnapshot, TailscaleHostStatus, TailscaleSitesManager, UpdateSiteRequest,
-};
 pub use store::{
     asset_group_for_kind, legacy_artifact_id, normalize_session_origin, Asset, AssetBody,
     AssetContent, AssetCraft, AssetQuery, AssetVersion, ChatAttachment, ChatImage, ChatMessage,

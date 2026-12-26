@@ -278,7 +278,6 @@ async fn gateway_relay_tunnel_e2e_pairing_rpc_header_sanitization_and_sse() {
             public_url: None,
         },
         extension_controls: ExtensionControlsConfig {
-            sites_enabled: true,
             peers_enabled: false,
             proactivity_enabled: true,
             ..ExtensionControlsConfig::default()

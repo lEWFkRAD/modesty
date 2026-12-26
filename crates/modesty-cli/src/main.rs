@@ -1,7 +1,6 @@
 mod jobs_worker;
 mod pro;
 mod setup;
-mod sites;
 mod update;
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
@@ -280,11 +279,6 @@ enum Command {
         json: bool,
         #[command(subcommand)]
         action: Option<update::UpdateAction>,
-    },
-    /// Host, supervise, discover, and manage Tailscale-hosted HTTPS sites
-    Sites {
-        #[command(subcommand)]
-        action: sites::SitesAction,
     },
     /// Manage Modesty Pro per-customer hosted gateways, connectors, and billing lifecycle
     Pro(pro::ProArgs),
@@ -2381,10 +2375,6 @@ fn main() -> Result<()> {
                 )),
             };
         }
-        Some(Command::Sites { action }) => {
-            let cfg = load_config(&cli)?;
-            return tui_rt()?.block_on(sites::run_sites_cmd(&cfg, action));
-        }
         Some(Command::Pro(args)) => {
             return tui_rt()?.block_on(pro::run_pro_command(args));
         }
@@ -2468,7 +2458,6 @@ fn main() -> Result<()> {
             | Command::Work { .. }
             | Command::Ui { .. }
             | Command::Update { .. }
-            | Command::Sites { .. }
             | Command::Pro(_)
             | Command::Portable { .. },
         ) => {

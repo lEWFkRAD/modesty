@@ -996,7 +996,6 @@ document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
   if ($('#img-modal')?.classList.contains('show')) { $('#img-modal').classList.remove('show'); return; }
   if ($('#control-sheet')?.classList.contains('open')) { toggleSheet(false); return; }
-  if ($('#sites-sheet')?.classList.contains('open')) { toggleSitesSheet(false); return; }
   if ($('#gp-sheet')?.classList.contains('open')) { toggleGpSheet(false); return; }
   if ($('#sidebar')?.classList.contains('open')) { toggleSidebar(false); }
 });

@@ -3,7 +3,7 @@ use modesty_secrets::SecretVault;
 
 #[tokio::test]
 async fn disabled_native_domains_are_independent() {
-    for domain in ["sites", "peers", "proactivity"] {
+    for domain in ["peers", "proactivity"] {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = ModestyConfig {
             data_dir: dir.path().display().to_string(),
@@ -11,7 +11,6 @@ async fn disabled_native_domains_are_independent() {
             ..Default::default()
         };
         match domain {
-            "sites" => cfg.extension_controls.sites_enabled = false,
             "peers" => cfg.extension_controls.peers_enabled = false,
             _ => cfg.extension_controls.proactivity_enabled = false,
         }
@@ -19,7 +18,6 @@ async fn disabled_native_domains_are_independent() {
         let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
         let specs = rt.all_tool_specs().await;
         for (d, name) in [
-            ("sites", "tailscale_site"),
             ("peers", "peer_message"),
             ("peers", "peer_list"),
             ("proactivity", "loop_track"),
@@ -48,7 +46,6 @@ async fn disabled_native_domains_are_independent() {
             .unwrap()
         });
         let paths: &[&str] = match domain {
-            "sites" => &["sites", "sites/x/logs"],
             "peers" => &["peers/status", "peers/drafts"],
             _ => &["watch/status", "orders", "loops", "sentinels/cases"],
         };

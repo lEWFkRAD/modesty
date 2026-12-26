@@ -5,8 +5,8 @@ pub(crate) mod mission;
 use modesty_core::{
     BackgroundTaskInfo, BackgroundTaskOutput, BasaltStatus, GithubInstallResult,
     GithubReleaseCheck, ModelInfo, ModestyConfig, ModestyRuntime, ScopeDefinition, SentinelCase,
-    SessionSummary, SiteLogsResult, SitesSnapshot, StreamEvent, SubagentDetail, SubagentInfo,
-    ThinkingLevel, TodoItem, UpdateProgressEvent,
+    SessionSummary, StreamEvent, SubagentDetail, SubagentInfo, ThinkingLevel, TodoItem,
+    UpdateProgressEvent,
 };
 use modesty_effects::{AuditVerifyReport, PendingApproval};
 use ratatui::layout::Rect;
@@ -211,12 +211,6 @@ pub(crate) enum ActiveModal {
         selected: usize,
         output_preview: Option<BackgroundTaskOutput>,
         output_scroll: usize,
-    },
-    Sites {
-        snapshot: SitesSnapshot,
-        selected: usize,
-        logs_preview: Option<SiteLogsResult>,
-        logs_scroll: usize,
     },
     Subagents {
         items: Vec<SubagentInfo>,

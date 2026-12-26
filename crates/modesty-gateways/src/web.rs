@@ -1208,6 +1208,23 @@ pub(crate) async fn api_pairing(State(state): State<AppState>) -> axum::response
     }
 }
 
+/// Draws the pairing code for a phone camera to read off a screen.
+///
+/// A relay offer is about 450 characters. The lowest error correction level keeps
+/// that at 73 modules instead of 85, so each square is larger at the same size; a
+/// code on a screen has no dirt or tears for the higher levels to repair. The link
+/// cannot be shortened by dropping `url` and `token`: phone apps from before relay
+/// pairing read only those two.
+fn render_pairing_svg(payload: &str) -> Result<String, qrcode::types::QrError> {
+    let code = qrcode::QrCode::with_error_correction_level(payload.as_bytes(), qrcode::EcLevel::L)?;
+    Ok(code
+        .render::<qrcode::render::svg::Color>()
+        .min_dimensions(480, 480)
+        .dark_color(qrcode::render::svg::Color("#0A0F1C"))
+        .light_color(qrcode::render::svg::Color("#FFFFFF"))
+        .build())
+}
+
 pub(crate) async fn api_pairing_svg(State(state): State<AppState>) -> axum::response::Response {
     use axum::response::IntoResponse;
     let Some(offer) = pairing_offer(&state) else {
@@ -1218,8 +1235,8 @@ pub(crate) async fn api_pairing_svg(State(state): State<AppState>) -> axum::resp
         )
             .into_response();
     };
-    let code = match qrcode::QrCode::new(offer.payload.as_bytes()) {
-        Ok(c) => c,
+    let svg = match render_pairing_svg(&offer.payload) {
+        Ok(svg) => svg,
         Err(_) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -1229,12 +1246,6 @@ pub(crate) async fn api_pairing_svg(State(state): State<AppState>) -> axum::resp
                 .into_response()
         }
     };
-    let svg = code
-        .render::<qrcode::render::svg::Color>()
-        .min_dimensions(264, 264)
-        .dark_color(qrcode::render::svg::Color("#0A0F1C"))
-        .light_color(qrcode::render::svg::Color("#FFFFFF"))
-        .build();
     (
         [
             (header::CONTENT_TYPE, "image/svg+xml"),
@@ -1586,6 +1597,41 @@ mod pairing_tests {
         assert!(offer.payload.starts_with(
             "modesty://pair?url=https%3A%2F%2Fgw.example.com&token=tok-v1-test&name=Home%20Desk"
         ));
+    }
+
+    #[test]
+    fn relay_pairing_code_is_drawn_coarse_enough_for_a_phone_camera() {
+        let tmp = tempfile::tempdir().unwrap();
+        // The lengths of a real gateway: 39-character address, 64-character token.
+        std::fs::write(
+            tmp.path().join("pairing_url"),
+            "https://household-gateway.example.com\n",
+        )
+        .unwrap();
+        std::fs::write(tmp.path().join("gateway_token"), "0a1b2c3d".repeat(8)).unwrap();
+        std::fs::write(tmp.path().join("pairing_name"), "Kitchen\n").unwrap();
+        let st = init_test_state(
+            tmp.path(),
+            TunnelConfig {
+                provider: TunnelKind::SelfHostedRelay,
+                relay_url: "https://relay.onyxisystems.com".to_string(),
+                public_url: None,
+            },
+        );
+        let offer = pairing_offer(&st).expect("relay offer");
+        assert!(offer.payload.len() > 440, "{}", offer.payload.len());
+
+        let svg = render_pairing_svg(&offer.payload).unwrap();
+        let number_after = |key: &str| -> usize {
+            let rest = &svg[svg.find(key).expect(key) + key.len()..];
+            let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap();
+            rest[..end].parse().unwrap()
+        };
+        let width = number_after(" width=\"");
+        // The first dark square starts right after the 4-square quiet zone.
+        let square = number_after("fill=\"#0A0F1C\" d=\"M") / 4;
+        assert!(width >= 480, "drawn {width} wide");
+        assert!(width / square <= 81, "{} squares wide", width / square);
     }
 
     #[test]

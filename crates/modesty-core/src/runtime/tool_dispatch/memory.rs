@@ -88,6 +88,7 @@ impl ModestyRuntime {
             | BuiltinTool::Job
             | BuiltinTool::PeerList
             | BuiltinTool::PeerMessage
+            | BuiltinTool::TailscaleSite
             | BuiltinTool::Memory
             | BuiltinTool::WebSearchEx
             | BuiltinTool::SkillsList

@@ -7,6 +7,7 @@ pub(crate) mod openai;
 pub(crate) mod preview;
 pub(crate) mod sdoc;
 pub(crate) mod setup;
+pub(crate) mod sites;
 pub(crate) mod studio;
 pub(crate) mod themes;
 pub(crate) mod transcript;

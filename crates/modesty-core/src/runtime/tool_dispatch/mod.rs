@@ -5,12 +5,12 @@
 //! - [`memory`]: fast-dispatch memory, session, plan, goal, and loop tools
 //! - [`subagents`]: subagent lifecycle tool
 //! - [`jobs_bg`]: durable jobs and background task tools
-//! - [`peers`]: peer messaging tools
+//! - [`sites_peers`]: Tailscale hosted sites and peer messaging tools
 
 mod helpers;
 mod jobs_bg;
 mod memory;
-mod peers;
+mod sites_peers;
 mod subagents;
 
 pub(crate) use subagents::SubagentCallContext;
@@ -66,6 +66,16 @@ impl ModestyRuntime {
                 req,
                 "DENIED: self-modification is disabled (config [extension_controls].self_modify_enabled = false)",
             );
+        }
+        if let EffectRequest::PluginTool {
+            plugin, tool, args, ..
+        } = req
+        {
+            if plugin == "tailscale_site" {
+                return self
+                    .execute_tailscale_site_tool(session_id, tool, args, decision_label, scope)
+                    .await;
+            }
         }
         let session_title = if matches!(req, EffectRequest::PluginTool { .. }) {
             self.sessions

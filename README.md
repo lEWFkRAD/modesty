@@ -16,6 +16,7 @@
 <p align="center">
   <a href="#why-modesty">Why Modesty</a> •
   <a href="#subagents-build-watch--modular-cockpit">Subagents &amp; Build Watch</a> •
+  <a href="#tailscale-hosted-sites">Tailscale Sites</a> •
   <a href="#benchmarks--footprint">Benchmarks</a> •
   <a href="#architecture">Architecture</a> •
   <a href="#quickstart">Quickstart</a> •
@@ -64,6 +65,20 @@ Modesty natively embeds **Promarchus Build Watch** as a first-class, authenticat
 - **Unified Telemetry:** Tails `~/.modesty/sessions.db` (`sessions`, `messages`, and `subagent_runs`) directly alongside Hermes sessions, rendering live multi-lane subagent timelines, diff/file activity, and 11 interactive views (`Overview`, `3D Deck`, `Timeline`, `Artifacts`, `Changes`, `Diff`, `Web Preview`, `Search`, and more).
 - **Zero-Friction Authenticated Proxy:** `modesty serve` exposes `/api/preview-panels`, `POST /api/build-watch-start` (1-click on-demand launcher), and `/api/build-watch/*` (authenticated reverse proxy supporting Bearer tokens, `HttpOnly` session cookies, and custom manifests in `~/.modesty/preview-panels/*.json`).
 - **Auto-Sync with Active Thread:** Switching sessions in Modesty automatically syncs the Build Watch pane to that thread via `postMessage`.
+
+---
+
+## Tailscale Hosted Sites
+
+<p align="center">
+  <img src="docs/assets/modesty-tailscale-sites-hero.jpg" alt="Modesty M-01 — Tailscale Sites" width="100%" />
+</p>
+
+Publish static dashboards, HTML bundles, and supervised local web apps directly onto your tailnet over `tailscale serve`—then browse, preview, and manage them across every Modesty surface:
+
+- **Instant HTTPS Hosting (`tailscale_site` tool, `/api/sites`, `modesty sites`):** Auto-allocates dedicated HTTPS ports (`:8500–8599`) by default (with optional custom ports or `/sites/<slug>` subpaths), stays tailnet-private unless public Funnel is explicitly confirmed, and logs every mutation to the tamper-evident audit chain.
+- **Process Supervision & Live Discovery:** Optionally supervises local dev servers (`command`, `cwd`, `auto_start`) with crash backoff, process-group cleanup, and secret-redacted logs—while auto-discovering existing `tailscale serve` routes on the host and letting you pin remote tailnet sites.
+- **Native Viewing Across Every App:** Open and inspect hosted sites directly inside Desktop (`Ctrl+Shift+S`, responsive preview & Dock-to-Inspector), native iOS (`WKWebView`), native Android (`WebView`), embedded PWA (`#sites-sheet`), and native TUI (`/sites`).
 
 ---
 
@@ -142,7 +157,7 @@ flowchart LR
 | [`modesty-peer`](crates/modesty-peer) | End-to-end encrypted peer-to-peer agent messaging primitives (contact cards, P-256 crypto, envelopes) and local SQLite store (see [`docs/peer-messaging-spec.md`](docs/peer-messaging-spec.md)) |
 | [`modesty-relay`](crates/modesty-relay) | Zero-knowledge HTTP/SSE mailbox relay for peer-to-peer messaging; the relay service runs live at relay.onyxisystems.com |
 | [`modesty-desktop`](crates/modesty-desktop) | Native Rust WebView desktop shell built on `tao` and `wry`, serving `desktop/renderer/` and `desktop/widget/` over the `modesty://` custom protocol with IPC bridge and auto-spawned local daemon |
-| [`desktop/`](desktop) | Zero-build vanilla HTML, CSS, and JavaScript renderer + floating widget with **10 curated themes** (`rack` default, `nocturne`, `nocturne-paper`, `instrument`, `daylight`, `rose`, `sage`, `classic-light`, `oled`, `m01-pill`), dedicated Appearance settings page with per-theme fonts & post-FX controls, Multi-Pane Split Chat, session-scoped Subagent rail & `#split-inspector` live background watcher, embedded **Build Watch** preview tab (`Ctrl+Shift+W`), Durable Jobs, Scope Frame, Peers, Connectors, Document Reader, and Voice/Sight controls |
+| [`desktop/`](desktop) | Zero-build vanilla HTML, CSS, and JavaScript renderer + floating widget with **10 curated themes** (`rack` default, `nocturne`, `nocturne-paper`, `instrument`, `daylight`, `rose`, `sage`, `classic-light`, `oled`, `m01-pill`), dedicated Appearance settings page with per-theme fonts & post-FX controls, Multi-Pane Split Chat, session-scoped Subagent rail & `#split-inspector` live background watcher, embedded **Build Watch** preview tab (`Ctrl+Shift+W`), Durable Jobs, Scope Frame, Tailscale Sites, Peers, Connectors, Document Reader, and Voice/Sight controls |
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) and [desktop/BRAND.md](desktop/BRAND.md) for deeper technical and visual design specs.
 
@@ -235,7 +250,7 @@ Highlights:
 - **Session-Scoped Subagent Rail & Live Watcher:** Inline Rack task rows inside assistant turns, a slim centered composer rail strictly scoped to the active session, side-by-side live reasoning/content streaming inside `#split-inspector`, and a full Fleet manager (`Ctrl+Shift+A`) to spawn, steer, pause, resume, or stop subagents.
 - **Embedded Build Watch Preview Panel (`Ctrl+Shift+W`):** Live Promarchus Build Watch tab inside `#split-inspector` with view switcher pills (`Overview`, `3D Deck`, `Timeline`, `Artifacts`, `Changes`, `Diff`, `Web`), Sync Thread toggle, and 1-click on-demand server start.
 - **Multi-Pane Split Chat & Omnibox (`Ctrl+K`):** Run parallel sessions side-by-side and jump to any thread, command, subagent, or preview view via `omnibox.js` and `split-chat.js`.
-- **Modular Vanilla JS Panels (`desktop/renderer/modules/`):** `scope-frame.js` (isolated workspace scopes with privacy banners), `jobs-panel.js` (durable background jobs), `subagents-panel.js` (subagent fleet controls), `build-watch-panel.js` (Build Watch integration), `peers-panel.js` (encrypted peer messaging), `connectors-panel.js` (MCP and OAuth connectors), `document-reader.js` (native document reader), `voice-sight.js` (voice and Ghosthand sight controls), and `harness-ergonomics.js` (checkpoints, AskUser prompts, todos).
+- **Modular Vanilla JS Panels (`desktop/renderer/modules/`):** `scope-frame.js` (isolated workspace scopes with privacy banners), `jobs-panel.js` (durable background jobs), `subagents-panel.js` (subagent fleet controls), `build-watch-panel.js` (Build Watch integration), `sites-panel.js` (Tailscale hosted sites), `peers-panel.js` (encrypted peer messaging), `connectors-panel.js` (MCP and OAuth connectors), `document-reader.js` (native document reader), `voice-sight.js` (voice and Ghosthand sight controls), and `harness-ergonomics.js` (checkpoints, AskUser prompts, todos).
 - **Live & Replayed `ReasoningPanel`:** Expands cleanly while thinking (live elapsed timer & TIR hop pills), collapses when the final answer arrives, and replays saved `reasoning_content` on reopened threads.
 
 ### Native TUI (`modesty tui`)

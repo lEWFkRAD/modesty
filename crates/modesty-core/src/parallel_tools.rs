@@ -161,6 +161,10 @@ pub fn classify_tool_mutability(
                     action.as_deref(),
                     Some("list") | Some("status") | Some("inspect")
                 ),
+                crate::BuiltinTool::TailscaleSite => matches!(
+                    action.as_deref(),
+                    Some("list") | Some("status") | Some("get") | Some("logs")
+                ),
                 crate::BuiltinTool::Plan
                 | crate::BuiltinTool::Todo
                 | crate::BuiltinTool::TodoList => {

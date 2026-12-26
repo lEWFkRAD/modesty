@@ -363,7 +363,7 @@ pub struct ModestyConfig {
     #[serde(default)]
     pub proprioception: ProprioceptionConfig,
     /// MOD-262: independent on/off switches for the trusted native extension
-    /// domains (peers, proactivity). Each disabled domain is hard-denied at
+    /// domains (sites, peers, proactivity). Each disabled domain is hard-denied at
     /// every reachable entry point (agent tool dispatch, gateway HTTP routes, CLI
     /// subcommands, and background worker/daemon startup) and its tools are hidden
     /// from the turn catalog and `describe_tool`. Defaults to all enabled. Restart
@@ -455,18 +455,19 @@ impl Default for HostedConfig {
 /// turned off independently in `config.toml` / `config.firm.toml`.
 ///
 /// A disabled domain is denied everywhere its operations are reachable:
-/// - agent tools (`peer_list`, `peer_message`, `loop_track`)
+/// - agent tools (`tailscale_site`, `peer_list`, `peer_message`, `loop_track`)
 ///   are hidden from the turn tool catalog and `describe_tool`, and dispatch
 ///   returns a `DENIED:` outcome;
 /// - gateway HTTP routes under the domain's prefix return `403 Forbidden`;
-/// - CLI subcommands (`modesty orders`, `modesty watch`) fail closed with an
-///   error;
-/// - background workers never start (peer relay SSE worker, daemon watch loop).
+/// - CLI subcommands (`modesty sites`, `modesty orders`, `modesty watch`) fail
+///   closed with an error;
+/// - background workers never start (peer relay SSE worker, supervised-site
+///   auto-revival, daemon watch loop).
 ///
 /// Restart semantics: `ModestyConfig` is loaded once at process start, so a
 /// switch flip takes effect only after restarting the gateway/daemon or the
 /// next CLI invocation. Disabling a domain does not delete its stored state
-/// (peer contacts and drafts, orders/loops files); it only
+/// (site definitions, peer contacts and drafts, orders/loops files); it only
 /// stops the domain from operating.
 fn default_self_modify_enabled() -> bool {
     cfg!(feature = "dev-self-modify")
@@ -474,6 +475,10 @@ fn default_self_modify_enabled() -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtensionControlsConfig {
+    /// Tailscale site hosting/supervision domain (`tailscale_site` tool,
+    /// `/api/sites*` routes, `modesty sites` CLI, supervised-site auto-revival).
+    #[serde(default = "default_true")]
+    pub sites_enabled: bool,
     /// Peer-to-peer agent messaging domain (`peer_list`/`peer_message` tools,
     /// `/api/peers*` routes, peer relay SSE worker startup).
     #[serde(default = "default_true")]
@@ -493,6 +498,7 @@ pub struct ExtensionControlsConfig {
 impl Default for ExtensionControlsConfig {
     fn default() -> Self {
         Self {
+            sites_enabled: true,
             peers_enabled: true,
             proactivity_enabled: true,
             self_modify_enabled: default_self_modify_enabled(),
@@ -925,6 +931,7 @@ impl ModestyConfig {
         merged.resource_meter_enabled = user.resource_meter_enabled;
         merged.chronoception = user.chronoception;
         merged.proprioception = user.proprioception;
+        merged.extension_controls.sites_enabled &= user.extension_controls.sites_enabled;
         merged.extension_controls.peers_enabled &= user.extension_controls.peers_enabled;
         merged.extension_controls.proactivity_enabled &=
             user.extension_controls.proactivity_enabled;
@@ -1311,20 +1318,6 @@ impl From<&ModestyConfig> for LlmClientConfig {
 #[cfg(test)]
 mod config_tests {
     use super::*;
-
-    #[test]
-    fn configs_written_before_sites_was_removed_still_load() {
-        let mut saved = ModestyConfig::default();
-        saved.extension_controls.peers_enabled = false;
-        let header = "[extension_controls]\n";
-        let old = toml::to_string(&saved)
-            .unwrap()
-            .replace(header, &format!("{header}sites_enabled = true\n"));
-        assert!(old.contains("sites_enabled = true"));
-        let cfg: ModestyConfig = toml::from_str(&old).unwrap();
-        assert!(!cfg.extension_controls.peers_enabled);
-        assert!(cfg.extension_controls.proactivity_enabled);
-    }
 
     #[test]
     fn gateway_auth_fails_closed_on_typos_and_firm_settings_win() {

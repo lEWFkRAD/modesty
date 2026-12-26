@@ -23,6 +23,7 @@ const KNOWN_BUILTIN_TOOLS: &[&str] = &[
     "subagent",
     "bg_task",
     "job",
+    "tailscale_site",
     "self_rebuild",
     "search_session",
     "read_session",

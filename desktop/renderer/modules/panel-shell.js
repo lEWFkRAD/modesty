@@ -38,6 +38,35 @@
       return new Date(ts * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     } catch (_) { return ''; }
   }
+  function isSafeHttpUrl(raw) {
+    try {
+      const u = new URL(String(raw || '').trim());
+      return u.protocol === 'https:' || u.protocol === 'http:';
+    } catch (_) { return false; }
+  }
+  function openExternalUrl(url) {
+    if (!isSafeHttpUrl(url)) return;
+    if (window.modestyDesktop?.openPath) window.modestyDesktop.openPath(url).catch(() => {});
+    else window.open(url, '_blank', 'noopener,noreferrer');
+  }
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;opacity:0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      return true;
+    } catch (_) { return false; }
+  }
   const resolveApiFetch = () => (typeof window.apiFetch === 'function'
     ? window.apiFetch
     : (url, opts) => fetch(url, opts));
@@ -211,7 +240,7 @@
   }
   window.PanelShell = {
     escHtml, escAttr: escHtml, formatBytes, formatMs, formatElapsed, formatTime,
-    resolveApiFetch, toast,
+    isSafeHttpUrl, openExternalUrl, copyText, resolveApiFetch, toast,
     requestJson, createApiJson, postJson, createBanners, withBusy, button, refs,
     mountSidebarNavButton, wireBackdropClose, openModal, closeModal, bindHotkey,
     createInterval, createTimeoutLoop,

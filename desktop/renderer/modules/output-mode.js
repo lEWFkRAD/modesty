@@ -262,10 +262,11 @@
     bg_task: { fallback: 'Running a helper task', category: 'ran_helpers', useBase: false },
     job: { fallback: 'Running a helper task', category: 'ran_helpers', useBase: false },
 
-    // Plugins & peers
+    // Plugins, peers & sites
     mcp_plugin: { fallback: 'Using a connected tool', category: 'used_tools', useBase: false },
     peer_list: { fallback: 'Messaging a peer', category: 'used_tools', useBase: false },
     peer_message: { fallback: 'Messaging a peer', category: 'used_tools', useBase: false },
+    tailscale_site: { fallback: 'Updating site link', category: 'used_tools', useBase: false },
   });
 
   function classifyToolPlainCategory(toolName) {

@@ -253,6 +253,112 @@ pub(super) async fn handle_modal_key(
                 return;
             }
         },
+        ActiveModal::Sites {
+            snapshot,
+            selected,
+            logs_preview,
+            logs_scroll,
+        } => match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                return;
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                *selected = selected.saturating_sub(1);
+                *logs_scroll = 0;
+                state.modal = Some(modal);
+                return;
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if *selected + 1 < snapshot.sites.len() {
+                    *selected += 1;
+                    *logs_scroll = 0;
+                }
+                state.modal = Some(modal);
+                return;
+            }
+            KeyCode::PageUp => {
+                *logs_scroll = logs_scroll.saturating_sub(6);
+                state.modal = Some(modal);
+                return;
+            }
+            KeyCode::PageDown => {
+                *logs_scroll = logs_scroll.saturating_add(6);
+                state.modal = Some(modal);
+                return;
+            }
+            KeyCode::Char('r') => {
+                *snapshot = runtime.sites.list_snapshot().await;
+                if !snapshot.sites.is_empty() && *selected >= snapshot.sites.len() {
+                    *selected = snapshot.sites.len() - 1;
+                }
+                state.modal = Some(modal);
+                return;
+            }
+            KeyCode::Enter | KeyCode::Char('l') => {
+                if let Some(target) = snapshot.sites.get(*selected).cloned() {
+                    if target.has_command {
+                        match runtime.sites.site_logs(&target.id, 60).await {
+                            Ok(res) => {
+                                *logs_preview = Some(res);
+                                *logs_scroll = 0;
+                            }
+                            Err(e) => {
+                                state.push_system(format!(
+                                    "⚠ Site logs error for {}: {e}",
+                                    target.id
+                                ));
+                            }
+                        }
+                    } else {
+                        state.push_system(format!("🌐 {} — {}", target.name, target.url));
+                    }
+                }
+                state.modal = Some(modal);
+                return;
+            }
+            KeyCode::Char('s') => {
+                if let Some(target) = snapshot.sites.get(*selected).cloned() {
+                    if target.managed {
+                        let res = if target.serving {
+                            runtime.sites.stop_site(&target.id).await
+                        } else {
+                            let policy = runtime.effects.policy();
+                            runtime.sites.start_site(&target.id, &policy).await
+                        };
+                        match res {
+                            Ok(v) => {
+                                let verb = if v.serving { "Started" } else { "Stopped" };
+                                state.push_system(format!("🌐 {verb} {} ({})", v.name, v.url));
+                            }
+                            Err(e) => state.push_system(format!("⚠ Site toggle failed: {e}")),
+                        }
+                        *snapshot = runtime.sites.list_snapshot().await;
+                    }
+                }
+                state.modal = Some(modal);
+                return;
+            }
+            KeyCode::Char('R') => {
+                if let Some(target) = snapshot.sites.get(*selected).cloned() {
+                    if target.managed {
+                        let policy = runtime.effects.policy();
+                        match runtime.sites.restart_site(&target.id, &policy).await {
+                            Ok(v) => {
+                                state.push_system(format!("↻ Restarted {} ({})", v.name, v.url))
+                            }
+                            Err(e) => state.push_system(format!("⚠ Site restart failed: {e}")),
+                        }
+                        *snapshot = runtime.sites.list_snapshot().await;
+                    }
+                }
+                state.modal = Some(modal);
+                return;
+            }
+            _ => {
+                state.modal = Some(modal);
+                return;
+            }
+        },
         ActiveModal::BackgroundTasks {
             tasks,
             selected,

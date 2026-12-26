@@ -98,6 +98,10 @@ pub(crate) use routes::{
         api_subagent_stream, api_todos_get, forward_build_watch_draft,
         sanitize_content_disposition_filename,
     },
+    sites::{
+        api_sites_adopt, api_sites_create, api_sites_delete, api_sites_get, api_sites_list,
+        api_sites_logs, api_sites_restart, api_sites_start, api_sites_stop, api_sites_update,
+    },
     studio::{
         api_audit_verify, api_goal, api_goal_action, api_open_loop_create, api_open_loop_dismiss,
         api_open_loop_resolve, api_open_loops, api_orders, api_orders_init, api_orders_update,
@@ -472,6 +476,18 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/subagents/{id}/steer", post(api_subagent_steer))
         .route("/api/subagents/{id}/control", post(api_subagent_control))
         .route("/api/preview-panels", get(api_preview_panels))
+        .route("/api/sites", get(api_sites_list).post(api_sites_create))
+        .route("/api/sites/adopt", post(api_sites_adopt))
+        .route(
+            "/api/sites/{id}",
+            get(api_sites_get)
+                .patch(api_sites_update)
+                .delete(api_sites_delete),
+        )
+        .route("/api/sites/{id}/start", post(api_sites_start))
+        .route("/api/sites/{id}/stop", post(api_sites_stop))
+        .route("/api/sites/{id}/restart", post(api_sites_restart))
+        .route("/api/sites/{id}/logs", get(api_sites_logs))
         .route("/api/build-watch-start", post(api_build_watch_start))
         .route("/api/build-watch", get(api_build_watch_root_redirect))
         .route("/api/build-watch/", get(api_build_watch_root_get))
@@ -711,6 +727,7 @@ async fn extension_gate(
     let controls = &rt.config.extension_controls;
     let path = req.uri().path();
     let enabled = match path.strip_prefix("/api/").and_then(|p| p.split('/').next()) {
+        Some("sites") => controls.sites_enabled,
         Some("peers") => controls.peers_enabled,
         Some("orders" | "watch" | "loops" | "sentinels") => controls.proactivity_enabled,
         _ if path == "/api/webhook/sentinel" => controls.proactivity_enabled,
@@ -726,6 +743,27 @@ async fn extension_gate(
 pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<()> {
     let state = AppState::new(runtime.clone());
     autostart_configured_gateways_with_state(state.clone()).await;
+    let sites_boot_rt = runtime.clone();
+    tokio::spawn(async move {
+        if !sites_boot_rt.config.extension_controls.sites_enabled {
+            return;
+        }
+        let policy = sites_boot_rt.effects.policy();
+        let revived = sites_boot_rt.sites.start_auto_sites(&policy).await;
+        // A command site approved once re-runs at every gateway boot. Record
+        // each revival in the audit log, with the command being revived, so
+        // the persistence is visible rather than silent.
+        for (site_id, command) in revived {
+            sites_boot_rt.effects.record_custom_audit(
+                "gateway",
+                "tailscale_site_autostart",
+                &format!("Auto-started supervised Tailscale site {site_id} at gateway boot"),
+                "auto_start",
+                true,
+                &format!("command={command}"),
+            );
+        }
+    });
     // Periodically refresh expiring OAuth connector tokens so multi-day uptimes never hit
     // stale 401 access tokens.
     let oauth_rt = runtime.clone();
@@ -820,12 +858,13 @@ pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<
     .with_graceful_shutdown(shutdown_signal())
     .await
     .context("web server error")?;
-    // The server has stopped: terminate tunnel workers and Barbatos engine
-    // subprocesses so they do not outlive the gateway.
+    // The server has stopped: terminate tunnel workers, supervised site processes, and
+    // Barbatos engine subprocesses so they do not outlive the gateway.
     if let Err(err) = state.tunnel.stop().await {
         tracing::warn!("gateway tunnel shutdown error: {err:#}");
     }
     state.setup.engine.stop().await;
+    runtime.sites.shutdown_all().await;
     Ok(())
 }
 

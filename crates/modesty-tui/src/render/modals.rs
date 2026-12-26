@@ -1,9 +1,9 @@
 use super::modals_artifacts::render_artifacts_modal;
 use super::modals_palette::{render_command_palette_modal, render_theme_picker_modal};
+use super::modals_sites_update::{render_sites_modal, render_update_modal};
 use super::modals_subagents::{
     render_bg_tasks_modal, render_subagents_modal, BgTasksModalView, SubagentsModalView,
 };
-use super::modals_update::render_update_modal;
 use super::scope_accent_color;
 use crate::*;
 use modesty_core::{ScopeDefinition, SentinelCase};
@@ -229,6 +229,22 @@ pub(crate) fn render_modal(
                     checked,
                     custom_input,
                 },
+                pal,
+            );
+        }
+        ActiveModal::Sites {
+            snapshot,
+            selected,
+            logs_preview,
+            logs_scroll,
+        } => {
+            render_sites_modal(
+                f,
+                area,
+                snapshot,
+                *selected,
+                logs_preview.as_ref(),
+                logs_scroll,
                 pal,
             );
         }

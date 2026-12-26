@@ -198,6 +198,16 @@ pub(crate) async fn open_sentinel_drawer(state: &mut AppState, runtime: &Arc<Mod
     state.modal = Some(ActiveModal::SentinelDrawer { cases, selected: 0 });
 }
 
+pub(crate) async fn open_sites_modal(state: &mut AppState, runtime: &Arc<ModestyRuntime>) {
+    let snapshot = runtime.sites.list_snapshot().await;
+    state.modal = Some(ActiveModal::Sites {
+        snapshot,
+        selected: 0,
+        logs_preview: None,
+        logs_scroll: 0,
+    });
+}
+
 pub(crate) async fn open_bg_tasks_modal(state: &mut AppState, runtime: &Arc<ModestyRuntime>) {
     let tasks = runtime.list_bg_tasks().await;
     state.modal = Some(ActiveModal::BackgroundTasks {

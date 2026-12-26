@@ -30,6 +30,9 @@ const DRAWN: &str = "role NOT IN ('system', 'tool') AND (role <> 'assistant'
     OR coalesce(images, '') NOT IN ('', '[]')
     OR coalesce(tool_calls, '') LIKE '%file_attach%')";
 
+/// What a chat screen trims off a message.
+const BLANKS: &str = "char(9, 10, 11, 12, 13, 32)";
+
 /// Old rows hold whole pictures in `images`, so SQLite swaps each stored one for an empty
 /// string and the data never leaves the database.
 const COLUMNS: &str = "id, role, content, reasoning_content, tir_hops, created_at,
@@ -46,6 +49,8 @@ pub struct ChatPageRequest {
     pub before: Option<i64>,
     /// Return the rows after this cursor. Ignored with `before`.
     pub after: Option<String>,
+    /// With a page that stands alone, also describe the whole session.
+    pub summary: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -62,6 +67,17 @@ pub struct ChatPage {
     pub older: Option<i64>,
     /// The page stands alone: drop the rows from earlier pages.
     pub reset: bool,
+    /// Only if asked for, and only with `reset`.
+    pub summary: Option<ChatSummary>,
+}
+
+/// What a client would otherwise need every row of the session to know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatSummary {
+    /// Characters of text and thinking in the drawn rows, without the blanks around them.
+    pub chars: usize,
+    /// The last thing a person wrote, if that is on an earlier page.
+    pub last_prompt: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -336,6 +352,33 @@ fn sql_limit(limit: usize) -> i64 {
     i64::try_from(limit).unwrap_or(i64::MAX).saturating_add(1)
 }
 
+fn summary(conn: &Connection, session_id: &str, page: &[ChatRow]) -> Result<ChatSummary> {
+    let chars: i64 = conn
+        .prepare_cached(&format!(
+            "SELECT coalesce(sum(length(trim(content, {BLANKS}))
+                 + length(trim(coalesce(reasoning_content, ''), {BLANKS}))), 0)
+             FROM messages WHERE session_id = ?1 AND role NOT IN ('system', 'tool')"
+        ))?
+        .query_row(params![session_id], |r| r.get(0))?;
+    let on_page = page
+        .iter()
+        .any(|m| m.role == "user" && !m.content.trim().is_empty());
+    let last_prompt = if on_page {
+        None
+    } else {
+        conn.prepare_cached(&format!(
+            "SELECT content FROM messages WHERE session_id = ?1 AND role = 'user'
+             AND trim(content, {BLANKS}) <> '' ORDER BY id DESC LIMIT 1"
+        ))?
+        .query_row(params![session_id], |r| r.get(0))
+        .optional()?
+    };
+    Ok(ChatSummary {
+        chars: usize::try_from(chars).unwrap_or_default(),
+        last_prompt,
+    })
+}
+
 fn load_page(
     conn: &Connection,
     session_id: &str,
@@ -355,28 +398,33 @@ fn load_page(
     let total: i64 = conn
         .prepare_cached("SELECT COUNT(*) FROM messages WHERE session_id = ?1")?
         .query_row(params![session_id], |r| r.get(0))?;
-    let page = |messages, older, reset| {
+    let page = |messages, older, reset, summary| {
         Some(ChatPage {
             messages,
             cursor: format!("{last}.{}", row_version(rev, last, &last_at)),
             total: usize::try_from(total).unwrap_or_default(),
             older,
             reset,
+            summary,
         })
     };
     if let Some(before) = req.before {
         let (rows, older) = rows_before(conn, session_id, rev, before, limit)?;
-        return Ok(page(rows, older, false));
+        return Ok(page(rows, older, false, None));
     }
     if let Some(cursor) = req.after.as_deref() {
         if let Some(seen) = resolve_cursor(conn, session_id, rev, cursor)? {
             if let Some(rows) = rows_after(conn, session_id, rev, seen, limit)? {
-                return Ok(page(rows, None, false));
+                return Ok(page(rows, None, false, None));
             }
         }
     }
     let (rows, older) = rows_before(conn, session_id, rev, i64::MAX, limit)?;
-    Ok(page(rows, older, true))
+    let summary = match req.summary {
+        true => Some(summary(conn, session_id, &rows)?),
+        false => None,
+    };
+    Ok(page(rows, older, true, summary))
 }
 
 /// The attachment file a `file://` reference names, looked up by its own folder and name
@@ -650,6 +698,48 @@ mod tests {
             assert!(!page.reset);
         }
         assert_eq!(seen, ["q0", "q1", "q2", "q3", "q4", "q5", "q6"]);
+    }
+
+    #[tokio::test]
+    async fn a_summary_describes_the_rows_that_were_not_sent() {
+        let f = Fixture::new().await;
+        f.add(msg("system", "rules")).await;
+        f.add(msg("user", "  first \n")).await;
+        f.add(msg("tool", "a long file")).await;
+        f.add(msg("user", " ")).await;
+        for i in 0..3 {
+            f.add(ChatMessage {
+                reasoning_content: Some("why\n".into()),
+                ..msg("assistant", &format!("a{i}"))
+            })
+            .await;
+        }
+        let ask = |limit, after: Option<String>, before| ChatPageRequest {
+            limit: Some(limit),
+            before,
+            after,
+            summary: true,
+        };
+
+        let page = f.page(ask(2, None, None)).await;
+        let whole = ChatSummary {
+            chars: "first".len() + 3 * "a0why".len(),
+            last_prompt: Some("  first \n".into()),
+        };
+        assert_eq!(page.summary, Some(whole.clone()));
+        // The prompt is on this page, so it is not sent twice.
+        let all = f.page(ask(9, None, None)).await;
+        assert_eq!(
+            all.summary,
+            Some(ChatSummary {
+                last_prompt: None,
+                ..whole
+            })
+        );
+        // New and older rows come on top of a summary the client already has.
+        assert_eq!(f.page(ask(9, Some(page.cursor), None)).await.summary, None);
+        assert_eq!(f.page(ask(9, None, page.older)).await.summary, None);
+        assert_eq!(f.page(ChatPageRequest::default()).await.summary, None);
     }
 
     #[tokio::test]

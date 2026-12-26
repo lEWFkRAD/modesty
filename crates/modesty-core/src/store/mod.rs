@@ -28,7 +28,9 @@ pub use assets::{
 pub use loops::{NewOpenLoop, OpenLoop};
 pub use sentinel::SentinelSuppressionRule;
 pub(crate) use sessions::derive_session_title_from_prompt;
-pub use transcript::{ChatAttachment, ChatImage, ChatPage, ChatPageRequest, ChatRow, MessageImage};
+pub use transcript::{
+    ChatAttachment, ChatImage, ChatPage, ChatPageRequest, ChatRow, ChatSummary, MessageImage,
+};
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

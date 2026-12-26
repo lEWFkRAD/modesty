@@ -68,7 +68,7 @@ function sliceFunction(src, signature) {
 test('Switching sessions or creating a new chat never aborts in-flight desktop streams', () => {
   const app = read('renderer/app.js');
 
-  const selectBody = sliceFunction(app, 'async function selectSession(id, label)');
+  const selectBody = sliceFunction(app, 'async function selectSession(id, label, fromPoll = false)');
   assert.doesNotMatch(
     selectBody,
     /\.abort\s*\(/,

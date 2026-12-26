@@ -1002,6 +1002,27 @@ body[data-sys-state="alert"] .condition-pill { background: var(--red-dim); color
 .att-x:hover { background: var(--red); }
 .msg-attachments { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 6px; }
 .msg-att-img { max-width: 220px; max-height: 220px; border-radius: 11px; border: 1px solid var(--accent-border); object-fit: cover; cursor: zoom-in; display: block; }
+.msg-att-wait {
+  width: 160px;
+  height: 120px;
+  padding: 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--tool-bg);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.transcript-older {
+  align-self: center;
+  padding: 5px 12px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--tool-bg);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
 .msg-att-chip {
   display: inline-flex;
   align-items: center;

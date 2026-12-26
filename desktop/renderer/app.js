@@ -1158,6 +1158,8 @@ async function createNewChat() {
 function resetChatView() {
   const empty = $('#empty-state');
   const chat = $('#chat');
+  transcript?.close();
+  transcript = null;
   chat.innerHTML = '';
   lastUserPrompt = '';
   renderedSessionSig = '';
@@ -1421,16 +1423,10 @@ async function syncOpenSessionFromPoll() {
   }
   const sig = `${s.message_count}:${s.updated_at}`;
   if (sig === renderedSessionSig) return;
+  // On a slow link the poll comes round again while the chat still loads.
+  if (loadingSession === currentSession) return;
   if (!$('#view-chat')?.classList.contains('active')) return;
-  const sc = $('#chat-scroll');
-  const wasPinned = chatPinnedToBottom;
-  const prevTop = sc ? sc.scrollTop : 0;
-  await selectSession(currentSession);
-  if (sc && !wasPinned) {
-    chatPinnedToBottom = false;
-    sc.scrollTop = prevTop;
-    updateScrollLatestPill();
-  }
+  await selectSession(currentSession, undefined, true);
 }
 async function refreshSessions(force = false) {
   try {
@@ -1664,7 +1660,79 @@ function extractMessageTextAndImages(m) {
   return { text, images };
 }
 
-async function selectSession(id, label) {
+// The stored messages of the open chat (see modules/transcript.js).
+let transcript = null;
+let loadingSession = null;
+
+function openTranscript(sid) {
+  const tx = window.ModestyTranscript.open({
+    sid,
+    column: $('#chat'),
+    scroller: $('#chat-scroll'),
+    apiFetch,
+    drawRow: (m) => drawStoredMessage(tx, m),
+    isPinned: () => chatPinnedToBottom,
+    onOlder: () => paintUndoButtons(tx),
+  });
+  return tx;
+}
+
+function drawStoredMessage(tx, m) {
+  const { text, images } = extractMessageTextAndImages(m);
+  const body = text.trim();
+  const reasoning = (m.reasoning_content || '').trim();
+  const isUser = m.role === 'user';
+  if (m.role === 'assistant' && !body && !reasoning && images.length === 0) return null;
+  const atts = images.map((url, idx) => {
+    const name = `image-${idx + 1}`;
+    const image = (src) => ({ kind: 'image', name, dataUrl: resolveAssetSrc(src) });
+    if (!window.ModestyTranscript.isPicturePath(url)) return image(url);
+    return { node: tx.picture(url, name, (src) => buildMessageAttachment(image(src))) };
+  });
+  const row = addMessage(isUser ? 'user' : 'assistant', text, false, atts, { deferLayout: true, detached: true });
+  if (m.role === 'assistant') {
+    if (Array.isArray(m.tir_hops) && m.tir_hops.length > 0) {
+      const act = ensureTirBar(row);
+      for (const hop of m.tir_hops) {
+        renderTirHopChip(act, hop);
+      }
+    }
+    if (reasoning) {
+      const panel = createReasoningPanel(false);
+      panel.setComplete(reasoning, 0, null);
+      row.insertBefore(panel.el, row.querySelector('.bubble'));
+    }
+  }
+  return { el: row, chars: body.length + reasoning.length, prompt: isUser ? body : '' };
+}
+
+/* Checkpoints match answers from the newest back, so older answers get theirs as they load. */
+function paintUndoButtons(tx) {
+  const cps = tx.checkpoints || [];
+  const rows = tx.assistantRows();
+  if (tx.stoppedRow?.isConnected) rows.push(tx.stoppedRow);
+  const turnOf = (cp) => cp?.turn ?? cp?.turn_id ?? cp?.turn_index ?? cp?.id;
+  rows.reverse().forEach((row, i) => {
+    const cp = cps[cps.length - 1 - i];
+    let foot = row.querySelector('.msg-footer');
+    if (cp ? foot?._undoTurn === turnOf(cp) : foot?._undoTurn === undefined) return;
+    foot?.querySelector('.undo-turn-btn')?.remove();
+    if (!cp) {
+      delete foot._undoTurn;
+      return;
+    }
+    if (!foot) {
+      foot = document.createElement('div');
+      foot.className = 'msg-footer';
+      row.appendChild(foot);
+    }
+    window.StudioModules?.HarnessErgonomics?.attachUndoCheckpointButton?.(foot, cp, tx.sid);
+    foot._undoTurn = turnOf(cp);
+    formatFooterElement(foot);
+  });
+}
+
+async function selectSession(id, label, fromPoll = false) {
   const switching = id !== currentSession;
   if (switching) {
     sessionEpoch++;
@@ -1693,86 +1761,83 @@ async function selectSession(id, label) {
     lastSessionsSig = '';
     window.StudioModules?.SplitChat?.refreshSessions?.();
   }
-  const fetchSessionMessages = async () => {
-    try {
-      const r = await apiFetch(`/api/sessions/${encodeURIComponent(id)}/messages`);
-      if (r.ok) {
-        const parsed = await r.json().catch(() => []);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {}
-    return [];
+  // The open chat only asks for what is new. A chat that is opened starts with its last page.
+  const known = !switching && transcript?.sid === id ? transcript : null;
+  const tx = known || openTranscript(id);
+  const shown = switching ? 0 : $$('#chat > .msg-row').length;
+  const isStale = () => currentSession !== id || myEpoch !== sessionEpoch || (known && transcript !== known);
+  // What the list said before the request, so that a change during it is asked for again.
+  const curSess = cachedSessions.find((x) => x.id === id);
+  const stampRendered = () => {
+    renderedSessionSig = curSess ? `${curSess.message_count}:${curSess.updated_at}` : '';
   };
-  let msgs = await fetchSessionMessages();
-  if (currentSession !== id || myEpoch !== sessionEpoch) return;
-  let liveStream = getSessionStream(id);
-  if (hadLiveStreamBeforeFetch && !liveStream) {
+  loadingSession = id;
+  let page = await tx.fetchNew(shown);
+  if (hadLiveStreamBeforeFetch && !getSessionStream(id) && !isStale()) {
     // The background turn completed while /messages was in flight; re-fetch
     // once so the newly persisted assistant reply is guaranteed to appear.
-    msgs = await fetchSessionMessages();
-    if (currentSession !== id || myEpoch !== sessionEpoch) return;
-    liveStream = getSessionStream(id);
+    page = (await tx.fetchNew(shown)) || page;
   }
+  if (loadingSession === id) loadingSession = null;
+  if (isStale()) return;
+  let liveStream = getSessionStream(id);
+  if (!page && !switching) {
+    // Keep what is on screen. The next poll asks again.
+    renderedSessionSig = '';
+    return;
+  }
+  const follow = !fromPoll || chatPinnedToBottom;
+  const place = follow ? null : tx.place();
   const empty = $('#empty-state');
   const chat = $('#chat');
-  chat.innerHTML = '';
-  if (empty) {
-    empty.classList.add('hidden');
-    chat.appendChild(empty);
-  }
-  let rendered = 0;
-  let estChars = 0;
-  const assistantRows = [];
-  const histFrag = document.createDocumentFragment();
-  for (const m of msgs) {
-    if (m.role === 'system' || m.role === 'tool') continue;
-    const { text: rawText, images: imgs } = extractMessageTextAndImages(m);
-    const body = rawText.trim();
-    const reasoning = (m.reasoning_content || '').trim();
-    if (m.role === 'assistant' && !body && !reasoning && imgs.length === 0) continue;
-    estChars += body.length + reasoning.length;
-    const atts = imgs.map((url, idx) => ({
-      kind: 'image',
-      name: `image-${idx + 1}`,
-      dataUrl: resolveAssetSrc(url),
-    }));
-    const row = addMessage(m.role === 'user' ? 'user' : 'assistant', rawText, false, atts, { deferLayout: true, detached: true });
-    if (m.role === 'user' && body) {
-      lastUserPrompt = body;
+  if (!known) {
+    transcript?.close();
+    transcript = tx;
+    chat.innerHTML = '';
+    if (empty) {
+      empty.classList.add('hidden');
+      chat.appendChild(empty);
     }
-    if (m.role === 'assistant') {
-      if (Array.isArray(m.tir_hops) && m.tir_hops.length > 0) {
-        const act = ensureTirBar(row);
-        for (const hop of m.tir_hops) {
-          renderTirHopChip(act, hop);
-        }
-      }
-      if (reasoning) {
-        const panel = createReasoningPanel(false);
-        panel.setComplete(reasoning, 0, null);
-        row.insertBefore(panel.el, row.querySelector('.bubble'));
-      }
-      assistantRows.push(row);
+  }
+  const changed = page ? tx.apply(page) : false;
+  if (known && !changed) {
+    stampRendered();
+    studioEmit('session:changed', id);
+    if (follow) scrollChat(true);
+    return;
+  }
+  if (known) {
+    // These belong to the last answer, which may be a new one now.
+    for (const el of tx.elements()) {
+      el.querySelectorAll('.retry-btn, .turn-live-bar').forEach((old) => old.remove());
+      const foot = el.querySelector('.msg-footer');
+      if (foot && !foot.childElementCount) foot.remove();
     }
-    histFrag.appendChild(row);
-    rendered++;
   }
-  if (rendered > 0) {
-    chat.appendChild(histFrag);
-  }
+  lastUserPrompt = tx.lastPrompt();
+  const assistantRows = tx.assistantRows();
+  const rendered = tx.size();
+  const settle = () => {
+    if (!follow) {
+      tx.restore(place);
+      updateScrollLatestPill();
+      return;
+    }
+    scrollChat(true);
+    requestAnimationFrame(() => scrollChat(true));
+  };
   liveStream = getSessionStream(id);
   if (liveStream) {
     if (empty) empty.classList.add('hidden');
-    if (liveStream.userRow && rendered <= (liveStream.baseRenderedCount ?? -1)) {
+    if (liveStream.userRow && tx.total() <= liveStream.baseMessageCount) {
+      // The gateway has not stored this message yet.
       chat.appendChild(liveStream.userRow);
-      rendered++;
     }
     if (liveStream.userText) {
       lastUserPrompt = liveStream.userText;
     }
     if (liveStream.row) {
       chat.appendChild(liveStream.row);
-      rendered++;
     }
     if (Array.isArray(liveStream.extraNodes)) {
       for (const node of liveStream.extraNodes) {
@@ -1783,9 +1848,8 @@ async function selectSession(id, label) {
     }
     liveStream.flushRender?.();
     syncEmptyChatLayout();
-    updateKvMeter({ tokens: Math.round(estChars / 4) });
-    scrollChat(true);
-    requestAnimationFrame(() => scrollChat(true));
+    updateKvMeter({ tokens: Math.round(tx.chars() / 4) });
+    settle();
     syncCurrentSessionStreamUi();
   } else if (rendered === 0 && !lastStoppedBySession.has(id)) {
     resetChatView();
@@ -1797,6 +1861,7 @@ async function selectSession(id, label) {
       if (!targetRow) {
         targetRow = addMessage('assistant', '', false, [], { deferLayout: true });
         assistantRows.push(targetRow);
+        tx.stoppedRow = targetRow;
       }
       if (empty) empty.classList.add('hidden');
       const existingBar = targetRow.querySelector('.turn-live-bar');
@@ -1809,7 +1874,7 @@ async function selectSession(id, label) {
       targetRow.insertBefore(stoppedBar, targetRow.querySelector('.bubble'));
     }
     syncEmptyChatLayout();
-    updateKvMeter({ tokens: Math.round(estChars / 4) });
+    updateKvMeter({ tokens: Math.round(tx.chars() / 4) });
     const lastAssist = assistantRows[assistantRows.length - 1];
     if (lastAssist && lastUserPrompt) {
       let foot = lastAssist.querySelector('.msg-footer');
@@ -1820,36 +1885,25 @@ async function selectSession(id, label) {
       }
       attachRetryButton(foot, lastUserPrompt);
     }
-    scrollChat(true);
-    requestAnimationFrame(() => scrollChat(true));
+    settle();
   }
-  const curSess = cachedSessions.find((x) => x.id === id);
-  renderedSessionSig = curSess ? `${curSess.message_count}:${curSess.updated_at}` : '';
+  tx.checkTop();
+  stampRendered();
+  if (!page) {
+    // Nothing arrived, so the next poll asks again.
+    renderedSessionSig = '';
+    showToast('Could not load this chat. Trying again soon.', 'warn');
+  }
   studioEmit('session:changed', id);
 
   // Restore Undo Turn checkpoint buttons across session reloads
   if (assistantRows.length > 0) {
     try {
       const cpRes = await apiFetch(`/api/checkpoints/${encodeURIComponent(id)}`);
-      if (cpRes.ok && currentSession === id) {
+      if (cpRes.ok && transcript === tx) {
         const cpData = await cpRes.json().catch(() => ({}));
-        const cps = Array.isArray(cpData) ? cpData : (Array.isArray(cpData.checkpoints) ? cpData.checkpoints : []);
-        if (cps.length > 0) {
-          const count = Math.min(cps.length, assistantRows.length);
-          const cpSlice = cps.slice(cps.length - count);
-          const rowSlice = assistantRows.slice(assistantRows.length - count);
-          for (let i = 0; i < count; i++) {
-            const row = rowSlice[i];
-            let foot = row.querySelector('.msg-footer');
-            if (!foot) {
-              foot = document.createElement('div');
-              foot.className = 'msg-footer';
-              row.appendChild(foot);
-            }
-            window.StudioModules?.HarnessErgonomics?.attachUndoCheckpointButton?.(foot, cpSlice[i], id);
-            formatFooterElement(foot);
-          }
-        }
+        tx.checkpoints = Array.isArray(cpData) ? cpData : (Array.isArray(cpData.checkpoints) ? cpData.checkpoints : []);
+        tx.hold(() => paintUndoButtons(tx));
       }
     } catch {}
   }
@@ -1971,6 +2025,21 @@ function attachRetryButton(foot, promptText) {
   foot.appendChild(retryBtn);
 }
 
+function buildMessageAttachment(a) {
+  if (a.kind === 'image' && a.dataUrl) {
+    const img = document.createElement('img');
+    img.className = 'msg-att-img';
+    img.src = a.dataUrl;
+    img.alt = a.name || 'image';
+    img.onclick = () => openLightbox?.(a.dataUrl, a.name || 'image');
+    return img;
+  }
+  const chip = document.createElement('span');
+  chip.className = 'msg-att-chip';
+  chip.textContent = `📎 ${a.name || 'file'}${a.sizeLabel ? ` · ${a.sizeLabel}` : ''}`;
+  return chip;
+}
+
 function addMessage(role, content, animate = false, attachments = [], opts = {}) {
   const detached = Boolean(opts.detached);
   if (!detached) {
@@ -1986,19 +2055,7 @@ function addMessage(role, content, animate = false, attachments = [], opts = {})
     const attBox = document.createElement('div');
     attBox.className = 'msg-attachments';
     for (const a of attachments) {
-      if (a.kind === 'image' && a.dataUrl) {
-        const img = document.createElement('img');
-        img.className = 'msg-att-img';
-        img.src = a.dataUrl;
-        img.alt = a.name || 'image';
-        img.onclick = () => openLightbox?.(a.dataUrl, a.name || 'image');
-        attBox.appendChild(img);
-      } else {
-        const chip = document.createElement('span');
-        chip.className = 'msg-att-chip';
-        chip.textContent = `📎 ${a.name || 'file'}${a.sizeLabel ? ` · ${a.sizeLabel}` : ''}`;
-        attBox.appendChild(chip);
-      }
+      attBox.appendChild(a.node || buildMessageAttachment(a));
     }
     bubble.appendChild(attBox);
   }
@@ -3002,7 +3059,7 @@ function makeApprovalCard(ap, container, ownerSessionId = null) {
       liveness: null,
       userRow: null,
       userText: '',
-      baseRenderedCount: null,
+      baseMessageCount: 0,
       extraNodes: [],
       extraHost: document.createElement('div'),
       steps: [],
@@ -3150,7 +3207,11 @@ async function send() {
 
   const streamEpoch = sendStartEpoch;
   const stillOnTarget = streamSessionId ? currentSession === streamSessionId : streamEpoch === sessionEpoch;
-  const baseRenderedCount = stillOnTarget ? $$('#chat .msg-row').length : 0;
+  // Stored messages before this one, to tell later whether the gateway has stored it.
+  const baseMessageCount = Math.max(
+    cachedSessions.find((x) => x.id === streamSessionId)?.message_count || 0,
+    transcript && transcript.sid === streamSessionId ? transcript.total() : 0,
+  );
   const userRow = addMessage('user', text, true, atts, { detached: !stillOnTarget });
   if (text && stillOnTarget) lastUserPrompt = text;
 
@@ -3166,7 +3227,7 @@ async function send() {
     liveness: null,
     userRow,
     userText: text,
-    baseRenderedCount,
+    baseMessageCount,
     extraNodes: [],
     extraHost: document.createElement('div'),
     steps: [],

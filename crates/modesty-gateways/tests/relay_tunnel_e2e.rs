@@ -228,8 +228,14 @@ async fn test_big_json_route() -> String {
     "{\"payload\":\"".to_string() + &"B".repeat(200 * 1024) + "\"}"
 }
 
+/// Held for the whole of each test in this file. `MODESTY_OFFLINE` applies to
+/// the whole process, and a tunnel that starts while it is set never connects,
+/// so the test that sets it must not run beside the one that needs a tunnel.
+static OFFLINE_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test]
 async fn gateway_relay_tunnel_e2e_pairing_rpc_header_sanitization_and_sse() {
+    let _env = OFFLINE_ENV_LOCK.lock().await;
     // 1. Start in-memory modesty-relay.
     let relay_cfg = RelayConfig {
         public_host: "127.0.0.1".to_string(),
@@ -673,6 +679,7 @@ async fn gateway_relay_tunnel_e2e_pairing_rpc_header_sanitization_and_sse() {
 
 #[tokio::test]
 async fn gateway_starts_cleanly_when_relay_unreachable_or_offline() {
+    let _env = OFFLINE_ENV_LOCK.lock().await;
     let tmp = tempfile::tempdir().expect("tempdir");
     let data_dir = tmp.path().join("data");
     std::fs::create_dir_all(&data_dir).expect("create data_dir");

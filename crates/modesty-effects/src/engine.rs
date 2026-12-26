@@ -8,6 +8,7 @@ use crate::policy::{
     DEFAULT_EXEC_TIMEOUT_SECS, MAX_EXEC_TIMEOUT_SECS,
 };
 use crate::shell::{build_shell_command, kill_process_tree};
+use crate::slow_hint::{rg_on_path, slow_command_hint};
 use crate::web::{
     format_search_results, is_retryable_searxng_error, normalize_recency, search_searxng,
     shared_web_search_semaphore, web_fetch, web_search_cascade, SearchApiKeys,
@@ -863,6 +864,7 @@ impl EffectEngine {
                 if let Some(c) = cwd {
                     cmd.current_dir(c);
                 }
+                let started = Instant::now();
                 let mut child = cmd.spawn().context("spawn shell command")?;
                 struct ProcessGroupGuard {
                     pid: Option<u32>,
@@ -969,10 +971,15 @@ impl EffectEngine {
                             drop(pg_guard);
                             let _ = child.kill().await;
                             let _ = child.wait().await;
+                            let hint =
+                                slow_command_hint(command, effective_timeout, true, rg_on_path())
+                                    .map(|h| format!("\n{h}"))
+                                    .unwrap_or_default();
                             return Err(anyhow!(
-                                "command timed out after {}s (pass a higher timeout_secs up to {}s if needed, or avoid scanning large directories like target/ and node_modules/)",
+                                "command timed out after {}s (pass a higher timeout_secs up to {}s if needed, or avoid scanning large directories like target/ and node_modules/){}",
                                 effective_timeout,
-                                MAX_EXEC_TIMEOUT_SECS
+                                MAX_EXEC_TIMEOUT_SECS,
+                                hint
                             ));
                         }
                     };
@@ -994,6 +1001,12 @@ impl EffectEngine {
                         "\n... [stderr capped: {} extra bytes omitted]",
                         err_drop
                     ));
+                }
+                if let Some(hint) =
+                    slow_command_hint(command, started.elapsed().as_secs(), false, rg_on_path())
+                {
+                    s.push('\n');
+                    s.push_str(&hint);
                 }
                 if !status.success() {
                     let low = s.to_ascii_lowercase();

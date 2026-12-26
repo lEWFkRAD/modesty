@@ -7,6 +7,7 @@ mod engine;
 mod hooks;
 mod policy;
 mod shell;
+mod slow_hint;
 mod ssrf;
 mod web;
 mod web_cache;

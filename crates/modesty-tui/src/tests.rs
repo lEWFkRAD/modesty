@@ -3909,3 +3909,20 @@ fn long_note_opens_at_its_first_line() {
         .unwrap();
     assert_eq!(short.scroll, 0);
 }
+
+#[test]
+fn wide_characters_next_to_html_tags_and_mermaid_keywords_do_not_panic() {
+    // Both checks used to cut the text at a fixed byte, inside a character.
+    use crate::artifacts::{render_diagram::render_mermaid_ascii, render_html::render_html_reader};
+    let pal = TuiTheme::Brand.palette();
+    let text =
+        |lines: Vec<Line<'static>>| -> String { lines.iter().map(|l| l.to_string()).collect() };
+    let html = text(render_html_reader("<p>·· 漢字</p><b>é</b>", 60, pal));
+    assert!(html.contains("·· 漢字"), "{html:?}");
+    let flow = text(render_mermaid_ascii(
+        "flowchart TD\n漢字漢字 --> B",
+        60,
+        pal,
+    ));
+    assert!(flow.contains("漢字漢字"), "{flow:?}");
+}

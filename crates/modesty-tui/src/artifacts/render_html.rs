@@ -98,8 +98,9 @@ fn strip_non_visible_html(html: &str) -> String {
                 ("<noscript", b"</noscript>" as &[u8]),
                 ("<template", b"</template>" as &[u8]),
             ] {
-                if rest.len() >= open_tag.len()
-                    && rest[..open_tag.len()].eq_ignore_ascii_case(open_tag)
+                if rest
+                    .get(..open_tag.len())
+                    .is_some_and(|tag| tag.eq_ignore_ascii_case(open_tag))
                     && rest
                         .as_bytes()
                         .get(open_tag.len())

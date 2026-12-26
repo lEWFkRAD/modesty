@@ -275,15 +275,17 @@ fn a_hung_plugin_neither_holds_up_the_answer_nor_outlives_it() {
         .unwrap()
         .parse()
         .unwrap();
-    // The kill is sent before `ask` ends; give the system a moment to finish it.
+    // The kill is sent before `ask` ends; give the system a moment to finish it. A killed process
+    // that nobody has reaped yet has ended too: its state is `Z`, and in a container whose PID 1
+    // does not reap orphans it stays that way.
     let gone = (0..100).any(|_| {
         std::thread::sleep(Duration::from_millis(20));
-        !Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .stderr(Stdio::null())
-            .status()
-            .unwrap()
-            .success()
+        let ps = Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        let state = String::from_utf8_lossy(&ps.stdout);
+        state.trim().is_empty() || state.trim_start().starts_with('Z')
     });
     assert!(gone, "the hung plugin process is still running");
 }

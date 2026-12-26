@@ -1182,3 +1182,78 @@ async fn e2e_relay_updates_feed_check_and_download() {
 
     server.abort();
 }
+
+/// One address that floods the relay must use up only its own budget: the
+/// next address still gets its envelopes through, and so does its sign-in.
+#[tokio::test]
+async fn e2e_flooding_address_is_refused_without_starving_another_address() {
+    let relay = TestRelay::start(RelayConfig {
+        public_host: "127.0.0.1".to_string(),
+        rate_limit_per_min: 5,
+        auth_rate_limit_per_min: 2,
+        trusted_proxies: HashSet::from([IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+        ..RelayConfig::default()
+    })
+    .await;
+    let client = Client::new();
+    let sender = PeerIdentity::generate();
+    let recipient = PeerIdentity::generate();
+
+    let post_from = |ip: &'static str, n: usize| {
+        let payload = InnerPayload {
+            kind: MessageKind::RpcStreamChunk,
+            thread_id: "thr_flood".to_string(),
+            hop: 0,
+            max_hops: DEFAULT_MAX_HOPS,
+            reply_to: None,
+            subject: None,
+            body: format!("chunk-{n}"),
+            artifacts: Vec::new(),
+            meta: PayloadMeta::default(),
+            card_uri: None,
+            invite_token: None,
+        };
+        let env = seal_envelope(
+            &sender,
+            recipient.peer_id(),
+            &recipient.enc_pk_b64(),
+            &payload,
+            300,
+        )
+        .expect("seal envelope");
+        let req = client
+            .post(format!("{}/v1/envelopes", relay.base_url))
+            .header("cf-connecting-ip", ip)
+            .json(&env);
+        async move { req.send().await.expect("POST /v1/envelopes").status() }
+    };
+
+    let mut accepted = 0;
+    for n in 0..40 {
+        match post_from("203.0.113.7", n).await {
+            StatusCode::ACCEPTED => accepted += 1,
+            status => assert_eq!(status, StatusCode::TOO_MANY_REQUESTS),
+        }
+    }
+    assert_eq!(accepted, 5, "stream chunks get no exemption from the limit");
+    assert_eq!(post_from("203.0.113.8", 0).await, StatusCode::ACCEPTED);
+
+    // Sign-in attempts keep their own, smaller budget per address.
+    let sign_in_from = |ip: &'static str| {
+        let req = client
+            .post(format!("{}/v1/auth/challenge", relay.base_url))
+            .header("cf-connecting-ip", ip)
+            .json(&serde_json::json!({
+                "peer_id": sender.peer_id(),
+                "ik": sender.id_pk_b64(),
+            }));
+        async move { req.send().await.expect("POST challenge").status() }
+    };
+    assert_eq!(sign_in_from("203.0.113.7").await, StatusCode::OK);
+    assert_eq!(sign_in_from("203.0.113.7").await, StatusCode::OK);
+    assert_eq!(
+        sign_in_from("203.0.113.7").await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(sign_in_from("203.0.113.8").await, StatusCode::OK);
+}

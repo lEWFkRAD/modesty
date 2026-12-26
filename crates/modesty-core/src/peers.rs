@@ -200,6 +200,27 @@ pub async fn validate_and_resolve_relay_url(raw: &str, allow_http_local: bool) -
     Ok(normalized.trim_end_matches('/').to_string())
 }
 
+/// The relay answered, but did not accept the envelope. Carried inside the
+/// error of [`relay_post_envelope`] so a caller can tell "slow down" from a
+/// refusal that will not change.
+#[derive(Debug)]
+pub struct RelayRejection {
+    pub status: reqwest::StatusCode,
+    pub detail: String,
+}
+
+impl std::fmt::Display for RelayRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "relay rejected envelope with HTTP {}: {}",
+            self.status, self.detail
+        )
+    }
+}
+
+impl std::error::Error for RelayRejection {}
+
 /// Validates the target relay URL (including DNS SSRF check) and POSTs a sealed
 /// envelope to `{relay_url}/v1/envelopes`.
 pub async fn relay_post_envelope(
@@ -218,10 +239,11 @@ pub async fn relay_post_envelope(
     let status = resp.status();
     if !status.is_success() {
         let err_body = resp.text().await.unwrap_or_default();
-        return Err(anyhow!(
-            "relay rejected envelope with HTTP {status}: {}",
-            err_body.chars().take(240).collect::<String>()
-        ));
+        return Err(RelayRejection {
+            status,
+            detail: err_body.chars().take(240).collect(),
+        }
+        .into());
     }
     Ok(())
 }

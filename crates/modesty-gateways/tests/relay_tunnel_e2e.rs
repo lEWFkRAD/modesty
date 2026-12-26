@@ -16,7 +16,7 @@ use futures_util::StreamExt;
 use modesty_core::{
     ExtensionControlsConfig, ModestyConfig, ModestyRuntime, TunnelConfig, TunnelKind,
 };
-use modesty_gateways::tunnel::canonical_pair_v2_string;
+use modesty_gateways::tunnel::{canonical_pair_v2_string, GatewayTunnelProvider};
 use modesty_gateways::tunnel_relay::{tunnel_db_path, tunnel_identity_path};
 use modesty_gateways::{build_router_with_state, AppState};
 use modesty_peer::{
@@ -742,4 +742,254 @@ async fn gateway_starts_cleanly_when_relay_unreachable_or_offline() {
 
     state.tunnel.stop().await.expect("stop");
     gw_srv.abort();
+}
+
+/// Refuses envelopes over a budget with HTTP 429, like the relay's own limit,
+/// but over a short window so a test does not have to wait a minute.
+struct ShortWindowLimit {
+    budget: std::sync::atomic::AtomicUsize,
+    window: Duration,
+    accepted: std::sync::Mutex<std::collections::VecDeque<std::time::Instant>>,
+    refused: std::sync::atomic::AtomicUsize,
+    /// Fail one envelope with HTTP 500 after this many were accepted.
+    fail_once_after: std::sync::atomic::AtomicUsize,
+}
+
+impl ShortWindowLimit {
+    fn new(window: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            budget: std::sync::atomic::AtomicUsize::new(usize::MAX),
+            window,
+            accepted: std::sync::Mutex::default(),
+            refused: std::sync::atomic::AtomicUsize::new(0),
+            fail_once_after: std::sync::atomic::AtomicUsize::new(usize::MAX),
+        })
+    }
+
+    fn admit(&self) -> Result<(), axum::http::StatusCode> {
+        use std::sync::atomic::Ordering;
+        let mut accepted = self.accepted.lock().unwrap();
+        while accepted.front().is_some_and(|t| t.elapsed() >= self.window) {
+            accepted.pop_front();
+        }
+        if accepted.len() >= self.budget.load(Ordering::SeqCst) {
+            self.refused.fetch_add(1, Ordering::SeqCst);
+            return Err(axum::http::StatusCode::TOO_MANY_REQUESTS);
+        }
+        if accepted.len() >= self.fail_once_after.load(Ordering::SeqCst) {
+            self.fail_once_after.store(usize::MAX, Ordering::SeqCst);
+            return Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        accepted.push_back(std::time::Instant::now());
+        Ok(())
+    }
+}
+
+/// Streams `count` numbered words, one every 20 ms. Like the chat routes, it
+/// stops for good when the reader falls behind its small queue.
+async fn test_words_route(
+    axum::extract::Path(count): axum::extract::Path<usize>,
+) -> Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>> {
+    let (tx, rx) = mpsc::channel::<String>(16);
+    tokio::spawn(async move {
+        for i in 0..count {
+            if tx.try_send(format!("word-{i};")).is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    Sse::new(futures_util::stream::unfold(rx, |mut rx| async move {
+        let word = rx.recv().await?;
+        Some((Ok(Event::default().data(word)), rx))
+    }))
+}
+
+struct StreamedAnswer {
+    text: String,
+    chunks: usize,
+    /// `None` when no end frame came: the phone cannot tell a cut answer
+    /// from a slow one.
+    end: Option<RpcStreamEndWire>,
+}
+
+/// Pairs a phone over a scratch relay, applies `budget` envelopes per window
+/// from then on, and streams `words` words through the tunnel.
+async fn stream_words_through_tunnel(
+    words: usize,
+    budget: usize,
+    limit: &Arc<ShortWindowLimit>,
+) -> StreamedAnswer {
+    let relay_state = RelayState::open_in_memory(RelayConfig {
+        public_host: "127.0.0.1".to_string(),
+        rate_limit_per_min: 0,
+        mailbox_rate_limit_per_min: 0,
+        ..RelayConfig::default()
+    })
+    .expect("relay state");
+    let limit_layer = Arc::clone(limit);
+    let relay_router = build_relay_router(Arc::new(relay_state)).layer(axum::middleware::from_fn(
+        move |req: axum::extract::Request, next: axum::middleware::Next| {
+            let limit = Arc::clone(&limit_layer);
+            async move {
+                if req.uri().path() == "/v1/envelopes" {
+                    if let Err(status) = limit.admit() {
+                        return axum::response::IntoResponse::into_response(status);
+                    }
+                }
+                next.run(req).await
+            }
+        },
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind relay");
+    let relay_url = format!("http://{}", listener.local_addr().expect("relay addr"));
+    let relay_srv = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            relay_router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let data_dir = tmp.path().join("data");
+    std::fs::create_dir_all(&data_dir).expect("create data_dir");
+    let router = axum::Router::new().route("/_test/words/{count}", get(test_words_route));
+    let tunnel =
+        modesty_gateways::tunnel_relay::SelfHostedRelayTunnel::new(relay_url.clone(), None);
+    let offer = tunnel
+        .mint_pairing_uri(&data_dir, "Test GW", None, None)
+        .expect("pairing offer");
+    tunnel.start(router, &data_dir).await.expect("tunnel start");
+    for _ in 0..200 {
+        if tunnel.health().await.connected {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let mut phone = MockPhoneClient::connect(relay_url.clone()).await;
+    let card = ContactCard::create(
+        &phone.identity,
+        "Phone",
+        &relay_url,
+        &generate_invite_token(),
+        true,
+    )
+    .expect("contact card");
+    let hello = InnerPayload::hello(&card, &offer.inv);
+    let hello_env =
+        seal_envelope(&phone.identity, &offer.peer_id, &offer.ek, &hello, 300).expect("seal hello");
+    phone.post_envelope(&hello_env).await;
+    phone
+        .recv_open(&offer.ik, Duration::from_secs(5))
+        .await
+        .expect("expected HelloAck");
+
+    let req = RpcRequestWire {
+        req_id: "rpc-words".to_string(),
+        method: "GET".to_string(),
+        path: format!("/_test/words/{words}"),
+        headers: BTreeMap::new(),
+        body_b64: String::new(),
+    };
+    let payload = InnerPayload {
+        kind: MessageKind::RpcRequest,
+        thread_id: "rpc_words".to_string(),
+        hop: 0,
+        max_hops: DEFAULT_MAX_HOPS,
+        reply_to: None,
+        subject: None,
+        body: serde_json::to_string(&req).unwrap(),
+        artifacts: Vec::new(),
+        meta: PayloadMeta::default(),
+        card_uri: None,
+        invite_token: None,
+    };
+    let env = seal_envelope(&phone.identity, &offer.peer_id, &offer.ek, &payload, 300)
+        .expect("seal request");
+    phone.post_envelope(&env).await;
+    limit
+        .budget
+        .store(budget, std::sync::atomic::Ordering::SeqCst);
+
+    let mut answer = StreamedAnswer {
+        text: String::new(),
+        chunks: 0,
+        end: None,
+    };
+    while let Some((msg, _)) = phone.recv_open(&offer.ik, Duration::from_secs(15)).await {
+        match msg.kind {
+            MessageKind::RpcStreamChunk => {
+                let chunk: RpcStreamChunkWire = serde_json::from_str(&msg.body).unwrap();
+                assert_eq!(chunk.seq, answer.chunks as u64, "chunks arrive in order");
+                answer.chunks += 1;
+                answer.text.push_str(&chunk.data);
+            }
+            MessageKind::RpcStreamEnd => {
+                answer.end = Some(serde_json::from_str(&msg.body).unwrap());
+                break;
+            }
+            other => panic!("unexpected stream message: {other:?}"),
+        }
+    }
+    tunnel.stop().await.expect("tunnel stop");
+    relay_srv.abort();
+    answer
+}
+
+fn assert_all_words(answer: &StreamedAnswer, words: usize) {
+    let missing = (0..words)
+        .filter(|i| !answer.text.contains(&format!("word-{i};")))
+        .count();
+    assert_eq!(missing, 0, "{missing} of {words} words were lost");
+    let end = answer.end.as_ref().expect("the stream must be ended");
+    assert_eq!(end.status, 200);
+    assert_eq!(end.error, None);
+}
+
+#[tokio::test]
+async fn long_answer_finishes_after_the_relay_rate_limit_is_reached() {
+    let _env = OFFLINE_ENV_LOCK.lock().await;
+    let limit = ShortWindowLimit::new(Duration::from_secs(3));
+    let answer = stream_words_through_tunnel(150, 20, &limit).await;
+    assert!(
+        limit.refused.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        "the test must reach the limit"
+    );
+    assert_all_words(&answer, 150);
+}
+
+#[tokio::test]
+async fn long_answer_leaves_relay_budget_for_other_traffic() {
+    let _env = OFFLINE_ENV_LOCK.lock().await;
+    let limit = ShortWindowLimit::new(Duration::from_secs(60));
+    let answer = stream_words_through_tunnel(300, usize::MAX, &limit).await;
+    assert_all_words(&answer, 300);
+    // 300 words over 6 seconds: 50 envelopes at full speed, then 5 a second.
+    assert!(
+        answer.chunks <= 100,
+        "{} envelopes for one 6 second answer",
+        answer.chunks
+    );
+}
+
+#[tokio::test]
+async fn an_answer_that_is_cut_ends_with_an_error() {
+    let _env = OFFLINE_ENV_LOCK.lock().await;
+    let limit = ShortWindowLimit::new(Duration::from_secs(60));
+    // The hello, its reply and the request come first; then the tenth
+    // envelope or so of the answer is lost.
+    limit
+        .fail_once_after
+        .store(12, std::sync::atomic::Ordering::SeqCst);
+    let answer = stream_words_through_tunnel(100, usize::MAX, &limit).await;
+    assert!(!answer.text.contains("word-99;"), "the answer must be cut");
+    let end = answer.end.expect("a cut answer must still be ended");
+    let error = end
+        .error
+        .expect("the end must say the answer is incomplete");
+    assert!(error.contains("500"), "{error}");
 }

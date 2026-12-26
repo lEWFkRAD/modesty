@@ -22,6 +22,7 @@ use chrono::Utc;
 use futures_util::StreamExt;
 use modesty_core::peers::{
     peer_http_client, peer_sse_client, relay_post_envelope, validate_and_resolve_relay_url,
+    RelayRejection,
 };
 use modesty_peer::{
     encode_b64url, open_envelope, open_hello_envelope, seal_envelope, validate_relay_url,
@@ -57,6 +58,19 @@ const MAX_RPC_RESPONSE_RAW_BYTES: usize = 128 * 1024;
 /// `OuterEnvelope` remains under `MAX_ENVELOPE_BYTES = 256 KiB`).
 const MAX_RPC_STREAM_CHUNK_BYTES: usize = 112 * 1024;
 const SSE_CHUNK_COALESCE_WINDOW: Duration = Duration::from_millis(15);
+/// The relay counts every envelope this gateway posts against one per-minute
+/// budget for its IP address. A streamed answer sends its first envelopes as
+/// fast as the text arrives, then at most one per `STREAM_ENVELOPE_GAP`, so a
+/// long answer leaves room for the other traffic of the same gateway.
+const STREAM_UNPACED_ENVELOPES: u64 = 50;
+const STREAM_ENVELOPE_GAP: Duration = Duration::from_millis(200);
+/// How long one envelope waits for the relay's rate limit to let it through.
+/// The relay counts over 60 seconds, so room normally opens within that time.
+const RELAY_ROOM_MAX_WAIT: Duration = Duration::from_secs(90);
+const RELAY_ROOM_FIRST_PAUSE: Duration = Duration::from_millis(500);
+const RELAY_ROOM_MAX_PAUSE: Duration = Duration::from_secs(4);
+/// Unsent stream text held in memory while the relay makes us wait.
+const MAX_UNSENT_STREAM_BYTES: usize = 4 * 1024 * 1024;
 
 /// Signed pairing offer returned by [`SelfHostedRelayTunnel::mint_pairing_uri`].
 #[derive(Debug, Clone)]
@@ -1265,6 +1279,44 @@ fn build_sanitized_local_request(
         .map_err(|e| anyhow!("failed to build local HTTP request: {e}"))
 }
 
+/// Runs `post` until the relay accepts the envelope. Only a rate-limit answer
+/// (HTTP 429) is tried again, after a growing pause and never for longer than
+/// `RELAY_ROOM_MAX_WAIT`. Every other failure is returned at once.
+async fn post_when_relay_has_room<F, Fut>(mut post: F) -> Result<()>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+{
+    let give_up_at = tokio::time::Instant::now() + RELAY_ROOM_MAX_WAIT;
+    let mut pause = RELAY_ROOM_FIRST_PAUSE;
+    loop {
+        let Err(err) = post().await else {
+            return Ok(());
+        };
+        let rate_limited = err
+            .downcast_ref::<RelayRejection>()
+            .is_some_and(|r| r.status == reqwest::StatusCode::TOO_MANY_REQUESTS);
+        if !rate_limited || tokio::time::Instant::now() + pause > give_up_at {
+            return Err(err);
+        }
+        debug!(
+            pause_ms = pause.as_millis(),
+            "relay rate limit reached; waiting for room"
+        );
+        tokio::time::sleep(pause).await;
+        pause = (pause * 2).min(RELAY_ROOM_MAX_PAUSE);
+    }
+}
+
+/// Shortest time between two envelopes of one stream after `sent` envelopes.
+fn min_envelope_gap(sent: u64) -> Duration {
+    if sent < STREAM_UNPACED_ENVELOPES {
+        Duration::ZERO
+    } else {
+        STREAM_ENVELOPE_GAP
+    }
+}
+
 async fn send_rpc_payload(
     ctx: &RpcDispatchCtx,
     kind: MessageKind,
@@ -1290,9 +1342,12 @@ async fn send_rpc_payload(
         &payload,
         DEFAULT_RPC_TTL_SECS,
     )?;
-    relay_post_envelope(&ctx.client, &ctx.relay_base_url, ctx.allow_http_local, &env)
-        .await
-        .map_err(|e| PeerError::Crypto(format!("relay send failed: {e}")))
+    // The relay drops a repeated `msg_id`, so posting the same envelope again is safe.
+    post_when_relay_has_room(|| {
+        relay_post_envelope(&ctx.client, &ctx.relay_base_url, ctx.allow_http_local, &env)
+    })
+    .await
+    .map_err(|e| PeerError::Crypto(format!("relay send failed: {e}")))
 }
 
 async fn send_simple_rpc_error(ctx: &RpcDispatchCtx, status: u16, msg: &str) {
@@ -1356,7 +1411,59 @@ async fn send_stream_end(ctx: &RpcDispatchCtx, status: u16, error: Option<String
         error,
     };
     if let Ok(json_str) = serde_json::to_string(&wire) {
-        let _ = send_rpc_payload(ctx, MessageKind::RpcStreamEnd, json_str).await;
+        if let Err(e) = send_rpc_payload(ctx, MessageKind::RpcStreamEnd, json_str).await {
+            warn!(req_id = %ctx.req.req_id, error = %e, "failed to send RpcStreamEnd");
+        }
+    }
+}
+
+/// A local SSE response body being forwarded, with the bytes not sent yet.
+struct SseBody {
+    stream: axum::body::BodyDataStream,
+    unsent: Vec<u8>,
+    /// Set once the body has finished or failed. The body must not be polled
+    /// again after that: the SSE unfold panics when polled after returning
+    /// None (futures-util unfold.rs).
+    ended: bool,
+    error: Option<String>,
+}
+
+impl SseBody {
+    fn new(body: Body) -> Self {
+        Self {
+            stream: body.into_data_stream(),
+            unsent: Vec::new(),
+            ended: false,
+            error: None,
+        }
+    }
+
+    fn can_buffer_more(&self) -> bool {
+        !self.ended && self.unsent.len() < MAX_UNSENT_STREAM_BYTES
+    }
+
+    /// Reads one piece of the body. Dropping this future loses nothing.
+    /// Call it only while `ended` is false.
+    async fn read_more(&mut self) {
+        match self.stream.next().await {
+            Some(Ok(bytes)) => self.unsent.extend_from_slice(&bytes),
+            Some(Err(e)) => {
+                self.error = Some(format!("SSE body error: {e}"));
+                self.ended = true;
+            }
+            None => self.ended = true,
+        }
+    }
+
+    /// Takes the whole characters received so far. After the end of the body,
+    /// a character that was cut off is replaced rather than held back.
+    fn take_text(&mut self) -> String {
+        let mut text = decode_utf8_prefix(&mut self.unsent);
+        if self.ended && !self.unsent.is_empty() {
+            text.push_str(&String::from_utf8_lossy(&self.unsent));
+            self.unsent.clear();
+        }
+        text
     }
 }
 
@@ -1424,70 +1531,62 @@ async fn handle_rpc_request(ctx: RpcDispatchCtx) {
             .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("text/event-stream"));
 
     if is_sse {
-        let mut data_stream = resp.into_body().into_data_stream();
-        let mut pending_utf8: Vec<u8> = Vec::new();
+        let mut body = SseBody::new(resp.into_body());
         let mut seq: u64 = 0;
-        let mut stream_err: Option<String> = None;
-        let mut stream_done = false;
+        let mut last_send: Option<tokio::time::Instant> = None;
+        let mut send_err: Option<String> = None;
 
         loop {
-            let first = data_stream.next().await;
-            let Some(item) = first else {
-                break;
+            if body.unsent.is_empty() && !body.ended {
+                body.read_more().await;
+            }
+
+            // Gather what arrives before the next envelope is due, up to one
+            // full envelope.
+            let mut send_at = tokio::time::Instant::now() + SSE_CHUNK_COALESCE_WINDOW;
+            if let Some(last) = last_send {
+                send_at = send_at.max(last + min_envelope_gap(seq));
+            }
+            while !body.ended && body.unsent.len() < MAX_RPC_STREAM_CHUNK_BYTES {
+                if tokio::time::timeout_at(send_at, body.read_more())
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+
+            let text = body.take_text();
+            if text.is_empty() {
+                if body.ended {
+                    break;
+                }
+                // Only part of a character has arrived. Wait for the rest.
+                body.read_more().await;
+                continue;
+            }
+
+            last_send = Some(tokio::time::Instant::now());
+            let sent = {
+                let sending = send_chunked_text(&ctx, &mut seq, &text);
+                tokio::pin!(sending);
+                // Keep reading while the relay makes us wait. The chat routes
+                // cut off a reader that falls behind, which would lose the
+                // rest of the answer.
+                loop {
+                    tokio::select! {
+                        res = &mut sending => break res,
+                        () = body.read_more(), if body.can_buffer_more() => {}
+                    }
+                }
             };
-            match item {
-                Ok(bytes) => {
-                    pending_utf8.extend_from_slice(&bytes);
-                }
-                Err(e) => {
-                    stream_err = Some(format!("SSE body error: {e}"));
-                    break;
-                }
-            }
-
-            // Coalesce burst chunks arriving within 15ms up to MAX_RPC_STREAM_CHUNK_BYTES.
-            let deadline = tokio::time::Instant::now() + SSE_CHUNK_COALESCE_WINDOW;
-            while pending_utf8.len() < MAX_RPC_STREAM_CHUNK_BYTES {
-                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-                if remaining.is_zero() {
-                    break;
-                }
-                match tokio::time::timeout(remaining, data_stream.next()).await {
-                    Ok(Some(Ok(more))) => pending_utf8.extend_from_slice(&more),
-                    Ok(Some(Err(e))) => {
-                        stream_err = Some(format!("SSE body error: {e}"));
-                        break;
-                    }
-                    Ok(None) => {
-                        // The body stream is finished. The outer loop must not
-                        // poll it again: the SSE unfold panics when polled
-                        // after returning None (futures-util unfold.rs).
-                        stream_done = true;
-                        break;
-                    }
-                    Err(_) => break,
-                }
-            }
-
-            let text = decode_utf8_prefix(&mut pending_utf8);
-            if !text.is_empty() {
-                if let Err(e) = send_chunked_text(&ctx, &mut seq, &text).await {
-                    stream_err = Some(e.to_string());
-                    break;
-                }
-            }
-            if stream_err.is_some() || stream_done {
+            if let Err(e) = sent {
+                send_err = Some(e.to_string());
                 break;
             }
         }
 
-        if !pending_utf8.is_empty() && stream_err.is_none() {
-            let tail = String::from_utf8_lossy(&pending_utf8).into_owned();
-            if let Err(e) = send_chunked_text(&ctx, &mut seq, &tail).await {
-                stream_err = Some(e.to_string());
-            }
-        }
-
+        let stream_err = send_err.or(body.error);
         send_stream_end(&ctx, status, stream_err).await;
         return;
     }
@@ -1622,6 +1721,58 @@ mod tests {
         assert!(tunnel_db_path(data_dir).is_file());
         assert!(!data_dir.join("peers").join("identity.key").exists());
         assert!(!data_dir.join("peers.db").exists());
+    }
+
+    fn relay_refusal(status: u16) -> Result<()> {
+        Err(RelayRejection {
+            status: reqwest::StatusCode::from_u16(status)?,
+            detail: String::new(),
+        }
+        .into())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_rate_limited_envelope_waits_for_room_but_not_forever() {
+        // Room opens after 45 seconds: the envelope gets through.
+        let start = tokio::time::Instant::now();
+        post_when_relay_has_room(|| async {
+            if start.elapsed() < Duration::from_secs(45) {
+                relay_refusal(429)
+            } else {
+                Ok(())
+            }
+        })
+        .await
+        .expect("the envelope goes through once the relay has room");
+
+        // Room never opens: the caller gets the refusal back, and the relay is
+        // not hammered in the meantime.
+        let start = tokio::time::Instant::now();
+        let posts = std::cell::Cell::new(0u32);
+        let err = post_when_relay_has_room(|| {
+            posts.set(posts.get() + 1);
+            async { relay_refusal(429) }
+        })
+        .await
+        .expect_err("a relay that never has room must end in an error");
+        assert!(err.to_string().contains("429"), "{err}");
+        assert!(start.elapsed() <= RELAY_ROOM_MAX_WAIT);
+        assert!(start.elapsed() > Duration::from_secs(60));
+        assert!(posts.get() < 30, "{} posts", posts.get());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_rate_limit_refusal_is_tried_again() {
+        for status in [400, 403, 413, 500, 507] {
+            let posts = std::cell::Cell::new(0u32);
+            let res = post_when_relay_has_room(|| {
+                posts.set(posts.get() + 1);
+                async move { relay_refusal(status) }
+            })
+            .await;
+            assert!(res.is_err());
+            assert_eq!(posts.get(), 1, "HTTP {status} must not be retried");
+        }
     }
 
     fn chunk_wire(req_id: &str, seq: u64, data: &str) -> RpcRequestChunkWire {

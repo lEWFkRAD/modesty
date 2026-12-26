@@ -465,7 +465,7 @@ pub(crate) async fn run_subagent_worker(
 
         let seen_interrupt = *interrupt_rx.borrow();
         // Keep the subagent tool schema array invariant across steps to preserve KV
-        // prefix caching; repeated/blocked calls are intercepted by `check_before_exec`.
+        // prefix caching; repeated/blocked calls are intercepted by `check_call`.
         let active_sub_tools: &[Value] = &sub_tools;
         let step_thinking = active_empty_retry
             .as_ref()
@@ -854,7 +854,12 @@ pub(crate) async fn run_subagent_worker(
             };
             let (parsed_sub_args, loop_blocked_msg) = match parsed_result {
                 Ok(args) if args.is_object() => {
-                    let blocked = sub_loop_guard.check_before_exec(&tc.name, &args);
+                    let plugin_read_only = {
+                        let reg = ctx.plugins.lock().await;
+                        crate::runtime::resolve_plugin_call_target(&reg, &tc.name, &args)
+                            .map(|t| t.read_only)
+                    };
+                    let blocked = sub_loop_guard.check_call(&tc.name, &args, plugin_read_only);
                     (args, blocked)
                 }
                 _ => {
@@ -1076,6 +1081,9 @@ pub(crate) async fn run_subagent_worker(
             let (tool_ok, mut tool_out) = maybe_out
                 .unwrap_or_else(|| (false, "error: subagent tool produced no output".to_string()));
             if !tool_out.starts_with("[HARNESS LOOP GUARD:") {
+                let args =
+                    serde_json::from_str(item.tc.arguments.trim()).unwrap_or_else(|_| json!({}));
+                sub_loop_guard.note_result(&item.tc.name, &args, tool_ok, &tool_out);
                 if let Some(err_warn) =
                     sub_loop_guard.record_after_exec(&item.tc.name, tool_ok, &tool_out)
                 {

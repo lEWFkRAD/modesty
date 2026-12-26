@@ -1243,6 +1243,104 @@ mod turn_loop_transport_tests {
             );
         }
     }
+    /// Four rounds that each look at a value that keeps changing and do one new thing, the way
+    /// a model watches something make progress. `/proc/uptime` reads differently every time.
+    #[cfg(target_os = "linux")]
+    fn watching_rounds() -> Vec<ScriptedResponse> {
+        (0..4)
+            .map(|i| {
+                let mut c = text_completion("", "");
+                for (id, command) in [
+                    (format!("look_{i}"), "cat /proc/uptime".to_string()),
+                    (format!("step_{i}"), format!("echo step {i}")),
+                ] {
+                    c.tool_calls.push(ToolCall {
+                        id,
+                        name: "terminal".into(),
+                        arguments: json!({ "command": command }).to_string(),
+                        extra_content: None,
+                    });
+                }
+                ScriptedResponse::ok(c)
+            })
+            .chain([ScriptedResponse::ok(text_completion("It is moving.", ""))])
+            .collect()
+    }
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn turn_may_repeat_a_read_whose_result_keeps_changing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = test_config(&dir, "off");
+        cfg.auto_approve = true;
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let transport = Arc::new(InMemoryTransport::new(watching_rounds()));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+        let sid = rt.create_session().await;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let trace = rt.run_turn(&sid, "Watch the counter", tx).await.unwrap();
+        assert_eq!(trace.outcome_status, "success", "{:?}", trace.anomaly_tags);
+        let sent = transport.recorded.lock().unwrap();
+        let results: Vec<_> = sent
+            .last()
+            .unwrap()
+            .messages
+            .iter()
+            .filter(|m| m.role == "tool")
+            .map(|m| m.content.clone())
+            .collect();
+        assert_eq!(results.len(), 8);
+        assert!(
+            results.iter().all(|r| !r.contains("LOOP GUARD")),
+            "{results:?}"
+        );
+    }
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn subagent_may_repeat_a_read_whose_result_keeps_changing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = test_config(&dir, "off");
+        cfg.auto_approve = true;
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let transport = Arc::new(InMemoryTransport::new(watching_rounds()));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+        let info = rt
+            .spawn_subagent_direct(
+                SubagentSpawnRequest {
+                    parent_session_id: rt.create_session().await,
+                    role: "builder".into(),
+                    persona: String::new(),
+                    prompt: "Watch the counter".into(),
+                    context: None,
+                    read_only: Some(false),
+                    max_steps: 10,
+                    execution_timeout_secs: 30,
+                    model: None,
+                    thinking_level: None,
+                    allowed_tools: None,
+                    cwd: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        rt.subagents.wait(Some(vec![info.id.clone()]), 30).await;
+        let detail = rt.inspect_subagent(&info.id, 100, true).await.unwrap();
+        assert_eq!(detail.info.summary.as_str(), "It is moving.");
+        let sent = transport.recorded.lock().unwrap();
+        let results: Vec<_> = sent
+            .last()
+            .unwrap()
+            .messages
+            .iter()
+            .filter(|m| m.role == "tool")
+            .map(|m| m.content.clone())
+            .collect();
+        assert_eq!(results.len(), 8);
+        assert!(
+            results.iter().all(|r| !r.contains("LOOP GUARD")),
+            "{results:?}"
+        );
+    }
     #[test]
     fn vision_inspect_prompt_detection() {
         assert!(is_direct_vision_inspect_prompt(""));

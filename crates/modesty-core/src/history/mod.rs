@@ -1072,22 +1072,35 @@ pub(crate) fn compact_messages_on_overflow_with_tracked(
     saved
 }
 
-/// Prefix-cache-safe completed-turn cleanup: strips prior turns' `reasoning_content`
-/// and inline `images` (which inference chat templates already omit for completed turns),
-/// while leaving all prior `tool` and `assistant`/`user` message content byte-for-byte
-/// immutable so Barbatos/Qwen4 `conv_snap` prefix caches stay hot across turns.
+/// Remove the reasoning of finished turns: every message before index `finished_end`.
+/// Returns the bytes removed.
+pub(crate) fn drop_completed_turns_reasoning(
+    msgs: &mut [ChatMessage],
+    finished_end: usize,
+) -> usize {
+    msgs.iter_mut()
+        .take(finished_end)
+        .filter_map(|m| m.reasoning_content.take())
+        .map(|r| r.len())
+        .sum()
+}
+
+/// Prefix-cache-safe completed-turn cleanup: strips prior turns' inline `images` and, unless
+/// `keep_reasoning` is set, their `reasoning_content`, while leaving all prior `tool` and
+/// `assistant`/`user` message content byte-for-byte immutable so prefix caches stay hot
+/// across turns. Set `keep_reasoning` for models whose engine renders past reasoning
+/// (`ModelProfile::renders_past_reasoning`); other chat templates already omit it.
 /// Returns estimated tokens saved from stripped reasoning blocks.
-pub fn strip_completed_turns_ephemera(history: &mut [ChatMessage]) -> u64 {
+pub fn strip_completed_turns_ephemera(history: &mut [ChatMessage], keep_reasoning: bool) -> u64 {
     let Some(last_user_idx) = history.iter().rposition(|m| m.role == "user") else {
         return 0;
     };
-    let mut bytes_saved: u64 = 0;
+    let bytes_saved = if keep_reasoning {
+        0
+    } else {
+        drop_completed_turns_reasoning(history, last_user_idx) as u64
+    };
     for msg in history[..last_user_idx].iter_mut() {
-        if let Some(rc) = msg.reasoning_content.take() {
-            if !rc.is_empty() {
-                bytes_saved = bytes_saved.saturating_add(rc.len() as u64);
-            }
-        }
         if let Some(imgs) = msg.images.take() {
             if !imgs.is_empty() && msg.content.trim().is_empty() {
                 msg.content = "[attached image omitted from prior turn]".to_string();

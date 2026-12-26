@@ -4915,7 +4915,7 @@ async fn prefix_cache_stability_keeps_prior_tools_immutable_and_pins_tail_notes(
             tir_hops: None,
         },
     ];
-    let saved = strip_completed_turns_ephemera(&mut history);
+    let saved = strip_completed_turns_ephemera(&mut history, false);
     assert!(saved > 0);
     assert!(history[1].reasoning_content.is_none());
     assert_eq!(

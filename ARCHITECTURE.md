@@ -63,8 +63,9 @@ tool-calling loops. Every small read forces a full prompt re-submission and roun
 - **Zero-Regex `TirEventParser`:** Scans streaming `reasoning_content` for TIR hop lines and KV events.
 - **KV Prefix Cache Preservation:** `compose_system_prompt()` hot-loads `SOUL.md`, `USER.md`, and
   `MEMORY.md` once at turn start and freezes the prompt across tool rounds;
-  `fold_completed_turns_history()` keeps the active turn verbatim while stripping prior turns' reasoning
-  and folding stale large tool outputs.
+  `strip_completed_turns_ephemera()` keeps the active turn verbatim and removes prior turns' images and
+  reasoning. Glimmer keeps its old reasoning, because its engine renders it: removing it would change the
+  prompt and force a full re-read. When the context gets tight, old reasoning is dropped first, all at once.
 - **Durable SQLite WAL Session Store:** Session history is committed atomically to
   `~/.modesty/sessions.db` with FTS5 search. The store also persists sentinels, open loops, todos, and
   subagent runs. Schema migrations tolerate only duplicate-column errors and propagate real failures.

@@ -1328,6 +1328,212 @@ mod turn_loop_transport_tests {
         }
     }
 
+    /// Each message as it goes on the wire. The leading system prompt is left out.
+    fn wire(call: &ScriptedCall) -> Vec<String> {
+        call.messages[1..]
+            .iter()
+            .map(|m| serde_json::to_string(m).unwrap())
+            .collect()
+    }
+    fn thinking_tool_step(id: &str, reasoning: &str) -> TurnCompletion {
+        let mut step = text_completion("", reasoning);
+        step.tool_calls.push(ToolCall {
+            id: id.into(),
+            name: "loop_track".into(),
+            arguments: json!({"action": "list"}).to_string(),
+            extra_content: None,
+        });
+        step
+    }
+    fn runtime_with_replies(
+        cfg: ModestyConfig,
+        replies: Vec<TurnCompletion>,
+    ) -> (Arc<ModestyRuntime>, Arc<InMemoryTransport>) {
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let transport = Arc::new(InMemoryTransport::new(
+            replies.into_iter().map(ScriptedResponse::ok).collect(),
+        ));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+        (rt, transport)
+    }
+    async fn say(rt: &ModestyRuntime, sid: &str, text: &str) {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn(sid, text, tx).await.unwrap();
+    }
+    #[tokio::test]
+    async fn finished_turns_are_resent_unchanged_only_when_the_engine_renders_old_reasoning() {
+        for (model, keeps) in [
+            ("glimmer-1.5-abliterated", true),
+            ("qwen4-35b-a3b", false),
+            ("openrouter/anthropic/claude-sonnet-4.5", false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = test_config(&dir, "off");
+            cfg.model = model.to_string();
+            let replies = vec![
+                thinking_tool_step("c1", "first look at the loops"),
+                text_completion("Turn one is done.", "now sum it up"),
+                text_completion("Turn two is done.", "short answer"),
+            ];
+            let (rt, transport) = runtime_with_replies(cfg.clone(), replies);
+            let sid = rt.create_session().await;
+            say(&rt, &sid, "list the open loops in this project").await;
+            say(&rt, &sid, "and what should happen next with them").await;
+            {
+                let calls = transport.recorded.lock().unwrap();
+                assert_eq!(calls.len(), 3, "{model}");
+                let (mut last, next) = (wire(&calls[1]), wire(&calls[2]));
+                // The round after a tool call ends with a note for that round only.
+                while last
+                    .last()
+                    .is_some_and(|m| m.starts_with(r#"{"role":"user""#))
+                {
+                    last.pop();
+                }
+                assert_eq!(last.len(), 3, "{model}: request, tool call, tool result");
+                assert_eq!(next.starts_with(&last), keeps, "{model}");
+                let old = calls[2].messages.iter().filter(|m| m.role == "assistant");
+                let kept: Vec<_> = old.filter_map(|m| m.reasoning_content.as_deref()).collect();
+                if keeps {
+                    assert_eq!(kept, ["first look at the loops", "now sum it up"]);
+                } else {
+                    assert!(kept.is_empty(), "{model}: old reasoning must not be sent");
+                }
+            }
+            // After a restart the replies come from sessions.db and must be the same bytes.
+            drop(rt);
+            let (rt, reloaded) =
+                runtime_with_replies(cfg, vec![text_completion("Turn three is done.", "")]);
+            say(&rt, &sid, "thank you, one more look at the loops please").await;
+            let (before, after) = (
+                transport.recorded.lock().unwrap(),
+                reloaded.recorded.lock().unwrap(),
+            );
+            let replies = |c: &ScriptedCall| -> Vec<String> {
+                wire(c)
+                    .into_iter()
+                    .filter(|m| !m.starts_with(r#"{"role":"user""#))
+                    .collect()
+            };
+            assert!(
+                replies(&after[0]).starts_with(&replies(&before[2])),
+                "{model}: replies changed after a restart"
+            );
+        }
+    }
+    #[tokio::test]
+    async fn tight_context_drops_all_old_reasoning_once_and_keeps_the_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = test_config(&dir, "off");
+        cfg.model = "glimmer-1.5-abliterated".to_string();
+        cfg.extension_controls.sites_enabled = false;
+        cfg.proprioception.context_window = 65_536; // compacts at 45,875 estimated tokens
+        let replies = (0..3)
+            .map(|i| text_completion(&format!("Reply {i}."), "fresh thought"))
+            .collect();
+        let (rt, transport) = runtime_with_replies(cfg, replies);
+        let sid = rt.create_session().await;
+        // An existing chat: 8 finished turns with 160 KB of stored reasoning and 24 KB of text.
+        let text = |i: usize| format!("answer {i} {}", "t".repeat(3000));
+        for i in 0..8 {
+            for m in [
+                user_message(format!("question {i}")),
+                assistant_message(text(i), "r".repeat(20_000), None, Vec::new()),
+            ] {
+                rt.sessions.append_message(&sid, &m).await.unwrap();
+            }
+        }
+        for prompt in ["carry on with step one", "now step two", "and step three"] {
+            say(&rt, &sid, prompt).await;
+        }
+        let stored = rt.sessions.get_messages(&sid).await.unwrap();
+        let calls = transport.recorded.lock().unwrap();
+        assert_eq!(calls.len(), 3);
+        let first = &calls[0].messages;
+        assert!(first.iter().all(|m| m.reasoning_content.is_none()));
+        for i in 0..8 {
+            assert!(
+                first.iter().any(|m| m.content == text(i)),
+                "answer {i} must stay whole: only reasoning had to go"
+            );
+        }
+        // The drop is saved, so later turns extend this prompt instead of dropping again.
+        assert!(wire(&calls[1]).starts_with(&wire(&calls[0])));
+        assert!(wire(&calls[2]).starts_with(&wire(&calls[1])));
+        assert_eq!(
+            calls[2]
+                .messages
+                .iter()
+                .filter(|m| m.reasoning_content.is_some())
+                .count(),
+            2,
+            "reasoning after the drop is kept again"
+        );
+        assert_eq!(
+            stored
+                .iter()
+                .filter(|m| m.reasoning_content.is_some())
+                .count(),
+            11,
+            "sessions.db keeps every thought"
+        );
+    }
+    #[tokio::test]
+    async fn text_is_compacted_too_when_old_reasoning_frees_too_little() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = test_config(&dir, "off");
+        cfg.model = "glimmer-1.5-abliterated".to_string();
+        cfg.proprioception.context_window = 65_536;
+        let (rt, transport) = runtime_with_replies(cfg, vec![text_completion("Done.", "")]);
+        let sid = rt.create_session().await;
+        for i in 0..8 {
+            for m in [
+                user_message(format!("question {i}")),
+                assistant_message("t".repeat(25_000), "r".repeat(200), None, Vec::new()),
+            ] {
+                rt.sessions.append_message(&sid, &m).await.unwrap();
+            }
+        }
+        say(&rt, &sid, "carry on with step one").await;
+        let calls = transport.recorded.lock().unwrap();
+        let sent = crate::history::estimate_messages_tokens(&calls[0].messages);
+        assert!(sent < 45_875, "prompt of {sent} tokens must fit");
+        assert!(calls[0]
+            .messages
+            .iter()
+            .any(|m| m.content.contains("[compacted 25000 chars")));
+    }
+    #[tokio::test]
+    async fn empty_reply_retry_clears_only_this_turns_reasoning() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = test_config(&dir, "off");
+        cfg.model = "glimmer-1.5-abliterated".to_string();
+        let replies = vec![
+            text_completion("Turn one is done.", "old thought"),
+            thinking_tool_step("c1", "new thought"),
+            text_completion("", "stuck"),
+            text_completion("", "stuck again"),
+            text_completion("Recovered.", ""),
+        ];
+        let (rt, transport) = runtime_with_replies(cfg, replies);
+        let sid = rt.create_session().await;
+        say(&rt, &sid, "list the open loops in this project").await;
+        say(&rt, &sid, "and what should happen next with them").await;
+        let calls = transport.recorded.lock().unwrap();
+        assert_eq!(calls.len(), 5);
+        let kept: Vec<_> = calls[4]
+            .messages
+            .iter()
+            .filter_map(|m| m.reasoning_content.as_deref())
+            .collect();
+        assert_eq!(
+            kept,
+            ["old thought"],
+            "the second retry clears this turn only"
+        );
+        let sent = wire(&calls[1]);
+        assert!(wire(&calls[4]).starts_with(&sent));
+    }
     #[tokio::test]
     async fn multi_turn_compaction_persists_across_turns_and_excludes_drafts() {
         let dir = tempfile::tempdir().unwrap();
@@ -2799,9 +3005,13 @@ mod image_fold_tests {
     fn compaction_hysteresis_and_overflow_target_leave_headroom() {
         use crate::runtime::turn_loop::{
             effective_compact_target, effective_compact_threshold, overflow_compact_target,
+            policy::reasoning_drop_target,
         };
         let high = effective_compact_threshold(262_144);
         assert_eq!(high, 183_500);
+        // Dropping old reasoning must free at least 5% of the threshold to count as enough,
+        // or a chat near the threshold would drop some on almost every turn.
+        assert_eq!(reasoning_drop_target(high), 174_325);
         let low = effective_compact_target(high, 4_000);
         assert!(
             low < high.saturating_sub(30_000),

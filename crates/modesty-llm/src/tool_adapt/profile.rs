@@ -191,6 +191,13 @@ impl ModelProfile {
         !self.is_cloud && matches!(self.family, ModelFamily::Qwen | ModelFamily::Glimmer)
     }
 
+    /// True when the engine writes the reasoning of every past assistant message into the prompt.
+    /// Barbatos does this for Glimmer. Removing old reasoning from such a request changes the
+    /// prompt near its start, so the engine has to read the whole chat again.
+    pub fn renders_past_reasoning(&self) -> bool {
+        !self.is_cloud && self.family == ModelFamily::Glimmer
+    }
+
     /// True when the model/provider accepts `cache_control: {"type": "ephemeral"}` prompt-caching
     /// breakpoints on OpenRouter / Nous Portal (Anthropic Claude models).
     pub fn supports_anthropic_prompt_cache(&self) -> bool {

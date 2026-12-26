@@ -210,7 +210,9 @@ pub(crate) async fn subagent_effect_dispatch(
                 EffectRequest::ExecCommand { command, .. }
                     if is_verification_command(command) =>
                 {
-                    *last_verify_passed = outcome.ok;
+                    *last_verify_passed =
+                        modesty_effects::check_result(command, outcome.ok, &outcome.output)
+                            == Some(true);
                 }
                 _ => {}
             }

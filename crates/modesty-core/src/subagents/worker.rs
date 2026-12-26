@@ -1084,10 +1084,12 @@ pub(crate) async fn run_subagent_worker(
                 let args =
                     serde_json::from_str(item.tc.arguments.trim()).unwrap_or_else(|_| json!({}));
                 sub_loop_guard.note_result(&item.tc.name, &args, tool_ok, &tool_out);
-                if let Some(err_warn) =
-                    sub_loop_guard.record_after_exec(&item.tc.name, tool_ok, &tool_out)
-                {
-                    tool_out.push_str(&err_warn);
+                if !crate::runtime::turn_loop::is_failed_check(&item.tc, tool_ok) {
+                    if let Some(err_warn) =
+                        sub_loop_guard.record_after_exec(&item.tc.name, tool_ok, &tool_out)
+                    {
+                        tool_out.push_str(&err_warn);
+                    }
                 }
             }
             let scrubbed = scrub_with_rwlock(&ctx.redactor, &tool_out);

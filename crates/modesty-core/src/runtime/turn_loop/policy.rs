@@ -233,6 +233,34 @@ impl TurnVerifyTracker {
             }
         }
     }
+    /// A check that fails in a turn that changed nothing is the answer to a question ("do the
+    /// tests pass?"), so there is nothing to repair or to warn about.
+    fn changes_failed_their_check(&self) -> bool {
+        self.last_verify_failed && !self.mutated_paths.is_empty()
+    }
+    /// What this turn changed, in words: up to `max` files, then how many more.
+    fn changed_label(&self, max: usize) -> String {
+        let (unnamed, files): (Vec<&str>, Vec<&str>) = self
+            .mutated_paths
+            .iter()
+            .map(String::as_str)
+            .partition(|p| p.starts_with("shell:"));
+        let mut label = files
+            .iter()
+            .take(max)
+            .copied()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if files.len() > max {
+            label.push_str(&format!(" and {} more", files.len() - max));
+        }
+        match (label.is_empty(), unnamed.is_empty()) {
+            (true, true) => "files".to_string(),
+            (true, false) => "files in the terminal".to_string(),
+            (false, true) => label,
+            (false, false) => format!("{label}, and other files in the terminal"),
+        }
+    }
     pub fn record_attach(&mut self, path: &str) {
         let trimmed = path.trim();
         if !trimmed.is_empty() {
@@ -296,7 +324,7 @@ impl TurnVerifyTracker {
         }
         let repair_cap = profile.max_repair_rounds.min(1);
         if profile.mode == VerificationMode::EnforceAfterMutation
-            && self.last_verify_failed
+            && self.changes_failed_their_check()
             && self.auto_repair_nudges_used < repair_cap
         {
             self.auto_repair_nudges_used = self.auto_repair_nudges_used.saturating_add(1);
@@ -310,16 +338,7 @@ impl TurnVerifyTracker {
             && self.auto_verify_nudges_used == 0
         {
             self.auto_verify_nudges_used = 1;
-            let touched = if self.mutated_paths.is_empty() {
-                "workspace files".to_string()
-            } else {
-                self.mutated_paths
-                    .iter()
-                    .take(6)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
+            let touched = self.changed_label(6);
             let hint = if scope_name.eq_ignore_ascii_case("accounting") {
                 "re-verify totals/tie-out with `python_calc` (must tie at $0.00 or flag explicitly) and ensure outputs remain draft-tier"
             } else if !profile.required_verify_tools.is_empty() {
@@ -363,28 +382,13 @@ impl TurnVerifyTracker {
         if route_fast_direct || profile.mode != VerificationMode::EnforceAfterMutation {
             return None;
         }
-        if self.mutations_since_verify == 0 && !self.last_verify_failed {
+        if self.mutations_since_verify == 0 && !self.changes_failed_their_check() {
             return None;
         }
         if reply_discloses_unverified(&reply_text.to_ascii_lowercase()) {
             return None;
         }
-        let touched = if self.mutated_paths.is_empty() {
-            "files".to_string()
-        } else {
-            let shown: Vec<&str> = self
-                .mutated_paths
-                .iter()
-                .take(4)
-                .map(String::as_str)
-                .collect();
-            let more = self.mutated_paths.len().saturating_sub(shown.len());
-            if more > 0 {
-                format!("{} and {more} more", shown.join(", "))
-            } else {
-                shown.join(", ")
-            }
-        };
+        let touched = self.changed_label(4);
         Some(if self.last_verify_failed {
             format!(
                 "\n\n[Modesty: not verified. The last check run in this turn failed, so the changes to {touched} are not confirmed to work.]"
@@ -557,6 +561,74 @@ pub(crate) fn looks_like_uncomputed_accounting_totals(raw: &str, lower: &str) ->
         }
     }
     false
+}
+/// Files that `command` changes, or a `shell:` entry for a change whose target is not known.
+pub(crate) fn shell_changed_paths(command: &str) -> Vec<String> {
+    changed_paths_in(&split_shell_segments(command))
+}
+/// [`shell_changed_paths`], but only for what runs after the last check in `command`.
+pub(crate) fn shell_changed_after_check(command: &str) -> Vec<String> {
+    let segments = split_shell_segments(command);
+    let after = segments
+        .iter()
+        .rposition(|seg| is_verification_command(seg))
+        .map_or(0, |i| i + 1);
+    changed_paths_in(&segments[after..])
+}
+fn changed_paths_in(segments: &[String]) -> Vec<String> {
+    let mut paths: Vec<String> = Vec::new();
+    for seg in segments.iter().filter(|s| segment_is_likely_mutating(s)) {
+        let mut found = segment_changed_paths(seg);
+        if found.is_empty() {
+            let preview: String = seg.trim().chars().take(48).collect();
+            found.push(format!("shell:{preview}"));
+        }
+        for path in found {
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+    }
+    paths
+}
+fn segment_changed_paths(seg: &str) -> Vec<String> {
+    let parsed = parse_shell_segment(seg);
+    let words: Vec<&str> = parsed
+        .words
+        .iter()
+        .map(String::as_str)
+        .skip_while(|w| is_env_assignment(w) || w.eq_ignore_ascii_case("env"))
+        .collect();
+    let (program, args) = words.split_first().map_or(("", &[][..]), |(p, a)| (*p, a));
+    let program = program.rsplit('/').next().unwrap_or(program);
+    let is_script_flag = |a: &str| program == "sed" && matches!(a, "-e" | "-f");
+    let files: Vec<&str> = args
+        .iter()
+        .enumerate()
+        .filter(|(i, a)| !a.starts_with('-') && (*i == 0 || !is_script_flag(args[i - 1])))
+        .map(|(_, a)| *a)
+        .collect();
+    let named: &[&str] = match program {
+        // The first plain argument is the script unless `-e` or `-f` gave one.
+        "sed" if !args.iter().any(|a| is_script_flag(a)) => files.get(1..).unwrap_or(&[]),
+        "sed" | "tee" | "rm" | "touch" | "rustfmt" => &files,
+        "mv" | "cp"
+            if !args
+                .iter()
+                .any(|a| a.starts_with("-t") || a.starts_with("--target")) =>
+        {
+            files.last().map(std::slice::from_ref).unwrap_or(&[])
+        }
+        _ => &[],
+    };
+    parsed
+        .redirect_targets
+        .iter()
+        .map(String::as_str)
+        .chain(named.iter().copied())
+        .filter(|t| is_mutating_target_path(t))
+        .map(str::to_string)
+        .collect()
 }
 pub(crate) fn is_likely_mutating_shell_cmd(command: &str) -> bool {
     let lower = command.trim().to_ascii_lowercase();
@@ -908,40 +980,7 @@ fn segment_is_likely_mutating(seg: &str) -> bool {
         _ => false,
     }
 }
-pub(crate) fn is_verification_command(cmd: &str) -> bool {
-    if crate::scopes::is_verification_command(cmd) {
-        return true;
-    }
-    let is_verify_script = |token: &str| {
-        let base = token.rsplit(['/', '\\']).next().unwrap_or(token);
-        base == "ci_local.py" || base == "verify_desktop.py" || base == "check.mjs"
-    };
-    cmd.to_ascii_lowercase()
-        .split([';', '&', '|', '\n'])
-        .any(|segment| {
-            let mut words = segment.split_whitespace();
-            let Some(first) = words.next() else {
-                return false;
-            };
-            if is_verify_script(first) {
-                return true;
-            }
-            if matches!(first, "python" | "python3" | "node") {
-                if let Some(second) = words.next() {
-                    if is_verify_script(second) {
-                        return true;
-                    }
-                }
-            }
-            match first {
-                "cargo" => matches!(words.next(), Some("fmt" | "kani")),
-                "bash" | "sh" => words.next() == Some("-n"),
-                "tlc" => true,
-                "swift" => words.next() == Some("test"),
-                _ => false,
-            }
-        })
-}
+pub(crate) use modesty_effects::is_verification_command;
 /// True when a shell command runs code against a file that was changed earlier in the turn.
 ///
 /// The named checks in `is_verification_command` miss the most common real check: running

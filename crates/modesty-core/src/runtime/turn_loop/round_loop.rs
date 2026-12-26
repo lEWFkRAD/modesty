@@ -5,8 +5,9 @@ use super::message::{assistant_message, tool_message, user_message};
 use super::policy::{
     adaptive_reasoning_budget_cap, command_exercises_mutated_path, effective_compact_target,
     effective_compact_threshold, format_turn_resource_meter, full_window_message_budget,
-    overflow_compact_target, reasoning_drop_target, should_emit_tir_bypass_nudge, tir_cap_reached,
-    tir_read_advice, TurnVerifyTracker, VerifyStateUpdate,
+    overflow_compact_target, reasoning_drop_target, shell_changed_paths,
+    should_emit_tir_bypass_nudge, tir_cap_reached, tir_read_advice, TurnVerifyTracker,
+    VerifyStateUpdate,
 };
 use super::tool_waves::{
     self, execute_wave_call, PendingApprovalPaths, ToolCallEnv, ToolExecResult,
@@ -1527,15 +1528,15 @@ impl<'a> TurnRunner<'a> {
                 .note_result(&tc.name, &args, outcome.ok, &outcome.output);
         }
         let verify_state_update = verify_state_update.or_else(|| {
-            if !matches!(tc.name.as_str(), "terminal" | "exec_command") {
+            let command = terminal_command(&tc)?;
+            let runs_it =
+                |part: &str| command_exercises_mutated_path(part, &self.tracker.mutated_paths);
+            if !runs_it(&command) {
                 return None;
             }
-            let args: serde_json::Value = serde_json::from_str(&tc.arguments).ok()?;
-            let command = args.get("command")?.as_str()?;
-            if !command_exercises_mutated_path(command, &self.tracker.mutated_paths) {
-                return None;
-            }
-            Some(if outcome.ok {
+            let passed =
+                modesty_effects::result_of(&command, outcome.ok, &outcome.output, runs_it)?;
+            Some(if passed {
                 VerifyStateUpdate::VerifyPassed
             } else {
                 VerifyStateUpdate::VerifyFailed
@@ -1547,6 +1548,14 @@ impl<'a> TurnRunner<'a> {
                 || !outcome.output.contains(modesty_effects::STILL_RUNNING_NOTE)
         });
         if let Some(v) = verify_state_update {
+            // `sed -i … && bash check.sh` changes files as well as checking them.
+            if !matches!(v, VerifyStateUpdate::Mutated(_)) {
+                let changed = terminal_command(&tc).map(|c| shell_changed_paths(&c));
+                if let Some(paths) = changed.filter(|p| !p.is_empty()) {
+                    self.c.mutated = true;
+                    self.tracker.record_mutation(&paths, false);
+                }
+            }
             match v {
                 VerifyStateUpdate::Mutated(paths) => {
                     *round_mutated = true;
@@ -1686,7 +1695,9 @@ impl<'a> TurnRunner<'a> {
         if verified_diff {
             self.c.diff_verified = true;
         }
-        if !matches!(outcome.status.as_str(), "loop_blocked" | "deferred") {
+        if !matches!(outcome.status.as_str(), "loop_blocked" | "deferred")
+            && !is_failed_check(&tc, outcome.ok)
+        {
             if let Some(warn) =
                 self.c
                     .loop_guard
@@ -1769,6 +1780,17 @@ impl<'a> TurnRunner<'a> {
     }
 }
 
+/// A check that fails again while it is being fixed is work, not a tool that is stuck.
+pub(crate) fn is_failed_check(tc: &ToolCall, ok: bool) -> bool {
+    !ok && terminal_command(tc).is_some_and(|c| modesty_effects::is_verification_command(&c))
+}
+fn terminal_command(tc: &ToolCall) -> Option<String> {
+    if !matches!(tc.name.as_str(), "terminal" | "exec_command") {
+        return None;
+    }
+    let args: serde_json::Value = serde_json::from_str(tc.arguments.trim()).ok()?;
+    Some(args.get("command")?.as_str()?.to_string())
+}
 fn classify_tool_error_reflex(tool_name: &str, output: &str) -> (String, String) {
     let lower = output.to_ascii_lowercase();
     let first_line: String = output

@@ -865,7 +865,11 @@ impl EffectEngine {
                 let effective_timeout = timeout_secs
                     .unwrap_or(DEFAULT_EXEC_TIMEOUT_SECS)
                     .clamp(1, MAX_EXEC_TIMEOUT_SECS);
-                let mut cmd = build_shell_command(command);
+                let piped_check = crate::checks::PipedCheck::prepare(command);
+                let mut cmd = match &piped_check {
+                    Some(p) => crate::shell::build_command_in("bash", &p.script),
+                    None => build_shell_command(command),
+                };
                 cmd.stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .kill_on_drop(true);
@@ -1058,6 +1062,10 @@ impl EffectEngine {
                 {
                     s.push('\n');
                     s.push_str(&hint);
+                }
+                if let Some(note) = piped_check.as_ref().and_then(|p| p.note()) {
+                    s.push('\n');
+                    s.push_str(&note);
                 }
                 if !status.success() {
                     if timed_out {

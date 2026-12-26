@@ -129,27 +129,6 @@ function safeHref(raw) {
   return null;
 }
 
-function extractMsgContent(raw) {
-  if (typeof raw === 'string') return { text: raw, images: [] };
-  if (Array.isArray(raw)) {
-    const texts = [], images = [];
-    for (const part of raw) {
-      if (!part) continue;
-      if (typeof part === 'string') { texts.push(part); continue; }
-      if (part.type === 'text' && typeof part.text === 'string') {
-        texts.push(part.text);
-      } else if (part.type === 'image_url') {
-        const u = typeof part.image_url === 'string'
-          ? part.image_url
-          : (part.image_url && typeof part.image_url.url === 'string' ? part.image_url.url : '');
-        if (u) images.push(u);
-      }
-    }
-    return { text: texts.join('\n'), images };
-  }
-  return { text: raw == null ? '' : String(raw), images: [] };
-}
-
 const SRCDOC_CSP_META = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; font-src data:;">';
 
 function wrapSandboxedSrcdoc(code) {

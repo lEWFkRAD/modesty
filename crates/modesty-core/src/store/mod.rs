@@ -17,6 +17,7 @@ mod loops;
 mod prompt_pins;
 mod sentinel;
 mod sessions;
+mod subagent_owner;
 mod subagents;
 mod todos;
 mod transcript;
@@ -36,6 +37,8 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
+
+use subagent_owner::SubagentOwners;
 
 /// Add a column to an existing table, tolerating only the expected "duplicate column name"
 /// error from re-running schema initialization. Every other SQLite error is propagated so real
@@ -165,6 +168,8 @@ pub struct SessionStore {
     /// Base data directory (parent of `sessions.db`); image attachments are offloaded under
     /// `<data_dir>/attachments/<session_id>/`. `None` for in-memory stores.
     pub(crate) data_dir: Arc<Option<PathBuf>>,
+    /// Marks the subagent rows this process runs, and tells whether another row's owner is alive.
+    pub(crate) subagent_owners: Arc<SubagentOwners>,
 }
 
 impl SessionStore {
@@ -201,6 +206,7 @@ impl SessionStore {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             reader,
+            subagent_owners: Arc::new(SubagentOwners::new(data_dir.as_deref())),
             data_dir: Arc::new(data_dir),
         })
     }
@@ -212,6 +218,7 @@ impl SessionStore {
             conn: Arc::new(Mutex::new(conn)),
             reader: None,
             data_dir: Arc::new(None),
+            subagent_owners: Arc::new(SubagentOwners::new(None)),
         })
     }
 
@@ -380,6 +387,7 @@ impl SessionStore {
         migrate_add_column(conn, "sessions", "origin", "TEXT")?;
         migrate_add_column(conn, "messages", "tir_hops", "TEXT")?;
         transcript::init_schema(conn)?;
+        migrate_add_column(conn, "subagent_runs", "owner_id", "TEXT")?;
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_sessions_external_key ON sessions(external_key)",
             [],

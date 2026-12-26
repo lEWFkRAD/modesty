@@ -58,7 +58,6 @@ pub struct HindsightClient {
     turn_gate: SideServiceGate,
     /// Whether the service is healthy, and the name of its database.
     health_probe: SharedProbe<(bool, String)>,
-
 }
 
 impl HindsightClient {
@@ -83,7 +82,6 @@ impl HindsightClient {
             auto_retain: config.hindsight_auto_retain,
             turn_gate: SideServiceGate::new("hindsight"),
             health_probe: SharedProbe::new(Duration::from_millis(1500)),
-
         }
     }
 

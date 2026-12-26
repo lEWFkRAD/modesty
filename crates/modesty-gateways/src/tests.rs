@@ -4065,7 +4065,14 @@ async fn get_status_json(url: String) -> Value {
 async fn status_routes_answer_although_engine_and_memory_hang() {
     // Router keys from the environment would add Nous/OpenRouter/Gemini defaults
     // to /api/models; this test asserts the single configured fallback.
-    for k in ["NOUS_API_KEY", "NOUS_PROXY_URL", "MODESTY_NOUS_PROXY_URL", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"] {
+    for k in [
+        "NOUS_API_KEY",
+        "NOUS_PROXY_URL",
+        "MODESTY_NOUS_PROXY_URL",
+        "OPENROUTER_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+    ] {
         std::env::remove_var(k);
     }
     let hung = spawn_delayed_service(Duration::from_secs(3600)).await;

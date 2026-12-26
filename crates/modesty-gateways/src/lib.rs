@@ -450,6 +450,10 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/sessions/{id}/cancel", post(api_cancel_session_turn))
         .route("/api/sessions/{id}/messages", get(api_messages))
         .route(
+            "/api/sessions/{id}/messages/{message}/images/{index}",
+            get(routes::transcript::api_message_image),
+        )
+        .route(
             "/api/chat",
             post(api_chat).layer(axum::extract::DefaultBodyLimit::max(CHAT_BODY_LIMIT)),
         )

@@ -29,9 +29,9 @@ async function pollStatus(syncCountOnly = false) {
       if (syncCountOnly || lastRenderedSessionId !== currentSession || lastRenderedMsgCount === null) {
         lastRenderedSessionId = currentSession;
         lastRenderedMsgCount = d.session_message_count;
-      } else if (!activeAbort && !externalSyncInFlight && d.session_message_count !== lastRenderedMsgCount) {
+      } else if (!activeAbort && !externalSyncInFlight && recoveryState?.sid !== currentSession && d.session_message_count !== lastRenderedMsgCount) {
         externalSyncInFlight = true;
-        try { await selectSession(currentSession, true); } finally { externalSyncInFlight = false; }
+        try { await syncOpenSession(); } finally { externalSyncInFlight = false; }
       }
     }
   } catch(e) {}
@@ -83,7 +83,7 @@ async function loadRsi() {
     $('#rsi').textContent = `${d.total_turns || 0} turns · ${d.total_tir_hops || 0} TIR · ${(d.median_decode_tok_s || 0).toFixed(0)} t/s`;
   } catch(e) { $('#rsi').textContent = 'RSI: n/a'; }
 }
-async function refresh() { await loadSessions(); await loadRsi(); }
+async function refresh() { sessionListStale = false; await loadSessions(); await loadRsi(); }
 $('#new-session').onclick = async () => {
   const r = await apiFetch('/api/sessions', {method:'POST'});
   if (!r.ok) return;
@@ -105,58 +105,23 @@ let selectSessionEpoch = 0;
 
 async function selectSession(id, silent = false) {
   const myEpoch = ++selectSessionEpoch;
-  currentSession = id; if (!silent) toggleSidebar(false); await refresh();
+  currentSession = id; if (!silent) toggleSidebar(false);
+  const page = await fetchTranscript(id, {});
   if (myEpoch !== selectSessionEpoch) return;
+  // The conversation first: on a slow link everything else competes with it.
+  if (page && applyTranscript(id, page)) {
+    scrollChat(true);
+    loadOlderNearTop();
+  }
+  loadTodos(id);
   refreshGoalPlan(false);
-  const r = await apiFetch('/api/sessions/' + encodeURIComponent(id) + '/messages');
-  if (!r.ok || myEpoch !== selectSessionEpoch) return;
-  const msgs = await r.json();
-  if (myEpoch !== selectSessionEpoch) return;
-  lastRenderedSessionId = id;
-  lastRenderedMsgCount = Array.isArray(msgs) ? msgs.length : 0;
+  await refresh();
+}
+async function loadTodos(id) {
   try {
-    const tr = await apiFetch('/api/todos/' + encodeURIComponent(id));
-    if (tr.ok && myEpoch === selectSessionEpoch) { const td = await tr.json(); renderTodos(td.items || []); }
+    const r = await apiFetch('/api/todos/' + encodeURIComponent(id));
+    if (r.ok && currentSession === id) { const d = await r.json(); if (currentSession === id) renderTodos(d.items || []); }
   } catch (e) {}
-  if (myEpoch !== selectSessionEpoch) return;
-  const inner = $('#chat-inner'); inner.innerHTML = '';
-  const attachedOk = new Set();
-  for (const m of msgs) {
-    const c = extractMsgContent(m.content).text;
-    if (m.role === 'tool' && m.name === 'file_attach' && m.tool_call_id && c.startsWith('attached')) attachedOk.add(m.tool_call_id);
-  }
-  for (const m of msgs) {
-    if (m.role === 'system' || m.role === 'tool') continue;
-    const parsed = extractMsgContent(m.content);
-    const body = parsed.text.trim();
-    const reasoning = (m.reasoning_content || '').trim();
-    const imgs = [];
-    const seenImgs = new Set();
-    for (const u of [...(Array.isArray(m.images) ? m.images : []), ...parsed.images]) {
-      if (u && !seenImgs.has(u)) { seenImgs.add(u); imgs.push(u); }
-    }
-    const hasAttach = m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.some(tc => ((tc.function && tc.function.name) || tc.name) === 'file_attach' && attachedOk.has(tc.id));
-    if (m.role === 'assistant' && !body && !reasoning && !hasAttach && !imgs.length) continue;
-    const atts = imgs.map((url, idx) => ({ kind: 'image', name: 'image-' + (idx + 1), dataUrl: url }));
-    const div = addMessage(m.role, parsed.text, m.role === 'user', false, atts);
-    if (m.role === 'assistant' && Array.isArray(m.tool_calls)) {
-      for (const tc of m.tool_calls) {
-        const nm = (tc.function && tc.function.name) || tc.name;
-        if (nm !== 'file_attach' || !attachedOk.has(tc.id)) continue;
-        let a = {};
-        try { a = JSON.parse((tc.function && tc.function.arguments) || tc.arguments || '{}'); } catch(e) {}
-        if (a.path) addFileAttach(div, { path: a.path, label: a.label || null, name: String(a.path).split('/').pop(), size: 0 });
-      }
-    }
-    if (m.role === 'assistant' && Array.isArray(m.tir_hops)) {
-      for (const hop of m.tir_hops) addTirPill(div, hop);
-    }
-    if (m.role === 'assistant' && reasoning) {
-      attachReasoningBox(div, `Thought (${reasoning.length} chars · tap to view)`, reasoning);
-    }
-  }
-  showEmpty();
-  scrollChat(true);
 }
 
 function openImgModal(src) {
@@ -169,6 +134,18 @@ function openImgModal(src) {
 function addMessage(role, content, isUser, animate, attachments) {
   const inner = $('#chat-inner');
   inner.querySelector('.empty-hint')?.remove();
+  const div = buildMessage(role, content, isUser, animate, attachments);
+  inner.appendChild(div);
+  scrollChat(animate || isUser);
+  if (animate) setTimeout(() => div.classList.remove('entering'), 600);
+  return div;
+}
+function attachmentChip(a) {
+  const chip = document.createElement('span'); chip.className = 'msg-att-chip';
+  chip.textContent = '📎 ' + (a.name || 'file') + (a.sizeLabel ? ' · ' + a.sizeLabel : '');
+  return chip;
+}
+function buildMessage(role, content, isUser, animate, attachments) {
   const div = document.createElement('div');
   div.className = 'msg ' + (isUser ? 'user' : 'assistant') + (animate ? ' entering' : '');
   const meta = document.createElement('div'); meta.className = 'meta';
@@ -178,13 +155,14 @@ function addMessage(role, content, isUser, animate, attachments) {
     for (const a of attachments) {
       const safeImg = a.kind === 'image' ? safeImageSrc(a.dataUrl) : null;
       if (safeImg) {
-        const img = document.createElement('img'); img.className = 'msg-att-img'; img.src = safeImg; img.alt = a.name || 'image';
+        const img = document.createElement('img'); img.className = 'msg-att-img'; img.alt = a.name || 'image';
+        img.loading = 'lazy'; img.decoding = 'async';
+        img.onerror = () => img.replaceWith(attachmentChip(a));
+        img.src = safeImg;
         img.onclick = () => openImgModal(safeImg);
         attBox.appendChild(img);
       } else {
-        const chip = document.createElement('span'); chip.className = 'msg-att-chip';
-        chip.textContent = '📎 ' + (a.name || 'file') + (a.sizeLabel ? ' · ' + a.sizeLabel : '');
-        attBox.appendChild(chip);
+        attBox.appendChild(attachmentChip(a));
       }
     }
     div.appendChild(attBox);
@@ -193,9 +171,6 @@ function addMessage(role, content, isUser, animate, attachments) {
   if (isUser) body.textContent = content;
   else { body.innerHTML = renderMd(content); wireCodeCopies(body); wireHtmlCards(body); }
   div.appendChild(body);
-  inner.appendChild(div);
-  scrollChat(animate || isUser);
-  if (animate) setTimeout(() => div.classList.remove('entering'), 600);
   return div;
 }
 function addTirPill(parent, ev) {

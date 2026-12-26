@@ -295,7 +295,7 @@ fn sanitize_session_component(raw: &str) -> String {
     }
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     use std::fmt::Write as _;
     let digest = Sha256::digest(bytes);
@@ -307,7 +307,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Split `data:image/<subtype>[;params];base64,<payload>` into `(mime, payload)`.
-fn split_image_data_url(s: &str) -> Option<(&str, &str)> {
+pub(super) fn split_image_data_url(s: &str) -> Option<(&str, &str)> {
     let rest = s.strip_prefix("data:")?;
     let (meta, payload) = rest.split_once(',')?;
     let meta_lower = meta.to_ascii_lowercase();
@@ -336,7 +336,7 @@ fn extension_for_image_mime(mime: &str) -> &'static str {
     }
 }
 
-fn mime_for_image_extension(path: &Path) -> &'static str {
+pub(super) fn mime_for_image_extension(path: &Path) -> &'static str {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())

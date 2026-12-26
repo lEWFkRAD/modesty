@@ -573,6 +573,10 @@
     max-width:210px; max-height:210px; border-radius:12px; display:block; cursor:zoom-in;
     border:1px solid color-mix(in srgb, var(--accent) 30%, transparent); object-fit:cover;
   }
+  #older-btn {
+    align-self:center; padding:6px 14px; border-radius:999px; cursor:pointer; font:inherit; font-size:.76rem;
+    background:var(--panel-2); color:var(--muted); border:1px solid var(--border);
+  }
   .msg-att-chip {
     display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:999px;
     background:var(--panel-2); border:1px solid color-mix(in srgb, var(--tir) 32%, transparent);

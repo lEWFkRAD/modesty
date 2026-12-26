@@ -78,6 +78,7 @@ fn main() {
         "assets/pwa/sdoc.js",
         "assets/pwa/sheets.js",
         "assets/pwa/voice-sight.js",
+        "assets/pwa/transcript.js",
         "assets/pwa/chat.js",
     ];
     for p in PWA_PARTS {

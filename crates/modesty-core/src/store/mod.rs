@@ -5,6 +5,7 @@
 //! - [`todos`]: per-session todo checklist persistence
 //! - [`prompt_pins`]: notes pinned into earlier messages, kept across restarts
 //! - [`assets`]: the pieces of work Modesty makes, with versions and stored copies
+//! - [`transcript`]: the chat view of a session, in pages, with pictures as references
 //! - [`subagents`]: durable subagent run trace & restart reconciliation
 //!
 //! All synchronous `rusqlite` calls run on Tokio's blocking thread pool via
@@ -18,6 +19,7 @@ mod sentinel;
 mod sessions;
 mod subagents;
 mod todos;
+mod transcript;
 
 pub use assets::{
     asset_group_for_kind, legacy_artifact_id, Asset, AssetBody, AssetContent, AssetCraft,
@@ -26,6 +28,7 @@ pub use assets::{
 pub use loops::{NewOpenLoop, OpenLoop};
 pub use sentinel::SentinelSuppressionRule;
 pub(crate) use sessions::derive_session_title_from_prompt;
+pub use transcript::{ChatAttachment, ChatImage, ChatPage, ChatPageRequest, ChatRow, MessageImage};
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -376,6 +379,7 @@ impl SessionStore {
         migrate_add_column(conn, "sessions", "external_key", "TEXT")?;
         migrate_add_column(conn, "sessions", "origin", "TEXT")?;
         migrate_add_column(conn, "messages", "tir_hops", "TEXT")?;
+        transcript::init_schema(conn)?;
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_sessions_external_key ON sessions(external_key)",
             [],

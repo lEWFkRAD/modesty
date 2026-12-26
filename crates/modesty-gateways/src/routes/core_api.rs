@@ -4,16 +4,16 @@ use axum::{
     body::Bytes,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
+    response::IntoResponse,
     Json,
 };
-use modesty_core::{
-    ChatMessage, MemorySnapshot, ModestyConfig, ModestyRuntime, SessionSummary, ThinkingLevel,
-};
+use modesty_core::{MemorySnapshot, ModestyConfig, ModestyRuntime, SessionSummary, ThinkingLevel};
 use modesty_effects::{EffectDecision, EffectPolicy};
 use modesty_rsi::RsiTrainConfig;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::routes::transcript::{chat_page_json, MessagesQuery};
 use crate::{
     extract_session_origin, AutoApproveReq, CreateSessionReq, SecretSetReq, SessionCreated,
     SessionQuery,
@@ -453,10 +453,18 @@ pub(crate) async fn api_delete_session(
     Ok(Json(json!({ "ok": true, "deleted": deleted })))
 }
 
+/// The full transcript, exactly as it always was, or with `?view=chat` only what a chat
+/// screen draws: see [`crate::routes::transcript`].
 pub(crate) async fn api_messages(
     State(rt): State<Arc<ModestyRuntime>>,
     Path(id): Path<String>,
-) -> Result<Json<Vec<ChatMessage>>, (StatusCode, String)> {
+    Query(query): Query<MessagesQuery>,
+) -> Result<axum::response::Response, (StatusCode, String)> {
+    let chat_view = match query.view.as_deref() {
+        None => false,
+        Some("chat") => true,
+        Some(_) => return Err((StatusCode::BAD_REQUEST, "unknown view".to_string())),
+    };
     // History lives in the local store, not the engine, so a failure here is
     // a real store/lookup problem — surface it instead of masking it as an
     // empty session (the old `unwrap_or_default()` hid every failure).
@@ -485,8 +493,19 @@ pub(crate) async fn api_messages(
         );
         return Err((StatusCode::NOT_FOUND, "session not found".to_string()));
     }
-    match rt.sessions.get_messages(&id).await {
-        Ok(messages) => Ok(Json(messages)),
+    let loaded = if chat_view {
+        match rt.sessions.chat_page(&id, query.chat_page_request()).await {
+            Ok(Some(page)) => Ok(Json(chat_page_json(&id, page)).into_response()),
+            // Deleted since the check above.
+            Ok(None) => return Err((StatusCode::NOT_FOUND, "session not found".to_string())),
+            Err(e) => Err(e),
+        }
+    } else {
+        let messages = rt.sessions.get_messages(&id).await;
+        messages.map(|messages| Json(messages).into_response())
+    };
+    match loaded {
+        Ok(reply) => Ok(reply),
         Err(e) => {
             tracing::warn!(
                 method = "GET",

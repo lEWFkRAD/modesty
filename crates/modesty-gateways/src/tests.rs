@@ -56,6 +56,9 @@ fn web_ui_has_required_markers() {
     assert!(html.contains("/api/approvals"));
     assert!(html.contains("/api/sessions"));
     assert!(html.contains("/api/rsi/feedback"));
+    // The page never asks for the full transcript.
+    assert!(html.contains("view: 'chat'"));
+    assert!(!html.contains("/messages')"));
     assert!(html.contains("tool_call_pending"));
     assert!(html.contains("Basalt") || html.contains("basalt"));
 }

@@ -43,11 +43,17 @@ function fireHairline(cls, ms, rx) {
   hlTimers[cls] = setTimeout(() => hl.classList.remove(cls), ms);
 }
 
+/* Whether to stay at the newest message. Only scrolling up ends that: a picture that arrives
+   makes the page longer, which is not the reader moving. */
+let chatPinned = true, lastChatTop = 0;
 function updateJumpBtn() {
   const sc = $('#chat'), jb = $('#jump-bottom');
   if (!sc || !jb) return;
   const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
   jb.classList.toggle('show', dist > 160);
+  if (dist < 140) chatPinned = true;
+  else if (sc.scrollTop < lastChatTop) chatPinned = false;
+  lastChatTop = sc.scrollTop;
 }
 function scrollChat(force) {
   const sc = $('#chat'); if (!sc) return;
@@ -120,6 +126,7 @@ function toggleSidebar(force) {
   const open = force !== undefined ? force : !sb.classList.contains('open');
   sb.classList.toggle('open', open);
   scrim.classList.toggle('show', open);
+  if (open && sessionListStale) refresh();
 }
 $('#menu-btn').onclick = () => toggleSidebar();
 $('#scrim').onclick = () => toggleSidebar(false);
@@ -448,18 +455,12 @@ async function resolveSessionByText(text) {
     const list = await r.json();
     const sessions = Array.isArray(list) ? list : (list.sessions || []);
     for (const s of sessions.slice(0, 3)) {
-      const mr = await apiFetch('/api/sessions/' + encodeURIComponent(s.id) + '/messages');
-      if (!mr.ok) continue;
-      const msgs = await mr.json();
-      for (let i = msgs.length - 1; i >= 0; i--) {
-        if (msgs[i].role === 'user') {
-          const parsed = extractMsgContent(msgs[i].content);
-          const pt = parsed.text.trim();
-          const want = (text || '').trim();
-          if (want ? (pt === want || pt.startsWith(want + '\n\n[Attached ')) : pt.startsWith('Please inspect the attached')) return s.id;
-          break;
-        }
-      }
+      const page = await fetchTranscript(s.id, {});
+      const asked = page && page.messages.reverse().find(m => m.role === 'user');
+      if (!asked) continue;
+      const pt = asked.content.trim();
+      const want = (text || '').trim();
+      if (want ? (pt === want || pt.startsWith(want + '\n\n[Attached ')) : pt.startsWith('Please inspect the attached')) return s.id;
     }
   } catch (e) {}
   return null;
@@ -467,7 +468,12 @@ async function resolveSessionByText(text) {
 async function startRecovery(assistantDiv, body, sidHint, userText, partialText) {
   if (partialText) { try { body.innerHTML = renderMd(partialText); } catch (e) {} }
   noteRecovery(assistantDiv, 'Connection lost. The turn keeps running on the server — checking for its answer…');
-  recoveryState = { assistantDiv, sid: sidHint || null, userText: userText || '', tries: 0, timer: null };
+  const tx = sidHint && currentTranscript();
+  // `base` is the last row stored before this turn, and `cursor` moves on with each check.
+  recoveryState = {
+    assistantDiv, sid: sidHint || null, userText: userText || '', tries: 0, timer: null, run: 0,
+    cursor: tx ? tx.cursor : null, base: tx ? tx.lastId : 0, asked: false, finished: false, missed: false
+  };
   if (!recoveryState.sid) recoveryState.sid = await resolveSessionByText(userText);
   pollRecovery();
 }
@@ -476,38 +482,41 @@ async function pollRecovery() {
   if (!st) return;
   st.timer = null;
   st.tries++;
-  let finished = false;
+  const run = ++st.run;
   if (st.sid) {
     try {
-      const r = await apiFetch('/api/sessions/' + encodeURIComponent(st.sid) + '/messages');
-      if (r.ok) {
-        const msgs = await r.json();
-        let lastUser = -1;
-        msgs.forEach((m, i) => { if (m.role === 'user') lastUser = i; });
-        for (let i = msgs.length - 1; i > lastUser; i--) {
-          if (msgs[i].role === 'assistant' && extractMsgContent(msgs[i].content).text.trim()) {
-            finished = true;
-            break;
-          }
+      const page = await fetchTranscript(st.sid, st.cursor ? { after: st.cursor } : {});
+      if (page && recoveryState === st) {
+        st.cursor = page.cursor;
+        for (const m of page.messages) {
+          if (m.id <= st.base) continue;
+          if (m.role === 'user') { st.asked = true; st.finished = false; }
+          else if (st.asked && m.content.trim()) st.finished = true;
         }
+        if (activeAbort || !applyTranscript(st.sid, page)) st.missed = true;
       }
     } catch (e) {}
   } else if (st.tries % 4 === 0) {
     st.sid = await resolveSessionByText(st.userText);
   }
   if (recoveryState !== st) return;
-  if (finished) {
+  // Never redraw under a turn that is streaming here: look again when it is done.
+  if (st.finished && !activeAbort) {
     const sid = st.sid;
     recoveryState = null;
-    noteRecovery(st.assistantDiv, 'Answer recovered — reloading the conversation.');
-    if (!currentSession || currentSession === sid) {
-      currentSession = sid;
+    if (currentSession === sid && !st.missed) {
+      st.assistantDiv.remove();
+      loadTodos(sid);
+    } else if (!currentSession || currentSession === sid) {
+      noteRecovery(st.assistantDiv, 'Answer recovered — reloading the conversation.');
       try { await selectSession(sid); } catch (e) {}
     }
     try { refresh(); } catch (e) {}
     refreshGoalPlan(false);
     return;
   }
+  // Coming back to the page starts another check, which then keeps the schedule.
+  if (run !== st.run) return;
   if (st.tries >= 80) {
     noteRecovery(st.assistantDiv, 'Still no finished answer after 4 minutes. The turn may have failed — reopen the session to see its true state.');
     recoveryState = null;

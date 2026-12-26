@@ -10,5 +10,6 @@ pub(crate) mod setup;
 pub(crate) mod sites;
 pub(crate) mod studio;
 pub(crate) mod themes;
+pub(crate) mod transcript;
 pub(crate) mod tui;
 pub(crate) mod updates;

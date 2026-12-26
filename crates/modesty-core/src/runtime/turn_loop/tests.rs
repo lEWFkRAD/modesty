@@ -29,7 +29,9 @@ mod turn_loop_transport_tests {
     use crate::events::{BasaltStatus, GoalState};
     use crate::llm::{BoxFuture, LlmError, LlmTransport, TurnCompletion};
     use crate::runtime::turn_loop::message::{assistant_message, user_message};
-    use crate::runtime::turn_loop::policy::full_window_message_budget;
+    use crate::runtime::turn_loop::policy::{
+        full_window_message_budget, shell_changed_after_check, shell_changed_paths,
+    };
     use crate::subagents::{SubagentDetail, SubagentSpawnRequest, SubagentTraceEvent};
     use crate::tool_adapt::ModelProfile;
     use modesty_secrets::SecretVault;
@@ -1340,6 +1342,130 @@ mod turn_loop_transport_tests {
             results.iter().all(|r| !r.contains("LOOP GUARD")),
             "{results:?}"
         );
+    }
+    /// Run `commands` one round at a time in a folder with a real check script, let the model
+    /// say it is finished, and return the reply the reader sees.
+    #[cfg(unix)]
+    async fn reply_after(commands: &[&str]) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("app.conf"), "ready\n").unwrap();
+        std::fs::write(
+            dir.path().join("check.sh"),
+            "if grep -q ready app.conf; then echo PASS; else echo no; exit 3; fi\n",
+        )
+        .unwrap();
+        let mut cfg = test_config(&dir, "off");
+        cfg.auto_approve = true;
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let mut replies = Vec::new();
+        for (i, command) in commands.iter().enumerate() {
+            let mut c = text_completion("", "");
+            c.tool_calls.push(ToolCall {
+                id: format!("call_{i}"),
+                name: "terminal".into(),
+                arguments: json!({ "command": command }).to_string(),
+                extra_content: None,
+            });
+            replies.push(ScriptedResponse::ok(c));
+        }
+        for n in ["one", "two", "three", "four"] {
+            replies.push(ScriptedResponse::ok(text_completion(
+                &format!("The setting is changed, version {n}."),
+                "",
+            )));
+        }
+        rt.basalt
+            .set_transport_override(Some(Arc::new(InMemoryTransport::new(replies))));
+        let sid = rt.create_session().await;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let trace = rt.run_turn(&sid, "Change the setting", tx).await.unwrap();
+        trace.response_preview
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_check_behind_a_pipe_is_not_reported_as_verified() {
+        const BREAK: &str = "sed -i.bak 's/.*/broken/' app.conf";
+        const KEEP: &str = "sed -i.bak 's/.*/ready now/' app.conf";
+        for (commands, want) in [
+            // The check failed, whatever `tail` says.
+            (vec![BREAK, "bash check.sh 2>&1 | tail -1"], Some("failed")),
+            (vec![BREAK, "bash check.sh; echo EXIT:$?"], Some("failed")),
+            // Changed after the check, in the next command or in the same one.
+            (
+                vec!["bash check.sh | tail -1", BREAK],
+                Some("no check passed"),
+            ),
+            (
+                vec!["bash check.sh && sed -i.bak 's/.*/broken/' app.conf"],
+                Some("no check passed"),
+            ),
+            // Changed and checked in one command, and the check failed.
+            (
+                vec!["sed -i.bak 's/.*/broken/' app.conf && bash check.sh"],
+                Some("changes to app.conf are not confirmed"),
+            ),
+            // Nothing was changed, so the failure is just what the check said.
+            (
+                vec!["mkdir empty && cd empty && bash ../check.sh 2>&1 | tail -1"],
+                None,
+            ),
+            // The check passed after the change.
+            (vec![KEEP, "bash check.sh 2>&1 | tail -1"], None),
+            (vec![KEEP, "bash check.sh; echo EXIT:$?"], None),
+            (
+                vec!["sed -i.bak 's/.*/ready now/' app.conf && bash check.sh; echo EXIT:$?"],
+                None,
+            ),
+        ] {
+            let reply = reply_after(&commands).await;
+            match want {
+                Some(text) => assert!(
+                    reply.contains("not verified") && reply.contains(text),
+                    "{commands:?}: {reply}"
+                ),
+                None => assert!(!reply.contains("not verified"), "{commands:?}: {reply}"),
+            }
+        }
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_unverified_notice_names_files_and_not_shell_commands() {
+        let reply = reply_after(&["sed -i.bak 's/.*/broken/' app.conf"]).await;
+        assert!(reply.contains("This turn changed app.conf and"), "{reply}");
+        let reply = reply_after(&["python3 -c 'open(\"app.conf\",\"w\").write(\"x\")'"]).await;
+        assert!(
+            reply.contains("This turn changed files in the terminal and"),
+            "{reply}"
+        );
+    }
+    #[test]
+    fn terminal_changes_are_named_by_file() {
+        for (command, want) in [
+            (
+                "sed -i 's/a/b/' src/a.rs src/b.rs",
+                &["src/a.rs", "src/b.rs"][..],
+            ),
+            ("sed -i -e 's/x.py/y.py/' app.conf", &["app.conf"]),
+            (
+                "cat > src/main.py <<< x && rm old.py",
+                &["src/main.py", "old.py"],
+            ),
+            ("cp a.rs b.rs; mv c.rs d.rs", &["b.rs", "d.rs"]),
+            ("echo x | tee conf.toml", &["conf.toml"]),
+            ("git apply fix.patch", &["shell:git apply fix.patch"]),
+            ("cargo test 2>&1 | tee out.log", &[]),
+            ("ls > /tmp/list.json", &[]),
+        ] {
+            assert_eq!(shell_changed_paths(command), want, "{command}");
+        }
+        for (command, want) in [
+            ("sed -i s/a/b/ a.rs && cargo test", &[][..]),
+            ("cargo test && git add -A && git commit -m done", &[]),
+            ("cargo test 2>&1 | tee out.log; rm -rf target/x", &[]),
+            ("cargo test && sed -i s/a/b/ a.rs", &["a.rs"]),
+        ] {
+            assert_eq!(shell_changed_after_check(command), want, "{command}");
+        }
     }
     #[test]
     fn vision_inspect_prompt_detection() {

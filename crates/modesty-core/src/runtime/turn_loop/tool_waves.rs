@@ -1,6 +1,6 @@
 use super::policy::{
     is_likely_mutating_shell_cmd, is_verifiable_code_path, is_verification_command,
-    VerifyStateUpdate,
+    shell_changed_after_check, shell_changed_paths, VerifyStateUpdate,
 };
 use crate::config::ThinkingLevel;
 use crate::events::StreamEvent;
@@ -607,17 +607,24 @@ fn compute_verify_state_update(
             (!paths.is_empty()).then_some(VerifyStateUpdate::Mutated(paths))
         }
         EffectRequest::ExecCommand { command, .. } if is_verification_command(command) => {
-            Some(if outcome.ok {
-                VerifyStateUpdate::VerifyPassed
-            } else {
-                VerifyStateUpdate::VerifyFailed
-            })
+            // A check says nothing about what the same command changed after it.
+            let changed_after = shell_changed_after_check(command);
+            if outcome.ok && !changed_after.is_empty() {
+                return Some(VerifyStateUpdate::Mutated(changed_after));
+            }
+            match modesty_effects::check_result(command, outcome.ok, &outcome.output) {
+                Some(true) => Some(VerifyStateUpdate::VerifyPassed),
+                Some(false) => Some(VerifyStateUpdate::VerifyFailed),
+                None => {
+                    let changed = shell_changed_paths(command);
+                    (!changed.is_empty()).then_some(VerifyStateUpdate::Mutated(changed))
+                }
+            }
         }
         EffectRequest::ExecCommand { command, .. }
             if outcome.ok && is_likely_mutating_shell_cmd(command) =>
         {
-            let preview: String = command.trim().chars().take(48).collect();
-            Some(VerifyStateUpdate::Mutated(vec![format!("shell:{preview}")]))
+            Some(VerifyStateUpdate::Mutated(shell_changed_paths(command)))
         }
         _ => None,
     }

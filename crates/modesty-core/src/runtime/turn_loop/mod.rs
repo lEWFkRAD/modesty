@@ -34,6 +34,7 @@ pub(crate) use policy::{
     effective_compact_target, effective_compact_threshold, format_subagent_resource_meter,
     full_window_message_budget, overflow_compact_target,
 };
+pub(crate) use round_loop::is_failed_check;
 pub(crate) use shell_reads::{is_read_only_shell_cmd, is_waiting_shell_cmd};
 use tokio::sync::mpsc::UnboundedSender;
 use turn_setup::{prepare_runner, TurnStartParams};

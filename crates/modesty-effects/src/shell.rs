@@ -30,9 +30,16 @@ pub const SCRUBBED_SHELL_ENV_VARS: &[&str] = &[
 /// Windows with `CREATE_NO_WINDOW` so background commands do not flash consoles),
 /// stripping known secret environment variables before spawn.
 pub fn build_shell_command(command: &str) -> tokio::process::Command {
+    build_command_in("sh", command)
+}
+
+/// [`build_shell_command`] with a named POSIX shell. Windows always uses PowerShell.
+pub(crate) fn build_command_in(shell: &str, command: &str) -> tokio::process::Command {
+    #[cfg(windows)]
+    let _ = shell;
     #[cfg(unix)]
     let mut cmd = {
-        let mut c = tokio::process::Command::new("sh");
+        let mut c = tokio::process::Command::new(shell);
         c.arg("-c").arg(command).process_group(0);
         c
     };

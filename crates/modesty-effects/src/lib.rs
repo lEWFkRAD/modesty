@@ -2,6 +2,7 @@
 //! applier with backup snapshots, approval queue, and append-only SQLite audit log.
 
 mod audit;
+mod checks;
 mod diff;
 mod engine;
 mod hooks;
@@ -18,6 +19,7 @@ mod tests;
 pub use audit::{
     compute_audit_hash, sha256_hex, AuditLog, AuditRecord, AuditVerifyReport, AUDIT_GENESIS_HASH,
 };
+pub use checks::{check_result, is_verification_command, result_of, PIPED_STATUS_NOTE};
 pub use diff::apply_unified_diff;
 pub use engine::{EffectEngine, EffectHeartbeat, STILL_RUNNING_NOTE};
 pub use hooks::{

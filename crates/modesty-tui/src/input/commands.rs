@@ -1,5 +1,5 @@
 use super::{
-    apply_scope_selection, format_audit_verify_report, launch_chat_turn, open_artifacts_modal,
+    apply_scope_selection, launch_chat_turn, open_artifacts_modal,
     open_bg_tasks_modal, open_command_palette, open_model_picker, open_scope_picker,
     open_sentinel_drawer, open_session_picker, open_subagents_modal, open_theme_picker,
     open_update_modal, short_id,

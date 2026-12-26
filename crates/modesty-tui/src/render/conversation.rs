@@ -1,3 +1,5 @@
+use super::transcript::{FrameTime, Sources, Transcript};
+use crate::markdown::ConversationBuild;
 use crate::*;
 use ratatui::{
     layout::{Alignment, Rect},
@@ -15,6 +17,16 @@ pub(crate) fn wrapped_line_rows(line: &Line<'_>, width: usize) -> usize {
 }
 
 pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppState) {
+    render_conversation_at(f, area, state, FrameTime::current());
+}
+
+/// Paint the conversation pane as it looks at `time`.
+pub(crate) fn render_conversation_at(
+    f: &mut Frame,
+    area: Rect,
+    state: &mut AppState,
+    time: FrameTime,
+) {
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -36,7 +48,7 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
 
     // Brand emblem tier + breathing phase, shared by the welcome splash and
     // the persistent conversation emblem band below.
-    let anim = state.anim_secs();
+    let anim = time.now.duration_since(state.started_at).as_secs_f32();
     let breathe = if state.motion_enabled {
         ((anim * 1.9).sin() + 1.0) * 0.5
     } else {
@@ -176,7 +188,7 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
         state.scrollbar_area = None;
         state.transcript_area = None;
         state.transcript_header_rows = 0;
-        state.transcript_header_lines = Vec::new();
+        state.transcript = Transcript::default();
         state.selection = None;
         return;
     }
@@ -186,82 +198,26 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
     let previous_area = state.transcript_area;
     let msg_area = inner;
     state.transcript_area = Some(msg_area);
-    let built = activity_build(state);
-    let mut lines = built.lines;
-    let mut slots = built.slots;
-    let mut hits = built.hits;
-    let header_line_count = header_lines.as_ref().map_or(0, Vec::len);
-    if let Some(header) = header_lines {
-        // Snapshot the plain text before the lines move into the merged
-        // transcript, so selection can walk the header too.
-        state.transcript_header_lines = header
-            .iter()
-            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
-            .collect();
-        let mut merged = header;
-        merged.append(&mut lines);
-        lines = merged;
-        for slot in &mut slots {
-            slot.start_line_idx += header_line_count;
-        }
-        for hit in &mut hits {
-            hit.line_idx += header_line_count;
-        }
-    } else {
-        state.transcript_header_lines = Vec::new();
-    }
-    // In-transcript search highlighting & match row tracking (`Ctrl+R` / `/find`)
     let inner_width = msg_area.width.max(1) as usize;
     let inner_height = msg_area.height.max(1) as usize;
-    let row_counts: Vec<usize> = lines
-        .iter()
-        .map(|l| crate::wrap::hanging_row_count(l, inner_width))
-        .collect();
-    if state.search.active && !state.search.query.trim().is_empty() {
-        let q = state.search.query.clone();
-        let mut match_rows = Vec::new();
-        let mut cur_vis_row = 0usize;
-        for (li, line) in lines.iter().enumerate() {
-            let plain: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-            if crate::artifacts::find_ascii_ci(&plain, q.trim().to_ascii_lowercase().as_bytes(), 0)
-                .is_some()
-            {
-                match_rows.push(cur_vis_row);
-            }
-            cur_vis_row += row_counts[li];
-        }
-        state.search.match_rows = match_rows;
-        if !state.search.match_rows.is_empty() {
-            state.search.current_match = state
-                .search
-                .current_match
-                .min(state.search.match_rows.len() - 1);
-            let active_row = state.search.match_rows[state.search.current_match];
-            let mut cur_r = 0usize;
-            for (li, line) in lines.iter_mut().enumerate() {
-                let (hl, _) = crate::palette_search::highlight_search_in_line(
-                    line,
-                    &q,
-                    pal,
-                    cur_r == active_row,
-                );
-                *line = hl;
-                cur_r += row_counts[li];
-            }
-        }
+    let mut transcript = std::mem::take(&mut state.transcript);
+    let src = Sources::of(state, time);
+    transcript.update(&src, header_lines.unwrap_or_default());
+    // In-transcript search match rows (`Ctrl+R` / `/find`)
+    let match_rows = if src.look.searching {
+        transcript.find(&state.search.query, &src)
     } else {
-        state.search.match_rows.clear();
+        Vec::new()
+    };
+    state.search.match_rows = match_rows;
+    if !state.search.match_rows.is_empty() {
+        state.search.current_match = state
+            .search
+            .current_match
+            .min(state.search.match_rows.len() - 1);
     }
-    // Selection counts rows from `build_conversation_lines` only; the header
-    // sits in front of those lines, so its wrapped height is the offset.
-    state.transcript_header_rows = row_counts[..header_line_count].iter().sum();
-    // selected_text walks this snapshot before rebuilding the raw transcript.
-    // Cover every selectable row with the actual projected lines so its bounded
-    // walk never reaches the unprojected fallback, even for animated rows.
-    if state.messages.iter().any(|m| !m.effects.is_empty()) {
-        state.transcript_header_lines = lines.iter().map(|l| l.to_string()).collect();
-    }
-    let visual_rows: usize = row_counts.iter().sum();
+    state.transcript_header_rows = transcript.header_rows();
+    let visual_rows = transcript.rows();
     let max_scroll = visual_rows.saturating_sub(inner_height);
     if std::mem::take(&mut state.ease.changed)
         && state.scroll > 0
@@ -283,10 +239,8 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
             .last()
             .filter(|m| m.role == Some(Role::System))
             .map_or(0, |m| m.text.split('\n').count());
-        let first = lines.len().saturating_sub(note_lines);
-        let note_rows: usize = row_counts[first..].iter().sum();
-        if note_rows > inner_height {
-            let top_row: usize = row_counts[..first].iter().sum();
+        let top_row = transcript.row_from_end(note_lines);
+        if visual_rows - top_row > inner_height {
             state.scroll = max_scroll.saturating_sub(top_row);
             state.scroll_target = None;
         }
@@ -303,40 +257,34 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
     }
     let top_visual_row = max_scroll.saturating_sub(state.scroll);
 
-    // Slice to the visible viewport before constructing Paragraph — eliminates the u16::MAX (65,535-row) ceiling
-    // and keeps long conversation layout O(viewport).
-    let mut prefix_rows = 0usize;
-    let mut first_idx = 0usize;
-    for (i, &rc) in row_counts.iter().enumerate() {
-        if prefix_rows + rc > top_visual_row {
-            first_idx = i;
-            break;
+    // Only the lines on screen are copied and wrapped again, so a frame costs
+    // the same however long the transcript is.
+    let viewport = top_visual_row..top_visual_row.saturating_add(inner_height);
+    // Scrolling moved after `src` was made, so read the state again.
+    let src = Sources::of(state, time);
+    let mut visible_lines = transcript.lines_in(viewport.clone(), &src);
+    if let Some(&active_row) = state.search.match_rows.get(state.search.current_match) {
+        for v in &mut visible_lines {
+            let (hl, _) = crate::palette_search::highlight_search_in_line(
+                &v.line,
+                &state.search.query,
+                pal,
+                v.top == active_row,
+            );
+            v.line = hl;
         }
-        prefix_rows += rc;
-        first_idx = i + 1;
     }
-    let sub_offset = top_visual_row.saturating_sub(prefix_rows);
-    let needed_rows = sub_offset.saturating_add(inner_height).saturating_add(2);
-    let mut accum = 0usize;
-    let mut end_idx = first_idx;
-    while end_idx < lines.len() && accum < needed_rows {
-        accum += row_counts[end_idx];
-        end_idx += 1;
-    }
-    let visible_lines: Vec<Line<'static>> = if first_idx < end_idx {
-        lines[first_idx..end_idx].to_vec()
-    } else {
-        Vec::new()
-    };
 
     // Lines are wrapped here, not by the Paragraph, so continuation rows keep
     // a hanging indent. Each painted row already fits the pane.
     let visible_rows: Vec<Line<'static>> = visible_lines
         .iter()
-        .flat_map(|l| crate::wrap::hanging_rows(l, inner_width))
+        .flat_map(|v| (v.top..).zip(crate::wrap::hanging_rows(&v.line, inner_width)))
+        .filter(|(row, _)| viewport.contains(row))
+        .map(|(_, line)| line)
         .collect();
-    let para = Paragraph::new(visible_rows).scroll((sub_offset.min(u16::MAX as usize) as u16, 0));
-    f.render_widget(para, msg_area);
+    let row_texts: Vec<String> = visible_rows.iter().map(Line::to_string).collect();
+    f.render_widget(Paragraph::new(visible_rows), msg_area);
 
     // Whisper-thin glassy proportional right-edge scrollbar (lives in the right margin
     // outside `msg_area` so transcript wrapping and copy/selection never shift).
@@ -357,7 +305,10 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
         } else if state.motion_enabled {
             state
                 .last_scroll_at
-                .map(|t| (1.0 - t.elapsed().as_secs_f32() / 0.85).clamp(0.0, 1.0))
+                .map(|t| {
+                    let age = time.now.duration_since(t).as_secs_f32();
+                    (1.0 - age / 0.85).clamp(0.0, 1.0)
+                })
                 .unwrap_or(0.0)
         } else {
             0.0
@@ -390,19 +341,13 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
     }
 
     // Record clickable screen hit regions and OSC 8 hyperlinks for visible lines.
-    let vp_top = top_visual_row;
-    let vp_bot = top_visual_row.saturating_add(inner_height);
-    for hit in hits {
-        if hit.line_idx >= row_counts.len() {
-            continue;
-        }
-        let line_top: usize = row_counts[..hit.line_idx].iter().sum();
-        if line_top >= vp_top && line_top < vp_bot {
-            let y = msg_area.y.saturating_add((line_top - vp_top) as u16);
-            state
-                .frame_hits
-                .push((Rect::new(msg_area.x, y, msg_area.width, 1), hit.action));
-        }
+    let (vp_top, vp_bot) = (viewport.start, viewport.end);
+    for (row, hit) in transcript.hits_in(viewport.clone()) {
+        let y = msg_area.y.saturating_add((row - vp_top) as u16);
+        state.frame_hits.push((
+            Rect::new(msg_area.x, y, msg_area.width, 1),
+            hit.action.clone(),
+        ));
     }
 
     // Extract visible URLs (`https://...` / `http://...`) for click-copy and OSC 8 hyperlinks.
@@ -410,40 +355,32 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
         || state.pending().is_some()
         || (state.input.starts_with('/') && !state.input.contains(' '));
     if !suppress_overlays {
-        let mut abs_r: usize = row_counts[..first_idx].iter().sum();
-        for line in &visible_lines {
-            for vr in crate::wrap::hanging_row_texts(line, inner_width) {
-                if abs_r >= vp_top && abs_r < vp_bot {
-                    let y = msg_area.y.saturating_add((abs_r - vp_top) as u16);
-                    for (col_off, url) in extract_urls_in_row(&vr) {
-                        let x = msg_area.x.saturating_add(col_off as u16);
-                        let w =
-                            (display_width(&url) as u16).min(msg_area.right().saturating_sub(x));
-                        if w > 0 {
-                            let hit_action = if let Some(raw_path) = url.strip_prefix("file://") {
-                                crate::artifacts::inline::LineHitAction::ViewFile(
-                                    std::path::PathBuf::from(raw_path),
-                                )
-                            } else {
-                                crate::artifacts::inline::LineHitAction::OpenUrl(url.clone())
-                            };
-                            state.frame_hits.push((Rect::new(x, y, w, 1), hit_action));
-                            if !state.no_color {
-                                state.frame_links.push(
-                                    crate::artifacts::term_gfx::HyperlinkOverlay {
-                                        x,
-                                        y,
-                                        text: url.clone(),
-                                        url,
-                                        fg: pal.tir,
-                                        bg: pal.bg,
-                                    },
-                                );
-                            }
-                        }
+        for (y, text) in (msg_area.y..).zip(&row_texts) {
+            for (col_off, url) in extract_urls_in_row(text) {
+                let x = msg_area.x.saturating_add(col_off as u16);
+                let w = (display_width(&url) as u16).min(msg_area.right().saturating_sub(x));
+                if w > 0 {
+                    let hit_action = if let Some(raw_path) = url.strip_prefix("file://") {
+                        crate::artifacts::inline::LineHitAction::ViewFile(std::path::PathBuf::from(
+                            raw_path,
+                        ))
+                    } else {
+                        crate::artifacts::inline::LineHitAction::OpenUrl(url.clone())
+                    };
+                    state.frame_hits.push((Rect::new(x, y, w, 1), hit_action));
+                    if !state.no_color {
+                        state
+                            .frame_links
+                            .push(crate::artifacts::term_gfx::HyperlinkOverlay {
+                                x,
+                                y,
+                                text: url.clone(),
+                                url,
+                                fg: pal.tir,
+                                bg: pal.bg,
+                            });
                     }
                 }
-                abs_r += 1;
             }
         }
     }
@@ -459,13 +396,10 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
         && !slash_open
     {
         let bg_rgb = rgb_of(pal.bg).unwrap_or((24, 24, 28));
-        let vp_top = top_visual_row;
-        let vp_bot = top_visual_row.saturating_add(inner_height);
-        for slot in slots {
-            if slot.rows == 0 || slot.cols == 0 || slot.start_line_idx > row_counts.len() {
+        for (slot_top, slot) in transcript.slots_in(viewport.clone()) {
+            if slot.rows == 0 || slot.cols == 0 {
                 continue;
             }
-            let slot_top: usize = row_counts[..slot.start_line_idx].iter().sum();
             let slot_bot = slot_top.saturating_add(slot.rows);
             let vis_top = slot_top.max(vp_top);
             let vis_bot = slot_bot.min(vp_bot);
@@ -495,7 +429,7 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
             state
                 .frame_overlays
                 .push(crate::artifacts::term_gfx::ImageOverlay {
-                    artifact_id: slot.artifact_id,
+                    artifact_id: slot.artifact_id.clone(),
                     rect: Rect::new(x, y, w, h),
                     crop: crate::artifacts::term_gfx::PixelCrop {
                         x: 0,
@@ -517,14 +451,14 @@ pub(crate) fn render_conversation(f: &mut Frame, area: Rect, state: &mut AppStat
             paint_selection_highlight(
                 f,
                 msg_area,
-                &lines,
-                &row_counts,
-                top_visual_row,
+                viewport.start..viewport.end.min(visual_rows),
                 &sel,
                 sel_style,
             );
         }
     }
+    transcript.trim(viewport, &Sources::of(state, time));
+    state.transcript = transcript;
 }
 
 /// Extract `(display_col_offset, url)` pairs for `https://` or `http://` links on a visual row.
@@ -564,14 +498,13 @@ fn extract_urls_in_row(row: &str) -> Vec<(usize, String)> {
     }
     out
 }
-pub(crate) fn activity_build(state: &AppState) -> crate::markdown::ConversationBuild {
+/// Fold the finished tool rows of a turn into its header line.
+pub(crate) fn fold_activity(mut b: ConversationBuild, src: &Sources<'_>) -> ConversationBuild {
     use crate::artifacts::inline::LineHitAction::{ToggleEffect, ToggleTurn};
     // Use the normal output renderer without opening private reasoning or
     // changing the user's individual disclosure choices.
-    let show =
-        state.dark.expanded || (state.search.active && !state.search.query.trim().is_empty());
-    let mut b = crate::markdown::build_conversation_lines_full(state);
-    if show || state.thinking_visible || b.hits.is_empty() {
+    let show = src.look.activity_expanded || src.look.searching;
+    if show || src.look.thinking_visible || b.hits.is_empty() {
         return b;
     }
     // Tool hits identify exact source rows, even when replies, files or
@@ -582,13 +515,13 @@ pub(crate) fn activity_build(state: &AppState) -> crate::markdown::ConversationB
     for hit in &b.hits {
         match hit.action {
             ToggleTurn(i) => {
-                header = (!state.expanded_turns.contains(&i)).then_some(hit.line_idx);
+                header = (!src.expanded_turns.contains(&i)).then_some(hit.line_idx);
                 folded = 0;
             }
             ToggleEffect(i, j) => {
                 let Some(h) = header else { continue };
-                let e = &state.messages[i].effects[j];
-                if e.running || !e.ok || state.expanded_effects.contains(&(i, j)) {
+                let e = &src.messages[i].effects[j];
+                if e.running || !e.ok || src.expanded_effects.contains(&(i, j)) {
                     continue;
                 }
                 hidden[hit.line_idx] = true;
@@ -600,7 +533,7 @@ pub(crate) fn activity_build(state: &AppState) -> crate::markdown::ConversationB
                 if folded <= 3 {
                     spans.push(Span::styled(
                         format!(" · {}", e.tool),
-                        Style::default().fg(state.palette().muted),
+                        Style::default().fg(src.pal.muted),
                     ));
                 } else if folded == 4 {
                     spans.push(Span::raw(" …"));
@@ -664,7 +597,9 @@ mod activity_tests {
         s
     }
     fn text(s: &mut AppState) -> String {
-        activity_build(s)
+        let src = Sources::of(s, FrameTime::current());
+        let all = 0..s.messages.len();
+        fold_activity(crate::markdown::build_message_lines(&src, all), &src)
             .lines
             .iter()
             .map(|l| l.to_string())

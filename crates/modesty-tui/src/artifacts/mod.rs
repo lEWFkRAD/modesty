@@ -950,6 +950,14 @@ pub(crate) fn extract_artifacts_from_state(state: &AppState) -> Vec<ArtifactItem
 }
 
 pub(crate) fn extract_path_from_effect_detail(detail: &str) -> Option<PathBuf> {
+    path_from_effect_detail(detail, Path::is_file)
+}
+
+/// The same with the caller's own check for an existing file.
+pub(crate) fn path_from_effect_detail(
+    detail: &str,
+    is_file: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
     let trimmed = detail.trim();
     if trimmed.is_empty() {
         return None;
@@ -960,11 +968,11 @@ pub(crate) fn extract_path_from_effect_detail(detail: &str) -> Option<PathBuf> {
         .unwrap_or(trimmed)
         .trim_matches(|c| c == '"' || c == '\'' || c == ',' || c == ';');
     let p = expand_tilde_path(Path::new(first_token));
-    if p.is_file() {
+    if is_file(&p) {
         return Some(p);
     }
     let full = expand_tilde_path(Path::new(trimmed.trim_matches(|c| c == '"' || c == '\'')));
-    full.is_file().then_some(full)
+    is_file(&full).then_some(full)
 }
 
 /// Returns true if an HTML snippet has layout/styling/graphics that benefit from

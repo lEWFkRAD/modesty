@@ -1,9 +1,10 @@
+use crate::render::transcript::{block_end, continues_turn, Sources};
 use crate::*;
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
 };
-use std::time::Instant;
+use std::ops::Range;
 use unicode_width::UnicodeWidthChar;
 
 // ---------------------------------------------------------------------------
@@ -378,7 +379,7 @@ pub(crate) fn push_markdown_lines(
             if let (Some(kind), Some(ctx)) = (detected_kind, inline_ctx) {
                 let pfx = take_prefix(&mut is_first);
                 if !closed && is_streaming {
-                    let spin = ctx.spinner.unwrap_or("⠋");
+                    let spin = ctx.src.spinner().unwrap_or("⠋");
                     out.lines.push(Line::from(vec![
                         pfx,
                         Span::styled(
@@ -512,7 +513,8 @@ pub(crate) fn push_markdown_lines(
                             && !raw_p.starts_with("data:")
                         {
                             let p = expand_tilde_path(std::path::Path::new(raw_p));
-                            if p.is_file() && classify_path_kind(&p) == ArtifactKind::Image {
+                            if ctx.src.is_file(&p) && classify_path_kind(&p) == ArtifactKind::Image
+                            {
                                 let title = if alt.is_empty() {
                                     p.file_name().and_then(|n| n.to_str()).unwrap_or("Image")
                                 } else {
@@ -1225,35 +1227,27 @@ pub(crate) struct ConversationBuild {
     pub(crate) hits: Vec<crate::artifacts::inline::LineHitTag>,
 }
 
+/// Every transcript line, without folding, for tests that look at the content.
 #[cfg(test)]
 pub(crate) fn build_conversation_lines(state: &AppState) -> Vec<Line<'static>> {
-    build_conversation_lines_full(state).lines
+    let src = Sources::of(state, crate::render::transcript::FrameTime::current());
+    build_message_lines(&src, 0..state.messages.len()).lines
 }
 
-pub(crate) fn build_conversation_lines_full(state: &AppState) -> ConversationBuild {
-    let pal = state.palette();
+/// Lines of the messages in `range`, which holds whole turns.
+pub(crate) fn build_message_lines(src: &Sources<'_>, range: Range<usize>) -> ConversationBuild {
+    let pal = src.pal;
+    let look = src.look;
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut slots: Vec<crate::artifacts::inline::InlineImageSlot> = Vec::new();
     let mut hits: Vec<crate::artifacts::inline::LineHitTag> = Vec::new();
-    let msg_count = state.messages.len();
-    let now = Instant::now();
-    let anim_secs = state.anim_secs();
-    let pane_width = state.transcript_area.map_or(80, |r| r.width as usize);
-
-    let spinner = state
-        .motion_enabled
-        .then(|| SPINNER_FRAMES[(anim_secs * 10.0) as usize % SPINNER_FRAMES.len()]);
-    let messages = &state.messages;
-    // A turn is a run of assistant messages, one per tool round; a footer ends it.
-    let continues_turn = |i: usize| {
-        i > 0
-            && messages[i].role == Some(Role::Assistant)
-            && messages[i - 1].role == Some(Role::Assistant)
-            && messages[i - 1].footer.is_none()
-    };
+    let messages = src.messages;
+    let msg_count = messages.len();
+    let pane_width = look.pane_width;
+    let continues_turn = |i: usize| continues_turn(messages, i);
     let visible_chars_of = |i: usize| {
         let total = messages[i].total_chars();
-        if i + 1 == msg_count && state.motion_enabled && state.smooth_reveal {
+        if i + 1 == msg_count && look.motion_enabled && look.smooth_reveal {
             messages[i].revealed_chars.min(total)
         } else {
             total
@@ -1264,16 +1258,23 @@ pub(crate) fn build_conversation_lines_full(state: &AppState) -> ConversationBui
     // Reasoning that is still being written has its own animated row.
     let live_thought = |i: usize| {
         i + 1 == msg_count
-            && !state.thinking_visible
-            && state.motion_enabled
-            && state.is_streaming()
+            && !look.thinking_visible
+            && look.motion_enabled
+            && look.streaming
             && messages[i].effects.is_empty()
             && visible_text_of(i).is_empty()
+    };
+    let inline_ctx = crate::artifacts::inline::InlineRenderCtx {
+        src,
+        pal,
+        pane_width,
+        cont_indent: "  ",
     };
     let mut activity = TurnActivity::default();
     let mut turn_start_idx = 0usize;
 
-    for (idx, m) in state.messages.iter().enumerate() {
+    for idx in range {
+        let m = &messages[idx];
         let is_last = idx + 1 == msg_count;
         // Rounds without a reply add their rows to the block above them.
         if idx > 0 && !continues_turn(idx) {
@@ -1281,27 +1282,13 @@ pub(crate) fn build_conversation_lines_full(state: &AppState) -> ConversationBui
         }
         match m.role {
             Some(Role::User) => {
-                let sweep = if state.motion_enabled {
-                    m.created_at.and_then(|t| {
-                        let ms = now.duration_since(t).as_secs_f32() * 1000.0;
-                        if ms < 460.0 {
-                            Some(ms / 460.0)
-                        } else {
-                            None
-                        }
-                    })
-                } else {
-                    None
-                };
+                let sweep = m
+                    .created_at
+                    .filter(|_| look.motion_enabled)
+                    .and_then(|t| src.effect_age(t, 460.0))
+                    .map(|ms| ms / 460.0);
                 push_user_laser_lines(&mut lines, &m.text, pal, sweep);
                 if !m.attached_files.is_empty() {
-                    let inline_ctx = crate::artifacts::inline::InlineRenderCtx {
-                        state,
-                        pal,
-                        pane_width,
-                        cont_indent: "  ",
-                        spinner,
-                    };
                     let mut out = crate::artifacts::inline::InlineRenderOut {
                         lines: &mut lines,
                         slots: &mut slots,
@@ -1325,14 +1312,12 @@ pub(crate) fn build_conversation_lines_full(state: &AppState) -> ConversationBui
 
                 if !continues_turn(idx) {
                     turn_start_idx = idx;
-                    let end = (idx + 1..msg_count)
-                        .find(|&i| !continues_turn(i))
-                        .unwrap_or(msg_count);
+                    let end = block_end(messages, idx);
                     activity = TurnActivity::of(&messages[idx..end], live_thought(end - 1));
                     let turn_expanded =
-                        state.thinking_visible || state.expanded_turns.contains(&turn_start_idx);
+                        look.thinking_visible || src.expanded_turns.contains(&turn_start_idx);
                     if let Some(hdr) = activity.header(turn_expanded, pal).filter(|_| {
-                        state.theme != TuiTheme::AfterDark
+                        look.theme != TuiTheme::AfterDark
                             || turn_expanded
                             || activity.calls > 0
                             || m.text.is_empty()
@@ -1347,7 +1332,7 @@ pub(crate) fn build_conversation_lines_full(state: &AppState) -> ConversationBui
                     }
                 }
                 let turn_expanded =
-                    state.thinking_visible || state.expanded_turns.contains(&turn_start_idx);
+                    look.thinking_visible || src.expanded_turns.contains(&turn_start_idx);
                 if let Some(t) = m.thinking.as_deref().filter(|t| !t.is_empty()) {
                     if turn_expanded {
                         push_multiline(
@@ -1360,7 +1345,7 @@ pub(crate) fn build_conversation_lines_full(state: &AppState) -> ConversationBui
                                 .add_modifier(Modifier::ITALIC),
                         );
                     } else if live_thought(idx) {
-                        lines.push(thought_whisper_line(t, pal, anim_secs, pane_width));
+                        lines.push(thought_whisper_line(t, pal, src.anim_secs(), pane_width));
                     }
                 }
                 for t in &m.tir {
@@ -1373,20 +1358,12 @@ pub(crate) fn build_conversation_lines_full(state: &AppState) -> ConversationBui
                     );
                 }
                 push_subagent_lines(&mut lines, &m.subagents, turn_expanded, pal);
-                let inline_ctx = crate::artifacts::inline::InlineRenderCtx {
-                    state,
-                    pal,
-                    pane_width,
-                    cont_indent: "  ",
-                    spinner,
-                };
                 let streaming_here_for_msg =
-                    is_last && (state.is_streaming() || visible_chars < total_chars);
+                    is_last && (look.streaming || visible_chars < total_chars);
                 if !visible_text.is_empty() {
                     let start_idx = lines.len();
-                    let mark_pulse = ((anim_secs * 4.5).sin() + 1.0) * 0.5;
-                    let (mark, mark_fg) = if is_last && state.is_streaming() && state.motion_enabled
-                    {
+                    let (mark, mark_fg) = if is_last && look.streaming && look.motion_enabled {
+                        let mark_pulse = ((src.anim_secs() * 4.5).sin() + 1.0) * 0.5;
                         (
                             if mark_pulse > 0.5 { "✦ " } else { "✧ " },
                             lerp_rgb(pal.secondary, pal.accent, mark_pulse),
@@ -1413,16 +1390,15 @@ pub(crate) fn build_conversation_lines_full(state: &AppState) -> ConversationBui
                             streaming_here_for_msg,
                         );
                     }
-                    if is_last && state.motion_enabled {
+                    if is_last && look.motion_enabled {
                         let still_revealing = visible_chars < total_chars;
-                        let streaming_here = state.is_streaming() || still_revealing;
+                        let streaming_here = look.streaming || still_revealing;
                         let glow = if streaming_here {
                             1.0
-                        } else if let Some(t) = m.last_delta_at {
-                            let ms = now.duration_since(t).as_secs_f32() * 1000.0;
-                            (1.0 - ms / 900.0).clamp(0.0, 1.0)
                         } else {
-                            0.0
+                            m.last_delta_at
+                                .and_then(|t| src.effect_age(t, 900.0))
+                                .map_or(0.0, |ms| (1.0 - ms / 900.0).clamp(0.0, 1.0))
                         };
                         if glow > 0.015 || streaming_here {
                             apply_ink_trail(
@@ -1430,7 +1406,7 @@ pub(crate) fn build_conversation_lines_full(state: &AppState) -> ConversationBui
                                 glow,
                                 pal,
                                 streaming_here,
-                                anim_secs,
+                                src.anim_secs(),
                             );
                         }
                     }
@@ -1441,12 +1417,13 @@ pub(crate) fn build_conversation_lines_full(state: &AppState) -> ConversationBui
                         line_idx: lines.len(),
                         action: crate::artifacts::inline::LineHitAction::ToggleEffect(idx, ei),
                     });
+                    let spinner = e.running.then(|| src.spinner()).flatten();
                     lines.push(effect_row(e, activity.name_width, pane_width, spinner, pal));
                     let eff_expanded = turn_expanded
-                        || state.expanded_effects.contains(&(idx, ei))
+                        || src.expanded_effects.contains(&(idx, ei))
                         || !e.ok
-                        || state.dark.expanded
-                        || (state.search.active && !state.search.query.trim().is_empty());
+                        || look.activity_expanded
+                        || look.searching;
                     if eff_expanded && !e.running {
                         push_effect_output(&mut lines, e, pal);
                     }
@@ -1465,7 +1442,7 @@ pub(crate) fn build_conversation_lines_full(state: &AppState) -> ConversationBui
                     );
                 }
                 if let Some(foot) = m.footer.as_ref().filter(|_| {
-                    state.theme != TuiTheme::AfterDark || turn_expanded || state.dark.expanded
+                    look.theme != TuiTheme::AfterDark || turn_expanded || look.activity_expanded
                 }) {
                     if visible_chars >= total_chars {
                         lines.push(Line::from(vec![Span::styled(

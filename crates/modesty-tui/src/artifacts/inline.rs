@@ -10,10 +10,11 @@ use crate::artifacts::render_html::{
 use crate::artifacts::render_pixel::{render_pixel_canvas, PixelCanvasView};
 use crate::artifacts::term_gfx::fit_image_cells;
 use crate::artifacts::{
-    artifact_stable_id, extract_path_from_effect_detail, extract_title_tag, html_prefers_pixel,
-    load_artifact_from_path, ArtifactItem, ArtifactKind, ArtifactViewMode, PixelStatus,
+    artifact_stable_id, extract_title_tag, html_prefers_pixel, path_from_effect_detail,
+    ArtifactItem, ArtifactKind, ArtifactViewMode, PixelStatus,
 };
-use crate::{display_width, sanitize_single_line, truncate_to_width, AppState, Message, Palette};
+use crate::render::transcript::Sources;
+use crate::{display_width, sanitize_single_line, truncate_to_width, Message, Palette};
 use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},
@@ -28,7 +29,7 @@ const INLINE_NATIVE_MAX_ROWS: usize = 28;
 /// Maximum terminal rows for full-page scrollable HTML documents in native Sixel/Kitty mode.
 const INLINE_HTML_FULLPAGE_MAX_ROWS: usize = 120;
 
-/// Placeholder region inside `build_conversation_lines` reserved for a native Sixel/Kitty image.
+/// Placeholder region inside the transcript lines reserved for a native Sixel/Kitty image.
 #[derive(Debug, Clone)]
 pub(crate) struct InlineImageSlot {
     pub(crate) artifact_id: String,
@@ -65,11 +66,10 @@ pub(crate) struct InlineRenderOut<'a> {
 }
 
 pub(crate) struct InlineRenderCtx<'a> {
-    pub(crate) state: &'a AppState,
+    pub(crate) src: &'a Sources<'a>,
     pub(crate) pal: Palette,
     pub(crate) pane_width: usize,
     pub(crate) cont_indent: &'static str,
-    pub(crate) spinner: Option<&'static str>,
 }
 
 /// Push a framed inline artifact directly into the conversation stream.
@@ -106,7 +106,7 @@ pub(crate) fn push_inline_artifact_block(
         )
     };
     let prefix = first_prefix.unwrap_or_else(|| Span::raw(ctx.cont_indent));
-    let mode_override = ctx.state.inline_mode_overrides.get(&id).copied();
+    let mode_override = ctx.src.inline_mode_overrides.get(&id).copied();
     let mode_hint = match mode_override {
         Some(ArtifactViewMode::Source) => " [Source]",
         Some(ArtifactViewMode::Reader) => " [Text]",
@@ -114,7 +114,7 @@ pub(crate) fn push_inline_artifact_block(
         None => "",
     };
     let header_line_idx = lines.len();
-    if let Some(p) = file_path.filter(|p| p.is_file()) {
+    if let Some(p) = file_path.filter(|p| ctx.src.is_file(p)) {
         out.hits.push(LineHitTag {
             line_idx: header_line_idx,
             action: LineHitAction::ViewFile(p.to_path_buf()),
@@ -147,7 +147,7 @@ pub(crate) fn push_inline_artifact_block(
     let mut body_lines: Vec<Line<'static>> = Vec::new();
     let mut rendered_pixels = false;
 
-    let native = ctx.state.gfx_protocol.is_native() && !ctx.state.no_color;
+    let native = ctx.src.look.gfx_protocol.is_native() && !ctx.src.look.no_color;
     let default_wants_pixel = match kind {
         ArtifactKind::Svg | ArtifactKind::Image => true,
         ArtifactKind::Html => html_prefers_pixel(code),
@@ -171,14 +171,14 @@ pub(crate) fn push_inline_artifact_block(
         } else {
             INLINE_NATIVE_MAX_ROWS
         };
-        match ctx.state.inline_pixels.get(&id) {
+        match ctx.src.inline_pixels.get(&id) {
             Some(PixelStatus::Ready(img)) if native => {
                 let (cols, rows, target_px_w, target_px_h) = fit_image_cells(
                     img.width,
                     img.height,
                     px_cols,
                     max_rows,
-                    ctx.state.cell_metrics,
+                    ctx.src.look.cell_metrics,
                 );
                 let start_line_idx = lines.len();
                 for _ in 0..rows {
@@ -201,7 +201,7 @@ pub(crate) fn push_inline_artifact_block(
                         img.width,
                         img.height,
                         img.backend_label,
-                        ctx.state.gfx_protocol.label()
+                        ctx.src.look.gfx_protocol.label()
                     ),
                     Style::default().fg(pal.dim),
                 )));
@@ -217,7 +217,7 @@ pub(crate) fn push_inline_artifact_block(
                         scroll_x: 0,
                         scroll_y: 0,
                         pal,
-                        no_color: ctx.state.no_color,
+                        no_color: ctx.src.look.no_color,
                     },
                 );
                 body_lines.extend(px_lines);
@@ -228,7 +228,7 @@ pub(crate) fn push_inline_artifact_block(
                 rendered_pixels = true;
             }
             Some(PixelStatus::Loading) => {
-                let spin = ctx.spinner.unwrap_or("⠋");
+                let spin = ctx.src.spinner().unwrap_or("⠋");
                 body_lines.push(Line::from(vec![
                     Span::styled(format!(" {spin} "), Style::default().fg(pal.accent)),
                     Span::styled(
@@ -313,7 +313,7 @@ pub(crate) fn push_inline_message_file_artifacts(
     let mut items: Vec<ArtifactItem> = Vec::new();
 
     for att in &msg.attached_files {
-        if let Ok(item) = load_artifact_from_path(&att.path, Some(&att.label), None) {
+        if let Some(item) = ctx.src.load_artifact(&att.path, Some(&att.label)) {
             if is_inline_file_kind(item.kind) && rendered_ids.insert(item.id.clone()) {
                 items.push(item);
             }
@@ -329,8 +329,8 @@ pub(crate) fn push_inline_message_file_artifacts(
             "write_file" | "create_file" | "write" | "file_attach" | "save_artifact"
         ) {
             if let Some(detail) = eff.detail.as_deref() {
-                if let Some(p) = extract_path_from_effect_detail(detail) {
-                    if let Ok(item) = load_artifact_from_path(&p, None, None) {
+                if let Some(p) = path_from_effect_detail(detail, |p| ctx.src.is_file(p)) {
+                    if let Some(item) = ctx.src.load_artifact(&p, None) {
                         if is_inline_file_kind(item.kind) && rendered_ids.insert(item.id.clone()) {
                             items.push(item);
                         }

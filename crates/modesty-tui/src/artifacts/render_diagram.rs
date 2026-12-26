@@ -317,11 +317,9 @@ fn parse_flowchart(code: &str) -> FlowGraph {
 }
 
 fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    if s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix) {
-        Some(&s[prefix.len()..])
-    } else {
-        None
-    }
+    s.split_at_checked(prefix.len())
+        .filter(|(head, _)| head.eq_ignore_ascii_case(prefix))
+        .map(|(_, rest)| rest)
 }
 
 fn split_edge_stmt(stmt: &str) -> Option<(String, String, Option<String>, bool, bool)> {

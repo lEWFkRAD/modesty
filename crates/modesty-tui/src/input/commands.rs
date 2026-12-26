@@ -650,7 +650,7 @@ pub(crate) async fn handle_command(
         "/motion" | "/fx" => {
             state.motion_enabled = !state.motion_enabled;
             if !state.motion_enabled {
-                for m in &mut state.messages {
+                for m in state.messages.iter_mut() {
                     if m.role == Some(Role::Assistant) {
                         let total = m.total_chars();
                         m.revealed_chars = total;

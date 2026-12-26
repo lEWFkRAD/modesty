@@ -1,3 +1,4 @@
+use crate::tracked::Tracked;
 use crate::*;
 #[path = "mission.rs"]
 pub(crate) mod mission;
@@ -338,7 +339,7 @@ pub(crate) struct AppState {
     pub(crate) flow: crate::flow::Flow,
     pub(crate) workspace: workspace::Workspace,
     pub(crate) dark: crate::dark::Dark,
-    pub(crate) messages: Vec<Message>,
+    pub(crate) messages: crate::tracked::Messages,
     pub(crate) input: String,
     /// Grapheme-cluster index (not byte index) of the cursor inside `input`.
     pub(crate) cursor: usize,
@@ -370,12 +371,11 @@ pub(crate) struct AppState {
     /// mouse selection coordinates are resolved against it.
     pub(crate) transcript_area: Option<Rect>,
     /// Wrapped visual rows occupied by the scrollable header (mouse + nameplate)
-    /// prepended to the transcript lines; selection row math uses these as an
-    /// offset over `build_conversation_lines`. Reset to 0 on the welcome screen.
+    /// prepended to the transcript lines, the offset of the first message row.
+    /// Reset to 0 on the welcome screen.
     pub(crate) transcript_header_rows: usize,
-    /// Plain-text snapshot of the same header lines, for `selected_text` to
-    /// copy from rows above the first conversation line.
-    pub(crate) transcript_header_lines: Vec<String>,
+    /// The transcript as last painted. Selection copies its text from here.
+    pub(crate) transcript: crate::render::transcript::Transcript,
     /// Active mouse drag-selection over the transcript (None when idle).
     pub(crate) selection: Option<Selection>,
     pub(crate) thinking_visible: bool,
@@ -432,7 +432,8 @@ pub(crate) struct AppState {
     pub(crate) artifact_tx:
         Option<tokio::sync::mpsc::UnboundedSender<crate::artifacts::ArtifactRenderEvent>>,
     pub(crate) artifact_rendering: bool,
-    pub(crate) inline_pixels: std::collections::HashMap<String, crate::artifacts::PixelStatus>,
+    pub(crate) inline_pixels:
+        Tracked<std::collections::HashMap<String, crate::artifacts::PixelStatus>>,
     pub(crate) inline_pixel_lru: VecDeque<String>,
     pub(crate) gfx_protocol: crate::artifacts::term_gfx::GraphicsProtocol,
     pub(crate) cell_metrics: crate::artifacts::term_gfx::CellMetrics,
@@ -440,9 +441,9 @@ pub(crate) struct AppState {
     pub(crate) frame_links: Vec<crate::artifacts::term_gfx::HyperlinkOverlay>,
     pub(crate) frame_hits: Vec<(Rect, crate::artifacts::inline::LineHitAction)>,
     pub(crate) inline_mode_overrides:
-        std::collections::HashMap<String, crate::artifacts::ArtifactViewMode>,
-    pub(crate) expanded_turns: std::collections::HashSet<usize>,
-    pub(crate) expanded_effects: std::collections::HashSet<(usize, usize)>,
+        Tracked<std::collections::HashMap<String, crate::artifacts::ArtifactViewMode>>,
+    pub(crate) expanded_turns: Tracked<std::collections::HashSet<usize>>,
+    pub(crate) expanded_effects: Tracked<std::collections::HashSet<(usize, usize)>>,
     pub(crate) split_pane: crate::render::split_pane::SplitPaneState,
     pub(crate) search: crate::palette_search::SearchState,
     pub(crate) pending_images: Vec<crate::clipboard_img::PendingImageAttachment>,
@@ -464,7 +465,7 @@ impl Default for AppState {
         Self {
             ease: Default::default(),
             dark: Default::default(),
-            messages: Vec::new(),
+            messages: Default::default(),
             input: String::new(),
             cursor: 0,
             pasted_chunks: Vec::new(),
@@ -484,7 +485,7 @@ impl Default for AppState {
             modal_opened_at: None,
             transcript_area: None,
             transcript_header_rows: 0,
-            transcript_header_lines: Vec::new(),
+            transcript: Default::default(),
             selection: None,
             thinking_visible: false,
             sidebar_visible: false,
@@ -535,16 +536,16 @@ impl Default for AppState {
             update_tx: None,
             artifact_tx: None,
             artifact_rendering: false,
-            inline_pixels: std::collections::HashMap::new(),
+            inline_pixels: Default::default(),
             inline_pixel_lru: VecDeque::new(),
             gfx_protocol: crate::artifacts::term_gfx::GraphicsProtocol::HalfBlock,
             cell_metrics: crate::artifacts::term_gfx::CellMetrics::default(),
             frame_overlays: Vec::new(),
             frame_links: Vec::new(),
             frame_hits: Vec::new(),
-            inline_mode_overrides: std::collections::HashMap::new(),
-            expanded_turns: std::collections::HashSet::new(),
-            expanded_effects: std::collections::HashSet::new(),
+            inline_mode_overrides: Default::default(),
+            expanded_turns: Default::default(),
+            expanded_effects: Default::default(),
             split_pane: crate::render::split_pane::SplitPaneState::default(),
             search: crate::palette_search::SearchState::default(),
             pending_images: Vec::new(),
@@ -822,8 +823,14 @@ impl AppState {
                 }
             }
         }
-        if let Some(last) = self.messages.last_mut() {
-            if last.role == Some(Role::Assistant) {
+        // Only a reply that is still being revealed changes here. Taking the
+        // message mutably marks it as changed, so leave a settled one alone.
+        let moving = self.messages.last().is_some_and(|m| {
+            m.role == Some(Role::Assistant)
+                && (m.revealed_chars < m.total_chars() || m.reveal_vel != 0.0)
+        });
+        if moving {
+            if let Some(last) = self.messages.last_mut() {
                 let total = last.total_chars();
                 if last.revealed_chars < total {
                     if !self.motion_enabled || !self.smooth_reveal {
@@ -1039,7 +1046,7 @@ impl AppState {
     pub(crate) fn enforce_message_cap(&mut self) {
         if self.messages.len() > MAX_MESSAGES {
             let excess = self.messages.len() - MAX_MESSAGES;
-            self.messages.drain(0..excess);
+            self.messages.drain(..excess);
         }
     }
 
@@ -1103,18 +1110,27 @@ impl AppState {
         }
     }
 
-    fn running_effect(&mut self, id: &str) -> Option<&mut EffectEntry> {
+    fn message_with_subagent(&self, id: &str) -> Option<usize> {
         self.messages
-            .iter_mut()
-            .rev()
-            .flat_map(|m| m.effects.iter_mut())
-            .find(|e| e.running && e.call_id.as_deref() == Some(id))
+            .iter()
+            .rposition(|m| m.subagents.iter().any(|c| c.id == id))
+    }
+
+    fn running_effect(&mut self, id: &str) -> Option<&mut EffectEntry> {
+        let wanted = |e: &EffectEntry| e.running && e.call_id.as_deref() == Some(id);
+        let at = self
+            .messages
+            .iter()
+            .rposition(|m| m.effects.iter().any(wanted))?;
+        self.messages[at].effects.iter_mut().find(|e| wanted(e))
     }
 
     /// Remove the rows of calls that will not report a result any more.
     fn drop_running_effects(&mut self) {
-        for m in &mut self.messages {
-            m.effects.retain(|e| !e.running);
+        for i in 0..self.messages.len() {
+            if self.messages[i].effects.iter().any(|e| e.running) {
+                self.messages[i].effects.retain(|e| !e.running);
+            }
         }
     }
 
@@ -1519,8 +1535,9 @@ impl AppState {
                 };
                 self.set_toast_status(format_subagent_chip(&updated), Duration::from_secs(8));
                 let mut found = false;
-                for msg in self.messages.iter_mut().rev() {
-                    if let Some(existing) = msg.subagents.iter_mut().find(|c| c.id == *id) {
+                if let Some(at) = self.message_with_subagent(id) {
+                    let chips = &mut self.messages[at].subagents;
+                    if let Some(existing) = chips.iter_mut().find(|c| c.id == *id) {
                         existing.role = clean_role;
                         existing.running = is_active;
                         existing.status = clean_status;
@@ -1531,7 +1548,6 @@ impl AppState {
                         existing.elapsed_ms = *elapsed_ms;
                         existing.activity = clean_act;
                         found = true;
-                        break;
                     }
                 }
                 if !found {
@@ -1568,8 +1584,9 @@ impl AppState {
                 // Toast notification only — does NOT set `turn_active`, preventing permanent input lockup.
                 self.set_toast_status(format_subagent_chip(&updated_chip), Duration::from_secs(6));
                 let mut found = false;
-                for msg in self.messages.iter_mut().rev() {
-                    if let Some(existing) = msg.subagents.iter_mut().find(|c| c.id == *id) {
+                if let Some(at) = self.message_with_subagent(id) {
+                    let chips = &mut self.messages[at].subagents;
+                    if let Some(existing) = chips.iter_mut().find(|c| c.id == *id) {
                         existing.role = clean_role;
                         existing.running = false;
                         existing.status = clean_status.clone();
@@ -1578,7 +1595,6 @@ impl AppState {
                         existing.activity = clean_status;
                         existing.summary = clean_summary;
                         found = true;
-                        break;
                     }
                 }
                 if !found {

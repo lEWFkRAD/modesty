@@ -57,8 +57,34 @@
     return status || 'Unknown';
   }
 
+  /* The list poll keeps the rows exactly as the gateway sent them (state edits
+     its own copies) and asks only for what differs from them. */
+  function pollUrl(rows, sid) {
+    const known = rows.map((r) => r.v).filter(Boolean).join(',');
+    return `/api/subagents?known=${known}${sid ? `&session_id=${encodeURIComponent(sid)}` : ''}`;
+  }
+
+  // Rows after a poll. `rows` must be the ones its pollUrl was built from.
+  function applyPoll(rows, data) {
+    if (!data.delta) {
+      // A gateway from before `known` sends the whole list, with no versions.
+      return (Array.isArray(data.subagents) ? data.subagents : []).map((info) => ({ v: '', info }));
+    }
+    const elapsed = data.delta.elapsed || {};
+    return (data.delta.rows || rows).map((row) => {
+      const kept = !data.delta.rows ? row : (typeof row === 'number' ? rows[row] : null);
+      if (!kept) return row;
+      const ms = elapsed[kept.info.id];
+      return ms === undefined ? kept : { v: kept.v, info: { ...kept.info, elapsed_ms: ms } };
+    });
+  }
+
+  const rowInfos = (rows) => rows.map((r) => ({ ...r.info }));
+
   function init(host) {
     const state = {
+      allRows: [],       // last polled list, see applyPoll
+      sessionRows: [],   // same, for currentSessionId()
       allSubagents: [],
       sessionSubagents: [], // STRICTLY subagents belonging to currentSessionId()
       summary: { total: 0, running: 0, paused: 0, done: 0, error: 0, max_concurrent: 4 },
@@ -794,10 +820,11 @@
       }
       const seq = ++state.pollSeq;
       const sid = currentSessionId();
+      const { allRows, sessionRows } = state;
       try {
         const [allRes, sessRes] = await Promise.all([
-          host.apiFetch('/api/subagents'),
-          sid ? host.apiFetch(`/api/subagents?session_id=${encodeURIComponent(sid)}`) : Promise.resolve(null),
+          host.apiFetch(pollUrl(allRows, '')),
+          sid ? host.apiFetch(pollUrl(sessionRows, sid)) : Promise.resolve(null),
         ]);
         // Drop stale response if user switched sessions while fetch was in flight
         if (seq !== state.pollSeq || currentSessionId() !== sid) return;
@@ -806,7 +833,8 @@
           state.pollErrorCount = 0;
           const d = await allRes.json();
           if (d?.ok) {
-            state.allSubagents = Array.isArray(d.subagents) ? d.subagents : [];
+            state.allRows = applyPoll(allRows, d);
+            state.allSubagents = rowInfos(state.allRows);
             if (d.summary) state.summary = d.summary;
           }
         } else {
@@ -815,7 +843,8 @@
         if (sid && sessRes?.ok) {
           const d = await sessRes.json();
           if (d?.ok) {
-            state.sessionSubagents = (Array.isArray(d.subagents) ? d.subagents : [])
+            state.sessionRows = applyPoll(sessionRows, d);
+            state.sessionSubagents = rowInfos(state.sessionRows)
               .filter((s) => s.parent_session_id === sid);
           }
         } else if (!sid) {
@@ -1052,6 +1081,7 @@
     host.on?.('session:changed', () => {
       // Immediately wipe session-scoped UI so new chats NEVER flash prior session's subagents
       state.pollSeq += 1;
+      state.sessionRows = [];
       state.sessionSubagents = [];
       state.inlineCards.clear();
       if (state.sideOpen && host.getSplitState?.()?.kind === 'subagent') {

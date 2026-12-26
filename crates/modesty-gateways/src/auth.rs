@@ -619,8 +619,9 @@ fn is_open_path(req: &axum::http::Request<Body>) -> bool {
         "/api/auth/login"
             | "/api/auth/logout"
             | "/api/auth/check"
-            // State-verified OAuth callback; HMAC-verified Twilio and Stripe webhooks.
+            // State-verified OAuth callbacks; HMAC-verified Twilio and Stripe webhooks.
             | "/api/connectors/oauth/callback"
+            | crate::openrouter_connect::CALLBACK_PATH
             | "/api/sms/twilio"
             | "/api/pro/billing/webhook"
             | "/api/pro/activate"

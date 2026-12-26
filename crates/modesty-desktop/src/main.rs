@@ -766,15 +766,50 @@ fn expand_user_path(raw: &str) -> Option<PathBuf> {
     Some(PathBuf::from(s))
 }
 
+/// Hands a link or file to Windows itself. `cmd /C start` is not safe here: it
+/// cuts a link at the first `&` and runs the rest as commands.
+#[cfg(target_os = "windows")]
 fn open_with_system(target: &str) -> bool {
-    #[cfg(target_os = "linux")]
-    let cmd = ("xdg-open", vec![target]);
+    use std::ffi::c_void;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            window: *mut c_void,
+            verb: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show: i32,
+        ) -> isize;
+    }
+    const SW_SHOWNORMAL: i32 = 1;
+    if target.contains('\0') {
+        return false;
+    }
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (verb, file) = (wide("open"), wide(target));
+    // SAFETY: both strings end in a zero and outlive the call; null is allowed
+    // for the window, parameters and directory. A result above 32 is success.
+    unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        ) > 32
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn open_with_system(target: &str) -> bool {
     #[cfg(target_os = "macos")]
-    let cmd = ("open", vec![target]);
-    #[cfg(target_os = "windows")]
-    let cmd = ("cmd", vec!["/C", "start", "", target]);
-    Command::new(cmd.0)
-        .args(cmd.1)
+    let program = "open";
+    #[cfg(not(target_os = "macos"))]
+    let program = "xdg-open";
+    Command::new(program)
+        .arg(target)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

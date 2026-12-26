@@ -89,7 +89,7 @@ fn lock_oauth_store() -> std::sync::MutexGuard<'static, OAuthStore> {
     })
 }
 
-fn oauth_http_client() -> reqwest::Client {
+pub(crate) fn oauth_http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .user_agent("Modesty/0.1")
         .connect_timeout(Duration::from_secs(10))
@@ -99,7 +99,7 @@ fn oauth_http_client() -> reqwest::Client {
         .expect("build OAuth HTTP client")
 }
 
-fn random_base64url(num_bytes: usize) -> String {
+pub(crate) fn random_base64url(num_bytes: usize) -> String {
     let mut buf = vec![0u8; num_bytes];
     rand::rand_core::UnwrapErr(rand::rngs::SysRng).fill_bytes(&mut buf);
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&buf)
@@ -525,7 +525,7 @@ pub async fn api_connectors_oauth_start(
     })))
 }
 
-fn render_callback_html(ok: bool, title: &str, detail: &str) -> Html<String> {
+pub(crate) fn render_callback_html(ok: bool, title: &str, detail: &str) -> Html<String> {
     let esc = |s: &str| {
         s.replace('&', "&amp;")
             .replace('<', "&lt;")

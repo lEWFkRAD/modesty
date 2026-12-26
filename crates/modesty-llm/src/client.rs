@@ -1,7 +1,7 @@
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -115,6 +115,14 @@ impl BasaltEndpoints {
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a status answer is reused without asking the engine again.
 const STATUS_FRESH_FOR: Duration = Duration::from_millis(1500);
+/// OpenRouter's router over its free models, the only kind an account without credit can use.
+const OPENROUTER_FREE_MODEL: &str = "openrouter/openrouter/free";
+const OPENROUTER_MODELS_URL: &str = "https://openrouter.ai/api/v1/models";
+/// How long OpenRouter's public model list (about 1 MB) is reused while someone searches it.
+const OPENROUTER_CATALOG_FRESH_FOR: Duration = Duration::from_secs(600);
+
+/// A model list and when it was fetched.
+type CachedCatalog = (Instant, Vec<ModelInfo>);
 
 pub struct BasaltClient {
     pub(crate) config: LlmClientConfig,
@@ -132,6 +140,47 @@ pub struct BasaltClient {
     status_probe: SharedProbe<BasaltStatus>,
     /// The engine's own model list, asked for on every call but shared by callers that overlap.
     models_probe: SharedProbe<Vec<ModelInfo>>,
+    openrouter_catalog: Arc<tokio::sync::Mutex<Option<CachedCatalog>>>,
+}
+
+/// The models in OpenRouter's public list that Modesty can use: they answer in text and call
+/// tools. `~` names are aliases of other entries.
+fn parse_openrouter_catalog(list: &Value) -> Vec<ModelInfo> {
+    let has = |value: Option<&Value>, wanted: &str| {
+        value
+            .and_then(Value::as_array)
+            .is_some_and(|a| a.iter().any(|v| v == wanted))
+    };
+    let free = |m: &Value| {
+        ["/pricing/prompt", "/pricing/completion"]
+            .iter()
+            .all(|p| m.pointer(p).and_then(Value::as_str) == Some("0"))
+    };
+    let entries = list.get("data").and_then(Value::as_array);
+    entries
+        .into_iter()
+        .flatten()
+        .filter(|m| {
+            has(m.get("supported_parameters"), "tools")
+                && has(m.pointer("/architecture/output_modalities"), "text")
+        })
+        .filter_map(|m| {
+            let id = m.get("id")?.as_str()?;
+            if id.is_empty() || id.starts_with('~') {
+                return None;
+            }
+            let name = m.get("name").and_then(Value::as_str).unwrap_or(id);
+            let price = if free(m) { "Free · " } else { "" };
+            Some(ModelInfo {
+                id: format!("openrouter/{id}"),
+                owned_by: "openrouter".to_string(),
+                max_model_len: m.get("context_length").and_then(Value::as_u64),
+                loaded: true,
+                provider: Some("openrouter".to_string()),
+                note: Some(format!("OpenRouter · {price}{name}")),
+            })
+        })
+        .collect()
 }
 
 impl Clone for BasaltClient {
@@ -151,6 +200,7 @@ impl Clone for BasaltClient {
             endpoints: self.endpoints.clone(),
             status_probe: SharedProbe::new(STATUS_FRESH_FOR),
             models_probe: SharedProbe::new(Duration::ZERO),
+            openrouter_catalog: self.openrouter_catalog.clone(),
         }
     }
 }
@@ -226,6 +276,7 @@ impl BasaltClient {
             cloud_sse_stall_ms: Arc::new(AtomicU64::new(cloud_sse_stall_secs() * 1000)),
             status_probe: SharedProbe::new(STATUS_FRESH_FOR),
             models_probe: SharedProbe::new(Duration::ZERO),
+            openrouter_catalog: Arc::default(),
         }
     }
 
@@ -427,6 +478,7 @@ impl BasaltClient {
             endpoints: Arc::clone(&self.endpoints),
             status_probe: SharedProbe::new(STATUS_FRESH_FOR),
             models_probe: SharedProbe::new(Duration::ZERO),
+            openrouter_catalog: Arc::clone(&self.openrouter_catalog),
         }
     }
 
@@ -681,30 +733,31 @@ impl BasaltClient {
 
         if keys.openrouter.is_some() {
             for (id, ctx, note) in [
+                // `-latest` names follow each family, so this list does not go stale.
                 (
-                    "openrouter/anthropic/claude-sonnet-4",
+                    OPENROUTER_FREE_MODEL,
                     200_000u64,
+                    "OpenRouter · Free models, picked for you",
+                ),
+                (
+                    "openrouter/~anthropic/claude-sonnet-latest",
+                    1_000_000u64,
                     "OpenRouter · Coding & craft",
                 ),
                 (
-                    "openrouter/anthropic/claude-opus-4",
-                    200_000u64,
+                    "openrouter/~anthropic/claude-opus-latest",
+                    1_000_000u64,
                     "OpenRouter · Deepest reasoning",
                 ),
                 (
-                    "openrouter/openai/gpt-4.1",
+                    "openrouter/~google/gemini-pro-latest",
                     1_000_000u64,
                     "OpenRouter · Broad general",
                 ),
                 (
-                    "openrouter/deepseek/deepseek-r1",
-                    128_000u64,
-                    "OpenRouter · Open reasoning",
-                ),
-                (
-                    "openrouter/meta-llama/llama-4-maverick",
+                    "openrouter/~deepseek/deepseek-pro-latest",
                     1_000_000u64,
-                    "OpenRouter · Fast multimodal",
+                    "OpenRouter · Open reasoning",
                 ),
             ] {
                 if !models.iter().any(|m| m.id == id) {
@@ -853,8 +906,34 @@ impl BasaltClient {
         }
     }
 
+    /// OpenRouter's current models. The list is public, so the user's key is not sent for it.
+    /// Empty when it can't be fetched; a failure is not remembered.
+    async fn openrouter_catalog(&self) -> Vec<ModelInfo> {
+        // Held during the request, so typing in the search box asks for the list only once.
+        let mut cached = self.openrouter_catalog.lock().await;
+        if let Some((at, models)) = cached.as_ref() {
+            if at.elapsed() < OPENROUTER_CATALOG_FRESH_FOR {
+                return models.clone();
+            }
+        }
+        let request = self
+            .external_http
+            .get(OPENROUTER_MODELS_URL)
+            .timeout(Duration::from_secs(6));
+        let list = match request.send().await.and_then(|r| r.error_for_status()) {
+            Ok(response) => response.json::<Value>().await.unwrap_or_default(),
+            Err(_) => Value::Null,
+        };
+        let models = parse_openrouter_catalog(&list);
+        if !models.is_empty() {
+            *cached = Some((Instant::now(), models.clone()));
+        }
+        models
+    }
+
     /// Fetch the full searchable model catalog (Local GPU + all non-batch/non-embed
-    /// live Nous Portal models + OpenRouter / Gemini routes), optionally filtered by `query`.
+    /// live Nous Portal models + live OpenRouter models + Gemini routes), optionally filtered
+    /// by `query`.
     pub async fn fetch_catalog_models(
         &self,
         fallback_model: &str,
@@ -922,6 +1001,13 @@ impl BasaltClient {
                     }
                 }
             }
+        }
+
+        if keys.openrouter.is_some() {
+            let known: std::collections::HashSet<String> =
+                models.iter().map(|m| m.id.clone()).collect();
+            let live = self.openrouter_catalog().await;
+            models.extend(live.into_iter().filter(|m| !known.contains(&m.id)));
         }
 
         if let Some(q) = query.map(str::trim).filter(|s| !s.is_empty()) {
@@ -1094,6 +1180,73 @@ impl LlmTransport for BasaltClient {
 mod llm_tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn openrouter_catalog_lists_usable_models_and_marks_free_ones() {
+        let model = |id: &str, price: &str, params: Value, output: Value| {
+            json!({
+                "id": id, "name": format!("Name of {id}"), "context_length": 1000,
+                "pricing": {"prompt": price, "completion": price},
+                "supported_parameters": params, "architecture": {"output_modalities": output},
+            })
+        };
+        let (tools, text) = (json!(["tools", "max_tokens"]), json!(["text"]));
+        let list = json!({"data": [
+            model("a/paid", "0.000002", tools.clone(), text.clone()),
+            model("a/gratis:free", "0", tools.clone(), text.clone()),
+            model("a/no-tools", "0", json!(["max_tokens"]), text.clone()),
+            model("a/pictures", "0", tools.clone(), json!(["image"])),
+            model("~a/alias-latest", "0", tools, text),
+            {"id": "a/bare"}, {"name": "no id"}, 7,
+        ]});
+        let found = parse_openrouter_catalog(&list);
+        let seen: Vec<_> = found
+            .iter()
+            .map(|m| (m.id.as_str(), m.note.as_deref().unwrap()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("openrouter/a/paid", "OpenRouter · Name of a/paid"),
+                (
+                    "openrouter/a/gratis:free",
+                    "OpenRouter · Free · Name of a/gratis:free"
+                ),
+            ]
+        );
+        assert_eq!(found[0].max_model_len, Some(1000));
+        for broken in [
+            Value::Null,
+            json!([]),
+            json!({"data": {}}),
+            json!({"error": "x"}),
+        ] {
+            assert!(parse_openrouter_catalog(&broken).is_empty());
+        }
+    }
+
+    #[test]
+    fn openrouter_names_reach_openrouter_unchanged() {
+        for (route, wire) in [
+            (OPENROUTER_FREE_MODEL, "openrouter/free"),
+            (
+                "openrouter/~anthropic/claude-sonnet-latest",
+                "~anthropic/claude-sonnet-latest",
+            ),
+        ] {
+            let profile = ModelProfile::from_model_and_tir_mode(route, "auto");
+            let body = crate::request::build_openai_body(
+                &LlmClientConfig::default(),
+                route,
+                &profile,
+                ThinkingLevel::Off,
+                &[],
+                &[],
+                &BasaltRequestOptions::default(),
+            );
+            assert_eq!(body["model"], wire);
+        }
+    }
 
     #[test]
     fn gemini_request_body_omits_qwen_sampling_knobs() {

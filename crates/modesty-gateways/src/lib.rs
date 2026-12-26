@@ -20,6 +20,7 @@ mod client_conn;
 mod connectors;
 mod doc_reader;
 mod oauth;
+mod openrouter_connect;
 pub mod peers;
 pub mod peers_worker;
 pub mod pro_billing;
@@ -562,6 +563,22 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route(
             "/api/connectors/oauth/status/{state}",
             get(oauth::api_connectors_oauth_status),
+        )
+        .route(
+            "/api/routers/openrouter/connect",
+            post(openrouter_connect::api_openrouter_connect),
+        )
+        .route(
+            "/api/routers/openrouter/connect/{state}",
+            get(openrouter_connect::api_openrouter_connect_status),
+        )
+        .route(
+            "/api/routers/openrouter/finish",
+            json_limited(post(openrouter_connect::api_openrouter_finish)),
+        )
+        .route(
+            openrouter_connect::CALLBACK_PATH,
+            get(openrouter_connect::api_openrouter_callback),
         )
         .route(
             "/api/pro/connectors/health",

@@ -949,3 +949,24 @@ fn export_jsonl_rescrubs_legacy_rows_with_export_redactor() {
     );
     assert!(raw.contains("[REDACTED]"));
 }
+
+#[test]
+fn recording_stopped_note_only_speaks_when_recording_was_on_before() {
+    let store = RsiStore::in_memory().unwrap();
+    assert_eq!(store.last_recorded_at().unwrap(), None);
+    // Never recorded: off is the normal state, so say nothing.
+    assert_eq!(store.recording_stopped_note(false), None);
+
+    let trace = TurnTrace {
+        id: "t1".into(),
+        ts: "2026-12-24T18:54:28+00:00".into(),
+        ..Default::default()
+    };
+    store
+        .record_turn(&trace, &modesty_secrets::SecretRedactor::default_patterns())
+        .unwrap();
+    let note = store.recording_stopped_note(false).unwrap();
+    assert!(note.contains("2026-12-24"), "{note}");
+    assert!(note.contains("rsi_enabled = true"), "{note}");
+    assert_eq!(store.recording_stopped_note(true), None);
+}

@@ -1511,6 +1511,9 @@ fn cmd_rsi(cli: &Cli, action: RsiAction) -> Result<()> {
         RsiAction::Status { last } => {
             let sc = store.scorecard(last)?;
             print!("{}", RsiStore::format_scorecard(&sc));
+            if let Some(note) = store.recording_stopped_note(cfg.rsi_enabled) {
+                println!("{note}");
+            }
         }
         RsiAction::Export {
             out_path,

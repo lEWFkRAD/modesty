@@ -8,6 +8,9 @@ tir_mode = "kernel_merge"
 data_dir = "~/.modesty"
 bind_addr = "127.0.0.1:8790"
 telegram_allowed_chat_ids = []
+# Keep a local record of each turn in rsi.db, with secrets removed. `modesty rsi` and the
+# nightly review learn from it. Off unless set here.
+# rsi_enabled = true
 
 [policy]
 auto_apply_verified_diff = true

@@ -1374,6 +1374,28 @@ impl RsiStore {
         Ok((records.len(), full_count))
     }
 
+    /// When the newest turn was recorded, or `None` if there is none.
+    pub fn last_recorded_at(&self) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(conn.query_row("SELECT MAX(ts) FROM turns", [], |r| r.get(0))?)
+    }
+
+    /// What to tell the owner when recording is off here although it was on before.
+    ///
+    /// Recording is opt-in, so an update can stop it on a machine whose config never named
+    /// it. Everything else keeps working, which makes that easy to miss for weeks.
+    pub fn recording_stopped_note(&self, rsi_enabled: bool) -> Option<String> {
+        if rsi_enabled {
+            return None;
+        }
+        let last = self.last_recorded_at().ok().flatten()?;
+        let day = last.get(..10).unwrap_or(&last);
+        Some(format!(
+            "Turn recording is off, and the last recorded turn is from {day}. \
+             To record again, set `rsi_enabled = true` in config.toml and restart Modesty."
+        ))
+    }
+
     pub fn format_scorecard(sc: &RsiScorecard) -> String {
         format_scorecard(sc)
     }

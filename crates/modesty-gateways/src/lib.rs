@@ -813,6 +813,12 @@ pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<
         .with_context(|| format!("failed to bind {bind_addr}"))?;
     info!("Modesty web UI listening on http://{bind_addr}");
     announce_gateway_auth(&runtime);
+    if let Some(note) = runtime
+        .rsi
+        .recording_stopped_note(runtime.config.rsi_enabled)
+    {
+        tracing::warn!("{note}");
+    }
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<client_conn::ClientConn>(),

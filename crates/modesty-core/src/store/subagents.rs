@@ -1,16 +1,95 @@
 //! Durable subagent run persistence repository over [`SessionStore`].
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use anyhow::Result;
 use chrono::Utc;
-use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 use crate::subagents::{
     subagent_is_active_status, SubagentDetail, SubagentInfo, SubagentTraceEvent,
 };
 
+use super::subagent_owner::SubagentOwners;
 use super::{ChatMessage, SessionStore};
+
+/// How long a deleted chat is remembered. No subagent runs nearly that long.
+const DELETED_CHAT_DAYS: i64 = 30;
+
+/// The full state of a subagent, as it is stored.
+pub(crate) struct SubagentSnapshot {
+    pub(crate) info: SubagentInfo,
+    pub(crate) events: Vec<SubagentTraceEvent>,
+    pub(crate) messages: Vec<ChatMessage>,
+}
+
+/// Inside `delete_session`'s transaction: drop what the subagents of the chat did.
+pub(super) fn delete_subagent_runs(
+    tx: &rusqlite::Transaction<'_>,
+    session_id: &str,
+) -> Result<usize> {
+    for table in ["subagent_requests", "subagent_messages"] {
+        tx.execute(
+            &format!(
+                "DELETE FROM {table} WHERE subagent_id IN
+                    (SELECT id FROM subagent_runs WHERE parent_session_id = ?1)"
+            ),
+            params![session_id],
+        )?;
+    }
+    Ok(tx.execute(
+        "DELETE FROM subagent_runs WHERE parent_session_id = ?1",
+        params![session_id],
+    )?)
+}
+
+pub(super) fn write_subagent_run(
+    conn: &Connection,
+    owners: &SubagentOwners,
+    run: &SubagentSnapshot,
+) -> Result<()> {
+    let info = &run.info;
+    let updated_at = if info.updated_at.is_empty() {
+        Utc::now().to_rfc3339()
+    } else {
+        info.updated_at.clone()
+    };
+    let owner_id = if subagent_is_active_status(&info.status) {
+        owners.claim()
+    } else {
+        None
+    };
+    // Writes can arrive out of order, for example a snapshot with status "running" after the end
+    // of the run, so an older one never replaces a newer one. A subagent that ends after its chat
+    // was deleted must not come back.
+    conn.execute(
+        "INSERT INTO subagent_runs(id, parent_session_id, scope, info_json, events_json, messages_json, updated_at, owner_id)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+         WHERE NOT EXISTS (SELECT 1 FROM deleted_sessions WHERE session_id = ?2)
+            OR EXISTS (SELECT 1 FROM sessions WHERE id = ?2)
+         ON CONFLICT(id) DO UPDATE SET
+           parent_session_id = excluded.parent_session_id,
+           scope = excluded.scope,
+           info_json = excluded.info_json,
+           events_json = excluded.events_json,
+           messages_json = excluded.messages_json,
+           updated_at = excluded.updated_at,
+           owner_id = excluded.owner_id
+         WHERE excluded.updated_at >= subagent_runs.updated_at",
+        params![
+            info.id,
+            info.parent_session_id,
+            info.scope,
+            serde_json::to_string(info)?,
+            serde_json::to_string(&run.events)?,
+            serde_json::to_string(&run.messages)?,
+            updated_at,
+            owner_id
+        ],
+    )?;
+    Ok(())
+}
 
 /// A subagent this process has taken over to run it. Dropping the claim before [`Self::keep`] gives
 /// the row back, also when the caller goes away while the claim is being written.
@@ -144,48 +223,29 @@ impl SessionStore {
         events: &[SubagentTraceEvent],
         messages: &[ChatMessage],
     ) -> Result<()> {
-        let now = if info.updated_at.is_empty() {
-            Utc::now().to_rfc3339()
-        } else {
-            info.updated_at.clone()
+        let run = SubagentSnapshot {
+            info: info.clone(),
+            events: events.to_vec(),
+            messages: messages.to_vec(),
         };
-        let info_json = serde_json::to_string(info)?;
-        let events_json = serde_json::to_string(events)?;
-        let messages_json = serde_json::to_string(messages)?;
-        let id = info.id.clone();
-        let parent_session_id = info.parent_session_id.clone();
-        let scope = info.scope.clone();
-        let active = subagent_is_active_status(&info.status);
+        self.save_subagent_snapshot(run).await
+    }
+
+    pub(crate) async fn save_subagent_snapshot(&self, run: SubagentSnapshot) -> Result<()> {
         let owners = Arc::clone(&self.subagent_owners);
-        self.with_conn(move |conn| {
-            let owner_id = if active { owners.claim() } else { None };
-            // Guard against out-of-order async tokio::spawn persists (e.g., an earlier
-            // sync_messages snapshot with status="running" landing after finish() already
-            // wrote status="done" with a newer updated_at timestamp).
-            conn.execute(
-                "INSERT INTO subagent_runs(id, parent_session_id, scope, info_json, events_json, messages_json, updated_at, owner_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                 ON CONFLICT(id) DO UPDATE SET
-                   parent_session_id = excluded.parent_session_id,
-                   scope = excluded.scope,
-                   info_json = excluded.info_json,
-                   events_json = excluded.events_json,
-                   messages_json = excluded.messages_json,
-                   updated_at = excluded.updated_at,
-                   owner_id = excluded.owner_id
-                 WHERE excluded.updated_at >= subagent_runs.updated_at",
-                params![
-                    id,
-                    parent_session_id,
-                    scope,
-                    info_json,
-                    events_json,
-                    messages_json,
-                    now,
-                    owner_id
-                ],
+        self.with_conn(move |conn| write_subagent_run(conn, &owners, &run))
+            .await
+    }
+
+    /// The chats that were deleted, for a process that still holds their subagents in memory.
+    pub(crate) async fn deleted_sessions(&self) -> Result<HashSet<String>> {
+        self.with_reader(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT session_id FROM deleted_sessions
+                 WHERE session_id NOT IN (SELECT id FROM sessions)",
             )?;
-            Ok(())
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
         .await
     }
@@ -299,6 +359,11 @@ impl SessionStore {
                 )?;
             }
             super::subagent_requests::sweep_requests(conn, &owners)?;
+            let forget = Utc::now() - chrono::Duration::days(DELETED_CHAT_DAYS);
+            conn.execute(
+                "DELETE FROM deleted_sessions WHERE deleted_at < ?1",
+                params![forget.to_rfc3339()],
+            )?;
             owners.sweep()?;
             Ok(count)
         })
@@ -309,8 +374,6 @@ impl SessionStore {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-
-    use rusqlite::Connection;
 
     use super::*;
     use crate::subagents::requests::tests::process;
@@ -499,9 +562,13 @@ mod tests {
             let id = format!("sub-{round}");
             save(&a.sessions, &id, "done").await;
             let (x, y) = tokio::join!(steer(&a, &id), steer(&b, &id));
-            assert_ne!(x.is_ok(), y.is_ok(), "{x:?} {y:?}");
-            let error = refusal(if x.is_ok() { y } else { x });
-            assert!(error.contains("another Modesty process"), "got: {error}");
+            // One of them resumes it, and the message of the other goes there.
+            let ((x, _), (y, _)) = (x.unwrap(), y.unwrap());
+            assert_ne!(x, y);
+            let owner = if x { &a } else { &b };
+            let list = owner.subagents.list().await;
+            let info = list.into_iter().find(|i| i.id == id).unwrap();
+            assert_eq!((info.status.as_str(), info.steering_count), ("running", 2));
         }
         let active = a.subagents.active_count().await + b.subagents.active_count().await;
         assert_eq!(active, 6);

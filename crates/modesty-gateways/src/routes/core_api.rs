@@ -578,9 +578,9 @@ mod tests {
             .unwrap();
         assert_eq!(reply.0["deleted"], true);
         let list = rt.subagents.list().await;
-        let status = |id: &str| list.iter().find(|i| i.id == id).unwrap().status.clone();
-        assert_eq!(status(&deleted.1), "killed");
-        assert_eq!(status(&kept.1), "running");
+        let listed: Vec<_> = list.iter().map(|i| (&i.id, i.status.as_str())).collect();
+        assert_eq!(listed, [(&kept.1, "running")]);
+        assert_eq!(rt.subagents.active_count().await, 1);
         assert_eq!(rt.active_session_ids(), std::slice::from_ref(&kept.0));
         assert!(!rt.sessions.session_exists(&deleted.0).await.unwrap());
     }

@@ -30,7 +30,8 @@ pub use assets::{
 pub use loops::{NewOpenLoop, OpenLoop};
 pub use sentinel::SentinelSuppressionRule;
 pub(crate) use sessions::derive_session_title_from_prompt;
-pub(crate) use subagent_requests::RunOwner;
+pub(crate) use subagent_requests::{RunOwner, SubagentMessage};
+pub(crate) use subagents::SubagentSnapshot;
 pub use transcript::{
     ChatAttachment, ChatImage, ChatPage, ChatPageRequest, ChatRow, ChatSummary, MessageImage,
 };
@@ -332,6 +333,10 @@ impl SessionStore {
                 session_id TEXT PRIMARY KEY,
                 items_json TEXT NOT NULL,
                 updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS deleted_sessions (
+                session_id TEXT PRIMARY KEY,
+                deleted_at TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS session_compactions (
                 session_id TEXT PRIMARY KEY,

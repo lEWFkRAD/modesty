@@ -1510,7 +1510,8 @@ impl ModestyRuntime {
         asks_cancelled || turn_cancelled
     }
 
-    /// Delete a chat and end what still works for it: its running turn and its subagents.
+    /// Delete a chat with the records of its subagents, and end what still works for it: its
+    /// running turn and its subagents.
     pub async fn delete_session(&self, session_id: &str) -> Result<bool> {
         let turn_lock = Arc::clone(&self.session_turn_control(session_id).turn_lock);
         self.cancel_active_turn(session_id);
@@ -1523,7 +1524,9 @@ impl ModestyRuntime {
         for error in killed.into_iter().filter_map(Result::err) {
             tracing::warn!("a subagent of the deleted chat {session_id} may still run: {error}");
         }
-        self.sessions.delete_session(session_id).await
+        let deleted = self.sessions.delete_session(session_id).await?;
+        self.subagents.forget_deleted_chats().await;
+        Ok(deleted)
     }
 
     /// Return the list of session IDs that currently have an active turn running in memory.

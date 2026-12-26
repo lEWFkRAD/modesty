@@ -1450,7 +1450,14 @@ impl SessionStore {
             )?;
             // Unpinned assets go with the chat; pinned ones stay and keep its title.
             let released = super::assets::release_session_assets(&tx, &session_id)?;
+            let runs = super::subagents::delete_subagent_runs(&tx, &session_id)?;
             let n = tx.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
+            if n + runs > 0 {
+                tx.execute(
+                    "INSERT OR REPLACE INTO deleted_sessions(session_id, deleted_at) VALUES (?1, ?2)",
+                    params![session_id, Utc::now().to_rfc3339()],
+                )?;
+            }
             tx.commit()?;
             Ok((n > 0, released))
         })

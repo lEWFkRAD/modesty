@@ -93,6 +93,9 @@ pub(super) async fn handle_subagents_modal_key(
                                         }
                                         Err(e) => {
                                             state.push_system(format!("⚠ Steer failed: {e}"));
+                                            // Keep the text, so that it can be sent again.
+                                            *input_buf = val;
+                                            *input_mode = SubagentModalInput::Steer { interrupt };
                                         }
                                     }
                                 }

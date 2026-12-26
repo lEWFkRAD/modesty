@@ -3423,6 +3423,53 @@ fn idle_header_hides_unmeasured_stats() {
 }
 
 #[tokio::test]
+async fn a_refused_steering_message_stays_in_the_fleet_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = ModestyConfig {
+        data_dir: dir.path().to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let vault = modesty_secrets::SecretVault::open_or_create_auto(dir.path(), None).unwrap();
+    let runtime = ModestyRuntime::init_with_passphrase(cfg, vault, None).unwrap();
+    // Nothing is stored under this id, so the runtime refuses the message.
+    let info: SubagentInfo = serde_json::from_value(serde_json::json!({
+        "id": "sub-elsewhere", "role": "coder", "persona": "coder", "read_only": true,
+        "status": "running", "elapsed_ms": 1, "tir_hops": 0, "prompt_preview": "", "summary": "",
+    }))
+    .unwrap();
+    let mut state = AppState {
+        modal: Some(ActiveModal::Subagents {
+            items: vec![info],
+            selected: 0,
+            scope_all: false,
+            detail: None,
+            tab: 0,
+            scroll: 0,
+            input_mode: SubagentModalInput::Steer { interrupt: true },
+            input_buf: "focus on tests".into(),
+        }),
+        ..Default::default()
+    };
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    handle_key(&mut state, enter, &runtime, &tx).await;
+
+    let Some(ActiveModal::Subagents {
+        input_mode,
+        input_buf,
+        ..
+    }) = &state.modal
+    else {
+        panic!("the fleet panel must stay open");
+    };
+    assert_eq!(input_buf, "focus on tests");
+    assert!(matches!(
+        input_mode,
+        SubagentModalInput::Steer { interrupt: true }
+    ));
+}
+
+#[tokio::test]
 async fn enter_runs_a_highlighted_command_only_after_arrow_navigation() {
     let tmp = std::env::temp_dir().join(format!("modesty-tui-test-slash-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&tmp);

@@ -966,7 +966,7 @@ fn after_dark_keeps_attention_and_reading_space() {
         s.push_system("Read this first");
         s.set_input("Draft 界".to_string());
         term.draw(|f| render(f, &mut s)).unwrap();
-        assert!(s.transcript_header_lines.is_empty());
+        assert_eq!(s.transcript_header_rows, 0);
         let chat = buffer_text(&term);
         assert!(chat.contains("Read this first") && chat.contains("Draft"));
         assert!(!chat.contains("Ctrl+K"));
@@ -2382,9 +2382,6 @@ fn selection_spans_multiple_visual_rows() {
 
     let mut term = Terminal::new(TestBackend::new(60, 20)).unwrap();
     term.draw(|f| render(f, &mut s)).unwrap();
-    let area = s
-        .transcript_area
-        .expect("transcript_area must be set after render");
 
     // Selection rows now start at the scrollable header (mouse +
     // nameplate), so the first conversation row sits below it.
@@ -2396,8 +2393,7 @@ fn selection_spans_multiple_visual_rows() {
             col: 20,
         },
     });
-    let txt =
-        crate::selection::selected_text(&s, area.width as usize).expect("selection must resolve");
+    let txt = crate::selection::selected_text(&s).expect("selection must resolve");
     assert!(txt.contains("llo"), "row 0 tail missing: {txt:?}");
     assert!(
         txt.contains("the quick brown fox"),
@@ -2452,8 +2448,7 @@ fn selection_highlights_and_copies_identically_when_dragged_upward() {
     assert!(highlighted > 0, "upward drag must paint a highlight");
 
     // And the copied text must match the downward-drag equivalent.
-    let txt = crate::selection::selected_text(&s, area.width as usize)
-        .expect("upward selection must resolve");
+    let txt = crate::selection::selected_text(&s).expect("upward selection must resolve");
     assert!(txt.contains("llo"), "row 0 tail missing: {txt:?}");
     assert!(
         txt.contains("the quick brown fox"),

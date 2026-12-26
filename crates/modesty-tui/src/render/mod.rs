@@ -7,6 +7,9 @@ mod modals_sites_update;
 mod modals_subagents;
 pub(crate) mod sidebar;
 pub(crate) mod split_pane;
+pub(crate) mod transcript;
+#[cfg(test)]
+mod transcript_tests;
 
 use self::conversation::render_conversation;
 use self::input_bar::{

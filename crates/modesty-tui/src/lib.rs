@@ -213,6 +213,7 @@ mod selection;
 mod state;
 mod syntax;
 mod themes;
+mod tracked;
 mod wire;
 mod wrap;
 

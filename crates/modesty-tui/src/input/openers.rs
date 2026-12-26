@@ -403,7 +403,7 @@ pub(crate) async fn open_artifacts_modal(
 
     let mut modal_state =
         crate::artifacts::ArtifactModalState::new(items, scope_all, prefer_fullscreen);
-    for (id, status) in &state.inline_pixels {
+    for (id, status) in state.inline_pixels.iter() {
         modal_state.insert_pixel_status(id.clone(), status.clone());
     }
     super::modal_artifacts::ensure_pixel_render_started(state, &mut modal_state);

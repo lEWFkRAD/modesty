@@ -137,42 +137,29 @@ fn slice_row_cols(text: &str, start_col: usize, end_col: usize) -> String {
     out
 }
 
-/// Walk the full wrapped transcript and return the plain text between the two
-/// selection endpoints (inclusive), joining visual rows with `\n` exactly as
-/// they appear on screen. Returns `None` when nothing is selected.
-pub(crate) fn selected_text(state: &AppState, width: usize) -> Option<String> {
+/// The plain text between the two selection endpoints (inclusive), read from the
+/// painted transcript and joined with `\n` exactly as the rows appear on screen.
+/// Returns `None` when nothing is selected.
+pub(crate) fn selected_text(state: &AppState) -> Option<String> {
     let sel = state.selection.as_ref()?;
     if sel.is_empty() {
         return None;
     }
+    // Selection rows count every visual row on screen, header included.
     let (start, end) = sel.ordered();
-    // Selection rows count every visual row on screen, header included,
-    // so walk the header snapshot first, then the conversation lines.
-    let mut lines: Vec<Line<'static>> = state
-        .transcript_header_lines
-        .iter()
-        .map(|s| Line::from(s.clone()))
+    let rows = start.row..end.row.saturating_add(1);
+    let mut picked: Vec<String> = (rows.start..)
+        .zip(state.transcript.row_texts(rows, state))
+        .map(|(row, text)| {
+            let cs = if row == start.row { start.col } else { 0 };
+            let ce = if row == end.row {
+                end.col + 1
+            } else {
+                usize::MAX
+            };
+            slice_row_cols(&text, cs, ce)
+        })
         .collect();
-    lines.extend(crate::render::conversation::activity_build(state).lines);
-    let mut abs_row = 0usize;
-    let mut picked: Vec<String> = Vec::new();
-    'outer: for line in &lines {
-        for vr in crate::wrap::hanging_row_texts(line, width) {
-            if abs_row > end.row {
-                break 'outer;
-            }
-            if abs_row >= start.row {
-                let cs = if abs_row == start.row { start.col } else { 0 };
-                let ce = if abs_row == end.row {
-                    end.col + 1
-                } else {
-                    usize::MAX
-                };
-                picked.push(slice_row_cols(&vr, cs, ce));
-            }
-            abs_row += 1;
-        }
-    }
     // Drop trailing blank rows so a selection ending mid-whitespace doesn't copy stray newlines.
     while picked.last().is_some_and(|p| p.is_empty()) {
         picked.pop();
@@ -197,66 +184,36 @@ pub(crate) fn selection_style(pal: &Palette) -> Style {
 }
 
 /// Paint the active selection onto the frame buffer with `style` (see `selection_style`).
-/// Rows outside the viewport are clipped away. `top_visual_row` is the
-/// absolute transcript row at the top of the viewport; `lines`/`row_counts`
-/// are the renderer's full wrapped line list and per-line row counts, and the
-/// visible slice starts at `msg_area`.
-pub fn paint_selection_highlight(
+/// `rows` are the transcript rows on screen, the first one at the top of `msg_area`.
+pub(crate) fn paint_selection_highlight(
     f: &mut ratatui::Frame<'_>,
     msg_area: Rect,
-    lines: &[Line<'static>],
-    row_counts: &[usize],
-    top_visual_row: usize,
+    rows: std::ops::Range<usize>,
     sel: &Selection,
     style: Style,
 ) {
-    if sel.is_empty() || lines.is_empty() {
+    if sel.is_empty() {
         return;
     }
     // Order the endpoints so an upward drag (anchor below ext) highlights identically
     // to a downward one; `selected_text` orders too, keeping copy and highlight in sync.
     let (start, end) = sel.ordered();
     let width = msg_area.width.max(1) as usize;
-    let height = msg_area.height as usize;
-
-    // Locate the viewport slice start (same walk the renderer does for its visible-line slice).
-    let mut prefix_rows = 0usize;
-    let mut first_idx = 0usize;
-    for (i, &rc) in row_counts.iter().enumerate() {
-        if prefix_rows + rc > top_visual_row {
-            first_idx = i;
-            break;
+    for (y, row) in (msg_area.top()..msg_area.bottom()).zip(rows) {
+        if row < start.row || row > end.row {
+            continue;
         }
-        prefix_rows += rc;
-        first_idx = i + 1;
-    }
-
-    // Absolute transcript row of the viewport's first visible line, per the
-    // renderer's row accounting (precomputed once, no per-line rescan).
-    let mut abs_row: usize = row_counts[..first_idx].iter().sum();
-    for line in &lines[first_idx..] {
-        if abs_row > end.row {
-            break;
-        }
-        for _ in 0..crate::wrap::hanging_row_count(line, width) {
-            if abs_row >= start.row && abs_row <= end.row {
-                let cs = if abs_row == start.row { start.col } else { 0 };
-                let ce = if abs_row == end.row {
-                    end.col + 1
-                } else {
-                    usize::MAX
-                };
-                let x0 = msg_area.left() + cs.min(width) as u16;
-                let x1 = msg_area.left() + ce.min(width) as u16;
-                if x1 > x0 && abs_row >= top_visual_row {
-                    let y = msg_area.top() + (abs_row - top_visual_row) as u16;
-                    if y < msg_area.top() + height as u16 {
-                        let rect = Rect::new(x0, y, x1 - x0, 1);
-                        f.buffer_mut().set_style(rect, style);
-                    }
-                }
-            }
-            abs_row += 1;
+        let cs = if row == start.row { start.col } else { 0 };
+        let ce = if row == end.row {
+            end.col + 1
+        } else {
+            usize::MAX
+        };
+        let x0 = msg_area.left() + cs.min(width) as u16;
+        let x1 = msg_area.left() + ce.min(width) as u16;
+        if x1 > x0 {
+            f.buffer_mut()
+                .set_style(Rect::new(x0, y, x1 - x0, 1), style);
         }
     }
 }
@@ -409,11 +366,10 @@ pub(crate) fn clear_selection(state: &mut AppState) {
 /// clipboard copy, and toast the outcome. Clipboard failure is never fatal;
 /// the selection stays live so the user can retry with Ctrl+Y.
 fn finalize_selection(state: &mut AppState) {
-    let Some(area) = state.transcript_area else {
+    if state.transcript_area.is_none() {
         return;
-    };
-    let width = area.width.max(1) as usize;
-    let Some(text) = selected_text(state, width) else {
+    }
+    let Some(text) = selected_text(state) else {
         return;
     };
     match copy_to_clipboard(&text) {

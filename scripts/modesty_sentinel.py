@@ -7,7 +7,8 @@ Pure Python standard-library daemon (ZERO external pip dependencies) using Linux
   - Code Watch (`~/modesty`, `~/basalt-tir-rsi`):
       3s debounce, ignores `.git/`, `target/`, `build/`, `__pycache__/`, `.modesty/`, `/tmp/`,
       max 1 check/min per repo. Non-mutating `py_compile` (to temporary cfile) for `.py`,
-      isolated `cargo check --offline --locked` in `bwrap` / temp `CARGO_TARGET_DIR` for `.rs`.
+      isolated `cargo check --offline --locked` in `bwrap` for `.rs`, with a build cache per repo
+      under `~/.cache/modesty-sentinel/` that no other build uses.
   - Ledger Watch (`~/contoso-ledger` if present):
       Read-only `bean-check --no-cache` inside `bwrap` (with safe read-only fallback when
       running inside a nested sandbox). Tags alerts `scope: "accounting"`, `no_rsi_export: true`.
@@ -53,6 +54,7 @@ MODESTY_DIR = HOME / ".modesty"
 SENTINEL_LOG_JSONL = MODESTY_DIR / "sentinel_log.jsonl"
 SENTINEL_STATE_DB = MODESTY_DIR / "sentinel_state.db"
 SESSIONS_DB = MODESTY_DIR / "sessions.db"
+CARGO_CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME") or HOME / ".cache") / "modesty-sentinel" / "cargo-check"
 DEFAULT_TOKEN_FILE = Path(
     os.environ.get(
         "MODESTY_BASALT_TOKEN_FILE",
@@ -75,6 +77,13 @@ AUTO_RESOLVED_NOTE = "auto-resolved: check passed on latest sentinel sweep"
 DEDUP_WINDOW_SECONDS = 15 * 60
 DEDUP_MAX_WINDOW_SECONDS = 24 * 60 * 60
 HEALTH_INTERVAL_SECONDS = 5 * 60
+
+RUST_CHECK_TIMEOUT_SECONDS = 120
+# A full check of this workspace fills about 0.8 GB; the rest is room for old builds after lock file and compiler updates.
+CARGO_CACHE_MAX_BYTES = 4 * 1024**3
+CARGO_CACHE_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
+# Cut-off runs in a row that did not finish even one crate before the check is reported as stuck.
+RUST_CHECK_MAX_STALLED_RUNS = 3
 
 IGNORED_DIR_NAMES = frozenset({
     ".git",
@@ -582,8 +591,110 @@ def check_python_file_readonly(py_file: Path) -> dict[str, Any]:
         }
 
 
+_RUST_SOURCE_ERROR_RE = re.compile(r"^\S.*:\d+:\d+: error", re.MULTILINE)
+# Missing or unreadable crate metadata, or a compiler crash. Rust may name a source line for these, but a damaged
+# cache causes them too.
+_RUST_CACHE_DAMAGE_RE = re.compile(
+    r"error\[E(?:0460|0461|0462|0463|0514|0519|0786)\]|internal compiler error|compiler unexpectedly panicked"
+)
+_CARGO_BUILD_STEP_FAILED = (
+    "could not compile",
+    "failed to run custom build command",
+    "could not execute process",
+)
+
+
+def _cargo_cache_for_repo(repo_dir: Path) -> Path:
+    resolved = str(repo_dir.resolve())
+    return CARGO_CACHE_DIR / f"{repo_dir.name}-{hashlib.sha256(resolved.encode('utf-8')).hexdigest()[:12]}"
+
+
+def _tree_exceeds(root: Path, max_bytes: int) -> bool:
+    """True when the tree uses more disk than max_bytes, or hides part of itself from being measured."""
+    unreadable: list[OSError] = []
+    used = 0
+    for cur, _dirs, files in os.walk(root, onerror=unreadable.append):
+        for name in files:
+            try:
+                used += os.lstat(os.path.join(cur, name)).st_blocks * 512
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                unreadable.append(exc)
+        if used > max_bytes:
+            return True
+    return bool(unreadable)
+
+
+class _CargoCache:
+    """The build cache of one watched repo. Use it only while holding its lock.
+
+    Build scripts and proc macros run during the check and can write anything into `target`, and a later
+    check may run what they left there. So a later check gets the same sandbox and no more rights, `target`
+    is the only part they can write, the lock and the state sit beside it out of their reach, this process
+    never follows links inside it or runs anything from it, and it is thrown away after a week.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.target = root / "target"
+        self.state_file = root / "state.json"
+        self.stalled_runs = 0
+        self.rebuilt_after_failure = False
+        self.created = 0.0
+
+    def open(self) -> None:
+        try:
+            state = json.loads(self.state_file.read_text(encoding="utf-8"))
+            self.created = float(state["created"])
+            self.stalled_runs = int(state["stalled_runs"])
+            self.rebuilt_after_failure = bool(state["rebuilt_after_failure"])
+        except (FileNotFoundError, ValueError, KeyError, TypeError):
+            self.created = 0.0
+        age = time.time() - self.created
+        if not self.target.is_dir() or not 0 <= age < CARGO_CACHE_MAX_AGE_SECONDS:
+            self.reset()
+        self.enforce_size_cap()
+
+    def save(self) -> None:
+        tmp = self.root / "state.json.tmp"
+        tmp.write_text(
+            json.dumps(
+                {
+                    "created": self.created,
+                    "stalled_runs": self.stalled_runs,
+                    "rebuilt_after_failure": self.rebuilt_after_failure,
+                }
+            ),
+            encoding="utf-8",
+        )
+        os.replace(tmp, self.state_file)
+
+    def reset(self) -> None:
+        """Start again from an empty target dir, whatever a build script left in the old one."""
+        old = self.root / "old"
+        for path in (old, self.target):
+            if path.exists():
+                # A build script can remove its own write permission; neither command follows links in the tree.
+                subprocess.run(["chmod", "-R", "u+rwX", "--", str(path)], capture_output=True, check=False)
+                if path == self.target:
+                    os.rename(path, old)
+                subprocess.run(["rm", "-rf", "--", str(old)], capture_output=True, check=True)
+        self.target.mkdir(mode=0o700)
+        self.created = time.time()
+        self.save()
+
+    def enforce_size_cap(self) -> None:
+        if _tree_exceeds(self.target, CARGO_CACHE_MAX_BYTES):
+            self.reset()
+
+
 def check_rust_repo_readonly(repo_dir: Path) -> dict[str, Any]:
-    """Run `cargo check --offline --locked` inside hardened bwrap with isolated temp target dir."""
+    """Run `cargo check --offline --locked` inside hardened bwrap with this repo's own build cache.
+
+    A result with `skipped` says nothing about the code. `retry` asks the caller to run the check again:
+    a cut-off run keeps the crates it finished, so the next run carries on from there.
+    """
     cargo = shutil.which("cargo") or str(HOME / ".cargo" / "bin" / "cargo")
     if not Path(cargo).exists() or not (repo_dir / "Cargo.toml").exists():
         return {"ok": True, "skipped": True}
@@ -597,8 +708,34 @@ def check_rust_repo_readonly(repo_dir: Path) -> dict[str, Any]:
             "reason": "bwrap unavailable; refusing unsandboxed cargo check",
         }
 
-    with tempfile.TemporaryDirectory(prefix="sentinel_cargo_target_") as tmp_target:
-        used_bwrap = True
+    import fcntl  # Linux only, like bwrap; the rest of this file still imports elsewhere.
+
+    cache = _CargoCache(_cargo_cache_for_repo(repo_dir))
+    try:
+        cache.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with open(cache.root / "lock", "w", encoding="utf-8") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return {"ok": True, "skipped": True, "retry": True, "reason": "another check of this repo is running"}
+            cache.open()
+            try:
+                return _run_cargo_check(repo_dir, cargo, bwrap, cache)
+            finally:
+                cache.enforce_size_cap()
+    except (OSError, subprocess.CalledProcessError) as exc:
+        return {
+            "ok": False,
+            "tool": "cargo check --offline",
+            "reproduced_in_sandbox": False,
+            "summary": f"Rust check could not run in {repo_dir.name}: build cache unusable",
+            "details": f"{cache.root}: {exc}",
+        }
+
+
+def _run_cargo_check(repo_dir: Path, cargo: str, bwrap: str, cache: _CargoCache) -> dict[str, Any]:
+    target = str(cache.target)
+    with tempfile.TemporaryDirectory(prefix="sentinel_cargo_tmp_") as tmp_dir:
         cmd = [
             bwrap,
             "--ro-bind", "/", "/",
@@ -606,7 +743,8 @@ def check_rust_repo_readonly(repo_dir: Path) -> dict[str, Any]:
             "--dev", "/dev",
             "--tmpfs", "/tmp",
             *_bwrap_sensitive_overlays(hide_ledger=True),
-            "--bind", tmp_target, tmp_target,
+            "--bind", target, target,
+            "--bind", tmp_dir, tmp_dir,
             "--unshare-net",
             "--unshare-pid",
             "--unshare-ipc",
@@ -615,43 +753,73 @@ def check_rust_repo_readonly(repo_dir: Path) -> dict[str, Any]:
             "--die-with-parent",
             *_bwrap_minimal_env_args(
                 {
-                    "CARGO_TARGET_DIR": tmp_target,
+                    "CARGO_TARGET_DIR": target,
                     "CARGO_NET_OFFLINE": "true",
-                    "TMPDIR": tmp_target,
+                    "TMPDIR": tmp_dir,
                 }
             ),
             "--chdir", str(repo_dir),
             "--",
-            cargo, "check", "--offline", "--locked", "--message-format=short",
+            # One job: the service has half a core, so more jobs only use more memory and lose more work when cut off.
+            cargo, "check", "--offline", "--locked", "--message-format=short", "--jobs=1",
         ]
-
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+        )
+        cut_off = False
         try:
-            res = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=120,
-                check=False,
-            )
+            out, err = proc.communicate(timeout=RUST_CHECK_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired:
-            return {
-                "ok": False,
-                "tool": "cargo check --offline",
-                "reproduced_in_sandbox": used_bwrap,
-                "summary": f"Rust check timed out in {repo_dir.name} (>120s)",
-                "details": f"cargo check --offline timed out after 120s in {repo_dir}",
-            }
-        if res.returncode == 0:
-            return {"ok": True, "tool": "cargo check --offline", "reproduced_in_sandbox": used_bwrap}
-        output = (res.stderr or res.stdout).strip()
-        first_err = extract_first_rust_error(output)
+            cut_off = True
+            proc.kill()
+            # Reads until every process in the sandbox is gone, so none still writes once the lock is released.
+            out, err = proc.communicate()
+
+    result: dict[str, Any] = {"tool": "cargo check --offline", "reproduced_in_sandbox": True}
+    if proc.returncode == 0:
+        cache.stalled_runs = 0
+        cache.rebuilt_after_failure = False
+        cache.save()
+        return {"ok": True, **result}
+
+    output = (err or out).strip()
+    source_error = _RUST_SOURCE_ERROR_RE.search(output) is not None
+    # A killed run (time limit, memory limit, service stop) says nothing about the code.
+    killed = cut_off or proc.returncode < 0 or proc.returncode in (137, 143)
+    if killed or (not source_error and re.search(r"\(signal: (?:9|15)\b", output)):
+        # Cargo names each crate it starts, so a second name means the first one is finished and kept.
+        started = sum(ln.strip().startswith(("Compiling ", "Checking ")) for ln in output.splitlines())
+        cache.stalled_runs = 0 if started > 1 else cache.stalled_runs + 1
+        cache.save()
+        if cache.stalled_runs < RUST_CHECK_MAX_STALLED_RUNS:
+            return {"ok": True, "skipped": True, "retry": True, "reason": "check was cut off; the next run continues it"}
         return {
             "ok": False,
-            "tool": "cargo check --offline",
-            "reproduced_in_sandbox": used_bwrap,
-            "summary": f"Rust check failed in {repo_dir.name}: {first_err}",
-            "details": output[-1200:],
+            **result,
+            "summary": f"Rust check timed out in {repo_dir.name} (no progress in {RUST_CHECK_MAX_STALLED_RUNS} runs)",
+            "details": f"cargo check --offline was cut off without finishing a crate in {repo_dir}\n{output[-800:]}",
         }
+
+    cache.stalled_runs = 0
+    build_step_failed = any(text in output for text in _CARGO_BUILD_STEP_FAILED)
+    cache_suspect = build_step_failed and (not source_error or _RUST_CACHE_DAMAGE_RE.search(output) is not None)
+    if cache_suspect and not cache.rebuilt_after_failure:
+        # A damaged cache looks like this. If the same thing happens with a clean one, it is the code.
+        cache.rebuilt_after_failure = True
+        cache.reset()
+        return {"ok": True, "skipped": True, "retry": True, "reason": "build cache looked damaged; it was cleared"}
+    cache.save()
+    return {
+        "ok": False,
+        **result,
+        "summary": f"Rust check failed in {repo_dir.name}: {extract_first_rust_error(output)}",
+        "details": output[-1200:],
+    }
 
 
 def _find_bean_check() -> str | None:
@@ -1254,7 +1422,9 @@ def run_daemon(
                             dedup=dedup,
                             webhook_url=webhook_url,
                         )
-                    else:
+                    elif res.get("retry"):
+                        pending[p] = now + repo_cooldown_s - debounce_s
+                    elif not res.get("skipped"):
                         reconcile_recovered_cases(
                             sessions_db_path,
                             source="code",

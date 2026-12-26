@@ -4418,18 +4418,25 @@ fn freehand_minimal_mode_and_resource_meter_and_timeout_bounds() {
     );
 
     // 2. Resource meters show real round/step limits, elapsed wall time, and context occupancy.
-    let turn_meter =
-        format_turn_resource_meter(4, 80, Duration::from_secs(19), 24_500, 20_000, 180_000);
+    let turn_meter = format_turn_resource_meter(4, 80, Duration::from_secs(19), 24_500, 20_000);
     assert!(turn_meter.contains("round 4/80"));
     assert!(turn_meter.contains("elapsed 19s"));
-    assert!(turn_meter.contains("ctx ~24.5k/180k"));
+    assert!(turn_meter.contains("ctx ~24.5k]"));
     assert!(!turn_meter.contains("wrap up soon"));
 
     let urgent_turn_meter =
-        format_turn_resource_meter(78, 80, Duration::from_secs(125), 0, 160_000, 180_000);
+        format_turn_resource_meter(78, 80, Duration::from_secs(125), 0, 160_000);
     assert!(urgent_turn_meter.contains("round 78/80"));
     assert!(urgent_turn_meter.contains("elapsed 2m05s"));
     assert!(urgent_turn_meter.contains("wrap up soon"));
+
+    // A nearly full context is the harness's job (it compacts by itself). Telling the model
+    // about it made Glimmer stop in the middle of tasks, so the line stays plain numbers.
+    let full_turn_meter =
+        format_turn_resource_meter(12, 80, Duration::from_secs(40), 179_000, 170_000);
+    assert!(full_turn_meter.ends_with("ctx ~179.0k]"));
+    assert!(!full_turn_meter.contains("high"));
+    assert!(!full_turn_meter.contains('%'));
 
     let sub_meter = format_subagent_resource_meter(6, 8, Duration::from_secs(850), 900, 14_200);
     assert!(sub_meter.contains("step 6/8"));

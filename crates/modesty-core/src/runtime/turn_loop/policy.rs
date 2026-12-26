@@ -1068,13 +1068,19 @@ pub(crate) fn is_deliverable_path(path: &str) -> bool {
     .iter()
     .any(|ext| lower.ends_with(ext))
 }
+/// The line the model sees after each tool round.
+///
+/// It gives the context size as a plain number. It used to add the compaction threshold, a
+/// percentage and, from 85%, the words "context high". The model can do nothing about a full
+/// context (the harness compacts by itself at the threshold), and Glimmer read the words as an
+/// order to stop: in replays of a stalled chat it ended the turn in 29 of 60 tries with them and
+/// in 2 of 60 without.
 pub(crate) fn format_turn_resource_meter(
     round_completed: usize,
     max_rounds: usize,
     elapsed: std::time::Duration,
     measured_ctx_tokens: u64,
     estimated_ctx_tokens: usize,
-    compact_threshold_tokens: usize,
 ) -> String {
     let elapsed_secs = elapsed.as_secs();
     let elapsed_str = format_compact_duration(elapsed_secs);
@@ -1084,20 +1090,14 @@ pub(crate) fn format_turn_resource_meter(
         estimated_ctx_tokens
     };
     let ctx_k = (ctx_tokens as f64) / 1000.0;
-    let thresh_k = (compact_threshold_tokens.max(1000) as f64) / 1000.0;
-    let pct = ((ctx_tokens as f64 / compact_threshold_tokens.max(1) as f64) * 100.0)
-        .round()
-        .clamp(0.0, 999.0) as u32;
     let remaining_rounds = max_rounds.saturating_sub(round_completed);
     let warn = if remaining_rounds <= 3 {
         " · wrap up soon"
-    } else if pct >= 85 {
-        " · context high"
     } else {
         ""
     };
     format!(
-        "\n[meter: round {round_completed}/{max_rounds} · elapsed {elapsed_str} · ctx ~{ctx_k:.1}k/{thresh_k:.0}k ({pct}%){warn}]"
+        "\n[meter: round {round_completed}/{max_rounds} · elapsed {elapsed_str} · ctx ~{ctx_k:.1}k{warn}]"
     )
 }
 pub(crate) fn format_subagent_resource_meter(

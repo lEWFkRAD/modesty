@@ -1435,6 +1435,10 @@ impl SessionStore {
                 params![session_id],
             )?;
             tx.execute(
+                "DELETE FROM session_prompt_pins WHERE session_id = ?1",
+                params![session_id],
+            )?;
+            tx.execute(
                 "DELETE FROM session_todos WHERE session_id = ?1",
                 params![session_id],
             )?;

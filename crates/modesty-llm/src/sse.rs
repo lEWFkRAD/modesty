@@ -41,6 +41,8 @@ pub(crate) struct ChatCompletionPayload<'a> {
     pub(crate) reasoning_budget: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reasoning_budget_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) enable_thinking: Option<bool>,
 }
 
 #[derive(Deserialize)]

@@ -15,9 +15,10 @@ use crate::orders::{
 use crate::personas::persona_by_name;
 use crate::scopes::ScopeDefinition;
 use crate::tool_adapt::{self, ModelProfile};
+use crate::updates::sha256_bytes;
 use crate::RsiPromptSpec;
 
-use super::{FrozenSessionPrompt, ModestyRuntime};
+use super::{FrozenSessionPrompt, ModestyRuntime, SavedPromptPins};
 
 pub(crate) const PINNED_GUARDRAILS_FILE: &str = "pinned_guardrails.json";
 const PINNED_GUARDRAILS_HEADER: &str = "## Pinned RSI Guardrails (auto-verified)";
@@ -315,6 +316,29 @@ impl ModestyRuntime {
         harness_override: Option<HarnessMode>,
         include_pinned_guardrails: bool,
     ) -> String {
+        let memory = self.read_memory_file("MEMORY.md");
+        self.compose_system_prompt_with_memory(
+            scope,
+            profile,
+            base_override,
+            harness_override,
+            include_pinned_guardrails,
+            &memory,
+        )
+        .await
+    }
+
+    /// Build the system prompt around the given `MEMORY.md` text instead of the current file,
+    /// so a head that was frozen before later appends can be built again.
+    async fn compose_system_prompt_with_memory(
+        &self,
+        scope: Option<&ScopeDefinition>,
+        profile: &ModelProfile,
+        base_override: Option<&str>,
+        harness_override: Option<HarnessMode>,
+        include_pinned_guardrails: bool,
+        memory: &str,
+    ) -> String {
         let raw_base = match base_override.map(str::trim).filter(|s| !s.is_empty()) {
             Some(ov) => ov.to_string(),
             None => self.live_system_prompt.read().await.clone(),
@@ -457,7 +481,6 @@ impl ModestyRuntime {
                 "## General Orders (`~/.modesty/ORDERS.md`)\n{orders_body}"
             ));
         }
-        let memory = self.read_memory_file("MEMORY.md");
         let memory_clean = strip_generated_prompt_sections(memory.trim());
         if !memory_clean.is_empty() {
             let memory_body = if lean_cold_start && memory_clean.len() > 512 {
@@ -755,6 +778,50 @@ impl ModestyRuntime {
             fp
         };
 
+        self.load_saved_prompt_pins(session_id).await;
+        let saved = self
+            .session_prompt_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(session_id)
+            .and_then(|entry| entry.saved_pins.take());
+        if let Some(saved) = saved {
+            if let Some((head_memory, seen_memory)) = saved.memory_texts(&cur_mem) {
+                let head = self
+                    .compose_system_prompt_with_memory(
+                        scope,
+                        profile,
+                        session_persona_prompt.as_deref(),
+                        None,
+                        true,
+                        head_memory,
+                    )
+                    .await;
+                if sha256_bytes(head.as_bytes()) == saved.head_sha256 {
+                    let mut map = self
+                        .session_prompt_cache
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if let Some(entry) = map.get_mut(session_id) {
+                        entry.system_prompt = head;
+                        entry.last_seen_memory_md = seen_memory.to_string();
+                        entry.head_memory_len = saved.memory_head_len;
+                        entry.user_md_snapshot = cur_user.clone();
+                        entry.soul_md_snapshot = cur_soul.clone();
+                        entry.scope_name = scope_name.clone();
+                        entry.scope_fingerprint = scope_fingerprint.clone();
+                        entry.head_inputs_fingerprint = head_inputs_fingerprint.clone();
+                        entry.base_prompt = base_prompt.clone();
+                        entry.model_mode_key = mode_key.clone();
+                        entry.injected_tail_notes = saved.tail_notes;
+                        entry.pinned_user_stamps = saved.user_stamps;
+                        entry.suppressed_unchanged_tail_note = saved.suppressed_tail_note;
+                        entry.last_tail_sections = saved.tail_sections;
+                    }
+                }
+            }
+        }
+
         let cached_outcome = {
             let mut map = self
                 .session_prompt_cache
@@ -796,10 +863,13 @@ impl ModestyRuntime {
         }
 
         let sys_prompt = self
-            .compose_system_prompt_for_scope_and_profile_with_base(
+            .compose_system_prompt_with_memory(
                 scope,
                 profile,
                 session_persona_prompt.as_deref(),
+                None,
+                true,
+                &cur_mem,
             )
             .await;
         {
@@ -807,11 +877,15 @@ impl ModestyRuntime {
                 .session_prompt_cache
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let preserved_flags = map.get(session_id).and_then(|e| e.frozen_tool_flags);
+            let (preserved_flags, live_plan_goal) = map
+                .get(session_id)
+                .map(|e| (e.frozen_tool_flags, e.live_plan_goal))
+                .unwrap_or_default();
             map.insert(
                 session_id.to_string(),
                 FrozenSessionPrompt {
                     system_prompt: sys_prompt.clone(),
+                    head_memory_len: cur_mem.trim().len(),
                     last_seen_memory_md: cur_mem,
                     user_md_snapshot: cur_user,
                     soul_md_snapshot: cur_soul,
@@ -821,22 +895,12 @@ impl ModestyRuntime {
                     base_prompt,
                     model_mode_key: mode_key,
                     last_used_seq: seq,
-                    injected_tail_notes: Vec::new(),
-                    pinned_user_stamps: Vec::new(),
                     frozen_tool_flags: preserved_flags,
-                    suppressed_unchanged_tail_note: None,
-                    last_tail_sections: HashMap::new(),
+                    live_plan_goal,
+                    ..FrozenSessionPrompt::default()
                 },
             );
-            if map.len() > MAX_COMPLETED_RECORDS {
-                if let Some(oldest_key) = map
-                    .iter()
-                    .min_by_key(|(_, v)| v.last_used_seq)
-                    .map(|(k, _)| k.clone())
-                {
-                    map.remove(&oldest_key);
-                }
-            }
+            evict_oldest_session_prompt(&mut map);
         }
         (sys_prompt, None)
     }
@@ -851,6 +915,7 @@ impl ModestyRuntime {
         live_goal: bool,
         live_loops: bool,
     ) -> (bool, bool, bool) {
+        self.load_saved_prompt_pins(session_id).await;
         let seq = self
             .session_prompt_seq
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -860,7 +925,18 @@ impl ModestyRuntime {
             .unwrap_or_else(|e| e.into_inner());
         if let Some(entry) = map.get_mut(session_id) {
             entry.last_used_seq = seq;
+            entry.live_plan_goal = (live_plan, live_goal);
             if let Some(flags) = entry.frozen_tool_flags {
+                return flags;
+            }
+            // Keep the flags from before a restart, unless a plan or goal came or went since.
+            if let Some(flags) = entry
+                .saved_pins
+                .as_ref()
+                .filter(|saved| saved.live_plan_goal == entry.live_plan_goal)
+                .and_then(|saved| saved.tool_flags)
+            {
+                entry.frozen_tool_flags = Some(flags);
                 return flags;
             }
             let latched = (live_plan, live_goal, live_loops);
@@ -871,33 +947,78 @@ impl ModestyRuntime {
         map.insert(
             session_id.to_string(),
             FrozenSessionPrompt {
-                system_prompt: String::new(),
-                last_seen_memory_md: String::new(),
-                user_md_snapshot: String::new(),
-                soul_md_snapshot: String::new(),
-                scope_name: None,
-                scope_fingerprint: String::new(),
-                head_inputs_fingerprint: String::new(),
-                base_prompt: String::new(),
-                model_mode_key: String::new(),
                 last_used_seq: seq,
-                injected_tail_notes: Vec::new(),
-                pinned_user_stamps: Vec::new(),
                 frozen_tool_flags: Some(latched),
-                suppressed_unchanged_tail_note: None,
-                last_tail_sections: HashMap::new(),
+                live_plan_goal: (live_plan, live_goal),
+                ..FrozenSessionPrompt::default()
             },
         );
-        if map.len() > MAX_COMPLETED_RECORDS {
-            if let Some(oldest_key) = map
-                .iter()
-                .min_by_key(|(_, v)| v.last_used_seq)
-                .map(|(k, _)| k.clone())
-            {
-                map.remove(&oldest_key);
-            }
-        }
+        evict_oldest_session_prompt(&mut map);
         latched
+    }
+
+    /// Read back pins saved before a restart (or before this session was evicted) into a
+    /// placeholder entry. `session_system_prompt_and_memory_delta_for_profile` applies them
+    /// once it has confirmed that the system prompt is still the same.
+    async fn load_saved_prompt_pins(&self, session_id: &str) {
+        let is_cached = || {
+            self.session_prompt_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(session_id)
+        };
+        if is_cached() {
+            return;
+        }
+        let saved = match self.sessions.load_prompt_pins(session_id).await {
+            Ok(Some(raw)) => serde_json::from_str::<SavedPromptPins>(&raw).map_err(Into::into),
+            Ok(None) => return,
+            Err(e) => Err(e),
+        };
+        match saved {
+            Ok(saved) => {
+                let seq = self
+                    .session_prompt_seq
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let mut map = self
+                    .session_prompt_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                map.entry(session_id.to_string())
+                    .or_insert_with(|| FrozenSessionPrompt {
+                        last_used_seq: seq,
+                        saved_pins: Some(saved),
+                        ..FrozenSessionPrompt::default()
+                    });
+                evict_oldest_session_prompt(&mut map);
+            }
+            Err(e) => tracing::warn!(
+                session_id,
+                "saved prompt pins not readable, the engine will read this chat again: {e:#}"
+            ),
+        }
+    }
+
+    /// Save this session's pins so a restarted gateway sends earlier messages unchanged.
+    /// A failure only costs prompt reuse after a restart, so it is logged and the turn goes on.
+    pub(crate) async fn save_session_prompt_pins(&self, session_id: &str) {
+        let saved = {
+            let map = self
+                .session_prompt_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match map.get(session_id) {
+                Some(entry) if !entry.system_prompt.is_empty() => SavedPromptPins::from(entry),
+                _ => return,
+            }
+        };
+        let result = match serde_json::to_string(&saved) {
+            Ok(raw) => self.sessions.save_prompt_pins(session_id, raw).await,
+            Err(e) => Err(e.into()),
+        };
+        if let Err(e) = result {
+            tracing::warn!(session_id, "prompt pins not saved: {e:#}");
+        }
     }
 
     /// Clear pinned tail notes and user stamps after a compaction snapshot is saved so
@@ -1459,6 +1580,47 @@ fn parse_owner_first_name(user_md: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn evict_oldest_session_prompt(map: &mut HashMap<String, FrozenSessionPrompt>) {
+    if map.len() > MAX_COMPLETED_RECORDS {
+        if let Some(oldest_key) = map
+            .iter()
+            .min_by_key(|(_, v)| v.last_used_seq)
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest_key);
+        }
+    }
+}
+
+impl From<&FrozenSessionPrompt> for SavedPromptPins {
+    fn from(entry: &FrozenSessionPrompt) -> Self {
+        let seen = entry.last_seen_memory_md.trim();
+        Self {
+            head_sha256: sha256_bytes(entry.system_prompt.as_bytes()),
+            memory_seen_sha256: sha256_bytes(seen.as_bytes()),
+            memory_seen_len: seen.len(),
+            memory_head_len: entry.head_memory_len,
+            tail_notes: entry.injected_tail_notes.clone(),
+            user_stamps: entry.pinned_user_stamps.clone(),
+            suppressed_tail_note: entry.suppressed_unchanged_tail_note.clone(),
+            tail_sections: entry.last_tail_sections.clone(),
+            tool_flags: entry.frozen_tool_flags,
+            live_plan_goal: entry.live_plan_goal,
+        }
+    }
+}
+
+impl SavedPromptPins {
+    /// Recover the `MEMORY.md` text baked into the head and the text last seen by the session.
+    /// Both are prefixes of the current file as long as it was only appended to. Returns
+    /// `None` after any other edit.
+    fn memory_texts<'a>(&self, current: &'a str) -> Option<(&'a str, &'a str)> {
+        let seen = current.trim().get(..self.memory_seen_len)?;
+        let head = seen.get(..self.memory_head_len)?;
+        (sha256_bytes(seen.as_bytes()) == self.memory_seen_sha256).then_some((head, seen))
+    }
 }
 
 fn split_tail_note_blocks(body: &str) -> Vec<String> {

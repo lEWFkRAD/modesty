@@ -318,6 +318,9 @@ pub struct BasaltRequestOptions {
     pub presence_penalty: Option<f32>,
     /// Optional per-request reasoning budget cap override (e.g. adaptive round-0/follow-up budgets).
     pub reasoning_budget_tokens_override: Option<u32>,
+    /// Answer without thinking but keep the stated effort (`enable_thinking: false`). Engines
+    /// that write the effort into the system message keep their prompt cache this way.
+    pub skip_thinking: bool,
     /// Optional Kiln overlay tag (`X-Kiln-Overlay`), pinning a job to its
     /// creation overlay across zero-restart RSI promotions.
     pub kiln_overlay: Option<String>,

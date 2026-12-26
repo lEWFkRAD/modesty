@@ -289,6 +289,7 @@ impl<'a> TurnRunner<'a> {
         {
             self.rt
                 .reset_session_prefix_pins(self.sid, last_baked_tail_note);
+            self.rt.save_session_prompt_pins(self.sid).await;
         }
     }
     fn send_tool_executed(&self, tc: &ToolCall, outcome: &EffectOutcome) {
@@ -622,12 +623,12 @@ impl<'a> TurnRunner<'a> {
             .and_then(|d| d.thinking_override)
             .unwrap_or(self.thinking);
         let mut opts = self.opts.clone();
-        // A retry that changes the thinking tier must not inherit the previous tier's
-        // explicit budget override (e.g. the phatic 512-token cap surviving into an
-        // Off/Low retry), otherwise the retry changes nothing but sampling.
+        // A retry that changes the thinking tier must not inherit the greeting limits (the
+        // 512-token cap and skipped thinking), otherwise the retry changes nothing but sampling.
         if let Some(r) = retry {
             if r.thinking_override.is_some_and(|t| t != self.thinking) {
                 opts.reasoning_budget_tokens_override = None;
+                opts.skip_thinking = false;
             }
         }
         if !self.mp.is_cloud && opts.reasoning_budget_tokens_override.is_none() {

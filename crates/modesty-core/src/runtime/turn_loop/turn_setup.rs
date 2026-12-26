@@ -128,9 +128,11 @@ pub(super) async fn prepare_runner<'a>(
             tracing::info!(
                 session_id,
                 model = %active_model,
-                "phatic greeting fast path (thinking=low, reasoning_budget=512, prefix-cached)"
+                thinking = active_thinking.as_str(),
+                "phatic greeting fast path (reasoning_budget=512, prefix-cached)"
             );
-            active_thinking = ThinkingLevel::Low;
+            // Keep the chat's thinking level. Glimmer writes it into the system message, so
+            // lowering it here would make the engine read the whole chat again.
             phatic_fast_path = true;
         } else if supports_local_fast_paths
             && rt.config.decision_routing_enabled
@@ -249,6 +251,10 @@ pub(super) async fn prepare_runner<'a>(
         temperature: None,
         disable_tir: vision_fast_path,
         reasoning_budget_tokens_override: phatic_fast_path.then_some(512),
+        // Glimmer has no token cap for thinking. It can only leave thinking out, which changes
+        // the end of the prompt and nothing before it.
+        skip_thinking: phatic_fast_path
+            && model_profile.family == crate::tool_adapt::ModelFamily::Glimmer,
         max_tokens_override,
         ..BasaltRequestOptions::default()
     };
@@ -482,6 +488,7 @@ async fn assemble_turn_messages(
     let combined_stamp = (!pinned_parts.is_empty()).then(|| pinned_parts.join("\n\n"));
     let pinned_user_stamps =
         rt.resolve_pinned_user_stamps(session_id, history.len(), insert_idx, combined_stamp);
+    rt.save_session_prompt_pins(session_id).await;
     let firewall_active =
         sense_prologue.proprio_signal_fired && rt.senses.proprio_config().firewall_enabled;
     let history_len = history.len();

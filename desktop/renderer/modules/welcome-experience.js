@@ -6,6 +6,7 @@
  *   - Action policy (confirm / read_only / hands_on) via POST /api/settings
  *   - OutputMode (plain STE-100 / standard / technical) via ModestyOutputMode
  *   - Hardware & local model pack calibration via /api/setup/*
+ *   - Optional OpenRouter sign-in for cloud models (openrouter-connect.js)
  *   - Optional Phone QR pairing via /api/pairing.svg when user selects phone access
  * - Zero em dashes (enforced by tests)
  */
@@ -31,7 +32,7 @@
     purpose: { title: 'Where would help make your week easier?', lead: 'Pick whatever fits. The workspace is arranged around it.' },
     boundaries: { title: 'Set the house rules', lead: 'Choose how much freedom I get, and name anything I should not touch.' },
     voice_devices: { title: 'How should I write to you, and where?', lead: 'Plain wording or the technical detail. This computer only, or your phone and other machines too.' },
-    engine: { title: 'Checking this machine', lead: 'Everything here stays on your own machine. Nothing leaves it.' },
+    engine: { title: 'Checking this machine', lead: 'Models that run on this machine keep everything you type on it.' },
     commission: { title: 'Review and finish', lead: 'Nothing is saved until you confirm.' },
   };
 
@@ -501,20 +502,25 @@
     el('comm-retry-install')?.addEventListener('click', () => startInstall());
   }
 
+  const openRouter = () => window.StudioModules?.OpenRouterConnect;
+
   async function loadEngineData() {
     state.loadingHw = true;
     state.hwError = '';
     if (state.plate === 'engine') renderPlate();
     try {
-      const [statusRes, recRes] = await Promise.all([
+      const [statusRes, recRes, modelsRes] = await Promise.all([
         state.host?.apiFetch?.('/api/status?live=1').catch(() => null),
         state.host?.apiFetch?.('/api/setup/recommendations?refresh=0').catch(() => null),
+        state.host?.apiFetch?.('/api/models').catch(() => null),
       ]);
+      if (modelsRes?.ok) openRouter()?.setStatus(await modelsRes.json().catch(() => null));
       if (statusRes && statusRes.ok) {
         const st = await statusRes.json().catch(() => null);
         if (st?.basalt?.reachable && st?.basalt?.loaded) {
           state.engineAlreadyReady = true;
-          state.activeModelName = st.active_model || st.basalt?.model || 'Local model';
+          const cloud = /^(openrouter|nous|gemini)\//.test(st.active_model || '');
+          state.activeModelName = (!cloud && st.active_model) || st.basalt?.model || 'Local model';
         }
       }
       if (recRes && recRes.ok) {
@@ -994,6 +1000,8 @@
         ` : ''}
         ${state.hwError ? `<div class="comm-err-line" role="alert">${esc(state.hwError)}</div>` : ''}
         ${engineBody}
+        <div class="comm-section-label">Cloud models (optional)</div>
+        <div class="or-connect comm-empty-box" id="comm-openrouter"></div>
         <div class="comm-plate-foot">
           <button type="button" class="comm-key-ghost" id="comm-back-btn">Back</button>
           <div class="comm-foot-acts">
@@ -1005,6 +1013,7 @@
         </div>
       `;
 
+      openRouter()?.mount(el('comm-openrouter'), { apiFetch: state.host?.apiFetch, style: 'setup' });
       col.querySelectorAll('[data-pack]').forEach((btn) => {
         btn.addEventListener('click', () => {
           state.selectedPackId = btn.dataset.pack || '';
@@ -1027,6 +1036,11 @@
     const profileTag = state.userName.trim() ? `COMMISSION BUILD SHEET // ${state.userName.trim().toUpperCase()}` : 'COMMISSION BUILD SHEET';
 
     const pro = proClient();
+    const cloudModels = openRouter()?.summary() || '';
+    const localEngine = state.engineAlreadyReady ? state.activeModelName : state.selectedPackId;
+    const engineLine = pro
+      ? 'Modesty Pro (hosted)'
+      : [localEngine, cloudModels].filter(Boolean).join(' + ') || 'Configure in Settings';
 
     let deviceExtra = '';
     if (state.deviceMode === 'pc_and_phone') {
@@ -1053,7 +1067,7 @@
         <div class="comm-manifest-row"><span>POLICY</span><strong>${esc(tierObj.label)}</strong></div>
         <div class="comm-manifest-row"><span>SUGGESTED SCOPE</span><strong>${esc(scopeRec)}${state.offLimits.trim() ? ` · Off-limits: ${esc(state.offLimits.trim())}` : ''}</strong></div>
         <div class="comm-manifest-row"><span>DEVICES</span><strong>${esc(devObj.label)}</strong></div>
-        <div class="comm-manifest-row"><span>ENGINE</span><strong>${esc(pro ? 'Modesty Pro (hosted)' : state.engineAlreadyReady ? state.activeModelName : (state.selectedPackId || 'Configure in Settings'))}</strong></div>
+        <div class="comm-manifest-row"><span>ENGINE</span><strong>${esc(engineLine)}</strong></div>
       </div>
       ${deviceExtra}
       ${pro ? '<div class="comm-device-note">Your profile and permissions will be saved on your hosted Modesty Pro gateway, not on this computer.</div>' : ''}

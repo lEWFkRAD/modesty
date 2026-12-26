@@ -3826,6 +3826,25 @@ body[data-output-mode="plain"] .tir-chip-kv {
   font-size: 12.5px;
   color: var(--text-muted);
 }
+.or-connect { display: flex; flex-direction: column; gap: 8px; }
+.or-line { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--text-muted); }
+.or-line strong { color: var(--text); font-weight: 500; }
+.or-error { color: var(--red); }
+.or-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.or-code {
+  flex: 1 1 180px;
+  min-width: 0;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+.or-code:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.router-meta .or-connect { margin-top: 8px; }
 .comm-manifest {
   border-radius: 5px;
   border: 1px solid var(--border-strong);

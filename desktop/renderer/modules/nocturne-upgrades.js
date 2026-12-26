@@ -406,9 +406,10 @@
             <div class="router-meta">
               <div class="router-name">${name} <span class="router-pill" id="router-pill-${key}">Not set</span></div>
               <div class="router-desc">${desc}</div>
+              ${key === 'openrouter' ? '<div class="or-connect" id="router-openrouter-connect"></div>' : ''}
             </div>
             <div class="router-input-row">
-              <input type="password" id="router-key-${key}" placeholder="${name} API key" />
+              <input type="password" id="router-key-${key}" placeholder="${key === 'openrouter' ? 'Or paste an API key' : `${name} API key`}" />
               <button type="button" class="btn-primary nocturne-sm" data-save-router="${key}">Save</button>
             </div>
           </div>
@@ -445,6 +446,15 @@
     }
 
     card._updateRouterBadges = updateRouterBadges;
+    window.StudioModules?.OpenRouterConnect?.mount(document.getElementById('router-openrouter-connect'), {
+      apiFetch: (...args) => (window.StudioHost?.apiFetch || window.apiFetch || fetch)(...args),
+      style: 'settings',
+      onChange: async () => {
+        if (typeof window.loadModels === 'function') await window.loadModels(true);
+        await refreshRouterBadges(true);
+        await (window.StudioHost?.loadPluginsAndVault || window.loadPluginsAndVault)?.();
+      },
+    });
 
     card.querySelectorAll('[data-save-router]').forEach((btn) => {
       btn.addEventListener('click', async () => {
@@ -490,6 +500,7 @@
 
   function shortModelLabel(id) {
     if (!id) return 'model';
+    if (id === window.StudioModules?.OpenRouterConnect?.FREE_MODEL) return 'Free models';
     const parts = String(id).split('/');
     return parts[parts.length - 1] || id;
   }
@@ -537,6 +548,7 @@
       const card = document.getElementById('router-keys-card');
       card?._updateRouterBadges?.(d.routers);
     }
+    window.StudioModules?.OpenRouterConnect?.setStatus(d);
     updateModelTriggerPill();
   }
 
@@ -781,7 +793,7 @@
           </div>
 
           <div class="nm-custom-foot">
-            <input type="text" id="nm-custom-route" class="nocturne-search" placeholder="Custom route slug (e.g. nous/z-ai/glm-5.4 or openrouter/anthropic/claude-sonnet-4)" />
+            <input type="text" id="nm-custom-route" class="nocturne-search" placeholder="Custom route slug (e.g. nous/z-ai/glm-5.4 or openrouter/~anthropic/claude-sonnet-latest)" />
             <button type="button" class="btn-primary nocturne-sm" id="nm-custom-go">Route</button>
           </div>
         </div>

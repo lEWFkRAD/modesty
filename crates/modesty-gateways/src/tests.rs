@@ -4008,3 +4008,89 @@ fn a_finished_turn_notification_names_the_piece_without_its_content() {
     assert!(big.to_string().len() < 1024);
     assert_eq!(big["asset"]["title"].as_str().unwrap().chars().count(), 80);
 }
+
+/// A server that answers every request with a loaded engine's status after `delay`. It accepts
+/// connections at once, so with a long delay it looks like a hung service.
+async fn spawn_delayed_service(delay: Duration) -> String {
+    let answer = move || async move {
+        tokio::time::sleep(delay).await;
+        Json(json!({"loaded": true, "model": "slow-model", "cache_max_tokens": 4096}))
+    };
+    let app = Router::new().fallback(answer);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    format!("http://{addr}")
+}
+
+async fn spawn_gateway_for_engine(engine: &str, memory: &str) -> (tempfile::TempDir, String) {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = ModestyConfig {
+        data_dir: tmp.path().to_string_lossy().to_string(),
+        base_url: format!("{engine}/v1"),
+        hindsight_url: memory.to_string(),
+        ..Default::default()
+    };
+    let vault = modesty_secrets::SecretVault::open_or_create_auto(tmp.path(), None).unwrap();
+    std::fs::write(tmp.path().join("gateway_token"), "status-test-token\n").unwrap();
+    let app = build_router(ModestyRuntime::init(cfg, vault).unwrap());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+    });
+    (tmp, format!("http://{addr}"))
+}
+
+async fn get_status_json(url: String) -> Value {
+    crate::build_http_client(None, None, true)
+        .get(url)
+        .bearer_auth("status-test-token")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn status_routes_answer_although_engine_and_memory_hang() {
+    let hung = spawn_delayed_service(Duration::from_secs(3600)).await;
+    let (_tmp, base) = spawn_gateway_for_engine(&hung, &hung).await;
+    // Deploy scripts give /api/health 4 seconds and roll back when it does not answer.
+    let answers = tokio::time::timeout(Duration::from_secs(4), async {
+        tokio::join!(
+            get_status_json(format!("{base}/api/status")),
+            get_status_json(format!("{base}/api/health")),
+            get_status_json(format!("{base}/api/models")),
+        )
+    });
+    let (status, health, models) = answers.await.expect("a hung engine held up the gateway");
+    assert_eq!(status["basalt"]["reachable"], false);
+    assert_eq!(health["ok"], false);
+    assert_eq!(health["status"], "down");
+    assert_eq!(health["hindsight"]["healthy"], false);
+    assert!(health["build_git_sha"].is_string());
+    assert_eq!(models["models"].as_array().map(Vec::len), Some(1));
+}
+
+#[tokio::test]
+async fn live_status_waits_for_a_slow_engine() {
+    let slow = spawn_delayed_service(Duration::from_millis(2600)).await;
+    let (_tmp, base) = spawn_gateway_for_engine(&slow, "").await;
+    let (quick, live) = tokio::join!(
+        get_status_json(format!("{base}/api/status")),
+        get_status_json(format!("{base}/api/status?live=1")),
+    );
+    // Nothing was known, so the plain route did not wait for the answer.
+    assert_eq!(quick["basalt"]["reachable"], false);
+    assert_eq!(live["basalt"]["reachable"], true);
+    assert_eq!(live["basalt"]["model"], "slow-model");
+    let next = get_status_json(format!("{base}/api/status")).await;
+    assert_eq!(next["basalt"]["reachable"], true);
+}

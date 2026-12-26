@@ -1107,7 +1107,7 @@
       const st = await res.json();
       if (st?.first_run_needed && !st?.engine_running) {
         // Also check whether an external Barbatos is already loaded and serving.
-        const healthRes = await host.apiFetch('/api/status').catch(() => null);
+        const healthRes = await host.apiFetch('/api/status?live=1').catch(() => null);
         const health = healthRes && healthRes.ok ? await healthRes.json().catch(() => null) : null;
         const alreadyLoaded = Boolean(health?.basalt?.reachable && health?.basalt?.loaded);
         if (!alreadyLoaded) {

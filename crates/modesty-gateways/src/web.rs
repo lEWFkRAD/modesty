@@ -886,8 +886,9 @@ pub(crate) async fn api_health(
     State(rt): State<Arc<ModestyRuntime>>,
     tokenless: Option<axum::Extension<crate::auth::TokenlessProbe>>,
 ) -> Json<Value> {
-    let basalt = rt.basalt.fetch_status().await;
-    let hindsight = rt.hindsight.status().await;
+    // Both answer within about two seconds, also when a service hangs: deploy scripts and
+    // watchdogs give this route 3 to 5 seconds and take a timeout for a dead gateway.
+    let (basalt, hindsight) = tokio::join!(rt.basalt.latest_status(), rt.hindsight.latest_status());
     let pending = rt.effects.pending_count();
     let plugins = rt.plugins.lock().await.tool_count();
     let open_sentinels = rt
@@ -1291,7 +1292,7 @@ pub(crate) async fn api_models(
     let models = if want_all {
         rt.list_catalog_models(search_q).await
     } else {
-        rt.list_models().await
+        rt.latest_models().await
     };
     let favorite_models = rt.favorite_models();
     let routers = rt.basalt.router_status();
@@ -1366,11 +1367,23 @@ pub(crate) async fn api_set_model(
     })))
 }
 
+#[derive(Debug, Deserialize)]
+pub(crate) struct StatusQuery {
+    session_id: Option<String>,
+    /// `live=1` waits for the engine's own answer, up to 10 s. The setup screens ask this way
+    /// before they decide that no engine is running.
+    live: Option<String>,
+}
+
 pub(crate) async fn api_status(
     State(rt): State<Arc<ModestyRuntime>>,
-    Query(q): Query<ScopeQuery>,
+    Query(q): Query<StatusQuery>,
 ) -> Json<Value> {
-    let basalt: BasaltStatus = rt.basalt.fetch_status().await;
+    let basalt: BasaltStatus = if q.live.as_deref() == Some("1") {
+        rt.basalt.fetch_status().await
+    } else {
+        rt.basalt.latest_status().await
+    };
     let pending = rt.effects.pending_count();
     let plugins = rt.plugins.lock().await.tool_count();
     let auto_approve = rt.effects.is_auto_approve();

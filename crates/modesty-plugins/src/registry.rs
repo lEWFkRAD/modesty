@@ -1,11 +1,11 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
 use serde_json::{json, Value};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{watch, Mutex as AsyncMutex};
 
 use modesty_secrets::SecretVault;
 
@@ -82,6 +82,8 @@ pub struct PluginRegistry {
     clients: HashMap<String, Arc<AsyncMutex<McpClient>>>,
     pub(crate) tools: Vec<PluginToolDef>,
     errors: HashMap<String, String>,
+    /// Plugins whose first connection attempt has not finished yet.
+    starting: watch::Sender<BTreeSet<String>>,
 }
 
 /// A prepared connection snapshot: manifest plus its resolved secrets, safe to
@@ -103,6 +105,7 @@ impl PluginRegistry {
             clients: HashMap::new(),
             tools: Vec::new(),
             errors: HashMap::new(),
+            starting: watch::Sender::new(BTreeSet::new()),
         }
     }
 
@@ -150,7 +153,54 @@ impl PluginRegistry {
     }
 
     pub fn record_error(&mut self, plugin: impl Into<String>, err: impl Into<String>) {
-        self.errors.insert(plugin.into(), err.into());
+        let plugin = plugin.into();
+        self.finish_starting(&plugin);
+        self.errors.insert(plugin, err.into());
+    }
+
+    /// Mark every enabled plugin as starting. Call this before connecting in the background, so
+    /// that turns which begin meanwhile know these plugins exist and calls to them can wait.
+    pub fn mark_enabled_starting(&mut self) {
+        let names = self.manifests.iter().filter(|m| m.enabled);
+        self.starting
+            .send_replace(names.map(|m| m.name.clone()).collect());
+    }
+
+    fn finish_starting(&self, plugin: &str) {
+        self.starting.send_if_modified(|s| s.remove(plugin));
+    }
+
+    fn is_starting(&self, plugin: &str) -> bool {
+        contains_plugin(&self.starting.borrow(), plugin)
+    }
+
+    /// Wait up to `limit` while `plugin` (or, with `None`, any plugin) is still starting.
+    /// Holds no registry lock while waiting. Returns the plugins that are still starting.
+    pub async fn wait_while_starting(
+        plugins: &AsyncMutex<Self>,
+        plugin: Option<&str>,
+        limit: Duration,
+    ) -> Vec<String> {
+        let mut starting = plugins.lock().await.starting.subscribe();
+        let done = starting.wait_for(|s| match plugin {
+            Some(name) => !contains_plugin(s, name),
+            None => s.is_empty(),
+        });
+        // Running out of time is a normal result here: the caller gets the names below.
+        let _ = tokio::time::timeout(limit, done).await;
+        let left = starting.borrow().iter().cloned().collect();
+        left
+    }
+
+    /// Say why `plugin` has no usable tools, when the registry knows.
+    fn unavailable_reason(&self, plugin: &str) -> Option<String> {
+        if self.is_starting(plugin) {
+            return Some(format!("plugin '{plugin}' is still starting"));
+        }
+        self.errors
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(plugin))
+            .map(|(name, err)| format!("plugin '{name}' failed to start: {err}"))
     }
 
     pub fn clear_error(&mut self, plugin: &str) {
@@ -168,6 +218,7 @@ impl PluginRegistry {
     /// Disconnect a plugin client and drop its registered tools while keeping its manifest.
     /// Returns the detached client handle so callers can drop the registry lock before `shutdown().await`.
     pub fn disconnect_plugin(&mut self, name: &str) -> Option<Arc<AsyncMutex<McpClient>>> {
+        self.finish_starting(name);
         self.tools.retain(|t| t.plugin != name);
         self.clients.remove(name)
     }
@@ -175,6 +226,7 @@ impl PluginRegistry {
     /// Remove a plugin's manifest, tools, errors, and live client handle.
     /// Returns the detached client handle so callers can drop the registry lock before `shutdown().await`.
     pub fn remove_plugin(&mut self, name: &str) -> Option<Arc<AsyncMutex<McpClient>>> {
+        self.finish_starting(name);
         self.manifests.retain(|m| m.name != name);
         self.tools.retain(|t| t.plugin != name);
         self.errors.remove(name);
@@ -351,40 +403,9 @@ impl PluginRegistry {
         self.tools.retain(|t| t.plugin != name);
         self.tools.extend(tools);
         self.errors.remove(&name);
+        self.finish_starting(&name);
         self.clients.insert(name, Arc::new(AsyncMutex::new(client)));
         count
-    }
-
-    pub async fn start_all(&mut self, vault: &SecretVault) -> Vec<(String, Result<usize, String>)> {
-        let (ready, mut results) = self.prepare_enabled_connections(vault);
-        for (name, res) in &results {
-            if let Err(err) = res {
-                if err != "disabled" {
-                    self.errors.insert(name.clone(), err.clone());
-                } else {
-                    self.errors.remove(name);
-                }
-            }
-        }
-        let mut join_set = tokio::task::JoinSet::new();
-        for (m, resolved) in ready {
-            join_set.spawn(Self::connect_prepared(m, resolved));
-        }
-        while let Some(joined) = join_set.join_next().await {
-            if let Ok((name, res)) = joined {
-                match res {
-                    Ok((client, tools)) => {
-                        let count = self.register_connected(name.clone(), client, tools);
-                        results.push((name, Ok(count)));
-                    }
-                    Err(err) => {
-                        self.errors.insert(name.clone(), err.clone());
-                        results.push((name, Err(err)));
-                    }
-                }
-            }
-        }
-        results
     }
 
     async fn connect_one(
@@ -510,9 +531,11 @@ impl PluginRegistry {
                 plugin
             ));
         }
-        let client = self
-            .get_client(&plugin)
-            .ok_or_else(|| anyhow!("plugin '{}' not started", plugin))?;
+        let client = self.get_client(&plugin).ok_or_else(|| {
+            anyhow!(self
+                .unavailable_reason(&plugin)
+                .unwrap_or_else(|| format!("plugin '{plugin}' not started")))
+        })?;
         Ok((plugin, tool, client))
     }
 
@@ -644,24 +667,30 @@ impl PluginRegistry {
 
     /// Render a deterministic, sorted 1-line-per-plugin catalog of deferred MCP plugins
     /// (installed plugins that pass `allowed_plugins` and are not already eagerly loaded).
+    /// Plugins that are still starting are listed by name, eager ones too: their tools are not
+    /// known yet, and `mcp_plugin` waits for them.
     pub fn deferred_plugin_catalog(
         &self,
         allowed_plugins: Option<&[String]>,
         eager_plugins: &[String],
     ) -> String {
+        let is_allowed = |plugin: &str| {
+            allowed_plugins.is_none_or(|allowed| {
+                allowed.iter().any(|p| {
+                    p.trim() == "*"
+                        || p.trim().eq_ignore_ascii_case("all")
+                        || p.trim().eq_ignore_ascii_case(plugin)
+                })
+            })
+        };
         let mut by_plugin: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let starting = self.starting.borrow();
+        for name in starting.iter().filter(|name| is_allowed(name)) {
+            by_plugin.insert(name, Vec::new());
+        }
         for t in &self.tools {
-            if let Some(allowed) = allowed_plugins {
-                let allow_all = allowed
-                    .iter()
-                    .any(|p| p.trim() == "*" || p.trim().eq_ignore_ascii_case("all"));
-                if !allow_all
-                    && !allowed
-                        .iter()
-                        .any(|p| p.trim().eq_ignore_ascii_case(&t.plugin))
-                {
-                    continue;
-                }
+            if !is_allowed(&t.plugin) {
+                continue;
             }
             let is_eager = eager_plugins.iter().any(|p| {
                 p.trim() == "*"
@@ -684,6 +713,11 @@ impl PluginRegistry {
         let mut lines = Vec::with_capacity(by_plugin.len());
         for (plugin, mut tool_names) in by_plugin {
             tool_names.sort_unstable();
+            let tools = if starting.contains(plugin) {
+                "was still starting, use describe to wait for its tools".to_string()
+            } else {
+                format!("({}): {}", tool_names.len(), tool_names.join(", "))
+            };
             let desc = self
                 .manifests
                 .iter()
@@ -691,18 +725,9 @@ impl PluginRegistry {
                 .map(|m| compact_text(&m.description, 110))
                 .unwrap_or_default();
             if desc.is_empty() {
-                lines.push(format!(
-                    "- `{plugin}` ({}): {}",
-                    tool_names.len(),
-                    tool_names.join(", ")
-                ));
+                lines.push(format!("- `{plugin}` {tools}"));
             } else {
-                lines.push(format!(
-                    "- `{plugin}` ({}): {} — {}",
-                    tool_names.len(),
-                    tool_names.join(", "),
-                    desc
-                ));
+                lines.push(format!("- `{plugin}` {tools} — {desc}"));
             }
         }
         lines.join("\n")
@@ -739,6 +764,9 @@ impl PluginRegistry {
             .collect();
         matching.sort_by(|a, b| a.name.cmp(&b.name));
         if matching.is_empty() {
+            if let Some(reason) = self.unavailable_reason(target) {
+                return Err(anyhow!(reason));
+            }
             let mut avail: Vec<&str> = self
                 .tools
                 .iter()
@@ -778,6 +806,10 @@ impl PluginRegistry {
             .collect();
         Ok(serde_json::to_string_pretty(&payload)?)
     }
+}
+
+fn contains_plugin(names: &BTreeSet<String>, plugin: &str) -> bool {
+    names.iter().any(|n| n.eq_ignore_ascii_case(plugin))
 }
 
 fn compact_text(input: &str, max_chars: usize) -> String {

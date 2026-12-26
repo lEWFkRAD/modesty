@@ -374,6 +374,12 @@ impl BuiltinToolExecutor {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .trim();
+                PluginRegistry::wait_while_starting(
+                    ctx.plugins,
+                    Some(plugin),
+                    modesty_plugins::MCP_STDIO_RPC_TIMEOUT,
+                )
+                .await;
                 let reg = ctx.plugins.lock().await;
                 match reg.describe_plugin(plugin, allowed_plugins) {
                     Ok(desc) => Some(EffectOutcome {

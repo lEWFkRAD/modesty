@@ -2085,6 +2085,70 @@ max_repair_rounds = 1
         assert!(names3.contains(&"loop_track".to_string()));
     }
 
+    /// A check that is still running in the background has not passed, whatever the shell
+    /// that started it returned, so the turn must still ask for a finished one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn check_left_in_the_background_does_not_count_as_verified() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("scopes.toml"),
+            format!(
+                r#"[scopes.code]
+label = "Code"
+allowed_roots = ['{}']
+
+[scopes.code.verification]
+mode = "enforce_after_mutation"
+required_verify_tools = ["cargo test"]
+check_deliverable_attach = false
+run_critic_on_deep_loop = false
+max_repair_rounds = 1
+"#,
+                dir.path().display()
+            ),
+        )
+        .unwrap();
+        let mut cfg = test_config(&dir, "off");
+        cfg.auto_approve = true;
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let sid = rt.create_session().await;
+        rt.sessions
+            .set_session_scope(&sid, Some("code"))
+            .await
+            .unwrap();
+        let call = |id: &str, name: &str, args: serde_json::Value| {
+            let mut done = text_completion("", "");
+            done.tool_calls.push(ToolCall {
+                id: id.into(),
+                name: name.into(),
+                arguments: args.to_string(),
+                extra_content: None,
+            });
+            ScriptedResponse::ok(done)
+        };
+        let transport = Arc::new(InMemoryTransport::new(vec![
+            call(
+                "c0",
+                "write_file",
+                json!({"path": "src/a.rs", "content": "fn a() {}"}),
+            ),
+            call(
+                "c1",
+                "terminal",
+                json!({"command": "sh -n /dev/null; sleep 300 &"}),
+            ),
+            ScriptedResponse::ok(text_completion("Too early.", "")),
+            call("c2", "terminal", json!({"command": "sh -n /dev/null"})),
+            ScriptedResponse::ok(text_completion("Verified.", "")),
+        ]));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let turn = rt.run_turn(&sid, "Write a file", tx).await.unwrap();
+        assert_eq!(turn.response_preview, "Verified.");
+        assert_eq!(transport.recorded.lock().unwrap().len(), 5);
+    }
+
     #[tokio::test]
     async fn compacted_oversized_draft_excluded_and_identical_short_persisted_assistant_kept() {
         let setup_rt = |dir: &tempfile::TempDir| {

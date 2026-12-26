@@ -101,6 +101,64 @@ pub fn signal_process_group(pid: u32, sig: i32) {
     }
 }
 
+/// True while the process group `pid` has a running member. Always false on Windows, which
+/// has no process groups and cannot find a process tree once its root has exited.
+pub(crate) fn process_group_exists(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: signal 0 only checks that the group exists; nothing is delivered.
+        let has_member =
+            pid > 0 && pid <= i32::MAX as u32 && unsafe { libc::kill(-(pid as i32), 0) } == 0;
+        has_member && !only_zombies_left(pid)
+    }
+    #[cfg(windows)]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// True when every process in the group has exited and only waits to be reaped. Signals
+/// still reach such a group. In a container whose PID 1 does not reap orphans, it stays
+/// that way until the container stops.
+#[cfg(target_os = "linux")]
+fn only_zombies_left(group: u32) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    let group = group.to_string();
+    !entries.flatten().any(|entry| {
+        let is_process = entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(|c: char| c.is_ascii_digit());
+        if !is_process {
+            return false;
+        }
+        let Ok(stat) = std::fs::read(entry.path().join("stat")) else {
+            return false;
+        };
+        // `pid (name) state ppid pgrp ... num_threads`; the name may hold spaces and `)`.
+        let stat = String::from_utf8_lossy(&stat);
+        let Some((_, rest)) = stat.rsplit_once(')') else {
+            return false;
+        };
+        let fields: Vec<&str> = rest.split_whitespace().collect();
+        let exited = matches!(fields.first(), Some(&"Z" | &"X"));
+        // A process whose main thread ended also shows `Z` while its other threads run.
+        let other_threads = fields
+            .get(17)
+            .and_then(|n| n.parse::<u32>().ok())
+            .is_some_and(|n| n > 1);
+        fields.get(2) == Some(&group.as_str()) && (!exited || other_threads)
+    })
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn only_zombies_left(_group: u32) -> bool {
+    false
+}
+
 /// Request graceful termination (`SIGTERM`) of a process group on Unix.
 pub fn terminate_process_group(pid: u32) {
     if pid == 0 {

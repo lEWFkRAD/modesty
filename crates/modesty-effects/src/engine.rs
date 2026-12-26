@@ -61,6 +61,14 @@ fn live_output_tail(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&tail[cut..]).into_owned()
 }
 
+/// How long a finished command waits for its output pipes to close. Helpers that the
+/// shell does not wait for, such as `> >(tee log)`, write their last lines in this time.
+/// Only a command that leaves a process holding the pipes waits for all of it.
+const PIPE_CLOSE_GRACE: Duration = Duration::from_secs(2);
+
+/// Starts the note in the result of a command that left a process running.
+pub const STILL_RUNNING_NOTE: &str = "[Still running in the background:";
+
 /// Aborts the heartbeat task on every exit path: completion, timeout or cancellation.
 struct HeartbeatGuard(tokio::task::JoinHandle<()>);
 
@@ -877,36 +885,34 @@ impl EffectEngine {
                     }
                 }
                 let mut pg_guard = ProcessGroupGuard { pid: child.id() };
-                let stdout_pipe = child.stdout.take();
-                let stderr_pipe = child.stderr.take();
+                let mut stdout_pipe = child.stdout.take();
+                let mut stderr_pipe = child.stderr.take();
 
                 // Shared live-output buffer for heartbeat emission.
                 let live_output = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
 
+                // Reads a pipe until it closes, then sets it to `None`. What was read so far
+                // stays in `captured` (bytes kept, bytes dropped) if the caller stops waiting.
                 async fn drain_capped<R: tokio::io::AsyncRead + Unpin>(
-                    mut r: Option<R>,
+                    r: &mut Option<R>,
                     cap: usize,
-                    live: Option<std::sync::Arc<std::sync::Mutex<Vec<u8>>>>,
-                ) -> (Vec<u8>, usize) {
-                    let mut out = Vec::new();
-                    let mut dropped = 0usize;
+                    live: Option<&Mutex<Vec<u8>>>,
+                    captured: &mut (Vec<u8>, usize),
+                ) {
                     let Some(reader) = r.as_mut() else {
-                        return (out, 0);
+                        return;
                     };
+                    let (out, dropped) = captured;
                     let mut buf = [0u8; 8192];
                     loop {
                         match reader.read(&mut buf).await {
                             Ok(0) | Err(_) => break,
                             Ok(n) => {
-                                if out.len() < cap {
-                                    let take = n.min(cap - out.len());
-                                    out.extend_from_slice(&buf[..take]);
-                                    dropped += n - take;
-                                } else {
-                                    dropped += n;
-                                }
+                                let take = n.min(cap.saturating_sub(out.len()));
+                                out.extend_from_slice(&buf[..take]);
+                                *dropped = dropped.saturating_add(n - take);
                                 // Mirror into the live buffer for heartbeat readers.
-                                if let Some(ref live) = live {
+                                if let Some(live) = live {
                                     if let Ok(mut guard) = live.lock() {
                                         guard.extend_from_slice(&buf[..n]);
                                         let excess = guard.len().saturating_sub(LIVE_OUTPUT_BYTES);
@@ -916,7 +922,7 @@ impl EffectEngine {
                             }
                         }
                     }
-                    (out, dropped)
+                    *r = None;
                 }
 
                 // Heartbeat emitter: fires every ~2s while the command is running.
@@ -941,49 +947,94 @@ impl EffectEngine {
                     }))
                 });
 
-                let run_fut = async {
-                    let (status_res, (stdout_bytes, out_drop), (stderr_bytes, err_drop)) = tokio::join!(
-                        child.wait(),
-                        drain_capped(stdout_pipe, MAX_CAPTURE_BYTES, Some(live_output.clone())),
-                        drain_capped(stderr_pipe, MAX_CAPTURE_BYTES, None),
-                    );
-                    Ok::<_, anyhow::Error>((
-                        status_res?,
-                        stdout_bytes,
-                        out_drop,
-                        stderr_bytes,
-                        err_drop,
-                    ))
-                };
-
-                let (status, stdout_bytes, out_drop, stderr_bytes, err_drop) =
-                    match tokio::time::timeout(
-                        std::time::Duration::from_secs(effective_timeout),
-                        run_fut,
-                    )
-                    .await
-                    {
-                        Ok(r) => {
-                            pg_guard.pid = None;
-                            r?
-                        }
-                        Err(_) => {
-                            drop(pg_guard);
-                            let _ = child.kill().await;
-                            let _ = child.wait().await;
-                            let hint =
-                                slow_command_hint(command, effective_timeout, true, rg_on_path())
-                                    .map(|h| format!("\n{h}"))
-                                    .unwrap_or_default();
-                            return Err(anyhow!(
-                                "command timed out after {}s (pass a higher timeout_secs up to {}s if needed, or avoid scanning large directories like target/ and node_modules/){}",
-                                effective_timeout,
-                                MAX_EXEC_TIMEOUT_SECS,
-                                hint
-                            ));
-                        }
+                let mut stdout_captured = (Vec::new(), 0usize);
+                let mut stderr_captured = (Vec::new(), 0usize);
+                // The command is over when the shell exits, not when the pipes close: a
+                // process it left in the background keeps them open for as long as it runs.
+                let (shell_exit, pipes_held) = {
+                    let drain = async {
+                        tokio::join!(
+                            drain_capped(
+                                &mut stdout_pipe,
+                                MAX_CAPTURE_BYTES,
+                                Some(&live_output),
+                                &mut stdout_captured
+                            ),
+                            drain_capped(
+                                &mut stderr_pipe,
+                                MAX_CAPTURE_BYTES,
+                                None,
+                                &mut stderr_captured
+                            ),
+                        )
                     };
-                let mut s = String::from_utf8_lossy(&stdout_bytes).to_string();
+                    tokio::pin!(drain);
+                    let mut closed = false;
+                    let limit = Duration::from_secs(effective_timeout);
+                    let shell_exit = tokio::time::timeout(limit, async {
+                        loop {
+                            tokio::select! {
+                                status = child.wait() => break status,
+                                _ = &mut drain, if !closed => closed = true,
+                            }
+                        }
+                    })
+                    .await;
+                    let held = shell_exit.is_ok()
+                        && !closed
+                        && tokio::time::timeout(PIPE_CLOSE_GRACE, &mut drain)
+                            .await
+                            .is_err();
+                    (shell_exit, held)
+                };
+                let (stdout_bytes, out_drop) = stdout_captured;
+                let (stderr_bytes, err_drop) = stderr_captured;
+
+                let mut background_note = String::new();
+                let timed_out = shell_exit.is_err();
+                let status = match shell_exit {
+                    Ok(r) => {
+                        // A process that moved to its own group (a daemon) is not ours to
+                        // kill, and an empty group's id can be reused by a stranger.
+                        let group = pg_guard
+                            .pid
+                            .take()
+                            .filter(|&pid| pipes_held && crate::shell::process_group_exists(pid));
+                        if pipes_held {
+                            let stop = group.map_or_else(String::new, |pid| {
+                                format!(
+                                    " It is process group {pid}: stop it with \
+                                     `kill -- -{pid}`. It is also stopped when Modesty exits."
+                                )
+                            });
+                            background_note = format!(
+                                "{STILL_RUNNING_NOTE} a process this command started. Output it \
+                                 prints from now on is discarded, so redirect it to a file if \
+                                 you need it.{stop}]\n"
+                            );
+                            // This task owns the process from here. It keeps reading so the
+                            // process never blocks on a full pipe or gets SIGPIPE, and the
+                            // guard kills the group if the runtime shuts down first.
+                            pg_guard.pid = group;
+                            tokio::spawn(async move {
+                                let mut pg_guard = pg_guard;
+                                let mut discard = ((Vec::new(), 0), (Vec::new(), 0));
+                                tokio::join!(
+                                    drain_capped(&mut stdout_pipe, 0, None, &mut discard.0),
+                                    drain_capped(&mut stderr_pipe, 0, None, &mut discard.1),
+                                );
+                                pg_guard.pid = None;
+                            });
+                        }
+                        r?
+                    }
+                    Err(_) => {
+                        drop(pg_guard);
+                        let _ = child.kill().await;
+                        child.wait().await?
+                    }
+                };
+                let mut s = background_note + &String::from_utf8_lossy(&stdout_bytes);
                 if out_drop > 0 {
                     s.push_str(&format!(
                         "\n... [stdout capped: {} extra bytes omitted]",
@@ -1009,6 +1060,19 @@ impl EffectEngine {
                     s.push_str(&hint);
                 }
                 if !status.success() {
+                    if timed_out {
+                        let so_far = if s.is_empty() {
+                            String::new()
+                        } else {
+                            format!("\n[output before the timeout]\n{s}")
+                        };
+                        return Err(anyhow!(
+                            "command timed out after {}s (pass a higher timeout_secs up to {}s if needed, or avoid scanning large directories like target/ and node_modules/){}",
+                            effective_timeout,
+                            MAX_EXEC_TIMEOUT_SECS,
+                            so_far
+                        ));
+                    }
                     let low = s.to_ascii_lowercase();
                     if low.contains(".git/index.lock") && low.contains("permission denied") {
                         return Err(anyhow!(

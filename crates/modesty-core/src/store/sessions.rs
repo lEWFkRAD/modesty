@@ -1337,6 +1337,35 @@ impl SessionStore {
         .await
     }
 
+    /// The persistent Main chat (see [`super::MAIN_SESSION_KEY`]), creating it when there is none.
+    pub async fn ensure_main_session(&self) -> Result<(String, bool)> {
+        self.get_or_create_by_external_key(super::MAIN_SESSION_KEY, super::MAIN_SESSION_TITLE)
+            .await
+    }
+
+    /// The persistent Main chat, when it exists. `message_count` is all of its messages.
+    pub async fn main_session_summary(&self) -> Result<Option<SessionSummary>> {
+        self.with_reader(move |conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT s.id, s.title, s.updated_at, s.scope, s.origin,
+                        (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count
+                 FROM sessions s
+                 WHERE s.external_key = ?1
+                 ORDER BY s.updated_at DESC
+                 LIMIT 1",
+            )?;
+            let found = stmt.query_row(params![super::MAIN_SESSION_KEY], |r| {
+                session_summary_from_row(r, r.get::<_, i64>("message_count")? as usize)
+            });
+            match found {
+                Ok(summary) => Ok(Some(summary)),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                Err(e) => Err(e.into()),
+            }
+        })
+        .await
+    }
+
     pub async fn session_exists(&self, session_id: &str) -> Result<bool> {
         let trimmed = session_id.trim().to_string();
         if trimmed.is_empty() {

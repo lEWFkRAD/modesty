@@ -255,26 +255,71 @@ pub(crate) async fn api_set_auto_approve(
     Json(json!({"ok": true, "auto_approve": rt.effects.is_auto_approve()}))
 }
 
+/// The chat list as the apps get it: each summary as JSON, the persistent Main chat marked
+/// `"main": true`. Without a search the Main chat comes first, also when it is older than the
+/// listed page.
+async fn sessions_with_main(
+    rt: &ModestyRuntime,
+    list: Vec<SessionSummary>,
+    pin_first: bool,
+) -> Vec<Value> {
+    let main = rt.sessions.main_session_summary().await.ok().flatten();
+    let main_id = main.as_ref().map(|m| m.id.clone());
+    let mut out: Vec<Value> = Vec::with_capacity(list.len() + 1);
+    if pin_first {
+        if let Some(main) = &main {
+            let mut v = json!(main);
+            v["main"] = json!(true);
+            out.push(v);
+        }
+    }
+    for s in list {
+        let is_main = main_id.as_deref() == Some(s.id.as_str());
+        if is_main && pin_first {
+            continue;
+        }
+        let mut v = json!(s);
+        if is_main {
+            v["main"] = json!(true);
+        }
+        out.push(v);
+    }
+    out
+}
+
 pub(crate) async fn api_sessions(
     State(rt): State<Arc<ModestyRuntime>>,
     Query(params): Query<SessionQuery>,
-) -> Json<Vec<SessionSummary>> {
+) -> Json<Vec<Value>> {
     if let Some(q) = params.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         if let Ok(found) = rt.sessions.search(q).await {
-            return Json(found);
+            return Json(sessions_with_main(&rt, found, false).await);
         }
         // Fallback substring filter on titles if FTS syntax rejected special chars
         let low = q.to_lowercase();
         let all = rt.sessions.list_sessions().await.unwrap_or_default();
-        return Json(
-            all.into_iter()
-                .filter(|s| {
-                    s.title.to_lowercase().contains(&low) || s.id.to_lowercase().contains(&low)
-                })
-                .collect(),
-        );
+        let found = all
+            .into_iter()
+            .filter(|s| s.title.to_lowercase().contains(&low) || s.id.to_lowercase().contains(&low))
+            .collect();
+        return Json(sessions_with_main(&rt, found, false).await);
     }
-    Json(rt.sessions.list_sessions().await.unwrap_or_default())
+    let list = rt.sessions.list_sessions().await.unwrap_or_default();
+    Json(sessions_with_main(&rt, list, true).await)
+}
+
+/// The persistent Main chat's id, creating the chat on first use. The apps open to it.
+pub(crate) async fn api_main_session(
+    State(rt): State<Arc<ModestyRuntime>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let (id, created) = rt
+        .sessions
+        .ensure_main_session()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(
+        json!({ "id": id, "created": created, "title": modesty_core::MAIN_SESSION_TITLE }),
+    ))
 }
 
 #[derive(Deserialize)]

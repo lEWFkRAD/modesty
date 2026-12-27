@@ -10,6 +10,8 @@ let CLIENT_ORIGIN = '';
 let API_TOKEN = '';
 let CSRF_TOKEN = '';
 let currentSession = null;
+// The persistent Main chat: pinned first in the list, and what the app opens to.
+let mainSessionId = null;
 let currentSessionTitle = '';
 let lastModelsData = null;
 let cachedSessions = [];
@@ -1129,6 +1131,23 @@ function updateSysState() {
   setDataIfChanged(cond, 'phase', phase);
 }
 
+// Asks the gateway for the Main chat (made on first use) and opens it when no chat is open yet.
+// An older gateway has no such route: the app then starts on an empty chat as before.
+async function openMainChat() {
+  try {
+    const r = await apiFetch('/api/sessions/main', { method: 'POST' });
+    if (!r.ok) return false;
+    const d = await r.json().catch(() => null);
+    if (!d?.id) return false;
+    mainSessionId = d.id;
+    if (!currentSession) await selectSession(d.id, 'Main');
+    else await refreshSessions(true);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function createNewChat() {
   sessionEpoch++;
   const myEpoch = sessionEpoch;
@@ -1444,7 +1463,7 @@ async function refreshSessions(force = false) {
       return true;
     }
     const todayKey = new Date().toDateString();
-    const sig = `${todayKey}|${q}|${currentSession || ''}|` + cachedSessions.map((s) => `${s.id}:${s.title || ''}:${s.origin || ''}:${s.message_count || 0}:${isSessionRunning(s.id) ? 1 : 0}:${sessionDayBucket(s.updated_at)}`).join(';');
+    const sig = `${todayKey}|${q}|${currentSession || ''}|` + cachedSessions.map((s) => `${s.id}:${s.title || ''}:${s.origin || ''}:${s.message_count || 0}:${s.main ? 'M' : ''}:${isSessionRunning(s.id) ? 1 : 0}:${sessionDayBucket(s.updated_at)}`).join(';');
     if (!force && sig === lastSessionsSig && el.children.length > 0) {
       window.StudioModules?.SplitChat?.refreshSessions?.();
       return true;
@@ -1454,7 +1473,9 @@ async function refreshSessions(force = false) {
     const frag = document.createDocumentFragment();
     let lastBucket = '';
     for (const s of cachedSessions) {
-      const bucket = sessionDayBucket(s.updated_at);
+      const isMain = s.main === true;
+      if (isMain) mainSessionId = s.id;
+      const bucket = isMain ? 'Pinned' : sessionDayBucket(s.updated_at);
       if (bucket !== lastBucket) {
         lastBucket = bucket;
         const div = document.createElement('div');
@@ -1464,7 +1485,7 @@ async function refreshSessions(force = false) {
       }
       const cnt = s.message_count || 0;
       const rawTitle = (s.title || '').trim();
-      const label = (!rawTitle || rawTitle === 'New session') ? 'New chat' : rawTitle;
+      const label = isMain ? 'Main' : (!rawTitle || rawTitle === 'New session') ? 'New chat' : rawTitle;
       if (s.id === currentSession && label && label !== 'New chat' && label !== currentSessionTitle) {
         currentSessionTitle = label;
         if ($('#view-chat')?.classList.contains('active')) {
@@ -1479,7 +1500,8 @@ async function refreshSessions(force = false) {
         + (s.id === currentSession ? ' active' : '')
         + (running ? ' running' : '')
         + (cnt === 0 ? ' empty-sess' : '')
-        + (origin ? ' has-origin' : '');
+        + (origin || isMain ? ' has-origin' : '')
+        + (isMain ? ' session-main' : '');
 
       if (running) {
         const dot = document.createElement('span');
@@ -1498,6 +1520,14 @@ async function refreshSessions(force = false) {
       titleSpan.title = label;
       metaWrap.appendChild(titleSpan);
 
+      if (isMain) {
+        // The day dividers are hidden in the compact list, so Main says itself that it is pinned.
+        const pinSpan = document.createElement('span');
+        pinSpan.className = 'session-origin session-pin';
+        pinSpan.textContent = 'Pinned';
+        pinSpan.title = 'The one long chat. Other chats are side threads.';
+        metaWrap.appendChild(pinSpan);
+      }
       if (origin) {
         const originSpan = document.createElement('span');
         originSpan.className = 'session-origin';
@@ -1602,8 +1632,11 @@ async function refreshSessions(force = false) {
       };
 
       actions.appendChild(splitBtn);
-      actions.appendChild(renBtn);
-      actions.appendChild(delBtn);
+      // Main keeps its name and cannot be deleted by a stray click: it is the long memory.
+      if (!isMain) {
+        actions.appendChild(renBtn);
+        actions.appendChild(delBtn);
+      }
       item.appendChild(metaWrap);
       item.appendChild(actions);
       item.onclick = () => {
@@ -4030,6 +4063,7 @@ async function init() {
   $('#sms-save').onclick = saveSms;
 
   await Promise.all([pollStatus(true), loadModels(true), refreshSessions()]);
+  await openMainChat();
   // Defer non-chat settings/telemetry requests off the critical boot path so
   // interactive chat and window.__modestyReady settle immediately.
   setTimeout(() => {

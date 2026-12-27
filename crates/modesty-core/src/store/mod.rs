@@ -98,6 +98,11 @@ pub fn normalize_session_origin(raw: Option<&str>) -> Option<String> {
     }
 }
 
+/// External key of the one persistent chat that the apps pin and open to.
+pub const MAIN_SESSION_KEY: &str = "modesty:main";
+/// Title the Main chat is created with.
+pub const MAIN_SESSION_TITLE: &str = "Main";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSummary {
     pub id: String,

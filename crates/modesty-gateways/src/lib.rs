@@ -80,10 +80,10 @@ pub(crate) use auth::{
 pub(crate) use routes::{
     artifacts::api_artifacts,
     core_api::{
-        api_create_session, api_delete_session, api_get_memory, api_get_settings, api_messages,
-        api_plugins, api_rename_session, api_rsi_export, api_save_memory, api_save_settings,
-        api_secrets_delete, api_secrets_list, api_secrets_set, api_sessions, api_set_auto_approve,
-        read_git_short_rev,
+        api_create_session, api_delete_session, api_get_memory, api_get_settings, api_main_session,
+        api_messages, api_plugins, api_rename_session, api_rsi_export, api_save_memory,
+        api_save_settings, api_secrets_delete, api_secrets_list, api_secrets_set, api_sessions,
+        api_set_auto_approve, read_git_short_rev,
     },
     harness::{
         api_subagent_control, api_subagent_detail, api_subagent_steer, api_subagents_list,
@@ -444,6 +444,7 @@ pub fn build_router_with_state(state: AppState) -> Router {
             "/api/sessions",
             json_limited(get(api_sessions).post(api_create_session)),
         )
+        .route("/api/sessions/main", post(api_main_session))
         .route(
             "/api/sessions/{id}",
             json_limited(patch(api_rename_session).delete(api_delete_session)),

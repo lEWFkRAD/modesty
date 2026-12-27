@@ -4193,6 +4193,149 @@ async fn session_telemetry_tail_and_session_stats_tool_report_exact_tir_and_oute
         .unwrap()
         .contains("8790"));
 
+    // Other chats: `all_sessions` lists them, `session_id` searches and reads one.
+    let call = |name: &str, args: Value| ToolCall {
+        id: format!("call-other-{name}"),
+        name: name.into(),
+        arguments: args.to_string(),
+        extra_content: None,
+    };
+    let listed_ids = |out: &str| -> Vec<String> {
+        let v: Value = serde_json::from_str(out).unwrap();
+        v["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["session_id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let all_args = json!({"query": "zephyr_only_other", "all_sessions": true});
+    let all_out = rt
+        .try_execute_memory_tool(&sid, &call("search_session", all_args.clone()), None, &tx)
+        .await
+        .unwrap();
+    assert!(all_out.ok, "{}", all_out.output);
+    assert_eq!(listed_ids(&all_out.output), vec![sid_other.clone()]);
+    // A query that is not valid FTS5 syntax is searched as a phrase instead of failing.
+    let path_out = rt
+        .try_execute_memory_tool(
+            &sid,
+            &call(
+                "search_session",
+                json!({"query": "history.rs:311", "all_sessions": true}),
+            ),
+            None,
+            &tx,
+        )
+        .await
+        .unwrap();
+    assert!(path_out.ok, "{}", path_out.output);
+    assert_eq!(listed_ids(&path_out.output), vec![sid.clone()]);
+    let in_other_args = json!({"query": "zephyr_only_other", "session_id": sid_other});
+    let in_other = rt
+        .try_execute_memory_tool(
+            &sid,
+            &call("search_session", in_other_args.clone()),
+            None,
+            &tx,
+        )
+        .await
+        .unwrap();
+    assert!(in_other.ok, "{}", in_other.output);
+    let in_other_json: Value = serde_json::from_str(&in_other.output).unwrap();
+    assert_eq!(in_other_json["session_id"], sid_other.as_str());
+    assert_eq!(in_other_json["hit_count"], 1);
+    let read_other_args = json!({"session_id": sid_other, "start_turn": 1});
+    let read_other = rt
+        .try_execute_memory_tool(
+            &sid,
+            &call("read_session", read_other_args.clone()),
+            None,
+            &tx,
+        )
+        .await
+        .unwrap();
+    assert!(read_other.ok, "{}", read_other.output);
+    assert!(read_other.output.contains("zephyr_only_other"));
+    let missing = rt
+        .try_execute_memory_tool(
+            &sid,
+            &call("read_session", json!({"session_id": "no-such-session"})),
+            None,
+            &tx,
+        )
+        .await
+        .unwrap();
+    assert!(!missing.ok);
+
+    // A chat in a private scope is hidden from chats outside it, and sees none outside it.
+    rt.sessions
+        .set_session_scope(&sid_other, Some("accounting"))
+        .await
+        .unwrap();
+    let hidden_list = rt
+        .try_execute_memory_tool(&sid, &call("search_session", all_args.clone()), None, &tx)
+        .await
+        .unwrap();
+    assert!(hidden_list.ok);
+    assert!(listed_ids(&hidden_list.output).is_empty());
+    for (name, args) in [
+        ("search_session", in_other_args.clone()),
+        ("read_session", read_other_args.clone()),
+    ] {
+        let out = rt
+            .try_execute_memory_tool(&sid, &call(name, args), None, &tx)
+            .await
+            .unwrap();
+        assert!(!out.ok, "{name} read a private chat: {}", out.output);
+        assert_eq!(
+            out.output,
+            missing
+                .output
+                .replace("no-such-session", &sid_other)
+                .replace("read_session", name)
+        );
+    }
+    let accounting = rt.resolve_scope_sync(Some("accounting")).unwrap().unwrap();
+    assert!(accounting.no_rsi_export);
+    let own_scope = rt
+        .try_execute_memory_tool(
+            &sid_other,
+            &call("search_session", all_args.clone()),
+            Some(&accounting),
+            &tx,
+        )
+        .await
+        .unwrap();
+    assert_eq!(listed_ids(&own_scope.output), vec![sid_other.clone()]);
+    let from_private = rt
+        .try_execute_memory_tool(
+            &sid_other,
+            &call(
+                "search_session",
+                json!({"query": "port 8080", "all_sessions": true}),
+            ),
+            Some(&accounting),
+            &tx,
+        )
+        .await
+        .unwrap();
+    assert!(listed_ids(&from_private.output).is_empty());
+    let read_out_of_private = rt
+        .try_execute_memory_tool(
+            &sid_other,
+            &call("read_session", json!({"session_id": sid})),
+            Some(&accounting),
+            &tx,
+        )
+        .await
+        .unwrap();
+    assert!(!read_out_of_private.ok);
+    rt.sessions
+        .set_session_scope(&sid_other, None)
+        .await
+        .unwrap();
+
     // Recording 2 tir_bypass_burst turns in the session escalates to a live TIR Routing Directive
     // for TIR-capable models while staying silent for non-TIR/cloud models.
     for i in 2..=3 {

@@ -51,8 +51,10 @@ impl ModestyRuntime {
             }
             BuiltinTool::SessionStats => self.memory_session_stats(session_id, &args),
             BuiltinTool::BodyState => self.memory_body_state(session_id, &args, scope).await,
-            BuiltinTool::SearchSession => self.memory_search_session(session_id, &args).await,
-            BuiltinTool::ReadSession => self.memory_read_session(session_id, &args).await,
+            BuiltinTool::SearchSession => {
+                self.memory_search_session(session_id, &args, scope).await
+            }
+            BuiltinTool::ReadSession => self.memory_read_session(session_id, &args, scope).await,
             BuiltinTool::PlanSet => self.memory_plan_set(session_id, &args, tx).await,
             BuiltinTool::PlanStep => self.memory_plan_step(session_id, &args, tx).await,
             BuiltinTool::LoadSkill => BuiltinToolExecutor::execute_load_skill(&tctx, &args),
@@ -191,12 +193,132 @@ impl ModestyRuntime {
         ok_out(report)
     }
 
-    async fn memory_search_session(&self, session_id: &str, args: &Value) -> EffectOutcome {
+    /// Whether a turn running in `scope` may read a chat stored under `other_scope`. Chats of one
+    /// scope see each other. Across scopes, neither side may be private (`no_rsi_export`), and a
+    /// scope that is no longer defined counts as private.
+    fn other_chat_visible(
+        &self,
+        scope: Option<&ScopeDefinition>,
+        other_scope: Option<&str>,
+    ) -> bool {
+        fn named(name: Option<&str>) -> Option<String> {
+            name.map(|n| n.trim().to_ascii_lowercase())
+                .filter(|n| !n.is_empty() && n != "default")
+        }
+        let here = named(scope.map(|s| s.name.as_str()));
+        let there = named(other_scope);
+        if here == there {
+            return true;
+        }
+        if scope.is_some_and(|s| s.no_rsi_export) {
+            return false;
+        }
+        match there {
+            None => true,
+            Some(name) => self
+                .checked_scopes()
+                .ok()
+                .and_then(|file| file.get(&name).map(|def| !def.no_rsi_export))
+                .unwrap_or(false),
+        }
+    }
+
+    /// The chat a session tool call reads: the current one, or the one named by `session_id`
+    /// when it exists and [`Self::other_chat_visible`] allows it.
+    async fn session_tool_target(
+        &self,
+        tool: &str,
+        session_id: &str,
+        args: &Value,
+        scope: Option<&ScopeDefinition>,
+    ) -> Result<String, String> {
+        let other = arg_trimmed(args, "session_id");
+        if other.is_empty() || other == session_id {
+            return Ok(session_id.to_string());
+        }
+        // One answer for "missing" and "not allowed", so a private chat's id cannot be probed.
+        let denied = || format!("{tool}: no readable session with id `{other}`");
+        if !self.sessions.session_exists(other).await.unwrap_or(false) {
+            return Err(denied());
+        }
+        let other_scope = self
+            .sessions
+            .get_session_scope(other)
+            .await
+            .map_err(|_| denied())?;
+        if !self.other_chat_visible(scope, other_scope.as_deref()) {
+            return Err(denied());
+        }
+        Ok(other.to_string())
+    }
+
+    /// `search_session` with `all_sessions`: which chats mention the query, newest first.
+    async fn memory_search_all_sessions(
+        &self,
+        session_id: &str,
+        query: &str,
+        limit: usize,
+        scope: Option<&ScopeDefinition>,
+    ) -> EffectOutcome {
+        // The index takes FTS5 syntax. Words with punctuation (paths, `a:b`) are not valid
+        // syntax, so those are searched again as one quoted phrase.
+        let found = match self.sessions.search(query).await {
+            Ok(found) => Ok(found),
+            Err(_) => {
+                let phrase = format!("\"{}\"", query.replace('"', "\"\""));
+                self.sessions.search(&phrase).await
+            }
+        };
+        map_result_prefixed(found, "search_session", |found| {
+            let sessions: Vec<Value> = found
+                .iter()
+                .filter(|s| self.other_chat_visible(scope, s.scope.as_deref()))
+                .take(limit)
+                .map(|s| {
+                    json!({
+                        "session_id": s.id,
+                        "title": s.title,
+                        "updated_at": s.updated_at,
+                        "matching_messages": s.message_count,
+                        "current": s.id == session_id,
+                    })
+                })
+                .collect();
+            let payload = json!({
+                "query": query,
+                "all_sessions": true,
+                "session_count": sessions.len(),
+                "sessions": sessions,
+                "next": "search_session(query, session_id) gives turn numbers in one of these; read_session(session_id, start_turn) reads them",
+            });
+            self.scrub(&pretty_json(&payload))
+        })
+    }
+
+    async fn memory_search_session(
+        &self,
+        session_id: &str,
+        args: &Value,
+        scope: Option<&ScopeDefinition>,
+    ) -> EffectOutcome {
         let query = arg_trimmed(args, "query");
         if query.is_empty() {
             return err_out("search_session requires a non-empty `query` string");
         }
         let limit = arg_u64_or(args, "limit", 8).clamp(1, 25) as usize;
+        if arg_bool(args, "all_sessions", false) {
+            return self
+                .memory_search_all_sessions(session_id, query, limit, scope)
+                .await;
+        }
+        let target = match self
+            .session_tool_target("search_session", session_id, args, scope)
+            .await
+        {
+            Ok(target) => target,
+            Err(e) => return err_out(e),
+        };
+        let session_id = target.as_str();
         let include_tool_outputs = arg_bool(args, "include_tool_outputs", false);
         let result = self
             .sessions
@@ -214,7 +336,20 @@ impl ModestyRuntime {
         })
     }
 
-    async fn memory_read_session(&self, session_id: &str, args: &Value) -> EffectOutcome {
+    async fn memory_read_session(
+        &self,
+        session_id: &str,
+        args: &Value,
+        scope: Option<&ScopeDefinition>,
+    ) -> EffectOutcome {
+        let target = match self
+            .session_tool_target("read_session", session_id, args, scope)
+            .await
+        {
+            Ok(target) => target,
+            Err(e) => return err_out(e),
+        };
+        let session_id = target.as_str();
         let start_turn = arg_u64(args, "start_turn").map(|n| (n as usize).max(1));
         let end_turn = arg_u64(args, "end_turn").map(|n| (n as usize).max(1));
         let include_tool_outputs = arg_bool(args, "include_tool_outputs", false);

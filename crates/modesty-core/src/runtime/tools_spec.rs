@@ -321,7 +321,7 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "search_session",
-                        "description": "Search the current session's verbatim history in sessions.db and return matching 1-based turn numbers with snippets.",
+                        "description": "Search verbatim chat history in sessions.db. Default: the current session, returning 1-based turn numbers with snippets. With all_sessions=true: list the other sessions (earlier chats) that mention the query. With session_id: search inside that session.",
                         "parameters": {
                             "type": "object",
                             "properties": {
@@ -336,6 +336,14 @@ impl ModestyRuntime {
                                 "include_tool_outputs": {
                                     "type": "boolean",
                                     "description": "Also search raw tool outputs (default false)"
+                                },
+                                "all_sessions": {
+                                    "type": "boolean",
+                                    "description": "List every session that mentions the query, newest first (default false)"
+                                },
+                                "session_id": {
+                                    "type": "string",
+                                    "description": "Search this session instead of the current one (id from an all_sessions search)"
                                 }
                             },
                             "required": ["query"]
@@ -346,7 +354,7 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "read_session",
-                        "description": "Read earlier turns from sessions.db verbatim. Omit start_turn for a Turn Map (TOC), or pass start_turn/end_turn.",
+                        "description": "Read earlier turns from sessions.db verbatim. Omit start_turn for a Turn Map (TOC), or pass start_turn/end_turn. Pass session_id to read another session (an earlier chat).",
                         "parameters": {
                             "type": "object",
                             "properties": {
@@ -365,6 +373,10 @@ impl ModestyRuntime {
                                 "max_chars": {
                                     "type": "integer",
                                     "description": "Max chars (1000-32000, default 12000)"
+                                },
+                                "session_id": {
+                                    "type": "string",
+                                    "description": "Read this session instead of the current one (id from search_session all_sessions=true)"
                                 }
                             }
                         }

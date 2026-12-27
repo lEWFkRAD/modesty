@@ -276,9 +276,28 @@
     return spec ? spec.category : 'used_tools';
   }
 
+  // search_session and read_session reach other chats when asked to. The arguments arrive as an
+  // object, as JSON text, or as JSON text that is still being written.
+  function narrateEarlierChat(key, detailOrArgs) {
+    if (key !== 'search_session' && key !== 'read_session') return '';
+    var text = '';
+    try {
+      text = typeof detailOrArgs === 'string' ? detailOrArgs : JSON.stringify(detailOrArgs || {});
+    } catch (e) {
+      return '';
+    }
+    if (/"all_sessions"\s*:\s*true/.test(text)) return 'Searching earlier chats';
+    if (/"session_id"\s*:\s*"[^"]/.test(text)) {
+      return key === 'search_session' ? 'Searching an earlier chat' : 'Reading an earlier chat';
+    }
+    return '';
+  }
+
   function narrateToolPlain(toolName, detailOrArgs) {
     var rawName = String(toolName || '').trim();
     var key = rawName.toLowerCase();
+    var earlier = narrateEarlierChat(key, detailOrArgs);
+    if (earlier) return earlier;
     var spec = Object.prototype.hasOwnProperty.call(TOOL_PLAIN_SPEC, key) ? TOOL_PLAIN_SPEC[key] : null;
     if (!spec) {
       return rawName ? 'Using tool: ' + rawName : 'Using a tool';

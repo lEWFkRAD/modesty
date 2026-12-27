@@ -111,6 +111,8 @@ html, body {
 .session-item:hover { background: var(--bg-hover); color: var(--text); }
 .session-item.active { font-weight: 500; }
 .session-item.empty-sess { opacity: 0.65; }
+.session-item.session-main { opacity: 1; }
+.session-item.session-main .session-title { font-weight: 600; color: var(--text); }
 .session-item.has-origin { padding: 5px 9px; }
 .session-running-dot {
   width: 7px;

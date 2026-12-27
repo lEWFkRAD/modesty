@@ -153,6 +153,7 @@ pub use store::{
     MessageImage, NewOpenLoop, OpenLoop, SentinelSuppressionRule, SessionStore, SessionSummary,
     MAX_ASSET_BLOB_BYTES,
 };
+pub use store::{MAIN_SESSION_KEY, MAIN_SESSION_TITLE};
 pub use subagents::{
     filter_tools_for_subagent, filter_tools_for_subagent_with_allowlist,
     filter_tools_for_subagent_with_policy, resolve_subagent_persona_prompt, subagent_is_read_only,

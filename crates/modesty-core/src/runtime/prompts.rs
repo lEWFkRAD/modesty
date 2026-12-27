@@ -637,6 +637,9 @@ impl ModestyRuntime {
             if profile.is_tir && scope.is_none() {
                 ext_lines.push(TIR_RECALL_FIRST_RULE.to_string());
             }
+            if has_callable("search_session") || has_callable("describe_tool") {
+                ext_lines.push(EARLIER_CHATS_RULE.to_string());
+            }
             if has_callable("describe_tool") && !base.contains("describe_tool") {
                 ext_lines.push(
                     "- Call `describe_tool` for on-demand schemas of deferred built-in tools."
@@ -1380,6 +1383,10 @@ pub(crate) fn cap_prompt_section(text: &str, max_bytes: usize, pointer: &str) ->
 /// Recall-first rule for TIR profiles: `kb_recall` runs inside the engine's streaming turn, so
 /// asking for it up front costs one in-loop hop instead of an outer tool round after a first
 /// thinking pass. Static text, so message 0 stays byte-stable for a given profile.
+/// Points at the two tools that reach chats other than the current one. They are extended tools,
+/// so without this line nothing in the prompt says that earlier chats can be read at all.
+pub(crate) const EARLIER_CHATS_RULE: &str = "- Earlier chats are stored verbatim: `search_session` with `all_sessions=true` lists the chats that mention a query, and `read_session` with `session_id` reads one. Any full session id works.";
+
 pub(crate) const TIR_RECALL_FIRST_RULE: &str = "- When the user refers to earlier work, a past decision, or something done together, make `kb_recall` (`source=\"all\"`, query from their words) your first call, in parallel with any other first reads. Skip it for greetings and self-contained requests; treat hits as possibly stale.";
 
 pub(crate) fn lean_local_system_lead_for_tools(

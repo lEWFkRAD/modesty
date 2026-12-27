@@ -375,6 +375,20 @@ test('formatApprovalPrompt formats plain, standard, and technical approval cards
   assert.equal(t.showRawDetailsCollapsed, false);
 });
 
+test('search_session and read_session say when they reach an earlier chat', () => {
+  const say = loadInMockBrowser().api.narrateToolPlain;
+  assert.equal(typeof say, 'function');
+  assert.equal(say('search_session', { query: 'fan curve', all_sessions: true }), 'Searching earlier chats');
+  assert.equal(say('search_session', '{"query":"fan curve","all_sessions": true}'), 'Searching earlier chats');
+  assert.equal(say('search_session', '{"all_sessions":true,"query":"fan cur'), 'Searching earlier chats');
+  assert.equal(say('search_session', { query: 'x', session_id: 'abc-123' }), 'Searching an earlier chat');
+  assert.equal(say('read_session', '{"session_id":"abc-123","start_turn":2}'), 'Reading an earlier chat');
+  // The current chat keeps its old wording.
+  assert.equal(say('search_session', { query: 'x' }), 'Searching thread');
+  assert.equal(say('search_session', { query: 'x', all_sessions: false, session_id: '' }), 'Searching thread');
+  assert.equal(say('read_session', { start_turn: 1 }), 'Reading session');
+});
+
 test('output-mode.js and output-mode.test.mjs contain zero em dashes', () => {
   const modSrc = fs.readFileSync(MODULE_PATH, 'utf8');
   const testSrc = fs.readFileSync(path.join(DESKTOP, 'tests/output-mode.test.mjs'), 'utf8');

@@ -2173,6 +2173,128 @@ fn discord_mention_filter_and_strip() {
 }
 
 #[tokio::test]
+async fn main_chat_is_made_once_and_listed_first() {
+    let tmp = std::env::temp_dir().join(format!("modesty-main-chat-{}", uuid::Uuid::new_v4()));
+    let data_dir = tmp.join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let cfg = ModestyConfig {
+        data_dir: data_dir.to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let vault = modesty_secrets::SecretVault::open_or_create_auto(&data_dir, None).unwrap();
+    let rt = ModestyRuntime::init(cfg, vault).unwrap();
+    let store = rt.sessions.clone();
+    let app = build_router(rt);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+    let get_list = |url: String| {
+        let client = client.clone();
+        async move {
+            let list: Vec<Value> = client.get(url).send().await.unwrap().json().await.unwrap();
+            list
+        }
+    };
+
+    // No Main chat yet: the list marks nothing.
+    assert!(get_list(format!("{base}/api/sessions")).await.is_empty());
+
+    let first: Value = client
+        .post(format!("{base}/api/sessions/main"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let main_id = first["id"].as_str().unwrap().to_string();
+    assert_eq!(first["created"], true);
+    assert_eq!(first["title"], "Main");
+    let again: Value = client
+        .post(format!("{base}/api/sessions/main"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(again["id"].as_str(), Some(main_id.as_str()));
+    assert_eq!(again["created"], false);
+
+    // A newer side chat does not push Main from the top.
+    let message = |text: &str| modesty_core::ChatMessage {
+        role: "user".into(),
+        content: text.into(),
+        reasoning_content: None,
+        tool_call_id: None,
+        name: None,
+        tool_calls: None,
+        images: None,
+        tir_hops: None,
+    };
+    store
+        .append_message(&main_id, &message("quillfeather in the main chat"))
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let side: Value = client
+        .post(format!("{base}/api/sessions"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let side_id = side["id"].as_str().unwrap().to_string();
+    store
+        .append_message(&side_id, &message("quillfeather in a side chat"))
+        .await
+        .unwrap();
+
+    let list = get_list(format!("{base}/api/sessions")).await;
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0]["id"].as_str(), Some(main_id.as_str()));
+    assert_eq!(list[0]["main"], true);
+    assert_eq!(list[0]["message_count"], 1);
+    assert_eq!(list[1]["id"].as_str(), Some(side_id.as_str()));
+    assert!(list[1].get("main").is_none());
+
+    // A search keeps its own order and still marks Main.
+    let found = get_list(format!("{base}/api/sessions?q=quillfeather")).await;
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[0]["id"].as_str(), Some(side_id.as_str()));
+    assert_eq!(found[1]["main"], true);
+
+    // Deleted, it is gone from the list, and the next open makes a new one.
+    let del = client
+        .delete(format!("{base}/api/sessions/{main_id}"))
+        .send()
+        .await
+        .unwrap();
+    assert!(del.status().is_success());
+    let after = get_list(format!("{base}/api/sessions")).await;
+    assert_eq!(after.len(), 1);
+    assert!(after[0].get("main").is_none());
+    let fresh: Value = client
+        .post(format!("{base}/api/sessions/main"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(fresh["created"], true);
+    assert_ne!(fresh["id"].as_str(), Some(main_id.as_str()));
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
 async fn api_sessions_records_returns_and_persists_origin() {
     let tmp = std::env::temp_dir().join(format!("modesty-sess-origin-{}", uuid::Uuid::new_v4()));
     let data_dir = tmp.join("data");

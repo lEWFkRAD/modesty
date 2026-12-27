@@ -200,9 +200,11 @@ if [[ "$SKIP_DEB" -eq 0 ]] && command -v dpkg-deb >/dev/null 2>&1; then
   assert_no_model_weights "$DEB_STAGE" ".deb"
 
   INSTALLED_KB="$(du -sk "$DEB_STAGE/usr" | awk '{print $1}')"
+  # dpkg sorts 1.0.0-rc1 after 1.0.0; with a tilde (1.0.0~rc1) the final release is the newer one.
+  DEB_VERSION="${VERSION/-/\~}"
   cat > "$DEB_STAGE/DEBIAN/control" <<EOF
 Package: modesty-desktop
-Version: ${VERSION}
+Version: ${DEB_VERSION}
 Section: devel
 Priority: optional
 Architecture: ${DEB_ARCH}

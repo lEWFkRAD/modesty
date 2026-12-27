@@ -77,8 +77,10 @@ step "Fetching $REF from Gitea"
 git -C "$SRC" fetch -q --tags --force "$REMOTE" '+refs/heads/*:refs/remotes/origin/*'
 COMMIT="$(git -C "$SRC" rev-parse --verify -q "origin/$REF^{commit}" || git -C "$SRC" rev-parse --verify -q "$REF^{commit}")" \
   || die "cannot find $REF on Gitea"
-git -C "$SRC" checkout -q --detach "$COMMIT"
+# -f: put back any tracked file that went missing or changed in this folder since the last build.
+git -C "$SRC" checkout -q -f --detach "$COMMIT"
 git -C "$SRC" clean -qfd -e target
+[[ -z "$(git -C "$SRC" status --porcelain)" ]] || die "the build folder $SRC does not match $COMMIT"
 echo "Building $TAG from $(git -C "$SRC" log -1 --format='%h %s')"
 
 if (( PUBLISH )); then

@@ -12,8 +12,10 @@ SRC="$WORK/src" OUT="$WORK/out"
 
 [[ -d "$SRC/.git" ]] || git init -q "$SRC"
 git -C "$SRC" fetch -q --force "$WORK/source.bundle" installer-build:refs/heads/installer-build
-git -C "$SRC" checkout -q --detach "$COMMIT"
+# -f: put back any tracked file that went missing or changed in this folder since the last build.
+git -C "$SRC" checkout -q -f --detach "$COMMIT"
 git -C "$SRC" clean -qfd -e target
+[[ -z "$(git -C "$SRC" status --porcelain)" ]] || { git -C "$SRC" status --short | head; echo "the build folder does not match $COMMIT"; exit 1; }
 echo "HEAD $(git -C "$SRC" log -1 --format='%h %s')"
 
 cd "$SRC"

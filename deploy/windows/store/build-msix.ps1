@@ -89,6 +89,11 @@ New-Item -ItemType Directory -Force -Path $StageDir, $OutDir | Out-Null
 
 Copy-Item -Force (Join-Path $ReleaseDir "modesty.exe") (Join-Path $StageDir "modesty.exe")
 Copy-Item -Force (Join-Path $ReleaseDir "modesty-desktop.exe") (Join-Path $StageDir "modesty-desktop.exe")
+# A GNU-toolchain build needs this file next to modesty-desktop.exe; an MSVC build has it linked in.
+$LoaderDll = Join-Path $ReleaseDir "WebView2Loader.dll"
+if (Test-Path $LoaderDll) {
+    Copy-Item -Force $LoaderDll (Join-Path $StageDir "WebView2Loader.dll")
+}
 $StageDesktop = Join-Path $StageDir "desktop"
 New-Item -ItemType Directory -Force -Path $StageDesktop | Out-Null
 Copy-Item -Recurse -Force (Join-Path $RepoRoot "desktop\renderer") (Join-Path $StageDesktop "renderer")

@@ -245,11 +245,13 @@ pub struct ModestyConfig {
     /// machine's in-loop tool calls. Unset uses the engine host's own worker.
     #[serde(default)]
     pub tir_worker: Option<String>,
+    #[serde(default = "default_cwd")]
     pub cwd: String,
     #[serde(default = "default_modesty_data_dir_string")]
     pub data_dir: String,
     pub bind_addr: String,
     pub telegram_allowed_chat_ids: Vec<i64>,
+    #[serde(default = "default_system_prompt_string")]
     pub system_prompt: String,
     #[serde(default)]
     pub persona: Option<String>,
@@ -670,6 +672,17 @@ impl FirmPluginPolicy {
     }
 }
 
+/// A config file may leave out `cwd` and `system_prompt`, as `config.example.toml` does.
+fn default_cwd() -> String {
+    std::env::current_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| ".".to_string())
+}
+
+fn default_system_prompt_string() -> String {
+    SYSTEM_PROMPT.to_string()
+}
+
 impl Default for ModestyConfig {
     fn default() -> Self {
         Self {
@@ -680,9 +693,7 @@ impl Default for ModestyConfig {
             kernel_token_file: None,
             tir_mode: DEFAULT_TIR_MODE.to_string(),
             tir_worker: None,
-            cwd: std::env::current_dir()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|_| ".".to_string()),
+            cwd: default_cwd(),
             data_dir: default_modesty_data_dir_string(),
             bind_addr: DEFAULT_BIND_ADDR.to_string(),
             telegram_allowed_chat_ids: Vec::new(),
@@ -1343,6 +1354,15 @@ mod config_tests {
         let line = "gateway_auth = \"on\"\n";
         assert_eq!(parse(&file.replace(line, "")).unwrap().gateway_auth, Warn);
         assert!(parse(&file.replace(line, "gateway_auth = \"onn\"\n")).is_err());
+    }
+
+    /// The README tells people to copy this file to `~/.modesty/config.toml`.
+    #[test]
+    fn the_example_config_loads() {
+        let text = include_str!("../../../config.example.toml");
+        let cfg: ModestyConfig = toml::from_str(text).expect("config.example.toml must load");
+        assert_eq!(cfg.system_prompt, SYSTEM_PROMPT);
+        assert!(!cfg.cwd.is_empty());
     }
 
     #[cfg(unix)]

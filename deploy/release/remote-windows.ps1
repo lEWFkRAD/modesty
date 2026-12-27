@@ -60,24 +60,17 @@ try {
 
     $env:CARGO_TARGET_DIR = Join-Path $Work "target"
     Push-Location $Src
-    try { Invoke-Native "cargo build" { cargo build --release -p modesty-cli -p modesty-desktop } }
+    # The Microsoft toolchain with a static C runtime: both programs then need nothing but DLLs
+    # that are part of Windows. A GNU-toolchain build needs WebView2Loader.dll beside the desktop
+    # program, which an update of the program file alone would not bring along.
+    $env:RUSTFLAGS = "-C target-feature=+crt-static"
+    try { Invoke-Native "cargo build" { cargo +stable-x86_64-pc-windows-msvc build --release -p modesty-cli -p modesty-desktop } }
     finally { Pop-Location }
     Write-Host "VERSION $(& "$Rel\modesty.exe" --version)"
 
-    # A build with the GNU toolchain loads WebView2Loader.dll at start, so the file must sit next to
-    # modesty-desktop.exe in every package. The build leaves Microsoft's signed copy in its output.
-    $loader = Get-ChildItem (Join-Path $Rel "build") -Recurse -Filter WebView2Loader.dll -ErrorAction SilentlyContinue |
-        Where-Object { $_.Directory.Name -eq "x64" } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    $loaderDest = Join-Path $Rel "WebView2Loader.dll"
-    if (Test-Path $loaderDest) { Remove-Item -Force $loaderDest }
-    if ($loader) {
-        $loaderSig = Get-AuthenticodeSignature -FilePath $loader.FullName
-        if ($loaderSig.Status -ne "Valid" -or $loaderSig.SignerCertificate.Subject -notmatch "O=Microsoft Corporation") {
-            throw "WebView2Loader.dll from the build is not signed by Microsoft"
-        }
-        Copy-Item -Force $loader.FullName $loaderDest
-        Write-Host "LOADER $((Get-FileHash $loaderDest -Algorithm SHA256).Hash.ToLower())"
-    }
+    # Left by builds made with the GNU toolchain; build-msix.ps1 would pack it.
+    $staleLoader = Join-Path $Rel "WebView2Loader.dll"
+    if (Test-Path $staleLoader) { Remove-Item -Force $staleLoader }
 
     if (Test-Path $Out) { Remove-Item -Recurse -Force $Out }
     New-Item -ItemType Directory -Force -Path $Out | Out-Null
@@ -86,7 +79,6 @@ try {
     $stage = Join-Path $Out "zip-stage\Modesty-$Version-windows-x64"
     New-Item -ItemType Directory -Force -Path "$stage\desktop", "$stage\data" | Out-Null
     Copy-Item -Force "$Rel\modesty.exe", "$Rel\modesty-desktop.exe" $stage
-    if (Test-Path $loaderDest) { Copy-Item -Force $loaderDest $stage }
     Copy-Item -Recurse -Force "$Src\desktop\renderer" "$stage\desktop\renderer"
     if (Test-Path "$Src\desktop\widget") { Copy-Item -Recurse -Force "$Src\desktop\widget" "$stage\desktop\widget" }
     foreach ($icon in @("icon.png", "icon-light.png")) {
@@ -122,7 +114,8 @@ try {
     }
     Write-Host "SIGNED_BY $($sig.SignerCertificate.Subject)"
 
-    foreach ($f in @($zip, $msix)) {
+    # The plain programs go into the release too, for the in-app updater.
+    foreach ($f in @($zip, $msix, "$Rel\modesty.exe", "$Rel\modesty-desktop.exe")) {
         Write-Host ("{0}  {1}" -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLower(), (Split-Path $f -Leaf))
     }
     Write-Host "WINDOWS_BUILD_OK"

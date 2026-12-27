@@ -40,4 +40,6 @@ trap - EXIT
 rmdir "$MNT"
 
 shasum -a 256 "$DMG"
+# The plain programs go into the release too, for the in-app updater and install.sh.
+shasum -a 256 "$SRC/target/release/modesty" "$SRC/target/release/modesty-desktop"
 echo "MACOS_BUILD_OK"

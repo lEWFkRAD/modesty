@@ -131,6 +131,7 @@ step "Building Linux here (log: $LOGS/linux.log)"
   tar -xzf "$WORK/out-linux/Modesty-$VERSION-linux-x86_64.tar.gz" -C "$WORK/smoke"
   diff -rq "$(find "$WORK/smoke" -type d -name renderer | head -1)" desktop/renderer
   "$(find "$WORK/smoke" -type f -name modesty -path '*/bin/*' | head -1)" --version
+  sha256sum target/release/modesty target/release/modesty-desktop
 ) >"$LOGS/linux.log" 2>&1 || { tail -20 "$LOGS/linux.log"; die "Linux build failed"; }
 echo "Linux installers built."
 
@@ -171,14 +172,32 @@ if (( DO_WIN )); then
   scp -q -o BatchMode=yes "$WIN_HOST:$REMOTE_DIR/out/Modesty-$MSIX_VERSION.msix" \
     "$WIN_HOST:$REMOTE_DIR/out/Modesty-$VERSION-windows-x64.zip" "$STAGE/"
 fi
+# The plain programs, under the names the in-app updater (crates/modesty-core/src/github_update.rs)
+# and install.sh look for. Without them a release has installers but nothing an installed copy can
+# update itself from.
+cp "$SRC/target/release/modesty" "$STAGE/modesty-Linux-X64"
+cp "$SRC/target/release/modesty-desktop" "$STAGE/modesty-desktop-Linux-X64"
+if (( DO_MAC )); then
+  scp -q -o BatchMode=yes "$MAC_HOST:$REMOTE_DIR/src/target/release/modesty" "$STAGE/modesty-macOS-ARM64"
+  scp -q -o BatchMode=yes "$MAC_HOST:$REMOTE_DIR/src/target/release/modesty-desktop" "$STAGE/modesty-desktop-macOS-ARM64"
+fi
+if (( DO_WIN )); then
+  scp -q -o BatchMode=yes "$WIN_HOST:$REMOTE_DIR/target/release/modesty.exe" "$STAGE/modesty-Windows-X64.exe"
+  scp -q -o BatchMode=yes "$WIN_HOST:$REMOTE_DIR/target/release/modesty-desktop.exe" "$STAGE/modesty-desktop-Windows-X64.exe"
+fi
 chmod 644 "$STAGE"/*
 # Each file must be the one its build machine reported.
-for f in "$STAGE"/Modesty-*; do
+for f in "$STAGE"/Modesty-* "$STAGE"/modesty-*; do
   sum="$(sha256sum "$f" | cut -d' ' -f1)"
   grep -qi "$sum" "$LOGS"/*.log "$WORK/out-linux/$(basename "$f").sha256" 2>/dev/null \
     || die "$(basename "$f") does not match the checksum from its build"
 done
-(cd "$STAGE" && sha256sum Modesty-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+# The interface files for a copy that updates itself; made here from the commit being built.
+tar -czf "$STAGE/modesty-desktop-assets.tar.gz" --owner=0 --group=0 --numeric-owner \
+  -C "$SRC/desktop" renderer widget icon.png icon-light.png
+(cd "$STAGE" && sha256sum Modesty-* modesty-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+# install.sh reads a <name>.sha256 file beside each plain program.
+(cd "$STAGE" && for f in modesty-*; do sha256sum "$f" > "$f.sha256"; done)
 
 if (( ! PUBLISH )); then
   echo
@@ -198,7 +217,7 @@ names = [line.split()[-1] for line in sums.splitlines()]
 body = (
     f"## Modesty Desktop {e['TAG']}\n\n"
     f"Built from `main` at `{e['SHORT']}` on our own machines (deploy/release/build-installers.sh).\n\n"
-    "### Installers\n"
+    "### Files\n"
     + "".join(f"- `{n}`\n" for n in names)
     + "\nThe Windows MSIX is test-signed with a placeholder certificate, and its package version does "
     "not change between release candidates, so uninstall an older one first. The macOS DMG is ad-hoc "
@@ -214,7 +233,7 @@ PY
 release="$(gitea -X POST -H 'Content-Type: application/json' --data @"$body_file" "$API/releases")"
 id="$(python3 -c 'import sys,json; print(json.load(sys.stdin).get("id",""))' <<<"$release" 2>/dev/null || true)"
 [[ -n "$id" ]] || die "Gitea did not create the release: ${release:0:300}"
-for f in "$STAGE"/Modesty-* "$STAGE/SHA256SUMS.txt"; do
+for f in "$STAGE"/*; do
   name="$(basename "$f")"
   gitea -o /dev/null -f -X POST -F "attachment=@$f" "$API/releases/$id/assets?name=$name" \
     || die "upload of $name failed; the release exists but is incomplete"

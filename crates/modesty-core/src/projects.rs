@@ -359,6 +359,12 @@ pub fn receive_note(
         }
     };
     changed();
+    // What a blocked person writes is in the log for the others, and no news to the owner.
+    let blocked = store.blocked_ids()?;
+    let events: Vec<ProjectEvent> = events
+        .into_iter()
+        .filter(|e| !blocked.contains(&e.author))
+        .collect();
     let Some(project) = store.get_project(project_id)? else {
         return Ok(Heard::default());
     };

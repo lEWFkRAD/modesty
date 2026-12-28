@@ -60,6 +60,7 @@ impl PeerStore {
                     MAX(m.rowid)
              FROM peer_messages m
              JOIN peer_contacts c ON c.peer_id = m.peer_id AND c.status = 'active'
+              AND c.peer_id NOT IN (SELECT member FROM people_blocked)
              LEFT JOIN peer_thread_reads r
                     ON r.peer_id = m.peer_id AND r.thread_id = m.thread_id
              WHERE m.kind IN ('question', 'reply', 'task_handoff', 'artifact')
@@ -119,6 +120,7 @@ impl PeerStore {
             "SELECT COUNT(*)
              FROM peer_messages m
              JOIN peer_contacts c ON c.peer_id = m.peer_id AND c.status = 'active'
+              AND c.peer_id NOT IN (SELECT member FROM people_blocked)
              LEFT JOIN peer_thread_reads r
                     ON r.peer_id = m.peer_id AND r.thread_id = m.thread_id
              WHERE m.kind IN ('question', 'reply', 'task_handoff', 'artifact')

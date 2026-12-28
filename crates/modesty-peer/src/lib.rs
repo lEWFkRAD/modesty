@@ -49,11 +49,11 @@ pub use project::{
     MAX_PROJECT_TITLE_CHARS, MAX_TODO_CHARS, PIECE_PART_BYTES,
 };
 pub use store::{
-    can_auto_reply, can_auto_reply_at, Arrival, Door, InviteRow, Knock, LinkCopy, LoopGuardBlock,
-    MessageDirection, PeerContact, PeerMessageRow, PeerStatus, PeerStore, PeerThread, Project,
-    ProjectMember, ProjectNews, ProjectOutgoing, ProjectRequest, ProjectSend, ProjectState,
-    ProjectTodo, TrustTier, MAX_HOURLY_AUTO_TURNS, MAX_HOURLY_SUGGESTIONS, STATUS_DRAFT,
-    STATUS_REPLACED, TELL_NAME_AGAIN_SECS, THREAD_COOLDOWN_SECS,
+    can_auto_reply, can_auto_reply_at, Arrival, BlockedPerson, Door, InviteRow, Knock, LinkCopy,
+    LoopGuardBlock, MessageDirection, PeerContact, PeerMessageRow, PeerStatus, PeerStore,
+    PeerThread, Project, ProjectMember, ProjectNews, ProjectOutgoing, ProjectRequest, ProjectSend,
+    ProjectState, ProjectTodo, TrustTier, MAX_HOURLY_AUTO_TURNS, MAX_HOURLY_SUGGESTIONS,
+    STATUS_DRAFT, STATUS_REPLACED, TELL_NAME_AGAIN_SECS, THREAD_COOLDOWN_SECS,
 };
 pub use tag::{choices, tags, Choice, ChoiceKind, Tag};
 pub use updates::{

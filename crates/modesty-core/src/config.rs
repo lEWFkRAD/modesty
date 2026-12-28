@@ -388,6 +388,10 @@ pub struct ModestyConfig {
     /// Set when the Main chat of this computer lives on another one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub main_home: Option<MainHomeConfig>,
+    /// The database of the relay that runs on this computer, with its full path. The owner is
+    /// then told in the Main chat when somebody sends a report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_reports_db: Option<String>,
 }
 
 /// The Modesty whose Main chat this one shows as its own, so that there is one Main for all
@@ -766,6 +770,7 @@ impl Default for ModestyConfig {
             hosted: HostedConfig::default(),
             gateway_auth: GatewayAuth::default(),
             main_home: None,
+            relay_reports_db: None,
         }
     }
 }

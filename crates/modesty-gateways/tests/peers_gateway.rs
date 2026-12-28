@@ -2548,3 +2548,178 @@ async fn two_people_send_each_other_files_without_a_project() {
     let (status, v) = post(jo, "/api/people/with/m1_nobody/pieces", piece).await;
     assert!(status.is_client_error(), "{status} {v}");
 }
+
+#[tokio::test]
+async fn people_of_a_team_block_each_other() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let relay = TestRelay::start().await;
+    let maya_model = ScriptedModel::new("Four beds.");
+    let gateways = people_with(
+        &relay,
+        &[
+            ("Jo", ScriptedModel::new("NO_REPLY")),
+            ("Sam", ScriptedModel::new("NO_REPLY")),
+            ("Maya", maya_model.clone()),
+        ],
+    )
+    .await;
+    let (jo, sam, maya) = (&gateways[0], &gateways[1], &gateways[2]);
+    let team = new_project(jo, json!({"title": "Garden club", "room": true})).await;
+    let at = format!("/api/people/projects/{team}");
+    let url = get(jo, &format!("{at}/link")).await["link"].clone();
+    for gw in [sam, maya] {
+        yes(gw, "/api/people/join", json!({ "link": url })).await;
+    }
+    for gw in [jo, sam, maya] {
+        when(gw, &at, "all three", |v| {
+            v["people"].as_array().is_some_and(|p| p.len() == 3)
+        })
+        .await;
+    }
+    let member = |v: &Value, name: &str| {
+        let all = v["people"].as_array().unwrap();
+        all.iter().find(|p| p["name"] == name).unwrap().clone()
+    };
+    let sam_id = member(&get(maya, &at).await, "Sam")["id"].clone();
+    let sam_id = sam_id.as_str().unwrap();
+    let block = format!("/api/people/blocked/{sam_id}");
+    let write = |gw, text: &str| {
+        let (path, body) = (format!("{at}/messages"), json!({ "text": text }));
+        async move { yes(gw, &path, body).await }
+    };
+
+    assert_eq!(member(&get(maya, &at).await, "Sam")["blocked"], false);
+    yes(maya, &block, json!({"on": true})).await;
+    let people = get(maya, "/api/people").await;
+    assert_eq!(people["blocked"], json!([{"id": sam_id, "name": "Sam"}]));
+    assert_eq!(member(&get(maya, &at).await, "Sam")["blocked"], true);
+    let (status, _) = post(maya, "/api/people/blocked/m1_nobody", json!({"on": true})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let own = people["me"]["id"].as_str().unwrap();
+    let own = format!("/api/people/blocked/{own}");
+    let (status, _) = post(maya, &own, json!({"on": true})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Sam tags Maya and her Modesty. Neither hears it, and Jo's word after it arrives.
+    write(sam, "@Maya look here").await;
+    write(sam, "@Maya's Modesty how many beds?").await;
+    when(jo, &at, "Sam's words", |v| {
+        text_of(v, "@Maya's Modesty how many beds?").is_some()
+    })
+    .await;
+    write(jo, "Rain on Sunday").await;
+    let people = when(maya, "/api/people", "Jo's word", |v| {
+        v["list"][0]["line"] == "Jo: Rain on Sunday"
+    })
+    .await;
+    let entry = &people["list"][0];
+    assert_eq!(
+        (&entry["unread"], &entry["tagged"]),
+        (&json!(1), &json!(false))
+    );
+    let seen = get(maya, &at).await;
+    assert!(text_of(&seen, "@Maya look here").is_none());
+    assert_eq!(maya_model.turns.load(SeqCst), 0);
+    // Sam is not told, and still hears Maya.
+    write(maya, "I bring tea").await;
+    when(sam, &at, "Maya's word", |v| {
+        text_of(v, "I bring tea").is_some()
+    })
+    .await;
+    let theirs = get(sam, "/api/people").await;
+    assert_eq!(theirs["blocked"], json!([]));
+
+    // Sam sends Maya a link, and Maya one to Sam: both lead nowhere while the block is there.
+    let link = get(sam, "/api/people/invite").await["link"].clone();
+    let (status, v) = post(maya, "/api/people/join", json!({ "link": link })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(v.to_string().contains("You blocked Sam"), "{v}");
+    let link = get(maya, "/api/people/invite").await["link"].clone();
+    yes(sam, "/api/people/join", json!({ "link": link })).await;
+
+    // Unblocked, Sam's words are there as if nothing had been.
+    write(jo, "After Sam's link").await;
+    when(maya, &at, "Jo again", |v| {
+        text_of(v, "After Sam's link").is_some()
+    })
+    .await;
+    let people = get(maya, "/api/people").await;
+    assert!(card_of(&people, "connect").is_none(), "{people:#}");
+    yes(maya, &block, json!({"on": false})).await;
+    let seen = get(maya, &at).await;
+    assert!(text_of(&seen, "@Maya look here").is_some());
+    assert_eq!(get(maya, "/api/people").await["blocked"], json!([]));
+}
+
+#[tokio::test]
+async fn a_blocked_contact_does_not_get_through() {
+    use base64::Engine;
+    use std::sync::atomic::Ordering::SeqCst;
+    let relay = TestRelay::start().await;
+    let jo_model = ScriptedModel::new("Tomorrow.");
+    let gateways = people_with(
+        &relay,
+        &[
+            ("Jo", jo_model.clone()),
+            ("Sam", ScriptedModel::new("NO_REPLY")),
+        ],
+    )
+    .await;
+    let (jo, sam) = (&gateways[0], &gateways[1]);
+    let link = get(jo, "/api/people/invite").await["link"].clone();
+    yes(sam, "/api/people/join", json!({ "link": link })).await;
+    let person = |v: &Value| v["list"].as_array().unwrap().first().cloned();
+    let seen = when(jo, "/api/people", "Sam", |v| person(v).is_some()).await;
+    let sam_id = person(&seen).unwrap()["id"].as_str().unwrap().to_string();
+    yes(jo, &format!("/api/peers/{sam_id}/approve"), json!({})).await;
+    let active = |v: &Value| person(v).is_some_and(|e| e["state"] == "active");
+    let seen = when(sam, "/api/people", "Jo", active).await;
+    let jo_id = person(&seen).unwrap()["id"].as_str().unwrap().to_string();
+    let with_sam = format!("/api/people/with/{sam_id}");
+    let with_jo = format!("/api/people/with/{jo_id}");
+    let words = |v: &Value| v["messages"].as_array().unwrap().len();
+    yes(sam, &with_jo, json!({"text": "Hello"})).await;
+    when(jo, &with_sam, "the first word", |v| words(v) == 1).await;
+    let turns = jo_model.turns.load(SeqCst);
+
+    let block = format!("/api/people/blocked/{sam_id}");
+    yes(jo, &block, json!({"on": true})).await;
+    let people = get(jo, "/api/people").await;
+    assert_eq!(people["list"], json!([]));
+    assert_eq!(
+        (&people["cards"], &people["unread"]),
+        (&json!([]), &json!(0))
+    );
+    assert_eq!(get(jo, &with_sam).await["blocked"], true);
+    // Jo writes to nobody they blocked.
+    let (status, _) = post(jo, &with_sam, json!({"text": "Hi"})).await;
+    assert!(status.is_client_error());
+
+    // A message, a file and an invitation, and then something that shows they all went through.
+    yes(sam, &with_jo, json!({"text": "Answer me"})).await;
+    let data = base64::engine::general_purpose::STANDARD.encode("rude");
+    let piece = json!({"name": "rude.txt", "data": data});
+    yes(sam, &format!("{with_jo}/pieces"), piece).await;
+    let team = json!({"title": "Come here", "room": true, "people": [jo_id]});
+    new_project(sam, team).await;
+    when(jo, "/api/audit", "all three were turned away", |v| {
+        let log = v.to_string();
+        let turned_away = |kind: &str| log.contains(&format!("peer={sam_id} kind={kind} ok=false"));
+        turned_away("question") && log.matches("kind=project ok=false").count() >= 2
+    })
+    .await;
+    let people = get(jo, "/api/people").await;
+    assert_eq!(
+        (&people["list"], &people["cards"]),
+        (&json!([]), &json!([]))
+    );
+    assert_eq!(jo_model.turns.load(SeqCst), turns, "Modesty answers nobody");
+
+    // Unblocked: the talk from before is there, what was sent meanwhile is not, and new words come.
+    yes(jo, &block, json!({"on": false})).await;
+    assert_eq!(words(&get(jo, &with_sam).await), 1);
+    yes(sam, &with_jo, json!({"text": "Sorry"})).await;
+    let seen = when(jo, &with_sam, "the new word", |v| words(v) >= 2).await;
+    assert!(!seen.to_string().contains("Answer me"), "{seen:#}");
+    assert!(seen.to_string().contains("Sorry"));
+}

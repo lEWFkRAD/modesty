@@ -361,9 +361,26 @@ pub fn process_incoming_envelope(
         return Ok(InboundOutcome::Duplicate);
     }
 
-    let contact_opt = store.get_contact(&env.from).map_err(classify_peer_err)?;
+    let blocked = store.is_blocked(&env.from).map_err(classify_peer_err)?;
+    // What keeps a team going comes in from a blocked person too, see below.
+    let contact_opt = store
+        .contact_in_teams(&env.from)
+        .map_err(classify_peer_err)?
+        .map(|c| (c.status == PeerStatus::Blocked, c));
     let outcome = match contact_opt {
-        Some(contact) if contact.status == PeerStatus::Blocked => {
+        Some((true, _)) => {
+            audit_peer_event(
+                rt,
+                "peer_drop_blocked",
+                &env.from,
+                &env.msg_id,
+                "unknown",
+                false,
+            );
+            InboundOutcome::DroppedBlocked
+        }
+        // Somebody the owner blocked in a team, with a link to get in touch.
+        None if blocked => {
             audit_peer_event(
                 rt,
                 "peer_drop_blocked",
@@ -489,10 +506,28 @@ pub fn process_incoming_envelope(
                 }
             }
         }
-        Some(contact) => {
+        Some((_, contact)) => {
             let payload =
                 open_envelope(identity, &contact.id_pk, env).map_err(classify_peer_err)?;
             let kind_str = payload.kind.as_str();
+            if blocked
+                && !store
+                    .may_come_in(payload.kind, &payload.thread_id)
+                    .map_err(classify_peer_err)?
+            {
+                audit_peer_event(
+                    rt,
+                    "peer_drop_blocked",
+                    &contact.peer_id,
+                    &env.msg_id,
+                    kind_str,
+                    false,
+                );
+                store
+                    .mark_msg_seen(&env.msg_id)
+                    .map_err(classify_peer_err)?;
+                return Ok(InboundOutcome::DroppedBlocked);
+            }
             let of_a_team = matches!(payload.kind, MessageKind::Project | MessageKind::Hello);
             if !of_a_team
                 && store

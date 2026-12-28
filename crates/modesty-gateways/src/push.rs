@@ -450,6 +450,18 @@ pub async fn notify_turn_done(data_dir: PathBuf, session_id: String, piece: Opti
     send_apns_alert_payload(data_dir, turn_done_payload(&session_id, piece.as_ref())).await;
 }
 
+/// Tell the owner's phones that reports came in. A tap opens the Main chat, where they stand.
+pub async fn notify_reports(data_dir: PathBuf, main_session_id: String) {
+    let payload = serde_json::json!({
+        "aps": {
+            "alert": {"title": "Modesty", "body": "Somebody sent a report."},
+            "sound": "default"
+        },
+        "session_id": main_session_id
+    });
+    send_apns_alert_payload(data_dir, payload).await;
+}
+
 /// A piece of work a finished turn produced, named in its notification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PieceNote {

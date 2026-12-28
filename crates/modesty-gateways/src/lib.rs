@@ -717,6 +717,10 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/people/look", post(team_link::api_people_look))
         .route("/api/people/requests", get(people::api_people_requests))
         .route(
+            "/api/people/blocked/{peer_id}",
+            post(people::api_person_block),
+        )
+        .route(
             "/api/people/with/{peer_id}",
             get(people::api_person).post(people::api_person_send),
         )
@@ -967,6 +971,9 @@ pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<
             }
         }
     });
+    if runtime.config.relay_reports_db.is_some() {
+        tokio::spawn(tell_about_reports(runtime.clone()));
+    }
     let app = build_router_with_state(state.clone());
     // When running in Modesty Pro hosted mode, start the connector powering/refresh supervisor.
     state
@@ -1018,6 +1025,30 @@ pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<
     state.setup.engine.stop().await;
     runtime.sites.shutdown_all().await;
     Ok(())
+}
+
+/// Tells the owner when reports come in at the relay of this computer: the first one within a
+/// minute, and what follows together, at most once an hour. Anybody can send a report, so this
+/// must not become a way to fill the Main chat.
+async fn tell_about_reports(rt: Arc<ModestyRuntime>) {
+    const LOOK_EVERY: Duration = Duration::from_secs(60);
+    const QUIET_AFTER_A_NOTICE: Duration = Duration::from_secs(3600);
+    let mut failed = false;
+    loop {
+        tokio::time::sleep(LOOK_EVERY).await;
+        match rt.tell_about_reports().await {
+            Ok(Some(main)) => {
+                push::notify_reports(rt.data_dir_path(), main).await;
+                tokio::time::sleep(QUIET_AFTER_A_NOTICE).await;
+            }
+            Ok(None) => failed = false,
+            Err(e) if !failed => {
+                failed = true;
+                tracing::warn!("cannot look for reports: {e:#}");
+            }
+            Err(_) => {}
+        }
+    }
 }
 
 /// Say at startup how strict the front door is, and catch the one setting that locks

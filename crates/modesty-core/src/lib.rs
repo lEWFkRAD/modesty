@@ -13,6 +13,7 @@ pub mod github_update;
 pub mod hardware;
 pub mod model_installer;
 pub mod recommendations;
+mod report_notice;
 pub mod updates;
 pub use modesty_llm::builtin_tools;
 pub use modesty_llm::builtin_tools::{

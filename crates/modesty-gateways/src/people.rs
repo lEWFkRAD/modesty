@@ -31,7 +31,8 @@ use crate::peers::{
     render_card_qr_svg, AddPeerReq, CardQuery, SendPeerReq,
 };
 use crate::peers_worker::{
-    load_peer_config, open_identity_and_store, save_peer_config, PeerWorkerRegistry,
+    audit_peer_event, load_peer_config, open_identity_and_store, save_peer_config,
+    PeerWorkerRegistry,
 };
 use crate::routes::preview::allowed_file;
 use crate::team_link::{forget_at_relay, publish_again, read_team_link};
@@ -274,11 +275,19 @@ fn project_entry(store: &PeerStore, me: &str, p: &Project) -> modesty_peer::Resu
             last.as_ref().map_or_else(String::new, |e| names.line(e)),
         ),
     };
+    let blocked = store.blocked_ids()?;
     let people: Vec<Value> = store
         .project_members(&p.project_id)?
         .into_iter()
         .filter(|m| m.joined && m.id != me)
-        .map(|m| json!({ "id": m.id, "name": m.name, "guest": m.guest }))
+        .map(|m| {
+            json!({
+                "id": m.id,
+                "name": m.name,
+                "guest": m.guest,
+                "blocked": blocked.contains(&m.id),
+            })
+        })
         .collect();
     Ok(json!({
         "type": "project",
@@ -553,9 +562,13 @@ pub async fn api_people(State(rt): State<Arc<ModestyRuntime>>) -> Reply {
     let me = identity.peer_id();
     let build = || -> modesty_peer::Result<Value> {
         let contacts = store.list_contacts()?;
-        let projects = store.list_projects()?;
+        let blocked = store.blocked_people()?;
+        let is_blocked = |id: &str| blocked.iter().any(|b| b.id == id);
+        let mut projects = store.list_projects()?;
+        projects.retain(|p| p.state != ProjectState::Invited || !is_blocked(&p.host));
         let threads = store.list_threads(200)?;
-        let knocks = store.knocks()?;
+        let mut knocks = store.knocks()?;
+        knocks.retain(|k| !is_blocked(&k.peer_id));
         let mut list = Vec::new();
         for c in contacts.iter().filter(|c| c.status != PeerStatus::Blocked) {
             let unread = threads
@@ -575,8 +588,16 @@ pub async fn api_people(State(rt): State<Arc<ModestyRuntime>>) -> Reply {
         }
         put_in_order(&mut list);
         let unread: u64 = list.iter().filter_map(|v| v["unread"].as_u64()).sum();
-        let cards = cards(&store, me, &contacts, &projects, &knocks)?;
-        Ok(json!({ "list": list, "cards": cards, "unread": unread }))
+        let mut cards = cards(&store, me, &contacts, &projects, &knocks)?;
+        cards.retain(|c| {
+            let about = [&c["person"], &c["question"]["who"]];
+            !about.iter().any(|id| id.as_str().is_some_and(is_blocked))
+        });
+        let blocked: Vec<Value> = blocked
+            .iter()
+            .map(|b| json!({ "id": b.id, "name": b.name }))
+            .collect();
+        Ok(json!({ "list": list, "cards": cards, "unread": unread, "blocked": blocked }))
     };
     let mut body = build()?;
     let name = own_name(&cfg);
@@ -740,6 +761,12 @@ pub async fn api_people_join(
         if card.id == identity.peer_id() {
             return Err(bad("this is your own link, send it to someone else"));
         }
+        if store.is_blocked(&card.id)? {
+            return Err(bad(format!(
+                "You blocked {}. Unblock them first.",
+                card.name
+            )));
+        }
         if let Some(id) = &project_id {
             let is_in = |p: &Project| p.state == ProjectState::Active && p.host == card.id;
             if store.get_project(id)?.as_ref().is_some_and(is_in) {
@@ -866,6 +893,7 @@ pub async fn api_person(State(rt): State<Arc<ModestyRuntime>>, Path(id): Path<St
         "up_to": up_to,
         // This computer can send this person a file.
         "files": true,
+        "blocked": store.is_blocked(&id)?,
     }))
 }
 
@@ -932,6 +960,42 @@ pub async fn api_person_send(
     )
     .await;
     Ok(resp)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BlockReq {
+    pub on: bool,
+}
+
+/// `POST /api/people/blocked/{id}`: the owner stops hearing from somebody they know or share a
+/// team with, or hears from them again. The other person is not told.
+pub async fn api_person_block(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+    Json(req): Json<BlockReq>,
+) -> Reply {
+    let (identity, store) = open(&rt)?;
+    if id == identity.peer_id() {
+        return Err(bad("this is you"));
+    }
+    let changed = if req.on {
+        match store.block_person(&id, Utc::now().timestamp()) {
+            Err(PeerError::ContactNotFound(_)) => return Err(not_there("person")),
+            other => other.map(|_| true)?,
+        }
+    } else {
+        store.unblock_person(&id)?
+    };
+    if changed {
+        let what = if req.on {
+            "peer_blocked"
+        } else {
+            "peer_unblocked"
+        };
+        audit_peer_event(&rt, what, &id, "-", "policy", true);
+        projects::changed();
+    }
+    done(json!({}))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1130,6 +1194,7 @@ pub async fn api_project(State(rt): State<Arc<ModestyRuntime>>, Path(id): Path<S
     let build = || -> modesty_peer::Result<Value> {
         let names = Names::load(&store, me, &id)?;
         let members = store.project_members(&id)?;
+        let blocked = store.blocked_ids()?;
         let people: Vec<Value> = members
             .iter()
             .map(|m| {
@@ -1139,6 +1204,7 @@ pub async fn api_project(State(rt): State<Arc<ModestyRuntime>>, Path(id): Path<S
                     "you": m.id == me,
                     "joined": m.joined,
                     "guest": m.guest,
+                    "blocked": blocked.contains(&m.id),
                 })
             })
             .collect();

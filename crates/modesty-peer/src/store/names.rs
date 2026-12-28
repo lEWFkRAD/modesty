@@ -168,7 +168,7 @@ impl PeerStore {
             )?
             .collect::<rusqlite::Result<Vec<String>>>()?;
         match due.into_iter().find(|id| !skip.contains(id)) {
-            Some(id) => self.get_contact(&id),
+            Some(id) => self.contact_in_teams(&id),
             None => Ok(None),
         }
     }

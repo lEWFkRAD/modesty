@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use uuid::Uuid;
 
+use super::blocked::NOT_BLOCKED;
 use super::doors::{
     add_guest, forget_arrival, guest_is_too_busy, guest_may, is_guest, receive_link,
 };
@@ -429,10 +430,13 @@ impl PeerStore {
     /// coming and going, and a new title.
     pub fn project_talk(&self, project_id: &str, limit: usize) -> Result<Vec<ProjectEvent>> {
         let mut events = self.read_events(
-            "SELECT seq, event_id, author, created_at, what FROM project_events
-             WHERE project_id = ?1
-               AND kind NOT IN ('todo_add', 'todo_set', 'request_set', 'unknown')
-             ORDER BY seq DESC LIMIT ?2",
+            &format!(
+                "SELECT seq, event_id, author, created_at, what FROM project_events e
+                 WHERE project_id = ?1
+                   AND kind NOT IN ('todo_add', 'todo_set', 'request_set', 'unknown')
+                   AND (kind IN ('joined', 'left') OR {NOT_BLOCKED})
+                 ORDER BY seq DESC LIMIT ?2"
+            ),
             params![project_id, i64::try_from(limit).unwrap_or(i64::MAX)],
         )?;
         events.reverse();
@@ -442,8 +446,11 @@ impl PeerStore {
     /// The newest pieces, the latest first.
     pub fn project_pieces(&self, project_id: &str, limit: u32) -> Result<Vec<ProjectEvent>> {
         self.read_events(
-            "SELECT seq, event_id, author, created_at, what FROM project_events
-             WHERE project_id = ?1 AND kind = 'piece' ORDER BY seq DESC LIMIT ?2",
+            &format!(
+                "SELECT seq, event_id, author, created_at, what FROM project_events e
+                 WHERE project_id = ?1 AND kind = 'piece' AND {NOT_BLOCKED}
+                 ORDER BY seq DESC LIMIT ?2"
+            ),
             params![project_id, limit],
         )
     }
@@ -453,21 +460,26 @@ impl PeerStore {
         Ok(self
             .conn
             .query_row(
-                "SELECT b.path FROM project_events e
-                 JOIN project_blobs b
-                   ON b.project_id = e.project_id AND b.blob = json_extract(e.what, '$.blob')
-                 WHERE e.project_id = ?1 AND e.kind = 'piece' AND b.path IS NOT NULL
-                   AND json_extract(e.what, '$.mime') LIKE 'image/%'
-                   AND json_extract(e.what, '$.mime') <> 'image/svg+xml'
-                 ORDER BY e.seq DESC LIMIT 1",
+                &format!(
+                    "SELECT b.path FROM project_events e
+                     JOIN project_blobs b
+                       ON b.project_id = e.project_id AND b.blob = json_extract(e.what, '$.blob')
+                     WHERE e.project_id = ?1 AND e.kind = 'piece' AND b.path IS NOT NULL
+                       AND json_extract(e.what, '$.mime') LIKE 'image/%'
+                       AND json_extract(e.what, '$.mime') <> 'image/svg+xml'
+                       AND {NOT_BLOCKED}
+                     ORDER BY e.seq DESC LIMIT 1"
+                ),
                 params![project_id],
                 |r| r.get(0),
             )
             .optional()?)
     }
 
-    /// The to-do list as it stands, own changes that are still on their way included.
+    /// The to-do list as it stands, own changes that are still on their way included. Without
+    /// what a blocked person put on it; what they ticked off is still done.
     pub fn project_todos(&self, project_id: &str) -> Result<Vec<ProjectTodo>> {
+        let blocked = self.blocked_ids()?;
         let changes = self
             .read_events(
                 "SELECT seq, event_id, author, created_at, what FROM project_events
@@ -475,7 +487,23 @@ impl PeerStore {
                 params![project_id],
             )?
             .into_iter()
-            .map(|e| e.what)
+            .filter_map(|e| match e.what {
+                ProjectChange::TodoAdd { .. } if blocked.contains(&e.author) => None,
+                ProjectChange::TodoSet {
+                    todo,
+                    done,
+                    who,
+                    removed,
+                    ..
+                } if blocked.contains(&e.author) => Some(ProjectChange::TodoSet {
+                    todo,
+                    done,
+                    text: None,
+                    who,
+                    removed,
+                }),
+                what => Some(what),
+            })
             .chain(
                 self.project_outgoing(Some(project_id))?
                     .into_iter()
@@ -520,8 +548,10 @@ impl PeerStore {
         Ok(list)
     }
 
-    /// What people in the project asked each other to have done, oldest first.
+    /// What people in the project asked each other to have done, oldest first. Nothing a
+    /// blocked person asked or wrote.
     pub fn project_requests(&self, project_id: &str) -> Result<Vec<ProjectRequest>> {
+        let blocked = self.blocked_ids()?;
         let events = self.read_events(
             "SELECT seq, event_id, author, created_at, what FROM project_events
              WHERE project_id = ?1 AND kind IN ('request', 'request_set') ORDER BY seq",
@@ -531,7 +561,8 @@ impl PeerStore {
         for event in events {
             match event.what {
                 ProjectChange::Request { request, text, who }
-                    if !list.iter().any(|r| r.request == request) =>
+                    if !blocked.contains(&event.author)
+                        && !list.iter().any(|r| r.request == request) =>
                 {
                     list.push(ProjectRequest {
                         request,
@@ -554,7 +585,9 @@ impl PeerStore {
                         .find(|r| r.request == request && r.who == event.author)
                     {
                         item.state = state;
-                        item.note = note.or(item.note.take());
+                        item.note = note
+                            .filter(|_| !blocked.contains(&event.author))
+                            .or(item.note.take());
                     }
                 }
                 _ => {}
@@ -597,15 +630,18 @@ impl PeerStore {
     /// before the owner came in, and not what a Modesty wrote.
     pub fn project_unread_messages(&self, project_id: &str, me: &str) -> Result<Vec<ProjectEvent>> {
         self.read_events(
-            "SELECT e.seq, e.event_id, e.author, e.created_at, e.what
-             FROM project_events e JOIN projects p USING (project_id)
-             WHERE e.project_id = ?1 AND e.kind = 'message' AND e.author <> ?2
-               AND e.seq > p.read_seq
-               AND e.seq > (SELECT MAX(j.seq) FROM project_events j
-                            WHERE j.project_id = ?1 AND j.kind = 'joined'
-                              AND json_extract(j.what, '$.member') = ?2)
-               AND json_extract(e.what, '$.by_modesty') IS NOT 1
-             ORDER BY e.seq DESC LIMIT 200",
+            &format!(
+                "SELECT e.seq, e.event_id, e.author, e.created_at, e.what
+                 FROM project_events e JOIN projects p USING (project_id)
+                 WHERE e.project_id = ?1 AND e.kind = 'message' AND e.author <> ?2
+                   AND e.seq > p.read_seq
+                   AND e.seq > (SELECT MAX(j.seq) FROM project_events j
+                                WHERE j.project_id = ?1 AND j.kind = 'joined'
+                                  AND json_extract(j.what, '$.member') = ?2)
+                   AND json_extract(e.what, '$.by_modesty') IS NOT 1
+                   AND {NOT_BLOCKED}
+                 ORDER BY e.seq DESC LIMIT 200"
+            ),
             params![project_id, me],
         )
     }
@@ -641,9 +677,12 @@ impl PeerStore {
     /// What others wrote, shared or put on the list since the owner last looked.
     pub fn project_unread(&self, project_id: &str, me: &str) -> Result<u32> {
         Ok(self.conn.query_row(
-            "SELECT COUNT(*) FROM project_events e JOIN projects p USING (project_id)
-             WHERE e.project_id = ?1 AND e.seq > p.read_seq AND e.author <> ?2
-               AND e.kind IN ('message', 'piece', 'todo_add', 'request', 'started')",
+            &format!(
+                "SELECT COUNT(*) FROM project_events e JOIN projects p USING (project_id)
+                 WHERE e.project_id = ?1 AND e.seq > p.read_seq AND e.author <> ?2
+                   AND e.kind IN ('message', 'piece', 'todo_add', 'request', 'started')
+                   AND {NOT_BLOCKED}"
+            ),
             params![project_id, me],
             |r| r.get(0),
         )?)
@@ -653,9 +692,13 @@ impl PeerStore {
     pub fn project_last(&self, project_id: &str) -> Result<Option<ProjectEvent>> {
         Ok(self
             .read_events(
-                "SELECT seq, event_id, author, created_at, what FROM project_events
-                 WHERE project_id = ?1 AND kind IN ('message', 'piece', 'todo_add', 'request', 'joined', 'started')
-                 ORDER BY seq DESC LIMIT 1",
+                &format!(
+                    "SELECT seq, event_id, author, created_at, what FROM project_events e
+                     WHERE project_id = ?1
+                       AND kind IN ('message', 'piece', 'todo_add', 'request', 'joined', 'started')
+                       AND (kind = 'joined' OR {NOT_BLOCKED})
+                     ORDER BY seq DESC LIMIT 1"
+                ),
                 params![project_id],
             )?
             .pop())
@@ -1133,7 +1176,7 @@ impl PeerStore {
             return Ok(None);
         }
         Ok(self
-            .get_contact(peer_id)?
+            .contact_in_teams(peer_id)?
             .filter(|c| c.status == PeerStatus::Active))
     }
 
@@ -2219,7 +2262,7 @@ fn receive_part(
 mod tests {
     use super::super::TrustTier;
     use super::*;
-    use crate::PeerIdentity;
+    use crate::{MessageKind, PeerIdentity};
 
     /// One person's Modesty: its store and where it puts files.
     struct Side {
@@ -3149,5 +3192,121 @@ mod tests {
             .unwrap()
             .iter()
             .any(|p| p.project_id == project));
+    }
+
+    #[test]
+    fn a_blocked_person_is_not_heard_and_the_team_goes_on() {
+        let (jeff, sam, maya, project) = kitchen();
+        let all = [&jeff, &sam, &maya];
+        let ask = |request: &str, text: &str| ProjectChange::Request {
+            request: request.to_string(),
+            text: text.to_string(),
+            who: maya.id.clone(),
+        };
+        let todo = |todo: &str, text: &str| ProjectChange::TodoAdd {
+            todo: todo.to_string(),
+            text: text.to_string(),
+            who: None,
+        };
+        let photo = vec![7u8; 100];
+        let blob = sha256_hex(&photo);
+        jeff.change(&project, todo("todo-tiles", "Order tiles"));
+        jeff.change(&project, ask("request-first", "Pick a colour"));
+        deliver(&all, &|_| false, 100);
+        let last = maya.store.project_last_seq(&project).unwrap();
+        maya.store.mark_project_read(&project, last).unwrap();
+
+        // Maya and Sam only know each other from Jeff's project. Maya blocks Sam.
+        assert_eq!(maya.store.block_person(&sam.id, 110).unwrap(), "Sam");
+        assert!(maya.store.block_person("m1_nobody", 110).is_err());
+        sam.say(&project, "rude");
+        sam.change(&project, todo("todo-rude", "rude"));
+        sam.change(&project, ask("request-rude", "rude"));
+        sam.change(
+            &project,
+            ProjectChange::TodoSet {
+                todo: "todo-tiles".to_string(),
+                done: Some(true),
+                text: Some("rude".to_string()),
+                who: None,
+                removed: false,
+            },
+        );
+        sam.save_file(&project, &blob, &photo);
+        sam.change(
+            &project,
+            ProjectChange::Piece {
+                blob,
+                name: "rude.png".to_string(),
+                mime: "image/png".to_string(),
+                size: 100,
+            },
+        );
+        deliver(&all, &|_| false, 120);
+        let hers = &maya.store;
+        assert!(maya.talk(&project).is_empty());
+        assert_eq!(hers.project_unread(&project, &maya.id).unwrap(), 0);
+        assert!(hers
+            .project_unread_messages(&project, &maya.id)
+            .unwrap()
+            .is_empty());
+        assert!(hers.project_pieces(&project, 9).unwrap().is_empty());
+        assert_eq!(hers.project_picture(&project).unwrap(), None);
+        assert_eq!(hers.project_requests(&project).unwrap().len(), 1);
+        let last = hers.project_last(&project).unwrap().unwrap();
+        assert_eq!(last.author, jeff.id);
+        let todos = hers.project_todos(&project).unwrap();
+        assert_eq!(
+            (todos.len(), todos[0].text.as_str(), todos[0].done),
+            (1, "Order tiles", true),
+            "ticked off, but not in Sam's words"
+        );
+
+        // Nobody else notices, and Maya and Sam both still get what the others write.
+        assert_eq!(jeff.talk(&project), ["Sam: rude", "Sam [rude.png]"]);
+        jeff.say(&project, "Lunch?");
+        maya.say(&project, "Yes");
+        deliver(&all, &|_| false, 130);
+        assert_eq!(maya.talk(&project), ["Jeff: Lunch?", "Maya: Yes"]);
+        assert_eq!(sam.talk(&project), jeff.talk(&project));
+
+        // Unblocked, everything is there: the log was whole all the time.
+        assert_eq!(hers.blocked_people().unwrap()[0].name, "Sam");
+        assert!(hers.unblock_person(&sam.id).unwrap());
+        assert!(!hers.unblock_person(&sam.id).unwrap());
+        assert_eq!(maya.talk(&project), jeff.talk(&project));
+        assert_eq!(hers.project_todos(&project).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn blocking_the_one_who_keeps_the_log_leaves_the_team_running() {
+        let (jeff, sam, maya, project) = kitchen();
+        let all = [&jeff, &sam, &maya];
+        maya.store.block_person(&jeff.id, 100).unwrap();
+        // For everything else Jeff is no contact any more.
+        let contact = maya.store.get_contact(&jeff.id).unwrap().unwrap();
+        assert_eq!(contact.status, PeerStatus::Blocked);
+        assert_eq!(
+            maya.store.list_contacts().unwrap()[0].status,
+            PeerStatus::Blocked
+        );
+        jeff.say(&project, "from Jeff");
+        sam.say(&project, "from Sam");
+        maya.say(&project, "from Maya");
+        deliver(&all, &|_| false, 110);
+        assert_eq!(maya.talk(&project), ["Sam: from Sam", "Maya: from Maya"]);
+        assert_eq!(jeff.talk(&project).len(), 3);
+
+        // Of what Jeff sends, only this team comes in.
+        let comes = |kind, thread: &str| maya.store.may_come_in(kind, thread).unwrap();
+        assert!(comes(MessageKind::Project, &project));
+        assert!(!comes(MessageKind::Project, "a-new-team"));
+        assert!(!comes(MessageKind::Question, "thread"));
+        assert!(!comes(MessageKind::Hello, "thread"));
+
+        maya.store.unblock_person(&jeff.id).unwrap();
+        let contact = maya.store.get_contact(&jeff.id).unwrap().unwrap();
+        assert_eq!(contact.status, PeerStatus::Active);
+        assert_eq!(maya.talk(&project).len(), 3);
     }
 }

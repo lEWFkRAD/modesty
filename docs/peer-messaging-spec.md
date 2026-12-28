@@ -161,6 +161,7 @@ To claim a mailbox for `peer_id` without passwords:
    - Somebody reports a person, or something Modesty wrote. Needs no token, so that every phone can do it.
    - Body: `about` (`person` or `answer`), `reason` (`hate`, `sexual`, `child`, `danger`, `spam`, `false`, `other`), and optionally `note`, `who_id`, `who_name`, `place_id`, `place_name`, `quotes` (`[{text, at}]`) and `app`. At most 128 KiB.
    - This is the one thing the relay can read. It holds only what the person chose to show, and not the address it came from. Reports are deleted after a year. `modesty-relay --show-reports` prints them, `--forget-report NUMBER` deletes one.
+   - With `relay_reports_db = "/path/to/relay.db"` in the config of the Modesty on the same computer, its owner is told in the Main chat within a minute, and on the iPhone. The line says how many reports came in, whether each is about a person or an answer, and the reason. What people wrote is left out on purpose: strangers can send reports, and the model in the Main chat has tools. After a line the next one comes an hour later at the earliest.
 
 ### 5.3 Abuse & Quota Controls on Relay
 
@@ -223,6 +224,7 @@ All routes sit behind the existing gateway token/cookie auth and CSRF/Origin gua
 - `POST /api/people/start` with `{"name"}`: turns messaging on. The relay is the one the phones already use unless another one is set.
 - `GET /api/people/invite?project=<id>`: a link and a QR code for one new person. `POST /api/people/join` with `{"link"}` opens one.
 - `GET /api/people/with/:peer_id`, `POST /api/people/with/:peer_id` with `{"text"}`, `POST .../read` with `{"up_to"}`: one person, as one conversation. `POST .../pieces` with `{"name", "data"}` or `{"path"}` sends this person a file, see 9.8; it stands among `messages` with a `piece` and no text.
+- `POST /api/people/blocked/:peer_id` with `{"on"}`: stops hearing from somebody, or hears from them again, see 9.9. `GET /api/people` has them in `blocked` (`id`, `name`), and each person of a team and `GET /api/people/with/:peer_id` say `blocked`.
 - `GET /api/people/requests`: `waiting` (for the owner) and `asked` (by the owner).
 - `POST /api/people/projects` with `{"title", "people", "room"}`, `GET /api/people/projects/:id`, and below it `messages`, `todos`, `todos/:todo`, `requests`, `requests/:request`, `pieces`, `read`, `invite`, `answer`, `leave`, `rename`, `answers`. `POST /api/people/projects/drafts/:id` with `{"send", "text"}` sends or drops what a chat wrote.
 
@@ -351,3 +353,14 @@ A file for one person goes the way a piece goes in a project, so it has the same
 - Only a contact the owner has accepted gets one or is believed. `pair` on a team, on a project of a team, or from a guest is ignored, and so is `pair` on a project that is here already.
 - Two people have one such project. If both start one at the same moment, there are two, and the conversation shows the files of both.
 - A Modesty from before this shows the invitation as a project called "Files", and the files after a yes.
+
+### 9.9 Blocking
+
+The owner can block everybody they know or share a team with, also somebody they never connected with and a guest from the browser. A block belongs to the owner alone. It changes what their own Modesty shows and does, and nobody else learns of it, the blocked person included.
+
+- From a blocked person only `ping`, `pong` and the notes of a team the owner is already in come in. Messages, files, invitations and Hellos are dropped, with `peer_drop_blocked` in the audit log.
+- In a team the log stays whole, because it is the same for everybody and its numbers have no gaps. What a blocked person wrote, shared, added or asked for is only left out where the owner's Modesty shows it, counts it as unread, or gives it to the model. So a team also goes on when its log is kept by the blocked person, and everything is there again after `{"on": false}`.
+- The others in the team still see both sides, and the blocked person still sees what the owner writes in the team. The apps say so before anybody is blocked.
+- Nothing is sent to a blocked person directly, and their link is turned down with a word about why.
+- `PATCH /api/peers/:peer_id` with `{"block": true}` is the older way for a contact. It blocks as well, and also takes the person out of the owner's projects.
+- The list is a table of its own, `people_blocked`. An older Modesty on the same data does not know it, so a block by the newer route does nothing there.

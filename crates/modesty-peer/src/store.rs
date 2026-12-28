@@ -9,10 +9,13 @@ use crate::crypto::{generate_invite_token, sha256_hex};
 use crate::envelope::{MessageKind, DEFAULT_MAX_HOPS};
 use crate::error::{PeerError, Result};
 
+mod blocked;
 mod doors;
 mod names;
 mod projects;
 mod threads;
+pub use blocked::BlockedPerson;
+use blocked::CONTACT_COLUMNS;
 pub use doors::{Arrival, Door, Knock, LinkCopy};
 pub use names::TELL_NAME_AGAIN_SECS;
 pub use projects::{
@@ -404,6 +407,7 @@ impl PeerStore {
         self.conn.execute_batch(projects::PROJECT_SCHEMA)?;
         self.conn.execute_batch(doors::DOOR_SCHEMA)?;
         self.conn.execute_batch(names::NAME_SCHEMA)?;
+        self.conn.execute_batch(blocked::BLOCKED_SCHEMA)?;
         projects::add_new_columns(&self.conn)?;
         Ok(())
     }
@@ -533,13 +537,11 @@ impl PeerStore {
         Ok(())
     }
 
-    /// Fetches a peer contact by `peer_id`.
+    /// Fetches a peer contact by `peer_id`. Somebody the owner blocked has that as their status.
     pub fn get_contact(&self, peer_id: &str) -> Result<Option<PeerContact>> {
         self.conn
             .query_row(
-                "SELECT peer_id, display_name, relay_url, id_pk, enc_pk,
-                        trust_tier, allowed_scope, status, max_auto_hops, created_at, last_seen_at
-                 FROM peer_contacts WHERE peer_id = ?1",
+                &format!("SELECT {CONTACT_COLUMNS} FROM peer_contacts WHERE peer_id = ?1"),
                 params![peer_id],
                 row_to_contact,
             )
@@ -550,13 +552,11 @@ impl PeerStore {
     /// Lists all contacts ordered by `created_at DESC`. Guests of a team are not contacts of
     /// the owner, so they are not in it.
     pub fn list_contacts(&self) -> Result<Vec<PeerContact>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT peer_id, display_name, relay_url, id_pk, enc_pk,
-                    trust_tier, allowed_scope, status, max_auto_hops, created_at, last_seen_at
-             FROM peer_contacts
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {CONTACT_COLUMNS} FROM peer_contacts
              WHERE peer_id NOT IN (SELECT peer_id FROM peer_guests)
              ORDER BY created_at DESC, peer_id ASC",
-        )?;
+        ))?;
         let rows = stmt.query_map([], row_to_contact)?;
         let mut out = Vec::new();
         for item in rows {
@@ -599,7 +599,8 @@ impl PeerStore {
         Ok(())
     }
 
-    /// Marks a contact as `Blocked`.
+    /// Marks a contact as `Blocked` and takes them out of the owner's projects. To stop hearing
+    /// from somebody and leave the teams as they are, see [`PeerStore::block_person`].
     pub fn block_contact(&self, peer_id: &str) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         let updated = tx.execute(
@@ -609,7 +610,13 @@ impl PeerStore {
         if updated == 0 {
             return Err(PeerError::ContactNotFound(peer_id.to_string()));
         }
-        Self::drop_from_projects(&tx, peer_id, Utc::now().timestamp())?;
+        let now = Utc::now().timestamp();
+        Self::drop_from_projects(&tx, peer_id, now)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO people_blocked (member, name, at)
+             SELECT peer_id, display_name, ?2 FROM peer_contacts WHERE peer_id = ?1",
+            params![peer_id, now],
+        )?;
         tx.commit()?;
         Ok(())
     }

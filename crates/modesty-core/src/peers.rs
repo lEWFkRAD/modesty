@@ -1062,11 +1062,19 @@ pub fn find_contact(store: &PeerStore, who: &str) -> std::result::Result<PeerCon
     };
     match found.as_slice() {
         [one] => Ok((*one).clone()),
-        [] if active.is_empty() => Err(format!("peer '{who}' not found: no contacts yet")),
-        [] => Err(format!(
-            "peer '{who}' not found. Contacts: {}",
-            list(&active.iter().collect::<Vec<_>>())
-        )),
+        [] => {
+            let blocked = store.blocked_people().map_err(|e| e.to_string())?;
+            if let Some(b) = blocked.iter().find(|b| speaks_of(who, &b.name)) {
+                return Err(format!("the user blocked {}, so nothing is sent", b.name));
+            }
+            if active.is_empty() {
+                return Err(format!("peer '{who}' not found: no contacts yet"));
+            }
+            Err(format!(
+                "peer '{who}' not found. Contacts: {}",
+                list(&active.iter().collect::<Vec<_>>())
+            ))
+        }
         many => Err(format!(
             "more than one contact matches '{who}': {}. Use the id.",
             list(many)

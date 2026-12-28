@@ -17,6 +17,9 @@ use super::{
     SessionSearchHit, SessionStore, SessionSummary, SessionTurnEntry, SessionTurnTocEntry,
 };
 
+/// What the title of a branch starts with.
+const BRANCH_MARK: &str = "Branch · ";
+
 /// Most sessions one search returns.
 const SEARCH_SESSION_LIMIT: usize = 200;
 
@@ -39,6 +42,7 @@ fn session_summary_from_row(
         message_count,
         scope: r.get("scope")?,
         origin,
+        archived: r.get::<_, Option<String>>("archived_at")?.is_some(),
     })
 }
 
@@ -59,7 +63,7 @@ fn search_sessions(conn: &mut Connection, query: &str) -> Result<Vec<SessionSumm
         return walk_sessions_for_hits(&tx, &hits);
     }
     let mut stmt = tx.prepare_cached(
-        "SELECT s.id, s.title, s.updated_at, s.scope, s.origin, COUNT(m.id) AS hit_count
+        "SELECT s.id, s.title, s.updated_at, s.scope, s.origin, s.archived_at, COUNT(m.id) AS hit_count
          FROM sessions s
          JOIN messages m ON m.session_id = s.id
          JOIN messages_fts f ON f.rowid = m.id
@@ -91,7 +95,7 @@ fn walk_sessions_for_hits(conn: &Connection, hits: &[i64]) -> Result<Vec<Session
     let mut unplaced = hits.len();
     let mut found = Vec::new();
     let mut sessions = conn.prepare_cached(
-        "SELECT id, title, updated_at, scope, origin FROM sessions
+        "SELECT id, title, updated_at, scope, origin, archived_at FROM sessions
          ORDER BY updated_at DESC, id DESC",
     )?;
     let mut message_ids =
@@ -608,6 +612,89 @@ impl SessionStore {
         }).await
     }
 
+    /// A new chat with everything that was said in `source` so far, or `None` when there is no such
+    /// chat. Like [`Self::branch_before_prompt`] it copies no routing and no pending work. What
+    /// was shortened for the model stays shortened, so the first answer need not read it all again.
+    pub async fn branch_session(&self, source: &str) -> Result<Option<(String, String)>> {
+        let source = source.trim().to_string();
+        self.with_conn(move |conn| {
+            let tx = conn.transaction()?;
+            let title: Option<String> = tx
+                .query_row(
+                    "SELECT title FROM sessions WHERE id = ?1",
+                    params![source],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(title) = title else {
+                return Ok(None);
+            };
+            let id = Uuid::new_v4().to_string();
+            let now = Utc::now().to_rfc3339();
+            let name = title.trim().trim_start_matches(BRANCH_MARK);
+            let title = format!(
+                "{BRANCH_MARK}{}",
+                name.chars().take(96).collect::<String>()
+            );
+            tx.execute(
+                "INSERT INTO sessions(id, title, created_at, updated_at, scope, persona, origin)
+                 SELECT ?1, ?2, ?3, ?3, scope, persona, origin FROM sessions WHERE id = ?4",
+                params![id, title, now, source],
+            )?;
+            tx.execute(
+                "INSERT INTO messages(session_id, role, content, reasoning_content, tool_call_id, name, tool_calls, images, tir_hops, created_at)
+                 SELECT ?1, role, content, reasoning_content, tool_call_id, name, tool_calls, images, tir_hops, created_at
+                 FROM messages WHERE session_id = ?2 ORDER BY id",
+                params![id, source],
+            )?;
+            let shortened: Option<(i64, String, String)> = tx
+                .query_row(
+                    "SELECT (SELECT COUNT(*) FROM messages
+                             WHERE session_id = c.session_id AND id <= c.through_message_id),
+                            c.messages_json, c.updated_at
+                     FROM session_compactions c WHERE c.session_id = ?1",
+                    params![source],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            if let Some((rows, messages, at)) = shortened.filter(|(rows, ..)| *rows > 0) {
+                // The copy's rows have numbers of their own, in the same order.
+                let through: i64 = tx.query_row(
+                    "SELECT id FROM messages WHERE session_id = ?1 ORDER BY id LIMIT 1 OFFSET ?2",
+                    params![id, rows - 1],
+                    |r| r.get(0),
+                )?;
+                tx.execute(
+                    "INSERT INTO session_compactions(session_id, through_message_id, messages_json, updated_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![id, through, messages, at],
+                )?;
+            }
+            tx.commit()?;
+            Ok(Some((id, title)))
+        })
+        .await
+    }
+
+    /// Put a chat away, or bring it back. It keeps its place in time. False when there is no such
+    /// chat, and for Main, which is always there.
+    pub async fn set_session_archived(&self, session_id: &str, archived: bool) -> Result<bool> {
+        let session_id = session_id.trim().to_string();
+        self.with_conn(move |conn| {
+            let n = conn.execute(
+                "UPDATE sessions SET archived_at = ?1
+                 WHERE id = ?2 AND coalesce(external_key, '') <> ?3",
+                params![
+                    archived.then(|| Utc::now().to_rfc3339()),
+                    session_id,
+                    super::MAIN_SESSION_KEY
+                ],
+            )?;
+            Ok(n > 0)
+        })
+        .await
+    }
+
     /// Separate from runtime credentials: draft text must never become a resolvable secret handle.
     pub fn tui_workspace(
         dir: &Path,
@@ -725,9 +812,13 @@ impl SessionStore {
                 tx.last_insert_rowid()
             };
             {
-                let mut upd =
-                    tx.prepare_cached("UPDATE sessions SET updated_at = ?1 WHERE id = ?2")?;
-                upd.execute(params![now, session_id])?;
+                // Whoever writes in a chat that was put away wants it back.
+                let mut upd = tx.prepare_cached(
+                    "UPDATE sessions SET updated_at = ?1,
+                            archived_at = CASE WHEN ?3 THEN NULL ELSE archived_at END
+                     WHERE id = ?2",
+                )?;
+                upd.execute(params![now, session_id, msg.role == "user"])?;
             }
             // Auto-title session from the first user prompt (cleaned, capped)
             if msg.role == "user" {
@@ -891,11 +982,31 @@ impl SessionStore {
             .await
     }
 
+    /// The chats a list of chats shows: all that were not put away.
+    pub async fn list_open_sessions(&self) -> Result<Vec<SessionSummary>> {
+        self.sessions_page(Some(false), DEFAULT_SESSION_LIST_LIMIT, 0)
+            .await
+    }
+
+    /// The chats the owner put away.
+    pub async fn list_archived_sessions(&self) -> Result<Vec<SessionSummary>> {
+        self.sessions_page(Some(true), 2000, 0).await
+    }
+
     /// Fast bounded session listing ordered by most recently updated. Computes message counts
     /// only for the returned page (via the `(session_id, id)` index) instead of a full-table
     /// `LEFT JOIN ... GROUP BY` over every message in the database.
     pub async fn list_sessions_paged(
         &self,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<SessionSummary>> {
+        self.sessions_page(None, limit, offset).await
+    }
+
+    async fn sessions_page(
+        &self,
+        archived: Option<bool>,
         limit: usize,
         offset: usize,
     ) -> Result<Vec<SessionSummary>> {
@@ -905,23 +1016,14 @@ impl SessionStore {
             let mut stmt = conn.prepare_cached(
                 "SELECT s.id, s.title, s.updated_at,
                         (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count,
-                        s.scope, s.origin
+                        s.scope, s.origin, s.archived_at
                  FROM sessions s
+                 WHERE ?3 IS NULL OR (s.archived_at IS NOT NULL) = ?3
                  ORDER BY s.updated_at DESC
                  LIMIT ?1 OFFSET ?2",
             )?;
-            let rows = stmt.query_map(params![limit, offset], |r| {
-                let origin = r
-                    .get::<_, Option<String>>(5)?
-                    .and_then(|v| normalize_session_origin(Some(&v)));
-                Ok(SessionSummary {
-                    id: r.get(0)?,
-                    title: r.get(1)?,
-                    updated_at: r.get(2)?,
-                    message_count: r.get::<_, i64>(3)? as usize,
-                    scope: r.get(4)?,
-                    origin,
-                })
+            let rows = stmt.query_map(params![limit, offset, archived], |r| {
+                session_summary_from_row(r, r.get::<_, i64>("message_count")? as usize)
             })?;
             let mut out = Vec::new();
             for row in rows {
@@ -1373,7 +1475,7 @@ impl SessionStore {
     pub async fn main_session_summary(&self) -> Result<Option<SessionSummary>> {
         self.with_reader(move |conn| {
             let mut stmt = conn.prepare_cached(
-                "SELECT s.id, s.title, s.updated_at, s.scope, s.origin,
+                "SELECT s.id, s.title, s.updated_at, s.scope, s.origin, s.archived_at,
                         (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count
                  FROM sessions s
                  WHERE s.external_key = ?1
@@ -1712,6 +1814,138 @@ mod tests {
         assert_eq!(last.get("a"), Some(&(false, "About 340.".to_string())));
         assert_eq!(last.get("b"), Some(&(true, "Thanks".to_string())));
         assert_eq!(last.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_chat_that_is_put_away_leaves_the_list_until_somebody_writes_in_it() {
+        let store = SessionStore::in_memory().unwrap();
+        let (main, _) = store.ensure_main_session().await.unwrap();
+        let paint = store.create_session("Paint").await.unwrap();
+        let fence = store.create_session("Fence").await.unwrap();
+        for id in [&paint, &fence] {
+            store
+                .append_message(id, &msg("user", "Which blue?", None))
+                .await
+                .unwrap();
+        }
+        let ids = |list: Vec<SessionSummary>| list.into_iter().map(|s| s.id).collect::<Vec<_>>();
+        let before = ids(store.list_open_sessions().await.unwrap());
+
+        assert!(store.set_session_archived(&paint, true).await.unwrap());
+        assert_eq!(
+            ids(store.list_open_sessions().await.unwrap()),
+            [fence.clone(), main.clone()]
+        );
+        let away = store.list_archived_sessions().await.unwrap();
+        assert!(away[0].archived && away.len() == 1 && away[0].id == paint);
+        assert_eq!(away[0].message_count, 1);
+        // Nothing is lost: everything else still finds it.
+        assert_eq!(ids(store.list_sessions().await.unwrap()), before);
+        let found = store.search("blue").await.unwrap();
+        assert_eq!(found.iter().filter(|s| s.archived).count(), 1);
+        assert_eq!(found.len(), 2);
+
+        // Back by hand, in its old place.
+        assert!(store.set_session_archived(&paint, false).await.unwrap());
+        assert_eq!(ids(store.list_open_sessions().await.unwrap()), before);
+
+        // An answer that comes late does not bring it back. What the owner writes does.
+        store.set_session_archived(&paint, true).await.unwrap();
+        store
+            .append_message(&paint, &msg("assistant", "Navy.", None))
+            .await
+            .unwrap();
+        assert_eq!(store.list_archived_sessions().await.unwrap().len(), 1);
+        store
+            .append_message(&paint, &msg("user", "And the door?", None))
+            .await
+            .unwrap();
+        assert!(store.list_archived_sessions().await.unwrap().is_empty());
+
+        assert!(!store.set_session_archived(&main, true).await.unwrap());
+        assert!(!store.set_session_archived("none", true).await.unwrap());
+        assert_eq!(store.list_open_sessions().await.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_branch_has_everything_said_so_far_and_goes_its_own_way() {
+        let store = SessionStore::in_memory().unwrap();
+        let (main, _) = store.ensure_main_session().await.unwrap();
+        store
+            .set_session_persona(&main, Some("coder"))
+            .await
+            .unwrap();
+        // Another chat's rows lie between, so the numbers of the copy are not the old ones.
+        let other = store.create_session("Other").await.unwrap();
+        let image = vec!["https://example.com/a.png".to_string()];
+        let mut last = 0;
+        for (role, text) in [
+            ("user", "one"),
+            ("assistant", "two"),
+            ("user", "three"),
+            ("assistant", "four"),
+        ] {
+            store
+                .append_message(&other, &msg("user", "between", None))
+                .await
+                .unwrap();
+            let images = (text == "three").then(|| image.clone());
+            let id = store
+                .append_message_returning_id(&main, &msg(role, text, images))
+                .await
+                .unwrap();
+            if text == "two" {
+                last = id;
+            }
+        }
+        store
+            .save_session_compaction(&main, last, &[msg("user", "short", None)])
+            .await
+            .unwrap();
+        let prompt = store.get_messages_for_prompt(&main, 0).await.unwrap();
+        assert_eq!(prompt.len(), 3);
+
+        let (copy, title) = store.branch_session(&main).await.unwrap().unwrap();
+        assert_eq!(title, "Branch · Main");
+        let texts = |list: Vec<ChatMessage>| {
+            list.into_iter()
+                .map(|m| (m.role, m.content, m.images))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            texts(store.get_messages(&copy).await.unwrap()),
+            texts(store.get_messages(&main).await.unwrap())
+        );
+        assert_eq!(
+            texts(store.get_messages_for_prompt(&copy, 0).await.unwrap()),
+            texts(prompt)
+        );
+        assert_eq!(
+            store.get_session_persona(&copy).await.unwrap().as_deref(),
+            Some("coder")
+        );
+        // It is an ordinary chat: on top of the list, and not a second Main.
+        assert_eq!(store.list_open_sessions().await.unwrap()[0].id, copy);
+        assert_eq!(
+            store.ensure_main_session().await.unwrap(),
+            (main.clone(), false)
+        );
+
+        store
+            .append_message(&copy, &msg("user", "five", None))
+            .await
+            .unwrap();
+        assert_eq!(store.get_messages(&main).await.unwrap().len(), 4);
+        store.delete_session(&main).await.unwrap();
+        assert_eq!(store.get_messages(&copy).await.unwrap().len(), 5);
+
+        // A branch of a branch says so once. An empty chat can be branched as well.
+        let (_, title) = store.branch_session(&copy).await.unwrap().unwrap();
+        assert_eq!(title, "Branch · Main");
+        let empty = store.create_session("").await.unwrap();
+        let (copy, _) = store.branch_session(&empty).await.unwrap().unwrap();
+        assert!(store.get_messages(&copy).await.unwrap().is_empty());
+        assert!(store.branch_session("none").await.unwrap().is_none());
     }
 
     #[tokio::test]
@@ -2078,6 +2312,7 @@ mod search_tests {
                 origin: r
                     .get::<_, Option<String>>(5)?
                     .and_then(|v| normalize_session_origin(Some(&v))),
+                archived: false,
             }))
         })?
         .collect()

@@ -212,7 +212,8 @@ async fn picker(s: &mut AppState, rt: &ModestyRuntime, archived: bool, q: &str) 
     let fallback = rt.active_scope_name(None).await;
     rows.retain_mut(|r| {
         let meta = &v[json!([r.id, r.scope.as_ref().or(fallback.as_ref())]).to_string()];
-        if (meta["archive"] == true) != archived {
+        // Put away here, or on a phone.
+        if (meta["archive"] == true || r.archived) != archived {
             return false;
         }
         if !meta["draft"].is_null() {
@@ -255,6 +256,12 @@ async fn run(s: &mut AppState, rt: &Arc<ModestyRuntime>, cmd: &str, arg: &str) -
             ensure!(arg.len() <= 128 && sanitize_single_line(arg) == arg);
             let name = arg.to_owned();
             let op = cmd.to_owned();
+            // The phones show the same chats as put away.
+            if let (Some(id), "/archive" | "/unarchive") = (s.session_id.as_deref(), cmd) {
+                rt.sessions
+                    .set_session_archived(id, cmd == "/archive")
+                    .await?;
+            }
             update(rt, move |v| {
                 match op.as_str() {
                     "/pin" => {

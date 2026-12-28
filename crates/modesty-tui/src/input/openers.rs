@@ -412,7 +412,11 @@ pub(crate) async fn open_artifacts_modal(
 
 pub(crate) async fn open_command_palette(state: &mut AppState, runtime: &Arc<ModestyRuntime>) {
     let models = runtime.list_models().await;
-    let sessions = runtime.sessions.list_sessions().await.unwrap_or_default();
+    let sessions = runtime
+        .sessions
+        .list_open_sessions()
+        .await
+        .unwrap_or_default();
     let pm = crate::palette_search::PaletteModalState::build(state, models, sessions);
     state.modal = Some(ActiveModal::CommandPalette(Box::new(pm)));
 }

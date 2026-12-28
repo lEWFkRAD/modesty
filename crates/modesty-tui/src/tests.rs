@@ -830,6 +830,7 @@ fn render_smoke_wide_narrow_and_modals() {
             message_count: i as usize,
             scope: None,
             origin: None,
+            archived: false,
         })
         .collect();
     state.modal = Some(ActiveModal::SessionPicker {
@@ -1648,6 +1649,7 @@ fn modals_and_layout_do_not_panic_on_tiny_and_huge_terminals() {
                     message_count: 3,
                     scope: None,
                     origin: None,
+                    archived: false,
                 }],
                 selected: 0,
             },

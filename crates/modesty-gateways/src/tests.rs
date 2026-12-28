@@ -109,6 +109,7 @@ fn artifact_extraction_parity() {
         message_count: 3,
         scope: None,
         origin: None,
+        archived: false,
     };
     let code_msg = ChatMessage {
             role: "assistant".to_string(),
@@ -2292,6 +2293,89 @@ async fn main_chat_is_made_once_and_listed_first() {
 
     server.abort();
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn a_chat_can_be_put_away_brought_back_and_branched() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = ModestyConfig {
+        data_dir: tmp.path().to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let rt = ModestyRuntime::init(cfg, modesty_secrets::SecretVault::in_memory()).unwrap();
+    let store = rt.sessions.clone();
+    let app = build_router(rt);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/api/sessions", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = reqwest::Client::new();
+    let get = |path: &str| {
+        let request = client.get(format!("{base}{path}"));
+        async move {
+            let answer: Value = request.send().await.unwrap().json().await.unwrap();
+            let list = answer.get("sessions").unwrap_or(&answer);
+            list.as_array().unwrap().clone()
+        }
+    };
+    let post = |path: String, body: Value| {
+        let request = client.post(format!("{base}{path}")).json(&body);
+        async move {
+            let answer = request.send().await.unwrap();
+            let status = answer.status().as_u16();
+            let body: Value = answer.json().await.unwrap_or_default();
+            (status, body)
+        }
+    };
+    let names = |list: &[Value]| {
+        list.iter()
+            .map(|s| s["title"].as_str().unwrap_or_default().to_string())
+            .collect::<Vec<_>>()
+    };
+
+    let (main, _) = store.ensure_main_session().await.unwrap();
+    let paint = store.create_session("Paint").await.unwrap();
+    let said: modesty_core::ChatMessage =
+        serde_json::from_value(json!({"role": "user", "content": "Which blue?"})).unwrap();
+    store.append_message(&paint, &said).await.unwrap();
+    assert!(get("/archived").await.is_empty());
+    assert_eq!(get("").await[1]["archived"], false);
+
+    let archive = format!("/{paint}/archive");
+    let (status, body) = post(archive.clone(), json!({"archived": true})).await;
+    assert_eq!((status, &body["archived"]), (200, &json!(true)));
+    assert_eq!(names(&get("").await), ["Main"]);
+    assert!(get("?q=blue").await.is_empty());
+    let away = get("/archived").await;
+    assert_eq!(names(&away), ["Paint"]);
+    assert_eq!(away[0]["last_line"], "You: Which blue?");
+
+    // A branch of it is an ordinary chat in the list, with the same words in it.
+    let (status, body) = post(format!("/{paint}/branch"), json!({})).await;
+    assert_eq!((status, &body["title"]), (200, &json!("Branch · Paint")));
+    assert_eq!(names(&get("").await), ["Main", "Branch · Paint"]);
+    let copy = store
+        .get_messages(body["id"].as_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!((copy.len(), copy[0].content.as_str()), (1, "Which blue?"));
+
+    assert_eq!(post(archive, json!({"archived": false})).await.0, 200);
+    assert!(get("/archived").await.is_empty());
+    assert_eq!(get("").await.len(), 3);
+
+    // Main stays where it is, and a body without an answer changes nothing.
+    let main_archive = format!("/{main}/archive");
+    assert_eq!(
+        post(main_archive.clone(), json!({"archived": true}))
+            .await
+            .0,
+        404
+    );
+    assert_eq!(post(main_archive, json!({})).await.0, 422);
+    assert_eq!(post("/none/branch".into(), json!({})).await.0, 404);
+    server.abort();
 }
 
 #[tokio::test]

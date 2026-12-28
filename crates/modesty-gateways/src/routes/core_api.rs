@@ -371,19 +371,20 @@ pub(crate) async fn api_sessions(
     Query(params): Query<SessionQuery>,
 ) -> Json<Vec<Value>> {
     if let Some(q) = params.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        if let Ok(found) = rt.sessions.search(q).await {
+        if let Ok(mut found) = rt.sessions.search(q).await {
+            found.retain(|s| !s.archived);
             return Json(sessions_with_main(&rt, home.as_deref(), found, Some(q)).await);
         }
         // Fallback substring filter on titles if FTS syntax rejected special chars
         let low = q.to_lowercase();
-        let all = rt.sessions.list_sessions().await.unwrap_or_default();
+        let all = rt.sessions.list_open_sessions().await.unwrap_or_default();
         let found = all
             .into_iter()
             .filter(|s| s.title.to_lowercase().contains(&low) || s.id.to_lowercase().contains(&low))
             .collect();
         return Json(sessions_with_main(&rt, home.as_deref(), found, Some(q)).await);
     }
-    let list = rt.sessions.list_sessions().await.unwrap_or_default();
+    let list = rt.sessions.list_open_sessions().await.unwrap_or_default();
     Json(sessions_with_main(&rt, home.as_deref(), list, None).await)
 }
 
@@ -576,6 +577,71 @@ pub(crate) async fn api_rename_session(
     Ok(Json(
         json!({ "ok": true, "id": id, "title": req.title.trim() }),
     ))
+}
+
+/// The chats the owner put away, the newest first. An app takes a 404 or 405 here to mean that this
+/// Modesty can neither archive nor branch.
+pub(crate) async fn api_archived_sessions(
+    State(rt): State<Arc<ModestyRuntime>>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let list = rt
+        .sessions
+        .list_archived_sessions()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let mut rows: Vec<Value> = list.iter().map(|s| json!(s)).collect();
+    add_last_lines(&rt, &mut rows).await;
+    Ok(Json(json!({ "sessions": rows })))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ArchiveSessionReq {
+    /// False brings the chat back.
+    archived: bool,
+}
+
+pub(crate) async fn api_archive_session(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+    Json(req): Json<ArchiveSessionReq>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let done = rt
+        .sessions
+        .set_session_archived(&id, req.archived)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if !done {
+        return Err((
+            StatusCode::NOT_FOUND,
+            "there is no such chat, or it is Main".into(),
+        ));
+    }
+    Ok(Json(
+        json!({ "ok": true, "id": id, "archived": req.archived }),
+    ))
+}
+
+/// A new chat with everything said in this one so far.
+pub(crate) async fn api_branch_session(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    // Half an answer would leave the copy with questions to tools that nobody answers.
+    if rt.active_session_ids().contains(&id) {
+        return Err((
+            StatusCode::CONFLICT,
+            "Modesty is still answering in this chat".into(),
+        ));
+    }
+    let made = rt
+        .sessions
+        .branch_session(&id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let Some((new, title)) = made else {
+        return Err((StatusCode::NOT_FOUND, "session not found".into()));
+    };
+    Ok(Json(json!({ "ok": true, "id": new, "title": title })))
 }
 
 pub(crate) async fn api_delete_session(

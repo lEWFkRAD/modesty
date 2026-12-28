@@ -735,7 +735,11 @@ pub(crate) async fn handle_telegram_update(
         return;
     }
     if text.starts_with("/threads") || text.starts_with("/sessions") {
-        let mut sessions = runtime.sessions.list_sessions().await.unwrap_or_default();
+        let mut sessions = runtime
+            .sessions
+            .list_open_sessions()
+            .await
+            .unwrap_or_default();
         sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         sessions.truncate(10);
         let mut msg = String::from("🧵 Recent sessions:\n");

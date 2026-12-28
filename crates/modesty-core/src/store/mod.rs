@@ -115,6 +115,9 @@ pub struct SessionSummary {
     pub scope: Option<String>,
     #[serde(default)]
     pub origin: Option<String>,
+    /// Put away by the owner: kept in full, but out of the lists of chats.
+    #[serde(default)]
+    pub archived: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -403,6 +406,7 @@ impl SessionStore {
         migrate_add_column(conn, "sessions", "persona", "TEXT")?;
         migrate_add_column(conn, "sessions", "external_key", "TEXT")?;
         migrate_add_column(conn, "sessions", "origin", "TEXT")?;
+        migrate_add_column(conn, "sessions", "archived_at", "TEXT")?;
         migrate_add_column(conn, "messages", "tir_hops", "TEXT")?;
         transcript::init_schema(conn)?;
         migrate_add_column(conn, "subagent_runs", "owner_id", "TEXT")?;

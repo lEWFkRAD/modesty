@@ -408,6 +408,14 @@ pub(crate) async fn main_home_gate(
         Ok(body) => body,
         Err(e) => return (StatusCode::PAYLOAD_TOO_LARGE, e.to_string()).into_response(),
     };
+    // The copy would be a chat on the other computer, which this one does not show.
+    if for_main && parts.method == Method::POST && parts.uri.path().ends_with("/branch") {
+        return (
+            StatusCode::CONFLICT,
+            "Main is on your other computer. Open that one to branch it",
+        )
+            .into_response();
+    }
     if for_main || is_for_chat(&body, &main_id) {
         let body = match parts.uri.path() {
             "/api/chat" | "/api/chat-stream" => home.chat_request(body),

@@ -5,7 +5,7 @@
 
 name = "team-wiki"
 transport = "http"
-url = "http://winhost.tail0a1b2c.ts.net:8095/mcp"
+url = "https://winhost.tail0a1b2c.ts.net:8095/mcp"
 secret_scopes = ["firm"]
 description = "Contoso firm team wiki over HTTPS/Tailscale with per-user write confinement (zero SSH keys)"
 enabled = true

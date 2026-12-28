@@ -106,7 +106,7 @@ const key = (text, onclick, ...more) => h('button.key' + more.map(m => '.' + m).
 const room = id => state.rooms[id]
 const person = (r, id) => r.people.find(p => p.id === id) ?? room(state.team)?.people.find(p => p.id === id)
 const nameOf = (r, id) => id === state.me.id ? 'You' : person(r, id)?.name ?? 'Someone'
-const hostName = () => state.host.name
+const hostName = () => room(state.team)?.people.find(p => p.id === state.host.id)?.name ?? state.host.name
 const inviter = () => state.by || hostName()
 
 const clock = at => new Date(at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
@@ -478,6 +478,7 @@ function entry(r, t, before, after, newest) {
       return h('.sys', {}, r.id !== state.team ? 'You are in' : state.ask ? `${hostName()} let you in` : `You came in with ${inviter()}'s link`)
     case 'left': return h('.sys', {}, `${nameOf(r, t.member)} left`)
     case 'renamed': return h('.sys', {}, `${who} named it ${t.title}`)
+    case 'named': return h('.sys', {}, `${t.was} is now called ${t.name}`)
     case 'started': return h('button.sys', { type: 'button', onclick: () => openRoom(t.project) }, `${who} started `, h('b', {}, t.title))
   }
   const first = !nextTo(before, t), last = !nextTo(t, after)

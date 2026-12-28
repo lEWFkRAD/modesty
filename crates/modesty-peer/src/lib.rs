@@ -53,7 +53,7 @@ pub use store::{
     MessageDirection, PeerContact, PeerMessageRow, PeerStatus, PeerStore, PeerThread, Project,
     ProjectMember, ProjectNews, ProjectOutgoing, ProjectRequest, ProjectSend, ProjectState,
     ProjectTodo, TrustTier, MAX_HOURLY_AUTO_TURNS, MAX_HOURLY_SUGGESTIONS, STATUS_DRAFT,
-    STATUS_REPLACED, THREAD_COOLDOWN_SECS,
+    STATUS_REPLACED, TELL_NAME_AGAIN_SECS, THREAD_COOLDOWN_SECS,
 };
 pub use tag::{choices, tags, Choice, ChoiceKind, Tag};
 pub use updates::{

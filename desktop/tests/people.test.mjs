@@ -88,6 +88,11 @@ test('a conversation: times, who starts talking, and what was sent last', () => 
   assert.equal(lines[7].name, 'Ben, guest');
 });
 
+test('a new name is one quiet line, in the words of the computer', () => {
+  const lines = core.projectLines(project({ talk: [{ id: 'n', type: 'named', by: 'sam', by_name: 'Samuel', at: ago(5), text: 'Sam is now called Samuel' }, { id: 'o', type: 'named', by: 'sam', at: ago(4) }] }), NOW);
+  assert.deepEqual(lines.slice(1).map((l) => [l.kind, l.text]), [['note', 'Sam is now called Samuel']]);
+});
+
 test('what is on its way stands at the end, and nothing else says "Sent"', () => {
   const lines = core.projectLines(project({ talk: [said('a', 'me', 5, 'Yes')], sending: [{ id: 's', type: 'piece', text: 'green_tiles.png' }] }), NOW);
   assert.deepEqual(lines.filter((l) => l.kind === 'said').map((l) => [l.text, l.status]), [['Yes', ''], ['Green tiles', 'Sending']]);
@@ -98,6 +103,8 @@ test('who is in it', () => {
   assert.equal(core.whoIsIn(project({ room: true })), 'Team, 3 people');
   assert.equal(core.whoIsIn(project({ people: [{ you: true, joined: true, name: 'Jo' }] })), 'Only you so far');
   assert.equal(core.lineAbout(project({ room: true }), { you: true, joined: true, name: 'Jo' }), 'Started the team');
+  assert.equal(core.lineAbout(project({ room: true }), { you: true, joined: true, name: 'Jo' }, true), 'Others see you as Jo');
+  assert.equal(core.lineAbout(project(), { joined: true, name: 'Sam' }, true), core.lineAbout(project(), { joined: true, name: 'Sam' }));
   assert.equal(core.lineAbout(project(), { joined: true, guest: true, name: 'Ben' }), 'Guest, came with the link');
 });
 

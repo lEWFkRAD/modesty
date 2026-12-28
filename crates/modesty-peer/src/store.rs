@@ -10,9 +10,11 @@ use crate::envelope::{MessageKind, DEFAULT_MAX_HOPS};
 use crate::error::{PeerError, Result};
 
 mod doors;
+mod names;
 mod projects;
 mod threads;
 pub use doors::{Arrival, Door, Knock, LinkCopy};
+pub use names::TELL_NAME_AGAIN_SECS;
 pub use projects::{
     Project, ProjectMember, ProjectNews, ProjectOutgoing, ProjectRequest, ProjectSend,
     ProjectState, ProjectTodo,
@@ -401,6 +403,7 @@ impl PeerStore {
         self.conn.execute_batch(threads::THREAD_SCHEMA)?;
         self.conn.execute_batch(projects::PROJECT_SCHEMA)?;
         self.conn.execute_batch(doors::DOOR_SCHEMA)?;
+        self.conn.execute_batch(names::NAME_SCHEMA)?;
         projects::add_new_columns(&self.conn)?;
         Ok(())
     }
@@ -625,6 +628,10 @@ impl PeerStore {
         tx.execute(
             "DELETE FROM peer_suggestions
              WHERE msg_id IN (SELECT msg_id FROM peer_messages WHERE peer_id = ?1)",
+            params![peer_id],
+        )?;
+        tx.execute(
+            "DELETE FROM peer_names WHERE peer_id = ?1",
             params![peer_id],
         )?;
         tx.execute(

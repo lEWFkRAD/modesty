@@ -34,6 +34,12 @@ function add(room, e) {
       talk()
       break
     }
+    case 'named': {
+      const known = room.people.find(p => p.id === w.member)
+      if (known) known.name = w.name
+      talk()
+      break
+    }
     case 'left': {
       const gone = room.people.find(p => p.id === w.member)
       if (gone) gone.here = false

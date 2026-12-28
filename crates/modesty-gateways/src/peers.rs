@@ -230,6 +230,9 @@ pub async fn api_peers_configure(
 
     if saved.enabled && !saved.relay_url.is_empty() {
         workers.ensure_peer_worker_started(rt.clone()).await;
+        if let Err(e) = crate::people::name_changed(&rt) {
+            tracing::warn!(error = %e, "could not write the new name into the projects");
+        }
     } else {
         workers.stop_peer_worker(&data_dir).await;
     }

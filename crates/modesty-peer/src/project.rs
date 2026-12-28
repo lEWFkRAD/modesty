@@ -99,6 +99,12 @@ pub enum ProjectChange {
     Renamed {
         title: String,
     },
+    /// Somebody goes by a new name. Written by the one who keeps the log, who heard it from them.
+    Named {
+        member: String,
+        name: String,
+        was: String,
+    },
     /// In the log of a team: someone started a project in it.
     Started {
         project: String,
@@ -157,6 +163,7 @@ impl ProjectChange {
             Self::Joined { .. } => "joined",
             Self::Left { .. } => "left",
             Self::Renamed { .. } => "renamed",
+            Self::Named { .. } => "named",
             Self::Started { .. } => "started",
             Self::Unknown => "unknown",
         }
@@ -235,6 +242,13 @@ impl ProjectChange {
                 if !is_valid_peer_id_shape(member) {
                     return Err(bad("bad member id"));
                 }
+                check_text(name, crate::MAX_CARD_NAME_CHARS, "bad member name")
+            }
+            Self::Named { member, name, was } => {
+                if !is_valid_peer_id_shape(member) {
+                    return Err(bad("bad member id"));
+                }
+                check_text(was, crate::MAX_CARD_NAME_CHARS, "bad member name")?;
                 check_text(name, crate::MAX_CARD_NAME_CHARS, "bad member name")
             }
             Self::Left { member } => {

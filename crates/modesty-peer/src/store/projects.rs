@@ -29,7 +29,7 @@ const PROPOSE_AGAIN_SECS: i64 = 3600;
 const WANT_AGAIN_SECS: i64 = 120;
 const CATCH_UP_AGAIN_SECS: i64 = 30;
 /// Most changes one person may add to one project in an hour.
-const MAX_HOURLY_CHANGES: u32 = 600;
+pub(super) const MAX_HOURLY_CHANGES: u32 = 600;
 /// Most pieces in one project.
 const MAX_PROJECT_PIECES: u32 = 200;
 /// Most projects one team has at a time.
@@ -1671,6 +1671,12 @@ fn insert_event(conn: &Connection, project_id: &str, event: &ProjectEvent) -> Re
             conn.execute(
                 "UPDATE project_members SET state = 'left' WHERE project_id = ?1 AND member = ?2",
                 params![project_id, member],
+            )?;
+        }
+        ProjectChange::Named { member, name, .. } => {
+            conn.execute(
+                "UPDATE project_members SET name = ?3 WHERE project_id = ?1 AND member = ?2",
+                params![project_id, member, name],
             )?;
         }
         ProjectChange::Renamed { title } => {

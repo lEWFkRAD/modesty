@@ -279,6 +279,43 @@ pub struct PayloadMeta {
     pub extra: Option<serde_json::Value>,
 }
 
+impl PayloadMeta {
+    /// Says what the sender is called, and what they call the receiver.
+    pub fn naming(name: &str, you: &str) -> Self {
+        Self {
+            extra: Some(serde_json::json!({ "name": name, "you": you })),
+            ..Self::default()
+        }
+    }
+
+    /// Repeats what the other side is called, once it is written down here.
+    pub fn repeating(name: &str) -> Self {
+        Self {
+            extra: Some(serde_json::json!({ "name": name })),
+            ..Self::default()
+        }
+    }
+
+    /// The name in it, when it is one that a contact card could have.
+    pub fn name(&self) -> Option<&str> {
+        self.name_at("name")
+    }
+
+    /// What the sender calls the receiver.
+    pub fn you(&self) -> Option<&str> {
+        self.name_at("you")
+    }
+
+    fn name_at(&self, key: &str) -> Option<&str> {
+        let name = self.extra.as_ref()?.get(key)?.as_str()?;
+        let fits = name.trim() == name
+            && !name.is_empty()
+            && name.chars().count() <= crate::MAX_CARD_NAME_CHARS
+            && !name.chars().any(char::is_control);
+        fits.then_some(name)
+    }
+}
+
 /// End-to-end encrypted inner plaintext payload (spec section 4.3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InnerPayload {

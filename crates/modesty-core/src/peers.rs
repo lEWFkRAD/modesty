@@ -102,6 +102,17 @@ pub fn load_peer_config(data_dir: &Path) -> PeerRelayConfig {
     cfg
 }
 
+/// Whether the name comes from outside the settings, so it cannot be changed there.
+pub fn name_is_fixed() -> bool {
+    std::env::var("MODESTY_PEER_NAME").is_ok_and(|name| !name.trim().is_empty())
+}
+
+/// The name other people see, once the owner chose one. `None` for the name of the program,
+/// which is what everybody has who did not.
+pub fn own_name(cfg: &PeerRelayConfig) -> Option<&str> {
+    Some(cfg.display_name.trim()).filter(|n| !matches!(*n, "" | "Modesty"))
+}
+
 /// Validates and persists `<data_dir>/peers/config.json`.
 pub fn save_peer_config(data_dir: &Path, cfg: &PeerRelayConfig) -> Result<PeerRelayConfig> {
     let mut normalized = cfg.clone();

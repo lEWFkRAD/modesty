@@ -2354,3 +2354,100 @@ async fn a_guest_tags_people_and_no_modesty() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(model.turns.load(SeqCst), turns, "a guest asks no Modesty");
 }
+
+#[tokio::test]
+async fn a_new_name_reaches_everybody() {
+    let relay = TestRelay::start().await;
+    let quiet = || ScriptedModel::new("NO_REPLY");
+    let names = [("Onyx", quiet()), ("Sam", quiet()), ("Lee", quiet())];
+    let gateways = people_with(&relay, &names).await;
+    let (maya, sam, lee) = (&gateways[0], &gateways[1], &gateways[2]);
+    let team = new_project(maya, json!({"title": "Garden club", "room": true})).await;
+    let roses = new_project(maya, json!({"title": "Roses", "team": team})).await;
+    let at = |id: &str| format!("/api/people/projects/{id}");
+    let url = get(maya, &format!("{}/link", at(&team))).await["link"].clone();
+    for gw in [sam, lee] {
+        yes(gw, "/api/people/join", json!({ "link": url })).await;
+    }
+    let mut ben = Guest::open(url.as_str().unwrap(), "Ben").await;
+    ben.hello("").await;
+    ben.is_in(&team).await;
+    for gw in [sam, lee] {
+        for id in [&team, &roses] {
+            when(gw, &at(id), "all four", |v| {
+                v["people"].as_array().is_some_and(|p| p.len() == 4)
+            })
+            .await;
+        }
+    }
+    assert_eq!(get(maya, "/api/people").await["me"]["can_rename"], true);
+    let named = |id: &str, gw| {
+        let path = at(id);
+        async move {
+            let seen = when(gw, &path, "the new name", |v| {
+                v["talk"].to_string().contains("\"named\"")
+            })
+            .await;
+            let talk = seen["talk"].as_array().unwrap();
+            let lines: Vec<_> = talk.iter().filter(|t| t["type"] == "named").collect();
+            let text = lines.last().unwrap()["text"].as_str().unwrap().to_string();
+            (lines.len(), text, seen)
+        }
+    };
+
+    // Sam and Lee do not know each other. Lee and the guest hear of it from the team.
+    yes(sam, "/api/people/start", json!({"name": " Samuel  T "})).await;
+    for id in [&team, &roses] {
+        let (count, text, seen) = named(id, lee).await;
+        assert_eq!((count, text.as_str()), (1, "Sam is now called Samuel T"));
+        assert!(seen["people"].to_string().contains("\"Samuel T\""));
+        assert!(seen["can_tag"].to_string().contains("Samuel T"));
+        assert_eq!(seen["unread"], 0, "it is not news");
+        assert_eq!(named(id, sam).await.1, "You are now called Samuel T");
+    }
+    ben.until(&team, "Sam's new name", |n| {
+        let what = &n["events"][0]["what"];
+        what["kind"] == "named" && what["name"] == "Samuel T" && what["was"] == "Sam"
+    })
+    .await;
+    let people = get(maya, "/api/people").await;
+    let entry = |v: &Value, name: &str| {
+        let list = v["list"].as_array().unwrap();
+        list.iter().find(|e| e["name"] == name).cloned()
+    };
+    let samuel = entry(&people, "Samuel T").unwrap();
+    assert_eq!(samuel["line"], "Used to be called Sam");
+    assert!(entry(&people, "Sam").is_none());
+    yes(sam, "/api/people/start", json!({"name": "Samuel T"})).await;
+
+    // Whoever keeps the team tells everybody, and the page of its link says it too.
+    yes(maya, "/api/people/start", json!({"name": "Maya"})).await;
+    assert_eq!(named(&team, maya).await.1, "You are now called Maya");
+    for gw in [sam, lee] {
+        assert_eq!(named(&team, gw).await.1, "Onyx is now called Maya");
+        let people = when(gw, "/api/people", "Maya", |v| entry(v, "Maya").is_some()).await;
+        assert!(entry(&people, "Onyx").is_none());
+    }
+    let look = || async {
+        let look = yes(lee, "/api/people/look", json!({ "link": url })).await;
+        look["name"] == "Maya"
+    };
+    assert!(poll_until(Duration::from_secs(5), look).await);
+    assert_eq!(named(&team, lee).await.0, 2, "one line for each new name");
+
+    // A guest cannot take somebody's name.
+    let me = ben.me.peer_id().to_string();
+    let named_so = json!({"kind": "named", "member": me, "name": "Maya", "was": "Ben"});
+    ben.propose(&team, named_so).await;
+    ben.post(json!({
+        "kind": "ping", "thread_id": "thr_name", "hop": 0, "max_hops": 6, "body": "",
+        "artifacts": [], "meta": {"requires_human": false, "extra": {"name": "Maya"}},
+    }))
+    .await;
+    ben.say(&team, "Still me").await;
+    let seen = when(maya, &at(&team), "Ben's words", |v| {
+        text_of(v, "Still me").is_some()
+    })
+    .await;
+    assert_eq!(text_of(&seen, "Still me").unwrap()["by_name"], "Ben");
+}

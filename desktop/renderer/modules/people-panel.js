@@ -454,9 +454,11 @@
             const isKnown = canWrite(x);
             // People come into a team and leave it, not one of its projects.
             const canTakeOut = p.mine && p.link === true && !p.team && !x.you;
-            const line = Core.lineAbout(p, x);
+            const canRename = x.you && Sheets.canRename();
+            const line = Core.lineAbout(p, x, canRename);
             return [x.id, [x, isKnown, canTakeOut, line], () => {
-              const inside = [face(x.id, x.name, 34), h('span.people-row-main', null, h('strong', null, x.you ? 'You' : x.name), line && h('span.people-row-line', null, line)), isKnown && icon('Bubble', 16)];
+              const inside = [face(x.id, x.name, 34), h('span.people-row-main', null, h('strong', null, x.you ? 'You' : x.name), line && h('span.people-row-line', null, line)), isKnown && icon('Bubble', 16), canRename && h('span.people-row-act', null, 'Change')];
+              if (canRename) return h('button.people-row', { title: 'Change your name', onclick: () => Sheets.myName(load) }, inside);
               if (canTakeOut) return h('button.people-row', { title: 'Show what you can do', onclick: () => Sheets.member(p, x, { canWrite: isKnown, takeOut }) }, inside);
               return isKnown ? h('button.people-row', { title: 'Open your chat', onclick: () => go({ kind: 'person', id: x.id }) }, inside) : h('div.people-row', null, inside);
             }];

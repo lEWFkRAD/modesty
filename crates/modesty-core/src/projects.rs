@@ -15,16 +15,17 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
 use modesty_peer::{
-    seal_envelope, sha256_hex, tags, InnerPayload, PeerContact, PeerStore, Project, ProjectChange,
-    ProjectEvent, ProjectNews, ProjectNote, ProjectState, ProjectTodo, MAX_BRIEF_CHARS,
-    MAX_PIECE_BYTES, MAX_PIECE_NAME_CHARS, MAX_PROJECT_TEXT_CHARS, MAX_PROJECT_TITLE_CHARS,
-    MAX_TODO_CHARS, MAX_TTL_SECS, PIECE_PART_BYTES,
+    seal_envelope, sha256_hex, tags, InnerPayload, MessageKind, PayloadMeta, PeerContact,
+    PeerStore, Project, ProjectChange, ProjectEvent, ProjectNews, ProjectNote, ProjectState,
+    ProjectTodo, DEFAULT_MAX_HOPS, MAX_BRIEF_CHARS, MAX_PIECE_BYTES, MAX_PIECE_NAME_CHARS,
+    MAX_PROJECT_TEXT_CHARS, MAX_PROJECT_TITLE_CHARS, MAX_TODO_CHARS, MAX_TTL_SECS,
+    PIECE_PART_BYTES, TELL_NAME_AGAIN_SECS,
 };
 use tokio::sync::watch;
 use tracing::{debug, warn};
 
 use crate::peers::{
-    is_echo, is_only, load_peer_config, open_identity_and_store, peer_http_client,
+    is_echo, is_only, load_peer_config, open_identity_and_store, own_name, peer_http_client,
     relay_post_envelope, reply_prompt, RelayRejection, ASK_OWNER, NO_REPLY,
 };
 use crate::runtime::public_qa::sanitize_single_line;
@@ -120,7 +121,12 @@ pub async fn run_outgoing(rt: Arc<ModestyRuntime>, mut stop: watch::Receiver<boo
     let mut wait = LOOK_AGAIN;
     while !*stop.borrow() {
         changes.mark_unchanged();
-        wait = match send_due(&rt, &client).await {
+        // People get what was written first: a name can wait, words cannot.
+        let sent = match send_due(&rt, &client).await {
+            Ok(sent) => tell_name(&rt, &client).await.map(|told| sent && told),
+            Err(e) => Err(e),
+        };
+        wait = match sent {
             Ok(true) => LOOK_AGAIN,
             Ok(false) => (wait * 2).min(LONGEST_WAIT),
             Err(e) => {
@@ -139,7 +145,59 @@ pub async fn run_outgoing(rt: Arc<ModestyRuntime>, mut stop: watch::Receiver<boo
 fn catch_up(rt: &ModestyRuntime) -> Result<()> {
     let (identity, store) = open_identity_and_store(&rt.data_dir_path())?;
     store.catch_up_projects(identity.peer_id())?;
+    // The name can have changed while this was off, in the settings file for example.
+    let cfg = load_peer_config(&rt.data_dir_path());
+    if let Some(name) = own_name(&cfg) {
+        store.take_own_name(identity.peer_id(), name, Utc::now().timestamp())?;
+    }
     Ok(())
+}
+
+/// Tells the owner's name to everybody whose Modesty has not repeated it yet, see
+/// [`PeerStore::name_to_tell`]. `false` when somebody could not be reached.
+async fn tell_name(rt: &ModestyRuntime, client: &reqwest::Client) -> Result<bool> {
+    let data_dir = rt.data_dir_path();
+    let cfg = load_peer_config(&data_dir);
+    let Some(name) = own_name(&cfg).filter(|_| cfg.enabled) else {
+        return Ok(true);
+    };
+    let mut skip = HashSet::new();
+    loop {
+        // The store is closed again before anything waits for the network.
+        let (to, envelope) = {
+            let (identity, store) = open_identity_and_store(&data_dir)?;
+            let Some(to) = store.name_to_tell(name, &skip, Utc::now().timestamp())? else {
+                return Ok(skip.is_empty());
+            };
+            let ping = InnerPayload {
+                kind: MessageKind::Ping,
+                thread_id: uuid::Uuid::new_v4().simple().to_string(),
+                hop: 0,
+                max_hops: DEFAULT_MAX_HOPS,
+                reply_to: None,
+                subject: None,
+                body: String::new(),
+                artifacts: Vec::new(),
+                meta: PayloadMeta::naming(name, &to.display_name),
+                card_uri: None,
+                invite_token: None,
+            };
+            // Who is away for longer gets the next one, so only one waits for them.
+            let ttl = u32::try_from(TELL_NAME_AGAIN_SECS).unwrap_or(MAX_TTL_SECS);
+            let envelope = seal_envelope(&identity, &to.peer_id, &to.enc_pk, &ping, ttl)?;
+            (to, envelope)
+        };
+        match relay_post_envelope(client, &to.relay_url, cfg.allow_http_local, &envelope).await {
+            Err(e) if !refused_for_good(&e) => {
+                debug!(error = %e, "could not tell somebody the new name; trying again later");
+                skip.insert(to.peer_id);
+            }
+            _ => {
+                let (_, store) = open_identity_and_store(&data_dir)?;
+                store.name_told(&to.peer_id, name, Utc::now().timestamp())?;
+            }
+        }
+    }
 }
 
 /// Sends everything that is due. `false` when somebody could not be reached and it has to be

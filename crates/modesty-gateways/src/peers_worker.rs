@@ -28,6 +28,7 @@ use url::Url;
 use crate::push::{self, PersonNote};
 use crate::team_link::{self, arrive, Arriving};
 
+use modesty_core::peers::own_name;
 pub use modesty_core::peers::{
     load_peer_config, open_identity_and_store, peer_config_path, peer_db_path, peer_http_client,
     peer_identity_path, peer_sse_client, relay_post_envelope, save_peer_config,
@@ -563,6 +564,22 @@ pub fn process_incoming_envelope(
                         .touch_contact_seen(&contact.peer_id)
                         .map_err(classify_peer_err)?;
                     if contact.status == PeerStatus::Active {
+                        let mut meta = PayloadMeta::default();
+                        if let Some(name) = payload.meta.name() {
+                            if store
+                                .take_name_of(identity.peer_id(), &contact.peer_id, name, now)
+                                .map_err(classify_peer_err)?
+                            {
+                                meta = PayloadMeta::repeating(name);
+                                let cfg = load_peer_config(&rt.data_dir_path());
+                                if let Some((own, you)) = own_name(&cfg).zip(payload.meta.you()) {
+                                    store
+                                        .owner_is_called(&contact.peer_id, you, own)
+                                        .map_err(classify_peer_err)?;
+                                }
+                                projects::changed();
+                            }
+                        }
                         let pong_payload = InnerPayload {
                             kind: MessageKind::Pong,
                             thread_id: payload.thread_id.clone(),
@@ -572,7 +589,7 @@ pub fn process_incoming_envelope(
                             subject: None,
                             body: String::new(),
                             artifacts: Vec::new(),
-                            meta: PayloadMeta::default(),
+                            meta,
                             card_uri: None,
                             invite_token: None,
                         };
@@ -607,6 +624,11 @@ pub fn process_incoming_envelope(
                     store
                         .touch_contact_seen(&contact.peer_id)
                         .map_err(classify_peer_err)?;
+                    if let Some(name) = payload.meta.name() {
+                        store
+                            .name_known(&contact.peer_id, name)
+                            .map_err(classify_peer_err)?;
+                    }
                     InboundOutcome::PongReceived {
                         peer_id: contact.peer_id,
                     }

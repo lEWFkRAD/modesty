@@ -189,6 +189,7 @@
         case 'piece': return { ...said, piece: l.piece || null, text: l.piece ? readable(l.piece.name) : 'Something' };
         case 'joined': return { id: l.id, at: l.at, kind: 'joined', names: [l.by_name] };
         case 'left': return { id: l.id, at: l.at, kind: 'note', text: `${l.by_name} left` };
+        case 'named': return l.text ? { id: l.id, at: l.at, kind: 'note', text: l.text } : null;
         case 'renamed': return { id: l.id, at: l.at, kind: 'note', text: `Now called ${l.text}` };
         case 'started': return { id: l.id, at: l.at, kind: 'note', text: `${l.by_name} started ${l.text || 'a project'}`, project: p.projects.some((x) => x.id === l.project) ? l.project : null };
         default: return null;
@@ -220,7 +221,8 @@
   }
 
   /** What stands under a name, when there is something to say. */
-  function lineAbout(p, person) {
+  function lineAbout(p, person, canRename = false) {
+    if (person.you && canRename) return `Others see you as ${person.name}`;
     if (!person.joined) return 'Asked';
     if (person.guest) return 'Guest, came with the link';
     if (person.you ? p.mine : person.name === p.host_name) return p.room ? 'Started the team' : 'Started it';

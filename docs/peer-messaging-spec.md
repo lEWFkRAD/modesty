@@ -120,7 +120,7 @@ Posted as JSON (`Content-Type: application/json`, max body 256 KiB):
 
 Allowed `kind` values:
 - `hello` / `hello_ack`: Pairing handshake (carries `card` URI and `inv`).
-- `ping` / `pong`: Liveness check without waking the LLM.
+- `ping` / `pong`: Liveness check without waking the LLM. Also carries a new display name (section 7.1, "A new name").
 - `question`: Request for information or opinion.
 - `reply`: Response inside an existing `thread_id`.
 - `task_handoff`: Structured work request (always parks for human approval unless `collaborate` tier allows).
@@ -220,6 +220,16 @@ All routes sit behind the existing gateway token/cookie auth and CSRF/Origin gua
 - `GET /api/people/with/:peer_id`, `POST /api/people/with/:peer_id` with `{"text"}`, `POST .../read` with `{"up_to"}`: one person, as one conversation.
 - `GET /api/people/requests`: `waiting` (for the owner) and `asked` (by the owner).
 - `POST /api/people/projects` with `{"title", "people", "room"}`, `GET /api/people/projects/:id`, and below it `messages`, `todos`, `todos/:todo`, `requests`, `requests/:request`, `pieces`, `read`, `invite`, `answer`, `leave`, `rename`, `answers`. `POST /api/people/projects/drafts/:id` with `{"send", "text"}` sends or drops what a chat wrote.
+
+#### A new name
+
+A contact card is only read once, when two people connect. When the owner changes their name later, everybody they are connected with hears it from a quiet `ping`:
+
+- `meta.extra` is `{"name", "you"}`: what the sender is called now, and what they call the receiver. The receiver takes the name and repeats it in its `pong` as `{"name"}`. If `you` is not what the receiver is called, the receiver sends its own `ping` next.
+- Versions before this answer with an empty `pong` and change nothing. They are told again once a day, so they have the name soon after an update.
+- Whoever keeps the log of a team or project adds a `named` entry (`member`, `name`, `was`), so that members who are not connected with each other get the name too. Older versions keep the entry as one they cannot read, and the numbers stay whole.
+- Only the Modesty that keeps the log writes `named`, for the person the `ping` came from. A `named` that somebody proposes is turned down. Guests from the browser are not told and cannot change their name.
+- `GET /api/people` has `me.can_rename`: false when `MODESTY_PEER_NAME` sets the name. `POST /api/people/start` with `{"name"}` changes it.
 
 ### 7.2 Outer Agent Tools (`crates/modesty-core` & `modesty-effects`)
 

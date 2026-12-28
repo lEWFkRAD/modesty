@@ -38,6 +38,31 @@
     win.show(quiet('Others see it when you write to them.'), name, keys.slot, keys.bar);
   }
 
+  /** A computer with an older Modesty would keep a new name to itself. */
+  const canRename = () => board.home?.ready === true && board.home.me?.can_rename === true;
+
+  /** What others see. The new name goes to everybody the owner is connected with. */
+  function myName(then = () => {}) {
+    const old = board.home?.me?.name || '';
+    const win = sheet('Your name');
+    const keys = keysFor();
+    const now = () => name.value.trim().replace(/\s+/g, ' ');
+    const look = () => { ok.disabled = !now() || now() === old; };
+    const name = field('Your name', old, { onenter: () => ok.run(), oninput: look });
+    const ok = keys.add('Save', async () => {
+      const said = now();
+      const failed = await board.post('/api/people/start', { name: said });
+      if (failed) return failed;
+      await board.refresh();
+      win.close();
+      host.showToast(`Others see you as ${said} now`);
+      then();
+      return '';
+    }, { main: true });
+    look();
+    win.show(quiet('Everybody you are connected with sees it, and everybody in your teams.'), name, keys.slot, keys.bar);
+  }
+
   // ── Starting a team or a project ─────────────────────────────────────────
 
   /** A name, and who is in it. A team keeps the same people for everything they do. */
@@ -396,7 +421,8 @@
     { text: 'New project', icon: 'Stack', act: () => start('project') },
     { text: 'Invite someone', icon: 'Invite', act: () => invite(null) },
     { text: 'I got a link', icon: 'Link', act: paste },
+    canRename() && { text: 'Change your name', icon: 'Person', act: () => myName() },
   ];
 
-  SM.PeopleSheets = { init: (studioHost, goTo) => { host = studioHost; go = goTo; }, whoSees, start, invite, paste, join, change, about, member, aboutPerson, newChoices };
+  SM.PeopleSheets = { init: (studioHost, goTo) => { host = studioHost; go = goTo; }, whoSees, canRename, myName, start, invite, paste, join, change, about, member, aboutPerson, newChoices };
 })();

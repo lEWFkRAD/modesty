@@ -13,6 +13,7 @@ use axum::{
     Json,
 };
 use chrono::Utc;
+use modesty_core::peers::{name_is_fixed, own_name};
 use modesty_core::{projects, ModestyRuntime};
 use modesty_peer::{
     choices, tags, ContactCard, Knock, MessageDirection, MessageKind, PeerContact, PeerError,
@@ -177,12 +178,20 @@ fn person_entry(
         .into_iter()
         .rev()
         .find(is_talk);
+    // Says who this is, until there is something newer to say.
+    let was = store
+        .was_called(&c.peer_id)?
+        .filter(|(_, at)| last.as_ref().is_none_or(|m| *at > m.created_at));
     let line = match (c.status, &last) {
         (PeerStatus::PendingInbound, _) => match wants_in {
             Some(title) => format!("Wants to come in to {title}"),
             None => "Wants to connect with you".to_string(),
         },
         (PeerStatus::PendingOutbound, _) => "Has not said yes yet".to_string(),
+        _ if was.is_some() => {
+            let (was, _) = was.unwrap_or_default();
+            format!("Used to be called {was}")
+        }
         (_, Some(m)) if m.direction == MessageDirection::Outbound => {
             format!("You: {}", first_line(&m.body))
         }
@@ -525,11 +534,13 @@ pub async fn api_people(State(rt): State<Arc<ModestyRuntime>>) -> Reply {
         Ok(json!({ "list": list, "cards": cards, "unread": unread }))
     };
     let mut body = build()?;
-    let named = !matches!(cfg.display_name.trim(), "" | "Modesty");
-    body["ready"] = json!(cfg.enabled && !cfg.relay_url.trim().is_empty() && named);
+    let name = own_name(&cfg);
+    body["ready"] = json!(cfg.enabled && !cfg.relay_url.trim().is_empty() && name.is_some());
     body["me"] = json!({
         "id": me,
-        "name": if named { cfg.display_name.clone() } else { String::new() },
+        "name": name.unwrap_or_default(),
+        // A new name reaches everybody the owner is connected with.
+        "can_rename": !name_is_fixed(),
     });
     done(body)
 }
@@ -551,8 +562,24 @@ pub struct StartReq {
     pub name: String,
 }
 
+/// Writes the owner's name into the teams and projects kept here, and has the others told.
+pub(crate) fn name_changed(rt: &Arc<ModestyRuntime>) -> std::result::Result<(), Fail> {
+    let cfg = load_peer_config(&rt.data_dir_path());
+    let Some(name) = own_name(&cfg) else {
+        return Ok(());
+    };
+    let (identity, store) = open(rt)?;
+    let me = identity.peer_id();
+    for project_id in store.take_own_name(me, name, Utc::now().timestamp())? {
+        // Its link says who invites.
+        publish_again(rt, project_id);
+    }
+    projects::changed();
+    Ok(())
+}
+
 /// `POST /api/people/start`: the owner's name is all it takes. The relay is the one the phones
-/// already use, unless another one was set.
+/// already use, unless another one was set. Later it gives the owner a new name.
 pub async fn api_people_start(
     State(rt): State<Arc<ModestyRuntime>>,
     State(workers): State<Arc<PeerWorkerRegistry>>,
@@ -571,6 +598,7 @@ pub async fn api_people_start(
     }
     let saved = save_peer_config(&data_dir, &cfg).map_err(|e| bad(e.to_string()))?;
     workers.ensure_peer_worker_started(rt.clone()).await;
+    name_changed(&rt)?;
     done(json!({ "name": saved.display_name }))
 }
 
@@ -995,6 +1023,12 @@ fn talk_json(
             out["who_name"] = json!(names.of(who));
         }
         ProjectChange::Renamed { title } => out["text"] = json!(title),
+        ProjectChange::Named { member, name, was } => {
+            out["text"] = json!(match *member == names.me {
+                true => format!("You are now called {name}"),
+                false => format!("{was} is now called {name}"),
+            });
+        }
         ProjectChange::Started { project, title } => {
             out["text"] = json!(title);
             out["project"] = json!(project);

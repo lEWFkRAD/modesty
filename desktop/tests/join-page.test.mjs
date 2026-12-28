@@ -164,6 +164,20 @@ test('a gap is asked for, and nothing counts twice', () => {
   assert.deepEqual(state.rooms.garden.talk.map(t => t.text), ['a', 'b', 'c', 'd'])
 })
 
+test('somebody goes by a new name', () => {
+  const { state, event, come } = team()
+  log.take(state, 'garden', { type: 'invite', title: 'Garden club', room: true })
+  come('garden',
+    event('garden', 'maya', { kind: 'joined', member: 'maya', name: 'Onyx' }),
+    event('garden', 'maya', { kind: 'message', text: 'Hello' }),
+    event('garden', 'maya', { kind: 'named', member: 'maya', name: 'Maya', was: 'Onyx' }),
+    event('garden', 'maya', { kind: 'named', member: 'nobody', name: 'No', was: 'body' }))
+  const { people, talk } = state.rooms.garden
+  assert.deepEqual(people.map(p => p.name), ['Maya'])
+  assert.deepEqual([talk[2].kind, talk[2].was, talk[2].name], ['named', 'Onyx', 'Maya'])
+  assert.equal(log.unread(state, state.rooms.garden), 1)
+})
+
 test('an own change shows at once and is there once', () => {
   const { state, event, come } = team()
   log.take(state, 'garden', { type: 'invite', title: 'Garden club', room: true })

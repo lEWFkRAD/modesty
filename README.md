@@ -1,5 +1,17 @@
 <p align="center">
-  <img src="docs/assets/modesty-hero.jpg" alt="Modesty — Sovereign Agent Harness · M-01" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/modesty-wordmark-dark.svg" />
+    <img src="docs/assets/brand/modesty-wordmark-light.svg" alt="Modesty" width="380" />
+  </picture>
+</p>
+
+<h3 align="center">Your own AI agent, on your own computer.</h3>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/app/chat-dark.webp" />
+    <img src="docs/assets/app/chat-light.webp" alt="Modesty on the desktop: it found why an import was slow, fixed it, and waits for an OK (example chat)" width="90%" />
+  </picture>
 </p>
 
 <p align="center">
@@ -51,7 +63,10 @@ Modesty owns the seven things an LLM engine should never do directly:
 ## Subagents, Build Watch & Modular Cockpit
 
 <p align="center">
-  <img src="docs/assets/modesty-rack-strip.jpg" alt="Modesty Modular Rack — Subagents, M-01 Core, and Build Watch" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/app/agents-dark.webp" />
+    <img src="docs/assets/app/agents-light.webp" alt="The Subagent Fleet window: four agents, two at work, with the steps of the selected one (example data)" width="80%" />
+  </picture>
 </p>
 
 ### Native Subagent Fleet (Humans & Agents)
@@ -71,7 +86,10 @@ Modesty natively embeds **Promarchus Build Watch** as a first-class, authenticat
 ## Tailscale Hosted Sites
 
 <p align="center">
-  <img src="docs/assets/modesty-tailscale-sites-hero.jpg" alt="Modesty M-01 — Tailscale Sites" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/app/sites-dark.webp" />
+    <img src="docs/assets/app/sites-light.webp" alt="The Tailscale Sites window with three hosted pages (example data)" width="80%" />
+  </picture>
 </p>
 
 Publish static dashboards, HTML bundles, and supervised local web apps directly onto your tailnet over `tailscale serve`—then browse, preview, and manage them across every Modesty surface:

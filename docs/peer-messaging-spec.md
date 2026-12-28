@@ -172,21 +172,26 @@ Stored in `<data_dir>/peers.db` (SQLite WAL, alongside `sessions.db` and `jobs.d
 - `peer_invites(inv_hash PK, label, default_tier, expires_at, consumed_by, consumed_at)`
 - `peer_messages(msg_id PK, thread_id, peer_id, direction, kind, hop, status, subject, body, artifacts_json, created_at, delivered_at)`
 - `peer_seen_msgs(msg_id PK, seen_at)`
+- `peer_thread_reads(peer_id, thread_id, last_rowid)`: how far the owner has read
+- `peer_suggestions(msg_id PK, in_reply_to, created_at)`: which drafts are suggested replies
 
 ### 6.1 Trust Tiers
 
 | Tier | Incoming handling | Allowed tools during peer turn | Local mutations |
 |---|---|---|---|
-| `ask_first` (default) | Saved to inbox; Modesty drafts a suggested reply and pushes a notification; **never auto-sends** | Read-only summary only | None |
-| `read_answer` | Modesty may auto-reply up to `max_auto_hops` | Read-only tools confined to `allowed_scope` (no vault, no shell, no private scopes) | None |
-| `collaborate` | Modesty may auto-reply and stage patches/tasks | Scoped tools; every write/exec still gated by `EffectEngine` approval | Requires human approval |
+| `ask_first` (default) | Saved as unread; the phone gets a notification; Modesty writes a suggested reply that the owner can change and send; **never auto-sends** | None | None |
+| `read_answer` | Modesty may auto-reply up to `max_auto_hops` | None | None |
+| `collaborate` | Today the same as `read_answer`; staging patches and tasks is not built | None | None |
 
 ### 6.2 Hard Loop & Prompt-Injection Guards
 
 1. **Hop counter:** Receiver increments `hop` on every autonomous reply. If `hop >= min(envelope.max_hops, contact.max_auto_hops)` (default `6`), autonomous replying stops and the thread parks as `needs_human`.
 2. **Thread cooldown:** Minimum 2-second floor between autonomous sends on the same thread; hard cap of 20 autonomous peer turns per hour globally.
-3. **Untrusted-input framing:** Incoming peer bodies are injected into a dedicated isolated peer session (`peer:<peer_id>:<thread_id>`) wrapped with explicit untrusted-peer delimiters and a stripped system prompt that forbids revealing secrets, vault keys, or host config.
-4. **Audit trail:** Every sent and received envelope metadata hash is logged into Modesty's append-only `AuditLog`.
+3. **No tools in answers:** Answers and suggestions are written by the isolated guest turn (`run_public_qa_turn`) with web search off. It has no files, shell, memory, plugins, private notes or other chats. This is enforced in code and does not depend on what the message or the prompt says. Do not replace it with an ordinary turn: that would give a contact's text the owner's tools.
+4. **No talking on:** Only a `question` is answered automatically. A `reply` gets a suggestion at most, so two Modestys that both answer by themselves stop after one round. The hop limit stays as a second guard. The model writes `NO_REPLY` when nothing needs to be said and `ASK_OWNER` when only the owner can answer; the owner is then notified and gets a suggestion.
+5. **One conversation, one contact:** Thread ids are chosen by the sender, so history, unread counts and suggestions are always looked up by contact and thread together.
+6. **Notifications carry no text:** They name the contact and nothing the contact wrote.
+7. **Audit trail:** Every sent and received envelope metadata hash is logged into Modesty's append-only `AuditLog`.
 
 ---
 
@@ -201,12 +206,14 @@ All routes sit behind the existing gateway token/cookie auth and CSRF/Origin gua
 - `POST /api/peers/:peer_id/approve` & `PATCH /api/peers/:peer_id` — approve handshake, change `trust_tier` / `allowed_scope`, or block/revoke.
 - `GET /api/peers/:peer_id/messages` — list thread history.
 - `POST /api/peers/:peer_id/send` — send a human-approved or manual message.
-- `POST /api/peers/messages/:msg_id/approve` / `reject` — approve or discard a drafted reply in `ask_first` mode.
+- `GET /api/peers/threads`: conversations, the latest first, with `name`, `subject`, `unread`, `last_message` and `suggestion`.
+- `POST /api/peers/threads/:thread_id/read` with `{"peer_id", "up_to"}`: mark read up to the last message shown.
+- `POST /api/peers/messages/:msg_id/approve` / `reject`: send or discard a draft. `approve` takes an optional `{"body"}` with the owner's wording.
 
 ### 7.2 Outer Agent Tools (`crates/modesty-core` & `modesty-effects`)
 
 - `peer_list`: returns active contacts, trust tiers, and unread inbox summaries (read-only).
-- `peer_message`: sends a message to a named contact (routed through `EffectEngine`; requires approval unless peer policy explicitly permits auto-send).
+- `peer_message`: sends a message to a contact, given by name or id (routed through `EffectEngine`; requires approval unless peer policy explicitly permits auto-send).
 
 ---
 

@@ -284,6 +284,23 @@
       renderHistory();
     }
 
+    // Tell the gateway which messages were on screen, once per conversation and message.
+    const shownRead = new Map();
+    function markShownRead(peerId, messages) {
+      const last = new Map();
+      messages.forEach((m) => { if (m.direction === 'inbound') last.set(m.thread_id, m.msg_id); });
+      last.forEach((msgId, threadId) => {
+        const key = `${peerId} ${threadId}`;
+        if (shownRead.get(key) === msgId) return;
+        shownRead.set(key, msgId);
+        apiJson(`/api/peers/threads/${encodeURIComponent(threadId)}/read`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ peer_id: peerId, up_to: msgId }),
+        }, { silent: true }).catch(() => shownRead.delete(key));
+      });
+    }
+
     async function loadPeerHistory(peerId, { silent = false } = {}) {
       if (!peerId) return;
       state.selectedHistoryPeerId = peerId;
@@ -298,6 +315,7 @@
         );
         if (state.selectedHistoryPeerId === peerId) {
           state.historyMessages = Array.isArray(data.messages) ? data.messages : [];
+          markShownRead(peerId, state.historyMessages);
         }
       } catch (_) {
         // Error banner already shown unless silent
@@ -324,7 +342,7 @@
         state.drafts = Array.isArray(draftsData.drafts) ? draftsData.drafts : [];
 
         const pending = state.contacts.filter((c) => c.status === 'pending_inbound').length;
-        const total = pending + state.drafts.length;
+        const total = pending + state.drafts.length + Number(statusData.unread_count || 0);
         if (total > 0) {
           badge.textContent = String(total);
           badge.classList.remove('hidden');

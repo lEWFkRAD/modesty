@@ -658,11 +658,11 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "peer_message",
-                        "description": "Send an encrypted message to an active peer agent (queues draft for ask_first peers; sends immediately for read_answer/collaborate within hop limits).",
+                        "description": "Send an encrypted message to a person the user is connected with, or to their Modesty (waits for the user's OK for ask_first contacts; sends immediately for read_answer/collaborate within hop limits).",
                         "parameters": {
                             "type": "object",
                             "properties": {
-                                "peer_id": {"type": "string", "description": "Peer contact id (m1_...)"},
+                                "peer_id": {"type": "string", "description": "The person's name, or the contact id (m1_...)"},
                                 "body": {"type": "string", "description": "Message body"},
                                 "subject": {"type": "string", "description": "Optional subject"},
                                 "thread_id": {"type": "string", "description": "Optional thread id"},

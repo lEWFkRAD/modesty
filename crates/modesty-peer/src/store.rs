@@ -9,6 +9,9 @@ use crate::crypto::{generate_invite_token, sha256_hex};
 use crate::envelope::{MessageKind, DEFAULT_MAX_HOPS};
 use crate::error::{PeerError, Result};
 
+mod threads;
+pub use threads::{PeerThread, MAX_HOURLY_SUGGESTIONS, STATUS_DRAFT, STATUS_REPLACED};
+
 /// Minimum seconds between autonomous sends on the same thread (spec section 6.2).
 pub const THREAD_COOLDOWN_SECS: i64 = 2;
 /// Hard cap on autonomous peer turns per hour globally (spec section 6.2).
@@ -388,6 +391,7 @@ impl PeerStore {
                 ON peer_seen_msgs (seen_at);
             ",
         )?;
+        self.conn.execute_batch(threads::THREAD_SCHEMA)?;
         Ok(())
     }
 
@@ -603,6 +607,15 @@ impl PeerStore {
         if deleted == 0 {
             return Err(PeerError::ContactNotFound(peer_id.to_string()));
         }
+        tx.execute(
+            "DELETE FROM peer_suggestions
+             WHERE msg_id IN (SELECT msg_id FROM peer_messages WHERE peer_id = ?1)",
+            params![peer_id],
+        )?;
+        tx.execute(
+            "DELETE FROM peer_thread_reads WHERE peer_id = ?1",
+            params![peer_id],
+        )?;
         tx.execute(
             "DELETE FROM peer_messages WHERE peer_id = ?1",
             params![peer_id],

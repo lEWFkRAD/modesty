@@ -511,6 +511,63 @@ pub async fn notify_urgent_alert(data_dir: PathBuf, title: String, body: String)
     send_apns_alert_payload(data_dir, payload).await;
 }
 
+/// Something about a connected person that the owner should see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PersonNote {
+    /// A message arrived.
+    Message { thread_id: String },
+    /// Someone used an invite and waits for a yes or no.
+    WantsToConnect,
+    /// Someone accepted the owner's request.
+    Connected,
+}
+
+/// The APNs payload for a [`PersonNote`]. It names the person and nothing they wrote: the text
+/// is end-to-end encrypted on its way here and must not go on in the clear through Apple.
+pub fn person_note_payload(name: &str, peer_id: &str, note: &PersonNote) -> serde_json::Value {
+    let name: String = name
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(48)
+        .collect();
+    let name = if name.is_empty() { "Someone" } else { &name };
+    let (kind, body, thread_id) = match note {
+        PersonNote::Message { thread_id } => (
+            "peer_message",
+            format!("New message from {name}."),
+            Some(thread_id),
+        ),
+        PersonNote::WantsToConnect => (
+            "peer_request",
+            format!("{name} wants to connect with you."),
+            None,
+        ),
+        PersonNote::Connected => (
+            "peer_connected",
+            format!("You are connected with {name}."),
+            None,
+        ),
+    };
+    serde_json::json!({
+        "aps": {
+            "alert": {"title": "Modesty", "body": body},
+            "sound": "default",
+            "thread-id": format!("peer-{peer_id}")
+        },
+        "kind": kind,
+        "peer_id": peer_id,
+        "thread_id": thread_id
+    })
+}
+
+/// Tell the owner's phones about a connected person (best effort).
+pub async fn notify_person(data_dir: PathBuf, name: String, peer_id: String, note: PersonNote) {
+    send_apns_alert_payload(data_dir, person_note_payload(&name, &peer_id, &note)).await;
+}
+
 async fn send_apns_alert_payload(data_dir: PathBuf, payload_val: serde_json::Value) {
     let dir_for_load = data_dir.clone();
     let Ok((cfg_opt, records)) = tokio::task::spawn_blocking(move || {
@@ -816,5 +873,27 @@ mod tests {
         tracker.record_success(&tok);
         assert_eq!(tracker.consecutive_failures(&tok), 0);
         assert!(!tracker.is_cooling(&tok, t));
+    }
+
+    #[test]
+    fn a_person_note_names_the_person_and_carries_no_text() {
+        let note = PersonNote::Message {
+            thread_id: "thr_1".to_string(),
+        };
+        let payload = person_note_payload("  Bob\n Miller ", "m1_bob", &note);
+        assert_eq!(
+            payload["aps"]["alert"]["body"],
+            "New message from Bob Miller."
+        );
+        assert_eq!(payload["kind"], "peer_message");
+        assert_eq!(payload["thread_id"], "thr_1");
+
+        let long = person_note_payload(&"x".repeat(500), "m1_bob", &PersonNote::WantsToConnect);
+        assert!(long.to_string().len() < 400);
+        assert!(
+            person_note_payload("\u{7}", "m1_bob", &PersonNote::Connected)
+                .to_string()
+                .contains("connected with Someone")
+        );
     }
 }

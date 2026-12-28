@@ -692,6 +692,11 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/peers/card", get(peers::api_peers_card))
         .route("/api/peers/card.svg", get(peers::api_peers_card_svg))
         .route("/api/peers/drafts", get(peers::api_peers_drafts))
+        .route("/api/peers/threads", get(peers::api_peers_threads))
+        .route(
+            "/api/peers/threads/{thread_id}/read",
+            post(peers::api_peers_thread_read),
+        )
         .route("/api/peers", get(peers::api_peers_list))
         .route("/api/peers/add", post(peers::api_peers_add))
         .route(

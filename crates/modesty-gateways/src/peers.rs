@@ -3,6 +3,7 @@
 //! All handlers run behind `build_router`'s existing token/cookie auth,
 //! Host header guard, Origin CSRF guard, and security headers middleware.
 
+use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -120,6 +121,20 @@ pub struct MessagesQuery {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct ReadThreadReq {
+    pub peer_id: String,
+    /// The last message the app showed. Anything newer stays unread.
+    #[serde(default)]
+    pub up_to: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ApproveMessageReq {
+    /// The owner's wording, when they changed the draft.
+    pub body: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct SendPeerReq {
     pub body: String,
     #[serde(default)]
@@ -143,7 +158,7 @@ pub async fn api_peers_status(
 ) -> Response {
     let data_dir = rt.data_dir_path();
     let cfg = load_peer_config(&data_dir);
-    let (peer_id, contact_count, pending_inbound_count, draft_count) = {
+    let (peer_id, contact_count, pending_inbound_count, draft_count, unread_count) = {
         let (identity, store) = match open_identity_and_store(&data_dir) {
             Ok(pair) => pair,
             Err(e) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -161,6 +176,7 @@ pub async fn api_peers_status(
             contacts.len(),
             pending_inbound,
             drafts,
+            store.count_unread().unwrap_or(0),
         )
     };
     let worker = workers.worker_status(&data_dir).await;
@@ -178,6 +194,7 @@ pub async fn api_peers_status(
             "contact_count": contact_count,
             "pending_inbound_count": pending_inbound_count,
             "draft_count": draft_count,
+            "unread_count": unread_count,
         }),
     )
 }
@@ -869,6 +886,65 @@ pub async fn api_peers_drafts(State(rt): State<Arc<ModestyRuntime>>) -> Response
     )
 }
 
+/// `GET /api/peers/threads`: conversations, the latest first, each with its unread count and
+/// the reply Modesty suggests.
+pub async fn api_peers_threads(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Query(q): Query<MessagesQuery>,
+) -> Response {
+    let (_, store) = match open_identity_and_store(&rt.data_dir_path()) {
+        Ok(pair) => pair,
+        Err(e) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let names: HashMap<String, String> = match store.list_contacts() {
+        Ok(list) => list
+            .into_iter()
+            .map(|c| (c.peer_id, c.display_name))
+            .collect(),
+        Err(e) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let threads = match store.list_threads(q.limit.unwrap_or(50).clamp(1, 200)) {
+        Ok(list) => list,
+        Err(e) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let items: Vec<Value> = threads
+        .iter()
+        .map(|t| {
+            json!({
+                "thread_id": t.thread_id,
+                "peer_id": t.peer_id,
+                "name": names.get(&t.peer_id),
+                "subject": t.subject,
+                "message_count": t.message_count,
+                "unread": t.unread,
+                "last_message": message_json(&t.last_message),
+                "suggestion": t.suggestion.as_ref().map(message_json),
+            })
+        })
+        .collect();
+    json_no_store(StatusCode::OK, json!({ "ok": true, "threads": items }))
+}
+
+/// `POST /api/peers/threads/:thread_id/read`
+pub async fn api_peers_thread_read(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(thread_id): Path<String>,
+    Json(req): Json<ReadThreadReq>,
+) -> Response {
+    let (_, store) = match open_identity_and_store(&rt.data_dir_path()) {
+        Ok(pair) => pair,
+        Err(e) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    match store.mark_thread_read(&req.peer_id, &thread_id, req.up_to.as_deref()) {
+        Ok(true) => json_no_store(
+            StatusCode::OK,
+            json!({ "ok": true, "unread_count": store.count_unread().unwrap_or(0) }),
+        ),
+        Ok(false) => err_json(StatusCode::NOT_FOUND, "conversation not found"),
+        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
 /// `POST /api/peers/:peer_id/send`
 pub async fn api_peers_send(
     State(rt): State<Arc<ModestyRuntime>>,
@@ -1032,6 +1108,10 @@ pub async fn api_peers_send(
                 if let Err(e) = store.save_message(&row) {
                     return err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
                 }
+                // The owner answered in their own words, so the suggestion is out of date.
+                if let Err(e) = store.replace_suggestions(&peer_id, &thread_id) {
+                    tracing::warn!(error = %e, "could not take back a suggested reply");
+                }
             }
             audit_peer_event(
                 &rt,
@@ -1059,13 +1139,21 @@ pub async fn api_peers_send(
 /// `POST /api/peers/messages/:msg_id/approve`
 ///
 /// Atomically claims the draft (`draft_pending_approval` -> `sending`) before
-/// posting to prevent double-send TOCTOU races.
+/// posting to prevent double-send TOCTOU races. An optional `body` replaces the draft's text.
 pub async fn api_peers_message_approve(
     State(rt): State<Arc<ModestyRuntime>>,
     Path(msg_id): Path<String>,
+    body: Option<Json<ApproveMessageReq>>,
 ) -> Response {
     let data_dir = rt.data_dir_path();
     let cfg = load_peer_config(&data_dir);
+    let new_body = match body.and_then(|Json(b)| b.body) {
+        Some(text) if text.trim().is_empty() => {
+            return err_json(StatusCode::BAD_REQUEST, "message body cannot be empty")
+        }
+        Some(text) => Some(rt.scrub(text.trim())),
+        None => None,
+    };
 
     let (msg, contact_relay, env) = {
         let (identity, store) = match open_identity_and_store(&data_dir) {
@@ -1098,6 +1186,25 @@ pub async fn api_peers_message_approve(
             );
         }
 
+        let mut msg = msg;
+        if let Some(text) = new_body {
+            // Saved first, so the wording is still there when delivery fails.
+            match store.edit_draft(&msg.msg_id, &text) {
+                Ok(true) => msg.body = text,
+                Ok(false) => {
+                    return err_json(
+                        StatusCode::CONFLICT,
+                        format!("draft '{}' is already being sent or resolved", msg.msg_id),
+                    )
+                }
+                Err(e) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+            }
+        }
+        let reply_to = match store.suggestion_reply_to(&msg.msg_id) {
+            Ok(id) => id,
+            Err(e) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        };
+
         // Atomic state transition prevents concurrent double-send.
         let claimed = match store.transition_message_status(
             &msg.msg_id,
@@ -1121,7 +1228,7 @@ pub async fn api_peers_message_approve(
             thread_id: msg.thread_id.clone(),
             hop: msg.hop,
             max_hops: contact.max_auto_hops,
-            reply_to: None,
+            reply_to,
             subject: msg.subject.clone(),
             body: msg.body.clone(),
             artifacts: Vec::new(),

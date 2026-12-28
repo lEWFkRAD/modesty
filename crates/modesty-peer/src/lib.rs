@@ -41,7 +41,8 @@ pub use envelope::{
 pub use error::{PeerError, Result};
 pub use store::{
     can_auto_reply, can_auto_reply_at, InviteRow, LoopGuardBlock, MessageDirection, PeerContact,
-    PeerMessageRow, PeerStatus, PeerStore, TrustTier, MAX_HOURLY_AUTO_TURNS, THREAD_COOLDOWN_SECS,
+    PeerMessageRow, PeerStatus, PeerStore, PeerThread, TrustTier, MAX_HOURLY_AUTO_TURNS,
+    MAX_HOURLY_SUGGESTIONS, STATUS_DRAFT, STATUS_REPLACED, THREAD_COOLDOWN_SECS,
 };
 pub use updates::{
     canonical_manifest_signing_bytes, derive_key_id, generate_and_write_signing_key_file,

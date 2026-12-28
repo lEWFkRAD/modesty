@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
-use modesty_core::ModestyRuntime;
+use modesty_core::{peers::PeerAnswer, ModestyRuntime};
 use modesty_peer::{
     open_envelope, open_hello_envelope, seal_envelope, sha256_hex, InnerPayload, MessageDirection,
     MessageKind, OuterEnvelope, PayloadMeta, PeerContact, PeerError, PeerIdentity, PeerMessageRow,
@@ -20,6 +20,8 @@ use tokio::sync::{watch, Mutex as TokioMutex};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 use url::Url;
+
+use crate::push::{self, PersonNote};
 
 pub use modesty_core::peers::{
     load_peer_config, open_identity_and_store, peer_config_path, peer_db_path, peer_http_client,
@@ -210,17 +212,41 @@ pub struct PendingRelaySend {
     pub envelope: OuterEnvelope,
 }
 
-/// Metadata passed to `modesty_core::peers::run_scoped_peer_auto_reply` when an
-/// inbound message arrives from an active peer with autonomous reply enabled.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Metadata passed to `modesty_core::peers::answer_peer_message` when an inbound message
+/// arrives from an active contact.
+#[derive(Clone, PartialEq, Eq)]
 pub struct AutoReplyTrigger {
     pub peer_id: String,
     pub thread_id: String,
     pub msg_id: String,
+    pub is_reply: bool,
     pub hop: u8,
     pub max_hops: u8,
     pub subject: Option<String>,
     pub body: String,
+}
+
+/// Outcomes are logged, so the message itself stays out of the debug text.
+impl std::fmt::Debug for AutoReplyTrigger {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AutoReplyTrigger")
+            .field("msg_id", &self.msg_id)
+            .field("hop", &self.hop)
+            .field("body_bytes", &self.body.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A message from an active contact, saved and ready to be answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceivedMessage {
+    pub peer_id: String,
+    pub msg_id: String,
+    pub kind: String,
+    pub thread_id: String,
+    /// Notify the owner at once instead of after Modesty tried to answer.
+    pub tell_owner_now: bool,
+    pub auto_reply: Option<AutoReplyTrigger>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -228,27 +254,12 @@ pub enum InboundOutcome {
     Duplicate,
     DroppedBlocked,
     DroppedUnknown,
-    HelloPending {
-        peer_id: String,
-    },
-    HandshakeComplete {
-        peer_id: String,
-    },
-    PingReceived {
-        peer_id: String,
-    },
-    PongReceived {
-        peer_id: String,
-    },
-    MessageReceived {
-        peer_id: String,
-        msg_id: String,
-        kind: String,
-        auto_reply: Option<AutoReplyTrigger>,
-    },
-    ThreadStopped {
-        peer_id: String,
-    },
+    HelloPending { peer_id: String },
+    HandshakeComplete { peer_id: String },
+    PingReceived { peer_id: String },
+    PongReceived { peer_id: String },
+    MessageReceived(Box<ReceivedMessage>),
+    ThreadStopped { peer_id: String },
 }
 
 #[derive(Debug)]
@@ -589,13 +600,12 @@ pub fn process_incoming_envelope(
                         );
 
                         let auto_reply =
-                            if matches!(payload.kind, MessageKind::Question | MessageKind::Reply)
-                                && contact.trust_tier != TrustTier::AskFirst
-                            {
+                            if matches!(payload.kind, MessageKind::Question | MessageKind::Reply) {
                                 Some(AutoReplyTrigger {
                                     peer_id: contact.peer_id.clone(),
                                     thread_id: payload.thread_id.clone(),
                                     msg_id: env.msg_id.clone(),
+                                    is_reply: payload.kind == MessageKind::Reply,
                                     hop: payload.hop,
                                     max_hops: payload.max_hops,
                                     subject: payload.subject.clone(),
@@ -605,12 +615,18 @@ pub fn process_incoming_envelope(
                                 None
                             };
 
-                        InboundOutcome::MessageReceived {
+                        InboundOutcome::MessageReceived(Box::new(ReceivedMessage {
                             peer_id: contact.peer_id,
                             msg_id: env.msg_id.clone(),
                             kind: kind_str.to_string(),
+                            thread_id: payload.thread_id.clone(),
+                            // Tell the owner at once unless Modesty may answer by itself; then
+                            // wait and see whether it can.
+                            tell_owner_now: auto_reply.is_none()
+                                || payload.kind == MessageKind::Reply
+                                || contact.trust_tier == TrustTier::AskFirst,
                             auto_reply,
-                        }
+                        }))
                     }
                 }
                 MessageKind::Hello => {
@@ -906,6 +922,28 @@ impl PeerWorkerRegistry {
     }
 }
 
+/// Whether the owner hears about a message that Modesty was allowed to answer by itself.
+/// They do when it did not: only the owner knows, a limit was reached, or the model failed.
+fn owner_should_know(answer: &Result<PeerAnswer>) -> bool {
+    !matches!(answer, Ok(PeerAnswer::Sent(_) | PeerAnswer::Nothing))
+}
+
+/// Sends a phone notification about a contact without holding up the mailbox.
+fn tell_owner(rt: &Arc<ModestyRuntime>, peer_id: &str, note: PersonNote) {
+    let data_dir = rt.data_dir_path();
+    let name = open_identity_and_store(&data_dir)
+        .ok()
+        .and_then(|(_, store)| store.get_contact(peer_id).ok().flatten())
+        .map(|c| c.display_name)
+        .unwrap_or_default();
+    tokio::spawn(push::notify_person(
+        data_dir,
+        name,
+        peer_id.to_string(),
+        note,
+    ));
+}
+
 #[derive(Debug, Default)]
 struct ParsedSseEvent {
     id: Option<String>,
@@ -1142,7 +1180,7 @@ async fn run_peer_worker_loop(
 
                 let msg_id = env.msg_id.clone();
                 let mut pending_reply: Option<PendingRelaySend> = None;
-                let mut auto_reply_trigger: Option<AutoReplyTrigger> = None;
+                let mut auto_reply_trigger: Option<(AutoReplyTrigger, Option<PersonNote>)> = None;
                 let mut should_ack = false;
 
                 // Open PeerStore tightly inside a sync block so it is dropped before any `.await`.
@@ -1163,8 +1201,30 @@ async fn run_peer_worker_loop(
                 match proc_res {
                     Ok(outcome) => {
                         info!(msg_id = %msg_id, outcome = ?outcome, "processed incoming peer envelope");
-                        if let InboundOutcome::MessageReceived { auto_reply, .. } = outcome {
-                            auto_reply_trigger = auto_reply;
+                        match outcome {
+                            InboundOutcome::MessageReceived(received) => {
+                                let ReceivedMessage {
+                                    peer_id,
+                                    thread_id,
+                                    tell_owner_now,
+                                    auto_reply,
+                                    ..
+                                } = *received;
+                                let note = PersonNote::Message { thread_id };
+                                if tell_owner_now {
+                                    tell_owner(&rt, &peer_id, note);
+                                    auto_reply_trigger = auto_reply.map(|t| (t, None));
+                                } else {
+                                    auto_reply_trigger = auto_reply.map(|t| (t, Some(note)));
+                                }
+                            }
+                            InboundOutcome::HelloPending { peer_id } => {
+                                tell_owner(&rt, &peer_id, PersonNote::WantsToConnect);
+                            }
+                            InboundOutcome::HandshakeComplete { peer_id } => {
+                                tell_owner(&rt, &peer_id, PersonNote::Connected);
+                            }
+                            _ => {}
                         }
                         should_ack = true;
                     }
@@ -1234,24 +1294,31 @@ async fn run_peer_worker_loop(
                     }
                 }
 
-                if let Some(trig) = auto_reply_trigger {
-                    let rt_clone = rt.clone();
+                if let Some((trig, later)) = auto_reply_trigger {
+                    let rt = rt.clone();
                     tokio::spawn(async move {
-                        if let Err(e) = modesty_core::peers::run_scoped_peer_auto_reply(
-                            rt_clone,
-                            modesty_core::peers::PeerAutoReplyInput {
+                        let peer_id = trig.peer_id.clone();
+                        let answer = modesty_core::peers::answer_peer_message(
+                            rt.clone(),
+                            modesty_core::peers::PeerAnswerInput {
                                 peer_id: trig.peer_id,
                                 thread_id: trig.thread_id,
                                 incoming_msg_id: trig.msg_id,
+                                incoming_is_reply: trig.is_reply,
                                 incoming_hop: trig.hop,
                                 incoming_max_hops: trig.max_hops,
                                 incoming_subject: trig.subject,
                                 incoming_body: trig.body,
                             },
                         )
-                        .await
-                        {
-                            warn!(error = %e, "scoped peer auto-reply failed");
+                        .await;
+                        if let Err(e) = &answer {
+                            warn!(error = %e, "could not answer a contact's message");
+                        }
+                        if let Some(note) = later {
+                            if owner_should_know(&answer) {
+                                tell_owner(&rt, &peer_id, note);
+                            }
                         }
                     });
                 }
@@ -1285,5 +1352,36 @@ async fn sleep_or_shutdown(shutdown: &mut watch::Receiver<bool>, secs: u64) -> b
     tokio::select! {
         _ = shutdown.changed() => true,
         _ = tokio::time::sleep(Duration::from_secs(secs)) => *shutdown.borrow(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_owner_hears_about_what_modesty_did_not_settle() {
+        assert!(!owner_should_know(&Ok(PeerAnswer::Sent("m".to_string()))));
+        assert!(!owner_should_know(&Ok(PeerAnswer::Nothing)));
+        assert!(owner_should_know(&Ok(PeerAnswer::Suggested(
+            "m".to_string()
+        ))));
+        assert!(owner_should_know(&Ok(PeerAnswer::NeedsOwner)));
+        assert!(owner_should_know(&Err(anyhow!("no model"))));
+    }
+
+    #[test]
+    fn a_logged_outcome_has_no_message_text() {
+        let trigger = AutoReplyTrigger {
+            peer_id: "m1_bob".to_string(),
+            thread_id: "thr_1".to_string(),
+            msg_id: "m1".to_string(),
+            is_reply: false,
+            hop: 0,
+            max_hops: 6,
+            subject: Some("PRIVATE".to_string()),
+            body: "PRIVATE".to_string(),
+        };
+        assert!(!format!("{trigger:?}").contains("PRIVATE"));
     }
 }

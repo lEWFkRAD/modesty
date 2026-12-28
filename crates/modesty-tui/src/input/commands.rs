@@ -575,9 +575,9 @@ pub(crate) async fn handle_command(
                 let body = split.next().unwrap_or("").trim();
                 if peer_id.is_empty() || body.is_empty() {
                     state.push_system(if draft_only {
-                        "Usage: /peers draft <peer_id> <message>"
+                        "Usage: /peers draft <name> <message>"
                     } else {
-                        "Usage: /peers send <peer_id> <message>"
+                        "Usage: /peers send <name> <message>"
                     });
                 } else {
                     match modesty_core::peers::peer_message(
@@ -638,7 +638,7 @@ pub(crate) async fn handle_command(
                                 }
                             }
                             text.push_str(
-                                "\nSend: /peers send <peer_id> <message>  |  Force draft: /peers draft <peer_id> <message>",
+                                "\nSend: /peers send <name> <message>  |  Force draft: /peers draft <name> <message>",
                             );
                             state.push_system(text);
                         }

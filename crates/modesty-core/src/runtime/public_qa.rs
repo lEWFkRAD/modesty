@@ -45,6 +45,10 @@ pub struct PublicQaOptions {
     pub history: Vec<ChatMessage>,
     /// Audit log session tag (e.g. `"discord-guest:<channel>:<user>"`).
     pub audit_session_id: String,
+    /// Replaces the whole Q&A prompt for a surface with a job of its own, such as writing
+    /// replies to contacts. It cannot unlock tools or data: those limits are in code.
+    /// `surface`, `speaker` and `style_hint` are then unused.
+    pub system_prompt: Option<String>,
 }
 
 impl Default for PublicQaOptions {
@@ -57,6 +61,7 @@ impl Default for PublicQaOptions {
             max_tokens: Some(1024),
             history: Vec::new(),
             audit_session_id: "public-qa".to_string(),
+            system_prompt: None,
         }
     }
 }
@@ -72,7 +77,7 @@ pub struct PublicQaReply {
     pub decode_tok_s: f64,
 }
 
-fn sanitize_single_line(raw: &str, max_chars: usize) -> String {
+pub(crate) fn sanitize_single_line(raw: &str, max_chars: usize) -> String {
     raw.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>()
@@ -325,14 +330,17 @@ impl ModestyRuntime {
         let owner_name =
             extract_owner_name_from_soul(&soul_md).unwrap_or_else(|| "Jeff".to_string());
 
-        let sys_prompt = build_public_qa_system_prompt(
-            &soul_md,
-            &owner_name,
-            &opts.surface,
-            opts.speaker.as_deref(),
-            opts.allow_web_search,
-            opts.style_hint.as_deref(),
-        );
+        let own_prompt = opts.system_prompt.is_some();
+        let sys_prompt = opts.system_prompt.clone().unwrap_or_else(|| {
+            build_public_qa_system_prompt(
+                &soul_md,
+                &owner_name,
+                &opts.surface,
+                opts.speaker.as_deref(),
+                opts.allow_web_search,
+                opts.style_hint.as_deref(),
+            )
+        });
 
         let base_tools: Vec<Value> = if opts.allow_web_search {
             let raw = vec![public_web_search_tool_spec()];
@@ -363,7 +371,7 @@ impl ModestyRuntime {
             .speaker
             .as_deref()
             .map(|s| sanitize_single_line(s, 64))
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty() && !own_prompt)
         {
             Some(sp) => format!(
                 "[{surface} from {sp}]: {clean_user}",

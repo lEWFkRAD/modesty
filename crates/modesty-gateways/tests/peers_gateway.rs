@@ -5,7 +5,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use modesty_core::{ModestyConfig, ModestyRuntime};
+use modesty_core::{BoxFuture, LlmTransport, ModestyConfig, ModestyRuntime, TurnCompletion};
 use modesty_gateways::peers_worker::PeerWorkerRegistry;
 use modesty_relay::{build_router as build_relay_router, RelayConfig, RelayState};
 use modesty_secrets::SecretVault;
@@ -67,6 +67,10 @@ struct TestGateway {
 
 impl TestGateway {
     async fn start() -> Self {
+        Self::start_with(None).await
+    }
+
+    async fn start_with(model: Option<Arc<ScriptedModel>>) -> Self {
         let dir = TempDir::new().unwrap();
         let cfg = ModestyConfig {
             data_dir: dir.path().to_string_lossy().to_string(),
@@ -74,6 +78,9 @@ impl TestGateway {
             ..Default::default()
         };
         let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        if let Some(model) = model {
+            rt.basalt.set_transport_override(Some(model));
+        }
         let data_dir = rt.data_dir_path();
         let state = modesty_gateways::AppState::new(rt);
         let peer_workers = state.peer_workers.clone();
@@ -650,4 +657,234 @@ async fn delete_contact_and_disabled_worker_guard() {
 
     alice.peer_workers.stop_peer_worker(&alice.data_dir).await;
     bob.peer_workers.stop_peer_worker(&bob.data_dir).await;
+}
+
+/// A model that writes whatever it was last told to, and notes the tools it was offered.
+struct ScriptedModel {
+    reply: std::sync::Mutex<String>,
+    tools_offered: std::sync::atomic::AtomicUsize,
+    turns: std::sync::atomic::AtomicUsize,
+}
+
+impl ScriptedModel {
+    fn new(reply: &str) -> Arc<Self> {
+        Arc::new(Self {
+            reply: std::sync::Mutex::new(reply.to_string()),
+            tools_offered: Default::default(),
+            turns: Default::default(),
+        })
+    }
+
+    fn say(&self, reply: &str) {
+        *self.reply.lock().unwrap() = reply.to_string();
+    }
+}
+
+impl LlmTransport for ScriptedModel {
+    fn stream_chat_with_options<'a>(
+        &'a self,
+        _model: &'a str,
+        _thinking: modesty_core::ThinkingLevel,
+        _messages: &'a [modesty_core::ChatMessage],
+        tools: &'a [Value],
+        _opts: &'a modesty_core::BasaltRequestOptions,
+        _tx: tokio::sync::mpsc::UnboundedSender<modesty_core::StreamEvent>,
+    ) -> BoxFuture<'a, anyhow::Result<TurnCompletion>> {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.tools_offered.fetch_add(tools.len(), SeqCst);
+        self.turns.fetch_add(1, SeqCst);
+        let done = TurnCompletion {
+            content: self.reply.lock().unwrap().clone(),
+            reasoning: String::new(),
+            tool_calls: Vec::new(),
+            tir_hops: Vec::new(),
+            kv_rollbacks: 0,
+            kv_tokens_reclaimed: 0,
+            kv_folds: 0,
+            kv_tokens_saved: 0,
+            prompt_tokens: 8,
+            completion_tokens: 8,
+            cached_prompt_tokens: 0,
+            reasoning_tokens: 0,
+            decode_tok_s: 1.0,
+            decode_elapsed_s: 0.1,
+            kiln_loop_passes: 0,
+            barbatos_tir_hops: None,
+            barbatos_loop_passes: None,
+            kiln_overlay_id: None,
+            kiln_loop_mode: None,
+            finish_reason: Some("stop".to_string()),
+        };
+        Box::pin(async move { Ok(done) })
+    }
+
+    fn fetch_models<'a>(
+        &'a self,
+        _fallback: &'a str,
+    ) -> BoxFuture<'a, Vec<modesty_core::ModelInfo>> {
+        Box::pin(async move { Vec::new() })
+    }
+
+    fn fetch_status<'a>(&'a self) -> BoxFuture<'a, modesty_core::BasaltStatus> {
+        Box::pin(async move { modesty_core::BasaltStatus::default() })
+    }
+
+    fn model_profile(&self, model: &str) -> modesty_core::ModelProfile {
+        modesty_core::ModelProfile::from_model_and_tir_mode(model, "kernel_merge")
+    }
+}
+
+async fn get(gw: &TestGateway, path: &str) -> Value {
+    Client::new()
+        .get(format!("{}{path}", gw.base_url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+async fn post(gw: &TestGateway, path: &str, body: Value) -> (StatusCode, Value) {
+    let resp = Client::new()
+        .post(format!("{}{path}", gw.base_url))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    (resp.status(), resp.json().await.unwrap_or(Value::Null))
+}
+
+/// Waits until `check` holds for the gateway's conversations and returns them.
+async fn threads_when(gw: &TestGateway, what: &str, check: impl Fn(&Value) -> bool) -> Value {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        let threads = get(gw, "/api/peers/threads").await["threads"].take();
+        if check(&threads) {
+            return threads;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never happened: {what}; conversations: {threads:#}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_question_gets_a_suggestion_the_owner_edits_and_later_an_automatic_answer() {
+    let relay = TestRelay::start().await;
+    let alice_model = ScriptedModel::new("On [date].");
+    let bob_model = ScriptedModel::new("NO_REPLY");
+    let alice = TestGateway::start_with(Some(alice_model.clone())).await;
+    let bob = TestGateway::start_with(Some(bob_model.clone())).await;
+    for (gw, name) in [(&alice, "Alice"), (&bob, "Bob")] {
+        let (status, _) = post(
+            gw,
+            "/api/peers/config",
+            json!({"relay_url": relay.url, "display_name": name, "allow_http_local": true, "enabled": true}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    // Bob uses Alice's invite and Alice says yes.
+    let card = get(&alice, "/api/peers/card").await["uri"].take();
+    let (status, _) = post(&bob, "/api/peers/add", json!({ "card_uri": card })).await;
+    assert_eq!(status, StatusCode::OK);
+    let bob_id = get(&bob, "/api/peers/status").await["peer_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let alice_id = get(&alice, "/api/peers/status").await["peer_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        poll_until(Duration::from_secs(5), || async {
+            get(&alice, "/api/peers/status").await["pending_inbound_count"] == 1
+        })
+        .await
+    );
+    let (status, _) = post(&alice, &format!("/api/peers/{bob_id}/approve"), json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        poll_until(Duration::from_secs(5), || async {
+            get(&bob, "/api/peers").await["contacts"][0]["status"] == "active"
+        })
+        .await
+    );
+
+    // Bob asks. Alice sees it as unread, with a reply to look over. Nothing went back.
+    let (status, sent) = post(
+        &bob,
+        &format!("/api/peers/{alice_id}/send"),
+        json!({"body": "When do the parts arrive?", "subject": "Kitchen"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let thread_id = sent["thread_id"].as_str().unwrap().to_string();
+    let threads = threads_when(&alice, "a suggestion", |t| !t[0]["suggestion"].is_null()).await;
+    assert_eq!(threads.as_array().unwrap().len(), 1);
+    assert_eq!(threads[0]["name"], "Bob");
+    assert_eq!(threads[0]["subject"], "Kitchen");
+    assert_eq!(threads[0]["unread"], 1);
+    assert_eq!(
+        threads[0]["last_message"]["body"],
+        "When do the parts arrive?"
+    );
+    assert_eq!(threads[0]["suggestion"]["body"], "On [date].");
+    assert_eq!(get(&alice, "/api/peers/status").await["unread_count"], 1);
+    assert_eq!(get(&bob, "/api/peers/status").await["unread_count"], 0);
+
+    let (status, read) = post(
+        &alice,
+        &format!("/api/peers/threads/{thread_id}/read"),
+        json!({"peer_id": bob_id, "up_to": threads[0]["last_message"]["msg_id"]}),
+    )
+    .await;
+    assert_eq!((status, &read["unread_count"]), (StatusCode::OK, &json!(0)));
+
+    // Alice fills the gap and sends.
+    let draft = threads[0]["suggestion"]["msg_id"].as_str().unwrap();
+    let approve = format!("/api/peers/messages/{draft}/approve");
+    let (status, _) = post(&alice, &approve, json!({"body": "  "})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = post(&alice, &approve, json!({"body": "On Friday."})).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = post(&alice, &approve, json!({"body": "Twice?"})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let threads = threads_when(&bob, "Alice's answer", |t| t[0]["unread"] == 1).await;
+    assert_eq!(threads[0]["last_message"]["body"], "On Friday.");
+    assert_eq!(threads[0]["last_message"]["kind"], "reply");
+    assert!(threads[0]["suggestion"].is_null());
+
+    // Now Alice lets her Modesty answer Bob by itself.
+    alice_model.say("The shop opens at nine.");
+    let resp = Client::new()
+        .patch(format!("{}/api/peers/{bob_id}", alice.base_url))
+        .json(&json!({"trust_tier": "read_answer"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let (status, _) = post(
+        &bob,
+        &format!("/api/peers/{alice_id}/send"),
+        json!({"body": "When does the shop open?"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let threads = threads_when(&bob, "an automatic answer", |t| {
+        t[0]["last_message"]["body"] == "The shop opens at nine."
+    })
+    .await;
+    assert_eq!(threads.as_array().unwrap().len(), 2);
+
+    // Two turns at Alice's, and neither had a single tool.
+    use std::sync::atomic::Ordering::SeqCst;
+    assert_eq!(alice_model.turns.load(SeqCst), 2);
+    assert_eq!(alice_model.tools_offered.load(SeqCst), 0);
+    assert_eq!(bob_model.tools_offered.load(SeqCst), 0);
 }

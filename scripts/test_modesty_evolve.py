@@ -8,6 +8,7 @@ import io
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -102,6 +103,28 @@ class ModestyEvolveTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.evolve.cmd_discard(mock.Mock(id="harness-x"))
             self.assertEqual((releases / "b").exists(), kept, phase)
+
+    def test_install_update_and_removal(self) -> None:
+        home, stubs = self.tmp / "home", self.tmp / "stubs"
+        home.mkdir()
+        stubs.mkdir()
+        for name in ("systemctl", "bwrap"):
+            (stubs / name).write_text("#!/bin/sh\n")
+            (stubs / name).chmod(0o755)
+        env = {"HOME": str(home), "PATH": f"{stubs}:{os.environ['PATH']}"}
+
+        def install(*args: str) -> set[str]:
+            subprocess.run(["bash", str(SCRIPT.with_name("install.sh")), *args], env=env, check=True,
+                           capture_output=True, timeout=60)
+            return {str(p.relative_to(home)) for p in home.rglob("*") if not p.is_dir()}
+
+        program = ".local/libexec/modesty-evolve/modesty_evolve.py"
+        files = {program, ".local/bin/modesty-evolve", ".modesty/skills/self-evolve/SKILL.md",
+                 ".config/systemd/user/modesty-evolve-recover.service"}
+        self.assertEqual(install(), files)
+        self.assertEqual((home / ".local/bin/modesty-evolve").read_bytes(), SCRIPT.read_bytes())
+        self.assertEqual(install(), files | {program + ".before"})
+        self.assertEqual(install("--remove"), set())
 
     def test_short_commit_ids(self) -> None:
         self.assertTrue(self.evolve.same(OLD[:7], OLD))

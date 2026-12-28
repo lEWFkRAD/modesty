@@ -29,7 +29,7 @@ python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' || { echo "Python 
 
 mkdir -p "$lib" "$skill" "$(dirname "$bin")" "$(dirname "$unit")"
 [[ ! -f "$lib/modesty_evolve.py" ]] || cp -p "$lib/modesty_evolve.py" "$lib/modesty_evolve.py.before"
-install -m 0755 "$here/modesty_evolve.py" "$lib/.new" && mv -f "$lib/.new" "$lib/modesty_evolve.py" "$lib/modesty_evolve.py.before"
+install -m 0755 "$here/modesty_evolve.py" "$lib/.new" && mv -f "$lib/.new" "$lib/modesty_evolve.py"
 ln -sfn "$lib/modesty_evolve.py" "$bin"
 install -m 0644 "$here/SKILL.md" "$skill/SKILL.md"
 cat >"$unit" <<UNIT

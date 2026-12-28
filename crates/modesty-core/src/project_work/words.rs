@@ -37,6 +37,14 @@ pub(super) fn plan_prompt(work: &Work, over: &[Step], is_repo: bool) -> String {
             ));
         }
     }
+    let check = match work.check.is_empty() {
+        true => String::new(),
+        false => format!(
+            "- After every step that changes files this command has to end well: {}\n  Cut the steps so \
+             that it can. The tests for something belong in the step that makes it.\n",
+            work.check
+        ),
+    };
     out.push_str(&format!(
         "\nLook at the folder first. Then split the goal into 1 to {MAX_STEPS} steps. Each step is \
          done by a different helper, who sees the goal, the step and the results of the steps it \
@@ -45,7 +53,7 @@ pub(super) fn plan_prompt(work: &Work, over: &[Step], is_repo: bool) -> String {
          - Steps that do not need each other run at the same time{}. Do not let two of those change \
          the same files.\n\
          - Say in each step what has to be there at the end, so that somebody else can check it. Ask \
-         only for files the goal needs, not for ones that come from trying it out.\n\
+         only for files the goal needs, not for ones that come from trying it out.\n{check}\
          - No steps for planning, for checking or for asking. That happens by itself.\n\n\
          Answer with the steps and nothing else, each exactly like this:\n\n\
          STEP 1: a short title\n\
@@ -412,9 +420,17 @@ pub(super) fn check_prompt(
             )
         }
     };
+    let proof = match work.check.is_empty() || !step.changes {
+        true => String::new(),
+        false => format!(
+            "\nThe command `{}` had to end well for this step, and it did. What the step needed for \
+             that, such as a test, belongs to it, also when it does not say so.\n",
+            work.check
+        ),
+    };
     format!(
         "Check the work of another helper. Change nothing.\n\n{task}\n\n\
-         The report of the helper, which is a claim and not a proof:\n<report>\n{}\n</report>\n{changes}\n\
+         The report of the helper, which is a claim and not a proof:\n<report>\n{}\n</report>\n{changes}{proof}\n\
          Is the step done? Look at the files where that tells you more than the report. Only what the step \
          asks for counts: not your taste, and not what other steps do. Work that was only claimed, a test \
          that was switched off, a part that was left out or a file left behind from trying it out means no. What \

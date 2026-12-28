@@ -800,6 +800,10 @@ async fn in_a_repository_every_helper_has_a_copy_and_the_owner_takes_the_result_
     }
     w.until_seen(|s| s.turns == 2 && s.last.contains("ls ok-*"))
         .await;
+    // Who plans and who checks know the command too, or they ask for something that can not pass it.
+    let knows = |s: &Seen| s.first.contains("ls ok-*");
+    assert_eq!(w.count(|s| s.plans() && knows(s)), 1);
+    assert_eq!(w.count(|s| s.checks() && !knows(s)), 0);
     // Nothing happened in the folder of the owner so far, and no copy is left.
     assert_eq!(sh(&shop, &["status", "--porcelain"]), "");
     assert!(!shop.join("a.txt").exists());

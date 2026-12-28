@@ -93,7 +93,7 @@ test('the wall is wired into the app and replaces the old library', () => {
   assert.match(html, /<section class="view" id="view-work"/);
   assert.match(html, /data-view="work"/);
   assert.ok(html.indexOf('src="modules/asset-stage.js"') < html.indexOf('src="modules/work-wall.js"'));
-  assert.match(app, /work: 'Work'/);
+  assert.match(app, /work: 'Pieces'/);
   assert.match(app, /WorkWall\?\.onViewChange\?\.\(name\)/);
   assert.doesNotMatch(nu, /nocturne-artifact-modal|modesty_saved_artifacts_v1/);
   assert.match(src, /sandbox="allow-scripts"/, 'page thumbnails must stay sandboxed');

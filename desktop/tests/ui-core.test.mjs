@@ -569,9 +569,9 @@ test('Turn liveness bar and output mode UI pass M-01 structure and WCAG AA contr
   const appIdx = html.indexOf('<script src="app.js"></script>');
   assert.ok(livenessIdx > 0 && outputModeIdx > 0 && appIdx > 0, 'turn-liveness.js, output-mode.js, and app.js must be loaded');
   assert.ok(livenessIdx < appIdx && outputModeIdx < appIdx, 'turn-liveness.js and output-mode.js must load before app.js');
-  const m01PillJs = read('renderer/modules/m01-pill-theme.js');
-  assert.match(m01PillJs, /id="m01-output-mode-seg"/, 'Settings menu deck must include #m01-output-mode-seg');
-  assert.match(m01PillJs, /id="m01-plain-reply-style"/, 'Settings menu deck must include #m01-plain-reply-style');
+  const strip = read('renderer/modules/side-strip.js');
+  assert.match(strip, /id="m01-output-mode-seg"/, 'The Tools list must include #m01-output-mode-seg');
+  assert.match(strip, /id="m01-plain-reply-style"/, 'The Tools list must include #m01-plain-reply-style');
   assert.doesNotMatch(html, /id="composer-output-mode-seg"/, 'Composer must not include #composer-output-mode-seg');
   assert.doesNotMatch(html, /id="topbar-output-mode-pill"/, 'Topbar must not add an extra output mode pill outside Settings');
   assert.match(html, /id="set-output-mode"/, 'Settings Appearance must include #set-output-mode');
@@ -956,9 +956,9 @@ test('Turn liveness bar and output mode UI pass M-01 structure and WCAG AA contr
   const appIdx = html.indexOf('<script src="app.js"></script>');
   assert.ok(livenessIdx > 0 && outputModeIdx > 0 && appIdx > 0, 'turn-liveness.js, output-mode.js, and app.js must be loaded');
   assert.ok(livenessIdx < appIdx && outputModeIdx < appIdx, 'turn-liveness.js and output-mode.js must load before app.js');
-  const m01PillJs = read('renderer/modules/m01-pill-theme.js');
-  assert.match(m01PillJs, /id="m01-output-mode-seg"/, 'Settings menu deck must include #m01-output-mode-seg');
-  assert.match(m01PillJs, /id="m01-plain-reply-style"/, 'Settings menu deck must include #m01-plain-reply-style');
+  const strip = read('renderer/modules/side-strip.js');
+  assert.match(strip, /id="m01-output-mode-seg"/, 'The Tools list must include #m01-output-mode-seg');
+  assert.match(strip, /id="m01-plain-reply-style"/, 'The Tools list must include #m01-plain-reply-style');
   assert.doesNotMatch(html, /id="composer-output-mode-seg"/, 'Composer must not include #composer-output-mode-seg');
   assert.doesNotMatch(html, /id="topbar-output-mode-pill"/, 'Topbar must not add an extra output mode pill outside Settings');
   assert.match(html, /id="set-output-mode"/, 'Settings Appearance must include #set-output-mode');

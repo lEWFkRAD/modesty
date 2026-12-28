@@ -508,7 +508,6 @@
         btn.classList.remove('active');
         btn.textContent = '0 bg';
         btn.setAttribute('aria-expanded', 'false');
-        if (bgPopoverOpen) closeTasksPopover();
         return;
       }
 
@@ -527,16 +526,11 @@
 
     function positionTasksPopover() {
       const pop = $('#bg-tasks-popover');
-      const btn = $('#bg-tasks-btn');
-      if (!pop || !btn) return;
-      const rect = btn.getBoundingClientRect();
-      const popW = Math.min(340, window.innerWidth - 20);
-      const left = Math.max(10, Math.min(rect.left - 8, window.innerWidth - popW - 10));
-      const bottom = Math.max(12, window.innerHeight - rect.top + 10);
-      pop.style.left = `${Math.round(left)}px`;
-      pop.style.bottom = `${Math.round(bottom)}px`;
-      pop.style.top = 'auto';
-      pop.style.right = 'auto';
+      // The list opens beside the Running button of the strip.
+      const from = $('.side-key[data-place="running"]')?.getBoundingClientRect();
+      if (!pop || !from) return;
+      pop.style.left = `${Math.round(from.right + 6)}px`;
+      pop.style.top = `${Math.round(Math.max(8, Math.min(from.top, window.innerHeight - pop.offsetHeight - 8)))}px`;
     }
 
     function renderBgTasksPopover() {
@@ -564,18 +558,18 @@
                     <span class="bg-task-elapsed">${esc(formatElapsed(task.elapsed_s))}</span>
                   </span>
                   <div class="bg-task-actions">
-                    <button type="button" class="btn-ghost btn-xs bg-task-tail-btn" data-task-id="${escA(task.id)}">Tail Log</button>
-                    <button type="button" class="btn-ghost btn-xs bg-task-kill-btn ${killLocked ? 'btn-locked' : ''}" data-task-id="${escA(task.id)}" ${killLocked ? 'disabled title="Task has already finished."' : 'title="Terminate running background task"'}>Kill</button>
+                    <button type="button" class="btn-ghost btn-xs bg-task-tail-btn" data-task-id="${escA(task.id)}">Show log</button>
+                    <button type="button" class="btn-ghost btn-xs bg-task-kill-btn ${killLocked ? 'btn-locked' : ''}" data-task-id="${escA(task.id)}" ${killLocked ? 'disabled title="Task has already finished."' : 'title="Stop this command"'}>Stop</button>
                   </div>
                 </div>
               </div>
             `;
           }).join('')
-        : '<div class="bg-task-empty">No active or recent background tasks.</div>';
+        : '<div class="bg-task-empty">Nothing runs in the background.</div>';
 
       pop.innerHTML = `
         <div class="popover-head">
-          <span>Background Tasks${activeCount > 0 ? ` (${activeCount} active)` : ''}</span>
+          <span>Commands in the background</span>
           <div class="bg-pop-head-btns">
             <button type="button" class="icon-btn-xs" id="bg-tasks-refresh-btn" title="Refresh tasks" aria-label="Refresh tasks">↻</button>
             <button type="button" class="icon-btn-xs" id="bg-tasks-close-btn" title="Close" aria-label="Close">×</button>
@@ -736,7 +730,7 @@
     async function killTask(taskId, label, btnEl) {
       if (btnEl) {
         btnEl.disabled = true;
-        btnEl.textContent = 'Killing…';
+        btnEl.textContent = 'Stopping…';
       }
       try {
         const res = await host.apiFetch(`/api/tasks/${encodeURIComponent(taskId)}/kill`, {
@@ -746,14 +740,14 @@
           const txt = await res.text().catch(() => '');
           throw new Error(txt.trim() || `HTTP ${res.status}`);
         }
-        host?.showToast?.(`Killed background task "${label || taskId}".`, 'ok');
+        host?.showToast?.(`Stopped "${label || taskId}".`, 'ok');
         await pollTasks(true);
       } catch (err) {
         if (btnEl) {
           btnEl.disabled = false;
-          btnEl.textContent = 'Kill';
+          btnEl.textContent = 'Stop';
         }
-        host?.showToast?.(`Failed to kill task: ${err?.message || 'request error'}`, 'err');
+        host?.showToast?.(`Could not stop it: ${err?.message || 'request error'}`, 'err');
       }
     }
 
@@ -1113,6 +1107,7 @@
       closeTasksPopover,
       toggleTasksPopover,
       isTasksPopoverOpen,
+      activeTasks: () => bgTasks.filter((t) => t.isActive).length,
       tailTaskLog,
       killTask,
     };

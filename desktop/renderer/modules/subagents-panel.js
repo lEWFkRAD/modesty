@@ -500,9 +500,9 @@
       backdrop.className = 'nocturne-modal-backdrop hidden';
       backdrop.setAttribute('role', 'dialog');
       backdrop.setAttribute('aria-modal', 'true');
-      backdrop.setAttribute('aria-label', 'Subagent Fleet');
+      backdrop.setAttribute('aria-label', 'Helpers');
       backdrop.innerHTML = `
-        <div class="nocturne-modal wide subagents-modal" tabindex="-1"><div class="nocturne-modal-head"><div class="subagents-modal-title-wrap"><h3>Subagent Fleet</h3><span class="subagents-modal-slots" id="sa-modal-slots">0/4 slots</span></div><div class="subagents-modal-head-actions"><button type="button" class="btn-secondary small" id="sa-modal-spawn-btn">+ Spawn</button><button type="button" class="btn-secondary small" id="sa-modal-refresh-btn">Refresh</button><button type="button" class="icon-btn" id="sa-modal-close-btn" aria-label="Close" title="Close (Esc)">×</button></div></div><div class="subagents-modal-body"><aside class="subagents-modal-list"><div class="subagents-filter-bar" id="sa-filter-bar"><button type="button" class="sa-filter-btn active" data-sa-filter="session">This Thread</button><button type="button" class="sa-filter-btn" data-sa-filter="active">Active</button><button type="button" class="sa-filter-btn" data-sa-filter="all">All</button></div><div class="subagents-list-items" id="sa-modal-list-items"></div></aside><section class="subagents-modal-detail" id="sa-modal-detail"></section></div></div>
+        <div class="nocturne-modal wide subagents-modal" tabindex="-1"><div class="nocturne-modal-head"><div class="subagents-modal-title-wrap"><h3>Helpers</h3><span class="subagents-modal-slots" id="sa-modal-slots">0/4 slots</span></div><div class="subagents-modal-head-actions"><button type="button" class="btn-secondary small" id="sa-modal-spawn-btn">+ Spawn</button><button type="button" class="btn-secondary small" id="sa-modal-refresh-btn">Refresh</button><button type="button" class="icon-btn" id="sa-modal-close-btn" aria-label="Close" title="Close (Esc)">×</button></div></div><div class="subagents-modal-body"><aside class="subagents-modal-list"><div class="subagents-filter-bar" id="sa-filter-bar"><button type="button" class="sa-filter-btn active" data-sa-filter="session">This Thread</button><button type="button" class="sa-filter-btn" data-sa-filter="active">Active</button><button type="button" class="sa-filter-btn" data-sa-filter="all">All</button></div><div class="subagents-list-items" id="sa-modal-list-items"></div></aside><section class="subagents-modal-detail" id="sa-modal-detail"></section></div></div>
       `;
       document.body.appendChild(backdrop);
 
@@ -1104,6 +1104,7 @@
       watch,
       renderSideWatcher,
       isOpen: () => state.open,
+      summary: () => state.summary,
       refresh,
       handleSubagentStart,
       handleSubagentProgress,
@@ -1125,6 +1126,7 @@
     watch: (id) => instance?.watch(id),
     renderSideWatcher: (container) => instance?.renderSideWatcher(container),
     isOpen: () => Boolean(instance?.isOpen()),
+    summary: () => instance?.summary() || {},
     refresh: (force) => instance?.refresh(force),
     handleSubagentStart: (ev, msgRow) => instance?.handleSubagentStart(ev, msgRow),
     handleSubagentProgress: (ev, msgRow) => instance?.handleSubagentProgress(ev, msgRow),

@@ -381,7 +381,7 @@
     v.innerHTML = `
       <div class="wall" id="work-wall">
         <header class="wall-head">
-          <h2 class="wall-title">Work</h2>
+          <h2 class="wall-title">Pieces</h2>
           <div class="wall-chips" role="group" aria-label="Show">
             ${FILTERS.map(([k, label]) => `<button type="button" class="wall-chip" data-wall-filter="${k}" aria-pressed="false">${esc(label)}</button>`).join('')}
           </div>

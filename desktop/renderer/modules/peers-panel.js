@@ -52,7 +52,7 @@
     const backdrop = document.createElement('div');
     backdrop.className = 'nocturne-modal-backdrop hidden';
     backdrop.innerHTML = `
-      <div class="nocturne-modal wide" role="dialog" aria-label="Peer Agents"><div class="nocturne-modal-head"><div><h3>Peer Agents</h3><div class="nocturne-modal-sub" id="peers-sub">encrypted agent-to-agent messaging</div></div><button type="button" class="icon-btn" id="peers-close" aria-label="Close" title="Close (Esc)">×</button></div><div class="peers-body" id="peers-body"><div class="peers-banner error hidden" id="peers-error-banner" role="alert"><span id="peers-error-text"></span><button type="button" class="btn-secondary small" id="peers-error-dismiss">Dismiss</button></div><div class="peers-banner info hidden" id="peers-info-banner" role="status"><span id="peers-info-text"></span></div>
+      <div class="nocturne-modal wide" role="dialog" aria-label="Connected computers"><div class="nocturne-modal-head"><div><h3>Connected computers</h3><div class="nocturne-modal-sub" id="peers-sub">encrypted agent-to-agent messaging</div></div><button type="button" class="icon-btn" id="peers-close" aria-label="Close" title="Close (Esc)">×</button></div><div class="peers-body" id="peers-body"><div class="peers-banner error hidden" id="peers-error-banner" role="alert"><span id="peers-error-text"></span><button type="button" class="btn-secondary small" id="peers-error-dismiss">Dismiss</button></div><div class="peers-banner info hidden" id="peers-info-banner" role="status"><span id="peers-info-text"></span></div>
 
           <section class="peers-section" id="peers-status-section"><div class="peers-status-grid" id="peers-status-grid"></div><div class="peers-error small hidden" id="peers-worker-error"></div></section>
 

@@ -278,7 +278,7 @@ const VALID_THEMES = ['rack', 'nocturne', 'nocturne-paper', 'instrument', 'dayli
 
 const VIEW_TITLES = {
   chat: 'Chat',
-  work: 'Work',
+  work: 'Pieces',
   memory: 'Memory',
   gateways: 'Channels',
   approvals: 'Permissions',
@@ -3643,6 +3643,7 @@ async function init() {
   window.StudioModules?.SetupWizard?.init?.(studioHost);
   window.StudioModules?.WelcomeExperience?.init?.(studioHost);
   window.StudioModules?.VoiceSight?.init?.(studioHost);
+  window.StudioModules?.SideStrip?.init?.(studioHost);
 
   $$('.nav-item').forEach((b) => { b.onclick = () => switchView(b.dataset.view); });
   $$('.subnav-tab').forEach((b) => { b.onclick = () => switchView(b.dataset.subview); });
@@ -4093,19 +4094,12 @@ async function init() {
   });
 
   // Output Mode (plain / standard / technical) synchronization
-  const OUTPUT_MODE_LABELS = {
-    plain: 'Plain (STE-100)',
-    standard: 'Standard',
-    technical: 'Technical',
-  };
   const syncOutputModeUi = (mode, plainReplyStyle) => {
     const om = window.ModestyOutputMode;
     const m = mode || om?.getOutputMode?.() || 'standard';
     const prs = plainReplyStyle !== undefined ? Boolean(plainReplyStyle) : (om?.getPlainReplyStyle?.() ?? true);
     document.body.dataset.outputMode = m;
     document.documentElement.dataset.outputMode = m;
-    const m01Val = $('#m01-output-mode-val');
-    if (m01Val) m01Val.textContent = OUTPUT_MODE_LABELS[m] || 'Standard';
     $$('#m01-output-mode-seg [data-m01-output-mode]').forEach((btn) => {
       const active = btn.dataset.m01OutputMode === m;
       btn.classList.toggle('is-active', active);

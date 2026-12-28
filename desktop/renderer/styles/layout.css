@@ -1730,7 +1730,7 @@ body[data-chrome-composer-extra="0"] #composer-think-seg, body[data-chrome-compo
 .bg-tasks-chip:hover { color: var(--text); }
 .bg-tasks-chip.active { border-color: var(--amber); background: var(--amber-dim); color: var(--amber); }
 .bg-tasks-dot { width: 5px; height: 5px; border-radius: var(--radius-pill); background: var(--amber); animation: harness-pulse 1.3s ease-in-out infinite; }
-.bg-tasks-popover { position: fixed; width: 332px; max-width: calc(100vw - 20px); z-index: var(--z-drawer); background-clip: padding-box; isolation: isolate; }
+.bg-tasks-popover { position: fixed; width: 332px; max-width: calc(100vw - 20px); z-index: 600; background-clip: padding-box; isolation: isolate; }
 .bg-pop-head-btns { display: inline-flex; align-items: center; gap: 4px; }
 .bg-tasks-list { display: flex; flex-direction: column; gap: 6px; max-height: 280px; overflow-y: auto; }
 .bg-task-empty { font-size: 12px; color: var(--text-muted); padding: 8px 4px; }

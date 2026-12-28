@@ -12,7 +12,7 @@
     // Model & System
     { trigger: 'model', title: 'Switch Model & Favorites (Ctrl+M)', cat: 'System', summary: 'Open searchable model picker, or type /model <name> [effort]', special: 'models' },
     { trigger: 'effort', title: 'Set Thinking Effort', cat: 'System', summary: 'Switch reasoning effort: /effort off|low|medium|high|max', template: '/effort ' },
-    { trigger: 'library', title: 'Open Work', cat: 'System', summary: 'Everything Modesty has made, from every chat', special: 'artifacts' },
+    { trigger: 'library', title: 'Open Pieces', cat: 'System', summary: 'Everything Modesty has made, from every chat', special: 'artifacts' },
     // Create & Visuals
     { trigger: 'html', title: 'Interactive HTML App', cat: 'Create', summary: 'Self-contained HTML/CSS/JS app rendered inline', template: 'Build a clean, self-contained interactive HTML/CSS/JS mini-app in a single ```html code block (dark theme, zero external CDN dependencies) for: ' },
     { trigger: 'svg', title: 'SVG Diagram / Visual', cat: 'Create', summary: 'Crisp inline SVG diagram, architecture chart, or graphic', template: 'Create a crisp, clean vector graphic in a single ```svg code block with clear labels and generous padding for: ' },
@@ -362,8 +362,8 @@
     btn.type = 'button';
     btn.id = 'artifacts-toggle-btn';
     btn.className = 'icon-btn';
-    btn.title = 'Work (Ctrl+Shift+A)';
-    btn.setAttribute('aria-label', 'Work');
+    btn.title = 'Pieces (Ctrl+Shift+A)';
+    btn.setAttribute('aria-label', 'Pieces');
     btn.innerHTML = `<svg viewBox="0 0 16 16" width="15" height="15"><rect x="2" y="2.5" width="12" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M2 9.5h3.5l1 1.5h3l1-1.5H14" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>`;
     btn.addEventListener('click', () => openWork());
     if (splitBtn) splitBtn.insertAdjacentElement('beforebegin', btn);

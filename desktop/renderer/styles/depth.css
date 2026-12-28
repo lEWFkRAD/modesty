@@ -215,6 +215,7 @@ html body[data-theme] .theme-card.active { box-shadow: var(--depth-raise-1), 0 0
 
 /* ── Height 3: menus, palette, dialogs, notices ───────────────────────── */
 html body[data-theme] .m01-exp-pill .m01-exp-deck,
+html body[data-theme] .side-deck,
 html body[data-theme] .omnibox-modal,
 html body[data-theme] .nocturne-modal,
 html body[data-theme] .studio-popover,

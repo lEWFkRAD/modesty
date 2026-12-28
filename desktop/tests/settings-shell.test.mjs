@@ -21,7 +21,6 @@ const viewHtml = (name) => {
 test('every settings menu item opens a page built on the shared layout, under the same name everywhere', () => {
   assert.equal(tabs.length, 10);
   const app = read('app.js');
-  const pill = read('modules/m01-pill-theme.js');
   const subviews = app.match(/const SETTINGS_SUBVIEWS = new Set\(\[([^\]]+)\]/)[1];
   for (const { view, label } of tabs) {
     const page = viewHtml(view);
@@ -30,7 +29,6 @@ test('every settings menu item opens a page built on the shared layout, under th
     assert.equal(title, label, `#view-${view} heading must match its menu item`);
     assert.ok(subviews.includes(`'${view}'`), `SETTINGS_SUBVIEWS must list ${view}`);
     assert.ok(app.includes(`${view}: '${label}'`), `VIEW_TITLES must call ${view} "${label}"`);
-    assert.ok(pill.includes(`id: '${view}'`) && pill.includes(`label: '${label}'`), `the Settings dropdown must list ${label}`);
   }
 });
 

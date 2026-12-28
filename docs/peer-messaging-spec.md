@@ -157,10 +157,15 @@ To claim a mailbox for `peer_id` without passwords:
 5. **`PUT`, `GET`, `DELETE /v1/links/:id`** and **`GET /join/:name`**, **`GET /join-files/:build/:file`**
    - A team's link and the page behind it, see 9.6. `PUT` and `DELETE` need a mailbox token, and a link belongs to whoever stored it first. At most 200 links for each owner.
 
+6. **`POST /v1/reports`**
+   - Somebody reports a person, or something Modesty wrote. Needs no token, so that every phone can do it.
+   - Body: `about` (`person` or `answer`), `reason` (`hate`, `sexual`, `child`, `danger`, `spam`, `false`, `other`), and optionally `note`, `who_id`, `who_name`, `place_id`, `place_name`, `quotes` (`[{text, at}]`) and `app`. At most 128 KiB.
+   - This is the one thing the relay can read. It holds only what the person chose to show, and not the address it came from. Reports are deleted after a year. `modesty-relay --show-reports` prints them, `--forget-report NUMBER` deletes one.
+
 ### 5.3 Abuse & Quota Controls on Relay
 
 - Optional `RELAY_ALLOWED_PEERS` or invite-token registration gate for private/firm relays.
-- Per-IP sliding-window rate limit on `POST /v1/envelopes` (default 30 req/min), on signing in (120 requests a minute, which is 60 sign-ins) and on opening a link (120 a minute). The last two are that high because a whole club can sit behind one address, together with the computer its team lives on.
+- Per-IP sliding-window rate limit on `POST /v1/envelopes` (default 30 req/min), on signing in (120 requests a minute, which is 60 sign-ins) and on opening a link (120 a minute). Both of these are that high because a whole club can sit behind one address, together with the computer its team lives on. On `POST /v1/reports` it is 5 a minute, and at most 5,000 reports wait to be read.
 - Per-recipient mailbox cap (500 messages / 32 MiB) and hard 7-day TTL sweeper.
 - Optional recipient-signed sender allowlist digest pushed to the relay later (v1.1) so spam from unknown senders is rejected at the relay edge before consuming mailbox quota.
 

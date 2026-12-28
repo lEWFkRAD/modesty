@@ -1268,3 +1268,42 @@ async fn e2e_a_whole_club_signs_in_from_one_address() {
         authenticate(&client, &relay, &PeerIdentity::generate()).await;
     }
 }
+
+#[tokio::test]
+async fn reports_come_in_without_signing_in_and_are_limited() {
+    let relay = TestRelay::start_default().await;
+    let url = format!("{}/v1/reports", relay.base_url);
+    let client = Client::new();
+    let send = |body: Value| client.post(&url).json(&body).send();
+
+    let fine = json!({
+        "about": "person", "reason": "hate", "who_id": "m1_sam", "who_name": "Sam",
+        "place_name": "Garden", "note": "since Monday",
+        "quotes": [{"text": "something nasty", "at": 1_800_000_000}], "app": "Android 84",
+    });
+    assert_eq!(send(fine.clone()).await.unwrap().status(), StatusCode::OK);
+    let answer = json!({"about": "answer", "reason": "danger", "quotes": [{"text": "x"}]});
+    assert_eq!(send(answer).await.unwrap().status(), StatusCode::OK);
+
+    // About nobody, and an answer without the answer.
+    for bad in [
+        json!({"about": "person", "reason": "hate"}),
+        json!({"about": "answer", "reason": "hate"}),
+    ] {
+        assert_eq!(send(bad).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(send(fine.clone()).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        send(fine).await.unwrap().status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+
+    let store = modesty_relay::RelayStore::open(&relay._dir.path().join("relay.db")).unwrap();
+    assert_eq!(store.reports().unwrap().len(), 3);
+    let text = modesty_relay::show_reports(&store).unwrap();
+    assert!(text.contains("Sam (m1_sam)") && text.contains("something nasty"));
+    assert!(
+        !text.contains("127.0.0.1"),
+        "where it came from is not kept"
+    );
+}

@@ -2,6 +2,7 @@
 //! (see `docs/peer-messaging-spec.md`, section 5).
 
 mod links;
+mod reports;
 pub mod store;
 mod updates;
 
@@ -44,7 +45,10 @@ fn lock_or_recover<'a, T>(mutex: &'a Mutex<T>, name: &'static str) -> std::sync:
     })
 }
 
-pub use store::{EnqueueOutcome, LinkOutcome, RelayStore, StoredEnvelope, StoredLink};
+pub use reports::show_reports;
+pub use store::{
+    EnqueueOutcome, LinkOutcome, RelayStore, StoredEnvelope, StoredLink, StoredReport,
+};
 
 const CHALLENGE_TTL_SECS: u64 = 60;
 const SESSION_TTL_SECS: u64 = 3600;
@@ -60,6 +64,8 @@ const SWEEP_INTERVAL_SECS: u64 = 60;
 const RATE_WINDOW_SECS: u64 = 60;
 /// How often one address may open a team's link. A whole club can sit behind one address.
 const LINK_RATE_LIMIT_PER_MIN: u32 = 120;
+/// How many reports one address may send.
+const REPORT_RATE_LIMIT_PER_MIN: u32 = 5;
 const SMALL_JSON_BODY_LIMIT: usize = 64 * 1024;
 
 /// Configuration for the `modesty-relay` HTTP/SSE server.
@@ -139,6 +145,7 @@ pub struct RelayState {
     auth_rate_limiter: Mutex<HashMap<String, VecDeque<Instant>>>,
     mailbox_rate_limiter: Mutex<HashMap<String, VecDeque<Instant>>>,
     link_rate_limiter: Mutex<HashMap<String, VecDeque<Instant>>>,
+    report_rate_limiter: Mutex<HashMap<String, VecDeque<Instant>>>,
     notifiers: Mutex<HashMap<String, Arc<Notify>>>,
 }
 
@@ -166,6 +173,7 @@ impl RelayState {
             auth_rate_limiter: Mutex::new(HashMap::new()),
             mailbox_rate_limiter: Mutex::new(HashMap::new()),
             link_rate_limiter: Mutex::new(HashMap::new()),
+            report_rate_limiter: Mutex::new(HashMap::new()),
             notifiers: Mutex::new(HashMap::new()),
         }
     }
@@ -264,6 +272,15 @@ impl RelayState {
         Self::check_window_limit(&self.link_rate_limiter, client_key, LINK_RATE_LIMIT_PER_MIN)
     }
 
+    /// Sliding-window per-IP rate limit check for `POST /v1/reports`.
+    fn check_report_rate_limit(&self, client_key: &str) -> bool {
+        Self::check_window_limit(
+            &self.report_rate_limiter,
+            client_key,
+            REPORT_RATE_LIMIT_PER_MIN,
+        )
+    }
+
     /// Sliding-window per-recipient mailbox rate limit check for `POST /v1/envelopes`.
     fn check_mailbox_rate_limit(&self, recipient: &str) -> bool {
         let effective_limit = if self.config.mailbox_rate_limit_per_min == 0 {
@@ -308,6 +325,8 @@ impl RelayState {
         let now_ts = chrono::Utc::now().timestamp();
         let expired_envelopes = self.store.sweep_expired(now_ts)?;
         self.store.sweep_links(now_ts)?;
+        self.store
+            .sweep_reports(now_ts - reports::KEEP_REPORTS_SECS)?;
         let now = Instant::now();
 
         let expired_challenges = {
@@ -334,6 +353,7 @@ impl RelayState {
                 &self.auth_rate_limiter,
                 &self.mailbox_rate_limiter,
                 &self.link_rate_limiter,
+                &self.report_rate_limiter,
             ] {
                 let mut map = lock_or_recover(limiter, "rate_limiter");
                 pruned += prune_rate_map(&mut map, cutoff);
@@ -415,6 +435,7 @@ pub fn build_router(state: Arc<RelayState>) -> Router {
     Router::new()
         .merge(envelope_route)
         .merge(control_routes)
+        .merge(reports::routes())
         .with_state(state)
 }
 

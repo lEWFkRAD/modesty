@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use modesty_relay::{build_router, spawn_sweeper, RelayConfig, RelayState};
+use modesty_relay::{
+    build_router, show_reports, spawn_sweeper, RelayConfig, RelayState, RelayStore,
+};
 use tokio::net::TcpListener;
 
 #[derive(Debug, Parser)]
@@ -42,6 +44,14 @@ struct Cli {
     /// Optional comma-separated trusted reverse-proxy IPs whose CF-Connecting-IP / X-Forwarded-For headers are honored (env: RELAY_TRUSTED_PROXIES)
     #[arg(long)]
     trusted_proxies: Option<String>,
+
+    /// Print what people reported, then stop. Works while the relay runs.
+    #[arg(long)]
+    show_reports: bool,
+
+    /// Delete the report with this number, then stop
+    #[arg(long, value_name = "NUMBER")]
+    forget_report: Option<i64>,
 }
 
 fn resolve_arg_or_env(cli_val: String, default_val: &str, env_key: &str) -> String {
@@ -100,6 +110,19 @@ async fn main() -> Result<()> {
     } else {
         cli.db
     };
+
+    if cli.show_reports || cli.forget_report.is_some() {
+        anyhow::ensure!(db_path.exists(), "no database at {}", db_path.display());
+        let store = RelayStore::open(&db_path)?;
+        if let Some(id) = cli.forget_report {
+            anyhow::ensure!(store.forget_report(id)?, "there is no report {id}");
+            println!("Report {id} is deleted.");
+        }
+        if cli.show_reports {
+            print!("{}", show_reports(&store)?);
+        }
+        return Ok(());
+    }
 
     let public_host = resolve_arg_or_env(cli.public_host, "localhost", "RELAY_PUBLIC_HOST");
     let allowed_peers = parse_allowed_peers(cli.allowed_peers);

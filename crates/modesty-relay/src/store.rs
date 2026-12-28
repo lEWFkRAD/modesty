@@ -49,6 +49,14 @@ pub struct StoredLink {
     pub sealed: String,
 }
 
+/// What somebody reported, as it came in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredReport {
+    pub id: i64,
+    pub created_at: i64,
+    pub body: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkOutcome {
     Kept,
@@ -112,7 +120,12 @@ impl RelayStore {
                 sealed     TEXT NOT NULL,
                 expires_at INTEGER NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS idx_links_owner ON links (owner);",
+            CREATE INDEX IF NOT EXISTS idx_links_owner ON links (owner);
+            CREATE TABLE IF NOT EXISTS reports (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at INTEGER NOT NULL,
+                body       TEXT NOT NULL
+            );",
         )
         .context("initialize relay schema")?;
 
@@ -383,6 +396,59 @@ impl RelayStore {
         let conn = lock_or_recover(&self.conn, "relay store");
         conn.execute("DELETE FROM links WHERE expires_at <= ?1", params![now_ts])
             .context("sweep old links")
+    }
+
+    /// Keep a report and give back its number, or `None` when `max` of them wait already.
+    pub fn put_report(&self, body: &str, now_ts: i64, max: usize) -> Result<Option<i64>> {
+        let conn = lock_or_recover(&self.conn, "relay store");
+        let max = i64::try_from(max).unwrap_or(i64::MAX);
+        let kept = conn
+            .execute(
+                "INSERT INTO reports (created_at, body)
+                 SELECT ?1, ?2 WHERE (SELECT COUNT(*) FROM reports) < ?3",
+                params![now_ts, body, max],
+            )
+            .context("keep report")?;
+        Ok((kept == 1).then(|| conn.last_insert_rowid()))
+    }
+
+    /// All reports, the oldest first.
+    pub fn reports(&self) -> Result<Vec<StoredReport>> {
+        let conn = lock_or_recover(&self.conn, "relay store");
+        let mut find = conn
+            .prepare("SELECT id, created_at, body FROM reports ORDER BY id")
+            .context("prepare reports")?;
+        let all = find
+            .query_map([], |row| {
+                Ok(StoredReport {
+                    id: row.get(0)?,
+                    created_at: row.get(1)?,
+                    body: row.get(2)?,
+                })
+            })
+            .context("read reports")?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .context("read reports")?;
+        Ok(all)
+    }
+
+    /// Delete one report. `false` when there is none with this number.
+    pub fn forget_report(&self, id: i64) -> Result<bool> {
+        let conn = lock_or_recover(&self.conn, "relay store");
+        let gone = conn
+            .execute("DELETE FROM reports WHERE id = ?1", params![id])
+            .context("forget report")?;
+        Ok(gone == 1)
+    }
+
+    /// Delete the reports that came in before `before_ts`.
+    pub fn sweep_reports(&self, before_ts: i64) -> Result<usize> {
+        let conn = lock_or_recover(&self.conn, "relay store");
+        conn.execute(
+            "DELETE FROM reports WHERE created_at < ?1",
+            params![before_ts],
+        )
+        .context("sweep old reports")
     }
 
     /// Delete all envelopes whose `expires_at <= now_ts`.

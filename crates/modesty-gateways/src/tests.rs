@@ -2416,6 +2416,32 @@ async fn api_sessions_records_returns_and_persists_origin() {
     assert_eq!(origin_of(&id_fallback).as_deref(), Some("fallback-host"));
     assert_eq!(origin_of(&id_bad).as_deref(), Some("lenient-host"));
 
+    // 7b. The list also says what was said last. Nothing yet means null.
+    {
+        let store = modesty_core::SessionStore::open(&data_dir.join("sessions.db")).unwrap();
+        store
+            .append_message(
+                &id_hdr,
+                &serde_json::from_value(
+                    json!({ "role": "assistant", "content": "**Ready.** Tell me what to change." }),
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+    let raw: Vec<Value> = client
+        .get(format!("{base}/api/sessions"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let line_of = |id: &str| raw.iter().find(|s| s["id"] == id).unwrap()["last_line"].clone();
+    assert_eq!(line_of(&id_hdr), "Ready. Tell me what to change.");
+    assert_eq!(line_of(&id_empty), Value::Null);
+
     // 8. Survives runtime restart (re-read from sessions.db on disk)
     server.abort();
     let store = modesty_core::SessionStore::open(&data_dir.join("sessions.db")).unwrap();

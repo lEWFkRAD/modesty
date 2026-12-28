@@ -5,6 +5,10 @@
 //! passes them on. So the people in a project only have to be connected with the one who started
 //! it, and a Modesty that was switched off asks for what came after the last number it has.
 //!
+//! A team is a project without an end that has projects of its own. Whoever is in the team is in
+//! all of them. The one who started the team keeps the logs of its projects too, because only
+//! that Modesty is connected with everybody.
+//!
 //! [`MessageKind::Project`]: crate::MessageKind::Project
 
 use serde::{Deserialize, Serialize};
@@ -21,8 +25,8 @@ pub const MAX_PIECE_NAME_CHARS: usize = 96;
 pub const MAX_PIECE_BYTES: u64 = 4 * 1024 * 1024;
 /// Pieces travel in parts of this size: base64 and encryption still fit one envelope.
 pub const PIECE_PART_BYTES: usize = 120 * 1024;
-/// Most people in one project, the one who started it included.
-pub const MAX_PROJECT_PEOPLE: u32 = 12;
+/// Most people in one project or team, the one who started it included.
+pub const MAX_PROJECT_PEOPLE: u32 = 30;
 
 /// One change to a project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +88,11 @@ pub enum ProjectChange {
     Renamed {
         title: String,
     },
+    /// In the log of a team: someone started a project in it.
+    Started {
+        project: String,
+        title: String,
+    },
     /// Something a newer version knows. Kept in the log so the numbers stay whole.
     #[serde(other)]
     Unknown,
@@ -137,6 +146,7 @@ impl ProjectChange {
             Self::Joined { .. } => "joined",
             Self::Left { .. } => "left",
             Self::Renamed { .. } => "renamed",
+            Self::Started { .. } => "started",
             Self::Unknown => "unknown",
         }
     }
@@ -152,6 +162,7 @@ impl ProjectChange {
                 | Self::Request { .. }
                 | Self::RequestSet { .. }
                 | Self::Piece { .. }
+                | Self::Started { .. }
         )
     }
 
@@ -224,6 +235,12 @@ impl ProjectChange {
             Self::Renamed { title } => {
                 check_text(title, MAX_PROJECT_TITLE_CHARS, "title is empty or too long")
             }
+            Self::Started { project, title } => {
+                if !is_project_id_shape(project) {
+                    return Err(bad("bad project id"));
+                }
+                check_text(title, MAX_PROJECT_TITLE_CHARS, "title is empty or too long")
+            }
             Self::Unknown => Ok(()),
         }
     }
@@ -246,9 +263,12 @@ pub enum ProjectNote {
     /// To a contact: do you want to be in this project?
     Invite {
         title: String,
-        /// A standing room instead of a project. Works the same; only shown under another word.
+        /// A team instead of a project.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         room: bool,
+        /// The team this project belongs to. Who is in that team needs no question.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team: Option<String>,
     },
     Accept,
     Decline,
@@ -315,7 +335,10 @@ impl ProjectNote {
         let note: Self = serde_json::from_str(&payload.body)?;
         let mut part = Vec::new();
         match &note {
-            Self::Invite { title, .. } => {
+            Self::Invite { title, team, .. } => {
+                if team.as_deref().is_some_and(|t| !is_project_id_shape(t)) {
+                    return Err(bad("bad team id"));
+                }
                 check_text(title, MAX_PROJECT_TITLE_CHARS, "title is empty or too long")?;
             }
             Self::Events { events, .. } => {

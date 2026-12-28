@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use chrono::Utc;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -932,6 +932,32 @@ impl SessionStore {
         .await
     }
 
+    /// The start of the last thing said in each of these chats, and whether the owner said it. A
+    /// chat with nothing said yet is missing.
+    pub async fn last_words(&self, ids: &[String]) -> Result<HashMap<String, (bool, String)>> {
+        let ids = ids.to_vec();
+        self.with_reader(move |conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT role, substr(content, 1, 600) FROM messages
+                 WHERE session_id = ?1 AND role IN ('user', 'assistant') AND trim(content) <> ''
+                 ORDER BY id DESC LIMIT 1",
+            )?;
+            let mut out = HashMap::with_capacity(ids.len());
+            for id in ids {
+                let last = stmt
+                    .query_row(params![id], |r| {
+                        Ok((r.get::<_, String>(0)? == "user", r.get(1)?))
+                    })
+                    .optional()?;
+                if let Some(last) = last {
+                    out.insert(id, last);
+                }
+            }
+            Ok(out)
+        })
+        .await
+    }
+
     /// Search within a single session's verbatim history in `sessions.db` using FTS5
     /// (with automatic case-insensitive substring fallback for punctuation/path queries).
     /// Returns `(total_user_turns, hits)`.
@@ -1650,6 +1676,42 @@ mod tests {
 
         release_tx.send(()).unwrap();
         holder.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn last_words_are_what_was_said_not_what_a_tool_wrote() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(&tmp.path().join("sessions.db")).unwrap();
+        {
+            let conn = store.conn.lock().unwrap_or_else(|e| e.into_inner());
+            let said = [
+                ("a", "user", "How much is it?"),
+                ("a", "assistant", "About 340."),
+                ("a", "tool", "exit code 0"),
+                ("a", "assistant", " "),
+                ("b", "assistant", "Done."),
+                ("b", "user", "Thanks"),
+            ];
+            for id in ["a", "b", "c"] {
+                conn.execute(
+                    "INSERT INTO sessions(id, title, created_at, updated_at) VALUES (?1, ?1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                    params![id],
+                )
+                .unwrap();
+            }
+            for (id, role, text) in said {
+                conn.execute(
+                    "INSERT INTO messages(session_id, role, content, created_at) VALUES (?1, ?2, ?3, '2026-01-01T00:00:00Z')",
+                    params![id, role, text],
+                )
+                .unwrap();
+            }
+        }
+        let ids = ["a", "b", "c", "gone"].map(String::from);
+        let last = store.last_words(&ids).await.unwrap();
+        assert_eq!(last.get("a"), Some(&(false, "About 340.".to_string())));
+        assert_eq!(last.get("b"), Some(&(true, "Thanks".to_string())));
+        assert_eq!(last.len(), 2);
     }
 
     #[tokio::test]

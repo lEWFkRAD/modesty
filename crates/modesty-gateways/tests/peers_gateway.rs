@@ -1069,6 +1069,15 @@ async fn two_people_share_a_project_from_the_link_to_the_last_to_do() {
         (&seen["pieces"][0]["name"], &seen["pieces"][0]["by"]),
         (&json!("plan.png"), &json!("Maya"))
     );
+    // The same picture is the face of the project in the list.
+    let all = get(&jeff, "/api/people").await;
+    let row = all["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["type"] == "project")
+        .unwrap();
+    assert_eq!(row["picture"], seen["pieces"][0]["path"]);
     let mut file = reqwest::Url::parse(&format!("{}/api/file", jeff.base_url)).unwrap();
     file.query_pairs_mut()
         .append_pair("path", seen["pieces"][0]["path"].as_str().unwrap());
@@ -1192,6 +1201,60 @@ async fn two_people_share_a_project_from_the_link_to_the_last_to_do() {
     )
     .await;
     assert_eq!(seen["room"], true);
+
+    // The garden is a team. Maya starts a project in it, and Jeff's Modesty puts both of them in.
+    let roses = yes(
+        &maya,
+        "/api/people/projects",
+        json!({"title": "Roses", "team": garden}),
+    )
+    .await;
+    assert_eq!(roses["ready"], false);
+    let roses = roses["id"].as_str().unwrap();
+    for (gw, line) in [(&maya, "You started Roses"), (&jeff, "Maya started Roses")] {
+        let seen = when(
+            gw,
+            &format!("/api/people/projects/{garden}"),
+            "roses",
+            |v| v["projects"][0]["state"] == "active",
+        )
+        .await;
+        assert_eq!(
+            (&seen["projects"][0]["name"], &seen["starting"]),
+            (&json!("Roses"), &json!([]))
+        );
+        let last = seen["talk"].as_array().unwrap().last().unwrap();
+        assert_eq!(
+            (&last["type"], &last["text"], &last["project"]),
+            (&json!("started"), &json!("Roses"), &json!(roses))
+        );
+        let list = get(gw, "/api/people").await["list"].take();
+        let list = list.as_array().unwrap();
+        let team = list.iter().position(|e| e["id"] == garden).unwrap();
+        assert_eq!(list[team]["line"], line);
+        assert_eq!(list[team + 1]["id"], roses, "right behind its team");
+        assert_eq!(list[team + 1]["team"], garden);
+        assert!(list[team + 1]["people"].as_array().unwrap().len() == 1);
+    }
+    let inside = get(&jeff, &format!("/api/people/projects/{roses}")).await;
+    assert_eq!(inside["team"], json!({"id": garden, "title": "Garden"}));
+    assert_eq!(inside["may_invite"], true);
+    let link = get(&jeff, &format!("/api/people/invite?project={roses}")).await["link"].take();
+    let link = link.as_str().unwrap();
+    assert!(link.ends_with("&project=Garden&team=1"), "{link}");
+    for wrong in [
+        json!({"title": "Soil", "team": roses}),
+        json!({"title": "Soil", "team": garden, "people": [maya_id]}),
+    ] {
+        let (status, _) = post(&jeff, "/api/people/projects", wrong).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    yes(
+        &jeff,
+        &format!("/api/people/projects/{garden}/read"),
+        json!({"up_to": 99}),
+    )
+    .await;
 
     // Asked by name, Maya decides herself.
     let shed = yes(

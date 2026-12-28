@@ -186,6 +186,18 @@ async fn two_computers_share_one_main() {
         ["only for the laptop", "Reply 3."]
     );
     assert!(texts(&home.chats, &old_main).await.is_empty());
+    // Both rows say what was said last, also the one of Main, which only its home knows.
+    // The laptop asks for it again after a moment.
+    tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
+    let (_, list) = answer(laptop.get("/api/sessions")).await;
+    let line_of = |id: &str| {
+        let mut rows = list.as_array().unwrap().iter();
+        rows.find(|s| s["id"] == id).unwrap()["last_line"].clone()
+    };
+    assert_eq!(
+        (line_of(&id), line_of(&old_main)),
+        (json!("Reply 2."), json!("Reply 3."))
+    );
     assert!(!model.prompts()[2].contains("on another computer"));
 
     // The home goes away, and the laptop starts again meanwhile. Nothing meant for Main lands in

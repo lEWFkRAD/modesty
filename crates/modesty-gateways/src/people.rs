@@ -134,6 +134,7 @@ impl Names {
                 format!("{who} asked {}: {}", self.of(asked), first_line(text))
             }
             ProjectChange::Joined { .. } => format!("{who} joined"),
+            ProjectChange::Started { title, .. } => format!("{who} started {title}"),
             _ => String::new(),
         }
     }
@@ -207,6 +208,9 @@ fn project_entry(store: &PeerStore, me: &str, p: &Project) -> modesty_peer::Resu
         "id": p.project_id,
         "name": p.title,
         "room": p.room,
+        "team": p.team,
+        // The newest picture in it, as a file of this gateway.
+        "picture": store.project_picture(&p.project_id)?,
         "state": state,
         "line": line,
         "at": last.map_or(p.created_at, |e| e.created_at),
@@ -391,6 +395,38 @@ fn cards(
     Ok(out)
 }
 
+/// Who asks something comes first, then the latest. A team stands where its latest news puts it,
+/// with its projects right behind it.
+fn put_in_order(list: &mut [Value]) {
+    let at = |v: &Value| v["at"].as_i64().unwrap_or(0);
+    let teams: std::collections::HashSet<String> = list
+        .iter()
+        .filter(|v| v["room"] == true)
+        .filter_map(|v| v["id"].as_str().map(str::to_string))
+        .collect();
+    // The team an entry stands with, or itself.
+    let group = |v: &Value| {
+        let team = v["team"].as_str().filter(|t| teams.contains(*t));
+        team.or(v["id"].as_str()).unwrap_or_default().to_string()
+    };
+    let mut latest: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+    for v in list.iter() {
+        let newest = latest.entry(group(v)).or_insert(i64::MIN);
+        *newest = at(v).max(*newest);
+    }
+    list.sort_by_cached_key(|v| {
+        let group = group(v);
+        (
+            v["state"] != "asks",
+            std::cmp::Reverse(latest[&group]),
+            // Before the rest, so that two teams with news in the same second stay apart.
+            group.clone(),
+            v["id"].as_str() != Some(group.as_str()),
+            std::cmp::Reverse(at(v)),
+        )
+    });
+}
+
 /// `GET /api/people`: everyone the owner knows, their projects, and what waits for them.
 pub async fn api_people(State(rt): State<Arc<ModestyRuntime>>) -> Reply {
     let cfg = load_peer_config(&rt.data_dir_path());
@@ -412,13 +448,7 @@ pub async fn api_people(State(rt): State<Arc<ModestyRuntime>>) -> Reply {
         for p in &projects {
             list.push(project_entry(&store, me, p)?);
         }
-        // Who asks something comes first, then the latest.
-        list.sort_by_key(|v| {
-            (
-                v["state"] != "asks",
-                std::cmp::Reverse(v["at"].as_i64().unwrap_or(0)),
-            )
-        });
+        put_in_order(&mut list);
         let unread: u64 = list.iter().filter_map(|v| v["unread"].as_u64()).sum();
         let cards = cards(&store, me, &contacts, &projects)?;
         Ok(json!({ "list": list, "cards": cards, "unread": unread }))
@@ -475,7 +505,8 @@ pub async fn api_people_start(
 
 #[derive(Debug, Default, Deserialize)]
 pub struct InviteQuery {
-    /// The project the link leads to. Without it, the link only connects two people.
+    /// The project or team the link leads to. A project of a team leads to the team. Without
+    /// it, the link only connects two people.
     pub project: Option<String>,
 }
 
@@ -485,7 +516,7 @@ pub async fn api_people_invite(
     Query(q): Query<InviteQuery>,
 ) -> Reply {
     let project = match q.project.as_deref() {
-        Some(id) => Some(hosted_project(&rt, id)?),
+        Some(id) => Some(door(&rt, id)?),
         None => None,
     };
     let (card, mut link) = mint_card_for_runtime(&rt, &CardQuery::default())
@@ -497,6 +528,9 @@ pub async fn api_people_invite(
         let title: String = url::form_urlencoded::byte_serialize(p.title.as_bytes()).collect();
         link.push_str("&project=");
         link.push_str(&title.replace('+', "%20"));
+        if p.room {
+            link.push_str("&team=1");
+        }
     }
     let svg = render_card_qr_svg(&link).map_err(|(status, message)| Fail(status, message))?;
     done(json!({
@@ -725,6 +759,12 @@ fn hosted_project(rt: &ModestyRuntime, id: &str) -> std::result::Result<Project,
     Ok(project)
 }
 
+/// Where people are asked to come in: the project itself, or the team it belongs to.
+fn door(rt: &ModestyRuntime, id: &str) -> std::result::Result<Project, Fail> {
+    let project = my_project(rt, id)?;
+    hosted_project(rt, project.team.as_deref().unwrap_or(id))
+}
+
 fn title_of(raw: &str) -> std::result::Result<String, Fail> {
     let title = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     if title.is_empty() || title.chars().count() > MAX_PROJECT_TITLE_CHARS {
@@ -739,8 +779,11 @@ pub struct NewProjectReq {
     /// People to ask, by id.
     #[serde(default)]
     pub people: Vec<String>,
+    /// A team instead of a project.
     #[serde(default)]
     pub room: bool,
+    /// The team the project belongs to. Everyone in it is in the project.
+    pub team: Option<String>,
 }
 
 /// `POST /api/people/projects`
@@ -749,6 +792,22 @@ pub async fn api_project_new(
     Json(req): Json<NewProjectReq>,
 ) -> Reply {
     let title = title_of(&req.title)?;
+    if let Some(team) = &req.team {
+        if req.room || !req.people.is_empty() || !my_project(&rt, team)?.room {
+            return Err(bad("a project in a team has the people of the team"));
+        }
+        let project = Uuid::new_v4().simple().to_string();
+        let what = ProjectChange::Started {
+            project: project.clone(),
+            title,
+        };
+        projects::change(&rt, team, what, false)
+            .map_err(|_| bad("this team has too many projects"))?;
+        // It is there at once for the one who started the team. The others wait for that
+        // person's computer.
+        let there = open(&rt)?.1.get_project(&project)?.is_some();
+        return done(json!({ "id": project, "ready": there }));
+    }
     let my_name = load_peer_config(&rt.data_dir_path()).display_name;
     let (identity, store) = open(&rt)?;
     let me = identity.peer_id();
@@ -762,7 +821,7 @@ pub async fn api_project_new(
         store.invite_to_project(me, &project.project_id, contact)?;
     }
     projects::changed();
-    done(json!({ "id": project.project_id }))
+    done(json!({ "id": project.project_id, "ready": true }))
 }
 
 fn piece_json(store: &PeerStore, names: &Names, project_id: &str, e: &ProjectEvent) -> Value {
@@ -810,6 +869,10 @@ fn talk_json(store: &PeerStore, names: &Names, project_id: &str, e: &ProjectEven
             out["who_name"] = json!(names.of(who));
         }
         ProjectChange::Renamed { title } => out["text"] = json!(title),
+        ProjectChange::Started { project, title } => {
+            out["text"] = json!(title);
+            out["project"] = json!(project);
+        }
         _ => {}
     }
     out
@@ -858,11 +921,25 @@ pub async fn api_project(State(rt): State<Arc<ModestyRuntime>>, Path(id): Path<S
             .iter()
             .map(|e| piece_json(&store, &names, &id, e))
             .collect();
-        let (mut sending, mut drafts) = (Vec::new(), Vec::new());
+        let projects = store
+            .team_projects(&id)?
+            .iter()
+            .map(|p| project_entry(&store, me, p))
+            .collect::<modesty_peer::Result<Vec<_>>>()?;
+        let team = match &project.team {
+            Some(team) => store.get_project(team)?,
+            None => None,
+        };
+        let door = team.as_ref().unwrap_or(&project);
+        let (mut sending, mut drafts, mut starting) = (Vec::new(), Vec::new(), Vec::new());
         for o in store.project_outgoing(Some(&id))? {
             let text = match &o.what {
                 ProjectChange::Message { text, .. } => text.clone(),
                 ProjectChange::Piece { name, .. } => name.clone(),
+                ProjectChange::Started { title, .. } => {
+                    starting.push(title.clone());
+                    continue;
+                }
                 _ => continue,
             };
             let item = json!({ "id": o.event_id, "text": text, "type": o.what.kind() });
@@ -878,6 +955,12 @@ pub async fn api_project(State(rt): State<Arc<ModestyRuntime>>, Path(id): Path<S
             "room": project.room,
             "mine": project.host == me,
             "host_name": names.of(&project.host),
+            "team": team.as_ref().map(|t| json!({ "id": t.project_id, "title": t.title })),
+            // Whether the owner can ask people in. For a project of a team, into the team.
+            "may_invite": door.host == me,
+            "projects": projects,
+            // Projects of the owner that the team's computer has not started yet.
+            "starting": starting,
             "state": project.state.as_str(),
             "people": people,
             "todos": todos,
@@ -1117,7 +1200,7 @@ pub async fn api_project_invite(
     Path(id): Path<String>,
     Json(req): Json<AskInReq>,
 ) -> Reply {
-    hosted_project(&rt, &id)?;
+    let id = door(&rt, &id)?.project_id;
     let (identity, store) = open(&rt)?;
     let contact = known_person(&store, &req.peer_id)?;
     if contact.status != PeerStatus::Active {
@@ -1214,4 +1297,39 @@ pub async fn api_project_draft(
     }
     projects::changed();
     done(json!({}))
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::put_in_order;
+    use serde_json::json;
+
+    #[test]
+    fn projects_stay_with_their_team_also_when_everything_happens_at_once() {
+        let mut list = vec![
+            json!({"id": "z-kitchen", "at": 5, "state": "active", "room": false, "team": null}),
+            json!({"id": "roses", "at": 5, "state": "active", "room": false, "team": "garden"}),
+            json!({"id": "sam", "at": 5, "state": "active"}),
+            json!({"id": "garden", "at": 3, "state": "active", "room": true, "team": null}),
+            json!({"id": "pond", "at": 4, "state": "active", "room": false, "team": "garden"}),
+            json!({"id": "old", "at": 1, "state": "active"}),
+            json!({"id": "lena", "at": 2, "state": "asks"}),
+            json!({"id": "alone", "at": 6, "state": "active", "room": false, "team": "not-mine"}),
+        ];
+        put_in_order(&mut list);
+        let ids: Vec<&str> = list.iter().filter_map(|v| v["id"].as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "lena",
+                "alone",
+                "garden",
+                "roses",
+                "pond",
+                "sam",
+                "z-kitchen",
+                "old"
+            ]
+        );
+    }
 }

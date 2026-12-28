@@ -398,6 +398,7 @@ impl PeerStore {
         )?;
         self.conn.execute_batch(threads::THREAD_SCHEMA)?;
         self.conn.execute_batch(projects::PROJECT_SCHEMA)?;
+        projects::add_team_column(&self.conn)?;
         Ok(())
     }
 

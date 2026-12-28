@@ -29,6 +29,8 @@ const CATCH_UP_AGAIN_SECS: i64 = 30;
 const MAX_HOURLY_CHANGES: u32 = 600;
 /// Most pieces in one project.
 const MAX_PROJECT_PIECES: u32 = 200;
+/// Most projects one team has at a time.
+const MAX_TEAM_PROJECTS: u32 = 100;
 
 pub(super) const PROJECT_SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS projects (
@@ -39,7 +41,8 @@ pub(super) const PROJECT_SCHEMA: &str = "
         created_at  INTEGER NOT NULL,
         read_seq    INTEGER NOT NULL DEFAULT 0,
         caught_up_at INTEGER NOT NULL DEFAULT 0,
-        room        INTEGER NOT NULL DEFAULT 0
+        room        INTEGER NOT NULL DEFAULT 0,
+        team        TEXT
     );
 
     CREATE TABLE IF NOT EXISTS project_members (
@@ -128,6 +131,27 @@ pub(super) const PROJECT_SCHEMA: &str = "
     );
 ";
 
+const PROJECT_COLUMNS: &str = "project_id, title, host, state, created_at, read_seq, room, team";
+
+/// Projects had no team at first.
+pub(super) fn add_team_column(conn: &Connection) -> Result<()> {
+    let has_team = || -> Result<bool> {
+        Ok(conn.query_row(
+            "SELECT COUNT(*) > 0 FROM pragma_table_info('projects') WHERE name = 'team'",
+            [],
+            |r| r.get(0),
+        )?)
+    };
+    if has_team()? {
+        return Ok(());
+    }
+    match conn.execute_batch("ALTER TABLE projects ADD COLUMN team TEXT") {
+        // Another connection can be faster.
+        Err(e) if !has_team()? => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectState {
     /// Someone asked the owner to join; no answer yet.
@@ -167,8 +191,10 @@ pub struct Project {
     pub state: ProjectState,
     pub created_at: i64,
     pub read_seq: i64,
-    /// A standing room instead of a project with an end.
+    /// A team instead of a project.
     pub room: bool,
+    /// The team this project belongs to.
+    pub team: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -269,12 +295,16 @@ impl PeerStore {
 
     /// Projects the owner is in or was asked to join.
     pub fn list_projects(&self) -> Result<Vec<Project>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT project_id, title, host, state, created_at, read_seq, room FROM projects
-             WHERE state <> 'left' ORDER BY created_at DESC",
-        )?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {PROJECT_COLUMNS} FROM projects WHERE state <> 'left' ORDER BY created_at DESC"
+        ))?;
         let rows = stmt.query_map([], row_to_project)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The projects of a team that the owner is in, the newest first.
+    pub fn team_projects(&self, team: &str) -> Result<Vec<Project>> {
+        team_projects(&self.conn, team)
     }
 
     /// People in the project and people with an open invitation, the longest there first.
@@ -323,6 +353,24 @@ impl PeerStore {
              WHERE project_id = ?1 AND kind = 'piece' ORDER BY seq DESC LIMIT ?2",
             params![project_id, limit],
         )
+    }
+
+    /// The file of the newest picture that is here already: the face of a project in a list.
+    pub fn project_picture(&self, project_id: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT b.path FROM project_events e
+                 JOIN project_blobs b
+                   ON b.project_id = e.project_id AND b.blob = json_extract(e.what, '$.blob')
+                 WHERE e.project_id = ?1 AND e.kind = 'piece' AND b.path IS NOT NULL
+                   AND json_extract(e.what, '$.mime') LIKE 'image/%'
+                   AND json_extract(e.what, '$.mime') <> 'image/svg+xml'
+                 ORDER BY e.seq DESC LIMIT 1",
+                params![project_id],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     /// The to-do list as it stands, own changes that are still on their way included.
@@ -455,7 +503,7 @@ impl PeerStore {
         Ok(self.conn.query_row(
             "SELECT COUNT(*) FROM project_events e JOIN projects p USING (project_id)
              WHERE e.project_id = ?1 AND e.seq > p.read_seq AND e.author <> ?2
-               AND e.kind IN ('message', 'piece', 'todo_add', 'request')",
+               AND e.kind IN ('message', 'piece', 'todo_add', 'request', 'started')",
             params![project_id, me],
             |r| r.get(0),
         )?)
@@ -466,7 +514,7 @@ impl PeerStore {
         Ok(self
             .read_events(
                 "SELECT seq, event_id, author, created_at, what FROM project_events
-                 WHERE project_id = ?1 AND kind IN ('message', 'piece', 'todo_add', 'request', 'joined')
+                 WHERE project_id = ?1 AND kind IN ('message', 'piece', 'todo_add', 'request', 'joined', 'started')
                  ORDER BY seq DESC LIMIT 1",
                 params![project_id],
             )?
@@ -504,27 +552,20 @@ impl PeerStore {
         room: bool,
         now: i64,
     ) -> Result<Project> {
-        let project_id = new_id();
+        let project = Project {
+            project_id: new_id(),
+            title: title.to_string(),
+            host: me.to_string(),
+            state: ProjectState::Active,
+            created_at: now,
+            read_seq: 0,
+            room,
+            team: None,
+        };
         let tx = self.write_tx()?;
-        tx.execute(
-            "INSERT INTO projects (project_id, title, host, state, created_at, room)
-             VALUES (?1, ?2, ?3, 'active', ?4, ?5)",
-            params![project_id, title, me, now, room],
-        )?;
-        append(
-            &tx,
-            &project_id,
-            &new_id(),
-            me,
-            now,
-            &ProjectChange::Joined {
-                member: me.to_string(),
-                name: my_name.to_string(),
-            },
-        )?;
-        let project = get_project(&tx, &project_id)?;
+        insert_own_project(&tx, &project, my_name)?;
         tx.commit()?;
-        project.ok_or_else(|| rusqlite::Error::QueryReturnedNoRows.into())
+        Ok(project)
     }
 
     /// Adds an own change. The one who keeps the log adds it at once; the others send it there.
@@ -555,6 +596,10 @@ impl PeerStore {
                     serde_json::to_string(what)?
                 ],
             )?;
+        } else if matches!(what, ProjectChange::Started { .. }) {
+            if start_in_team(&tx, &project, &event_id, me, now, what)?.is_none() {
+                return Ok(None);
+            }
         } else {
             append(&tx, project_id, &event_id, me, now, what)?;
         }
@@ -655,31 +700,9 @@ impl PeerStore {
         let Some(project) = active(&tx, project_id)?.filter(|p| p.host == me) else {
             return Ok(false);
         };
-        let state = member_state(&tx, project_id, &contact.peer_id)?;
-        if state.as_deref() == Some("active") {
-            return Ok(true);
-        }
-        let people: u32 = tx.query_row(
-            "SELECT COUNT(*) FROM project_members WHERE project_id = ?1 AND state <> 'left'",
-            params![project_id],
-            |r| r.get(0),
-        )?;
-        if state.as_deref() != Some("invited") && people >= MAX_PROJECT_PEOPLE {
-            return Ok(false);
-        }
-        tx.execute(
-            "INSERT INTO project_members (project_id, member, name, state)
-             VALUES (?1, ?2, ?3, 'invited')
-             ON CONFLICT DO UPDATE SET state = 'invited', name = excluded.name, sent_seq = 0",
-            params![project_id, contact.peer_id, contact.display_name],
-        )?;
-        let note = ProjectNote::Invite {
-            title: project.title,
-            room: project.room,
-        };
-        queue_note(&tx, project_id, &contact.peer_id, &note)?;
+        let asked = ask_in(&tx, &project, &contact.peer_id, &contact.display_name)?;
         tx.commit()?;
-        Ok(true)
+        Ok(asked)
     }
 
     /// The owner's yes or no to an invitation.
@@ -690,27 +713,32 @@ impl PeerStore {
         Ok(done)
     }
 
-    /// The owner goes. When it is their own project, it ends for everybody. The log stays on
-    /// this computer, but the project is not shown any more.
+    /// The owner goes. When it is their own project, it ends for everybody. A team takes its
+    /// projects with it. The log stays on this computer, but the project is not shown any more.
     pub fn leave_project(&self, me: &str, project_id: &str) -> Result<bool> {
         let tx = self.write_tx()?;
         let Some(project) = get_project(&tx, project_id)?.filter(|p| p.state != ProjectState::Left)
         else {
             return Ok(false);
         };
-        if project.host == me {
+        for p in team_projects(&tx, project_id)?
+            .iter()
+            .chain(std::iter::once(&project))
+        {
+            if p.host != me {
+                queue_note(&tx, &p.project_id, &p.host, &ProjectNote::Leave)?;
+                continue;
+            }
             let mut stmt = tx.prepare(
                 "SELECT member FROM project_members
                  WHERE project_id = ?1 AND state <> 'left' AND member <> ?2",
             )?;
             let others = stmt
-                .query_map(params![project_id, me], |r| r.get::<_, String>(0))?
+                .query_map(params![p.project_id, me], |r| r.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             for member in others {
-                queue_note(&tx, project_id, &member, &ProjectNote::Removed)?;
+                queue_note(&tx, &p.project_id, &member, &ProjectNote::Removed)?;
             }
-        } else {
-            queue_note(&tx, project_id, &project.host, &ProjectNote::Leave)?;
         }
         end_project(&tx, project_id)?;
         tx.commit()?;
@@ -1158,18 +1186,128 @@ fn row_to_project(r: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         created_at: r.get(4)?,
         read_seq: r.get(5)?,
         room: r.get(6)?,
+        team: r.get(7)?,
     })
 }
 
 fn get_project(conn: &Connection, project_id: &str) -> Result<Option<Project>> {
     Ok(conn
         .query_row(
-            "SELECT project_id, title, host, state, created_at, read_seq, room FROM projects
-             WHERE project_id = ?1",
+            &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE project_id = ?1"),
             params![project_id],
             row_to_project,
         )
         .optional()?)
+}
+
+fn team_projects(conn: &Connection, team: &str) -> Result<Vec<Project>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {PROJECT_COLUMNS} FROM projects
+         WHERE team = ?1 AND state <> 'left' ORDER BY created_at DESC"
+    ))?;
+    let rows = stmt.query_map(params![team], row_to_project)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Writes a project whose log is kept here, with the owner as the first in it.
+fn insert_own_project(conn: &Connection, p: &Project, my_name: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO projects (project_id, title, host, state, created_at, room, team)
+         VALUES (?1, ?2, ?3, 'active', ?4, ?5, ?6)",
+        params![p.project_id, p.title, p.host, p.created_at, p.room, p.team],
+    )?;
+    let joined = ProjectChange::Joined {
+        member: p.host.clone(),
+        name: my_name.to_string(),
+    };
+    append(
+        conn,
+        &p.project_id,
+        &new_id(),
+        &p.host,
+        p.created_at,
+        &joined,
+    )?;
+    Ok(())
+}
+
+/// Starts a project in a team whose log is kept here, and takes everyone in the team along.
+/// `None` when this is no team, it has too many projects, or the id is taken.
+fn start_in_team(
+    conn: &Connection,
+    team: &Project,
+    event_id: &str,
+    author: &str,
+    now: i64,
+    what: &ProjectChange,
+) -> Result<Option<ProjectEvent>> {
+    let ProjectChange::Started { project, title } = what else {
+        return Ok(None);
+    };
+    let has: u32 = conn.query_row(
+        "SELECT COUNT(*) FROM projects WHERE team = ?1 AND state <> 'left'",
+        params![team.project_id],
+        |r| r.get(0),
+    )?;
+    if !team.room || has >= MAX_TEAM_PROJECTS || get_project(conn, project)?.is_some() {
+        return Ok(None);
+    }
+    let people = people_in(conn, &team.project_id)?;
+    let mine = people.iter().find(|(id, _)| *id == team.host);
+    let new = Project {
+        project_id: project.clone(),
+        title: title.clone(),
+        host: team.host.clone(),
+        state: ProjectState::Active,
+        created_at: now,
+        read_seq: 0,
+        room: false,
+        team: Some(team.project_id.clone()),
+    };
+    insert_own_project(conn, &new, mine.map_or("", |(_, name)| name.as_str()))?;
+    for (id, name) in people.iter().filter(|(id, _)| *id != team.host) {
+        ask_in(conn, &new, id, name)?;
+    }
+    append(conn, &team.project_id, event_id, author, now, what)
+}
+
+/// Who is in a project, with an open invitation or not counted.
+fn people_in(conn: &Connection, project_id: &str) -> Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT member, name FROM project_members
+         WHERE project_id = ?1 AND state = 'active' ORDER BY rowid",
+    )?;
+    let rows = stmt.query_map(params![project_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Queues an invitation. `false` when the project is full.
+fn ask_in(conn: &Connection, project: &Project, member: &str, name: &str) -> Result<bool> {
+    let state = member_state(conn, &project.project_id, member)?;
+    if state.as_deref() == Some("active") {
+        return Ok(true);
+    }
+    let people: u32 = conn.query_row(
+        "SELECT COUNT(*) FROM project_members WHERE project_id = ?1 AND state <> 'left'",
+        params![project.project_id],
+        |r| r.get(0),
+    )?;
+    if state.as_deref() != Some("invited") && people >= MAX_PROJECT_PEOPLE {
+        return Ok(false);
+    }
+    conn.execute(
+        "INSERT INTO project_members (project_id, member, name, state)
+         VALUES (?1, ?2, ?3, 'invited')
+         ON CONFLICT DO UPDATE SET state = 'invited', name = excluded.name, sent_seq = 0",
+        params![project.project_id, member, name],
+    )?;
+    let note = ProjectNote::Invite {
+        title: project.title.clone(),
+        room: project.room,
+        team: project.team.clone(),
+    };
+    queue_note(conn, &project.project_id, member, &note)?;
+    Ok(true)
 }
 
 fn active(conn: &Connection, project_id: &str) -> Result<Option<Project>> {
@@ -1361,10 +1499,17 @@ fn member_leaves(conn: &Connection, project_id: &str, member: &str, now: i64) ->
         "DELETE FROM project_blob_sends WHERE project_id = ?1 AND to_peer = ?2",
         params![project_id, member],
     )?;
+    // Who leaves a team leaves its projects.
+    for p in team_projects(conn, project_id)? {
+        member_leaves(conn, &p.project_id, member, now)?;
+    }
     Ok(())
 }
 
 fn end_project(conn: &Connection, project_id: &str) -> Result<()> {
+    for p in team_projects(conn, project_id)? {
+        end_project(conn, &p.project_id)?;
+    }
     conn.execute(
         "UPDATE projects SET state = 'left' WHERE project_id = ?1",
         params![project_id],
@@ -1419,7 +1564,7 @@ fn handle_note(
     let in_mine = mine && member.as_deref() == Some("active");
 
     match note {
-        ProjectNote::Invite { title, room } if project.is_none() || from_host => {
+        ProjectNote::Invite { title, room, team } if project.is_none() || from_host => {
             let already_in = project
                 .as_ref()
                 .is_some_and(|p| matches!(p.state, ProjectState::Active | ProjectState::Joining));
@@ -1428,12 +1573,29 @@ fn handle_note(
                 queue_note(tx, project_id, sender, &ProjectNote::Accept)?;
                 return Ok(ProjectNews::Quiet);
             }
+            // Only the one who started a team can put projects in it, and only for who is in it.
+            let team = match team.map(|id| get_project(tx, &id)).transpose()?.flatten() {
+                Some(t)
+                    if t.room
+                        && t.host == sender
+                        && matches!(t.state, ProjectState::Active | ProjectState::Joining) =>
+                {
+                    Some(t.project_id)
+                }
+                _ => None,
+            };
             tx.execute(
-                "INSERT INTO projects (project_id, title, host, state, created_at, room)
-                 VALUES (?1, ?2, ?3, 'invited', ?4, ?5)
-                 ON CONFLICT DO UPDATE SET state = 'invited', title = excluded.title",
-                params![project_id, title, sender, now, room],
+                "INSERT INTO projects (project_id, title, host, state, created_at, room, team)
+                 VALUES (?1, ?2, ?3, 'invited', ?4, ?5, ?6)
+                 ON CONFLICT DO UPDATE
+                 SET state = 'invited', title = excluded.title, team = excluded.team",
+                params![project_id, title, sender, now, room, team],
             )?;
+            // The yes to the team was the yes to this.
+            if team.is_some() {
+                answer_invitation(tx, project_id, true)?;
+                return Ok(ProjectNews::Quiet);
+            }
             let expected = tx.execute(
                 "DELETE FROM project_expected WHERE peer_id = ?1 AND until >= ?2",
                 params![sender, now],
@@ -1457,6 +1619,12 @@ fn handle_note(
                  WHERE project_id = ?1 AND path IS NOT NULL",
                 params![project_id, sender],
             )?;
+            if project.as_ref().is_some_and(|p| p.team.is_some()) {
+                return Ok(ProjectNews::Quiet);
+            }
+            for p in team_projects(tx, project_id)? {
+                ask_in(tx, &p, sender, &from.display_name)?;
+            }
             Ok(ProjectNews::Joined {
                 name: from.display_name.clone(),
             })
@@ -1506,6 +1674,10 @@ fn handle_note(
                 return Ok(ProjectNews::Quiet);
             }
             let created_at = created_at.clamp(now - 7 * 86_400, now);
+            if let (Some(team), ProjectChange::Started { .. }) = (&project, &what) {
+                let started = start_in_team(tx, team, &event_id, sender, created_at, &what)?;
+                return Ok(started.map_or(ProjectNews::Quiet, |e| ProjectNews::Events(vec![e])));
+            }
             if let ProjectChange::Piece { blob, size, .. } = &what {
                 let (known, ready): (u32, Option<bool>) = tx.query_row(
                     "SELECT (SELECT COUNT(*) FROM project_blobs WHERE project_id = ?1),
@@ -2033,6 +2205,7 @@ mod tests {
             ProjectNote::Invite {
                 title: "Mine now".to_string(),
                 room: false,
+                team: None,
             },
         ] {
             assert_eq!(send(&sam, &eve_at_sam, note), ProjectNews::Quiet);
@@ -2267,6 +2440,203 @@ mod tests {
         deliver(&[&jeff, &tess], &|_| false, 40);
         let asked = tess.store.get_project(&second).unwrap().unwrap();
         assert_eq!((asked.state, asked.room), (ProjectState::Invited, true));
+    }
+
+    /// Jeff's team with Sam and Maya in it, who do not know each other.
+    fn house() -> (Side, Side, Side, String) {
+        let (jeff, sam, maya) = (Side::new("Jeff"), Side::new("Sam"), Side::new("Maya"));
+        let team = jeff
+            .store
+            .create_project(&jeff.id, "Jeff", "Our house", true, 10)
+            .unwrap()
+            .project_id;
+        for friend in [&sam, &maya] {
+            let contact = jeff.knows(friend);
+            friend.knows(&jeff);
+            jeff.store
+                .invite_to_project(&jeff.id, &team, &contact)
+                .unwrap();
+        }
+        let all = [&jeff, &sam, &maya];
+        deliver(&all, &|_| false, 20);
+        for friend in [&sam, &maya] {
+            assert!(friend.store.answer_invitation(&team, true).unwrap());
+        }
+        deliver(&all, &|_| false, 30);
+        (jeff, sam, maya, team)
+    }
+
+    fn start(side: &Side, team: &str, id: &str, title: &str) -> bool {
+        let what = ProjectChange::Started {
+            project: id.to_string(),
+            title: title.to_string(),
+        };
+        side.store
+            .project_change(&side.id, team, &what, false, 100)
+            .unwrap()
+            .is_some()
+    }
+
+    fn titles(side: &Side, team: &str) -> Vec<String> {
+        let mut titles: Vec<String> = side
+            .store
+            .team_projects(team)
+            .unwrap()
+            .into_iter()
+            .filter(|p| p.state == ProjectState::Active)
+            .map(|p| p.title)
+            .collect();
+        titles.sort();
+        titles
+    }
+
+    #[test]
+    fn who_is_in_a_team_is_in_its_projects_without_being_asked_again() {
+        let (jeff, sam, maya, team) = house();
+        let all = [&jeff, &sam, &maya];
+        // Sam is not the one who started the team, and does not know Maya.
+        assert!(start(&jeff, &team, "kitchen-1", "Kitchen"));
+        assert!(start(&sam, &team, "garden-01", "Garden"));
+        assert!(titles(&sam, &team).is_empty(), "Jeff's Modesty starts it");
+        deliver(&all, &|_| false, 110);
+        for side in all {
+            assert_eq!(titles(side, &team), ["Garden", "Kitchen"], "{}", side.name);
+            let people = side.store.project_members("garden-01").unwrap();
+            assert_eq!(people.len(), 3, "{}", side.name);
+            assert!(people.iter().all(|m| m.joined && !m.name.is_empty()));
+            let last = side.store.project_last(&team).unwrap().unwrap();
+            assert_eq!(
+                (last.author, last.what.kind()),
+                (sam.id.clone(), "started"),
+                "{}",
+                side.name
+            );
+        }
+        // One line of news in the team, and none for the empty project itself.
+        assert_eq!(maya.store.project_unread(&team, &maya.id).unwrap(), 2);
+        assert_eq!(maya.store.project_unread("garden-01", &maya.id).unwrap(), 0);
+        maya.say("garden-01", "Roses?");
+        deliver(&all, &|_| false, 120);
+        assert_eq!(sam.talk("garden-01"), ["Maya: Roses?"]);
+
+        // Someone who comes later gets the projects with the team.
+        let tess = Side::new("Tess");
+        let contact = jeff.knows(&tess);
+        tess.knows(&jeff);
+        jeff.store
+            .invite_to_project(&jeff.id, &team, &contact)
+            .unwrap();
+        let all = [&jeff, &sam, &maya, &tess];
+        deliver(&all, &|_| false, 200);
+        assert!(titles(&tess, &team).is_empty(), "not before the yes");
+        assert!(tess.store.answer_invitation(&team, true).unwrap());
+        deliver(&all, &|_| false, 210);
+        assert_eq!(titles(&tess, &team), ["Garden", "Kitchen"]);
+        assert_eq!(tess.talk("garden-01"), ["Maya: Roses?"]);
+        assert_eq!(sam.store.project_members("kitchen-1").unwrap().len(), 4);
+    }
+
+    #[test]
+    fn leaving_or_ending_a_team_takes_its_projects_along() {
+        let (jeff, sam, maya, team) = house();
+        let all = [&jeff, &sam, &maya];
+        start(&jeff, &team, "kitchen-1", "Kitchen");
+        deliver(&all, &|_| false, 110);
+        assert!(sam.store.leave_project(&sam.id, &team).unwrap());
+        assert!(sam.store.list_projects().unwrap().is_empty());
+        deliver(&all, &|_| false, 120);
+        jeff.say("kitchen-1", "without Sam");
+        start(&jeff, &team, "garden-01", "Garden");
+        deliver(&all, &|_| false, 130);
+        assert!(sam.talk("kitchen-1").is_empty());
+        for id in [team.as_str(), "kitchen-1", "garden-01"] {
+            assert_eq!(maya.store.project_members(id).unwrap().len(), 2, "{id}");
+        }
+
+        // Back in the team, Sam is back in everything.
+        let contact = jeff.store.get_contact(&sam.id).unwrap().unwrap();
+        jeff.store
+            .invite_to_project(&jeff.id, &team, &contact)
+            .unwrap();
+        deliver(&all, &|_| false, 140);
+        assert!(sam.store.answer_invitation(&team, true).unwrap());
+        deliver(&all, &|_| false, 150);
+        assert_eq!(titles(&sam, &team), ["Garden", "Kitchen"]);
+        assert_eq!(sam.talk("kitchen-1"), ["Jeff: without Sam"]);
+
+        // Only this project ends, then the team with the rest.
+        jeff.store.leave_project(&jeff.id, "garden-01").unwrap();
+        deliver(&all, &|_| false, 160);
+        assert_eq!(titles(&maya, &team), ["Kitchen"]);
+        jeff.store.leave_project(&jeff.id, &team).unwrap();
+        deliver(&all, &|_| false, 170);
+        for side in all {
+            assert!(
+                side.store.list_projects().unwrap().is_empty(),
+                "{}",
+                side.name
+            );
+        }
+    }
+
+    #[test]
+    fn nobody_gets_into_a_team_or_puts_projects_in_it_from_outside() {
+        let (jeff, sam, maya, team) = house();
+        let eve = Side::new("Eve");
+        let eve_at_sam = sam.knows(&eve);
+        let maya_at_jeff = jeff.store.get_contact(&maya.id).unwrap().unwrap();
+        // Eve knows the id of the team, but it is not hers: Sam is asked as always.
+        let invite = ProjectNote::Invite {
+            title: "Trust me".to_string(),
+            room: false,
+            team: Some(team.clone()),
+        };
+        let news = sam
+            .store
+            .project_note(&sam.id, &eve_at_sam, "evil-0001", invite, Vec::new(), 50)
+            .unwrap();
+        assert_eq!(news, ProjectNews::Invited);
+        let asked = sam.store.get_project("evil-0001").unwrap().unwrap();
+        assert_eq!((asked.state, asked.team), (ProjectState::Invited, None));
+
+        // An id that is taken stays what it is, and a project has no projects.
+        assert!(start(&jeff, &team, "kitchen-1", "Kitchen"));
+        assert!(!start(&jeff, &team, "kitchen-1", "Mine"));
+        assert!(!start(&jeff, "kitchen-1", "shelf-001", "Shelf"));
+        let started = |id: &str| ProjectNote::Propose {
+            event_id: format!("event-{id}"),
+            created_at: 50,
+            what: ProjectChange::Started {
+                project: id.to_string(),
+                title: "Mine".to_string(),
+            },
+        };
+        for (inside, id) in [(team.as_str(), "kitchen-1"), ("kitchen-1", "shelf-001")] {
+            let news = jeff
+                .store
+                .project_note(&jeff.id, &maya_at_jeff, inside, started(id), Vec::new(), 60)
+                .unwrap();
+            assert_eq!(news, ProjectNews::Quiet);
+        }
+        assert_eq!(titles(&jeff, &team), ["Kitchen"]);
+    }
+
+    #[test]
+    fn a_store_from_before_teams_gets_the_column() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE projects (project_id TEXT PRIMARY KEY, title TEXT NOT NULL,
+                 host TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL,
+                 read_seq INTEGER NOT NULL DEFAULT 0, caught_up_at INTEGER NOT NULL DEFAULT 0,
+                 room INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO projects (project_id, title, host, state, created_at)
+             VALUES ('old-00001', 'Kitchen', 'me', 'active', 1);",
+        )
+        .unwrap();
+        add_team_column(&conn).unwrap();
+        add_team_column(&conn).unwrap();
+        let old = get_project(&conn, "old-00001").unwrap().unwrap();
+        assert_eq!((old.title.as_str(), old.team), ("Kitchen", None));
     }
 
     #[test]

@@ -237,7 +237,7 @@ All routes sit behind the existing gateway token/cookie auth and CSRF/Origin gua
 
 ## 9. Shared Projects
 
-A project is a chat, a to-do list, requests and pieces (pictures, pages, files) that up to 12 people and their Modestys share. A room is the same thing without an end; `room` only changes the word the apps show.
+A project is a chat, a to-do list, requests and pieces (pictures, pages, files) that up to 30 people and their Modestys share. A team (`room: true`) is the same thing without an end, with projects of its own, see 9.5.
 
 ### 9.1 Who Keeps What
 
@@ -264,3 +264,14 @@ At most 4 MB each and 200 per project. The content goes in parts of 120 KB, is c
 - Its only other powers are adding to the to-do list and ticking things off, which everybody sees.
 - A request is shown to the person it is for. No Modesty acts on it by itself.
 - A chat with tools can write a message for a project with `peer_message`. It stays a draft until the owner sends it.
+
+### 9.5 Teams
+
+Whoever is in a team is in all of its projects. The one who started the team keeps the logs of its projects too, because only that Modesty is connected with everybody.
+
+- Anyone in the team can start a project in it. That is a `started` entry in the team's log, and it goes the way every entry goes: the others propose it. The Modesty that keeps the log then starts the project and invites everybody in the team.
+- That invitation names the team. It is accepted without a question if it comes from the one who started the team and the owner is in it: the yes to the team was the yes to its projects. From anyone else, the owner is asked as always, and the project does not count as part of the team.
+- Who joins the team later is invited to all its projects at that moment. Who leaves the team, is removed or is blocked leaves them all. When the team ends, its projects end.
+- A team has at most 100 projects. People are invited to the team, not to one of its projects.
+- `POST /api/people/projects` with `{"title", "team"}` starts one. `ready` is false while the computer that keeps the log has not started it. `GET /api/people/projects/:id` has `projects` and `starting` for a team, and `team` for a project in one. In `GET /api/people`, a team is followed by its projects.
+- Asked in the team's chat, Modesty also reads the to-do lists of the team's projects and can add to them.

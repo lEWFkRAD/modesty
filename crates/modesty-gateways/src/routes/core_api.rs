@@ -259,7 +259,7 @@ pub(crate) async fn api_set_auto_approve(
 /// The chat list as the apps get it: each summary as JSON, the persistent Main chat marked
 /// `"main": true`. Without a search the Main chat comes first, also when it is older than the
 /// listed page. When Main lives on another computer, that one is Main, and the one from here is a
-/// chat like any other.
+/// chat like any other. `"last_line"` is the last thing said in it, for the line under its name.
 async fn sessions_with_main(
     rt: &ModestyRuntime,
     home: Option<&MainHome>,
@@ -283,27 +283,86 @@ async fn sessions_with_main(
             }
             out.push(v);
         }
-        return out;
-    }
-    if pin_first {
-        if let Some(main) = &main {
+    } else {
+        if let Some(main) = main.as_ref().filter(|_| pin_first) {
             let mut v = json!(main);
             v["main"] = json!(true);
             out.push(v);
         }
-    }
-    for s in list {
-        let is_main = main_id.as_deref() == Some(s.id.as_str());
-        if is_main && pin_first {
-            continue;
+        for s in list {
+            let is_main = main_id.as_deref() == Some(s.id.as_str());
+            if is_main && pin_first {
+                continue;
+            }
+            let mut v = json!(s);
+            if is_main {
+                v["main"] = json!(true);
+            }
+            out.push(v);
         }
-        let mut v = json!(s);
-        if is_main {
-            v["main"] = json!(true);
-        }
-        out.push(v);
     }
+    add_last_lines(rt, &mut out).await;
     out
+}
+
+/// Fills in `"last_line"`. A Main from another computer already has its own.
+async fn add_last_lines(rt: &ModestyRuntime, chats: &mut [Value]) {
+    let ids: Vec<String> = chats
+        .iter()
+        .filter_map(|chat| chat["id"].as_str().map(str::to_string))
+        .collect();
+    let said = rt.sessions.last_words(&ids).await.unwrap_or_default();
+    for chat in chats {
+        let Some(chat) = chat.as_object_mut() else {
+            continue;
+        };
+        let last = chat
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| said.get(id));
+        let line = last.and_then(|(mine, text)| last_line(*mine, text));
+        chat.entry("last_line").or_insert(json!(line));
+    }
+}
+
+/// One plain line of what was said last, without marks and without the notes on attached files.
+fn last_line(mine: bool, text: &str) -> Option<String> {
+    let typed = text.split("[Attached ").next().unwrap_or(text);
+    let words = crate::web::strip_markdown_for_tts(typed);
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let short: String = words.chars().take(120).collect();
+    match (mine, short.is_empty()) {
+        (true, true) => Some("You shared a file".to_string()),
+        (true, false) => Some(format!("You: {short}")),
+        (false, true) => None,
+        (false, false) => Some(short),
+    }
+}
+
+#[cfg(test)]
+mod last_line_tests {
+    use super::last_line;
+
+    #[test]
+    fn it_reads_like_a_message_not_like_markdown() {
+        assert_eq!(
+            last_line(false, "## Done\n\n**340** for `6` tiles\n```sh\nls\n```").as_deref(),
+            Some("Done 340 for 6 tiles")
+        );
+        assert_eq!(
+            last_line(
+                true,
+                "What is this? [Attached image #1 (2 KB, saved at /x.jpg)]"
+            )
+            .as_deref(),
+            Some("You: What is this?")
+        );
+        assert_eq!(
+            last_line(true, "[Attached file: a.pdf (1 KB, saved at /a.pdf)]").as_deref(),
+            Some("You shared a file")
+        );
+        assert_eq!(last_line(false, "```\nls\n```"), None);
+    }
 }
 
 pub(crate) async fn api_sessions(
@@ -343,11 +402,14 @@ pub(crate) async fn api_main_session(
         .main_session_summary()
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let mut session = [json!(summary)];
+    add_last_lines(&rt, &mut session).await;
+    let [session] = session;
     Ok(Json(json!({
         "id": id,
         "created": created,
         "title": modesty_core::MAIN_SESSION_TITLE,
-        "session": summary,
+        "session": session,
         "running": rt.active_session_ids().contains(&id),
     })))
 }

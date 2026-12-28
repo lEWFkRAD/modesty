@@ -273,6 +273,44 @@ async function readSseEvents(reader, onEvent, opts = {}) {
   }
 }
 
+/* The folders a command would delete, each with its size, and the command folded away. */
+function deleteCardBody(ap) {
+  const body = document.createElement('div');
+  body.className = 'approval-body';
+  const list = document.createElement('ul');
+  list.className = 'delete-list';
+  for (const { name, detail } of ap.delete.items) {
+    const row = document.createElement('li');
+    const folder = document.createElement('span');
+    folder.className = 'delete-name';
+    folder.textContent = name;
+    const size = document.createElement('span');
+    size.className = 'delete-detail';
+    size.textContent = detail;
+    row.append(folder, size);
+    list.append(row);
+  }
+  const more = document.createElement('details');
+  more.className = 'approval-raw-details';
+  const label = document.createElement('summary');
+  label.textContent = 'Show the command';
+  const command = document.createElement('pre');
+  command.textContent = ap.request?.command || '';
+  more.append(label, command);
+  body.append(list, more);
+  return body;
+}
+
+/* When a delete is asked again, only the newest question can still be answered. */
+function dropOlderQuestion(container, card, ap) {
+  if (!ap.delete) return;
+  const folders = JSON.stringify(ap.delete.items.map((i) => i.name));
+  for (const old of container.querySelectorAll('.approval-card')) {
+    if (old._asksToDelete === folders && !old.dataset.dismissed) old.remove();
+  }
+  card._asksToDelete = folders;
+}
+
 function buildApprovalCardDom(ap, onDecide) {
   const card = document.createElement('div');
   card.className = 'approval-card';
@@ -288,6 +326,16 @@ function buildApprovalCardDom(ap, onDecide) {
       <button type="button" class="btn-ghost btn-xs" data-ap="deny">Deny</button>
     </div>
   `;
+  if (ap.delete) {
+    const title = document.createElement('h4');
+    title.textContent = ap.delete.title;
+    card.querySelector('.approval-head').replaceWith(title);
+    card.querySelector('.approval-summary').replaceWith(deleteCardBody(ap));
+    const yes = card.querySelector('[data-ap="approve"]');
+    yes.className = 'btn-deny btn-xs';
+    yes.textContent = 'Delete';
+    card.querySelector('[data-ap="deny"]').textContent = 'Keep';
+  }
   card.querySelector('[data-ap="approve"]').onclick = () => onDecide(true, card);
   card.querySelector('[data-ap="deny"]').onclick = () => onDecide(false, card);
   return card;
@@ -304,6 +352,8 @@ const sseTransportApi = {
   isSseKeepaliveFrame,
   createSseActivityTracker,
   readSseEvents,
+  deleteCardBody,
+  dropOlderQuestion,
   buildApprovalCardDom,
 };
 

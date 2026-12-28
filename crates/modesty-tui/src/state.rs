@@ -602,6 +602,7 @@ impl AppState {
             self.pending_opened_at = Some(Instant::now());
             self.pending_auto_confirm = false;
         }
+        self.pending_queue.retain(|old| !approval.replaces(old));
         self.pending_queue.push_back(approval);
     }
 

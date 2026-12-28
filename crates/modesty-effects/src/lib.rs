@@ -4,9 +4,11 @@
 mod audit;
 mod checks;
 mod command_rules;
+mod delete_card;
 mod diff;
 mod engine;
 pub mod evolve;
+mod folder_deletes;
 mod hooks;
 mod policy;
 mod shell;
@@ -23,6 +25,7 @@ pub use audit::{
 };
 pub use checks::{check_result, is_verification_command, result_of, PIPED_STATUS_NOTE};
 pub use command_rules::BlockedCommand;
+pub use delete_card::{DeleteCard, DeleteItem};
 pub use diff::apply_unified_diff;
 pub use engine::{EffectEngine, EffectHeartbeat, STILL_RUNNING_NOTE};
 pub use hooks::{

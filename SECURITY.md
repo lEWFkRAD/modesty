@@ -21,7 +21,9 @@ Modesty is a local-first AI agent harness and native desktop client that execute
 
 4. **Tiered Effect Policy, SSRF Guard, and Append-Only Audit Log (`modesty-effects`):**
    - Hard-deny patterns (`rm -rf /`, `mkfs`, `dd if=`, fork bombs, `shutdown`, `reboot`, plus configured `deny_command_patterns`) always evaluate to `EffectDecision::Deny`, even when auto-approve mode is enabled.
+   - A rule of the form `rm -rf <path>` covers every way to delete a folder below that path: other `rm` options, `cd` first, variables, loops, `ssh`, `xargs`, `find -delete`, `find -exec rm`, Python and Node. It does not cover single files, scripts on disk, or Windows paths. `rm -rf /` leaves scratch folders inside `/tmp` alone unless the command is written exactly like the rule.
    - A command is matched as written and again with its quotes, escapes, own variables and base64 undone, so `re''boot` counts as `reboot`. Steps of background jobs are checked too. This stops a blocked command from being reworded; it is not a sandbox, and a script file that contains the command is not seen.
+   - `confirm_command_patterns` is matched the same way and always asks first, even with auto-approve on. Where nobody can answer (job steps, hosted sites, standing orders) such a command is refused. A pattern in both lists stays denied.
    - Outbound HTTP fetches validate resolved DNS addresses through `is_blocked_ip` to block loopback, private, link-local, and metadata SSRF targets.
    - `apply_unified_diff` rejects path traversal (`..`), absolute paths, and symlinks whose canonicalized target escapes `repo_dir`, taking backups before writes and restoring on error.
    - `~/.modesty/audit.db` enforces `BEFORE UPDATE` and `BEFORE DELETE` SQLite triggers and a SHA-256 hash chain (`v2`) so audit records remain tamper-evident and append-only.

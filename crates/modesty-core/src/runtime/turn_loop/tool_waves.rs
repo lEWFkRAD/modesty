@@ -252,9 +252,10 @@ async fn execute_tool_call(
             run_auto_effect(env, tc, wire_name, eff, &args, target_path.as_deref()).await
         }
         EffectDecision::Confirm => {
-            let approval =
-                rt.effects
-                    .queue_approval_for_tool(sid, eff, Some(tc.id.clone()), Some(wire_name));
+            let approval = rt
+                .effects
+                .ask_approval(sid, eff, Some(tc.id.clone()), Some(wire_name))
+                .await;
             ToolExecResult::Pending { approval }
         }
         EffectDecision::Deny => {

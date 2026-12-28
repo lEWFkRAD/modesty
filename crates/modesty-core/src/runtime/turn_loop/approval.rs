@@ -145,7 +145,11 @@ impl ModestyRuntime {
         let content = if approve {
             outcome.output.clone()
         } else {
-            format!("DENIED BY USER: {}", outcome.output)
+            let mut said = format!("DENIED BY USER: {}", outcome.output);
+            if pending.delete.is_some() {
+                said.push_str("\n[Hint: the user said no, so nothing was deleted. Keep the folders, do not ask again and do not delete them another way. Say so in a sentence and go on without it.]");
+            }
+            said
         };
         let call_id = pending.tool_call_id.unwrap_or(pending.id);
         let tool_msg = ChatMessage {

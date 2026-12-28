@@ -662,7 +662,8 @@
           card.dataset.dismissed = '1';
           const status = document.createElement('div');
           status.className = 'muted';
-          status.textContent = approved ? 'Approved — continuing…' : 'Denied.';
+          if (ap.delete) status.textContent = approved ? 'You said yes.' : 'Kept. Nothing was deleted.';
+          else status.textContent = approved ? 'Approved — continuing…' : 'Denied.';
           card.querySelector('.approval-actions')?.replaceWith(status);
           if (res.body) {
             streamResult = await consumePaneStream(streamEntry, res, performance.now());
@@ -678,6 +679,7 @@
         }
       };
       const card = host.buildApprovalCardDom(ap, decide);
+      dropOlderQuestion(container, card, ap);
       container.appendChild(card);
       if (pane && pane.el?.contains(container)) {
         scrollPaneBottom(pane, true);

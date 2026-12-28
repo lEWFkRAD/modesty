@@ -103,6 +103,7 @@ fn tool_call_pending_adds_tir_line() {
             risk: RiskTier::Medium,
             tool_call_id: None,
             tool_name: None,
+            delete: None,
         },
     });
     assert!(s.pending().is_some());
@@ -378,6 +379,7 @@ fn call_waiting_for_approval_is_not_shown_as_running() {
             risk: RiskTier::High,
             tool_call_id: Some("a".into()),
             tool_name: Some("terminal".into()),
+            delete: None,
         },
     });
     let rows = compact_rows(&s).join("\n");
@@ -849,6 +851,7 @@ fn render_smoke_wide_narrow_and_modals() {
         risk: RiskTier::Medium,
         tool_call_id: None,
         tool_name: None,
+        delete: None,
     });
     wide.draw(|f| render(f, &mut state)).unwrap();
 }
@@ -1621,6 +1624,7 @@ fn modals_and_layout_do_not_panic_on_tiny_and_huge_terminals() {
         risk: RiskTier::Medium,
         tool_call_id: None,
         tool_name: None,
+        delete: None,
     };
 
     let make_modals = || -> Vec<ActiveModal> {
@@ -1841,6 +1845,7 @@ fn approval_queue_fifo_and_arming_delay() {
         risk: RiskTier::Medium,
         tool_call_id: None,
         tool_name: None,
+        delete: None,
     };
 
     let mut s = AppState::default();
@@ -3967,4 +3972,62 @@ fn wide_characters_next_to_html_tags_and_mermaid_keywords_do_not_panic() {
         pal,
     ));
     assert!(flow.contains("漢字漢字"), "{flow:?}");
+}
+
+#[test]
+fn a_delete_question_lists_the_folders_and_keeps_its_keys_in_sight() {
+    use modesty_effects::{DeleteCard, DeleteItem};
+    use ratatui::backend::TestBackend;
+
+    let items: Vec<DeleteItem> = (1..=12)
+        .map(|n| DeleteItem {
+            name: format!("~/project-{n}/target"),
+            detail: "3.0 GB".into(),
+        })
+        .collect();
+    let list: String = items
+        .iter()
+        .map(|i| format!("\n- {} ({})", i.name, i.detail))
+        .collect();
+    let question = PendingApproval {
+        id: "ap-1".into(),
+        created_at: "2026-12-28T00:00:00Z".into(),
+        session_id: "sess-1".into(),
+        request: EffectRequest::ExecCommand {
+            command: "rm -rf ~/project-*/target".into(),
+            cwd: None,
+            timeout_secs: None,
+        },
+        summary: format!("Delete 12 folders, 36 GB?{list}\n\nCommand: rm -rf ~/project-*/target"),
+        risk: RiskTier::High,
+        tool_call_id: None,
+        tool_name: None,
+        delete: Some(DeleteCard {
+            title: "Delete 12 folders, 36 GB?".into(),
+            items,
+        }),
+    };
+    let screen = |height: u16| {
+        let mut state = AppState::default();
+        state.enqueue_pending(question.clone());
+        // Asked twice, it is still one question.
+        state.enqueue_pending(question.clone());
+        assert_eq!(state.pending_queue.len(), 1);
+        state.pending_opened_at = None;
+        let mut term = Terminal::new(TestBackend::new(100, height)).unwrap();
+        term.draw(|f| render(f, &mut state)).unwrap();
+        term.backend().to_string()
+    };
+    let tall = screen(40);
+    for text in [
+        "Delete 12 folders, 36 GB?",
+        "- ~/project-12/target (3.0 GB)",
+        "Command: rm -rf",
+        "[y] Delete   [n/Esc] Keep",
+    ] {
+        assert!(tall.contains(text), "{text} is missing:\n{tall}");
+    }
+    assert!(!tall.contains("Auto]") && !tall.contains("[a"), "{tall}");
+    let small = screen(14);
+    assert!(small.contains("[y] Delete   [n/Esc] Keep"), "{small}");
 }

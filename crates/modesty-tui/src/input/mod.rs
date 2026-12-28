@@ -99,7 +99,10 @@ pub(crate) async fn handle_key(
                     }));
                 }
             }
-            KeyCode::Char('a') | KeyCode::Char('A') => {
+            // A delete is asked every time, so there is no "always" for it.
+            KeyCode::Char('a') | KeyCode::Char('A')
+                if state.pending().is_some_and(|p| p.delete.is_none()) =>
+            {
                 // Require 2nd press to confirm global Auto-Exec (YOLO) escalation.
                 if !state.pending_auto_confirm {
                     state.pending_auto_confirm = true;

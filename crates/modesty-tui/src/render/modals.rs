@@ -713,15 +713,20 @@ pub(crate) fn render_approval_modal(
     auto_confirm: bool,
     pal: Palette,
 ) {
-    let Some(rect) = centered_modal_rect(area, 66, 44, 84, 12, 6, 14) else {
+    let summary: Vec<String> = p.summary.lines().map(sanitize_terminal_text).collect();
+    // Rows at the narrowest width, plus the border, the risk, the keys and two empty lines.
+    let rows = |line: &String| line.chars().count().div_ceil(40).max(1);
+    let desired_h = (summary.iter().map(rows).sum::<usize>() + 6).clamp(12, 24) as u16;
+    let Some(rect) = centered_modal_rect(area, 66, 44, 84, desired_h, 6, 24) else {
         return;
     };
     prepare_glass_modal(f, area, rect, pal);
 
-    let title = if queue_len > 1 {
-        format!(" ⚠ Approval Required (1 of {queue_len} queued) ")
-    } else {
-        " ⚠ Approval Required ".to_string()
+    let is_delete = p.delete.is_some();
+    let title = match (is_delete, queue_len > 1) {
+        (true, _) => " Your OK is needed ".to_string(),
+        (false, true) => format!(" ⚠ Approval Required (1 of {queue_len} queued) "),
+        (false, false) => " ⚠ Approval Required ".to_string(),
     };
     let block = Block::default()
         .title(Span::styled(
@@ -741,6 +746,13 @@ pub(crate) fn render_approval_modal(
             "Reviewing action… (keys arming)",
             Style::default().fg(pal.dim).add_modifier(Modifier::ITALIC),
         ))
+    } else if is_delete {
+        let bold = |color| Style::default().fg(color).add_modifier(Modifier::BOLD);
+        Line::from(vec![
+            Span::styled("[y] Delete", bold(pal.err)),
+            Span::raw("   "),
+            Span::styled("[n/Esc] Keep", bold(pal.ok)),
+        ])
     } else if auto_confirm {
         Line::from(vec![
             Span::styled(
@@ -770,7 +782,7 @@ pub(crate) fn render_approval_modal(
             ),
         ])
     };
-    let lines = vec![
+    let mut lines = vec![
         Line::from(vec![
             Span::styled("Risk: ", Style::default().fg(pal.dim)),
             Span::styled(
@@ -781,15 +793,25 @@ pub(crate) fn render_approval_modal(
             Span::styled(p.request.kind_name(), Style::default().fg(pal.text)),
         ]),
         Line::from(""),
-        Line::from(Span::styled(
-            sanitize_terminal_text(&p.summary),
-            Style::default().fg(pal.text),
-        )),
-        Line::from(""),
-        action_line,
     ];
-    let para = Paragraph::new(lines).wrap(Wrap { trim: false });
-    f.render_widget(para, inner);
+    if is_delete {
+        lines.clear();
+    }
+    let text = Style::default().fg(pal.text);
+    lines.extend(
+        summary
+            .into_iter()
+            .map(|l| Line::from(Span::styled(l, text))),
+    );
+    // The keys stay in sight however long the text is.
+    let [body, _, keys] = Layout::vertical([
+        Constraint::Min(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
+    f.render_widget(Paragraph::new(action_line), keys);
 }
 
 /// State bundle for [`render_ask_user_modal`].

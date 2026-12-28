@@ -454,3 +454,62 @@ async fn tir_on_parallel_batch_persists_reloads_and_strips_metadata_on_replay() 
         );
     }
 }
+
+/// The whole way: asked, answered, and the turn goes on.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_is_deleted_only_after_a_yes() {
+    for yes in [true, false] {
+        // Not below /tmp, where folders may go without a question.
+        let ws = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let build = ws.path().join("build");
+        std::fs::create_dir(&build).unwrap();
+        std::fs::write(build.join("lib"), [1u8; 5000]).unwrap();
+
+        let call = json!({"index": 0, "id": "c1", "function": {
+            "name": "terminal", "arguments": json!({"command": "rm -rf build"}).to_string()}});
+        let asks = [
+            sse_chunk(&json!({"choices":[{"delta":{"tool_calls":[call]}}]})),
+            sse_chunk(&json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]})),
+            "data: [DONE]\n\n".to_string(),
+        ]
+        .concat();
+        let answers = [
+            sse_chunk(&json!({"choices":[{"delta":{"content":"All right."}}]})),
+            sse_chunk(&json!({"choices":[{"delta":{},"finish_reason":"stop"}]})),
+            "data: [DONE]\n\n".to_string(),
+        ]
+        .concat();
+        let (base_url, sent) = spawn_mock_sse_server(vec![asks, answers]).await;
+        let rt = build_test_runtime(
+            base_url,
+            ws.path(),
+            data.path(),
+            "gpt-local-test",
+            "off",
+            true,
+        );
+        let mut policy = rt.effects.policy();
+        policy.deny_command_patterns.retain(|p| p != "rm -rf /");
+        policy.confirm_command_patterns = vec!["rm -rf /".into()];
+        rt.effects.set_policy(policy);
+
+        let sid = rt.sessions.create_session("delete").await.unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn(&sid, "clean up", tx.clone()).await.unwrap();
+        assert!(build.exists(), "deleted before the answer");
+        let pending = rt.effects.list_pending();
+        let card = pending[0].delete.as_ref().expect("names the folder");
+        assert!(card.items[0].name.ends_with("/build"), "{card:?}");
+
+        rt.decide_and_continue(&pending[0].id, yes, tx)
+            .await
+            .unwrap();
+        assert_eq!(build.exists(), !yes);
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 2, "the turn went on");
+        let told = sent[1]["messages"].to_string();
+        assert_eq!(told.contains("nothing was deleted"), !yes, "{told}");
+    }
+}

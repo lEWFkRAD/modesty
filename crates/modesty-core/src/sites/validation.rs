@@ -260,6 +260,13 @@ pub fn check_command_allowed(policy: &EffectPolicy, command: &str) -> Result<()>
     if matches!(policy.evaluate(&req), EffectDecision::Deny) {
         bail!("site command rejected by Modesty hard-deny safety policy");
     }
+    // A site restarts its command by itself, with nobody there to approve it.
+    if let Some(rule) = policy.ask_first_command(trimmed, None) {
+        bail!(
+            "site command rejected: `{}` always asks the owner first",
+            rule.pattern
+        );
+    }
     Ok(())
 }
 

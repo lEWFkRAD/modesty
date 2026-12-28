@@ -22,6 +22,11 @@ plugin_tool = "confirm"
 send_message = "confirm"
 # Plugin tools that always ask first, even with auto_approve on (mcp__<plugin>__<tool>).
 confirm_plugin_tools = []
+# Commands that always ask first, even with auto_approve on. To be asked about "reboot" or
+# about deleting folders ("rm -rf /") instead of having it refused, move the rule here from
+# deny_command_patterns below.
+confirm_command_patterns = []
+# "rm -rf /" refuses deleting any folder outside /tmp, however the command is written.
 deny_command_patterns = [
   "rm -rf /",
   "sudo ",

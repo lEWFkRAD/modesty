@@ -40,7 +40,12 @@ tool-calling loops. Every small read forces a full prompt re-submission and roun
   `Confirm`, or `Deny`.
 - **Hard-Deny Precedence:** `deny_command_patterns` are checked case-insensitively before any
   other rule, against the command as written and as the shell would read it
-  (`command_rules.rs`). Job steps are checked when a job is created or amended.
+  (`command_rules.rs`). A rule such as `rm -rf /` covers every way to delete a folder
+  (`folder_deletes.rs`). Job steps are checked when a job is created or amended.
+- **Ask-first commands:** `confirm_command_patterns` always evaluates to `Confirm`, whatever
+  auto-approve says, and is refused where nobody can answer. For a folder delete the question
+  lists the folders and their sizes (`delete_card.rs`), scratch folders in `/tmp` need no
+  question, and wiping a home folder, a drive or a system folder stays `Deny`.
 - **`Confirm` always asks:** Auto-approve is a shortcut that sets file writes, shell commands and
   connector writes to `Auto`. Nothing overrides a decision afterwards, in the main turn, subagents,
   background tasks, peers or Telegram.

@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::command_rules::{find_blocked, BlockedCommand};
+use crate::command_rules::{find_ask_first, find_blocked, folders_to_ask_about, BlockedCommand};
+use crate::delete_card::DeleteCard;
+use crate::folder_deletes::FolderDelete;
 
 // ---------------------------------------------------------------------------
 // Decision / risk types
@@ -237,6 +239,10 @@ pub struct EffectPolicy {
     pub plugin_tool_read: EffectDecision,
     pub send_message: EffectDecision,
     pub deny_command_patterns: Vec<String>,
+    /// Commands that always ask first, matched like `deny_command_patterns`. Auto-approve
+    /// never lifts this, and a pattern that is also denied stays denied.
+    #[serde(default)]
+    pub confirm_command_patterns: Vec<String>,
     /// Plugin tools that always ask first, written `mcp__<plugin>__<tool>`. Auto-approve
     /// and a read-only hint never lift this: it is for tools that act on the outside
     /// world on the operator's behalf, such as sending a text message.
@@ -262,6 +268,7 @@ impl Default for EffectPolicy {
                 "shutdown".to_string(),
                 "reboot".to_string(),
             ],
+            confirm_command_patterns: vec![],
             confirm_plugin_tools: vec![],
         }
     }
@@ -470,9 +477,36 @@ impl EffectPolicy {
     }
 
     /// The entry in `deny_command_patterns` that `command` matches, if any, whether as
-    /// written or once its quoting, variables and encoding are undone.
-    pub fn blocked_command(&self, command: &str) -> Option<BlockedCommand> {
-        find_blocked(command, &self.deny_command_patterns)
+    /// written or once its quoting, variables and encoding are undone. `cwd` is the folder it
+    /// starts in, if known.
+    pub fn blocked_command(&self, command: &str, cwd: Option<&str>) -> Option<BlockedCommand> {
+        find_blocked(command, cwd, &self.deny_command_patterns)
+    }
+
+    /// The entry in `confirm_command_patterns` that `command` matches, if any. A rule about
+    /// deleting folders lets scratch folders in `/tmp` go without a question.
+    pub fn ask_first_command(&self, command: &str, cwd: Option<&str>) -> Option<BlockedCommand> {
+        find_ask_first(command, cwd, &self.confirm_command_patterns)
+    }
+
+    /// The folders `command` deletes, when a rule in `confirm_command_patterns` is about that.
+    pub(crate) fn ask_first_folders(&self, command: &str, cwd: Option<&str>) -> Vec<FolderDelete> {
+        folders_to_ask_about(command, cwd, &self.confirm_command_patterns)
+    }
+
+    /// True for deleting a whole home folder, drive or system folder. That is never a
+    /// question, also when deleting other folders is.
+    pub(crate) fn wipes_too_much(&self, command: &str, cwd: Option<&str>) -> bool {
+        self.ask_first_folders(command, cwd)
+            .iter()
+            .any(FolderDelete::is_a_wipe)
+    }
+
+    /// The rule that keeps `command` from running where nobody can approve it: in a job
+    /// step, a hosted site or a standing order.
+    pub fn blocked_unattended(&self, command: &str, cwd: Option<&str>) -> Option<BlockedCommand> {
+        self.blocked_command(command, cwd)
+            .or_else(|| self.ask_first_command(command, cwd))
     }
 
     /// On when none of those three would ask first.
@@ -510,8 +544,17 @@ impl EffectPolicy {
                 }
             }
             EffectRequest::ExecCommand { command, cwd, .. } => {
-                if self.blocked_command(command).is_some() {
+                if self.blocked_command(command, cwd.as_deref()).is_some() {
                     return EffectDecision::Deny;
+                }
+                if self.exec_command != EffectDecision::Deny
+                    && self.ask_first_command(command, cwd.as_deref()).is_some()
+                {
+                    return if self.wipes_too_much(command, cwd.as_deref()) {
+                        EffectDecision::Deny
+                    } else {
+                        EffectDecision::Confirm
+                    };
                 }
                 if !self.allowed_workspaces.is_empty() {
                     if let Some(c) = cwd {
@@ -583,6 +626,21 @@ pub struct PendingApproval {
     pub tool_call_id: Option<String>,
     #[serde(default)]
     pub tool_name: Option<String>,
+    /// Set when the question is about deleting folders. `summary` says the same as text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete: Option<DeleteCard>,
+}
+
+impl PendingApproval {
+    /// True when this asks to delete the same folders as `old` in the same chat, so `old` no
+    /// longer counts.
+    pub fn replaces(&self, old: &Self) -> bool {
+        let folders = |p: &Self| -> Option<Vec<String>> {
+            let card = p.delete.as_ref()?;
+            Some(card.items.iter().map(|item| item.name.clone()).collect())
+        };
+        self.delete.is_some() && old.session_id == self.session_id && folders(old) == folders(self)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

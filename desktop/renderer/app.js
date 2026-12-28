@@ -3104,12 +3104,18 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
 function makeApprovalCard(ap, container, ownerSessionId = null) {
   const card = document.createElement('div');
   card.className = 'approval-card';
+  dropOlderQuestion(container, card, ap);
   const h = document.createElement('h4');
   const bodySlot = document.createElement('div');
   bodySlot.className = 'approval-body';
   const rawDetailsText = ap.summary || JSON.stringify(ap.request, null, 2);
 
   const renderApprovalBody = (mode) => {
+    if (ap.delete) {
+      h.textContent = ap.delete.title;
+      bodySlot.replaceChildren(...deleteCardBody(ap).childNodes);
+      return;
+    }
     const om = window.ModestyOutputMode;
     const fmt = om?.formatApprovalPrompt
       ? om.formatApprovalPrompt(ap, mode || om.getOutputMode?.())
@@ -3155,6 +3161,12 @@ function makeApprovalCard(ap, container, ownerSessionId = null) {
   const no = document.createElement('button');
   no.className = 'btn-deny';
   no.textContent = 'Deny';
+  if (ap.delete) {
+    ok.className = 'btn-deny';
+    ok.textContent = 'Delete';
+    no.className = 'btn-ghost';
+    no.textContent = 'Keep';
+  }
 
   const decide = async (approve, enableAuto = false) => {
     const streamSessionId = ap.session_id || ownerSessionId || currentSession;
@@ -3166,7 +3178,9 @@ function makeApprovalCard(ap, container, ownerSessionId = null) {
     okAuto.disabled = true;
     no.disabled = true;
     if (enableAuto) await setAutoApprove(true);
-    actions.textContent = approve ? 'Executing & continuing…' : 'Denied: notifying model…';
+    const kept = 'Kept. Nothing was deleted.';
+    if (ap.delete) actions.textContent = approve ? 'Deleting…' : kept;
+    else actions.textContent = approve ? 'Executing & continuing…' : 'Denied: notifying model…';
     clearStoppedSession(streamSessionId);
     const streamEpoch = sessionEpoch;
     const isTargetVisible = streamSessionId ? currentSession === streamSessionId : streamEpoch === sessionEpoch;
@@ -3209,6 +3223,11 @@ function makeApprovalCard(ap, container, ownerSessionId = null) {
           decided = true;
           const preview = (outcome.output || outcome.status || '').trim();
           const clipped = preview.length > 220 ? preview.slice(0, 220) + '…' : preview;
+          if (ap.delete) {
+            if (!approve) actions.textContent = kept;
+            else actions.textContent = outcome.status === 'ok' ? '✓ Done.' : `⚠ That did not work: ${clipped}`;
+            return;
+          }
           actions.textContent = (approve ? `✓ Approved (${tool}: ${outcome.status})` : `✗ Denied (${tool})`)
             + (clipped ? ` : ${clipped}` : '');
         },
@@ -3258,7 +3277,8 @@ function makeApprovalCard(ap, container, ownerSessionId = null) {
   okAuto.onclick = () => decide(true, true);
   no.onclick = () => decide(false, false);
   actions.appendChild(ok);
-  actions.appendChild(okAuto);
+  // A delete is asked every time, whatever "Auto" says.
+  if (!ap.delete) actions.appendChild(okAuto);
   actions.appendChild(no);
   card.appendChild(h);
   card.appendChild(bodySlot);

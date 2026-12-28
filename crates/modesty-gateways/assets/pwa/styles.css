@@ -455,6 +455,11 @@
   .ask-card { border-color:color-mix(in srgb, var(--accent) 42%, transparent); }
   .approval strong { color:var(--amber); font-size:.86rem; }
   .ask-card strong { color:var(--accent); font-size:.86rem; }
+  .delete-item { display:flex; justify-content:space-between; gap:14px; padding:7px 0; border-bottom:1px solid var(--border-strong); font-size:.86rem; }
+  .delete-item span { overflow-wrap:anywhere; }
+  .delete-item small { opacity:.7; text-align:right; }
+  .approval details { margin-top:8px; font-size:.8rem; }
+  .approval pre { white-space:pre-wrap; overflow-wrap:anywhere; margin:6px 0 0; }
   .approval .row, .ask-card .row { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
   .approval button, .ask-card .ask-opt, .ask-card .ask-submit {
     border:1px solid var(--border-strong); border-radius:10px; padding:9px 14px; font-weight:600; cursor:pointer; font-size:.84rem;

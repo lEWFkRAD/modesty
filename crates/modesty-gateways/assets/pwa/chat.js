@@ -477,11 +477,29 @@ function addApproval(ap) {
   const row = document.createElement('div'); row.className = 'row';
   const ok = document.createElement('button'); ok.className = 'approve'; ok.textContent = 'Approve';
   const no = document.createElement('button'); no.className = 'deny'; no.textContent = 'Deny';
+  let said = { yes: '✓ Approved — resuming turn…', no: '✗ Denied — resuming turn…' };
+  if (ap.delete) {
+    title.textContent = ap.delete.title;
+    desc.replaceChildren(...ap.delete.items.map(({ name, detail }) => {
+      const line = document.createElement('div'); line.className = 'delete-item';
+      const folder = document.createElement('span'); folder.textContent = name;
+      const size = document.createElement('small'); size.textContent = detail;
+      line.append(folder, size);
+      return line;
+    }));
+    const more = document.createElement('details');
+    const label = document.createElement('summary'); label.textContent = 'Show the command';
+    const command = document.createElement('pre'); command.textContent = (ap.request && ap.request.command) || '';
+    more.append(label, command); desc.append(more);
+    ok.className = 'deny'; ok.textContent = 'Delete';
+    no.className = ''; no.textContent = 'Keep';
+    said = { yes: 'You said yes.', no: 'Kept. Nothing was deleted.' };
+  }
   const decide = async (approve) => {
     if (isBusy) return;
     unlockTtsAudio();
     ok.disabled = no.disabled = true; haptic(12);
-    card.textContent = (approve ? '✓ Approved — resuming turn…' : '✗ Denied — resuming turn…');
+    card.textContent = approve ? said.yes : said.no;
     const contDiv = addMessage('assistant', '', false, false);
     const body = contDiv.querySelector('.body');
     contDiv.classList.add('thinking');

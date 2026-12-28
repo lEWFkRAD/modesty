@@ -1033,6 +1033,10 @@ impl ModestyConfig {
             &firm.policy.deny_command_patterns,
             &user.policy.deny_command_patterns,
         );
+        merged.policy.confirm_command_patterns = Self::merge_dedup_ci(
+            &firm.policy.confirm_command_patterns,
+            &user.policy.confirm_command_patterns,
+        );
         merged.policy.confirm_plugin_tools = Self::merge_dedup_ci(
             &firm.policy.confirm_plugin_tools,
             &user.policy.confirm_plugin_tools,

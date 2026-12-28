@@ -2,12 +2,17 @@
 //!
 //! The patterns are plain text, but a shell reads `re''boot`, `re\boot` and
 //! `a=re; ${a}boot` all as `reboot`. So a command is matched as written, and again the way
-//! the shell would read it.
+//! the shell would read it. A rule such as `rm -rf /` covers every way to delete a folder,
+//! see [`crate::folder_deletes`].
 //!
 //! This keeps a blocked command from being reworded. It is not a sandbox: a script file, or
 //! a program that puts the command together itself, is not seen here.
 
+use crate::folder_deletes::{
+    deletes_folder, folder_deletes, is_scratch, protected_path, FolderDelete,
+};
 use std::collections::HashMap;
+use std::path::Path;
 
 /// Longest value kept for a variable, so `a=$a$a` cannot grow without end.
 const MAX_VALUE_CHARS: usize = 256;
@@ -18,11 +23,16 @@ pub struct BlockedCommand {
     /// The pattern as written in the config.
     pub pattern: String,
     /// True when the pattern only showed once quotes, escapes, variables or encoding were
-    /// undone.
+    /// undone, or when another command does the same thing.
     pub disguised: bool,
 }
 
-pub(crate) fn find_blocked(command: &str, patterns: &[String]) -> Option<BlockedCommand> {
+/// The first of `patterns` that `command`, started in the folder `cwd`, matches.
+pub(crate) fn find_blocked(
+    command: &str,
+    cwd: Option<&str>,
+    patterns: &[String],
+) -> Option<BlockedCommand> {
     let blocked = |pattern: &String, disguised| BlockedCommand {
         pattern: pattern.clone(),
         disguised,
@@ -31,11 +41,16 @@ pub(crate) fn find_blocked(command: &str, patterns: &[String]) -> Option<Blocked
         return Some(blocked(p, false));
     }
     let unquoted = undo_quoting(command);
-    let filled_in = undo_quoting(&fill_in_variables(command));
-    let decoded: Vec<String> = base64_texts(command)
-        .iter()
-        .map(|t| undo_quoting(t))
-        .collect();
+    let with_values = fill_in_variables(command);
+    let filled_in = undo_quoting(&with_values);
+    let hidden = base64_texts(command);
+    let decoded: Vec<String> = hidden.iter().map(|t| undo_quoting(t)).collect();
+    let deletes = |pattern: &str| {
+        protected_path(pattern).is_some_and(|path| {
+            deletes_folder(&with_values, cwd, path)
+                || hidden.iter().any(|t| deletes_folder(t, cwd, path))
+        })
+    };
     patterns
         .iter()
         // A pattern with quotes or escapes of its own only makes sense as written.
@@ -44,8 +59,69 @@ pub(crate) fn find_blocked(command: &str, patterns: &[String]) -> Option<Blocked
             contains(&unquoted, p)
                 || contains_whole_path(&filled_in, p)
                 || decoded.iter().any(|t| contains(t, p))
+                || deletes(p)
         })
         .map(|p| blocked(p, true))
+}
+
+/// Like [`find_blocked`], for commands that only need a question. A rule about deleting
+/// folders leaves scratch folders alone here, also when the command is written like the rule.
+pub(crate) fn find_ask_first(
+    command: &str,
+    cwd: Option<&str>,
+    patterns: &[String],
+) -> Option<BlockedCommand> {
+    let (folder_rules, others): (Vec<String>, Vec<String>) = patterns
+        .iter()
+        .cloned()
+        .partition(|p| protected_path(p).is_some());
+    find_blocked(command, cwd, &others).or_else(|| {
+        let unquoted = undo_quoting(command);
+        folder_rules
+            .into_iter()
+            .find(|p| {
+                !folders_to_ask_about(command, cwd, std::slice::from_ref(p)).is_empty()
+                    || names_more_than_scratch(command, p)
+                    || names_more_than_scratch(&unquoted, p)
+            })
+            .map(|pattern| BlockedCommand {
+                disguised: !contains(command, &pattern),
+                pattern,
+            })
+    })
+}
+
+/// The folders `command` deletes that one of `patterns` is about.
+pub(crate) fn folders_to_ask_about(
+    command: &str,
+    cwd: Option<&str>,
+    patterns: &[String],
+) -> Vec<FolderDelete> {
+    let mut found = Vec::new();
+    for path in patterns.iter().filter_map(|p| protected_path(p)) {
+        let texts = base64_texts(command).into_iter();
+        for text in std::iter::once(fill_in_variables(command)).chain(texts) {
+            for folder in folder_deletes(&text, cwd, path) {
+                if !found.contains(&folder) {
+                    found.push(folder);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// True when `text` holds the rule `pattern`, followed by anything but a scratch folder.
+fn names_more_than_scratch(text: &str, pattern: &str) -> bool {
+    let start = pattern.rfind([' ', '\t']).map_or(0, |at| at + 1);
+    positions(text, pattern).any(|at| {
+        let path = &text.as_bytes()[at + start..];
+        let end = path
+            .iter()
+            .position(|b| b.is_ascii_whitespace() || b"'\";&|)".contains(b))
+            .unwrap_or(path.len());
+        !is_scratch(Path::new(&*String::from_utf8_lossy(&path[..end])))
+    })
 }
 
 fn contains(text: &str, pattern: &str) -> bool {
@@ -298,7 +374,7 @@ mod tests {
     }
 
     fn check(command: &str) -> Option<(String, bool)> {
-        find_blocked(command, &patterns()).map(|b| (b.pattern, b.disguised))
+        find_blocked(command, None, &patterns()).map(|b| (b.pattern, b.disguised))
     }
 
     #[test]
@@ -380,9 +456,9 @@ mod tests {
     #[test]
     fn a_pattern_with_its_own_quotes_only_matches_as_written() {
         let own = vec!["del C:\\".to_string()];
-        assert!(find_blocked("DEL c:\\ /q", &own).is_some());
-        assert!(find_blocked("del C:backup.txt", &own).is_none());
-        assert!(find_blocked("anything", &[String::new()]).is_none());
+        assert!(find_blocked("DEL c:\\ /q", None, &own).is_some());
+        assert!(find_blocked("del C:backup.txt", None, &own).is_none());
+        assert!(find_blocked("anything", None, &[String::new()]).is_none());
     }
 
     #[test]

@@ -393,9 +393,13 @@ pub(crate) fn extract_image_paths(text: &str) -> Vec<String> {
 }
 
 pub(crate) fn approval_keyboard(ap: &PendingApproval) -> Value {
+    let (yes, no) = match ap.delete {
+        Some(_) => ("🗑 Delete", "Keep"),
+        None => ("✅ Approve", "❌ Deny"),
+    };
     json!({"inline_keyboard": [[
-        {"text": "✅ Approve", "callback_data": format!("approve:{}", ap.id)},
-        {"text": "❌ Deny", "callback_data": format!("deny:{}", ap.id)}
+        {"text": yes, "callback_data": format!("approve:{}", ap.id)},
+        {"text": no, "callback_data": format!("deny:{}", ap.id)}
     ]]})
 }
 

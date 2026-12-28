@@ -92,6 +92,7 @@ fn hard_deny_command_patterns_always_deny_under_auto_approve() {
         plugin_tool_read: EffectDecision::Auto,
         send_message: EffectDecision::Auto,
         deny_command_patterns: patterns.clone(),
+        confirm_command_patterns: Vec::new(),
         confirm_plugin_tools: Vec::new(),
     };
 

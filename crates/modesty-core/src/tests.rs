@@ -1119,6 +1119,31 @@ async fn fast_memory_dispatch_tools_never_fall_through_as_none() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_terminal_call_cannot_delete_a_folder_from_where_it_starts() {
+    let policy = EffectPolicy::default();
+    let denied = |start: &str, args: Value| {
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "terminal".into(),
+            arguments: args.to_string(),
+            extra_content: None,
+        };
+        policy.evaluate(&tool_call_to_effect_with_cwd(start, &call)) == EffectDecision::Deny
+    };
+    assert!(denied("/srv", json!({ "command": "rm -r photos" })));
+    assert!(denied(
+        "/tmp/a",
+        json!({ "command": "rm -r photos", "cwd": "/srv" })
+    ));
+    assert!(!denied("/tmp/a", json!({ "command": "rm -r photos" })));
+    assert!(!denied(
+        "/srv",
+        json!({ "command": "rm -r photos", "cwd": "/tmp/a" })
+    ));
+}
+
 #[tokio::test]
 async fn job_steps_cannot_carry_a_blocked_command() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1154,6 +1179,22 @@ async fn job_steps_cannot_carry_a_blocked_command() {
             out.output
         );
     }
+    // A name without a full path counts from the folder the job works in.
+    #[cfg(unix)]
+    let out = rt
+        .execute_job_tool(
+            "sess-1",
+            &json!({
+                "action": "create",
+                "goal": "clean",
+                "workdir": "/srv/app",
+                "steps": [{ "action": { "kind": "shell", "command": "rm -r photos" } }]
+            }),
+            None,
+        )
+        .await;
+    #[cfg(unix)]
+    assert_eq!(out.status, "denied", "{}", out.output);
     assert!(jobs::list_jobs(&rt.jobs).unwrap().is_empty());
 
     let ok =
@@ -1178,6 +1219,26 @@ async fn job_steps_cannot_carry_a_blocked_command() {
         )
         .await;
     assert_eq!(amended.status, "denied", "{}", amended.output);
+
+    // A command that must ask first cannot ask from a job, a site or a background task.
+    let mut p = rt.effects.policy();
+    p.deny_command_patterns.clear();
+    p.confirm_command_patterns = vec!["reboot".into()];
+    p.set_auto_approve(true);
+    rt.effects.set_policy(p.clone());
+    let out = create(json!({ "action": { "kind": "shell", "command": "reboot" } })).await;
+    assert_eq!(out.status, "denied", "{}", out.output);
+    assert!(out.output.contains("asks the user first"), "{}", out.output);
+    assert!(crate::sites::check_command_allowed(&p, "reboot").is_err());
+    let bg = rt
+        .execute_bg_task_tool(
+            "sess-1",
+            &json!({ "action": "run", "command": "reboot" }),
+            None,
+        )
+        .await;
+    assert_eq!(bg.status, "confirm_required");
+    assert!(bg.output.contains("always asks first"), "{}", bg.output);
 }
 
 #[tokio::test]
@@ -6478,12 +6539,18 @@ async fn self_rebuild_denied_when_disabled_and_firm_config_locks_rsi() {
     user.extension_controls.self_modify_enabled = true;
     firm.policy.confirm_plugin_tools = vec!["mcp__mail__mail_send".to_string()];
     user.policy.confirm_plugin_tools = vec!["mcp__personal-data__imessage_send".to_string()];
+    firm.policy.confirm_command_patterns = vec!["git push".to_string()];
+    user.policy.confirm_command_patterns = vec!["reboot".to_string()];
 
     let merged = ModestyConfig::merge_firm_and_local(firm, user);
     assert_eq!(
         merged.policy.confirm_plugin_tools,
         ["mcp__mail__mail_send", "mcp__personal-data__imessage_send"],
         "a desk can add always-ask tools but cannot drop the firm's"
+    );
+    assert_eq!(
+        merged.policy.confirm_command_patterns,
+        ["git push", "reboot"]
     );
     assert!(!merged.rsi_enabled, "firm config must lock rsi_enabled");
     assert!(

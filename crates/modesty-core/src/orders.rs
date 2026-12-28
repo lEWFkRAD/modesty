@@ -498,9 +498,10 @@ impl OrdersFile {
                             );
                         }
                     }
-                    if let Some(blocked) = pol.blocked_command(vcmd) {
+                    // An order runs on its own, so a command that must ask first cannot be used.
+                    if let Some(blocked) = pol.blocked_unattended(vcmd, None) {
                         bail!(
-                            "standing order '{id}' verify_cmd matches EffectPolicy deny pattern '{}'",
+                            "standing order '{id}' verify_cmd matches EffectPolicy pattern '{}'",
                             blocked.pattern
                         );
                     }

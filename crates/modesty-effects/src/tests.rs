@@ -1871,6 +1871,100 @@ async fn record_denied_appends_policy_hint_without_altering_audit_log() {
 }
 
 #[tokio::test]
+async fn an_ask_first_command_asks_and_then_runs() {
+    use EffectDecision::{Auto, Confirm, Deny};
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, _audit) = engine(tmp.path());
+    let run = |command: &str| EffectRequest::ExecCommand {
+        command: command.to_string(),
+        cwd: None,
+        timeout_secs: None,
+    };
+    let mut p = eng.policy();
+    p.deny_command_patterns.retain(|d| d != "reboot");
+    p.confirm_command_patterns = vec!["reboot".into(), "mkfs".into()];
+    p.set_auto_approve(true);
+    eng.set_policy(p.clone());
+
+    assert_eq!(eng.evaluate(&run("echo hi")), Auto);
+    assert_eq!(eng.evaluate(&run("echo reboot")), Confirm);
+    assert_eq!(eng.evaluate(&run("echo re''boot")), Confirm);
+    // In both lists: the refusal wins.
+    assert_eq!(eng.evaluate(&run("mkfs.ext4 /dev/null")), Deny);
+
+    // Once approved it runs.
+    let out = eng
+        .execute("sess-1", &run("echo reboot"), "approved", None)
+        .await;
+    assert!(out.ok, "{}", out.output);
+    assert!(out.output.contains("reboot"));
+
+    // Shell commands switched off altogether stay off.
+    p.exec_command = Deny;
+    assert_eq!(p.evaluate(&run("echo reboot")), Deny);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn deleting_a_folder_asks_except_for_scratch_and_whole_homes() {
+    use EffectDecision::{Auto, Confirm, Deny};
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, _audit) = engine(tmp.path());
+    let run = |command: &str| EffectRequest::ExecCommand {
+        command: command.to_string(),
+        cwd: Some("~/project".to_string()),
+        timeout_secs: None,
+    };
+    let mut p = eng.policy();
+    p.deny_command_patterns.retain(|d| d != "rm -rf /");
+    p.confirm_command_patterns = vec!["rm -rf /".into()];
+    p.set_auto_approve(true);
+    eng.set_policy(p);
+
+    for command in [
+        "rm -rf /tmp/build",
+        "cd /tmp/x && rm -r y",
+        "rm old.log",
+        "ls ~/project",
+    ] {
+        assert_eq!(eng.evaluate(&run(command)), Auto, "{command}");
+    }
+    for command in [
+        "rm -rf target",
+        "find . -name target -exec rm -r {} +",
+        "ssh nas 'rm -rf /srv/old'",
+        "rm -rf ~/Documents/2019",
+        "rm -rf \"$DIR\"",
+    ] {
+        assert_eq!(eng.evaluate(&run(command)), Confirm, "{command}");
+    }
+    for command in [
+        "rm -rf /",
+        "sudo rm -rf /*",
+        "rm -rf ~",
+        "rm -rf ~/*",
+        "cd ~ && rm -rf ./*",
+        "rm -rf /home/{ann,bob}",
+        "ssh nas rm -rf /srv",
+    ] {
+        assert_eq!(eng.evaluate(&run(command)), Deny, "{command}");
+    }
+
+    let ask = |command: &'static str| eng.ask_approval("chat", run(command), None, None);
+    let first = ask("rm -rf target").await;
+    let title = first.delete.as_ref().map(|d| d.title.as_str());
+    assert_eq!(title, Some("Delete this folder?"));
+    let text = "Delete this folder?\n- ~/project/target (not there now)\n\nCommand: rm -rf target";
+    assert_eq!(first.summary, text);
+
+    // Asked again, the first question is gone, so it cannot hold up the chat.
+    let again = ask("rm -r -f ./target").await;
+    let other = ask("rm -rf node_modules").await;
+    let open: Vec<String> = eng.list_pending().into_iter().map(|p| p.id).collect();
+    assert_eq!(open, [again.id, other.id]);
+}
+
+#[tokio::test]
 async fn a_disguised_command_is_refused_and_marked_in_the_audit_log() {
     let tmp = tempfile::tempdir().unwrap();
     let (eng, audit) = engine(tmp.path());

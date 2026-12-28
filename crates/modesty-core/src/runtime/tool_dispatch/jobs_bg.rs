@@ -114,10 +114,17 @@ impl ModestyRuntime {
                     false,
                     "exec_command policy is Confirm; auto-approve required for bg_task",
                 );
+                let output = match self.effects.policy().ask_first_command(command, Some(&cwd_str.to_string_lossy())) {
+                    Some(rule) => format!(
+                        "bg_task run blocked: `{}` always asks first. Run it with `terminal`, which asks the user.",
+                        rule.pattern
+                    ),
+                    None => "bg_task run blocked: exec_command policy is Confirm. Enable auto-approve or run a foreground command via terminal for interactive approval.".to_string(),
+                };
                 return EffectOutcome {
                     ok: false,
                     status: "confirm_required".to_string(),
-                    output: "bg_task run blocked: exec_command policy is Confirm. Enable auto-approve or run a foreground command via terminal for interactive approval.".to_string(),
+                    output,
                     audit_id,
                 };
             }
@@ -282,7 +289,8 @@ impl ModestyRuntime {
                 Ok(s) => s,
                 Err(e) => return err_out(format!("invalid steps array: {e}")),
             };
-        if let Some(denied) = self.deny_blocked_job_steps(session_id, &steps) {
+        let steps_run_in = arg_trimmed(args, "workdir");
+        if let Some(denied) = self.deny_blocked_job_steps(session_id, &steps, steps_run_in) {
             return denied;
         }
         let active_model = self.active_model().await;
@@ -385,23 +393,30 @@ impl ModestyRuntime {
         }
     }
 
-    /// Refuse steps with a command the owner has blocked. The job worker starts its commands
-    /// itself, so `deny_command_patterns` has to be checked before a step is stored.
+    /// Refuse steps with a command the owner has blocked or wants to approve each time. The
+    /// job worker starts its commands itself and cannot ask, so both lists have to be checked
+    /// before a step is stored.
     fn deny_blocked_job_steps(
         &self,
         session_id: &str,
         steps: &[jobs::StepSpec],
+        workdir: &str,
     ) -> Option<EffectOutcome> {
+        // Without a folder of its own a job works in a scratch folder.
+        let cwd = (!workdir.is_empty()).then(|| workdir.to_string());
+        let policy = self.effects.policy();
         steps
             .iter()
             .flat_map(jobs::StepSpec::shell_commands)
             .find_map(|command| {
                 let eff = EffectRequest::ExecCommand {
                     command: command.to_string(),
-                    cwd: None,
+                    cwd: cwd.clone(),
                     timeout_secs: None,
                 };
-                (self.effects.evaluate(&eff) == EffectDecision::Deny).then(|| {
+                let refused = policy.evaluate(&eff) == EffectDecision::Deny
+                    || policy.blocked_unattended(command, cwd.as_deref()).is_some();
+                refused.then(|| {
                     self.effects.record_denied(
                         session_id,
                         &eff,
@@ -510,7 +525,11 @@ impl ModestyRuntime {
             Ok(s) => s,
             Err(e) => return err_out(format!("invalid amend steps: {e}")),
         };
-        if let Some(denied) = self.deny_blocked_job_steps(session_id, &new_steps) {
+        let steps_run_in = match self.jobs.get_state(job_id) {
+            Ok(state) => state.plan.workdir,
+            Err(_) => String::new(),
+        };
+        if let Some(denied) = self.deny_blocked_job_steps(session_id, &new_steps, &steps_run_in) {
             return denied;
         }
         let worker_actor =

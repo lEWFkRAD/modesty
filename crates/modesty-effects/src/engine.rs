@@ -2,7 +2,9 @@
 
 use crate::audit::{AuditLog, AuditRecord, AuditVerifyReport};
 use crate::command_rules::BlockedCommand;
+use crate::delete_card;
 use crate::diff::{apply_unified_diff, write_file_atomic};
+use crate::folder_deletes::protected_path;
 use crate::hooks::{HookEngine, HookEvent, HookResult};
 use crate::policy::{
     EffectDecision, EffectOutcome, EffectPolicy, EffectRequest, PendingApproval,
@@ -207,8 +209,51 @@ impl EffectEngine {
             request: req,
             tool_call_id,
             tool_name,
+            delete: None,
         };
+        self.push_pending(p)
+    }
+
+    /// Queue `req` for approval. For a command that deletes folders the question names them,
+    /// which takes a look at the disk.
+    pub async fn ask_approval(
+        &self,
+        session_id: &str,
+        req: EffectRequest,
+        tool_call_id: Option<String>,
+        tool_name: Option<String>,
+    ) -> PendingApproval {
+        let mut card = None;
+        if let EffectRequest::ExecCommand { command, cwd, .. } = &req {
+            let folders = self.policy().ask_first_folders(command, cwd.as_deref());
+            if !folders.is_empty() {
+                let look = tokio::task::spawn_blocking(move || delete_card::describe(&folders));
+                // A network drive that hangs must not hold up the question.
+                let looked = tokio::time::timeout(LOOK_FOR, look).await;
+                card = looked.ok().and_then(Result::ok);
+            }
+        }
+        let summary = match (&card, &req) {
+            (Some(card), EffectRequest::ExecCommand { command, .. }) => card.text(command),
+            _ => req.summary(),
+        };
+        self.push_pending(PendingApproval {
+            id: Uuid::new_v4().to_string(),
+            created_at: Utc::now().to_rfc3339(),
+            session_id: session_id.to_string(),
+            summary,
+            risk: req.risk_tier(),
+            request: req,
+            tool_call_id,
+            tool_name,
+            delete: card,
+        })
+    }
+
+    fn push_pending(&self, p: PendingApproval) -> PendingApproval {
         let mut g = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        // Asked again without an answer: only the newest question counts.
+        g.retain(|old| !p.replaces(old));
         while g.len() >= MAX_PENDING_APPROVALS {
             g.remove(0);
         }
@@ -1203,16 +1248,23 @@ impl EffectEngine {
         if !is_policy_denial(&reason) {
             return (reason.clone(), reason);
         }
-        let blocked = match req {
-            EffectRequest::ExecCommand { command, .. } => self
-                .policy
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .blocked_command(command),
-            _ => None,
+        let policy = self.policy.read().unwrap_or_else(|e| e.into_inner());
+        let (blocked, ask_first, wipes) = match req {
+            EffectRequest::ExecCommand { command, cwd, .. } => (
+                policy.blocked_command(command, cwd.as_deref()),
+                policy.ask_first_command(command, cwd.as_deref()),
+                policy.wipes_too_much(command, cwd.as_deref()),
+            ),
+            _ => (None, None, false),
         };
-        let shown = format!("{reason}\n{}", policy_denial_hint(blocked.as_ref()));
-        let stored = match blocked {
+        drop(policy);
+        let hint = match (&blocked, &ask_first) {
+            (None, Some(_)) if wipes => WIPE_HINT.to_string(),
+            (None, Some(rule)) => ask_first_hint(rule),
+            _ => policy_denial_hint(blocked.as_ref()),
+        };
+        let shown = format!("{reason}\n{hint}");
+        let stored = match blocked.or(ask_first) {
             Some(b) if b.disguised => format!("{reason} (disguised form of `{}`)", b.pattern),
             _ => reason,
         };
@@ -1323,11 +1375,28 @@ fn is_policy_denial(reason: &str) -> bool {
 /// agent did just that: it wrote `re''boot` until the filter let it through.
 fn policy_denial_hint(blocked: Option<&BlockedCommand>) -> String {
     let rule = match blocked {
+        Some(b) if protected_path(&b.pattern).is_some() => format!(
+            "the owner's rule against `{}`, which covers every way to delete a folder, not only `rm`",
+            b.pattern
+        ),
         Some(b) => format!("the owner's rule against `{}`", b.pattern),
         None => "the owner's rules".to_string(),
     };
     format!(
         "[Hint: blocked by {rule}. Do not do the same thing another way: no rewording, quoting, encoding, script, other tool or subagent. If the task needs it, stop and tell the user what you wanted to run and why; an approval in chat does not lift the rule. If the rule matched by accident, a plain command that clearly does something else is fine.]"
+    )
+}
+
+/// How long to wait for the names and sizes of the folders in a question.
+const LOOK_FOR: Duration = Duration::from_secs(5);
+
+const WIPE_HINT: &str = "[Hint: deleting a whole home folder, drive or system folder is always refused, and no approval lifts that. Do not do it another way or in smaller steps. If only certain folders in there should go, name them; the user is then asked about those.]";
+
+/// For a command that needs approval, refused where nobody can give it.
+fn ask_first_hint(rule: &BlockedCommand) -> String {
+    format!(
+        "[Hint: the owner approves `{}` each time, and nobody can do that here. Run it with `terminal` in the main chat, which asks the user first.]",
+        rule.pattern
     )
 }
 

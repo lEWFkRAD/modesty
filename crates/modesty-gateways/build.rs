@@ -4,6 +4,14 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Where the branches are: a linked worktree keeps only its own `HEAD`.
+fn common_dir(git_dir: &Path) -> PathBuf {
+    match std::fs::read_to_string(git_dir.join("commondir")) {
+        Ok(text) => git_dir.join(text.trim()),
+        Err(_) => git_dir.to_path_buf(),
+    }
+}
+
 fn emit_git_env(manifest_dir: &Path) {
     let mut cur = Some(manifest_dir);
     while let Some(dir) = cur {
@@ -29,13 +37,13 @@ fn emit_git_env(manifest_dir: &Path) {
             println!("cargo:rerun-if-changed={}", head.display());
             if let Ok(head_text) = std::fs::read_to_string(&head) {
                 if let Some(ref_path) = head_text.trim().strip_prefix("ref:") {
-                    let rf = gd.join(ref_path.trim());
+                    let rf = common_dir(&gd).join(ref_path.trim());
                     if rf.exists() {
                         println!("cargo:rerun-if-changed={}", rf.display());
                     }
                 }
             }
-            let packed = gd.join("packed-refs");
+            let packed = common_dir(&gd).join("packed-refs");
             if packed.exists() {
                 println!("cargo:rerun-if-changed={}", packed.display());
             }

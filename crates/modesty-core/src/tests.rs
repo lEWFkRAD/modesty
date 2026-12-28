@@ -6379,9 +6379,9 @@ async fn self_rebuild_denied_when_disabled_and_firm_config_locks_rsi() {
     };
     let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
     let req = EffectRequest::SelfRebuild {
-        commit_message: "test".to_string(),
-        restart: false,
-        ui_only: false,
+        change: "harness-test".to_string(),
+        rollback: false,
+        card: String::new(),
     };
     let out = rt
         .execute_effect_with_plugins("sess-1", &req, "auto", None, None)

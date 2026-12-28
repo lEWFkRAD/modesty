@@ -82,6 +82,9 @@ decides exceptions, in the open.
   restarts the gateway, relay, demo or any model engine. Anything that can
   merge to main can therefore run code on onyx-linux, so review desktop and
   build changes with that in mind.
+- **Modesty may change its own harness and engine** on the machine it runs on, through
+  `scripts/evolve/` only. Each switch needs Jeff's approval in the chat, falls back by itself, and
+  stays on a local branch until Jeff asks for a pull request.
 - A release starts only when Jeff pushes a version tag (`v*`) or runs the
   Release workflow manually. `.github/workflows/release.yml` builds, tests,
   and creates a **draft** GitHub Release with the binary attached.

@@ -21,6 +21,14 @@ fn resolve_git_dir(start: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Where the branches are: a linked worktree keeps only its own `HEAD`.
+fn common_dir(git_dir: &Path) -> PathBuf {
+    match std::fs::read_to_string(git_dir.join("commondir")) {
+        Ok(text) => git_dir.join(text.trim()),
+        Err(_) => git_dir.to_path_buf(),
+    }
+}
+
 fn main() {
     let manifest_dir =
         PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".to_string()));
@@ -29,13 +37,13 @@ fn main() {
         println!("cargo:rerun-if-changed={}", head.display());
         if let Ok(head_text) = std::fs::read_to_string(&head) {
             if let Some(ref_path) = head_text.trim().strip_prefix("ref:") {
-                let ref_file = git_dir.join(ref_path.trim());
+                let ref_file = common_dir(&git_dir).join(ref_path.trim());
                 if ref_file.exists() {
                     println!("cargo:rerun-if-changed={}", ref_file.display());
                 }
             }
         }
-        let packed = git_dir.join("packed-refs");
+        let packed = common_dir(&git_dir).join("packed-refs");
         if packed.exists() {
             println!("cargo:rerun-if-changed={}", packed.display());
         }

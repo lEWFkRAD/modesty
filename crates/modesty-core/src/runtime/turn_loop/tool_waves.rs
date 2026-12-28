@@ -225,6 +225,17 @@ async fn execute_tool_call(
         );
         return denied(tc, wire_name, outcome);
     }
+    if let EffectRequest::SelfRebuild { change, .. } = &eff {
+        let told = modesty_effects::evolve::describe(change).await;
+        match (told, &mut eff) {
+            (Ok(text), EffectRequest::SelfRebuild { card, .. }) => *card = text,
+            (Err(e), _) => {
+                let outcome = rt.effects.record_denied(sid, &eff, &e.to_string());
+                return denied(tc, wire_name, outcome);
+            }
+            _ => {}
+        }
+    }
     if let Err(e) = rt
         .path_rules(scope)
         .and_then(|rules| enforce_scope_for_effect(rules.as_deref(), &rt.config.cwd, &eff))

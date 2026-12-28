@@ -438,21 +438,22 @@ pub(crate) fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> 
                 read_only,
             }
         }
-        "self_rebuild" => EffectRequest::SelfRebuild {
-            commit_message: args
-                .get("commit_message")
-                .and_then(|v| v.as_str())
-                .unwrap_or("self-evolve: verified harness update")
-                .to_string(),
-            restart: args
-                .get("restart")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true),
-            ui_only: args
-                .get("ui_only")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-        },
+        "self_rebuild" => {
+            let text = |key: &str| {
+                let value = args.get(key).and_then(|v| v.as_str()).unwrap_or_default();
+                value.trim().to_string()
+            };
+            let back = text("rollback");
+            EffectRequest::SelfRebuild {
+                rollback: !back.is_empty(),
+                change: if back.is_empty() {
+                    text("change")
+                } else {
+                    back
+                },
+                card: String::new(),
+            }
+        }
         "sys_probe" => EffectRequest::ExecCommand {
             command: sys_probe_command(default_cwd, &args),
             cwd: None,

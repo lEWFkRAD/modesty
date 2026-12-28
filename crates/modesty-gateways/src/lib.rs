@@ -875,15 +875,24 @@ pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<
     {
         tracing::warn!("{note}");
     }
-    axum::serve(
+    let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<client_conn::ClientConn>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
-    .await
-    .context("web server error")?;
-    // The server has stopped: terminate tunnel workers, supervised site processes, and
-    // Barbatos engine subprocesses so they do not outlive the gateway.
+    .with_graceful_shutdown(shutdown_signal());
+    // A restart lets the running turns end. An open window keeps its streams connected, so
+    // without the second arm the server would wait for those until systemd kills it.
+    tokio::select! {
+        done = server => done.context("web server error")?,
+        () = async {
+            shutdown_signal().await;
+            wait_for_turns(&runtime).await;
+            tokio::time::sleep(LAST_BYTES).await;
+        } => {}
+    }
+    wait_for_turns(&runtime).await; // turns without a connection here, such as from Telegram
+                                    // The server has stopped: terminate tunnel workers, supervised site processes, and
+                                    // Barbatos engine subprocesses so they do not outlive the gateway.
     if let Err(err) = state.tunnel.stop().await {
         tracing::warn!("gateway tunnel shutdown error: {err:#}");
     }
@@ -904,6 +913,44 @@ fn announce_gateway_auth(rt: &ModestyRuntime) {
              connect until it holds a token",
             data_dir.join("gateway_token").display()
         );
+    }
+}
+
+/// How long running turns and subagents may take to end at a stop. systemd kills after 90 s.
+const TURN_GRACE: Duration = Duration::from_secs(60);
+/// For the last events of a turn to reach its window.
+const LAST_BYTES: Duration = Duration::from_millis(500);
+
+/// Waits until no turn or subagent runs, for at most [`TURN_GRACE`]. A second Ctrl-C or stop
+/// signal ends the wait.
+async fn wait_for_turns(rt: &ModestyRuntime) {
+    let ended = async {
+        let mut told = false;
+        loop {
+            let turns = rt.active_session_ids().len();
+            let running = |s: &modesty_core::SubagentInfo| s.status == "running";
+            let subagents = rt
+                .subagents
+                .list()
+                .await
+                .iter()
+                .filter(|s| running(s))
+                .count();
+            if turns + subagents == 0 {
+                return;
+            }
+            if !told {
+                info!(turns, subagents, "stopping: running work may end first");
+                told = true;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::select! {
+        done = tokio::time::timeout(TURN_GRACE, ended) => if done.is_err() {
+            tracing::warn!("stopping although work still runs");
+        },
+        () = shutdown_signal() => {}
     }
 }
 

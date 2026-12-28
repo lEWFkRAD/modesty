@@ -620,7 +620,12 @@
       return 'Modesty wants to send a message. Click Approve to allow it.';
     }
     if (kind === 'self_rebuild') {
-      return 'Modesty wants to rebuild itself. Click Approve to allow it.';
+      var why = String((req && req.card) || '').split('\n')[0].trim();
+      return (
+        'Modesty wants to change itself. ' +
+        (why ? why + '. ' : '') +
+        'The old version comes back by itself if this fails. Click Approve to allow it.'
+      );
     }
     if (kind === 'plugin_tool' || kind === 'mcp_plugin') {
       return 'Modesty wants to use a connected tool. Click Approve to allow it.';

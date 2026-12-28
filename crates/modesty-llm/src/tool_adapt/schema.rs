@@ -633,7 +633,7 @@ pub fn minimal_frontier_system_lead_for_tools(
 
     if has("self_rebuild") {
         lines.push(
-            "- Your own harness source is in `~/modesty` (`SELF_MAP.md`); apply verified self-changes with `self_rebuild`. Never weaken hard-deny safety patterns, secret redaction, or audit triggers.".to_string(),
+            "- To change your own harness or engine, load the skill `self-evolve`; a checked change goes live with `self_rebuild`. Never weaken hard-deny safety patterns, secret redaction, or audit triggers.".to_string(),
         );
     } else {
         lines.push(

@@ -6,6 +6,7 @@ mod checks;
 mod command_rules;
 mod diff;
 mod engine;
+pub mod evolve;
 mod hooks;
 mod policy;
 mod shell;

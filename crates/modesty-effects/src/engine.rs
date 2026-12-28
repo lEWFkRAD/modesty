@@ -667,7 +667,7 @@ impl EffectEngine {
                 .record_denied_async(session_id, req, "denied by hard-deny policy")
                 .await;
         }
-        let result = self.run_effect(req, heartbeat_tx).await;
+        let result = self.run_effect(session_id, req, heartbeat_tx).await;
         let (ok, output) = match result {
             Ok(out) => (true, out),
             Err(e) => (false, e.to_string()),
@@ -690,6 +690,7 @@ impl EffectEngine {
 
     async fn run_effect(
         &self,
+        session_id: &str,
         req: &EffectRequest,
         heartbeat_tx: Option<UnboundedSender<EffectHeartbeat>>,
     ) -> Result<String> {
@@ -1106,68 +1107,10 @@ impl EffectEngine {
                 gateway, target, text
             )),
             EffectRequest::SelfRebuild {
-                commit_message,
-                restart,
-                ui_only,
-            } => {
-                let repo_dir = std::env::var("MODESTY_REPO_DIR")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|_| {
-                        dirs::home_dir()
-                            .map(|h| h.join("modesty"))
-                            .unwrap_or_else(|| PathBuf::from("."))
-                    });
-                #[cfg(unix)]
-                let mut cmd = {
-                    let script = repo_dir.join("scripts/self_rebuild.sh");
-                    let mut c = tokio::process::Command::new(&script);
-                    c.arg(commit_message)
-                        .arg(if *restart { "true" } else { "false" })
-                        .arg(if *ui_only { "true" } else { "false" });
-                    c
-                };
-                #[cfg(windows)]
-                let mut cmd = {
-                    let script = repo_dir.join("scripts").join("self_rebuild.ps1");
-                    if !script.is_file() {
-                        return Err(anyhow!(
-                            "self_rebuild is not configured on this Windows workstation (missing {})",
-                            script.display()
-                        ));
-                    }
-                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                    let mut c = tokio::process::Command::new("powershell.exe");
-                    c.args([
-                        "-NoProfile",
-                        "-NonInteractive",
-                        "-ExecutionPolicy",
-                        "Bypass",
-                        "-File",
-                    ])
-                    .arg(&script)
-                    .arg(commit_message)
-                    .arg(if *restart { "true" } else { "false" })
-                    .arg(if *ui_only { "true" } else { "false" })
-                    .creation_flags(CREATE_NO_WINDOW);
-                    c
-                };
-                cmd.kill_on_drop(true);
-                let output =
-                    tokio::time::timeout(std::time::Duration::from_secs(240), cmd.output())
-                        .await
-                        .map_err(|_| anyhow!("self_rebuild timed out after 240s"))??;
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                let combined = if stderr.trim().is_empty() {
-                    stdout.to_string()
-                } else {
-                    format!("{stdout}\n[stderr]\n{stderr}")
-                };
-                if !output.status.success() {
-                    return Err(anyhow!("self_rebuild failed:\n{}", combined));
-                }
-                Ok(combined)
-            }
+                change,
+                rollback,
+                card,
+            } => crate::evolve::start(session_id, change, *rollback, card).await,
             EffectRequest::FileAttach { path, label } => {
                 let p = Path::new(path);
                 if !p.exists() {

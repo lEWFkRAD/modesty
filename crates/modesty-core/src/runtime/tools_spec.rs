@@ -138,15 +138,13 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "self_rebuild",
-                        "description": "Test, build release, commit checkpoint, and optionally restart Modesty (~/modesty or $MODESTY_REPO_DIR) with rollback on health failure.",
+                        "description": "Put a checked change of your own harness or engine live, or take the last one back. The user approves it first. It then waits until nothing runs, restarts, and goes back by itself if the new build fails. Load the skill `self-evolve` first: it says how to make and check a change. End your turn after this call.",
                         "parameters": {
                             "type": "object",
                             "properties": {
-                                "commit_message": {"type": "string", "description": "Short git commit message"},
-                                "restart": {"type": "boolean", "description": "Restart modesty.service after build"},
-                                "ui_only": {"type": "boolean", "description": "Skip Rust recompile when only desktop/renderer/* changed"}
-                            },
-                            "required": ["commit_message"]
+                                "change": {"type": "string", "description": "Id of a checked change, from `modesty-evolve status`"},
+                                "rollback": {"type": "string", "enum": ["harness", "engine"], "description": "Take back the last change of this instead"}
+                            }
                         }
                     }
                 }),

@@ -44,20 +44,23 @@ inventory.
   cookie auth, voice STT/TTS, push registration).
 - Native iOS and other companion clients live in separate repositories, not in this workspace.
 
-## Safe Self-Modification Workflow
+## Changing yourself
 
-1. **Read before editing:** inspect the target file(s) with `fs_inspect` or `read_file`.
-2. **Edit cleanly:** apply targeted edits with `edit_file` or `apply_verified_diff`.
-3. **Verify before proposing a restart:**
-   - Desktop UI-only edits: run `node desktop/check.mjs && node --test desktop/tests/*.test.mjs`,
-     then reload the native shell.
-   - Rust edits: run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --offline -- -D warnings`,
-     and `cargo test --workspace --offline`.
-   - Full local gate: `python3 scripts/ci_local.py --offline`.
-4. **Restarts and deploys are operator decisions.** Never auto-deploy, never push harness code to the
-   public TIR repository, and treat inference engine restarts as Jeff's call.
-5. `self_rebuild` remains available for harness updates, but it must not replace the verification
-   commands above or bypass the operator approval boundary.
+The skill `self-evolve` (`scripts/evolve/SKILL.md`) has the steps, for this harness and for the engine.
+In short: `modesty-evolve new` gives a worktree at the live commit, `modesty-evolve check` tests,
+builds and tries it on a copy of the data, and the tool `self_rebuild` asks the user and puts it live.
+
+- **The way back is not part of the build.** `modesty-evolve` is an installed copy that runs in its own
+  systemd unit. It waits until nothing runs, makes the switch, checks the new build, watches it for ten
+  minutes and restores the old one if it crashes, goes silent or answers wrong. A reboot in the middle
+  does not stop that.
+- `self_rebuild` always asks, also with auto-approve. The user sees the commit, the checks and whether
+  safety code is touched. The switch refuses if the change is no longer the one that was approved.
+- While you edit, run single tests: `cargo test --offline -p <crate> <name>`. The full gate is
+  `python3 scripts/ci_local.py --offline`.
+- After a change to `scripts/evolve/`, run `python3 scripts/evolve/drill.py`: 23 ways in which a switch
+  can go wrong, on services of its own. It goes live only with `scripts/evolve/install.sh`.
+- Never push harness code to the public TIR repository. Never push an engine branch: those are public.
 
 ## Hard Safety Invariants (Never Remove)
 

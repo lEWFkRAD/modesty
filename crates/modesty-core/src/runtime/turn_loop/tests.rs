@@ -3574,7 +3574,7 @@ mod verification_telemetry_tests {
             "python3 -m unittest discover",
             "python3 -m py_compile scripts/verify_desktop.py",
             "bash -n scripts/deploy_onyx.sh",
-            "sh -n scripts/self_rebuild.sh",
+            "sh -n install.sh",
             "tlc Model.tla",
             "npm test",
             "npm run check",

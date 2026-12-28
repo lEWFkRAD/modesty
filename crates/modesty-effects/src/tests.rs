@@ -161,9 +161,9 @@ fn policy_enforces_canonical_workspaces_and_auto_approve_does_not_override_self_
     eng.set_auto_approve(true);
     assert_eq!(
         eng.evaluate(&EffectRequest::SelfRebuild {
-            commit_message: "x".into(),
-            restart: true,
-            ui_only: false,
+            change: "harness-x".into(),
+            rollback: false,
+            card: String::new(),
         }),
         EffectDecision::Confirm
     );

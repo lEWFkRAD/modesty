@@ -1554,7 +1554,7 @@ pub(crate) fn lean_local_system_lead_for_tools(
     let mut action_parts: Vec<&str> = Vec::new();
     if has("self_rebuild") {
         action_parts.push(
-            "Self-edits: `~/modesty` (`SELF_MAP.md`) -> `self_rebuild` (never weaken safety/redaction/audit).",
+            "To change your own harness or engine, load the skill `self-evolve`; a checked change goes live with `self_rebuild` (never weaken safety/redaction/audit).",
         );
     }
     if has("file_attach") {

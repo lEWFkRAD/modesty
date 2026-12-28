@@ -71,10 +71,14 @@ pub enum EffectRequest {
         target: String,
         text: String,
     },
+    /// Put a checked change of Modesty's own harness or engine live, or take the last one back.
     SelfRebuild {
-        commit_message: String,
-        restart: bool,
-        ui_only: bool,
+        /// The change, or for a rollback `harness` or `engine`.
+        change: String,
+        rollback: bool,
+        /// What `modesty-evolve` says about it: the text that the owner decides on.
+        #[serde(default)]
+        card: String,
     },
     FileAttach {
         path: String,
@@ -181,13 +185,14 @@ impl EffectRequest {
                 format!("Send message via {} to {}", gateway, target)
             }
             EffectRequest::SelfRebuild {
-                commit_message,
-                restart,
-                ui_only,
-            } => format!(
-                "Self-rebuild Modesty (ui_only={}, restart={}): {}",
-                ui_only, restart, commit_message
-            ),
+                change,
+                rollback,
+                card,
+            } => match (card.is_empty(), rollback) {
+                (false, _) => card.clone(),
+                (true, true) => format!("Take back the last {change} change"),
+                (true, false) => format!("Put the change {change} live"),
+            },
             EffectRequest::FileAttach { path, label } => match label {
                 Some(l) => format!("Attach file {} ({})", path, l),
                 None => format!("Attach file {}", path),

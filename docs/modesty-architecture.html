@@ -276,17 +276,17 @@
 <h2>The Self-Rebuild Loop</h2>
 <p>Modesty can edit its own source, but every self-change passes through one enforced gate:</p>
 <div class="flow">
-  <div class="step">Read before editing<small>inspect target files</small></div>
+  <div class="step">Own worktree<small>from the commit that is live</small></div>
   <span class="arrow">→</span>
-  <div class="step">Targeted edit<small>edit_file / verified diff</small></div>
+  <div class="step">Tests and build<small>stop at the first failure</small></div>
   <span class="arrow">→</span>
-  <div class="step">Backup<small>last-known-good binary saved</small></div>
+  <div class="step">Trial<small>on a copy of the data, both ways</small></div>
   <span class="arrow">→</span>
-  <div class="step">240+ tests<small>abort before build if any fail</small></div>
+  <div class="step">Approval<small>always the owner's</small></div>
   <span class="arrow">→</span>
-  <div class="step">Release build<small>commit to git</small></div>
+  <div class="step">Switch when idle<small>running turns end first</small></div>
   <span class="arrow">→</span>
-  <div class="step">Health-checked restart<small>automatic rollback on failure</small></div>
+  <div class="step">Watched for ten minutes<small>goes back by itself on failure</small></div>
 </div>
 
 <footer>

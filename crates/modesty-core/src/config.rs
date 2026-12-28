@@ -495,7 +495,8 @@ pub struct ExtensionControlsConfig {
     /// routes, `loop_track` tool, proactive alert dispatch).
     #[serde(default = "default_true")]
     pub proactivity_enabled: bool,
-    /// Host self-modification domain (`self_rebuild` tool and self-edit guidance).
+    /// Host self-modification domain (`self_rebuild` tool and self-edit guidance). Needs
+    /// `modesty-evolve`, which `scripts/evolve/install.sh` installs.
     /// Defaults to `false` in standard/commercial builds unless compiled with
     /// `--features dev-self-modify` or explicitly enabled in config.
     #[serde(default = "default_self_modify_enabled")]

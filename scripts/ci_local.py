@@ -55,6 +55,7 @@ SCRIPT_TEST_MODULES = [
     "test_triage_loop",
     "test_rsi_cadence",
     "test_modesty_sentinel",
+    "test_modesty_evolve",
     "test_sight_suite",
     "test_dexter_pointer_mcp",
     "test_ghosthand_multimodal",

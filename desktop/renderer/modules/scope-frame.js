@@ -480,7 +480,7 @@
       }
     }
 
-    function exportProofBundle(report) {
+    async function exportProofBundle(report) {
       const bundle = {
         format: 'modesty-audit-proof-v1',
         exported_at: new Date().toISOString(),
@@ -489,15 +489,12 @@
         report,
       };
       const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `modesty-audit-proof-${new Date().toISOString().slice(0, 10)}.json`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      host.showToast('Audit proof bundle exported.', 'ok');
+      try {
+        const name = await window.ModestyUtils.saveFile(`modesty-audit-proof-${new Date().toISOString().slice(0, 10)}.json`, blob);
+        host.showToast(`Audit proof bundle saved in Downloads: ${name}`, 'ok');
+      } catch (e) {
+        host.showToast(e.message, 'warn');
+      }
     }
 
     function renderAuditVerifyOut(state, report, errorMsg) {

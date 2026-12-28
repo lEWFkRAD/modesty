@@ -78,7 +78,7 @@ test('every page lights the button that leads to it', () => {
   const views = [...read('renderer/index.html').matchAll(/<section class="view[^"]*" id="view-([a-z]+)"/g)].map((m) => m[1]);
   assert.ok(views.length >= 12);
   for (const v of views) {
-    const want = v === 'chat' ? 'chats' : v === 'work' ? 'pieces' : 'settings';
+    const want = { chat: 'chats', work: 'pieces', people: 'people' }[v] || 'settings';
     assert.equal(strip.placeOf(v), want, v);
   }
   assert.equal(strip.placeOf('people'), 'people');

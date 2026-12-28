@@ -57,6 +57,8 @@
     stagePiece: (html) => invoke('desktop:stage-piece', { html: String(html || '') }),
     openPath: (p) => invoke('desktop:open-path', { path: String(p || '') }),
     setWallpaper: (title, data) => invoke('desktop:set-wallpaper', { title: String(title || ''), data: String(data || '') }),
+    // Puts a copy into the Downloads folder. `data` is base64. A download by link is refused by the shell.
+    saveFile: (name, data) => invoke('desktop:save-file', { name: String(name || ''), data: String(data || '') }),
     setGlassWindow: (enabled) => invoke('desktop:set-glass-window', { enabled: Boolean(enabled) }),
     focusWebview: () => invoke('focus_webview'),
     setUiScale: (scale) => invoke('desktop:set-ui-scale', { scale: Number(scale) }),

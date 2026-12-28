@@ -154,6 +154,7 @@
     local: null,          // { kind, content, title } for a piece with no record
     text: null,           // loaded text content
     blobUrl: null,        // loaded binary content
+    blob: null,           // the same bytes, to save or to hand on
     showSource: false,
     reveal: false,        // play the reveal on the next render
     madeMs: null,
@@ -207,6 +208,7 @@
 
   function clearContent() {
     st.blobUrl = null;
+    st.blob = null;
     st.text = null;
     st.cmp = null;
   }
@@ -229,7 +231,8 @@
         if (!res.ok) return { missing: true };
         const mime = String(res.headers.get('content-type') || '');
         if (TEXT_KINDS.has(a.kind) || /^text\/|json/.test(mime)) return { text: await res.text() };
-        return { blobUrl: URL.createObjectURL(await res.blob()) };
+        const blob = await res.blob();
+        return { blob, blobUrl: URL.createObjectURL(blob) };
       } catch {
         verCache.delete(key);
         return { missing: true };
@@ -269,6 +272,7 @@
       if (d.missing) { st.phase = 'missing'; return; }
       st.text = d.text ?? null;
       st.blobUrl = d.blobUrl ?? null;
+      st.blob = d.blob ?? null;
       st.cmp = before;
       if (seq === st.loadSeq) st.phase = 'ready';
     } catch {
@@ -748,26 +752,19 @@
   async function download() {
     const kind = currentKind();
     const name = downloadName(currentTitle(), kind, versionInfo()?.file_path);
-    let url = st.blobUrl;
-    let temp = null;
-    if (!url && st.text != null) {
-      temp = URL.createObjectURL(new Blob([st.text], { type: 'text/plain' }));
-      url = temp;
-    }
-    if (!url && st.asset) {
+    let blob = st.blob || (st.text != null ? new Blob([st.text], { type: 'text/plain' }) : null);
+    if (!blob && st.asset) {
       try {
         const r = await api(`/api/assets/${encodeURIComponent(st.asset.id)}/content?version=${st.version}&download=1`);
-        if (r.ok) { temp = URL.createObjectURL(await r.blob()); url = temp; }
+        if (r.ok) blob = await r.blob();
       } catch {}
     }
-    if (!url) { showToast('Nothing to download for this version.', 'warn'); return; }
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = name;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    if (temp) setTimeout(() => URL.revokeObjectURL(temp), 4000);
+    if (!blob) { showToast('Nothing to download for this version.', 'warn'); return; }
+    try {
+      showToast(`Saved in Downloads: ${await window.ModestyUtils.saveFile(name, blob)}`, 'ok');
+    } catch (e) {
+      showToast(e.message, 'warn');
+    }
   }
 
   async function togglePin() {
@@ -830,15 +827,6 @@
     }
   }
 
-  function blobToBase64(blob) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || '').replace(/^data:[^,]*,/, ''));
-      reader.onerror = () => reject(reader.error || new Error('read failed'));
-      reader.readAsDataURL(blob);
-    });
-  }
-
   /** A drawing as a PNG, since desktops take pictures, not SVG text, as wallpaper. */
   function drawingToPng(svgText) {
     return new Promise((resolve, reject) => {
@@ -867,9 +855,9 @@
     try {
       let blob;
       if (a.kind === 'svg' && st.text != null) blob = await drawingToPng(st.text);
-      else if (st.blobUrl) blob = await (await fetch(st.blobUrl)).blob();
+      else if (st.blob) blob = st.blob;
       if (!blob) throw new Error('nothing loaded');
-      const res = await host.setWallpaper(a.title, await blobToBase64(blob));
+      const res = await host.setWallpaper(a.title, await window.ModestyUtils.blobToBase64(blob));
       if (res?.ok) showToast(`Wallpaper set. Saved as ${res.path}`, 'ok');
       else showToast(res?.saved ? `Saved as ${res.path}, but not set: ${res.error}` : (res?.error || 'Could not set the wallpaper.'), 'warn');
     } catch {
@@ -925,6 +913,6 @@
 
   window.StudioModules = window.StudioModules || {};
   window.StudioModules.AssetStage = Object.assign({}, pure, {
-    renderInto, building, turnDone, fileAttached, openAsset, openInline, onSplitClosed, isShowing,
+    renderInto, wakeFrames, building, turnDone, fileAttached, openAsset, openInline, onSplitClosed, isShowing,
   });
 })(typeof globalThis !== 'undefined' ? globalThis : this);

@@ -59,6 +59,37 @@ function parseColor(val) {
   return null;
 }
 
+test('a copy goes through the shell where there is one, and only a plain browser takes a link', async () => {
+  const load = (desktop) => {
+    const clicked = [];
+    const context = {
+      window: { modestyDesktop: desktop }, Blob, setTimeout: () => 0,
+      URL: { createObjectURL: () => 'blob:mock', revokeObjectURL() {} },
+      FileReader: class { readAsDataURL(b) { b.arrayBuffer().then((d) => { this.result = `data:x;base64,${Buffer.from(d).toString('base64')}`; this.onload(); }); } },
+      document: { body: { appendChild() {} }, createElement: () => ({ click() { clicked.push(this.download); }, remove() {} }) },
+    };
+    vm.runInNewContext(fs.readFileSync(path.join(REPO, 'desktop/renderer/modules/utils.js'), 'utf8'), context);
+    return { save: context.window.ModestyUtils.saveFile, clicked };
+  };
+  const sent = [];
+  const shell = load({ saveFile: async (name, data) => { sent.push([name, Buffer.from(data, 'base64').toString()]); return { ok: true, name: 'plan (2).txt' }; } });
+  assert.equal(await shell.save('plan.txt', new Blob(['hello'])), 'plan (2).txt');
+  assert.deepEqual(sent, [['plan.txt', 'hello']]);
+  assert.deepEqual(shell.clicked, []);
+
+  const full = load({ saveFile: async () => ({ ok: false, error: 'No room left.' }) });
+  await assert.rejects(full.save('plan.txt', new Blob(['hello'])), /No room left/);
+
+  const browser = load(undefined);
+  assert.equal(await browser.save('plan.txt', new Blob(['hello'])), 'plan.txt');
+  assert.deepEqual(browser.clicked, ['plan.txt']);
+
+  // A link made anywhere else would do nothing in the shell, without a word.
+  const dir = path.join(REPO, 'desktop/renderer/modules');
+  const others = fs.readdirSync(dir).filter((f) => f.endsWith('.js') && f !== 'utils.js' && /\.download\s*=|download:/.test(fs.readFileSync(path.join(dir, f), 'utf8')));
+  assert.deepEqual(others, []);
+});
+
 test('Native Rust modesty-desktop security, bridge, and widget invariants', () => {
   const rustMain = fs.readFileSync(path.join(REPO, 'crates/modesty-desktop/src/main.rs'), 'utf8');
   const bridge = fs.readFileSync(path.join(REPO, 'crates/modesty-desktop/src/bridge.js'), 'utf8');

@@ -922,6 +922,126 @@ fn save_picture(dir: &Path, title: &str, bytes: &[u8]) -> Result<PathBuf, String
     Err("Too many pictures already use that name.".to_string())
 }
 
+/// Largest file the page may put into the Downloads folder (64 MiB).
+const SAVE_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+/// The longest part of `text` that fits into `max` bytes and ends between two letters.
+fn cut_to_bytes(text: &str, max: usize) -> &str {
+    let mut end = max.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// A file name that somebody else may have chosen, as a stem and an ending with its dot.
+/// It holds no folder, does not start hidden, and has no invisible signs that show the
+/// letters in another order than they are.
+fn safe_file_name(name: &str) -> (String, String) {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let clean: String = last
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+        })
+        .map(|c| if "<>:\"|?*".contains(c) { '-' } else { c })
+        .collect();
+    let clean = clean
+        .trim_matches(|c: char| c == '.' || c.is_whitespace())
+        .to_string();
+    let (stem, ext) = match clean.rsplit_once('.') {
+        Some((stem, ext)) if !stem.trim().is_empty() && ext.len() <= 16 => {
+            (stem.trim_end().to_string(), format!(".{ext}"))
+        }
+        _ => (clean, String::new()),
+    };
+    let stem = cut_to_bytes(&stem, 160).trim_end();
+    // Windows keeps these names for devices, whatever ending they have.
+    let device = stem.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let is_device = matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (device.len() == 4
+            && (device.starts_with("COM") || device.starts_with("LPT"))
+            && device.ends_with(|c: char| c.is_ascii_digit()));
+    let stem = match stem {
+        "" => "file".to_string(),
+        _ if is_device => format!("file-{stem}"),
+        _ => stem.to_string(),
+    };
+    (stem, ext)
+}
+
+/// Writes a new file into `dir`. What is there already is never touched: the new file is
+/// then called `name (2)`, `name (3)` and so on.
+fn save_copy(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    use std::io::Write;
+    fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+    let (stem, ext) = safe_file_name(name);
+    for n in 1..=999u32 {
+        let path = dir.join(if n == 1 {
+            format!("{stem}{ext}")
+        } else {
+            format!("{stem} ({n}){ext}")
+        });
+        let mut file = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Could not write {}: {e}", path.display())),
+        };
+        if let Err(e) = file.write_all(bytes) {
+            drop(file);
+            // Half a file would look like the whole one.
+            let _ = fs::remove_file(&path);
+            return Err(format!("Could not write {}: {e}", path.display()));
+        }
+        drop(file);
+        mark_from_elsewhere(&path);
+        return Ok(path);
+    }
+    Err("Too many files already use that name.".to_string())
+}
+
+/// Tells Windows that the file came from outside, as a browser does, so that Windows warns
+/// before it runs one. Other systems save it without the right to run.
+#[cfg(windows)]
+fn mark_from_elsewhere(path: &Path) {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    if let Err(e) = fs::write(&stream, "[ZoneTransfer]\r\nZoneId=3\r\n") {
+        eprintln!("[modesty-desktop] could not mark a saved file: {e}");
+    }
+}
+
+#[cfg(not(windows))]
+fn mark_from_elsewhere(_path: &Path) {}
+
+fn save_file_in(dir: &Path, name: &str, data_b64: &str) -> Value {
+    use base64::Engine;
+    if data_b64.len() > SAVE_MAX_BYTES / 3 * 4 + 8 {
+        return json!({ "ok": false, "error": "This file is too large to save here." });
+    }
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data_b64.trim()) else {
+        return json!({ "ok": false, "error": "The file did not arrive whole." });
+    };
+    match save_copy(dir, name, &bytes) {
+        Ok(path) => json!({
+            "ok": true,
+            "path": path.to_string_lossy(),
+            "name": path.file_name().map(|n| n.to_string_lossy()),
+        }),
+        Err(error) => json!({ "ok": false, "error": error }),
+    }
+}
+
+fn handle_save_file(name: &str, data_b64: &str) -> Value {
+    let dir = dirs::download_dir().unwrap_or_else(|| home_dir().join("Downloads"));
+    save_file_in(&dir, name, data_b64)
+}
+
 fn find_on_path(name: &str) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
     std::env::split_paths(&paths)
@@ -1185,6 +1305,11 @@ fn handle_ipc(ctx: IpcCtx<'_>, id: u64, cmd: &str, args: Value) {
             let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("");
             let data = args.get("data").and_then(|v| v.as_str()).unwrap_or("");
             send_ipc_reply(webview, id, true, &handle_set_wallpaper(title, data));
+        }
+        "desktop:save-file" => {
+            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let data = args.get("data").and_then(|v| v.as_str()).unwrap_or("");
+            send_ipc_reply(webview, id, true, &handle_save_file(name, data));
         }
         "desktop:set-glass-window" => {
             let enabled = args
@@ -2509,6 +2634,77 @@ mod tests {
         assert_eq!(resp.into_body(), b"<html>disk-override</html>");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_saved_copy_lands_in_its_folder_and_never_on_another_file() {
+        use base64::Engine;
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let dir = temp_dir("save-copy");
+        let named = |v: &Value| v["name"].as_str().unwrap().to_string();
+        let first = save_file_in(&dir, "Kitchen plan.html", &b64(b"one"));
+        assert_eq!(first["ok"], true);
+        assert_eq!(named(&first), "Kitchen plan.html");
+        let second = save_file_in(&dir, "Kitchen plan.html", &b64(b"two"));
+        assert_eq!(named(&second), "Kitchen plan (2).html");
+        assert_eq!(fs::read(dir.join("Kitchen plan.html")).unwrap(), b"one");
+        assert_eq!(fs::read(dir.join("Kitchen plan (2).html")).unwrap(), b"two");
+
+        // A name from somebody else can not lead out of the folder.
+        for name in [
+            "../../up.txt",
+            "/etc/up.txt",
+            "..\\..\\up.txt",
+            "C:\\x\\up.txt",
+        ] {
+            let v = save_file_in(&dir, name, &b64(name.as_bytes()));
+            let path = PathBuf::from(v["path"].as_str().unwrap());
+            assert_eq!(path.parent(), Some(dir.as_path()), "{name}");
+            assert!(named(&v).starts_with("up"), "{name}");
+        }
+        let broken = save_file_in(&dir, "a.txt", "not base64!");
+        assert_eq!(broken["ok"], false);
+        assert!(!dir.join("a.txt").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_saved_copy_does_not_follow_a_link_and_can_not_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("save-link");
+        let outside = temp_dir("save-link-outside").join("mine.txt");
+        fs::write(&outside, "mine").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("list.sh")).unwrap();
+        let path = save_copy(&dir, "list.sh", b"theirs").unwrap();
+        assert_eq!(path.file_name().unwrap(), "list (2).sh");
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "mine");
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o111, 0);
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(outside.parent().unwrap());
+    }
+
+    #[test]
+    fn a_file_name_from_somebody_else_is_made_plain() {
+        let whole = |name: &str| {
+            let (stem, ext) = safe_file_name(name);
+            format!("{stem}{ext}")
+        };
+        assert_eq!(whole("Küche 2.pdf"), "Küche 2.pdf");
+        assert_eq!(whole(".bashrc"), "bashrc");
+        assert_eq!(whole(""), "file");
+        assert_eq!(whole(".."), "file");
+        assert_eq!(whole("a/"), "file");
+        assert_eq!(whole("what? a:b.txt"), "what- a-b.txt");
+        assert_eq!(whole("nul.txt"), "file-nul.txt");
+        assert_eq!(whole("COM1"), "file-COM1");
+        assert_eq!(whole("comet.txt"), "comet.txt");
+        // Shown as "photoexe.jpg" while it ends in .exe.
+        assert_eq!(whole("photo\u{202E}gpj.exe"), "photogpj.exe");
+        assert_eq!(whole("line\nbreak.txt"), "linebreak.txt");
+        let long = whole(&format!("{}.txt", "ü".repeat(400)));
+        assert!(long.len() <= 180 && long.ends_with("ü.txt"));
     }
 
     #[test]

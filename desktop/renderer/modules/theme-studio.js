@@ -1135,6 +1135,17 @@
       else render();
     }
 
+    /** Saves into the Downloads folder and says so. Gives back nothing when it did not work. */
+    async function saveCopy(name, blob) {
+      try {
+        const saved = await window.ModestyUtils.saveFile(name, blob);
+        toast(`Saved in Downloads: ${saved}`);
+        return saved;
+      } catch (e) {
+        toast(e.message, true);
+        return '';
+      }
+    }
     function toast(msg, isErr) {
       if (typeof window.showToast === 'function') window.showToast(msg, isErr ? 'error' : 'info');
     }
@@ -3364,12 +3375,7 @@
         const { doc: safe } = validateAndRepairTheme(draft, autoFixContrast);
         const clean = exportCleanDocument(safe);
         const blob = await window.ThemeCartridge.buildCartridgePngBlob(safe, JSON.stringify(clean));
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url; a.download = `${slugify(clean.name)}-cartridge.png`;
-        document.body.appendChild(a); a.click(); a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        toast(`Exported PNG Cartridge: ${slugify(clean.name)}-cartridge.png`);
+        await saveCopy(`${slugify(clean.name)}-cartridge.png`, blob);
       });
       fresh.querySelector('#ts2-export-omarchy')?.addEventListener('click', async () => {
         if (!window.ThemeCartridge) return;
@@ -3389,13 +3395,9 @@
           render();
         } catch {
           const blob = new Blob([tomlText], { type: 'text/plain' });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url; a.download = `${id}-colors.toml`;
-          document.body.appendChild(a); a.click(); a.remove();
-          setTimeout(() => URL.revokeObjectURL(url), 1000);
-          omarchyStatus = `Downloaded ${id}-colors.toml — drop into ~/.config/omarchy/themes/${id}/colors.toml`;
-          toast('Downloaded Omarchy colors.toml');
+          const name = await saveCopy(`${id}-colors.toml`, blob);
+          if (!name) return;
+          omarchyStatus = `Saved ${name} in Downloads. Put it at ~/.config/omarchy/themes/${id}/colors.toml`;
           render();
         }
       });
@@ -3403,12 +3405,7 @@
         const { doc: safe } = validateAndRepairTheme(draft, autoFixContrast);
         const clean = exportCleanDocument(safe);
         const blob = new Blob([JSON.stringify(clean, null, 2)], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url; a.download = `${slugify(clean.name)}.modesty-theme.json`;
-        document.body.appendChild(a); a.click(); a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        toast(`Downloaded ${slugify(clean.name)}.modesty-theme.json`);
+        saveCopy(`${slugify(clean.name)}.modesty-theme.json`, blob);
       });
       fresh.querySelector('#ts2-copy-json')?.addEventListener('click', async () => {
         const { doc: safe } = validateAndRepairTheme(draft, autoFixContrast);

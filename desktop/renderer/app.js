@@ -278,6 +278,7 @@ const VALID_THEMES = ['rack', 'nocturne', 'nocturne-paper', 'instrument', 'dayli
 
 const VIEW_TITLES = {
   chat: 'Chat',
+  people: 'People',
   work: 'Pieces',
   memory: 'Memory',
   gateways: 'Channels',
@@ -1162,8 +1163,15 @@ async function openMainChat() {
     if (r.status === 502 && d?.error) showToast(d.error, 'warn');
     if (!r.ok || !d?.id) return false;
     mainSessionId = d.id;
-    if (!currentSession) await selectSession(d.id, 'Main');
-    else await refreshSessions(true);
+    if (currentSession) {
+      await refreshSessions(true);
+      return true;
+    }
+    // Whoever has gone to another page in the meantime stays there. Main then opens behind it.
+    const view = document.body.dataset.activeView;
+    const opening = selectSession(d.id, 'Main');
+    if (view && view !== 'chat') switchView(view);
+    await opening;
     return true;
   } catch {
     return false;
@@ -3643,6 +3651,7 @@ async function init() {
   window.StudioModules?.SetupWizard?.init?.(studioHost);
   window.StudioModules?.WelcomeExperience?.init?.(studioHost);
   window.StudioModules?.VoiceSight?.init?.(studioHost);
+  window.StudioModules?.People?.init?.(studioHost);
   window.StudioModules?.SideStrip?.init?.(studioHost);
 
   $$('.nav-item').forEach((b) => { b.onclick = () => switchView(b.dataset.view); });

@@ -329,7 +329,7 @@ Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md), [CODE
 - **Barbatos**: the Onyx native-TIR inference engine Modesty runs on, built by Jeffrey A. Watts.
 - **TurboFit**: adaptive local-inference runtime and Hermes Agent provider by Christopher Hardwick (SouthpawIN); Jeffrey A. Watts is a contributor.
 
-Modesty is proprietary software. Copyright (c) 2026 Onyx Intelligence Systems LLC, all rights reserved. See [LICENSE](LICENSE) and [LICENSING.md](LICENSING.md).
+Modesty is open source software released under the MIT License. Copyright (c) 2026 Onyx Intelligence Systems LLC. See [LICENSE](LICENSE) and [LICENSING.md](LICENSING.md).
 
 ## Beta Testing
 

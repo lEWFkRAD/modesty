@@ -154,6 +154,137 @@ mod turn_loop_transport_tests {
             finish_reason: Some("stop".to_string()),
         }
     }
+    fn goal_blocks(call: &ScriptedCall) -> Vec<&str> {
+        call.messages
+            .iter()
+            .filter_map(|m| m.content.split_once("## Active Goal"))
+            .map(|(_, rest)| rest.split("\n\n").next().unwrap())
+            .collect()
+    }
+    #[tokio::test]
+    async fn a_goal_reaches_only_the_chat_that_set_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = test_config(&dir, "off");
+        cfg.harness_mode = crate::config::HarnessMode::Lean;
+        let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+        let goal_owner = rt.create_session().await;
+        let other = rt.create_session().await;
+        rt.slash_command_pre(&goal_owner, "/goal Find the firmware file")
+            .unwrap();
+        let has_goal_tool = |call: &ScriptedCall| {
+            call.tools
+                .iter()
+                .any(|t| t.pointer("/function/name") == Some(&json!("goal_update")))
+        };
+        let own = turn_on(&rt, &goal_owner, "Outline the plan for the release").await;
+        assert_eq!(goal_blocks(&own), ["\nFind the firmware file"]);
+        assert!(has_goal_tool(&own));
+        let foreign = turn_on(&rt, &other, "Outline the plan for the garden").await;
+        assert!(goal_blocks(&foreign).is_empty());
+        assert!(!has_goal_tool(&foreign));
+
+        // A model that calls the tool anyway cannot log to another chat's goal.
+        let mut log_progress = text_completion("", "");
+        log_progress.tool_calls.push(ToolCall {
+            id: "call_goal".into(),
+            name: "goal_update".into(),
+            arguments: json!({"note": "work from another chat"}).to_string(),
+            extra_content: None,
+        });
+        let mut replies = vec![ScriptedResponse::ok(log_progress)];
+        replies.extend((0..4).map(|_| ScriptedResponse::ok(text_completion("Not logged.", ""))));
+        let transport = Arc::new(InMemoryTransport::new(replies));
+        rt.basalt.set_transport_override(Some(transport.clone()));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        rt.run_turn(&other, "Note the progress on the garden", tx)
+            .await
+            .unwrap();
+        assert!(transport.recorded.lock().unwrap()[1]
+            .messages
+            .iter()
+            .any(|m| m.role == "tool" && m.content.contains("No active goal in this chat")));
+        assert!(rt.load_goal(&goal_owner).unwrap().log.is_empty());
+
+        // Commands in the other chat leave the goal alone.
+        for command in ["/goal done", "/goal clear", "/goal log a note"] {
+            rt.slash_command_pre(&other, command).unwrap();
+        }
+        assert!(rt.has_active_goal(&goal_owner));
+        rt.slash_command_pre(&other, "/goal Water the garden")
+            .unwrap();
+        let text = |sid: &str| rt.load_goal(sid).unwrap().text;
+        assert_eq!(text(&goal_owner), "Find the firmware file");
+        assert_eq!(text(&other), "Water the garden");
+
+        assert!(rt.delete_session(&goal_owner).await.unwrap());
+        assert!(rt.load_goal(&goal_owner).is_none());
+        assert_eq!(rt.list_goals().len(), 1);
+    }
+    #[tokio::test]
+    async fn the_end_of_a_goal_is_told_once_also_after_restart_and_compaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = test_config(&dir, "off");
+        let rt = ModestyRuntime::init(cfg.clone(), SecretVault::in_memory()).unwrap();
+        let sid = rt.create_session().await;
+        rt.slash_command_pre(&sid, "/goal Ship it").unwrap();
+        let first = turn_on(&rt, &sid, "Outline the plan for the release").await;
+        assert_eq!(goal_blocks(&first), ["\nShip it"]);
+
+        rt.slash_command_pre(&sid, "/goal done").unwrap();
+        let ended = [
+            "\nShip it",
+            ": none\nThis chat has no goal now. Ignore every goal noted earlier in it.",
+        ];
+        let second = turn_after_restart(&cfg, &sid, "Now the second part of the plan").await;
+        assert_eq!(goal_blocks(&second), ended);
+        let third = turn_on(&rt, &sid, "Now the third part of the plan").await;
+        assert_eq!(goal_blocks(&third), ended);
+
+        // The same words again are a new goal, and the last note must say so.
+        rt.slash_command_pre(&sid, "/goal Ship it").unwrap();
+        let fourth = turn_on(&rt, &sid, "Now the fourth part of the plan").await;
+        assert_eq!(goal_blocks(&fourth).last(), Some(&"\nShip it"));
+        assert_eq!(goal_blocks(&fourth).len(), 3);
+
+        // A compaction moves the notes from the pins into the history.
+        let compacted: Vec<ChatMessage> = fourth.messages[1..].to_vec();
+        rt.reset_session_prefix_pins(&sid, None);
+        assert!(!rt.goal_note_outdated(&sid, &compacted));
+        rt.clear_goal(&sid);
+        assert!(rt.goal_note_outdated(&sid, &compacted));
+        assert!(!rt.goal_note_outdated(&sid, &second.messages));
+    }
+    #[tokio::test]
+    async fn the_shared_goal_of_older_versions_moves_to_the_chat_that_set_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = test_config(&dir, "off");
+        let start = || ModestyRuntime::init(cfg.clone(), SecretVault::in_memory()).unwrap();
+        let rt = start();
+        let (setter, other) = (rt.create_session().await, rt.create_session().await);
+        for (sid, text) in [
+            (&setter, "/goal Find the file"),
+            (&other, "/goal Something else"),
+        ] {
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            rt.run_turn(sid, text, tx).await.unwrap();
+        }
+        let shared = rt.data_dir_path().join("goal.json");
+        let kept = rt.data_dir_path().join("goal.json.old");
+        std::fs::rename(rt.goal_path(&setter), &shared).unwrap();
+        rt.clear_goal(&other);
+
+        let rt = start();
+        assert!(!shared.exists() && !kept.exists());
+        assert_eq!(rt.load_goal(&setter).unwrap().text, "Find the file");
+        assert!(rt.load_goal(&other).is_none());
+
+        // Its chat is gone: nobody follows the goal, and the text is kept.
+        std::fs::rename(rt.goal_path(&setter), &shared).unwrap();
+        assert!(rt.delete_session(&setter).await.unwrap());
+        let rt = start();
+        assert!(!shared.exists() && kept.exists());
+        assert!(rt.list_goals().is_empty());
+    }
     #[tokio::test]
     async fn tool_round_echo_only_suppresses_an_exact_replay() {
         for (next, expected) in [
@@ -826,16 +957,19 @@ mod turn_loop_transport_tests {
         // request is no longer the last `user` message.
         let dir = tempfile::tempdir().unwrap();
         let rt = ModestyRuntime::init(test_config(&dir, "off"), SecretVault::in_memory()).unwrap();
-        rt.save_goal(&GoalState {
-            text: "Ship the release".to_string(),
-            status: "active".to_string(),
-            created_at: String::new(),
-            updated_at: String::new(),
-            log: vec![],
-            watch_enabled: false,
-        })
-        .unwrap();
         let sid = rt.create_session().await;
+        rt.save_goal(
+            &sid,
+            &GoalState {
+                text: "Ship the release".to_string(),
+                status: "active".to_string(),
+                created_at: String::new(),
+                updated_at: String::new(),
+                log: vec![],
+                watch_enabled: false,
+            },
+        )
+        .unwrap();
         let request = format!(
             "{} Never edit the config file.",
             "Check each note. ".repeat(10)
@@ -1161,14 +1295,17 @@ mod turn_loop_transport_tests {
         assert_extends(&first, &second);
 
         let rt = ModestyRuntime::init(cfg.clone(), SecretVault::in_memory()).unwrap();
-        rt.save_goal(&GoalState {
-            text: "Ship the release".to_string(),
-            status: "active".to_string(),
-            created_at: String::new(),
-            updated_at: String::new(),
-            log: vec![],
-            watch_enabled: false,
-        })
+        rt.save_goal(
+            &sid,
+            &GoalState {
+                text: "Ship the release".to_string(),
+                status: "active".to_string(),
+                created_at: String::new(),
+                updated_at: String::new(),
+                log: vec![],
+                watch_enabled: false,
+            },
+        )
         .unwrap();
         let third = turn_on(&rt, &sid, "Now the third part of the plan").await;
         assert_ne!(
@@ -1754,14 +1891,18 @@ mod turn_loop_transport_tests {
             cfg.model = "glimmer-1.5-abliterated".to_string();
             cfg.thinking_level = ThinkingLevel::Medium;
             let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
-            rt.save_goal(&GoalState {
-                text: "Active local goal".into(),
-                status: "active".into(),
-                created_at: String::new(),
-                updated_at: String::new(),
-                log: vec![],
-                watch_enabled: false,
-            })
+            let sid = rt.create_session().await;
+            rt.save_goal(
+                &sid,
+                &GoalState {
+                    text: "Active local goal".into(),
+                    status: "active".into(),
+                    created_at: String::new(),
+                    updated_at: String::new(),
+                    log: vec![],
+                    watch_enabled: false,
+                },
+            )
             .unwrap();
             let mut r0 = text_completion("", "");
             r0.tool_calls.push(ToolCall {
@@ -1783,7 +1924,6 @@ mod turn_loop_transport_tests {
                 ScriptedResponse::ok(text_completion("Both files were not found.", "")),
             ]));
             rt.basalt.set_transport_override(Some(transport.clone()));
-            let sid = rt.create_session().await;
             let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
             rt.run_turn(&sid, "Inspect src/lib.rs in detail", tx)
                 .await
@@ -2046,16 +2186,19 @@ max_repair_rounds = 1
         cfg.proprioception.context_window = 16_384; // compact_threshold = 16_000 tokens (~51.2 KB)
         cfg.auto_approve = true;
         let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
-        rt.save_goal(&GoalState {
-            text: "Keep compaction sticky".into(),
-            status: "active".into(),
-            created_at: String::new(),
-            updated_at: String::new(),
-            log: vec![],
-            watch_enabled: false,
-        })
-        .unwrap();
         let sid = rt.create_session().await;
+        rt.save_goal(
+            &sid,
+            &GoalState {
+                text: "Keep compaction sticky".into(),
+                status: "active".into(),
+                created_at: String::new(),
+                updated_at: String::new(),
+                log: vec![],
+                watch_enabled: false,
+            },
+        )
+        .unwrap();
         rt.sessions
             .set_session_scope(&sid, Some("code"))
             .await
@@ -2298,14 +2441,17 @@ max_repair_rounds = 1
 
         // Mutate goal, plan, and open loops directly mid-session without slash commands.
         let now = chrono::Utc::now().to_rfc3339();
-        rt.save_goal(&GoalState {
-            text: "Mid-session goal".into(),
-            status: "active".into(),
-            created_at: now.clone(),
-            updated_at: now.clone(),
-            log: vec![],
-            watch_enabled: false,
-        })
+        rt.save_goal(
+            &sid,
+            &GoalState {
+                text: "Mid-session goal".into(),
+                status: "active".into(),
+                created_at: now.clone(),
+                updated_at: now.clone(),
+                log: vec![],
+                watch_enabled: false,
+            },
+        )
         .unwrap();
         rt.save_plan(
             &sid,
@@ -4208,16 +4354,19 @@ max_repair_rounds = 1
             cfg.decision_adapter_url = Some(decision_url.clone());
             cfg.decision_routing_enabled = true;
             let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
-            rt.save_goal(&GoalState {
-                text: "Verify critic gating".into(),
-                status: "active".into(),
-                created_at: String::new(),
-                updated_at: String::new(),
-                log: vec![],
-                watch_enabled: false,
-            })
-            .unwrap();
             let sid = rt.create_session().await;
+            rt.save_goal(
+                &sid,
+                &GoalState {
+                    text: "Verify critic gating".into(),
+                    status: "active".into(),
+                    created_at: String::new(),
+                    updated_at: String::new(),
+                    log: vec![],
+                    watch_enabled: false,
+                },
+            )
+            .unwrap();
             rt.sessions
                 .set_session_scope(&sid, Some("code"))
                 .await

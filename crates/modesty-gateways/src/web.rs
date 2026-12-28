@@ -901,7 +901,7 @@ pub(crate) async fn api_health(
     let thinking_level = rt.active_thinking_level().await;
     let harness_mode = rt.active_harness_mode().await;
     let active_sessions = rt.active_session_ids();
-    let goal = rt.load_goal();
+    let goal = rt.latest_goal().map(|(_, goal)| goal);
 
     let g = gw_state().lock().await;
     let telegram_running = g.telegram.as_ref().is_some_and(|h| !h.is_finished());

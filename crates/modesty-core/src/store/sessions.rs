@@ -1455,6 +1455,27 @@ impl SessionStore {
         .await
     }
 
+    /// The chat in which `/goal <text>` was last sent, if it still exists. Synchronous: used
+    /// once at start-up.
+    pub(crate) fn chat_that_set_goal(&self, text: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare(
+            "SELECT m.session_id, m.content FROM messages m
+             JOIN sessions s ON s.id = m.session_id
+             WHERE m.role = 'user' AND m.content LIKE '/goal%'
+             ORDER BY m.id DESC",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let content: String = row.get(1)?;
+            let sent = content.trim().get("/goal".len()..).unwrap_or_default();
+            if sent.trim() == text.trim() {
+                return Ok(Some(row.get(0)?));
+            }
+        }
+        Ok(None)
+    }
+
     pub async fn delete_session(&self, session_id: &str) -> Result<bool> {
         let session_id = session_id.to_string();
         self.with_conn(move |conn| {

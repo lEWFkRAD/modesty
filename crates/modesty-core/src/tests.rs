@@ -2574,14 +2574,17 @@ async fn reload_vault_preserves_passphrase_mode_and_session_prompt_stays_determi
     )
     .unwrap();
     let now = Utc::now().to_rfc3339();
-    rt.save_goal(&GoalState {
-        text: "Ship Wave 2A".into(),
-        status: "active".into(),
-        created_at: now.clone(),
-        updated_at: now.clone(),
-        log: vec![],
-        watch_enabled: false,
-    })
+    rt.save_goal(
+        &sid,
+        &GoalState {
+            text: "Ship Wave 2A".into(),
+            status: "active".into(),
+            created_at: now.clone(),
+            updated_at: now.clone(),
+            log: vec![],
+            watch_enabled: false,
+        },
+    )
     .unwrap();
     rt.save_plan(
         &sid,
@@ -4945,14 +4948,17 @@ async fn ordinary_and_speculative_tool_catalogs_match_and_stay_lean() {
     // Active plan/goal/open-loop tools appear identically on both paths for the same session.
     let sid = rt.create_session().await;
     let now = Utc::now().to_rfc3339();
-    rt.save_goal(&GoalState {
-        text: "Unify tool catalogs".into(),
-        status: "active".into(),
-        created_at: now.clone(),
-        updated_at: now.clone(),
-        log: vec![],
-        watch_enabled: false,
-    })
+    rt.save_goal(
+        &sid,
+        &GoalState {
+            text: "Unify tool catalogs".into(),
+            status: "active".into(),
+            created_at: now.clone(),
+            updated_at: now.clone(),
+            log: vec![],
+            watch_enabled: false,
+        },
+    )
     .unwrap();
     rt.save_plan(
         &sid,
@@ -5244,13 +5250,13 @@ async fn proactivity_phase1_orders_tamper_guard_prompt_freeze_and_goal_watch() {
         .slash_command_pre(&sid, "/goal Ship Proactivity")
         .unwrap();
     assert!(set_reply.contains("Goal set"));
-    assert!(!rt.load_goal().unwrap().watch_enabled);
+    assert!(!rt.load_goal(&sid).unwrap().watch_enabled);
     let on_reply = rt.slash_command_pre(&sid, "/goal watch on").unwrap();
     assert!(on_reply.contains("enabled"));
-    assert!(rt.load_goal().unwrap().watch_enabled);
+    assert!(rt.load_goal(&sid).unwrap().watch_enabled);
     let off_reply = rt.slash_command_pre(&sid, "/goal watch off").unwrap();
     assert!(off_reply.contains("disabled"));
-    assert!(!rt.load_goal().unwrap().watch_enabled);
+    assert!(!rt.load_goal(&sid).unwrap().watch_enabled);
 }
 
 #[test]

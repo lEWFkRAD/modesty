@@ -229,7 +229,7 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "goal_update",
-                        "description": "Append a brief progress note to the user's active /goal. Only the user closes a goal.",
+                        "description": "Append a brief progress note to this chat's active /goal. Only the user closes a goal.",
                         "parameters": {
                             "type": "object",
                             "properties": {
@@ -1110,7 +1110,7 @@ impl ModestyRuntime {
             let _ = self.sessions.expire_stale_open_loops().await;
         }
         let has_active_plan = session_id.is_some_and(|sid| self.load_plan(sid).is_some());
-        let has_active_goal = self.load_goal().is_some_and(|g| g.status == "active");
+        let has_active_goal = session_id.is_some_and(|sid| self.has_active_goal(sid));
         let has_open_loops = !self
             .sessions
             .list_open_loops_for_prompt(

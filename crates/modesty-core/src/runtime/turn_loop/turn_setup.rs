@@ -228,7 +228,7 @@ pub(super) async fn prepare_runner<'a>(
         Vec::new()
     };
     let live_plan = rt.load_plan(session_id).is_some();
-    let live_goal = rt.load_goal().is_some_and(|g| g.status == "active");
+    let live_goal = rt.has_active_goal(session_id);
     let live_loops = !prompt_open_loops.is_empty();
     let (tool_plan, tool_goal, tool_loops) = rt
         .session_frozen_tool_flags(session_id, live_plan, live_goal, live_loops)
@@ -401,6 +401,7 @@ async fn assemble_turn_messages(
         memory_delta.as_deref(),
         model_profile.is_tir && !minimal_mode,
         tail_open_loops,
+        rt.goal_note_outdated(session_id, &history),
     );
     if phatic_fast_path {
         dynamic_tail_note = Some(append_note(

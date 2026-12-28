@@ -2855,6 +2855,58 @@ async fn sites_api_pin_update_list_delete_and_guard_funnel() {
 }
 
 #[tokio::test]
+async fn api_goal_answers_for_the_named_chat() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = ModestyConfig {
+        data_dir: tmp.path().to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let vault = modesty_secrets::SecretVault::open_or_create_auto(tmp.path(), None).unwrap();
+    let rt = ModestyRuntime::init(cfg, vault).unwrap();
+    let (first, second) = (rt.create_session().await, rt.create_session().await);
+    let without_goal = rt.create_session().await;
+    rt.slash_command_pre(&first, "/goal First").unwrap();
+    rt.slash_command_pre(&second, "/goal Second").unwrap();
+    let app = build_router(Arc::clone(&rt));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/api/goal", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = reqwest::Client::new();
+    let get = |query: String| {
+        let request = client.get(format!("{url}{query}"));
+        async move { request.send().await.unwrap().json::<Value>().await.unwrap() }
+    };
+    let post = |body: Value| {
+        let request = client.post(&url).json(&body);
+        async move {
+            let reply = request.send().await.unwrap();
+            (reply.status(), reply.json::<Value>().await.unwrap())
+        }
+    };
+
+    let reply = get(format!("?session_id={first}")).await;
+    assert_eq!(reply["goal"]["text"], "First");
+    assert!(get(format!("?session_id={without_goal}")).await["goal"].is_null());
+
+    // Older apps name no chat: they see the latest goal, but cannot close one of several.
+    let latest = get(String::new()).await;
+    assert_eq!(latest["goal"]["text"], "Second");
+    assert_eq!(latest["session_id"], second);
+    let (status, _) = post(json!({ "action": "done" })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (status, reply) = post(json!({ "action": "done", "session_id": second })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reply["goal"]["status"], "done");
+    assert_eq!(rt.load_goal(&first).unwrap().status, "active");
+    let (_, reply) = post(json!({ "action": "done" })).await;
+    assert_eq!(reply["goal"]["text"], "First");
+    server.abort();
+}
+
+#[tokio::test]
 async fn api_proactivity_orders_loops_and_watch_roundtrip() {
     let tmp = std::env::temp_dir().join(format!("modesty-proact-gw-{}", uuid::Uuid::new_v4()));
     let data_dir = tmp.join("data");

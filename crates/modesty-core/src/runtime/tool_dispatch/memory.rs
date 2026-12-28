@@ -63,7 +63,7 @@ impl ModestyRuntime {
                 return BuiltinToolExecutor::execute_mcp_plugin_meta(&tctx, &args).await;
             }
             BuiltinTool::AskUser => self.memory_ask_user(session_id, &args, tx).await,
-            BuiltinTool::GoalUpdate => self.memory_goal_update(&args),
+            BuiltinTool::GoalUpdate => self.memory_goal_update(session_id, &args),
             BuiltinTool::LoopTrack => self.memory_loop_track(session_id, &args, scope).await,
             BuiltinTool::MemoryUpdate => self.memory_update(&args, scope),
             BuiltinTool::HindsightRecall => {
@@ -524,23 +524,23 @@ impl ModestyRuntime {
         .await
     }
 
-    fn memory_goal_update(&self, args: &Value) -> EffectOutcome {
+    fn memory_goal_update(&self, session_id: &str, args: &Value) -> EffectOutcome {
         let note = arg_trimmed(args, "note").to_string();
         if note.is_empty() {
             return err_out("goal_update needs a non-empty note.");
         }
-        match self.load_goal() {
+        match self.load_goal(session_id) {
             Some(mut g) if g.status == "active" => {
                 g.log.push(GoalLogEntry {
                     ts: Utc::now().to_rfc3339(),
                     note: note.clone(),
                 });
                 g.updated_at = Utc::now().to_rfc3339();
-                map_result_prefixed(self.save_goal(&g), "goal_update", |()| {
+                map_result_prefixed(self.save_goal(session_id, &g), "goal_update", |()| {
                     format!("Logged goal progress: {note}")
                 })
             }
-            _ => err_out("No active goal to log progress against."),
+            _ => err_out("No active goal in this chat to log progress against."),
         }
     }
 

@@ -68,7 +68,7 @@ async function loadSessions() {
       e.stopPropagation();
       if (!confirm('Delete "' + (s.title || s.id) + '"?')) return;
       await apiFetch('/api/sessions/' + encodeURIComponent(s.id), { method:'DELETE' });
-      if (currentSession === s.id) { currentSession = null; $('#chat-inner').innerHTML = ''; renderTodos([]); showEmpty(); }
+      if (currentSession === s.id) { currentSession = null; $('#chat-inner').innerHTML = ''; renderTodos([]); showEmpty(); refreshGoalPlan(false); }
       loadSessions();
     };
     row.appendChild(title); row.appendChild(ren); row.appendChild(del);

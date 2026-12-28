@@ -68,7 +68,7 @@ const WATCH_IMMUTABLE_FILES: &[&str] = &[
 ];
 
 /// Additional persona/memory files protected whenever `untrusted_origin == true`.
-const UNTRUSTED_IMMUTABLE_FILES: &[&str] = &["soul.md", "user.md", "memory.md", "goal.json"];
+const UNTRUSTED_IMMUTABLE_FILES: &[&str] = &["soul.md", "user.md", "memory.md"];
 
 /// Execution guard carried by every ambient watchstander run.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -117,7 +117,15 @@ impl WatchContext {
             if WATCH_IMMUTABLE_FILES.contains(&file_lower.as_str()) {
                 return EffectDecision::Deny;
             }
-            if self.untrusted_origin && UNTRUSTED_IMMUTABLE_FILES.contains(&file_lower.as_str()) {
+            // Goals are one file per chat: `goals/<session>.json`.
+            let is_goal_file = file_lower.ends_with(".json")
+                && Path::new(target_path)
+                    .parent()
+                    .and_then(Path::file_name)
+                    .is_some_and(|dir| dir.eq_ignore_ascii_case("goals"));
+            if self.untrusted_origin
+                && (is_goal_file || UNTRUSTED_IMMUTABLE_FILES.contains(&file_lower.as_str()))
+            {
                 return EffectDecision::Deny;
             }
         }

@@ -363,17 +363,21 @@ function toggleGpSheet(force) {
   if (open) refreshGoalPlan(true);
 }
 async function refreshGoalPlan(renderSheet) {
-  try {
-    const r = await apiFetch('/api/goal');
-    if (r.ok) { const d = await r.json(); gpGoal = d.goal || null; }
-  } catch (e) { gpGoal = null; }
-  gpPlan = null;
-  if (currentSession) {
+  const sid = currentSession;
+  let goal = null, plan = null;
+  if (sid) {
     try {
-      const r = await apiFetch('/api/sessions/' + encodeURIComponent(currentSession) + '/plan');
-      if (r.ok) { const d = await r.json(); gpPlan = d.plan || null; }
-    } catch (e) { gpPlan = null; }
+      const r = await apiFetch('/api/goal?session_id=' + encodeURIComponent(sid));
+      if (r.ok) goal = (await r.json()).goal || null;
+    } catch (e) {}
+    try {
+      const r = await apiFetch('/api/sessions/' + encodeURIComponent(sid) + '/plan');
+      if (r.ok) plan = (await r.json()).plan || null;
+    } catch (e) {}
   }
+  // Another chat was opened meanwhile: its own refresh paints it.
+  if (sid !== currentSession) return;
+  gpGoal = goal; gpPlan = plan;
   paintGoalPlanPills();
   if (renderSheet) paintGpSheet();
 }
@@ -395,7 +399,7 @@ function paintGpSheet() {
     let txt = gpGoal.text + '\n\n' + (gpGoal.status === 'active' ? 'Active' : 'Done') + ' · set ' + String(gpGoal.created_at || '').slice(0, 10);
     if (gpGoal.log && gpGoal.log.length) txt += '\n' + gpGoal.log.slice(-5).map(e => '· ' + e.note).join('\n');
     gb.textContent = txt;
-  } else gb.textContent = 'No goal set. Use /goal <text> in the chat.';
+  } else gb.textContent = 'No goal in this chat. Use /goal <text> to set one.';
   const pb = $('#gp-plan-body'), stepsEl = $('#gp-steps'), goBtn = $('#gp-go');
   stepsEl.innerHTML = '';
   if (gpPlan) {

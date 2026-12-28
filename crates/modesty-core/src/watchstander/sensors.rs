@@ -258,7 +258,7 @@ impl ModestyRuntime {
         }
 
         // 8. Goal sensor: only surfaces if `/goal watch on` or `allow_idle_goal_watch = true`.
-        if let Some(g) = self.load_goal() {
+        for (_, g) in self.list_goals() {
             if g.status == "active" && (g.watch_enabled || orders.defaults.allow_idle_goal_watch) {
                 let basis = format!("goal|{}", g.text);
                 findings.push(SensorFinding {

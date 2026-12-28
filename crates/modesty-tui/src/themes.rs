@@ -701,7 +701,7 @@ pub(crate) const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/new", "Start a new conversation session"),
     (
         "/goal",
-        "Set or show the standing goal (/goal <text>, /goal done)",
+        "Set or show this chat's goal (/goal <text>, /goal done)",
     ),
     ("/plan", "Plan a task (/plan <task>, /plan go, /plan step)"),
     (

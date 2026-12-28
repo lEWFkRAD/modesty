@@ -232,7 +232,7 @@ impl ModestyRuntime {
         // 5b. Priority 2: pick at most ONE due Operational Standing Order.
         let now_local = Local::now();
         let idle_mins = self.idle_minutes_since_last_activity().await;
-        let goal_watch_ready = self.load_goal().is_some_and(|g| {
+        let goal_watch_ready = self.list_goals().iter().any(|(_, g)| {
             g.status == "active" && (g.watch_enabled || orders.defaults.allow_idle_goal_watch)
         });
         let selected_order = if let Some(ref forced_id) = opts.force_order_id {

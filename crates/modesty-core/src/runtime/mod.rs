@@ -969,6 +969,7 @@ impl ModestyRuntime {
         let data_dir = ModestyConfig::expand_path(&config.data_dir);
         std::fs::create_dir_all(&data_dir)?;
         let store = SessionStore::open(&data_dir.join("sessions.db"))?;
+        Self::move_shared_goal_to_its_chat(&data_dir, &store);
         let audit = Arc::new(
             AuditLog::open(data_dir.join("audit.db"))
                 .unwrap_or_else(|_| AuditLog::in_memory().expect("audit in-memory")),
@@ -1525,6 +1526,7 @@ impl ModestyRuntime {
             tracing::warn!("a subagent of the deleted chat {session_id} may still run: {error}");
         }
         let deleted = self.sessions.delete_session(session_id).await?;
+        self.clear_goal(session_id);
         self.subagents.forget_deleted_chats().await;
         Ok(deleted)
     }
@@ -2247,8 +2249,8 @@ impl ModestyRuntime {
             .clear();
     }
 
-    /// Clear only the latched situational tool-surface flags for a session so `/plan`
-    /// transitions expose/hide plan tools without wiping frozen system prompt or pinned
+    /// Clear only the latched situational tool-surface flags for a session so `/plan` and
+    /// `/goal` transitions expose/hide their tools without wiping frozen system prompt or pinned
     /// KV prefix stamps and tail notes.
     pub(crate) fn clear_session_tool_flags(&self, session_id: &str) {
         if let Some(entry) = self
@@ -2256,19 +2258,6 @@ impl ModestyRuntime {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get_mut(session_id)
-        {
-            entry.frozen_tool_flags = None;
-        }
-    }
-
-    /// Clear only the latched situational tool-surface flags across active sessions so
-    /// `/goal` changes refresh goal tools without invalidating KV prefixes globally.
-    pub(crate) fn clear_all_session_tool_flags(&self) {
-        for entry in self
-            .session_prompt_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .values_mut()
         {
             entry.frozen_tool_flags = None;
         }

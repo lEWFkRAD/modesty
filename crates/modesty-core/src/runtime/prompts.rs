@@ -1101,6 +1101,45 @@ impl ModestyRuntime {
         entry.injected_tail_notes.clone()
     }
 
+    /// True if this chat has no active goal, but the last goal note the model reads in it still
+    /// names one. Notes stay where they are to keep the prompt append-only, also after a
+    /// compaction has copied them into `history`, so the end of a goal needs a note of its own.
+    pub(crate) fn goal_note_outdated(
+        &self,
+        session_id: &str,
+        history: &[modesty_llm::ChatMessage],
+    ) -> bool {
+        if self.has_active_goal(session_id) {
+            return false;
+        }
+        let map = self
+            .session_prompt_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let pinned = map
+            .get(session_id)
+            .map_or(&[][..], |entry| entry.injected_tail_notes.as_slice());
+        let last_goal_block = pinned
+            .iter()
+            .rev()
+            .filter(|(idx, _)| *idx <= history.len())
+            .map(|(_, note)| note)
+            .chain(
+                history
+                    .iter()
+                    .rev()
+                    .filter(|m| m.role == "user")
+                    .map(|m| &m.content),
+            )
+            .filter(|note| note.starts_with("[Session Context Update"))
+            .find_map(|note| {
+                split_tail_note_blocks(note)
+                    .into_iter()
+                    .rfind(|block| persistent_tail_section_key(block) == Some("goal"))
+            });
+        last_goal_block.is_some_and(|block| !block.starts_with(GOAL_ENDED_HEADING))
+    }
+
     /// Pin a `<turn-clock>` chronoception stamp onto user message index `target_idx` in
     /// `session_prompt_cache` and return all pinned `(history_idx, stamp)` pairs for this
     /// session. Keeps the prompt strictly append-only across turns (100% KV prefix cache reuse)
@@ -1154,7 +1193,13 @@ impl ModestyRuntime {
         memory_delta: Option<&str>,
         is_tir_model: bool,
     ) -> Option<String> {
-        self.build_dynamic_tail_context_with_loops(session_id, memory_delta, is_tir_model, &[])
+        self.build_dynamic_tail_context_with_loops(
+            session_id,
+            memory_delta,
+            is_tir_model,
+            &[],
+            false,
+        )
     }
 
     pub(crate) fn build_dynamic_tail_context_with_loops(
@@ -1163,6 +1208,7 @@ impl ModestyRuntime {
         memory_delta: Option<&str>,
         is_tir_model: bool,
         open_loops: &[crate::store::OpenLoop],
+        goal_note_outdated: bool,
     ) -> Option<String> {
         let mut sections: Vec<String> = Vec::new();
         // Owner name for the goal/plan surfaces below: read from USER.md,
@@ -1171,10 +1217,10 @@ impl ModestyRuntime {
         let owner = self.owner_first_name();
         let owner_subject = owner.as_deref().unwrap_or("The user");
         let owner_object = owner.as_deref().unwrap_or("the user");
-        if let Some(g) = self.load_goal() {
-            if g.status == "active" {
+        match self.load_goal(session_id) {
+            Some(g) if g.status == "active" => {
                 let mut note = format!(
-                    "## Active Goal\n{}\n\nThis is {}'s standing goal. Advance it whenever the work naturally connects, and log meaningful progress with the goal_update tool (brief notes). Only {} closes a goal; never mark it done yourself.",
+                    "## Active Goal\n{}\n\nThis is {}'s goal for this chat. Advance it whenever the work naturally connects, and log meaningful progress with the goal_update tool (brief notes). Only {} closes a goal; never mark it done yourself.",
                     g.text, owner_object, owner_object
                 );
                 if !g.log.is_empty() {
@@ -1186,6 +1232,10 @@ impl ModestyRuntime {
                 }
                 sections.push(note);
             }
+            _ if goal_note_outdated => sections.push(format!(
+                "{GOAL_ENDED_HEADING}\nThis chat has no goal now. Ignore every goal noted earlier in it."
+            )),
+            _ => {}
         }
         if let Some(p) = self.load_plan(session_id) {
             if p.mode == "drafting" {
@@ -1650,6 +1700,9 @@ fn split_tail_note_blocks(body: &str) -> Vec<String> {
     }
     blocks
 }
+
+/// Heading of the note that ends the goal named by an earlier `## Active Goal` note.
+const GOAL_ENDED_HEADING: &str = "## Active Goal: none";
 
 fn persistent_tail_section_key(block: &str) -> Option<&'static str> {
     if block.starts_with("## Active Goal") {

@@ -293,26 +293,62 @@ pub(crate) async fn api_static_module(Path(file): Path<String>) -> impl IntoResp
     }
 }
 
-pub(crate) async fn api_goal(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
-    Json(json!({ "goal": rt.load_goal() }))
+/// GET /api/goal?session_id=… — the goal of one chat. Apps from before goals belonged to a
+/// chat name none; they get the latest goal of any chat.
+pub(crate) async fn api_goal(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Query(q): Query<ScopeQuery>,
+) -> Json<Value> {
+    let found = match q.session_id.filter(|sid| !sid.is_empty()) {
+        Some(sid) => rt.load_goal(&sid).map(|goal| (sid, goal)),
+        None => rt.latest_goal(),
+    };
+    let (session_id, goal) = found.unzip();
+    Json(json!({ "goal": goal, "session_id": session_id }))
 }
 
-/// POST /api/goal {action: "done" | "clear" | "watch_on" | "watch_off"} — close,
-/// remove, or toggle watchstanding on the standing goal without going through a chat session.
+/// POST /api/goal {session_id, action: "done" | "clear" | "watch_on" | "watch_off"} — close,
+/// remove, or toggle watchstanding on a chat's goal without sending a message. Without a
+/// `session_id` it takes the latest goal, unless several are active: which one is then a guess.
 pub(crate) async fn api_goal_action(
     State(rt): State<Arc<ModestyRuntime>>,
     Json(body): Json<Value>,
-) -> Json<Value> {
-    match body.get("action").and_then(|v| v.as_str()) {
-        Some("done") => Json(json!({ "goal": rt.close_goal() })),
-        Some("clear") => {
-            rt.clear_goal();
-            Json(json!({ "goal": null }))
+) -> (StatusCode, Json<Value>) {
+    let text = |key: &str| {
+        body.get(key)
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+    };
+    let session_id = match text("session_id") {
+        Some(sid) => sid.to_string(),
+        None => {
+            let goals = rt.list_goals();
+            if goals.iter().filter(|(_, g)| g.status == "active").count() > 1 {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({ "error": "several chats have a goal: name one with session_id" })),
+                );
+            }
+            // An unknown chat has no goal, so every action below then answers `null`.
+            rt.latest_goal().map(|(sid, _)| sid).unwrap_or_default()
         }
-        Some("watch_on") => Json(json!({ "goal": rt.set_goal_watch(true) })),
-        Some("watch_off") => Json(json!({ "goal": rt.set_goal_watch(false) })),
-        _ => Json(json!({ "error": "expected action: done | clear | watch_on | watch_off" })),
-    }
+    };
+    let goal = match text("action") {
+        Some("done") => rt.close_goal(&session_id),
+        Some("clear") => {
+            rt.clear_goal(&session_id);
+            None
+        }
+        Some("watch_on") => rt.set_goal_watch(&session_id, true),
+        Some("watch_off") => rt.set_goal_watch(&session_id, false),
+        _ => {
+            return (
+                StatusCode::OK,
+                Json(json!({ "error": "expected action: done | clear | watch_on | watch_off" })),
+            )
+        }
+    };
+    (StatusCode::OK, Json(json!({ "goal": goal })))
 }
 
 pub(crate) async fn api_orders(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {

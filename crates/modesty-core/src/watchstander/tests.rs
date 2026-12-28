@@ -71,6 +71,16 @@ fn untrusted_origin_clamps_tier2_and_denies_live_writes_and_messages() {
         ctx.evaluate_effect(&mem_edit, None, true),
         EffectDecision::Deny
     );
+
+    // The same holds for the goal file of any chat.
+    let goal_edit = EffectRequest::WriteFile {
+        path: "/home/user/.modesty/goals/17a984e1-7e73.json".into(),
+        content: "pwned".into(),
+    };
+    assert_eq!(
+        ctx.evaluate_effect(&goal_edit, None, true),
+        EffectDecision::Deny
+    );
 }
 
 #[test]

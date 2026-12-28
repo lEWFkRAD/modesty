@@ -1,72 +1,140 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use chrono::Utc;
 
 use crate::config::{HarnessMode, ModestyConfig, ThinkingLevel};
 use crate::events::{GoalLogEntry, GoalState, PlanState};
+use crate::store::SessionStore;
 
 use super::ModestyRuntime;
+
+/// The file that keeps one chat's state of a kind, e.g. `goals/<session>.json`.
+fn session_state_path(data_dir: &Path, kind: &str, session_id: &str) -> PathBuf {
+    let safe: String = session_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    data_dir.join(kind).join(format!("{safe}.json"))
+}
 
 impl ModestyRuntime {
     // -----------------------------------------------------------------
     // Goals (/goal) and plans (/plan)
     // -----------------------------------------------------------------
 
-    pub fn goal_path(&self) -> PathBuf {
-        self.data_dir_path().join("goal.json")
+    pub fn goal_path(&self, session_id: &str) -> PathBuf {
+        session_state_path(&self.data_dir_path(), "goals", session_id)
     }
 
-    pub fn load_goal(&self) -> Option<GoalState> {
-        let raw = std::fs::read_to_string(self.goal_path()).ok()?;
+    /// The goal of one chat. A goal never reaches another chat.
+    pub fn load_goal(&self, session_id: &str) -> Option<GoalState> {
+        let raw = std::fs::read_to_string(self.goal_path(session_id)).ok()?;
         serde_json::from_str(&raw).ok()
     }
 
-    pub fn save_goal(&self, goal: &GoalState) -> Result<()> {
-        let dir = self.data_dir_path();
-        std::fs::create_dir_all(&dir)?;
-        std::fs::write(self.goal_path(), serde_json::to_string_pretty(goal)?)?;
+    pub(crate) fn has_active_goal(&self, session_id: &str) -> bool {
+        self.load_goal(session_id)
+            .is_some_and(|g| g.status == "active")
+    }
+
+    /// Every chat's goal with its session id, the most recently changed first.
+    pub fn list_goals(&self) -> Vec<(String, GoalState)> {
+        let Ok(entries) = std::fs::read_dir(self.data_dir_path().join("goals")) else {
+            return Vec::new();
+        };
+        let mut goals: Vec<(String, GoalState)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                if path.extension()? != "json" {
+                    return None;
+                }
+                let goal = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
+                Some((path.file_stem()?.to_string_lossy().to_string(), goal))
+            })
+            .collect();
+        goals.sort_by(|(_, a), (_, b)| b.updated_at.cmp(&a.updated_at));
+        goals
+    }
+
+    /// The goal shown where no chat is named (health, and apps from before goals belonged to
+    /// a chat): the last changed active goal, or else the last changed one.
+    pub fn latest_goal(&self) -> Option<(String, GoalState)> {
+        let mut goals = self.list_goals();
+        let pick = goals
+            .iter()
+            .position(|(_, g)| g.status == "active")
+            .unwrap_or(0);
+        (pick < goals.len()).then(|| goals.swap_remove(pick))
+    }
+
+    pub fn save_goal(&self, session_id: &str, goal: &GoalState) -> Result<()> {
+        let path = self.goal_path(session_id);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, serde_json::to_string_pretty(goal)?)?;
         Ok(())
     }
 
-    /// Mark the standing goal done (same effect as the `/goal done`
+    /// Mark the chat's goal done (same effect as the `/goal done`
     /// chat command). Returns the updated goal, or None if none was set.
-    pub fn close_goal(&self) -> Option<GoalState> {
-        let mut g = self.load_goal()?;
+    pub fn close_goal(&self, session_id: &str) -> Option<GoalState> {
+        let mut g = self.load_goal(session_id)?;
         g.status = "done".to_string();
         g.updated_at = Utc::now().to_rfc3339();
-        let _ = self.save_goal(&g);
+        let _ = self.save_goal(session_id, &g);
+        self.clear_session_tool_flags(session_id);
         Some(g)
     }
 
-    /// Toggle idle watchstanding opt-in on the standing goal (`/goal watch on|off`).
-    pub fn set_goal_watch(&self, enabled: bool) -> Option<GoalState> {
-        let mut g = self.load_goal()?;
+    /// Toggle idle watchstanding opt-in on the chat's goal (`/goal watch on|off`).
+    pub fn set_goal_watch(&self, session_id: &str, enabled: bool) -> Option<GoalState> {
+        let mut g = self.load_goal(session_id)?;
         g.watch_enabled = enabled;
         g.updated_at = Utc::now().to_rfc3339();
-        let _ = self.save_goal(&g);
+        let _ = self.save_goal(session_id, &g);
         Some(g)
     }
 
-    /// Remove the standing goal entirely (same effect as `/goal clear`).
-    pub fn clear_goal(&self) {
-        let _ = std::fs::remove_file(self.goal_path());
+    /// Remove the chat's goal entirely (same effect as `/goal clear`).
+    pub fn clear_goal(&self, session_id: &str) {
+        let _ = std::fs::remove_file(self.goal_path(session_id));
+        self.clear_session_tool_flags(session_id);
+    }
+
+    /// Goals used to be one `goal.json` that every chat followed. Give that goal to the chat
+    /// that set it. If that chat is gone, or has a goal of its own by now, the file is kept
+    /// as `goal.json.old` and no chat follows it.
+    pub(crate) fn move_shared_goal_to_its_chat(data_dir: &Path, sessions: &SessionStore) {
+        let shared = data_dir.join("goal.json");
+        let Ok(raw) = std::fs::read_to_string(&shared) else {
+            return;
+        };
+        let owner = serde_json::from_str::<GoalState>(&raw)
+            .ok()
+            .and_then(|g| sessions.chat_that_set_goal(&g.text).ok().flatten());
+        let target = owner
+            .map(|sid| session_state_path(data_dir, "goals", &sid))
+            .filter(|path| !path.exists())
+            .unwrap_or_else(|| data_dir.join("goal.json.old"));
+        let moved = std::fs::create_dir_all(data_dir.join("goals"))
+            .and_then(|()| std::fs::rename(&shared, &target));
+        match moved {
+            Ok(()) => tracing::info!("the shared goal moved to {}", target.display()),
+            Err(e) => tracing::warn!("the shared goal could not be moved: {e}"),
+        }
     }
 
     pub fn plan_path(&self, session_id: &str) -> PathBuf {
-        let safe: String = session_id
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        self.data_dir_path()
-            .join("plans")
-            .join(format!("{safe}.json"))
+        session_state_path(&self.data_dir_path(), "plans", session_id)
     }
 
     pub fn load_plan(&self, session_id: &str) -> Option<PlanState> {
@@ -104,9 +172,9 @@ impl ModestyRuntime {
         out.trim_end().to_string()
     }
 
-    pub fn render_goal(&self) -> String {
-        match self.load_goal() {
-            None => "No goal set. Set one with /goal <text>.".to_string(),
+    pub fn render_goal(&self, session_id: &str) -> String {
+        match self.load_goal(session_id) {
+            None => "No goal set in this chat. Set one with /goal <text>.".to_string(),
             Some(g) => {
                 let day: String = g.created_at.chars().take(10).collect();
                 let watch_label = if g.watch_enabled {
@@ -149,25 +217,19 @@ impl ModestyRuntime {
         }
     }
 
-    fn goal_command(&self, rest: &str) -> String {
+    fn goal_command(&self, session_id: &str, rest: &str) -> String {
         let lower = rest.to_ascii_lowercase();
         if rest.is_empty() {
-            return self.render_goal();
+            return self.render_goal(session_id);
         }
         if lower == "done" {
-            if let Some(mut g) = self.load_goal() {
-                g.status = "done".to_string();
-                g.updated_at = Utc::now().to_rfc3339();
-                let text = g.text.clone();
-                let _ = self.save_goal(&g);
-                self.clear_all_session_tool_flags();
-                return format!("\u{1F3AF} Goal marked done: {text}");
+            if let Some(g) = self.close_goal(session_id) {
+                return format!("\u{1F3AF} Goal marked done: {}", g.text);
             }
-            return "No goal to mark done. Set one with /goal <text>.".to_string();
+            return "No goal to mark done in this chat. Set one with /goal <text>.".to_string();
         }
         if lower == "clear" {
-            let _ = std::fs::remove_file(self.goal_path());
-            self.clear_all_session_tool_flags();
+            self.clear_goal(session_id);
             return "\u{1F3AF} Goal cleared.".to_string();
         }
         if lower == "watch on" || lower == "watch off" {
@@ -175,7 +237,7 @@ impl ModestyRuntime {
                 return "Proactivity disabled".into();
             }
             let enable = lower == "watch on";
-            if let Some(g) = self.set_goal_watch(enable) {
+            if let Some(g) = self.set_goal_watch(session_id, enable) {
                 return if enable {
                     format!(
                         "\u{1F3AF} Idle watchstanding enabled for goal: {} (Tier 0/1 bounds & budgets apply).",
@@ -185,20 +247,20 @@ impl ModestyRuntime {
                     format!("\u{1F3AF} Idle watchstanding disabled for goal: {}", g.text)
                 };
             }
-            return "No active goal set. Set one with /goal <text> first.".to_string();
+            return "No goal set in this chat. Set one with /goal <text> first.".to_string();
         }
         if lower.starts_with("log ") {
             let note = rest[4..].trim().to_string();
-            if let Some(mut g) = self.load_goal() {
+            if let Some(mut g) = self.load_goal(session_id) {
                 g.log.push(GoalLogEntry {
                     ts: Utc::now().to_rfc3339(),
                     note: note.clone(),
                 });
                 g.updated_at = Utc::now().to_rfc3339();
-                let _ = self.save_goal(&g);
+                let _ = self.save_goal(session_id, &g);
                 return format!("\u{1F3AF} Logged: {note}");
             }
-            return "No goal to log against. Set one with /goal <text>.".to_string();
+            return "No goal to log against in this chat. Set one with /goal <text>.".to_string();
         }
         let now = Utc::now().to_rfc3339();
         let g = GoalState {
@@ -209,11 +271,11 @@ impl ModestyRuntime {
             log: Vec::new(),
             watch_enabled: false,
         };
-        match self.save_goal(&g) {
+        match self.save_goal(session_id, &g) {
             Ok(()) => {
-                self.clear_all_session_tool_flags();
+                self.clear_session_tool_flags(session_id);
                 format!(
-                    "\u{1F3AF} Goal set: {}\n\nIt stays in my context every turn until you close it with /goal done.",
+                    "\u{1F3AF} Goal set: {}\n\nI follow it in this chat until you close it with /goal done. Other chats do not see it.",
                     g.text
                 )
             }
@@ -398,7 +460,7 @@ impl ModestyRuntime {
         let cmd = parts.next().unwrap_or("").to_ascii_lowercase();
         let rest = parts.next().unwrap_or("").trim().to_string();
         match cmd.as_str() {
-            "/goal" => Some(self.goal_command(&rest)),
+            "/goal" => Some(self.goal_command(session_id, &rest)),
             "/plan" => self.plan_command(session_id, &rest),
             "/orders" => Some(self.orders_command(&rest)),
             "/good" | "/bad" => Some(self.feedback_command(session_id, &cmd[1..])),

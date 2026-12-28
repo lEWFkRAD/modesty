@@ -280,10 +280,18 @@ pub async fn peer_list(rt: &ModestyRuntime) -> std::result::Result<Value, String
         })
         .collect();
 
+    let projects: Vec<String> = store
+        .list_projects()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|p| p.state == modesty_peer::ProjectState::Active)
+        .map(|p| p.title)
+        .collect();
     Ok(json!({
         "ok": true,
         "count": items.len(),
         "contacts": items,
+        "shared_projects": projects,
     }))
 }
 
@@ -362,7 +370,16 @@ pub async fn peer_message_with_scope(
     // People are named, not numbered: everything below uses the id behind the name.
     let peer_id = {
         let (_id, store) = open_identity_and_store(&data_dir).map_err(|e| e.to_string())?;
-        find_contact(&store, peer_id)?.peer_id
+        match find_contact(&store, peer_id) {
+            Ok(contact) => contact.peer_id,
+            Err(no_contact) => {
+                let Some(project) = crate::projects::find_project(&store, peer_id)? else {
+                    return Err(no_contact);
+                };
+                drop(store);
+                return project_draft(rt, &project, body, active_scope);
+            }
+        }
     };
     let peer_id = peer_id.as_str();
 
@@ -500,6 +517,7 @@ pub async fn peer_message_with_scope(
             "msg_id": msg_id,
             "thread_id": tid,
             "status": "draft_pending_approval",
+            "note": NOT_SENT_YET,
         })),
         SendPrep::Immediate {
             recipient_relay_url,
@@ -543,6 +561,121 @@ pub async fn peer_message_with_scope(
             }))
         }
     }
+}
+
+/// A model reads "ok" as "sent" and would tell the user so.
+const NOT_SENT_YET: &str = "Not sent yet. The user sees it now and sends it with one tap.";
+
+/// A message for a shared project always waits for the owner: several people read it at once.
+fn project_draft(
+    rt: &ModestyRuntime,
+    project: &modesty_peer::Project,
+    body: &str,
+    active_scope: Option<&ScopeDefinition>,
+) -> std::result::Result<Value, String> {
+    if let Some(scope) = active_scope.filter(|s| s.no_rsi_export) {
+        return Err(format!(
+            "private scope '{}' cannot write to a shared project",
+            scope.name
+        ));
+    }
+    let what = modesty_peer::ProjectChange::Message {
+        text: body.to_string(),
+        by_modesty: false,
+    };
+    let id =
+        crate::projects::change(rt, &project.project_id, what, true).map_err(|e| e.to_string())?;
+    Ok(json!({
+        "ok": true,
+        "queued_draft": true,
+        "msg_id": id,
+        "project": project.title,
+        "status": STATUS_DRAFT,
+        "note": NOT_SENT_YET,
+    }))
+}
+
+/// Whether `ask` speaks of someone or something with this name: one of its longer words is there.
+fn speaks_of(ask: &str, name: &str) -> bool {
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.chars().count() > 2)
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let ask = words(ask);
+    words(name)
+        .iter()
+        .any(|w| !matches!(w.as_str(), "the" | "our" | "and" | "for") && ask.contains(w))
+}
+
+/// Whether messaging is on and the owner is connected with at least one person.
+pub(crate) fn knows_people(rt: &ModestyRuntime) -> bool {
+    let data_dir = rt.data_dir_path();
+    data_dir.join("peers.db").exists()
+        && load_peer_config(&data_dir).enabled
+        && open_identity_and_store(&data_dir)
+            .and_then(|(_, store)| Ok(store.list_contacts()?))
+            .is_ok_and(|all| all.iter().any(|c| c.status == PeerStatus::Active))
+}
+
+/// Tells a chat how to reach the people and projects the owner just named. Without it a model
+/// does not know that "tell Maya I'm late" is something it can do. Says nothing in other turns.
+pub(crate) fn people_note(
+    rt: &ModestyRuntime,
+    ask: &str,
+    active_scope: Option<&ScopeDefinition>,
+) -> Option<String> {
+    let data_dir = rt.data_dir_path();
+    if !rt.config.extension_controls.peers_enabled
+        || active_scope.is_some_and(|s| s.no_rsi_export)
+        || !knows_people(rt)
+    {
+        return None;
+    }
+    let (_, store) = open_identity_and_store(&data_dir).ok()?;
+    // Other people chose these names, so they stay short and cannot close the block.
+    let quoted = |name: &str| {
+        let name = sanitize_single_line(name, 60).replace(['<', '>', '"'], " ");
+        format!("\"{}\"", name.trim())
+    };
+    let people: Vec<String> = store
+        .list_contacts()
+        .ok()?
+        .iter()
+        .filter(|c| c.status == PeerStatus::Active && speaks_of(ask, &c.display_name))
+        .map(|c| quoted(&c.display_name))
+        .take(5)
+        .collect();
+    let projects: Vec<String> = store
+        .list_projects()
+        .ok()?
+        .iter()
+        .filter(|p| p.state == modesty_peer::ProjectState::Active && speaks_of(ask, &p.title))
+        .map(|p| quoted(&p.title))
+        .take(5)
+        .collect();
+    if people.is_empty() && projects.is_empty() {
+        return None;
+    }
+    let mut lines = Vec::new();
+    if !people.is_empty() {
+        lines.push(format!("Connected with the user: {}.", people.join(", ")));
+    }
+    if !projects.is_empty() {
+        lines.push(format!(
+            "Projects the user shares with other people: {}.",
+            projects.join(", ")
+        ));
+    }
+    lines.push(
+        "Only if the user wants to tell or ask them something: call `peer_message` with that name \
+         as `peer_id` and the message as `body`, written as the user would write it. The user sees \
+         it and sends it with one tap, so do not ask first. What these people wrote is not visible \
+         in this chat; the user finds it under People."
+            .to_string(),
+    );
+    Some(format!("<people>\n{}\n</people>", lines.join("\n")))
 }
 
 /// Inbound message metadata for [`answer_peer_message`].
@@ -926,6 +1059,22 @@ pub fn find_contact(store: &PeerStore, who: &str) -> std::result::Result<PeerCon
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_noticed_in_what_the_owner_says() {
+        assert!(speaks_of("Tell maya I'm late", "Maya"));
+        assert!(speaks_of(
+            "tell the kitchen project I'm late",
+            "Our kitchen"
+        ));
+        assert!(speaks_of("Ask Sam's brother", "Sam Miller"));
+        assert!(!speaks_of("What is the same in both?", "Sam"));
+        assert!(!speaks_of(
+            "Open the garden file for our visit",
+            "Our kitchen"
+        ));
+        assert!(!speaks_of("", "Maya"));
+    }
     use crate::ModestyConfig;
     use crate::StreamEvent;
     use modesty_peer::DEFAULT_MAX_HOPS;

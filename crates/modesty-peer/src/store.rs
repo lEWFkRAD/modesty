@@ -9,7 +9,12 @@ use crate::crypto::{generate_invite_token, sha256_hex};
 use crate::envelope::{MessageKind, DEFAULT_MAX_HOPS};
 use crate::error::{PeerError, Result};
 
+mod projects;
 mod threads;
+pub use projects::{
+    Project, ProjectMember, ProjectNews, ProjectOutgoing, ProjectRequest, ProjectSend,
+    ProjectState, ProjectTodo,
+};
 pub use threads::{PeerThread, MAX_HOURLY_SUGGESTIONS, STATUS_DRAFT, STATUS_REPLACED};
 
 /// Minimum seconds between autonomous sends on the same thread (spec section 6.2).
@@ -392,6 +397,7 @@ impl PeerStore {
             ",
         )?;
         self.conn.execute_batch(threads::THREAD_SCHEMA)?;
+        self.conn.execute_batch(projects::PROJECT_SCHEMA)?;
         Ok(())
     }
 
@@ -586,13 +592,16 @@ impl PeerStore {
 
     /// Marks a contact as `Blocked`.
     pub fn block_contact(&self, peer_id: &str) -> Result<()> {
-        let updated = self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        let updated = tx.execute(
             "UPDATE peer_contacts SET status = ?1 WHERE peer_id = ?2",
             params![PeerStatus::Blocked.as_str(), peer_id],
         )?;
         if updated == 0 {
             return Err(PeerError::ContactNotFound(peer_id.to_string()));
         }
+        Self::drop_from_projects(&tx, peer_id, Utc::now().timestamp())?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -620,6 +629,7 @@ impl PeerStore {
             "DELETE FROM peer_messages WHERE peer_id = ?1",
             params![peer_id],
         )?;
+        Self::drop_from_projects(&tx, peer_id, Utc::now().timestamp())?;
         tx.commit()?;
         Ok(())
     }

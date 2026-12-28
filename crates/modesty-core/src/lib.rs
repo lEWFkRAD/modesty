@@ -27,6 +27,7 @@ pub mod orders;
 pub mod parallel_tools;
 pub mod peers;
 pub mod personas;
+pub mod projects;
 pub mod runtime;
 pub mod scopes;
 pub mod senses;

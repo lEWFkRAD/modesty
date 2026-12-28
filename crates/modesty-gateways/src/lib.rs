@@ -23,6 +23,7 @@ mod oauth;
 mod openrouter_connect;
 pub mod peers;
 pub mod peers_worker;
+pub mod people;
 pub mod pro_billing;
 pub mod pro_connectors;
 pub mod pro_hosting;
@@ -687,6 +688,72 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/gateways/discord", post(api_configure_discord))
         .route("/api/gateways/sms", post(api_configure_sms))
         .route("/api/sms/twilio", post(api_sms_twilio))
+        .route("/api/people", get(people::api_people))
+        .route("/api/people/start", post(people::api_people_start))
+        .route("/api/people/invite", get(people::api_people_invite))
+        .route("/api/people/join", post(people::api_people_join))
+        .route("/api/people/requests", get(people::api_people_requests))
+        .route(
+            "/api/people/with/{peer_id}",
+            get(people::api_person).post(people::api_person_send),
+        )
+        .route(
+            "/api/people/with/{peer_id}/read",
+            post(people::api_person_read),
+        )
+        .route("/api/people/projects", post(people::api_project_new))
+        .route(
+            "/api/people/projects/drafts/{event_id}",
+            post(people::api_project_draft),
+        )
+        .route(
+            "/api/people/projects/{project_id}",
+            get(people::api_project),
+        )
+        .route(
+            "/api/people/projects/{project_id}/messages",
+            post(people::api_project_message),
+        )
+        .route(
+            "/api/people/projects/{project_id}/todos",
+            post(people::api_project_todo_new),
+        )
+        .route(
+            "/api/people/projects/{project_id}/todos/{todo}",
+            post(people::api_project_todo_set),
+        )
+        .route(
+            "/api/people/projects/{project_id}/requests",
+            post(people::api_project_ask),
+        )
+        .route(
+            "/api/people/projects/{project_id}/requests/{request}",
+            post(people::api_project_request_set),
+        )
+        .route(
+            "/api/people/projects/{project_id}/pieces",
+            post(people::api_project_piece),
+        )
+        .route(
+            "/api/people/projects/{project_id}/read",
+            post(people::api_project_read),
+        )
+        .route(
+            "/api/people/projects/{project_id}/invite",
+            post(people::api_project_invite),
+        )
+        .route(
+            "/api/people/projects/{project_id}/answer",
+            post(people::api_project_answer),
+        )
+        .route(
+            "/api/people/projects/{project_id}/leave",
+            post(people::api_project_leave),
+        )
+        .route(
+            "/api/people/projects/{project_id}/rename",
+            post(people::api_project_rename),
+        )
         .route("/api/peers/status", get(peers::api_peers_status))
         .route("/api/peers/config", post(peers::api_peers_configure))
         .route("/api/peers/card", get(peers::api_peers_card))
@@ -751,7 +818,7 @@ async fn extension_gate(
     let path = req.uri().path();
     let enabled = match path.strip_prefix("/api/").and_then(|p| p.split('/').next()) {
         Some("sites") => controls.sites_enabled,
-        Some("peers") => controls.peers_enabled,
+        Some("peers" | "people") => controls.peers_enabled,
         Some("orders" | "watch" | "loops" | "sentinels") => controls.proactivity_enabled,
         _ if path == "/api/webhook/sentinel" => controls.proactivity_enabled,
         _ => true,

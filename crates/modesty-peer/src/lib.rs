@@ -5,6 +5,7 @@ pub mod card;
 pub mod crypto;
 pub mod envelope;
 pub mod error;
+pub mod project;
 pub mod store;
 pub mod updates;
 
@@ -39,10 +40,16 @@ pub use envelope::{
     MAX_CLOCK_SKEW_SECS, MAX_ENVELOPE_BYTES, MAX_TTL_SECS,
 };
 pub use error::{PeerError, Result};
+pub use project::{
+    ProjectChange, ProjectEvent, ProjectNote, RequestState, MAX_PIECE_BYTES, MAX_PIECE_NAME_CHARS,
+    MAX_PROJECT_TEXT_CHARS, MAX_PROJECT_TITLE_CHARS, MAX_TODO_CHARS, PIECE_PART_BYTES,
+};
 pub use store::{
     can_auto_reply, can_auto_reply_at, InviteRow, LoopGuardBlock, MessageDirection, PeerContact,
-    PeerMessageRow, PeerStatus, PeerStore, PeerThread, TrustTier, MAX_HOURLY_AUTO_TURNS,
-    MAX_HOURLY_SUGGESTIONS, STATUS_DRAFT, STATUS_REPLACED, THREAD_COOLDOWN_SECS,
+    PeerMessageRow, PeerStatus, PeerStore, PeerThread, Project, ProjectMember, ProjectNews,
+    ProjectOutgoing, ProjectRequest, ProjectSend, ProjectState, ProjectTodo, TrustTier,
+    MAX_HOURLY_AUTO_TURNS, MAX_HOURLY_SUGGESTIONS, STATUS_DRAFT, STATUS_REPLACED,
+    THREAD_COOLDOWN_SECS,
 };
 pub use updates::{
     canonical_manifest_signing_bytes, derive_key_id, generate_and_write_signing_key_file,

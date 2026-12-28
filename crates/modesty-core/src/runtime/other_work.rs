@@ -38,7 +38,7 @@ const NOTE: &str = "[Runtime facts about the user's other chats, for your own re
 /// The record of the turn that a [`super::turn_loop`] runner works on.
 pub(crate) struct TurnActivity {
     id: String,
-    own_app: bool,
+    pub(crate) own_app: bool,
     files: Vec<String>,
     /// Overlaps that this turn was already told about, as chat id and path.
     told_overlaps: HashSet<(String, String)>,

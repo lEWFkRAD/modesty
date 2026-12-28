@@ -174,6 +174,7 @@ Stored in `<data_dir>/peers.db` (SQLite WAL, alongside `sessions.db` and `jobs.d
 - `peer_seen_msgs(msg_id PK, seen_at)`
 - `peer_thread_reads(peer_id, thread_id, last_rowid)`: how far the owner has read
 - `peer_suggestions(msg_id PK, in_reply_to, created_at)`: which drafts are suggested replies
+- `projects` and `project_*`: shared projects, see section 9
 
 ### 6.1 Trust Tiers
 
@@ -210,6 +211,14 @@ All routes sit behind the existing gateway token/cookie auth and CSRF/Origin gua
 - `POST /api/peers/threads/:thread_id/read` with `{"peer_id", "up_to"}`: mark read up to the last message shown.
 - `POST /api/peers/messages/:msg_id/approve` / `reject`: send or discard a draft. `approve` takes an optional `{"body"}` with the owner's wording.
 
+`/api/people` is the same data in the shape a person sees. The phone apps and the desktop use it, so the words and the order are the same everywhere:
+- `GET /api/people`: `list` (people and projects, whoever asks something first, then the latest), `cards` (what waits for the owner, oldest first) and `unread`. Card types: `connect`, `message`, `draft`, `join`, `project`, `request`.
+- `POST /api/people/start` with `{"name"}`: turns messaging on. The relay is the one the phones already use unless another one is set.
+- `GET /api/people/invite?project=<id>`: a link and a QR code for one new person. `POST /api/people/join` with `{"link"}` opens one.
+- `GET /api/people/with/:peer_id`, `POST /api/people/with/:peer_id` with `{"text"}`, `POST .../read` with `{"up_to"}`: one person, as one conversation.
+- `GET /api/people/requests`: `waiting` (for the owner) and `asked` (by the owner).
+- `POST /api/people/projects` with `{"title", "people", "room"}`, `GET /api/people/projects/:id`, and below it `messages`, `todos`, `todos/:todo`, `requests`, `requests/:request`, `pieces`, `read`, `invite`, `answer`, `leave`, `rename`. `POST /api/people/projects/drafts/:id` with `{"send", "text"}` sends or drops what a chat wrote.
+
 ### 7.2 Outer Agent Tools (`crates/modesty-core` & `modesty-effects`)
 
 - `peer_list`: returns active contacts, trust tiers, and unread inbox summaries (read-only).
@@ -223,3 +232,35 @@ All routes sit behind the existing gateway token/cookie auth and CSRF/Origin gua
 - **Slice 2 (Daemon Worker + Gateway Routes):** Outbound SSE inbox worker inside `modesty-gateways`, `/api/peers/*` routes, QR card generation, `ask_first` draft queue, and `AuditLog` hooks.
 - **Slice 3 (Agent Tools + Scoped Auto-Reply):** `peer_list` and `peer_message` tools, `read_answer` scoped isolated sessions, hop/rate caps, and push notifications via existing APNs/FCM.
 - **Slice 4 (UI + Relay Deployment):** "Peers" tab in Desktop, TUI, and iOS; deploy community relay at `relay.onyxisystems.com` behind Cloudflare Tunnel for real cross-NAT testing with Nicho and Glizzy.
+
+---
+
+## 9. Shared Projects
+
+A project is a chat, a to-do list, requests and pieces (pictures, pages, files) that up to 12 people and their Modestys share. A room is the same thing without an end; `room` only changes the word the apps show.
+
+### 9.1 Who Keeps What
+
+Whoever starts a project keeps its log: numbered entries, each a message, a to-do change, a request, a piece, or somebody coming or going. The others send a `propose` note there; the entry gets its number and goes out to everybody as `events`. So people need a connection to the one who started the project and not to each other, and everybody ends with the same log in the same order. The price is that nothing new arrives while that one computer is off; the notes wait at the relay for up to 7 days.
+
+- Notes travel as ordinary sealed envelopes with `kind: "project"`, `thread_id` = the project's id and a JSON body: `invite`, `accept`, `decline`, `propose`, `events`, `catch_up`, `want`, `part`, `leave`, `removed`. The relay learns nothing new. A version without projects rejects the kind and goes on.
+- The author of an entry is the sender of the envelope, never what the note says.
+- Only the one who started the project can invite people and change its name. Everybody else may write, share, ask, and change the to-do list.
+- `events` says which number it follows. When that does not fit, the receiver asks for the rest with `catch_up`.
+- An id belongs to whoever used it first, so nobody can take over a project they know the id of.
+
+### 9.2 Pieces
+
+At most 4 MB each and 200 per project. The content goes in parts of 120 KB, is checked by its SHA-256, and is stored under `<data_dir>/uploads/projects/`, where the apps open it under the same sandbox as any other file. The piece appears in the log once its content is complete. A text file that contains a secret from the vault is refused when it is shared, and words are scrubbed.
+
+### 9.3 Links
+
+`GET /api/people/invite?project=<id>` adds `&project=<title>` to the contact card. It is not part of the signature and only fills in the words on the other person's screen; which project it is stays with the one who made the link. The owner still says yes to a new person first. Their project invitation goes out after the answer to their Hello, because one that arrives earlier comes from a stranger and is dropped. Someone who is already a contact gets in without a question.
+
+### 9.4 What Modesty May Do
+
+- Modesty answers in a project only when its own owner speaks to it by name there. What others write never starts a turn.
+- The turn is the guest turn from section 6.2, so it has no tools, and it is given nothing but the project. An answer can not give away anything that everybody in the project can not read already.
+- Its only other powers are adding to the to-do list and ticking things off, which everybody sees.
+- A request is shown to the person it is for. No Modesty acts on it by itself.
+- A chat with tools can write a message for a project with `peer_message`. It stays a draft until the owner sends it.

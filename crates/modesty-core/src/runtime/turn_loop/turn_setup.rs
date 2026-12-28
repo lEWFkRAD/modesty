@@ -442,6 +442,7 @@ async fn assemble_turn_messages(
                 .count()
         });
     let mut other_work = None;
+    let mut people = None;
     let sense_prologue = if prompt_label == "[continued after approval]" {
         crate::senses::TurnSensePrologue::default()
     } else {
@@ -456,6 +457,12 @@ async fn assemble_turn_messages(
             other_work = rt
                 .other_work_block(session_id, activity, active_scope, persisted_prev_wall)
                 .await;
+            // Only for the owner: where several people share a Modesty, the names are private.
+            if activity.is_some_and(|a| a.own_app) {
+                people = history
+                    .get(insert_idx)
+                    .and_then(|ask| crate::peers::people_note(rt, &ask.content, active_scope));
+            }
         }
         let basalt_cached = rt.basalt.cached_status().map(|(_, s)| s);
         let runtime_state = rt
@@ -503,6 +510,9 @@ async fn assemble_turn_messages(
         }
     }
     if let Some(block) = other_work.as_deref().filter(|_| can_pin_last_user) {
+        pinned_parts.push(block);
+    }
+    if let Some(block) = people.as_deref().filter(|_| can_pin_last_user) {
         pinned_parts.push(block);
     }
     let combined_stamp = (!pinned_parts.is_empty()).then(|| pinned_parts.join("\n\n"));

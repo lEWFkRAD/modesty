@@ -888,3 +888,382 @@ async fn a_question_gets_a_suggestion_the_owner_edits_and_later_an_automatic_ans
     assert_eq!(alice_model.tools_offered.load(SeqCst), 0);
     assert_eq!(bob_model.tools_offered.load(SeqCst), 0);
 }
+
+/// Waits until `check` holds for what `path` returns.
+async fn when(gw: &TestGateway, path: &str, what: &str, check: impl Fn(&Value) -> bool) -> Value {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        let v = get(gw, path).await;
+        if check(&v) {
+            return v;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never happened: {what}; {path}: {v:#}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn yes(gw: &TestGateway, path: &str, body: Value) -> Value {
+    let (status, v) = post(gw, path, body).await;
+    assert_eq!(status, StatusCode::OK, "{path}: {v:#}");
+    v
+}
+
+#[tokio::test]
+async fn two_people_share_a_project_from_the_link_to_the_last_to_do() {
+    let relay = TestRelay::start().await;
+    let jeff_model = ScriptedModel::new("Two things.\nTODO: Order the sink | Maya");
+    let jeff = TestGateway::start_with(Some(jeff_model.clone())).await;
+    let maya = TestGateway::start_with(Some(ScriptedModel::new("NO_REPLY"))).await;
+    assert_eq!(get(&jeff, "/api/people").await["ready"], false);
+    for (gw, name) in [(&jeff, "Jeff"), (&maya, "Maya")] {
+        // A relay on this computer needs the switch; the name comes the way the apps send it.
+        yes(
+            gw,
+            "/api/peers/config",
+            json!({"relay_url": relay.url, "allow_http_local": true}),
+        )
+        .await;
+        let (status, _) = post(gw, "/api/people/start", json!({"name": "  "})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        yes(gw, "/api/people/start", json!({ "name": name })).await;
+        let people = get(gw, "/api/people").await;
+        assert_eq!(
+            (&people["ready"], &people["me"]["name"]),
+            (&json!(true), &json!(name))
+        );
+    }
+
+    // Jeff starts a project and sends its link, with words around it, to somebody new.
+    let kitchen = yes(
+        &jeff,
+        "/api/people/projects",
+        json!({"title": " Our  kitchen "}),
+    )
+    .await;
+    let kitchen = kitchen["id"].as_str().unwrap().to_string();
+    let project = format!("/api/people/projects/{kitchen}");
+    let invite = get(&jeff, &format!("/api/people/invite?project={kitchen}")).await;
+    assert!(invite["svg"].as_str().unwrap().contains("<svg"));
+    let link = invite["link"].as_str().unwrap();
+    let (status, own) = post(&jeff, "/api/people/join", json!({ "link": link })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{own}");
+    let (status, _) = post(&maya, "/api/people/join", json!({"link": "hello"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let joined = yes(
+        &maya,
+        "/api/people/join",
+        json!({ "link": format!("Come and look: {link} see you!") }),
+    )
+    .await;
+    assert_eq!(
+        (&joined["name"], &joined["project"]),
+        (&json!("Jeff"), &json!("Our kitchen"))
+    );
+
+    // Jeff sees who it is and says yes. That is all: Maya is in the project.
+    let people = when(&jeff, "/api/people", "Maya asks", |v| {
+        v["cards"][0]["type"] == "connect"
+    })
+    .await;
+    assert_eq!(people["cards"][0]["name"], "Maya");
+    assert_eq!(people["list"][0]["state"], "asks");
+    let maya_id = people["cards"][0]["person"].as_str().unwrap().to_string();
+    yes(&jeff, &format!("/api/peers/{maya_id}/approve"), json!({})).await;
+    let seen = when(&maya, &project, "Maya is in", |v| {
+        v["people"].as_array().is_some_and(|p| p.len() == 2)
+    })
+    .await;
+    assert_eq!(
+        (
+            &seen["title"],
+            &seen["mine"],
+            &seen["host_name"],
+            &seen["unread"]
+        ),
+        (
+            &json!("Our kitchen"),
+            &json!(false),
+            &json!("Jeff"),
+            &json!(0)
+        )
+    );
+
+    // Maya writes, and Jeff finds it in the list and as a card.
+    yes(
+        &maya,
+        &format!("{project}/messages"),
+        json!({"text": "The wall is 3 metres"}),
+    )
+    .await;
+    let people = when(&jeff, "/api/people", "Maya's words", |v| v["unread"] == 1).await;
+    let card = &people["cards"][0];
+    assert_eq!(
+        (&card["type"], &card["title"], &card["line"]),
+        (
+            &json!("project"),
+            &json!("Our kitchen"),
+            &json!("Maya: The wall is 3 metres")
+        )
+    );
+    yes(
+        &jeff,
+        &format!("{project}/read"),
+        json!({ "up_to": card["up_to"] }),
+    )
+    .await;
+    let people = get(&jeff, "/api/people").await;
+    assert_eq!(
+        (&people["unread"], &people["cards"]),
+        (&json!(0), &json!([]))
+    );
+
+    // The to-do list goes both ways.
+    yes(
+        &jeff,
+        &format!("{project}/todos"),
+        json!({"text": "Measure the window", "who": maya_id}),
+    )
+    .await;
+    let (status, _) = post(
+        &jeff,
+        &format!("{project}/todos"),
+        json!({"text": "Paint", "who": "somebody"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let seen = when(&maya, &project, "the to-do", |v| {
+        v["todos"][0]["text"] == "Measure the window"
+    })
+    .await;
+    assert_eq!(seen["todos"][0]["who_name"], "You");
+    let todo = seen["todos"][0]["id"].as_str().unwrap();
+    yes(
+        &maya,
+        &format!("{project}/todos/{todo}"),
+        json!({"done": true}),
+    )
+    .await;
+    when(&jeff, &project, "ticked off", |v| {
+        v["todos"][0]["done"] == true
+    })
+    .await;
+
+    // A picture of 300 KB arrives whole and opens like any other file.
+    use base64::Engine;
+    let bytes: Vec<u8> = (0..300_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    yes(
+        &maya,
+        &format!("{project}/pieces"),
+        json!({ "name": "../plan.png", "data": format!("data:image/png;base64,{data}") }),
+    )
+    .await;
+    let seen = when(&jeff, &project, "the picture", |v| {
+        v["pieces"][0]["path"].is_string()
+    })
+    .await;
+    assert_eq!(
+        (&seen["pieces"][0]["name"], &seen["pieces"][0]["by"]),
+        (&json!("plan.png"), &json!("Maya"))
+    );
+    let mut file = reqwest::Url::parse(&format!("{}/api/file", jeff.base_url)).unwrap();
+    file.query_pairs_mut()
+        .append_pair("path", seen["pieces"][0]["path"].as_str().unwrap());
+    let resp = Client::new().get(file).send().await.unwrap();
+    assert_eq!(resp.headers()["content-type"], "image/png");
+    assert_eq!(resp.bytes().await.unwrap(), bytes);
+    // Sharing by path follows the rules for opening files.
+    for path in ["/etc/passwd", "~/.ssh/id_rsa", "../x"] {
+        let (status, v) = post(&jeff, &format!("{project}/pieces"), json!({ "path": path })).await;
+        assert!(
+            matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+            "{path}: {status} {v}"
+        );
+    }
+
+    // Jeff asks Modesty in the project, and both see the answer and the new to-do.
+    yes(
+        &jeff,
+        &format!("{project}/messages"),
+        json!({"text": "Modesty, what is left? Put the sink on the list for Maya"}),
+    )
+    .await;
+    for gw in [&jeff, &maya] {
+        let seen = when(gw, &project, "Modesty's answer", |v| {
+            v["talk"]
+                .as_array()
+                .and_then(|t| t.last())
+                .is_some_and(|m| m["text"] == "Two things.")
+        })
+        .await;
+        let last = seen["talk"].as_array().unwrap().last().unwrap();
+        assert_eq!(last["by_modesty"], true);
+        assert_eq!(seen["todos"][1]["text"], "Order the sink");
+        assert_eq!(seen["todos"][1]["who"], json!(maya_id));
+    }
+    // Maya's own Modesty stayed quiet: it was not spoken to.
+    assert_eq!(
+        jeff_model.turns.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    assert_eq!(
+        jeff_model
+            .tools_offered
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+
+    // A request: only the one who was asked can answer it.
+    yes(
+        &jeff,
+        &format!("{project}/requests"),
+        json!({"text": "Please order the counter", "who": maya_id}),
+    )
+    .await;
+    let waiting = when(&maya, "/api/people/requests", "the request", |v| {
+        v["waiting"][0]["text"] == "Please order the counter"
+    })
+    .await;
+    assert_eq!(waiting["waiting"][0]["from_name"], "Jeff");
+    let people = get(&maya, "/api/people").await;
+    let cards = people["cards"].as_array().unwrap();
+    let card = cards.iter().find(|c| c["type"] == "request").unwrap();
+    assert_eq!(
+        (&card["request"], &card["project"], &card["name"]),
+        (
+            &waiting["waiting"][0]["id"],
+            &json!(kitchen),
+            &json!("Jeff")
+        )
+    );
+    let request = waiting["waiting"][0]["id"].as_str().unwrap();
+    let answer = format!("{project}/requests/{request}");
+    let (status, _) = post(&jeff, &answer, json!({"state": "done"})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    yes(
+        &maya,
+        &answer,
+        json!({"state": "done", "note": "It comes on Monday"}),
+    )
+    .await;
+    let asked = when(&jeff, "/api/people/requests", "the answer", |v| {
+        v["asked"][0]["state"] == "done"
+    })
+    .await;
+    assert_eq!(asked["asked"][0]["note"], "It comes on Monday");
+    assert_eq!(
+        get(&maya, "/api/people/requests").await["waiting"],
+        json!([])
+    );
+
+    // Only Jeff can change the name or invite. A link also works for somebody already known.
+    let (status, _) = post(
+        &maya,
+        &format!("{project}/rename"),
+        json!({"title": "Mine"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    yes(
+        &jeff,
+        &format!("{project}/rename"),
+        json!({"title": "Kitchen"}),
+    )
+    .await;
+    when(&maya, &project, "the new name", |v| v["title"] == "Kitchen").await;
+    let garden = yes(
+        &jeff,
+        "/api/people/projects",
+        json!({"title": "Garden", "room": true}),
+    )
+    .await;
+    let garden = garden["id"].as_str().unwrap();
+    let link = get(&jeff, &format!("/api/people/invite?project={garden}")).await["link"].take();
+    let joined = yes(&maya, "/api/people/join", json!({ "link": link })).await;
+    assert_eq!(joined["known"], true);
+    let seen = when(
+        &maya,
+        &format!("/api/people/projects/{garden}"),
+        "in the garden too",
+        |v| v["state"] == "active",
+    )
+    .await;
+    assert_eq!(seen["room"], true);
+
+    // Asked by name, Maya decides herself.
+    let shed = yes(
+        &jeff,
+        "/api/people/projects",
+        json!({"title": "Shed", "people": [maya_id]}),
+    )
+    .await;
+    let shed = shed["id"].as_str().unwrap();
+    let people = when(&maya, "/api/people", "the question", |v| {
+        v["cards"].as_array().is_some_and(|c| {
+            c.iter()
+                .any(|c| c["type"] == "join" && c["title"] == "Shed")
+        })
+    })
+    .await;
+    assert_eq!(people["list"][0]["line"], "Jeff asks you to join");
+    yes(
+        &maya,
+        &format!("/api/people/projects/{shed}/answer"),
+        json!({"yes": false}),
+    )
+    .await;
+    when(
+        &jeff,
+        &format!("/api/people/projects/{shed}"),
+        "Maya said no",
+        |v| v["people"].as_array().is_some_and(|p| p.len() == 1),
+    )
+    .await;
+
+    // Words between the two of them, in one conversation however often it starts anew.
+    let with_jeff = format!("/api/people/with/{}", joined["person"].as_str().unwrap());
+    for text in ["Are you home?", "I have the tiles"] {
+        yes(&maya, &with_jeff, json!({ "text": text })).await;
+    }
+    let with_maya = format!("/api/people/with/{maya_id}");
+    let talk = when(&jeff, &with_maya, "both messages", |v| {
+        v["messages"].as_array().is_some_and(|m| m.len() == 2)
+    })
+    .await;
+    assert_eq!(talk["messages"][1]["text"], "I have the tiles");
+    assert_eq!(talk["messages"][1]["mine"], false);
+    let people = get(&jeff, "/api/people").await;
+    let card = people["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["type"] == "message")
+        .unwrap();
+    assert_eq!(card["texts"], json!(["Are you home?", "I have the tiles"]));
+    yes(
+        &jeff,
+        &format!("{with_maya}/read"),
+        json!({ "up_to": talk["up_to"] }),
+    )
+    .await;
+    // What is left is Maya's picture in the project, which Jeff has not opened yet.
+    let people = get(&jeff, "/api/people").await;
+    let unread = |name: &str| {
+        let list = people["list"].as_array().unwrap();
+        list.iter().find(|e| e["name"] == name).unwrap()["unread"].clone()
+    };
+    assert_eq!((unread("Maya"), unread("Kitchen")), (json!(0), json!(1)));
+    assert_eq!(people["unread"], 1);
+
+    // Maya goes. Jeff's list says so, and hers is empty of it.
+    yes(&maya, &format!("{project}/leave"), json!({})).await;
+    when(&jeff, &project, "Maya left", |v| {
+        v["people"].as_array().is_some_and(|p| p.len() == 1)
+    })
+    .await;
+    let (status, _) = post(&maya, &format!("{project}/messages"), json!({"text": "x"})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

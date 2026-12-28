@@ -150,6 +150,39 @@ impl PeerStore {
         Ok(changed > 0)
     }
 
+    /// Marks everything from one contact read up to `up_to_msg_id`, over all conversations.
+    /// Returns `false` when there is no such message.
+    pub fn mark_person_read(&self, peer_id: &str, up_to_msg_id: &str) -> Result<bool> {
+        let changed = self.conn.execute(
+            "INSERT INTO peer_thread_reads (peer_id, thread_id, last_rowid)
+             SELECT peer_id, thread_id, MAX(rowid) FROM peer_messages
+             WHERE peer_id = ?1 AND rowid <= (
+                 SELECT rowid FROM peer_messages WHERE peer_id = ?1 AND msg_id = ?2)
+             GROUP BY peer_id, thread_id
+             ON CONFLICT(peer_id, thread_id) DO UPDATE
+                SET last_rowid = MAX(last_rowid, excluded.last_rowid)",
+            params![peer_id, up_to_msg_id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Unread messages of one conversation, oldest first.
+    pub fn unread_messages(&self, peer_id: &str, thread_id: &str) -> Result<Vec<PeerMessageRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT m.msg_id, m.thread_id, m.peer_id, m.direction, m.kind, m.hop, m.status,
+                    m.subject, m.body, m.artifacts_json, m.created_at, m.delivered_at
+             FROM peer_messages m
+             LEFT JOIN peer_thread_reads r
+                    ON r.peer_id = m.peer_id AND r.thread_id = m.thread_id
+             WHERE m.peer_id = ?1 AND m.thread_id = ?2 AND m.direction = 'inbound'
+               AND m.kind IN ('question', 'reply', 'task_handoff', 'artifact')
+               AND m.rowid > COALESCE(r.last_rowid, 0)
+             ORDER BY m.rowid",
+        )?;
+        let rows = stmt.query_map(params![peer_id, thread_id], row_to_message)?;
+        rows.map(|row| row?).collect()
+    }
+
     /// Saves a reply Modesty suggests to `in_reply_to`, taking the place of an older one.
     ///
     /// Returns `false` and saves nothing when the conversation moved on while the reply was

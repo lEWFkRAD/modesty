@@ -254,12 +254,28 @@ pub enum InboundOutcome {
     Duplicate,
     DroppedBlocked,
     DroppedUnknown,
-    HelloPending { peer_id: String },
-    HandshakeComplete { peer_id: String },
-    PingReceived { peer_id: String },
-    PongReceived { peer_id: String },
+    HelloPending {
+        peer_id: String,
+    },
+    HandshakeComplete {
+        peer_id: String,
+        /// The project whose link they used, if it was one.
+        project_id: Option<String>,
+    },
+    PingReceived {
+        peer_id: String,
+    },
+    PongReceived {
+        peer_id: String,
+    },
     MessageReceived(Box<ReceivedMessage>),
-    ThreadStopped { peer_id: String },
+    ThreadStopped {
+        peer_id: String,
+    },
+    /// Something about a shared project, and what the owner should hear of it.
+    Project {
+        note: Option<PersonNote>,
+    },
 }
 
 #[derive(Debug)]
@@ -449,6 +465,7 @@ pub fn process_incoming_envelope(
                         );
                         InboundOutcome::HandshakeComplete {
                             peer_id: contact.peer_id,
+                            project_id: None,
                         }
                     } else {
                         audit_peer_event(
@@ -629,6 +646,43 @@ pub fn process_incoming_envelope(
                         }))
                     }
                 }
+                MessageKind::Project => {
+                    if contact.status != PeerStatus::Active {
+                        audit_peer_event(
+                            rt,
+                            "peer_drop_inactive",
+                            &contact.peer_id,
+                            &env.msg_id,
+                            kind_str,
+                            false,
+                        );
+                        InboundOutcome::DroppedUnknown
+                    } else {
+                        store
+                            .touch_contact_seen(&contact.peer_id)
+                            .map_err(classify_peer_err)?;
+                        let alert = modesty_core::projects::receive_note(
+                            &rt.data_dir_path(),
+                            identity.peer_id(),
+                            store,
+                            &contact,
+                            &payload,
+                        )
+                        .map_err(classify_peer_err)?;
+                        let project = store
+                            .get_project(&payload.thread_id)
+                            .map_err(classify_peer_err)?;
+                        InboundOutcome::Project {
+                            note: alert
+                                .zip(project)
+                                .map(|(alert, project)| PersonNote::Project {
+                                    project_id: project.project_id,
+                                    title: project.title,
+                                    alert,
+                                }),
+                        }
+                    }
+                }
                 MessageKind::Hello => {
                     let inv_token = payload
                         .invite_token
@@ -646,6 +700,10 @@ pub fn process_incoming_envelope(
                             store
                                 .approve_contact(&contact.peer_id)
                                 .map_err(classify_peer_err)?;
+                            let project_id = store
+                                .project_of_invite(inv)
+                                .map_err(classify_peer_err)?
+                                .map(|p| p.project_id);
                             let row = PeerMessageRow {
                                 msg_id: env.msg_id.clone(),
                                 thread_id: payload.thread_id.clone(),
@@ -707,6 +765,7 @@ pub fn process_incoming_envelope(
                             );
                             InboundOutcome::HandshakeComplete {
                                 peer_id: contact.peer_id,
+                                project_id,
                             }
                         }
                         // Refreshed Hello while still PendingInbound (e.g. peer re-sent with a
@@ -749,6 +808,25 @@ pub fn process_incoming_envelope(
                                 peer_id: contact.peer_id,
                             }
                         }
+                        // Someone the owner knows already opened the link of a project.
+                        (PeerStatus::Active, Some(inv))
+                            if store.project_of_invite(inv).is_ok_and(|p| p.is_some())
+                                && store.consume_invite(inv, &contact.peer_id).is_ok() =>
+                        {
+                            if let Some(project) =
+                                store.project_of_invite(inv).map_err(classify_peer_err)?
+                            {
+                                store
+                                    .invite_to_project(
+                                        identity.peer_id(),
+                                        &project.project_id,
+                                        &contact,
+                                    )
+                                    .map_err(classify_peer_err)?;
+                                modesty_core::projects::changed();
+                            }
+                            InboundOutcome::Project { note: None }
+                        }
                         _ => {
                             audit_peer_event(
                                 rt,
@@ -789,6 +867,22 @@ pub fn process_incoming_envelope(
     Ok(outcome)
 }
 
+/// Asks a new contact into the project whose link they used. Only after the answer to their
+/// Hello is on its way: an invitation that arrives before it comes from a stranger.
+pub(crate) fn invite_by_link(data_dir: &Path, project_id: &str, peer_id: &str) {
+    let invite = || -> anyhow::Result<()> {
+        let (identity, store) = open_identity_and_store(data_dir)?;
+        if let Some(contact) = store.get_contact(peer_id)? {
+            store.invite_to_project(identity.peer_id(), project_id, &contact)?;
+        }
+        Ok(())
+    };
+    match invite() {
+        Ok(()) => modesty_core::projects::changed(),
+        Err(e) => warn!(error = %e, "could not ask a new contact into a project"),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 4. Per-data-dir background SSE inbox worker
 // ---------------------------------------------------------------------------
@@ -808,6 +902,16 @@ struct WorkerSlot {
     shutdown_tx: watch::Sender<bool>,
     status: Arc<TokioMutex<PeerWorkerStatus>>,
     handle: JoinHandle<()>,
+    /// Sends changes to shared projects.
+    outgoing: JoinHandle<()>,
+}
+
+impl WorkerSlot {
+    fn stop(&self) {
+        let _ = self.shutdown_tx.send(true);
+        self.handle.abort();
+        self.outgoing.abort();
+    }
 }
 
 /// Per-gateway registry of active peer SSE inbox workers (owned by [`crate::AppState`]).
@@ -820,8 +924,7 @@ impl Drop for PeerWorkerRegistry {
     fn drop(&mut self) {
         if let Ok(mut reg) = self.slots.try_lock() {
             for (_, slot) in reg.drain() {
-                let _ = slot.shutdown_tx.send(true);
-                slot.handle.abort();
+                slot.stop();
             }
         }
     }
@@ -849,8 +952,7 @@ impl PeerWorkerRegistry {
             reg.remove(data_dir)
         };
         if let Some(slot) = slot_opt {
-            let _ = slot.shutdown_tx.send(true);
-            slot.handle.abort();
+            slot.stop();
             let mut st = slot.status.lock().await;
             st.running = false;
             st.connected = false;
@@ -882,8 +984,7 @@ impl PeerWorkerRegistry {
                 return;
             }
             if let Some(old) = reg.remove(&data_dir) {
-                let _ = old.shutdown_tx.send(true);
-                old.handle.abort();
+                old.stop();
             }
         }
 
@@ -896,6 +997,10 @@ impl PeerWorkerRegistry {
             last_seq_id: None,
         }));
 
+        let outgoing = tokio::spawn(modesty_core::projects::run_outgoing(
+            rt.clone(),
+            shutdown_rx.clone(),
+        ));
         let task_status = status.clone();
         let task_relay_url = relay_url.clone();
         let handle = tokio::spawn(async move {
@@ -917,6 +1022,7 @@ impl PeerWorkerRegistry {
                 shutdown_tx,
                 status,
                 handle,
+                outgoing,
             },
         );
     }
@@ -1182,6 +1288,7 @@ async fn run_peer_worker_loop(
                 let mut pending_reply: Option<PendingRelaySend> = None;
                 let mut auto_reply_trigger: Option<(AutoReplyTrigger, Option<PersonNote>)> = None;
                 let mut should_ack = false;
+                let mut link_used: Option<(String, String)> = None;
 
                 // Open PeerStore tightly inside a sync block so it is dropped before any `.await`.
                 let proc_res = {
@@ -1221,8 +1328,15 @@ async fn run_peer_worker_loop(
                             InboundOutcome::HelloPending { peer_id } => {
                                 tell_owner(&rt, &peer_id, PersonNote::WantsToConnect);
                             }
-                            InboundOutcome::HandshakeComplete { peer_id } => {
+                            InboundOutcome::HandshakeComplete {
+                                peer_id,
+                                project_id,
+                            } => {
                                 tell_owner(&rt, &peer_id, PersonNote::Connected);
+                                link_used = project_id.map(|id| (id, peer_id));
+                            }
+                            InboundOutcome::Project { note: Some(note) } => {
+                                tell_owner(&rt, &env.from, note);
                             }
                             _ => {}
                         }
@@ -1251,6 +1365,9 @@ async fn run_peer_worker_loop(
                     {
                         warn!(error = %e, "failed to deliver deferred peer reply envelope");
                     }
+                }
+                if let Some((project_id, peer_id)) = link_used {
+                    invite_by_link(&data_dir, &project_id, &peer_id);
                 }
 
                 if should_ack {

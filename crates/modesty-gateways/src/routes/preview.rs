@@ -1109,26 +1109,23 @@ pub(crate) fn is_sandboxed_web_ext(ext: &str) -> bool {
     matches!(ext, "html" | "htm" | "svg" | "js" | "mjs" | "xhtml" | "xml")
 }
 
-pub(crate) const FILE_SANDBOX_CSP: &str = "sandbox allow-scripts; default-src 'none'; img-src data: blob:; style-src 'unsafe-inline' data:; script-src 'unsafe-inline'; font-src data:";
-pub(crate) const FILE_STREAM_CHUNK_BYTES: usize = 64 * 1024;
-
-pub(crate) async fn serve_file(
+/// Finds a file an app asks for, and refuses it when the app may not open it.
+pub(crate) async fn allowed_file(
     rt: &Arc<ModestyRuntime>,
     path: &str,
     scope_hint: Option<&str>,
     session_hint: Option<&str>,
-    req_headers: &HeaderMap,
-) -> axum::response::Response {
+) -> std::result::Result<PathBuf, (StatusCode, &'static str)> {
     let trimmed = path.trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
-        return (StatusCode::BAD_REQUEST, "invalid path").into_response();
+        return Err((StatusCode::BAD_REQUEST, "invalid path"));
     }
     // Reject explicit parent-directory traversal attempts immediately with 403
     if FsPath::new(trimmed)
         .components()
         .any(|c| matches!(c, Component::ParentDir))
     {
-        return (StatusCode::FORBIDDEN, "forbidden path").into_response();
+        return Err((StatusCode::FORBIDDEN, "forbidden path"));
     }
 
     let data_dir = rt.data_dir_path();
@@ -1136,17 +1133,17 @@ pub(crate) async fn serve_file(
 
     // Check hard denylist BEFORE canonicalize so probing secret paths always yields 403
     if is_hard_denied_file_path(&expanded, &data_dir) {
-        return (StatusCode::FORBIDDEN, "forbidden path").into_response();
+        return Err((StatusCode::FORBIDDEN, "forbidden path"));
     }
 
     let resolved = match expanded.canonicalize() {
         Ok(p) => p,
-        Err(_) => return (StatusCode::NOT_FOUND, "file not found").into_response(),
+        Err(_) => return Err((StatusCode::NOT_FOUND, "file not found")),
     };
 
     // Re-check hard denylist AFTER canonicalize (defeats symlink bypasses)
     if is_hard_denied_file_path(&resolved, &data_dir) {
-        return (StatusCode::FORBIDDEN, "forbidden path").into_response();
+        return Err((StatusCode::FORBIDDEN, "forbidden path"));
     }
 
     // Strict allowlist containment: uploads dir OR active workspace / scope allowed_roots
@@ -1180,7 +1177,7 @@ pub(crate) async fn serve_file(
                 if (d_exp.is_absolute() && is_path_inside_dir(&resolved, &d_exp))
                     || resolved.ends_with(FsPath::new(d))
                 {
-                    return (StatusCode::FORBIDDEN, "denied by active scope").into_response();
+                    return Err((StatusCode::FORBIDDEN, "denied by active scope"));
                 }
             }
         }
@@ -1191,7 +1188,7 @@ pub(crate) async fn serve_file(
             .enforce_scope_path(active_scope.as_deref(), &resolved)
             .is_err()
         {
-            return (StatusCode::FORBIDDEN, "forbidden by active scope").into_response();
+            return Err((StatusCode::FORBIDDEN, "forbidden by active scope"));
         }
         if let Some(ref extra_scope) = client_scope_hint {
             if active_scope.as_deref() != Some(extra_scope.as_str())
@@ -1200,7 +1197,7 @@ pub(crate) async fn serve_file(
                     .enforce_scope_path(Some(extra_scope.as_str()), &resolved)
                     .is_err()
             {
-                return (StatusCode::FORBIDDEN, "forbidden by requested scope").into_response();
+                return Err((StatusCode::FORBIDDEN, "forbidden by requested scope"));
             }
         }
         // Must also be inside an allowed root: server scope's allowed_roots (if non-empty) OR workspace roots
@@ -1221,14 +1218,30 @@ pub(crate) async fn serve_file(
                 .iter()
                 .any(|root| is_path_inside_dir(&resolved, root));
             if !in_workspace {
-                return (
+                return Err((
                     StatusCode::FORBIDDEN,
                     "path outside allowed workspace roots",
-                )
-                    .into_response();
+                ));
             }
         }
     }
+    Ok(resolved)
+}
+
+pub(crate) const FILE_SANDBOX_CSP: &str = "sandbox allow-scripts; default-src 'none'; img-src data: blob:; style-src 'unsafe-inline' data:; script-src 'unsafe-inline'; font-src data:";
+pub(crate) const FILE_STREAM_CHUNK_BYTES: usize = 64 * 1024;
+
+pub(crate) async fn serve_file(
+    rt: &Arc<ModestyRuntime>,
+    path: &str,
+    scope_hint: Option<&str>,
+    session_hint: Option<&str>,
+    req_headers: &HeaderMap,
+) -> axum::response::Response {
+    let resolved = match allowed_file(rt, path, scope_hint, session_hint).await {
+        Ok(p) => p,
+        Err(refused) => return refused.into_response(),
+    };
 
     let meta_path = resolved.clone();
     let meta = match tokio::task::spawn_blocking(move || std::fs::metadata(&meta_path)).await {

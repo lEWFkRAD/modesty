@@ -658,11 +658,11 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "peer_message",
-                        "description": "Send an encrypted message to a person the user is connected with, or to their Modesty (waits for the user's OK for ask_first contacts; sends immediately for read_answer/collaborate within hop limits).",
+                        "description": "Send an encrypted message to a person the user is connected with, to their Modesty, or to a shared project (waits for the user's OK for ask_first contacts; sends immediately for read_answer/collaborate within hop limits; for projects it always waits).",
                         "parameters": {
                             "type": "object",
                             "properties": {
-                                "peer_id": {"type": "string", "description": "The person's name, or the contact id (m1_...)"},
+                                "peer_id": {"type": "string", "description": "The person's or project's name, or the contact id (m1_...)"},
                                 "body": {"type": "string", "description": "Message body"},
                                 "subject": {"type": "string", "description": "Optional subject"},
                                 "thread_id": {"type": "string", "description": "Optional thread id"},
@@ -984,6 +984,11 @@ impl ModestyRuntime {
             (specs, has_def)
         };
         let filtered_plugins = Self::filter_plugin_specs_for_scope(plugin_specs, scope);
+        // Offered up front once the user is connected with somebody: behind `describe_tool`, the
+        // model took another tool for "ask Sam about the drill".
+        let can_reach_people = self.extended_tool_enabled_for_controls("peer_message")
+            && scope.is_none_or(|s| !s.no_rsi_export)
+            && crate::peers::knows_people(self);
 
         let mut specs: Vec<Value> =
             Vec::with_capacity(Self::CORE_TURN_TOOL_NAMES.len() + 8 + filtered_plugins.len());
@@ -1005,6 +1010,7 @@ impl ModestyRuntime {
                         && name == "loop_track"
                         && self.extended_tool_enabled_for_controls(name))
                     || (has_deferred_plugins && name == "mcp_plugin")
+                    || (can_reach_people && name == "peer_message")
             } else {
                 Self::CORE_TURN_TOOL_NAMES.contains(&name)
                     || matches!(name, "plan_set" | "plan_step" | "goal_update")
@@ -1014,6 +1020,7 @@ impl ModestyRuntime {
                     || name == "subagent"
                     || (name == "loop_track" && self.extended_tool_enabled_for_controls(name))
                     || (has_deferred_plugins && name == "mcp_plugin")
+                    || (can_reach_people && name == "peer_message")
             };
             if include {
                 specs.push(spec.clone());

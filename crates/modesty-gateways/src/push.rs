@@ -11,6 +11,7 @@
 //! Without those files, sending quietly no-ops, so the gateway is safe to run
 //! before the key is installed.
 
+use modesty_core::projects::ProjectAlert;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex as StdMutex, OnceLock};
@@ -520,12 +521,17 @@ pub enum PersonNote {
     WantsToConnect,
     /// Someone accepted the owner's request.
     Connected,
+    /// Something happened in a shared project.
+    Project {
+        project_id: String,
+        title: String,
+        alert: ProjectAlert,
+    },
 }
 
-/// The APNs payload for a [`PersonNote`]. It names the person and nothing they wrote: the text
-/// is end-to-end encrypted on its way here and must not go on in the clear through Apple.
-pub fn person_note_payload(name: &str, peer_id: &str, note: &PersonNote) -> serde_json::Value {
-    let name: String = name
+/// A name for a notification: one line, not too long.
+fn one_line(raw: &str, fallback: &str) -> String {
+    let name: String = raw
         .split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
@@ -533,7 +539,17 @@ pub fn person_note_payload(name: &str, peer_id: &str, note: &PersonNote) -> serd
         .chars()
         .take(48)
         .collect();
-    let name = if name.is_empty() { "Someone" } else { &name };
+    if name.is_empty() {
+        fallback.to_string()
+    } else {
+        name
+    }
+}
+
+/// The APNs payload for a [`PersonNote`]. It names the person and nothing they wrote: the text
+/// is end-to-end encrypted on its way here and must not go on in the clear through Apple.
+pub fn person_note_payload(name: &str, peer_id: &str, note: &PersonNote) -> serde_json::Value {
+    let name = one_line(name, "Someone");
     let (kind, body, thread_id) = match note {
         PersonNote::Message { thread_id } => (
             "peer_message",
@@ -550,6 +566,35 @@ pub fn person_note_payload(name: &str, peer_id: &str, note: &PersonNote) -> serd
             format!("You are connected with {name}."),
             None,
         ),
+        PersonNote::Project {
+            project_id,
+            title,
+            alert,
+        } => {
+            let title = one_line(title, "a project");
+            let body = match alert {
+                ProjectAlert::Invited => format!("{name} asks you to join {title}."),
+                ProjectAlert::Joined { name } => {
+                    format!("{} joined {title}.", one_line(name, "Someone"))
+                }
+                ProjectAlert::News { name } => {
+                    format!("{title}: news from {}.", one_line(name, "someone"))
+                }
+                ProjectAlert::ForYou { name } => format!(
+                    "{title}: {} has something for you to do.",
+                    one_line(name, "someone")
+                ),
+            };
+            return serde_json::json!({
+                "aps": {
+                    "alert": {"title": "Modesty", "body": body},
+                    "sound": "default",
+                    "thread-id": format!("project-{project_id}")
+                },
+                "kind": "project",
+                "project_id": project_id
+            });
+        }
     };
     serde_json::json!({
         "aps": {
@@ -895,5 +940,18 @@ mod tests {
                 .to_string()
                 .contains("connected with Someone")
         );
+        let project = person_note_payload(
+            "Jeff",
+            "m1_jeff",
+            &PersonNote::Project {
+                project_id: "p1".to_string(),
+                title: "Kitchen".to_string(),
+                alert: ProjectAlert::News {
+                    name: "Sam".to_string(),
+                },
+            },
+        );
+        assert_eq!(project["aps"]["alert"]["body"], "Kitchen: news from Sam.");
+        assert_eq!(project["project_id"], "p1");
     }
 }

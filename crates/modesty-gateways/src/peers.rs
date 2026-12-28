@@ -25,17 +25,17 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::peers_worker::{
-    audit_peer_event, load_peer_config, open_identity_and_store, peer_http_client,
+    audit_peer_event, invite_by_link, load_peer_config, open_identity_and_store, peer_http_client,
     relay_post_envelope, save_peer_config, PeerWorkerRegistry,
 };
 
 const DEFAULT_INVITE_TTL_SECS: i64 = 86_400;
 
-fn json_no_store(status: StatusCode, body: Value) -> Response {
+pub(crate) fn json_no_store(status: StatusCode, body: Value) -> Response {
     (status, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
 
-fn err_json(status: StatusCode, msg: impl Into<String>) -> Response {
+pub(crate) fn err_json(status: StatusCode, msg: impl Into<String>) -> Response {
     json_no_store(status, json!({ "ok": false, "error": msg.into() }))
 }
 
@@ -251,7 +251,7 @@ pub async fn api_peers_configure(
     )
 }
 
-fn mint_card_for_runtime(
+pub(crate) fn mint_card_for_runtime(
     rt: &ModestyRuntime,
     q: &CardQuery,
 ) -> Result<(ContactCard, String), (StatusCode, String)> {
@@ -286,7 +286,7 @@ fn mint_card_for_runtime(
     Ok((card, uri))
 }
 
-fn render_card_qr_svg(uri: &str) -> Result<String, (StatusCode, String)> {
+pub(crate) fn render_card_qr_svg(uri: &str) -> Result<String, (StatusCode, String)> {
     let code = qrcode::QrCode::new(uri.as_bytes()).map_err(|_| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -382,9 +382,20 @@ pub async fn api_peers_list(State(rt): State<Arc<ModestyRuntime>>) -> Response {
 
 /// `POST /api/peers/add`
 pub async fn api_peers_add(
+    rt: State<Arc<ModestyRuntime>>,
+    workers: State<Arc<PeerWorkerRegistry>>,
+    Json(req): Json<AddPeerReq>,
+) -> Response {
+    add_by_card(rt, workers, req, false).await
+}
+
+/// Sends a Hello to the person behind a card. With `known_too`, someone who is already a contact
+/// gets one as well and stays a contact: their link may lead to a project.
+pub(crate) async fn add_by_card(
     State(rt): State<Arc<ModestyRuntime>>,
     State(workers): State<Arc<PeerWorkerRegistry>>,
-    Json(req): Json<AddPeerReq>,
+    req: AddPeerReq,
+    known_too: bool,
 ) -> Response {
     let data_dir = rt.data_dir_path();
     let cfg = load_peer_config(&data_dir);
@@ -432,7 +443,7 @@ pub async fn api_peers_add(
     let thread_id = format!("thr_hello_{}", Uuid::new_v4().simple());
 
     // Prepare contact and sealed Hello envelope in a tight synchronous block.
-    let (contact, contact_val, fp, env, payload_subject, payload_body) = {
+    let (known, contact, contact_val, fp, env, payload_subject, payload_body) = {
         let (identity, store) = match open_identity_and_store(&data_dir) {
             Ok(pair) => pair,
             Err(e) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -441,8 +452,10 @@ pub async fn api_peers_add(
             return err_json(StatusCode::BAD_REQUEST, "cannot add self as a peer");
         }
         // Prevent silently overwriting Active or Blocked contacts.
+        let mut known = false;
         if let Ok(Some(existing)) = store.get_contact(&card.id) {
-            if matches!(existing.status, PeerStatus::Active | PeerStatus::Blocked) {
+            known = known_too && existing.status == PeerStatus::Active;
+            if !known && matches!(existing.status, PeerStatus::Active | PeerStatus::Blocked) {
                 return err_json(
                     StatusCode::CONFLICT,
                     format!(
@@ -502,7 +515,15 @@ pub async fn api_peers_add(
             .ok()
             .map(|pk| identity.safety_fingerprint_with(&pk));
         let contact_val = contact_json(&identity, &contact);
-        (contact, contact_val, fp, env, payload.subject, payload.body)
+        (
+            known,
+            contact,
+            contact_val,
+            fp,
+            env,
+            payload.subject,
+            payload.body,
+        )
     };
 
     // Deliver Hello to the peer's relay BEFORE persisting contact as PendingOutbound.
@@ -523,8 +544,10 @@ pub async fn api_peers_add(
     }
 
     if let Ok((_, store)) = open_identity_and_store(&data_dir) {
-        if let Err(e) = store.upsert_contact(&contact) {
-            return err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        if !known {
+            if let Err(e) = store.upsert_contact(&contact) {
+                return err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+            }
         }
         let row = PeerMessageRow {
             msg_id: env.msg_id.clone(),
@@ -575,7 +598,7 @@ pub async fn api_peers_approve(
     };
     let scope_opt = req.allowed_scope.as_deref().map(Some);
 
-    let (updated_contact, contact_val, thread_id, env, payload_subject, payload_body) = {
+    let (updated_contact, contact_val, thread_id, env, payload_subject, payload_body, project) = {
         let (identity, store) = match open_identity_and_store(&data_dir) {
             Ok(pair) => pair,
             Err(e) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -622,6 +645,10 @@ pub async fn api_peers_approve(
             );
         };
 
+        let project = match store.project_of_invite(&inv) {
+            Ok(project) => project.map(|p| p.project_id),
+            Err(e) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        };
         // Strictly consume single-use invite bound to this peer_id (different peers fail!).
         if let Err(e) = store.consume_invite(&inv, &peer_id) {
             return err_json(
@@ -684,6 +711,7 @@ pub async fn api_peers_approve(
             env,
             payload.subject,
             payload.body,
+            project,
         )
     };
 
@@ -727,6 +755,9 @@ pub async fn api_peers_approve(
             delivered_at: Some(now),
         };
         let _ = store.save_message(&row);
+    }
+    if let Some(project_id) = project {
+        invite_by_link(&data_dir, &project_id, &peer_id);
     }
     audit_peer_event(
         &rt,

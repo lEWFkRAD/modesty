@@ -203,7 +203,7 @@
     const mineLast = [...talk.messages].reverse().find((l) => l.mine)?.id;
     const soon = Math.max(Math.floor(now / 1000), talk.messages[talk.messages.length - 1]?.at || 0);
     return arrangeTalk([
-      ...talk.messages.map((l) => ({ id: l.id, at: l.at, kind: 'said', by: l.mine ? 'me' : talk.id, name: talk.name, mine: l.mine, text: l.text, tags: [], status: l.id === mineLast && !sending.length ? 'Sent' : '' })),
+      ...talk.messages.map((l) => ({ id: l.id, at: l.at, kind: 'said', by: l.mine ? 'me' : talk.id, name: talk.name, mine: l.mine, text: l.piece ? readable(l.piece.name) : l.text, piece: l.piece || null, tags: [], status: l.id === mineLast && !sending.length ? 'Sent' : '' })),
       ...sending.map((text, i) => ({ id: `sending-${i}`, at: soon, kind: 'said', by: 'me', name: '', mine: true, text, tags: [], status: 'Sending' })),
     ]);
   }

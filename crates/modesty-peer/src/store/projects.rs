@@ -138,7 +138,7 @@ pub(super) const PROJECT_SCHEMA: &str = "
 ";
 
 const PROJECT_COLUMNS: &str =
-    "project_id, title, host, state, created_at, read_seq, room, team, answers";
+    "project_id, title, host, state, created_at, read_seq, room, team, answers, pair";
 
 /// Projects had no team at first, nobody in them was a guest, and nobody could be tagged.
 pub(super) fn add_new_columns(conn: &Connection) -> Result<()> {
@@ -147,6 +147,7 @@ pub(super) fn add_new_columns(conn: &Connection) -> Result<()> {
         ("project_members", "guest", "INTEGER NOT NULL DEFAULT 0"),
         ("projects", "answers", "INTEGER NOT NULL DEFAULT 1"),
         ("project_outgoing", "about", "TEXT"),
+        ("projects", "pair", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         let has_it = || -> Result<bool> {
             Ok(conn.query_row(
@@ -213,6 +214,9 @@ pub struct Project {
     /// Whether the owner's Modesty answers when somebody else tags it. In a project of a team
     /// that of the team counts, see [`PeerStore::modesty_answers`].
     pub answers: bool,
+    /// The way files travel between the owner and one person. It is in no list: what is in it
+    /// shows in the conversation with that person.
+    pub pair: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -320,10 +324,74 @@ impl PeerStore {
     /// Projects the owner is in or was asked to join.
     pub fn list_projects(&self) -> Result<Vec<Project>> {
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT {PROJECT_COLUMNS} FROM projects WHERE state <> 'left' ORDER BY created_at DESC"
+            "SELECT {PROJECT_COLUMNS} FROM projects
+             WHERE state <> 'left' AND pair = 0 ORDER BY created_at DESC"
         ))?;
         let rows = stmt.query_map([], row_to_project)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Where the files between the owner and this person are, the oldest first. Mostly one;
+    /// two when both sent their first file at the same moment.
+    pub fn pair_projects(&self, me: &str, peer_id: &str) -> Result<Vec<Project>> {
+        pair_projects(&self.conn, me, peer_id)
+    }
+
+    /// The place to put a file for this person, made and offered to them when there is none.
+    pub fn pair_project_with(
+        &self,
+        me: &str,
+        my_name: &str,
+        contact: &PeerContact,
+        now: i64,
+    ) -> Result<Project> {
+        let tx = self.write_tx()?;
+        let there = pair_projects(&tx, me, &contact.peer_id)?;
+        // One of their own first: its log is here, so a file is on its way at once.
+        let known = there
+            .iter()
+            .find(|p| p.host == me && p.state == ProjectState::Active)
+            .or_else(|| there.iter().find(|p| p.state == ProjectState::Active));
+        if let Some(project) = known {
+            return Ok(project.clone());
+        }
+        let project = Project {
+            project_id: new_id(),
+            title: PAIR_TITLE.to_string(),
+            host: me.to_string(),
+            state: ProjectState::Active,
+            created_at: now,
+            read_seq: 0,
+            room: false,
+            team: None,
+            answers: false,
+            pair: true,
+        };
+        insert_own_project(&tx, &project, my_name)?;
+        ask_in(&tx, &project, &contact.peer_id, &contact.display_name)?;
+        tx.commit()?;
+        Ok(project)
+    }
+
+    /// Files of this person that the owner has not seen yet.
+    pub fn pair_unread(&self, me: &str, peer_id: &str) -> Result<u32> {
+        let mut unread = 0;
+        for p in pair_projects(&self.conn, me, peer_id)? {
+            unread += self.project_unread(&p.project_id, me)?;
+        }
+        Ok(unread)
+    }
+
+    /// The owner saw the files of this person.
+    pub fn mark_pair_read(&self, me: &str, peer_id: &str) -> Result<()> {
+        for p in pair_projects(&self.conn, me, peer_id)? {
+            read_up_to(
+                &self.conn,
+                &p.project_id,
+                last_seq(&self.conn, &p.project_id)?,
+            )?;
+        }
+        Ok(())
     }
 
     /// The projects of a team that the owner is in, the newest first.
@@ -634,6 +702,7 @@ impl PeerStore {
             room,
             team: None,
             answers: true,
+            pair: false,
         };
         let tx = self.write_tx()?;
         insert_own_project(&tx, &project, my_name)?;
@@ -1361,7 +1430,22 @@ fn row_to_project(r: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         room: r.get(6)?,
         team: r.get(7)?,
         answers: r.get(8)?,
+        pair: r.get(9)?,
     })
+}
+
+/// What an older Modesty calls the place where files between two people are.
+pub const PAIR_TITLE: &str = "Files";
+
+fn pair_projects(conn: &Connection, me: &str, peer_id: &str) -> Result<Vec<Project>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {PROJECT_COLUMNS} FROM projects p
+         WHERE pair = 1 AND state <> 'left' AND (host = ?2 OR (host = ?1 AND EXISTS (
+             SELECT 1 FROM project_members m WHERE m.project_id = p.project_id AND m.member = ?2)))
+         ORDER BY created_at, project_id"
+    ))?;
+    let rows = stmt.query_map(params![me, peer_id], row_to_project)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 pub(super) fn get_project(conn: &Connection, project_id: &str) -> Result<Option<Project>> {
@@ -1386,9 +1470,9 @@ pub(super) fn team_projects(conn: &Connection, team: &str) -> Result<Vec<Project
 /// Writes a project whose log is kept here, with the owner as the first in it.
 fn insert_own_project(conn: &Connection, p: &Project, my_name: &str) -> Result<()> {
     conn.execute(
-        "INSERT INTO projects (project_id, title, host, state, created_at, room, team)
-         VALUES (?1, ?2, ?3, 'active', ?4, ?5, ?6)",
-        params![p.project_id, p.title, p.host, p.created_at, p.room, p.team],
+        "INSERT INTO projects (project_id, title, host, state, created_at, room, team, answers, pair)
+         VALUES (?1, ?2, ?3, 'active', ?4, ?5, ?6, ?7, ?8)",
+        params![p.project_id, p.title, p.host, p.created_at, p.room, p.team, p.answers, p.pair],
     )?;
     let joined = ProjectChange::Joined {
         member: p.host.clone(),
@@ -1439,6 +1523,7 @@ fn start_in_team(
         room: false,
         team: Some(team.project_id.clone()),
         answers: true,
+        pair: false,
     };
     insert_own_project(conn, &new, mine.map_or("", |p| p.name.as_str()))?;
     for p in people.iter().filter(|p| p.id != team.host) {
@@ -1512,6 +1597,7 @@ fn ask_in(conn: &Connection, project: &Project, member: &str, name: &str) -> Res
         title: project.title.clone(),
         room: project.room,
         team: project.team.clone(),
+        pair: project.pair,
     };
     queue_note(conn, &project.project_id, member, &note)?;
     Ok(true)
@@ -1806,7 +1892,12 @@ fn handle_note(
     }
 
     match note {
-        ProjectNote::Invite { title, room, team } if project.is_none() || from_host => {
+        ProjectNote::Invite {
+            title,
+            room,
+            team,
+            pair,
+        } if project.is_none() || from_host => {
             let already_in = project
                 .as_ref()
                 .is_some_and(|p| matches!(p.state, ProjectState::Active | ProjectState::Joining));
@@ -1826,13 +1917,21 @@ fn handle_note(
                 }
                 _ => None,
             };
+            // Files between two people: only from somebody the owner writes with, and never a
+            // team. What was a project stays one.
+            let pair =
+                pair && !room && team.is_none() && !guest && from.status == PeerStatus::Active;
             tx.execute(
-                "INSERT INTO projects (project_id, title, host, state, created_at, room, team)
-                 VALUES (?1, ?2, ?3, 'invited', ?4, ?5, ?6)
+                "INSERT INTO projects (project_id, title, host, state, created_at, room, team, pair)
+                 VALUES (?1, ?2, ?3, 'invited', ?4, ?5, ?6, ?7)
                  ON CONFLICT DO UPDATE
                  SET state = 'invited', title = excluded.title, team = excluded.team",
-                params![project_id, title, sender, now, room, team],
+                params![project_id, title, sender, now, room, team, pair],
             )?;
+            if get_project(tx, project_id)?.is_some_and(|p| p.pair) {
+                answer_invitation(tx, project_id, true)?;
+                return Ok(ProjectNews::Quiet);
+            }
             // The yes to the team was the yes to this.
             if team.is_some() {
                 answer_invitation(tx, project_id, true)?;
@@ -1862,7 +1961,7 @@ fn handle_note(
                  WHERE project_id = ?1 AND path IS NOT NULL",
                 params![project_id, sender],
             )?;
-            if project.as_ref().is_some_and(|p| p.team.is_some()) {
+            if project.as_ref().is_some_and(|p| p.team.is_some() || p.pair) {
                 return Ok(ProjectNews::Quiet);
             }
             for p in team_projects(tx, project_id)? {
@@ -1887,6 +1986,15 @@ fn handle_note(
         ProjectNote::Events { after, events } if from_host => {
             match project.as_ref().map(|p| p.state) {
                 Some(ProjectState::Active) => {}
+                Some(ProjectState::Joining) if project.as_ref().is_some_and(|p| p.pair) => {
+                    // The first file somebody sends is news.
+                    let news = receive_events(tx, me, project_id, sender, after, events, now)?;
+                    tx.execute(
+                        "UPDATE projects SET state = 'active' WHERE project_id = ?1",
+                        params![project_id],
+                    )?;
+                    return Ok(news);
+                }
                 Some(ProjectState::Joining) => {
                     // What was written before the owner came is not news to them.
                     receive_events(tx, me, project_id, sender, after, events, now)?;
@@ -2464,6 +2572,7 @@ mod tests {
                 title: "Mine now".to_string(),
                 room: false,
                 team: None,
+                pair: false,
             },
         ] {
             assert_eq!(send(&sam, &eve_at_sam, note), ProjectNews::Quiet);
@@ -2848,6 +2957,7 @@ mod tests {
             title: "Trust me".to_string(),
             room: false,
             team: Some(team.clone()),
+            pair: false,
         };
         let news = sam
             .store
@@ -2924,5 +3034,120 @@ mod tests {
             serde_json::from_str::<ProjectChange>(&kept).unwrap(),
             ProjectChange::Unknown
         );
+    }
+
+    #[test]
+    fn files_between_two_people_need_no_yes_and_stand_in_no_list() {
+        let (jeff, sam) = (Side::new("Jeff"), Side::new("Sam"));
+        let sam_at_jeff = jeff.knows(&sam);
+        let jeff_at_sam = sam.knows(&jeff);
+        let both = [&jeff, &sam];
+        let piece = |bytes: &[u8], name: &str| ProjectChange::Piece {
+            blob: sha256_hex(bytes),
+            name: name.to_string(),
+            mime: "image/png".to_string(),
+            size: bytes.len() as u64,
+        };
+
+        let place = jeff
+            .store
+            .pair_project_with(&jeff.id, "Jeff", &sam_at_jeff, 10)
+            .unwrap();
+        assert!(place.pair && place.title == PAIR_TITLE);
+        // More than one part.
+        let photo = vec![7u8; PIECE_PART_BYTES + 5];
+        jeff.save_file(&place.project_id, &sha256_hex(&photo), &photo);
+        jeff.change(&place.project_id, piece(&photo, "tiles.png"));
+        deliver(&both, &|_| false, 20);
+
+        // Sam was asked nothing and sees no project, only the file.
+        assert!(sam.store.list_projects().unwrap().is_empty());
+        assert!(jeff.store.list_projects().unwrap().is_empty());
+        let at_sam = sam.store.pair_projects(&sam.id, &jeff.id).unwrap();
+        assert_eq!(at_sam.len(), 1);
+        assert_eq!(at_sam[0].state, ProjectState::Active);
+        assert_eq!(sam.files.borrow()[&sha256_hex(&photo)], photo);
+        assert_eq!(sam.store.pair_unread(&sam.id, &jeff.id).unwrap(), 1);
+        assert_eq!(jeff.store.pair_unread(&jeff.id, &sam.id).unwrap(), 0);
+
+        // What Sam sends back goes the same way.
+        let back = sam
+            .store
+            .pair_project_with(&sam.id, "Sam", &jeff_at_sam, 30)
+            .unwrap();
+        assert_eq!(back.project_id, place.project_id);
+        let plan = b"<h1>Plan</h1>".to_vec();
+        sam.save_file(&back.project_id, &sha256_hex(&plan), &plan);
+        sam.change(&back.project_id, piece(&plan, "plan.html"));
+        deliver(&both, &|_| false, 40);
+        assert_eq!(jeff.files.borrow()[&sha256_hex(&plan)], plan);
+        assert_eq!(jeff.store.pair_unread(&jeff.id, &sam.id).unwrap(), 1);
+        for side in both {
+            assert_eq!(
+                side.talk(&place.project_id),
+                ["Jeff [tiles.png]", "Sam [plan.html]"],
+                "{}",
+                side.name
+            );
+        }
+        jeff.store.mark_pair_read(&jeff.id, &sam.id).unwrap();
+        assert_eq!(jeff.store.pair_unread(&jeff.id, &sam.id).unwrap(), 0);
+        // Asking again makes no second place.
+        let again = jeff
+            .store
+            .pair_project_with(&jeff.id, "Jeff", &sam_at_jeff, 50)
+            .unwrap();
+        assert_eq!(again.project_id, place.project_id);
+    }
+
+    #[test]
+    fn nobody_turns_a_project_or_a_team_into_a_hidden_place() {
+        let (jeff, sam) = (Side::new("Jeff"), Side::new("Sam"));
+        jeff.knows(&sam);
+        let jeff_at_sam = sam.knows(&jeff);
+        // A team that calls itself files between two is still asked about.
+        let news = sam
+            .store
+            .project_note(
+                &sam.id,
+                &jeff_at_sam,
+                "team-of-jeff",
+                ProjectNote::Invite {
+                    title: "Everybody".to_string(),
+                    room: true,
+                    team: None,
+                    pair: true,
+                },
+                Vec::new(),
+                10,
+            )
+            .unwrap();
+        assert_eq!(news, ProjectNews::Invited);
+        let asked = sam.store.list_projects().unwrap();
+        assert_eq!((asked.len(), asked[0].pair), (1, false));
+        // A project the owner said yes to stays in the list when its host says otherwise later.
+        let (jeff, sam, _maya, project) = kitchen();
+        let jeff_at_sam = sam.store.get_contact(&jeff.id).unwrap().unwrap();
+        sam.store
+            .project_note(
+                &sam.id,
+                &jeff_at_sam,
+                &project,
+                ProjectNote::Invite {
+                    title: "Kitchen".to_string(),
+                    room: false,
+                    team: None,
+                    pair: true,
+                },
+                Vec::new(),
+                60,
+            )
+            .unwrap();
+        assert!(sam
+            .store
+            .list_projects()
+            .unwrap()
+            .iter()
+            .any(|p| p.project_id == project));
     }
 }

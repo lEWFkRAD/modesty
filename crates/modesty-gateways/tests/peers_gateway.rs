@@ -2451,3 +2451,100 @@ async fn a_new_name_reaches_everybody() {
     .await;
     assert_eq!(text_of(&seen, "Still me").unwrap()["by_name"], "Ben");
 }
+
+#[tokio::test]
+async fn two_people_send_each_other_files_without_a_project() {
+    use base64::Engine;
+    let relay = TestRelay::start().await;
+    let quiet = || ScriptedModel::new("NO_REPLY");
+    let gateways = people_with(&relay, &[("Jo", quiet()), ("Sam", quiet())]).await;
+    let (jo, sam) = (&gateways[0], &gateways[1]);
+    let link = get(jo, "/api/people/invite").await["link"].clone();
+    yes(sam, "/api/people/join", json!({ "link": link })).await;
+    let entry = |v: &Value, name: &str| {
+        let list = v["list"].as_array().unwrap();
+        list.iter().find(|e| e["name"] == name).cloned()
+    };
+    let known = |v: &Value, name: &str| entry(v, name).is_some_and(|e| e["state"] == "active");
+    let seen = when(jo, "/api/people", "Sam", |v| entry(v, "Sam").is_some()).await;
+    let sam_id = entry(&seen, "Sam").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    yes(jo, &format!("/api/peers/{sam_id}/approve"), json!({})).await;
+    let seen = when(sam, "/api/people", "Jo", |v| known(v, "Jo")).await;
+    let jo_id = entry(&seen, "Jo").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let with_sam = format!("/api/people/with/{sam_id}");
+    let with_jo = format!("/api/people/with/{jo_id}");
+
+    // Sam sends a picture. Jo says yes to nothing and finds it in the chat with Sam.
+    let bytes = vec![7u8; 300_000];
+    let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let piece = json!({"name": "../tiles.png", "data": data});
+    yes(sam, &format!("{with_jo}/pieces"), piece).await;
+    let files = |v: &Value| -> Vec<Value> {
+        let all = v["messages"].as_array().unwrap().iter();
+        all.filter(|m| m["piece"].is_object()).cloned().collect()
+    };
+    let here = |v: &Value| {
+        let all = files(v);
+        all.iter()
+            .filter(|m| m["piece"]["path"].is_string())
+            .count()
+    };
+    let seen = when(jo, &with_sam, "the picture", |v| here(v) == 1).await;
+    let got = &files(&seen)[0];
+    assert_eq!(
+        (&got["mine"], &got["piece"]["name"], &got["piece"]["by"]),
+        (&json!(false), &json!("tiles.png"), &json!("Sam"))
+    );
+    let mut file = reqwest::Url::parse(&format!("{}/api/file", jo.base_url)).unwrap();
+    file.query_pairs_mut()
+        .append_pair("path", got["piece"]["path"].as_str().unwrap());
+    let resp = Client::new().get(file).send().await.unwrap();
+    assert_eq!(resp.headers()["content-type"], "image/png");
+    assert_eq!(resp.bytes().await.unwrap(), bytes);
+
+    // It is news in the list, under Sam, and no project appears anywhere.
+    let people = get(jo, "/api/people").await;
+    let row = entry(&people, "Sam").unwrap();
+    assert_eq!((&row["unread"], &row["line"]), (&json!(1), &json!("Photo")));
+    for gw in [jo, sam] {
+        let people = get(gw, "/api/people").await;
+        assert!(!people.to_string().contains("\"project\""), "{people}");
+    }
+    let read = json!({"up_to": seen["up_to"]});
+    yes(jo, &format!("{with_sam}/read"), read).await;
+    let people = get(jo, "/api/people").await;
+    assert_eq!(entry(&people, "Sam").unwrap()["unread"], 0);
+
+    // The answer goes the same way back, in the order it was sent.
+    for name in ["offer.pdf", "notes.txt"] {
+        let data = base64::engine::general_purpose::STANDARD.encode(name);
+        let piece = json!({"name": name, "data": data});
+        yes(jo, &format!("{with_sam}/pieces"), piece).await;
+    }
+    let seen = when(sam, &with_jo, "both files", |v| here(v) == 3).await;
+    let names: Vec<_> = files(&seen)
+        .iter()
+        .map(|m| (m["mine"].clone(), m["piece"]["name"].clone()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            (json!(true), json!("tiles.png")),
+            (json!(false), json!("offer.pdf")),
+            (json!(false), json!("notes.txt"))
+        ]
+    );
+    let people = get(sam, "/api/people").await;
+    assert_eq!(entry(&people, "Jo").unwrap()["line"], "notes.txt");
+
+    // Nobody sends a file to somebody they do not know.
+    let piece = json!({"name": "a.txt", "data": "YQ=="});
+    let (status, v) = post(jo, "/api/people/with/m1_nobody/pieces", piece).await;
+    assert!(status.is_client_error(), "{status} {v}");
+}

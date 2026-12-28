@@ -790,6 +790,12 @@ pub fn process_incoming_envelope(
                         InboundOutcome::Project {
                             then,
                             note: heard.alert.zip(project).map(|(alert, project)| {
+                                // A file from one person is news from that person.
+                                if project.pair {
+                                    return PersonNote::Message {
+                                        thread_id: project.project_id,
+                                    };
+                                }
                                 PersonNote::Project {
                                     project_id: project.project_id,
                                     title: project.title,

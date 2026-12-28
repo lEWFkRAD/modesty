@@ -142,3 +142,14 @@ test('what others write is never read as HTML', () => {
 test('no plain gradient over the dark looks', () => {
   assert.doesNotMatch(read('renderer/styles/people.css'), /gradient\(/);
 });
+
+test('a file for one person stands in the chat with them', () => {
+  const piece = { id: 'b1', name: 'offer_for_the_tiles.pdf', mime: 'application/pdf', size: 1200, path: '/data/uploads/projects/x/offer.pdf', by: 'Sam', at: 20 };
+  const talk = { id: 'sam', name: 'Sam', messages: [
+    { id: 'm1', mine: false, text: 'Here it is', at: 10 },
+    { id: 'f1', mine: false, text: '', at: 20, piece },
+    { id: 'f2', mine: true, text: '', at: 30, piece: { ...piece, id: 'b2', name: 'window.png', mime: 'image/png', by: 'You' } },
+  ] };
+  const said = core.personLines(talk, [], 40_000).filter((l) => l.kind === 'said');
+  assert.deepEqual(said.map((l) => [l.text, l.piece?.id || null, l.status]), [['Here it is', null, ''], ['Offer for the tiles', 'b1', ''], ['Window', 'b2', 'Sent']]);
+});

@@ -188,6 +188,9 @@
     let talk = board.talks.get(id) || null;
     let box = null;
     let wrong = '';
+    // Stays until the next try: the page asks the computer again and again.
+    let fileWrong = '';
+    let uploading = '';
     let readTo = '';
     const nameNow = () => talk?.name || board.entry(id)?.name || '';
 
@@ -224,6 +227,29 @@
       draw();
       return failed;
     }
+    async function files(list) {
+      if (talk?.state !== 'active') return;
+      if (!talk.files) { host.showToast('Your computer needs an update to send files to one person.', 'warn'); return; }
+      for (const file of list) {
+        const ready = await readyFile(file);
+        fileWrong = ready.error || '';
+        if (ready.error) { draw(); continue; }
+        uploading = Core.readable(ready.name);
+        area.toEnd();
+        draw();
+        fileWrong = await board.post(`${board.personPath(id)}/pieces`, { name: ready.name, data: await base64(ready.blob) }) || '';
+        uploading = '';
+        await load();
+      }
+    }
+    const pick = (accept) => {
+      const input = h('input', { type: 'file', accept, multiple: true, onchange: () => files([...input.files]) });
+      input.click();
+    };
+    const additions = () => [
+      { text: 'A photo', icon: 'Photo', act: () => pick('image/*') },
+      { text: 'A file', icon: 'File', act: () => pick('') },
+    ];
     const pale = (ready, words) => paleLine(ready.text, words, {
       send: async () => { wrong = await finish(board.approve(ready.id)); draw(); },
       change: () => Sheets.change({ who: nameNow(), text: ready.text, send: (text) => finish(board.approve(ready.id, text)), drop: () => finish(board.reject(ready.id)) }),
@@ -238,17 +264,19 @@
       const lines = talk ? Core.personLines(talk, sending) : [];
       area.draw([
         !talk && !wrong && ['wait', 0, () => quiet('One moment')],
-        talk && !lines.length && ['hello', name, () => note('Say hello', `Only you and ${name} see what you write here.`)],
+        talk && !lines.length && !uploading && ['hello', name, () => note('Say hello', `Only you and ${name} see what you write here.`)],
         ...lines.map((l) => [l.id, l, () => talkLine(l)]),
+        uploading && ['uploading', uploading, () => talkLine({ id: 'uploading', kind: 'said', by: 'me', name: '', mine: true, text: uploading, tags: [], status: 'Sending', isFirst: true, isLast: true })],
         talk?.answer && [talk.answer.id, talk.answer, () => pale(talk.answer, 'Modesty\u2019s idea.')],
         ...(talk?.drafts || []).map((d) => [d.id, d, () => pale(d, 'Not sent yet.')]),
       ]);
-      sync(slot, wrong ? [problem(wrong)] : []);
-      if (talk?.state === 'active' && !box) box = talkBox({ hint: `Message ${name}`, id, send });
+      sync(slot, wrong || fileWrong ? [problem(wrong || fileWrong)] : []);
+      // An older computer sends one person words only: then there is no plus key.
+      if (talk?.state === 'active' && !box) box = talkBox({ hint: `Message ${name}`, id, add: talk.files ? additions : undefined, send, files });
       sync(foot, talk?.state === 'active' ? [box.el] : []);
     }
     const keepHead = keeper();
-    return { id, el, draw, load, focus: () => box?.focus(), files: () => host.showToast('Files can only be shared in a team or a project.', 'warn') };
+    return { id, el, draw, load, focus: () => box?.focus(), files };
   }
 
   // ── A team or a project ──────────────────────────────────────────────────

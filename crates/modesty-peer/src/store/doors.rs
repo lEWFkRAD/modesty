@@ -320,6 +320,7 @@ pub(super) fn add_guest(
         title: project.title.clone(),
         room: project.room,
         team: project.team.clone(),
+        pair: false,
     };
     queue_note(conn, id, peer_id, &invite)?;
     insert_member(conn, id, peer_id, name, "invited", true)?;
@@ -994,7 +995,7 @@ mod tests {
         let notes = sent(&store, 100);
         let to_ben: Vec<_> = notes.iter().filter(|(to, _, _)| to == "m1_ben").collect();
         assert!(
-            matches!(&to_ben[0], (_, p, ProjectNote::Invite { title, room: true, team: None })
+            matches!(&to_ben[0], (_, p, ProjectNote::Invite { title, room: true, team: None, .. })
                 if *p == team && title == "Garden club"),
             "the page hears what it is in before the log comes: {to_ben:?}"
         );
@@ -1125,6 +1126,7 @@ mod tests {
                 title: "Free money".to_string(),
                 room: false,
                 team: None,
+                pair: false,
             },
         ] {
             assert_eq!(
@@ -1520,6 +1522,7 @@ mod tests {
             title: "Garden club".to_string(),
             room: true,
             team: None,
+            pair: false,
         };
         gets(&jeff, invite);
         hers.answer_invitation(&team, true).unwrap();

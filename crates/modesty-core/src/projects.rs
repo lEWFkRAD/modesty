@@ -657,6 +657,32 @@ pub fn share_piece(
     change(rt, project_id, what, false)
 }
 
+/// Sends a file to one person. It travels as files do in a project, through a place that only
+/// the two of them have and that stands in no list. Returns the id of the entry.
+pub fn share_with_person(
+    rt: &ModestyRuntime,
+    peer_id: &str,
+    name: &str,
+    bytes: &[u8],
+) -> Result<String> {
+    let data_dir = rt.data_dir_path();
+    let my_name = load_peer_config(&data_dir).display_name;
+    let (identity, store) = open_identity_and_store(&data_dir)?;
+    let contact = store
+        .get_contact(peer_id)?
+        .filter(|c| c.status == modesty_peer::PeerStatus::Active)
+        .filter(|c| !store.is_guest(&c.peer_id).unwrap_or(true))
+        .ok_or_else(|| anyhow!("you are not connected with this person"))?;
+    let place = store.pair_project_with(
+        identity.peer_id(),
+        &my_name,
+        &contact,
+        Utc::now().timestamp(),
+    )?;
+    drop(store);
+    share_piece(rt, &place.project_id, name, bytes)
+}
+
 /// The kind of file, by the end of its name.
 pub fn mime_of(name: &str) -> &'static str {
     let ext = name

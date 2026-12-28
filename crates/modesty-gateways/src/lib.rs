@@ -724,6 +724,10 @@ pub fn build_router_with_state(state: AppState) -> Router {
             "/api/people/with/{peer_id}/read",
             post(people::api_person_read),
         )
+        .route(
+            "/api/people/with/{peer_id}/pieces",
+            post(people::api_person_piece),
+        )
         .route("/api/people/projects", post(people::api_project_new))
         .route(
             "/api/people/projects/drafts/{event_id}",

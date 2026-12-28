@@ -167,8 +167,44 @@ fn is_talk(m: &PeerMessageRow) -> bool {
     said && (m.direction == MessageDirection::Inbound || m.status == "sent")
 }
 
+/// Files the owner and this person sent each other, the oldest first. Each is an entry of the
+/// conversation, like a message.
+fn person_files(store: &PeerStore, me: &str, peer_id: &str) -> modesty_peer::Result<Vec<Value>> {
+    let mut out = Vec::new();
+    for place in store.pair_projects(me, peer_id)? {
+        let names = Names::load(store, me, &place.project_id)?;
+        let mut pieces = store.project_pieces(&place.project_id, TALK_SHOWN as u32)?;
+        pieces.reverse();
+        for e in pieces {
+            out.push(json!({
+                "id": e.event_id,
+                "mine": e.author == me,
+                "text": "",
+                "at": e.created_at,
+                "piece": piece_json(store, &names, &place.project_id, &e),
+            }));
+        }
+    }
+    out.sort_by_key(|v| v["at"].as_i64());
+    Ok(out)
+}
+
+/// A file in the words of the list: "Photo", or its name.
+fn file_line(entry: &Value) -> String {
+    let piece = &entry["piece"];
+    let what = match piece["mime"].as_str() {
+        Some(mime) if mime.starts_with("image/") && mime != "image/svg+xml" => "Photo".to_string(),
+        _ => first_line(piece["name"].as_str().unwrap_or("File")),
+    };
+    match entry["mine"].as_bool() {
+        Some(true) => format!("You: {what}"),
+        _ => what,
+    }
+}
+
 fn person_entry(
     store: &PeerStore,
+    me: &str,
     c: &PeerContact,
     unread: u32,
     wants_in: Option<&str>,
@@ -178,6 +214,12 @@ fn person_entry(
         .into_iter()
         .rev()
         .find(is_talk);
+    // A file that came after the last words is the news.
+    let file = person_files(store, me, &c.peer_id)?.pop().filter(|f| {
+        last.as_ref()
+            .is_none_or(|m| f["at"].as_i64() > Some(m.created_at))
+    });
+    let unread = unread + store.pair_unread(me, &c.peer_id)?;
     // Says who this is, until there is something newer to say.
     let was = store
         .was_called(&c.peer_id)?
@@ -188,6 +230,7 @@ fn person_entry(
             None => "Wants to connect with you".to_string(),
         },
         (PeerStatus::PendingOutbound, _) => "Has not said yes yet".to_string(),
+        _ if file.is_some() => file.as_ref().map(file_line).unwrap_or_default(),
         _ if was.is_some() => {
             let (was, _) = was.unwrap_or_default();
             format!("Used to be called {was}")
@@ -208,7 +251,9 @@ fn person_entry(
             _ => "active",
         },
         "line": line,
-        "at": last.map_or(c.created_at, |m| m.created_at),
+        "at": file
+            .and_then(|f| f["at"].as_i64())
+            .unwrap_or_else(|| last.map_or(c.created_at, |m| m.created_at)),
         "unread": unread,
         "by_itself": c.trust_tier != TrustTier::AskFirst,
     }))
@@ -523,7 +568,7 @@ pub async fn api_people(State(rt): State<Arc<ModestyRuntime>>) -> Reply {
                 .find(|k| k.peer_id == c.peer_id)
                 .and_then(|k| projects.iter().find(|p| p.project_id == k.project_id))
                 .map(|p| p.title.as_str());
-            list.push(person_entry(&store, c, unread, wants_in)?);
+            list.push(person_entry(&store, me, c, unread, wants_in)?);
         }
         for p in &projects {
             list.push(project_entry(&store, me, p)?);
@@ -786,7 +831,7 @@ pub async fn api_person(State(rt): State<Arc<ModestyRuntime>>, Path(id): Path<St
         .rev()
         .find(|m| m.direction == MessageDirection::Inbound)
         .map(|m| m.msg_id.clone());
-    let messages: Vec<Value> = rows
+    let mut messages: Vec<Value> = rows
         .iter()
         .filter(|m| is_talk(m))
         .map(|m| {
@@ -798,7 +843,14 @@ pub async fn api_person(State(rt): State<Arc<ModestyRuntime>>, Path(id): Path<St
             })
         })
         .collect();
-    let entry = person_entry(&store, &contact, 0, None)?;
+    // Files stand among the words, where their time puts them.
+    let me = identity.peer_id();
+    messages.extend(person_files(&store, me, &id)?);
+    messages.sort_by_key(|m| m["at"].as_i64());
+    // With nothing but files from them, there is still something to have seen.
+    let up_to = up_to
+        .or_else(|| (store.pair_unread(me, &id).unwrap_or(0) > 0).then(|| FILES_SEEN.to_string()));
+    let entry = person_entry(&store, me, &contact, 0, None)?;
     let safety = modesty_peer::decode_compressed_pubkey_bytes(&contact.id_pk)
         .ok()
         .map(|key| identity.safety_fingerprint_with(&key));
@@ -812,7 +864,35 @@ pub async fn api_person(State(rt): State<Arc<ModestyRuntime>>, Path(id): Path<St
         "answer": answer.map(|a| json!({ "id": a.msg_id, "text": a.body })),
         "drafts": drafts,
         "up_to": up_to,
+        // This computer can send this person a file.
+        "files": true,
     }))
+}
+
+/// `up_to` when the newest thing from a person is a file and they wrote nothing.
+const FILES_SEEN: &str = "files";
+
+/// `POST /api/people/with/{id}/pieces`: the owner sends someone a picture, page or file.
+pub async fn api_person_piece(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+    Json(req): Json<PieceReq>,
+) -> Reply {
+    {
+        let (_, store) = open(&rt)?;
+        if known_person(&store, &id)?.status != PeerStatus::Active {
+            return Err(bad("you are not connected with this person yet"));
+        }
+    }
+    let (name, bytes) = read_piece(&rt, req).await?;
+    let event = tokio::task::spawn_blocking(move || {
+        projects::share_with_person(&rt, &id, &name, &bytes).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(broken)?
+    .map_err(bad)?;
+    projects::changed();
+    done(json!({ "id": event }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -866,8 +946,9 @@ pub async fn api_person_read(
     Path(id): Path<String>,
     Json(req): Json<PersonReadReq>,
 ) -> Reply {
-    let (_, store) = open(&rt)?;
-    if !store.mark_person_read(&id, &req.up_to)? {
+    let (identity, store) = open(&rt)?;
+    store.mark_pair_read(identity.peer_id(), &id)?;
+    if req.up_to != FILES_SEEN && !store.mark_person_read(&id, &req.up_to)? {
         return Err(not_there("message"));
     }
     done(json!({}))
@@ -1334,14 +1415,29 @@ pub async fn api_project_piece(
     Json(req): Json<PieceReq>,
 ) -> Reply {
     my_project(&rt, &id)?;
-    let (name, bytes) = match (req.data, req.path) {
+    let (name, bytes) = read_piece(&rt, req).await?;
+    let event = tokio::task::spawn_blocking(move || {
+        projects::share_piece(&rt, &id, &name, &bytes).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(broken)?
+    .map_err(bad)?;
+    done(json!({ "id": event }))
+}
+
+/// The name and content of what an app wants to share.
+async fn read_piece(
+    rt: &Arc<ModestyRuntime>,
+    req: PieceReq,
+) -> std::result::Result<(String, Vec<u8>), Fail> {
+    Ok(match (req.data, req.path) {
         (Some(data), _) => {
             let (_, bytes) = decode_upload_b64(&data).ok_or_else(|| bad("the file is damaged"))?;
             (req.name.unwrap_or_else(|| "file".to_string()), bytes)
         }
         (None, Some(path)) => {
             // The same rules as for looking at a file: nothing an app could not open.
-            let file = allowed_file(&rt, &path, None, req.session_id.as_deref())
+            let file = allowed_file(rt, &path, None, req.session_id.as_deref())
                 .await
                 .map_err(|(status, message)| Fail(status, message.to_string()))?;
             let size = tokio::fs::metadata(&file).await.map_err(broken)?.len();
@@ -1353,14 +1449,7 @@ pub async fn api_project_piece(
             (req.name.unwrap_or_else(|| name.into_owned()), bytes)
         }
         (None, None) => return Err(bad("no file given")),
-    };
-    let event = tokio::task::spawn_blocking(move || {
-        projects::share_piece(&rt, &id, &name, &bytes).map_err(|e| e.to_string())
     })
-    .await
-    .map_err(broken)?
-    .map_err(bad)?;
-    done(json!({ "id": event }))
 }
 
 #[derive(Debug, Deserialize)]

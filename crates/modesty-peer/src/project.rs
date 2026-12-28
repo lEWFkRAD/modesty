@@ -305,6 +305,11 @@ pub enum ProjectNote {
         /// The team this project belongs to. Who is in that team needs no question.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         team: Option<String>,
+        /// Not a project anybody sees: the way files travel between two people who write to
+        /// each other. A Modesty that knows this says yes by itself and shows the files in
+        /// their conversation. An older one shows an invitation, and the files after a yes.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pair: bool,
     },
     Accept,
     Decline,

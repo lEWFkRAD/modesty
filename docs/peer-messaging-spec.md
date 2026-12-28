@@ -222,7 +222,7 @@ All routes sit behind the existing gateway token/cookie auth and CSRF/Origin gua
 - `GET /api/people`: `list` (people and projects, whoever asks something first, then the latest), `cards` (what waits for the owner, oldest first) and `unread`. Card types: `connect`, `message`, `draft`, `join`, `project`, `request`, `knock`.
 - `POST /api/people/start` with `{"name"}`: turns messaging on. The relay is the one the phones already use unless another one is set.
 - `GET /api/people/invite?project=<id>`: a link and a QR code for one new person. `POST /api/people/join` with `{"link"}` opens one.
-- `GET /api/people/with/:peer_id`, `POST /api/people/with/:peer_id` with `{"text"}`, `POST .../read` with `{"up_to"}`: one person, as one conversation.
+- `GET /api/people/with/:peer_id`, `POST /api/people/with/:peer_id` with `{"text"}`, `POST .../read` with `{"up_to"}`: one person, as one conversation. `POST .../pieces` with `{"name", "data"}` or `{"path"}` sends this person a file, see 9.8; it stands among `messages` with a `piece` and no text.
 - `GET /api/people/requests`: `waiting` (for the owner) and `asked` (by the owner).
 - `POST /api/people/projects` with `{"title", "people", "room"}`, `GET /api/people/projects/:id`, and below it `messages`, `todos`, `todos/:todo`, `requests`, `requests/:request`, `pieces`, `read`, `invite`, `answer`, `leave`, `rename`, `answers`. `POST /api/people/projects/drafts/:id` with `{"send", "text"}` sends or drops what a chat wrote.
 
@@ -343,3 +343,11 @@ A tag is an "@" and a name in a message: `@Sam`, `@Sam Lee`, `@everyone`, `@Mode
 - The owner can switch this off for a project, or for a team and its projects, with `POST answers` and `{"on": false}`. A tag of their Modesty is then a tag of them.
 
 In `GET /api/people/projects/:id`, `can_tag` has what the list behind an "@" offers (`text` to write, `name` to show, `kind`), each message in `talk` has its `tags` (`text`, and `you` for a tag of the owner), and `answers` is the switch.
+
+### 9.8 Files Between Two People
+
+A file for one person goes the way a piece goes in a project, so it has the same limits, parts and checks (9.2). It lives in a project of the two that nobody sees: the invitation carries `pair: true`, the other Modesty says yes by itself, and neither side lists the project. Its pieces show in the conversation with that person, count as unread there, and are read with it.
+
+- Only a contact the owner has accepted gets one or is believed. `pair` on a team, on a project of a team, or from a guest is ignored, and so is `pair` on a project that is here already.
+- Two people have one such project. If both start one at the same moment, there are two, and the conversation shows the files of both.
+- A Modesty from before this shows the invitation as a project called "Files", and the files after a yes.

@@ -11,7 +11,7 @@ use chrono::Utc;
 use modesty_secrets::SecretRedactor;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{oneshot, watch, Mutex};
 use uuid::Uuid;
 
 // ---------------------------------------------------------------------------
@@ -19,6 +19,35 @@ use uuid::Uuid;
 // ---------------------------------------------------------------------------
 
 const BG_RING_CAPACITY_BYTES: usize = 256 * 1024;
+/// How long the output readers get to store the last lines of a task that just ended.
+const OUTPUT_SETTLE: Duration = Duration::from_millis(60);
+const NOTICE_TAIL_LINES: usize = 6;
+const NOTICE_LINE_CHARS: usize = 240;
+
+/// Seconds a `bg_task` `wait` call may block: `timeout_secs`, 300 by default.
+pub fn wait_secs(args: &serde_json::Value) -> u64 {
+    args.get("timeout_secs")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(300)
+        .clamp(1, modesty_effects::MAX_EXEC_TIMEOUT_SECS)
+}
+
+/// The last few lines of a task's output, each cut to a readable length.
+fn notice_tail(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(NOTICE_TAIL_LINES)..]
+        .iter()
+        .map(|l| {
+            if l.chars().count() > NOTICE_LINE_CHARS {
+                let cut: String = l.chars().take(NOTICE_LINE_CHARS).collect();
+                format!("{cut}...")
+            } else {
+                (*l).to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackgroundTaskInfo {
@@ -56,6 +85,8 @@ struct BgTaskMutable {
     finished_elapsed_secs: Option<f64>,
     finished_seq: Option<u64>,
     ring: VecDeque<u8>,
+    /// The session has been shown how the task ended (or stopped it itself).
+    announced: bool,
 }
 
 struct BgTaskEntry {
@@ -66,6 +97,10 @@ struct BgTaskEntry {
     started_at: String,
     started_instant: Instant,
     log_path: PathBuf,
+    /// The chat that started the task; it is told when the task ends.
+    owner_session: Option<String>,
+    /// Set to `true` once the process has ended.
+    done_tx: watch::Sender<bool>,
     state: std::sync::Mutex<BgTaskMutable>,
     stdin: Arc<Mutex<Option<tokio::process::ChildStdin>>>,
     kill_tx: std::sync::Mutex<Option<oneshot::Sender<()>>>,
@@ -229,6 +264,20 @@ impl BackgroundTaskManager {
         label: Option<&str>,
         redactor: Arc<std::sync::RwLock<SecretRedactor>>,
     ) -> Result<BackgroundTaskInfo> {
+        self.spawn_task_for(command, cwd, label, redactor, None)
+            .await
+    }
+
+    /// Like [`Self::spawn_task`]. With an owner, that session gets one notice when the
+    /// task ends, through [`Self::take_finished_notices`].
+    pub async fn spawn_task_for(
+        &self,
+        command: &str,
+        cwd: &Path,
+        label: Option<&str>,
+        redactor: Arc<std::sync::RwLock<SecretRedactor>>,
+        owner_session: Option<&str>,
+    ) -> Result<BackgroundTaskInfo> {
         let id = format!("bg-{}", &Uuid::new_v4().to_string()[..8]);
         let log_path = self.tasks_dir.join(format!("{id}.log"));
         {
@@ -271,6 +320,8 @@ impl BackgroundTaskManager {
             started_at: Utc::now().to_rfc3339(),
             started_instant: Instant::now(),
             log_path,
+            owner_session: owner_session.map(str::to_string),
+            done_tx: watch::channel(false).0,
             state: std::sync::Mutex::new(BgTaskMutable {
                 status: "running".to_string(),
                 running: true,
@@ -280,6 +331,7 @@ impl BackgroundTaskManager {
                 finished_elapsed_secs: None,
                 finished_seq: None,
                 ring: VecDeque::with_capacity(4096),
+                announced: false,
             }),
             stdin: Arc::new(Mutex::new(child_stdin)),
             kill_tx: std::sync::Mutex::new(Some(kill_tx)),
@@ -331,6 +383,8 @@ impl BackgroundTaskManager {
                     g.finished_at = Some(Utc::now().to_rfc3339());
                     g.finished_elapsed_secs = Some(e_watch.started_instant.elapsed().as_secs_f64());
                     g.finished_seq = Some(seq_n);
+                    drop(g);
+                    e_watch.done_tx.send_replace(true);
                 }
                 _ = kill_rx => {
                     let pgid = child.id().or(pid);
@@ -361,6 +415,10 @@ impl BackgroundTaskManager {
                     g.finished_at = Some(Utc::now().to_rfc3339());
                     g.finished_elapsed_secs = Some(e_watch.started_instant.elapsed().as_secs_f64());
                     g.finished_seq = Some(seq_n);
+                    // Whoever stopped it knows; no notice.
+                    g.announced = true;
+                    drop(g);
+                    e_watch.done_tx.send_replace(true);
                 }
             }
             // Drop stdin pipe once process terminates
@@ -395,7 +453,10 @@ impl BackgroundTaskManager {
             .ok_or_else(|| anyhow::anyhow!("background task not found: {id}"))?;
         let info = entry.snapshot();
         let raw_text = {
-            let g = entry.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut g = entry.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !g.running {
+                g.announced = true;
+            }
             let bytes: Vec<u8> = g.ring.iter().copied().collect();
             String::from_utf8_lossy(&bytes).into_owned()
         };
@@ -415,6 +476,78 @@ impl BackgroundTaskManager {
             output,
             log_path: info.log_path,
         })
+    }
+
+    /// Waits until the task ends or `timeout` passes, then returns its newest output.
+    /// Returns at once for a task that has already ended.
+    pub async fn wait_task(
+        &self,
+        id: &str,
+        timeout: Duration,
+        tail_lines: usize,
+    ) -> Result<BackgroundTaskOutput> {
+        let entry = self
+            .tasks
+            .lock()
+            .await
+            .get(id)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("background task not found: {id}"))?;
+        let mut done = entry.done_tx.subscribe();
+        if tokio::time::timeout(timeout, done.wait_for(|d| *d))
+            .await
+            .is_ok()
+        {
+            // The readers get the last lines just after the process ends.
+            tokio::time::sleep(OUTPUT_SETTLE).await;
+        }
+        drop(entry);
+        self.read_output(id, tail_lines).await
+    }
+
+    /// One note for every task of `session_id` that has ended and has not been shown to
+    /// the session yet. Each task is reported once.
+    pub async fn take_finished_notices(&self, session_id: &str) -> Option<String> {
+        let ended: Vec<Arc<BgTaskEntry>> = {
+            let guard = self.tasks.lock().await;
+            guard
+                .values()
+                .filter(|e| e.owner_session.as_deref() == Some(session_id))
+                .filter(|e| {
+                    let mut g = e.state.lock().unwrap_or_else(|err| err.into_inner());
+                    let fresh = !g.running && !g.announced;
+                    if fresh {
+                        g.announced = true;
+                    }
+                    fresh
+                })
+                .cloned()
+                .collect()
+        };
+        if ended.is_empty() {
+            return None;
+        }
+        tokio::time::sleep(OUTPUT_SETTLE).await;
+        let mut note = String::new();
+        for entry in ended {
+            let info = entry.snapshot();
+            let tail = {
+                let g = entry.state.lock().unwrap_or_else(|e| e.into_inner());
+                let bytes: Vec<u8> = g.ring.iter().copied().collect();
+                notice_tail(&String::from_utf8_lossy(&bytes))
+            };
+            let exit = info
+                .exit_code
+                .map_or_else(|| "no exit code".to_string(), |c| format!("exit code {c}"));
+            note.push_str(&format!(
+                "\n\n[Background task {} ({}) finished: {exit} after {:.0}s. Log: {}]",
+                info.id, info.label, info.elapsed_secs, info.log_path
+            ));
+            if !tail.is_empty() {
+                note.push_str(&format!("\n[Its last lines]\n{tail}"));
+            }
+        }
+        Some(note)
     }
 
     pub async fn send_input(&self, id: &str, input: &str) -> Result<String> {

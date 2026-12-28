@@ -445,6 +445,21 @@ async fn run_pre_tool_hook(
         error_outcome("blocked", reason),
     ))
 }
+/// `background` on a `terminal` call, as a boolean or the word some models send.
+fn wants_background(args: &Value) -> bool {
+    match args.get("background") {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => s.trim().eq_ignore_ascii_case("true"),
+        _ => false,
+    }
+}
+/// The background task a `terminal` call asks to wait for, if any.
+fn wait_for_task(args: &Value) -> Option<&str> {
+    args.get("wait_for")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
 async fn dispatch_special_tool(
     env: &ToolCallEnv<'_>,
     tc: &ToolCall,
@@ -468,6 +483,19 @@ async fn dispatch_special_tool(
             .await
         }
         "bg_task" => rt.execute_bg_task_tool(sid, args, env.scope_ref).await,
+        "terminal" | "exec" if wait_for_task(args).is_some() => {
+            let id = wait_for_task(args).unwrap_or_default();
+            let wait = json!({
+                "action": "wait",
+                "id": id,
+                "timeout_secs": args.get("timeout_secs").cloned().unwrap_or(Value::Null),
+            });
+            rt.execute_bg_task_tool(sid, &wait, env.scope_ref).await
+        }
+        "terminal" | "exec" if wants_background(args) => {
+            rt.execute_terminal_background(sid, args, env.scope_ref)
+                .await
+        }
         "job" => rt.execute_job_tool(sid, args, env.scope_ref).await,
         "peer_list" | "peer_message" => rt.execute_peer_tool(sid, tc, args, env.scope_ref).await,
         _ => {

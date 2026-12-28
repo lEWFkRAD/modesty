@@ -1856,6 +1856,126 @@ async fn background_task_manager_spawn_output_send_and_kill() {
 }
 
 #[tokio::test]
+async fn background_task_wait_returns_when_the_task_ends() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = BackgroundTaskManager::new(tmp.path().join("tasks"));
+    let redactor = Arc::new(std::sync::RwLock::new(SecretRedactor::default_patterns()));
+
+    let info = mgr
+        .spawn_task_for(
+            "sleep 0.4; echo wait_done",
+            tmp.path(),
+            None,
+            Arc::clone(&redactor),
+            Some("sess-a"),
+        )
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let out = mgr
+        .wait_task(&info.id, Duration::from_secs(30), 20)
+        .await
+        .unwrap();
+    assert!(!out.running);
+    assert_eq!(out.exit_code, Some(0));
+    assert!(out.output.contains("wait_done"), "{}", out.output);
+    assert!(started.elapsed() < Duration::from_secs(10));
+    // The waiter has seen the end, so no notice follows.
+    assert!(mgr.take_finished_notices("sess-a").await.is_none());
+
+    // A wait that runs out reports a task that is still running.
+    let slow = mgr
+        .spawn_task_for("sleep 30", tmp.path(), None, redactor, Some("sess-a"))
+        .await
+        .unwrap();
+    let out = mgr
+        .wait_task(&slow.id, Duration::from_millis(150), 20)
+        .await
+        .unwrap();
+    assert!(out.running);
+    mgr.kill_task(&slow.id).await.unwrap();
+    // A task the session stopped itself is not announced.
+    assert!(mgr.take_finished_notices("sess-a").await.is_none());
+    assert!(mgr
+        .wait_task("bg-missing", Duration::from_millis(10), 5)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn background_task_end_is_announced_once_to_its_own_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = BackgroundTaskManager::new(tmp.path().join("tasks"));
+    let redactor = Arc::new(std::sync::RwLock::new(SecretRedactor::default_patterns()));
+
+    let info = mgr
+        .spawn_task_for(
+            "echo first_line; echo last_line; exit 3",
+            tmp.path(),
+            Some("failing build"),
+            Arc::clone(&redactor),
+            Some("sess-a"),
+        )
+        .await
+        .unwrap();
+    // No owner: nobody is told.
+    mgr.spawn_task("true", tmp.path(), None, redactor)
+        .await
+        .unwrap();
+
+    let mut note = None;
+    for _ in 0..80 {
+        // Another session never gets it.
+        assert!(mgr.take_finished_notices("sess-b").await.is_none());
+        note = mgr.take_finished_notices("sess-a").await;
+        if note.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let note = note.expect("the owner is told that the task ended");
+    assert!(note.contains(&info.id), "{note}");
+    assert!(note.contains("failing build"), "{note}");
+    assert!(note.contains("exit code 3"), "{note}");
+    assert!(note.contains("last_line"), "{note}");
+    assert_eq!(note.matches("[Background task").count(), 1, "{note}");
+    assert!(mgr.take_finished_notices("sess-a").await.is_none());
+}
+
+#[test]
+fn bg_task_wait_gets_its_own_time_limit() {
+    use crate::parallel_tools::effective_tool_timeout;
+    assert_eq!(
+        effective_tool_timeout(
+            "bg_task",
+            &json!({"action": "wait", "timeout_secs": 900}),
+            120
+        ),
+        Some(Duration::from_secs(905))
+    );
+    assert_eq!(
+        effective_tool_timeout("bg_task", &json!({"action": "wait"}), 120),
+        Some(Duration::from_secs(305))
+    );
+    assert_eq!(
+        effective_tool_timeout(
+            "terminal",
+            &json!({"command": "", "wait_for": "bg-1", "timeout_secs": 600}),
+            120
+        ),
+        Some(Duration::from_secs(605))
+    );
+    assert_eq!(
+        effective_tool_timeout("terminal", &json!({"command": "ls", "wait_for": " "}), 120),
+        Some(Duration::from_secs(125))
+    );
+    assert_eq!(
+        effective_tool_timeout("bg_task", &json!({"action": "list"}), 120),
+        Some(Duration::from_secs(120))
+    );
+}
+
+#[tokio::test]
 async fn checkpoint_manager_write_tree_and_restore_temp_git_repo() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");

@@ -101,13 +101,15 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "terminal",
-                        "description": "Run a shell command in the workspace (read-only probes may execute via Basalt TIR; mutations and tests run on host). To wait for something, poll it so the call returns when it is ready (`timeout 120 bash -c 'until <check>; do sleep 1; done'`) instead of a fixed `sleep`. For recursive text search use `rg` on named folders, not `grep -r` over the home folder.",
+                        "description": "Run a shell command in the workspace (read-only probes may execute via Basalt TIR; mutations and tests run on host). To wait for something, poll it so the call returns when it is ready (`timeout 120 bash -c 'until <check>; do sleep 1; done'`) instead of a fixed `sleep`. For recursive text search use `rg` on named folders, not `grep -r` over the home folder. For a command that takes minutes (a build, a long test run, waiting for CI or a remote job) pass `background: true`: the call returns at once, you carry on with other work, and a later tool result tells you when it finished.",
                         "parameters": {
                             "type": "object",
                             "properties": {
                                 "command": {"type": "string"},
                                 "cwd": {"type": "string", "description": "Optional working directory"},
-                                "timeout_secs": {"type": "integer", "description": "Timeout in seconds (1..=1800, default 120)"}
+                                "timeout_secs": {"type": "integer", "description": "Timeout in seconds (1..=1800, default 120)"},
+                                "background": {"type": "boolean", "description": "Start the command and return at once with a task id; no timeout applies."},
+                                "wait_for": {"type": "string", "description": "Id of a background task. Waits until it ends or timeout_secs pass (default 300) and returns its output; command is ignored and may be empty."}
                             },
                             "required": ["command"]
                         }
@@ -508,16 +510,17 @@ impl ModestyRuntime {
                     "type": "function",
                     "function": {
                         "name": "bg_task",
-                        "description": "Run and manage persistent background shell processes. Actions: run, list, output, send, kill.",
+                        "description": "Run and manage persistent background shell processes. Actions: run, list, output, wait, send, kill. You are told in a later tool result when a task you started finishes; `wait` blocks until it ends or `timeout_secs` pass.",
                         "parameters": {
                             "type": "object",
                             "properties": {
-                                "action": {"type": "string", "enum": ["run", "list", "output", "send", "kill"]},
+                                "action": {"type": "string", "enum": ["run", "list", "output", "wait", "send", "kill"]},
                                 "command": {"type": "string", "description": "Shell command (run)"},
                                 "cwd": {"type": "string", "description": "Optional working dir (run)"},
                                 "label": {"type": "string", "description": "Optional short label (run)"},
                                 "id": {"type": "string", "description": "Task ID (output, send, kill)"},
-                                "tail_lines": {"type": "integer", "description": "Tail lines (output, default 80)"},
+                                "tail_lines": {"type": "integer", "description": "Tail lines (output, default 80; wait, default 40)"},
+                                "timeout_secs": {"type": "integer", "description": "Longest wait in seconds (wait, 1..=1800, default 300)"},
                                 "input": {"type": "string", "description": "Stdin text (send)"}
                             },
                             "required": ["action"]

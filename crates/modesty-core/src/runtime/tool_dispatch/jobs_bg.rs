@@ -31,10 +31,44 @@ impl ModestyRuntime {
             "run" => self.bg_task_run(session_id, args, scope).await,
             "list" => self.bg_task_list().await,
             "output" => self.bg_task_output(args).await,
+            "wait" => self.bg_task_wait(args).await,
             "send" => self.bg_task_send(args).await,
             "kill" => self.bg_task_kill(args).await,
-            _ => err_out("bg_task action must be one of: run, list, output, send, kill."),
+            _ => err_out("bg_task action must be one of: run, list, output, wait, send, kill."),
         }
+    }
+
+    /// `terminal` with `background: true`: the same start as `bg_task` `run`.
+    pub(crate) async fn execute_terminal_background(
+        &self,
+        session_id: &str,
+        args: &Value,
+        scope: Option<&ScopeDefinition>,
+    ) -> EffectOutcome {
+        self.bg_task_run(session_id, args, scope).await
+    }
+
+    async fn bg_task_wait(&self, args: &Value) -> EffectOutcome {
+        let id = arg_str(args, "id");
+        let tail = arg_first_u64(args, &["tail_lines", "tail"], 40) as usize;
+        let secs = crate::bg_tasks::wait_secs(args);
+        let result = self
+            .bg_tasks
+            .wait_task(id, std::time::Duration::from_secs(secs), tail)
+            .await;
+        map_result(result, |out| {
+            if out.running {
+                format!(
+                    "[task {} is still running after a wait of {secs}s; elapsed={:.1}s. Wait again, or do other work: a later tool result tells you when it finishes.]\n{}",
+                    out.id, out.elapsed_s, out.output
+                )
+            } else {
+                format!(
+                    "[task {} finished: status={} exit={:?} elapsed={:.1}s log={}]\n{}",
+                    out.id, out.status, out.exit_code, out.elapsed_s, out.log_path, out.output
+                )
+            }
+        })
     }
 
     async fn bg_task_run(
@@ -92,7 +126,13 @@ impl ModestyRuntime {
 
         match self
             .bg_tasks
-            .spawn_task(command, &cwd_str, label, Arc::clone(&self.redactor))
+            .spawn_task_for(
+                command,
+                &cwd_str,
+                label,
+                Arc::clone(&self.redactor),
+                Some(session_id),
+            )
             .await
         {
             Ok(info) => {
@@ -111,8 +151,8 @@ impl ModestyRuntime {
                     ok: true,
                     status: "ok".to_string(),
                     output: format!(
-                        "Started background task {} (pid={:?}, label='{}', log={}).\nUse bg_task(action=\"output\", id=\"{}\") to inspect logs or bg_task(action=\"kill\", id=\"{}\") to stop it.",
-                        info.id, info.pid, info.label, info.log_path, info.id, info.id
+                        "Started background task {} (pid={:?}, label='{}', log={}).\nIt keeps running while you work, and a later tool result tells you when it finishes. Do other work now. When only its result is left to wait for, call terminal(command=\"\", wait_for=\"{}\", timeout_secs=600): it returns the moment the task ends, with its output, so do not poll the log with sleep. bg_task(action=\"output\", id=\"{}\") shows its output so far; bg_task(action=\"kill\", id=\"{}\") stops it.",
+                        info.id, info.pid, info.label, info.log_path, info.id, info.id, info.id
                     ),
                     audit_id,
                 }

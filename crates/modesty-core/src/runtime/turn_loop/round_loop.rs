@@ -1727,6 +1727,10 @@ impl<'a> TurnRunner<'a> {
             outcome.output.push_str("\n\n");
             outcome.output.push_str(&note);
         }
+        // A background task of this chat that ended since the last result is reported here.
+        if let Some(note) = self.rt.bg_tasks.take_finished_notices(self.sid).await {
+            outcome.output.push_str(&note);
+        }
         self.send_tool_executed(&tc, &outcome);
         if tc.name == "file_attach" && outcome.ok {
             self.emit_file_attached(&tc);

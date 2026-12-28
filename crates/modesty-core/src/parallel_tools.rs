@@ -502,6 +502,16 @@ pub fn effective_tool_timeout(
     let base = default_timeout_secs.max(1);
     match tool_name {
         "ask_user" => None,
+        "terminal" | "exec"
+            if args
+                .get("wait_for")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty()) =>
+        {
+            Some(Duration::from_secs(
+                crate::bg_tasks::wait_secs(args).saturating_add(5),
+            ))
+        }
         "terminal" | "exec" => {
             let requested = args
                 .get("timeout_secs")
@@ -513,6 +523,9 @@ pub fn effective_tool_timeout(
             Some(Duration::from_secs(requested.saturating_add(5)))
         }
         "subagent" | "job" => Some(Duration::from_secs(base.max(300))),
+        "bg_task" if args.get("action").and_then(|v| v.as_str()) == Some("wait") => Some(
+            Duration::from_secs(crate::bg_tasks::wait_secs(args).saturating_add(5)),
+        ),
         _ => Some(Duration::from_secs(base)),
     }
 }

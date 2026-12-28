@@ -14,6 +14,7 @@ use axum::{
     Json,
 };
 use chrono::Utc;
+use modesty_core::peers::RelayRejection;
 use modesty_core::ModestyRuntime;
 use modesty_peer::{
     decode_compressed_pubkey_bytes, generate_invite_token, seal_envelope, ContactCard,
@@ -1159,10 +1160,12 @@ pub async fn api_peers_send(
                     kind.as_str(),
                     false,
                 );
-                return err_json(
-                    StatusCode::BAD_GATEWAY,
-                    format!("failed to post envelope to peer relay: {e}"),
-                );
+                let why = match e.downcast_ref::<RelayRejection>() {
+                    // Somebody is shut out there. The owner reads this on the phone.
+                    Some(no) if no.status == StatusCode::FORBIDDEN => no.detail.clone(),
+                    _ => format!("failed to post envelope to peer relay: {e}"),
+                };
+                return err_json(StatusCode::BAD_GATEWAY, why);
             }
 
             if let Ok((_, store)) = open_identity_and_store(&data_dir) {

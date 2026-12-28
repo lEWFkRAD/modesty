@@ -2651,20 +2651,13 @@ async fn people_of_a_team_block_each_other() {
     assert_eq!(get(maya, "/api/people").await["blocked"], json!([]));
 }
 
-#[tokio::test]
-async fn a_blocked_contact_does_not_get_through() {
-    use base64::Engine;
-    use std::sync::atomic::Ordering::SeqCst;
-    let relay = TestRelay::start().await;
-    let jo_model = ScriptedModel::new("Tomorrow.");
-    let gateways = people_with(
-        &relay,
-        &[
-            ("Jo", jo_model.clone()),
-            ("Sam", ScriptedModel::new("NO_REPLY")),
-        ],
-    )
-    .await;
+/// Two who know each other already, and their ids.
+async fn jo_and_sam(
+    relay: &TestRelay,
+    jo_model: Arc<ScriptedModel>,
+) -> (Vec<TestGateway>, String, String) {
+    let sam_model = ScriptedModel::new("NO_REPLY");
+    let gateways = people_with(relay, &[("Jo", jo_model), ("Sam", sam_model)]).await;
     let (jo, sam) = (&gateways[0], &gateways[1]);
     let link = get(jo, "/api/people/invite").await["link"].clone();
     yes(sam, "/api/people/join", json!({ "link": link })).await;
@@ -2675,6 +2668,46 @@ async fn a_blocked_contact_does_not_get_through() {
     let active = |v: &Value| person(v).is_some_and(|e| e["state"] == "active");
     let seen = when(sam, "/api/people", "Jo", active).await;
     let jo_id = person(&seen).unwrap()["id"].as_str().unwrap().to_string();
+    (gateways, jo_id, sam_id)
+}
+
+#[tokio::test]
+async fn both_sides_read_in_words_that_the_relay_shut_somebody_out() {
+    let relay = TestRelay::start().await;
+    let (gateways, jo_id, sam_id) = jo_and_sam(&relay, ScriptedModel::new("NO_REPLY")).await;
+    let (jo, sam) = (&gateways[0], &gateways[1]);
+    let by_hand = modesty_relay::RelayStore::open(&relay._dir.path().join("relay.db")).unwrap();
+    assert!(by_hand.shut_out(&sam_id, 1).unwrap());
+
+    for (gw, whom, why) in [
+        (jo, &sam_id, "they cannot be reached on this relay"),
+        (
+            sam,
+            &jo_id,
+            "the people who run this relay have shut you out",
+        ),
+    ] {
+        let path = format!("/api/people/with/{whom}");
+        let (status, said) = post(gw, &path, json!({"text": "Hello"})).await;
+        assert!(!status.is_success());
+        assert_eq!(said["error"], why);
+        let talk = get(gw, &path).await;
+        assert_eq!(talk["messages"], json!([]), "it does not look as if sent");
+    }
+
+    assert!(by_hand.let_in(&sam_id).unwrap());
+    let path = format!("/api/people/with/{sam_id}");
+    yes(jo, &path, json!({"text": "Welcome back"})).await;
+}
+
+#[tokio::test]
+async fn a_blocked_contact_does_not_get_through() {
+    use base64::Engine;
+    use std::sync::atomic::Ordering::SeqCst;
+    let relay = TestRelay::start().await;
+    let jo_model = ScriptedModel::new("Tomorrow.");
+    let (gateways, jo_id, sam_id) = jo_and_sam(&relay, jo_model.clone()).await;
+    let (jo, sam) = (&gateways[0], &gateways[1]);
     let with_sam = format!("/api/people/with/{sam_id}");
     let with_jo = format!("/api/people/with/{jo_id}");
     let words = |v: &Value| v["messages"].as_array().unwrap().len();

@@ -67,6 +67,8 @@ const LINK_RATE_LIMIT_PER_MIN: u32 = 120;
 /// How many reports one address may send.
 const REPORT_RATE_LIMIT_PER_MIN: u32 = 5;
 const SMALL_JSON_BODY_LIMIT: usize = 64 * 1024;
+/// What somebody hears who is shut out.
+const SHUT_OUT: &str = "the people who run this relay have shut you out";
 
 /// Configuration for the `modesty-relay` HTTP/SSE server.
 #[derive(Debug, Clone)]
@@ -191,6 +193,21 @@ impl RelayState {
         }
     }
 
+    /// The answer to give when `peer_id` is shut out, or `None` to go on.
+    fn refuse_shut_out(&self, peer_id: &str, why: &str) -> Option<Response> {
+        match self.store.is_shut_out(peer_id) {
+            Ok(false) => None,
+            Ok(true) => Some(error_response(StatusCode::FORBIDDEN, why)),
+            Err(e) => {
+                tracing::error!("relay is_shut_out error: {e:#}");
+                Some(error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "storage error",
+                ))
+            }
+        }
+    }
+
     /// Obtain (or create) the wakeup notifier for `recipient`'s mailbox.
     fn get_or_create_notifier(&self, recipient: &str) -> Arc<Notify> {
         let mut notifiers = lock_or_recover(&self.notifiers, "notifiers");
@@ -294,8 +311,13 @@ impl RelayState {
     }
 
     /// Authenticate a raw bearer token using SHA-256 + constant-time digest verification.
-    /// Returns `(peer_id, expires_at)` if valid and unexpired.
+    /// Returns `(peer_id, expires_at)` if valid and unexpired, and not shut out since.
     fn authenticate_token(&self, token: &str) -> Option<(String, Instant)> {
+        self.find_session(token)
+            .filter(|(peer_id, _)| self.refuse_shut_out(peer_id, SHUT_OUT).is_none())
+    }
+
+    fn find_session(&self, token: &str) -> Option<(String, Instant)> {
         if token.is_empty() {
             return None;
         }
@@ -342,6 +364,11 @@ impl RelayState {
             map.retain(|_, s| now <= s.expires_at);
             before - map.len()
         };
+
+        // Their open streams wake up, see that they are shut out, and end.
+        for (peer_id, _) in self.store.all_shut_out()? {
+            self.notify_mailbox(&peer_id);
+        }
 
         let cutoff = now
             .checked_sub(Duration::from_secs(RATE_WINDOW_SECS))
@@ -597,6 +624,10 @@ async fn post_auth_challenge(
         );
     }
 
+    if let Some(refusal) = state.refuse_shut_out(&req.peer_id, SHUT_OUT) {
+        return refusal;
+    }
+
     let nonce = random_b64url_32();
     let now = Instant::now();
     let expires_at = now + Duration::from_secs(CHALLENGE_TTL_SECS);
@@ -696,6 +727,10 @@ async fn post_auth_session(
             StatusCode::FORBIDDEN,
             "peer_id is not allowed on this relay",
         );
+    }
+
+    if let Some(refusal) = state.refuse_shut_out(&req.peer_id, SHUT_OUT) {
+        return refusal;
     }
 
     if let Err(e) = verify_relay_auth(
@@ -838,6 +873,13 @@ async fn post_envelope(
             StatusCode::FORBIDDEN,
             "recipient mailbox is not allowed on this relay",
         );
+    }
+
+    if let Some(refusal) = state
+        .refuse_shut_out(&env.from, SHUT_OUT)
+        .or_else(|| state.refuse_shut_out(&env.to, "they cannot be reached on this relay"))
+    {
+        return refusal;
     }
 
     if !state.check_mailbox_rate_limit(&env.to) {
@@ -986,6 +1028,13 @@ async fn get_mailbox_stream(State(state): State<Arc<RelayState>>, headers: Heade
             let notified = notifier.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
+
+            if task_state
+                .refuse_shut_out(&task_peer_id, SHUT_OUT)
+                .is_some()
+            {
+                return;
+            }
 
             // Drain all currently committed envelopes strictly after `last_sent_seq` in
             // ascending `seq_id` order.

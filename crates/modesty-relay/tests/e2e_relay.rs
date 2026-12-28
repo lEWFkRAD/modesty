@@ -23,6 +23,7 @@ use tokio::time::timeout;
 struct TestRelay {
     base_url: String,
     public_host: String,
+    state: Arc<RelayState>,
     _dir: TempDir,
     server_task: JoinHandle<()>,
 }
@@ -52,6 +53,7 @@ impl TestRelay {
         Self {
             base_url: format!("http://{addr}"),
             public_host,
+            state,
             _dir: dir,
             server_task,
         }
@@ -1306,4 +1308,96 @@ async fn reports_come_in_without_signing_in_and_are_limited() {
         !text.contains("127.0.0.1"),
         "where it came from is not kept"
     );
+}
+
+/// The relay runs all the time while somebody is shut out and let in again by hand.
+#[tokio::test]
+async fn somebody_shut_out_reaches_nobody_until_let_in_again() {
+    let relay = TestRelay::start_default().await;
+    let by_hand = modesty_relay::RelayStore::open(&relay._dir.path().join("relay.db")).unwrap();
+    let client = Client::new();
+    let (sam, maya, jo) = (
+        PeerIdentity::generate(),
+        PeerIdentity::generate(),
+        PeerIdentity::generate(),
+    );
+    let note = |from: &PeerIdentity, to: &PeerIdentity| {
+        let payload = InnerPayload {
+            kind: MessageKind::Question,
+            thread_id: "t".to_string(),
+            hop: 0,
+            max_hops: DEFAULT_MAX_HOPS,
+            reply_to: None,
+            subject: None,
+            body: "hello".to_string(),
+            artifacts: Vec::new(),
+            meta: PayloadMeta::default(),
+            card_uri: None,
+            invite_token: None,
+        };
+        seal_envelope(from, to.peer_id(), &to.enc_pk_b64(), &payload, 3600).unwrap()
+    };
+    let send = |env: OuterEnvelope| {
+        let post = client.post(format!("{}/v1/envelopes", relay.base_url));
+        async move { post.json(&env).send().await.unwrap() }
+    };
+    let link = format!("{}/v1/links/abcdefgh12345678", relay.base_url);
+    let wait = Duration::from_secs(5);
+
+    let sams_token = authenticate(&client, &relay, &sam).await;
+    let put = client.put(&link).bearer_auth(&sams_token);
+    let body = json!({"title": "Garden", "sealed": "sealed", "ttl_secs": 3600});
+    assert_eq!(
+        put.json(&body).send().await.unwrap().status(),
+        StatusCode::OK
+    );
+    let waiting = note(&sam, &maya);
+    assert_eq!(send(waiting.clone()).await.status(), StatusCode::ACCEPTED);
+    let mut sams_stream = open_sse(&client, &relay.base_url, &sams_token, None).await;
+
+    assert!(by_hand.shut_out(sam.peer_id(), 1).unwrap());
+
+    // Neither from Sam nor to Sam, and everybody hears why.
+    let refused = send(note(&sam, &maya)).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert!(refused.text().await.unwrap().contains("shut you out"));
+    let refused = send(note(&maya, &sam)).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert!(refused.text().await.unwrap().contains("cannot be reached"));
+    // Sam cannot come in, neither anew nor with what is still open.
+    let asked = request_challenge(&client, &relay.base_url, &sam).await;
+    assert_eq!(asked.status(), StatusCode::FORBIDDEN);
+    let ack = client.post(format!("{}/v1/mailbox/ack", relay.base_url));
+    let ack = ack
+        .bearer_auth(&sams_token)
+        .json(&json!({"msg_ids": ["x"]}));
+    assert_eq!(ack.send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    relay.state.sweep().unwrap();
+    let ended = timeout(wait, sams_stream.next_event(wait * 2)).await;
+    assert!(ended.expect("the stream is over").is_none());
+    assert_eq!(
+        client.get(&link).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+
+    // The others go on, and what waited from Sam does not reach Maya.
+    let from_jo = note(&jo, &maya);
+    assert_eq!(send(from_jo.clone()).await.status(), StatusCode::ACCEPTED);
+    let mayas_token = authenticate(&client, &relay, &maya).await;
+    let mut mayas_stream = open_sse(&client, &relay.base_url, &mayas_token, None).await;
+    let first = mayas_stream.next_event(wait).await.expect("from Jo");
+    assert!(first.data.contains(&from_jo.msg_id));
+
+    assert!(by_hand.let_in(sam.peer_id()).unwrap());
+    authenticate(&client, &relay, &sam).await;
+    assert_eq!(
+        client.get(&link).send().await.unwrap().status(),
+        StatusCode::OK
+    );
+    let later = note(&sam, &maya);
+    assert_eq!(send(later.clone()).await.status(), StatusCode::ACCEPTED);
+    for env in [waiting, later] {
+        let next = mayas_stream.next_event(wait).await.expect("from Sam");
+        assert!(next.data.contains(&env.msg_id));
+    }
 }

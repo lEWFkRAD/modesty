@@ -125,6 +125,10 @@ impl RelayStore {
                 id         INTEGER PRIMARY KEY AUTOINCREMENT,
                 created_at INTEGER NOT NULL,
                 body       TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS shut_out (
+                peer_id    TEXT PRIMARY KEY,
+                created_at INTEGER NOT NULL
             );",
         )
         .context("initialize relay schema")?;
@@ -232,7 +236,8 @@ impl RelayStore {
     }
 
     /// List pending (unexpired) envelopes for `recipient` strictly after `after_seq_id`,
-    /// ordered by ascending `seq_id`, up to `limit` rows.
+    /// ordered by ascending `seq_id`, up to `limit` rows. What somebody sent who is shut out
+    /// now is left out.
     pub fn list_pending(
         &self,
         recipient: &str,
@@ -261,6 +266,7 @@ impl RelayStore {
                 "SELECT seq_id, msg_id, recipient, sender, payload_json, payload_bytes, created_at, expires_at
                  FROM envelopes
                  WHERE recipient = ?1 AND seq_id > ?2 AND expires_at > ?3
+                   AND sender NOT IN (SELECT peer_id FROM shut_out)
                  ORDER BY seq_id ASC
                  LIMIT ?4",
             )
@@ -364,10 +370,12 @@ impl RelayStore {
         Ok(outcome)
     }
 
+    /// The link with this id, unless its time is over or its owner is shut out.
     pub fn get_link(&self, id: &str, now_ts: i64) -> Result<Option<StoredLink>> {
         let conn = lock_or_recover(&self.conn, "relay store");
         conn.query_row(
-            "SELECT title, sealed FROM links WHERE id = ?1 AND expires_at > ?2",
+            "SELECT title, sealed FROM links WHERE id = ?1 AND expires_at > ?2
+               AND owner NOT IN (SELECT peer_id FROM shut_out)",
             params![id, now_ts],
             |r| {
                 Ok(StoredLink {
@@ -451,6 +459,79 @@ impl RelayStore {
         .context("sweep old reports")
     }
 
+    /// Take nothing more from `peer_id` and bring them nothing more. Nothing is deleted, so
+    /// [`Self::let_in`] can undo it. `false` when they were shut out already.
+    pub fn shut_out(&self, peer_id: &str, now_ts: i64) -> Result<bool> {
+        let conn = lock_or_recover(&self.conn, "relay store");
+        let new = conn
+            .execute(
+                "INSERT OR IGNORE INTO shut_out (peer_id, created_at) VALUES (?1, ?2)",
+                params![peer_id, now_ts],
+            )
+            .context("shut somebody out")?;
+        Ok(new == 1)
+    }
+
+    /// Undo [`Self::shut_out`]. `false` when they were not shut out.
+    pub fn let_in(&self, peer_id: &str) -> Result<bool> {
+        let mut conn = lock_or_recover(&self.conn, "relay store");
+        let tx = conn.transaction().context("begin let-in transaction")?;
+        let gone = tx
+            .execute("DELETE FROM shut_out WHERE peer_id = ?1", params![peer_id])
+            .context("let somebody in")?;
+        if gone == 1 {
+            // Others have read past what waited in the meantime, so it goes to the end.
+            let (last, first): (i64, Option<i64>) = tx
+                .query_row(
+                    "SELECT (SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence
+                              WHERE name = 'envelopes'),
+                            (SELECT MIN(seq_id) FROM envelopes WHERE sender = ?1)",
+                    params![peer_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .context("find what waited")?;
+            if let Some(first) = first {
+                tx.execute(
+                    "UPDATE envelopes SET seq_id = seq_id + ?2 WHERE sender = ?1",
+                    params![peer_id, last + 1 - first],
+                )
+                .context("move what waited to the end")?;
+                tx.execute(
+                    "UPDATE sqlite_sequence SET seq = (SELECT MAX(seq_id) FROM envelopes)
+                      WHERE name = 'envelopes'",
+                    [],
+                )
+                .context("keep the numbers growing")?;
+            }
+        }
+        tx.commit().context("commit let-in")?;
+        Ok(gone == 1)
+    }
+
+    pub fn is_shut_out(&self, peer_id: &str) -> Result<bool> {
+        let conn = lock_or_recover(&self.conn, "relay store");
+        conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM shut_out WHERE peer_id = ?1)",
+            params![peer_id],
+            |r| r.get(0),
+        )
+        .context("look up who is shut out")
+    }
+
+    /// Everybody who is shut out and since when, the oldest first.
+    pub fn all_shut_out(&self) -> Result<Vec<(String, i64)>> {
+        let conn = lock_or_recover(&self.conn, "relay store");
+        let mut find = conn
+            .prepare("SELECT peer_id, created_at FROM shut_out ORDER BY created_at, peer_id")
+            .context("prepare who is shut out")?;
+        let all = find
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .context("read who is shut out")?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .context("read who is shut out")?;
+        Ok(all)
+    }
+
     /// Delete all envelopes whose `expires_at <= now_ts`.
     pub fn sweep_expired(&self, now_ts: i64) -> Result<usize> {
         let conn = lock_or_recover(&self.conn, "relay store");
@@ -527,6 +608,45 @@ mod tests {
             "its time is over"
         );
         assert_eq!(store.sweep_links(200).unwrap(), 2);
+    }
+
+    #[test]
+    fn what_waited_comes_after_everything_else_once_somebody_is_let_in() {
+        let store = RelayStore::open_in_memory().unwrap();
+        let quota = MailboxQuota {
+            ttl_secs: 3600,
+            max_msgs: 10,
+            max_bytes: 1024,
+        };
+        let send = |from: &str, id: &str| match store
+            .enqueue_at("maya", from, id, "{}", quota, 100)
+            .unwrap()
+        {
+            EnqueueOutcome::Stored { seq_id } => seq_id,
+            other => panic!("expected Stored, got {other:?}"),
+        };
+        let read = |after: i64| -> Vec<(i64, String)> {
+            let all = store.list_pending_at("maya", after, 10, 150).unwrap();
+            all.into_iter().map(|e| (e.seq_id, e.msg_id)).collect()
+        };
+        let ids = |after: i64| -> Vec<String> { read(after).into_iter().map(|e| e.1).collect() };
+
+        send("sam", "sam-1");
+        send("jo", "jo-1");
+        send("sam", "sam-2");
+        assert!(store.shut_out("sam", 100).unwrap());
+        assert!(!store.shut_out("sam", 101).unwrap(), "already");
+        assert!(store.is_shut_out("sam").unwrap() && !store.is_shut_out("jo").unwrap());
+        assert_eq!(store.all_shut_out().unwrap(), [("sam".to_string(), 100)]);
+        assert_eq!(ids(0), ["jo-1"]);
+        let seen = send("jo", "jo-2");
+
+        assert!(store.let_in("sam").unwrap());
+        assert!(!store.let_in("sam").unwrap());
+        assert_eq!(ids(seen), ["sam-1", "sam-2"], "in order, and not missed");
+        let last = read(seen).last().unwrap().0;
+        assert!(send("jo", "jo-3") > last);
+        assert_eq!(ids(0), ["jo-1", "jo-2", "sam-1", "sam-2", "jo-3"]);
     }
 
     #[test]

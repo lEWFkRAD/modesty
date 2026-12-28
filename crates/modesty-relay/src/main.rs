@@ -1,10 +1,11 @@
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use modesty_peer::is_valid_peer_id_shape;
 use modesty_relay::{
     build_router, show_reports, spawn_sweeper, RelayConfig, RelayState, RelayStore,
 };
@@ -52,6 +53,72 @@ struct Cli {
     /// Delete the report with this number, then stop
     #[arg(long, value_name = "NUMBER")]
     forget_report: Option<i64>,
+
+    /// Take nothing more from this person and bring them nothing more, then stop. Works while
+    /// the relay runs, and `--let-in` undoes it
+    #[arg(long, value_name = "PEER_ID")]
+    shut_out: Option<String>,
+
+    /// Let somebody in again who was shut out, then stop
+    #[arg(long, value_name = "PEER_ID", conflicts_with = "shut_out")]
+    let_in: Option<String>,
+
+    /// Print who is shut out, then stop
+    #[arg(long)]
+    show_shut_out: bool,
+}
+
+/// What is done to the database by hand. `false` when nothing of it was asked for.
+fn run_by_hand(cli: &Cli, db_path: &Path) -> Result<bool> {
+    let asked = cli.show_reports
+        || cli.show_shut_out
+        || cli.forget_report.is_some()
+        || cli.shut_out.is_some()
+        || cli.let_in.is_some();
+    if !asked {
+        return Ok(false);
+    }
+    anyhow::ensure!(db_path.exists(), "no database at {}", db_path.display());
+    let store = RelayStore::open(db_path)?;
+    if let Some(id) = cli.forget_report {
+        anyhow::ensure!(store.forget_report(id)?, "there is no report {id}");
+        println!("Report {id} is deleted.");
+    }
+    if let Some(who) = &cli.shut_out {
+        anyhow::ensure!(
+            is_valid_peer_id_shape(who),
+            "that is not an id; it starts with m1_ and stands in the report"
+        );
+        if store.shut_out(who, chrono::Utc::now().timestamp())? {
+            println!("{who} is shut out.");
+        } else {
+            println!("{who} was shut out already.");
+        }
+        println!(
+            "Nobody on this relay gets anything from them, and they get nothing. The links to \
+             their teams do not work, and those teams stand still. Their own Modesty goes on \
+             working for them. With a new identity they are a stranger, who needs a new \
+             invitation. To undo it: --let-in {who}"
+        );
+    }
+    if let Some(who) = &cli.let_in {
+        anyhow::ensure!(store.let_in(who)?, "{who} is not shut out");
+        println!("{who} is let in again. What still waits from them arrives within an hour.");
+    }
+    if cli.show_reports {
+        print!("{}", show_reports(&store)?);
+    }
+    if cli.show_shut_out {
+        let all = store.all_shut_out()?;
+        if all.is_empty() {
+            println!("Nobody is shut out.");
+        }
+        for (who, since) in all {
+            let since = chrono::DateTime::from_timestamp(since, 0).unwrap_or_default();
+            println!("{who} since {}", since.format("%Y-%m-%d %H:%M UTC"));
+        }
+    }
+    Ok(true)
 }
 
 fn resolve_arg_or_env(cli_val: String, default_val: &str, env_key: &str) -> String {
@@ -97,32 +164,23 @@ fn parse_allowed_peers(raw: Option<String>) -> Option<HashSet<String>> {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
 
+    let db_path = if cli.db == Path::new("./relay.db") {
+        match std::env::var("RELAY_DB") {
+            Ok(v) if !v.trim().is_empty() => PathBuf::from(v.trim()),
+            _ => cli.db.clone(),
+        }
+    } else {
+        cli.db.clone()
+    };
+
+    if run_by_hand(&cli, &db_path)? {
+        return Ok(());
+    }
+
     let bind_raw = resolve_arg_or_env(cli.bind, "127.0.0.1:8795", "RELAY_BIND");
     let bind_addr: SocketAddr = bind_raw
         .parse()
         .with_context(|| format!("invalid bind address '{bind_raw}'"))?;
-
-    let db_path = if cli.db == std::path::Path::new("./relay.db") {
-        match std::env::var("RELAY_DB") {
-            Ok(v) if !v.trim().is_empty() => PathBuf::from(v.trim()),
-            _ => cli.db,
-        }
-    } else {
-        cli.db
-    };
-
-    if cli.show_reports || cli.forget_report.is_some() {
-        anyhow::ensure!(db_path.exists(), "no database at {}", db_path.display());
-        let store = RelayStore::open(&db_path)?;
-        if let Some(id) = cli.forget_report {
-            anyhow::ensure!(store.forget_report(id)?, "there is no report {id}");
-            println!("Report {id} is deleted.");
-        }
-        if cli.show_reports {
-            print!("{}", show_reports(&store)?);
-        }
-        return Ok(());
-    }
 
     let public_host = resolve_arg_or_env(cli.public_host, "localhost", "RELAY_PUBLIC_HOST");
     let allowed_peers = parse_allowed_peers(cli.allowed_peers);

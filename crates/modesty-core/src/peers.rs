@@ -252,10 +252,14 @@ pub async fn relay_post_envelope(
         .with_context(|| format!("POST {base}/v1/envelopes failed"))?;
     let status = resp.status();
     if !status.is_success() {
-        let err_body = resp.text().await.unwrap_or_default();
+        let body = resp.text().await.unwrap_or_default();
+        // A relay says why in words; whatever else answered is kept as it is.
+        let words = serde_json::from_str::<Value>(&body)
+            .ok()
+            .and_then(|v| Some(v["error"].as_str()?.to_string()));
         return Err(RelayRejection {
             status,
-            detail: err_body.chars().take(240).collect(),
+            detail: words.unwrap_or(body).chars().take(240).collect(),
         }
         .into());
     }

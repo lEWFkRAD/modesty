@@ -160,13 +160,18 @@ To claim a mailbox for `peer_id` without passwords:
 6. **`POST /v1/reports`**
    - Somebody reports a person, or something Modesty wrote. Needs no token, so that every phone can do it.
    - Body: `about` (`person` or `answer`), `reason` (`hate`, `sexual`, `child`, `danger`, `spam`, `false`, `other`), and optionally `note`, `who_id`, `who_name`, `place_id`, `place_name`, `quotes` (`[{text, at}]`) and `app`. At most 128 KiB.
-   - This is the one thing the relay can read. It holds only what the person chose to show, and not the address it came from. Reports are deleted after a year. `modesty-relay --show-reports` prints them, `--forget-report NUMBER` deletes one.
+   - This is the one thing the relay can read. It holds only what the person chose to show, and not the address it came from. Reports are deleted after a year. `modesty-relay --show-reports` prints them, `--forget-report NUMBER` deletes one. What can be done about a person stands in 5.3.
    - With `relay_reports_db = "/path/to/relay.db"` in the config of the Modesty on the same computer, its owner is told in the Main chat within a minute, and on the iPhone. The line says how many reports came in, whether each is about a person or an answer, and the reason. What people wrote is left out on purpose: strangers can send reports, and the model in the Main chat has tools. After a line the next one comes an hour later at the earliest.
 
 ### 5.3 Abuse & Quota Controls on Relay
 
 - Optional `RELAY_ALLOWED_PEERS` or invite-token registration gate for private/firm relays.
 - Per-IP sliding-window rate limit on `POST /v1/envelopes` (default 30 req/min), on signing in (120 requests a minute, which is 60 sign-ins) and on opening a link (120 a minute). Both of these are that high because a whole club can sit behind one address, together with the computer its team lives on. On `POST /v1/reports` it is 5 a minute, and at most 5,000 reports wait to be read.
+- One person can be shut out: `modesty-relay --shut-out PEER_ID`, with the id from the report. `--let-in PEER_ID` undoes it and `--show-shut-out` lists them. All three work while the relay runs.
+  - They cannot sign in, and an open stream ends within a minute. Envelopes from them and to them get `403`, what still waits from them is held back, and the links to their teams stop working. A team that lives on their computer stands still for everybody in it.
+  - Nothing is deleted. Once they are let in, what has not run out in the meantime is delivered after everything else.
+  - It is about one identity. The tunnel between a phone and its own computer uses another one, so their own Modesty goes on working for them. Somebody who starts again with a new identity is a stranger to everybody and needs a new invitation.
+  - A report is what a stranger wrote, and the id in it can be somebody else's. On a computer where Modesty may run commands, put `"--shut-out"` and `"--let-in"` in `confirm_command_patterns`, so that a person decides each time.
 - Per-recipient mailbox cap (500 messages / 32 MiB) and hard 7-day TTL sweeper.
 - Optional recipient-signed sender allowlist digest pushed to the relay later (v1.1) so spam from unknown senders is rejected at the relay edge before consuming mailbox quota.
 

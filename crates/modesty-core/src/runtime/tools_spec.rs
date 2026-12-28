@@ -386,6 +386,27 @@ impl ModestyRuntime {
                 json!({
                     "type": "function",
                     "function": {
+                        "name": "project",
+                        "description": "Projects in which helpers do the work: a goal is split into steps, helpers work on them side by side, and each step is checked before it counts. Use it when the user wants a project started, asks how one stands, or answers a question of one. Actions: list, read (steps, results, notes), start (name, goal, folder; makes the project if it is new), go, pause, note (tell every helper something), answer (what the user says to a step that needs them).",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "action": {"type": "string", "enum": ["list", "read", "start", "go", "pause", "note", "answer"]},
+                                "project": {"type": "string", "description": "Name of the project (all but list)"},
+                                "goal": {"type": "string", "description": "What has to be there at the end, with everything the user said about it (start)"},
+                                "folder": {"type": "string", "description": "Whole path of the folder to work in (start). Leave it out for a new folder"},
+                                "check": {"type": "string", "description": "Command that has to end well before a step counts, for example cargo test (start, optional)"},
+                                "go": {"type": "boolean", "description": "Start right after the plan. Only when the user asked for the work itself and not only for a plan (start)"},
+                                "step": {"type": "string", "description": "Title of the step (answer)"},
+                                "text": {"type": "string", "description": "What to tell the helpers (note, answer)"}
+                            },
+                            "required": ["action"]
+                        }
+                    }
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
                         "name": "other_work",
                         "description": "List what the user's other chats are doing right now (request, current step, changed files, subagents) and what they finished lately. Also lists this chat's own subagents.",
                         "parameters": {
@@ -767,6 +788,7 @@ impl ModestyRuntime {
         "search_session",
         "read_session",
         "other_work",
+        "project",
         "hindsight_retain",
         "hindsight_reflect",
         "hindsight_thoughts",
@@ -792,6 +814,7 @@ impl ModestyRuntime {
             "tailscale_site" => c.sites_enabled,
             "peer_list" | "peer_message" => c.peers_enabled,
             "loop_track" => c.proactivity_enabled,
+            "project" => crate::project_work::enabled(self),
             "self_rebuild" => c.self_modify_enabled,
             _ => true,
         }

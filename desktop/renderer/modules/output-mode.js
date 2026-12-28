@@ -233,6 +233,8 @@
     body_state: { fallback: 'Checking system status', category: 'checked_system', useBase: false },
     session_stats: { fallback: 'Checking system status', category: 'checked_system', useBase: false },
     other_work: { fallback: 'Checking your other chats', category: 'checked_system', useBase: false },
+    project: { fallback: 'Working with your project', category: 'checked_system', useBase: false },
+    project_note: { fallback: 'Telling the other helpers', category: 'updated_notes', useBase: false },
     load_skill: { fallback: 'Loading tool help', category: 'checked_system', useBase: false },
     skills_list: { fallback: 'Loading tool help', category: 'checked_system', useBase: false },
     skill_view: { fallback: 'Loading tool help', category: 'checked_system', useBase: false },

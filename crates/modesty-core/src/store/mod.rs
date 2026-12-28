@@ -4,6 +4,7 @@
 //! - [`loops`]: scoped open loops, commitments, and automatic staleness decay
 //! - [`todos`]: per-session todo checklist persistence
 //! - [`prompt_pins`]: notes pinned into earlier messages, kept across restarts
+//! - [`project_work`]: the goal, the steps and the notes of projects that Modesty works on
 //! - [`assets`]: the pieces of work Modesty makes, with versions and stored copies
 //! - [`transcript`]: the chat view of a session, in pages, with pictures as references
 //! - [`subagents`]: durable subagent run trace & restart reconciliation
@@ -14,6 +15,7 @@
 
 mod assets;
 mod loops;
+mod project_work;
 mod prompt_pins;
 mod sentinel;
 mod sessions;
@@ -29,6 +31,7 @@ pub use assets::{
     AssetQuery, AssetVersion, CraftSource, CraftStep, CraftUse, MAX_ASSET_BLOB_BYTES,
 };
 pub use loops::{NewOpenLoop, OpenLoop};
+pub use project_work::{Step, StepState, Work, WorkNote, WorkState};
 pub use sentinel::SentinelSuppressionRule;
 pub(crate) use sessions::derive_session_title_from_prompt;
 pub(crate) use subagent_requests::{RunOwner, SubagentMessage};
@@ -397,6 +400,7 @@ impl SessionStore {
             );",
         )?;
         conn.execute_batch(assets::ASSETS_SCHEMA)?;
+        conn.execute_batch(project_work::PROJECT_WORK_SCHEMA)?;
         conn.execute_batch(prompt_pins::PROMPT_PINS_SCHEMA)?;
         conn.execute_batch(subagent_requests::SUBAGENT_REQUESTS_SCHEMA)?;
         conn.execute_batch(turn_activity::TURN_ACTIVITY_SCHEMA)?;

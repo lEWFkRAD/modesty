@@ -11,7 +11,7 @@
 
   const routeOf = (card) => {
     if (card.type === 'message') return { kind: 'person', id: card.person };
-    if (['draft', 'project', 'request'].includes(card.type) && card.project) return { kind: card.room ? 'team' : 'project', id: card.project };
+    if (['draft', 'project', 'request', 'work'].includes(card.type) && card.project) return { kind: card.room ? 'team' : 'project', id: card.project };
     return card.type === 'draft' && card.person ? { kind: 'person', id: card.person } : null;
   };
 
@@ -24,6 +24,7 @@
       case 'request': return `${name} asks you`;
       case 'project': return card.tagged_by ? `${card.tagged_by} tagged you in ${card.title || 'a project'}` : card.title || 'Project';
       case 'knock': return `${name} wants to come in to ${card.title || 'your team'}`;
+      case 'work': return { needs_you: `${card.title} needs you`, planned: `The plan for ${card.title} is ready` }[card.state] || `${card.title} is done`;
       default: return name;
     }
   }
@@ -31,7 +32,7 @@
     if (card.type === 'message') return (card.texts || []).join('\n');
     if (card.type === 'draft') return card.question?.text || card.text || '';
     if (card.type === 'project') return card.line || '';
-    return card.type === 'request' || card.type === 'knock' ? card.text || '' : '';
+    return ['request', 'knock', 'work'].includes(card.type) ? card.text || '' : '';
   }
 
   /** One card: who, what, and the keys to deal with it. */
@@ -55,15 +56,16 @@
         keys.add('Change', edit, quick);
       }
       if (card.type === 'draft') keys.add('Delete', () => board.throwAway(card));
-    } else if (card.type === 'project') keys.add('Open', () => { go(route); return ''; }, { main: true, wait: '' });
+    } else if (card.type === 'work') keys.add(card.state === 'needs_you' ? 'Answer' : 'Look at it', () => { if (card.state === 'finished') board.putOff(card); go(route); return ''; }, { main: true, wait: '' });
+    else if (card.type === 'project') keys.add('Open', () => { go(route); return ''; }, { main: true, wait: '' });
     else {
       keys.add({ join: 'Join', knock: 'Let in', request: 'Done' }[card.type] || 'Yes', () => board.answer(card, true), main);
       keys.add(card.type === 'request' ? 'Can\u2019t' : 'No', () => board.answer(card, false));
     }
-    if (['message', 'request', 'project'].includes(card.type) || card.question) keys.add('Not now', () => { board.putOff(card); return ''; }, quick);
+    if (['message', 'request', 'project', 'work'].includes(card.type) || card.question) keys.add('Not now', () => { board.putOff(card); return ''; }, quick);
 
     const picture = card.question ? face(card.question.who || card.question.name, card.question.name, 34)
-      : card.type === 'project' || card.type === 'join' ? badge(card.project || name, card.title || '', card.room, null, 34) : face(card.person || name, name, 34);
+      : ['project', 'join', 'work'].includes(card.type) ? badge(card.project || name, card.title || '', card.room, null, 34) : face(card.person || name, name, 34);
     const head = [
       h('span.people-card-head', null, picture,
         h('span.people-card-who', null, h('strong', null, headlineOf(card)), others > 0 && h('small', null, `${others} more after this`)), h('time', null, Core.shortTime(card.at))),

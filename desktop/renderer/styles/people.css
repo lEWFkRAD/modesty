@@ -98,7 +98,8 @@ button.people-card-top { cursor: pointer; }
 .people-tab[aria-selected="true"] { border-bottom-color: var(--accent); color: var(--text) !important; font-weight: 600; }
 .people-tab small { margin-left: 6px; color: var(--accent); font-size: 12px; }
 .people-side { flex: 1; min-width: 0; overflow-y: auto; padding: 14px 16px 28px; }
-.people-page[data-tab="chat"] .people-side { display: none; }
+.people-page:is([data-tab="chat"], [data-tab="work"]) .people-side { display: none; }
+.people-page:not([data-tab="work"]) .people-work { display: none; }
 .people-page.is-open:not([data-tab="chat"]) .people-main { display: none; }
 .people-page[data-tab="todo"] .people-part:not([data-part="todo"]),
 .people-page[data-tab="photos"] .people-part:not([data-part="photos"]),
@@ -106,11 +107,55 @@ button.people-card-top { cursor: pointer; }
 .people-page[data-tab="projects"] .people-part:is([data-part="people"]) { display: none; }
 .people-page:not([data-tab="chat"]) .people-nextslot { display: none; }
 @container people (min-width: 860px) {
-  .people-tabs { display: none; }
+  .people-page:not(.can-work) .people-tabs, .people-tab.is-beside { display: none; }
+  .people-page.can-work .people-tabs { gap: 4px; padding: 0 16px; }
+  .people-page.can-work .people-tab { flex: none; padding: 9px 12px 7px; }
   .people-page.is-group .people-nextslot { display: block; }
   .people-page .people-side, .people-page[data-tab] .people-side { display: block; flex: 0 0 304px; border-left: 1px solid var(--border); }
-  .people-page.is-group .people-cols .people-main { display: flex; }
+  .people-page.is-group:not([data-tab="work"]) .people-cols .people-main { display: flex; }
 }
+
+/* ── What Modesty does in a project ───────────────────────────────────── */
+.people-work { min-width: 0; }
+.people-work-in { display: grid; gap: 18px; max-width: 780px; margin: 0 auto; padding: 20px 20px 32px; }
+.people-work h3 { margin: 0; font-size: 13.5px; font-weight: 600; }
+.people-work-form { display: grid; gap: 12px; }
+.people-work-form > h3 { font-size: 16px; }
+.people-work-form label { display: grid; gap: 5px; color: var(--text-muted); font-size: 13px; }
+.people-work-form label .people-field { color: var(--text); font-size: 14px; }
+.people-work-more[hidden], .people-work-form .people-link[hidden] { display: none; }
+.people-work-top { display: grid; gap: 9px; }
+.people-work-goal { margin: 0; font-size: 15px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.people-work-state { display: flex; align-items: baseline; gap: 10px; }
+.people-work-state strong { font-weight: 600; }
+.people-work-state span { color: var(--text-muted); font-size: 13px; }
+.people-work-top[data-state="needs_you"] .people-work-state strong { color: var(--accent); }
+.people-bar { height: 4px; border-radius: 2px; background: var(--bg-hover); overflow: hidden; }
+.people-bar i { display: block; height: 100%; background: var(--accent); }
+.people-work-note { margin: 0; line-height: 1.45; }
+.people-work-place { overflow-wrap: anywhere; user-select: text; }
+.people-steps:empty, .people-worknotes:empty { display: none; }
+.people-step { border-bottom: 1px solid var(--border); }
+.people-step:first-child { border-top: 1px solid var(--border); }
+.people-step-row { display: flex; align-items: flex-start; gap: 12px; width: 100%; padding: 10px 4px; border: none; background: none; text-align: left; }
+.people-step-row:hover:not(:disabled) { background: var(--bg-hover); }
+.people-step-mark { display: inline-grid; place-items: center; flex: none; width: 19px; height: 19px; margin-top: 1px; border: 1.5px solid var(--text-dim); border-radius: 50%; color: var(--accent-fg); font-style: normal; font-size: 12px; font-weight: 700; }
+.people-step[data-state="done"] .people-step-mark { border-color: var(--accent); background: var(--accent); }
+.people-step[data-state="stuck"] .people-step-mark { border-color: var(--accent); color: var(--accent); }
+.people-step:is([data-state="working"], [data-state="checking"]) .people-step-mark { border-color: var(--accent); border-right-color: transparent; animation: people-turn 1.4s linear infinite; }
+@keyframes people-turn { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .people-step .people-step-mark { animation: none !important; } }
+.people-step-words { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.people-step-words strong { font-weight: 500; line-height: 1.4; overflow-wrap: anywhere; }
+.people-step-words small { color: var(--text-muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.people-step[data-state="skipped"] strong { color: var(--text-muted); text-decoration: line-through; }
+.people-step-more, .people-step-ask { display: grid; gap: 8px; margin: 0 4px 14px 35px; }
+.people-step-more h4 { margin: 4px 0 -4px; color: var(--text-muted); font-size: 12px; font-weight: 600; }
+.people-step-more p, .people-step-ask p { margin: 0; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.people-step-files { font-family: var(--font-mono); font-size: 12.5px; }
+.people-worknotes { display: grid; gap: 10px; }
+.people-worknote { margin: 0; line-height: 1.45; overflow-wrap: anywhere; }
+.people-worknote small { display: block; color: var(--text-muted); font-size: 12px; }
 
 /* ── Beside the chat ──────────────────────────────────────────────────── */
 .people-part { margin-bottom: 22px; }
@@ -232,4 +277,4 @@ html body .people-box textarea:is(:focus, :focus-visible) { outline: none !impor
 .people-look { display: block; max-width: 100%; max-height: 100%; margin: auto; object-fit: contain; border-radius: 8px; min-height: 0; }
 .people-page-frame { height: 100%; border-radius: 8px; }
 .people-text { margin: 0; padding: 12px; overflow: auto; border-radius: 8px; background: var(--code-bg); font-family: var(--font-mono); font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
-:is(.people-row, .people-card-top, .people-key, .people-tab, .people-plus, .people-todo-tick, .people-who, .people-thumb, .people-shot, .people-file, .people-choice, .people-link, .people-send, .people-bubble.is-pale):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+:is(.people-row, .people-card-top, .people-key, .people-tab, .people-plus, .people-todo-tick, .people-who, .people-thumb, .people-shot, .people-file, .people-choice, .people-link, .people-send, .people-step-row, .people-bubble.is-pale):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

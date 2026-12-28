@@ -30,6 +30,7 @@ pub mod people;
 pub mod pro_billing;
 pub mod pro_connectors;
 pub mod pro_hosting;
+mod project_work;
 mod push;
 mod routes;
 mod sse_coalesce;
@@ -805,6 +806,18 @@ pub fn build_router_with_state(state: AppState) -> Router {
             post(people::api_project_answers),
         )
         .route(
+            "/api/people/projects/{project_id}/work",
+            post(project_work::api_work_begin),
+        )
+        .route(
+            "/api/people/projects/{project_id}/work/{what}",
+            post(project_work::api_work_do),
+        )
+        .route(
+            "/api/people/projects/{project_id}/work/steps/{step_id}",
+            post(project_work::api_work_step),
+        )
+        .route(
             "/api/people/projects/{project_id}/rename",
             post(people::api_project_rename),
         )
@@ -891,6 +904,7 @@ async fn extension_gate(
 pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<()> {
     let state = AppState::new(runtime.clone());
     autostart_configured_gateways_with_state(state.clone()).await;
+    tokio::spawn(modesty_core::project_work::run(runtime.clone()));
     let sites_boot_rt = runtime.clone();
     tokio::spawn(async move {
         if !sites_boot_rt.config.extension_controls.sites_enabled {

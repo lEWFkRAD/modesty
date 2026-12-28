@@ -132,10 +132,10 @@ test('extractBasename handles paths, quotes, trailing slashes, clipping, flags, 
   assert.equal(api.extractBasename(null), '');
 });
 
-test('STE-100 mapping covers all 47 BuiltinTool variants, all aliases, and unknown fallback', () => {
+test('STE-100 mapping covers all 49 BuiltinTool variants, all aliases, and unknown fallback', () => {
   const { api } = loadInMockBrowser();
   const builtinTools = readAllBuiltinToolNames();
-  assert.equal(builtinTools.length, 47, 'Expected 47 BuiltinTool variants in builtin_tools.rs');
+  assert.equal(builtinTools.length, 49, 'Expected 49 BuiltinTool variants in builtin_tools.rs');
 
   const aliases = [
     'fs_inspect',

@@ -110,8 +110,8 @@
   const plusRow = (words, act) => h('button.people-plus', { onclick: act }, icon('Plus', 18), h('span', null, words));
   const news = (entry) => (entry.unread > 0 ? h('b.people-news', { 'aria-label': `${entry.unread} new` }, Core.badgeOf(entry)) : null);
 
-  function chatRow(entry, { isInside = false, size = 34 } = {}) {
-    return h(`button.people-row${isInside ? '.is-inside' : ''}${entry.unread > 0 ? '.is-new' : ''}`, { onclick: () => go({ kind: Core.kindOf(entry), id: entry.id }) },
+  function chatRow(entry, { isInside = false, isNew = entry.unread > 0, size = 34 } = {}) {
+    return h(`button.people-row${isInside ? '.is-inside' : ''}${isNew ? '.is-new' : ''}`, { onclick: () => go({ kind: Core.kindOf(entry), id: entry.id }) },
       faceOf(entry, size),
       h('span.people-row-main', null, h('span.people-row-top', null, h('strong', null, entry.name), h('time', null, Core.listTime(entry.at))), h('span.people-row-line', null, h('span', null, Core.lineOf(entry)), news(entry))));
   }
@@ -162,13 +162,17 @@
         const wrong = board.isMissing ? 'This Modesty is too old for People. Update it first.' : board.problem;
         sync(slot, wrong ? [problem(wrong)] : home ? [] : [quiet('One moment')]);
         // Who wants in stays until there is an answer. Everything else can be put off.
-        const waiting = board.isMissing ? [] : board.cards().filter((c) => ['connect', 'join', 'knock'].includes(c.type) || !board.later.has(c.id));
+        const all = board.isMissing ? [] : board.cards().filter((c) => ['connect', 'join', 'knock'].includes(c.type) || !board.later.has(c.id));
+        // What Modesty finished waits for nothing. Its row says so, and stands out until the owner looked.
+        const isDone = (c) => c.type === 'work' && c.state === 'finished';
+        const waiting = all.filter((c) => !isDone(c));
+        const fresh = new Set(all.filter(isDone).map((c) => c.project));
         sync(cards, keepCards.make([...waiting.map((card) => [card.id, card, () => SM.PeopleCards.cardView(card)]),
           // Only next to the open list of chats, which says the rest already.
           home?.list.length > 0 && !waiting.length && ['calm', 0, () => h('div.people-calm', null, note('Nothing waits for you', 'Pick a chat on the left, or start something new.'))]]));
         const list = (home?.list || []).filter((e) => e.state !== 'asks');
         sync(rows, keepRows.make([
-          ...Core.arrangeRows(list).map(({ entry, isInside }) => [entry.id, [entry, isInside, Core.listTime(entry.at)], () => chatRow(entry, { isInside })]),
+          ...Core.arrangeRows(list).map(({ entry, isInside }) => [entry.id, [entry, isInside, Core.listTime(entry.at), fresh.has(entry.id)], () => chatRow(entry, { isInside, isNew: entry.unread > 0 || fresh.has(entry.id) })]),
           home && !list.length && ['none', 0, () => note('Nobody here yet', 'Your family, a club, the office: one chat for everybody, and all your projects inside.',
             key('New team', () => Sheets.start('team'), { main: true }), key('Invite someone', () => Sheets.invite(null)), key('I got a link', Sheets.paste))],
         ]));
@@ -291,10 +295,15 @@
     const foot = h('div');
     const side = h('aside.people-side');
     const el = h('div.people-page.is-group', { 'data-tab': 'chat' }, head, tabs, next, h('div.people-cols', null, h('div.people-main', null, area.el, slot, foot), side));
+    /** To-dos that Modesty works on stand on the page of the work already. */
+    const isStep = (t) => p.work?.steps.some((s) => s.id === t.id) === true;
     const keepHead = keeper();
     const keepTabs = keeper();
     const keepNext = keeper();
     const parts = [todoPart(), projectsPart(), piecesPart(), membersPart()];
+    const work = SM.PeopleWork.workPart({ id, keeper, host, post });
+    /** Opens at the work, or at the chat when somebody wrote. After that it stays where the owner goes. */
+    let isPlaced = false;
     const sending = [];
     let p = board.projects.get(id) || null;
     let box = null;
@@ -389,7 +398,11 @@
         { text: p.room ? 'Ask Modesty about this team' : 'Ask Modesty about this project', icon: 'Bubble', act: () => box.write(box.text.value.trim() ? '' : canTag ? '@Modesty ' : 'Modesty, ') },
       ];
     }
-    function setTab(tab) { el.dataset.tab = tab; drawTabs(); }
+    function setTab(tab) { isPlaced = true; el.dataset.tab = tab; drawTabs(); }
+    async function handOver(t) {
+      const failed = await tell(post(`/work/steps/${board.seg(t.id)}`, { what: 'take', text: t.text }));
+      if (!failed) setTab('work');
+    }
 
     // What stands beside the chat. Each part is made once and then only changed.
 
@@ -416,6 +429,7 @@
       const todoRow = (t) => {
         const who = h(`button.people-who${t.who ? '' : '.is-open'}`, { 'aria-label': `Who does ${t.text}: ${t.who_name || 'nobody yet'}`, onclick: () => menu(who, [
           ...p.people.filter((x) => x.joined).map((x) => ({ text: x.you ? 'I do it' : `${x.name} does it`, act: () => setTodo(t, { who: x.id }) })),
+          p.can_work && p.work?.state !== 'planning' && { text: 'Modesty does it', act: () => handOver(t) },
           t.who && { text: 'Nobody yet', act: () => setTodo(t, { who: '' }) },
           { text: 'Take it off the list', act: () => setTodo(t, { removed: true }) },
         ]) }, t.who_name || 'Who?');
@@ -425,9 +439,9 @@
       };
       one.list.append(open, h('div.people-add', null, icon('Plus', 18), add), toggle, done);
       one.draw = () => {
-        const all = p.todos || [];
+        const all = (p.todos || []).filter((t) => !isStep(t));
         const finished = all.filter((t) => t.done);
-        const people = p.people.map((x) => [x.id, x.joined]);
+        const people = [p.can_work, p.work?.state === 'planning', ...p.people.map((x) => [x.id, x.joined])];
         // A team shows its own list only when there is one.
         one.el.hidden = p.room && !all.length;
         one.el.firstChild.textContent = p.room ? 'For the whole team' : 'To do';
@@ -499,10 +513,11 @@
     // Drawing it all
 
     function drawTabs() {
-      const open = (p?.todos || []).filter((t) => !t.done).length;
+      const open = (p?.todos || []).filter((t) => !t.done && !isStep(t)).length;
+      const stuck = (p?.work?.steps || []).filter((s) => s.state === 'stuck').length;
       const all = p?.state !== 'active' ? [] : p.room ? [['chat', 'Chat'], ['projects', 'Projects', (p.projects || []).length], ['people', 'People']]
-        : [['chat', 'Chat'], ['todo', 'To do', open], ['photos', 'Photos'], ['people', 'People']];
-      sync(tabs, keepTabs.make(all.map(([tab, words, count]) => [tab, [words, count, el.dataset.tab === tab], () => h('button.people-tab', { role: 'tab', 'aria-selected': String(el.dataset.tab === tab), onclick: () => setTab(tab) }, words, count > 0 && h('small', null, count))])));
+        : [p.can_work && ['work', 'Work', stuck], ['chat', 'Chat'], ['todo', 'To do', open], ['photos', 'Photos'], ['people', 'People']];
+      sync(tabs, keepTabs.make(all.filter(Boolean).map(([tab, words, count]) => [tab, [words, count, el.dataset.tab === tab], () => h(`button.people-tab${['work', 'chat'].includes(tab) ? '' : '.is-beside'}`, { role: 'tab', 'aria-selected': String(el.dataset.tab === tab), onclick: () => setTab(tab) }, words, count > 0 && h('small', null, count))])));
     }
 
     function chatItems() {
@@ -538,9 +553,15 @@
         actions: isActive && [canInvite() && h('button.people-key.btn-secondary.has-icon', { onclick: () => Sheets.invite(p) }, icon('Invite', 17), 'Invite'),
           plainKey('Info', `About this ${isTeam ? 'team' : 'project'}`, () => Sheets.about(p, { reload: load, left: () => leftOf(id) }))],
       })]]));
+      if (isActive && !isPlaced) {
+        isPlaced = true;
+        const isNew = p.people.length === 1 && !p.talk.some((l) => l.type === 'message' || l.type === 'piece');
+        if (p.can_work && !p.unread && (p.work || isNew)) el.dataset.tab = 'work';
+      }
       drawTabs();
       el.classList.toggle('is-open', isActive);
-      const mine = isActive ? p.todos.find((t) => t.who === me() && !t.done) : null;
+      el.classList.toggle('can-work', isActive && p.can_work === true);
+      const mine = isActive ? p.todos.find((t) => t.who === me() && !t.done && !isStep(t)) : null;
       sync(next, keepNext.make([mine && [mine.id, mine, () => h('div.people-next', null,
         h('button.people-todo-tick', { role: 'checkbox', 'aria-checked': 'false', 'aria-label': `${mine.text} is done`, onclick: () => setTodo(mine, { done: true }) }, h('i.people-tick', { 'aria-hidden': 'true' }, icon('Check', 14))),
         h('div', null, h('small', null, 'Next for you'), h('span', null, mine.text)))]]));
@@ -554,7 +575,13 @@
       }
       sync(side, parts.map((one) => one.el));
       for (const one of parts) one.draw();
+      if (p.can_work) { if (!work.el.isConnected) side.before(work.el); work.draw(p.work); } else work.el.remove();
       area.draw(chatItems());
+      // Who looks at what came out of it has got the news.
+      if (p.work?.state === 'finished' && el.dataset.tab === 'work' && el.checkVisibility()) {
+        const news = board.waiting().find((c) => c.type === 'work' && c.project === id && c.state === 'finished');
+        if (news) board.putOff(news);
+      }
       box ??= talkBox({ hint: isTeam ? 'Message the team' : 'Message everybody', id, choices: () => p.can_tag || [], add: additions, send, files });
       sync(foot, [box.el]);
     }

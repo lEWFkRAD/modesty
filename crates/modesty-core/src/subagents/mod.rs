@@ -26,6 +26,7 @@ use crate::history::sanitize_tool_call_history;
 use crate::llm::BasaltClient;
 use crate::memory::HindsightClient;
 use crate::personas::persona_by_name;
+use crate::project_work::ProjectDesk;
 use crate::scopes::ScopeDefinition;
 use crate::store::{ChatMessage, SessionStore, SubagentSnapshot};
 use worker::{scrub_with_rwlock, SubagentRunSpec};
@@ -382,6 +383,8 @@ pub(crate) struct SubagentWorkerCtx {
     pub(crate) tools: Vec<Value>,
     pub(crate) allowed_tools: Option<Vec<String>>,
     pub(crate) checkpoints: Option<CheckpointManager>,
+    /// Set for a helper of a project, which can tell the other helpers something.
+    pub(crate) desk: Option<ProjectDesk>,
 }
 
 pub(crate) struct SubagentHandle {

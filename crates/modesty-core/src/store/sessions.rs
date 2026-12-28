@@ -996,6 +996,8 @@ impl SessionStore {
     /// Fast bounded session listing ordered by most recently updated. Computes message counts
     /// only for the returned page (via the `(session_id, id)` index) instead of a full-table
     /// `LEFT JOIN ... GROUP BY` over every message in the database.
+    ///
+    /// Without the chats that hold the helpers of a project: the project is where they show.
     pub async fn list_sessions_paged(
         &self,
         limit: usize,
@@ -1018,7 +1020,8 @@ impl SessionStore {
                         (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count,
                         s.scope, s.origin, s.archived_at
                  FROM sessions s
-                 WHERE ?3 IS NULL OR (s.archived_at IS NOT NULL) = ?3
+                 WHERE (?3 IS NULL OR (s.archived_at IS NOT NULL) = ?3)
+                   AND s.id NOT IN (SELECT session_id FROM project_work)
                  ORDER BY s.updated_at DESC
                  LIMIT ?1 OFFSET ?2",
             )?;

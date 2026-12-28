@@ -62,6 +62,10 @@ impl ModestyRuntime {
                     Err(e) => err_out(e),
                 }
             }
+            BuiltinTool::Project => match self.project_tool(session_id, &args, scope).await {
+                Ok(said) => ok_out(self.scrub(&said)),
+                Err(e) => err_out(e.to_string()),
+            },
             BuiltinTool::PlanSet => self.memory_plan_set(session_id, &args, tx).await,
             BuiltinTool::PlanStep => self.memory_plan_step(session_id, &args, tx).await,
             BuiltinTool::LoadSkill => BuiltinToolExecutor::execute_load_skill(&tctx, &args),
@@ -109,6 +113,7 @@ impl ModestyRuntime {
             | BuiltinTool::Plan
             | BuiltinTool::Todo
             | BuiltinTool::TodoList
+            | BuiltinTool::ProjectNote
             | BuiltinTool::SysProbe => return None,
         };
         Some(out)

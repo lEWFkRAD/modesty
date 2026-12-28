@@ -360,6 +360,10 @@ pub struct ModestyConfig {
     /// chat that comes in through the apps as one user's.
     #[serde(default = "default_true")]
     pub other_work_enabled: bool,
+    /// Let helpers do the work of a project, and give the user's chats the `project` tool. It is
+    /// off as well where `other_work_enabled` is off.
+    #[serde(default = "default_true")]
+    pub project_work_enabled: bool,
     /// Chronoception (elapsed-time awareness) configuration: injects compact wall-clock
     /// `<turn-clock>` timestamps and one-shot idle-gap notices so the model can judge staleness.
     #[serde(default)]
@@ -764,6 +768,7 @@ impl Default for ModestyConfig {
             harness_mode: HarnessMode::default(),
             resource_meter_enabled: true,
             other_work_enabled: true,
+            project_work_enabled: true,
             chronoception: ChronoceptionConfig::default(),
             proprioception: ProprioceptionConfig::default(),
             extension_controls: ExtensionControlsConfig::default(),
@@ -980,6 +985,7 @@ impl ModestyConfig {
         merged.harness_mode = user.harness_mode;
         merged.resource_meter_enabled = user.resource_meter_enabled;
         merged.other_work_enabled &= user.other_work_enabled;
+        merged.project_work_enabled &= user.project_work_enabled;
         merged.chronoception = user.chronoception;
         merged.proprioception = user.proprioception;
         merged.extension_controls.sites_enabled &= user.extension_controls.sites_enabled;

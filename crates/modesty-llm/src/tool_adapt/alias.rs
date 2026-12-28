@@ -29,6 +29,8 @@ const KNOWN_BUILTIN_TOOLS: &[&str] = &[
     "search_session",
     "read_session",
     "other_work",
+    "project",
+    "project_note",
     "hindsight_retain",
     "hindsight_reflect",
     "hindsight_thoughts",

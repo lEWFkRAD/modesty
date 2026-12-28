@@ -233,6 +233,18 @@ define_builtin_tools! {
         subagent_read_only: false, subagent_read_write: false,
         base_mutability: BuiltinBaseMutability::ReadOnly,
     }
+    Project => "project" {
+        in_builtin_catalog: true, fast_memory_dispatch: true, core_turn: false,
+        extended_builtin: true, minimal_mode_allowed: true,
+        subagent_read_only: false, subagent_read_write: false,
+        base_mutability: BuiltinBaseMutability::ActionDependent,
+    }
+    ProjectNote => "project_note" {
+        in_builtin_catalog: false, fast_memory_dispatch: false, core_turn: false,
+        extended_builtin: false, minimal_mode_allowed: true,
+        subagent_read_only: true, subagent_read_write: true,
+        base_mutability: BuiltinBaseMutability::ReadOnly,
+    }
     MemoryUpdate => "memory_update" {
         in_builtin_catalog: true, fast_memory_dispatch: true, core_turn: true,
         extended_builtin: false, minimal_mode_allowed: true,

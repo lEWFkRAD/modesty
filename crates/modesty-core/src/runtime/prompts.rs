@@ -615,6 +615,12 @@ impl ModestyRuntime {
         if own_app_chat && (has_callable("other_work") || has_callable("describe_tool")) {
             chat_lines.push(OTHER_WORK_RULE);
         }
+        if own_app_chat
+            && crate::project_work::enabled(self)
+            && (has_callable("project") || has_callable("describe_tool"))
+        {
+            chat_lines.push(PROJECT_RULE);
+        }
         if lean_cold_start && !chat_lines.is_empty() {
             sections.push(format!("## Other Chats\n{}", chat_lines.join("\n")));
         }
@@ -1475,6 +1481,9 @@ struct HeadContext<'a> {
 
 /// Says what the `<other-work>` note is, and that the list can be read again.
 pub(crate) const OTHER_WORK_RULE: &str = "- The user's other chats can work at the same time as this one. When they ask what is going on, or about work in another chat, call `other_work`: it lists what the other chats do now and what they finished. An `<other-work>` note under a message is the same list from when it was sent. `read_session` shows the details.";
+
+/// Says when work belongs in a project.
+pub(crate) const PROJECT_RULE: &str = "- Work that has several parts and that the user calls a project goes into `project`: helpers do it side by side, check each other, and go on when this chat is closed. Ask `project` how it stands before you answer about one.";
 
 pub(crate) const TIR_RECALL_FIRST_RULE: &str = "- When the user refers to earlier work, a past decision, or something done together, make `kb_recall` (`source=\"all\"`, query from their words) your first call, in parallel with any other first reads. Skip it for greetings and self-contained requests; treat hits as possibly stale.";
 

@@ -1298,6 +1298,7 @@ impl ModestyRuntime {
             tools,
             allowed_tools,
             checkpoints: Some(self.checkpoints.clone()),
+            desk: None,
         })
     }
 

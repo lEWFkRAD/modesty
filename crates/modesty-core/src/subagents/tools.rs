@@ -87,6 +87,16 @@ pub(crate) async fn execute_subagent_tool(
             let out = BuiltinToolExecutor::execute_load_skill(&tctx, &args);
             (out.ok, out.output)
         }
+        "project_note" => match &ctx.desk {
+            Some(desk) => {
+                let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                desk.note(&scrub_with_rwlock(&ctx.redactor, text)).await
+            }
+            None => (
+                false,
+                "project_note is only for helpers of a project.".to_string(),
+            ),
+        },
         "mcp_plugin" => {
             if let Some(meta_out) = BuiltinToolExecutor::execute_mcp_plugin_meta(&tctx, &args).await
             {
@@ -332,6 +342,7 @@ mod subagent_audit_tests {
             tools: vec![],
             allowed_tools: None,
             checkpoints: None,
+            desk: None,
         };
 
         let mut verified = false;

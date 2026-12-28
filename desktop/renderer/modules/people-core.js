@@ -134,13 +134,35 @@
 
   const kindOf = (entry) => (entry.type !== 'project' ? 'person' : entry.room ? 'team' : 'project');
   const badgeOf = (entry) => (!entry.unread ? '' : (entry.tagged ? '@ ' : '') + (entry.unread > 99 ? '99+' : entry.unread));
-  const lineOf = (entry) => (entry.state === 'waiting' && entry.type !== 'project' ? 'Waiting for a yes' : entry.line || '');
-  const CARDS = new Set(['message', 'draft', 'connect', 'join', 'project', 'request', 'knock']);
+  const WORK = { planning: 'Making a plan', planned: 'The plan is ready', working: 'Working', paused: 'Paused', needs_you: 'Needs you', finished: 'Done' };
+  /** How the work of Modesty in a project stands. */
+  const workWords = (work) => WORK[work.state] || '';
+  /** The same for a list. */
+  const workLine = (work) => (!work ? '' : work.state === 'working' ? `Working, ${work.done} of ${work.all} done` : workWords(work));
+  /** What stands under a step. */
+  /** Without the marks of a list, a title or a piece of code. */
+  const bareText = (text) => String(text || '').replace(/`|\*\*|^#+ /gm, '');
+  function stepLine(step, steps) {
+    const first = (text) => bareText(text).split('\n').map((l) => l.trim()).find(Boolean) || '';
+    switch (step.state) {
+      case 'working': return (step.doing && root.ModestyOutputMode?.narrateToolPlain(step.doing.tool, step.doing.what)) || 'A helper works on it';
+      case 'checking': return 'A second helper checks it';
+      case 'done': return first(step.result);
+      case 'stuck': return 'Needs you';
+      case 'skipped': return 'Left out';
+      default: {
+        const open = step.needs.filter((name) => steps.some((s) => s.title === name && !['done', 'skipped'].includes(s.state)));
+        return open.length ? `After \u201C${open[0]}\u201D${open.length > 1 ? ` and ${open.length - 1} more` : ''}` : '';
+      }
+    }
+  }
+  const lineOf = (entry) => (entry.state === 'waiting' && entry.type !== 'project' ? 'Waiting for a yes' : (!entry.unread && !(entry.work?.state === 'finished' && entry.at > entry.work.at) && workLine(entry.work)) || entry.line || '');
+  const CARDS = new Set(['message', 'draft', 'connect', 'join', 'project', 'request', 'knock', 'work']);
   /** A kind this version does not know is not shown. */
   const knownCards = (home) => (home?.cards || []).filter((c) => CARDS.has(c.type));
   /** How many chats have something new, and what else waits for a yes. */
   const newsCount = (home) => (home?.list || []).filter((e) => e.unread > 0).length
-    + knownCards(home).filter((c) => ['connect', 'join', 'knock'].includes(c.type)).length;
+    + knownCards(home).filter((c) => ['connect', 'join', 'knock'].includes(c.type) || (c.type === 'work' && c.state === 'needs_you')).length;
 
   // ── A conversation ───────────────────────────────────────────────────────
 
@@ -295,7 +317,7 @@
   }
 
   const api = {
-    tagStart, tagOffers, tagNote, tagPlaces, linkPlaces, wordParts, markedParts, gapParts, gapsOf, filled, arrangeRows, kindOf, badgeOf, lineOf, knownCards, newsCount,
+    tagStart, tagOffers, tagNote, tagPlaces, linkPlaces, wordParts, markedParts, gapParts, gapsOf, filled, arrangeRows, kindOf, badgeOf, workWords, workLine, bareText, stepLine, lineOf, knownCards, newsCount,
     arrangeTalk, readable, projectLines, personLines, namesOf, whoIsIn, lineAbout, clock, listTime, shortTime, lineTime, symbolFor, colourOf, findLink, shortLink, linkMessage,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

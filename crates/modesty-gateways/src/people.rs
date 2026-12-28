@@ -14,7 +14,7 @@ use axum::{
 };
 use chrono::Utc;
 use modesty_core::peers::{name_is_fixed, own_name};
-use modesty_core::{projects, ModestyRuntime};
+use modesty_core::{project_work, projects, ModestyRuntime};
 use modesty_peer::{
     choices, tags, ContactCard, Knock, MessageDirection, MessageKind, PeerContact, PeerError,
     PeerIdentity, PeerMessageRow, PeerStatus, PeerStore, Project, ProjectChange, ProjectEvent,
@@ -557,6 +557,7 @@ fn put_in_order(list: &mut [Value]) {
 
 /// `GET /api/people`: everyone the owner knows, their projects, and what waits for them.
 pub async fn api_people(State(rt): State<Arc<ModestyRuntime>>) -> Reply {
+    let work = project_work::standings(&rt).await.map_err(broken)?;
     let cfg = load_peer_config(&rt.data_dir_path());
     let (identity, store) = open(&rt)?;
     let me = identity.peer_id();
@@ -600,6 +601,7 @@ pub async fn api_people(State(rt): State<Arc<ModestyRuntime>>) -> Reply {
         Ok(json!({ "list": list, "cards": cards, "unread": unread, "blocked": blocked }))
     };
     let mut body = build()?;
+    crate::project_work::put_in(&mut body, &work, Utc::now().timestamp_millis());
     let name = own_name(&cfg);
     body["ready"] = json!(cfg.enabled && !cfg.relay_url.trim().is_empty() && name.is_some());
     body["me"] = json!({
@@ -1185,6 +1187,8 @@ fn talk_json(
 
 /// `GET /api/people/projects/{id}`
 pub async fn api_project(State(rt): State<Arc<ModestyRuntime>>, Path(id): Path<String>) -> Reply {
+    let work = project_work::view(&rt, &id).await.map_err(broken)?;
+    let can_work = project_work::enabled(&rt);
     let (identity, store) = open(&rt)?;
     let me = identity.peer_id();
     let project = store
@@ -1299,6 +1303,9 @@ pub async fn api_project(State(rt): State<Arc<ModestyRuntime>>, Path(id): Path<S
             "up_to": store.project_last_seq(&id)?,
             "unread": store.project_unread(&id, me)?,
             "modesty_writes": projects::is_writing(&rt.data_dir_path(), &id),
+            // What Modesty does here, for the owner alone. Null while it has no goal.
+            "work": work,
+            "can_work": can_work && !project.room,
         }))
     };
     done(build()?)

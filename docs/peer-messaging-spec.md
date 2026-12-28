@@ -369,3 +369,26 @@ The owner can block everybody they know or share a team with, also somebody they
 - Nothing is sent to a blocked person directly, and their link is turned down with a word about why.
 - `PATCH /api/peers/:peer_id` with `{"block": true}` is the older way for a contact. It blocks as well, and also takes the person out of the owner's projects.
 - The list is a table of its own, `people_blocked`. An older Modesty on the same data does not know it, so a block by the newer route does nothing there.
+
+### 9.10 Work in a Project
+
+In a project, Modesty can do the work as well as talk about it. The owner says what they want to have at the end and names a folder. A helper makes a plan, helpers do its steps, a second helper checks each one, and the steps show as to-dos.
+
+**Who sees what.** The goal, the folder, the plan, what helpers find out and what comes out of a step stay on the owner's computer, in `sessions.db` (`project_work`, `project_steps`, `project_work_notes`). Everybody else in the project only sees that to-dos were added and ticked. So this needs nothing new on the wire, and it works the same in a project with one person.
+
+**Who can start it.** Only the owner, for their own Modesty: on the page of the project, or by asking in a chat of their own app (tool `project`). What somebody else writes or adds never starts work here. A to-do of somebody else becomes a step after the owner presses "Modesty does it", and only with the words the owner saw (`text` has to be the same). The tool never returns what others wrote in the project.
+
+**How a step runs.**
+- Steps that do not need each other run at the same time, at most 3 in a project. In a git repository each gets a copy of its own: a worktree beside the repository (`<repo>-modesty/<project>-<step>`) on its own branch. In a folder without git, steps that change files run one after the other.
+- A helper gets the goal, its step, the results of the steps it needs, and one line about the others. It tells the others what they have to know with `project_note`; whoever is at work hears it at the next pause between two model calls, and who starts later reads it at the start.
+- It ends with `DONE`, `NOT DONE:` or `BLOCKED:`. `BLOCKED` is a question to the owner. Only that step and what builds on it wait for the answer, the others go on.
+- Then the work is committed in the copy, joined with what others handed in meanwhile, and tested with the owner's command if there is one. A second helper that can only read compares it with the step and says `PASS` or `FAIL`. What is wrong goes back to the first helper, up to 4 times, then to the owner.
+- What passed goes to the project's branch with one `git update-ref`, which only succeeds when nobody else was faster. The owner's folder stays as it is until they press "Put the changes in my folder". That is one merge, and it is refused when they have changes of their own that are not committed.
+
+**What helpers may do** is what the owner's settings allow. There is nobody to ask while they work, so what needs an approval is refused, and a project that has to write files does not start while "File writes" is not on "Allow". They never commit to the owner's branch, never push, and the deny list counts for the command that tests as well.
+
+**After a restart** the work goes on by itself. A step that was running continues with the memory of its helper. A project is run by one process at a time (`SubagentOwners`).
+
+**Switched off** with `project_work_enabled = false`, and wherever `other_work_enabled` or peers are off, because several people share those.
+
+Gateway: `POST /api/people/projects/:id/work` with `{"goal", "folder", "check", "go"}`; `POST …/work/go`, `/pause` and `/take-over`; `POST …/work/steps/:step` with `{"what": "again" | "skip" | "take", "text"}`. How it stands is `work` in `GET /api/people/projects/:id`. In `GET /api/people` each project has `work: {state, done, all, at}`, and a card of the type `work` where the owner has to do something or something is finished. `can_work` says whether this Modesty offers it.

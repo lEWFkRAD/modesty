@@ -45,6 +45,10 @@ deny_command_patterns = [
 # share one gateway, because it treats every chat from the apps as yours.
 # other_work_enabled = true
 
+# Let helpers do the work of a project that you gave a goal. It is off as well where
+# other_work_enabled is off, because everybody who shares the gateway could start work.
+# project_work_enabled = true
+
 # Chronoception: real wall-clock elapsed time awareness (<turn-clock>)
 [chronoception]
 enabled = true

@@ -7,9 +7,10 @@ import fs from 'node:fs';
 
 const require = createRequire(import.meta.url);
 const DESKTOP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+require(path.join(DESKTOP, 'renderer/modules/output-mode.js'));
 const core = require(path.join(DESKTOP, 'renderer/modules/people-core.js'));
 const read = (rel) => fs.readFileSync(path.join(DESKTOP, rel), 'utf8');
-const modules = ['icons', 'core', 'board', 'parts', 'sheets', 'cards', 'panel'];
+const modules = ['icons', 'core', 'board', 'parts', 'sheets', 'cards', 'work', 'panel'];
 
 const NOW = new Date(2026, 11, 28, 15, 0, 0).getTime();
 const ago = (minutes) => Math.floor(NOW / 1000) - minutes * 60;
@@ -152,4 +153,21 @@ test('a file for one person stands in the chat with them', () => {
   ] };
   const said = core.personLines(talk, [], 40_000).filter((l) => l.kind === 'said');
   assert.deepEqual(said.map((l) => [l.text, l.piece?.id || null, l.status]), [['Here it is', null, ''], ['Offer for the tiles', 'b1', ''], ['Window', 'b2', 'Sent']]);
+});
+
+test('the work of Modesty in plain words, for the list and for each step', () => {
+  const row = (state, over = {}) => core.lineOf({ type: 'project', state: 'active', line: 'Sam: hello', unread: 0, at: 50, work: { state, done: 2, all: 5, at: 90 }, ...over });
+  assert.equal(row('working'), 'Working, 2 of 5 done');
+  assert.equal(row('needs_you'), 'Needs you');
+  assert.equal(row('finished'), 'Done');
+  assert.equal(row('finished', { at: 91 }), 'Sam: hello', 'what was said after it is the news');
+  assert.equal(row('working', { unread: 1 }), 'Sam: hello', 'a new message comes first');
+  const steps = [{ title: 'Find the prices', state: 'working', needs: [] }, { title: 'Pick a colour', state: 'done', needs: [] }];
+  const line = (step) => core.stepLine({ needs: [], ...step }, steps);
+  assert.equal(line({ state: 'waiting', needs: ['Find the prices', 'Pick a colour'] }), 'After \u201CFind the prices\u201D');
+  assert.equal(line({ state: 'waiting', needs: ['Pick a colour'] }), '');
+  assert.equal(line({ state: 'working', doing: null }), 'A helper works on it');
+  assert.equal(line({ state: 'working', doing: { tool: 'read_file', what: '/home/jo/shop-modesty/shop-1/prices.txt' } }), 'Reading prices.txt');
+  assert.equal(line({ state: 'done', result: '\n Wrote `page.txt`.\nIt has all prices.' }), 'Wrote page.txt.');
+  assert.equal(core.newsCount({ list: [], cards: [{ type: 'work', state: 'needs_you' }, { type: 'work', state: 'finished' }] }), 1);
 });

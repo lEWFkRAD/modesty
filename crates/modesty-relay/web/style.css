@@ -119,6 +119,9 @@ button.file { display: flex; gap: 11px; align-items: center } button.file span {
 .foot { flex: none; padding: 8px 12px calc(9px + env(safe-area-inset-bottom)); background: var(--glass); border-top: .5px solid var(--line) }
 .box { display: flex; align-items: flex-end; gap: 4px } .box .icon { margin-left: -8px }
 .field { flex: 1; min-width: 0; display: flex; align-items: flex-end; min-height: 42px; border: 1px solid var(--edge); border-radius: 12px; background: var(--field); padding: 3px 3px 3px 14px } .field:focus-within { border-color: var(--hot) }
+.msg .tag { color: var(--hot) } .msg.me .tag { color: inherit; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px } .msg .tag.you { background: var(--hot); color: var(--hotink); border-radius: 5px; padding: 0 4px }
+.tags { max-height: 236px; overflow-y: auto; margin: -8px -12px 8px; padding: 5px 0; border-bottom: .5px solid var(--line) }
+.tags .item { padding: 6px 16px; min-height: 44px } .tags .item[aria-selected=true] { background: var(--fill) } .tags .item small { flex: none } .tags .all { background: var(--fill); color: var(--ink) } .tags .all svg { color: inherit }
 textarea { flex: 1; min-width: 0; height: 34px; padding: 6px 0; line-height: 22px; resize: none } ::placeholder { color: var(--dim); opacity: 1 }
 
 .viewer { position: fixed; inset: 0; z-index: 9; background: var(--bg); display: flex; flex-direction: column; padding-top: env(safe-area-inset-top) } .viewer .nav { min-height: 54px } .viewer h1 { flex: 1 } .viewer .icon { margin-right: -10px }

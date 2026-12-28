@@ -665,24 +665,34 @@ async fn delete_contact_and_disabled_worker_guard() {
 /// A model that writes whatever it was last told to, and notes the tools it was offered.
 struct ScriptedModel {
     reply: std::sync::Mutex<String>,
+    /// What it writes from the turn after the next one on.
+    next: std::sync::Mutex<Option<String>>,
     tools_offered: std::sync::atomic::AtomicUsize,
     turns: std::sync::atomic::AtomicUsize,
     /// Everything it was last given to read.
     seen: std::sync::Mutex<String>,
+    /// How much it was told to think, turn by turn.
+    thinking: std::sync::Mutex<Vec<modesty_core::ThinkingLevel>>,
 }
 
 impl ScriptedModel {
     fn new(reply: &str) -> Arc<Self> {
         Arc::new(Self {
             reply: std::sync::Mutex::new(reply.to_string()),
+            next: Default::default(),
             tools_offered: Default::default(),
             turns: Default::default(),
             seen: Default::default(),
+            thinking: Default::default(),
         })
     }
 
     fn say(&self, reply: &str) {
         *self.reply.lock().unwrap() = reply.to_string();
+    }
+
+    fn then(&self, reply: &str) {
+        *self.next.lock().unwrap() = Some(reply.to_string());
     }
 }
 
@@ -690,13 +700,14 @@ impl LlmTransport for ScriptedModel {
     fn stream_chat_with_options<'a>(
         &'a self,
         _model: &'a str,
-        _thinking: modesty_core::ThinkingLevel,
+        thinking: modesty_core::ThinkingLevel,
         messages: &'a [modesty_core::ChatMessage],
         tools: &'a [Value],
         _opts: &'a modesty_core::BasaltRequestOptions,
         _tx: tokio::sync::mpsc::UnboundedSender<modesty_core::StreamEvent>,
     ) -> BoxFuture<'a, anyhow::Result<TurnCompletion>> {
         use std::sync::atomic::Ordering::SeqCst;
+        self.thinking.lock().unwrap().push(thinking);
         self.tools_offered.fetch_add(tools.len(), SeqCst);
         self.turns.fetch_add(1, SeqCst);
         *self.seen.lock().unwrap() = format!("{messages:?}");
@@ -722,6 +733,9 @@ impl LlmTransport for ScriptedModel {
             kiln_loop_mode: None,
             finish_reason: Some("stop".to_string()),
         };
+        if let Some(next) = self.next.lock().unwrap().take() {
+            self.say(&next);
+        }
         Box::pin(async move { Ok(done) })
     }
 
@@ -2050,4 +2064,293 @@ async fn a_modesty_comes_in_by_the_link_and_gives_it_on() {
     let gone = format!("{}/v1/links/{id}", relay.url);
     let is_gone = || async { reqwest::get(&gone).await.unwrap().status() == StatusCode::NOT_FOUND };
     assert!(poll_until(Duration::from_secs(5), is_gone).await);
+}
+
+fn text_of(v: &Value, text: &str) -> Option<Value> {
+    let talk = v["talk"].as_array()?;
+    talk.iter().find(|t| t["text"] == text).cloned()
+}
+
+/// The last message that a Modesty wrote.
+fn last_answer(v: &Value) -> Option<String> {
+    let talk = v["talk"].as_array()?;
+    let last = talk.iter().rfind(|t| t["by_modesty"] == true)?;
+    last["text"].as_str().map(str::to_string)
+}
+
+#[tokio::test]
+async fn a_tag_tells_a_person_and_asks_their_modesty() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let relay = TestRelay::start().await;
+    let maya_model = ScriptedModel::new("NO_REPLY");
+    let sam_model = ScriptedModel::new("The beds are 2 metres wide.");
+    let gateways = people_with(
+        &relay,
+        &[("Maya", maya_model.clone()), ("Sam Lee", sam_model.clone())],
+    )
+    .await;
+    let (maya, sam) = (&gateways[0], &gateways[1]);
+    let team = new_project(maya, json!({"title": "Garden club", "room": true})).await;
+    let at = format!("/api/people/projects/{team}");
+    let say = |gw, text: &str| {
+        let path = format!("{at}/messages");
+        let body = json!({ "text": text });
+        async move { yes(gw, &path, body).await }
+    };
+    // Written before Sam came in: it is no news for Sam.
+    say(maya, "@everyone the beds are measured").await;
+    let url = get(maya, &format!("{at}/link")).await["link"].clone();
+    yes(sam, "/api/people/join", json!({ "link": url })).await;
+    let seen = when(sam, &at, "Sam is in", |v| {
+        v["people"].as_array().is_some_and(|p| p.len() == 2)
+    })
+    .await;
+    assert_eq!(get(sam, "/api/people").await["list"][0]["tagged"], false);
+    let offers: Vec<_> = seen["can_tag"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            format!(
+                "{} {}",
+                c["kind"].as_str().unwrap(),
+                c["text"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(
+        offers,
+        ["mine @Modesty", "person @Maya", "modesty @Maya's Modesty"]
+    );
+    when(maya, &at, "Sam is in for Maya", |v| {
+        v["people"].as_array().is_some_and(|p| p.len() == 2)
+    })
+    .await;
+
+    // A person: marked in the list, and first on the card although more was written after it.
+    say(maya, "Can you bring a rake, @sam?").await;
+    say(maya, "And gloves").await;
+    let people = when(sam, "/api/people", "both messages", |v| {
+        v["list"][0]["unread"].as_u64() >= Some(2) && v["list"][0]["line"] == "Maya: And gloves"
+    })
+    .await;
+    assert_eq!(people["list"][0]["tagged"], true);
+    let card = card_of(&people, "project").unwrap();
+    assert_eq!(
+        (&card["tagged_by"], &card["line"]),
+        (&json!("Maya"), &json!("Maya: Can you bring a rake, @sam?"))
+    );
+    let seen = get(sam, &at).await;
+    let line = text_of(&seen, "Can you bring a rake, @sam?").unwrap();
+    assert_eq!(line["tags"], json!([{"text": "@sam", "you": true}]));
+    assert_eq!(text_of(&seen, "And gloves").unwrap()["tags"], json!([]));
+    yes(sam, &format!("{at}/read"), json!({"up_to": seen["up_to"]})).await;
+    let people = get(sam, "/api/people").await;
+    assert_eq!(people["list"][0]["tagged"], false);
+    assert!(card_of(&people, "project").is_none());
+    assert_eq!(sam_model.turns.load(SeqCst), 0, "a person is no question");
+
+    // Sam's Modesty answers from what everybody in the team can read, without any tool.
+    say(maya, "@Sam's Modesty how wide are the beds?").await;
+    let answer = |v: &Value| last_answer(v) == Some("The beds are 2 metres wide.".to_string());
+    let seen = when(maya, &at, "the answer", answer).await;
+    let said = text_of(&seen, "The beds are 2 metres wide.").unwrap();
+    assert_eq!(
+        (&said["by_name"], &said["tags"]),
+        (&json!("Sam Lee"), &json!([]))
+    );
+    let asked = sam_model.seen.lock().unwrap().clone();
+    assert!(asked.contains("the beds are measured"), "{asked}");
+    assert!(
+        asked.contains("You are Modesty, the assistant of Sam Lee. Maya asks you"),
+        "{asked}"
+    );
+    assert_eq!(sam_model.tools_offered.load(SeqCst), 0);
+
+    // In a project of the team it also reads what was said in the team: everybody there can.
+    let roses = new_project(maya, json!({"title": "Roses", "team": team})).await;
+    let roses = format!("/api/people/projects/{roses}");
+    when(sam, &roses, "the project", |v| v["state"] == "active").await;
+    let text = "@Sam's Modesty how wide are the beds in the club?";
+    yes(maya, &format!("{roses}/messages"), json!({ "text": text })).await;
+    let answer = |v: &Value| last_answer(v) == Some("The beds are 2 metres wide.".to_string());
+    when(maya, &roses, "the answer in the project", answer).await;
+    let asked = sam_model.seen.lock().unwrap().clone();
+    assert!(
+        asked.contains("What the same people said last in their team"),
+        "{asked}"
+    );
+    assert!(
+        asked.contains("Maya: @everyone the beds are measured"),
+        "{asked}"
+    );
+
+    // What a Modesty writes asks nobody, so two of them never talk on.
+    sam_model.say("Sam does not know. Rule 3.\n\nSEND: Ask @Maya's Modesty, or @Maya.");
+    say(maya, "@Sam's Modesty who has the key?").await;
+    let answer = |v: &Value| last_answer(v) == Some("Ask @Maya's Modesty, or @Maya.".to_string());
+    when(maya, &at, "the second answer", answer).await;
+    assert_eq!(get(maya, "/api/people").await["list"][0]["tagged"], false);
+    assert_eq!(maya_model.turns.load(SeqCst), 0);
+
+    // The own Modesty, in the way it was before and with its owner's name.
+    maya_model.say("Two of us.");
+    say(maya, "@Maya's Modesty how many are we?").await;
+    when(sam, &at, "Maya's own answer", |v| {
+        last_answer(v) == Some("Two of us.".to_string())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn what_only_the_owner_knows_waits_for_the_owner() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let relay = TestRelay::start().await;
+    let quiet = ScriptedModel::new("NO_REPLY");
+    let sam_model = ScriptedModel::new("ASK_OWNER");
+    let gateways = people_with(&relay, &[("Maya", quiet), ("Sam", sam_model.clone())]).await;
+    let (maya, sam) = (&gateways[0], &gateways[1]);
+    let team = new_project(maya, json!({"title": "Garden club", "room": true})).await;
+    let at = format!("/api/people/projects/{team}");
+    let url = get(maya, &format!("{at}/link")).await["link"].clone();
+    yes(sam, "/api/people/join", json!({ "link": url })).await;
+    let both = |v: &Value| v["people"].as_array().is_some_and(|p| p.len() == 2);
+    when(sam, &at, "Sam is in", both).await;
+    when(maya, &at, "Maya sees Sam", both).await;
+    let say = |gw, text: &str| {
+        let path = format!("{at}/messages");
+        let body = json!({ "text": text });
+        async move { yes(gw, &path, body).await }
+    };
+    let asked = "Only Sam can say that. I've asked.";
+    let maya_id = get(maya, "/api/people").await["me"]["id"].clone();
+
+    // The model writes the draft right after it said that only the owner knows.
+    sam_model.then("I am free on [day].");
+    say(maya, "@Sam's Modesty when is Sam free?").await;
+    let seen = when(maya, &at, "it says so", |v| {
+        last_answer(v).as_deref() == Some(asked)
+    })
+    .await;
+    assert!(!seen.to_string().contains("[day]"), "{seen:#}");
+    // It weighs whether the answer stands in the chat, so it thinks first. A draft needs none.
+    use modesty_core::ThinkingLevel::{Low, Off};
+    assert_eq!(*sam_model.thinking.lock().unwrap(), [Low, Off]);
+    let people = get(sam, "/api/people").await;
+    let card = card_of(&people, "draft").unwrap();
+    assert_eq!(
+        (&card["text"], &card["question"]),
+        (
+            &json!("I am free on [day]."),
+            &json!({"who": maya_id, "name": "Maya", "text": "@Sam's Modesty when is Sam free?"})
+        )
+    );
+    assert_eq!(card["room"], true);
+    let seen = get(sam, &at).await;
+    let question = text_of(&seen, "@Sam's Modesty when is Sam free?").unwrap();
+    assert_eq!(seen["drafts"][0]["about"], question["id"]);
+
+    // Sam fills it in. The question counts as seen, and the card is gone.
+    let draft = card["draft"].as_str().unwrap();
+    yes(
+        sam,
+        &format!("/api/people/projects/drafts/{draft}"),
+        json!({"send": true, "text": "I am free on Friday."}),
+    )
+    .await;
+    let seen = when(maya, &at, "Sam's own words", |v| {
+        text_of(v, "I am free on Friday.").is_some()
+    })
+    .await;
+    assert_eq!(
+        text_of(&seen, "I am free on Friday.").unwrap()["by_modesty"],
+        false
+    );
+    assert!(card_of(&get(sam, "/api/people").await, "draft").is_none());
+
+    // What the model made up is not offered to Sam as ready to send.
+    sam_model.say("ASK_OWNER");
+    sam_model.then("Yes, I will bring it.");
+    say(maya, "@Sam's Modesty does Sam bring a ladder?").await;
+    let people = when(sam, "/api/people", "the empty draft", |v| {
+        card_of(v, "draft").is_some()
+    })
+    .await;
+    let draft = card_of(&people, "draft").unwrap();
+    assert_eq!(draft["text"], "[Your answer]");
+    let path = format!(
+        "/api/people/projects/drafts/{}",
+        draft["draft"].as_str().unwrap()
+    );
+    yes(sam, &path, json!({"send": false})).await;
+
+    // Another one, and this time Sam writes in the chat instead: the draft goes away. The model
+    // says it in its own words here, and Sam hears of it all the same.
+    sam_model.say("I don't know the colour, only Sam knows that.");
+    sam_model.then("It is [colour].");
+    say(maya, "@Sam's Modesty which colour is it?").await;
+    when(sam, "/api/people", "the next draft", |v| {
+        card_of(v, "draft").is_some()
+    })
+    .await;
+    say(sam, "Blue").await;
+    assert!(card_of(&get(sam, "/api/people").await, "draft").is_none());
+
+    // Sam can switch it off for this team and its projects. Then a tag of it is one of Sam.
+    let garden = new_project(maya, json!({"title": "Roses", "team": team})).await;
+    let roses = format!("/api/people/projects/{garden}");
+    when(sam, &roses, "the project", |v| v["state"] == "active").await;
+    let seen = get(sam, &at).await;
+    assert_eq!(seen["answers"], true);
+    yes(sam, &format!("{at}/read"), json!({"up_to": seen["up_to"]})).await;
+    yes(sam, &format!("{roses}/answers"), json!({"on": false})).await;
+    assert_eq!(get(sam, &at).await["answers"], false);
+    assert_eq!(get(sam, &roses).await["answers"], false);
+    let turns = sam_model.turns.load(SeqCst);
+    say(maya, "@Sam's Modesty are you there?").await;
+    let people = when(sam, "/api/people", "the tag", |v| {
+        v["list"]
+            .as_array()
+            .is_some_and(|l| l.iter().any(|e| e["tagged"] == true))
+    })
+    .await;
+    assert_eq!(card_of(&people, "project").unwrap()["tagged_by"], "Maya");
+    assert_eq!(sam_model.turns.load(SeqCst), turns, "nobody was asked");
+}
+
+#[tokio::test]
+async fn a_guest_tags_people_and_no_modesty() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let relay = TestRelay::start().await;
+    let model = ScriptedModel::new("Nothing yet.");
+    let gateways = people_with(&relay, &[("Maya", model.clone())]).await;
+    let maya = &gateways[0];
+    let team = new_project(maya, json!({"title": "Garden club", "room": true})).await;
+    let at = format!("/api/people/projects/{team}");
+    let url = get(maya, &format!("{at}/link")).await["link"].clone();
+    let mut ben = Guest::open(url.as_str().unwrap(), "Ben").await;
+    ben.hello("").await;
+    ben.is_in(&team).await;
+    ben.until(&team, "what is going on", |n| n["type"] == "brief")
+        .await;
+    let turns = model.turns.load(SeqCst);
+
+    ben.say(&team, "@Maya's Modesty where is Maya?").await;
+    ben.say(&team, "@Modesty hello").await;
+    let people = when(maya, "/api/people", "both messages", |v| {
+        v["list"][0]["line"] == "Ben: @Modesty hello"
+    })
+    .await;
+    // The first one is read as "@Maya", so Maya hears of it.
+    assert_eq!(people["list"][0]["tagged"], true);
+    assert_eq!(
+        card_of(&people, "project").unwrap()["line"],
+        "Ben: @Maya's Modesty where is Maya?"
+    );
+    let seen = get(maya, &at).await;
+    let line = text_of(&seen, "@Maya's Modesty where is Maya?").unwrap();
+    assert_eq!(line["tags"], json!([{"text": "@Maya", "you": true}]));
+    assert_eq!(text_of(&seen, "@Modesty hello").unwrap()["tags"], json!([]));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(model.turns.load(SeqCst), turns, "a guest asks no Modesty");
 }

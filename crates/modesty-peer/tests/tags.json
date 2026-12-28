@@ -1,0 +1,291 @@
+{
+ "people": [
+  {
+   "id": "jo",
+   "name": "Jo"
+  },
+  {
+   "id": "sam",
+   "name": "Sam Lee"
+  },
+  {
+   "id": "maya",
+   "name": "Maya"
+  },
+  {
+   "id": "ann",
+   "name": "Ann Fox"
+  },
+  {
+   "id": "ann2",
+   "name": "Ann Hill"
+  },
+  {
+   "id": "ben",
+   "name": "Ben",
+   "guest": true
+  },
+  {
+   "id": "zoe",
+   "name": "Zoë"
+  },
+  {
+   "id": "leo",
+   "name": "Leo",
+   "here": false
+  },
+  {
+   "id": "nn",
+   "name": "Modesty"
+  }
+ ],
+ "cases": [
+  {
+   "text": "@Maya can you look?",
+   "tags": [
+    {
+     "text": "@Maya",
+     "who": "maya",
+     "modesty": false
+    }
+   ]
+  },
+  {
+   "text": "Can you look, @maya?",
+   "tags": [
+    {
+     "text": "@maya",
+     "who": "maya",
+     "modesty": false
+    }
+   ]
+  },
+  {
+   "text": "@Sam Lee and @Maya: Saturday?",
+   "tags": [
+    {
+     "text": "@Sam Lee",
+     "who": "sam",
+     "modesty": false
+    },
+    {
+     "text": "@Maya",
+     "who": "maya",
+     "modesty": false
+    }
+   ]
+  },
+  {
+   "text": "@Sam brings the ladder",
+   "tags": [
+    {
+     "text": "@Sam",
+     "who": "sam",
+     "modesty": false
+    }
+   ]
+  },
+  {
+   "text": "@Ann who of you?",
+   "tags": []
+  },
+  {
+   "text": "@Ann Fox and @ann hill",
+   "tags": [
+    {
+     "text": "@Ann Fox",
+     "who": "ann",
+     "modesty": false
+    },
+    {
+     "text": "@ann hill",
+     "who": "ann2",
+     "modesty": false
+    }
+   ]
+  },
+  {
+   "text": "@Modesty what is left?",
+   "tags": [
+    {
+     "text": "@Modesty",
+     "who": "jo",
+     "modesty": true
+    }
+   ]
+  },
+  {
+   "text": "@Modesty what is left?",
+   "by": "maya",
+   "tags": [
+    {
+     "text": "@Modesty",
+     "who": "maya",
+     "modesty": true
+    }
+   ]
+  },
+  {
+   "text": "@Sam's Modesty, how wide is it?",
+   "tags": [
+    {
+     "text": "@Sam's Modesty",
+     "who": "sam",
+     "modesty": true
+    }
+   ]
+  },
+  {
+   "text": "@Sam Lee’s Modesty and @Maya’s modesty",
+   "tags": [
+    {
+     "text": "@Sam Lee’s Modesty",
+     "who": "sam",
+     "modesty": true
+    },
+    {
+     "text": "@Maya’s modesty",
+     "who": "maya",
+     "modesty": true
+    }
+   ]
+  },
+  {
+   "text": "@Sam's plan is good",
+   "tags": [
+    {
+     "text": "@Sam",
+     "who": "sam",
+     "modesty": false
+    }
+   ]
+  },
+  {
+   "text": "@everyone lunch is here",
+   "tags": [
+    {
+     "text": "@everyone",
+     "who": null,
+     "modesty": false
+    }
+   ]
+  },
+  {
+   "text": "(@Everybody!)",
+   "tags": [
+    {
+     "text": "@Everybody",
+     "who": null,
+     "modesty": false
+    }
+   ]
+  },
+  {
+   "text": "@Maya @Maya @maya",
+   "tags": [
+    {
+     "text": "@Maya",
+     "who": "maya",
+     "modesty": false
+    }
+   ]
+  },
+  {
+   "text": "@Mayas and @Samuel",
+   "tags": []
+  },
+  {
+   "text": "write to jo@maya.com or https://x.org/@maya",
+   "tags": []
+  },
+  {
+   "text": "@Leo is not in yet",
+   "tags": []
+  },
+  {
+   "text": "@Zoë, and @zoë!",
+   "tags": [
+    {
+     "text": "@Zoë",
+     "who": "zoe",
+     "modesty": false
+    }
+   ]
+  },
+  {
+   "text": "@Ben can help",
+   "tags": [
+    {
+     "text": "@Ben",
+     "who": "ben",
+     "modesty": false
+    }
+   ]
+  },
+  {
+   "text": "@Ben's Modesty",
+   "tags": [
+    {
+     "text": "@Ben",
+     "who": "ben",
+     "modesty": false
+    }
+   ]
+  },
+  {
+   "text": "@Modesty and @Maya's Modesty and @Maya",
+   "by": "ben",
+   "tags": [
+    {
+     "text": "@Maya",
+     "who": "maya",
+     "modesty": false
+    }
+   ]
+  },
+  {
+   "text": "a @ b @",
+   "tags": []
+  },
+  {
+   "text": "No tag at all",
+   "tags": []
+  },
+  {
+   "text": "first line\n@Maya second",
+   "tags": [
+    {
+     "text": "@Maya",
+     "who": "maya",
+     "modesty": false
+    }
+   ]
+  }
+ ],
+ "choices": {
+  "jo": [
+   "@Modesty",
+   "@Sam",
+   "@Maya",
+   "@Ann Fox",
+   "@Ann Hill",
+   "@Ben",
+   "@Zoë",
+   "@Everyone",
+   "@Sam's Modesty",
+   "@Maya's Modesty",
+   "@Ann Fox's Modesty",
+   "@Ann Hill's Modesty",
+   "@Zoë's Modesty"
+  ],
+  "ben": [
+   "@Jo",
+   "@Sam",
+   "@Maya",
+   "@Ann Fox",
+   "@Ann Hill",
+   "@Zoë",
+   "@Everyone"
+  ]
+ }
+}

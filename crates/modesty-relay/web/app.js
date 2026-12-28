@@ -9,6 +9,7 @@ import {
   MAX_PIECE_BYTES, PART_BYTES, collect, colourOf, isPicture, newState, openThings, partCount, projectsOf, propose,
   take, todosOf, unread,
 } from './log.js'
+import { cutAtTags, isFor, matching, tagChoices, tagStart, tagsIn } from './tags.js'
 
 const FILES = new URL('.', import.meta.url).pathname
 const app = document.getElementById('app')
@@ -117,8 +118,17 @@ function day(at) {
   return days < 7 ? date.toLocaleDateString([], { weekday: 'long' }) : date.toLocaleDateString([], { day: 'numeric', month: 'long' })
 }
 
-/** Text with its web addresses as links. Never as markup. */
-function words(text) {
+/** Who a message speaks to. What a Modesty writes tags nobody. */
+const tagsOf = (r, t) => t.kind === 'message' && !t.by_modesty ? tagsIn(t.text, t.by, r.people) : []
+/** Whether something was written to this person that they have not seen. */
+const isTagged = r => r.talk.some(t => t.seq > r.read && t.by !== state.me.id && tagsOf(r, t).some(tag => isFor(tag, state.me.id)))
+const count = (r, n) => n ? h('i.n', {}, isTagged(r) ? '@ ' + n : n) : null
+
+/** Text with its web addresses as links and its tags in bold. Never as markup. */
+function words(text, tags = []) {
+  return cutAtTags(text, tags).map(part => part.tag ? h('b.tag' + (isFor(part.tag, state.me.id) ? '.you' : ''), {}, part.text) : links(part.text))
+}
+function links(text) {
   return text.split(/(https?:\/\/[^\s<>"]+[^\s<>".,;:!?)])/).map((part, i) =>
     i % 2 ? h('a', { href: part, target: '_blank', rel: 'noopener noreferrer' }, part) : part)
 }
@@ -356,6 +366,7 @@ function drawTeam() {
     const bar = h('.bar'), scroll = h('.scroll'), foot = view.tab === 'chat' ? composer(r.id, isTeam && state.room ? 'Message the team' : 'Message', {
       onText: text => change(r.id, { kind: 'message', text }),
       onFiles: files => shareFiles(r.id, files),
+      tags: () => tagChoices(state.me.id, (room(r.id) ?? r).people),
     }) : null
     shell = { name, bar, scroll, foot, end: true }
     const mine = shell
@@ -471,7 +482,7 @@ function entry(r, t, before, after, newest) {
   }
   const first = !nextTo(before, t), last = !nextTo(t, after)
   const bubble = t.kind === 'piece' ? pieceOf(r, t) : t.kind === 'request' ? requestOf(r, t)
-    : h('.msg', {}, words(t.text))
+    : h('.msg', {}, words(t.text, tagsOf(r, t)))
   bubble.classList.toggle('me', mine)
   bubble.classList.toggle('last', last)
   if (mine) {
@@ -589,7 +600,7 @@ function projectsTab(r) {
     const text = !last ? 'Nothing written yet' : last.kind === 'piece' ? `${nameOf(p, last.by)} shared ${isPicture(last) ? 'a photo' : last.name}` : `${nameOf(p, last.by)}: ${last.text}`
     const n = unread(state, p)
     return h('button.item', { type: 'button', onclick: () => openRoom(p.id) }, tile(p.id, p.title, false, 48),
-      h('span', {}, h('b', {}, p.title), h('small', {}, text)), n ? h('i.n', {}, n) : icon('go', 18))
+      h('span', {}, h('b', {}, p.title), h('small', {}, text)), count(p, n) ?? icon('go', 18))
   })), list.length ? null : h('.empty', {}, 'No projects yet.'), h('h2', {}, 'For the whole team'), todoTab(r)]
 }
 
@@ -637,7 +648,7 @@ let leaving = false
 // What is written but not sent yet, per chat. It stays when the screen is drawn again.
 const drafts = {}
 
-function composer(place, placeholder, { onText, onFiles, onlyWords }) {
+function composer(place, placeholder, { onText, onFiles, onlyWords, tags = () => [] }) {
   const field = h('textarea', { rows: 1, placeholder, maxLength: 4000, 'aria-label': placeholder })
   // The keyboard of a phone stays open for the next message.
   let writing = false
@@ -648,6 +659,7 @@ function composer(place, placeholder, { onText, onFiles, onlyWords }) {
     field.style.height = Math.min(field.scrollHeight, 132) + 'px'
     go.hidden = !field.value.trim()
   }
+  const list = tagList(field, tags, grow)
   field.addEventListener('input', grow)
   if (drafts[place]) { field.value = drafts[place]; requestAnimationFrame(grow) }
   const form = h('form.box', {
@@ -657,6 +669,7 @@ function composer(place, placeholder, { onText, onFiles, onlyWords }) {
       if (!text) return
       field.value = ''
       grow()
+      list.look()
       if (shell) shell.end = true
       onText(text)
       if (writing) field.focus({ preventScroll: true })
@@ -664,11 +677,53 @@ function composer(place, placeholder, { onText, onFiles, onlyWords }) {
   })
   // On a phone, Return makes a new line, as in other chats.
   const finePointer = matchMedia('(pointer: fine)').matches
-  field.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && finePointer) { e.preventDefault(); form.requestSubmit() } })
+  field.addEventListener('keydown', e => { if (!e.defaultPrevented && e.key === 'Enter' && !e.shiftKey && !e.isComposing && finePointer) { e.preventDefault(); form.requestSubmit() } })
   const pick = h('input', { type: 'file', multiple: true, hidden: true, onchange: () => { onFiles([...pick.files]); pick.value = '' } })
   if (!onlyWords) form.append(h('button.icon', { type: 'button', 'aria-label': 'Add a photo or file', onclick: () => pick.click() }, icon('plus', 25)), pick)
   form.append(h('.field', {}, field, go))
-  return h('.foot', {}, form)
+  return h('.foot', {}, list.box, form)
+}
+
+/** The list over the box while somebody writes "@" and a name. A tap or Return takes one. */
+function tagList(field, choices, onChange) {
+  const box = h('.tags', { role: 'listbox', 'aria-label': 'Tag someone', hidden: true })
+  let found = [], marked = 0
+  const start = () => document.activeElement === field && field.selectionStart === field.selectionEnd ? tagStart(field.value.slice(0, field.selectionStart)) : null
+  const pick = c => {
+    const s = start()
+    if (!s) return
+    field.setRangeText(c.text + ' ', s.at, field.selectionStart, 'end')
+    onChange()
+    look()
+  }
+  const draw = () => {
+    box.hidden = !found.length
+    box.replaceChildren(...found.map((c, i) => h('button.item', { type: 'button', role: 'option', 'aria-selected': String(i === marked), onmousedown: e => e.preventDefault(), onclick: () => pick(c) },
+      c.who ? face(c.who, c.name, 30) : h('span.face.all', {}, icon('people', 18)), h('span', {}, h('b', {}, c.name)), c.guest ? h('small', {}, 'Guest') : null)))
+    box.children[marked]?.scrollIntoView({ block: 'nearest' })
+  }
+  const look = () => {
+    const s = start()
+    const now = s ? matching(choices(), s.query) : []
+    // Somebody who has written the whole name and goes on does not need the list any more.
+    found = now.length && !(s.query.endsWith(' ') && now.some(c => c.text.slice(1).toLowerCase() === s.query.trim().toLowerCase())) ? now : []
+    marked = 0
+    draw()
+  }
+  field.addEventListener('input', look)
+  field.addEventListener('click', look)
+  field.addEventListener('blur', () => { found = []; draw() })
+  field.addEventListener('keydown', e => {
+    if (!found.length || e.isComposing) return
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key]
+    if (step) marked = (marked + step + found.length) % found.length
+    else if (e.key === 'Escape') found = []
+    else if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); return pick(found[marked]) }
+    else return
+    e.preventDefault()
+    draw()
+  })
+  return { box, look }
 }
 
 async function shareFiles(projectId, files) {

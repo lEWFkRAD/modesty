@@ -9,6 +9,7 @@ import test from 'node:test'
 const web = new URL('../../crates/modesty-relay/web/', import.meta.url)
 const c = await import(new URL('crypto.js', web))
 const log = await import(new URL('log.js', web))
+const tag = await import(new URL('tags.js', web))
 const { readEvents } = await import(new URL('relay.js', web))
 
 const file = new URL('../../crates/modesty-peer/tests/browser.json', import.meta.url)
@@ -200,6 +201,33 @@ test('a file is put together from its parts', () => {
   assert.equal(log.collect(waiting, { index: 0, count }, part(0), bytes.length), null)
   const whole = log.collect(waiting, { index: 1, count }, part(1), bytes.length)
   assert.equal(createHash('sha256').update(whole).digest('hex'), createHash('sha256').update(bytes).digest('hex'))
+})
+
+test('tags are read as they are in Modesty', () => {
+  const all = JSON.parse(readFileSync(new URL('../../crates/modesty-peer/tests/tags.json', import.meta.url), 'utf8'))
+  for (const { text, by = 'jo', tags } of all.cases) {
+    const found = tag.tagsIn(text, by, all.people)
+    assert.deepEqual(found, tags, `${by}: ${text}`)
+    const parts = tag.cutAtTags(text, found)
+    assert.equal(parts.map(p => p.text).join(''), text)
+    assert.ok(found.every(t => parts.some(p => p.tag?.text === t.text)), text)
+  }
+  const list = tag.tagChoices('ben', all.people)
+  assert.deepEqual(list.map(c => c.text), all.choices.ben)
+  assert.deepEqual(tag.tagChoices('jo', all.people.slice(0, 2)).map(c => c.text), ['@Sam'], 'one other person is everyone')
+})
+
+test('the list opens behind an "@" and gets shorter with every letter', () => {
+  const list = [{ name: 'Sam Lee' }, { name: 'Maya' }, { name: 'Everyone' }]
+  const offers = before => { const s = tag.tagStart(before); return s && tag.matching(list, s.query).map(c => c.name) }
+  assert.deepEqual(offers('Hi @'), ['Sam Lee', 'Maya', 'Everyone'])
+  assert.deepEqual(offers('@m'), ['Maya'])
+  assert.deepEqual(offers('(@le'), ['Sam Lee'])
+  assert.deepEqual(offers('@Sam l'), ['Sam Lee'])
+  assert.deepEqual(offers('@xy'), [])
+  for (const no of ['', 'Hi', 'me@m', 'x@', '@Maya\nHi']) assert.equal(offers(no), null, no)
+  const cut = tag.cutAtTags('@Sam and @Samuel, @sam!', [{ text: '@Sam', who: 's', modesty: false }])
+  assert.deepEqual(cut.map(p => !!p.tag), [true, false, true, false])
 })
 
 test('nothing from others is ever put on the page as markup', () => {

@@ -583,6 +583,13 @@ pub fn person_note_payload(name: &str, peer_id: &str, note: &PersonNote) -> serd
                 ProjectAlert::News { name } => {
                     format!("{title}: news from {}.", one_line(name, "someone"))
                 }
+                ProjectAlert::Tagged { name } => {
+                    format!("{title}: {} tagged you.", one_line(name, "someone"))
+                }
+                ProjectAlert::OnlyYou { name } => format!(
+                    "{title}: {} asks something only you can answer.",
+                    one_line(name, "someone")
+                ),
                 ProjectAlert::ForYou { name } => format!(
                     "{title}: {} has something for you to do.",
                     one_line(name, "someone")
@@ -956,5 +963,27 @@ mod tests {
         );
         assert_eq!(project["aps"]["alert"]["body"], "Kitchen: news from Sam.");
         assert_eq!(project["project_id"], "p1");
+        for (alert, words) in [
+            (
+                ProjectAlert::Tagged {
+                    name: "Sam".to_string(),
+                },
+                "Kitchen: Sam tagged you.",
+            ),
+            (
+                ProjectAlert::OnlyYou {
+                    name: String::new(),
+                },
+                "Kitchen: someone asks something only you can answer.",
+            ),
+        ] {
+            let note = PersonNote::Project {
+                project_id: "p1".to_string(),
+                title: "Kitchen".to_string(),
+                alert,
+            };
+            let payload = person_note_payload("Jeff", "m1_jeff", &note);
+            assert_eq!(payload["aps"]["alert"]["body"], words);
+        }
     }
 }

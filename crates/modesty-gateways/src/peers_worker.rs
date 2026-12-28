@@ -8,7 +8,11 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
-use modesty_core::{peers::PeerAnswer, ModestyRuntime};
+use modesty_core::{
+    peers::PeerAnswer,
+    projects::{self, ProjectAlert, TagAnswer},
+    ModestyRuntime,
+};
 use modesty_peer::{
     open_envelope, open_hello_envelope, seal_envelope, sha256_hex, InnerPayload, MessageDirection,
     MessageKind, OuterEnvelope, PayloadMeta, PeerContact, PeerError, PeerIdentity, PeerMessageRow,
@@ -287,6 +291,12 @@ pub enum After {
     Brief(String),
     /// Somebody in the team would like to have its link.
     GiveLink { project_id: String, to: String },
+    /// Somebody tagged the owner's Modesty in these messages. Only their ids, because this can
+    /// end up in a log.
+    AnswerTags {
+        project_id: String,
+        messages: Vec<String>,
+    },
 }
 
 impl InboundOutcome {
@@ -730,7 +740,7 @@ pub fn process_incoming_envelope(
                         store
                             .touch_contact_seen(&contact.peer_id)
                             .map_err(classify_peer_err)?;
-                        let heard = modesty_core::projects::receive_note(
+                        let heard = projects::receive_note(
                             &rt.data_dir_path(),
                             identity.peer_id(),
                             store,
@@ -741,11 +751,22 @@ pub fn process_incoming_envelope(
                         let project = store
                             .get_project(&payload.thread_id)
                             .map_err(classify_peer_err)?;
-                        InboundOutcome::Project {
-                            then: heard.wants_link.then(|| After::GiveLink {
-                                project_id: payload.thread_id.clone(),
+                        let project_id = payload.thread_id.clone();
+                        let then = if heard.wants_link {
+                            Some(After::GiveLink {
+                                project_id,
                                 to: contact.peer_id.clone(),
-                            }),
+                            })
+                        } else if !heard.questions.is_empty() {
+                            Some(After::AnswerTags {
+                                project_id,
+                                messages: heard.questions,
+                            })
+                        } else {
+                            None
+                        };
+                        InboundOutcome::Project {
+                            then,
                             note: heard.alert.zip(project).map(|(alert, project)| {
                                 PersonNote::Project {
                                     project_id: project.project_id,
@@ -865,7 +886,7 @@ pub fn process_incoming_envelope(
                                         &contact,
                                     )
                                     .map_err(classify_peer_err)?;
-                                modesty_core::projects::changed();
+                                projects::changed();
                             }
                             InboundOutcome::quiet()
                         }
@@ -986,7 +1007,7 @@ pub(crate) fn invite_by_link(data_dir: &Path, project_id: &str, peer_id: &str) {
         Ok(())
     };
     match invite() {
-        Ok(()) => modesty_core::projects::changed(),
+        Ok(()) => projects::changed(),
         Err(e) => warn!(error = %e, "could not ask a new contact into a project"),
     }
 }
@@ -1105,10 +1126,7 @@ impl PeerWorkerRegistry {
             last_seq_id: None,
         }));
 
-        let outgoing = tokio::spawn(modesty_core::projects::run_outgoing(
-            rt.clone(),
-            shutdown_rx.clone(),
-        ));
+        let outgoing = tokio::spawn(projects::run_outgoing(rt.clone(), shutdown_rx.clone()));
         let task_status = status.clone();
         let task_relay_url = relay_url.clone();
         let handle = tokio::spawn(async move {
@@ -1491,6 +1509,17 @@ async fn run_peer_worker_loop(
                     Some(After::GiveLink { project_id, to }) => {
                         tokio::spawn(team_link::give_link(rt.clone(), project_id, to));
                     }
+                    Some(After::AnswerTags {
+                        project_id,
+                        messages,
+                    }) => {
+                        tokio::spawn(answer_tags(
+                            rt.clone(),
+                            env.from.clone(),
+                            project_id,
+                            messages,
+                        ));
+                    }
                     None => {}
                 }
 
@@ -1587,6 +1616,60 @@ async fn run_peer_worker_loop(
     let mut st = status.lock().await;
     st.running = false;
     st.connected = false;
+}
+
+/// Lets the owner's Modesty answer the messages that tag it, one after the other, and tells the
+/// owner about what it could not settle.
+async fn answer_tags(
+    rt: Arc<ModestyRuntime>,
+    from: String,
+    project_id: String,
+    messages: Vec<String>,
+) {
+    for message in messages {
+        let answer = projects::answer_tag(rt.clone(), &project_id, &message).await;
+        if let Err(e) = &answer {
+            warn!(error = %e, "Modesty could not answer a tag");
+        }
+        if matches!(answer, Ok(TagAnswer::Said | TagAnswer::Nothing)) {
+            continue;
+        }
+        let only_the_owner = matches!(answer, Ok(TagAnswer::OwnerIsAsked));
+        match tag_note(&rt, &project_id, &message, only_the_owner) {
+            Ok(Some(note)) => tell_owner(&rt, &from, note),
+            Ok(None) => {}
+            Err(e) => warn!(error = %e, "could not tell the owner about a tag"),
+        }
+    }
+}
+
+fn tag_note(
+    rt: &ModestyRuntime,
+    project_id: &str,
+    message: &str,
+    only_the_owner: bool,
+) -> Result<Option<PersonNote>> {
+    let (_, store) = open_identity_and_store(&rt.data_dir_path())?;
+    let (Some(project), Some(message)) = (
+        store.get_project(project_id)?,
+        store.project_entry(project_id, message)?,
+    ) else {
+        return Ok(None);
+    };
+    let name = store
+        .project_names(project_id)?
+        .into_iter()
+        .find(|(id, _)| *id == message.author)
+        .map(|(_, name)| name)
+        .unwrap_or_default();
+    Ok(Some(PersonNote::Project {
+        project_id: project.project_id,
+        title: project.title,
+        alert: match only_the_owner {
+            true => ProjectAlert::OnlyYou { name },
+            false => ProjectAlert::Tagged { name },
+        },
+    }))
 }
 
 async fn sleep_or_shutdown(shutdown: &mut watch::Receiver<bool>, secs: u64) -> bool {

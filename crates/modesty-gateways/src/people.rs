@@ -15,9 +15,10 @@ use axum::{
 use chrono::Utc;
 use modesty_core::{projects, ModestyRuntime};
 use modesty_peer::{
-    ContactCard, Knock, MessageDirection, MessageKind, PeerContact, PeerError, PeerIdentity,
-    PeerMessageRow, PeerStatus, PeerStore, Project, ProjectChange, ProjectEvent, ProjectRequest,
-    ProjectState, RequestState, TrustTier, MAX_PROJECT_TITLE_CHARS, STATUS_DRAFT,
+    choices, tags, ContactCard, Knock, MessageDirection, MessageKind, PeerContact, PeerError,
+    PeerIdentity, PeerMessageRow, PeerStatus, PeerStore, Project, ProjectChange, ProjectEvent,
+    ProjectMember, ProjectRequest, ProjectState, RequestState, TrustTier, MAX_PROJECT_TITLE_CHARS,
+    STATUS_DRAFT,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -237,6 +238,8 @@ fn project_entry(store: &PeerStore, me: &str, p: &Project) -> modesty_peer::Resu
         "line": line,
         "at": last.map_or(p.created_at, |e| e.created_at),
         "unread": store.project_unread(&p.project_id, me)?,
+        // Somebody tagged the owner, and they have not seen it yet.
+        "tagged": p.state == ProjectState::Active && projects::unread_tag(store, me, p)?.is_some(),
         "people": people,
     }))
 }
@@ -372,11 +375,30 @@ fn cards(
         .filter(|o| o.draft)
     {
         if let ProjectChange::Message { text, .. } = &o.what {
+            // What somebody asked Modesty and only the owner can answer.
+            let question = match &o.about {
+                Some(about) => store.project_entry(&o.project_id, about)?,
+                None => None,
+            };
+            let question = match &question {
+                Some(ProjectEvent {
+                    author,
+                    what: ProjectChange::Message { text, .. },
+                    ..
+                }) => Some(json!({
+                    "who": author,
+                    "name": Names::load(store, me, &o.project_id)?.of(author),
+                    "text": text,
+                })),
+                _ => None,
+            };
             out.push(json!({
+                "question": question,
                 "id": format!("draft-{}", o.event_id),
                 "type": "draft",
                 "draft": o.event_id,
                 "project": o.project_id,
+                "room": list.iter().any(|p| p.project_id == o.project_id && p.room),
                 "name": title(&o.project_id),
                 "text": text,
                 "at": o.created_at,
@@ -400,7 +422,12 @@ fn cards(
                     continue;
                 };
                 let names = Names::load(store, me, &p.project_id)?;
+                // A message that tags the owner is more to them than what came after it.
+                let tag = projects::unread_tag(store, me, p)?;
+                let tagged_by = tag.as_ref().map(|e| names.of(&e.author));
+                let last = tag.unwrap_or(last);
                 out.push(json!({
+                    "tagged_by": tagged_by,
                     "id": format!("project-{}-{}", p.project_id, last.seq),
                     "type": "project",
                     "project": p.project_id,
@@ -930,7 +957,13 @@ fn piece_json(store: &PeerStore, names: &Names, project_id: &str, e: &ProjectEve
     })
 }
 
-fn talk_json(store: &PeerStore, names: &Names, project_id: &str, e: &ProjectEvent) -> Value {
+fn talk_json(
+    store: &PeerStore,
+    names: &Names,
+    members: &[ProjectMember],
+    project_id: &str,
+    e: &ProjectEvent,
+) -> Value {
     let mut out = json!({
         "id": e.event_id,
         "seq": e.seq,
@@ -944,6 +977,15 @@ fn talk_json(store: &PeerStore, names: &Names, project_id: &str, e: &ProjectEven
         ProjectChange::Message { text, by_modesty } => {
             out["text"] = json!(text);
             out["by_modesty"] = json!(by_modesty);
+            // What a Modesty writes tags nobody.
+            let found = match by_modesty {
+                true => Vec::new(),
+                false => tags(text, &e.author, members),
+            };
+            out["tags"] = found
+                .iter()
+                .map(|t| json!({ "text": t.text, "you": t.is_for(&names.me) }))
+                .collect();
         }
         ProjectChange::Piece { .. } => out["piece"] = piece_json(store, names, project_id, e),
         ProjectChange::Request { text, who, request } => {
@@ -972,9 +1014,9 @@ pub async fn api_project(State(rt): State<Arc<ModestyRuntime>>, Path(id): Path<S
         .ok_or_else(|| not_there("project"))?;
     let build = || -> modesty_peer::Result<Value> {
         let names = Names::load(&store, me, &id)?;
-        let people: Vec<Value> = store
-            .project_members(&id)?
-            .into_iter()
+        let members = store.project_members(&id)?;
+        let people: Vec<Value> = members
+            .iter()
             .map(|m| {
                 json!({
                     "id": m.id,
@@ -1006,7 +1048,7 @@ pub async fn api_project(State(rt): State<Arc<ModestyRuntime>>, Path(id): Path<S
         let talk: Vec<Value> = store
             .project_talk(&id, TALK_SHOWN)?
             .iter()
-            .map(|e| talk_json(&store, &names, &id, e))
+            .map(|e| talk_json(&store, &names, &members, &id, e))
             .collect();
         let pieces: Vec<Value> = store
             .project_pieces(&id, PIECES_SHOWN)?
@@ -1034,7 +1076,13 @@ pub async fn api_project(State(rt): State<Arc<ModestyRuntime>>, Path(id): Path<S
                 }
                 _ => continue,
             };
-            let item = json!({ "id": o.event_id, "text": text, "type": o.what.kind() });
+            let item = json!({
+                "id": o.event_id,
+                "text": text,
+                "type": o.what.kind(),
+                // The message in the talk that a draft answers.
+                "about": o.about,
+            });
             if o.draft {
                 drafts.push(item);
             } else {
@@ -1052,6 +1100,10 @@ pub async fn api_project(State(rt): State<Arc<ModestyRuntime>>, Path(id): Path<S
             "may_invite": door.host == me,
             // Everybody in it can give out its link, see `/link`.
             "link": true,
+            // What the list behind an "@" offers.
+            "can_tag": choices(me, &members),
+            // Whether the owner's Modesty answers here when somebody else tags it.
+            "answers": store.modesty_answers(&project)?,
             "projects": projects,
             // Projects of the owner that the team's computer has not started yet.
             "starting": starting,
@@ -1087,8 +1139,8 @@ fn add(rt: &ModestyRuntime, id: &str, what: ProjectChange) -> Reply {
     done(json!({ "id": event }))
 }
 
-/// `POST /api/people/projects/{id}/messages`. When the owner speaks to Modesty, Modesty answers
-/// in the project.
+/// `POST /api/people/projects/{id}/messages`. When the owner speaks to their Modesty or tags it,
+/// it answers in the project.
 pub async fn api_project_message(
     State(rt): State<Arc<ModestyRuntime>>,
     Path(id): Path<String>,
@@ -1103,7 +1155,19 @@ pub async fn api_project_message(
             by_modesty: false,
         },
     )?;
-    if projects::speaks_to_modesty(&text) {
+    let asks_modesty = {
+        let (identity, store) = open(&rt)?;
+        let me = identity.peer_id();
+        let asks = projects::speaks_to_modesty(&text)
+            || tags(&text, me, &store.project_members(&id)?)
+                .iter()
+                .any(|t| t.asks_modesty_of(me));
+        if !asks && store.drop_answer_drafts(&id)? > 0 {
+            projects::changed();
+        }
+        asks
+    };
+    if asks_modesty {
         tokio::spawn(async move {
             if let Err(e) = projects::answer_in_project(rt, id, text).await {
                 tracing::warn!(error = %e, "Modesty could not answer in a project");
@@ -1339,6 +1403,25 @@ pub async fn api_project_leave(
     if let Some(door) = door {
         forget_at_relay(&rt, door.link.id);
     }
+    projects::changed();
+    done(json!({}))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AnswersReq {
+    pub on: bool,
+}
+
+/// `POST /api/people/projects/{id}/answers`: whether the owner's Modesty answers when somebody
+/// else tags it. A team decides for its projects.
+pub async fn api_project_answers(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+    Json(req): Json<AnswersReq>,
+) -> Reply {
+    let project = my_project(&rt, &id)?;
+    let (_, store) = open(&rt)?;
+    store.set_modesty_answers(project.team.as_deref().unwrap_or(&id), req.on)?;
     projects::changed();
     done(json!({}))
 }

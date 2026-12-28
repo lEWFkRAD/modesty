@@ -786,6 +786,10 @@ pub fn build_router_with_state(state: AppState) -> Router {
             post(people::api_project_leave),
         )
         .route(
+            "/api/people/projects/{project_id}/answers",
+            post(people::api_project_answers),
+        )
+        .route(
             "/api/people/projects/{project_id}/rename",
             post(people::api_project_rename),
         )

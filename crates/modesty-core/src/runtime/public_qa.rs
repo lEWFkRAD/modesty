@@ -17,6 +17,9 @@ pub const PUBLIC_QA_MAX_HISTORY_MSG_CHARS: usize = 2000;
 pub const PUBLIC_QA_MAX_USER_CHARS: usize = 4000;
 pub const PUBLIC_QA_MAX_STYLE_HINT_CHARS: usize = 600;
 
+/// How much the model may think before a job with `think_first`: about half a second.
+const THINK_FIRST_TOKENS: u32 = 256;
+
 /// Options controlling an isolated public/guest Q&A turn.
 ///
 /// Security contract (enforced in code, never solely via prompt):
@@ -52,6 +55,8 @@ pub struct PublicQaOptions {
     /// For a job that must stay with what stands in the prompt, such as a summary: a low
     /// temperature, and nothing that pushes the model towards words it has not used yet.
     pub close_to_text: bool,
+    /// Lets the model think for a moment first, for a job that has to weigh what stands where.
+    pub think_first: bool,
 }
 
 impl Default for PublicQaOptions {
@@ -66,6 +71,7 @@ impl Default for PublicQaOptions {
             audit_session_id: "public-qa".to_string(),
             system_prompt: None,
             close_to_text: false,
+            think_first: false,
         }
     }
 }
@@ -399,9 +405,16 @@ impl ModestyRuntime {
             max_tokens_override: Some(opts.max_tokens.unwrap_or(1024).clamp(64, 2048)),
             temperature: opts.close_to_text.then_some(0.2),
             presence_penalty: opts.close_to_text.then_some(0.0),
+            reasoning_budget_tokens_override: opts.think_first.then_some(THINK_FIRST_TOKENS),
             scope: None,
             session_header: None,
             ..BasaltRequestOptions::default()
+        };
+
+        let thinking = if opts.think_first {
+            ThinkingLevel::Low
+        } else {
+            ThinkingLevel::Off
         };
 
         let mut web_search_calls = 0u32;
@@ -428,7 +441,7 @@ impl ModestyRuntime {
                 .basalt
                 .stream_chat_with_options(
                     &active_model,
-                    ThinkingLevel::Off,
+                    thinking,
                     &messages,
                     round_tools,
                     &basalt_opts,

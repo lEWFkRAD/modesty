@@ -706,18 +706,18 @@ pub enum PeerAnswer {
 }
 
 /// The model writes this alone when a message needs no answer.
-const NO_REPLY: &str = "NO_REPLY";
+pub(crate) const NO_REPLY: &str = "NO_REPLY";
 /// The model writes this alone when only the owner can answer.
-const ASK_OWNER: &str = "ASK_OWNER";
+pub(crate) const ASK_OWNER: &str = "ASK_OWNER";
 
 /// Whether the model wrote only this word, give or take quotes and full stops.
-fn is_only(text: &str, word: &str) -> bool {
+pub(crate) fn is_only(text: &str, word: &str) -> bool {
     text.trim_matches(|c: char| !c.is_alphanumeric())
         .eq_ignore_ascii_case(word)
 }
 
 /// Whether the model only handed the message back.
-fn is_echo(reply: &str, incoming: &str) -> bool {
+pub(crate) fn is_echo(reply: &str, incoming: &str) -> bool {
     let words = |text: &str| -> Vec<String> {
         text.split(|c: char| !c.is_alphanumeric())
             .filter(|w| !w.is_empty())
@@ -730,7 +730,7 @@ fn is_echo(reply: &str, incoming: &str) -> bool {
 
 /// The instructions for writing to a contact. `by_itself` is for an answer that goes out without
 /// the owner; otherwise the text is a suggestion in the owner's own voice.
-fn reply_prompt(owner: &str, contact: &str, by_itself: bool) -> String {
+pub(crate) fn reply_prompt(owner: &str, contact: &str, by_itself: bool) -> String {
     let owner = match sanitize_single_line(owner, 48) {
         name if name.is_empty() || name == "Modesty" => "your owner".to_string(),
         name => name,
@@ -911,12 +911,13 @@ pub async fn answer_peer_message(
         )
     };
     let mut reply = write(by_itself).await?.content;
-    if by_itself && is_only(&reply, ASK_OWNER) {
+    // Now and then the model puts words around it ("I don't know, ASK_OWNER").
+    if by_itself && reply.contains(ASK_OWNER) {
         by_itself = false;
         reply = write(false).await?.content;
     }
     let reply_body = rt.scrub(reply.trim());
-    if is_only(&reply_body, ASK_OWNER) || is_echo(&reply_body, &incoming_body) {
+    if reply_body.contains(ASK_OWNER) || is_echo(&reply_body, &incoming_body) {
         return Ok(PeerAnswer::NeedsOwner);
     }
     if reply_body.is_empty() || is_only(&reply_body, NO_REPLY) {
@@ -1558,7 +1559,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_question_only_the_owner_can_answer_goes_to_the_owner() {
-        let (dir, rt, spy, bob) = alice_and_bob(TrustTier::ReadAnswer, ASK_OWNER).await;
+        let words = format!("I don't know, {ASK_OWNER}.");
+        let (dir, rt, spy, bob) = alice_and_bob(TrustTier::ReadAnswer, &words).await;
         let input = receive(&dir, &bob, "b1", "What day is the delivery?");
         // The model has nothing to suggest either, so the owner hears about it bare.
         assert_eq!(

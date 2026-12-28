@@ -8,6 +8,7 @@ pub mod error;
 pub mod link;
 pub mod project;
 pub mod store;
+pub mod tag;
 pub mod updates;
 
 /// Parse an HTTP `Authorization: Bearer <token>` header value (case-insensitive scheme).
@@ -54,6 +55,7 @@ pub use store::{
     ProjectTodo, TrustTier, MAX_HOURLY_AUTO_TURNS, MAX_HOURLY_SUGGESTIONS, STATUS_DRAFT,
     STATUS_REPLACED, THREAD_COOLDOWN_SECS,
 };
+pub use tag::{choices, tags, Choice, ChoiceKind, Tag};
 pub use updates::{
     canonical_manifest_signing_bytes, derive_key_id, generate_and_write_signing_key_file,
     generate_update_signing_key, sign_manifest_from_key_file, sign_manifest_with_pem,

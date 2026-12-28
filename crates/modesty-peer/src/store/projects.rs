@@ -45,7 +45,8 @@ pub(super) const PROJECT_SCHEMA: &str = "
         read_seq    INTEGER NOT NULL DEFAULT 0,
         caught_up_at INTEGER NOT NULL DEFAULT 0,
         room        INTEGER NOT NULL DEFAULT 0,
-        team        TEXT
+        team        TEXT,
+        answers     INTEGER NOT NULL DEFAULT 1
     );
 
     CREATE TABLE IF NOT EXISTS project_members (
@@ -77,7 +78,8 @@ pub(super) const PROJECT_SCHEMA: &str = "
         state      TEXT NOT NULL,
         created_at INTEGER NOT NULL,
         sent_at    INTEGER NOT NULL DEFAULT 0,
-        what       TEXT NOT NULL
+        what       TEXT NOT NULL,
+        about      TEXT
     );
 
     -- Pieces from others that wait for their content before they enter the log.
@@ -135,13 +137,16 @@ pub(super) const PROJECT_SCHEMA: &str = "
     );
 ";
 
-const PROJECT_COLUMNS: &str = "project_id, title, host, state, created_at, read_seq, room, team";
+const PROJECT_COLUMNS: &str =
+    "project_id, title, host, state, created_at, read_seq, room, team, answers";
 
-/// Projects had no team at first, and nobody in them was a guest.
+/// Projects had no team at first, nobody in them was a guest, and nobody could be tagged.
 pub(super) fn add_new_columns(conn: &Connection) -> Result<()> {
     for (table, column, kind) in [
         ("projects", "team", "TEXT"),
         ("project_members", "guest", "INTEGER NOT NULL DEFAULT 0"),
+        ("projects", "answers", "INTEGER NOT NULL DEFAULT 1"),
+        ("project_outgoing", "about", "TEXT"),
     ] {
         let has_it = || -> Result<bool> {
             Ok(conn.query_row(
@@ -205,6 +210,9 @@ pub struct Project {
     pub room: bool,
     /// The team this project belongs to.
     pub team: Option<String>,
+    /// Whether the owner's Modesty answers when somebody else tags it. In a project of a team
+    /// that of the team counts, see [`PeerStore::modesty_answers`].
+    pub answers: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -246,6 +254,8 @@ pub struct ProjectOutgoing {
     pub draft: bool,
     pub created_at: i64,
     pub what: ProjectChange,
+    /// The message this draft answers, by its event id.
+    pub about: Option<String>,
 }
 
 /// What came of a note from a contact.
@@ -488,7 +498,7 @@ impl PeerStore {
     /// Own changes that are not in the log yet, oldest first. Of one project, or of all.
     pub fn project_outgoing(&self, project_id: Option<&str>) -> Result<Vec<ProjectOutgoing>> {
         let mut stmt = self.conn.prepare(
-            "SELECT event_id, project_id, state, created_at, what FROM project_outgoing
+            "SELECT event_id, project_id, state, created_at, what, about FROM project_outgoing
              WHERE ?1 IS NULL OR project_id = ?1 ORDER BY rowid",
         )?;
         let rows = stmt.query_map(params![project_id], |r| {
@@ -498,19 +508,66 @@ impl PeerStore {
                 r.get::<_, String>(2)?,
                 r.get::<_, i64>(3)?,
                 r.get::<_, String>(4)?,
+                r.get::<_, Option<String>>(5)?,
             ))
         })?;
         rows.map(|row| {
-            let (event_id, project_id, state, created_at, what) = row?;
+            let (event_id, project_id, state, created_at, what, about) = row?;
             Ok(ProjectOutgoing {
                 event_id,
                 project_id,
                 draft: state == "draft",
                 created_at,
                 what: serde_json::from_str(&what)?,
+                about,
             })
         })
         .collect()
+    }
+
+    /// What people wrote since the owner last looked, the newest first. Not what was there
+    /// before the owner came in, and not what a Modesty wrote.
+    pub fn project_unread_messages(&self, project_id: &str, me: &str) -> Result<Vec<ProjectEvent>> {
+        self.read_events(
+            "SELECT e.seq, e.event_id, e.author, e.created_at, e.what
+             FROM project_events e JOIN projects p USING (project_id)
+             WHERE e.project_id = ?1 AND e.kind = 'message' AND e.author <> ?2
+               AND e.seq > p.read_seq
+               AND e.seq > (SELECT MAX(j.seq) FROM project_events j
+                            WHERE j.project_id = ?1 AND j.kind = 'joined'
+                              AND json_extract(j.what, '$.member') = ?2)
+               AND json_extract(e.what, '$.by_modesty') IS NOT 1
+             ORDER BY e.seq DESC LIMIT 200",
+            params![project_id, me],
+        )
+    }
+
+    /// One entry of a project, by its event id.
+    pub fn project_entry(&self, project_id: &str, event_id: &str) -> Result<Option<ProjectEvent>> {
+        entry(&self.conn, project_id, event_id)
+    }
+
+    /// Whether the owner's Modesty answers here when somebody else tags it. A team decides for
+    /// its projects.
+    pub fn modesty_answers(&self, project: &Project) -> Result<bool> {
+        let team = match &project.team {
+            Some(team) => self.get_project(team)?,
+            None => None,
+        };
+        Ok(team.as_ref().unwrap_or(project).answers)
+    }
+
+    /// Lets the owner's Modesty answer other people here, or not.
+    pub fn set_modesty_answers(&self, project_id: &str, on: bool) -> Result<bool> {
+        Ok(self.conn.execute(
+            "UPDATE projects SET answers = ?2 WHERE project_id = ?1 AND state <> 'left'",
+            params![project_id, on],
+        )? > 0)
+    }
+
+    /// Whether the owner wrote something here after this message.
+    pub fn owner_wrote_after(&self, me: &str, project_id: &str, event_id: &str) -> Result<bool> {
+        wrote_after(&self.conn, me, project_id, event_id)
     }
 
     /// What others wrote, shared or put on the list since the owner last looked.
@@ -576,6 +633,7 @@ impl PeerStore {
             read_seq: 0,
             room,
             team: None,
+            answers: true,
         };
         let tx = self.write_tx()?;
         insert_own_project(&tx, &project, my_name)?;
@@ -622,7 +680,53 @@ impl PeerStore {
         Ok(Some(event_id))
     }
 
-    /// Sends a draft the owner said yes to, with the owner's wording if they changed it.
+    /// Keeps an answer to somebody's question until the owner says yes to it. `None` when the
+    /// owner wrote something meanwhile, or has a draft for this question already.
+    pub fn save_answer_draft(
+        &self,
+        me: &str,
+        project_id: &str,
+        what: &ProjectChange,
+        about: &str,
+        now: i64,
+    ) -> Result<Option<String>> {
+        let event_id = new_id();
+        let tx = self.write_tx()?;
+        let has_one: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM project_outgoing WHERE project_id = ?1 AND about = ?2)",
+            params![project_id, about],
+            |r| r.get(0),
+        )?;
+        if has_one || active(&tx, project_id)?.is_none() || wrote_after(&tx, me, project_id, about)?
+        {
+            return Ok(None);
+        }
+        tx.execute(
+            "INSERT INTO project_outgoing (event_id, project_id, state, created_at, what, about)
+             VALUES (?1, ?2, 'draft', ?3, ?4, ?5)",
+            params![
+                event_id,
+                project_id,
+                now,
+                serde_json::to_string(what)?,
+                about
+            ],
+        )?;
+        tx.commit()?;
+        Ok(Some(event_id))
+    }
+
+    /// The owner answered in their own words: what Modesty wrote for them is not needed.
+    pub fn drop_answer_drafts(&self, project_id: &str) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM project_outgoing
+             WHERE project_id = ?1 AND state = 'draft' AND about IS NOT NULL",
+            params![project_id],
+        )?)
+    }
+
+    /// Sends a draft the owner said yes to, with the owner's wording if they changed it. When
+    /// it answers a question, the owner has seen everything up to that.
     pub fn send_project_draft(
         &self,
         me: &str,
@@ -631,12 +735,18 @@ impl PeerStore {
         now: i64,
     ) -> Result<Option<String>> {
         let tx = self.write_tx()?;
-        let Some((project_id, raw)) = tx
+        let Some((project_id, raw, about)) = tx
             .query_row(
                 "DELETE FROM project_outgoing WHERE event_id = ?1 AND state = 'draft'
-                 RETURNING project_id, what",
+                 RETURNING project_id, what, about",
                 params![event_id],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                },
             )
             .optional()?
         else {
@@ -654,6 +764,13 @@ impl PeerStore {
         let Some(project) = active(&tx, &project_id)? else {
             return Ok(None);
         };
+        let question = match about {
+            Some(about) => entry(&tx, &project_id, &about)?,
+            None => None,
+        };
+        if let Some(question) = question {
+            read_up_to(&tx, &project_id, question.seq)?;
+        }
         if project.host == me {
             append(&tx, &project_id, event_id, me, now, &what)?;
         } else {
@@ -676,12 +793,7 @@ impl PeerStore {
 
     /// Marks everything up to `seq` as seen. Never moves backwards.
     pub fn mark_project_read(&self, project_id: &str, seq: i64) -> Result<bool> {
-        Ok(self.conn.execute(
-            "UPDATE projects SET read_seq = MAX(read_seq, MIN(?2, (
-                 SELECT COALESCE(MAX(seq), 0) FROM project_events WHERE project_id = ?1)))
-             WHERE project_id = ?1",
-            params![project_id, seq],
-        )? > 0)
+        read_up_to(&self.conn, project_id, seq)
     }
 
     pub fn rename_project(
@@ -1201,6 +1313,43 @@ impl PeerStore {
     }
 }
 
+fn read_up_to(conn: &Connection, project_id: &str, seq: i64) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE projects SET read_seq = MAX(read_seq, MIN(?2, (
+             SELECT COALESCE(MAX(seq), 0) FROM project_events WHERE project_id = ?1)))
+         WHERE project_id = ?1",
+        params![project_id, seq],
+    )? > 0)
+}
+
+fn entry(conn: &Connection, project_id: &str, event_id: &str) -> Result<Option<ProjectEvent>> {
+    Ok(read_events(
+        conn,
+        "SELECT seq, event_id, author, created_at, what FROM project_events
+         WHERE project_id = ?1 AND event_id = ?2",
+        params![project_id, event_id],
+    )?
+    .pop())
+}
+
+/// Whether the owner wrote something after this message, also when it is still on its way.
+fn wrote_after(conn: &Connection, me: &str, project_id: &str, event_id: &str) -> Result<bool> {
+    let Some(message) = entry(conn, project_id, event_id)? else {
+        return Ok(false);
+    };
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM project_events
+                       WHERE project_id = ?1 AND author = ?2 AND kind = 'message' AND seq > ?3
+                         AND json_extract(what, '$.by_modesty') IS NOT 1)
+             OR EXISTS(SELECT 1 FROM project_outgoing
+                       WHERE project_id = ?1 AND state <> 'draft' AND created_at >= ?4
+                         AND json_extract(what, '$.kind') = 'message'
+                         AND json_extract(what, '$.by_modesty') IS NOT 1)",
+        params![project_id, me, message.seq, message.created_at],
+        |r| r.get(0),
+    )?)
+}
+
 fn row_to_project(r: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
     Ok(Project {
         project_id: r.get(0)?,
@@ -1211,6 +1360,7 @@ fn row_to_project(r: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         read_seq: r.get(5)?,
         room: r.get(6)?,
         team: r.get(7)?,
+        answers: r.get(8)?,
     })
 }
 
@@ -1288,6 +1438,7 @@ fn start_in_team(
         read_seq: 0,
         room: false,
         team: Some(team.project_id.clone()),
+        answers: true,
     };
     insert_own_project(conn, &new, mine.map_or("", |p| p.name.as_str()))?;
     for p in people.iter().filter(|p| p.id != team.host) {
@@ -2733,6 +2884,9 @@ mod tests {
              CREATE TABLE project_members (project_id TEXT NOT NULL, member TEXT NOT NULL,
                  name TEXT NOT NULL, state TEXT NOT NULL, sent_seq INTEGER NOT NULL DEFAULT 0,
                  PRIMARY KEY (project_id, member));
+             CREATE TABLE project_outgoing (event_id TEXT PRIMARY KEY, project_id TEXT NOT NULL,
+                 state TEXT NOT NULL, created_at INTEGER NOT NULL,
+                 sent_at INTEGER NOT NULL DEFAULT 0, what TEXT NOT NULL);
              INSERT INTO projects (project_id, title, host, state, created_at)
              VALUES ('old-00001', 'Kitchen', 'me', 'active', 1);
              INSERT INTO project_members (project_id, member, name, state)
@@ -2743,6 +2897,8 @@ mod tests {
         add_new_columns(&conn).unwrap();
         let old = get_project(&conn, "old-00001").unwrap().unwrap();
         assert_eq!((old.title.as_str(), old.team), ("Kitchen", None));
+        assert!(old.answers);
+        conn.prepare("SELECT about FROM project_outgoing").unwrap();
         let sam = &people_in(&conn, "old-00001").unwrap()[0];
         assert!(sam.name == "Sam" && !sam.guest);
     }

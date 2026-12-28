@@ -43,6 +43,7 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ("crypto.js", JS, include_bytes!("../web/crypto.js")),
     ("relay.js", JS, include_bytes!("../web/relay.js")),
     ("log.js", JS, include_bytes!("../web/log.js")),
+    ("tags.js", JS, include_bytes!("../web/tags.js")),
     (
         "style.css",
         "text/css; charset=utf-8",

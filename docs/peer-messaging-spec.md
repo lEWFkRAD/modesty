@@ -219,7 +219,7 @@ All routes sit behind the existing gateway token/cookie auth and CSRF/Origin gua
 - `GET /api/people/invite?project=<id>`: a link and a QR code for one new person. `POST /api/people/join` with `{"link"}` opens one.
 - `GET /api/people/with/:peer_id`, `POST /api/people/with/:peer_id` with `{"text"}`, `POST .../read` with `{"up_to"}`: one person, as one conversation.
 - `GET /api/people/requests`: `waiting` (for the owner) and `asked` (by the owner).
-- `POST /api/people/projects` with `{"title", "people", "room"}`, `GET /api/people/projects/:id`, and below it `messages`, `todos`, `todos/:todo`, `requests`, `requests/:request`, `pieces`, `read`, `invite`, `answer`, `leave`, `rename`. `POST /api/people/projects/drafts/:id` with `{"send", "text"}` sends or drops what a chat wrote.
+- `POST /api/people/projects` with `{"title", "people", "room"}`, `GET /api/people/projects/:id`, and below it `messages`, `todos`, `todos/:todo`, `requests`, `requests/:request`, `pieces`, `read`, `invite`, `answer`, `leave`, `rename`, `answers`. `POST /api/people/projects/drafts/:id` with `{"send", "text"}` sends or drops what a chat wrote.
 
 ### 7.2 Outer Agent Tools (`crates/modesty-core` & `modesty-effects`)
 
@@ -261,9 +261,9 @@ At most 4 MB each and 200 per project. The content goes in parts of 120 KB, is c
 
 ### 9.4 What Modesty May Do
 
-- Modesty answers in a project only when its own owner speaks to it by name there. What others write never starts a turn.
+- Modesty answers in a project when its own owner speaks to it by name or tags it, and when somebody else in the project tags it, see 9.7. Nothing else that others write starts a turn.
 - The turn is the guest turn from section 6.2, so it has no tools, and it is given nothing but the project. An answer can not give away anything that everybody in the project can not read already.
-- Its only other powers are adding to the to-do list and ticking things off, which everybody sees.
+- Asked by its owner, it can also add to the to-do list and tick things off, which everybody sees. Asked by somebody else, it can only write.
 - A request is shown to the person it is for. No Modesty acts on it by itself.
 - A chat with tools can write a message for a project with `peer_message`. It stays a draft until the owner sends it.
 
@@ -292,7 +292,7 @@ Every team and every project without a team has one link. Whoever opens it is as
 
 **What a guest can do.** Write, share pieces, add to-dos, take them and tick them off, and answer requests, in the team and its projects. Everything else a guest sends is dropped and written to the audit log. A guest:
 - is not among the owner's contacts, and nobody can write to a guest outside of the team;
-- never starts a turn of any Modesty;
+- never starts a turn of any Modesty, also not with a tag;
 - can make 120 changes and share 20 pieces in an hour;
 - has a name nobody else in the team has, and not one that looks like somebody's Modesty;
 - is marked as a guest everywhere, and can be taken out by the owner.
@@ -305,8 +305,26 @@ A guest can read the chat from its start, like everybody who joins later. The in
 
 **Shared pages** run in a sandboxed frame without the network and without access to the chat.
 
+**Tags.** A guest can tag people and everyone, see 9.7.
+
 Routes, all below `/api/people/projects/:id`:
 - `GET link`: `link`, `svg`, `ask_first`, `until`, `mine`, `pending` and `once`. For a project of a team it is the team's link. Somebody who did not start the team gets it from the one who did, and `pending` is true until it is there. `once` means that the relay is too old for this, and the link is for one person as in 9.3.
 - `POST link` with `{"ask_first", "renew"}`: only for the one who started it.
 - `POST knocks/:peer` with `{"yes"}`: let somebody in or not.
 - `POST people/:member/remove`: take somebody out.
+
+### 9.7 Tags
+
+A tag is an "@" and a name in a message: `@Sam`, `@Sam Lee`, `@everyone`, `@Modesty` for one's own, and `@Sam's Modesty` for the one of somebody else.
+
+**Tags are read, not sent.** Nothing changes on the wire. Every Modesty finds the tags in the words with the same rules (`modesty-peer/src/tag.rs`, and `modesty-relay/web/tags.js` for guests; both run the cases in `modesty-peer/tests/tags.json`). So a tag works when it was typed by hand, or by somebody whose version does not know tags. The first name is enough when only one person has it. Two people with the same whole name are both meant. An "@" inside a word, as in a mail address, is no tag. What a Modesty writes tags nobody.
+
+**A person who is tagged** gets a notification even when there was unread news before, and the project is marked until they open it: `tagged` in the list, and `tagged_by` on the `project` card, which then shows that message and not the newest one. What was written before somebody came in does not tag them.
+
+**A Modesty that is tagged** by somebody else answers in the chat, in the guest turn from 6.2: no tools, nothing to read but what everybody in the project can read, and no power besides writing its answer. In a project of a team that includes what was said last in the team, as long as everybody in the project is in the team. The model thinks for a moment first (at most 256 tokens), because it has to weigh whether the answer stands in the chat or only the owner can give it.
+- When only its owner can answer, it writes that it asked, and the owner gets a `draft` card with the `question` and a suggestion that has a gap to fill in, as in "I am free on [day]." A suggestion without a gap would be a guess, so it is replaced by an empty one. Nothing in the owner's name goes out before the owner sends it. Sending it marks everything up to the question as read. The draft goes away when the owner writes in the chat instead.
+- A guest can not ask a Modesty, and the answer of one Modesty never asks another.
+- It answers 10 tags of one person and 30 in all in an hour. After that, and for a tag that arrives more than 6 hours late, the owner only sees the message.
+- The owner can switch this off for a project, or for a team and its projects, with `POST answers` and `{"on": false}`. A tag of their Modesty is then a tag of them.
+
+In `GET /api/people/projects/:id`, `can_tag` has what the list behind an "@" offers (`text` to write, `name` to show, `kind`), each message in `talk` has its `tags` (`text`, and `you` for a tag of the owner), and `answers` is the switch.

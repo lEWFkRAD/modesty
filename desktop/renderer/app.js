@@ -25,6 +25,7 @@ let sessionEpoch = 0;
 // aborts an in-flight turn. Map<sessionKey, streamEntry>
 const activeSessionStreams = new Map();
 const backendActiveSessions = new Set();
+const endedTurns = window.ModestyTurnLiveness.createEndedTurns();
 const lastStoppedBySession = new Map();
 let pendingStreamSeq = 0;
 
@@ -184,11 +185,17 @@ function syncCurrentSessionStreamUi() {
   setStreamingUi(Boolean(entry || backendRunning));
 }
 
+function noteTurnEnded(sessionId) {
+  endedTurns.ended(sessionId);
+  backendActiveSessions.delete(sessionId);
+}
+
 function stopSessionStream(sessionId, cancelBackend = true) {
   const entry = getSessionStream(sessionId);
   const wasBackendRunning = Boolean(sessionId && backendActiveSessions.has(sessionId));
   if (cancelBackend && sessionId) {
     apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/cancel`, { method: 'POST' }).catch(() => {});
+    noteTurnEnded(sessionId);
   }
   if (entry) {
     entry.abort.abort();
@@ -1150,9 +1157,10 @@ function updateSysState() {
 async function openMainChat() {
   try {
     const r = await apiFetch('/api/sessions/main', { method: 'POST' });
-    if (!r.ok) return false;
     const d = await r.json().catch(() => null);
-    if (!d?.id) return false;
+    // Main lives on another computer, and that one does not answer.
+    if (r.status === 502 && d?.error) showToast(d.error, 'warn');
+    if (!r.ok || !d?.id) return false;
     mainSessionId = d.id;
     if (!currentSession) await selectSession(d.id, 'Main');
     else await refreshSessions(true);
@@ -1338,8 +1346,7 @@ async function pollStatus(force = false) {
         sideAlert.classList.toggle('hidden', pendingCount === 0);
       }
     }
-    const nextActive = Array.isArray(d.active_sessions) ? d.active_sessions : [];
-    const nextSet = new Set(nextActive);
+    const nextSet = endedTurns.stillRunning(Array.isArray(d.active_sessions) ? d.active_sessions : []);
     const finishedSessions = [];
     for (const prevSid of backendActiveSessions) {
       if (!nextSet.has(prevSid)) finishedSessions.push(prevSid);
@@ -1349,7 +1356,7 @@ async function pollStatus(force = false) {
       backendActiveSessions.clear();
       for (const sid of nextSet) backendActiveSessions.add(sid);
       syncCurrentSessionStreamUi();
-      window.StudioModules?.SplitChat?.onBackendActiveSessionsChanged?.(nextActive, finishedSessions);
+      window.StudioModules?.SplitChat?.onBackendActiveSessionsChanged?.([...nextSet], finishedSessions);
       const shouldReconcileCurrent = Boolean(
         currentSession &&
         finishedSessions.includes(currentSession) &&
@@ -2843,6 +2850,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       const trace = ev.trace || {};
       const resolvedSid = trace.session_id || activeSid;
       clearStoppedSession(resolvedSid);
+      noteTurnEnded(resolvedSid);
       if (trace.session_id) {
         streamSessionId = trace.session_id;
         if (streamEntry) {
@@ -3181,6 +3189,7 @@ function makeApprovalCard(ap, container, ownerSessionId = null) {
     };
     initStreamEntryTurnUi(streamEntry, !isTargetVisible);
     activeSessionStreams.set(streamKey, streamEntry);
+    endedTurns.started(streamKey);
     syncCurrentSessionStreamUi();
     refreshSessions();
     let decided = false;
@@ -3398,6 +3407,7 @@ async function send() {
   initStreamEntryTurnUi(streamEntry, !stillOnTarget);
   lastTurnSteps = streamEntry.steps;
   activeSessionStreams.set(streamKey, streamEntry);
+  endedTurns.started(streamKey);
   syncCurrentSessionStreamUi();
   triggerHairlineSweep();
   refreshSessions();
@@ -3551,6 +3561,8 @@ async function init() {
       await pollStatus(true);
     },
     isBackendSessionActive: (id) => Boolean(id && backendActiveSessions.has(id)),
+    noteTurnStarted: (id) => endedTurns.started(id),
+    noteTurnEnded,
     loadRsi,
     loadAudit,
     openSplitCanvas,

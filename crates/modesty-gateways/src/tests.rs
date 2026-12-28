@@ -4284,29 +4284,30 @@ async fn live_status_waits_for_a_slow_engine() {
     assert_eq!(next["basalt"]["reachable"], true);
 }
 
-/// Writing in a chat while it works must not stop the work (`POST /api/sessions/{id}/add`).
-#[tokio::test]
-async fn a_message_sent_while_a_turn_runs_joins_it() {
-    use axum::routing::post;
+/// A model that holds its first answer until `go_on`. Every answer is "Reply n.".
+pub(crate) struct HeldModel {
+    pub(crate) url: String,
+    pub(crate) first_step: Arc<tokio::sync::Notify>,
+    pub(crate) go_on: Arc<tokio::sync::Notify>,
+    asked: Arc<std::sync::Mutex<Vec<Value>>>,
+    server: tokio::task::JoinHandle<()>,
+}
 
-    assert!(ModestyRuntime::is_slash_command(" /Goal ship it"));
-    assert!(!ModestyRuntime::is_slash_command("/boot is full"));
-
-    let prompts: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
-    let first_step = Arc::new(tokio::sync::Notify::new());
-    let go_on = Arc::new(tokio::sync::Notify::new());
-    let model = {
-        let (prompts, first_step, go_on) = (prompts.clone(), first_step.clone(), go_on.clone());
-        axum::Router::new().route(
+impl HeldModel {
+    pub(crate) async fn start() -> Self {
+        let asked: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
+        let first_step = Arc::new(tokio::sync::Notify::new());
+        let go_on = Arc::new(tokio::sync::Notify::new());
+        let shared = (asked.clone(), first_step.clone(), go_on.clone());
+        let model = axum::Router::new().route(
             "/v1/chat/completions",
-            post(move |Json(body): Json<Value>| {
-                let (prompts, first_step, go_on) =
-                    (prompts.clone(), first_step.clone(), go_on.clone());
+            axum::routing::post(move |Json(body): Json<Value>| {
+                let (asked, first_step, go_on) = shared.clone();
                 async move {
                     let step = {
-                        let mut seen = prompts.lock().unwrap();
-                        seen.push(body["messages"].to_string());
-                        seen.len()
+                        let mut asked = asked.lock().unwrap();
+                        asked.push(body);
+                        asked.len()
                     };
                     if step == 1 {
                         first_step.notify_one();
@@ -4327,17 +4328,50 @@ async fn a_message_sent_while_a_turn_runs_joins_it() {
                     )
                 }
             }),
-        )
-    };
-    let model_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let model_addr = model_listener.local_addr().unwrap();
-    let model_server = tokio::spawn(async move {
-        let _ = axum::serve(model_listener, model).await;
-    });
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, model).await;
+        });
+        Self {
+            url,
+            first_step,
+            go_on,
+            asked,
+            server,
+        }
+    }
+
+    pub(crate) fn prompts(&self) -> Vec<String> {
+        let asked = self.asked.lock().unwrap();
+        asked.iter().map(|r| r["messages"].to_string()).collect()
+    }
+
+    pub(crate) fn models(&self) -> Vec<String> {
+        let asked = self.asked.lock().unwrap();
+        let name = |r: &Value| r["model"].as_str().unwrap_or_default().to_string();
+        asked.iter().map(name).collect()
+    }
+}
+
+impl Drop for HeldModel {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+/// Writing in a chat while it works must not stop the work (`POST /api/sessions/{id}/add`).
+#[tokio::test]
+async fn a_message_sent_while_a_turn_runs_joins_it() {
+    assert!(ModestyRuntime::is_slash_command(" /Goal ship it"));
+    assert!(!ModestyRuntime::is_slash_command("/boot is full"));
+
+    let model = HeldModel::start().await;
 
     let dir = tempfile::tempdir().unwrap();
     let cfg = ModestyConfig {
-        base_url: format!("http://{model_addr}/v1"),
+        base_url: format!("{}/v1", model.url),
         model: "mock".to_string(),
         data_dir: dir.path().to_string_lossy().to_string(),
         ..Default::default()
@@ -4368,13 +4402,13 @@ async fn a_message_sent_while_a_turn_runs_joins_it() {
             .json(&json!({ "session_id": sid, "message": "sort the files" }));
         tokio::spawn(async move { request.send().await.unwrap().text().await.unwrap() })
     };
-    first_step.notified().await;
+    model.first_step.notified().await;
     assert_eq!(add("  ").await.unwrap().status(), StatusCode::BAD_REQUEST);
     let command = add("/goal ship it").await.unwrap();
     assert_eq!(command.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let joined: Value = add("which day is it?").await.unwrap().json().await.unwrap();
     assert_eq!(joined["joined"], "turn");
-    go_on.notify_one();
+    model.go_on.notify_one();
 
     let stream = turn.await.unwrap();
     let at = |text: &str| {
@@ -4385,7 +4419,7 @@ async fn a_message_sent_while_a_turn_runs_joins_it() {
     assert!(at("Reply 1.") < at("\"user_message\""));
     assert!(at("\"user_message\"") < at("Reply 2."));
     assert!(at("Reply 2.") < at("\"event\":\"done\""));
-    let prompts = prompts.lock().unwrap().clone();
+    let prompts = model.prompts();
     assert!(!prompts[0].contains("which day is it?"));
     assert!(prompts[1].contains("which day is it?"));
 
@@ -4411,5 +4445,4 @@ async fn a_message_sent_while_a_turn_runs_joins_it() {
         StatusCode::CONFLICT
     );
     server.abort();
-    model_server.abort();
 }

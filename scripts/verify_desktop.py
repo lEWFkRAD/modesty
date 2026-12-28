@@ -50,6 +50,7 @@ ALL_SCENARIOS = [
     "m01-decks",
     "chat-stream",
     "write-while-busy",
+    "one-main",
     "session-switch",
     "eof-reconcile",
     "tui-route",
@@ -1462,7 +1463,7 @@ def scenario_write_while_busy(cdp: CDP, ctx: dict, shots: list, checks: list):
         25,
         "the second answer",
     )
-    wait_for_js(cdp, f"(() => !{stops_js})()", 15, "the turn is over")
+    wait_for_js(cdp, f"(() => !{stops_js})()", 2, "the turn is over")
     want = [("user", first), ("assistant", first_reply), ("user", second), ("assistant", second_reply)]
 
     def check_rows(when: str):
@@ -1508,6 +1509,130 @@ def scenario_write_while_busy(cdp: CDP, ctx: dict, shots: list, checks: list):
     if not any(role == "user" and second in text for role, text in stored):
         raise AssertionError(f"the message that was not read is lost: {stored}")
     checks.append({"name": "busy:esc-stops", "ok": True, "detail": f"messages={len(stored)}"})
+
+
+def scenario_one_main(cdp: CDP, ctx: dict, shots: list, checks: list):
+    """The app on a laptop shows the Main chat of another computer: it writes there, sees work that
+    was started elsewhere and joins it, and says so when that computer does not answer."""
+    mock_url = f"http://127.0.0.1:{ctx['mock'].server_address[1]}"
+    ports, procs, static = {}, [], None
+
+    def start(name: str, extra: str = ""):
+        root = ctx["tmp_root"] / f"one-main-{name}"
+        (root / "data").mkdir(parents=True)
+        (root / "data" / "gateway_token").write_text(ctx["token"] + "\n", encoding="utf-8")
+        ports[name] = free_loopback_port()
+        config = write_config(root / "data", root, mock_url, ports[name])
+        with open(config, "a", encoding="utf-8") as f:
+            f.write(extra)
+        proc, _ = start_serve(ctx["modesty_bin"], root, root / "data", config, ports[name])
+        procs.append(proc)
+        prime_peer_identity(f"http://127.0.0.1:{ports[name]}", ctx["token"])
+        return proc, root
+
+    def at_home(path: str, body: dict | None = None, timeout: float = 30) -> str:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{ports['home']}{path}",
+            data=None if body is None else json.dumps(body).encode(),
+            headers={"Authorization": f"Bearer {ctx['token']}", "Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read().decode("utf-8", "replace")
+
+    def last_reply_has(text: str) -> str:
+        return (
+            "(() => (Array.from(document.querySelectorAll('#chat .msg-row.assistant .bubble')).pop()"
+            f"?.textContent || '').includes({json.dumps(text)}))()"
+        )
+
+    reply = "Mock reply alpha confirmed"
+    stops_js = "(() => document.querySelector('#send').classList.contains('streaming'))()"
+    try:
+        home, home_root = start("home")
+        token_file = str(home_root / "data" / "gateway_token").replace("\\", "\\\\")
+        _, laptop_root = start(
+            "laptop",
+            f"""
+[main_home]
+name = "Onyx"
+url = "http://127.0.0.1:{ports['home']}"
+token_file = "{token_file}"
+this_computer = "the laptop (ssh laptop)"
+""",
+        )
+        static = VerifyStaticServer(("127.0.0.1", 0), ctx["token"], ports["laptop"], str(laptop_root))
+        threading.Thread(target=static.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+        url = f"http://127.0.0.1:{static.server_address[1]}/renderer/index.html"
+
+        # The app opens the Main of the other computer, and what is written lands there.
+        ensure_ready(cdp, url)
+        main = json.loads(at_home("/api/sessions/main", {}))["id"]
+        wait_for_js(
+            cdp,
+            f"(() => document.querySelector('.session-item.session-main.active')?.dataset.sessionId === {json.dumps(main)})()",
+            10,
+            "the Main of the other computer is open",
+        )
+        type_into(cdp, "#msg", "alpha-check from the laptop")
+        click_selector(cdp, "#send")
+        wait_for_js(cdp, last_reply_has(reply), 20, "the reply")
+        wait_for_js(cdp, f"(() => !{stops_js})()", 2, "the turn is over")
+        page = json.loads(at_home(f"/api/sessions/{main}/messages"))
+        stored = message_texts(page["messages"] if isinstance(page, dict) else page)
+        if [role for role, _ in stored] != ["user", "assistant"]:
+            raise AssertionError(f"not stored at home: {stored}")
+        checks.append({"name": "one-main:written-at-home", "ok": True, "detail": main})
+
+        # A turn that was started elsewhere shows as work, and a message joins it.
+        streams: list[str] = []
+        elsewhere = threading.Thread(
+            target=lambda: streams.append(
+                at_home("/api/chat", {"session_id": main, "message": "slow_stream from the phone"}, 60)
+            )
+        )
+        elsewhere.start()
+        wait_for_js(cdp, stops_js, 15, "the app sees the work that was started elsewhere")
+        type_into(cdp, "#msg", "alpha-check one more thing")
+        click_selector(cdp, "#send")
+        capture_png(cdp, ctx["out_dir"], "one-main-joined", shots)
+        elsewhere.join(60)
+        if not ("".join(streams).count('"user_message"') == 1 and reply in "".join(streams)):
+            raise AssertionError(f"the message did not join the turn: {streams}")
+        wait_for_js(cdp, last_reply_has(reply), 20, "the reply to the message that joined")
+        wait_for_js(cdp, f"(() => !{stops_js})()", 15, "the app sees that the work is done")
+        rows = cdp.evaluate(
+            "(() => Array.from(document.querySelectorAll('#chat .msg-row')).map(r => "
+            "(r.classList.contains('user') ? 'user' : 'assistant') + (r.classList.contains('unread') ? ' unread' : '')))()"
+        )
+        if rows != ["user", "assistant"] * 3:
+            raise AssertionError(f"the chat is out of order: {rows}")
+        checks.append({"name": "one-main:joined-from-laptop", "ok": True, "detail": f"rows={len(rows)}"})
+
+        # The other computer goes away. The app says so, and nothing is stored on the laptop.
+        if cdp.api_failures:
+            raise AssertionError(f"failed /api requests: {cdp.api_failures[:3]}")
+        terminate_process(home, "home gateway")
+        type_into(cdp, "#msg", "is anybody there?")
+        click_selector(cdp, "#send")
+        wait_for_js(
+            cdp,
+            "(() => document.querySelector('#chat')?.textContent.includes('Onyx does not answer'))()",
+            15,
+            "the app says why there is no reply",
+        )
+        capture_png(cdp, ctx["out_dir"], "one-main-away", shots)
+        checks.append({"name": "one-main:says-when-away", "ok": True, "detail": "HTTP 502"})
+        cdp.pump(0.3)
+        others = [f for f in cdp.api_failures if "502" not in str(f)]
+        if others or cdp.page_errors:
+            raise AssertionError(f"other failures: {others[:3]} {cdp.page_errors[:3]}")
+        cdp.reset_events()
+    finally:
+        if static is not None:
+            static.shutdown()
+        for proc in procs:
+            terminate_process(proc, "one-main gateway")
+    navigate_fresh(cdp, ctx["url"])
 
 
 def scenario_session_switch(cdp: CDP, ctx: dict, shots: list, checks: list):
@@ -2064,6 +2189,7 @@ SCENARIO_FUNCS = {
     "m01-decks": scenario_m01_decks,
     "chat-stream": scenario_chat_stream,
     "write-while-busy": scenario_write_while_busy,
+    "one-main": scenario_one_main,
     "session-switch": scenario_session_switch,
     "eof-reconcile": scenario_eof_reconcile,
     "tui-route": scenario_tui_route,
@@ -2328,6 +2454,7 @@ def run_headless(args, modesty_bin: str, chrome_bin: str, scenarios: list[str], 
             "serve_url": serve_url,
             "token": token,
             "mock": mock,
+            "modesty_bin": modesty_bin,
             "out_dir": out_dir,
             "tmp_root": tmp_root,
         }

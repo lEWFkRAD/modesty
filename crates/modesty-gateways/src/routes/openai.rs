@@ -730,6 +730,7 @@ pub(crate) async fn api_openai_chat_completions(
                         max_tokens: max_tokens_cap,
                         output_mode: None,
                         from_own_app: false,
+                        written_from: None,
                     },
                     tx.clone(),
                 )
@@ -782,6 +783,7 @@ pub(crate) async fn api_openai_chat_completions(
                 max_tokens: max_tokens_cap,
                 output_mode: None,
                 from_own_app: false,
+                written_from: None,
             },
             tx,
         )

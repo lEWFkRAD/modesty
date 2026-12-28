@@ -53,6 +53,8 @@ pub struct TurnOverrides {
     /// The user started this turn in one of their own apps, so it may be told what their other
     /// chats are doing. Leave it off for everybody else: peers, bots, webhooks, scripts.
     pub from_own_app: bool,
+    /// The computer where the user wrote the message, when it is not the one Modesty runs on.
+    pub written_from: Option<String>,
 }
 
 type SteeringInbox = tokio::sync::mpsc::Receiver<(String, tokio::sync::oneshot::Sender<()>)>;
@@ -124,6 +126,7 @@ impl ModestyRuntime {
             max_tokens_override: overrides.max_tokens,
             output_mode_override: overrides.output_mode,
             from_own_app: overrides.from_own_app,
+            written_from: overrides.written_from,
             tx,
         })
         .await
@@ -144,6 +147,7 @@ impl ModestyRuntime {
                 max_tokens_override: None,
                 output_mode_override: None,
                 from_own_app: false,
+                written_from: None,
                 tx,
             },
             cancel_rx,

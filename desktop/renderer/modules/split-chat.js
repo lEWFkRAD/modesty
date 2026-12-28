@@ -639,6 +639,7 @@
           extraHost: document.createElement('div'),
         };
         if (targetSid) activePaneStreams.set(targetSid, streamEntry);
+        host.noteTurnStarted?.(targetSid);
         pane.abort = myAbort;
         setPaneStreamingUi(pane, true);
         let streamResult = null;
@@ -858,6 +859,7 @@
             painter.flush();
           } else if (kind === 'done') {
             sawDone = true;
+            host.noteTurnEnded?.(ev.trace?.session_id || streamEntry.sessionId);
             if (ev.trace?.session_id) {
               const prevSid = streamEntry.sessionId;
               streamEntry.sessionId = ev.trace.session_id;
@@ -919,6 +921,7 @@
     function stopPane(pane) {
       if (pane.sessionId) {
         host.apiFetch(`/api/sessions/${encodeURIComponent(pane.sessionId)}/cancel`, { method: 'POST' }).catch(() => {});
+        host.noteTurnEnded?.(pane.sessionId);
       }
       if (pane.abort) {
         pane.abort.abort();
@@ -985,6 +988,7 @@
         extraHost: document.createElement('div'),
       };
       if (targetSid) activePaneStreams.set(targetSid, streamEntry);
+      host.noteTurnStarted?.(targetSid);
       pane.abort = myAbort;
       setPaneStreamingUi(pane, true);
       const startedAt = performance.now();
@@ -1702,6 +1706,7 @@
         if (!target) return;
         if (target.sessionId) {
           host.apiFetch(`/api/sessions/${encodeURIComponent(target.sessionId)}/cancel`, { method: 'POST' }).catch(() => {});
+          host.noteTurnEnded?.(target.sessionId);
         }
         target.abort?.abort();
       },

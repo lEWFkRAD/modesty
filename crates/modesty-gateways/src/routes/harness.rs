@@ -11,6 +11,8 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
+use crate::main_home::MainHome;
+
 // ---------------------------------------------------------------------------
 // Harness Ergonomics REST Routes (Tasks, Checkpoints, AskUser, Todos)
 // ---------------------------------------------------------------------------
@@ -23,8 +25,14 @@ pub(crate) struct AskResolveRequest {
     pub(crate) selected: Vec<String>,
 }
 
-pub(crate) async fn api_tasks_list(State(rt): State<Arc<ModestyRuntime>>) -> Json<Value> {
-    let tasks = rt.list_bg_tasks().await;
+pub(crate) async fn api_tasks_list(
+    State(rt): State<Arc<ModestyRuntime>>,
+    State(main_home): State<Option<Arc<MainHome>>>,
+) -> Json<Value> {
+    let mut tasks: Vec<Value> = rt.list_bg_tasks().await.iter().map(|t| json!(t)).collect();
+    if let Some(home) = &main_home {
+        tasks.extend(home.tasks().await);
+    }
     Json(json!({ "tasks": tasks }))
 }
 

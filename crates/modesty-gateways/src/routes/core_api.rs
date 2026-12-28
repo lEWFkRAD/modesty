@@ -13,6 +13,7 @@ use modesty_rsi::RsiTrainConfig;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::main_home::MainHome;
 use crate::routes::transcript::{chat_page_json, MessagesQuery};
 use crate::{
     extract_session_origin, AutoApproveReq, CreateSessionReq, SecretSetReq, SessionCreated,
@@ -257,15 +258,33 @@ pub(crate) async fn api_set_auto_approve(
 
 /// The chat list as the apps get it: each summary as JSON, the persistent Main chat marked
 /// `"main": true`. Without a search the Main chat comes first, also when it is older than the
-/// listed page.
+/// listed page. When Main lives on another computer, that one is Main, and the one from here is a
+/// chat like any other.
 async fn sessions_with_main(
     rt: &ModestyRuntime,
+    home: Option<&MainHome>,
     list: Vec<SessionSummary>,
-    pin_first: bool,
+    query: Option<&str>,
 ) -> Vec<Value> {
     let main = rt.sessions.main_session_summary().await.ok().flatten();
     let main_id = main.as_ref().map(|m| m.id.clone());
+    let pin_first = query.is_none();
     let mut out: Vec<Value> = Vec::with_capacity(list.len() + 1);
+    if let Some(home) = home {
+        out.extend(match query {
+            Some(query) => home.found(query).await,
+            None => home.summary().await,
+        });
+        for s in list {
+            let was_main = main_id.as_deref() == Some(s.id.as_str());
+            let mut v = json!(s);
+            if was_main && s.title == modesty_core::MAIN_SESSION_TITLE {
+                v["title"] = json!("Main, on this computer only");
+            }
+            out.push(v);
+        }
+        return out;
+    }
     if pin_first {
         if let Some(main) = &main {
             let mut v = json!(main);
@@ -289,11 +308,12 @@ async fn sessions_with_main(
 
 pub(crate) async fn api_sessions(
     State(rt): State<Arc<ModestyRuntime>>,
+    State(home): State<Option<Arc<MainHome>>>,
     Query(params): Query<SessionQuery>,
 ) -> Json<Vec<Value>> {
     if let Some(q) = params.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         if let Ok(found) = rt.sessions.search(q).await {
-            return Json(sessions_with_main(&rt, found, false).await);
+            return Json(sessions_with_main(&rt, home.as_deref(), found, Some(q)).await);
         }
         // Fallback substring filter on titles if FTS syntax rejected special chars
         let low = q.to_lowercase();
@@ -302,13 +322,14 @@ pub(crate) async fn api_sessions(
             .into_iter()
             .filter(|s| s.title.to_lowercase().contains(&low) || s.id.to_lowercase().contains(&low))
             .collect();
-        return Json(sessions_with_main(&rt, found, false).await);
+        return Json(sessions_with_main(&rt, home.as_deref(), found, Some(q)).await);
     }
     let list = rt.sessions.list_sessions().await.unwrap_or_default();
-    Json(sessions_with_main(&rt, list, true).await)
+    Json(sessions_with_main(&rt, home.as_deref(), list, None).await)
 }
 
-/// The persistent Main chat's id, creating the chat on first use. The apps open to it.
+/// The persistent Main chat's id, creating the chat on first use. The apps open to it. Another
+/// gateway that shows this Main as its own gets everything it needs with this one request.
 pub(crate) async fn api_main_session(
     State(rt): State<Arc<ModestyRuntime>>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
@@ -317,9 +338,18 @@ pub(crate) async fn api_main_session(
         .ensure_main_session()
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(
-        json!({ "id": id, "created": created, "title": modesty_core::MAIN_SESSION_TITLE }),
-    ))
+    let summary = rt
+        .sessions
+        .main_session_summary()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({
+        "id": id,
+        "created": created,
+        "title": modesty_core::MAIN_SESSION_TITLE,
+        "session": summary,
+        "running": rt.active_session_ids().contains(&id),
+    })))
 }
 
 #[derive(Deserialize)]

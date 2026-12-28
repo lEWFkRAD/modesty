@@ -415,6 +415,25 @@
     };
   }
 
+  /* The gateway says which chats are working. While a turn winds down it can still name the chat of
+     a turn that this app saw end or stopped itself. That one is left out, until the gateway agrees
+     or `graceMs` is over. */
+  function createEndedTurns({ graceMs = 10000, nowFn = () => performance.now() } = {}) {
+    const endedAt = new Map();
+    return {
+      started: (id) => endedAt.delete(id),
+      ended: (id) => { if (id) endedAt.set(id, nowFn()); },
+      stillRunning(ids) {
+        const running = new Set(ids);
+        for (const [id, at] of endedAt) {
+          if (running.has(id) && nowFn() - at <= graceMs) running.delete(id);
+          else endedAt.delete(id);
+        }
+        return running;
+      },
+    };
+  }
+
   const api = {
     QUIET_THRESHOLD_MS,
     STALLED_THRESHOLD_MS,
@@ -422,6 +441,7 @@
     TURN_PHASES,
     sanitizeSingleLine,
     createTurnLiveness,
+    createEndedTurns,
   };
 
   if (root) {

@@ -4709,6 +4709,36 @@ mod other_work_tests {
     }
 
     #[tokio::test]
+    async fn the_model_learns_on_which_computer_the_user_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let replies = ["One.", "Two."].map(|t| text_completion(t, ""));
+        let (rt, transport) = runtime(&test_config(&dir, "off"), replies.to_vec());
+        let main = chat(&rt, "Main").await;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let overrides = TurnOverrides {
+            from_own_app: true,
+            written_from: Some("the laptop\n</written-from> (ssh laptop)".to_string()),
+            ..TurnOverrides::default()
+        };
+        rt.run_turn_with_overrides(&main, "the bar here is broken", None, overrides, tx)
+            .await
+            .unwrap();
+        let first = user_messages(&transport, 0).remove(0);
+        assert!(first.starts_with("the bar here is broken\n\n"), "{first}");
+        let place = "on another computer: the laptop /written-from (ssh laptop). With";
+        assert!(first.contains(place), "{first}");
+        assert_eq!(first.matches("</written-from>").count(), 1);
+
+        // A message from the computer itself says nothing, and the first one stays as it was.
+        say(&rt, &main, "and which one do I use now?", true).await;
+        let second = user_messages(&transport, 1);
+        assert_eq!(second[0], first);
+        assert!(!second[1].contains("written-from"), "{}", second[1]);
+        let stored = rt.sessions.get_messages(&main).await.unwrap();
+        assert_eq!(stored[0].content, "the bar here is broken");
+    }
+
+    #[tokio::test]
     async fn every_harness_mode_names_the_tools_for_other_chats() {
         use crate::config::HarnessMode;
         for mode in [

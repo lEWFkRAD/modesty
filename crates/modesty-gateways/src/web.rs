@@ -49,6 +49,9 @@ pub(crate) struct ChatRequest {
     pub(crate) images: Vec<String>,
     #[serde(default)]
     pub(crate) files: Vec<UploadedFile>,
+    /// Set by a gateway that passes on a message for Main (see `main_home`).
+    #[serde(default)]
+    pub(crate) written_from: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1388,6 +1391,7 @@ pub(crate) struct StatusQuery {
 
 pub(crate) async fn api_status(
     State(rt): State<Arc<ModestyRuntime>>,
+    State(main_home): State<Option<Arc<main_home::MainHome>>>,
     Query(q): Query<StatusQuery>,
 ) -> Json<Value> {
     let basalt: BasaltStatus = if q.live.as_deref() == Some("1") {
@@ -1416,8 +1420,14 @@ pub(crate) async fn api_status(
         None => None,
     };
     let subagent_summary = rt.subagent_summary(None).await;
+    // The apps show these chats as working, also when the turn was started from another app.
+    let mut active_sessions = rt.active_session_ids();
+    if let Some(home) = &main_home {
+        active_sessions.extend(home.running().await);
+    }
     Json(json!({
         "basalt": basalt,
+        "active_sessions": active_sessions,
         "active_model": active_model,
         "thinking_level": thinking_level,
         "active_scope": active_scope,

@@ -630,6 +630,7 @@ pub(crate) async fn api_chat(
                     max_tokens: None,
                     output_mode: req_output_mode,
                     from_own_app: true,
+                    written_from: body.written_from,
                 },
                 tx.clone(),
             )

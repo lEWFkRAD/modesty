@@ -19,6 +19,9 @@ mod auth_gate_tests;
 mod client_conn;
 mod connectors;
 mod doc_reader;
+mod main_home;
+#[cfg(test)]
+mod main_home_tests;
 mod oauth;
 mod openrouter_connect;
 pub mod peers;
@@ -178,12 +181,19 @@ pub struct AppState {
     pub tunnel: Arc<tunnel::TunnelManager>,
     pub hosted_connectors: Arc<pro_connectors::HostedConnectorSupervisor>,
     pub pro_billing: Option<Arc<pro_billing::ProBillingManager>>,
+    /// Where the Main chat lives, when that is not here.
+    pub main_home: Option<Arc<main_home::MainHome>>,
 }
 
 impl AppState {
     pub fn new(runtime: Arc<ModestyRuntime>) -> Self {
         let tunnel_cfg = runtime.config.resolved_tunnel();
         let data_dir = runtime.data_dir_path();
+        let main_home = runtime
+            .config
+            .main_home
+            .as_ref()
+            .and_then(|home| main_home::MainHome::from_config(home, data_dir.clone()));
         Self {
             runtime,
             peer_workers: Arc::new(peers_worker::PeerWorkerRegistry::new()),
@@ -191,6 +201,7 @@ impl AppState {
             tunnel: Arc::new(tunnel::TunnelManager::from_config(tunnel_cfg, data_dir)),
             hosted_connectors: Arc::new(pro_connectors::HostedConnectorSupervisor::new()),
             pro_billing: None,
+            main_home,
         }
     }
 
@@ -203,6 +214,12 @@ impl AppState {
 impl axum::extract::FromRef<AppState> for Arc<ModestyRuntime> {
     fn from_ref(state: &AppState) -> Self {
         Arc::clone(&state.runtime)
+    }
+}
+
+impl axum::extract::FromRef<AppState> for Option<Arc<main_home::MainHome>> {
+    fn from_ref(state: &AppState) -> Self {
+        state.main_home.clone()
     }
 }
 
@@ -791,6 +808,10 @@ pub fn build_router_with_state(state: AppState) -> Router {
             "/api/peers/messages/{msg_id}/reject",
             post(peers::api_peers_message_reject),
         )
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            main_home::main_home_gate,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             runtime.clone(),
             extension_gate,

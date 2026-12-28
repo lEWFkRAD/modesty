@@ -408,3 +408,27 @@ test('Terminal stopped paths (abort, error event, onError, onEofWithoutDone) set
   assert.equal(v.pillText, 'Ready');
   assert.equal(v.ledTone, 'muted');
 });
+
+test('a turn that ended here is not shown as running while the gateway winds it down', () => {
+  let now = 0;
+  const turns = TurnLiveness.createEndedTurns({ graceMs: 10000, nowFn: () => now });
+  const running = (...ids) => [...turns.stillRunning(ids)];
+  assert.deepEqual(running('main', 'side'), ['main', 'side'], 'work started elsewhere is shown');
+
+  turns.ended('main');
+  assert.deepEqual(running('main', 'side'), ['side']);
+  now = 3000;
+  assert.deepEqual(running('main'), [], 'also in the next poll');
+  assert.deepEqual(running(), []);
+  assert.deepEqual(running('main'), ['main'], 'the gateway agreed, so this is new work');
+
+  turns.ended('main');
+  now += 10001;
+  assert.deepEqual(running('main'), ['main'], 'it did not stop after all');
+
+  turns.ended('main');
+  turns.started('main');
+  assert.deepEqual(running('main'), ['main'], 'the next turn of the same chat');
+  turns.ended(null);
+  assert.deepEqual(running('side'), ['side']);
+});

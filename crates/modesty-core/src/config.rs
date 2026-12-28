@@ -385,6 +385,32 @@ pub struct ModestyConfig {
     /// token. The public host always requires it. Overridable via `MODESTY_GATEWAY_AUTH`.
     #[serde(default)]
     pub gateway_auth: GatewayAuth,
+    /// Set when the Main chat of this computer lives on another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_home: Option<MainHomeConfig>,
+}
+
+/// The Modesty whose Main chat this one shows as its own, so that there is one Main for all
+/// computers of a person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MainHomeConfig {
+    /// What to call it, for example "Onyx".
+    pub name: String,
+    /// Its gateway: an https address, or the local end of an SSH tunnel.
+    pub url: String,
+    /// The file with the token of that gateway.
+    #[serde(default)]
+    pub token_file: Option<String>,
+    /// What Main is told about this computer, and how it gets at its files, for example
+    /// "the laptop (run commands there with: ssh laptop)".
+    #[serde(default)]
+    pub this_computer: Option<String>,
+}
+
+impl MainHomeConfig {
+    pub fn load_token(&self) -> Option<String> {
+        modesty_llm::types::load_token_file(self.token_file.as_deref())
+    }
 }
 
 /// How strictly the gateway checks callers that don't arrive under the public host.
@@ -739,6 +765,7 @@ impl Default for ModestyConfig {
             extension_controls: ExtensionControlsConfig::default(),
             hosted: HostedConfig::default(),
             gateway_auth: GatewayAuth::default(),
+            main_home: None,
         }
     }
 }

@@ -35,6 +35,7 @@ pub(super) struct TurnStartParams<'a> {
     pub(super) max_tokens_override: Option<u32>,
     pub(super) output_mode_override: Option<OutputMode>,
     pub(super) from_own_app: bool,
+    pub(super) written_from: Option<String>,
     pub(super) tx: UnboundedSender<StreamEvent>,
 }
 
@@ -51,6 +52,7 @@ struct TurnMessageAssembly<'a> {
     prompt_open_loops: &'a [crate::store::OpenLoop],
     output_mode_override: Option<OutputMode>,
     activity: Option<&'a TurnActivity>,
+    written_from: Option<&'a str>,
 }
 
 struct MessageComposition<'a> {
@@ -81,6 +83,7 @@ pub(super) async fn prepare_runner<'a>(
         max_tokens_override,
         output_mode_override,
         from_own_app: _,
+        written_from,
         tx,
     } = params;
     let active_scope = rt.resolve_scope(Some(session_id)).await?;
@@ -267,6 +270,7 @@ pub(super) async fn prepare_runner<'a>(
                 prompt_open_loops: &prompt_open_loops,
                 output_mode_override,
                 activity: activity.as_ref(),
+                written_from: written_from.as_deref(),
             },
             history,
         )
@@ -395,6 +399,7 @@ async fn assemble_turn_messages(
         prompt_open_loops,
         output_mode_override,
         activity,
+        written_from,
     } = ctx;
     let (frozen_sys_prompt, memory_delta) = rt
         .session_system_prompt_and_memory_delta_for_profile(session_id, active_scope, model_profile)
@@ -515,6 +520,10 @@ async fn assemble_turn_messages(
     if let Some(block) = people.as_deref().filter(|_| can_pin_last_user) {
         pinned_parts.push(block);
     }
+    let place = written_from.and_then(written_from_note);
+    if let Some(block) = place.as_deref().filter(|_| can_pin_last_user) {
+        pinned_parts.push(block);
+    }
     let combined_stamp = (!pinned_parts.is_empty()).then(|| pinned_parts.join("\n\n"));
     let pinned_user_stamps =
         rt.resolve_pinned_user_stamps(session_id, history.len(), insert_idx, combined_stamp);
@@ -558,6 +567,21 @@ async fn assemble_turn_messages(
         firewall_active,
         active_user_msg_idx,
     ))
+}
+/// Tells the model that the user sits at another computer than the one its tools run on.
+fn written_from_note(place: &str) -> Option<String> {
+    let words: Vec<&str> = place.split_whitespace().collect();
+    let place: String = words
+        .join(" ")
+        .chars()
+        .filter(|c| !matches!(c, '<' | '>'))
+        .take(300)
+        .collect();
+    (!place.is_empty()).then(|| {
+        format!(
+            "<written-from>\nThe user wrote this message on another computer: {place}. With \"here\" and \"this computer\" they mean that one. Your tools run on your own computer.\n</written-from>"
+        )
+    })
 }
 fn append_note(existing: Option<String>, note: &str) -> String {
     match existing {

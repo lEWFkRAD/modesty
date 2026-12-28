@@ -9,6 +9,9 @@
 //! all of them. The one who started the team keeps the logs of its projects too, because only
 //! that Modesty is connected with everybody.
 //!
+//! A guest is somebody without a Modesty, who came in by the link of the team. Their browser
+//! speaks the same language, see [`crate::link`], and may say less of it.
+//!
 //! [`MessageKind::Project`]: crate::MessageKind::Project
 
 use serde::{Deserialize, Serialize};
@@ -25,6 +28,11 @@ pub const MAX_PIECE_NAME_CHARS: usize = 96;
 pub const MAX_PIECE_BYTES: u64 = 4 * 1024 * 1024;
 /// Pieces travel in parts of this size: base64 and encryption still fit one envelope.
 pub const PIECE_PART_BYTES: usize = 120 * 1024;
+/// Longest account of what is going on that a guest gets when they come in.
+pub const MAX_BRIEF_CHARS: usize = 600;
+/// Longest first words of somebody who waits to be let in.
+pub const MAX_KNOCK_CHARS: usize = 500;
+const MAX_LINK_CHARS: usize = 400;
 /// Most people in one project or team, the one who started it included.
 pub const MAX_PROJECT_PEOPLE: u32 = 30;
 
@@ -81,6 +89,9 @@ pub enum ProjectChange {
     Joined {
         member: String,
         name: String,
+        /// In a browser, without a Modesty of their own.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        guest: bool,
     },
     Left {
         member: String,
@@ -220,7 +231,7 @@ impl ProjectChange {
                 }
                 check_text(name, MAX_PIECE_NAME_CHARS, "bad piece name")
             }
-            Self::Joined { member, name } => {
+            Self::Joined { member, name, .. } => {
                 if !is_valid_peer_id_shape(member) {
                     return Err(bad("bad member id"));
                 }
@@ -254,6 +265,17 @@ pub struct ProjectEvent {
     pub author: String,
     pub created_at: i64,
     pub what: ProjectChange,
+}
+
+/// What a guest at the door is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DoorState {
+    /// The one who decides knows they are there.
+    Waiting,
+    No,
+    /// Too many people are in, or are waiting.
+    Full,
 }
 
 /// One message between two Modestys about a project. The project is the thread id.
@@ -300,6 +322,22 @@ pub enum ProjectNote {
     Leave,
     /// The project ended, or you were taken out of it.
     Removed,
+    /// To the one who keeps the log: what is the link that lets people in?
+    LinkAsk,
+    /// The link, to somebody who asked. An empty one takes back the last.
+    Link {
+        link: String,
+        ask_first: bool,
+        until: i64,
+    },
+    /// To a guest who is not in yet.
+    Door {
+        state: DoorState,
+    },
+    /// To a guest who came in: what is going on, in a few words.
+    Brief {
+        text: String,
+    },
 }
 
 impl ProjectNote {
@@ -358,6 +396,9 @@ impl ProjectNote {
                 what.check()?;
             }
             Self::Want { blob } if !is_blob_id_shape(blob) => return Err(bad("bad piece id")),
+            Self::Link { link, .. } if link.len() > MAX_LINK_CHARS => {
+                return Err(bad("link is too long"))
+            }
             Self::Part { blob, index, count } => {
                 if !is_blob_id_shape(blob) || index >= count {
                     return Err(bad("bad piece part"));

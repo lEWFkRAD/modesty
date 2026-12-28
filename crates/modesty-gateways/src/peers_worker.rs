@@ -22,6 +22,7 @@ use tracing::{debug, info, warn};
 use url::Url;
 
 use crate::push::{self, PersonNote};
+use crate::team_link::{self, arrive, Arriving};
 
 pub use modesty_core::peers::{
     load_peer_config, open_identity_and_store, peer_config_path, peer_db_path, peer_http_client,
@@ -275,7 +276,26 @@ pub enum InboundOutcome {
     /// Something about a shared project, and what the owner should hear of it.
     Project {
         note: Option<PersonNote>,
+        then: Option<After>,
     },
+}
+
+/// What is left to do for a team once its store is closed again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum After {
+    /// Tell the guests who just came in what is going on.
+    Brief(String),
+    /// Somebody in the team would like to have its link.
+    GiveLink { project_id: String, to: String },
+}
+
+impl InboundOutcome {
+    pub(crate) fn quiet() -> Self {
+        Self::Project {
+            note: None,
+            then: None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -344,7 +364,9 @@ pub fn process_incoming_envelope(
             InboundOutcome::DroppedBlocked
         }
         None => {
-            if !store.has_active_invite().map_err(classify_peer_err)? {
+            let expected = store.has_active_invite().map_err(classify_peer_err)?
+                || store.has_open_door(now).map_err(classify_peer_err)?;
+            if !expected {
                 audit_peer_event(
                     rt,
                     "peer_drop_unknown",
@@ -355,28 +377,55 @@ pub fn process_incoming_envelope(
                 );
                 InboundOutcome::DroppedUnknown
             } else {
-                let opened = open_hello_envelope(identity, env, allow_http_local, |inv| {
-                    store.validate_invite(inv).map(|_| ())
-                });
+                let opened =
+                    open_hello_envelope(identity, env, allow_http_local, |inv| {
+                        match store.door_of_token(inv, now)? {
+                            Some(_) => Ok(()),
+                            None => store.validate_invite(inv).map(|_| ()),
+                        }
+                    });
                 match opened {
                     Ok((payload, card)) => {
                         let inv_token = payload.invite_token.as_deref().unwrap_or("");
-                        let invite_row = store
-                            .validate_invite(inv_token)
+                        let door = store
+                            .door_of_token(inv_token, now)
                             .map_err(classify_peer_err)?;
+                        let default_tier = match door {
+                            Some(_) => TrustTier::AskFirst,
+                            None => {
+                                store
+                                    .validate_invite(inv_token)
+                                    .map_err(classify_peer_err)?
+                                    .default_tier
+                            }
+                        };
                         let contact = PeerContact {
                             peer_id: card.id.clone(),
                             display_name: card.name.clone(),
                             relay_url: card.relay.clone(),
                             id_pk: card.ik.clone(),
                             enc_pk: card.ek.clone(),
-                            trust_tier: invite_row.default_tier,
+                            trust_tier: default_tier,
                             allowed_scope: None,
                             status: PeerStatus::PendingInbound,
                             max_auto_hops: DEFAULT_MAX_HOPS,
                             created_at: now,
                             last_seen_at: Some(now),
                         };
+                        if let Some(door) = door {
+                            let who = Arriving {
+                                env,
+                                hello: &payload,
+                                contact,
+                                door,
+                            };
+                            let outcome = arrive(rt, identity, store, who, pending_reply)
+                                .map_err(classify_peer_err)?;
+                            store
+                                .mark_msg_seen(&env.msg_id)
+                                .map_err(classify_peer_err)?;
+                            return Ok(outcome);
+                        }
                         store.upsert_contact(&contact).map_err(classify_peer_err)?;
 
                         let artifacts_json = json!({
@@ -433,6 +482,26 @@ pub fn process_incoming_envelope(
             let payload =
                 open_envelope(identity, &contact.id_pk, env).map_err(classify_peer_err)?;
             let kind_str = payload.kind.as_str();
+            let of_a_team = matches!(payload.kind, MessageKind::Project | MessageKind::Hello);
+            if !of_a_team
+                && store
+                    .is_guest(&contact.peer_id)
+                    .map_err(classify_peer_err)?
+            {
+                // A guest is in a team and nothing else: no messages to the owner or Modesty.
+                audit_peer_event(
+                    rt,
+                    "peer_drop_guest",
+                    &contact.peer_id,
+                    &env.msg_id,
+                    kind_str,
+                    false,
+                );
+                store
+                    .mark_msg_seen(&env.msg_id)
+                    .map_err(classify_peer_err)?;
+                return Ok(InboundOutcome::DroppedUnknown);
+            }
             match payload.kind {
                 MessageKind::HelloAck => {
                     if contact.status == PeerStatus::PendingOutbound {
@@ -661,7 +730,7 @@ pub fn process_incoming_envelope(
                         store
                             .touch_contact_seen(&contact.peer_id)
                             .map_err(classify_peer_err)?;
-                        let alert = modesty_core::projects::receive_note(
+                        let heard = modesty_core::projects::receive_note(
                             &rt.data_dir_path(),
                             identity.peer_id(),
                             store,
@@ -673,13 +742,17 @@ pub fn process_incoming_envelope(
                             .get_project(&payload.thread_id)
                             .map_err(classify_peer_err)?;
                         InboundOutcome::Project {
-                            note: alert
-                                .zip(project)
-                                .map(|(alert, project)| PersonNote::Project {
+                            then: heard.wants_link.then(|| After::GiveLink {
+                                project_id: payload.thread_id.clone(),
+                                to: contact.peer_id.clone(),
+                            }),
+                            note: heard.alert.zip(project).map(|(alert, project)| {
+                                PersonNote::Project {
                                     project_id: project.project_id,
                                     title: project.title,
                                     alert,
-                                }),
+                                }
+                            }),
                         }
                     }
                 }
@@ -689,7 +762,28 @@ pub fn process_incoming_envelope(
                         .as_deref()
                         .map(str::trim)
                         .filter(|s| !s.is_empty());
+                    let door = match inv_token {
+                        Some(inv) => store.door_of_token(inv, now).map_err(classify_peer_err)?,
+                        None => None,
+                    };
                     match (contact.status, inv_token) {
+                        // The link of a team, used by somebody who is known already.
+                        (_, Some(_)) if door.is_some() => match door {
+                            Some(door) => {
+                                store
+                                    .touch_contact_seen(&contact.peer_id)
+                                    .map_err(classify_peer_err)?;
+                                let who = Arriving {
+                                    env,
+                                    hello: &payload,
+                                    contact,
+                                    door,
+                                };
+                                arrive(rt, identity, store, who, pending_reply)
+                                    .map_err(classify_peer_err)?
+                            }
+                            None => InboundOutcome::DroppedUnknown,
+                        },
                         // Mutual/simultaneous add: we already explicitly added this peer
                         // (PendingOutbound) and they sent a cryptographically signed Hello
                         // carrying a valid single-use invite token from us. Complete the
@@ -697,72 +791,20 @@ pub fn process_incoming_envelope(
                         (PeerStatus::PendingOutbound, Some(inv))
                             if store.consume_invite(inv, &contact.peer_id).is_ok() =>
                         {
-                            store
-                                .approve_contact(&contact.peer_id)
-                                .map_err(classify_peer_err)?;
                             let project_id = store
                                 .project_of_invite(inv)
                                 .map_err(classify_peer_err)?
                                 .map(|p| p.project_id);
-                            let row = PeerMessageRow {
-                                msg_id: env.msg_id.clone(),
-                                thread_id: payload.thread_id.clone(),
-                                peer_id: contact.peer_id.clone(),
-                                direction: MessageDirection::Inbound,
-                                kind: MessageKind::Hello,
-                                hop: payload.hop,
-                                status: "approved".to_string(),
-                                subject: payload.subject.clone(),
-                                body: payload.body.clone(),
-                                artifacts_json: "[]".to_string(),
-                                created_at: now,
-                                delivered_at: Some(now),
-                            };
-                            store.save_message(&row).map_err(classify_peer_err)?;
-
-                            let cfg = load_peer_config(&rt.data_dir_path());
-                            let ack_payload = InnerPayload {
-                                kind: MessageKind::HelloAck,
-                                thread_id: payload.thread_id.clone(),
-                                hop: 0,
-                                max_hops: DEFAULT_MAX_HOPS,
-                                reply_to: Some(env.msg_id.clone()),
-                                subject: Some("Handshake accepted".to_string()),
-                                body: format!("{} accepted your connection.", cfg.display_name),
-                                artifacts: Vec::new(),
-                                meta: PayloadMeta::default(),
-                                card_uri: None,
-                                invite_token: None,
-                            };
-                            match seal_envelope(
-                                identity,
-                                &contact.peer_id,
-                                &contact.enc_pk,
-                                &ack_payload,
-                                MAX_TTL_SECS,
-                            ) {
-                                Ok(ack_env) => {
-                                    *pending_reply = Some(PendingRelaySend {
-                                        relay_url: contact.relay_url.clone(),
-                                        envelope: ack_env,
-                                    });
-                                }
-                                Err(e) => {
-                                    warn!(
-                                        peer_id = %contact.peer_id,
-                                        error = %e,
-                                        "failed to seal mutual HelloAck reply"
-                                    );
-                                }
-                            }
-                            audit_peer_event(
+                            accept_hello(
                                 rt,
-                                "peer_handshake_complete",
-                                &contact.peer_id,
-                                &env.msg_id,
-                                kind_str,
-                                true,
-                            );
+                                identity,
+                                store,
+                                env,
+                                &payload,
+                                &contact,
+                                pending_reply,
+                            )
+                            .map_err(classify_peer_err)?;
                             InboundOutcome::HandshakeComplete {
                                 peer_id: contact.peer_id,
                                 project_id,
@@ -825,7 +867,7 @@ pub fn process_incoming_envelope(
                                     .map_err(classify_peer_err)?;
                                 modesty_core::projects::changed();
                             }
-                            InboundOutcome::Project { note: None }
+                            InboundOutcome::quiet()
                         }
                         _ => {
                             audit_peer_event(
@@ -865,6 +907,72 @@ pub fn process_incoming_envelope(
         .mark_msg_seen(&env.msg_id)
         .map_err(classify_peer_err)?;
     Ok(outcome)
+}
+
+/// Connects with somebody whose Hello needs no further yes, and answers it.
+pub(crate) fn accept_hello(
+    rt: &ModestyRuntime,
+    identity: &PeerIdentity,
+    store: &PeerStore,
+    env: &OuterEnvelope,
+    hello: &InnerPayload,
+    contact: &PeerContact,
+    pending_reply: &mut Option<PendingRelaySend>,
+) -> modesty_peer::Result<()> {
+    let now = Utc::now().timestamp();
+    store.approve_contact(&contact.peer_id)?;
+    store.save_message(&PeerMessageRow {
+        msg_id: env.msg_id.clone(),
+        thread_id: hello.thread_id.clone(),
+        peer_id: contact.peer_id.clone(),
+        direction: MessageDirection::Inbound,
+        kind: MessageKind::Hello,
+        hop: hello.hop,
+        status: "approved".to_string(),
+        subject: hello.subject.clone(),
+        body: hello.body.clone(),
+        artifacts_json: "[]".to_string(),
+        created_at: now,
+        delivered_at: Some(now),
+    })?;
+    let cfg = load_peer_config(&rt.data_dir_path());
+    let ack = InnerPayload {
+        kind: MessageKind::HelloAck,
+        thread_id: hello.thread_id.clone(),
+        hop: 0,
+        max_hops: DEFAULT_MAX_HOPS,
+        reply_to: Some(env.msg_id.clone()),
+        subject: Some("Handshake accepted".to_string()),
+        body: format!("{} accepted your connection.", cfg.display_name),
+        artifacts: Vec::new(),
+        meta: PayloadMeta::default(),
+        card_uri: None,
+        invite_token: None,
+    };
+    match seal_envelope(
+        identity,
+        &contact.peer_id,
+        &contact.enc_pk,
+        &ack,
+        MAX_TTL_SECS,
+    ) {
+        Ok(envelope) => {
+            *pending_reply = Some(PendingRelaySend {
+                relay_url: contact.relay_url.clone(),
+                envelope,
+            });
+        }
+        Err(e) => warn!(peer_id = %contact.peer_id, error = %e, "failed to seal HelloAck reply"),
+    }
+    audit_peer_event(
+        rt,
+        "peer_handshake_complete",
+        &contact.peer_id,
+        &env.msg_id,
+        MessageKind::Hello.as_str(),
+        true,
+    );
+    Ok(())
 }
 
 /// Asks a new contact into the project whose link they used. Only after the answer to their
@@ -1289,6 +1397,7 @@ async fn run_peer_worker_loop(
                 let mut auto_reply_trigger: Option<(AutoReplyTrigger, Option<PersonNote>)> = None;
                 let mut should_ack = false;
                 let mut link_used: Option<(String, String)> = None;
+                let mut after: Option<After> = None;
 
                 // Open PeerStore tightly inside a sync block so it is dropped before any `.await`.
                 let proc_res = {
@@ -1332,11 +1441,17 @@ async fn run_peer_worker_loop(
                                 peer_id,
                                 project_id,
                             } => {
-                                tell_owner(&rt, &peer_id, PersonNote::Connected);
+                                // With a link, the owner hears that they are in the team.
+                                if project_id.is_none() {
+                                    tell_owner(&rt, &peer_id, PersonNote::Connected);
+                                }
                                 link_used = project_id.map(|id| (id, peer_id));
                             }
-                            InboundOutcome::Project { note: Some(note) } => {
-                                tell_owner(&rt, &env.from, note);
+                            InboundOutcome::Project { note, then } => {
+                                if let Some(note) = note {
+                                    tell_owner(&rt, &env.from, note);
+                                }
+                                after = then;
                             }
                             _ => {}
                         }
@@ -1368,6 +1483,15 @@ async fn run_peer_worker_loop(
                 }
                 if let Some((project_id, peer_id)) = link_used {
                     invite_by_link(&data_dir, &project_id, &peer_id);
+                }
+                match after {
+                    Some(After::Brief(id)) => {
+                        tokio::spawn(team_link::brief(rt.clone(), id));
+                    }
+                    Some(After::GiveLink { project_id, to }) => {
+                        tokio::spawn(team_link::give_link(rt.clone(), project_id, to));
+                    }
+                    None => {}
                 }
 
                 if should_ack {

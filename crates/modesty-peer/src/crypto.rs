@@ -143,9 +143,13 @@ pub fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8]) -> [u8; 32] {
 
 /// Generates a random 16-byte invite token encoded as unpadded base64url.
 pub fn generate_invite_token() -> String {
-    let mut bytes = [0u8; 16];
+    encode_b64url(&random_bytes::<16>())
+}
+
+pub(crate) fn random_bytes<const N: usize>() -> [u8; N] {
+    let mut bytes = [0u8; N];
     UnwrapErr(SysRng).fill_bytes(&mut bytes);
-    encode_b64url(&bytes)
+    bytes
 }
 
 /// Returns the hex-encoded SHA-256 digest of a raw string (used for invite token storage).

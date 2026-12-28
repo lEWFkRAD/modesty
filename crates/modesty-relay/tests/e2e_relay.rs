@@ -1257,3 +1257,14 @@ async fn e2e_flooding_address_is_refused_without_starving_another_address() {
     );
     assert_eq!(sign_in_from("203.0.113.8").await, StatusCode::OK);
 }
+
+/// A club opens its link on one Wi-Fi, where the computer it belongs to is too: everybody
+/// gets to sign in within the same minute.
+#[tokio::test]
+async fn e2e_a_whole_club_signs_in_from_one_address() {
+    let relay = TestRelay::start_default().await;
+    let client = Client::new();
+    for _ in 0..30 {
+        authenticate(&client, &relay, &PeerIdentity::generate()).await;
+    }
+}

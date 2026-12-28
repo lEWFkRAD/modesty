@@ -9,6 +9,9 @@ use std::collections::HashSet;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use uuid::Uuid;
 
+use super::doors::{
+    add_guest, forget_arrival, guest_is_too_busy, guest_may, is_guest, receive_link,
+};
 use super::{PeerContact, PeerStatus, PeerStore};
 use crate::error::Result;
 use crate::project::{
@@ -51,6 +54,7 @@ pub(super) const PROJECT_SCHEMA: &str = "
         name       TEXT NOT NULL,
         state      TEXT NOT NULL,
         sent_seq   INTEGER NOT NULL DEFAULT 0,
+        guest      INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (project_id, member)
     );
 
@@ -133,23 +137,29 @@ pub(super) const PROJECT_SCHEMA: &str = "
 
 const PROJECT_COLUMNS: &str = "project_id, title, host, state, created_at, read_seq, room, team";
 
-/// Projects had no team at first.
-pub(super) fn add_team_column(conn: &Connection) -> Result<()> {
-    let has_team = || -> Result<bool> {
-        Ok(conn.query_row(
-            "SELECT COUNT(*) > 0 FROM pragma_table_info('projects') WHERE name = 'team'",
-            [],
-            |r| r.get(0),
-        )?)
-    };
-    if has_team()? {
-        return Ok(());
+/// Projects had no team at first, and nobody in them was a guest.
+pub(super) fn add_new_columns(conn: &Connection) -> Result<()> {
+    for (table, column, kind) in [
+        ("projects", "team", "TEXT"),
+        ("project_members", "guest", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        let has_it = || -> Result<bool> {
+            Ok(conn.query_row(
+                "SELECT COUNT(*) > 0 FROM pragma_table_info(?1) WHERE name = ?2",
+                params![table, column],
+                |r| r.get(0),
+            )?)
+        };
+        if has_it()? {
+            continue;
+        }
+        match conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}")) {
+            // Another connection can be faster.
+            Err(e) if !has_it()? => return Err(e.into()),
+            _ => {}
+        }
     }
-    match conn.execute_batch("ALTER TABLE projects ADD COLUMN team TEXT") {
-        // Another connection can be faster.
-        Err(e) if !has_team()? => Err(e.into()),
-        _ => Ok(()),
-    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,6 +213,8 @@ pub struct ProjectMember {
     pub name: String,
     /// `false` while an invitation is open.
     pub joined: bool,
+    /// In a browser, without a Modesty of their own.
+    pub guest: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -243,6 +255,8 @@ pub enum ProjectNews {
     Joined {
         name: String,
     },
+    /// Somebody in the project wants the link that lets people in.
+    LinkWanted,
     /// New log entries by other people.
     Events(Vec<ProjectEvent>),
     /// All parts of a piece are here. The caller stores the file and calls
@@ -275,12 +289,12 @@ enum Done {
     Part { blob: String, next: u32, count: u32 },
 }
 
-fn new_id() -> String {
+pub(super) fn new_id() -> String {
     Uuid::new_v4().simple().to_string()
 }
 
 impl PeerStore {
-    fn write_tx(&self) -> Result<Transaction<'_>> {
+    pub(super) fn write_tx(&self) -> Result<Transaction<'_>> {
         Ok(Transaction::new_unchecked(
             &self.conn,
             TransactionBehavior::Immediate,
@@ -310,7 +324,7 @@ impl PeerStore {
     /// People in the project and people with an open invitation, the longest there first.
     pub fn project_members(&self, project_id: &str) -> Result<Vec<ProjectMember>> {
         let mut stmt = self.conn.prepare(
-            "SELECT member, name, state FROM project_members
+            "SELECT member, name, state, guest FROM project_members
              WHERE project_id = ?1 AND state <> 'left' ORDER BY rowid",
         )?;
         let rows = stmt.query_map(params![project_id], |r| {
@@ -318,6 +332,7 @@ impl PeerStore {
                 id: r.get(0)?,
                 name: r.get(1)?,
                 joined: r.get::<_, String>(2)? == "active",
+                guest: r.get(3)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -700,6 +715,9 @@ impl PeerStore {
         let Some(project) = active(&tx, project_id)?.filter(|p| p.host == me) else {
             return Ok(false);
         };
+        if is_guest(&tx, &contact.peer_id)? {
+            return Ok(false);
+        }
         let asked = ask_in(&tx, &project, &contact.peer_id, &contact.display_name)?;
         tx.commit()?;
         Ok(asked)
@@ -969,7 +987,7 @@ impl PeerStore {
         &self,
         me: &str,
         skip: &HashSet<String>,
-        _now: i64,
+        now: i64,
     ) -> Result<Option<ProjectSend>> {
         let mut stmt = self.conn.prepare(
             "SELECT m.project_id, m.member, m.sent_seq
@@ -986,6 +1004,9 @@ impl PeerStore {
             let Some(to) = self.reachable(&member, skip)? else {
                 continue;
             };
+            if !self.is_awake(&to, now)? {
+                continue;
+            }
             let mut events = self.read_events(
                 "SELECT seq, event_id, author, created_at, what FROM project_events
                  WHERE project_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
@@ -1053,7 +1074,7 @@ impl PeerStore {
         &self,
         _me: &str,
         skip: &HashSet<String>,
-        _now: i64,
+        now: i64,
     ) -> Result<Option<ProjectSend>> {
         let mut stmt = self.conn.prepare(
             "SELECT s.project_id, s.blob, s.to_peer, s.next_idx, b.size, b.path
@@ -1066,6 +1087,9 @@ impl PeerStore {
             let Some(to) = self.reachable(&to_peer, skip)? else {
                 continue;
             };
+            if !self.is_awake(&to, now)? {
+                continue;
+            }
             let blob: String = r.get(1)?;
             let index: u32 = r.get(3)?;
             let size: i64 = r.get(4)?;
@@ -1190,7 +1214,7 @@ fn row_to_project(r: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
     })
 }
 
-fn get_project(conn: &Connection, project_id: &str) -> Result<Option<Project>> {
+pub(super) fn get_project(conn: &Connection, project_id: &str) -> Result<Option<Project>> {
     Ok(conn
         .query_row(
             &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE project_id = ?1"),
@@ -1200,7 +1224,7 @@ fn get_project(conn: &Connection, project_id: &str) -> Result<Option<Project>> {
         .optional()?)
 }
 
-fn team_projects(conn: &Connection, team: &str) -> Result<Vec<Project>> {
+pub(super) fn team_projects(conn: &Connection, team: &str) -> Result<Vec<Project>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {PROJECT_COLUMNS} FROM projects
          WHERE team = ?1 AND state <> 'left' ORDER BY created_at DESC"
@@ -1219,6 +1243,7 @@ fn insert_own_project(conn: &Connection, p: &Project, my_name: &str) -> Result<(
     let joined = ProjectChange::Joined {
         member: p.host.clone(),
         name: my_name.to_string(),
+        guest: false,
     };
     append(
         conn,
@@ -1253,7 +1278,7 @@ fn start_in_team(
         return Ok(None);
     }
     let people = people_in(conn, &team.project_id)?;
-    let mine = people.iter().find(|(id, _)| *id == team.host);
+    let mine = people.iter().find(|p| p.id == team.host);
     let new = Project {
         project_id: project.clone(),
         title: title.clone(),
@@ -1264,21 +1289,60 @@ fn start_in_team(
         room: false,
         team: Some(team.project_id.clone()),
     };
-    insert_own_project(conn, &new, mine.map_or("", |(_, name)| name.as_str()))?;
-    for (id, name) in people.iter().filter(|(id, _)| *id != team.host) {
-        ask_in(conn, &new, id, name)?;
+    insert_own_project(conn, &new, mine.map_or("", |p| p.name.as_str()))?;
+    for p in people.iter().filter(|p| p.id != team.host) {
+        if p.guest {
+            add_guest(conn, &new, &p.id, &p.name, now)?;
+        } else {
+            ask_in(conn, &new, &p.id, &p.name)?;
+        }
     }
     append(conn, &team.project_id, event_id, author, now, what)
 }
 
-/// Who is in a project, with an open invitation or not counted.
-fn people_in(conn: &Connection, project_id: &str) -> Result<Vec<(String, String)>> {
+/// Who is in a project. People with an open invitation are not.
+fn people_in(conn: &Connection, project_id: &str) -> Result<Vec<ProjectMember>> {
     let mut stmt = conn.prepare(
-        "SELECT member, name FROM project_members
+        "SELECT member, name, guest FROM project_members
          WHERE project_id = ?1 AND state = 'active' ORDER BY rowid",
     )?;
-    let rows = stmt.query_map(params![project_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let rows = stmt.query_map(params![project_id], |r| {
+        Ok(ProjectMember {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            joined: true,
+            guest: r.get(2)?,
+        })
+    })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// How many people are in a project or have an open invitation.
+pub(super) fn count_people(conn: &Connection, project_id: &str) -> Result<u32> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM project_members WHERE project_id = ?1 AND state <> 'left'",
+        params![project_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// Writes down somebody who comes in, or comes back. They get the log from the start.
+pub(super) fn insert_member(
+    conn: &Connection,
+    project_id: &str,
+    member: &str,
+    name: &str,
+    state: &str,
+    guest: bool,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO project_members (project_id, member, name, state, guest)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT DO UPDATE SET state = excluded.state, name = excluded.name,
+             guest = excluded.guest, sent_seq = 0",
+        params![project_id, member, name, state, guest],
+    )?;
+    Ok(())
 }
 
 /// Queues an invitation. `false` when the project is full.
@@ -1287,20 +1351,12 @@ fn ask_in(conn: &Connection, project: &Project, member: &str, name: &str) -> Res
     if state.as_deref() == Some("active") {
         return Ok(true);
     }
-    let people: u32 = conn.query_row(
-        "SELECT COUNT(*) FROM project_members WHERE project_id = ?1 AND state <> 'left'",
-        params![project.project_id],
-        |r| r.get(0),
-    )?;
-    if state.as_deref() != Some("invited") && people >= MAX_PROJECT_PEOPLE {
+    if state.as_deref() != Some("invited")
+        && count_people(conn, &project.project_id)? >= MAX_PROJECT_PEOPLE
+    {
         return Ok(false);
     }
-    conn.execute(
-        "INSERT INTO project_members (project_id, member, name, state)
-         VALUES (?1, ?2, ?3, 'invited')
-         ON CONFLICT DO UPDATE SET state = 'invited', name = excluded.name, sent_seq = 0",
-        params![project.project_id, member, name],
-    )?;
+    insert_member(conn, &project.project_id, member, name, "invited", false)?;
     let note = ProjectNote::Invite {
         title: project.title.clone(),
         room: project.room,
@@ -1310,11 +1366,11 @@ fn ask_in(conn: &Connection, project: &Project, member: &str, name: &str) -> Res
     Ok(true)
 }
 
-fn active(conn: &Connection, project_id: &str) -> Result<Option<Project>> {
+pub(super) fn active(conn: &Connection, project_id: &str) -> Result<Option<Project>> {
     Ok(get_project(conn, project_id)?.filter(|p| p.state == ProjectState::Active))
 }
 
-fn last_seq(conn: &Connection, project_id: &str) -> Result<i64> {
+pub(super) fn last_seq(conn: &Connection, project_id: &str) -> Result<i64> {
     Ok(conn.query_row(
         "SELECT COALESCE(MAX(seq), 0) FROM project_events WHERE project_id = ?1",
         params![project_id],
@@ -1322,7 +1378,11 @@ fn last_seq(conn: &Connection, project_id: &str) -> Result<i64> {
     )?)
 }
 
-fn member_state(conn: &Connection, project_id: &str, member: &str) -> Result<Option<String>> {
+pub(super) fn member_state(
+    conn: &Connection,
+    project_id: &str,
+    member: &str,
+) -> Result<Option<String>> {
     Ok(conn
         .query_row(
             "SELECT state FROM project_members WHERE project_id = ?1 AND member = ?2",
@@ -1360,7 +1420,7 @@ fn read_events(
     .collect()
 }
 
-fn queue_note(
+pub(super) fn queue_note(
     conn: &Connection,
     project_id: &str,
     to_peer: &str,
@@ -1390,8 +1450,9 @@ fn drop_blob_send(conn: &Connection, project_id: &str, blob: &str, to_peer: &str
     Ok(())
 }
 
-/// Adds a change to a log kept here. `None` when it is already in it.
-fn append(
+/// Adds a change to a log kept here. `None` when it is already in it. The content of a piece
+/// goes to everybody but guests, whose page asks for what it shows.
+pub(super) fn append(
     conn: &Connection,
     project_id: &str,
     event_id: &str,
@@ -1414,7 +1475,8 @@ fn append(
             "INSERT OR IGNORE INTO project_blob_sends (project_id, blob, to_peer)
              SELECT m.project_id, ?2, m.member
              FROM project_members m JOIN projects p USING (project_id)
-             WHERE m.project_id = ?1 AND m.state = 'active' AND m.member NOT IN (?3, p.host)",
+             WHERE m.project_id = ?1 AND m.state = 'active' AND m.guest = 0
+               AND m.member NOT IN (?3, p.host)",
             params![project_id, blob, author],
         )?;
     }
@@ -1441,12 +1503,17 @@ fn insert_event(conn: &Connection, project_id: &str, event: &ProjectEvent) -> Re
         return Ok(false);
     }
     match &event.what {
-        ProjectChange::Joined { member, name } => {
+        ProjectChange::Joined {
+            member,
+            name,
+            guest,
+        } => {
             conn.execute(
-                "INSERT INTO project_members (project_id, member, name, state)
-                 VALUES (?1, ?2, ?3, 'active')
-                 ON CONFLICT DO UPDATE SET state = 'active', name = excluded.name",
-                params![project_id, member, name],
+                "INSERT INTO project_members (project_id, member, name, state, guest)
+                 VALUES (?1, ?2, ?3, 'active', ?4)
+                 ON CONFLICT DO UPDATE SET state = 'active', name = excluded.name,
+                     guest = excluded.guest",
+                params![project_id, member, name, guest],
             )?;
         }
         ProjectChange::Left { member } => {
@@ -1483,7 +1550,12 @@ fn expect_blob(conn: &Connection, project_id: &str, blob: &str, size: u64, now: 
     Ok(())
 }
 
-fn member_leaves(conn: &Connection, project_id: &str, member: &str, now: i64) -> Result<()> {
+pub(super) fn member_leaves(
+    conn: &Connection,
+    project_id: &str,
+    member: &str,
+    now: i64,
+) -> Result<()> {
     if member_state(conn, project_id, member)?.as_deref() == Some("active") {
         let what = ProjectChange::Left {
             member: member.to_string(),
@@ -1499,6 +1571,7 @@ fn member_leaves(conn: &Connection, project_id: &str, member: &str, now: i64) ->
         "DELETE FROM project_blob_sends WHERE project_id = ?1 AND to_peer = ?2",
         params![project_id, member],
     )?;
+    forget_arrival(conn, project_id, member)?;
     // Who leaves a team leaves its projects.
     for p in team_projects(conn, project_id)? {
         member_leaves(conn, &p.project_id, member, now)?;
@@ -1514,7 +1587,15 @@ fn end_project(conn: &Connection, project_id: &str) -> Result<()> {
         "UPDATE projects SET state = 'left' WHERE project_id = ?1",
         params![project_id],
     )?;
-    for table in ["project_outgoing", "project_waiting", "project_blob_sends"] {
+    for table in [
+        "project_outgoing",
+        "project_waiting",
+        "project_blob_sends",
+        "project_doors",
+        "project_link_copies",
+        "project_arrivals",
+        "project_briefs",
+    ] {
         conn.execute(
             &format!("DELETE FROM {table} WHERE project_id = ?1"),
             params![project_id],
@@ -1562,6 +1643,10 @@ fn handle_note(
         _ => None,
     };
     let in_mine = mine && member.as_deref() == Some("active");
+    let guest = is_guest(tx, sender)?;
+    if guest && !guest_may(&note) {
+        return Ok(ProjectNews::Quiet);
+    }
 
     match note {
         ProjectNote::Invite { title, room, team } if project.is_none() || from_host => {
@@ -1610,6 +1695,7 @@ fn handle_note(
             let what = ProjectChange::Joined {
                 member: sender.to_string(),
                 name: from.display_name.clone(),
+                guest: false,
             };
             append(tx, project_id, &new_id(), sender, now, &what)?;
             // The log tells them about every piece so far; the content follows.
@@ -1670,7 +1756,9 @@ fn handle_note(
                 params![project_id, sender, now - 3600],
                 |r| r.get(0),
             )?;
-            if recent >= MAX_HOURLY_CHANGES {
+            if recent >= MAX_HOURLY_CHANGES
+                || (guest && guest_is_too_busy(tx, project_id, sender, now)?)
+            {
                 return Ok(ProjectNews::Quiet);
             }
             let created_at = created_at.clamp(now - 7 * 86_400, now);
@@ -1719,7 +1807,20 @@ fn handle_note(
             Ok(ProjectNews::Quiet)
         }
         ProjectNote::Want { blob } if in_mine || from_host => {
-            queue_blob(tx, project_id, &blob, sender)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO project_blob_sends (project_id, blob, to_peer)
+                 SELECT project_id, blob, ?3 FROM project_blobs WHERE project_id = ?1 AND blob = ?2",
+                params![project_id, blob, sender],
+            )?;
+            Ok(ProjectNews::Quiet)
+        }
+        ProjectNote::LinkAsk if in_mine => Ok(ProjectNews::LinkWanted),
+        ProjectNote::Link {
+            link,
+            ask_first,
+            until,
+        } if from_host => {
+            receive_link(tx, project_id, &link, ask_first, until)?;
             Ok(ProjectNews::Quiet)
         }
         ProjectNote::Part { blob, index, count } if in_mine || from_host => {
@@ -2622,21 +2723,28 @@ mod tests {
     }
 
     #[test]
-    fn a_store_from_before_teams_gets_the_column() {
+    fn a_store_from_before_teams_and_guests_gets_the_columns() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE projects (project_id TEXT PRIMARY KEY, title TEXT NOT NULL,
                  host TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL,
                  read_seq INTEGER NOT NULL DEFAULT 0, caught_up_at INTEGER NOT NULL DEFAULT 0,
                  room INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE project_members (project_id TEXT NOT NULL, member TEXT NOT NULL,
+                 name TEXT NOT NULL, state TEXT NOT NULL, sent_seq INTEGER NOT NULL DEFAULT 0,
+                 PRIMARY KEY (project_id, member));
              INSERT INTO projects (project_id, title, host, state, created_at)
-             VALUES ('old-00001', 'Kitchen', 'me', 'active', 1);",
+             VALUES ('old-00001', 'Kitchen', 'me', 'active', 1);
+             INSERT INTO project_members (project_id, member, name, state)
+             VALUES ('old-00001', 'sam', 'Sam', 'active');",
         )
         .unwrap();
-        add_team_column(&conn).unwrap();
-        add_team_column(&conn).unwrap();
+        add_new_columns(&conn).unwrap();
+        add_new_columns(&conn).unwrap();
         let old = get_project(&conn, "old-00001").unwrap().unwrap();
         assert_eq!((old.title.as_str(), old.team), ("Kitchen", None));
+        let sam = &people_in(&conn, "old-00001").unwrap()[0];
+        assert!(sam.name == "Sam" && !sam.guest);
     }
 
     #[test]

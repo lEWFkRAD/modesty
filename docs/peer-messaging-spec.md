@@ -140,7 +140,7 @@ To claim a mailbox for `peer_id` without passwords:
 2. Daemon signs `"modesty-relay-auth-v1|" || relay_host || "|" || peer_id || "|" || nonce` with `id_sk` and calls `POST /v1/auth/session`.
 3. Relay verifies signature and issues a short-lived bearer session token (1-hour TTL, auto-refreshed by daemon).
 
-### 5.2 Relay Endpoints (4 Routes Total)
+### 5.2 Relay Endpoints
 
 1. **`POST /v1/envelopes`** (unauthenticated federation ingress, rate-limited per IP and per `to` mailbox)
    - Validates JSON schema, size <= 256 KiB, `ttl_secs <= 604800`, and `to` mailbox quota (e.g. max 500 queued envelopes or 32 MiB per recipient).
@@ -154,11 +154,13 @@ To claim a mailbox for `peer_id` without passwords:
    - Permanently deletes acknowledged envelopes from relay SQLite immediately.
 4. **`GET /healthz`**
    - Returns `200 OK` with relay version and uptime (no mailbox enumeration).
+5. **`PUT`, `GET`, `DELETE /v1/links/:id`** and **`GET /join/:name`**, **`GET /join-files/:build/:file`**
+   - A team's link and the page behind it, see 9.6. `PUT` and `DELETE` need a mailbox token, and a link belongs to whoever stored it first. At most 200 links for each owner.
 
 ### 5.3 Abuse & Quota Controls on Relay
 
 - Optional `RELAY_ALLOWED_PEERS` or invite-token registration gate for private/firm relays.
-- Per-IP sliding-window rate limit on `POST /v1/envelopes` (default 30 req/min).
+- Per-IP sliding-window rate limit on `POST /v1/envelopes` (default 30 req/min), on signing in (120 requests a minute, which is 60 sign-ins) and on opening a link (120 a minute). The last two are that high because a whole club can sit behind one address, together with the computer its team lives on.
 - Per-recipient mailbox cap (500 messages / 32 MiB) and hard 7-day TTL sweeper.
 - Optional recipient-signed sender allowlist digest pushed to the relay later (v1.1) so spam from unknown senders is rejected at the relay edge before consuming mailbox quota.
 
@@ -212,7 +214,7 @@ All routes sit behind the existing gateway token/cookie auth and CSRF/Origin gua
 - `POST /api/peers/messages/:msg_id/approve` / `reject`: send or discard a draft. `approve` takes an optional `{"body"}` with the owner's wording.
 
 `/api/people` is the same data in the shape a person sees. The phone apps and the desktop use it, so the words and the order are the same everywhere:
-- `GET /api/people`: `list` (people and projects, whoever asks something first, then the latest), `cards` (what waits for the owner, oldest first) and `unread`. Card types: `connect`, `message`, `draft`, `join`, `project`, `request`.
+- `GET /api/people`: `list` (people and projects, whoever asks something first, then the latest), `cards` (what waits for the owner, oldest first) and `unread`. Card types: `connect`, `message`, `draft`, `join`, `project`, `request`, `knock`.
 - `POST /api/people/start` with `{"name"}`: turns messaging on. The relay is the one the phones already use unless another one is set.
 - `GET /api/people/invite?project=<id>`: a link and a QR code for one new person. `POST /api/people/join` with `{"link"}` opens one.
 - `GET /api/people/with/:peer_id`, `POST /api/people/with/:peer_id` with `{"text"}`, `POST .../read` with `{"up_to"}`: one person, as one conversation.
@@ -275,3 +277,36 @@ Whoever is in a team is in all of its projects. The one who started the team kee
 - A team has at most 100 projects. People are invited to the team, not to one of its projects.
 - `POST /api/people/projects` with `{"title", "team"}` starts one. `ready` is false while the computer that keeps the log has not started it. `GET /api/people/projects/:id` has `projects` and `starting` for a team, and `team` for a project in one. In `GET /api/people`, a team is followed by its projects.
 - Asked in the team's chat, Modesty also reads the to-do lists of the team's projects and can add to them.
+
+### 9.6 One Link for a Team, and Guests
+
+Every team and every project without a team has one link. Whoever opens it is asked for a name and is in, without an app and without an account. The link looks like `https://<relay>/join/<words>-<id>#<secret>`.
+
+**What the page is.** The page is a small member of its own. It makes its own keys (P-256, not extractable, kept in the browser), signs in to a mailbox at the relay like every Modesty, and talks with the one who keeps the log in the same sealed envelopes. Nothing on the owner's computer is opened to the internet for it.
+
+**What the relay knows.** It keeps the title for the page and for previews in other chats, and a sealed note with the contact card, the names of a few people and how many there are. The key for the note comes from the part of the link after `#`, which browsers never send. So the relay can not read a team, and can not come in with what it stores. It does serve the page, so guests trust whoever runs the relay not to serve a changed one. The page loads nothing from anywhere else, and its content policy allows no script that is not a file of the relay.
+
+**How long it works.** 7 days from the last time somebody in the team looked at it in the app. `renew` makes a new one, and the old one stops. Taking somebody out of the team renews it too.
+
+**"I say yes first."** With `ask_first`, whoever comes knocks: the owner gets a `knock` card with the name and the first words, and until the yes the page shows the title and who invited, and no other name. A no counts for as long as the link stays the same. At most 20 people wait at once.
+
+**What a guest can do.** Write, share pieces, add to-dos, take them and tick them off, and answer requests, in the team and its projects. Everything else a guest sends is dropped and written to the audit log. A guest:
+- is not among the owner's contacts, and nobody can write to a guest outside of the team;
+- never starts a turn of any Modesty;
+- can make 120 changes and share 20 pieces in an hour;
+- has a name nobody else in the team has, and not one that looks like somebody's Modesty;
+- is marked as a guest everywhere, and can be taken out by the owner.
+
+A guest can read the chat from its start, like everybody who joins later. The invite screens say so.
+
+**Somebody with a Modesty of their own** opens the same link in their app (`POST /api/people/look` says where it leads, `POST /api/people/join` takes it, both with or without words around it). They become a contact of the owner and join as themselves. With `ask_first` they knock as well.
+
+**What is going on.** A guest gets a short account of the team, written by the owner's Modesty in the guest turn from 6.2, so without tools and from nothing but what the team can read. It is kept for 10 minutes for whoever comes next. To-dos that nobody has taken are left out of what the model reads, because it gives them to somebody. The page lists those itself. What the newcomers wrote is left out too.
+
+**Shared pages** run in a sandboxed frame without the network and without access to the chat.
+
+Routes, all below `/api/people/projects/:id`:
+- `GET link`: `link`, `svg`, `ask_first`, `until`, `mine`, `pending` and `once`. For a project of a team it is the team's link. Somebody who did not start the team gets it from the one who did, and `pending` is true until it is there. `once` means that the relay is too old for this, and the link is for one person as in 9.3.
+- `POST link` with `{"ask_first", "renew"}`: only for the one who started it.
+- `POST knocks/:peer` with `{"yes"}`: let somebody in or not.
+- `POST people/:member/remove`: take somebody out.

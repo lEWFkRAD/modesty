@@ -584,9 +584,45 @@ pub async fn api_peers_approve(
     Path(peer_id): Path<String>,
     body: Option<Json<ApprovePeerReq>>,
 ) -> Response {
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    // Somebody who waits at the door of a team is let in there as well.
+    let by_door = {
+        let answer = || -> anyhow::Result<Result<Option<String>, ()>> {
+            let (identity, store) = open_identity_and_store(&rt.data_dir_path())?;
+            let knock = store.knocks()?.into_iter().find(|k| k.peer_id == peer_id);
+            let Some(knock) = knock.filter(|k| !k.guest) else {
+                return Ok(Ok(None));
+            };
+            let now = Utc::now().timestamp();
+            let me = identity.peer_id();
+            Ok(
+                match store.answer_knock(me, &knock.project_id, &peer_id, true, now)? {
+                    Some(_) => Ok(Some(knock.project_id)),
+                    None => Err(()),
+                },
+            )
+        };
+        match answer() {
+            Ok(Ok(by_door)) => by_door,
+            Ok(Err(())) => {
+                return err_json(StatusCode::CONFLICT, "there is no room for more people")
+            }
+            Err(e) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        }
+    };
+    approve(rt, peer_id, req, by_door).await
+}
+
+/// Connects with somebody who asked for it, and asks them into the project their link was for.
+/// With `by_door`, they came by the link of that team instead of an invite of their own.
+pub(crate) async fn approve(
+    rt: Arc<ModestyRuntime>,
+    peer_id: String,
+    req: ApprovePeerReq,
+    by_door: Option<String>,
+) -> Response {
     let data_dir = rt.data_dir_path();
     let cfg = load_peer_config(&data_dir);
-    let req = body.map(|Json(b)| b).unwrap_or_default();
 
     // Validate request parameters BEFORE mutating any database state!
     let tier_opt = match req.trust_tier.as_deref() {
@@ -645,17 +681,22 @@ pub async fn api_peers_approve(
             );
         };
 
-        let project = match store.project_of_invite(&inv) {
-            Ok(project) => project.map(|p| p.project_id),
-            Err(e) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        let project = if by_door.is_some() {
+            by_door
+        } else {
+            let project = match store.project_of_invite(&inv) {
+                Ok(project) => project.map(|p| p.project_id),
+                Err(e) => return err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+            };
+            // Strictly consume single-use invite bound to this peer_id (different peers fail!).
+            if let Err(e) = store.consume_invite(&inv, &peer_id) {
+                return err_json(
+                    StatusCode::CONFLICT,
+                    format!("invite validation failed: {e}"),
+                );
+            }
+            project
         };
-        // Strictly consume single-use invite bound to this peer_id (different peers fail!).
-        if let Err(e) = store.consume_invite(&inv, &peer_id) {
-            return err_json(
-                StatusCode::CONFLICT,
-                format!("invite validation failed: {e}"),
-            );
-        }
 
         let _ = store.update_message_status(
             &hello_row.msg_id,

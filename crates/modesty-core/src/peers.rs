@@ -1015,6 +1015,12 @@ pub async fn answer_peer_message(
 pub fn find_contact(store: &PeerStore, who: &str) -> std::result::Result<PeerContact, String> {
     let who = who.trim();
     if let Some(contact) = store.get_contact(who).map_err(|e| e.to_string())? {
+        if store.is_guest(who).map_err(|e| e.to_string())? {
+            return Err(format!(
+                "{} is a guest in a team, write to them there",
+                contact.display_name
+            ));
+        }
         return Ok(contact);
     }
     let wanted = who.to_lowercase();

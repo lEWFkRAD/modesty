@@ -33,6 +33,7 @@ pub mod pro_hosting;
 mod push;
 mod routes;
 mod sse_coalesce;
+pub mod team_link;
 mod telegram;
 pub mod tunnel;
 pub mod tunnel_cloudflare;
@@ -713,6 +714,7 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route("/api/people/start", post(people::api_people_start))
         .route("/api/people/invite", get(people::api_people_invite))
         .route("/api/people/join", post(people::api_people_join))
+        .route("/api/people/look", post(team_link::api_people_look))
         .route("/api/people/requests", get(people::api_people_requests))
         .route(
             "/api/people/with/{peer_id}",
@@ -758,6 +760,18 @@ pub fn build_router_with_state(state: AppState) -> Router {
         .route(
             "/api/people/projects/{project_id}/read",
             post(people::api_project_read),
+        )
+        .route(
+            "/api/people/projects/{project_id}/link",
+            get(team_link::api_project_link).post(team_link::api_project_link_set),
+        )
+        .route(
+            "/api/people/projects/{project_id}/knocks/{peer_id}",
+            post(team_link::api_project_knock),
+        )
+        .route(
+            "/api/people/projects/{project_id}/people/{peer_id}/remove",
+            post(team_link::api_project_take_out),
         )
         .route(
             "/api/people/projects/{project_id}/invite",

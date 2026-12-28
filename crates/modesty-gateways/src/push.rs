@@ -577,6 +577,9 @@ pub fn person_note_payload(name: &str, peer_id: &str, note: &PersonNote) -> serd
                 ProjectAlert::Joined { name } => {
                     format!("{} joined {title}.", one_line(name, "Someone"))
                 }
+                ProjectAlert::Knock { name } => {
+                    format!("{} wants to come in to {title}.", one_line(name, "Someone"))
+                }
                 ProjectAlert::News { name } => {
                     format!("{title}: news from {}.", one_line(name, "someone"))
                 }

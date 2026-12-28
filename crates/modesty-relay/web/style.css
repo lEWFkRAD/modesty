@@ -1,0 +1,127 @@
+@font-face { font-family: "Chakra Petch"; src: url(regular.woff2) format("woff2"); font-weight: 400; font-display: swap }
+@font-face { font-family: "Chakra Petch"; src: url(semibold.woff2) format("woff2"); font-weight: 600; font-display: swap }
+
+:root {
+  --bg: #262423; --ink: #f1ede6; --dim: #aea79e; --line: rgba(255, 255, 255, .1); --fill: rgba(255, 255, 255, .085);
+  --them: #3a3735; --hot: #ff7360; --hotink: #210c07; --glass: rgba(43, 40, 39, .74); --field: rgba(0, 0, 0, .16); --edge: rgba(255, 255, 255, .18);
+  --high: 100dvh; --down: 0px;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #fbfaf8; --ink: #1f1c1a; --dim: #6b645d; --line: rgba(40, 30, 20, .13); --fill: rgba(60, 45, 30, .075);
+    --them: #ebe7e1; --hot: #d8452f; --hotink: #fff; --glass: rgba(246, 243, 239, .8); --field: #fff; --edge: rgba(60, 45, 30, .22);
+    color-scheme: light;
+  }
+}
+* { box-sizing: border-box; margin: 0 }
+[hidden] { display: none !important }
+html, body { height: 100%; overflow: hidden; overscroll-behavior: none }
+body { background: var(--bg); color: var(--ink); font: 400 17px/1.36 "Chakra Petch", system-ui, sans-serif; -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent }
+button, input, textarea { font: inherit; color: inherit; background: none; border: 0; padding: 0; text-align: inherit; border-radius: 0 }
+button { cursor: pointer; touch-action: manipulation }
+:focus { outline: none }
+:focus-visible { outline: 2px solid var(--hot); outline-offset: 2px }
+input:focus-visible, textarea:focus-visible { outline: none }
+h1 { font-size: 18px; font-weight: 600; line-height: 1.2; overflow: hidden; text-overflow: ellipsis }
+h2 { font-size: 18px; font-weight: 600; padding: 22px 16px 4px }
+small { font-size: 14px; color: var(--dim) }
+b { font-weight: 600 }
+svg { fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; display: block; flex: none }
+
+#app { position: fixed; top: var(--down); left: 0; right: 0; height: var(--high); max-width: 680px; margin: 0 auto; display: flex; flex-direction: column }
+.face, .tile { display: inline-grid; place-items: center; flex: none; color: #17120f; font-weight: 600 }
+.face { border-radius: 50% }
+.mark { flex: none; display: grid } .mark img { object-fit: contain }
+.key { min-height: 36px; padding: 0 14px; border-radius: 9px; background: var(--fill); font-weight: 600; font-size: 15.5px; white-space: nowrap; flex: none }
+.key.main, .go { background: var(--hot); color: var(--hotink) }
+.key:active, .go:active, .icon:active, .item:active { opacity: .6 }
+.key:disabled, .go:disabled { opacity: .45 }
+.keys { display: flex; gap: 9px; margin-top: 10px }
+.go { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; flex: none }
+.icon { min-width: 40px; height: 40px; display: grid; place-items: center; color: var(--dim); flex: none }
+
+/* One thing in the middle: a word that something is over, and the way in when somebody says yes first. */
+.middle { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px; gap: 6px; position: relative }
+.middle h1 { font-size: 25px; margin-top: 14px; max-width: 100% }
+.middle p { color: var(--dim); max-width: 320px; text-wrap: balance }
+.front .glow { position: fixed; inset: 0 0 auto; height: 44%; opacity: .3 }
+.front .ask { width: 100%; max-width: 420px; margin: 34px 0 22px; text-align: left }
+.front label { font-weight: 600 }
+.front .ask small { display: block; padding: 9px 2px }
+
+form.name { display: flex; align-items: center; gap: 8px; border: 1px solid var(--hot); border-radius: 13px; background: var(--field); padding: 6px 6px 6px 15px; margin-top: 9px; font-weight: 400 }
+form.name input { flex: 1; min-width: 0; height: 36px; font-size: 18px }
+.own { color: var(--dim); font-size: 15px; padding: 8px 2px; text-underline-offset: 3px }
+
+.behind { position: absolute; inset: 0; filter: blur(9px); opacity: .7; overflow: hidden }
+.behind i { display: block; height: 38px; border-radius: 14px; background: var(--them) }
+.behind .bar i { height: 16px; border-radius: 6px }
+.behind .row { display: flex; gap: 8px; align-items: flex-end; padding: 13px 14px 0 }
+.behind .row.me { flex-direction: row-reverse } .behind .row.me i { background: var(--hot) } .behind .row.me .face { display: none }
+.sheet { margin-top: auto; position: relative; padding: 18px 18px calc(14px + env(safe-area-inset-bottom)); border-radius: 20px 20px 0 0; background: var(--glass); -webkit-backdrop-filter: blur(26px) saturate(1.5); backdrop-filter: blur(26px) saturate(1.5); border-top: 1px solid var(--edge) }
+.sheet .who { display: flex; gap: 12px; align-items: center; margin-bottom: 15px }
+.sheet .who div { min-width: 0; flex: 1 } .sheet .who p { color: var(--dim); font-size: 15.5px }
+.sheet h1 { font-size: 20px }
+.faces { display: flex } .faces .face { box-shadow: 0 0 0 2.5px var(--bg) } .faces .face + .face { margin-left: -4px }
+.under { display: flex; justify-content: space-between; align-items: center; padding: 4px 2px 0 }
+
+.bar { padding: calc(8px + env(safe-area-inset-top)) 0 0; background: var(--glass); border-bottom: .5px solid var(--line); flex: none; z-index: 2 }
+.nav { display: flex; align-items: center; gap: 11px; min-height: 44px; padding: 0 16px }
+.nav > div { min-width: 0; flex: 1 } .nav h1 { white-space: nowrap } .nav p { color: var(--dim); font-size: 14px; line-height: 1.25 }
+.nav > .icon:first-child { margin: 0 -6px 0 -12px; color: var(--hot) }
+.tabs { display: flex; margin-top: 4px }
+.tabs button { flex: 1; height: 38px; font-size: 15.5px; text-align: center; color: var(--dim); border-bottom: 2px solid transparent }
+.tabs button[aria-selected=true] { color: var(--ink); border-color: var(--hot) }
+.tabs i { font-style: normal; font-weight: 600; font-size: 13.5px; color: var(--dim); margin-left: 6px }
+.scroll { flex: 1; position: relative; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; display: flex; flex-direction: column }
+
+.talk { margin-top: auto; padding: 14px 14px 10px; display: flex; flex-direction: column; gap: 3px }
+.msg { max-width: min(78%, 460px); padding: 8px 13px 9px; border-radius: 15px; background: var(--them); line-height: 1.32; overflow-wrap: anywhere; white-space: pre-wrap }
+.msg.last { border-bottom-left-radius: 5px }
+.msg.me { align-self: flex-end; background: var(--hot); color: var(--hotink) }
+.msg.me.last { border-bottom-left-radius: 15px; border-bottom-right-radius: 5px }
+.msg a { color: inherit; text-underline-offset: 2px }
+.msg.sending { opacity: .72 }
+.msg.ghost { background: none; color: var(--ink); border: 1.4px dashed var(--dim) }
+.line { display: flex; gap: 8px; align-items: flex-end } .nobody { width: 28px; flex: none }
+.line .msg { max-width: min(calc(100% - 60px), 460px) }
+.speaker { font-size: 13.5px; color: var(--dim); padding: 7px 0 1px 49px; display: flex; gap: 7px } .speaker span { border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; font-size: 12px }
+.when, .sys { align-self: center; color: var(--dim); font-size: 13.5px; padding: 9px 12px 6px; text-align: center } .sys b { color: var(--ink) }
+.after { align-self: flex-end; color: var(--dim); font-size: 13px; padding: 2px 4px 0 } .gap { height: 6px }
+.empty { color: var(--dim); text-align: center; padding: 40px 30px; align-self: center; text-wrap: balance }
+.pic { display: block; border-radius: 15px; overflow: hidden; width: min(270px, 72%); background: var(--them) }
+.pic.me { align-self: flex-end } .pic img { display: block; width: 100%; max-height: 340px; object-fit: cover } .pic .file { padding: 14px; display: flex; gap: 8px }
+.shimmer { display: block; height: 170px; background: linear-gradient(100deg, transparent 30%, var(--fill) 50%, transparent 70%) 0 0 / 220% 100%; animation: pass 1.6s linear infinite }
+@keyframes pass { from { background-position: 180% 0 } to { background-position: -60% 0 } }
+button.file { display: flex; gap: 11px; align-items: center } button.file span { min-width: 0 } button.file b { display: block; overflow-wrap: anywhere } button.file.me small { color: inherit; opacity: .8 }
+.asks { border: 1px solid var(--edge) } .asks small { display: block }
+
+.start { margin: 8px 0 10px; border-radius: 15px; background: var(--fill); border: .5px solid var(--edge); padding: 6px 14px 14px }
+.start .head { display: flex; align-items: center; gap: 9px; margin-right: -12px } .start .head small { flex: 1; text-align: right; font-size: 13px; white-space: nowrap } .start .head b { white-space: nowrap }
+.start p { padding: 2px 0 4px; line-height: 1.4 }
+.start .pic { width: 100%; margin: 9px 0 4px; border-radius: 11px } .start .pic img { max-height: 200px }
+.start .open { display: flex; align-items: center; gap: 12px; padding-top: 11px } .start .open div { flex: 1; min-width: 0 } .start .open b, .start .open small { display: block; line-height: 1.28 }
+.writing i { display: block; height: 11px; border-radius: 5px; margin: 7px 0; width: 92%; background: linear-gradient(100deg, var(--fill) 30%, var(--edge) 50%, var(--fill) 70%) 0 0 / 220% 100%; animation: pass 1.6s linear infinite } .writing i + i { width: 58% }
+
+.list { padding-top: 6px }
+.item { display: flex; align-items: center; gap: 12px; width: 100%; padding: 9px 16px } .item > span:not(.tile):not(.face) { flex: 1; min-width: 0 }
+.item b, .item small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.3 } .item small { font-size: 15px } .item svg { color: var(--dim) } .item .tile svg { color: inherit }
+.n { font-style: normal; font-weight: 600; font-size: 13px; min-width: 21px; height: 21px; border-radius: 11px; padding: 0 6px; display: grid; place-items: center; background: var(--hot); color: var(--hotink) }
+.leave { padding: 26px 16px 34px }
+.todos { padding: 6px 0 24px }
+.todo, .add { display: flex; align-items: center; gap: 13px; min-height: 50px; padding: 7px 16px } .todo > span { flex: 1; min-width: 0; overflow-wrap: anywhere } .todo small { display: block; line-height: 1.2 }
+.tick { width: 25px; height: 25px; border-radius: 50%; border: 1.7px solid var(--dim); display: grid; place-items: center; flex: none; position: relative } .tick::after { content: ""; position: absolute; inset: -11px }
+.done > span { color: var(--dim); text-decoration: line-through } .done .tick { background: var(--hot); border-color: var(--hot); color: var(--hotink) } .done small { text-decoration: none }
+.add { color: var(--dim) } .add svg { margin: 0 2px } .add input { flex: 1; min-width: 0; height: 36px; color: var(--ink) }
+.photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(105px, 1fr)); gap: 3px; padding: 3px } .photos .pic { width: 100%; aspect-ratio: 1; border-radius: 4px } .photos img, .photos .shimmer { height: 100%; max-height: none }
+
+.foot { flex: none; padding: 8px 12px calc(9px + env(safe-area-inset-bottom)); background: var(--glass); border-top: .5px solid var(--line) }
+.box { display: flex; align-items: flex-end; gap: 4px } .box .icon { margin-left: -8px }
+.field { flex: 1; min-width: 0; display: flex; align-items: flex-end; min-height: 42px; border: 1px solid var(--edge); border-radius: 12px; background: var(--field); padding: 3px 3px 3px 14px } .field:focus-within { border-color: var(--hot) }
+textarea { flex: 1; min-width: 0; height: 34px; padding: 6px 0; line-height: 22px; resize: none } ::placeholder { color: var(--dim); opacity: 1 }
+
+.viewer { position: fixed; inset: 0; z-index: 9; background: var(--bg); display: flex; flex-direction: column; padding-top: env(safe-area-inset-top) } .viewer .nav { min-height: 54px } .viewer h1 { flex: 1 } .viewer .icon { margin-right: -10px }
+.inside { flex: 1; min-height: 0; display: grid; place-items: center } .inside img { max-width: 100%; max-height: 100%; object-fit: contain } .inside iframe { width: 100%; height: 100%; border: 0; background: #fff }
+.toast { position: fixed; left: 16px; right: 16px; bottom: 90px; margin: auto; width: fit-content; max-width: 420px; z-index: 10; background: var(--ink); color: var(--bg); border-radius: 11px; padding: 10px 15px }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important } }

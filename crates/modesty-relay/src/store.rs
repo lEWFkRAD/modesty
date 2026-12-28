@@ -42,6 +42,21 @@ pub enum EnqueueOutcome {
     MailboxFull,
 }
 
+/// What is kept for the link of a team: its name, and a note only the link can open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredLink {
+    pub title: String,
+    pub sealed: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkOutcome {
+    Kept,
+    /// Somebody else has a link with this id.
+    Taken,
+    TooMany,
+}
+
 /// SQLite WAL-backed mailbox store for `modesty-relay`.
 pub struct RelayStore {
     conn: Mutex<Connection>,
@@ -89,9 +104,17 @@ impl RelayStore {
             CREATE INDEX IF NOT EXISTS idx_envelopes_recipient_seq
                 ON envelopes (recipient, seq_id);
             CREATE INDEX IF NOT EXISTS idx_envelopes_expires_at
-                ON envelopes (expires_at);",
+                ON envelopes (expires_at);
+            CREATE TABLE IF NOT EXISTS links (
+                id         TEXT PRIMARY KEY,
+                owner      TEXT NOT NULL,
+                title      TEXT NOT NULL,
+                sealed     TEXT NOT NULL,
+                expires_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_links_owner ON links (owner);",
         )
-        .context("initialize relay envelopes schema")?;
+        .context("initialize relay schema")?;
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -276,6 +299,92 @@ impl RelayStore {
         Ok(deleted)
     }
 
+    /// Keeps the link of a team, or replaces it when it is the same owner's.
+    pub fn put_link(
+        &self,
+        id: &str,
+        owner: &str,
+        link: &StoredLink,
+        now_ts: i64,
+        expires_at: i64,
+        max_per_owner: usize,
+    ) -> Result<LinkOutcome> {
+        let mut conn = lock_or_recover(&self.conn, "relay store");
+        let tx = conn.transaction().context("begin link transaction")?;
+        tx.execute("DELETE FROM links WHERE expires_at <= ?1", params![now_ts])
+            .context("prune old links")?;
+        let holder: Option<String> = tx
+            .query_row("SELECT owner FROM links WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .context("look up link")?;
+        let outcome = match holder {
+            Some(holder) if holder != owner => LinkOutcome::Taken,
+            Some(_) => LinkOutcome::Kept,
+            None => {
+                let has: i64 = tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM links WHERE owner = ?1",
+                        params![owner],
+                        |r| r.get(0),
+                    )
+                    .context("count links")?;
+                if usize::try_from(has).unwrap_or(usize::MAX) >= max_per_owner {
+                    LinkOutcome::TooMany
+                } else {
+                    LinkOutcome::Kept
+                }
+            }
+        };
+        if outcome == LinkOutcome::Kept {
+            tx.execute(
+                "INSERT INTO links (id, owner, title, sealed, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT DO UPDATE SET title = excluded.title, sealed = excluded.sealed,
+                     expires_at = excluded.expires_at",
+                params![id, owner, link.title, link.sealed, expires_at],
+            )
+            .context("keep link")?;
+        }
+        tx.commit().context("commit link")?;
+        Ok(outcome)
+    }
+
+    pub fn get_link(&self, id: &str, now_ts: i64) -> Result<Option<StoredLink>> {
+        let conn = lock_or_recover(&self.conn, "relay store");
+        conn.query_row(
+            "SELECT title, sealed FROM links WHERE id = ?1 AND expires_at > ?2",
+            params![id, now_ts],
+            |r| {
+                Ok(StoredLink {
+                    title: r.get(0)?,
+                    sealed: r.get(1)?,
+                })
+            },
+        )
+        .optional()
+        .context("read link")
+    }
+
+    /// Only the owner of a link can take it away.
+    pub fn delete_link(&self, id: &str, owner: &str) -> Result<bool> {
+        let conn = lock_or_recover(&self.conn, "relay store");
+        let deleted = conn
+            .execute(
+                "DELETE FROM links WHERE id = ?1 AND owner = ?2",
+                params![id, owner],
+            )
+            .context("delete link")?;
+        Ok(deleted > 0)
+    }
+
+    pub fn sweep_links(&self, now_ts: i64) -> Result<usize> {
+        let conn = lock_or_recover(&self.conn, "relay store");
+        conn.execute("DELETE FROM links WHERE expires_at <= ?1", params![now_ts])
+            .context("sweep old links")
+    }
+
     /// Delete all envelopes whose `expires_at <= now_ts`.
     pub fn sweep_expired(&self, now_ts: i64) -> Result<usize> {
         let conn = lock_or_recover(&self.conn, "relay store");
@@ -318,6 +427,40 @@ mod tests {
             )
             .expect("store recovers from poisoned mutex");
         assert!(matches!(out, EnqueueOutcome::Stored { .. }));
+    }
+
+    #[test]
+    fn a_link_belongs_to_whoever_made_it_and_ends() {
+        let store = RelayStore::open_in_memory().unwrap();
+        let link = |title: &str| StoredLink {
+            title: title.to_string(),
+            sealed: "sealed".to_string(),
+        };
+        let put = |id: &str, owner: &str, title: &str| {
+            store
+                .put_link(id, owner, &link(title), 100, 200, 2)
+                .unwrap()
+        };
+        assert_eq!(put("aaaaaaaa", "maya", "Garden"), LinkOutcome::Kept);
+        assert_eq!(put("aaaaaaaa", "eve", "Free money"), LinkOutcome::Taken);
+        assert_eq!(put("aaaaaaaa", "maya", "Garden club"), LinkOutcome::Kept);
+        assert_eq!(
+            store.get_link("aaaaaaaa", 150).unwrap(),
+            Some(link("Garden club"))
+        );
+        assert_eq!(put("bbbbbbbb", "maya", "B"), LinkOutcome::Kept);
+        assert_eq!(put("cccccccc", "maya", "C"), LinkOutcome::TooMany);
+        assert_eq!(put("cccccccc", "jo", "C"), LinkOutcome::Kept);
+
+        assert!(!store.delete_link("aaaaaaaa", "eve").unwrap());
+        assert!(store.delete_link("aaaaaaaa", "maya").unwrap());
+        assert_eq!(store.get_link("aaaaaaaa", 150).unwrap(), None);
+        assert_eq!(
+            store.get_link("bbbbbbbb", 200).unwrap(),
+            None,
+            "its time is over"
+        );
+        assert_eq!(store.sweep_links(200).unwrap(), 2);
     }
 
     #[test]

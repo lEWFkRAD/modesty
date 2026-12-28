@@ -1,6 +1,7 @@
 //! Zero-knowledge HTTP/SSE mailbox relay for Modesty peer-to-peer messaging
 //! (see `docs/peer-messaging-spec.md`, section 5).
 
+mod links;
 pub mod store;
 mod updates;
 
@@ -43,7 +44,7 @@ fn lock_or_recover<'a, T>(mutex: &'a Mutex<T>, name: &'static str) -> std::sync:
     })
 }
 
-pub use store::{EnqueueOutcome, RelayStore, StoredEnvelope};
+pub use store::{EnqueueOutcome, LinkOutcome, RelayStore, StoredEnvelope, StoredLink};
 
 const CHALLENGE_TTL_SECS: u64 = 60;
 const SESSION_TTL_SECS: u64 = 3600;
@@ -57,6 +58,8 @@ const SSE_BATCH_SIZE: usize = 256;
 const SSE_KEEPALIVE_SECS: u64 = 25;
 const SWEEP_INTERVAL_SECS: u64 = 60;
 const RATE_WINDOW_SECS: u64 = 60;
+/// How often one address may open a team's link. A whole club can sit behind one address.
+const LINK_RATE_LIMIT_PER_MIN: u32 = 120;
 const SMALL_JSON_BODY_LIMIT: usize = 64 * 1024;
 
 /// Configuration for the `modesty-relay` HTTP/SSE server.
@@ -70,6 +73,8 @@ pub struct RelayConfig {
     pub max_msgs_per_mailbox: usize,
     pub max_bytes_per_mailbox: usize,
     pub rate_limit_per_min: u32,
+    /// Requests for signing in from one address. One sign-in takes two, and a whole club that
+    /// opens a team's link can sit behind one address, together with the computer it belongs to.
     pub auth_rate_limit_per_min: u32,
     pub mailbox_rate_limit_per_min: u32,
     pub trusted_proxies: HashSet<IpAddr>,
@@ -88,7 +93,7 @@ impl Default for RelayConfig {
             max_msgs_per_mailbox: 500,
             max_bytes_per_mailbox: 32 * 1024 * 1024,
             rate_limit_per_min: 30,
-            auth_rate_limit_per_min: 20,
+            auth_rate_limit_per_min: 120,
             mailbox_rate_limit_per_min: 120,
             trusted_proxies: HashSet::new(),
             allowed_peers: None,
@@ -133,6 +138,7 @@ pub struct RelayState {
     rate_limiter: Mutex<HashMap<String, VecDeque<Instant>>>,
     auth_rate_limiter: Mutex<HashMap<String, VecDeque<Instant>>>,
     mailbox_rate_limiter: Mutex<HashMap<String, VecDeque<Instant>>>,
+    link_rate_limiter: Mutex<HashMap<String, VecDeque<Instant>>>,
     notifiers: Mutex<HashMap<String, Arc<Notify>>>,
 }
 
@@ -159,6 +165,7 @@ impl RelayState {
             rate_limiter: Mutex::new(HashMap::new()),
             auth_rate_limiter: Mutex::new(HashMap::new()),
             mailbox_rate_limiter: Mutex::new(HashMap::new()),
+            link_rate_limiter: Mutex::new(HashMap::new()),
             notifiers: Mutex::new(HashMap::new()),
         }
     }
@@ -252,6 +259,11 @@ impl RelayState {
         )
     }
 
+    /// Sliding-window per-IP rate limit check for opening a team's link.
+    fn check_link_rate_limit(&self, client_key: &str) -> bool {
+        Self::check_window_limit(&self.link_rate_limiter, client_key, LINK_RATE_LIMIT_PER_MIN)
+    }
+
     /// Sliding-window per-recipient mailbox rate limit check for `POST /v1/envelopes`.
     fn check_mailbox_rate_limit(&self, recipient: &str) -> bool {
         let effective_limit = if self.config.mailbox_rate_limit_per_min == 0 {
@@ -295,6 +307,7 @@ impl RelayState {
     pub fn sweep(&self) -> Result<SweepStats> {
         let now_ts = chrono::Utc::now().timestamp();
         let expired_envelopes = self.store.sweep_expired(now_ts)?;
+        self.store.sweep_links(now_ts)?;
         let now = Instant::now();
 
         let expired_challenges = {
@@ -320,6 +333,7 @@ impl RelayState {
                 &self.rate_limiter,
                 &self.auth_rate_limiter,
                 &self.mailbox_rate_limiter,
+                &self.link_rate_limiter,
             ] {
                 let mut map = lock_or_recover(limiter, "rate_limiter");
                 pruned += prune_rate_map(&mut map, cutoff);
@@ -395,6 +409,7 @@ pub fn build_router(state: Arc<RelayState>) -> Router {
             "/v1/updates/download/{platform}/{version}/{filename}",
             get(updates::get_updates_download),
         )
+        .merge(links::routes())
         .layer(DefaultBodyLimit::max(SMALL_JSON_BODY_LIMIT));
 
     Router::new()

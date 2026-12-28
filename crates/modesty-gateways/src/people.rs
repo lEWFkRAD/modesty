@@ -15,7 +15,7 @@ use axum::{
 use chrono::Utc;
 use modesty_core::{projects, ModestyRuntime};
 use modesty_peer::{
-    ContactCard, MessageDirection, MessageKind, PeerContact, PeerError, PeerIdentity,
+    ContactCard, Knock, MessageDirection, MessageKind, PeerContact, PeerError, PeerIdentity,
     PeerMessageRow, PeerStatus, PeerStore, Project, ProjectChange, ProjectEvent, ProjectRequest,
     ProjectState, RequestState, TrustTier, MAX_PROJECT_TITLE_CHARS, STATUS_DRAFT,
 };
@@ -32,6 +32,7 @@ use crate::peers_worker::{
     load_peer_config, open_identity_and_store, save_peer_config, PeerWorkerRegistry,
 };
 use crate::routes::preview::allowed_file;
+use crate::team_link::{forget_at_relay, publish_again, read_team_link};
 
 /// How long an opened project link waits for the other side to say yes.
 const LINK_WAIT_SECS: i64 = 7 * 86_400;
@@ -41,7 +42,20 @@ const PIECES_SHOWN: u32 = 60;
 /// Why something did not work, in words the app can show.
 pub struct Fail(StatusCode, String);
 
-type Reply = std::result::Result<Response, Fail>;
+impl Fail {
+    pub(crate) fn new(status: StatusCode, message: impl Into<String>) -> Self {
+        Self(status, message.into())
+    }
+}
+
+/// The words alone: they say what went wrong, and never what people wrote.
+impl std::fmt::Display for Fail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.1)
+    }
+}
+
+pub(crate) type Reply = std::result::Result<Response, Fail>;
 
 impl IntoResponse for Fail {
     fn into_response(self) -> Response {
@@ -55,7 +69,7 @@ impl From<PeerError> for Fail {
     }
 }
 
-fn bad(message: impl Into<String>) -> Fail {
+pub(crate) fn bad(message: impl Into<String>) -> Fail {
     Fail(StatusCode::BAD_REQUEST, message.into())
 }
 
@@ -63,16 +77,16 @@ fn broken(e: impl std::fmt::Display) -> Fail {
     Fail(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
 }
 
-fn not_there(what: &str) -> Fail {
+pub(crate) fn not_there(what: &str) -> Fail {
     Fail(StatusCode::NOT_FOUND, format!("{what} not found"))
 }
 
-fn done(mut body: Value) -> Reply {
+pub(crate) fn done(mut body: Value) -> Reply {
     body["ok"] = json!(true);
     Ok(json_no_store(StatusCode::OK, body))
 }
 
-fn open(rt: &ModestyRuntime) -> std::result::Result<(PeerIdentity, PeerStore), Fail> {
+pub(crate) fn open(rt: &ModestyRuntime) -> std::result::Result<(PeerIdentity, PeerStore), Fail> {
     open_identity_and_store(&rt.data_dir_path()).map_err(broken)
 }
 
@@ -151,14 +165,22 @@ fn is_talk(m: &PeerMessageRow) -> bool {
     said && (m.direction == MessageDirection::Inbound || m.status == "sent")
 }
 
-fn person_entry(store: &PeerStore, c: &PeerContact, unread: u32) -> modesty_peer::Result<Value> {
+fn person_entry(
+    store: &PeerStore,
+    c: &PeerContact,
+    unread: u32,
+    wants_in: Option<&str>,
+) -> modesty_peer::Result<Value> {
     let last = store
         .list_peer_messages(&c.peer_id, 20)?
         .into_iter()
         .rev()
         .find(is_talk);
     let line = match (c.status, &last) {
-        (PeerStatus::PendingInbound, _) => "Wants to connect with you".to_string(),
+        (PeerStatus::PendingInbound, _) => match wants_in {
+            Some(title) => format!("Wants to come in to {title}"),
+            None => "Wants to connect with you".to_string(),
+        },
         (PeerStatus::PendingOutbound, _) => "Has not said yes yet".to_string(),
         (_, Some(m)) if m.direction == MessageDirection::Outbound => {
             format!("You: {}", first_line(&m.body))
@@ -201,7 +223,7 @@ fn project_entry(store: &PeerStore, me: &str, p: &Project) -> modesty_peer::Resu
         .project_members(&p.project_id)?
         .into_iter()
         .filter(|m| m.joined && m.id != me)
-        .map(|m| json!({ "id": m.id, "name": m.name }))
+        .map(|m| json!({ "id": m.id, "name": m.name, "guest": m.guest }))
         .collect();
     Ok(json!({
         "type": "project",
@@ -269,6 +291,7 @@ fn cards(
     me: &str,
     contacts: &[PeerContact],
     list: &[Project],
+    knocks: &[Knock],
 ) -> modesty_peer::Result<Vec<Value>> {
     let name = |id: &str| {
         contacts
@@ -280,6 +303,7 @@ fn cards(
     for c in contacts
         .iter()
         .filter(|c| c.status == PeerStatus::PendingInbound)
+        .filter(|c| !knocks.iter().any(|k| k.peer_id == c.peer_id))
     {
         out.push(json!({
             "id": format!("connect-{}", c.peer_id),
@@ -328,6 +352,20 @@ fn cards(
             .find(|p| p.project_id == id)
             .map(|p| p.title.clone())
     };
+    for k in knocks {
+        out.push(json!({
+            "id": format!("knock-{}-{}", k.project_id, k.peer_id),
+            "type": "knock",
+            "project": k.project_id,
+            "title": title(&k.project_id),
+            "room": list.iter().any(|p| p.project_id == k.project_id && p.room),
+            "person": k.peer_id,
+            "name": k.name,
+            "text": k.said,
+            "guest": k.guest,
+            "at": k.at,
+        }));
+    }
     for o in store
         .project_outgoing(None)?
         .into_iter()
@@ -436,6 +474,7 @@ pub async fn api_people(State(rt): State<Arc<ModestyRuntime>>) -> Reply {
         let contacts = store.list_contacts()?;
         let projects = store.list_projects()?;
         let threads = store.list_threads(200)?;
+        let knocks = store.knocks()?;
         let mut list = Vec::new();
         for c in contacts.iter().filter(|c| c.status != PeerStatus::Blocked) {
             let unread = threads
@@ -443,14 +482,19 @@ pub async fn api_people(State(rt): State<Arc<ModestyRuntime>>) -> Reply {
                 .filter(|t| t.peer_id == c.peer_id)
                 .map(|t| t.unread)
                 .sum();
-            list.push(person_entry(&store, c, unread)?);
+            let wants_in = knocks
+                .iter()
+                .find(|k| k.peer_id == c.peer_id)
+                .and_then(|k| projects.iter().find(|p| p.project_id == k.project_id))
+                .map(|p| p.title.as_str());
+            list.push(person_entry(&store, c, unread, wants_in)?);
         }
         for p in &projects {
             list.push(project_entry(&store, me, p)?);
         }
         put_in_order(&mut list);
         let unread: u64 = list.iter().filter_map(|v| v["unread"].as_u64()).sum();
-        let cards = cards(&store, me, &contacts, &projects)?;
+        let cards = cards(&store, me, &contacts, &projects, &knocks)?;
         Ok(json!({ "list": list, "cards": cards, "unread": unread }))
     };
     let mut body = build()?;
@@ -519,10 +563,18 @@ pub async fn api_people_invite(
         Some(id) => Some(door(&rt, id)?),
         None => None,
     };
-    let (card, mut link) = mint_card_for_runtime(&rt, &CardQuery::default())
+    done(one_person_link(&rt, project.as_ref())?)
+}
+
+/// Makes a link that connects one person with the owner, and leads them into a project.
+pub(crate) fn one_person_link(
+    rt: &ModestyRuntime,
+    project: Option<&Project>,
+) -> std::result::Result<Value, Fail> {
+    let (card, mut link) = mint_card_for_runtime(rt, &CardQuery::default())
         .map_err(|(status, message)| Fail(status, message))?;
-    if let Some(p) = &project {
-        let (_, store) = open(&rt)?;
+    if let Some(p) = project {
+        let (_, store) = open(rt)?;
         store.link_invite_to_project(&card.inv, &p.project_id)?;
         // Only for the words on the other person's screen. An older version skips it.
         let title: String = url::form_urlencoded::byte_serialize(p.title.as_bytes()).collect();
@@ -533,11 +585,11 @@ pub async fn api_people_invite(
         }
     }
     let svg = render_card_qr_svg(&link).map_err(|(status, message)| Fail(status, message))?;
-    done(json!({
+    Ok(json!({
         "link": link,
         "svg": svg,
         "name": card.name,
-        "project": project.map(|p| p.title),
+        "project": project.map(|p| &p.title),
     }))
 }
 
@@ -548,7 +600,7 @@ pub struct JoinReq {
 
 /// Finds the card in what was pasted. A link is often shared with a few words around it, and
 /// some mail programs break it over several lines.
-fn card_in(text: &str, allow_http_local: bool) -> Option<(String, ContactCard)> {
+pub(crate) fn card_in(text: &str, allow_http_local: bool) -> Option<(String, ContactCard)> {
     let link = &text[text.find("modesty://peer?")?..];
     let whole: String = link.chars().filter(|c| !matches!(c, '\r' | '\n')).collect();
     for link in [link, whole.as_str()] {
@@ -566,21 +618,40 @@ fn project_in(link: &str) -> Option<String> {
     Some(title.chars().take(MAX_PROJECT_TITLE_CHARS).collect())
 }
 
-/// `POST /api/people/join`: opens someone's link. For a project link, that is also the yes to
-/// the project.
+/// `POST /api/people/join`: opens someone's link, for one person or for a whole team. For a
+/// link to a project or team, that is also the yes to it.
 pub async fn api_people_join(
     State(rt): State<Arc<ModestyRuntime>>,
     State(workers): State<Arc<PeerWorkerRegistry>>,
     Json(req): Json<JoinReq>,
 ) -> Reply {
     let cfg = load_peer_config(&rt.data_dir_path());
+    let team = read_team_link(&rt, &req.link).await?;
+    let text = team.as_ref().map_or(req.link.as_str(), |t| t.card.as_str());
     let (link, card) =
-        card_in(&req.link, cfg.allow_http_local).ok_or_else(|| bad("this link does not work"))?;
-    let project = project_in(&link);
+        card_in(text, cfg.allow_http_local).ok_or_else(|| bad("this link does not work"))?;
+    let project = match &team {
+        Some(t) => Some(t.title.chars().take(MAX_PROJECT_TITLE_CHARS).collect()),
+        None => project_in(&link),
+    };
+    let project_id = team.map(|t| t.id);
     let known = {
         let (identity, store) = open(&rt)?;
         if card.id == identity.peer_id() {
             return Err(bad("this is your own link, send it to someone else"));
+        }
+        if let Some(id) = &project_id {
+            let is_in = |p: &Project| p.state == ProjectState::Active && p.host == card.id;
+            if store.get_project(id)?.as_ref().is_some_and(is_in) {
+                return done(json!({
+                    "person": card.id,
+                    "name": card.name,
+                    "project": project,
+                    "project_id": id,
+                    "known": true,
+                    "here": true,
+                }));
+            }
         }
         let known = store
             .get_contact(&card.id)?
@@ -615,7 +686,15 @@ pub async fn api_people_join(
             return Ok(resp);
         }
     }
-    done(json!({ "person": card.id, "name": card.name, "project": project, "known": known }))
+    done(json!({
+        "person": card.id,
+        "name": card.name,
+        "project": project,
+        // Where it will be, once the other side has let them in.
+        "project_id": project_id,
+        "known": known,
+        "here": false,
+    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -623,7 +702,12 @@ pub async fn api_people_join(
 // ---------------------------------------------------------------------------
 
 fn known_person(store: &PeerStore, id: &str) -> std::result::Result<PeerContact, Fail> {
-    store.get_contact(id)?.ok_or_else(|| not_there("person"))
+    let contact = store.get_contact(id)?.ok_or_else(|| not_there("person"))?;
+    // A guest is somebody in a team, and nobody the owner can write to by themselves.
+    if store.is_guest(id)? {
+        return Err(not_there("person"));
+    }
+    Ok(contact)
 }
 
 /// `GET /api/people/with/{id}`: everything said with one person, as one conversation.
@@ -659,7 +743,7 @@ pub async fn api_person(State(rt): State<Arc<ModestyRuntime>>, Path(id): Path<St
             })
         })
         .collect();
-    let entry = person_entry(&store, &contact, 0)?;
+    let entry = person_entry(&store, &contact, 0, None)?;
     let safety = modesty_peer::decode_compressed_pubkey_bytes(&contact.id_pk)
         .ok()
         .map(|key| identity.safety_fingerprint_with(&key));
@@ -738,7 +822,7 @@ pub async fn api_person_read(
 // Projects
 // ---------------------------------------------------------------------------
 
-fn my_project(rt: &ModestyRuntime, id: &str) -> std::result::Result<Project, Fail> {
+pub(crate) fn my_project(rt: &ModestyRuntime, id: &str) -> std::result::Result<Project, Fail> {
     let (_, store) = open(rt)?;
     store
         .get_project(id)?
@@ -747,7 +831,7 @@ fn my_project(rt: &ModestyRuntime, id: &str) -> std::result::Result<Project, Fai
 }
 
 /// A project the owner started. Only there can they invite people and change the name.
-fn hosted_project(rt: &ModestyRuntime, id: &str) -> std::result::Result<Project, Fail> {
+pub(crate) fn hosted_project(rt: &ModestyRuntime, id: &str) -> std::result::Result<Project, Fail> {
     let project = my_project(rt, id)?;
     let (identity, _) = open(rt)?;
     if project.host != identity.peer_id() {
@@ -891,7 +975,15 @@ pub async fn api_project(State(rt): State<Arc<ModestyRuntime>>, Path(id): Path<S
         let people: Vec<Value> = store
             .project_members(&id)?
             .into_iter()
-            .map(|m| json!({ "id": m.id, "name": m.name, "you": m.id == me, "joined": m.joined }))
+            .map(|m| {
+                json!({
+                    "id": m.id,
+                    "name": m.name,
+                    "you": m.id == me,
+                    "joined": m.joined,
+                    "guest": m.guest,
+                })
+            })
             .collect();
         let todos: Vec<Value> = store
             .project_todos(&id)?
@@ -958,6 +1050,8 @@ pub async fn api_project(State(rt): State<Arc<ModestyRuntime>>, Path(id): Path<S
             "team": team.as_ref().map(|t| json!({ "id": t.project_id, "title": t.title })),
             // Whether the owner can ask people in. For a project of a team, into the team.
             "may_invite": door.host == me,
+            // Everybody in it can give out its link, see `/link`.
+            "link": true,
             "projects": projects,
             // Projects of the owner that the team's computer has not started yet.
             "starting": starting,
@@ -1238,8 +1332,12 @@ pub async fn api_project_leave(
     Path(id): Path<String>,
 ) -> Reply {
     let (identity, store) = open(&rt)?;
+    let door = store.door(&id)?;
     if !store.leave_project(identity.peer_id(), &id)? {
         return Err(not_there("project"));
+    }
+    if let Some(door) = door {
+        forget_at_relay(&rt, door.link.id);
     }
     projects::changed();
     done(json!({}))
@@ -1260,6 +1358,7 @@ pub async fn api_project_rename(
     let title = title_of(&req.title)?;
     let (identity, store) = open(&rt)?;
     store.rename_project(identity.peer_id(), &id, &title, Utc::now().timestamp())?;
+    publish_again(&rt, id);
     projects::changed();
     done(json!({}))
 }

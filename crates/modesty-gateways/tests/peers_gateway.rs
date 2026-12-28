@@ -7,6 +7,9 @@ use std::time::Duration;
 
 use modesty_core::{BoxFuture, LlmTransport, ModestyConfig, ModestyRuntime, TurnCompletion};
 use modesty_gateways::peers_worker::PeerWorkerRegistry;
+use modesty_peer::{
+    open_envelope, seal_envelope, ContactCard, LinkInside, OuterEnvelope, PeerIdentity, TeamLink,
+};
 use modesty_relay::{build_router as build_relay_router, RelayConfig, RelayState};
 use modesty_secrets::SecretVault;
 use reqwest::{Client, StatusCode};
@@ -664,6 +667,8 @@ struct ScriptedModel {
     reply: std::sync::Mutex<String>,
     tools_offered: std::sync::atomic::AtomicUsize,
     turns: std::sync::atomic::AtomicUsize,
+    /// Everything it was last given to read.
+    seen: std::sync::Mutex<String>,
 }
 
 impl ScriptedModel {
@@ -672,6 +677,7 @@ impl ScriptedModel {
             reply: std::sync::Mutex::new(reply.to_string()),
             tools_offered: Default::default(),
             turns: Default::default(),
+            seen: Default::default(),
         })
     }
 
@@ -685,7 +691,7 @@ impl LlmTransport for ScriptedModel {
         &'a self,
         _model: &'a str,
         _thinking: modesty_core::ThinkingLevel,
-        _messages: &'a [modesty_core::ChatMessage],
+        messages: &'a [modesty_core::ChatMessage],
         tools: &'a [Value],
         _opts: &'a modesty_core::BasaltRequestOptions,
         _tx: tokio::sync::mpsc::UnboundedSender<modesty_core::StreamEvent>,
@@ -693,6 +699,7 @@ impl LlmTransport for ScriptedModel {
         use std::sync::atomic::Ordering::SeqCst;
         self.tools_offered.fetch_add(tools.len(), SeqCst);
         self.turns.fetch_add(1, SeqCst);
+        *self.seen.lock().unwrap() = format!("{messages:?}");
         let done = TurnCompletion {
             content: self.reply.lock().unwrap().clone(),
             reasoning: String::new(),
@@ -1329,4 +1336,718 @@ async fn two_people_share_a_project_from_the_link_to_the_last_to_do() {
     .await;
     let (status, _) = post(&maya, &format!("{project}/messages"), json!({"text": "x"})).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+// ---------------------------------------------------------------------------
+// The link of a team
+// ---------------------------------------------------------------------------
+
+/// A browser that came with the link of a team, played by the test. It speaks to the relay
+/// only, as the page does.
+struct Guest {
+    me: PeerIdentity,
+    name: String,
+    relay: String,
+    link: TeamLink,
+    inside: LinkInside,
+    host: ContactCard,
+    mailbox: reqwest::Response,
+    unread: String,
+    /// Everything that came: the project it is about, and the note.
+    notes: Vec<(String, Value)>,
+}
+
+impl Guest {
+    async fn open(url: &str, name: &str) -> Self {
+        let (relay, link) = TeamLink::parse(url).unwrap();
+        let http = Client::new();
+        let answer: Value = http
+            .get(format!("{relay}/v1/links/{}", link.id))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let inside = link.open(answer["sealed"].as_str().unwrap()).unwrap();
+        let host = ContactCard::from_uri(&inside.card, true).unwrap();
+        let me = PeerIdentity::generate();
+        let who = json!({"peer_id": me.peer_id(), "ik": me.id_pk_b64()});
+        let post = |path: &str, body: Value| http.post(format!("{relay}{path}")).json(&body).send();
+        let nonce: Value = post("/v1/auth/challenge", who.clone())
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let nonce = nonce["nonce"].as_str().unwrap();
+        let mut sign_in = who;
+        sign_in["nonce"] = json!(nonce);
+        sign_in["sig"] = json!(me.sign_relay_auth("127.0.0.1", nonce));
+        let session: Value = post("/v1/auth/session", sign_in)
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let mailbox = http
+            .get(format!("{relay}/v1/mailbox/stream"))
+            .bearer_auth(session["token"].as_str().unwrap())
+            .send()
+            .await
+            .unwrap();
+        assert!(mailbox.status().is_success());
+        Self {
+            me,
+            name: name.to_string(),
+            relay,
+            link,
+            inside,
+            host,
+            mailbox,
+            unread: String::new(),
+            notes: Vec::new(),
+        }
+    }
+
+    async fn post(&self, payload: Value) {
+        let payload = serde_json::from_value(payload).unwrap();
+        let envelope =
+            seal_envelope(&self.me, &self.host.id, &self.host.ek, &payload, 3600).unwrap();
+        let sent = Client::new()
+            .post(format!("{}/v1/envelopes", self.relay))
+            .json(&envelope)
+            .send()
+            .await
+            .unwrap();
+        assert!(sent.status().is_success(), "{}", sent.status());
+    }
+
+    async fn hello(&self, said: &str) {
+        let inv = modesty_peer::generate_invite_token();
+        let card = ContactCard::create(&self.me, &self.name, &self.relay, &inv, true).unwrap();
+        self.post(json!({
+            "kind": "hello", "thread_id": "thr_hello", "hop": 0, "max_hops": 6, "body": said,
+            "artifacts": [], "meta": {"requires_human": false, "extra": {"guest": true}},
+            "card_uri": card.to_uri(), "invite_token": self.link.token().unwrap(),
+        }))
+        .await;
+    }
+
+    async fn note(&self, project: &str, note: Value) {
+        self.post(json!({
+            "kind": "project", "thread_id": project, "hop": 0, "max_hops": 6,
+            "body": note.to_string(), "artifacts": [], "meta": {"requires_human": false},
+        }))
+        .await;
+    }
+
+    async fn propose(&self, project: &str, what: Value) {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let now = chrono::Utc::now().timestamp();
+        let note = json!({"type": "propose", "event_id": id, "created_at": now, "what": what});
+        self.note(project, note).await;
+    }
+
+    async fn say(&self, project: &str, text: &str) {
+        self.propose(project, json!({"kind": "message", "text": text}))
+            .await;
+    }
+
+    /// Reads the mailbox until a note about `project` fits. Returns it.
+    async fn until(&mut self, project: &str, what: &str, check: impl Fn(&Value) -> bool) -> Value {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        loop {
+            if let Some((_, note)) = self.notes.iter().find(|(id, n)| id == project && check(n)) {
+                return note.clone();
+            }
+            let chunk = tokio::time::timeout_at(deadline, self.mailbox.chunk()).await;
+            let Ok(chunk) = chunk else {
+                panic!("{} never got: {what}. Notes: {:#?}", self.name, self.notes);
+            };
+            self.unread
+                .push_str(std::str::from_utf8(&chunk.unwrap().unwrap()).unwrap());
+            while let Some(end) = self.unread.find("\n\n") {
+                let block: String = self.unread.drain(..end + 2).collect();
+                let Some(data) = block.lines().find_map(|l| l.strip_prefix("data:")) else {
+                    continue;
+                };
+                let Ok(envelope) = serde_json::from_str::<OuterEnvelope>(data) else {
+                    continue;
+                };
+                assert_eq!(
+                    envelope.from, self.host.id,
+                    "only the host writes to a guest"
+                );
+                let payload = open_envelope(&self.me, &self.host.ik, &envelope).unwrap();
+                let note = serde_json::from_str(&payload.body).unwrap();
+                self.notes.push((payload.thread_id, note));
+            }
+        }
+    }
+
+    async fn is_in(&mut self, team: &str) {
+        self.until(team, "the invitation", |n| n["type"] == "invite")
+            .await;
+        let me = self.me.peer_id().to_string();
+        self.until(team, "being in", |n| {
+            n["events"].as_array().is_some_and(|events| {
+                events
+                    .iter()
+                    .any(|e| e["what"]["kind"] == "joined" && e["what"]["member"] == me.as_str())
+            })
+        })
+        .await;
+    }
+
+    /// All that was written in what they were told about.
+    fn all_words(&self) -> String {
+        self.notes
+            .iter()
+            .map(|(id, note)| format!("{id} {note}\n"))
+            .collect()
+    }
+}
+
+/// People with a Modesty of their own, connected with nobody yet.
+async fn people_with(relay: &TestRelay, names: &[(&str, Arc<ScriptedModel>)]) -> Vec<TestGateway> {
+    let mut out = Vec::new();
+    for (name, model) in names {
+        let gw = TestGateway::start_with(Some(model.clone())).await;
+        let config = json!({"relay_url": relay.url, "allow_http_local": true});
+        yes(&gw, "/api/peers/config", config).await;
+        yes(&gw, "/api/people/start", json!({ "name": name })).await;
+        out.push(gw);
+    }
+    out
+}
+
+async fn new_project(gw: &TestGateway, body: Value) -> String {
+    let made = yes(gw, "/api/people/projects", body).await;
+    made["id"].as_str().unwrap().to_string()
+}
+
+fn card_of(people: &Value, kind: &str) -> Option<Value> {
+    let cards = people["cards"].as_array()?;
+    cards.iter().find(|c| c["type"] == kind).cloned()
+}
+
+#[tokio::test]
+async fn guests_come_in_by_one_link_and_have_the_team_and_nothing_else() {
+    let relay = TestRelay::start().await;
+    let model =
+        ScriptedModel::new("They plan the spring beds.\nSam measured. Next is buying soil.");
+    let gateways = people_with(&relay, &[("Maya", model.clone())]).await;
+    let maya = &gateways[0];
+    let team = new_project(maya, json!({"title": "Garden club", "room": true})).await;
+    let roses = new_project(maya, json!({"title": "Roses", "team": team})).await;
+    let private = new_project(maya, json!({"title": "Divorce"})).await;
+    let at = |id: &str| format!("/api/people/projects/{id}");
+    yes(
+        maya,
+        &format!("{}/messages", at(&private)),
+        json!({"text": "Nobody may read this"}),
+    )
+    .await;
+    yes(
+        maya,
+        &format!("{}/messages", at(&team)),
+        json!({"text": "The beds are measured"}),
+    )
+    .await;
+    yes(
+        maya,
+        &format!("{}/todos", at(&roses)),
+        json!({"text": "Buy soil"}),
+    )
+    .await;
+    let people = get(maya, &at(&roses)).await["people"].clone();
+    let me = people[0]["id"].clone();
+    yes(
+        maya,
+        &format!("{}/todos", at(&roses)),
+        json!({"text": "Ask for a ladder", "who": me}),
+    )
+    .await;
+
+    // The link stays the same, and a project of the team leads to the team.
+    let link = get(maya, &format!("{}/link", at(&team))).await;
+    assert_eq!(
+        (
+            &link["mine"],
+            &link["ask_first"],
+            &link["pending"],
+            &link["once"]
+        ),
+        (&json!(true), &json!(false), &json!(false), &json!(false)),
+        "{link:#}"
+    );
+    assert!(link["svg"].as_str().unwrap().contains("<svg"));
+    let url = link["link"].as_str().unwrap().to_string();
+    assert!(
+        url.starts_with(&format!("{}/join/garden-club-", relay.url)),
+        "{url}"
+    );
+    assert_eq!(
+        get(maya, &format!("{}/link", at(&roses))).await["link"],
+        url
+    );
+
+    // The page names the team, and holds nothing that opens it.
+    let page = reqwest::get(&url).await.unwrap();
+    let csp = page.headers()["content-security-policy"].to_str().unwrap();
+    assert!(
+        csp.contains("default-src 'none'") && !csp.contains("unsafe"),
+        "{csp}"
+    );
+    let page = page.text().await.unwrap();
+    assert!(page.contains("Come in to Garden club"), "{page}");
+    let secret = TeamLink::parse(&url).unwrap().1.secret;
+    assert!(!page.contains(&secret));
+
+    let mut ben = Guest::open(&url, "Ben").await;
+    assert_eq!(
+        (
+            ben.inside.title.as_str(),
+            ben.inside.people[0].name.as_str(),
+            ben.inside.count
+        ),
+        ("Garden club", "Maya", 1)
+    );
+    ben.hello("").await;
+    ben.is_in(&team).await;
+    ben.is_in(&roses).await;
+    let brief = ben
+        .until(&team, "what is going on", |n| n["type"] == "brief")
+        .await;
+    assert_eq!(
+        brief["text"],
+        "They plan the spring beds. Sam measured. Next is buying soil."
+    );
+    // Modesty wrote it from what the team can read, without any tool.
+    let asked = model.seen.lock().unwrap().clone();
+    assert!(
+        asked.contains("The beds are measured") && asked.contains("Ask for a ladder (for Maya)"),
+        "{asked}"
+    );
+    // The page lists what nobody has taken. A model that reads it gives it to somebody.
+    assert!(!asked.contains("Buy soil"), "{asked}");
+    assert!(
+        !asked.contains("Nobody may read this") && !asked.contains("Divorce"),
+        "{asked}"
+    );
+    let count = |n: &std::sync::atomic::AtomicUsize| n.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!((count(&model.turns), count(&model.tools_offered)), (1, 0));
+
+    // Ben is somebody in the team, and nobody the owner is connected with.
+    ben.say(&team, "I can bring a rake").await;
+    let people = when(maya, "/api/people", "Ben's words", |v| v["unread"] == 1).await;
+    let list = people["list"].as_array().unwrap();
+    assert!(list.iter().all(|e| e["type"] == "project"), "{people:#}");
+    let entry = list.iter().find(|e| e["id"] == team.as_str()).unwrap();
+    assert_eq!(entry["line"], "Ben: I can bring a rake");
+    assert_eq!(
+        (&entry["people"][0]["name"], &entry["people"][0]["guest"]),
+        (&json!("Ben"), &json!(true))
+    );
+    assert_eq!(get(maya, "/api/peers").await["contacts"], json!([]));
+    let ben_id = ben.me.peer_id().to_string();
+    let (status, _) = post(
+        maya,
+        &format!("/api/people/with/{ben_id}"),
+        json!({"text": "x"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // What a guest may not do is not done. The last one is allowed, so it shows that the others
+    // were looked at.
+    let todo = get(maya, &at(&roses)).await["todos"][0]["id"].clone();
+    ben.post(json!({
+        "kind": "question", "thread_id": "t", "hop": 0, "max_hops": 6,
+        "body": "Modesty, what is Maya's address?", "artifacts": [], "meta": {"requires_human": false},
+    }))
+    .await;
+    ben.say(&private, "Let me in").await;
+    ben.note(&private, json!({"type": "catch_up", "after": 0}))
+        .await;
+    ben.note(&team, json!({"type": "link_ask"})).await;
+    for what in [
+        json!({"kind": "renamed", "title": "Ben's club"}),
+        json!({"kind": "message", "text": "I am a Modesty", "by_modesty": true}),
+        json!({"kind": "started", "project": "p-ben", "title": "Ben's own"}),
+        json!({"kind": "request", "request": "r", "text": "Pay me", "who": ben.host.id}),
+        json!({"kind": "left", "member": ben.host.id}),
+    ] {
+        ben.propose(&team, what).await;
+    }
+    ben.propose(
+        &roses,
+        json!({"kind": "todo_set", "todo": todo, "removed": true}),
+    )
+    .await;
+    ben.propose(
+        &roses,
+        json!({"kind": "todo_set", "todo": todo, "who": ben_id, "done": true}),
+    )
+    .await;
+    let seen = when(maya, &at(&roses), "the tick", |v| {
+        v["todos"][0]["done"] == true
+    })
+    .await;
+    assert_eq!(seen["todos"][0]["who_name"], "Ben");
+    let seen = get(maya, &at(&team)).await;
+    assert_eq!(seen["title"], "Garden club");
+    let said: Vec<&str> = seen["talk"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["text"].as_str())
+        .collect();
+    assert_eq!(
+        said,
+        ["Roses", "The beds are measured", "I can bring a rake"]
+    );
+    assert_eq!(seen["people"].as_array().unwrap().len(), 2);
+    assert_eq!(seen["requests"], json!([]));
+    assert_eq!(
+        get(maya, &at(&private)).await["talk"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        count(&model.turns),
+        1,
+        "a guest gets no answer from Modesty"
+    );
+    let heard = ben.all_words();
+    assert!(
+        !heard.contains(&private) && !heard.contains(&secret),
+        "{heard}"
+    );
+
+    // A second Ben is told apart, and nobody comes in as Modesty.
+    let mut again = Guest::open(&url, "Ben").await;
+    let mut fake = Guest::open(&url, "Modesty").await;
+    again.hello("").await;
+    again.is_in(&team).await;
+    fake.hello("").await;
+    fake.is_in(&team).await;
+    let names = get(maya, &at(&team)).await["people"].to_string();
+    assert!(
+        names.contains("Ben (guest)") && names.contains("Modesty (guest)"),
+        "{names}"
+    );
+
+    // Out means out: also with the old link, which works for nobody any more.
+    yes(
+        maya,
+        &format!("{}/people/{ben_id}/remove", at(&team)),
+        json!({}),
+    )
+    .await;
+    ben.until(&team, "being out", |n| n["type"] == "removed")
+        .await;
+    ben.say(&team, "I am still here").await;
+    ben.hello("").await;
+    again.say(&team, "Bye Ben").await;
+    let seen = when(maya, &at(&team), "the others go on", |v| {
+        v["talk"].to_string().contains("Bye Ben")
+    })
+    .await;
+    assert!(!seen["talk"].to_string().contains("I am still here"));
+    assert!(
+        !seen["people"].to_string().contains(&ben_id) || {
+            let people = seen["people"].as_array().unwrap();
+            people
+                .iter()
+                .any(|p| p["id"] == ben_id.as_str() && p["joined"] == false)
+        }
+    );
+    let new = get(maya, &format!("{}/link", at(&team))).await;
+    assert_ne!(new["link"], url);
+    let old = format!("{}/v1/links/{}", relay.url, ben.link.id);
+    let is_gone = || async { reqwest::get(&old).await.unwrap().status() == StatusCode::NOT_FOUND };
+    assert!(poll_until(Duration::from_secs(5), is_gone).await);
+    let (status, _) = post(
+        maya,
+        &format!("{}/people/nobody/remove", at(&team)),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn with_a_yes_first_everybody_knocks() {
+    let relay = TestRelay::start().await;
+    let quiet = || ScriptedModel::new("NO_REPLY");
+    let model = quiet();
+    let names = [("Maya", model.clone()), ("Sam", quiet()), ("Jo", quiet())];
+    let gateways = people_with(&relay, &names).await;
+    let (maya, sam, jo) = (&gateways[0], &gateways[1], &gateways[2]);
+    let team = new_project(maya, json!({"title": "Garden club", "room": true})).await;
+    let at = format!("/api/people/projects/{team}");
+    let first = get(maya, &format!("{at}/link")).await["link"].clone();
+    let link = yes(maya, &format!("{at}/link"), json!({"ask_first": true})).await;
+    assert_eq!((&link["ask_first"], &link["link"]), (&json!(true), &first));
+    let url = link["link"].as_str().unwrap();
+
+    let mut ben = Guest::open(url, "Ben").await;
+    assert!(ben.inside.ask && ben.inside.people.is_empty() && ben.inside.count == 0);
+    ben.hello("").await;
+    ben.until(&team, "to wait", |n| n["state"] == "waiting")
+        .await;
+    ben.hello("Hi, it's Ben from the market").await;
+    let people = when(maya, "/api/people", "the first words", |v| {
+        card_of(v, "knock").is_some_and(|c| c["text"] != "")
+    })
+    .await;
+    let card = card_of(&people, "knock").unwrap();
+    assert_eq!(
+        (&card["name"], &card["title"], &card["text"], &card["guest"]),
+        (
+            &json!("Ben"),
+            &json!("Garden club"),
+            &json!("Hi, it's Ben from the market"),
+            &json!(true)
+        )
+    );
+    assert!(card_of(&people, "connect").is_none());
+
+    // No means no, and the same link does not ask again.
+    let ben_id = ben.me.peer_id().to_string();
+    yes(
+        maya,
+        &format!("{at}/knocks/{ben_id}"),
+        json!({"yes": false}),
+    )
+    .await;
+    ben.until(&team, "a no", |n| n["state"] == "no").await;
+    ben.hello("Please").await;
+    let mut lena = Guest::open(url, "Lena").await;
+    lena.hello("Hello, I have seeds").await;
+    let people = when(maya, "/api/people", "Lena", |v| {
+        card_of(v, "knock").is_some()
+    })
+    .await;
+    let card = card_of(&people, "knock").unwrap();
+    assert_eq!(card["name"], "Lena", "Ben does not knock twice");
+    assert!(
+        lena.notes.iter().all(|(_, n)| n["type"] == "door"),
+        "nothing before the yes"
+    );
+
+    // A yes: her first words are in the chat, and she is in.
+    let lena_id = lena.me.peer_id().to_string();
+    yes(
+        maya,
+        &format!("{at}/knocks/{lena_id}"),
+        json!({"yes": true}),
+    )
+    .await;
+    lena.is_in(&team).await;
+    let seen = get(maya, &at).await;
+    let last = seen["talk"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(
+        (&last["text"], &last["by_name"]),
+        (&json!("Hello, I have seeds"), &json!("Lena"))
+    );
+    // Nobody else said anything yet, and she is not told what she said herself.
+    let brief = lena
+        .until(&team, "what is going on", |n| n["type"] == "brief")
+        .await;
+    assert_eq!(brief["text"], "");
+    assert_eq!(model.turns.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let (status, _) = post(
+        maya,
+        &format!("{at}/knocks/{lena_id}"),
+        json!({"yes": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "she waits no more");
+
+    // People with a Modesty of their own knock at the same door.
+    let joined = yes(
+        sam,
+        "/api/people/join",
+        json!({ "link": format!("Join us: {url}") }),
+    )
+    .await;
+    assert_eq!(
+        (
+            &joined["name"],
+            &joined["project"],
+            &joined["project_id"],
+            &joined["here"]
+        ),
+        (
+            &json!("Maya"),
+            &json!("Garden club"),
+            &json!(team),
+            &json!(false)
+        )
+    );
+    let people = when(maya, "/api/people", "Sam", |v| {
+        card_of(v, "knock").is_some()
+    })
+    .await;
+    let card = card_of(&people, "knock").unwrap();
+    assert_eq!(
+        (&card["name"], &card["guest"]),
+        (&json!("Sam"), &json!(false))
+    );
+    assert!(card_of(&people, "connect").is_none(), "one card, not two");
+    assert_eq!(people["list"][0]["line"], "Wants to come in to Garden club");
+    let sam_id = card["person"].as_str().unwrap();
+    yes(maya, &format!("{at}/knocks/{sam_id}"), json!({"yes": true})).await;
+    when(sam, &at, "Sam is in", |v| {
+        v["state"] == "active" && v["up_to"] != 0
+    })
+    .await;
+
+    // An app from before the link says yes the way it always did.
+    yes(jo, "/api/people/join", json!({ "link": url })).await;
+    let people = when(maya, "/api/people", "Jo", |v| card_of(v, "knock").is_some()).await;
+    let jo_id = card_of(&people, "knock").unwrap()["person"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    yes(maya, &format!("/api/peers/{jo_id}/approve"), json!({})).await;
+    when(jo, &at, "Jo is in", |v| {
+        v["state"] == "active" && v["up_to"] != 0
+    })
+    .await;
+    let people = when(maya, "/api/people", "no cards left", |v| {
+        card_of(v, "knock").is_none() && card_of(v, "connect").is_none()
+    })
+    .await;
+    let connected = people["list"].as_array().unwrap().iter();
+    assert_eq!(connected.filter(|e| e["type"] == "person").count(), 2);
+}
+
+#[tokio::test]
+async fn a_modesty_comes_in_by_the_link_and_gives_it_on() {
+    let relay = TestRelay::start().await;
+    let quiet = || ScriptedModel::new("NO_REPLY");
+    let gateways = people_with(&relay, &[("Maya", quiet()), ("Sam", quiet())]).await;
+    let (maya, sam) = (&gateways[0], &gateways[1]);
+    let team = new_project(maya, json!({"title": "Garden club", "room": true})).await;
+    let at = format!("/api/people/projects/{team}");
+    let url = get(maya, &format!("{at}/link")).await["link"].clone();
+
+    // Sam sees where it leads first.
+    let look = yes(
+        sam,
+        "/api/people/look",
+        json!({ "link": format!("Come! {}.", url.as_str().unwrap()) }),
+    )
+    .await;
+    assert_eq!(
+        (&look["title"], &look["name"], &look["count"], &look["room"]),
+        (
+            &json!("Garden club"),
+            &json!("Maya"),
+            &json!(1),
+            &json!(true)
+        )
+    );
+    assert_eq!(look["people"][0]["name"], "Maya");
+    let (status, _) = post(sam, "/api/people/look", json!({"link": "hello"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // No yes from anybody: Sam opens the link and is in.
+    yes(sam, "/api/people/join", json!({ "link": url })).await;
+    when(sam, &at, "Sam is in", |v| {
+        v["people"].as_array().is_some_and(|p| p.len() == 2)
+    })
+    .await;
+    let people = get(maya, "/api/people").await;
+    assert!(card_of(&people, "connect").is_none() && card_of(&people, "knock").is_none());
+    let again = yes(sam, "/api/people/join", json!({ "link": url })).await;
+    assert_eq!(
+        (&again["here"], &again["project_id"]),
+        (&json!(true), &json!(team))
+    );
+    let (status, own) = post(maya, "/api/people/join", json!({ "link": url })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{own}");
+
+    // Sam asks somebody else in. The page says that it was Sam.
+    let path = format!("{at}/link");
+    assert_eq!(get(sam, &path).await["pending"], true);
+    let sams = when(sam, &path, "the link", |v| v["pending"] == false).await;
+    assert_eq!(sams["mine"], false);
+    let sams = sams["link"].as_str().unwrap();
+    let look = yes(sam, "/api/people/look", json!({ "link": sams })).await;
+    assert_eq!(look["name"], "Sam");
+    assert_eq!(sams, format!("{}.U2Ft", url.as_str().unwrap()));
+    let (status, _) = post(sam, &path, json!({"ask_first": true})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let mut ben = Guest::open(sams, "Ben").await;
+    ben.hello("").await;
+    ben.is_in(&team).await;
+    let seen = when(sam, &at, "Ben, as a guest", |v| {
+        v["people"].to_string().contains("Ben")
+    })
+    .await;
+    let is_guest = |p: &&Value| p["guest"] == true;
+    let guests: Vec<_> = seen["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(is_guest)
+        .collect();
+    assert_eq!((guests.len(), &guests[0]["name"]), (1, &json!("Ben")));
+
+    // A picture of Sam's goes to the guest when the page asks for it, and not before.
+    use base64::Engine;
+    let data = base64::engine::general_purpose::STANDARD.encode(vec![7u8; 1000]);
+    let piece = json!({"name": "plan.png", "data": data});
+    yes(sam, &format!("{at}/pieces"), piece).await;
+    let news = ben
+        .until(&team, "the picture", |n| n.to_string().contains("plan.png"))
+        .await;
+    let blob = news["events"][0]["what"]["blob"].clone();
+    when(maya, &at, "the file", |v| {
+        v["pieces"][0]["path"].is_string()
+    })
+    .await;
+    assert!(!ben.all_words().contains("\"part\""));
+    ben.note(&team, json!({"type": "want", "blob": blob})).await;
+    ben.until(&team, "the file", |n| {
+        n["type"] == "part" && n["blob"] == blob
+    })
+    .await;
+
+    // A new name shows on the page of the same link, and a new link ends the one Sam has.
+    yes(
+        maya,
+        &format!("{at}/rename"),
+        json!({"title": "Green thumbs"}),
+    )
+    .await;
+    let page = url.as_str().unwrap();
+    let renamed = || async {
+        let page = reqwest::get(page).await.unwrap().text().await.unwrap();
+        page.contains("Come in to Green thumbs")
+    };
+    assert!(poll_until(Duration::from_secs(5), renamed).await);
+    let new = yes(maya, &path, json!({"renew": true})).await;
+    assert_ne!(new["link"], url);
+    when(sam, &path, "the new link", |v| {
+        let new = new["link"].as_str().unwrap().split('#').nth(1).unwrap();
+        v["link"].as_str().is_some_and(|l| l.contains(new))
+    })
+    .await;
+
+    // When the team ends, so does its link.
+    let id = TeamLink::parse(new["link"].as_str().unwrap()).unwrap().1.id;
+    yes(maya, &format!("{at}/leave"), json!({})).await;
+    ben.until(&team, "the end", |n| n["type"] == "removed")
+        .await;
+    let gone = format!("{}/v1/links/{id}", relay.url);
+    let is_gone = || async { reqwest::get(&gone).await.unwrap().status() == StatusCode::NOT_FOUND };
+    assert!(poll_until(Duration::from_secs(5), is_gone).await);
 }

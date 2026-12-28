@@ -49,6 +49,9 @@ pub struct PublicQaOptions {
     /// replies to contacts. It cannot unlock tools or data: those limits are in code.
     /// `surface`, `speaker` and `style_hint` are then unused.
     pub system_prompt: Option<String>,
+    /// For a job that must stay with what stands in the prompt, such as a summary: a low
+    /// temperature, and nothing that pushes the model towards words it has not used yet.
+    pub close_to_text: bool,
 }
 
 impl Default for PublicQaOptions {
@@ -62,6 +65,7 @@ impl Default for PublicQaOptions {
             history: Vec::new(),
             audit_session_id: "public-qa".to_string(),
             system_prompt: None,
+            close_to_text: false,
         }
     }
 }
@@ -393,6 +397,8 @@ impl ModestyRuntime {
         let basalt_opts = BasaltRequestOptions {
             disable_tir: true,
             max_tokens_override: Some(opts.max_tokens.unwrap_or(1024).clamp(64, 2048)),
+            temperature: opts.close_to_text.then_some(0.2),
+            presence_penalty: opts.close_to_text.then_some(0.0),
             scope: None,
             session_header: None,
             ..BasaltRequestOptions::default()

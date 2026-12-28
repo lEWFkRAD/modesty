@@ -9,8 +9,10 @@ use crate::crypto::{generate_invite_token, sha256_hex};
 use crate::envelope::{MessageKind, DEFAULT_MAX_HOPS};
 use crate::error::{PeerError, Result};
 
+mod doors;
 mod projects;
 mod threads;
+pub use doors::{Arrival, Door, Knock, LinkCopy};
 pub use projects::{
     Project, ProjectMember, ProjectNews, ProjectOutgoing, ProjectRequest, ProjectSend,
     ProjectState, ProjectTodo,
@@ -398,7 +400,8 @@ impl PeerStore {
         )?;
         self.conn.execute_batch(threads::THREAD_SCHEMA)?;
         self.conn.execute_batch(projects::PROJECT_SCHEMA)?;
-        projects::add_team_column(&self.conn)?;
+        self.conn.execute_batch(doors::DOOR_SCHEMA)?;
+        projects::add_new_columns(&self.conn)?;
         Ok(())
     }
 
@@ -541,12 +544,14 @@ impl PeerStore {
             .transpose()
     }
 
-    /// Lists all contacts ordered by `created_at DESC`.
+    /// Lists all contacts ordered by `created_at DESC`. Guests of a team are not contacts of
+    /// the owner, so they are not in it.
     pub fn list_contacts(&self) -> Result<Vec<PeerContact>> {
         let mut stmt = self.conn.prepare(
             "SELECT peer_id, display_name, relay_url, id_pk, enc_pk,
                     trust_tier, allowed_scope, status, max_auto_hops, created_at, last_seen_at
              FROM peer_contacts
+             WHERE peer_id NOT IN (SELECT peer_id FROM peer_guests)
              ORDER BY created_at DESC, peer_id ASC",
         )?;
         let rows = stmt.query_map([], row_to_contact)?;
@@ -630,6 +635,12 @@ impl PeerStore {
             "DELETE FROM peer_messages WHERE peer_id = ?1",
             params![peer_id],
         )?;
+        for table in ["peer_guests", "project_arrivals"] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE peer_id = ?1"),
+                params![peer_id],
+            )?;
+        }
         Self::drop_from_projects(&tx, peer_id, Utc::now().timestamp())?;
         tx.commit()?;
         Ok(())

@@ -36,7 +36,8 @@ pub(crate) use worker::run_subagent_worker;
 // Module 2: Native Subagent Delegation (`subagent` across Basalt GPU slots)
 // ---------------------------------------------------------------------------
 
-pub const SUBAGENT_MAX_CONCURRENT: usize = 8;
+// Half of Glimmer's 32 slots, so other chats on the engine keep theirs.
+pub const SUBAGENT_MAX_CONCURRENT: usize = 16;
 pub const SUBAGENT_MAX_DEPTH: u8 = 1;
 pub(crate) const SUBAGENT_MAX_EVENTS: usize = 200;
 pub(crate) const SUBAGENT_DEFAULT_EXEC_TIMEOUT_SECS: u64 = 600;

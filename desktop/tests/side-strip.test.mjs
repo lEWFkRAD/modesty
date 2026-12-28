@@ -57,21 +57,36 @@ test('the times are short and plain', () => {
   assert.equal(strip.shortTime('nonsense', NOW), '');
 });
 
-test('the Running button counts what runs and says when Modesty waits for an OK', () => {
+test('the row in Tools counts what runs and says when Modesty waits for an OK', () => {
   const none = strip.runningState();
   assert.equal(none.count, 0);
   assert.equal(none.ask, 0);
+  assert.equal(none.note, 'Nothing');
   assert.ok(none.rows.every((r) => !r.on && /^(None|Nothing)$/.test(r.note)));
 
   const busy = strip.runningState({ helpers: { running: 2, paused: 1 }, jobs: { running: 1 }, background: 1 });
   assert.equal(busy.count, 5);
   assert.equal(busy.ask, 0);
+  assert.equal(busy.note, '5');
   assert.equal(busy.rows[0].note, '2 working');
 
   const asks = strip.runningState({ jobs: { running: 1, awaiting_approval: 1 }, approvals: '3' });
   assert.equal(asks.ask, 4);
+  assert.equal(asks.note, 'Needs your OK');
   assert.equal(asks.rows.find((r) => r.id === 'jobs').note, '1 waiting for you');
   assert.equal(asks.rows.find((r) => r.id === 'approvals').note, '3');
+});
+
+test('the strip has no button for what runs or for websites; both are the first rows in Tools', () => {
+  assert.deepEqual(strip.PLACES.map((p) => p.label), ['Chats', 'Pieces', 'People', 'Tools', 'Find', 'Settings']);
+  assert.deepEqual(strip.TOOLS.slice(0, 2).map((t) => t.label), ["What's running", 'My websites']);
+  assert.match(read('renderer/modules/harness-ergonomics.js'), /data-place="tools"/);
+});
+
+test('a button without a word still says its name', () => {
+  assert.match(read('renderer/modules/side-strip.js'), /<span class="side-tip">\$\{esc\(p\.label\)\}/);
+  const tip = read('renderer/styles/strip.css').match(/\.side-tip \{[^}]*\}/)[0];
+  assert.doesNotMatch(tip, /display: none|visibility: hidden/);
 });
 
 test('every page lights the button that leads to it', () => {
@@ -86,7 +101,7 @@ test('every page lights the button that leads to it', () => {
 
 test('every tool leads to a control or a panel that exists', () => {
   const html = read('renderer/index.html');
-  const panels = { split: 'split-chat', reader: 'document-reader', computers: 'peers-panel' };
+  const panels = { split: 'split-chat', reader: 'document-reader', computers: 'peers-panel', websites: 'sites-panel', running: 'side-strip' };
   for (const t of strip.TOOLS) {
     assert.ok(Boolean(t.press) !== Boolean(t.run), t.id);
     if (t.press) assert.ok(html.includes(`id="${t.press.slice(1)}"`), `${t.id} presses ${t.press}`);

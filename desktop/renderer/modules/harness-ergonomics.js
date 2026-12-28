@@ -526,8 +526,8 @@
 
     function positionTasksPopover() {
       const pop = $('#bg-tasks-popover');
-      // The list opens beside the Running button of the strip.
-      const from = $('.side-key[data-place="running"]')?.getBoundingClientRect();
+      // The list opens beside the Tools button of the strip, which leads to it.
+      const from = $('.side-key[data-place="tools"]')?.getBoundingClientRect();
       if (!pop || !from) return;
       pop.style.left = `${Math.round(from.right + 6)}px`;
       pop.style.top = `${Math.round(Math.max(8, Math.min(from.top, window.innerHeight - pop.offsetHeight - 8)))}px`;

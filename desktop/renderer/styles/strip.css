@@ -2,50 +2,63 @@
    that open from it (modules/side-strip.js). */
 
 /* ── The strip ─────────────────────────────────────────────────────────── */
+.app { --strip: 44px; }
 .side-strip {
   position: relative;
   z-index: 530;
   flex: none;
-  width: 84px;
+  width: var(--strip);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  padding: 8px 0 10px;
-  overflow-y: auto;
-  scrollbar-width: none;
+  gap: 3px;
+  padding: 8px 0;
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border);
   user-select: none;
 }
-.side-strip::-webkit-scrollbar { display: none; }
 .side-gap { flex: 1 1 auto; min-height: 8px; }
-.side-logo { flex: none; height: 32px; margin-bottom: 8px; pointer-events: none; }
-.side-logo img { width: 32px; height: 32px; }
+.side-logo { flex: none; height: 24px; margin-bottom: 8px; pointer-events: none; }
+.side-logo img { width: 24px; height: 24px; }
 .side-key {
   position: relative;
   flex: none;
-  width: 70px;
-  height: 54px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  padding: 0;
   border: 1px solid transparent;
-  border-radius: 9px;
+  border-radius: 8px;
   background: transparent;
   color: var(--text-muted);
   font-family: var(--font-sans);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
   cursor: pointer;
   transition: background-color 0.14s ease, color 0.14s ease;
 }
 .side-key:hover, .side-key[aria-haspopup][aria-expanded="true"] { background: var(--bg-hover); color: var(--text); }
-.side-key.is-current { background: var(--bg-hover); border-color: var(--border); color: var(--text); font-weight: 600; }
+.side-key.is-current { background: var(--bg-hover); border-color: var(--border); color: var(--text); }
 .side-key.is-current svg, .side-key.is-live svg { color: var(--accent); }
+/* The name of a button, beside it while it is pointed at. Screen readers always have it. */
+.side-tip {
+  position: absolute;
+  left: calc(100% + 9px);
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 7px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+}
+.side-tip i { margin-left: 10px; font-style: normal; font-weight: 400; color: var(--text-muted); }
+.side-key:is(:hover, :focus-visible):not([aria-expanded="true"]) .side-tip { opacity: 1; }
 .side-badge {
   min-width: 16px;
   padding: 2px 5px;
@@ -59,13 +72,8 @@
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
-.side-key .side-badge { position: absolute; top: 4px; left: 40px; }
+.side-key .side-badge { position: absolute; top: -2px; left: 17px; min-width: 14px; padding: 1px 4px; font-size: 9.5px; }
 .side-key .side-badge.is-ask { background: var(--amber); color: #17120f; }
-/* A low window keeps every button in reach. */
-@media (max-height: 620px) {
-  .side-strip { gap: 1px; }
-  .side-key { height: 46px; gap: 3px; }
-}
 
 /* The mark, in the version that suits the theme. */
 .side-mark img { display: block; border-radius: 6px; }
@@ -147,10 +155,10 @@ body.chats-open:is([data-active-view="chat"], [data-active-view="people"], :not(
 .side-empty { padding: 18px 10px; text-align: center; font-size: 13px; color: var(--text-muted); }
 /* Not enough room to push the chat aside: the list lies over it for a moment. */
 @media (max-width: 1000px) {
-  .side-chats { position: fixed; left: 84px; top: 0; bottom: 0; box-shadow: 12px 0 32px rgba(0, 0, 0, 0.34); }
+  .side-chats { position: fixed; left: var(--strip); top: 0; bottom: 0; box-shadow: 12px 0 32px rgba(0, 0, 0, 0.34); }
 }
 
-/* ── The small lists: Running and Tools ────────────────────────────────── */
+/* ── The small lists: Tools, and what runs ─────────────────────────────── */
 .side-deck {
   position: fixed;
   z-index: 600;
@@ -186,6 +194,7 @@ body.chats-open:is([data-active-view="chat"], [data-active-view="people"], :not(
 .side-item + .side-item { margin-top: 2px; }
 .side-item:hover, .side-item:focus-visible { background: var(--bg-hover); }
 .side-item.is-on { background: color-mix(in srgb, var(--accent) 12%, transparent); font-weight: 600; }
+.side-back { min-height: 30px; font-size: 12px; font-weight: 600; color: var(--text-muted); }
 .side-note { font-size: 12px; font-weight: 400; color: var(--text-muted); }
 .side-item.is-on .side-note:not(.is-keys) { color: var(--text); font-weight: 600; }
 .side-foot { margin-top: 6px; padding: 0 4px 6px; border-top: 1px solid var(--border); }

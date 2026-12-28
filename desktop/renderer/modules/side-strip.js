@@ -1,6 +1,8 @@
 /* Modesty Desktop — the strip at the side.
  * Every place has its own button that is always there: Chats, Pieces, People,
- * Running, Websites, Tools, and Find and Settings at the bottom.
+ * Tools, and Find and Settings at the bottom. What runs and the websites are
+ * rows in Tools; the strip itself only says when Modesty waits for an OK.
+ * It is as narrow as its pictures; a name shows when its button is pointed at.
  *
  * The strip owns no data. It reads the chats from the host, what runs from the
  * panels that already poll for it, and people from window.StudioModules.People
@@ -19,8 +21,6 @@
     chats: '<path d="M3 3.500h10A1.500 1.500 0 0114.500 5v6a1.500 1.500 0 01-1.500 1.500H6.500L3 15v-2.500A1.500 1.500 0 011.500 11V5A1.500 1.500 0 013 3.500z"/>',
     pieces: '<rect x="2" y="2.300" width="5" height="5" rx="1"/><rect x="9" y="2.300" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/>',
     people: '<circle cx="6" cy="5.500" r="2.200"/><path d="M2 13.200c0-2.400 1.700-3.900 4-3.900s4 1.500 4 3.900M10.700 3.600a2 2 0 010 3.900M12 9.700c1.300.500 2.100 1.700 2.100 3.500"/>',
-    running: '<path d="M8 1.800v2.900M8 11.300v2.900M1.800 8h2.900M11.300 8h2.900M3.600 3.600l2.100 2.100M10.300 10.300l2.100 2.100M12.400 3.600l-2.100 2.100M5.700 10.300l-2.100 2.100"/>',
-    websites: '<circle cx="8" cy="8" r="6"/><ellipse cx="8" cy="8" rx="2.700" ry="6"/><path d="M2.200 8h11.600"/>',
     tools: '<path d="M2.800 13.200l5.400-5.400M7.600 5.200a3.100 3.100 0 014.300-2.900L10 4.200 11.800 6l1.900-1.900a3.100 3.100 0 01-4.300 3.900"/>',
     find: '<circle cx="7" cy="7" r="4.600"/><path d="M10.500 10.500L14 14"/>',
     settings: '<circle cx="8" cy="8" r="2.200"/><path d="M8 1.900v1.700M8 12.400v1.700M1.900 8h1.700M12.400 8h1.700M3.700 3.700l1.200 1.200M11.100 11.100l1.200 1.200M12.300 3.700l-1.200 1.200M4.900 11.100l-1.200 1.200"/>',
@@ -28,19 +28,19 @@
   const icon = (name, size = 19) => `<svg viewBox="0 0 16 16" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.350" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
 
   const PLACES = [
-    { id: 'chats', label: 'Chats', hint: 'Chats (Ctrl+B)' },
-    { id: 'pieces', label: 'Pieces', hint: 'Everything Modesty has made (Ctrl+Shift+A)' },
-    { id: 'people', label: 'People', hint: 'People and teams' },
-    { id: 'running', label: 'Running', hint: 'What Modesty is working on', deck: true },
-    { id: 'websites', label: 'Websites', hint: 'My websites (Ctrl+Shift+S)' },
-    { id: 'tools', label: 'Tools', hint: 'Tools', deck: true },
-    { id: 'find', label: 'Find', hint: 'Find anything (Ctrl+K)', low: true },
-    { id: 'settings', label: 'Settings', hint: 'Settings', low: true },
+    { id: 'chats', label: 'Chats', keys: 'Ctrl+B' },
+    { id: 'pieces', label: 'Pieces', keys: 'Ctrl+Shift+A' },
+    { id: 'people', label: 'People' },
+    { id: 'tools', label: 'Tools', deck: true },
+    { id: 'find', label: 'Find', keys: 'Ctrl+K', low: true },
+    { id: 'settings', label: 'Settings', low: true },
   ];
 
   const mods = () => window.StudioModules || {};
   // `press` names the control that already does the work; it also says whether the tool is on.
   const TOOLS = [
+    { group: 'Yours', id: 'running', label: "What's running", run: () => showDeck('running', true) },
+    { group: 'Yours', id: 'websites', label: 'My websites', keys: 'Ctrl+Shift+S', run: () => mods().SitesPanel?.open?.() },
     { group: 'With this chat', id: 'split', label: 'Two chats at once', keys: 'Ctrl+Shift+D', chat: true, run: () => mods().SplitChat?.toggle?.() },
     { group: 'With this chat', id: 'inspector', label: 'Changes and steps', keys: 'Ctrl+\\', chat: true, press: '#split-toggle-btn' },
     { group: 'With this chat', id: 'preview', label: 'Live preview', keys: 'Ctrl+Shift+W', chat: true, press: '#build-watch-toggle-btn' },
@@ -56,15 +56,17 @@
 
   const num = (v) => Math.max(0, Number(v) || 0);
 
-  /** What runs, in plain words. `count` goes on the badge; `ask` means Modesty waits for an OK. */
+  /** What runs, in plain words. `count` and `ask` (Modesty waits for an OK) make the note of the row in Tools. */
   function runningState({ helpers = {}, jobs = {}, background = 0, approvals = 0 } = {}) {
     const working = num(helpers.running), paused = num(helpers.paused);
     const going = num(jobs.running), waiting = num(jobs.awaiting_approval), stuck = num(jobs.blocked), parked = num(jobs.parked);
     const ask = num(approvals) + waiting;
     const first = (...pairs) => (pairs.find(([n]) => n > 0) || [0, ''])[1];
+    const count = working + paused + going + waiting + num(background);
     return {
-      count: working + paused + going + waiting + num(background),
+      count,
       ask,
+      note: ask ? 'Needs your OK' : count ? String(count) : 'Nothing',
       rows: [
         { id: 'helpers', label: 'Helpers', note: first([working, `${working} working`], [paused, `${paused} paused`]) || 'None', on: working + paused > 0 },
         { id: 'jobs', label: 'Long tasks', note: first([waiting, `${waiting} waiting for you`], [going, `${going} working`], [stuck, `${stuck} stuck`], [parked, `${parked} paused`]) || 'None', on: going + waiting > 0 },
@@ -169,18 +171,19 @@
     chats: toggleChats,
     pieces: () => host.switchView(view() === 'work' ? 'chat' : 'work'),
     people: () => people()?.open?.(),
-    websites: () => mods().SitesPanel?.open?.(),
     find: () => mods().Omnibox?.toggle?.(),
     settings: () => host.switchView(lastSettings),
   }[id]);
 
   function press(id) {
-    if (PLACES.find((p) => p.id === id)?.deck) { showDeck(openDeck === id ? '' : id); return; }
+    // In a narrow window the open list would lie on top of the place just chosen.
+    if (id !== 'chats' && chatsOpen() && isNarrow()) showChats(false, { keep: false });
+    if (PLACES.find((p) => p.id === id)?.deck) { showDeck(openDeck ? '' : id); return; }
     showDeck('');
     go(id)?.();
   }
 
-  /* ── Running and Tools ───────────────────────────────────────────────── */
+  /* ── Tools, and what runs ────────────────────────────────────────────── */
 
   const readRunning = () => runningState({
     helpers: mods().SubagentsPanel?.summary?.(),
@@ -193,12 +196,18 @@
 
   const row = (id, label, note, on, noteOnly = false) => `<button type="button" class="side-item${on ? ' is-on' : ''}" role="menuitem" tabindex="-1" data-item="${id}"><span>${esc(label)}</span>${note ? `<span class="side-note${noteOnly ? ' is-keys' : ''}">${esc(note)}</span>` : ''}</button>`;
 
+  function runningRow() {
+    const run = readRunning();
+    return row('running', "What's running", run.note, run.count > 0 || run.ask > 0);
+  }
+
   function deckHtml(id) {
-    if (id === 'running') return readRunning().rows.map((r) => row(r.id, r.label, r.note, r.on)).join('');
+    if (id === 'running') return `<button type="button" class="side-item side-back" role="menuitem" tabindex="-1" data-item="back">‹ Tools</button>${readRunning().rows.map((r) => row(r.id, r.label, r.note, r.on)).join('')}`;
     let group = '';
     const items = TOOLS.map((t) => {
       const head = t.group === group ? '' : `<div class="side-group" role="presentation">${esc(t.group)}</div>`;
       group = t.group;
+      if (t.id === 'running') return head + runningRow();
       const on = t.id === 'split' ? Boolean(mods().SplitChat?.isOpen?.()) : isOn($(t.press || '#none'));
       return head + row(t.id, t.label, t.says ? t.says(on) : t.keys, on, !t.says);
     }).join('');
@@ -214,6 +223,17 @@
       </div>`;
   }
 
+  /** The list of tools stays as it is while it is open; only this row follows what runs. */
+  function renderRunningRow() {
+    const html = runningRow();
+    if (html === deck.dataset.html) return;
+    const old = deck.querySelector('[data-item="running"]');
+    const had = old === document.activeElement;
+    old.outerHTML = html;
+    deck.dataset.html = html;
+    if (had) deck.querySelector('[data-item="running"]').focus();
+  }
+
   function renderRunning() {
     const html = deckHtml('running');
     if (html === deck.dataset.html) return;
@@ -225,13 +245,13 @@
 
   function showDeck(id, focus = false) {
     openDeck = id;
-    for (const p of PLACES) if (p.deck) key(p.id).setAttribute('aria-expanded', String(p.id === id));
+    key('tools').setAttribute('aria-expanded', String(Boolean(id)));
     deck.classList.toggle('hidden', !id);
     if (!id) return;
-    deck.setAttribute('aria-label', PLACES.find((p) => p.id === id).label);
+    deck.setAttribute('aria-label', id === 'running' ? "What's running" : 'Tools');
     deck.innerHTML = deckHtml(id);
     delete deck.dataset.html;
-    const from = key(id).getBoundingClientRect();
+    const from = key('tools').getBoundingClientRect();
     deck.style.left = `${Math.round(from.right + 6)}px`;
     deck.style.top = `${Math.round(Math.max(8, Math.min(from.top, window.innerHeight - deck.offsetHeight - 8)))}px`;
     if (focus) deck.querySelector('.side-item')?.focus();
@@ -241,7 +261,8 @@
     const from = openDeck;
     showDeck('');
     if (from === 'running') {
-      if (id === 'helpers') mods().SubagentsPanel?.open?.();
+      if (id === 'back') { showDeck('tools'); deck.querySelector('[data-item="running"]').focus(); }
+      else if (id === 'helpers') mods().SubagentsPanel?.open?.();
       else if (id === 'jobs') mods().JobsPanel?.open?.();
       else if (id === 'approvals') host.switchView('approvals');
       // The list closes on any click outside it, this one included.
@@ -390,9 +411,10 @@
     key('chats').classList.toggle('is-live', Boolean($('#sessions .session-item.running')));
 
     const run = readRunning();
-    badge('running', run.ask ? '!' : (run.count ? String(run.count) : ''), run.ask > 0);
-    key('running').classList.toggle('is-live', run.count > 0);
-    key('running').title = run.ask ? 'Modesty needs your OK' : PLACES.find((p) => p.id === 'running').hint;
+    badge('tools', run.ask ? '!' : '', run.ask > 0);
+    const tip = key('tools').querySelector('.side-tip');
+    const says = run.ask ? 'Tools: Modesty needs your OK' : 'Tools';
+    if (tip.textContent !== says) tip.textContent = says;
 
     const folk = people();
     key('people').classList.toggle('hidden', !folk);
@@ -408,11 +430,11 @@
 
   function later() {
     if (frame) return;
-    frame = requestAnimationFrame(() => { frame = 0; sync(); renderList(); if (openDeck === 'running') renderRunning(); });
+    frame = requestAnimationFrame(() => { frame = 0; sync(); renderList(); if (openDeck === 'running') renderRunning(); else if (openDeck) renderRunningRow(); });
   }
 
   function build() {
-    const button = (p) => `<button type="button" class="side-key" data-place="${p.id}"${p.hint === p.label ? '' : ` title="${esc(p.hint)}"`}${p.deck ? ' aria-haspopup="menu" aria-expanded="false"' : ''}>${icon(p.id)}<span>${esc(p.label)}</span><b class="side-badge hidden"></b></button>`;
+    const button = (p) => `<button type="button" class="side-key" data-place="${p.id}"${p.deck ? ' aria-haspopup="menu" aria-expanded="false"' : ''}>${icon(p.id, 18)}<span class="side-tip">${esc(p.label)}${p.keys ? `<i aria-hidden="true">${esc(p.keys)}</i>` : ''}</span><b class="side-badge hidden"></b></button>`;
     nav = document.createElement('nav');
     nav.className = 'side-strip';
     nav.id = 'side-strip';
@@ -474,7 +496,7 @@
     deck.addEventListener('change', (e) => { if (e.target.id === 'm01-plain-reply-style') window.ModestyOutputMode?.setPlainReplyStyle?.(e.target.checked); });
     deck.addEventListener('keydown', (e) => {
       const from = openDeck;
-      if (e.key === 'ArrowLeft') { e.preventDefault(); showDeck(''); key(from).focus(); return; }
+      if (e.key === 'ArrowLeft') { e.preventDefault(); if (from === 'running') runItem('back'); else { showDeck(''); key(from).focus(); } return; }
       const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
       if (!step) return;
       e.preventDefault();
@@ -521,7 +543,7 @@
     document.addEventListener('click', (e) => {
       // A press can redraw the list it was made in, so ask where it started.
       const path = e.composedPath();
-      if (openDeck && !path.includes(deck) && !path.includes(key('running')) && !path.includes(key('tools'))) showDeck('');
+      if (openDeck && !path.includes(deck) && !path.includes(key('tools'))) showDeck('');
       if (chatsOpen() && isNarrow() && !path.includes(panel) && !path.includes(nav)) showChats(false, { keep: false });
     });
     document.addEventListener('keydown', (e) => {
@@ -529,7 +551,7 @@
       // The fields in the list have their own Esc: clear the search, or keep the old name.
       if (e.key === 'Escape' && (openDeck || (chatsOpen() && isNarrow() && !e.target.closest?.('#side-chats input')))) {
         e.stopPropagation();
-        if (openDeck) { const from = key(openDeck); showDeck(''); from.focus(); } else showChats(false, { keep: false });
+        if (openDeck) { showDeck(''); key('tools').focus(); } else showChats(false, { keep: false });
         return;
       }
       // A mouse press leaves the focus where it was, so the arrows have to find the open list.

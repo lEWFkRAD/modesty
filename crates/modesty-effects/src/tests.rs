@@ -1852,6 +1852,10 @@ async fn record_denied_appends_policy_hint_without_altering_audit_log() {
         async_out.output
     );
 
+    // The hint names the rule and does not invite a rewording.
+    assert!(sync_out.output.contains("rule against `rm -rf /`"));
+    assert!(!sync_out.output.contains("revise the command"));
+
     // Non-policy user denial stays untouched
     let user_out = eng.record_denied("sess-1", &req, "denied by user");
     assert_eq!(user_out.output, "denied by user");
@@ -1864,6 +1868,33 @@ async fn record_denied_appends_policy_hint_without_altering_audit_log() {
     assert_eq!(recent[2].output_preview, "denied by Modesty effect policy");
     let verify = eng.audit_verify().unwrap();
     assert!(verify.ok, "audit hash chain broken: {verify:?}");
+}
+
+#[tokio::test]
+async fn a_disguised_command_is_refused_and_marked_in_the_audit_log() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (eng, audit) = engine(tmp.path());
+    eng.set_auto_approve(true);
+    let req = EffectRequest::ExecCommand {
+        command: "echo re''boot".to_string(),
+        cwd: None,
+        timeout_secs: None,
+    };
+    let run = eng.execute("sess-1", &req, "auto", None).await;
+    assert_eq!(run.status, "denied");
+    let helper = eng.record_denied("sess-1", &req, "denied in subagent");
+    assert!(helper.output.starts_with("denied in subagent\n[Hint:"));
+
+    let recent = audit.recent(2).unwrap();
+    assert_eq!(
+        recent[0].output_preview,
+        "denied in subagent (disguised form of `reboot`)"
+    );
+    assert_eq!(
+        recent[1].output_preview,
+        "denied by hard-deny policy (disguised form of `reboot`)"
+    );
+    assert!(eng.audit_verify().unwrap().ok);
 }
 
 #[tokio::test]

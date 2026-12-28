@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::command_rules::{find_blocked, BlockedCommand};
+
 // ---------------------------------------------------------------------------
 // Decision / risk types
 // ---------------------------------------------------------------------------
@@ -462,6 +464,12 @@ impl EffectPolicy {
             .any(|listed| fold_plugin_tool_name(listed) == called)
     }
 
+    /// The entry in `deny_command_patterns` that `command` matches, if any, whether as
+    /// written or once its quoting, variables and encoding are undone.
+    pub fn blocked_command(&self, command: &str) -> Option<BlockedCommand> {
+        find_blocked(command, &self.deny_command_patterns)
+    }
+
     /// On when none of those three would ask first.
     pub fn is_auto_approve(&self) -> bool {
         let covered = [self.write_file, self.exec_command, self.plugin_tool];
@@ -497,16 +505,8 @@ impl EffectPolicy {
                 }
             }
             EffectRequest::ExecCommand { command, cwd, .. } => {
-                let cmd_bytes = command.as_bytes();
-                for pat in &self.deny_command_patterns {
-                    let pb = pat.as_bytes();
-                    if !pb.is_empty()
-                        && cmd_bytes
-                            .windows(pb.len())
-                            .any(|w| w.eq_ignore_ascii_case(pb))
-                    {
-                        return EffectDecision::Deny;
-                    }
+                if self.blocked_command(command).is_some() {
+                    return EffectDecision::Deny;
                 }
                 if !self.allowed_workspaces.is_empty() {
                     if let Some(c) = cwd {

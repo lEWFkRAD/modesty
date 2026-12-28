@@ -1120,6 +1120,67 @@ async fn fast_memory_dispatch_tools_never_fall_through_as_none() {
 }
 
 #[tokio::test]
+async fn job_steps_cannot_carry_a_blocked_command() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = ModestyConfig {
+        data_dir: tmp.path().to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    cfg.base_url = "http://127.0.0.1:1/v1".to_string();
+    let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+    let create = |step: Value| {
+        let rt = &rt;
+        async move {
+            rt.execute_job_tool(
+                "sess-1",
+                &json!({ "action": "create", "goal": "restart", "steps": [step] }),
+                None,
+            )
+            .await
+        }
+    };
+
+    for step in [
+        json!({ "action": { "kind": "shell", "command": "reboot" } }),
+        json!({ "action": { "kind": "shell", "command": "ssh host 're''boot'" } }),
+        json!({ "action": { "kind": "noop" }, "expect": { "command": "reboot" } }),
+        json!({ "action": { "kind": "agent_milestone", "prompt": "x", "verify_cmd": "reboot" } }),
+    ] {
+        let out = create(step.clone()).await;
+        assert_eq!(out.status, "denied", "{step} gave: {}", out.output);
+        assert!(
+            out.output.contains("rule against `reboot`"),
+            "{}",
+            out.output
+        );
+    }
+    assert!(jobs::list_jobs(&rt.jobs).unwrap().is_empty());
+
+    let ok =
+        create(json!({ "id": "s1", "action": { "kind": "shell", "command": "echo hi" } })).await;
+    assert!(ok.ok, "{}", ok.output);
+    let job_id = serde_json::from_str::<Value>(&ok.output).unwrap()["job_id"].clone();
+    let amended = rt
+        .execute_job_tool(
+            "sess-1",
+            &json!({
+                "action": "amend",
+                "job_id": job_id,
+                "insert_after": "s1",
+                "steps": [{
+                    "id": "s2",
+                    "class": "side_effecting",
+                    "idempotency": "unsafe",
+                    "action": { "kind": "shell", "command": "reboot" }
+                }]
+            }),
+            None,
+        )
+        .await;
+    assert_eq!(amended.status, "denied", "{}", amended.output);
+}
+
+#[tokio::test]
 async fn job_tool_create_narrate_amend_and_refuses_self_approval() {
     let tmp = tempfile::tempdir().unwrap();
     let mut cfg = ModestyConfig {

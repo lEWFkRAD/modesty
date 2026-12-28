@@ -242,6 +242,9 @@ impl ModestyRuntime {
                 Ok(s) => s,
                 Err(e) => return err_out(format!("invalid steps array: {e}")),
             };
+        if let Some(denied) = self.deny_blocked_job_steps(session_id, &steps) {
+            return denied;
+        }
         let active_model = self.active_model().await;
         let pin = self.live_job_pin(&active_model);
         let mut budget = jobs::Budget::default();
@@ -340,6 +343,32 @@ impl ModestyRuntime {
             }
             Err(e) => err_out(format!("create_job failed: {e:#}")),
         }
+    }
+
+    /// Refuse steps with a command the owner has blocked. The job worker starts its commands
+    /// itself, so `deny_command_patterns` has to be checked before a step is stored.
+    fn deny_blocked_job_steps(
+        &self,
+        session_id: &str,
+        steps: &[jobs::StepSpec],
+    ) -> Option<EffectOutcome> {
+        steps
+            .iter()
+            .flat_map(jobs::StepSpec::shell_commands)
+            .find_map(|command| {
+                let eff = EffectRequest::ExecCommand {
+                    command: command.to_string(),
+                    cwd: None,
+                    timeout_secs: None,
+                };
+                (self.effects.evaluate(&eff) == EffectDecision::Deny).then(|| {
+                    self.effects.record_denied(
+                        session_id,
+                        &eff,
+                        "job step denied by Modesty effect policy",
+                    )
+                })
+            })
     }
 
     async fn job_start_or_resume(
@@ -441,6 +470,9 @@ impl ModestyRuntime {
             Ok(s) => s,
             Err(e) => return err_out(format!("invalid amend steps: {e}")),
         };
+        if let Some(denied) = self.deny_blocked_job_steps(session_id, &new_steps) {
+            return denied;
+        }
         let worker_actor =
             jobs::Actor::new(format!("session:{session_id}"), jobs::ActorRole::Worker);
         match jobs::amend_plan(

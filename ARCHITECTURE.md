@@ -39,7 +39,8 @@ tool-calling loops. Every small read forces a full prompt re-submission and roun
 - **Policy Evaluation:** Every mutating tool call maps to an `EffectRequest` evaluated into `Auto`,
   `Confirm`, or `Deny`.
 - **Hard-Deny Precedence:** `deny_command_patterns` are checked case-insensitively before any
-  other rule.
+  other rule, against the command as written and as the shell would read it
+  (`command_rules.rs`). Job steps are checked when a job is created or amended.
 - **`Confirm` always asks:** Auto-approve is a shortcut that sets file writes, shell commands and
   connector writes to `Auto`. Nothing overrides a decision afterwards, in the main turn, subagents,
   background tasks, peers or Telegram.

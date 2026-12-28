@@ -506,6 +506,19 @@ pub struct StepSpec {
     pub on_expire: ExpirePolicy,
 }
 
+impl StepSpec {
+    /// Every shell command this step would run.
+    pub fn shell_commands(&self) -> impl Iterator<Item = &str> {
+        let action = match &self.action {
+            StepAction::Shell { command } => Some(command),
+            StepAction::AgentMilestone { verify_cmd, .. } => verify_cmd.as_ref(),
+            _ => None,
+        };
+        let check = self.expect.as_ref().and_then(|e| e.command.as_ref());
+        action.into_iter().chain(check).map(String::as_str)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobPlan {
     pub schema: u32,

@@ -498,6 +498,12 @@ impl OrdersFile {
                             );
                         }
                     }
+                    if let Some(blocked) = pol.blocked_command(vcmd) {
+                        bail!(
+                            "standing order '{id}' verify_cmd matches EffectPolicy deny pattern '{}'",
+                            blocked.pattern
+                        );
+                    }
                 }
             }
             if order.max_tier == 2 {

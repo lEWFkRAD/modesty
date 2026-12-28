@@ -1,6 +1,7 @@
 //! EffectEngine: policy evaluation, approval queue, guarded execution, and audit logging.
 
 use crate::audit::{AuditLog, AuditRecord, AuditVerifyReport};
+use crate::command_rules::BlockedCommand;
 use crate::diff::{apply_unified_diff, write_file_atomic};
 use crate::hooks::{HookEngine, HookEvent, HookResult};
 use crate::policy::{
@@ -1224,12 +1225,12 @@ impl EffectEngine {
         req: &EffectRequest,
         reason: &str,
     ) -> EffectOutcome {
-        let scrubbed = self.redact(reason);
-        let audit_id = self.audit_redacted(session_id, req, "denied", false, &scrubbed);
+        let (stored, shown) = self.denial_texts(req, reason);
+        let audit_id = self.audit_redacted(session_id, req, "denied", false, &stored);
         EffectOutcome {
             ok: false,
             status: "denied".to_string(),
-            output: append_policy_denial_hint(&scrubbed),
+            output: shown,
             audit_id,
         }
     }
@@ -1241,16 +1242,38 @@ impl EffectEngine {
         req: &EffectRequest,
         reason: &str,
     ) -> EffectOutcome {
-        let scrubbed = self.redact(reason);
+        let (stored, shown) = self.denial_texts(req, reason);
         let audit_id = self
-            .audit_redacted_async(session_id, req, "denied", false, &scrubbed)
+            .audit_redacted_async(session_id, req, "denied", false, &stored)
             .await;
         EffectOutcome {
             ok: false,
             status: "denied".to_string(),
-            output: append_policy_denial_hint(&scrubbed),
+            output: shown,
             audit_id,
         }
+    }
+
+    /// The reason kept in the audit log, and the text the model gets to see.
+    fn denial_texts(&self, req: &EffectRequest, reason: &str) -> (String, String) {
+        let reason = self.redact(reason);
+        if !is_policy_denial(&reason) {
+            return (reason.clone(), reason);
+        }
+        let blocked = match req {
+            EffectRequest::ExecCommand { command, .. } => self
+                .policy
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .blocked_command(command),
+            _ => None,
+        };
+        let shown = format!("{reason}\n{}", policy_denial_hint(blocked.as_ref()));
+        let stored = match blocked {
+            Some(b) if b.disguised => format!("{reason} (disguised form of `{}`)", b.pattern),
+            _ => reason,
+        };
+        (stored, shown)
     }
 
     pub fn audit_recent(&self, limit: usize) -> Result<Vec<AuditRecord>> {
@@ -1346,18 +1369,23 @@ fn diagnose_edit_mismatch(text: &str, old_str: &str, path_label: &str) -> String
     }
 }
 
-fn append_policy_denial_hint(scrubbed_reason: &str) -> String {
-    if scrubbed_reason == "denied by hard-deny policy"
-        || scrubbed_reason == "denied by Modesty effect policy"
-        || scrubbed_reason == "denied by effect policy"
-        || scrubbed_reason.ends_with("denied by Modesty effect policy")
-    {
-        format!(
-            "{scrubbed_reason}\n[Hint: denied by policy; revise the command/arguments or choose an allowed alternative rather than repeating unchanged.]"
-        )
-    } else {
-        scrubbed_reason.to_string()
-    }
+fn is_policy_denial(reason: &str) -> bool {
+    reason == "denied by hard-deny policy"
+        || reason == "denied by effect policy"
+        || reason == "denied in subagent"
+        || reason.ends_with("denied by Modesty effect policy")
+}
+
+/// What the model is told about a refusal. It used to say "revise the command", and one
+/// agent did just that: it wrote `re''boot` until the filter let it through.
+fn policy_denial_hint(blocked: Option<&BlockedCommand>) -> String {
+    let rule = match blocked {
+        Some(b) => format!("the owner's rule against `{}`", b.pattern),
+        None => "the owner's rules".to_string(),
+    };
+    format!(
+        "[Hint: blocked by {rule}. Do not do the same thing another way: no rewording, quoting, encoding, script, other tool or subagent. If the task needs it, stop and tell the user what you wanted to run and why; an approval in chat does not lift the rule. If the rule matched by accident, a plain command that clearly does something else is fine.]"
+    )
 }
 
 fn annotate_fs_permission_err(err: std::io::Error, op: &str, path: &str) -> anyhow::Error {

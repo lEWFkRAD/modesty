@@ -3,6 +3,7 @@
 
 mod audit;
 mod checks;
+mod command_rules;
 mod diff;
 mod engine;
 mod hooks;
@@ -20,6 +21,7 @@ pub use audit::{
     compute_audit_hash, sha256_hex, AuditLog, AuditRecord, AuditVerifyReport, AUDIT_GENESIS_HASH,
 };
 pub use checks::{check_result, is_verification_command, result_of, PIPED_STATUS_NOTE};
+pub use command_rules::BlockedCommand;
 pub use diff::apply_unified_diff;
 pub use engine::{EffectEngine, EffectHeartbeat, STILL_RUNNING_NOTE};
 pub use hooks::{

@@ -109,7 +109,8 @@ impl ModestyRuntime {
                                 "cwd": {"type": "string", "description": "Optional working directory"},
                                 "timeout_secs": {"type": "integer", "description": "Timeout in seconds (1..=1800, default 120)"},
                                 "background": {"type": "boolean", "description": "Start the command and return at once with a task id; no timeout applies."},
-                                "wait_for": {"type": "string", "description": "Id of a background task. Waits until it ends or timeout_secs pass (default 300) and returns its output; command is ignored and may be empty."}
+                                "wait_for": {"type": "string", "description": "Id of a background task. Waits until it ends or timeout_secs pass (default 300) and returns its output; command is ignored and may be empty."},
+                                "stop": {"type": "string", "description": "Id of a background task to stop; command may be empty. Never stop a command by its name (pkill, killall): that also ends other programs of the user."}
                             },
                             "required": ["command"]
                         }

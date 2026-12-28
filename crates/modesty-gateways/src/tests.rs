@@ -4283,3 +4283,133 @@ async fn live_status_waits_for_a_slow_engine() {
     let next = get_status_json(format!("{base}/api/status")).await;
     assert_eq!(next["basalt"]["reachable"], true);
 }
+
+/// Writing in a chat while it works must not stop the work (`POST /api/sessions/{id}/add`).
+#[tokio::test]
+async fn a_message_sent_while_a_turn_runs_joins_it() {
+    use axum::routing::post;
+
+    assert!(ModestyRuntime::is_slash_command(" /Goal ship it"));
+    assert!(!ModestyRuntime::is_slash_command("/boot is full"));
+
+    let prompts: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let first_step = Arc::new(tokio::sync::Notify::new());
+    let go_on = Arc::new(tokio::sync::Notify::new());
+    let model = {
+        let (prompts, first_step, go_on) = (prompts.clone(), first_step.clone(), go_on.clone());
+        axum::Router::new().route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let (prompts, first_step, go_on) =
+                    (prompts.clone(), first_step.clone(), go_on.clone());
+                async move {
+                    let step = {
+                        let mut seen = prompts.lock().unwrap();
+                        seen.push(body["messages"].to_string());
+                        seen.len()
+                    };
+                    if step == 1 {
+                        first_step.notify_one();
+                        go_on.notified().await;
+                    }
+                    let text = format!("Reply {step}.");
+                    let chunk = json!({
+                        "id": "c", "object": "chat.completion.chunk", "created": 1, "model": "mock",
+                        "choices": [{
+                            "index": 0,
+                            "delta": { "role": "assistant", "content": text },
+                            "finish_reason": "stop"
+                        }]
+                    });
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                        format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+                    )
+                }
+            }),
+        )
+    };
+    let model_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let model_addr = model_listener.local_addr().unwrap();
+    let model_server = tokio::spawn(async move {
+        let _ = axum::serve(model_listener, model).await;
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = ModestyConfig {
+        base_url: format!("http://{model_addr}/v1"),
+        model: "mock".to_string(),
+        data_dir: dir.path().to_string_lossy().to_string(),
+        ..Default::default()
+    };
+    let vault = modesty_secrets::SecretVault::in_memory();
+    let rt = ModestyRuntime::init(cfg, vault).unwrap();
+    let sid = rt.create_session().await;
+    let store = rt.sessions.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, build_router(rt)).await;
+    });
+    let client = reqwest::Client::new();
+    let add = |text: &str| {
+        client
+            .post(format!("{base}/api/sessions/{sid}/add"))
+            .json(&json!({ "message": text }))
+            .send()
+    };
+
+    let idle = add("too early").await.unwrap();
+    assert_eq!(idle.status(), StatusCode::CONFLICT);
+
+    let turn = {
+        let request = client
+            .post(format!("{base}/api/chat"))
+            .json(&json!({ "session_id": sid, "message": "sort the files" }));
+        tokio::spawn(async move { request.send().await.unwrap().text().await.unwrap() })
+    };
+    first_step.notified().await;
+    assert_eq!(add("  ").await.unwrap().status(), StatusCode::BAD_REQUEST);
+    let command = add("/goal ship it").await.unwrap();
+    assert_eq!(command.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let joined: Value = add("which day is it?").await.unwrap().json().await.unwrap();
+    assert_eq!(joined["joined"], "turn");
+    go_on.notify_one();
+
+    let stream = turn.await.unwrap();
+    let at = |text: &str| {
+        stream
+            .find(text)
+            .unwrap_or_else(|| panic!("no {text}: {stream}"))
+    };
+    assert!(at("Reply 1.") < at("\"user_message\""));
+    assert!(at("\"user_message\"") < at("Reply 2."));
+    assert!(at("Reply 2.") < at("\"event\":\"done\""));
+    let prompts = prompts.lock().unwrap().clone();
+    assert!(!prompts[0].contains("which day is it?"));
+    assert!(prompts[1].contains("which day is it?"));
+
+    let stored: Vec<(String, String)> = store
+        .get_messages(&sid)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|m| (m.role, m.content))
+        .collect();
+    let said = |role: &str, text: &str| (role.to_string(), text.to_string());
+    assert_eq!(
+        stored,
+        [
+            said("user", "sort the files"),
+            said("assistant", "Reply 1."),
+            said("user", "which day is it?"),
+            said("assistant", "Reply 2."),
+        ]
+    );
+    assert_eq!(
+        add("too late").await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    server.abort();
+    model_server.abort();
+}

@@ -11,6 +11,7 @@ mod tool_waves;
 mod turn_setup;
 use crate::config::{OutputMode, ThinkingLevel};
 use crate::events::StreamEvent;
+use crate::runtime::added_messages::AddedMessage;
 use crate::runtime::other_work::TurnActivity;
 use crate::runtime::ModestyRuntime;
 use crate::store::ChatMessage;
@@ -55,35 +56,36 @@ pub struct TurnOverrides {
 }
 
 type SteeringInbox = tokio::sync::mpsc::Receiver<(String, tokio::sync::oneshot::Sender<()>)>;
-tokio::task_local! {
-    static STEERING: std::cell::RefCell<SteeringInbox>;
-}
 impl ModestyRuntime {
-    /// A turn from the TUI. The inbox belongs only to this future, never a session or spawned
-    /// subagent.
+    /// A turn from the TUI. What comes in through `inbox` meanwhile joins it.
     pub async fn run_steerable_turn(
         &self,
         sid: &str,
         text: &str,
         images: Option<Vec<String>>,
         tx: UnboundedSender<StreamEvent>,
-        inbox: SteeringInbox,
+        mut inbox: SteeringInbox,
     ) -> Result<TurnTrace> {
-        STEERING
-            .scope(
-                std::cell::RefCell::new(inbox),
-                self.run_turn_with_overrides(
-                    sid,
+        let hand_over = async {
+            while let Some((text, receipt)) = inbox.recv().await {
+                let message = AddedMessage {
                     text,
-                    images,
-                    TurnOverrides {
-                        from_own_app: true,
-                        ..TurnOverrides::default()
-                    },
-                    tx,
-                ),
-            )
-            .await
+                    images: None,
+                    receipt: Some(receipt),
+                };
+                self.hand_to_turn(sid, message);
+            }
+            std::future::pending::<()>().await;
+        };
+        let overrides = TurnOverrides {
+            from_own_app: true,
+            ..TurnOverrides::default()
+        };
+        tokio::select! {
+            biased;
+            result = self.run_turn_with_overrides(sid, text, images, overrides, tx) => result,
+            () = hand_over => Err(anyhow::anyhow!("the steering inbox ended the turn")),
+        }
     }
 
     pub async fn run_turn(
@@ -203,7 +205,12 @@ impl ModestyRuntime {
         activity: Option<TurnActivity>,
     ) -> Result<(TurnTrace, bool)> {
         let mut runner = prepare_runner(self, params, cancel_rx, activity).await?;
-        runner.execute_rounds().await?;
+        let rounds = runner.execute_rounds().await;
+        // After a stop or an error too: the user sees these messages in the chat.
+        if !runner.c.paused_for_approval {
+            runner.read_added_messages().await?;
+        }
+        rounds?;
         runner.run_final_summary_turn().await;
         let paused = runner.c.paused_for_approval;
         Ok((runner.finalize().await?, paused))

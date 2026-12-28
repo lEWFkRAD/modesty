@@ -24,6 +24,27 @@ fn session_state_path(data_dir: &Path, kind: &str, session_id: &str) -> PathBuf 
     data_dir.join(kind).join(format!("{safe}.json"))
 }
 
+/// The commands of `slash_command_pre` and `slash_command_pre_async`.
+const SLASH_COMMANDS: [&str; 17] = [
+    "/goal",
+    "/plan",
+    "/orders",
+    "/good",
+    "/bad",
+    "/model",
+    "/models",
+    "/m",
+    "/effort",
+    "/think",
+    "/thinking",
+    "/harness",
+    "/freehand",
+    "/sense",
+    "/senses",
+    "/body",
+    "/clock",
+];
+
 impl ModestyRuntime {
     // -----------------------------------------------------------------
     // Goals (/goal) and plans (/plan)
@@ -454,6 +475,12 @@ impl ModestyRuntime {
     /// handled and the turn should short-circuit; None for non-commands and for
     /// mode-setting commands (/plan <task>, /plan go) that continue as a
     /// normal model turn with the new state injected.
+    /// True for text that `slash_command_pre_async` answers instead of the model.
+    pub fn is_slash_command(text: &str) -> bool {
+        let first = text.split_whitespace().next().unwrap_or_default();
+        SLASH_COMMANDS.contains(&first.to_ascii_lowercase().as_str())
+    }
+
     pub fn slash_command_pre(&self, session_id: &str, text: &str) -> Option<String> {
         let trimmed = text.trim();
         let mut parts = trimmed.splitn(2, char::is_whitespace);

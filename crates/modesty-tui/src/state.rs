@@ -1624,6 +1624,8 @@ impl AppState {
                 let m = self.ensure_assistant();
                 m.push_tir(hint);
             }
+            // What comes after it is a new reply, below the message it answers.
+            StreamEvent::UserMessage { text } => self.push_user(text.clone()),
             StreamEvent::Error { message } => {
                 self.stop_flow();
                 self.drop_running_effects();

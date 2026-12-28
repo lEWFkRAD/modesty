@@ -157,6 +157,7 @@ async function compressImageAttachment(file, dataUrl) {
   }
 }
 function renderAttachTray() {
+  syncSendButton();
   const tray = $('#attach-tray');
   if (!tray) return;
   tray.innerHTML = '';

@@ -57,7 +57,7 @@ mod turn_loop_transport_tests {
         }
     }
     pub(super) struct InMemoryTransport {
-        responses: StdMutex<VecDeque<ScriptedResponse>>,
+        pub(super) responses: StdMutex<VecDeque<ScriptedResponse>>,
         pub(super) recorded: StdMutex<Vec<ScriptedCall>>,
         tir_mode: String,
     }
@@ -4951,5 +4951,271 @@ mod other_work_tests {
         let (activity, _end) = off.begin_turn_activity(&quiet, Some("hello"), true).await;
         assert!(activity.is_none());
         assert_eq!(off.sessions.other_turns("none", 0).await.unwrap().len(), 2);
+    }
+}
+
+/// What the user writes while a turn runs joins that turn.
+mod added_message_tests {
+    use super::support::*;
+    use crate::runtime::added_messages::Added;
+    use crate::runtime::turn_loop::tests::turn_loop_transport_tests::{
+        text_completion, InMemoryTransport, ScriptedResponse,
+    };
+    use modesty_secrets::SecretVault;
+    use std::time::{Duration, Instant};
+    use tokio::sync::mpsc::UnboundedReceiver;
+
+    struct Chat {
+        _dir: tempfile::TempDir,
+        rt: Arc<ModestyRuntime>,
+        sid: String,
+        model: Arc<InMemoryTransport>,
+    }
+
+    impl Chat {
+        async fn new(replies: Vec<ScriptedResponse>) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = test_config(&dir, "off");
+            cfg.auto_approve = true;
+            let rt = ModestyRuntime::init(cfg, SecretVault::in_memory()).unwrap();
+            let model = Arc::new(InMemoryTransport::new(replies));
+            rt.basalt.set_transport_override(Some(model.clone()));
+            let sid = rt.create_session().await;
+            Self {
+                _dir: dir,
+                rt,
+                sid,
+                model,
+            }
+        }
+
+        fn start(
+            &self,
+            text: &str,
+        ) -> (
+            tokio::task::JoinHandle<anyhow::Result<modesty_rsi::TurnTrace>>,
+            UnboundedReceiver<StreamEvent>,
+        ) {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let (rt, sid, text) = (Arc::clone(&self.rt), self.sid.clone(), text.to_string());
+            (
+                tokio::spawn(async move { rt.run_turn(&sid, &text, tx).await }),
+                rx,
+            )
+        }
+
+        fn add(&self, text: &str) -> Added {
+            self.rt.add_to_running_turn(&self.sid, text, None)
+        }
+
+        /// Role and text of every stored message.
+        async fn stored(&self) -> Vec<(String, String)> {
+            let messages = self.rt.sessions.get_messages(&self.sid).await.unwrap();
+            messages.into_iter().map(|m| (m.role, m.content)).collect()
+        }
+    }
+
+    fn call(id: &str, name: &str, args: Value) -> ScriptedResponse {
+        let mut reply = text_completion("", "");
+        reply.tool_calls.push(ToolCall {
+            id: id.into(),
+            name: name.into(),
+            arguments: args.to_string(),
+            extra_content: None,
+        });
+        ScriptedResponse::ok(reply)
+    }
+
+    fn say(text: &str) -> ScriptedResponse {
+        ScriptedResponse::ok(text_completion(text, ""))
+    }
+
+    async fn wait_for(
+        events: &mut UnboundedReceiver<StreamEvent>,
+        wanted: fn(&StreamEvent) -> bool,
+    ) -> StreamEvent {
+        loop {
+            let event = events.recv().await.expect("the turn goes on");
+            if wanted(&event) {
+                return event;
+            }
+        }
+    }
+
+    fn tool_runs(event: &StreamEvent) -> bool {
+        matches!(event, StreamEvent::ToolCallHeartbeat { .. })
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn talking_does_not_stop_a_running_command() {
+        let chat = Chat::new(vec![
+            call(
+                "c1",
+                "terminal",
+                json!({"command": "sleep 4; echo copied > done.txt; cat done.txt"}),
+            ),
+            say("It is Sunday. The copy still runs."),
+            say("unused"),
+        ])
+        .await;
+        let started = Instant::now();
+        let (turn, mut events) = chat.start("copy the files");
+        wait_for(&mut events, tool_runs).await;
+        assert_eq!(chat.add("which day is it?"), Added::ToTurn);
+        let trace = turn.await.unwrap().unwrap();
+        assert!(started.elapsed() < Duration::from_millis(3_900));
+        assert_eq!(trace.outcome_status, "success");
+        assert_eq!(trace.response_preview, "It is Sunday. The copy still runs.");
+
+        let stored = chat.stored().await;
+        let roles: Vec<&str> = stored.iter().map(|(role, _)| role.as_str()).collect();
+        assert_eq!(roles, ["user", "assistant", "tool", "user", "assistant"]);
+        assert!(stored[2].1.contains("goes on as background task bg-"));
+        assert_eq!(stored[3].1, "which day is it?");
+        let second_prompt = chat.model.recorded.lock().unwrap()[1].messages.clone();
+        let written: Vec<&str> = second_prompt
+            .iter()
+            .filter(|m| m.role == "user" && !m.content.starts_with("[meter"))
+            .map(|m| m.content.as_str())
+            .collect();
+        assert_eq!(written.last(), Some(&"which day is it?"));
+
+        let task = chat.rt.bg_tasks.list_tasks().await.remove(0);
+        assert!(task.running);
+        let wait = Duration::from_secs(10);
+        let ended = chat.rt.bg_tasks.wait_task(&task.id, wait, 5).await.unwrap();
+        assert_eq!((ended.exit_code, ended.output.trim()), (Some(0), "copied"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_that_goes_on_can_be_stopped_and_a_stopped_turn_ends_its_own() {
+        let chat = Chat::new(vec![
+            call(
+                "c1",
+                "terminal",
+                json!({"command": "sleep 60; touch late.txt"}),
+            ),
+            say("Yes?"),
+            say("Stopped."),
+            call(
+                "c2",
+                "terminal",
+                json!({"command": "sleep 61; touch late.txt"}),
+            ),
+            say("unused"),
+        ])
+        .await;
+        let (turn, mut events) = chat.start("run it");
+        wait_for(&mut events, tool_runs).await;
+        chat.add("wait");
+        turn.await.unwrap().unwrap();
+        let task = chat.rt.bg_tasks.list_tasks().await.remove(0);
+        assert!(task.running);
+        let stop = json!({"command": "", "stop": task.id});
+        chat.model
+            .responses
+            .lock()
+            .unwrap()
+            .push_front(call("s1", "terminal", stop));
+        chat.start("stop it").0.await.unwrap().unwrap();
+        let killed = chat.rt.bg_tasks.list_tasks().await.remove(0);
+        assert_eq!((killed.running, killed.status.as_str()), (false, "killed"));
+
+        let (turn, mut events) = chat.start("again");
+        wait_for(&mut events, tool_runs).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(chat.rt.cancel_active_turn(&chat.sid));
+        assert_eq!(turn.await.unwrap().unwrap().outcome_status, "cancelled");
+        for command in ["sleep 60", "sleep 61"] {
+            let mut left = true;
+            for _ in 0..40 {
+                let ps = std::process::Command::new("pgrep")
+                    .args(["-f", &format!("^{command}$")])
+                    .output()
+                    .unwrap();
+                left = ps.status.success();
+                if !left {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert!(!left, "{command} still runs");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn after_a_message_the_same_wait_goes_on() {
+        let chat = Chat::new(vec![
+            call(
+                "c1",
+                "terminal",
+                json!({"command": "sleep 5; echo built", "background": true}),
+            ),
+            say("It builds."),
+        ])
+        .await;
+        chat.start("build it").0.await.unwrap().unwrap();
+        let task = chat.rt.bg_tasks.list_tasks().await.remove(0);
+        let wait = json!({"command": "", "wait_for": task.id});
+        chat.model.responses.lock().unwrap().extend([
+            call("c2", "terminal", wait.clone()),
+            call("c3", "terminal", wait),
+            say("Built."),
+        ]);
+        let (turn, _events) = chat.start("tell me when it is done");
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(chat.add("good evening"), Added::ToTurn);
+        turn.await.unwrap().unwrap();
+        let stored = chat.stored().await;
+        let results: Vec<&str> = stored
+            .iter()
+            .filter(|(role, _)| role == "tool")
+            .map(|(_, text)| text.as_str())
+            .collect();
+        assert!(results[1].contains("Stopped waiting"), "{}", results[1]);
+        assert!(results[2].contains("built"), "{}", results[2]);
+    }
+
+    #[tokio::test]
+    async fn an_open_question_takes_the_message_as_its_answer() {
+        let ask = json!({"question": "How much should I clean?", "options": ["Caches", "All"]});
+        let chat = Chat::new(vec![
+            call("c1", "ask_user", ask),
+            say("Only the caches, then."),
+        ])
+        .await;
+        let (turn, mut events) = chat.start("the disk is full");
+        wait_for(&mut events, |e| matches!(e, StreamEvent::AskUser { .. })).await;
+        assert_eq!(chat.add("only the caches"), Added::AsAnswer);
+        let trace = turn.await.unwrap().unwrap();
+        assert_eq!(trace.response_preview, "Only the caches, then.");
+        let stored = chat.stored().await;
+        assert_eq!(stored.len(), 4);
+        assert!(stored[2]
+            .1
+            .contains("How much should I clean?': only the caches"));
+    }
+
+    #[tokio::test]
+    async fn a_message_that_comes_with_the_last_words_is_still_answered() {
+        let chat = Chat::new(vec![say("Done."), say("It is Sunday.")]).await;
+        // As if it came in while the model wrote its reply.
+        chat.rt.session_turn_control(&chat.sid).added.open();
+        assert_eq!(chat.add("which day is it?"), Added::ToTurn);
+        chat.rt.session_turn_control(&chat.sid).added.close();
+        assert_eq!(chat.add("and the time?"), Added::NoTurn);
+        let (turn, mut events) = chat.start("finish it");
+        turn.await.unwrap().unwrap();
+        let mut shown = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let StreamEvent::UserMessage { text } = event {
+                shown.push(text);
+            }
+        }
+        assert_eq!(shown, ["which day is it?"]);
+        assert_eq!(chat.add("after the turn"), Added::NoTurn);
     }
 }

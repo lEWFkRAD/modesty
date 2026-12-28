@@ -977,6 +977,7 @@ async fn cmd_ask(
             }
             StreamEvent::ToolCallProgress { .. } => {}
             StreamEvent::ToolCallHeartbeat { .. } => {}
+            StreamEvent::UserMessage { .. } => {}
             StreamEvent::ToolCallPending { approval } => {
                 eprintln!(
                     "\n{} {} — {}",
@@ -1177,6 +1178,7 @@ async fn cmd_ask(
                     }
                     StreamEvent::ToolCallProgress { .. } => {}
                     StreamEvent::ToolCallHeartbeat { .. } => {}
+                    StreamEvent::UserMessage { .. } => {}
                     StreamEvent::ToolCallPending { approval } => {
                         eprintln!(
                             "\n[APPROVAL REQUIRED {:?}] {} — {}",

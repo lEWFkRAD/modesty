@@ -719,3 +719,160 @@ fn compact_messages_on_overflow_with_tracked_updates_indices_accurately() {
     assert_eq!(msgs[tracked[3].unwrap()].content, "turn 4 user");
     assert_eq!(msgs[tracked[4].unwrap()].content, "turn 4 reply");
 }
+
+/// Turn `n` of a long chat: a question, a written file and an answer.
+fn push_turn(msgs: &mut Vec<ChatMessage>, n: usize, filler: usize) {
+    msgs.push(mk_msg("user", &format!("ask number {n}"), None));
+    let call = json!([{
+        "id": format!("call_{n}"),
+        "type": "function",
+        "function": {
+            "name": "write_file",
+            "arguments": json!({"path": format!("/work/file_{n}.md"), "content": "x"}).to_string(),
+        }
+    }]);
+    msgs.push(mk_msg("assistant", "", Some(call)));
+    msgs.push(mk_tool_reply(
+        &format!("call_{n}"),
+        "write_file",
+        "wrote it",
+    ));
+    let answer = format!("answer number {n} {}", "w".repeat(filler));
+    msgs.push(mk_msg("assistant", &answer, None));
+}
+
+#[test]
+fn a_full_chat_drops_only_as_many_turns_as_it_takes() {
+    let mut msgs = vec![mk_msg("system", "sys", None)];
+    for n in 1..=40 {
+        push_turn(&mut msgs, n, 2_000);
+    }
+    let target = estimate_messages_tokens(&msgs) * 3 / 4;
+    compact_messages_on_overflow(&mut msgs, target, 1);
+
+    assert!(estimate_messages_tokens(&msgs) <= target);
+    let whole = msgs
+        .iter()
+        .filter(|m| m.content.starts_with("answer number"))
+        .count();
+    assert!((20..40).contains(&whole), "{whole} answers left");
+    let first_kept = 40 - whole + 1;
+    assert_eq!(msgs[2].content, format!("ask number {first_kept}"));
+    assert_eq!(msgs.last().map(|m| m.content.len()), Some(2_017));
+}
+
+#[test]
+fn a_second_drop_keeps_what_the_first_note_said() {
+    let mut msgs = vec![mk_msg("system", "sys", None)];
+    let mut drops = 0;
+    for n in 1..=120 {
+        push_turn(&mut msgs, n, 2_000);
+        if estimate_messages_tokens(&msgs) > 40_000 {
+            compact_messages_on_overflow(&mut msgs, 30_000, 1);
+            drops += 1;
+        }
+    }
+    assert!(drops > 2, "{drops}");
+    let notes: Vec<&ChatMessage> = msgs
+        .iter()
+        .filter(|m| m.content.starts_with("[Harness: context overflow"))
+        .collect();
+    assert_eq!(notes.len(), 1);
+    let note = &notes[0].content;
+    let listed = |n: usize| note.contains(&format!("\n  T{n}: ask number {n}"));
+    let first_kept = msgs[2]
+        .content
+        .rsplit(' ')
+        .next()
+        .and_then(|n| n.parse::<usize>().ok());
+    let last_dropped = first_kept.expect("the first kept turn is a question") - 1;
+    assert!(last_dropped > 40, "{last_dropped}");
+    for n in [1, 2, last_dropped - 1, last_dropped] {
+        assert!(listed(n), "T{n} is missing in {note}");
+    }
+    assert!(note.contains(&format!("/work/file_{last_dropped}.md (T{last_dropped})")));
+    assert!(note.contains(&format!("-> answer number {last_dropped} ")));
+    assert!(note.contains(&format!("dropped {} oldest messages", last_dropped * 4)));
+}
+
+#[test]
+fn a_note_that_is_too_long_leaves_out_the_oldest_turns() {
+    let mut msgs = vec![mk_msg("system", "sys", None)];
+    for n in 1..=900 {
+        push_turn(&mut msgs, n, 150);
+    }
+    let target = 30_000;
+    compact_messages_on_overflow(&mut msgs, target, 1);
+    let note = &msgs[1].content;
+    assert!(note.len() < 16_000, "{}", note.len());
+    assert!(!note.contains("  T1: "));
+    assert!(note.contains("older turns not listed"));
+    let last_listed = note
+        .lines()
+        .rfind(|l| l.starts_with("  T"))
+        .unwrap_or_default();
+    let next = &msgs[2].content;
+    let number = |text: &str| {
+        text.rsplit(' ')
+            .next()
+            .and_then(|n| n.parse::<usize>().ok())
+    };
+    assert!(note
+        .lines()
+        .last()
+        .is_some_and(|l| l.starts_with("    -> answer number")));
+    assert_eq!(number(last_listed).map(|n| n + 1), number(next));
+
+    // Shortening in place leaves the note alone.
+    let before = note.clone();
+    compact_intra_turn_messages(&mut msgs, 0);
+    assert_eq!(msgs[1].content, before);
+}
+
+#[test]
+fn the_note_has_only_the_users_own_words_and_goes_on_from_an_older_one() {
+    let old_note = "[Harness: context overflow — dropped 9 oldest messages (~50 est. tokens) to fit the context window. Recent messages are preserved verbatim; full history remains in sessions.db — use search_session(query) or read_session(start_turn, end_turn) to retrieve any earlier turn verbatim.\nDropped Turn Map:\n  T1: fix the drum machine\n  T2: and the pads\n  ... (3 additional dropped turns; call read_session() for full Turn Map)]";
+    let mut msgs = vec![
+        mk_msg("system", "sys", None),
+        mk_msg("user", old_note, None),
+        mk_msg(
+            "user",
+            "[Session Context Update — injected]\n\n## Active Goal\nx",
+            None,
+        ),
+        mk_msg(
+            "user",
+            "is the build green?\n\n<turn-clock>\nclock 2026-12-27 21:34\n</turn-clock>",
+            None,
+        ),
+        mk_msg("assistant", "It is green.", None),
+    ];
+    for _ in 0..3 {
+        msgs.push(mk_msg("user", &"later ".repeat(300), None));
+        msgs.push(mk_msg("assistant", "ok", None));
+    }
+    compact_messages_on_overflow(&mut msgs, 60, 0);
+    let note = &msgs[1].content;
+    assert!(
+        note.contains("  T1: fix the drum machine\n  T2: and the pads\n"),
+        "{note}"
+    );
+    assert!(
+        note.contains("  T6: is the build green?\n    -> It is green."),
+        "{note}"
+    );
+    assert!(!note.contains("clock 2026") && !note.contains("Active Goal"));
+}
+
+#[test]
+fn the_oldest_messages_are_shortened_first_and_no_more_than_needed() {
+    let mut msgs = vec![mk_msg("system", "sys", None)];
+    for n in 1..=10 {
+        push_turn(&mut msgs, n, 6_000);
+    }
+    let target = estimate_messages_tokens(&msgs) * 3 / 4;
+    assert!(compact_oldest_messages(&mut msgs, 4, target) > 0);
+    assert!(estimate_messages_tokens(&msgs) <= target);
+    let short = |n: usize| msgs[n * 4].content.contains("compacted");
+    assert!(short(1) && short(2) && !short(6) && !short(10));
+}

@@ -6,6 +6,8 @@ use crate::config::ThinkingLevel;
 use crate::events::TodoItem;
 use crate::store::ChatMessage;
 
+mod carry_over;
+
 pub(crate) fn extract_tool_call_descriptors(tool_calls: &Value) -> Vec<(String, Option<String>)> {
     let Some(arr) = tool_calls.as_array() else {
         return Vec::new();
@@ -830,6 +832,10 @@ fn deduplicate_read_file_outputs(msgs: &mut [ChatMessage], cutoff: usize) -> usi
 /// Compact a single message in place (reasoning, oversized tool-call arguments, long tool
 /// output or long prose), returning approximate characters saved.
 fn compact_single_message(msg: &mut ChatMessage) -> usize {
+    // It is short already, and the next note is built from it.
+    if carry_over::is_note(msg) {
+        return 0;
+    }
     let mut saved_chars = 0usize;
     if let Some(r) = msg.reasoning_content.take() {
         saved_chars += r.len();
@@ -875,6 +881,27 @@ pub(crate) fn compact_intra_turn_messages(msgs: &mut [ChatMessage], keep_tail: u
     let mut saved_chars = deduplicate_read_file_outputs(msgs, cutoff);
     for msg in msgs.iter_mut().take(cutoff).skip(1) {
         saved_chars += compact_single_message(msg);
+    }
+    saved_chars
+}
+
+/// The same, but only until the messages fit `target_tokens`: the oldest are shortened first, so
+/// recent turns stay whole for as long as possible.
+pub(crate) fn compact_oldest_messages(
+    msgs: &mut [ChatMessage],
+    keep_tail: usize,
+    target_tokens: usize,
+) -> usize {
+    let cutoff = msgs.len().saturating_sub(keep_tail);
+    let mut saved_chars = deduplicate_read_file_outputs(msgs, cutoff);
+    let mut tokens = estimate_messages_tokens(msgs);
+    for msg in msgs.iter_mut().take(cutoff).skip(1) {
+        if tokens <= target_tokens {
+            break;
+        }
+        tokens = tokens.saturating_sub(estimate_message_tokens(msg));
+        saved_chars += compact_single_message(msg);
+        tokens += estimate_message_tokens(msg);
     }
     saved_chars
 }
@@ -928,8 +955,8 @@ const OVERSIZED_TAIL_MESSAGE_TOKENS: usize = 8_000;
 /// Emergency context-overflow compaction shared between main turns and subagents:
 /// first trims earlier messages in-place, and if the history still exceeds `drop_threshold_tokens`
 /// (or if `saved == 0` so in-place trimming freed nothing on an actual provider overflow)
-/// drops the oldest non-system messages aligned to a clean `user` boundary so retries never send
-/// orphaned `role: "tool"` messages. The last `keep_user_msgs` `user` messages may be trimmed but
+/// drops the oldest turns, as many as it takes, aligned to a clean `user` boundary so retries never
+/// send orphaned `role: "tool"` messages. The last `keep_user_msgs` `user` messages may be trimmed but
 /// are never dropped: they go right after the note that lists what was.
 pub(crate) fn compact_messages_on_overflow(
     msgs: &mut Vec<ChatMessage>,
@@ -976,6 +1003,13 @@ pub(crate) fn compact_messages_on_overflow_with_tracked(
                 }
             }
         }
+        // No more turns than it takes. When even that is not enough, or the provider says the
+        // prompt is too long although it looks short, only the tail stays.
+        if estimate_messages_tokens(msgs) > target_tokens {
+            if let Some(start) = carry_over::first_turn_that_fits(msgs, drop_end, target_tokens) {
+                drop_end = start;
+            }
+        }
         let keep_from = msgs
             .iter()
             .enumerate()
@@ -996,58 +1030,9 @@ pub(crate) fn compact_messages_on_overflow_with_tracked(
         if !dropped.is_empty() && drop_end < msgs.len() {
             let dropped_chars: usize = dropped.iter().map(|m| m.content.len()).sum();
             let dropped_count = dropped.len();
-            // Build a compact Turn Map (Session Tier 1) of dropped user turns so the model can
-            // retrieve any earlier turn verbatim via `search_session` / `read_session`.
-            let mut turn_map_lines: Vec<String> = Vec::new();
-            let mut turn_num = 0usize;
-            for m in dropped {
-                if m.role == "user" {
-                    turn_num += 1;
-                    if turn_map_lines.len() < 25 {
-                        let preview: String = m
-                            .content
-                            .split_whitespace()
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                            .chars()
-                            .take(90)
-                            .collect();
-                        if !preview.is_empty() {
-                            turn_map_lines.push(format!("  T{turn_num}: {preview}"));
-                        }
-                    }
-                }
-            }
-            let turn_map_block = if turn_map_lines.is_empty() {
-                String::new()
-            } else {
-                let extra = if turn_num > turn_map_lines.len() {
-                    format!(
-                        "\n  ... ({} additional dropped turns; call read_session() for full Turn Map)",
-                        turn_num - turn_map_lines.len()
-                    )
-                } else {
-                    String::new()
-                };
-                format!("\nDropped Turn Map:\n{}{extra}", turn_map_lines.join("\n"))
-            };
+            let note = carry_over::note(&dropped, carry_over::note_budget(target_tokens));
             msgs.drain(1..drop_end);
-            msgs.insert(
-                1,
-                ChatMessage {
-                    role: "user".to_string(),
-                    content: format!(
-                        "[Harness: context overflow — dropped {dropped_count} oldest messages (~{} est. tokens) to fit the context window. Recent messages are preserved verbatim; full history remains in sessions.db — use search_session(query) or read_session(start_turn, end_turn) to retrieve any earlier turn verbatim.{turn_map_block}]",
-                        dropped_chars / 4
-                    ),
-                    reasoning_content: None,
-                    tool_call_id: None,
-                    name: None,
-                    tool_calls: None,
-                    images: None,
-                    tir_hops: None,
-                },
-            );
+            msgs.insert(1, note);
             let kept_len = kept.len();
             msgs.splice(2..2, kept);
             for slot in tracked_abs_indices.iter_mut() {
@@ -1270,10 +1255,9 @@ pub(crate) fn is_polling_tool_call(tool_name: &str, args: &Value) -> bool {
         );
     }
     if tool_name == "terminal" {
-        return args
-            .get("command")
-            .and_then(|v| v.as_str())
-            .is_some_and(crate::runtime::turn_loop::is_waiting_shell_cmd);
+        let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or_default();
+        return !text("wait_for").trim().is_empty()
+            || crate::runtime::turn_loop::is_waiting_shell_cmd(text("command"));
     }
     false
 }

@@ -116,7 +116,8 @@ impl AppState {
     pub(crate) fn poll_steers(&mut self, stop: bool) {
         for (text, mut rx) in std::mem::take(&mut self.flow.receipts) {
             match rx.try_recv() {
-                Ok(()) => self.push_system(format!("Steering added to round: {text}")),
+                // The turn shows the message itself when it reads it.
+                Ok(()) => {}
                 Err(oneshot::error::TryRecvError::Empty) if !stop => {
                     self.flow.receipts.push((text, rx))
                 }

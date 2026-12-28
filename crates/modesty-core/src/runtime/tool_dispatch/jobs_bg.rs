@@ -151,7 +151,7 @@ impl ModestyRuntime {
                     ok: true,
                     status: "ok".to_string(),
                     output: format!(
-                        "Started background task {} (pid={:?}, label='{}', log={}).\nIt keeps running while you work, and a later tool result tells you when it finishes. Do other work now. When only its result is left to wait for, call terminal(command=\"\", wait_for=\"{}\", timeout_secs=600): it returns the moment the task ends, with its output, so do not poll the log with sleep. bg_task(action=\"output\", id=\"{}\") shows its output so far; bg_task(action=\"kill\", id=\"{}\") stops it.",
+                        "Started background task {} (pid={:?}, label='{}', log={}).\nIt keeps running while you work, and a later tool result tells you when it finishes. Do other work now. When only its result is left to wait for, call terminal(command=\"\", wait_for=\"{}\", timeout_secs=600): it returns the moment the task ends, with its output, so do not poll the log with sleep. bg_task(action=\"output\", id=\"{}\") shows its output so far; terminal(command=\"\", stop=\"{}\") stops it.",
                         info.id, info.pid, info.label, info.log_path, info.id, info.id, info.id
                     ),
                     audit_id,

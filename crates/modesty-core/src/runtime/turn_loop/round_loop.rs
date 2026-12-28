@@ -16,7 +16,7 @@ use super::tool_waves::{
 use crate::config::{ModestyConfig, ThinkingLevel};
 use crate::events::StreamEvent;
 use crate::history::{
-    compact_intra_turn_messages, compact_messages_on_overflow_with_tracked,
+    compact_messages_on_overflow_with_tracked, compact_oldest_messages,
     drop_completed_turns_reasoning, estimate_messages_tokens, planned_calls, EmptyRetryDirective,
     EmptyRetryTracker, ToolLoopGuard, MAX_CONSECUTIVE_EMPTY_RETRIES,
     MAX_TOTAL_EMPTY_RETRIES_PER_TURN,
@@ -320,31 +320,7 @@ impl<'a> TurnRunner<'a> {
                 break;
             }
             self.compact_before_round().await;
-            // Between complete tool waves, before transient prompt notes. Snapshot
-            // the inbox so a busy producer cannot starve the next request.
-            let updates = super::STEERING
-                .try_with(|cell| {
-                    let mut rx = cell.borrow_mut();
-                    (0..rx.len())
-                        .filter_map(|_| rx.try_recv().ok())
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            for (content, receipt) in updates {
-                let msg = ChatMessage {
-                    role: "user".into(),
-                    content,
-                    reasoning_content: None,
-                    tool_call_id: None,
-                    name: None,
-                    tool_calls: None,
-                    images: None,
-                    tir_hops: None,
-                };
-                self.persist(&msg).await?;
-                self.msgs.push(msg);
-                let _ = receipt.send(());
-            }
+            self.read_added_messages().await?;
             let retry = self.prepare_round_ephemerals(round);
             let Some(resp) = self.stream_round(round, retry.as_ref()).await? else {
                 break;
@@ -431,6 +407,15 @@ impl<'a> TurnRunner<'a> {
                 {
                     continue;
                 }
+                if self
+                    .rt
+                    .session_turn_control(self.sid)
+                    .added
+                    .has_more_or_close()
+                    && round + 1 < self.max_rounds
+                {
+                    continue;
+                }
                 break;
             }
             self.persist(&msg).await?;
@@ -468,6 +453,25 @@ impl<'a> TurnRunner<'a> {
             }
             if round + 1 == self.max_rounds {
                 self.c.hit_round_cap = true;
+            }
+        }
+        Ok(())
+    }
+    /// Take in what the user wrote since the last round. Called between complete tool waves, so a
+    /// message never comes between a call and its result.
+    pub(super) async fn read_added_messages(&mut self) -> Result<()> {
+        for added in self.rt.session_turn_control(self.sid).added.take() {
+            // As in a new turn: what the user says can make an earlier call right again.
+            self.c.loop_guard = ToolLoopGuard::default();
+            let mut msg = user_message(added.text);
+            msg.images = added.images;
+            self.persist(&msg).await?;
+            let _ = self.tx.send(StreamEvent::UserMessage {
+                text: msg.content.clone(),
+            });
+            self.msgs.push(msg);
+            if let Some(receipt) = added.receipt {
+                let _ = receipt.send(());
             }
         }
         Ok(())
@@ -566,7 +570,11 @@ impl<'a> TurnRunner<'a> {
             let msg_target =
                 effective_compact_target(self.compact_threshold, self.tool_schema_tokens);
             let keep_tail = if self.msgs.len() > 8 { 4 } else { 6 };
-            saved = saved.saturating_add(compact_intra_turn_messages(&mut self.msgs, keep_tail));
+            saved = saved.saturating_add(compact_oldest_messages(
+                &mut self.msgs,
+                keep_tail,
+                msg_target,
+            ));
             if estimate_messages_tokens(&self.msgs) > msg_target {
                 saved = saved.saturating_add(self.compact_messages_with_tracked(msg_target));
             }

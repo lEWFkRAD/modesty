@@ -1208,7 +1208,7 @@ test('OnboardingGuide covers First-Timer, TIR, RSI, Local vs Cloud, prefills com
 test("A finished turn keeps the time until the answer started as its thinking time", () => {
   const app = read("renderer/app.js");
   assert.match(app, /thoughtSec = sec;/);
-  assert.match(app, /reasoning\.setComplete\(null, hopCount, thoughtSec \?\? totalSec\)/);
+  assert.match(app, /reasoning\.setComplete\(null, hopCount, thoughtSec \?\? partSec\(\)\)/);
 });
 
 test("A live reply row arrives with the entering marker, so its arrival motion plays", () => {

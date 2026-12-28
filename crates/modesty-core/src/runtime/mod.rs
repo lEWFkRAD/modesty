@@ -1,3 +1,4 @@
+pub(crate) mod added_messages;
 pub(crate) mod commands;
 pub mod milestone;
 pub(crate) mod other_work;
@@ -52,6 +53,7 @@ use crate::subagents::{
 };
 use crate::tool_adapt;
 
+pub use added_messages::Added;
 pub use milestone::RuntimeMilestoneEffector;
 pub use public_qa::{
     build_public_qa_system_prompt, extract_public_soul_voice, PublicQaOptions, PublicQaReply,
@@ -842,6 +844,7 @@ pub(crate) struct SessionTurnControl {
     pub(crate) turn_lock: Arc<Mutex<()>>,
     pub(crate) active_cancel: std::sync::Mutex<Option<(u64, tokio::sync::watch::Sender<bool>)>>,
     pub(crate) active_telemetry: std::sync::Mutex<Option<(u64, ActiveTurnTelemetry)>>,
+    pub(crate) added: added_messages::AddedMessages,
 }
 
 impl SessionTurnControl {
@@ -850,6 +853,7 @@ impl SessionTurnControl {
             turn_lock: Arc::new(Mutex::new(())),
             active_cancel: std::sync::Mutex::new(None),
             active_telemetry: std::sync::Mutex::new(None),
+            added: added_messages::AddedMessages::new(),
         }
     }
 
@@ -887,6 +891,7 @@ pub(crate) struct ActiveTurnGuard {
 
 impl Drop for ActiveTurnGuard {
     fn drop(&mut self) {
+        self.ctrl.added.close();
         let mut g = self
             .ctrl
             .active_cancel
@@ -1490,13 +1495,28 @@ impl ModestyRuntime {
         count
     }
 
+    /// Take `text` as the answer to a question that a turn of this chat has asked and waits for.
+    pub(crate) fn answer_open_question(&self, session_id: &str, text: &str) -> bool {
+        let mut map = self.pending_asks.lock().unwrap_or_else(|e| e.into_inner());
+        let open = map
+            .iter()
+            .find(|(_, e)| e.session_id.as_deref() == Some(session_id))
+            .map(|(id, _)| id.clone());
+        let answer = AskUserResponse {
+            answer: text.to_string(),
+            selected: Vec::new(),
+        };
+        open.and_then(|id| map.remove(&id))
+            .is_some_and(|entry| entry.sender.send(answer).is_ok())
+    }
+
     pub(crate) fn session_turn_control(&self, session_id: &str) -> Arc<SessionTurnControl> {
         let mut map = self.session_turns.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ctrl) = map.get(session_id) {
             return Arc::clone(ctrl);
         }
         if map.len() > 256 {
-            map.retain(|_, v| Arc::strong_count(v) > 1);
+            map.retain(|_, v| Arc::strong_count(v) > 1 || v.added.has_waiting());
         }
         let ctrl = Arc::new(SessionTurnControl::new());
         map.insert(session_id.to_string(), Arc::clone(&ctrl));
@@ -1605,6 +1625,7 @@ impl ModestyRuntime {
             let mut active = ctrl.active_cancel.lock().unwrap_or_else(|e| e.into_inner());
             *active = Some((seq, cancel_tx));
         }
+        ctrl.added.open();
         (lock_guard, ActiveTurnGuard { ctrl, seq }, cancel_rx)
     }
 

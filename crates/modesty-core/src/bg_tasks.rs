@@ -106,6 +106,22 @@ struct BgTaskEntry {
     kill_tx: std::sync::Mutex<Option<oneshot::Sender<()>>>,
 }
 
+impl BgTaskMutable {
+    fn running(pid: Option<u32>) -> Self {
+        Self {
+            status: "running".to_string(),
+            running: true,
+            pid,
+            exit_code: None,
+            finished_at: None,
+            finished_elapsed_secs: None,
+            finished_seq: None,
+            ring: VecDeque::with_capacity(4096),
+            announced: false,
+        }
+    }
+}
+
 impl Drop for BgTaskEntry {
     fn drop(&mut self) {
         let pid_to_kill = {
@@ -126,6 +142,33 @@ impl Drop for BgTaskEntry {
 }
 
 impl BgTaskEntry {
+    fn finish(&self, exit_code: Option<i32>, seq: u64) {
+        let status = match exit_code {
+            Some(0) => "exited",
+            _ => "failed",
+        };
+        self.end(status, exit_code, seq, false);
+    }
+
+    /// Whoever stopped it knows, so there is no notice.
+    fn finish_killed(&self, seq: u64) {
+        self.end("killed", None, seq, true);
+    }
+
+    fn end(&self, status: &str, exit_code: Option<i32>, seq: u64, announced: bool) {
+        {
+            let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            g.running = false;
+            g.status = status.to_string();
+            g.exit_code = exit_code;
+            g.finished_at = Some(Utc::now().to_rfc3339());
+            g.finished_elapsed_secs = Some(self.started_instant.elapsed().as_secs_f64());
+            g.finished_seq = Some(seq);
+            g.announced |= announced;
+        }
+        self.done_tx.send_replace(true);
+    }
+
     fn snapshot(&self) -> BackgroundTaskInfo {
         let g = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let elapsed_secs = g
@@ -279,17 +322,7 @@ impl BackgroundTaskManager {
         owner_session: Option<&str>,
     ) -> Result<BackgroundTaskInfo> {
         let id = format!("bg-{}", &Uuid::new_v4().to_string()[..8]);
-        let log_path = self.tasks_dir.join(format!("{id}.log"));
-        {
-            let dir = self.tasks_dir.clone();
-            let lp = log_path.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = std::fs::create_dir_all(&dir);
-                let _ = std::fs::write(&lp, b"");
-                set_mode_0600(&lp);
-            })
-            .await;
-        }
+        let log_path = self.new_log(&id).await;
 
         let mut cmd = modesty_effects::build_shell_command(command);
         cmd.current_dir(cwd)
@@ -322,17 +355,7 @@ impl BackgroundTaskManager {
             log_path,
             owner_session: owner_session.map(str::to_string),
             done_tx: watch::channel(false).0,
-            state: std::sync::Mutex::new(BgTaskMutable {
-                status: "running".to_string(),
-                running: true,
-                pid,
-                exit_code: None,
-                finished_at: None,
-                finished_elapsed_secs: None,
-                finished_seq: None,
-                ring: VecDeque::with_capacity(4096),
-                announced: false,
-            }),
+            state: std::sync::Mutex::new(BgTaskMutable::running(pid)),
             stdin: Arc::new(Mutex::new(child_stdin)),
             kill_tx: std::sync::Mutex::new(Some(kill_tx)),
         });
@@ -376,15 +399,7 @@ impl BackgroundTaskManager {
                 wait_res = child.wait() => {
                     let code = wait_res.ok().and_then(|s| s.code());
                     let seq_n = seq_watch.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let mut g = e_watch.state.lock().unwrap_or_else(|e| e.into_inner());
-                    g.running = false;
-                    g.exit_code = code;
-                    g.status = if code == Some(0) { "exited".to_string() } else { "failed".to_string() };
-                    g.finished_at = Some(Utc::now().to_rfc3339());
-                    g.finished_elapsed_secs = Some(e_watch.started_instant.elapsed().as_secs_f64());
-                    g.finished_seq = Some(seq_n);
-                    drop(g);
-                    e_watch.done_tx.send_replace(true);
+                    e_watch.finish(code, seq_n);
                 }
                 _ = kill_rx => {
                     let pgid = child.id().or(pid);
@@ -409,16 +424,7 @@ impl BackgroundTaskManager {
                         let _ = child.wait().await;
                     }
                     let seq_n = seq_watch.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let mut g = e_watch.state.lock().unwrap_or_else(|e| e.into_inner());
-                    g.running = false;
-                    g.status = "killed".to_string();
-                    g.finished_at = Some(Utc::now().to_rfc3339());
-                    g.finished_elapsed_secs = Some(e_watch.started_instant.elapsed().as_secs_f64());
-                    g.finished_seq = Some(seq_n);
-                    // Whoever stopped it knows; no notice.
-                    g.announced = true;
-                    drop(g);
-                    e_watch.done_tx.send_replace(true);
+                    e_watch.finish_killed(seq_n);
                 }
             }
             // Drop stdin pipe once process terminates
@@ -434,6 +440,76 @@ impl BackgroundTaskManager {
             Self::evict_completed_locked(&mut map);
         }
         Ok(info)
+    }
+
+    /// Go on with a command that already runs, as a background task of `session_id`. `work` ends
+    /// the command when it is aborted.
+    pub async fn adopt(
+        &self,
+        command: &str,
+        cwd: &str,
+        started: Instant,
+        redactor: Arc<std::sync::RwLock<SecretRedactor>>,
+        session_id: &str,
+        mut work: tokio::task::JoinHandle<modesty_effects::EffectOutcome>,
+    ) -> BackgroundTaskInfo {
+        let id = format!("bg-{}", &Uuid::new_v4().to_string()[..8]);
+        let (kill_tx, kill_rx) = oneshot::channel::<()>();
+        let entry = Arc::new(BgTaskEntry {
+            log_path: self.new_log(&id).await,
+            label: command.chars().take(60).collect(),
+            command: command.to_string(),
+            cwd: cwd.to_string(),
+            started_at: Utc::now().to_rfc3339(),
+            started_instant: started,
+            owner_session: Some(session_id.to_string()),
+            done_tx: watch::channel(false).0,
+            state: std::sync::Mutex::new(BgTaskMutable::running(None)),
+            stdin: Arc::new(Mutex::new(None)),
+            kill_tx: std::sync::Mutex::new(Some(kill_tx)),
+            id,
+        });
+        let info = entry.snapshot();
+        self.tasks
+            .lock()
+            .await
+            .insert(info.id.clone(), Arc::clone(&entry));
+        let (tasks, seq) = (Arc::clone(&self.tasks), Arc::clone(&self.seq));
+        tokio::spawn(async move {
+            let ended = tokio::select! {
+                ended = &mut work => Some(ended),
+                _ = kill_rx => None,
+            };
+            let seq = seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            match ended {
+                Some(Ok(outcome)) => {
+                    entry
+                        .append_output(outcome.output.as_bytes(), &redactor)
+                        .await;
+                    entry.finish(outcome.ok.then_some(0), seq);
+                }
+                Some(Err(_)) => entry.finish(None, seq),
+                None => {
+                    work.abort();
+                    entry.finish_killed(seq);
+                }
+            }
+            Self::evict_completed_locked(&mut *tasks.lock().await);
+        });
+        info
+    }
+
+    /// An empty log for the task `id`, readable only by its owner.
+    async fn new_log(&self, id: &str) -> PathBuf {
+        let log_path = self.tasks_dir.join(format!("{id}.log"));
+        let (dir, path) = (self.tasks_dir.clone(), log_path.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(&path, b"");
+            set_mode_0600(&path);
+        })
+        .await;
+        log_path
     }
 
     pub async fn list_tasks(&self) -> Vec<BackgroundTaskInfo> {

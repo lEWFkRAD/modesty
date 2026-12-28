@@ -453,13 +453,99 @@ fn wants_background(args: &Value) -> bool {
         _ => false,
     }
 }
-/// The background task a `terminal` call asks to wait for, if any.
-fn wait_for_task(args: &Value) -> Option<&str> {
-    args.get("wait_for")
+/// The background task that a `terminal` call names to wait for (`wait_for`) or to stop (`stop`).
+fn named_task<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key)
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
 }
+const SUBAGENTS_GO_ON: &str = "[Stopped waiting, because the user wrote something. The subagents still work. Answer the user first, then call subagent(action=\"wait\") again for their results.]";
+const TASK_GOES_ON: &str = "[Stopped waiting, because the user wrote something. The task still runs. Answer the user first, then wait for it again.]";
+
+/// The result of a wait, or `note` when the user wrote something meanwhile.
+async fn wait_unless_added(
+    env: &ToolCallEnv<'_>,
+    wait: impl std::future::Future<Output = EffectOutcome>,
+    note: &str,
+) -> EffectOutcome {
+    let turn = env.rt.session_turn_control(env.session_id);
+    match turn.added.unless_added(wait).await {
+        Some(outcome) => outcome,
+        None => EffectOutcome {
+            ok: true,
+            ..error_outcome("running", note.to_string())
+        },
+    }
+}
+
+/// A command that runs in its own task, so that it can outlive the call that started it. Dropped
+/// with the call when the turn is stopped, and the command ends with it.
+struct RunningCommand(Option<tokio::task::JoinHandle<EffectOutcome>>);
+
+impl Drop for RunningCommand {
+    fn drop(&mut self) {
+        if let Some(work) = self.0.take() {
+            work.abort();
+        }
+    }
+}
+
+/// Run a shell command. `Err` when the user wrote something while it ran: it goes on as a
+/// background task then, and the outcome says so.
+async fn run_command(
+    env: &ToolCallEnv<'_>,
+    eff: &EffectRequest,
+    heartbeat: tokio::sync::mpsc::UnboundedSender<modesty_effects::EffectHeartbeat>,
+) -> Result<EffectOutcome, EffectOutcome> {
+    let (rt, started) = (env.rt, std::time::Instant::now());
+    let (effects, sid, request) = (
+        Arc::clone(&rt.effects),
+        env.session_id.to_string(),
+        eff.clone(),
+    );
+    let mut running = RunningCommand(Some(tokio::spawn(async move {
+        effects
+            .execute(&sid, &request, "auto", Some(heartbeat))
+            .await
+    })));
+    let turn = rt.session_turn_control(env.session_id);
+    if let Some(work) = running.0.as_mut() {
+        if let Some(ended) = turn.added.unless_added(work).await {
+            running.0 = None;
+            return Ok(ended.unwrap_or_else(|e| {
+                error_outcome("error", format!("the command broke off: {e}"))
+            }));
+        }
+    }
+    let (Some(work), EffectRequest::ExecCommand { command, cwd, .. }) = (running.0.take(), eff)
+    else {
+        return Ok(error_outcome("error", "not a command".to_string()));
+    };
+    let cwd = cwd.as_deref().unwrap_or(&rt.config.cwd);
+    let task = rt
+        .bg_tasks
+        .adopt(
+            command,
+            cwd,
+            started,
+            Arc::clone(&rt.redactor),
+            env.session_id,
+            work,
+        )
+        .await;
+    Err(EffectOutcome {
+        ok: true,
+        ..error_outcome(
+            "running",
+            format!(
+                "[This command still runs. The user wrote something, so it goes on as background task {id} and keeps its time limit. Answer the user first. Then get its result with terminal(command=\"\", wait_for=\"{id}\", timeout_secs=600). Do not start it again. If the user wants it stopped: terminal(command=\"\", stop=\"{id}\").]",
+                id = task.id
+            ),
+        )
+    })
+}
+
 async fn dispatch_special_tool(
     env: &ToolCallEnv<'_>,
     tc: &ToolCall,
@@ -469,7 +555,7 @@ async fn dispatch_special_tool(
     let (rt, sid) = (env.rt, env.session_id);
     let outcome = match tc.name.as_str() {
         "subagent" => {
-            rt.execute_subagent_tool_call(
+            let call = Box::pin(rt.execute_subagent_tool_call(
                 args,
                 crate::runtime::tool_dispatch::SubagentCallContext {
                     session_id: sid,
@@ -479,18 +565,26 @@ async fn dispatch_special_tool(
                     parent_tools: env.tools_slice,
                     tx: env.tx_ref,
                 },
-            )
-            .await
+            ));
+            match args.get("action").and_then(Value::as_str) {
+                Some("wait") => wait_unless_added(env, call, SUBAGENTS_GO_ON).await,
+                _ => call.await,
+            }
         }
         "bg_task" => rt.execute_bg_task_tool(sid, args, env.scope_ref).await,
-        "terminal" | "exec" if wait_for_task(args).is_some() => {
-            let id = wait_for_task(args).unwrap_or_default();
+        "terminal" | "exec" if named_task(args, "stop").is_some() => {
+            let stop = json!({ "action": "kill", "id": named_task(args, "stop") });
+            Box::pin(rt.execute_bg_task_tool(sid, &stop, env.scope_ref)).await
+        }
+        "terminal" | "exec" if named_task(args, "wait_for").is_some() => {
+            let id = named_task(args, "wait_for");
             let wait = json!({
                 "action": "wait",
                 "id": id,
                 "timeout_secs": args.get("timeout_secs").cloned().unwrap_or(Value::Null),
             });
-            rt.execute_bg_task_tool(sid, &wait, env.scope_ref).await
+            let call = Box::pin(rt.execute_bg_task_tool(sid, &wait, env.scope_ref));
+            wait_unless_added(env, call, TASK_GOES_ON).await
         }
         "terminal" | "exec" if wants_background(args) => {
             rt.execute_terminal_background(sid, args, env.scope_ref)
@@ -544,10 +638,18 @@ async fn run_auto_effect(
         }
     });
 
-    let mut outcome = rt
-        .execute_effect_with_plugins(sid, &eff, "auto", env.scope_ref, Some(hb_tx))
-        .await;
+    let ran = if matches!(eff, EffectRequest::ExecCommand { .. }) {
+        Box::pin(run_command(env, &eff, hb_tx)).await
+    } else {
+        let effect = rt.execute_effect_with_plugins(sid, &eff, "auto", env.scope_ref, Some(hb_tx));
+        Ok(Box::pin(effect).await)
+    };
     hb_handle.abort();
+    let mut outcome = match ran {
+        Ok(outcome) => outcome,
+        // Its result, and what it proves, are not known yet.
+        Err(still_running) => return executed(tc, wire_name, still_running),
+    };
     annotate_cua_step_gate(env, &eff, &mut outcome).await;
     if matches!(
         tc.name.as_str(),

@@ -68,7 +68,7 @@ pub(crate) fn build_http_client(
 }
 
 pub(crate) use attachments::{
-    api_cancel_session_turn, api_chat, api_push_register, decode_upload_b64,
+    api_add_to_turn, api_cancel_session_turn, api_chat, api_push_register, decode_upload_b64,
     spawn_bounded_event_bridge, sse_payload_stream_bounded, sse_response_headers,
     SSE_CHANNEL_CAPACITY,
 };
@@ -451,6 +451,10 @@ pub fn build_router_with_state(state: AppState) -> Router {
             json_limited(patch(api_rename_session).delete(api_delete_session)),
         )
         .route("/api/sessions/{id}/cancel", post(api_cancel_session_turn))
+        .route(
+            "/api/sessions/{id}/add",
+            post(api_add_to_turn).layer(axum::extract::DefaultBodyLimit::max(CHAT_BODY_LIMIT)),
+        )
         .route("/api/sessions/{id}/messages", get(api_messages))
         .route(
             "/api/sessions/{id}/messages/{message}/images/{index}",

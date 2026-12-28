@@ -180,6 +180,7 @@ function syncCurrentSessionStreamUi() {
     lastTurnSteps = entry.steps;
   }
   const backendRunning = Boolean(currentSession && backendActiveSessions.has(currentSession));
+  if (currentSession && !entry && !backendRunning) window.StudioModules?.AddedMessages?.forget(currentSession);
   setStreamingUi(Boolean(entry || backendRunning));
 }
 
@@ -786,9 +787,11 @@ document.addEventListener('keydown', (e) => {
     if (window.StudioModules?.ModalManager?.closeTop?.()) {
       return;
     }
-    const openOverlay = document.querySelector(
+    // Most dialogs sit in a hidden backdrop and are not marked as hidden themselves. Counting
+    // those as open took every Esc, so that it never stopped the work.
+    const openOverlay = $$(
       '.nocturne-modal-backdrop:not(.hidden), .modal-backdrop:not(.hidden), .studio-popover:not(.hidden), [role="dialog"].open, [role="dialog"]:not(.hidden):not(#modesty-lightbox)'
-    );
+    ).find((el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden');
     if (openOverlay) {
       openOverlay.classList.add('hidden');
       openOverlay.classList.remove('open');
@@ -1092,14 +1095,25 @@ function setStreamingUi(isStreaming) {
   } else if (!document.body.dataset.workMode || document.body.dataset.workMode === 'idle') {
     document.body.dataset.workMode = 'thinking';
   }
+  syncSendButton();
+  updateSysState();
+}
+
+function composerIsEmpty() {
+  return !($('#msg')?.value || '').trim() && pendingAttachments.length === 0;
+}
+
+/* While a turn runs, the button stops it only when there is nothing to send. */
+function syncSendButton() {
+  const stops = busy && composerIsEmpty();
   const sendBtn = $('#send');
   if (sendBtn) {
-    sendBtn.classList.toggle('streaming', isStreaming);
-    sendBtn.title = isStreaming ? 'Stop generating (Esc)' : 'Send (Enter)';
+    sendBtn.classList.toggle('streaming', stops);
+    sendBtn.title = stops ? 'Stop (Esc)' : busy ? 'Send without stopping the work (Enter)' : 'Send (Enter)';
+    sendBtn.setAttribute('aria-label', stops ? 'Stop' : 'Send message');
   }
-  $('#send-ico')?.classList.toggle('hidden', isStreaming);
-  $('#stop-ico')?.classList.toggle('hidden', !isStreaming);
-  updateSysState();
+  $('#send-ico')?.classList.toggle('hidden', stops);
+  $('#stop-ico')?.classList.toggle('hidden', !stops);
 }
 
 function updateSysState() {
@@ -1879,6 +1893,7 @@ async function selectSession(id, label, fromPoll = false) {
         }
       }
     }
+    for (const unread of window.StudioModules?.AddedMessages?.rows(id) || []) chat.appendChild(unread);
     liveStream.flushRender?.();
     syncEmptyChatLayout();
     updateKvMeter({ tokens: Math.round(tx.chars() / 4) });
@@ -2216,7 +2231,8 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
   if (streamEntry) {
     initStreamEntryTurnUi(streamEntry, !isVisibleSession());
   }
-  const row = streamEntry?.row || addMessage('assistant', '', isVisibleSession(), [], { detached: !isVisibleSession() });
+  // The part of the answer being written. A message read on the way starts a new part below it.
+  let row = streamEntry?.row || addMessage('assistant', '', isVisibleSession(), [], { detached: !isVisibleSession() });
   const liveness = streamEntry?.liveness || window.ModestyTurnLiveness?.createTurnLiveness?.() || null;
   let liveBar = streamEntry?.liveBar || row.querySelector('.turn-live-bar');
   if (!liveBar) {
@@ -2234,7 +2250,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
 
   const outMode = window.ModestyOutputMode?.getOutputMode?.() || 'standard';
   const showThinking = outMode === 'technical' ? true : Boolean($('#show-thinking')?.checked);
-  const reasoning = createReasoningPanel(showThinking);
+  let reasoning = createReasoningPanel(showThinking);
   row.insertBefore(reasoning.el, liveBar || row.querySelector('.bubble'));
 
   let rawMarkdown = '';
@@ -2250,6 +2266,15 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
   let sawDone = false;
   let sawError = false;
   const startedAt = performance.now();
+  let partStartedAt = startedAt;
+  let partFirstStep = stepList.length;
+  const partSec = () => ((performance.now() - partStartedAt) / 1000).toFixed(1);
+  // A subagent can end in a later part than it started in. Its chip stays where it is.
+  const subagentRows = new Map();
+  const subagentRow = (ev) => {
+    if (ev.id && !subagentRows.has(ev.id)) subagentRows.set(ev.id, row);
+    return subagentRows.get(ev.id) || row;
+  };
 
   const latestReasoningWhisper = () => {
     if (!rawReasoning) return '';
@@ -2288,7 +2313,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
     if (liveness) {
       syncLiveUi(liveness.tick());
     }
-    const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
+    const sec = partSec();
     const hopStr = hopCount > 0 ? ` · ${hopCount} TIR (${hopMs.toFixed(0)}ms)` : '';
     if (!rawMarkdown) {
       reasoning.setLabel(`Thinking · ${sec}s${hopStr}`, latestReasoningWhisper());
@@ -2455,6 +2480,76 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
     return { lang: last.lang, html, closed: closeIdx !== -1 };
   };
 
+  // A page or picture written in an earlier part of the answer.
+  let finishedPage = null;
+
+  /* Paint the text of this part for the last time. Gives the page or picture it holds, if any. */
+  const finishPart = (sid, visible) => {
+    if (!rawMarkdown) return null;
+    flushMarkdown(false);
+    const page = extractStreamingHtmlFence(rawMarkdown);
+    if (page && visible && !bwToolHtmlActive) {
+      window.StudioModules?.BuildWatchPanel?.pushLiveHtml?.({
+        session: sid,
+        path: page.lang === 'svg' ? 'chat-preview.svg' : 'chat-preview.html',
+        html: page.html,
+        bytes: page.html.length,
+        tool: 'chat',
+        streaming: false,
+        keepAfterDone: true,
+      });
+    }
+    return page;
+  };
+
+  /* The turn has read a message of the user. What it says from here on stands below it. */
+  const continueBelow = (text) => {
+    const sid = getStreamSessionId();
+    const visible = isVisibleSession();
+    const added = window.StudioModules?.AddedMessages;
+    const userRow = added?.read(sid, text) || addMessage('user', text, false, [], { detached: true });
+    if (visible) lastUserPrompt = text;
+    if (streamEntry) streamEntry.userText = text;
+
+    const thought = rawReasoning.trim() || hopCount > 0;
+    if (thought || rawMarkdown.trim() || stepList.length > partFirstStep) {
+      if (thought) reasoning.setComplete(null, hopCount, thoughtSec ?? partSec());
+      else reasoning.el.remove();
+      finishedPage = finishPart(sid, visible) || finishedPage;
+      row = addMessage('assistant', '', false, [], { detached: true });
+      const bubble = row.querySelector('.bubble');
+      reasoning = createReasoningPanel(showThinking);
+      row.insertBefore(reasoning.el, bubble);
+      if (liveBar) row.insertBefore(liveBar, bubble);
+      if (streamEntry) streamEntry.row = row;
+      rawMarkdown = '';
+      rawReasoning = '';
+      hopCount = 0;
+      hopMs = 0;
+      collapsedOnContent = false;
+      thoughtSec = null;
+      partStartedAt = performance.now();
+      partFirstStep = stepList.length;
+      displayedLen = 0;
+      lastPaintTs = 0;
+      finalizedMarkdown = false;
+      committedBlockTexts = [];
+      frozenBlockCount = 0;
+      frozenCharOffset = 0;
+      fenceCount = 0;
+      fenceScanPos = 0;
+      hasHtmlOrSvgFence = false;
+      needsHopBreak = false;
+      cachedBub = null;
+    }
+    if (!visible) return;
+    const chat = $('#chat');
+    const next = added?.rows(sid)[0] || null;
+    chat.insertBefore(userRow, next);
+    chat.insertBefore(row, next);
+    scrollChat();
+  };
+
   const dispatchSseFrame = async (frame) => {
     if (isCancelledStream()) return;
     const payload = parseSseDataPayload(frame);
@@ -2491,7 +2586,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       if (chunk) {
         if (!collapsedOnContent) {
           collapsedOnContent = true;
-          const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
+          const sec = partSec();
           thoughtSec = sec;
           reasoning.setComplete(null, hopCount, sec);
         }
@@ -2547,6 +2642,8 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
           }
         }
       }
+    } else if (kind === 'user_message') {
+      continueBelow(ev.text || '');
     } else if (kind === 'tool_call_progress') {
       if (rawMarkdown.trim()) needsHopBreak = true;
       if (isVisibleSession()) document.body.dataset.workMode = 'coding';
@@ -2708,13 +2805,13 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       });
       window.StudioModules?.SubagentsPanel?.handleSubagentStart?.(
         { ...ev, parent_session_id: ev.parent_session_id || activeSid || currentSession },
-        row
+        subagentRow(ev)
       );
     } else if (kind === 'subagent_progress') {
       if (subagentCount === 0) subagentCount = 1;
       window.StudioModules?.SubagentsPanel?.handleSubagentProgress?.(
         { ...ev, parent_session_id: ev.parent_session_id || activeSid || currentSession },
-        row
+        subagentRow(ev)
       );
     } else if (kind === 'subagent_done') {
       if (rawMarkdown.trim()) needsHopBreak = true;
@@ -2727,7 +2824,7 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       }
       window.StudioModules?.SubagentsPanel?.handleSubagentDone?.(
         { ...ev, parent_session_id: ev.parent_session_id || activeSid || currentSession },
-        row
+        subagentRow(ev)
       );
     } else if (kind === 'checkpoint_created') {
       turnCheckpoint = ev;
@@ -2766,28 +2863,12 @@ async function consumeSseStream(res, onToolExecuted, streamCtx = null) {
       if (!rawReasoning.trim() && hopCount === 0 && subagentCount === 0) {
         reasoning.el.remove();
       } else {
-        reasoning.setComplete(null, hopCount, thoughtSec ?? totalSec);
+        reasoning.setComplete(null, hopCount, thoughtSec ?? partSec());
       }
-      if (rawMarkdown) {
-        flushMarkdown(false);
-        if (!bwToolHtmlActive && visibleAtDone) {
-          const fence = extractStreamingHtmlFence(rawMarkdown);
-          if (fence) {
-            window.StudioModules?.BuildWatchPanel?.pushLiveHtml?.({
-              session: resolvedSid || currentSession,
-              path: fence.lang === 'svg' ? 'chat-preview.svg' : 'chat-preview.html',
-              html: fence.html,
-              bytes: fence.html.length,
-              tool: 'chat',
-              streaming: false,
-              keepAfterDone: true,
-            });
-          }
-        }
-      }
+      const lastPage = finishPart(resolvedSid || currentSession, visibleAtDone);
       if (visibleAtDone) {
         // The finished page or picture, or a file attached this turn, goes on the stage.
-        const doneFence = rawMarkdown ? extractStreamingHtmlFence(rawMarkdown) : null;
+        const doneFence = lastPage || finishedPage;
         window.StudioModules?.AssetStage?.turnDone?.({
           turn: startedAt,
           session: resolvedSid || currentSession,
@@ -3180,15 +3261,60 @@ function makeApprovalCard(ap, container, ownerSessionId = null) {
   return card;
 }
 
-async function send() {
-  if (busy) {
-    stopSessionStream(currentSession, true);
-    return;
+let lastSentAt = -Infinity;
+
+/* A second click on the button that just sent a message must not stop the work. */
+function onSendButton() {
+  if (!busy || !composerIsEmpty()) send();
+  else if (performance.now() - lastSentAt > 600) stopSessionStream(currentSession, true);
+}
+
+function attachmentPayload(atts) {
+  return {
+    images: atts.filter((a) => a.kind === 'image').map((a) => a.dataUrl),
+    files: atts.filter((a) => a.kind === 'file').map((a) => ({ name: a.name, mime: a.mime, data: a.dataUrl })),
+  };
+}
+
+/* Hand a message to the turn that runs in this chat. False when it has just ended, so that the
+   message needs a turn of its own. */
+async function joinRunningTurn(sid, text, atts) {
+  const added = window.StudioModules.AddedMessages;
+  const row = added.show(sid, text, addMessage('user', text, true, atts));
+  const { went, error } = await added.send(apiFetch, sid, { message: text, ...attachmentPayload(atts) });
+  if (went === 'turn') return true;
+  if (!added.withdraw(sid, row)) return true;
+  if (went === 'answer') {
+    if (currentSession === sid) window.StudioModules?.HarnessErgonomics?.answeredInChat?.($('#chat'), text);
+    return true;
   }
+  if (went === 'none' && (await streamEnded(sid))) return false;
+  putBackInComposer(sid, text, atts);
+  showToast(`Not sent: ${error || 'The last turn is still ending. Send it again in a moment.'}`, 'warn');
+  return true;
+}
+
+async function streamEnded(sid) {
+  for (let i = 0; i < 60 && getSessionStream(sid); i++) await new Promise((r) => setTimeout(r, 50));
+  return !getSessionStream(sid);
+}
+
+/* In another chat the arrow keys still bring the text back. */
+function putBackInComposer(sid, text, atts) {
+  const input = $('#msg');
+  if (currentSession !== sid || !input) return;
+  input.value = [text, input.value].filter((t) => t.trim()).join('\n\n');
+  pendingAttachments = atts.concat(pendingAttachments);
+  renderAttachTray();
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+async function send() {
   const input = $('#msg');
   const text = input.value.trim();
   const atts = pendingAttachments.slice();
   if (!text && atts.length === 0) return;
+  lastSentAt = performance.now();
   if (text) recordPromptHistory(text);
   input.value = '';
   input.style.height = 'auto';
@@ -3219,8 +3345,11 @@ async function send() {
     return;
   }
 
+  const joining = busy ? currentSession : null;
+  if (joining && (await joinRunningTurn(joining, text, atts))) return;
+
   const sendStartEpoch = sessionEpoch;
-  let streamSessionId = currentSession;
+  let streamSessionId = joining || currentSession;
   if (!streamSessionId) {
     try {
       const r = await apiFetch('/api/sessions', buildCreateSessionInit());
@@ -3273,11 +3402,6 @@ async function send() {
   triggerHairlineSweep();
   refreshSessions();
 
-  const payloadImages = atts.filter((a) => a.kind === 'image').map((a) => a.dataUrl);
-  const payloadFiles = atts
-    .filter((a) => a.kind === 'file')
-    .map((a) => ({ name: a.name, mime: a.mime, data: a.dataUrl }));
-
   let streamResult = null;
   let streamFailed = false;
   try {
@@ -3288,8 +3412,7 @@ async function send() {
       thinking_level: activeThinkingLevel,
       output_mode: window.ModestyOutputMode?.getBackendOutputMode?.() || 'standard',
       scope: window.StudioModules?.ScopeFrame?.getActive?.()?.name || 'code',
-      images: payloadImages,
-      files: payloadFiles,
+      ...attachmentPayload(atts),
     };
     if (!streamSessionId && CLIENT_ORIGIN) {
       chatPayload.origin = CLIENT_ORIGIN;
@@ -3556,6 +3679,7 @@ async function init() {
   };
   ta.addEventListener('input', () => {
     if (!taResizeRaf) taResizeRaf = requestAnimationFrame(syncTextareaHeight);
+    syncSendButton();
     triggerHairlineRipple(ta);
   });
   ta.addEventListener('keydown', (e) => {
@@ -3586,7 +3710,7 @@ async function init() {
       ta.setSelectionRange(ta.value.length, ta.value.length);
     }
   });
-  $('#send').onclick = send;
+  $('#send').onclick = onSendButton;
   $('#attach-btn')?.addEventListener('click', () => $('#file-picker')?.click());
   $('#file-picker')?.addEventListener('change', (e) => {
     if (e.target.files?.length) ingestDroppedOrPickedFiles(e.target.files);

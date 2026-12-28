@@ -125,7 +125,7 @@ pub use recommendations::{
     WEEKLY_REFRESH_SECS,
 };
 pub use runtime::{
-    annotate_plugin_tool_read_only, ModestyRuntime, PublicQaOptions, PublicQaReply,
+    annotate_plugin_tool_read_only, Added, ModestyRuntime, PublicQaOptions, PublicQaReply,
     RuntimeMilestoneEffector, TurnOverrides,
 };
 pub(crate) use scopes::resolve_tool_path;

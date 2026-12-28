@@ -409,6 +409,10 @@ body[data-sys-state="alert"] .condition-pill { background: var(--red-dim); color
 .msg-row.assistant:not(:last-child) .msg-footer { opacity: 0.28; }
 .msg-row.assistant:not(:last-child):hover .msg-footer, .msg-row.assistant:not(:last-child):focus-within .msg-footer { opacity: 1; }
 .user-actions { display: flex; align-items: center; gap: 4px; opacity: 0; transition: opacity 0.14s ease; }
+/* Written while Modesty works, and not read yet. */
+.msg-row.user.unread .bubble { opacity: 0.62; border-style: dashed; }
+.msg-row.user.unread .user-actions { display: none; }
+.msg-row.user.unread::after { content: "Modesty reads this next"; font-size: 11px; color: var(--text-dim); }
 .msg-row.user:hover .user-actions, .msg-row.user:focus-within .user-actions { opacity: 1; }
 .msg-footer .meta-txt { font-family: var(--font-mono); font-size: 11px; }
 .fb-btn {

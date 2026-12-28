@@ -49,6 +49,7 @@ ALL_SCENARIOS = [
     "themes",
     "m01-decks",
     "chat-stream",
+    "write-while-busy",
     "session-switch",
     "eof-reconcile",
     "tui-route",
@@ -1157,6 +1158,21 @@ def ensure_ready(cdp: CDP, url: str, fresh: bool = True):
     cdp.pump(0.1)
 
 
+def open_new_chat(cdp: CDP) -> str:
+    """Open a new chat and return its id. The app starts in Main, so an id alone proves nothing."""
+    before = cdp.evaluate("window.StudioHost.getSessionId()")
+    click_selector(cdp, "#new-session")
+    return str(
+        wait_for_js(
+            cdp,
+            "(() => { const id = window.StudioHost.getSessionId(); "
+            f"return id && id !== {json.dumps(before)} ? id : null; }})()",
+            10,
+            "the id of the new chat",
+        )
+    )
+
+
 def session_messages_via_api(ctx: dict, session_id: str) -> list[dict]:
     url = f"{ctx['static_url']}/api/sessions/{urllib.parse.quote(session_id)}/messages"
     headers = {"Authorization": f"Bearer {ctx['token']}"}
@@ -1403,11 +1419,100 @@ def scenario_chat_stream(cdp: CDP, ctx: dict, shots: list, checks: list):
     capture_png(cdp, ctx["out_dir"], "chat-stream", shots)
 
 
+def scenario_write_while_busy(cdp: CDP, ctx: dict, shots: list, checks: list):
+    """A message sent while a turn runs joins it: nothing stops, and the chat keeps its order."""
+    ensure_ready(cdp, ctx["url"])
+    first = "slow_stream sort the files"
+    second = "alpha-check which day is it?"
+    first_reply = " ".join("".join(SLOW_CHUNKS).split())
+    second_reply = "Mock reply alpha confirmed: desktop gateway round trip works."
+    rows_js = """(() => Array.from(document.querySelectorAll('#chat .msg-row')).map(r => ({
+        role: r.classList.contains('user') ? 'user' : 'assistant',
+        unread: r.classList.contains('unread'),
+        text: (r.querySelector('.bubble')?.textContent || '').replace(/\\s+/g, ' ').trim()
+    })))()"""
+    stops_js = "(() => document.querySelector('#send').classList.contains('streaming'))()"
+
+    sid = open_new_chat(cdp)
+    type_into(cdp, "#msg", first)
+    click_selector(cdp, "#send")
+    wait_for_js(
+        cdp,
+        "(() => (document.querySelector('#chat .msg-row.assistant .bubble')?.textContent || '').trim().length > 5)()",
+        15,
+        "the first answer begins",
+    )
+    if not cdp.evaluate(stops_js):
+        raise AssertionError("with an empty box the button should stop the work")
+    type_into(cdp, "#msg", second)
+    if cdp.evaluate(stops_js):
+        raise AssertionError("with text in the box the button should send, not stop")
+    click_selector(cdp, "#send")
+    click_selector(cdp, "#send")
+    rows = cdp.evaluate(rows_js)
+    if not (rows[-1]["role"] == "user" and rows[-1]["unread"] and second in rows[-1]["text"]):
+        raise AssertionError(f"the message is not shown as waiting: {rows}")
+    checks.append({"name": "busy:shown-at-once", "ok": True, "detail": rows[-1]["text"]})
+    capture_png(cdp, ctx["out_dir"], "write-while-busy-waiting", shots)
+
+    wait_for_js(
+        cdp,
+        f"(() => (Array.from(document.querySelectorAll('#chat .msg-row.assistant .bubble')).pop()?.textContent || '')"
+        f".includes({json.dumps(second_reply)}))()",
+        25,
+        "the second answer",
+    )
+    wait_for_js(cdp, f"(() => !{stops_js})()", 15, "the turn is over")
+    want = [("user", first), ("assistant", first_reply), ("user", second), ("assistant", second_reply)]
+
+    def check_rows(when: str):
+        got = [(r["role"], r["text"]) for r in cdp.evaluate(rows_js)]
+        same = len(got) == len(want) and all(g[0] == w[0] and w[1] in g[1] for g, w in zip(got, want))
+        if not same or any(r["unread"] for r in cdp.evaluate(rows_js)):
+            raise AssertionError(f"{when}: expected {want}, got {got}")
+        checks.append({"name": f"busy:order-{when}", "ok": True, "detail": f"rows={len(got)}"})
+
+    check_rows("live")
+    capture_png(cdp, ctx["out_dir"], "write-while-busy-done", shots)
+    stored = [role for role, _ in message_texts(session_messages_via_api(ctx, sid))]
+    if stored != [role for role, _ in want]:
+        raise AssertionError(f"stored in another order: {stored}")
+    open_new_chat(cdp)
+    cdp.evaluate(f"window.StudioHost.selectSession({json.dumps(sid)})")
+    wait_for_js(cdp, "(() => document.querySelectorAll('#chat .msg-row').length >= 4)()", 10, "the chat opens again")
+    time.sleep(0.4)
+    check_rows("reopened")
+
+    # Esc stops the work. A message that was still waiting stays in the chat.
+    stopped = open_new_chat(cdp)
+    type_into(cdp, "#msg", first)
+    click_selector(cdp, "#send")
+    wait_for_js(cdp, stops_js, 10, "the turn runs")
+    type_into(cdp, "#msg", second)
+    click_selector(cdp, "#send")
+    time.sleep(0.3)
+    for kind in ("keyDown", "keyUp"):
+        cdp.call(
+            "Input.dispatchKeyEvent",
+            {"type": kind, "key": "Escape", "code": "Escape", "windowsVirtualKeyCode": 27},
+        )
+    wait_for_js(cdp, f"(() => !{stops_js})()", 2, "Esc stops the turn")
+    wait_for_js(
+        cdp,
+        f"(() => Array.from(document.querySelectorAll('#chat .msg-row.user:not(.unread)'))"
+        f".some(r => r.textContent.includes({json.dumps(second)})))()",
+        10,
+        "the message that was not read is still in the chat",
+    )
+    stored = message_texts(session_messages_via_api(ctx, stopped))
+    if not any(role == "user" and second in text for role, text in stored):
+        raise AssertionError(f"the message that was not read is lost: {stored}")
+    checks.append({"name": "busy:esc-stops", "ok": True, "detail": f"messages={len(stored)}"})
+
+
 def scenario_session_switch(cdp: CDP, ctx: dict, shots: list, checks: list):
     ensure_ready(cdp, ctx["url"])
-    click_selector(cdp, "#new-session")
-    wait_for_js(cdp, "(() => !!window.StudioHost.getSessionId())()", 10, "initial session id")
-    orig_sid = str(cdp.evaluate("window.StudioHost.getSessionId()"))
+    orig_sid = open_new_chat(cdp)
 
     prompt = "SLOW_STREAM mid-stream switch check"
     type_into(cdp, "#msg", prompt)
@@ -1430,15 +1535,7 @@ def scenario_session_switch(cdp: CDP, ctx: dict, shots: list, checks: list):
 
     # Let a little of the slow reply render, then switch to a new chat mid-stream.
     time.sleep(0.45)
-    click_selector(cdp, "#new-session")
-    wait_for_js(
-        cdp,
-        f"(() => {{ const id = window.StudioHost.getSessionId(); "
-        f"return !!id && id !== {json.dumps(orig_sid)}; }})()",
-        10,
-        "new session active mid-stream",
-    )
-    new_sid = str(cdp.evaluate("window.StudioHost.getSessionId()"))
+    new_sid = open_new_chat(cdp)
     time.sleep(0.25)
     empty_rows = cdp.evaluate("document.querySelectorAll('#chat .msg-row').length")
     if int(empty_rows or 0) != 0:
@@ -1966,6 +2063,7 @@ SCENARIO_FUNCS = {
     "themes": scenario_themes,
     "m01-decks": scenario_m01_decks,
     "chat-stream": scenario_chat_stream,
+    "write-while-busy": scenario_write_while_busy,
     "session-switch": scenario_session_switch,
     "eof-reconcile": scenario_eof_reconcile,
     "tui-route": scenario_tui_route,

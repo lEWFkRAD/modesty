@@ -250,6 +250,27 @@
       return { value, label, description, index: idx + 1 };
     }
 
+    function showAnswered(card, answer) {
+      const question = card.querySelector('.ask-card-question')?.textContent || '';
+      card.classList.add('resolved');
+      card.innerHTML = `
+        <div class="ask-resolved-row">
+          <span class="ask-resolved-ico" aria-hidden="true">✓</span>
+          <div class="ask-resolved-copy">
+            <div class="ask-resolved-q">${esc(question)}</div>
+            <div class="ask-resolved-a">Answered: <strong>${esc(answer)}</strong></div>
+          </div>
+        </div>
+      `;
+    }
+
+    /* The user typed the answer in the message box instead of on the card. */
+    function answeredInChat(container, answer) {
+      const card = container?.querySelector('.ask-user-card:not(.resolved)');
+      if (card) showAnswered(card, answer);
+      return Boolean(card);
+    }
+
     function handleAskUser(ev, container) {
       const target = container || $('#chat');
       if (!target || !ev) return null;
@@ -411,16 +432,7 @@
             throw new Error(bodyTxt.trim() || `HTTP ${res.status}`);
           }
           card.classList.remove('submitting');
-          card.classList.add('resolved');
-          card.innerHTML = `
-            <div class="ask-resolved-row">
-              <span class="ask-resolved-ico" aria-hidden="true">✓</span>
-              <div class="ask-resolved-copy">
-                <div class="ask-resolved-q">${esc(question)}</div>
-                <div class="ask-resolved-a">Answered: <strong>${esc(answer)}</strong></div>
-              </div>
-            </div>
-          `;
+          showAnswered(card, answer);
           const answeredPayload = { askId, sessionId: host?.getSessionId?.() || null, answer, selected };
           host?.onAskAnswered?.(answeredPayload);
           host?.emit?.('ask:answered', answeredPayload);
@@ -1091,6 +1103,7 @@
       clearTodos,
       handleTodoUpdated,
       handleAskUser,
+      answeredInChat,
       handleSubagentStart,
       handleSubagentProgress,
       handleSubagentDone,

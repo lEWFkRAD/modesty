@@ -152,6 +152,10 @@ pub enum StreamEvent {
     TodoUpdated {
         items: Vec<TodoItem>,
     },
+    /// A message that the user wrote while the turn ran, at the place where the turn read it.
+    UserMessage {
+        text: String,
+    },
     AskUser {
         id: String,
         question: String,

@@ -134,12 +134,23 @@
 
     function setPaneStreamingUi(pane, isBusy) {
       pane.busy = isBusy;
-      pane.el.querySelector('.split-send-ico')?.classList.toggle('hidden', isBusy);
-      pane.el.querySelector('.split-stop-ico')?.classList.toggle('hidden', !isBusy);
+      syncPaneSendButton(pane);
+    }
+
+    function paneText(pane) {
+      return (pane.el.querySelector('.split-msg-input')?.value || '').trim();
+    }
+
+    /* While a turn runs, the button stops it only when there is nothing to send. */
+    function syncPaneSendButton(pane) {
+      const stops = pane.busy && !paneText(pane);
+      pane.el.querySelector('.split-send-ico')?.classList.toggle('hidden', stops);
+      pane.el.querySelector('.split-stop-ico')?.classList.toggle('hidden', !stops);
       const btn = pane.el.querySelector('.split-send-btn');
       if (btn) {
-        btn.classList.toggle('streaming', isBusy);
-        btn.title = isBusy ? 'Stop streaming' : 'Send (Enter)';
+        btn.classList.toggle('streaming', stops);
+        btn.title = stops ? 'Stop' : pane.busy ? 'Send without stopping the work (Enter)' : 'Send (Enter)';
+        btn.setAttribute('aria-label', stops ? 'Stop' : 'Send message');
       }
     }
 
@@ -536,6 +547,7 @@
             }
           }
         }
+        for (const unread of addedMessages()?.rows(id) || []) col.appendChild(unread);
         syncPaneEmptyLayout(pane);
         settle();
         syncPaneStreamUi(pane);
@@ -585,8 +597,11 @@
       if (targetSid && activePaneStreams.get(targetSid) === streamEntry) activePaneStreams.delete(targetSid);
       if (streamEntry.sessionId && activePaneStreams.get(streamEntry.sessionId) === streamEntry) activePaneStreams.delete(streamEntry.sessionId);
       const runCleanup = async () => {
-        if (!streamResult?.sawDone || streamFailed) await host.pollStatus?.();
         const finalSid = streamEntry.sessionId || targetSid;
+        // Messages the turn did not read are stored in the chat now. Show them from there.
+        const hadUnread = Boolean(addedMessages()?.rows(finalSid).length);
+        addedMessages()?.forget(finalSid);
+        if (!streamResult?.sawDone || streamFailed) await host.pollStatus?.();
         const attachedPane = streamEntry.pane && streamEntry.pane.sessionId === finalSid ? streamEntry.pane : null;
         if (attachedPane) {
           syncPaneStreamUi(attachedPane);
@@ -595,7 +610,8 @@
           setPaneStreamingUi(streamEntry.pane, false);
         }
         host.refreshSessions?.();
-        if (attachedPane && finalSid && !myAbort.signal.aborted && (!streamResult?.sawDone || streamFailed)) {
+        const cutOff = !myAbort.signal.aborted && (!streamResult?.sawDone || streamFailed);
+        if (attachedPane && finalSid && (cutOff || hadUnread)) {
           if (!host.isBackendSessionActive?.(finalSid)) {
             await loadPaneSession(attachedPane, finalSid, attachedPane.title || 'Chat');
           }
@@ -668,44 +684,86 @@
       return card;
     }
 
+    const addedMessages = () => window.StudioModules?.AddedMessages;
+
     async function consumePaneStream(streamEntry, res, startedAt) {
       const getAttachedPane = () => {
         const p = streamEntry?.pane || null;
         return p && p.sessionId === streamEntry.sessionId ? p : null;
       };
-      const initialPane = getAttachedPane();
+      // The part of the answer being written. A message read on the way starts a new part below it.
       let row;
-      if (initialPane) {
-        row = appendPaneMessage(initialPane, 'assistant', '', '');
-      } else {
-        row = document.createElement('div');
-        row.className = 'msg-row assistant';
-        const b = document.createElement('div');
-        b.className = 'bubble md';
-        row.appendChild(b);
-      }
-      streamEntry.row = row;
-      const bub = row?.querySelector('.bubble');
-      const rp = document.createElement('div');
-      rp.className = 'reasoning-panel thinking';
-      rp.innerHTML = `<button type="button" class="reasoning-head"><span class="reason-pulse"></span><span class="reason-label">Thinking…</span><span class="reason-chev">▸</span></button><div class="reasoning-body"></div>`;
-      const rpHead = rp.querySelector('.reasoning-head');
-      const rpLabel = rp.querySelector('.reason-label');
-      const rpBody = rp.querySelector('.reasoning-body');
-      rpHead.onclick = () => rp.classList.toggle('open');
-      row?.insertBefore(rp, bub);
-
+      let rp;
+      let rpLabel;
+      let rpBody;
+      let painter;
       let rawReason = '';
       let pendingReason = '';
       let reasonRaf = null;
       let hopCount = 0;
+      let partStartedAt = startedAt;
       let sawDone = false;
       let sawError = false;
 
-      const painter = host.createStreamMarkdownPainter(bub, () => {
-        const attachedPane = getAttachedPane();
-        if (attachedPane) scrollPaneBottom(attachedPane, false);
-      });
+      const startPart = () => {
+        const attached = getAttachedPane();
+        if (attached) {
+          row = appendPaneMessage(attached, 'assistant', '', '');
+        } else {
+          row = document.createElement('div');
+          row.className = 'msg-row assistant';
+          const b = document.createElement('div');
+          b.className = 'bubble md';
+          row.appendChild(b);
+        }
+        streamEntry.row = row;
+        const bub = row?.querySelector('.bubble');
+        rp = document.createElement('div');
+        rp.className = 'reasoning-panel thinking';
+        rp.innerHTML = `<button type="button" class="reasoning-head"><span class="reason-pulse"></span><span class="reason-label">Thinking…</span><span class="reason-chev">▸</span></button><div class="reasoning-body"></div>`;
+        const panel = rp;
+        rp.querySelector('.reasoning-head').onclick = () => panel.classList.toggle('open');
+        rpLabel = rp.querySelector('.reason-label');
+        rpBody = rp.querySelector('.reasoning-body');
+        row?.insertBefore(rp, bub);
+        painter = host.createStreamMarkdownPainter(bub, () => {
+          const attachedPane = getAttachedPane();
+          if (attachedPane) scrollPaneBottom(attachedPane, false);
+        });
+        rawReason = '';
+        hopCount = 0;
+      };
+
+      const finishPart = () => {
+        const sec = ((performance.now() - partStartedAt) / 1000).toFixed(1);
+        if (!rawReason.trim() && hopCount === 0) {
+          rp.remove();
+        } else {
+          rp.classList.remove('thinking');
+          rpLabel.textContent = `Thought for ${sec}s${hopCount ? ` · ${hopCount} steps` : ''}`;
+        }
+        flushPendingReason();
+        painter.flush();
+      };
+
+      /* The turn has read a message of the user. What it says from here on stands below it. */
+      const continueBelow = (text) => {
+        const sid = streamEntry.sessionId;
+        const attached = getAttachedPane();
+        const known = addedMessages()?.read(sid, text);
+        if (rawReason.trim() || hopCount > 0 || painter.getText().trim()) {
+          finishPart();
+          partStartedAt = performance.now();
+          startPart();
+        }
+        if (!attached) return;
+        attached.lastUserPrompt = text;
+        const col = attached.el.querySelector('.split-chat-messages');
+        const next = addedMessages()?.rows(sid)[0] || null;
+        col?.insertBefore(known || buildPaneMessage(attached, 'user', text, ''), next);
+        col?.insertBefore(row, next);
+        scrollPaneBottom(attached, false);
+      };
 
       const flushPendingReason = () => {
         reasonRaf = null;
@@ -718,6 +776,7 @@
         pendingReason += chunk;
         if (!reasonRaf) reasonRaf = requestAnimationFrame(flushPendingReason);
       };
+      startPart();
 
       try {
         await host.readSseEvents(res.body.getReader(), (ev) => {
@@ -728,6 +787,8 @@
           } else if (kind === 'content_delta' && ev.text) {
             rp.classList.remove('thinking');
             painter.append(ev.text);
+          } else if (kind === 'user_message') {
+            continueBelow(ev.text || '');
           } else if (kind === 'tir_hop') {
             painter.markHopBoundary?.();
             hopCount += 1;
@@ -736,7 +797,8 @@
             painter.markHopBoundary?.();
           } else if (kind === 'file_attached') {
             const fp = String(ev.path || '');
-            const bar = ensurePaneFileAttachBar(row);
+            const fileRow = row;
+            const bar = ensurePaneFileAttachBar(fileRow);
             if (bar && fp) {
               const chip = document.createElement('a');
               chip.className = 'tir-chip ok';
@@ -759,7 +821,7 @@
                   const maxTicks = backtickRuns ? Math.max(...backtickRuns.map((m) => m.length)) : 0;
                   const fence = '`'.repeat(Math.max(3, maxTicks + 1));
                   slot.innerHTML = host.renderMarkdown(`${fence}${ext}\n${h}\n${fence}`, false);
-                  row?.appendChild(slot);
+                  fileRow?.appendChild(slot);
                   const attachedPane = getAttachedPane();
                   if (attachedPane) scrollPaneBottom(attachedPane, false);
                 }).catch(() => {});
@@ -807,14 +869,7 @@
               if (attachedPane) attachedPane.sessionId = ev.trace.session_id;
             }
             const sec = ((performance.now() - startedAt) / 1000).toFixed(1);
-            if (!rawReason.trim() && hopCount === 0) {
-              rp.remove();
-            } else {
-              rp.classList.remove('thinking');
-              rpLabel.textContent = `Thought for ${sec}s${hopCount ? ` · ${hopCount} steps` : ''}`;
-            }
-            flushPendingReason();
-            painter.flush();
+            finishPart();
 
             const foot = document.createElement('div');
             foot.className = 'msg-footer';
@@ -861,24 +916,58 @@
       return { sawDone, sawError };
     }
 
-    async function sendInPane(pane) {
-      if (pane.busy) {
-        if (pane.sessionId) {
-          host.apiFetch(`/api/sessions/${encodeURIComponent(pane.sessionId)}/cancel`, { method: 'POST' }).catch(() => {});
-        }
-        if (pane.abort) {
-          pane.abort.abort();
-        } else {
-          setPaneStreamingUi(pane, false);
-        }
-        return;
+    function stopPane(pane) {
+      if (pane.sessionId) {
+        host.apiFetch(`/api/sessions/${encodeURIComponent(pane.sessionId)}/cancel`, { method: 'POST' }).catch(() => {});
+      }
+      if (pane.abort) {
+        pane.abort.abort();
+      } else {
+        setPaneStreamingUi(pane, false);
+      }
+    }
+
+    /* A second click on the button that just sent a message must not stop the work. */
+    function onPaneButton(pane) {
+      if (!pane.busy || paneText(pane)) sendInPane(pane);
+      else if (performance.now() - (pane.lastSentAt || 0) > 600) stopPane(pane);
+    }
+
+    /* Hand a message to the turn that runs in this pane. False when it has just ended, so that
+       the message needs a turn of its own. */
+    async function joinPaneTurn(pane, text) {
+      const sid = pane.sessionId;
+      const added = addedMessages();
+      const row = added.show(sid, text, appendPaneMessage(pane, 'user', text, ''));
+      const { went, error } = await added.send(host.apiFetch, sid, { message: text });
+      if (went === 'turn' || !added.withdraw(sid, row)) return true;
+      if (went === 'answer') {
+        window.StudioModules?.HarnessErgonomics?.answeredInChat?.(pane.el.querySelector('.split-chat-messages'), text);
+        return true;
+      }
+      if (went === 'none') {
+        for (let i = 0; i < 60 && activePaneStreams.has(sid); i++) await new Promise((r) => setTimeout(r, 50));
+        if (!activePaneStreams.has(sid) && pane.sessionId === sid) return false;
       }
       const ta = pane.el.querySelector('.split-msg-input');
-      const text = (ta?.value || '').trim();
+      if (ta && pane.sessionId === sid) {
+        ta.value = [text, ta.value].filter((t) => t.trim()).join('\n\n');
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      host.showToast?.(`Not sent: ${error || 'The last turn is still ending. Send it again in a moment.'}`, 'warn');
+      return true;
+    }
+
+    async function sendInPane(pane) {
+      const ta = pane.el.querySelector('.split-msg-input');
+      const text = paneText(pane);
       if (!text) return;
       ta.value = '';
       ta.style.height = 'auto';
       pane.lastUserPrompt = text;
+      pane.lastSentAt = performance.now();
+      syncPaneSendButton(pane);
+      if (pane.busy && pane.sessionId && (await joinPaneTurn(pane, text))) return;
 
       if (!pane.sessionId) {
         await createPaneSession(pane);
@@ -1048,7 +1137,8 @@
           ta.setSelectionRange(ta.value.length, ta.value.length);
         }
       });
-      el.querySelector('.split-send-btn')?.addEventListener('click', () => sendInPane(pane));
+      ta?.addEventListener('input', () => syncPaneSendButton(pane));
+      el.querySelector('.split-send-btn')?.addEventListener('click', () => onPaneButton(pane));
 
       const sc = el.querySelector('.split-chat-scroll');
       const col = el.querySelector('.split-chat-messages');

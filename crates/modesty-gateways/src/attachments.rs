@@ -10,7 +10,7 @@ use axum::{
     Json,
 };
 use futures_util::StreamExt;
-use modesty_core::{ModestyConfig, ModestyRuntime, StreamEvent, ThinkingLevel};
+use modesty_core::{Added, ModestyConfig, ModestyRuntime, StreamEvent, ThinkingLevel};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -469,6 +469,80 @@ pub(crate) async fn api_cancel_session_turn(
     Json(json!({ "ok": true, "session_id": id, "cancelled": cancelled }))
 }
 
+/// The text and the pictures a turn gets for what the user sent. The files are saved.
+async fn message_with_attachments(
+    rt: &ModestyRuntime,
+    message: &str,
+    images: Vec<String>,
+    files: Vec<UploadedFile>,
+) -> (String, Option<Vec<String>>) {
+    let data_dir = ModestyConfig::expand_path(&rt.config.data_dir);
+    let (vision_images, attach_notes) = tokio::task::spawn_blocking(move || {
+        persist_uploaded_attachments(&data_dir, &images, &files)
+    })
+    .await
+    .unwrap_or_default();
+
+    let mut full_msg = message.trim().to_string();
+    if full_msg.is_empty() && (!vision_images.is_empty() || !attach_notes.is_empty()) {
+        full_msg = "Please inspect the attached image(s)/file(s).".to_string();
+    }
+    if !attach_notes.is_empty() {
+        full_msg.push_str("\n\n");
+        full_msg.push_str(&attach_notes.join("\n\n"));
+    }
+    (
+        full_msg,
+        (!vision_images.is_empty()).then_some(vision_images),
+    )
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct AddMessageRequest {
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    images: Vec<String>,
+    #[serde(default)]
+    files: Vec<UploadedFile>,
+}
+
+/// Give a message to the turn that runs in this chat, so that writing does not stop the work.
+/// Without a running turn it answers 409, and the app sends the message as a turn of its own.
+pub(crate) async fn api_add_to_turn(
+    State(rt): State<Arc<ModestyRuntime>>,
+    Path(id): Path<String>,
+    Json(body): Json<AddMessageRequest>,
+) -> (StatusCode, Json<Value>) {
+    let refused = |status, error: &str| (status, Json(json!({ "ok": false, "error": error })));
+    if body.message.trim().is_empty() && body.images.is_empty() && body.files.is_empty() {
+        return refused(StatusCode::BAD_REQUEST, "The message is empty.");
+    }
+    if ModestyRuntime::is_slash_command(&body.message) {
+        return refused(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Commands run between turns. Send it again when this one is done.",
+        );
+    }
+    // Before the files are saved, because the app sends them again with its own turn.
+    if !rt.turn_takes_messages(&id) {
+        return refused(StatusCode::CONFLICT, NO_RUNNING_TURN);
+    }
+    let (text, images) =
+        message_with_attachments(&rt, &body.message, body.images, body.files).await;
+    let joined = match rt.add_to_running_turn(&id, &text, images) {
+        Added::ToTurn => "turn",
+        Added::AsAnswer => "answer",
+        Added::NoTurn => return refused(StatusCode::CONFLICT, NO_RUNNING_TURN),
+    };
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "joined": joined, "message": text })),
+    )
+}
+
+const NO_RUNNING_TURN: &str = "No turn is running in this chat.";
+
 pub(crate) async fn api_chat(
     State(rt): State<Arc<ModestyRuntime>>,
     headers: HeaderMap,
@@ -535,28 +609,8 @@ pub(crate) async fn api_chat(
         }
     }
 
-    let data_dir = ModestyConfig::expand_path(&rt.config.data_dir);
-    let images_in = body.images;
-    let files_in = body.files;
-    let (vision_images, attach_notes) = tokio::task::spawn_blocking(move || {
-        persist_uploaded_attachments(&data_dir, &images_in, &files_in)
-    })
-    .await
-    .unwrap_or_default();
-
-    let mut full_msg = body.message.trim().to_string();
-    if full_msg.is_empty() && (!vision_images.is_empty() || !attach_notes.is_empty()) {
-        full_msg = "Please inspect the attached image(s)/file(s).".to_string();
-    }
-    if !attach_notes.is_empty() {
-        full_msg.push_str("\n\n");
-        full_msg.push_str(&attach_notes.join("\n\n"));
-    }
-    let images_opt = if vision_images.is_empty() {
-        None
-    } else {
-        Some(vision_images)
-    };
+    let (full_msg, images_opt) =
+        message_with_attachments(&rt, &body.message, body.images, body.files).await;
 
     let (turn_tx, turn_rx) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
     let (sse_tx, sse_rx) = mpsc::channel::<StreamEvent>(SSE_CHANNEL_CAPACITY);

@@ -406,8 +406,10 @@ pub(super) fn execute_jailed_watch_tool(
         }
         "edit_file" => {
             let raw = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            let old_str = args.get("old_str").and_then(|v| v.as_str()).unwrap_or("");
-            let new_str = args.get("new_str").and_then(|v| v.as_str()).unwrap_or("");
+            let old_str = crate::runtime::text_arg(&args, "old_str");
+            let old_str = old_str.as_str();
+            let new_str = crate::runtime::text_arg(&args, "new_str");
+            let new_str = new_str.as_str();
             let replace_all = args
                 .get("replace_all")
                 .and_then(|v| v.as_bool())
@@ -447,7 +449,8 @@ pub(super) fn execute_jailed_watch_tool(
         }
         "write_file" => {
             let raw = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            let content = crate::runtime::text_arg(&args, "content");
+            let content = content.as_str();
             let eff = EffectRequest::WriteFile {
                 path: raw.to_string(),
                 content: content.to_string(),

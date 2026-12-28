@@ -272,6 +272,20 @@ fn sys_probe_command(default_cwd: &str, args: &Value) -> String {
     }
 }
 
+/// The text of a tool argument that goes into a file. Models sometimes send a
+/// number or a list where the tool asks for text (`"content": 1555`). Reading
+/// that as "no text" would empty the file without a word.
+pub(crate) fn text_arg(args: &Value, key: &str) -> String {
+    match args.get(key) {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => text.clone(),
+        Some(value @ (Value::Array(_) | Value::Object(_))) => {
+            serde_json::to_string_pretty(value).unwrap_or_default()
+        }
+        Some(value) => value.to_string(),
+    }
+}
+
 pub(crate) fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> EffectRequest {
     let norm_tc = tool_adapt::normalize_tool_call(tc);
     let args: Value = serde_json::from_str(&norm_tc.arguments).unwrap_or_else(|_| json!({}));
@@ -313,24 +327,12 @@ pub(crate) fn tool_call_to_effect_with_cwd(default_cwd: &str, tc: &ToolCall) -> 
         }
         "write_file" => EffectRequest::WriteFile {
             path: resolve_non_empty(args.get("path").and_then(|v| v.as_str()).unwrap_or("")),
-            content: args
-                .get("content")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
+            content: text_arg(&args, "content"),
         },
         "edit_file" => EffectRequest::EditFile {
             path: resolve_non_empty(args.get("path").and_then(|v| v.as_str()).unwrap_or("")),
-            old_str: args
-                .get("old_str")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            new_str: args
-                .get("new_str")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
+            old_str: text_arg(&args, "old_str"),
+            new_str: text_arg(&args, "new_str"),
             replace_all: args
                 .get("replace_all")
                 .and_then(|v| v.as_bool())
@@ -2779,4 +2781,48 @@ pub(crate) fn extract_file_attach_path(tc: &ToolCall) -> Option<(String, Option<
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
     Some((path, label))
+}
+
+#[cfg(test)]
+mod text_arg_tests {
+    use super::*;
+
+    fn effect(name: &str, args: Value) -> EffectRequest {
+        let tc = ToolCall {
+            id: "1".into(),
+            name: name.into(),
+            arguments: args.to_string(),
+            extra_content: None,
+        };
+        tool_call_to_effect_with_cwd("/w", &tc)
+    }
+
+    #[test]
+    fn a_number_sent_as_file_content_is_written() {
+        for (sent, kept) in [
+            (json!(1555), "1555"),
+            (json!(true), "true"),
+            (json!("1555\n"), "1555\n"),
+            (json!(""), ""),
+            (json!({"a": 1}), "{\n  \"a\": 1\n}"),
+        ] {
+            match effect("write_file", json!({"path": "t.txt", "content": sent})) {
+                EffectRequest::WriteFile { content, .. } => assert_eq!(content, kept),
+                other => panic!("unexpected effect {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn numbers_in_an_edit_are_kept() {
+        let args = json!({"path": "t.txt", "old_str": 12, "new_str": 15});
+        match effect("edit_file", args) {
+            EffectRequest::EditFile {
+                old_str, new_str, ..
+            } => {
+                assert_eq!((old_str.as_str(), new_str.as_str()), ("12", "15"));
+            }
+            other => panic!("unexpected effect {other:?}"),
+        }
+    }
 }

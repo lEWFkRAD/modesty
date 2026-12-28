@@ -10,7 +10,7 @@ path = "src/main.rs"
 [dependencies]
 base64.workspace = true
 dirs.workspace = true
-png = "0.17"
+png = "0.18"
 serde_json.workspace = true
 tao = "0.37"
 url.workspace = true

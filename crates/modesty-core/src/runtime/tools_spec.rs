@@ -385,6 +385,22 @@ impl ModestyRuntime {
                 json!({
                     "type": "function",
                     "function": {
+                        "name": "other_work",
+                        "description": "List what the user's other chats are doing right now (request, current step, changed files, subagents) and what they finished lately. Also lists this chat's own subagents.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "hours": {
+                                    "type": "integer",
+                                    "description": "How far back to list finished work (1-168, default 24)"
+                                }
+                            }
+                        }
+                    }
+                }),
+                json!({
+                    "type": "function",
+                    "function": {
                         "name": "memory_update",
                         "description": "Update durable memory files (~/.modesty/MEMORY.md, USER.md, or SOUL.md) via append or replace. Never store secrets.",
                         "parameters": {
@@ -748,6 +764,7 @@ impl ModestyRuntime {
         "self_rebuild",
         "search_session",
         "read_session",
+        "other_work",
         "hindsight_retain",
         "hindsight_reflect",
         "hindsight_thoughts",

@@ -1,5 +1,6 @@
 pub(crate) mod commands;
 pub mod milestone;
+pub(crate) mod other_work;
 pub(crate) mod prompts;
 pub mod public_qa;
 pub(crate) mod tool_dispatch;

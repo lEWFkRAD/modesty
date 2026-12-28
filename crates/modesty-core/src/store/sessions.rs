@@ -1492,6 +1492,10 @@ impl SessionStore {
                 "DELETE FROM session_todos WHERE session_id = ?1",
                 params![session_id],
             )?;
+            tx.execute(
+                "DELETE FROM turn_activity WHERE session_id = ?1",
+                params![session_id],
+            )?;
             // Deleting from `messages` fires the external-content FTS5 `messages_ad` trigger,
             // removing indexed rows via `VALUES('delete', old.id, old.content)` cleanly.
             tx.execute(

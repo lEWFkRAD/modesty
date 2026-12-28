@@ -1095,7 +1095,7 @@ async fn fast_memory_dispatch_tools_never_fall_through_as_none() {
         .copied()
         .filter(|tool| tool.meta().fast_memory_dispatch)
         .collect();
-    assert_eq!(fast_tools.len(), 21);
+    assert_eq!(fast_tools.len(), 22);
     for tool in fast_tools {
         let args = match tool {
             BuiltinTool::McpPlugin => json!({"action": "list"}),

@@ -13,6 +13,7 @@ use crate::history::{
     estimate_messages_tokens, sanitize_tool_call_history, strip_completed_turns_ephemera,
 };
 use crate::llm::BasaltRequestOptions;
+use crate::runtime::other_work::TurnActivity;
 use crate::runtime::ModestyRuntime;
 use crate::scopes::{ScopeDefinition, VerificationProfile};
 use crate::store::ChatMessage;
@@ -33,6 +34,7 @@ pub(super) struct TurnStartParams<'a> {
     pub(super) thinking_override: Option<ThinkingLevel>,
     pub(super) max_tokens_override: Option<u32>,
     pub(super) output_mode_override: Option<OutputMode>,
+    pub(super) from_own_app: bool,
     pub(super) tx: UnboundedSender<StreamEvent>,
 }
 
@@ -48,6 +50,7 @@ struct TurnMessageAssembly<'a> {
     vision_fast_path: bool,
     prompt_open_loops: &'a [crate::store::OpenLoop],
     output_mode_override: Option<OutputMode>,
+    activity: Option<&'a TurnActivity>,
 }
 
 struct MessageComposition<'a> {
@@ -67,6 +70,7 @@ pub(super) async fn prepare_runner<'a>(
     rt: &'a ModestyRuntime,
     params: TurnStartParams<'a>,
     cancel_rx: tokio::sync::watch::Receiver<bool>,
+    activity: Option<TurnActivity>,
 ) -> Result<TurnRunner<'a>> {
     let TurnStartParams {
         session_id,
@@ -76,6 +80,7 @@ pub(super) async fn prepare_runner<'a>(
         thinking_override,
         max_tokens_override,
         output_mode_override,
+        from_own_app: _,
         tx,
     } = params;
     let active_scope = rt.resolve_scope(Some(session_id)).await?;
@@ -261,6 +266,7 @@ pub(super) async fn prepare_runner<'a>(
                 vision_fast_path,
                 prompt_open_loops: &prompt_open_loops,
                 output_mode_override,
+                activity: activity.as_ref(),
             },
             history,
         )
@@ -368,6 +374,7 @@ pub(super) async fn prepare_runner<'a>(
         persisted_max_msg_id,
         active_user_msg_idx,
         unpersisted_draft_indices: Vec::new(),
+        activity,
     })
 }
 async fn assemble_turn_messages(
@@ -387,6 +394,7 @@ async fn assemble_turn_messages(
         vision_fast_path,
         prompt_open_loops,
         output_mode_override,
+        activity,
     } = ctx;
     let (frozen_sys_prompt, memory_delta) = rt
         .session_system_prompt_and_memory_delta_for_profile(session_id, active_scope, model_profile)
@@ -433,6 +441,7 @@ async fn assemble_turn_messages(
                 .filter(|(idx, _)| *idx > request)
                 .count()
         });
+    let mut other_work = None;
     let sense_prologue = if prompt_label == "[continued after approval]" {
         crate::senses::TurnSensePrologue::default()
     } else {
@@ -443,6 +452,11 @@ async fn assemble_turn_messages(
             .await
             .ok()
             .flatten();
+        if !phatic_fast_path && !vision_fast_path {
+            other_work = rt
+                .other_work_block(session_id, activity, active_scope, persisted_prev_wall)
+                .await;
+        }
         let basalt_cached = rt.basalt.cached_status().map(|(_, s)| s);
         let runtime_state = rt
             .collect_runtime_body_state(
@@ -464,7 +478,7 @@ async fn assemble_turn_messages(
             .await
     };
     let can_pin_last_user = insert_idx < history.len();
-    let mut pinned_parts: Vec<&str> = Vec::with_capacity(3);
+    let mut pinned_parts: Vec<&str> = Vec::with_capacity(4);
     if can_pin_last_user && sense_prologue.pin_chrono {
         if let Some(ref block) = sense_prologue.chrono_block {
             if !block.is_empty() {
@@ -487,6 +501,9 @@ async fn assemble_turn_messages(
                 pinned_parts.push(block.as_str());
             }
         }
+    }
+    if let Some(block) = other_work.as_deref().filter(|_| can_pin_last_user) {
+        pinned_parts.push(block);
     }
     let combined_stamp = (!pinned_parts.is_empty()).then(|| pinned_parts.join("\n\n"));
     let pinned_user_stamps =

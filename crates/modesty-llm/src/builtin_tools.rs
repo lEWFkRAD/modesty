@@ -227,6 +227,12 @@ define_builtin_tools! {
         subagent_read_only: false, subagent_read_write: false,
         base_mutability: BuiltinBaseMutability::ReadOnly,
     }
+    OtherWork => "other_work" {
+        in_builtin_catalog: true, fast_memory_dispatch: true, core_turn: false,
+        extended_builtin: true, minimal_mode_allowed: true,
+        subagent_read_only: false, subagent_read_write: false,
+        base_mutability: BuiltinBaseMutability::ReadOnly,
+    }
     MemoryUpdate => "memory_update" {
         in_builtin_catalog: true, fast_memory_dispatch: true, core_turn: true,
         extended_builtin: false, minimal_mode_allowed: true,

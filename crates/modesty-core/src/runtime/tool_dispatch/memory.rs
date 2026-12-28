@@ -55,6 +55,13 @@ impl ModestyRuntime {
                 self.memory_search_session(session_id, &args, scope).await
             }
             BuiltinTool::ReadSession => self.memory_read_session(session_id, &args, scope).await,
+            BuiltinTool::OtherWork => {
+                let hours = arg_u64_or(&args, "hours", 24);
+                match self.other_work_report(session_id, hours, scope).await {
+                    Ok(report) => ok_out(report),
+                    Err(e) => err_out(e),
+                }
+            }
             BuiltinTool::PlanSet => self.memory_plan_set(session_id, &args, tx).await,
             BuiltinTool::PlanStep => self.memory_plan_step(session_id, &args, tx).await,
             BuiltinTool::LoadSkill => BuiltinToolExecutor::execute_load_skill(&tctx, &args),
@@ -196,7 +203,7 @@ impl ModestyRuntime {
     /// Whether a turn running in `scope` may read a chat stored under `other_scope`. Chats of one
     /// scope see each other. Across scopes, neither side may be private (`no_rsi_export`), and a
     /// scope that is no longer defined counts as private.
-    fn other_chat_visible(
+    pub(crate) fn other_chat_visible(
         &self,
         scope: Option<&ScopeDefinition>,
         other_scope: Option<&str>,

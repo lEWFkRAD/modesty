@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use crate::config::ThinkingLevel;
 use crate::scopes::{VerificationMode, VerificationProfile};
 use crate::sentinel::is_verification_tir_hop;
@@ -566,6 +568,40 @@ pub(crate) fn looks_like_uncomputed_accounting_totals(raw: &str, lower: &str) ->
 pub(crate) fn shell_changed_paths(command: &str) -> Vec<String> {
     changed_paths_in(&split_shell_segments(command))
 }
+/// The files that `command` changes when it starts in `dir`, each with its folder. A path is left
+/// out when it is not certain which file it means: a wrong name is worse here than a missing one.
+pub(crate) fn shell_changed_files(command: &str, dir: &Path) -> Vec<PathBuf> {
+    let certain = |p: &str| !p.starts_with('-') && !p.contains(['$', '`', '*', '?', '{', '(', ')']);
+    let from_root = |p: &str| p.starts_with('/') || p.starts_with("~/");
+    let mut dir = Some(dir.to_path_buf());
+    let mut files = Vec::new();
+    for seg in split_shell_segments(command) {
+        let words = parse_shell_segment(&seg).words;
+        if let [cd, to] = words.as_slice() {
+            if cd == "cd" && certain(to) {
+                dir = dir.map(|d| if from_root(to) { to.into() } else { d.join(to) });
+                continue;
+            }
+        }
+        let moves = |w: &String| matches!(w.as_str(), "cd" | "pushd" | "popd");
+        if seg.starts_with('(') || words.iter().any(moves) {
+            dir = None;
+        }
+        for path in segment_targets(&seg) {
+            match &dir {
+                _ if !certain(&path) || is_benign_shell_target(&path) => {}
+                _ if from_root(&path) => files.push(path.into()),
+                Some(dir) => files.push(dir.join(path)),
+                None => {}
+            }
+        }
+        // What follows is the text of a file, not commands.
+        if seg.replace("<<<", "").contains("<<") {
+            break;
+        }
+    }
+    files
+}
 /// [`shell_changed_paths`], but only for what runs after the last check in `command`.
 pub(crate) fn shell_changed_after_check(command: &str) -> Vec<String> {
     let segments = split_shell_segments(command);
@@ -592,6 +628,12 @@ fn changed_paths_in(segments: &[String]) -> Vec<String> {
     paths
 }
 fn segment_changed_paths(seg: &str) -> Vec<String> {
+    let mut paths = segment_targets(seg);
+    paths.retain(|t| is_mutating_target_path(t));
+    paths
+}
+/// Every file that `seg` writes, moves onto or removes, whatever kind of file it is.
+fn segment_targets(seg: &str) -> Vec<String> {
     let parsed = parse_shell_segment(seg);
     let words: Vec<&str> = parsed
         .words
@@ -601,7 +643,11 @@ fn segment_changed_paths(seg: &str) -> Vec<String> {
         .collect();
     let (program, args) = words.split_first().map_or(("", &[][..]), |(p, a)| (*p, a));
     let program = program.rsplit('/').next().unwrap_or(program);
+    if matches!(program, "[" | "[[") {
+        return Vec::new();
+    }
     let is_script_flag = |a: &str| program == "sed" && matches!(a, "-e" | "-f");
+    let in_place = |a: &&str| a.starts_with("-i") || a.starts_with("--in-place");
     let files: Vec<&str> = args
         .iter()
         .enumerate()
@@ -609,6 +655,7 @@ fn segment_changed_paths(seg: &str) -> Vec<String> {
         .map(|(_, a)| *a)
         .collect();
     let named: &[&str] = match program {
+        "sed" if !args.iter().any(in_place) => &[],
         // The first plain argument is the script unless `-e` or `-f` gave one.
         "sed" if !args.iter().any(|a| is_script_flag(a)) => files.get(1..).unwrap_or(&[]),
         "sed" | "tee" | "rm" | "touch" | "rustfmt" => &files,
@@ -626,7 +673,6 @@ fn segment_changed_paths(seg: &str) -> Vec<String> {
         .iter()
         .map(String::as_str)
         .chain(named.iter().copied())
-        .filter(|t| is_mutating_target_path(t))
         .map(str::to_string)
         .collect()
 }

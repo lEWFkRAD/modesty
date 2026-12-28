@@ -355,6 +355,11 @@ pub struct ModestyConfig {
     /// can see real limits and pace its work without mutating the KV prefix.
     #[serde(default = "default_true")]
     pub resource_meter_enabled: bool,
+    /// Tell a chat what the other chats on this data directory are doing (`<other-work>` and the
+    /// `other_work` tool). Turn it off where several people share one gateway: it treats every
+    /// chat that comes in through the apps as one user's.
+    #[serde(default = "default_true")]
+    pub other_work_enabled: bool,
     /// Chronoception (elapsed-time awareness) configuration: injects compact wall-clock
     /// `<turn-clock>` timestamps and one-shot idle-gap notices so the model can judge staleness.
     #[serde(default)]
@@ -727,6 +732,7 @@ impl Default for ModestyConfig {
             tunnel: TunnelConfig::default(),
             harness_mode: HarnessMode::default(),
             resource_meter_enabled: true,
+            other_work_enabled: true,
             chronoception: ChronoceptionConfig::default(),
             proprioception: ProprioceptionConfig::default(),
             extension_controls: ExtensionControlsConfig::default(),
@@ -940,6 +946,7 @@ impl ModestyConfig {
         merged.thinking_level = user.thinking_level;
         merged.harness_mode = user.harness_mode;
         merged.resource_meter_enabled = user.resource_meter_enabled;
+        merged.other_work_enabled &= user.other_work_enabled;
         merged.chronoception = user.chronoception;
         merged.proprioception = user.proprioception;
         merged.extension_controls.sites_enabled &= user.extension_controls.sites_enabled;

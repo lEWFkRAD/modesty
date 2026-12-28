@@ -323,7 +323,10 @@ impl ModestyRuntime {
             base_override,
             harness_override,
             include_pinned_guardrails,
-            &memory,
+            HeadContext {
+                memory: &memory,
+                own_app_chat: false,
+            },
         )
         .await
     }
@@ -337,7 +340,10 @@ impl ModestyRuntime {
         base_override: Option<&str>,
         harness_override: Option<HarnessMode>,
         include_pinned_guardrails: bool,
-        memory: &str,
+        HeadContext {
+            memory,
+            own_app_chat,
+        }: HeadContext<'_>,
     ) -> String {
         let raw_base = match base_override.map(str::trim).filter(|s| !s.is_empty()) {
             Some(ov) => ov.to_string(),
@@ -598,6 +604,20 @@ impl ModestyRuntime {
             }
             sections.push(scope_note);
         }
+        // Without these lines nothing tells the model that other chats can be read. The short
+        // prompts have them only in the user's own chats: a peer or a bot need not know.
+        let mut chat_lines: Vec<&str> = Vec::new();
+        if (own_app_chat || !lean_cold_start)
+            && (has_callable("search_session") || has_callable("describe_tool"))
+        {
+            chat_lines.push(EARLIER_CHATS_RULE);
+        }
+        if own_app_chat && (has_callable("other_work") || has_callable("describe_tool")) {
+            chat_lines.push(OTHER_WORK_RULE);
+        }
+        if lean_cold_start && !chat_lines.is_empty() {
+            sections.push(format!("## Other Chats\n{}", chat_lines.join("\n")));
+        }
         if !lean_cold_start {
             let memory_line = if self.hindsight.base_url.is_empty() {
                 "- Hindsight long-term memory is not configured on this workstation (set `hindsight_url` to enable).".to_string()
@@ -637,9 +657,7 @@ impl ModestyRuntime {
             if profile.is_tir && scope.is_none() {
                 ext_lines.push(TIR_RECALL_FIRST_RULE.to_string());
             }
-            if has_callable("search_session") || has_callable("describe_tool") {
-                ext_lines.push(EARLIER_CHATS_RULE.to_string());
-            }
+            ext_lines.extend(chat_lines.iter().map(ToString::to_string));
             if has_callable("describe_tool") && !base.contains("describe_tool") {
                 ext_lines.push(
                     "- Call `describe_tool` for on-demand schemas of deferred built-in tools."
@@ -730,6 +748,8 @@ impl ModestyRuntime {
         profile: &ModelProfile,
     ) -> (String, Option<String>) {
         let scope_name = scope.map(|s| s.name.clone());
+        let own_app_chat = self.sessions.is_own_app_chat(session_id).await;
+        let own_app_chat = own_app_chat.unwrap_or(false);
         let session_persona_prompt = self
             .sessions
             .get_session_persona(session_id)
@@ -778,6 +798,9 @@ impl ModestyRuntime {
                 fp.push('\0');
                 fp.push_str(&rules);
             }
+            if own_app_chat {
+                fp.push_str("\0own-app");
+            }
             fp
         };
 
@@ -797,7 +820,10 @@ impl ModestyRuntime {
                         session_persona_prompt.as_deref(),
                         None,
                         true,
-                        head_memory,
+                        HeadContext {
+                            memory: head_memory,
+                            own_app_chat,
+                        },
                     )
                     .await;
                 if sha256_bytes(head.as_bytes()) == saved.head_sha256 {
@@ -872,7 +898,10 @@ impl ModestyRuntime {
                 session_persona_prompt.as_deref(),
                 None,
                 true,
-                &cur_mem,
+                HeadContext {
+                    memory: &cur_mem,
+                    own_app_chat,
+                },
             )
             .await;
         {
@@ -1436,6 +1465,16 @@ pub(crate) fn cap_prompt_section(text: &str, max_bytes: usize, pointer: &str) ->
 /// Points at the two tools that reach chats other than the current one. They are extended tools,
 /// so without this line nothing in the prompt says that earlier chats can be read at all.
 pub(crate) const EARLIER_CHATS_RULE: &str = "- Earlier chats are stored verbatim: `search_session` with `all_sessions=true` lists the chats that mention a query, and `read_session` with `session_id` reads one. Any full session id works.";
+
+/// What a system prompt is built around, besides the scope and the model.
+struct HeadContext<'a> {
+    memory: &'a str,
+    /// The user writes in this chat from one of their own apps.
+    own_app_chat: bool,
+}
+
+/// Says what the `<other-work>` note is, and that the list can be read again.
+pub(crate) const OTHER_WORK_RULE: &str = "- The user's other chats can work at the same time as this one. When they ask what is going on, or about work in another chat, call `other_work`: it lists what the other chats do now and what they finished. An `<other-work>` note under a message is the same list from when it was sent. `read_session` shows the details.";
 
 pub(crate) const TIR_RECALL_FIRST_RULE: &str = "- When the user refers to earlier work, a past decision, or something done together, make `kb_recall` (`source=\"all\"`, query from their words) your first call, in parallel with any other first reads. Skip it for greetings and self-contained requests; treat hits as possibly stale.";
 

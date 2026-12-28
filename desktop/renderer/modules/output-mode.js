@@ -232,6 +232,7 @@
     sys_probe: { fallback: 'Checking system status', category: 'checked_system', useBase: false },
     body_state: { fallback: 'Checking system status', category: 'checked_system', useBase: false },
     session_stats: { fallback: 'Checking system status', category: 'checked_system', useBase: false },
+    other_work: { fallback: 'Checking your other chats', category: 'checked_system', useBase: false },
     load_skill: { fallback: 'Loading tool help', category: 'checked_system', useBase: false },
     skills_list: { fallback: 'Loading tool help', category: 'checked_system', useBase: false },
     skill_view: { fallback: 'Loading tool help', category: 'checked_system', useBase: false },

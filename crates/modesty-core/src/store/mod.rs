@@ -22,6 +22,7 @@ mod subagent_requests;
 mod subagents;
 mod todos;
 mod transcript;
+mod turn_activity;
 
 pub use assets::{
     asset_group_for_kind, legacy_artifact_id, Asset, AssetBody, AssetContent, AssetCraft,
@@ -35,6 +36,7 @@ pub(crate) use subagents::SubagentSnapshot;
 pub use transcript::{
     ChatAttachment, ChatImage, ChatPage, ChatPageRequest, ChatRow, ChatSummary, MessageImage,
 };
+pub(crate) use turn_activity::{SubagentRecord, TurnRecord, CUT_OFF};
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -394,6 +396,7 @@ impl SessionStore {
         conn.execute_batch(assets::ASSETS_SCHEMA)?;
         conn.execute_batch(prompt_pins::PROMPT_PINS_SCHEMA)?;
         conn.execute_batch(subagent_requests::SUBAGENT_REQUESTS_SCHEMA)?;
+        conn.execute_batch(turn_activity::TURN_ACTIVITY_SCHEMA)?;
         migrate_add_column(conn, "messages", "reasoning_content", "TEXT")?;
         migrate_add_column(conn, "messages", "images", "TEXT")?;
         migrate_add_column(conn, "sessions", "scope", "TEXT")?;

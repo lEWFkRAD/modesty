@@ -29,6 +29,7 @@ use crate::memory::offload_large_tool_output;
 use crate::parallel_tools::{
     self, BatchCallDescriptor, BatchExecutionReport, CallSlotOutcome, ToolMutability,
 };
+use crate::runtime::other_work::{changed_files, TurnActivity};
 use crate::runtime::{
     extract_file_attach_path, wait_turn_cancelled, ActiveTurnTelemetry, ModestyRuntime,
 };
@@ -76,6 +77,7 @@ pub(super) struct TurnCounters {
     pub(super) failed_tool_names: HashSet<String>,
     pub(super) extra_tags: Vec<String>,
     pub(super) cancelled: bool,
+    pub(super) paused_for_approval: bool,
     pub(super) hit_round_cap: bool,
     pub(super) hit_loop_guard: bool,
     pub(super) tir_continuations: u32,
@@ -176,6 +178,8 @@ pub(super) struct TurnRunner<'a> {
     pub(super) persisted_max_msg_id: Option<i64>,
     pub(super) active_user_msg_idx: Option<usize>,
     pub(super) unpersisted_draft_indices: Vec<Option<usize>>,
+    /// This turn's record for the user's other chats.
+    pub(super) activity: Option<TurnActivity>,
 }
 impl<'a> TurnRunner<'a> {
     fn reason(&self, text: String) {
@@ -437,6 +441,7 @@ impl<'a> TurnRunner<'a> {
                 break;
             }
             if tool_res.paused_for_approval {
+                self.c.paused_for_approval = true;
                 break;
             }
             if *self.cancel_rx.borrow() {
@@ -1411,6 +1416,11 @@ impl<'a> TurnRunner<'a> {
         let round_verify_passed = self.c.last_verify_passed;
         let guarded = self.prepare_guarded_calls(resp).await;
         let descriptors = tool_waves::describe_guarded_calls(self.rt, &guarded).await;
+        if let Some((call, _, _)) = guarded.first() {
+            let detail = tool_waves::tool_call_detail(self.rt, call).unwrap_or_default();
+            let doing = format!("{} {detail}", tool_adapt::normalize_tool_call(call).name);
+            self.rt.note_turn_step(self.activity.as_ref(), &doing).await;
+        }
         let report = self
             .execute_waves(guarded, descriptors, round_verify_passed)
             .await;
@@ -1710,8 +1720,13 @@ impl<'a> TurnRunner<'a> {
                 ));
             }
         }
+        let overlap = self.note_changed_files(&tc, outcome.ok).await;
         outcome.output =
             offload_large_tool_output(&self.data_dir, self.sid, &tc.name, &outcome.output);
+        if let Some(note) = overlap {
+            outcome.output.push_str("\n\n");
+            outcome.output.push_str(&note);
+        }
         self.send_tool_executed(&tc, &outcome);
         if tc.name == "file_attach" && outcome.ok {
             self.emit_file_attached(&tc);
@@ -1725,6 +1740,21 @@ impl<'a> TurnRunner<'a> {
         self.persist(&msg).await?;
         self.msgs.push(msg);
         Ok(())
+    }
+    /// Record what a finished call changed. Returns a note when another running chat has changed
+    /// the same file.
+    async fn note_changed_files(&mut self, tc: &ToolCall, ok: bool) -> Option<String> {
+        self.activity.as_ref().filter(|_| ok)?;
+        let args: Value = serde_json::from_str(tc.arguments.trim()).ok()?;
+        let paths = changed_files(&self.rt.config.cwd, &tc.name, &args);
+        self.rt
+            .note_changed_files(
+                self.sid,
+                self.activity.as_mut(),
+                self.active_scope.as_ref(),
+                paths,
+            )
+            .await
     }
     fn emit_file_attached(&self, tc: &ToolCall) {
         let Some((path, label)) = extract_file_attach_path(tc) else {

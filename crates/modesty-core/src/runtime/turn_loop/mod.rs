@@ -11,6 +11,7 @@ mod tool_waves;
 mod turn_setup;
 use crate::config::{OutputMode, ThinkingLevel};
 use crate::events::StreamEvent;
+use crate::runtime::other_work::TurnActivity;
 use crate::runtime::ModestyRuntime;
 use crate::store::ChatMessage;
 use anyhow::Result;
@@ -33,7 +34,7 @@ pub(crate) use policy::{
 };
 pub(crate) use policy::{
     effective_compact_target, effective_compact_threshold, format_subagent_resource_meter,
-    full_window_message_budget, overflow_compact_target,
+    full_window_message_budget, overflow_compact_target, shell_changed_files,
 };
 pub(crate) use round_loop::is_failed_check;
 pub(crate) use shell_reads::{is_read_only_shell_cmd, is_waiting_shell_cmd};
@@ -48,6 +49,9 @@ pub struct TurnOverrides {
     pub thinking: Option<ThinkingLevel>,
     pub max_tokens: Option<u32>,
     pub output_mode: Option<OutputMode>,
+    /// The user started this turn in one of their own apps, so it may be told what their other
+    /// chats are doing. Leave it off for everybody else: peers, bots, webhooks, scripts.
+    pub from_own_app: bool,
 }
 
 type SteeringInbox = tokio::sync::mpsc::Receiver<(String, tokio::sync::oneshot::Sender<()>)>;
@@ -55,7 +59,8 @@ tokio::task_local! {
     static STEERING: std::cell::RefCell<SteeringInbox>;
 }
 impl ModestyRuntime {
-    /// The inbox belongs only to this future, never a session or spawned subagent.
+    /// A turn from the TUI. The inbox belongs only to this future, never a session or spawned
+    /// subagent.
     pub async fn run_steerable_turn(
         &self,
         sid: &str,
@@ -67,7 +72,16 @@ impl ModestyRuntime {
         STEERING
             .scope(
                 std::cell::RefCell::new(inbox),
-                self.run_turn_with_images(sid, text, images, tx),
+                self.run_turn_with_overrides(
+                    sid,
+                    text,
+                    images,
+                    TurnOverrides {
+                        from_own_app: true,
+                        ..TurnOverrides::default()
+                    },
+                    tx,
+                ),
             )
             .await
     }
@@ -107,6 +121,7 @@ impl ModestyRuntime {
             thinking_override: overrides.thinking,
             max_tokens_override: overrides.max_tokens,
             output_mode_override: overrides.output_mode,
+            from_own_app: overrides.from_own_app,
             tx,
         })
         .await
@@ -126,6 +141,7 @@ impl ModestyRuntime {
                 thinking_override: None,
                 max_tokens_override: None,
                 output_mode_override: None,
+                from_own_app: false,
                 tx,
             },
             cancel_rx,
@@ -165,10 +181,32 @@ impl ModestyRuntime {
                 .finish_slash_command_turn(params.session_id, params.prompt_label, reply, params.tx)
                 .await;
         }
-        let mut runner = prepare_runner(self, params, cancel_rx).await?;
+        let resumed = params.prompt_label == "[continued after approval]";
+        let ask = (!resumed).then_some(params.prompt_label);
+        let (activity, end) = self
+            .begin_turn_activity(params.session_id, ask, params.from_own_app)
+            .await;
+        let result = self.run_recorded_rounds(params, cancel_rx, activity).await;
+        let outcome = match &result {
+            Ok((_, true)) => "approval",
+            Ok((trace, false)) => trace.outcome_status.as_str(),
+            Err(_) => "error",
+        };
+        end.finish(outcome).await;
+        result.map(|(trace, _)| trace)
+    }
+    /// Returns the trace, and whether the turn stopped to wait for an approval.
+    async fn run_recorded_rounds(
+        &self,
+        params: TurnStartParams<'_>,
+        cancel_rx: tokio::sync::watch::Receiver<bool>,
+        activity: Option<TurnActivity>,
+    ) -> Result<(TurnTrace, bool)> {
+        let mut runner = prepare_runner(self, params, cancel_rx, activity).await?;
         runner.execute_rounds().await?;
         runner.run_final_summary_turn().await;
-        runner.finalize().await
+        let paused = runner.c.paused_for_approval;
+        Ok((runner.finalize().await?, paused))
     }
     async fn finish_slash_command_turn(
         &self,

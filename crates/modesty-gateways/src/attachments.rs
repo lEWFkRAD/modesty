@@ -575,6 +575,7 @@ pub(crate) async fn api_chat(
                     thinking: req_thinking,
                     max_tokens: None,
                     output_mode: req_output_mode,
+                    from_own_app: true,
                 },
                 tx.clone(),
             )

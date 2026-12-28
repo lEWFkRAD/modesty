@@ -28,6 +28,7 @@ const KNOWN_BUILTIN_TOOLS: &[&str] = &[
     "self_rebuild",
     "search_session",
     "read_session",
+    "other_work",
     "hindsight_retain",
     "hindsight_reflect",
     "hindsight_thoughts",

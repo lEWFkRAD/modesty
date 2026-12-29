@@ -2321,7 +2321,31 @@ fn current_thread_rt() -> Result<tokio::runtime::Runtime> {
         .context("failed to build async runtime")
 }
 
+/// The message std's print macros panic with once nobody reads our output any more.
+fn is_closed_pipe_panic(message: &str) -> bool {
+    message.starts_with("failed printing to std")
+        // Unix, then Windows: "the pipe is being closed" and "the pipe has been ended".
+        && ["Broken pipe", "(os error 232)", "(os error 109)"]
+            .iter()
+            .any(|cause| message.contains(cause))
+}
+
+/// `modesty status | head -1` stops reading early. End there as other tools do, instead of
+/// aborting with a core dump.
+fn end_quietly_when_the_reader_is_gone() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let message = info.payload().downcast_ref::<String>();
+        if message.is_some_and(|m| is_closed_pipe_panic(m)) {
+            // 128 + SIGPIPE. Not 0: a service that dies this way must still be restarted.
+            std::process::exit(141);
+        }
+        default(info);
+    }));
+}
+
 fn main() -> Result<()> {
+    end_quietly_when_the_reader_is_gone();
     // Multicall dispatch: invoking via `modesty-jobs` symlink or `modesty jobs --db ...`
     // runs the durable jobs worker CLI without building a separate binary.
     let raw_args: Vec<String> = std::env::args().collect();

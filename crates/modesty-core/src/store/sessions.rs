@@ -227,6 +227,42 @@ pub(crate) fn derive_session_title_from_prompt(prompt: &str) -> String {
     }
 }
 
+/// Chats from before a name waited for the subject are still called "Hi". They get the name a new
+/// chat would get now, and stand where they stood. One that only ever greeted stays as it is, and
+/// so does a name that does not come from the first message. Returns how many were renamed.
+pub(super) fn name_chats_after_their_subject(conn: &Connection) -> Result<usize> {
+    let mut chats: Vec<(String, String)> = conn
+        .prepare("SELECT id, title FROM sessions WHERE length(title) <= 40")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    chats.retain(|(_, title)| is_trivial_greeting_or_phatic(title));
+    let mut said = conn.prepare(
+        "SELECT content FROM messages WHERE session_id = ?1 AND role = 'user' ORDER BY id",
+    )?;
+    let mut rename = conn.prepare("UPDATE sessions SET title = ?1 WHERE id = ?2 AND title = ?3")?;
+    let mut renamed = 0;
+    for (id, title) in chats {
+        let mut began_with_greeting = false;
+        let mut rows = said.query(params![id])?;
+        while let Some(row) = rows.next()? {
+            let text: String = row.get(0)?;
+            if is_trivial_greeting_or_phatic(&text) {
+                began_with_greeting = true;
+                continue;
+            }
+            if !began_with_greeting {
+                break;
+            }
+            let subject = derive_session_title_from_prompt(&text);
+            if !subject.is_empty() {
+                renamed += rename.execute(params![subject, id, title])?;
+                break;
+            }
+        }
+    }
+    Ok(renamed)
+}
+
 fn centered_snippet(text: &str, query: &str, max_bytes: usize) -> String {
     let trimmed = text.trim();
     if trimmed.len() <= max_bytes {
@@ -1817,6 +1853,58 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(title().await, "Noise");
+    }
+
+    #[tokio::test]
+    async fn old_chats_called_hi_are_named_after_their_subject_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("sessions.db");
+        let chats: [(&str, &str, &[&str]); 5] = [
+            ("old", "Hi", &["hi", "Hello?", "How loud is the fan"]),
+            ("only", "Hello", &["Hello", "Thanks!"]),
+            ("mine", "Later", &["Where do I put the lamp"]),
+            ("named", "Garden", &["Hi", "When do I plant roses"]),
+            ("empty", "Hey", &[]),
+        ];
+        {
+            let store = SessionStore::open(&path).unwrap();
+            let conn = store.conn.lock().unwrap_or_else(|e| e.into_inner());
+            for (id, title, said) in chats {
+                conn.execute(
+                    "INSERT INTO sessions(id, title, created_at, updated_at) VALUES (?1, ?2, '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z')",
+                    params![id, title],
+                )
+                .unwrap();
+                for text in said {
+                    conn.execute(
+                        "INSERT INTO messages(session_id, role, content, created_at) VALUES (?1, 'user', ?2, '2026-01-01T00:00:00Z')",
+                        params![id, text],
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        let store = SessionStore::open(&path).unwrap();
+        for (id, expected) in [
+            ("old", "How loud is the fan"),
+            ("only", "Hello"),
+            ("mine", "Later"),
+            ("named", "Garden"),
+            ("empty", "Hey"),
+        ] {
+            let title = store.get_session_title(id).await.unwrap().unwrap();
+            assert_eq!(title, expected, "{id}");
+        }
+        let conn = store.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let moved: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sessions WHERE updated_at <> '2026-01-02T00:00:00Z'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(moved, 0, "a new name must not move a chat");
+        assert_eq!(name_chats_after_their_subject(&conn).unwrap(), 0);
     }
 
     #[tokio::test]

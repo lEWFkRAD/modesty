@@ -422,6 +422,12 @@ impl SessionStore {
             "CREATE INDEX IF NOT EXISTS idx_sessions_external_key ON sessions(external_key)",
             [],
         )?;
+        // Only names: whatever goes wrong here must not keep the chats closed.
+        match sessions::name_chats_after_their_subject(conn) {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("{n} chats called after a greeting have a real name now"),
+            Err(e) => tracing::warn!("could not rename chats called after a greeting: {e:#}"),
+        }
         Ok(())
     }
 }

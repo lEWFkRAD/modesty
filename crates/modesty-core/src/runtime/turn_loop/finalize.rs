@@ -4,6 +4,7 @@ use crate::config::ThinkingLevel;
 use crate::events::StreamEvent;
 use crate::history::clean_generated_session_title;
 use crate::llm::BasaltRequestOptions;
+use crate::runtime::turn_loop::is_trivial_greeting_or_phatic;
 use crate::runtime::wait_turn_cancelled;
 use crate::scopes::should_record_rsi_for_scope;
 use crate::store::derive_session_title_from_prompt;
@@ -362,7 +363,7 @@ impl<'a> TurnRunner<'a> {
         let private_scope = self.active_scope.as_ref().is_some_and(|s| s.no_rsi_export);
         if c.cancelled
             || private_scope
-            || user_turns != 1
+            || is_trivial_greeting_or_phatic(self.prompt_label)
             || c.final_content.trim().is_empty()
             || self.prompt_label == "[continued after approval]"
             || self.prompt_label.trim().is_empty()
@@ -378,7 +379,9 @@ impl<'a> TurnRunner<'a> {
             .flatten()
             .unwrap_or_default();
         let auto_prefix = derive_session_title_from_prompt(self.prompt_label);
-        if !(expected.is_empty() || expected == "New session" || expected == auto_prefix) {
+        // A later message names the chat only when it was the first one with a subject.
+        let is_unnamed = expected.is_empty() || expected == "New session";
+        if expected != auto_prefix && !(is_unnamed && user_turns == 1) {
             return;
         }
         let provider = tool_adapt::ModelProfile::from_model_and_tir_mode(

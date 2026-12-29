@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use crate::runtime::turn_loop::is_trivial_greeting_or_phatic;
 use anyhow::Result;
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -186,7 +187,8 @@ pub(crate) fn derive_session_title_from_prompt(prompt: &str) -> String {
         "hi", "hello", "hey", "please", "thanks", "thank", "can", "could", "would", "i", "we",
         "so", "well", "ok", "okay",
     ];
-    while words.len() > 1 {
+    let is_greeting = is_trivial_greeting_or_phatic(first_line);
+    while words.len() > 1 && !is_greeting {
         let lower = words[0].to_lowercase();
         if (lower == "can" || lower == "could")
             && words.get(1).is_some_and(|w| w.to_lowercase() == "you")
@@ -820,14 +822,22 @@ impl SessionStore {
                 )?;
                 upd.execute(params![now, session_id, msg.role == "user"])?;
             }
-            // Auto-title session from the first user prompt (cleaned, capped)
+            // Auto-title session from the first user prompt (cleaned, capped). A chat that began
+            // with a greeting gets its name from the first message that says what it is about.
             if msg.role == "user" {
                 let cleaned = derive_session_title_from_prompt(&msg.content);
-                if !cleaned.is_empty() {
-                    let mut title_stmt = tx.prepare_cached(
-                        "UPDATE sessions SET title = ?1 WHERE id = ?2 AND (title = '' OR title = 'New session')",
-                    )?;
-                    title_stmt.execute(params![cleaned, session_id])?;
+                let title: Option<String> = tx
+                    .prepare_cached("SELECT title FROM sessions WHERE id = ?1")?
+                    .query_row(params![session_id], |r| r.get(0))
+                    .optional()?;
+                let is_unnamed = title.is_some_and(|title| {
+                    title.is_empty()
+                        || title == "New session"
+                        || (is_trivial_greeting_or_phatic(&title) && !is_trivial_greeting_or_phatic(&msg.content))
+                });
+                if is_unnamed && !cleaned.is_empty() {
+                    tx.prepare_cached("UPDATE sessions SET title = ?1 WHERE id = ?2")?
+                        .execute(params![cleaned, session_id])?;
                 }
             }
             tx.commit()?;
@@ -1781,6 +1791,32 @@ mod tests {
 
         release_tx.send(()).unwrap();
         holder.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_chat_that_began_with_a_greeting_is_named_after_its_subject() {
+        let store = SessionStore::in_memory().unwrap();
+        let sid = store.create_session("New session").await.unwrap();
+        let title = || async { store.get_session_title(&sid).await.unwrap().unwrap() };
+        for (said, expected) in [
+            ("Hi Modesty", "Hi Modesty"),
+            ("Hello?", "Hi Modesty"),
+            ("How loud is the fan", "How loud is the fan"),
+            ("And the pump", "How loud is the fan"),
+        ] {
+            store
+                .append_message(&sid, &msg("user", said, None))
+                .await
+                .unwrap();
+            assert_eq!(title().await, expected, "after {said:?}");
+        }
+        // A name the owner gave stays.
+        store.rename_session(&sid, "Noise").await.unwrap();
+        store
+            .append_message(&sid, &msg("user", "Now the lamp", None))
+            .await
+            .unwrap();
+        assert_eq!(title().await, "Noise");
     }
 
     #[tokio::test]

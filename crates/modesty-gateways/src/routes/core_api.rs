@@ -259,7 +259,9 @@ pub(crate) async fn api_set_auto_approve(
 /// The chat list as the apps get it: each summary as JSON, the persistent Main chat marked
 /// `"main": true`. Without a search the Main chat comes first, also when it is older than the
 /// listed page. When Main lives on another computer, that one is Main, and the one from here is a
-/// chat like any other. `"last_line"` is the last thing said in it, for the line under its name.
+/// chat like any other. It is marked `"passed_on": true`, so that a phone that knows both
+/// computers opens it where it lives. `"last_line"` is the last thing said in it, for the line
+/// under its name.
 async fn sessions_with_main(
     rt: &ModestyRuntime,
     home: Option<&MainHome>,
@@ -271,10 +273,14 @@ async fn sessions_with_main(
     let pin_first = query.is_none();
     let mut out: Vec<Value> = Vec::with_capacity(list.len() + 1);
     if let Some(home) = home {
-        out.extend(match query {
+        let main = match query {
             Some(query) => home.found(query).await,
             None => home.summary().await,
-        });
+        };
+        out.extend(main.map(|mut main| {
+            main["passed_on"] = json!(true);
+            main
+        }));
         for s in list {
             let was_main = main_id.as_deref() == Some(s.id.as_str());
             let mut v = json!(s);
@@ -326,9 +332,19 @@ async fn add_last_lines(rt: &ModestyRuntime, chats: &mut [Value]) {
 }
 
 /// One plain line of what was said last, without marks and without the notes on attached files.
+/// An answer that is data shows the words in it, and Modesty's own note on a turn stays out.
 fn last_line(mine: bool, text: &str) -> Option<String> {
     let typed = text.split("[Attached ").next().unwrap_or(text);
-    let words = crate::web::strip_markdown_for_tts(typed);
+    let words = if mine {
+        crate::web::strip_markdown_for_tts(typed)
+    } else {
+        let answer = typed.split("[Modesty: ").next().unwrap_or(typed).trim();
+        if is_data(answer) {
+            words_in_data(answer).unwrap_or_default()
+        } else {
+            without_number(&crate::web::strip_markdown_for_tts(answer)).to_string()
+        }
+    };
     let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
     let short: String = words.chars().take(120).collect();
     match (mine, short.is_empty()) {
@@ -339,9 +355,90 @@ fn last_line(mine: bool, text: &str) -> Option<String> {
     }
 }
 
+/// JSON, which jobs write for other programs to read.
+fn is_data(text: &str) -> bool {
+    let mut chars = text.chars().filter(|c| !c.is_whitespace());
+    match (chars.next(), chars.next()) {
+        (Some('{'), Some('"' | '}')) => true,
+        (Some('['), next) => matches!(next, Some('{' | '"')),
+        _ => false,
+    }
+}
+
+/// The words meant for people in such an answer. Only its start is here, so it may break off.
+fn words_in_data(text: &str) -> Option<String> {
+    ["summary", "message", "text", "title"]
+        .iter()
+        .find_map(|key| {
+            let (_, after) = text.split_once(&format!("\"{key}\""))?;
+            let after = after.trim_start().strip_prefix(':')?.trim_start();
+            let mut quoted = String::from('"');
+            let mut chars = after.strip_prefix('"')?.chars();
+            while let Some(c) = chars.next().filter(|c| *c != '"') {
+                if c != '\\' {
+                    quoted.push(c);
+                } else if let Some(escaped) = chars.next() {
+                    quoted.extend([c, escaped]);
+                }
+            }
+            quoted.push('"');
+            serde_json::from_str::<String>(&quoted).ok()
+        })
+        .filter(|words| !words.trim().is_empty())
+}
+
+/// Without the "(1)" or "1." of a list that the line would only begin.
+fn without_number(line: &str) -> &str {
+    let rest = line.strip_prefix('(').unwrap_or(line);
+    let after = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    let digits = rest.len() - after.len();
+    let end = if rest.len() < line.len() { ") " } else { ". " };
+    match after.strip_prefix(end) {
+        Some(words) if (1..=2).contains(&digits) => words,
+        _ => line,
+    }
+}
+
 #[cfg(test)]
 mod last_line_tests {
     use super::last_line;
+
+    #[test]
+    fn data_and_notes_do_not_show() {
+        let line = |text: &str| last_line(false, text);
+        assert_eq!(
+            line(r#"{"summary":"No calendar events. \"Rent\" is due.","items":[]}"#).as_deref(),
+            Some("No calendar events. \"Rent\" is due.")
+        );
+        // Only the start of a long answer is read.
+        assert_eq!(
+            line(r#"{ "day": 3, "summary": "New mail today includ"#).as_deref(),
+            Some("New mail today includ")
+        );
+        assert_eq!(line(r#"[{"id":7}]"#), None);
+        assert_eq!(
+            line("Steam is still running.\n\n[Modesty: not verified. This turn changed /x.]")
+                .as_deref(),
+            Some("Steam is still running.")
+        );
+        assert_eq!(
+            line("(1) Verified\n(2) Cleaned").as_deref(),
+            Some("Verified (2) Cleaned")
+        );
+        assert_eq!(line("1. Milk").as_deref(), Some("Milk"));
+        assert_eq!(
+            line("2026. A good year").as_deref(),
+            Some("2026. A good year")
+        );
+        assert_eq!(
+            line("[x] Paint the door").as_deref(),
+            Some("[x] Paint the door")
+        );
+        assert_eq!(
+            last_line(true, r#"{"summary":"mine"}"#).as_deref(),
+            Some(r#"You: {"summary":"mine"}"#)
+        );
+    }
 
     #[test]
     fn it_reads_like_a_message_not_like_markdown() {

@@ -198,6 +198,16 @@ async fn two_computers_share_one_main() {
         (line_of(&id), line_of(&old_main)),
         (json!("Reply 2."), json!("Reply 3."))
     );
+    // A phone that knows both computers opens Main where it lives.
+    let passed_on = |list: &Value| {
+        let rows = list.as_array().unwrap().iter();
+        rows.filter(|s| s["passed_on"] == true)
+            .map(|s| s["id"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(passed_on(&list), [json!(id)]);
+    let (_, at_home) = answer(home.get("/api/sessions")).await;
+    assert!(passed_on(&at_home).is_empty());
     assert!(!model.prompts()[2].contains("on another computer"));
 
     // The home goes away, and the laptop starts again meanwhile. Nothing meant for Main lands in

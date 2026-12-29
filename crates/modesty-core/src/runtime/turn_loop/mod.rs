@@ -17,7 +17,6 @@ use crate::runtime::ModestyRuntime;
 use crate::store::ChatMessage;
 use anyhow::Result;
 use chrono::Utc;
-#[cfg(test)]
 pub(crate) use fast_paths::is_trivial_greeting_or_phatic;
 pub(crate) use fast_paths::{attach_viewed_picture, fold_earlier_in_turn_images};
 #[cfg(test)]

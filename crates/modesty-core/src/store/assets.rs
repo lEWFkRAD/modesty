@@ -2,7 +2,8 @@
 //! 3D models, diagrams, attached files), stored once so every surface reads the same list.
 //!
 //! An asset is recorded when the message that carries it is saved:
-//! - an assistant message with a fenced `html` / `svg` / `mermaid` / `sdoc` block, or raw HTML;
+//! - an assistant message with a fenced `html` / `svg` / `mermaid` / `sdoc` / `widget` block, or
+//!   raw HTML;
 //! - a successful `file_attach` tool result (the file is copied under `<data_dir>/assets/`).
 //!
 //! A later piece in the same chat becomes a new *version* of an earlier asset when it is the
@@ -100,7 +101,7 @@ pub struct AssetVersion {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Asset {
     pub id: String,
-    /// Precise kind: `html`, `svg`, `image`, `mermaid`, `sdoc`, `document`, `pdf`, `audio`,
+    /// Precise kind: `html`, `svg`, `image`, `widget`, `mermaid`, `sdoc`, `document`, `pdf`, `audio`,
     /// `video`, `model3d`, `data`, `file`.
     pub kind: String,
     /// Gallery group: `page`, `picture`, `document`, `sound`, `video`, `model`, `diagram`,
@@ -149,7 +150,7 @@ pub enum AssetBody {
 pub fn asset_group_for_kind(kind: &str) -> &'static str {
     match kind {
         "html" => "page",
-        "svg" | "image" => "picture",
+        "svg" | "image" | "widget" => "picture",
         "sdoc" | "document" | "pdf" => "document",
         "audio" => "sound",
         "video" => "video",
@@ -163,7 +164,7 @@ pub fn asset_group_for_kind(kind: &str) -> &'static str {
 fn kinds_for_group(group: &str) -> &'static [&'static str] {
     match group {
         "page" => &["html"],
-        "picture" => &["svg", "image"],
+        "picture" => &["svg", "image", "widget"],
         "document" => &["sdoc", "document", "pdf"],
         "sound" => &["audio"],
         "video" => &["video"],
@@ -232,6 +233,8 @@ fn mime_for_inline_kind(kind: &str) -> &'static str {
     match kind {
         "html" => "text/html; charset=utf-8",
         "svg" => "image/svg+xml",
+        // What is served is the finished picture, not the text it is made from.
+        "widget" => "image/png",
         _ => "text/plain; charset=utf-8",
     }
 }
@@ -240,6 +243,7 @@ fn extension_for_inline_kind(kind: &str) -> &'static str {
     match kind {
         "html" => "html",
         "svg" => "svg",
+        "widget" => "png",
         "mermaid" => "mmd",
         "sdoc" => "sdoc",
         _ => "txt",
@@ -332,6 +336,7 @@ pub(crate) fn extract_inline_pieces(content: &str) -> Vec<InlinePiece> {
         }
         let title = match kind {
             "html" | "svg" => extract_title_tag(&body),
+            "widget" => crate::widgets::read(&body).ok().map(|w| w.name),
             _ => None,
         };
         out.push(InlinePiece {
@@ -360,6 +365,14 @@ pub(crate) fn extract_inline_pieces(content: &str) -> Vec<InlinePiece> {
         }
         if let Some(rest) = trimmed.strip_prefix("```") {
             let lang = rest.trim().to_ascii_lowercase();
+            if crate::widgets::is_fence(line) {
+                let (text, next) = crate::widgets::block_at(&lines, i);
+                if let Ok(widget) = crate::widgets::read(&text) {
+                    push("widget", widget.source());
+                }
+                i = next;
+                continue;
+            }
             let mut block: Vec<&str> = Vec::new();
             i += 1;
             while i < lines.len() && !lines[i].trim().starts_with("```") {
@@ -492,6 +505,7 @@ fn candidate_from_inline(piece: InlinePiece) -> Candidate {
     let fallback = match piece.kind {
         "html" => "Page",
         "svg" => "Picture",
+        "widget" => "Widget",
         "mermaid" => "Diagram",
         _ => "Document",
     };
@@ -679,6 +693,10 @@ fn insert_candidates(
                 if !match_key.is_empty() && key == match_key {
                     matched = Some((id, count));
                     break;
+                }
+                // Two widgets are made of the same parts: only the name says that it is the same one.
+                if cand.kind == "widget" {
+                    continue;
                 }
                 if let (Some(new_text), Some(old_text)) = (&cand.content, &current) {
                     let overlap = line_overlap(new_text, old_text);

@@ -360,17 +360,20 @@ fn is_small_json(headers: &HeaderMap) -> bool {
 /// which chat it is. Those are looked for here first and then at Main's home.
 fn may_be_a_thing_of_main(path: &str) -> bool {
     path == "/api/file"
-        || path != "/api/subagents/spawn"
-            && [
-                "/api/approvals/",
-                "/api/ask/",
-                "/api/assets/",
-                "/api/raw/",
-                "/api/subagents/",
-                "/api/tasks/",
-            ]
-            .iter()
-            .any(|start| path.starts_with(start))
+        || !matches!(
+            path,
+            "/api/subagents/spawn" | "/api/widgets/read" | "/api/widgets/glance"
+        ) && [
+            "/api/approvals/",
+            "/api/ask/",
+            "/api/assets/",
+            "/api/raw/",
+            "/api/subagents/",
+            "/api/tasks/",
+            "/api/widgets/",
+        ]
+        .iter()
+        .any(|start| path.starts_with(start))
 }
 
 /// An approval that does not wait here. Its route answers with a stream, also for an unknown id.

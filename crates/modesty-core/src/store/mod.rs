@@ -7,6 +7,7 @@
 //! - [`project_work`]: the goal, the steps and the notes of projects that Modesty works on
 //! - [`assets`]: the pieces of work Modesty makes, with versions and stored copies
 //! - [`transcript`]: the chat view of a session, in pages, with pictures as references
+//! - [`widgets`]: what the widgets on the user's phones show
 //! - [`subagents`]: durable subagent run trace & restart reconciliation
 //!
 //! All synchronous `rusqlite` calls run on Tokio's blocking thread pool via
@@ -25,6 +26,7 @@ mod subagents;
 mod todos;
 mod transcript;
 mod turn_activity;
+mod widgets;
 
 pub use assets::{
     asset_group_for_kind, legacy_artifact_id, Asset, AssetBody, AssetContent, AssetCraft,
@@ -40,6 +42,7 @@ pub use transcript::{
     ChatAttachment, ChatImage, ChatPage, ChatPageRequest, ChatRow, ChatSummary, MessageImage,
 };
 pub(crate) use turn_activity::{SubagentRecord, TurnRecord, CUT_OFF};
+pub use widgets::{WidgetInfo, WidgetRecord};
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -400,6 +403,7 @@ impl SessionStore {
             );",
         )?;
         conn.execute_batch(assets::ASSETS_SCHEMA)?;
+        conn.execute_batch(widgets::WIDGETS_SCHEMA)?;
         conn.execute_batch(project_work::PROJECT_WORK_SCHEMA)?;
         conn.execute_batch(prompt_pins::PROMPT_PINS_SCHEMA)?;
         conn.execute_batch(subagent_requests::SUBAGENT_REQUESTS_SCHEMA)?;

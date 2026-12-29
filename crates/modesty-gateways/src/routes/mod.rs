@@ -13,3 +13,4 @@ pub(crate) mod themes;
 pub(crate) mod transcript;
 pub(crate) mod tui;
 pub(crate) mod updates;
+pub(crate) mod widgets;

@@ -638,11 +638,28 @@ fn collect_skill_helper_files(skill_dir: &Path) -> Vec<String> {
 impl SkillRegistry {
     /// Scan `<data_dir>/skills/*/SKILL.md` and `<cwd>/.modesty/skills/*/SKILL.md`.
     /// Repo-local skills override global skills of the same name.
+    /// The ones that come with Modesty are there too, unless the user has one of the same name.
     pub fn scan(data_dir: &Path, cwd: &Path) -> Self {
         let mut reg = Self::default();
+        reg.add_built_in(crate::widgets::GUIDE);
         reg.scan_dir(&data_dir.join("skills"));
         reg.scan_dir(&cwd.join(".modesty").join("skills"));
         reg
+    }
+
+    fn add_built_in(&mut self, raw: &str) {
+        let (name, description, body) = parse_skill_frontmatter(raw, "built-in");
+        self.skills.insert(
+            name.clone(),
+            SkillEntry {
+                name,
+                description,
+                path: PathBuf::from("(comes with Modesty)"),
+                dir: PathBuf::new(),
+                body,
+                helper_files: Vec::new(),
+            },
+        );
     }
 
     fn scan_dir(&mut self, root: &Path) {

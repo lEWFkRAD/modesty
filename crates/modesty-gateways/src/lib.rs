@@ -453,6 +453,23 @@ pub fn build_router_with_state(state: AppState) -> Router {
             "/api/assets/{id}/restore",
             json_limited(post(routes::assets::api_asset_restore)),
         )
+        .route("/api/widgets", get(routes::widgets::api_widgets_list))
+        .route(
+            "/api/widgets/glance",
+            get(routes::widgets::api_widgets_glance),
+        )
+        .route(
+            "/api/widgets/read",
+            json_limited(post(routes::widgets::api_widgets_read)),
+        )
+        .route(
+            "/api/widgets/{id}/show",
+            json_limited(post(routes::widgets::api_widget_show)),
+        )
+        .route(
+            "/api/widgets/{id}/tap",
+            json_limited(post(routes::widgets::api_widget_tap)),
+        )
         .route("/api/sdoc", get(routes::sdoc::api_sdoc_list))
         .route(
             "/api/sdoc/render",
@@ -936,6 +953,9 @@ pub async fn serve_web(runtime: Arc<ModestyRuntime>, bind_addr: &str) -> Result<
     let state = AppState::new(runtime.clone());
     autostart_configured_gateways_with_state(state.clone()).await;
     tokio::spawn(modesty_core::project_work::run(runtime.clone()));
+    tokio::spawn(modesty_core::runtime::widget_lookup::keep_widgets_fresh(
+        runtime.clone(),
+    ));
     let sites_boot_rt = runtime.clone();
     tokio::spawn(async move {
         if !sites_boot_rt.config.extension_controls.sites_enabled {

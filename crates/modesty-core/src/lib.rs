@@ -42,6 +42,7 @@ pub use modesty_llm::tool_adapt;
 pub mod tools_builtin;
 pub mod vision;
 pub mod watchstander;
+pub mod widgets;
 
 #[cfg(test)]
 mod tests;
@@ -155,7 +156,7 @@ pub use store::{
     AssetContent, AssetCraft, AssetQuery, AssetVersion, ChatAttachment, ChatImage, ChatMessage,
     ChatPage, ChatPageRequest, ChatRow, ChatSummary, CraftSource, CraftStep, CraftUse,
     MessageImage, NewOpenLoop, OpenLoop, SentinelSuppressionRule, SessionStore, SessionSummary,
-    MAX_ASSET_BLOB_BYTES,
+    WidgetInfo, WidgetRecord, MAX_ASSET_BLOB_BYTES,
 };
 pub use store::{MAIN_SESSION_KEY, MAIN_SESSION_TITLE};
 pub use subagents::{

@@ -42,7 +42,7 @@ pub(crate) fn is_asset_content_path(path: &str) -> bool {
 
 /// Bring the record up to date with messages saved before it existed or by paths that
 /// bypass the save hook. One scan at a time; a second caller does not wait for it.
-async fn sync_assets_once(rt: &Arc<ModestyRuntime>) {
+pub(crate) async fn sync_assets_once(rt: &Arc<ModestyRuntime>) {
     static SCAN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let Ok(_guard) = SCAN.try_lock() else { return };
     if let Err(e) = rt.sessions.sync_assets().await {
@@ -269,6 +269,18 @@ pub(crate) async fn api_asset_content(
         .download
         .as_deref()
         .is_some_and(|d| !d.is_empty() && d != "0");
+
+    // A widget is kept as text and served as the picture that it is.
+    if let (AssetBody::Text(source), "image/png") = (&content.body, content.mime.as_str()) {
+        let kind = [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "private, no-cache"),
+        ];
+        return match super::widgets::picture(&rt, &id, source).await {
+            Ok(png) => (kind, png).into_response(),
+            Err(e) => e.into_response(),
+        };
+    }
 
     let mut headers = HeaderMap::new();
     headers.insert(

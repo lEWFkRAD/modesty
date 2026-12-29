@@ -1,5 +1,6 @@
 pub(crate) mod added_messages;
 pub(crate) mod commands;
+pub mod glance;
 pub mod milestone;
 pub(crate) mod other_work;
 pub(crate) mod prompts;
@@ -7,6 +8,7 @@ pub mod public_qa;
 pub(crate) mod tool_dispatch;
 pub(crate) mod tools_spec;
 pub(crate) mod turn_loop;
+pub mod widget_lookup;
 
 use std::borrow::Cow;
 use std::collections::HashMap;

@@ -1875,11 +1875,19 @@ fn skill_registry_frontmatter_and_repo_rules() {
     .unwrap();
 
     let reg = SkillRegistry::scan(&data_dir, &repo);
-    assert_eq!(reg.list().len(), 2);
     let cat = reg.render_catalog();
+    let own: Vec<&str> = cat
+        .lines()
+        // The one that comes with Modesty.
+        .filter(|line| !line.starts_with("- phone-widget: "))
+        .collect();
+    assert_eq!(cat.lines().count(), 3);
     assert_eq!(
-        cat,
-        "- alpha-lint: Lint workspace\n- zeta-check: Global zeta check"
+        own,
+        [
+            "- alpha-lint: Lint workspace",
+            "- zeta-check: Global zeta check"
+        ]
     );
     let alpha = reg.get("ALPHA-LINT").unwrap();
     assert!(alpha.body.contains("Step 1: run lint.sh"));

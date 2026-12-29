@@ -224,6 +224,20 @@ fn days_are_counted_by_the_calendar() {
     assert_eq!(days("2026-12-01"), "0 days");
 }
 
+/// Without this a phone shows the count of yesterday until it asks again.
+#[test]
+fn a_count_that_starts_over_is_drawn_again_at_midnight() {
+    for (resets, again) in [("never", false), ("day", true), ("week", true)] {
+        let widget = read(&format!(
+            r#"{{"values": {{"done": 0}}, "resets": "{resets}", "body": [{{"part": "text", "text": "{{done}} pushups"}}, {{"part": "button", "text": "+5", "do": {{"add": "done", "by": 5}}}}]}}"#
+        ))
+        .unwrap();
+        let (values, missing) = (Map::new(), BTreeSet::new());
+        let drawn = draw(&widget, &shown(&values, &missing)).unwrap();
+        assert_eq!(drawn.changes_daily, again, "{resets}");
+    }
+}
+
 /// Long words and many parts get smaller and end with `…`, and nothing runs off the widget.
 #[test]
 fn everything_stays_on_the_widget() {

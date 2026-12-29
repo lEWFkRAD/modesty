@@ -9,7 +9,9 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use super::text::{escaped, face, measure, wrap, Face};
-use super::{art, icons, number, text, Align, Part, Rgb, Tap, TextSize, Tone, Widget, Words};
+use super::{
+    art, icons, number, text, Align, Part, Resets, Rgb, Tap, TextSize, Tone, Widget, Words,
+};
 
 /// Space between the edge and the parts.
 const EDGE: f32 = 16.0;
@@ -227,7 +229,7 @@ pub fn draw(widget: &Widget, look: &Look<'_>) -> Option<Drawn> {
             words => words,
         },
         paper: bottom.hex(),
-        changes_daily: counts_days(&widget.body),
+        changes_daily: widget.resets != Resets::Never || counts_days(&widget.body),
     })
 }
 
